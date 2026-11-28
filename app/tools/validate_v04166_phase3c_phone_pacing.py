@@ -138,7 +138,7 @@ def main() -> None:
     footer_end = chat.index("ChatLanguage get _displayLanguage", footer_start)
     footer = chat[footer_start:footer_end]
     assert "const SizedBox(width: 2)" not in footer
-    require(footer, "Icons.refresh_rounded", "_SpeechActionButton(")
+    require(footer, "Icons.refresh_rounded", "SpeechActionButton(")
 
     immersive_page = read("lib/features/immersive/immersive_room_page.dart")
     immersive_footer_start = immersive_page.index("footer: Row(")

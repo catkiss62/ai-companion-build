@@ -200,7 +200,8 @@ for stale in (
 ):
     assert stale not in chat, stale
 assert "shouldFollowChatNotification" in chat
-assert "停止生成语音" in chat
+assert "SpeechActionButton(" in chat
+assert "停止生成语音" in read("lib/core/tts/speech_action_button.dart")
 assert "生成三语版本" not in chat and "生成三语版本" not in voice_settings
 assert "外语按需生成" in chat and "外语按需生成" in voice_settings
 assert "不使用真流式测试模式" in voice_settings

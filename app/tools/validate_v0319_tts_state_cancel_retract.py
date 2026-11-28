@@ -63,6 +63,8 @@ else:
     assert "ownerId: job.assistantMessageId" in controller
 
 page = read("lib/features/chat/chat_page.dart")
+assert "SpeechActionButton(" in page
+button = read("lib/core/tts/speech_action_button.dart")
 for token in [
     "Icons.volume_up_outlined",
     "TtsPlaybackPhase.synthesizing",
@@ -70,10 +72,10 @@ for token in [
     "'…'",
     "'■'",
 ]:
-    assert token in page, token
-assert "Icons.stop_circle_outlined" not in page
-assert "onPressed: onPressed" in page
-assert "停止生成语音" in page
+    assert token in button, token
+assert "Icons.stop_circle_outlined" not in button
+assert "onPressed: onPressed" in button
+assert "停止生成语音" in button
 
 server = read("lib/core/platform/background_chat_command_server.dart")
 assert "case 'ttsSnapshot':" in server
@@ -86,12 +88,14 @@ for token in [
     'TTS_POLL_MS = 160L',
     'R.drawable.ic_volume_up_outlined',
     '"synthesizing" ->',
-    'text = "…"',
-    'text = "■"',
+    'text = if (phase == "synthesizing") "…" else "■"',
+    'setOnClickListener { speakMessage(messageId) }',
 ]:
     assert token in overlay, token
 assert 'smallButton("停语音")' not in overlay
-assert '"synthesizing" -> {' in overlay and 'setOnClickListener { stopSpeech() }' in overlay
+speech_action = overlay[overlay.index("private fun speechAction("):overlay.index("private fun proactiveIntentLabel")]
+assert 'phase == "synthesizing" || phase == "playing"' in speech_action
+assert 'setOnClickListener { stopSpeech() }' in speech_action
 assert (ROOT / "android/app/src/main/res/drawable/ic_volume_up_outlined.xml").is_file()
 
 tests = read("test/tts_playback_queue_test.dart")
