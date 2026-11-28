@@ -1,3 +1,4 @@
+import '../../core/tts/speech_action_button.dart';
 import 'work_conversation.dart';
 import 'work_mode_view.dart';
 import 'work_model_settings.dart';
@@ -2447,22 +2448,17 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                       }
                     },
                   ),
-                  for (final travel in [false, true])
-                    _QuickPanelTile(
-                      icon: travel ? Icons.directions_walk : Icons.center_focus_strong,
-                      title: travel ? '旅行模式' : '观察模式',
-                      subtitle: travel ? '一起看，遇到有意思的她会开口。' : '把镜头对准想看的东西，再问她。',
-                      onTap: () async {
-                        Navigator.pop(dialogContext);
-                        controller.setLensOpen(true);
-                        try {
-                          await Navigator.of(pageContext).push(MaterialPageRoute(
-                            builder: (_) => LensPage(travel: travel)));
-                        } finally {
-                          controller.setLensOpen(false);
-                        }
-                      },
-                    ),
+                  _QuickPanelTile(
+                    icon: Icons.camera_alt_outlined,
+                    title: '镜头模式',
+                    subtitle: '和小鲸鱼一起看眼前的世界。',
+                    onTap: () async {
+                      Navigator.pop(dialogContext);
+                      await Navigator.of(pageContext).push(MaterialPageRoute<void>(
+                        builder: (_) => LensMenuPage(onSession: controller.setLensOpen),
+                      ));
+                    },
+                  ),
                   ListTile(contentPadding:EdgeInsets.zero,leading:const WhaleTail(size:24),
                     title:const Text('工作模式'),trailing:const Icon(Icons.chevron_right_rounded),
                     onTap:(){Navigator.pop(dialogContext); _workSettings();}),
@@ -3006,7 +3002,7 @@ class _MessageBubble extends StatelessWidget {
                 onPressed: onRegenerate,
                 icon: const Icon(Icons.refresh_rounded),
               ),
-            _SpeechActionButton(
+            SpeechActionButton(
               phase: ttsPhase,
               onPressed: onSpeechAction!,
             ),
@@ -3738,7 +3734,7 @@ class _StreamingBubble extends StatelessWidget {
                     TtsPlaybackPhase.idle)
                   Align(
                     alignment: Alignment.centerRight,
-                    child: _SpeechActionButton(
+                    child: SpeechActionButton(
                       phase: controller.activeGenerationTtsPhase,
                       onPressed: controller.stopSpeech,
                     ),
@@ -4007,45 +4003,6 @@ class _ForeignMessageProjection extends StatelessWidget {
           )),
         ],
       ),
-    );
-  }
-}
-
-class _SpeechActionButton extends StatelessWidget {
-  const _SpeechActionButton({
-    required this.phase,
-    required this.onPressed,
-  });
-
-  final TtsPlaybackPhase phase;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final synthesizing = phase == TtsPlaybackPhase.synthesizing;
-    final playing = phase == TtsPlaybackPhase.playing;
-    return IconButton(
-      visualDensity: VisualDensity.compact,
-      constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-      padding: EdgeInsets.zero,
-      iconSize: 18,
-      onPressed: onPressed,
-      icon: synthesizing
-          ? const Text(
-              '…',
-              style: TextStyle(fontSize: 20, height: 0.8),
-            )
-          : playing
-              ? const Text(
-                  '■',
-                  style: TextStyle(fontSize: 15, height: 1),
-                )
-              : const Icon(Icons.volume_up_outlined),
-      tooltip: synthesizing
-          ? '停止生成语音'
-          : playing
-              ? '停止播放'
-              : '朗读这条回复',
     );
   }
 }

@@ -22,10 +22,12 @@ public final class LensCamera implements CameraEngine.Sink {
     private volatile String status = "正在打开相机";
     private byte[] rgb, latest, previousSheet;
     private long lastFrame, sheetAt, batches, frames;
+    private int imageWidth, imageHeight;
+    public synchronized boolean ready() { return active && latest != null; }
     private boolean firstTravel = true;
     private boolean pendingChange;
 
-    public LensCamera(Activity activity, ImageView preview) {
+    public LensCamera(Activity activity, ImageView preview, LensZoom zoom) {
         this.activity = activity;
         this.preview = preview;
         Pipeline.Opts opts = new Pipeline.Opts();
@@ -33,7 +35,7 @@ public final class LensCamera implements CameraEngine.Sink {
         opts.height = HEIGHT;
         opts.timeNormalizeFrames = true;
         stream.open(opts, 12, 1);
-        camera = new CameraEngine(activity, this);
+        camera = new CameraEngine(activity, this, zoom);
         camera.start();
     }
 
@@ -64,6 +66,7 @@ public final class LensCamera implements CameraEngine.Sink {
         rgb = null;
         if (!active || score == null || jpeg == null || now - opened < CallCapture.WARMUP_MS) return;
         frames++;
+        imageWidth = w; imageHeight = h;
         latest = jpeg;
         lastFrame = now;
         stream.push(System.currentTimeMillis(), score, jpeg);
@@ -88,12 +91,14 @@ public final class LensCamera implements CameraEngine.Sink {
     @Override public void onEngineState(String message) { status = message; }
 
     /** Called on a worker, including user-triggered JPEG composition. */
-    public synchronized Map<String,Object> take(boolean user, boolean statsOnly) {
+    public synchronized Map<String,Object> take(boolean user, boolean statsOnly, boolean glance) {
         Map<String,Object> reply = new HashMap<>();
         reply.put("status", status);
+        reply.put("width", imageWidth); reply.put("height", imageHeight);
         reply.put("frames", frames);
         reply.put("batches", batches);
         if (statsOnly || !active || latest == null || SystemClock.elapsedRealtime() - lastFrame > 2200) return reply;
+        if (glance) { reply.put("frame", latest); return reply; }
         if (!user && !firstTravel && !pendingChange) return reply;
         byte[] context = SystemClock.elapsedRealtime() - sheetAt <= 60000 ? previousSheet : null;
         if (user) {

@@ -3907,34 +3907,32 @@ class OverlayBubbleService : Service() {
             messageId: String,
             phase: String,
             streaming: Boolean,
-        ): TextView = TextView(this@OverlayBubbleService).apply {
-            gravity = Gravity.CENTER
-            textSize = if (phase == "synthesizing") 20f else 15f
-            setTextColor(Color.rgb(212, 187, 252))
-            setPadding(dp(9), dp(4), dp(9), dp(2))
-            minWidth = dp(34)
-            minHeight = dp(30)
-            when (phase) {
-                "synthesizing" -> {
-                    text = "…"
-                    setOnClickListener { stopSpeech() }
+        ): FrameLayout = FrameLayout(this@OverlayBubbleService).apply {
+            minimumWidth = dp(34)
+            minimumHeight = dp(30)
+            contentDescription = when (phase) {
+                "synthesizing" -> "停止生成语音"
+                "playing" -> "停止播放"
+                else -> "朗读这条回复"
+            }
+            val active = phase == "synthesizing" || phase == "playing"
+            if (active) {
+                val glyph = TextView(context).apply {
+                    text = if (phase == "synthesizing") "…" else "■"
+                    textSize = if (phase == "synthesizing") 20f else 15f
+                    gravity = Gravity.CENTER
+                    includeFontPadding = false
+                    setTextColor(Color.rgb(212, 187, 252))
                 }
-                "playing" -> {
-                    text = "■"
-                    setOnClickListener { stopSpeech() }
+                addView(glyph, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+                setOnClickListener { stopSpeech() }
+            } else {
+                val speaker = android.widget.ImageView(context).apply {
+                    setImageResource(R.drawable.ic_volume_up_outlined)
+                    setColorFilter(Color.rgb(212, 187, 252))
                 }
-                else -> {
-                    text = ""
-                    setCompoundDrawablesWithIntrinsicBounds(
-                        R.drawable.ic_volume_up_outlined,
-                        0,
-                        0,
-                        0,
-                    )
-                    if (!streaming) {
-                        setOnClickListener { speakMessage(messageId) }
-                    }
-                }
+                addView(speaker, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+                if (!streaming) setOnClickListener { speakMessage(messageId) }
             }
         }
     }

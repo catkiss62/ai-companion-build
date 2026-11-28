@@ -83,7 +83,9 @@ final class CameraEngine {
     /** 降噪 / 锐化能不能用 FAST 档（`false` = 这台机器不支持，不下发）。 */
     private boolean nrFast;
     private boolean edgeFast;
-    private String res = "low";
+    private String res = "medium";
+    private final LensZoom zoom;
+    private long confirmedAt;
     /** [0]=后摄 [1]=前摄；-1 = 自动（按 sensorOrientation 算） */
     private final int[] rotHint = { -1, -1 };
     private boolean torch;
@@ -111,7 +113,8 @@ final class CameraEngine {
     private final BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
     private final ByteArrayOutputStream encodeBuf = new ByteArrayOutputStream(96 * 1024);
 
-    CameraEngine(Context ctx, Sink sink) {
+    CameraEngine(Context ctx, Sink sink, LensZoom zoom) {
+        this.zoom = zoom;
         this.app = ctx.getApplicationContext();
         this.sink = sink;
         /**
@@ -230,7 +233,8 @@ final class CameraEngine {
         close();
         try {
             if (mgr == null) mgr = (CameraManager) app.getSystemService(Context.CAMERA_SERVICE);
-            camId = pickCameraId(front);
+            camId = zoom.id;
+            confirmedAt = zoom.needsConfirmation() ? Long.MAX_VALUE : 0;
             CameraCharacteristics cc = mgr.getCameraCharacteristics(camId);
             Integer so = cc.get(CameraCharacteristics.SENSOR_ORIENTATION);
             sensorOrientation = so == null ? 90 : so.intValue();
@@ -411,7 +415,15 @@ final class CameraEngine {
             } else {
                 b.set(CaptureRequest.FLASH_MODE, Integer.valueOf(CaptureRequest.FLASH_MODE_OFF));
             }
-            session.setRepeatingRequest(b.build(), null, h);
+            zoom.apply(b);
+            session.setRepeatingRequest(b.build(), zoom.needsConfirmation() ? new CameraCaptureSession.CaptureCallback() {
+                @Override public void onCaptureCompleted(CameraCaptureSession source, CaptureRequest request,
+                        android.hardware.camera2.TotalCaptureResult result) {
+                    if (session != source || confirmedAt != Long.MAX_VALUE || !zoom.confirmed(result)) return;
+                    Long timestamp = result.get(android.hardware.camera2.CaptureResult.SENSOR_TIMESTAMP);
+                    if (timestamp != null) confirmedAt = timestamp;
+                }
+            } : null, h);
         } catch (Throwable e) {
             fail("下发采集请求失败：" + e);
         }
@@ -502,7 +514,7 @@ final class CameraEngine {
             try {
                 img = r.acquireLatestImage();
                 if (img == null) return;
-                if (!wantRun || !sampler.offer(android.os.SystemClock.elapsedRealtime())) { img.close(); return; }
+                if (!wantRun || r != reader || img.getTimestamp() < confirmedAt || !sampler.offer(android.os.SystemClock.elapsedRealtime())) { img.close(); return; }
                 byte[] raw;
                 int iw, ih;
                 try {

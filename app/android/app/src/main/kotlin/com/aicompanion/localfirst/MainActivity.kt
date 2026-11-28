@@ -248,7 +248,6 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        lensHost?.voiceResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_NATIVE_FATE_WHEEL) {
             pendingFateWheelResult?.success(
                 if (resultCode == RESULT_OK) data?.getStringExtra(NativeFateWheelActivity.EXTRA_RESULT)

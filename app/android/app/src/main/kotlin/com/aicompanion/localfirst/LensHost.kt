@@ -11,6 +11,10 @@ import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
 import android.speech.RecognizerIntent
 import android.widget.ImageView
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import com.dsh.eye.LensZoom
 import com.dsh.eye.LensCamera
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -29,8 +33,10 @@ class LensHost(private val activity: Activity, engine: FlutterEngine) {
     private var voice: MethodChannel.Result? = null
     private var resumed = false
     private var recognizer: SpeechRecognizer? = null
-    private var awaitingMic = false
-    private var startMicOnResume = false
+    private var micPermission: MethodChannel.Result? = null
+    private var zooms = sortedMapOf<Double,LensZoom>()
+    private var selected = 1.0
+    private val handler = Handler(Looper.getMainLooper())
 
     init {
         engine.platformViewsController.registry.registerViewFactory("ai_companion/lens_preview",
@@ -66,43 +72,83 @@ class LensHost(private val activity: Activity, engine: FlutterEngine) {
                 "start" -> {
                     if (!hasCamera() || !resumed) result.success(false)
                     else {
-                        if (camera == null) camera = LensCamera(activity, preview!!)
-                        result.success(true)
+                        try {
+                            if (zooms.isEmpty()) zooms = LensZoom.discover(activity)
+                            val target = zooms[selected] ?: error("没有可用的后置摄像头")
+                            if (camera == null) camera = LensCamera(activity, preview!!, target)
+                            result.success(true)
+                        } catch (e: Exception) { result.error("camera", "无法打开后置摄像头", null) }
                     }
                 }
+                "zoomInfo" -> result.success(mapOf("levels" to zooms.keys.toList(), "selected" to selected))
+                "zoom" -> switchZoom(call.argument<Double>("level"), result)
                 "pause" -> { stopCamera(); if (recognizer != null) finishVoice(); result.success(null) }
                 "take" -> {
                     val source = camera
                     val user = call.argument<Boolean>("user") == true
+                    val glance = call.argument<Boolean>("glance") == true
                     val statsOnly = call.argument<Boolean>("stats") == true
                     if (source == null) result.success(null)
                     else worker.execute {
                         try {
-                            val data = source.take(user, statsOnly)
+                            val data = source.take(user, statsOnly, glance)
                             activity.runOnUiThread { result.success(if (source === camera) data else null) }
                         } catch (e: Exception) {
                             activity.runOnUiThread { result.error("frame", "暂时取不到画面", null) }
                         }
                     }
                 }
-                "voice" -> {
-                    if (voice != null) result.error("busy", "正在语音输入", null)
+                "micPermission" -> {
+                    if (!SpeechRecognizer.isRecognitionAvailable(activity))
+                        result.error("voice", "系统语音识别不可用，可以使用输入法语音", null)
+                    else if (hasMic()) result.success(true)
+                    else if (micPermission != null) result.error("busy", "正在等待麦克风权限", null)
                     else {
-                        voice = result
-                        if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
-                            try { activity.startActivityForResult(voiceIntent(), VOICE_REQUEST) }
-                            catch (e: Exception) { voiceError("系统语音输入不可用，可以打字或使用输入法语音") }
-                        } else if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                            awaitingMic = true
-                            activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC_REQUEST)
-                        } else listen()
+                        micPermission = result
+                        activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC_REQUEST)
                     }
                 }
+                "startVoice" -> {
+                    if (!resumed || voice != null || !hasMic()) result.error("voice", "暂时无法开始录音", null)
+                    else { voice = result; listen() }
+                }
+                "endVoice" -> {
+                    try { recognizer?.stopListening() } catch (e: Exception) { voiceError("语音识别已中断") }
+                    result.success(null)
+                }
+                "cancelVoice" -> { finishVoice(); result.success(null) }
                 else -> result.notImplemented()
             }
         }
     }
 
+    private fun switchZoom(level: Double?, result: MethodChannel.Result) {
+        val target = zooms[level]
+        val image = preview
+        if (target == null || image == null || camera == null || !resumed) {
+            result.error("zoom", "当前倍率不可用", null)
+            return
+        }
+        stopCamera()
+        val attempt = LensCamera(activity, image, target)
+        camera = attempt
+        val deadline = SystemClock.elapsedRealtime() + 5500
+        handler.post(object : Runnable {
+            override fun run() {
+                if (camera !== attempt) { result.success(null); return }
+                if (attempt.ready()) {
+                    selected = target.level
+                    result.success(selected)
+                } else if (SystemClock.elapsedRealtime() >= deadline) {
+                    stopCamera()
+                    camera = LensCamera(activity, image, zooms.getValue(selected))
+                    result.error("zoom", "未收到新倍率画面，已切回原倍率", null)
+                } else handler.postDelayed(this, 80)
+            }
+        })
+    }
+
+    private fun hasMic() = activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     private fun hasCamera() = activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     private fun voiceIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -123,8 +169,7 @@ class LensHost(private val activity: Activity, engine: FlutterEngine) {
     }
     private fun listen() {
         if (voice == null) return
-        if (!resumed) { startMicOnResume = true; return }
-        startMicOnResume = false
+
         try {
             val listener = SpeechRecognizer.createSpeechRecognizer(activity)
             recognizer = listener
@@ -148,7 +193,7 @@ class LensHost(private val activity: Activity, engine: FlutterEngine) {
     }
     fun onResume() {
         resumed = true
-        if (startMicOnResume) listen()
+
     }
     fun onPause() {
         resumed = false
@@ -157,24 +202,14 @@ class LensHost(private val activity: Activity, engine: FlutterEngine) {
     }
     fun permissionResult(code: Int) {
         if (code == CAMERA_REQUEST) { permission?.success(hasCamera()); permission = null }
-        if (code == MIC_REQUEST && awaitingMic) {
-            awaitingMic = false
-            if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) listen()
-            else voiceError("使用语音输入需要麦克风权限，也可以打字")
-        }
-    }
-    fun voiceResult(code: Int, status: Int, intent: Intent?) {
-        if (code != VOICE_REQUEST) return
-        val words = if (status == Activity.RESULT_OK) intent?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() else null
-        voice?.success(words)
-        voice = null
+        if (code == MIC_REQUEST) { micPermission?.success(hasMic()); micPermission = null }
     }
     private fun stopCamera() { camera?.stop(); camera = null }
     private fun detach() {
         stopCamera()
         permission?.success(false); permission = null
-        awaitingMic = false
-        startMicOnResume = false
+        micPermission?.success(false); micPermission = null
+        zooms.clear(); selected = 1.0
         finishVoice()
         preview = null
         owner = -1
@@ -182,7 +217,6 @@ class LensHost(private val activity: Activity, engine: FlutterEngine) {
     fun dispose() { detach(); channel.setMethodCallHandler(null); worker.shutdown() }
     companion object {
         private const val CAMERA_REQUEST = 0x6510
-        private const val VOICE_REQUEST = 0x6511
         private const val MIC_REQUEST = 0x6512
     }
 }

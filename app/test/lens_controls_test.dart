@@ -1,0 +1,139 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import '../lib/features/lens/lens_page.dart';
+
+void main() {
+  for (final travel in [false, true]) {
+    testWidgets('camera lifecycle travel=$travel', (tester) async {
+      final binding = tester.binding;
+      final messenger = binding.defaultBinaryMessenger;
+      const calls = MethodChannel('ai_companion/lens');
+      final transcript = Completer<String>();
+      final zoomResult = Completer<double>();
+      final events = <MethodCall>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method == 'create') return 1;
+        if (call.method == 'resize') return {'width': 320.0, 'height': 240.0};
+        return null;
+      });
+      messenger.setMockMethodCallHandler(calls, (call) async {
+        events.add(call);
+        if (call.method == 'start' || call.method == 'permission') return true;
+        if (call.method == 'zoomInfo')
+          return {
+            'levels': [0.6, 1.0, 2.0],
+            'selected': 1.0,
+          };
+        if (call.method == 'zoom') return zoomResult.future;
+        if (call.method == 'micPermission') return true;
+        if (call.method == 'startVoice') return transcript.future;
+        if (call.method == 'take')
+          return {'frames': 5, 'batches': 0, 'status': '采集中'};
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(calls, null);
+        messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+      });
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(MaterialApp(home: LensPage(travel: travel)));
+      for (int i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      int count(String name) => events.where((e) => e.method == name).length;
+      expect(count('start'), 1);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 2200)),
+      );
+      await tester.pump(const Duration(seconds: 3));
+      expect(
+        events.any((e) => e.method == 'take' && e.arguments['stats'] != true),
+        travel,
+      );
+      await tester.tap(find.text('2'));
+      await tester.pump();
+      expect(find.text('1×'), findsOneWidget);
+      zoomResult.complete(2.0);
+      await tester.pumpAndSettle();
+      expect(find.text('2×'), findsOneWidget);
+      await tester.tap(find.byTooltip('语音输入'));
+      await tester.pumpAndSettle();
+      expect(count('startVoice'), 0);
+      final finger = await tester.startGesture(
+        tester.getCenter(find.text('按住说话')),
+      );
+      await tester.pump();
+      expect(count('startVoice'), 1);
+      await finger.up();
+      await tester.pump();
+      expect(count('endVoice'), 1);
+      transcript.complete('先别发送');
+      await tester.pumpAndSettle();
+      expect(find.text('先别发送'), findsOneWidget);
+      expect(
+        events.any((e) => e.method == 'take' && e.arguments['user'] == true),
+        isFalse,
+      );
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(find.text('按住说话'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('按住说话'), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('结束本场镜头？'), findsOneWidget);
+      await tester.tap(find.text('继续'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('暂停取景'));
+      await tester.pump();
+      expect(count('pause'), 1);
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]) {
+        binding.handleAppLifecycleStateChanged(state);
+        await tester.pump();
+      }
+      for (final state in [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        binding.handleAppLifecycleStateChanged(state);
+        await tester.pump();
+      }
+      expect(count('start'), 1);
+      await tester.tap(find.byTooltip('继续取景'));
+      await tester.pump();
+      expect(count('start'), 2);
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]) {
+        binding.handleAppLifecycleStateChanged(state);
+        await tester.pump();
+      }
+      for (final state in [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        binding.handleAppLifecycleStateChanged(state);
+        await tester.pump();
+      }
+      expect(count('start'), 3);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      final atExit = events.length;
+      await tester.pump(const Duration(seconds: 40));
+      expect(events.length, atExit);
+    });
+  }
+}

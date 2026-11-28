@@ -7,6 +7,81 @@ import '../../core/platform/android_bridge.dart';
 import '../../core/tts/tts_playback_queue.dart';
 import '../../core/tts/tts_service.dart';
 import 'lens_session.dart';
+import '../../core/tts/speech_action_button.dart';
+
+class LensMenuPage extends StatelessWidget {
+  const LensMenuPage({super.key, required this.onSession});
+  final ValueChanged<bool> onSession;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('镜头模式')),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                for (final travel in [false, true])
+                  SizedBox.square(
+                    dimension: 152,
+                    child: Material(
+                      color: travel
+                          ? theme.colorScheme.secondaryContainer
+                          : theme.colorScheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(24),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () async {
+                          onSession(true);
+                          try {
+                            await Navigator.push<void>(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => LensPage(travel: travel),
+                              ),
+                            );
+                          } finally {
+                            onSession(false);
+                          }
+                        },
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              travel
+                                  ? Icons.directions_walk_rounded
+                                  : Icons.center_focus_strong_rounded,
+                              size: 34,
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              travel ? '随行' : '观察',
+                              style: theme.textTheme.titleLarge,
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              travel ? '看到有意思的，我会开口' : '你问，我就答',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class LensPage extends StatefulWidget {
   const LensPage({super.key, required this.travel});
@@ -19,8 +94,26 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   static const channel = MethodChannel('ai_companion/lens');
   final session = LensSession();
   final input = TextEditingController();
-  final audio = TtsPlaybackQueue(service: TtsService());
-  final scroll = ScrollController();
+  final draft = TextEditingController();
+  final speechState = ValueNotifier<TtsQueueState>(TtsQueueState.idle);
+  late final audio = TtsPlaybackQueue(
+    service: TtsService(),
+    onStateChanged: (value) {
+      if (mounted && !disposing) speechState.value = value;
+    },
+  );
+  bool disposing = false,
+      exiting = false,
+      confirming = false,
+      voiceOpen = false,
+      micReady = false,
+      held = false,
+      switching = false;
+  int voiceVersion = 0, cardVersion = 0;
+  double zoom = 1, aspect = 0.75;
+  List<double> levels = [1];
+  LensTurn? subtitle;
+  Timer? subtitleTimer, voiceTimeout;
   final clock = Stopwatch()..start();
   int? view;
   int epoch = 0, frames = 0, batches = 0, calls = 0, elapsed = 0;
@@ -31,9 +124,9 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   Timer? timer;
   LensRequest? pending;
   String? status;
-  String? pendingVoice;
 
-  bool get active => mounted && foreground && !manual && granted && started;
+  bool get active =>
+      mounted && foreground && !manual && granted && started && !switching;
   Future<T?> native<T>(String method, [Map<String, Object> args = const {}]) =>
       channel.invokeMethod<T>(method, {'id': view, ...args});
 
@@ -69,18 +162,23 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     try {
       final ok = await native<bool>('start') == true;
       if (!mounted || token != epoch || !ok) return;
+      final info = await native<Map<Object?, Object?>>('zoomInfo');
+      if (!mounted || token != epoch) return;
       setState(() {
         started = true;
         status = null;
+        levels = (info?['levels'] as List? ?? [1])
+            .cast<num>()
+            .map((e) => e.toDouble())
+            .toList();
+        zoom = (info?['selected'] as num? ?? 1).toDouble();
       });
       nextTravel = clock.elapsed + const Duration(seconds: 2);
       timer?.cancel();
       timer = Timer.periodic(const Duration(seconds: 2), (_) {
-        if (pendingVoice != null) {
-          final words = pendingVoice!;
-          pendingVoice = null;
-          unawaited(ask(words));
-        } else if (widget.travel &&
+        if (switching || confirming) return;
+        if (!voiceOpen &&
+            widget.travel &&
             clock.elapsed >= nextTravel &&
             !listening &&
             !userBusy &&
@@ -104,6 +202,8 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       setState(() {
         frames = data['frames'] as int? ?? frames;
         batches = data['batches'] as int? ?? batches;
+        final w = data['width'] as int? ?? 0, h = data['height'] as int? ?? 0;
+        if (w > 0 && h > 0) aspect = w / h;
         final cameraState = data['status'] as String?;
         if (cameraState != null && !cameraState.startsWith('采集中')) {
           status = cameraState;
@@ -129,6 +229,8 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   }
 
   void pause() {
+    invalidateRecording();
+    switching = false;
     interrupt();
     timer?.cancel();
     started = false;
@@ -158,31 +260,131 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     await read(words);
   }
 
-  Future<void> voice() async {
-    if (!active || listening) return;
+  void invalidateRecording() {
+    voiceVersion++;
+    held = false;
+    listening = false;
+    voiceTimeout?.cancel();
+    if (view != null)
+      unawaited(native<void>('cancelVoice').catchError((Object _) {}));
+  }
+
+  void closeVoice() {
+    cardVersion++;
+    invalidateRecording();
+    setState(() {
+      voiceOpen = false;
+      draft.clear();
+    });
+  }
+
+  Future<void> openVoice() async {
+    if (voiceOpen) {
+      closeVoice();
+      return;
+    }
+    if (!active) return;
     interrupt();
-    setState(() => listening = true);
+    FocusManager.instance.primaryFocus?.unfocus();
+    final generation = ++cardVersion;
+    setState(() {
+      voiceOpen = true;
+      micReady = false;
+      status = null;
+    });
     try {
-      final words = await native<String>('voice');
-      if (!mounted || manual || words == null || words.trim().isEmpty) return;
-      // The system recognizer may return before this activity resumes.
-      if (active) {
-        unawaited(ask(words));
-      } else {
-        pendingVoice = words;
-      }
+      final ok = await native<bool>('micPermission') == true;
+      if (mounted && voiceOpen && generation == cardVersion)
+        setState(() {
+          micReady = ok;
+          if (!ok) status = '使用语音输入需要麦克风权限，也可以打字';
+        });
     } on PlatformException catch (e) {
-      if (mounted) setState(() => status = e.message);
-    } finally {
-      if (mounted) setState(() => listening = false);
+      if (mounted && generation == cardVersion)
+        setState(() => status = e.message);
     }
   }
 
-  Future<void> read(String question) async {
+  Future<void> record() async {
+    if (!voiceOpen || listening || held || !active || !micReady) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    final token = ++voiceVersion;
+    setState(() {
+      draft.clear();
+      listening = true;
+      held = true;
+      status = null;
+    });
+    try {
+      final words = await native<String>('startVoice');
+      if (mounted && token == voiceVersion && words != null) draft.text = words;
+    } on PlatformException catch (e) {
+      if (mounted && token == voiceVersion) setState(() => status = e.message);
+    } finally {
+      if (mounted && token == voiceVersion) {
+        voiceTimeout?.cancel();
+        setState(() => listening = false);
+      }
+    }
+  }
+
+  void release() {
+    if (!held) return;
+    setState(() => held = false);
+    if (!listening) return;
+    unawaited(native<void>('endVoice').catchError((Object _) {}));
+    voiceTimeout = Timer(const Duration(seconds: 8), () {
+      invalidateRecording();
+      if (mounted) setState(() => status = '未收到识别文字，可以再说一次');
+    });
+  }
+
+  Future<void> changeZoom(double level) async {
+    if (!active || level == zoom) return;
+    interrupt();
+    final token = epoch;
+    setState(() {
+      switching = true;
+      status = null;
+      subtitle = null;
+    });
+    try {
+      final actual = await native<double>('zoom', {'level': level});
+      if (mounted && token == epoch && actual != null)
+        setState(() => zoom = actual);
+    } on PlatformException catch (e) {
+      if (mounted && token == epoch) setState(() => status = e.message);
+    } finally {
+      if (mounted && token == epoch) setState(() => switching = false);
+    }
+  }
+
+  String owner(LensTurn turn) =>
+      'lens-$view-${session.conversation.indexOf(turn)}';
+  Future<void> speak(LensTurn turn, {bool toggle = true}) async {
+    if (!active) return;
+    final id = owner(turn);
+    if (toggle && audio.state.ownerId == id && audio.state.running) {
+      await audio.stop();
+      return;
+    }
+    final token = epoch;
+    final intent = audio.createIntent(
+      ownerId: id,
+      canContinue: () async => active && token == epoch,
+    );
+    try {
+      await audio.playText(turn.reply, intent: intent, ownerId: id);
+    } catch (_) {
+      if (mounted && token == epoch) setState(() => status = '语音播放暂时不可用');
+    }
+  }
+
+  Future<void> read(String question, {bool glance = false}) async {
     if (!active || reading) return;
     final token = epoch;
     bool current() => mounted && active && token == epoch;
-    final user = question.isNotEmpty;
+    final user = question.isNotEmpty || glance;
     setState(() {
       reading = true;
       userBusy = user;
@@ -192,7 +394,10 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     try {
       Map<Object?, Object?>? data;
       for (int i = 0; i < (user ? 9 : 1); i++) {
-        data = await native<Map<Object?, Object?>>('take', {'user': user});
+        data = await native<Map<Object?, Object?>>('take', {
+          'user': user,
+          'glance': glance,
+        });
         if (!current()) return;
         if (data?['frame'] != null || !user) break;
         await Future<void>.delayed(const Duration(milliseconds: 350));
@@ -203,7 +408,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       final frame = data?['frame'] as Uint8List?;
       if (frame == null) {
         if (user) {
-          input.text = question;
+          if (question.isNotEmpty && input.text.isEmpty) input.text = question;
           status = '暂时没有清晰的新画面，等取景恢复后再发一次';
         } else if (frames == 0 ||
             !(data?['status']?.toString().startsWith('采集中') ?? true)) {
@@ -219,29 +424,27 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
         question,
         frame,
         data?['sheet'] as Uint8List?,
+        glance: glance,
       );
       if (!current()) return;
       elapsed = (clock.elapsed - began).inMilliseconds;
       session.remember(turn);
+      if (turn.reply.isNotEmpty) historyVersion.value++;
       status = null;
       nextTravel =
           clock.elapsed + Duration(seconds: turn.reply.isEmpty ? 12 : 30);
       if (turn.reply.isNotEmpty) {
-        setState(() {});
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (scroll.hasClients) scroll.jumpTo(scroll.position.maxScrollExtent);
-        });
+        subtitleTimer?.cancel();
+        setState(() => subtitle = turn);
+        subtitleTimer = Timer(
+          Duration(seconds: (5 + turn.reply.length ~/ 5).clamp(7, 22)),
+          () {
+            if (mounted) setState(() => subtitle = null);
+          },
+        );
         if (await AppDatabase.instance.getSetting('tts_enabled') == '1' &&
             current()) {
-          final intent = audio.createIntent(
-            ownerId: 'lens-$view',
-            canContinue: () async => current(),
-          );
-          await audio.playText(
-            turn.reply,
-            intent: intent,
-            ownerId: 'lens-$view',
-          );
+          await speak(turn, toggle: false);
           await audio.waitUntilIdle();
         }
       }
@@ -264,141 +467,500 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    disposing = true;
+    subtitleTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     pause();
     unawaited(AndroidBridge.instance.setImmersiveChatPageVisible(false));
     input.dispose();
-    scroll.dispose();
+    draftFocus.dispose();
+    historyVersion.dispose();
+    draft.dispose();
+    speechState.dispose();
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final turns = session.turns.where((t) => t.reply.isNotEmpty).toList();
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.travel ? '旅行模式' : '观察模式'),
+  Future<void> leave() async {
+    if (confirming || exiting) return;
+    if (voiceOpen) {
+      closeVoice();
+      return;
+    }
+    confirming = true;
+    final end = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('结束本场镜头？'),
+        content: const Text('结束后，本场对话会清空。'),
         actions: [
-          if (granted)
-            IconButton(
-              tooltip: manual ? '继续取景' : '暂停取景',
-              icon: Icon(manual ? Icons.play_arrow : Icons.pause),
-              onPressed: () {
-                setState(() => manual = !manual);
-                if (manual) {
-                  pendingVoice = null;
-                  pause();
-                } else {
-                  unawaited(start());
-                }
-              },
-            ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('继续'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('结束'),
+          ),
         ],
       ),
-      body: SafeArea(
+    );
+    confirming = false;
+    if (mounted && end == true) {
+      pause();
+      setState(() => exiting = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Navigator.pop(context);
+      });
+    }
+  }
+
+  Widget playback(LensTurn turn) => ValueListenableBuilder<TtsQueueState>(
+    valueListenable: speechState,
+    builder: (_, state, __) => SpeechActionButton(
+      phase: state.ownerId == owner(turn) ? state.phase : TtsPlaybackPhase.idle,
+      onPressed: () => speak(turn),
+    ),
+  );
+  final historyVersion = ValueNotifier<int>(0);
+  void history() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) => FractionallySizedBox(
+        heightFactor: .7,
         child: Column(
           children: [
+            ListTile(
+              title: const Text('本场对话'),
+              trailing: IconButton(
+                tooltip: '关闭',
+                icon: const Icon(Icons.close),
+                onPressed: () => Navigator.pop(context),
+              ),
+            ),
             Expanded(
-              flex: 3,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  AndroidView(
-                    viewType: 'ai_companion/lens_preview',
-                    onPlatformViewCreated: (id) {
-                      view = id;
-                      unawaited(permission());
-                    },
-                  ),
-                  if (!active)
-                    ColoredBox(
-                      color: Colors.black87,
-                      child: Center(
-                        child: !granted && status != null
-                            ? TextButton(
-                                onPressed: permission,
-                                child: Text(status!),
-                              )
-                            : Text(
-                                manual ? '取景已暂停' : '等待相机',
-                                style: const TextStyle(color: Colors.white),
+              child: ValueListenableBuilder<int>(
+                valueListenable: historyVersion,
+                builder: (_, __, ___) {
+                  final turns = session.conversation.reversed.toList();
+                  if (turns.isEmpty)
+                    return const Center(child: Text('本场还没有对话'));
+                  return ListView.builder(
+                    reverse: true,
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                    itemCount: turns.length,
+                    itemBuilder: (_, i) {
+                      final t = turns[i];
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (t.question.isNotEmpty)
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 8,
+                                ),
+                                child: Text(t.question),
                               ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  status ??
-                      (listening
-                          ? '正在听你说…'
-                          : userBusy
-                          ? '小鲸鱼正在看…'
-                          : widget.travel
-                          ? '一起看 · 可以随时插话'
-                          : '你问时，小鲸鱼会回应'),
-                ),
-              ),
-            ),
-            Expanded(
-              flex: 2,
-              child: ListView(
-                controller: scroll,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                children: [
-                  for (final t in turns) ...[
-                    if (t.question.isNotEmpty)
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: Text(t.question),
-                      ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Text(t.reply),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            Text(
-              '本段 $frames 帧 · 拼图 $batches 张 · 本场请求 $calls 次${elapsed > 0 ? " · 上次 ${elapsed}ms" : ""}',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            Padding(
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                children: [
-                  IconButton(
-                    tooltip: '语音输入',
-                    onPressed: active && !listening ? voice : null,
-                    icon: const Icon(Icons.mic_outlined),
-                  ),
-                  Expanded(
-                    child: TextField(
-                      controller: input,
-                      enabled: active,
-                      maxLength: 800,
-                      decoration: const InputDecoration(
-                        hintText: '和她说句话',
-                        counterText: '',
-                      ),
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: ask,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '发送',
-                    onPressed: active ? () => ask(input.text) : null,
-                    icon: const Icon(Icons.send_rounded),
-                  ),
-                ],
+                            ),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(child: Text(t.reply)),
+                              playback(t),
+                            ],
+                          ),
+                          const Divider(height: 22),
+                        ],
+                      );
+                    },
+                  );
+                },
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget zoomBar() {
+    if (levels.length < 2) return const SizedBox.shrink();
+    final selected = levels.indexOf(zoom);
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: Colors.black45,
+        borderRadius: BorderRadius.circular(32),
+      ),
+      child: SizedBox(
+        width: levels.length * 46,
+        height: 40,
+        child: Stack(
+          children: [
+            AnimatedPositioned(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              left: (selected < 0 ? 0 : selected) * 46.0 + 3,
+              top: 0,
+              child: const DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  shape: BoxShape.circle,
+                ),
+                child: SizedBox.square(dimension: 40),
+              ),
+            ),
+            Row(
+              children: [
+                for (final value in levels)
+                  Semantics(
+                    button: true,
+                    selected: value == zoom,
+                    label: '倍率 $value 倍',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(24),
+                      onTap: active && !voiceOpen
+                          ? () => changeZoom(value)
+                          : null,
+                      child: SizedBox(
+                        width: 46,
+                        height: 40,
+                        child: Center(
+                          child: Text(
+                            '${value == value.roundToDouble() ? value.toInt() : value}${zoom == value ? '×' : ''}',
+                            style: TextStyle(
+                              color: zoom == value
+                                  ? const Color(0xffffdc79)
+                                  : Colors.white,
+                              fontWeight: zoom == value
+                                  ? FontWeight.bold
+                                  : FontWeight.normal,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget voiceCard() => Material(
+    color: Theme.of(context).colorScheme.surfaceContainerHigh,
+    borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 12, 10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              const Expanded(child: Text('语音输入')),
+              IconButton(
+                tooltip: '收起语音',
+                onPressed: closeVoice,
+                icon: const Icon(Icons.keyboard_arrow_down),
+              ),
+            ],
+          ),
+          Listener(
+            onPointerDown: (_) => record(),
+            onPointerUp: (_) => release(),
+            onPointerCancel: (_) {
+              invalidateRecording();
+              setState(() {});
+            },
+            child: Semantics(
+              label: '按住说话，松开转文字',
+              button: true,
+              child: Container(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: held
+                      ? Theme.of(context).colorScheme.primaryContainer
+                      : Theme.of(context).colorScheme.surface,
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                child: Text(
+                  held
+                      ? '松开转文字'
+                      : listening
+                      ? '正在转文字…'
+                      : '按住说话',
+                ),
+              ),
+            ),
+          ),
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: draft,
+            builder: (_, value, __) {
+              if (value.text.isEmpty && !(draftFocus.hasFocus))
+                return const SizedBox.shrink();
+              return Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: draft,
+                      focusNode: draftFocus,
+                      maxLines: 2,
+                      minLines: 1,
+                      decoration: const InputDecoration(hintText: '确认文字'),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      invalidateRecording();
+                      draftFocus.unfocus();
+                      setState(draft.clear);
+                    },
+                    child: const Text('取消'),
+                  ),
+                  FilledButton(
+                    onPressed:
+                        active &&
+                            !held &&
+                            !listening &&
+                            value.text.trim().isNotEmpty
+                        ? () {
+                            final words = draft.text;
+                            closeVoice();
+                            unawaited(ask(words));
+                          }
+                        : null,
+                    child: const Text('发送'),
+                  ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    ),
+  );
+  final draftFocus = FocusNode();
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: exiting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(leave());
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          leading: BackButton(onPressed: leave),
+          title: Text(widget.travel ? '随行' : '观察'),
+          actions: [
+            IconButton(
+              tooltip: '本场对话',
+              onPressed: history,
+              icon: const Icon(Icons.chat_bubble_outline_rounded),
+            ),
+            IconButton(
+              tooltip: manual ? '继续取景' : '暂停取景',
+              onPressed: granted
+                  ? () {
+                      setState(() => manual = !manual);
+                      if (manual) {
+                        pause();
+                      } else {
+                        unawaited(start());
+                      }
+                    }
+                  : null,
+              icon: Icon(
+                manual ? Icons.play_arrow_rounded : Icons.pause_rounded,
+              ),
+            ),
+            PopupMenuButton<String>(
+              tooltip: '更多',
+              onSelected: (_) {
+                showDialog<void>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('取景统计'),
+                    content: Text(
+                      '本段 $frames 帧 · 拼图 $batches 张\n本场请求 $calls 次 · 上次 ${elapsed}ms',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: const Text('关闭'),
+                      ),
+                    ],
+                  ),
+                );
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'stats', child: Text('取景统计')),
+              ],
+            ),
+          ],
+        ),
+        body: SafeArea(
+          child: Column(
+            children: [
+              Expanded(
+                child: ColoredBox(
+                  color: Colors.black,
+                  child: Center(
+                    child: AspectRatio(
+                      aspectRatio: aspect,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          AndroidView(
+                            viewType: 'ai_companion/lens_preview',
+                            onPlatformViewCreated: (id) {
+                              view = id;
+                              unawaited(permission());
+                            },
+                          ),
+                          if (!active && !switching)
+                            ColoredBox(
+                              color: Colors.black87,
+                              child: Center(
+                                child: !granted && status != null
+                                    ? TextButton(
+                                        onPressed: permission,
+                                        child: Text(status!),
+                                      )
+                                    : Text(
+                                        manual ? '取景已暂停' : '等待相机',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                              ),
+                            ),
+                          if (subtitle != null && active)
+                            Positioned(
+                              left: 12,
+                              right: 12,
+                              bottom: 70,
+                              child: Align(
+                                alignment: Alignment.bottomLeft,
+                                child: Material(
+                                  color: const Color(0xb8201e25),
+                                  borderRadius: BorderRadius.circular(16),
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      12,
+                                      4,
+                                      4,
+                                      4,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            subtitle!.reply,
+                                            maxLines: 3,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ),
+                                        IconButtonTheme(
+                                          data: IconButtonThemeData(
+                                            style: IconButton.styleFrom(
+                                              foregroundColor: Colors.white,
+                                            ),
+                                          ),
+                                          child: playback(subtitle!),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (started)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 12,
+                              child: Center(child: zoomBar()),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (status != null || userBusy || switching)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 4,
+                    horizontal: 12,
+                  ),
+                  child: Text(
+                    status ?? (switching ? '正在切换倍率…' : '小鲸鱼正在看…'),
+                    maxLines: 2,
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                child: Row(
+                  children: [
+                    IconButton(
+                      tooltip: '语音输入',
+                      onPressed: active || voiceOpen ? openVoice : null,
+                      icon: Icon(
+                        voiceOpen
+                            ? Icons.keyboard_voice
+                            : Icons.mic_none_rounded,
+                      ),
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: input,
+                        enabled: active,
+                        maxLength: 800,
+                        decoration: const InputDecoration(
+                          hintText: '和她说句话',
+                          counterText: '',
+                          isDense: true,
+                        ),
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: ask,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '发送',
+                      onPressed: active ? () => ask(input.text) : null,
+                      icon: const Icon(Icons.send_rounded),
+                    ),
+                    TextButton.icon(
+                      onPressed: active && !voiceOpen
+                          ? () {
+                              interrupt();
+                              unawaited(read('', glance: true));
+                            }
+                          : null,
+                      icon: const Icon(Icons.visibility_outlined, size: 18),
+                      label: const Text('看一眼'),
+                    ),
+                  ],
+                ),
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 180),
+                alignment: Alignment.bottomCenter,
+                child: voiceOpen ? voiceCard() : const SizedBox.shrink(),
+              ),
+            ],
+          ),
         ),
       ),
     );

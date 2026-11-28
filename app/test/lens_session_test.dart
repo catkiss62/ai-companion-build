@@ -29,6 +29,25 @@ void main() {
     expect(LensSession().turns, isEmpty);
   });
 
+  test('看一眼只用本帧，不注入旧片段，也不写入虚构的用户发言', () {
+    final session = LensSession()
+      ..remember(const LensTurn('是哪里', '旧花园', '像是公园'));
+    for (var i = 0; i < 16; i++) {
+      session.remember(LensTurn('', '刚才第 $i 帧', ''));
+    }
+    final prompt = jsonDecode(session.prompt('', glance: true)) as Map;
+    expect(prompt.keys, ['这轮']);
+    expect(
+      () => LensSession.parse('{"summary":"路边","reply":""}', '', glance: true),
+      throwsFormatException,
+    );
+    session.remember(
+      LensSession.parse('{"summary":"路边","reply":"前面有路牌。"}', '', glance: true),
+    );
+    expect(session.conversation.map((t) => t.question), ['是哪里', '']);
+    expect(session.conversation.length, 2);
+  });
+
   for (final status in [200, 503]) {
     test('相机图文只发第一通道，状态 $status', () async {
       final db = await AppDatabase.createForTesting(databaseFactoryFfi);
@@ -82,6 +101,23 @@ void main() {
         (e) => e['type'] == 'image_url',
       );
       expect(images.last['image_url']['url'], endsWith('Ag=='));
+      if (status == 200) {
+        await request.run(
+          LensSession(),
+          '',
+          Uint8List.fromList([9]),
+          Uint8List.fromList([8]),
+          glance: true,
+        );
+        final glance =
+            jsonDecode(requests.last.body)['messages'][1]['content'] as List;
+        expect(
+          glance
+              .where((e) => e['type'] == 'image_url')
+              .single['image_url']['url'],
+          endsWith('CQ=='),
+        );
+      }
       expect((await db.recentMessages(limit: 10)).length, before.length);
     });
   }

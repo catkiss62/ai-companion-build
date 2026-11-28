@@ -22,21 +22,30 @@ class LensTurn {
 
 class LensSession {
   final List<LensTurn> _history = [];
+  final List<LensTurn> conversation = [];
   Iterable<LensTurn> get turns => _history;
   void remember(LensTurn turn) {
     _history.add(turn);
+    if (turn.reply.isNotEmpty || turn.question.isNotEmpty)
+      conversation.add(turn);
     if (_history.length > 12) _history.removeAt(0);
   }
 
-  String prompt(String question) => jsonEncode({
-    '本场先前片段（按时间）': _history.map((t) => t.history).toList(),
+  String prompt(String question, {bool glance = false}) => jsonEncode({
+    if (!glance) '本场先前片段（按时间）': _history.map((t) => t.history).toList(),
     if (question.isNotEmpty) '用户现在说': question,
-    '这轮': question.isEmpty
+    '这轮': glance
+        ? '用户点了看一眼。只看当前这张图，用一两句说说此刻看到的具体内容；画面不清楚也请直说。reply 必须有内容。'
+        : question.isEmpty
         ? '旅行旁听。仅在有新鲜、具体、值得分享之处时说一句。可以一直安静；用户沉默很正常。'
         : '用户主动和你说话了，结合提问和实际画面自然回应。追问刚才时可以引用本场片段。',
   });
 
-  static LensTurn parse(String content, String question) {
+  static LensTurn parse(
+    String content,
+    String question, {
+    bool glance = false,
+  }) {
     final data = jsonDecode(
       content
           .trim()
@@ -50,7 +59,7 @@ class LensSession {
     }
     final summary = (data['summary'] as String).trim();
     final reply = (data['reply'] as String).trim();
-    if (summary.isEmpty || (question.isNotEmpty && reply.isEmpty)) {
+    if (summary.isEmpty || ((glance || question.isNotEmpty) && reply.isEmpty)) {
       throw const FormatException('镜头回复缺少内容');
     }
     return LensTurn(question, summary, reply);
@@ -79,8 +88,9 @@ class LensRequest {
     LensSession session,
     String question,
     Uint8List frame,
-    Uint8List? sheet,
-  ) async {
+    Uint8List? sheet, {
+    bool glance = false,
+  }) async {
     final base =
         (await db.activePersonalityTrial())?.baseKey ??
         (await db.longTermPersonality()).baseKey;
@@ -105,8 +115,11 @@ class LensRequest {
           {
             'role': 'user',
             'content': [
-              {'type': 'text', 'text': session.prompt(question)},
-              if (sheet != null) ...[
+              {
+                'type': 'text',
+                'text': session.prompt(question, glance: glance),
+              },
+              if (!glance && sheet != null) ...[
                 {'type': 'text', 'text': '近期取景拼图，供判断变化和回看。'},
                 image(sheet),
               ],
@@ -124,7 +137,7 @@ class LensRequest {
               utf8.decode(response.bodyBytes),
             )['choices'][0]['message']['content']
             as String;
-    return LensSession.parse(message, question);
+    return LensSession.parse(message, question, glance: glance);
   }
 
   void close() => client.close();
