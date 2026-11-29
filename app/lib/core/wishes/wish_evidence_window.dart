@@ -70,17 +70,34 @@ class WishEvidenceWindow {
                OR instr(content,'代替') OR instr(content,'不过') OR instr(content,'但是'))
         ORDER BY relevance DESC, created_at DESC, id LIMIT 3
       ''', [...terms, w.createdAt.millisecondsSinceEpoch, end.millisecondsSinceEpoch]);
-      for (final proposal in proposals) {
-        ids.add(proposal['id'] as String);
-        negotiationIds?.add(proposal['id'] as String);
-        final next = await txn.rawQuery('''
-          SELECT id,role FROM messages WHERE created_at > ? AND created_at <= ?
-          AND role IN ('user','assistant') ORDER BY created_at,source_ingest_seq,id LIMIT 5
-        ''', [proposal['created_at'], end.millisecondsSinceEpoch]);
-        for (final row in next) {
-          ids.add(row['id'] as String);
-          negotiationIds?.add(row['id'] as String);
-          if (row['role'] == 'assistant') break;
+      final answers = await txn.rawQuery('''
+        SELECT id, created_at, source_ingest_seq FROM messages
+        WHERE role='assistant' AND created_at > ? AND created_at <= ?
+          AND (instr(content,'也行') OR instr(content,'算过关') OR instr(content,'给你算')
+            OR instr(content,'一言为定') OR instr(content,'就这么') OR instr(content,'交卷')
+            OR instr(content,'改成') OR instr(content,'不算') OR instr(content,'还是按原'))
+        ORDER BY (${score('content')}) DESC, created_at DESC, id LIMIT 4
+      ''', [w.createdAt.millisecondsSinceEpoch,end.millisecondsSinceEpoch,...terms]);
+      final seeds = <String>{...ids, for (final row in [...proposals,...answers,...textRows]) row['id'] as String};
+      for (final id in seeds) {
+        final rows = await txn.query('messages',columns:['role','created_at','source_ingest_seq'],
+            where:'id = ? AND created_at > ? AND created_at <= ?',whereArgs:[id,w.createdAt.millisecondsSinceEpoch,end.millisecondsSinceEpoch],limit:1);
+        if (rows.isEmpty) continue;
+        final row = rows.single;
+        final forward = row['role'] == 'user';
+        final sign = forward ? '>' : '<';
+        final order = forward ? 'ASC' : 'DESC';
+        final adjacent = await txn.rawQuery(
+          "SELECT id,role FROM messages WHERE role IN ('user','assistant') AND created_at > ? AND created_at <= ? "
+          'AND (created_at,source_ingest_seq,id) $sign (?,?,?) ORDER BY created_at $order,source_ingest_seq $order,id $order LIMIT 5',
+          [w.createdAt.millisecondsSinceEpoch,end.millisecondsSinceEpoch,row['created_at'],row['source_ingest_seq'],id]);
+        ids.add(id);
+        negotiationIds?.add(id);
+        for (final neighbor in adjacent) {
+          if (!forward && neighbor['role'] != 'user') break;
+          ids.add(neighbor['id'] as String);
+          negotiationIds?.add(neighbor['id'] as String);
+          if (forward && neighbor['role'] == 'assistant') break;
         }
       }
       ids.addAll([...photoRows, ...textRows].map((r) => r['id'] as String));
@@ -137,3 +154,4 @@ class WishEvidenceWindow {
     return selected.values.toList()..sort((a, b) => a.id.compareTo(b.id));
   }
 }
+

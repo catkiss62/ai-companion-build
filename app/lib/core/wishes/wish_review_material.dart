@@ -25,16 +25,18 @@ class WishReviewMaterial {
         if (wish.deadline != null && e.at.isAfter(wish.deadline!)) continue;
         if (e.kind == 'user_photo' && !{'user_photo','user_visual'}.contains(wish.completionKind)) continue;
         if (e.kind != 'user_photo' && !e.at.isAfter(wish.createdAt)) continue;
-        if (!const {'user_text','user_photo','lens_observation','assistant_text','game_result'}.contains(e.kind)) continue;
+        if (!const {'user_text','user_photo','lens_observation','assistant_text','game_result','shared_play'}.contains(e.kind)) continue;
         if (e.kind == 'lens_observation' && !wish.acceptsLens) continue;
         final matchingGame = e.kind == 'game_result' && e.gameId == wish.gameId && wish.route == 'game';
         if (e.kind == 'game_result' && !matchingGame) continue;
+        if (e.kind == 'shared_play' && (!wish.acceptsSharedPlay ||
+            (wish.gameId.isNotEmpty && e.gameId != wish.gameId) || e.sharedStart?.isAfter(wish.createdAt) != true)) continue;
         final index = targetIds[wish.id]?.indexOf(e.id) ?? -1;
         final overlap = terms.where(e.text.contains).length;
         if (!wish.active && (e.at.isAfter(wish.autoPausedAt!) ||
             overlap == 0 && !matchingGame && !wish.sourceIds.contains(e.id) &&
             !(index >= 0 && e.kind == 'user_text' && RegExp(r'那张|之前|上次|愿望').hasMatch(e.text)))) continue;
-        final score = overlap + (matchingGame ? 30 : 0) +
+        final score = overlap + (matchingGame || e.kind == 'shared_play' ? 30 : 0) +
             (index >= 0 ? 36 - index.clamp(0,30).toInt() : 0) +
             (wish.sourceIds.contains(e.id) ? 20 : 0) +
             (wish.notes.any((n) => n.ids.contains(e.id)) ? 60 : 0);
@@ -45,11 +47,25 @@ class WishReviewMaterial {
         return score == 0 ? b.item.at.compareTo(a.item.at) : score;
       });
       final pinned = wish.notes.expand((n) => n.ids).toSet();
-      result[wish.id] = {for (final e in [
-        for (final kind in ['user_text','user_photo','lens_observation','game_result','assistant_text'])
+      final selected = {for (final e in [
+        for (final kind in ['user_text','user_photo','lens_observation','game_result','shared_play','assistant_text'])
           ...ranked.where((r) => r.item.kind == kind).take(kind == 'assistant_text' ? 2 : 6).map((r)=>r.item),
           ...ranked.where((r) => pinned.contains(r.item.id)).map((r) => r.item),
-      ]) e.id:e}.values.toList();
+      ]) e.id:e};
+      final seeds = selected.keys.toSet();
+      final linked = <String>{};
+      for (final e in evidence.where((e) => e.proposalIds.isNotEmpty)) {
+        if (!e.at.isAfter(wish.createdAt) || (wish.deadline != null && e.at.isAfter(wish.deadline!))) continue;
+        if (seeds.contains(e.id) || e.proposalIds.any(seeds.contains) ||
+            (targetIds[wish.id]?.contains(e.id) ?? false)) {
+          linked.add(e.id);
+          linked.addAll(e.proposalIds);
+        }
+      }
+      for (final e in evidence.where((e) => linked.contains(e.id) && e.at.isAfter(wish.createdAt))) {
+        selected[e.id] = e;
+      }
+      result[wish.id] = selected.values.toList()..sort((a,b) => a.at.compareTo(b.at));
     }
     return result;
   }
@@ -116,3 +132,4 @@ class WishReviewMaterial {
     }).toList(),
   };
 }
+

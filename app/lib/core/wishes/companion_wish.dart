@@ -59,6 +59,16 @@ class CompanionWish {
       deadline;
   final DateTime? autoPausedAt;
   final bool manualHold, legacy, protectSoloArchive;
+  // The app can discuss a film and see individual frames. Neither establishes
+  // that the companion independently watched the feature from start to end.
+  static bool needsIndependentViewing(String text) =>
+      RegExp(r'看完|看一部|看部|观影|观看|看片|各看').hasMatch(text) &&
+      RegExp(r'(?:各自|分别|各挑|各选|每人|你我各|一人一部|各看|我自己|我独自|我也要|我会自己|我单独)[^。！？；\n]{0,26}(?:电影|影片|片子|长片|科幻片|纪录片|一部片)|(?:各自|分别)[^。！？；\n]{0,10}(?:看完|观看)[^。！？；\n]{0,8}一部').hasMatch(text);
+  bool get needsParticipationAgreement => route == 'user' &&
+      needsIndependentViewing('$goal。$criterion');
+  bool get acceptsSharedPlay => route == 'user' && (completionKind == 'shared_play' ||
+      completionKind == 'user_text' && RegExp(r'共玩|游戏|对弈|下棋|棋局|解谜|密信|盲盒|联机').hasMatch('$goal $criterion'));
+
   bool get acceptsLens {
     if (route != 'user' || !{'user_photo','user_visual'}.contains(completionKind)) return false;
     // An explicit waiver is common in older photo-classified wishes too.
@@ -305,6 +315,7 @@ class WishEvidence {
     this.gameId = '',
     this.proposalIds = const [],
     this.fullReplyRef,
+    this.sharedStart,
     this.gameOutcome,
     this.caption,
     this.vision,
@@ -312,6 +323,7 @@ class WishEvidence {
   });
   final List<String> proposalIds;
   final String? fullReplyRef;
+  final DateTime? sharedStart;
 
   bool matchesAgreement(Map reference) {
     final quote = reference['quote'];
@@ -367,6 +379,15 @@ class WishEvidence {
             RegExp(r'答对|猜对|正确答案|猜中|成功|恭喜|通关|胜利|correct|solved',caseSensitive:false).hasMatch(s));
   }
 
+  bool confirmsLensObservation(String quote) {
+    if (kind != 'lens_observation' || quote.trim().length < 3) return false;
+    final uncertain = RegExp(r'未能|未见|没有|未发现|不像|模糊|分辨不|看不清|没看清|不清楚|看不出|辨认不|认不出|难以|无法|不确定|不能确定|不能确认|不敢确定|好像|似乎|疑似|也许|或许|可能|是不是|不一定|看起来像|像是|并非|没看到|不是|不见');
+    // Do not allow an isolated noun to reverse the meaning of its source.
+    return (vision ?? '').split(RegExp(r'[。！？；;!?\n]')).any((sentence) =>
+        sentence.trim() == quote.trim().replaceFirst(RegExp(r'[。！？；;!?]$'), '').trim() &&
+        !uncertain.hasMatch(sentence));
+  }
+
   bool quotesVision(String quote) {
     final actual = vision ?? (text.startsWith('视觉识别：') ? text.substring('视觉识别：'.length) : '');
     final words = quote.replaceFirst(RegExp(r'^视觉识别：'), '').trim();
@@ -376,6 +397,7 @@ class WishEvidence {
     'id': id,
     'kind': kind,
     if (proposalIds.isNotEmpty) 'preceding_user_ids': proposalIds,
+    if (sharedStart != null) 'first_action_at': sharedStart!.toIso8601String(),
     if (fullReplyRef != null) 'full_reply_ref': fullReplyRef,
     if (vision == null) 'text': text,
     if (gameOutcome != null) 'returned_outcome': gameOutcome,
@@ -387,3 +409,4 @@ class WishEvidence {
     'game_id': gameId,
   };
 }
+

@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'package:ai_companion_localfirst/core/mcp/cedar_toy_activity.dart';
+import 'package:ai_companion_localfirst/core/wishes/wish_shared_play.dart';
 import 'package:ai_companion_localfirst/core/wishes/companion_wish.dart';
 import 'package:ai_companion_localfirst/core/wishes/wish_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,6 +27,46 @@ void main() {
       }).single;
   }
 
+  test('旧电影愿望保留原要求，协商后交付和回应都齐才结案', () {
+    final w = CompanionWish(id:'movie', goal:'想和你各挑一部纪录片', reason:'',
+      criterion:'你和我各自实际看完一部纪录片后聊聊', route:'user', completionKind:'user_text',
+      createdAt:start, updatedAt:start);
+    expect(w.needsParticipationAgreement, isTrue);
+    expect(CompanionWish.needsIndependentViewing('你看完电影，告诉我最喜欢的一幕，我和你聊聊'),isFalse);
+    WishEvidence line(String id,String kind,String words,int h,[List<String> previous=const []]) =>
+        WishEvidence(id:id,kind:kind,text:words,at:start.add(Duration(hours:h)),proposalIds:previous);
+    final offer=line('p','user_text','改成我讲一段你来聊可以吗？',1),
+        yes=line('a','assistant_text','好，我就听你讲再聊。',2,['p']),
+        share=line('s','user_text','小象过河时我想起老家。',3),
+        reply=line('r','assistant_text','原来那条河让你想家了。',4,['s']);
+    CompanionWish check(List<WishEvidence> items) => WishPolicy.apply(wishes:[w],evidence:items,
+      catalogIds:{},canGenerate:false,now:start.add(const Duration(days:1)),payload:{'updates':[
+        {'id':w.id,'state':'completed','observed':true,'confidence':.98,'same_target':false,
+         'evidence_id':'s','quote':share.text,'progress':'你讲了渡河的一幕，我们聊了它为什么让你想家。',
+         'agreement':{'proposal_id':'p','evidence_id':'a','quote':yes.text},'closing_reply_id':'r'}]}).single;
+    expect(check([offer,yes,share]).active,isTrue);
+    final done=check([offer,yes,share,reply]);
+    expect(done.state,'completed'); expect(done.criterion,w.criterion);
+    expect(done.evidenceIds,containsAll(['p','a','s','r']));
+  });
+
+  test('共玩只采同房同局的双方实际操作，单方、跨局和待提交都不足', () {
+    final now=start.add(const Duration(hours:2));
+    List<WishEvidence> run(List<Map<String,Object?>> rows) {
+      final event=CedarGameEvent(id:'game-event',kind:'outcome',createdAt:now,
+        summary:jsonEncode({'room_id':'room','events':rows}));
+      final game=CedarGameSession(id:'session',gameId:'puzzle',guide:'',guideComplete:false,
+        mode:CedarParticipationMode.coPlay,phase:CedarActivityPhase.active,updatedAt:now,events:[event]);
+      return WishSharedPlay.collect(game,now);
+    }
+    final user=<String,Object?>{'role':'human','round_id':'one','answer':'蓝色信封','at':start.add(const Duration(hours:1)).toIso8601String()};
+    final ai=<String,Object?>{...user,'role':'bound_machine','answer':'白色信封'};
+    expect(run([user,ai]).single.text,contains('白色信封'));
+    expect(run([user]),isEmpty);
+    expect(run([user,{...ai,'round_id':'two'}]),isEmpty);
+    expect(run([user,{...ai,'status':'pending'}]),isEmpty);
+    expect(run([user,{...ai,'answer':null,'message':'轮到你了'}]),isEmpty);
+  });
   test('accepted substitute keeps original criterion and records both sources', () {
     final saved = review([assent, delivery]);
     expect(saved.state, 'completed');
@@ -105,3 +148,4 @@ void main() {
   });
 
 }
+

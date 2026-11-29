@@ -13,6 +13,32 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
+  test('分段排除同时撤回回看的派生描述，其他现场仍可保存', () async {
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final session = LensSession()
+      ..remember(const LensTurn('', '门牌号下有一只猫', '门牌是123', keep:true))
+      ..remember(const LensTurn('刚才那个数字是多少', '路面', '一二三', keep:true));
+    session.memory.applyExclusion('猫别记');
+    expect(session.conversation.last.reply, '一二三');
+    expect(session.prompt('刚才看到什么'), isNot(contains('一二三')));
+    expect(session.memory.hasMaterial, isFalse);
+    session.remember(const LensTurn('', '海边灯塔', '看到灯塔了', keep:true));
+    await session.memory.save(db, travel:false);
+    final rows = await (await db.database).query('memory_items', where:'source = ?', whereArgs:['lens']);
+    expect(rows, hasLength(1));
+    expect(rows.single['content'], contains('海边灯塔'));
+    expect(rows.single.toString(), isNot(contains('一二三')));
+  });
+
+  test('视觉证据用肯定的完整观察句，保留其他对象的不确定性', () {
+    final e = WishEvidence(id:'lens', kind:'lens_observation', text:'', at:DateTime.now(),
+        vision:'墙上挂着黄色风车。花架上好像有紫藤。远处没有白塔。');
+    expect(e.confirmsLensObservation('墙上挂着黄色风车。'), isTrue);
+    for (final quote in ['好像有紫藤', '花架上好像有紫藤。', '远处没有白塔。']) {
+      expect(e.confirmsLensObservation(quote), isFalse);
+    }
+  });
   test('only saved lens text becomes attributable, recallable shared experience', () async {
     final db = await AppDatabase.createForTesting(databaseFactoryFfi);
     addTearDown(db.closeForTesting);
@@ -154,3 +180,4 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 }
+

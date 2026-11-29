@@ -12,6 +12,16 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
+  test('长观察中的命中细节出现在实际召回提示里', () {
+    final session = LensSession()..remember(LensTurn('',
+      '${List.filled(110,'石').join()}。青铜钟旁写着黎明。', ''));
+    for (var i=0; i<5; i++) {
+      session.remember(LensTurn('', '路面第${i}帧', ''));
+    }
+    final material = jsonDecode(session.prompt('青铜钟旁写着什么')) as Map;
+    expect(material['本场先前片段（按时间）'].toString(), contains('青铜钟旁写着黎明'));
+  });
+
   test('旁听保留实际观察，用户追问需要回答；新场不继承历史', () {
     final session = LensSession();
     final turn = LensSession.parse('{"summary":"花盆旁边一只猫","reply":""}', '');
@@ -125,3 +135,4 @@ void main() {
     });
   }
 }
+

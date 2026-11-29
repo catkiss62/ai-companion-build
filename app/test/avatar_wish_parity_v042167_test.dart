@@ -36,7 +36,7 @@ void main() {
         expect(jsonEncode(material), isNot(contains('LONG_OLD_RECEIPT')));
         final source = (material['sources'] as List).where((e) => e['kind'] == 'user_text').first;
         return {'updates': [], 'new_wish': {'goal': '想和你一起记住窗外像鲸鱼的云', 'reason': '你提起窗外的云让我也想看',
-          'route': 'user', 'criterion': '用户实际分享看到的云朵形状', 'completion_kind': 'user_text',
+          'route': 'user', 'criterion': '用户实际分享看到的云朵形状', 'completion_kind': 'user_text', 'companion_action': 'discussion',
           'source_ids': [source['id']]}};
       }).maybeRefresh(now: now), true);
       final saved = await store.load();
@@ -111,7 +111,7 @@ void main() {
     for (final route in ['user', 'aspiration']) {
       final result = WishPolicy.apply(wishes: [], payload: {'new_wish': {
         'goal': '想和你一起记录窗外的云', 'reason': '今天看见云很漂亮', 'route': route,
-        'criterion': '用户实际描述一起看到的云朵形状', 'completion_kind': 'user_text',
+        'criterion': '用户实际描述一起看到的云朵形状', 'completion_kind': 'user_text', 'companion_action': 'discussion',
         'source_ids': ['chat'],
       }}, evidence: [WishEvidence(id: 'chat', kind: 'user_text', text: '今天看见云很漂亮', at: now)],
         catalogIds: {}, now: now, canGenerate: true);
@@ -123,3 +123,4 @@ void main() {
     }
   });
 }
+
