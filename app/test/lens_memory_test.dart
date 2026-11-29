@@ -47,6 +47,13 @@ void main() {
     expect(jsonEncode(background),contains('等下带你看紫藤'));
     expect(jsonEncode(background),contains('曾聊过紫藤花架'));
     expect(session.prompt('',glance:true,background:background),isNot(contains('紫藤')));
+    for (var i = 0; i < 3; i++) {
+      session.remember(const LensTurn('', '路面', ''));
+    }
+    expect(await session.memory.background(db, ''), isEmpty);
+    final identity = await session.memory.identity(db);
+    expect(identity, contains('小鲸鱼'));
+    expect(identity, isNot(contains('当前试穿')));
     session.remember(const LensTurn('记住这株', '紫藤', '看到了'));
     await db.setSetting('conversation_context_reset_at',DateTime.now().millisecondsSinceEpoch.toString());
     await expectLater(session.memory.save(db,travel:false),throwsA(isA<BrainWorkInvalidated>()));

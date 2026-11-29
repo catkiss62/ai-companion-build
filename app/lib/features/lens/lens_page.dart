@@ -68,7 +68,14 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   Duration nextTravel = Duration.zero;
   Timer? timer;
   LensRequest? pending;
-  String? status;
+  String? status, cameraDetail, cameraError;
+
+  void updateCameraStatus(String? message) {
+    if (message == null) return;
+    if (message.startsWith('打开摄像头')) cameraDetail = message;
+    cameraError = message.startsWith('打开摄像头') || message.startsWith('采集中') ||
+        message == '正在打开相机' ? null : message;
+  }
 
   bool get active =>
       mounted && foreground && !manual && granted && started && !switching;
@@ -112,6 +119,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       if (!mounted || token != epoch) return;
       setState(() {
         started = true;
+        cameraError = cameraDetail = null;
         status = null;
         levels = (info?['levels'] as List? ?? [1])
             .cast<num>()
@@ -150,13 +158,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
         batches = data['batches'] as int? ?? batches;
         final w = data['width'] as int? ?? 0, h = data['height'] as int? ?? 0;
         if (w > 0 && h > 0) aspect = w / h;
-        final cameraState = data['status'] as String?;
-        if (cameraState != null && !cameraState.startsWith('采集中')) {
-          status = cameraState;
-        } else if (status?.startsWith('打开摄像头') == true ||
-            status?.startsWith('摄像头') == true) {
-          status = null;
-        }
+        updateCameraStatus(data['status'] as String?);
       });
     } on PlatformException {
       /* View was detached during the sample. */
@@ -363,7 +365,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
           status = '暂时没有清晰的新画面，等取景恢复后再发一次';
         } else if (frames == 0 ||
             !(data?['status']?.toString().startsWith('采集中') ?? true)) {
-          status = data?['status']?.toString();
+          updateCameraStatus(data?['status']?.toString());
         }
         return;
       }
@@ -498,7 +500,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       useSafeArea: true,
       builder: (context) => FractionallySizedBox(
         heightFactor: .7,
-        child: Column(
+        child: SafeArea(top: false, child: Column(
           children: [
             ListTile(
               title: const Text('本场对话'),
@@ -551,36 +553,29 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
             ),
           ],
         ),
-      ),
+      )),
     );
   }
 
   Widget zoomBar() {
     if (levels.length < 2) return const SizedBox.shrink();
     final selected = levels.indexOf(zoom);
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: Colors.black45,
-        borderRadius: BorderRadius.circular(32),
-      ),
-      child: SizedBox(
-        width: levels.length * 46,
-        height: 40,
+    return SizedBox(
+        width: levels.length * 42,
+        height: 44,
         child: Stack(
+          alignment: Alignment.center,
           children: [
+            Container(height: 30, decoration: BoxDecoration(
+              color: const Color(0xaa333136), borderRadius: BorderRadius.circular(24))),
             AnimatedPositioned(
               duration: const Duration(milliseconds: 200),
               curve: Curves.easeOutCubic,
-              left: (selected < 0 ? 0 : selected) * 46.0 + 3,
-              top: 0,
+              left: (selected < 0 ? 0 : selected) * 42.0 + 8,
+              top: 9,
               child: const DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Colors.white24,
-                  shape: BoxShape.circle,
-                ),
-                child: SizedBox.square(dimension: 40),
-              ),
+                decoration: BoxDecoration(color: Colors.white24, shape: BoxShape.circle),
+                child: SizedBox.square(dimension: 26)),
             ),
             Row(
               children: [
@@ -596,12 +591,13 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                           ? () => changeZoom(value)
                           : null,
                       child: SizedBox(
-                        width: 46,
-                        height: 40,
+                        width: 42,
+                        height: 44,
                         child: Center(
                           child: Text(
                             '${value == value.roundToDouble() ? value.toInt() : value}${zoom == value ? '×' : ''}',
                             style: TextStyle(
+                              fontSize: 13,
                               color: zoom == value
                                   ? const Color(0xffffdc79)
                                   : Colors.white,
@@ -618,7 +614,6 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
             ),
           ],
         ),
-      ),
     );
   }
 
@@ -709,6 +704,10 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   final draftFocus = FocusNode();
   @override
   Widget build(BuildContext context) {
+    final error = status ?? cameraError;
+    final headline = error ?? (userBusy ? '小鲸鱼正在看…' : manual ? '已暂停'
+        : active || switching ? '取景中' : '等待相机');
+    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     return PopScope(
       canPop: exiting,
       onPopInvokedWithResult: (didPop, _) {
@@ -724,7 +723,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                 color: active ? Theme.of(context).colorScheme.primary : Theme.of(context).disabledColor,
                 boxShadow: active ? [BoxShadow(color: Theme.of(context).colorScheme.primary.withAlpha(100), blurRadius: 5)] : null)),
               const SizedBox(width: 6),
-              Text(manual ? '已暂停' : active ? '取景中' : '等待相机', style: Theme.of(context).textTheme.labelSmall),
+              Flexible(child: Tooltip(message: headline, child: Text(headline, maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.labelSmall))),
             ]),
           ]),
           actions: [
@@ -757,7 +756,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                   builder: (ctx) => AlertDialog(
                     title: const Text('取景统计'),
                     content: Text(
-                      '本段 $frames 帧 · 拼图 $batches 张\n本场请求 $calls 次 · 上次 ${elapsed}ms',
+                      '本段 $frames 帧 · 拼图 $batches 张\n本场请求 $calls 次 · 上次 ${elapsed}ms${cameraDetail == null ? '' : '\n$cameraDetail'}${error == null ? '' : '\n$error'}',
                     ),
                     actions: [
                       TextButton(
@@ -780,8 +779,12 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
               Expanded(
                 child: ColoredBox(
                   color: Colors.black,
-                  child: Center(
-                    child: AspectRatio(
+                  child: LayoutBuilder(builder: (context, bounds) {
+                    final gap = (bounds.maxHeight - bounds.maxWidth / aspect) / 2;
+                    final outside = gap >= 44;
+                    final showZoom = started && levels.length > 1 && !keyboardVisible;
+                    return Stack(alignment: Alignment.center, children: [
+                      Center(child: AspectRatio(
                       aspectRatio: aspect,
                       child: Stack(
                         fit: StackFit.expand,
@@ -814,7 +817,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                             Positioned(
                               left: 12,
                               right: 12,
-                              bottom: 70,
+                              bottom: showZoom && !outside ? 50 : 8,
                               child: Align(
                                 alignment: Alignment.bottomLeft,
                                 child: Material(
@@ -854,30 +857,19 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                                 ),
                               ),
                             ),
-                          if (started)
-                            Positioned(
-                              left: 0,
-                              right: 0,
-                              bottom: 12,
-                              child: Center(child: TextFieldTapRegion(child: zoomBar())),
-                            ),
+                          if (showZoom && !outside)
+                            Positioned(left: 0, right: 0, bottom: 2,
+                              child: Center(child: TextFieldTapRegion(child: zoomBar()))),
                         ],
                       ),
-                    ),
-                  ),
+                    )),
+                    if (showZoom && outside)
+                      Positioned(left: 0, right: 0, bottom: (gap - 44) / 2,
+                        child: Center(child: TextFieldTapRegion(child: zoomBar()))),
+                    ]);
+                  }),
                 ),
               ),
-              if (status != null || userBusy || switching)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 4,
-                    horizontal: 12,
-                  ),
-                  child: Text(
-                    status ?? (switching ? '正在切换倍率…' : '小鲸鱼正在看…'),
-                    maxLines: 2,
-                  ),
-                ),
               Padding(
                 key: const ValueKey('lens-composer'),
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
@@ -892,13 +884,13 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                   IconButton.filled(tooltip: '发送', onPressed: active ? () => ask(input.text) : null,
                     icon: const Icon(Icons.send_rounded)),
                 ]) : Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-                  IconButton.filledTonal(tooltip: '语音输入', onPressed: active || voiceOpen ? openVoice : null,
+                  IconButton.outlined(tooltip: '语音输入', onPressed: active || voiceOpen ? openVoice : null,
                     style: IconButton.styleFrom(shape: const CircleBorder(),
                       backgroundColor: voiceOpen ? Theme.of(context).colorScheme.secondaryContainer
-                          : Theme.of(context).colorScheme.onSurface.withAlpha(12),
+                          : Theme.of(context).colorScheme.surface,
                       foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
-                      side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant.withAlpha(100))),
-                    icon: const LensMicIcon(size: 18)),
+                      side: BorderSide(color: Theme.of(context).colorScheme.outline)),
+                    icon: const LensMicIcon(size: 22)),
                   FilledButton.icon(
                     style: FilledButton.styleFrom(minimumSize: const Size(116, 48)),
                     onPressed: active && !voiceOpen && !userBusy ? () {

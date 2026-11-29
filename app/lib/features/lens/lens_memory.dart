@@ -6,7 +6,30 @@ class LensMemory {
   final sessionId = const Uuid().v4();
   final openedAt = DateTime.now();
   Future<BrainWorkFence?>? _owner;
-  bool _openingRecallDone = false;
+  bool _openingRead = false;
+  String _entryTopic = '';
+  Future<String>? _identity;
+
+  Future<String> identity(AppDatabase db) async {
+    try {
+      return await (_identity ??= _readIdentity(db));
+    } catch (_) {
+      _identity = null;
+      rethrow;
+    }
+  }
+
+  Future<String> _readIdentity(AppDatabase db) async {
+    const keys = {'01_core', '01_relationship', '03_personality_seed', '03_behavior'};
+    if (await db.getSetting('rule_layers_enabled') != '0') {
+      final layers = await db.listRuleLayers();
+      final identity = layers.where((layer) =>
+          keys.contains(layer.key) && (layer.enabled || layer.locked))
+          .map((layer) => layer.content.trim()).where((text) => text.isNotEmpty).join('\n');
+      if (identity.isNotEmpty) return identity;
+    }
+    return '你是用户的 AI 伴侣小鲸鱼。';
+  }
   final _moments = <({int index, DateTime at, LensTurn turn})>[];
   int _sequence = 0;
   ({int index, DateTime at, LensTurn turn})? _lastInteraction;
@@ -28,32 +51,44 @@ class LensMemory {
   Future<Map<String,Object?>> background(AppDatabase db, String question) async {
     final fence = await bind(db);
     if (fence == null) return {};
-    final recent = await db.readSourceSnapshot(workFence: fence, read: (txn) async {
-      final now = DateTime.now();
-      final reset = int.tryParse(fence.expectedSettings['conversation_context_reset_at'] ?? '') ?? 0;
-      final since = now.subtract(const Duration(hours: 24)).millisecondsSinceEpoch;
-      final rows = await ConversationSourceStore.recentMaterials(txn, limit: 12,
-        notBefore: DateTime.fromMillisecondsSinceEpoch(reset > since ? reset : since), notAfter: now);
-      final qualified = rows.where((row) => row.source.mayGrow &&
-          row.message.content.trim().isNotEmpty).toList();
-      return qualified.reversed.take(6).toList().reversed.map((row) => {
-        '说话者': row.message.isUser ? '用户' : '小鲸鱼',
-        '时间': row.message.createdAt.toLocal().toIso8601String(),
-        '原话': _short(row.message.content.trim(), 180),
-      }).toList();
-    });
-    if (recent == null) throw const BrainWorkInvalidated();
-    final topic = question.isNotEmpty ? question : _openingRecallDone ? '' :
-        (recent.where((row) => row['说话者'] == '用户').lastOrNull?['原话'] ?? '');
-    final memories = topic.trim().isEmpty ? <String>[] :
-        (await db.relevantMemories(topic, limit: 3, recordRecall: false, promptAdmission: true))
-            .take(3).map((m) => _short(m.content,220)).toList();
+    final background = <String, Object?>{};
+    String entryTopic = _entryTopic;
+    if (!_openingRead) {
+      final recent = await db.readSourceSnapshot(workFence: fence, read: (txn) async {
+        final reset = int.tryParse(fence.expectedSettings['conversation_context_reset_at'] ?? '') ?? 0;
+        final since = openedAt.subtract(const Duration(hours: 24)).millisecondsSinceEpoch;
+        final rows = await ConversationSourceStore.recentMaterials(txn, limit: 12,
+          notBefore: DateTime.fromMillisecondsSinceEpoch(reset > since ? reset : since), notAfter: openedAt);
+        return rows.where((row) => row.source.mayGrow && row.message.content.trim().isNotEmpty)
+            .toList().reversed.take(4).toList().reversed.map((row) => {
+              '说话者': row.message.isUser ? '用户' : '小鲸鱼',
+              '原话': _short(row.message.content.trim(), 100),
+            }).toList();
+      });
+      if (recent == null) throw const BrainWorkInvalidated();
+      if (recent.isNotEmpty) background['入场前普通聊天（背景）'] = recent;
+      entryTopic = recent.where((row) => row['说话者'] == '用户').lastOrNull?['原话'] ?? '';
+    } else if (_sequence < 3 && entryTopic.isNotEmpty &&
+        DateTime.now().difference(openedAt) < const Duration(minutes: 3)) {
+      background['入场前用户提过'] = entryTopic;
+    }
+    if (question.isNotEmpty) {
+      final memories = await db.relevantMemories(question, limit: 3, recordRecall: false, promptAdmission: true);
+      final facts = memories.where((m) => !m.tags.contains('特殊风格体验'))
+          .take(2).map((m) => _short(m.content, 140)).toList();
+      if (facts.isNotEmpty) background['相关旧记忆（过去发生）'] = facts;
+
+      final learning = PersonalityLearningPromptPolicy.select(
+        candidates: await db.establishedPersonalityLearningCandidates(), query: question,
+        allowAmbient: false,
+      );
+      if (!learning.isEmpty) background['相关相处倾向（仅供参考）'] =
+          learning.candidates.map((c) => _short(c.proposition, 120)).toList();
+    }
     if (!await fence.matches(await db.database)) throw const BrainWorkInvalidated();
-    _openingRecallDone = true;
-    return {
-      if(recent.isNotEmpty) '进入镜头前后的普通聊天（背景）': recent,
-      if(memories.isNotEmpty) '相关旧记忆（过去发生）': memories,
-    };
+    _openingRead = true;
+    _entryTopic = entryTopic;
+    return background;
   }
 
   void remember(LensTurn turn) {

@@ -71,6 +71,14 @@ void main() {
       await tester.tap(find.byTooltip('打字'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '保留草稿');
+      tester.view.viewInsets = const FakeViewPadding(bottom: 150);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      expect(find.text('2×'), findsNothing);
+      expect(find.text('保留草稿'), findsOneWidget);
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(find.text('2×'), findsOneWidget);
       final editor = tester.widget<TextField>(find.byType(TextField)).focusNode!;
       for (final open in [true, false]) {
         if (!open) await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');

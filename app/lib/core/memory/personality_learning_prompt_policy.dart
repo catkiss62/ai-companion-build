@@ -34,6 +34,7 @@ class PersonalityLearningPromptPolicy {
     required List<PersonalityLearningCandidate> candidates,
     required String query,
     int limit = 2,
+    bool allowAmbient = true,
     DateTime? now,
   }) {
     final eligible = candidates.where((candidate) {
@@ -58,7 +59,7 @@ class PersonalityLearningPromptPolicy {
     // A single mature relationship/communication permission may act as an
     // ambient tie-breaker. It remains bounded and never crowds out a direct
     // match or becomes a per-turn script.
-    if (selected.isEmpty) {
+    if (allowAmbient && selected.isEmpty) {
       final instant = now ?? DateTime.now();
       final ambient = eligible.where((candidate) {
         final key = candidate.subjectKey;

@@ -13,7 +13,7 @@ class LensMicIcon extends StatelessWidget {
   Widget build(BuildContext context) => CustomPaint(
     size: Size.square(size),
     painter: _MicPainter(IconTheme.of(context).color ?? Theme.of(context).colorScheme.onSurface,
-        recorder ? 1.5 : 1.6),
+        recorder ? 1.5 : 2.2),
   );
 }
 
