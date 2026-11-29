@@ -7,33 +7,9 @@ import '../../core/platform/android_bridge.dart';
 import '../../core/tts/tts_playback_queue.dart';
 import '../../core/tts/tts_service.dart';
 import 'lens_session.dart';
+import 'lens_entry.dart';
 import 'lens_voice_button.dart';
 import '../../core/tts/speech_action_button.dart';
-
-class _RouteMark extends CustomPainter {
-  const _RouteMark(this.color);
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.save();
-    canvas.scale(size.width / 24, size.height / 24);
-    final stroke = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = 1.6;
-    canvas.drawCircle(const Offset(6.2, 17.8), 1.7, stroke);
-    canvas.drawCircle(const Offset(17.8, 6.2), 1.7, stroke);
-    canvas.drawPath(Path()..moveTo(7.9, 17.8)..lineTo(11.6, 17.8)
-      ..arcToPoint(const Offset(15.6, 13.8), radius: const Radius.circular(4), clockwise: false)
-      ..lineTo(15.6, 8), stroke);
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(_RouteMark old) => old.color != color;
-}
 
 class LensMenuPage extends StatelessWidget {
   const LensMenuPage({super.key, required this.onSession});
@@ -41,70 +17,12 @@ class LensMenuPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Scaffold(
-      appBar: AppBar(title: const Text('镜头模式')),
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
-            child: Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 12,
-              runSpacing: 12,
-              children: [
-                for (final travel in [false, true])
-                  SizedBox.square(
-                    dimension: 152,
-                    child: Material(
-                      color: theme.colorScheme.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(24),
-                      clipBehavior: Clip.antiAlias,
-                      child: InkWell(
-                        onTap: () async {
-                          onSession(true);
-                          try {
-                            await Navigator.push<void>(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => LensPage(travel: travel),
-                              ),
-                            );
-                          } finally {
-                            onSession(false);
-                          }
-                        },
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            CircleAvatar(
-                              backgroundColor: travel ? theme.colorScheme.secondaryContainer : theme.colorScheme.primaryContainer,
-                              foregroundColor: theme.colorScheme.onPrimaryContainer,
-                              child: travel
-                                  ? CustomPaint(size: const Size.square(30), painter: _RouteMark(theme.colorScheme.onSecondaryContainer))
-                                  : const Icon(Icons.visibility_outlined),
-                            ),
-                            const SizedBox(height: 12),
-                            Text(
-                              travel ? '随行' : '观察',
-                              style: theme.textTheme.titleLarge,
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              travel ? '看到有意思的，我会开口' : '你问，我就答',
-                              style: theme.textTheme.bodySmall,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+    return LensEntry(onStart: (travel) async {
+      onSession(true);
+      try {
+        await Navigator.push<void>(context, MaterialPageRoute(builder: (_) => LensPage(travel: travel)));
+      } finally { onSession(false); }
+    });
   }
 }
 
@@ -161,6 +79,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(session.memory.bind(AppDatabase.instance));
     foreground =
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     unawaited(AndroidBridge.instance.setImmersiveChatPageVisible(true));
@@ -372,7 +291,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   }
 
   Future<void> changeZoom(double level) async {
-    if (!active || level == zoom) return;
+    if (confirming || !active || level == zoom) return;
     interrupt();
     final token = epoch;
     setState(() {
@@ -413,7 +332,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   }
 
   Future<void> read(String question, {bool glance = false}) async {
-    if (!active || reading) return;
+    if (!active || reading || confirming) return;
     final token = epoch;
     bool current() => mounted && active && token == epoch;
     final user = question.isNotEmpty || glance;
@@ -524,32 +443,43 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       setState(() => typing = false);
       return;
     }
-    confirming = true;
-    final end = await showDialog<bool>(
+    setState(() => confirming = true);
+    interrupt();
+    final decision = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         title: const Text('结束本场镜头？'),
-        content: const Text('结束后，本场对话会清空。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('继续'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('结束'),
-          ),
-        ],
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(session.memory.hasMaterial ? '可以保存本场值得记住的文字片段。' : '本场还没有可保存的片段。'),
+          const SizedBox(height: 16),
+          Row(children: [
+            Expanded(child: OutlinedButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('不存记忆'))),
+            const SizedBox(width: 8),
+            Expanded(child: FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('保存记忆'))),
+          ]),
+        ]),
+        actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('继续'))],
       ),
     );
-    confirming = false;
-    if (mounted && end == true) {
-      pause();
-      setState(() => exiting = true);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) Navigator.pop(context);
-      });
+    if (!mounted) return;
+    if (decision == null) { setState(() => confirming = false); return; }
+    if (decision) {
+      try {
+        await session.memory.save(AppDatabase.instance, travel: widget.travel);
+      } catch (_) {
+        if (mounted) setState(() {
+          confirming = false;
+          status = '保存失败，本场片段仍在。可重试保存或选择不存记忆。';
+        });
+        return;
+      }
     }
+    if (!mounted) return;
+    pause();
+    setState(() => exiting = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.pop(context);
+    });
   }
 
   Widget playback(LensTurn turn) => ValueListenableBuilder<TtsQueueState>(
@@ -845,7 +775,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
           ],
         ),
         body: SafeArea(
-          child: Column(
+          child: AbsorbPointer(absorbing: confirming, child: Column(
             children: [
               Expanded(
                 child: ColoredBox(
@@ -997,7 +927,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                 ) : const SizedBox.shrink(),
               ),
             ],
-          ),
+          )),
         ),
       ),
     );
