@@ -66,6 +66,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   bool reading = false, userBusy = false, listening = false;
   bool checkingStats = false;
   Duration nextTravel = Duration.zero;
+  ({Uint8List frame, Uint8List? sheet, Duration until})? retrySample;
   Timer? timer;
   LensRequest? pending;
   String? status, cameraDetail, cameraError;
@@ -168,6 +169,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   }
 
   void interrupt() {
+    retrySample = null;
     epoch++;
     pending?.close();
     pending = null;
@@ -344,6 +346,9 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     });
     final began = clock.elapsed;
     LensRequest? request;
+    ({Uint8List frame, Uint8List? sheet, Duration until})? offered;
+    if (user) retrySample = null;
+    session.memory.applyExclusion(question);
     try {
       Map<Object?, Object?>? data;
       for (int i = 0; i < (user ? 9 : 1); i++) {
@@ -358,7 +363,16 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       }
       frames = data?['frames'] as int? ?? frames;
       batches = data?['batches'] as int? ?? batches;
-      final frame = data?['frame'] as Uint8List?;
+      var frame = data?['frame'] as Uint8List?;
+      var sheet = data?['sheet'] as Uint8List?;
+      final retry = retrySample;
+      retrySample = null;
+      if (!user && frame == null && retry != null && clock.elapsed < retry.until) {
+        frame = retry.frame;
+        sheet = retry.sheet;
+      } else if (!user && frame != null) {
+        offered = (frame: frame, sheet: sheet, until: began + const Duration(seconds: 60));
+      }
       if (frame == null) {
         if (user) {
           if (question.isNotEmpty && input.text.isEmpty) input.text = question;
@@ -376,11 +390,12 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
         session,
         question,
         frame,
-        data?['sheet'] as Uint8List?,
+        sheet,
         glance: glance,
       );
       if (!current()) return;
       elapsed = (clock.elapsed - began).inMilliseconds;
+      offered = null;
       session.remember(turn);
       if (turn.reply.isNotEmpty) historyVersion.value++;
       status = null;
@@ -403,6 +418,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       }
     } catch (e) {
       if (current()) {
+        if (offered != null && clock.elapsed < offered.until) retrySample = offered;
         status = e is StateError ? e.message : '镜头识别暂时失败，请检查第一通道配置或网络';
         if (user && input.text.isEmpty) input.text = question;
         nextTravel = clock.elapsed + const Duration(seconds: 30);

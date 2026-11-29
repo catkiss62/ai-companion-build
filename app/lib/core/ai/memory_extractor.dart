@@ -11,6 +11,7 @@ import 'dart:convert';
 
 import '../database/app_database.dart';
 import '../database/conversation_source_store.dart';
+import '../wishes/wish_store.dart';
 import '../database/conversation_summary_store.dart';
 import '../database/brain_work_fence.dart';
 import '../database/automatic_memory_permit.dart';
@@ -431,6 +432,10 @@ ${previousAssistant.content}
           for (final memory in memoryCandidates)
             memory.id: MemoryRevisionSnapshot.capture(memory).toJson(),
         };
+        final openWishes = !memoryEnabled || usedQqReference || worldBookContext.knowledgeSources.isNotEmpty
+            ? <Map<String,String>>[] : [for (final w in (await WishStore(db).load())
+                .where((w) => w.active && !w.legacy && !w.manualHold && w.route == 'user').take(4))
+              {'id':w.id,'goal':w.goal,'criterion':w.criterion}];
         final creativeFacts = await CreativeStore(db).chatContext(
             query: '${user.promptContent}\n${assistant.content}', userMessageId: user.id);
         final creativeSnapshot = await CreativePlay.chatContext(db, userMessageId: user.id);
@@ -598,6 +603,8 @@ $learningCandidateContext
 
 ${gameArrangements?.referencePrompt('${user.promptContent}\n${assistant.content}') ?? ''}
 
+${openWishes.isEmpty ? '' : '愿望私有标记：${jsonEncode(openWishes)}。如果本轮与其中某个具体约定、替代、兑现或纠正有关，可返回 wish_notes:[{id,kind}]，kind 用 proposal/agreement/delivery/correction/progress。仅同类话题不记。只作书签，不判断已完成。'}
+
 【刚发生的对话】
 用户（${user.historicalFormLabel}）：${user.promptContent}
 AI（${assistant.historicalFormLabel}）：${assistant.content}
@@ -607,6 +614,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
         );
         // Replace any model-supplied value: this authority belongs exclusively
         // to the pre-request local read, including on durable worker replay.
+        result['_local_wish_ids'] = openWishes.map((w) => w['id']).toList();
         result['_local_game_arrangements_v1'] = gameArrangements?.toJson() ?? const {};
         result['_local_memory_revision_snapshots_v1'] = localMemorySnapshots;
         result['_local_memory_source_context_v1'] = MemorySourceContext.capture(user, assistant);
@@ -640,6 +648,10 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       );
       await _guardPostTurnJob(job);
       if (memoryEnabled) {
+        if (!usedQqReference && worldBookContext.knowledgeSources.isEmpty && result['_local_wish_ids'] is List) {
+          await WishStore(db).noteTurn(result['wish_notes'], result['_local_memory_time_sources_v1'],
+              (result['_local_wish_ids'] as List).whereType<String>().toList());
+        }
         await CedarGameArrangementStore(db).applyExtraction(result['game_arrangements'],
           localContext: result['_local_game_arrangements_v1'],
           localTimeSources: result['_local_memory_time_sources_v1'], user: user, assistant: assistant,

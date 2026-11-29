@@ -19,6 +19,7 @@ class CompanionWish {
     this.sourceIds = const [],
     this.baseline = '',
     this.evidenceIds = const [],
+    this.notes = const [],
     this.evidenceQuote = '',
     this.expressedAt,
     this.contactAttemptAt,
@@ -34,6 +35,7 @@ class CompanionWish {
     this.legacy = false,
     this.completionKind = '',
   });
+  final List<WishNote> notes;
   final String completionKind;
   final String id,
       goal,
@@ -57,6 +59,12 @@ class CompanionWish {
       deadline;
   final DateTime? autoPausedAt;
   final bool manualHold, legacy, protectSoloArchive;
+  bool get acceptsLens {
+    if (route != 'user' || !{'user_photo','user_visual'}.contains(completionKind)) return false;
+    final target = '$goal $criterion';
+    if (RegExp(r'照片|原图|原照|拍张|拍一张|拍摄|拍照|相片|截图|图片|摄影|发图').hasMatch(target)) return false;
+    return completionKind == 'user_visual' || RegExp(r'看看|看一眼|亲眼|给我看|让我看|镜头').hasMatch(target);
+  }
   bool get active => state == 'active';
   bool get terminal =>
       const {'completed', 'satisfied', 'abandoned', 'expired', 'archived_solo'}.contains(state);
@@ -109,6 +117,7 @@ class CompanionWish {
     String? lastIntentionSource,
     DateTime? intentionNotBeforeAt,
     List<String>? evidenceIds,
+    List<WishNote>? notes,
     String? evidenceQuote,
     bool? manualHold,
     bool? protectSoloArchive,
@@ -127,6 +136,8 @@ class CompanionWish {
     progress: progress ?? this.progress,
     interest: interest ?? this.interest,
     sourceIds: sourceIds,
+    notes: {'completed','satisfied','abandoned','archived_solo'}.contains(state ?? this.state)
+        ? const [] : notes ?? this.notes,
     baseline: baseline,
     evidenceIds: evidenceIds ?? this.evidenceIds,
     evidenceQuote: evidenceQuote ?? this.evidenceQuote,
@@ -160,6 +171,7 @@ class CompanionWish {
     'progress': progress,
     'interest': interest,
     'source_ids': sourceIds,
+    if (notes.isNotEmpty) 'private_notes': notes.map((n) => n.toJson()).toList(),
     'baseline': baseline,
     'completion_kind': completionKind,
     'evidence_ids': evidenceIds,
@@ -198,6 +210,7 @@ class CompanionWish {
       progress: text('progress'),
       interest: ((m['interest'] as num?)?.toDouble() ?? .5).clamp(0, 1),
       sourceIds: list('source_ids'),
+      notes: WishNote.decode(m['private_notes']),
       baseline: text('baseline'),
       evidenceIds: list('evidence_ids'),
       evidenceQuote: text('evidence_quote'),
@@ -245,6 +258,34 @@ class CompanionWish {
   }
 }
 
+/// A private bookmark. The reviewer must reopen the sources for their
+/// actual words or vision. No duplicate copy of a conversation is stored.
+class WishNote {
+  const WishNote(this.kind, this.ids);
+  static const kinds = {'proposal','agreement','delivery','correction','progress'};
+  final String kind;
+  final List<String> ids;
+
+  Map<String,Object?> toJson() => {'kind':kind, 'ids':ids};
+
+  static List<WishNote> decode(Object? raw) {
+    if (raw is! List) return [];
+    final result = <WishNote>[];
+    for (final row in raw.whereType<Map>()) {
+      final ids = row['ids'];
+      if (!kinds.contains(row['kind']) || ids is! List) continue;
+      final refs = ids.whereType<String>().where((id) => id.isNotEmpty).toSet().take(4).toList();
+      if (refs.isNotEmpty) result.add(WishNote(row['kind'] as String, refs));
+    }
+    return result.reversed.take(8).toList().reversed.toList();
+  }
+
+  static List<WishNote> merge(List<WishNote> old, WishNote next) {
+    if (old.any((n) => n.kind == next.kind && n.ids.join('|') == next.ids.join('|'))) return old;
+    return [...old, next].reversed.take(8).toList().reversed.toList();
+  }
+}
+
 class WishEvidence {
   const WishEvidence({
     required this.id,
@@ -252,11 +293,13 @@ class WishEvidence {
     required this.text,
     required this.at,
     this.gameId = '',
+    this.proposalIds = const [],
     this.gameOutcome,
     this.caption,
     this.vision,
     this.timeKnown = true,
   });
+  final List<String> proposalIds;
   final String id, kind, text, gameId;
   final DateTime at;
   final bool timeKnown;
@@ -310,6 +353,7 @@ class WishEvidence {
   Map<String, Object?> toJson() => {
     'id': id,
     'kind': kind,
+    if (proposalIds.isNotEmpty) 'preceding_user_ids': proposalIds,
     if (vision == null) 'text': text,
     if (gameOutcome != null) 'returned_outcome': gameOutcome,
     if (vision != null) 'vision': vision,

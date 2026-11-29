@@ -4,6 +4,8 @@ import 'package:ai_companion_localfirst/core/database/brain_work_fence.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/features/lens/lens_session.dart';
 import 'package:ai_companion_localfirst/features/lens/lens_entry.dart';
+import 'package:ai_companion_localfirst/core/wishes/companion_wish.dart';
+import 'package:ai_companion_localfirst/core/wishes/wish_engine.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -23,10 +25,30 @@ void main() {
     Future<List<Map<String,Object?>>> stored()=>handle.query('memory_items', where:'source = ?',whereArgs:['lens']);
     expect(await stored(),isEmpty);
     session.remember(const LensTurn('', '镜头掠过一株紫藤', '紫藤开得真好。',keep:true));
+    final start = DateTime.now().subtract(const Duration(hours:1));
+    CompanionWish flower(String criterion) => CompanionWish(id:'flowers',goal:'想看看紫藤花',
+      reason:'',route:'user',criterion:criterion,completionKind:'user_photo',createdAt:start,updatedAt:start);
+    final see = flower('让我看看紫藤花'), photo = flower('拍一张紫藤花的照片给我');
+    final engine = WishEngine(db);
+    Future<List<WishEvidence>> scenes() async =>
+      (await engine.collect(DateTime.now(),wishes:[see])).where((e)=>e.kind=='lens_observation').toList();
     expect(await stored(),isEmpty);
+    expect(await scenes(),isEmpty);
+    session.remember(const LensTurn('不要记住门牌号','门牌号是123','好',keep:true));
     await session.memory.save(db,travel:true);
     await session.memory.save(db,travel:true);
     final row=(await stored()).single;
+    final scene = (await scenes()).single;
+    final result = {'id':see.id,'state':'completed','confidence':.99,'observed':true,'same_target':true,
+      'visual_suffices':true,'evidence_id':scene.id,'quote':scene.vision};
+    CompanionWish check(CompanionWish w) => WishPolicy.apply(wishes:[w],evidence:[scene],
+      catalogIds:{},canGenerate:false,now:DateTime.now(),payload:{'updates':[result]}).single;
+    expect(check(see).state,'completed');
+    expect(check(photo).active,isTrue);
+    expect(scene.text,isNot(contains('门牌')));
+    final denied = LensSession()..remember(const LensTurn('', '门牌号是123','我看到了',keep:true))
+        ..remember(const LensTurn('刚才那段别记','门牌号是123','好',keep:true));
+    expect(denied.memory.hasMaterial,isFalse);
     expect(row['content'],contains('镜头'));
     final source=jsonDecode(row['source_context_json'] as String);
     expect(source['mode'],'travel');

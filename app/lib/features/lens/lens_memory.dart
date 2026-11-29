@@ -91,8 +91,27 @@ class LensMemory {
     return background;
   }
 
+  static final _omit = RegExp(r'(?:别|不要|不用|不需要|不想让你)(?:再|帮我|给我|把.{1,24}?)?(?:记(?:住|下|录|入)?|存(?:下|进|入|档)?|保存)|(?:不|别)留(?:作)?记忆');
+  static final _previous = RegExp(r'刚才|刚刚|上一(?:段|个|幕|次)|前面那');
+  final _excludedSubjects = <String>{};
+  void applyExclusion(String question) {
+    final match = _omit.firstMatch(question);
+    if (match == null) return;
+    final tail = question.substring(match.end).replaceFirst(RegExp(r'^(?:这个|那个|这段|刚才的|刚刚的)'), '');
+    final subject = tail.split(RegExp(r'[，。！？、,.!?；;]')).first.trim();
+    if (subject.length >= 2 && subject.length <= 32) _excludedSubjects.add(subject);
+    bool remove(({int index, DateTime at, LensTurn turn}) m) =>
+        _previous.hasMatch(question) && m.index == _sequence - 1 ||
+        _excludedSubjects.any(m.turn.history.values.join(' ').contains);
+    _moments.removeWhere(remove);
+    final last = _lastInteraction;
+    if (last != null && remove(last)) _lastInteraction = null;
+  }
+
   void remember(LensTurn turn) {
+    applyExclusion(turn.question);
     final moment = (index: _sequence++, at: DateTime.now(), turn: turn);
+    if (_omit.hasMatch(turn.question) || _excludedSubjects.any(turn.history.values.join(' ').contains)) return;
     final spoken = turn.reply.isNotEmpty || turn.question.isNotEmpty;
     if (spoken) _lastInteraction = moment;
     if (turn.keep || (turn.question.isNotEmpty && RegExp(r'记住|记一下|别忘').hasMatch(turn.question))) {

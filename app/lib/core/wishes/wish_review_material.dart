@@ -23,9 +23,10 @@ class WishReviewMaterial {
       final ranked = <({WishEvidence item, int score})>[];
       for (final e in evidence) {
         if (wish.deadline != null && e.at.isAfter(wish.deadline!)) continue;
-        if (e.kind == 'user_photo' && wish.completionKind != 'user_photo') continue;
+        if (e.kind == 'user_photo' && !{'user_photo','user_visual'}.contains(wish.completionKind)) continue;
         if (e.kind != 'user_photo' && !e.at.isAfter(wish.createdAt)) continue;
-        if (!const {'user_text','user_photo','assistant_text','game_result'}.contains(e.kind)) continue;
+        if (!const {'user_text','user_photo','lens_observation','assistant_text','game_result'}.contains(e.kind)) continue;
+        if (e.kind == 'lens_observation' && !wish.acceptsLens) continue;
         final matchingGame = e.kind == 'game_result' && e.gameId == wish.gameId && wish.route == 'game';
         if (e.kind == 'game_result' && !matchingGame) continue;
         final index = targetIds[wish.id]?.indexOf(e.id) ?? -1;
@@ -35,17 +36,20 @@ class WishReviewMaterial {
             !(index >= 0 && e.kind == 'user_text' && RegExp(r'那张|之前|上次|愿望').hasMatch(e.text)))) continue;
         final score = overlap + (matchingGame ? 30 : 0) +
             (index >= 0 ? 36 - index.clamp(0,30).toInt() : 0) +
-            (wish.sourceIds.contains(e.id) ? 20 : 0);
+            (wish.sourceIds.contains(e.id) ? 20 : 0) +
+            (wish.notes.any((n) => n.ids.contains(e.id)) ? 60 : 0);
         if (score > 0) ranked.add((item:e,score:score));
       }
       ranked.sort((a,b) {
         final score = b.score.compareTo(a.score);
         return score == 0 ? b.item.at.compareTo(a.item.at) : score;
       });
-      result[wish.id] = [
-        for (final kind in ['user_text','user_photo','game_result','assistant_text'])
+      final pinned = wish.notes.expand((n) => n.ids).toSet();
+      result[wish.id] = {for (final e in [
+        for (final kind in ['user_text','user_photo','lens_observation','game_result','assistant_text'])
           ...ranked.where((r) => r.item.kind == kind).take(kind == 'assistant_text' ? 2 : 6).map((r)=>r.item),
-      ];
+          ...ranked.where((r) => pinned.contains(r.item.id)).map((r) => r.item),
+      ]) e.id:e}.values.toList();
     }
     return result;
   }
@@ -55,7 +59,13 @@ class WishReviewMaterial {
     final view = wishes(items, requiredIds: requiredIds);
     for (final w in (view['wishes'] as List).whereType<Map>()) {
       final group = groups[w['id']];
-      if (group != null) w['candidate_evidence'] = group.map((e)=>e.toJson()).toList();
+      final notes = WishNote.decode(w.remove('private_notes'));
+      if (group != null) {
+        w['candidate_evidence'] = group.map((e)=>e.toJson()).toList();
+        final live = group.map((e) => e.id).toSet();
+        final available = notes.where((n) => n.ids.every(live.contains)).toList();
+        if (available.isNotEmpty) w['private_notes'] = available.map((n) => n.toJson()).toList();
+      }
     }
     return view;
   }

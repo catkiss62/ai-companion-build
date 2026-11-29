@@ -22,10 +22,13 @@ void main() {
       () => LensSession.parse('{"summary":"花","reply":""}', '是什么'),
       throwsFormatException,
     );
-    for (int i = 0; i < 15; i++) {
+    for (int i = 0; i < 19; i++) {
       session.remember(LensTurn('', '路牌 $i', ''));
     }
-    expect(session.turns.length, 12);
+    expect(session.turns.length, 20);
+    expect(session.prompt('花盆旁边有什么'), contains('花盆旁边一只猫'));
+    session.remember(const LensTurn('', '海边', ''));
+    expect(session.prompt('花盆旁边有什么'), isNot(contains('花盆旁边一只猫')));
     expect(LensSession().turns, isEmpty);
   });
 

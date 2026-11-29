@@ -38,24 +38,30 @@ class LensSession {
     _history.add(turn);
     if (turn.reply.isNotEmpty || turn.question.isNotEmpty)
       conversation.add(turn);
-    if (_history.length > 12) _history.removeAt(0);
+    if (_history.length > 20) _history.removeAt(0);
   }
 
   List<Map<String, String>> _recentScene(String question) {
-    final turns = _history.reversed;
-    final result = <Map<String, String>>[];
-    final followUp = question.isNotEmpty;
-    for (final turn in turns.take(followUp ? 12 : 3)) {
-      final relevant = followUp && MemoryRetrievalPolicy.hasDirectTextEvidence(
-        question, [turn.question, turn.observation, turn.reply].join(' '));
-      if (result.length >= 3 && !relevant) continue;
-      result.add({
-        for (final entry in turn.history.entries)
-          entry.key: LensMemory._short(entry.value, followUp ? 80 : 48),
-      });
-      if (result.length == 4) break;
+    final newest = _history.reversed.take(3).toList();
+    LensTurn? best;
+    if (question.isNotEmpty) {
+      final tokens = MemoryRetrievalPolicy.tokensFor(question);
+      var bestScore = -1;
+      for (final turn in _history.reversed.skip(3)) {
+        final text = turn.history.values.join(' ');
+        if (!MemoryRetrievalPolicy.hasDirectTextEvidence(question, text)) continue;
+        final score = tokens.intersection(MemoryRetrievalPolicy.tokensFor(text)).length;
+        if (score > bestScore) {
+          bestScore = score;
+          best = turn;
+        }
+      }
     }
-    return result.reversed.toList();
+    return [
+      for (final turn in [if (best != null) best, ...newest.reversed])
+        {for (final entry in turn.history.entries)
+          entry.key: LensMemory._short(entry.value, question.isEmpty ? 48 : 80)},
+    ];
   }
 
   String prompt(String question, {bool glance = false, Map<String,Object?> background = const {}}) => jsonEncode({

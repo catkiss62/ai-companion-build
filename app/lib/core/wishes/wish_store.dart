@@ -158,6 +158,34 @@ class WishStore {
     return saved && accepted;
   }
 
+  Future<void> noteTurn(Object? raw, Object? timeSources, List<String> eligible) async {
+    if (raw is! List || timeSources is! Map || eligible.isEmpty) return;
+    final user = QualifiedConversationSource.fromJson(timeSources['user']);
+    final assistant = QualifiedConversationSource.fromJson(timeSources['assistant']);
+    if (user == null || assistant == null || !user.mayGrow || !assistant.mayGrow) return;
+    final fence = await db.captureBrainWorkFence(settingKeys: [enabledKey]);
+    if (fence == null || fence.expectedSettings[enabledKey] == '0') return;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final before = await db.getSetting(stateKey) ?? '';
+      final wishes = decode(before);
+      var changed = false;
+      for (final row in raw.whereType<Map>().take(4)) {
+        if (!eligible.contains(row['id']) || !WishNote.kinds.contains(row['kind'])) continue;
+        final index = wishes.indexWhere((w) => w.id == row['id']);
+        if (index < 0) continue;
+        final w = wishes[index];
+        if (!w.active || w.manualHold || w.legacy || !user.stamp.observedAt.isAfter(w.createdAt)) continue;
+        final note = WishNote(row['kind'] as String, ['chat:${user.stamp.id}', 'chat:${assistant.stamp.id}']);
+        final merged = WishNote.merge(w.notes, note);
+        if (identical(merged, w.notes)) continue;
+        wishes[index] = w.copyWith(notes: merged);
+        changed = true;
+      }
+      if (!changed || await save(wishes, expected:before, fence:fence,
+          sourceGuard:(txn) async => await user.matches(txn) && await assistant.matches(txn))) return;
+    }
+  }
+
   Future<void> noteExpressed(String id, DateTime now) async {
     await update(id, (w) => w.copyWith(expressedAt: now));
   }

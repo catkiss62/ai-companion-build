@@ -11,7 +11,7 @@ class WishEvidenceWindow {
       List<CompanionWish> wishes, DateTime now) async {
     final byWish = <String,Set<String>>{};
     final pending = wishes.where((w) => w.route == 'user' &&
-        const {'user_photo','user_text'}.contains(w.completionKind) && !w.manualHold && !w.legacy &&
+        const {'user_photo','user_text','user_visual'}.contains(w.completionKind) && !w.manualHold && !w.legacy &&
         (w.active || w.state == 'expired' || w.state == 'paused')).toList()
       ..sort((a, b) {
         if (a.active != b.active) return a.active ? -1 : 1;
@@ -21,7 +21,7 @@ class WishEvidenceWindow {
       final end = w.deadline != null && w.deadline!.isBefore(now) ? w.deadline! : now;
       if (!end.isAfter(w.createdAt)) continue;
       final ids = byWish[w.id] = <String>{};
-      for (final id in w.sourceIds) {
+      for (final id in [...w.notes.expand((n) => n.ids), ...w.sourceIds]) {
         if (id.startsWith('chat:')) ids.add(id.substring(5));
         if (id.startsWith('photo:') && id.lastIndexOf(':') > 5) {
           ids.add(id.substring(6, id.lastIndexOf(':')));
@@ -38,7 +38,7 @@ class WishEvidenceWindow {
       }
       final terms = words.take(48).toList();
       String score(String column) => ['0', for (final _ in terms) '(instr($column, ?) > 0)'].join(' + ');
-      final photoRows = w.completionKind != 'user_photo' ? <Map<String,Object?>>[] : await txn.rawQuery('''
+      final photoRows = !{'user_photo','user_visual'}.contains(w.completionKind) ? <Map<String,Object?>>[] : await txn.rawQuery('''
         SELECT m.id, MAX(${score("coalesce(a.vision_summary,'') || ' ' || m.content")}) AS relevance
         FROM message_attachments a JOIN messages m ON m.id = a.message_id
         WHERE m.role = 'user' AND m.created_at <= ? AND a.kind = 'image'
@@ -67,9 +67,12 @@ class WishEvidenceWindow {
         ids.add(proposal['id'] as String);
         final next = await txn.rawQuery('''
           SELECT id,role FROM messages WHERE created_at > ? AND created_at <= ?
-          AND role IN ('user','assistant') ORDER BY created_at,id LIMIT 1
+          AND role IN ('user','assistant') ORDER BY created_at,source_ingest_seq,id LIMIT 5
         ''', [proposal['created_at'], end.millisecondsSinceEpoch]);
-        if (next.isNotEmpty && next.first['role'] == 'assistant') ids.add(next.first['id'] as String);
+        for (final row in next) {
+          ids.add(row['id'] as String);
+          if (row['role'] == 'assistant') break;
+        }
       }
       ids.addAll([...photoRows, ...textRows].map((r) => r['id'] as String));
     }
