@@ -31,6 +31,48 @@ void main() {
     expect(rows.single.toString(), isNot(contains('一二三')));
   });
 
+  test('隐式回问及独立新观察按引用来源分开保存', () async {
+    final db=await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    const original=LensTurn('', '门牌号123', '', keep:true);
+    final session=LensSession()..remember(original);
+    for (final refs in [[1],null]) {
+      session.remember(LensSession.parse(jsonEncode({'summary':'墙','reply':'一二三','keep':true,
+        if(refs != null) 'history_refs':refs}), '多少号来着？', context:[original]));
+    }
+    session.remember(LensSession.parse('{"summary":"风车","reply":"在转呢","keep":true,"history_refs":[]}',
+      '那里是什么？',context:[original]));
+    session.memory.applyExclusion('门牌号别记');
+    await session.memory.save(db,travel:false);
+    final rows=await (await db.database).query('memory_items',where:'source = ?',whereArgs:['lens']);
+    expect(rows,hasLength(1)); expect(rows.single['content'],contains('风车'));
+  });
+
+  test('新场命中的旧观察保留后半段的答案', () async {
+    final db=await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final session=LensSession()..remember(LensTurn('','${List.filled(150,'石').join()}。青铜钟背面刻着长风。','',keep:true));
+    await session.memory.save(db,travel:false);
+    final old=await LensSession().memory.background(db,'青铜钟背面刻着什么');
+    expect(old['相关旧记忆（过去发生）'].toString(),contains('刻着长风'));
+  });
+
+  test('共玩书签重新打开超过近期窗口的原话', () async {
+    final db=await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final now=DateTime.now(), start=now.subtract(const Duration(days:28));
+    final w=CompanionWish(id:'joint',route:'user',goal:'一起解谜',reason:'',criterion:'同场作答',
+        completionKind:'shared_play',createdAt:start,updatedAt:start,
+        notes:const [WishNote('agreement',['chat:old-u','chat:old-a'])]);
+    for(final pair in [('old-u','user','方形留给我'),('old-a','assistant','那我负责圆形')]) {
+      await db.insertMessage(ChatMessage(id:pair.$1,role:pair.$2,content:pair.$3,
+        createdAt:start.add(Duration(hours:pair.$2=='user' ? 1 : 2))));
+    }
+    final evidence=await WishEngine(db).collect(now,wishes:[w]);
+    final answer=evidence.singleWhere((e)=>e.id=='chat:old-a');
+    expect(answer.text,'那我负责圆形'); expect(answer.proposalIds,contains('chat:old-u'));
+  });
+
   test('视觉证据用肯定的完整观察句，保留其他对象的不确定性', () {
     final e = WishEvidence(id:'lens', kind:'lens_observation', text:'', at:DateTime.now(),
         vision:'墙上挂着黄色风车。花架上好像有紫藤。远处没有白塔。');
@@ -87,7 +129,7 @@ void main() {
   test('segment exclusions survive failed recognition and leave other saved moments intact', () async {
     final db = await AppDatabase.createForTesting(databaseFactoryFfi);
     addTearDown(db.closeForTesting);
-    for (final words in ['门牌号不要记', '这个门牌号就别记了', '不要把门牌号记下来', '这段不存', '刚才那段别记']) {
+    for (final words in ['门牌号不要记', '这个门牌号就别记了', '不要把门牌号记下来', '这段不存', '这段不要保存到记忆里', '刚才那段别记']) {
       final session = LensSession()
         ..remember(const LensTurn('', '蓝色风车', '看到了', keep:true))
         ..remember(const LensTurn('', '门牌号是123', '好', keep:true));
@@ -180,4 +222,3 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 }
-

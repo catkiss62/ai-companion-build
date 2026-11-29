@@ -374,7 +374,19 @@ void main() {
         isNull,
       );
       expect(captures, 0);
-      expect(WorkQuiz.photosAllowed('不需要每题截图，最后结果截图'), true);
+      for (final goal in ['每题不要截图，最后给我截图','最后给我截图，每题不要截图','不需要每题截图，最后结果截图']) {
+        expect(WorkQuiz.photosAllowed(goal), false);
+        expect(WorkQuiz.photosAllowed(goal, finalResult:true), true);
+        clicks = 0; captures = 0;
+        final result = await run(goal, decision:'{"capture":true,"id":0}');
+        expect(captures,1); expect(result['photo_stage'],'result');
+        final restored = WorkQuiz.restoredResult({'photos':[
+          {'screenshot':'旧过程图.png','digest':'p'},
+          {'screenshot':'截图-$id.png','digest':'r'}]},goal,id);
+        expect(restored['digest'],'r'); expect(restored['photos'],hasLength(1));
+      }
+      expect(WorkQuiz.photoPolicy('每题截图，最后不要截图').result,false);
+      expect(WorkQuiz.photoPolicy('每题截图，最后不要截图').process,true);
       expect(WorkQuiz.photosAllowed('不需要每题截图', finalResult: true), true);
     },
   );

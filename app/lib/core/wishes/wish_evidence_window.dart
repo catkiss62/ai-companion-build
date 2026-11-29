@@ -24,25 +24,27 @@ class WishEvidenceWindow {
       List<CompanionWish> wishes, DateTime now, {Set<String>? negotiationIds}) async {
     final byWish = <String,Set<String>>{};
     final pending = wishes.where((w) => w.route == 'user' &&
-        const {'user_photo','user_text','user_visual'}.contains(w.completionKind) && !w.manualHold && !w.legacy &&
+        !w.manualHold && !w.legacy &&
         (w.active || w.state == 'expired' || w.state == 'paused')).toList()
       ..sort((a, b) {
         if (a.active != b.active) return a.active ? -1 : 1;
         return b.updatedAt.compareTo(a.updatedAt);
       });
-    for (final w in pending.take(8)) {
+    for (final w in pending) {
       final end = w.deadline != null && w.deadline!.isBefore(now) ? w.deadline! : now;
       if (!end.isAfter(w.createdAt)) continue;
       final ids = byWish[w.id] = <String>{};
       negotiationIds?.addAll(w.notes
           .where((n) => const {'agreement','proposal','correction'}.contains(n.kind))
           .expand((n) => n.ids).where((id) => id.startsWith('chat:')).map((id) => id.substring(5)));
-      for (final id in [...w.notes.expand((n) => n.ids), ...w.sourceIds]) {
+      final rankedSearch = byWish.length <= 8;
+      for (final id in [...w.notes.expand((n) => n.ids), if (rankedSearch) ...w.sourceIds]) {
         if (id.startsWith('chat:')) ids.add(id.substring(5));
         if (id.startsWith('photo:') && id.lastIndexOf(':') > 5) {
           ids.add(id.substring(6, id.lastIndexOf(':')));
         }
       }
+      if (!rankedSearch) continue;
       final terms = searchTerms(w);
       String score(String column) => ['0', for (final _ in terms) '(instr($column, ?) > 0)'].join(' + ');
       final photoRows = !{'user_photo','user_visual'}.contains(w.completionKind) ? <Map<String,Object?>>[] : await txn.rawQuery('''
@@ -154,4 +156,3 @@ class WishEvidenceWindow {
     return selected.values.toList()..sort((a, b) => a.id.compareTo(b.id));
   }
 }
-

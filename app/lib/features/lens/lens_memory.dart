@@ -75,7 +75,7 @@ class LensMemory {
     if (question.isNotEmpty) {
       final memories = await db.relevantMemories(question, limit: 3, recordRecall: false, promptAdmission: true);
       final facts = memories.where((m) => !m.tags.contains('特殊风格体验'))
-          .take(2).map((m) => _short(m.content, 140)).toList();
+          .take(2).map((m) => LensSession._excerpt(m.content, MemoryRetrievalPolicy.tokensFor(question), 140)).toList();
       if (facts.isNotEmpty) background['相关旧记忆（过去发生）'] = facts;
 
       final learning = PersonalityLearningPromptPolicy.select(
@@ -129,6 +129,7 @@ class LensMemory {
       final before = question.substring(0, match.start).trim()
           .replaceFirst(RegExp(r'[，,：:\s]+$'), '').split(_separators).last.trim();
       subject = after.replaceFirst(RegExp(r'^(?:下来|起来|一下|着|了)'), '');
+      subject = subject.replaceFirst(RegExp(r'^(?:到|进|入|在)?(?:长期)?记忆(?:库|里|中)?(?:去|面)?[了吧哦啊]?$'), '');
       if (subject.isEmpty || RegExp(r'^(?:了|哦|吧|哈|啊)$').hasMatch(subject)) {
         subject = before.replaceFirst(RegExp(r'(?:就|先|也|请)$'), '');
       }
@@ -195,4 +196,3 @@ class LensMemory {
     });
   }
 }
-

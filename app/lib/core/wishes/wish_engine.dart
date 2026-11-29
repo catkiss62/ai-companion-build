@@ -800,7 +800,9 @@ class WishPolicy {
         final item = byId[id];
         return item != null && item.timeKnown && item.at.isAfter(w.createdAt) && !item.at.isAfter(now) &&
             (w.deadline == null || !item.at.isAfter(w.deadline!)) &&
-            ({'user_photo','user_text','assistant_text'}.contains(item.kind) || w.acceptsLens && item.kind == 'lens_observation');
+            ({'user_photo','user_text','assistant_text'}.contains(item.kind) || w.acceptsLens && item.kind == 'lens_observation' ||
+             item.kind == 'shared_play' && w.acceptsSharedPlay &&
+             item.sharedStart?.isAfter(w.createdAt) == true && (w.gameId.isEmpty || item.gameId == w.gameId));
       })) {
         final latest = entry.ids.map((id) => byId[id]!.at)
             .reduce((a, b) => a.isAfter(b) ? a : b);
@@ -1068,4 +1070,3 @@ class WishPolicy {
     return result;
   }
 }
-

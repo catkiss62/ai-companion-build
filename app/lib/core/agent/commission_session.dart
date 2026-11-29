@@ -112,11 +112,12 @@ class CommissionSession {
         omitted.addAll(omittedActions(goal));
         quizChoices.addAll((last['quizChoices'] as List? ?? []).whereType<Map>());
         if(last['quizResult'] is Map) {
-          final cached = Map<String,Object?>.from(last['quizResult'] as Map);
-          if (!WorkQuiz.photosAllowed(effectiveGoal,finalResult:cached['error']==null)) {
-            for (final field in ['photos','screenshot','digest']) { cached.remove(field); }
+          final cached = WorkQuiz.restoredResult(last['quizResult'] as Map,effectiveGoal,order);
+          final missingResultPhoto = cached['display'] == '已取得网页结果' &&
+              WorkQuiz.photosAllowed(effectiveGoal, finalResult:true) && cached['screenshot'] == null;
+          if (!missingResultPhoto && (!WorkQuiz.forUser(effectiveGoal) || cached['forUser'] == true)) {
+            quizResult = cached;
           }
-          if (!WorkQuiz.forUser(effectiveGoal) || cached['forUser'] == true) quizResult = cached;
         }
         priorReference = last['text_reference'] as Map?;
         priorImage = last['image_reference'] as Map?;
