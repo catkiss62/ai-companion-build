@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/database/app_database.dart';
+import '../../core/database/brain_work_fence.dart';
 import '../../core/platform/android_bridge.dart';
 import '../../core/tts/tts_playback_queue.dart';
 import '../../core/tts/tts_service.dart';
@@ -484,10 +485,12 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     if (decision) {
       try {
         await session.memory.save(AppDatabase.instance, travel: widget.travel);
-      } catch (_) {
+      } catch (error) {
         if (mounted) setState(() {
           confirming = false;
-          status = '保存失败，本场片段仍在。可重试保存或选择不存记忆。';
+          status = error is BrainWorkInvalidated
+              ? '本场无法确认原存档。请选择不存记忆，重新进入镜头模式。'
+              : '保存失败，本场片段仍在。可重试保存或选择不存记忆。';
         });
         return;
       }

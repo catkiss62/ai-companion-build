@@ -5,10 +5,23 @@ import 'companion_wish.dart';
 /// dialogue so a reference like "that wish" has a subject. Model + evidence
 /// validation still decide whether this is a considered change of intention.
 class WishEvidenceWindow {
+  static List<String> searchTerms(CompanionWish w) {
+    final words = <String>{};
+    for (final match in RegExp(r'[\u3400-\u9fff]+|[a-zA-Z0-9]{2,}').allMatches('${w.goal} ${w.criterion}')) {
+      final word = match[0]!;
+      if (word.length < 2) continue;
+      if (RegExp(r'^[a-zA-Z0-9]').hasMatch(word)) { words.add(word); continue; }
+      for (var i = 0; i + 2 <= word.length; i++) {
+        words.add(word.substring(i, i + 2));
+      }
+    }
+    return words.take(48).toList();
+  }
+
   /// Fetch candidate message IDs. The caller rehydrates their provenance and
   /// rechecks revisions before committing a decision.
   static Future<Map<String,Set<String>>> photoWishMessages(DatabaseExecutor txn,
-      List<CompanionWish> wishes, DateTime now) async {
+      List<CompanionWish> wishes, DateTime now, {Set<String>? negotiationIds}) async {
     final byWish = <String,Set<String>>{};
     final pending = wishes.where((w) => w.route == 'user' &&
         const {'user_photo','user_text','user_visual'}.contains(w.completionKind) && !w.manualHold && !w.legacy &&
@@ -21,22 +34,16 @@ class WishEvidenceWindow {
       final end = w.deadline != null && w.deadline!.isBefore(now) ? w.deadline! : now;
       if (!end.isAfter(w.createdAt)) continue;
       final ids = byWish[w.id] = <String>{};
+      negotiationIds?.addAll(w.notes
+          .where((n) => const {'agreement','proposal','correction'}.contains(n.kind))
+          .expand((n) => n.ids).where((id) => id.startsWith('chat:')).map((id) => id.substring(5)));
       for (final id in [...w.notes.expand((n) => n.ids), ...w.sourceIds]) {
         if (id.startsWith('chat:')) ids.add(id.substring(5));
         if (id.startsWith('photo:') && id.lastIndexOf(':') > 5) {
           ids.add(id.substring(6, id.lastIndexOf(':')));
         }
       }
-      final words = <String>{};
-      for (final match in RegExp(r'[\u3400-\u9fff]+|[a-zA-Z0-9]{2,}').allMatches('${w.goal} ${w.criterion}')) {
-        final word = match[0]!;
-        if (word.length < 2) continue;
-        if (RegExp(r'^[a-zA-Z0-9]').hasMatch(word)) { words.add(word); continue; }
-        for (var i = 0; i + 2 <= word.length; i++) {
-          words.add(word.substring(i, i + 2));
-        }
-      }
-      final terms = words.take(48).toList();
+      final terms = searchTerms(w);
       String score(String column) => ['0', for (final _ in terms) '(instr($column, ?) > 0)'].join(' + ');
       final photoRows = !{'user_photo','user_visual'}.contains(w.completionKind) ? <Map<String,Object?>>[] : await txn.rawQuery('''
         SELECT m.id, MAX(${score("coalesce(a.vision_summary,'') || ' ' || m.content")}) AS relevance
@@ -65,12 +72,14 @@ class WishEvidenceWindow {
       ''', [...terms, w.createdAt.millisecondsSinceEpoch, end.millisecondsSinceEpoch]);
       for (final proposal in proposals) {
         ids.add(proposal['id'] as String);
+        negotiationIds?.add(proposal['id'] as String);
         final next = await txn.rawQuery('''
           SELECT id,role FROM messages WHERE created_at > ? AND created_at <= ?
           AND role IN ('user','assistant') ORDER BY created_at,source_ingest_seq,id LIMIT 5
         ''', [proposal['created_at'], end.millisecondsSinceEpoch]);
         for (final row in next) {
           ids.add(row['id'] as String);
+          negotiationIds?.add(row['id'] as String);
           if (row['role'] == 'assistant') break;
         }
       }

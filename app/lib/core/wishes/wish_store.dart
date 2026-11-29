@@ -176,9 +176,12 @@ class WishStore {
         final w = wishes[index];
         if (!w.active || w.manualHold || w.legacy || !user.stamp.observedAt.isAfter(w.createdAt)) continue;
         final note = WishNote(row['kind'] as String, ['chat:${user.stamp.id}', 'chat:${assistant.stamp.id}']);
-        final merged = WishNote.merge(w.notes, note);
-        if (identical(merged, w.notes)) continue;
-        wishes[index] = w.copyWith(notes: merged);
+        final at = assistant.stamp.observedAt;
+        if (at.isBefore(user.stamp.observedAt) || at.isAfter(DateTime.now()) ||
+            (w.deadline != null && at.isAfter(w.deadline!))) continue;
+        final updated = w.recordNote(note, at);
+        if (identical(updated, w)) continue;
+        wishes[index] = updated;
         changed = true;
       }
       if (!changed || await save(wishes, expected:before, fence:fence,

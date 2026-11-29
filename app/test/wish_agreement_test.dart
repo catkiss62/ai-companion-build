@@ -57,6 +57,17 @@ void main() {
     expect(pending.copyWith(state:'completed').notes,isEmpty);
     expect(wish.notes,isEmpty);
   });
+  test('only the bookmarked event time extends the inactivity window', () {
+    final day29 = start.add(const Duration(days:29));
+    const note = WishNote('agreement',['chat:u','chat:a']);
+    final updated = wish.recordNote(note,day29);
+    expect(WishPolicy.age(updated,start.add(const Duration(days:31))).state,'active');
+    expect(updated.recordNote(note,day29),same(updated));
+    expect(updated.recordNote(const WishNote('proposal',['chat:old']),start).updatedAt,day29);
+    expect(WishPolicy.age(updated,start.add(const Duration(days:60))).state,'paused');
+    expect(updated.copyWith(state:'paused').recordNote(note,day29).state,'paused');
+  });
+
   test('a promise, missing acceptance or later unrelated acceptance cannot complete', () {
     expect(review([assent]).active, true);
     expect(review([delivery]).active, true);

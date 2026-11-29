@@ -61,10 +61,20 @@ class CompanionWish {
   final bool manualHold, legacy, protectSoloArchive;
   bool get acceptsLens {
     if (route != 'user' || !{'user_photo','user_visual'}.contains(completionKind)) return false;
-    final target = '$goal $criterion';
+    // An explicit waiver is common in older photo-classified wishes too.
+    final target = '$goal $criterion'.replaceAll(RegExp(
+      r'(?:不需要|无需|不用|不必|不要)(?:再|特意|另外|给我|你)?(?:拍(?:一?张)?(?:照片|相片|照)?|发(?:送)?(?:一?张)?(?:照片|相片|原图|图片|图)|提供(?:原图|照片)|照片|相片|原图|图片)',
+    ), ' ');
     if (RegExp(r'照片|原图|原照|拍张|拍一张|拍摄|拍照|相片|截图|图片|摄影|发图').hasMatch(target)) return false;
     return completionKind == 'user_visual' || RegExp(r'看看|看一眼|亲眼|给我看|让我看|镜头').hasMatch(target);
   }
+  CompanionWish recordNote(WishNote note, DateTime eventAt) {
+    final merged = WishNote.merge(notes, note);
+    final advances = active && eventAt.isAfter(updatedAt);
+    if (identical(merged, notes) && !advances) return this;
+    return copyWith(notes: merged, updatedAt: advances ? eventAt : updatedAt);
+  }
+
   bool get active => state == 'active';
   bool get terminal =>
       const {'completed', 'satisfied', 'abandoned', 'expired', 'archived_solo'}.contains(state);
@@ -294,12 +304,24 @@ class WishEvidence {
     required this.at,
     this.gameId = '',
     this.proposalIds = const [],
+    this.fullReplyRef,
     this.gameOutcome,
     this.caption,
     this.vision,
     this.timeKnown = true,
   });
   final List<String> proposalIds;
+  final String? fullReplyRef;
+
+  bool matchesAgreement(Map reference) {
+    final quote = reference['quote'];
+    if (quote is! String || quote.trim().isEmpty) return false;
+    if (quote.trim() == text.trim()) return true;
+    return fullReplyRef != null && reference['full_reply_ref'] == fullReplyRef &&
+        quote.trim().length >= 3 && text.contains(quote.trim()) &&
+        text.split(RegExp(r'(?<=[。！？!?])|[\r\n]+')).any((sentence) => sentence.trim() == quote.trim());
+  }
+
   final String id, kind, text, gameId;
   final DateTime at;
   final bool timeKnown;
@@ -354,6 +376,7 @@ class WishEvidence {
     'id': id,
     'kind': kind,
     if (proposalIds.isNotEmpty) 'preceding_user_ids': proposalIds,
+    if (fullReplyRef != null) 'full_reply_ref': fullReplyRef,
     if (vision == null) 'text': text,
     if (gameOutcome != null) 'returned_outcome': gameOutcome,
     if (vision != null) 'vision': vision,

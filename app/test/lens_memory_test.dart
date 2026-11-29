@@ -58,6 +58,65 @@ void main() {
     expect((await db.relevantMemories('紫藤',limit:4,recordRecall:false)).map((m)=>m.id),contains(row['id']));
   });
 
+  test('segment exclusions survive failed recognition and leave other saved moments intact', () async {
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    for (final words in ['门牌号不要记', '这个门牌号就别记了', '不要把门牌号记下来', '这段不存', '刚才那段别记']) {
+      final session = LensSession()
+        ..remember(const LensTurn('', '蓝色风车', '看到了', keep:true))
+        ..remember(const LensTurn('', '门牌号是123', '好', keep:true));
+      // The user request may fail after capture; exclusions precede model IO.
+      session.memory.applyExclusion(words);
+      await session.memory.save(db,travel:false);
+      final rows = await (await db.database).query('memory_items', where:'subject_key LIKE ?',
+          whereArgs:['lens:${session.memory.sessionId}:%']);
+      expect(rows, hasLength(1), reason:words);
+      expect(rows.single['content'],contains('蓝色风车'));
+      session.remember(LensTurn(words, '门牌号是123', '好的', keep:true));
+      await session.memory.save(db,travel:false);
+      expect(await (await db.database).query('memory_items', where:'content LIKE ?', whereArgs:['%门牌号%']), isEmpty);
+    }
+  });
+
+  test('old saved visual is a wish candidate beyond both recent windows', () async {
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final start = DateTime.now().subtract(const Duration(days:1));
+    final wish = CompanionWish(id:'flower',goal:'一起看看紫藤',reason:'',route:'user',
+        criterion:'亲眼看紫藤，不用拍照',completionKind:'user_visual',createdAt:start,updatedAt:start);
+    final session = LensSession()..remember(const LensTurn('', '紫藤花架', '', keep:true));
+    for (var i=0;i<24;i++) {
+      session.remember(LensTurn('', '路边第$i块石头', '', keep:true));
+    }
+    await session.memory.save(db,travel:true);
+    final evidence = await WishEngine(db).collect(DateTime.now(),wishes:[wish]);
+    expect(evidence.where((e)=>e.kind == 'lens_observation').map((e)=>e.vision),contains('紫藤花架'));
+    CompanionWish requirement(String text) => CompanionWish(id:'pic',goal:'看看紫藤',reason:'',route:'user',
+        criterion:text,completionKind:'user_visual',createdAt:start,updatedAt:start);
+    expect(requirement('不用拍照，但是要发给我一张照片').acceptsLens,isFalse);
+  });
+
+  test('targeted long negotiation retains full original and adjacent proposal', () async {
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final now = DateTime.now();
+    final start = now.subtract(const Duration(days:3));
+    final wish = CompanionWish(id:'film',goal:'一起聊科幻电影',criterion:'说说电影的结局',reason:'',
+        route:'user',completionKind:'user_text',createdAt:start,updatedAt:start,
+        notes:const [WishNote('agreement',['chat:u','chat:a'])]);
+    final long = '${List.filled(700,'嗯').join()}。行，这次换成动画电影。';
+    await db.insertMessage(ChatMessage(id:'u',role:'user',content:'换动画电影可以吗？',createdAt:start.add(const Duration(hours:1))));
+    await db.insertMessage(ChatMessage(id:'a',role:'assistant',content:long,createdAt:start.add(const Duration(hours:2))));
+    final evidence = await WishEngine(db).collect(now,wishes:[wish]);
+    final reply = evidence.singleWhere((e)=>e.id == 'chat:a');
+    expect(reply.text,long);
+    expect(reply.proposalIds,contains('chat:u'));
+    expect(reply.fullReplyRef,isNotNull);
+    expect(reply.matchesAgreement({'quote':'行，这次换成动画电影。','full_reply_ref':reply.fullReplyRef}),isTrue);
+    expect(reply.matchesAgreement({'quote':'换成动画电影','full_reply_ref':reply.fullReplyRef}),isFalse);
+    expect(reply.matchesAgreement({'quote':'行，这次换成动画电影。','full_reply_ref':'stale'}),isFalse);
+  });
+
   test('recent conversation and old memories are separate from present scene; reset fences saved writes',() async {
     final db=await AppDatabase.createForTesting(databaseFactoryFfi);
     addTearDown(db.closeForTesting);
