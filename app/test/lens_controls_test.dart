@@ -11,7 +11,7 @@ void main() {
       final messenger = binding.defaultBinaryMessenger;
       const calls = MethodChannel('ai_companion/lens');
       final transcript = Completer<String>();
-      final zoomResult = Completer<double>();
+      var zoomResult = Completer<double>();
       final events = <MethodCall>[];
       messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
         call,
@@ -54,12 +54,49 @@ void main() {
         events.any((e) => e.method == 'take' && e.arguments['stats'] != true),
         travel,
       );
+      expect(tester.testTextInput.isVisible, isFalse);
+      final closedAt = tester.testTextInput.log.length;
       await tester.tap(find.text('2'));
       await tester.pump();
       expect(find.text('1×'), findsOneWidget);
       zoomResult.complete(2.0);
       await tester.pumpAndSettle();
       expect(find.text('2×'), findsOneWidget);
+      expect(tester.testTextInput.isVisible, isFalse);
+      expect(tester.testTextInput.log.skip(closedAt).where((e) =>
+          e.method == 'TextInput.show'), isEmpty);
+
+      // Changing the lens keeps the same editable client when the keyboard is
+      // open, and when Android has hidden it while the field still owns focus.
+      await tester.tap(find.byTooltip('打字'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '保留草稿');
+      final editor = tester.widget<TextField>(find.byType(TextField)).focusNode!;
+      for (final open in [true, false]) {
+        if (!open) await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+        expect(editor.hasFocus, isTrue);
+        expect(tester.testTextInput.isVisible, open);
+        final from = tester.testTextInput.log.length;
+        zoomResult = Completer<double>();
+        await tester.tap(find.text(open ? '1' : '2'));
+        await tester.pump();
+        expect(editor.hasFocus, isTrue);
+        expect(tester.testTextInput.isVisible, open);
+        if (open) {
+          zoomResult.complete(1);
+        } else {
+          zoomResult.completeError(PlatformException(code: 'zoom', message: '切换失败'));
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('保留草稿'), findsOneWidget);
+        expect(editor.hasFocus, isTrue);
+        expect(tester.testTextInput.isVisible, open);
+        expect(tester.testTextInput.log.skip(from).where((e) => const {
+          'TextInput.show', 'TextInput.hide', 'TextInput.setClient', 'TextInput.clearClient',
+        }.contains(e.method)), isEmpty);
+      }
+      await tester.tap(find.byTooltip('收起键盘'));
+      await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('语音输入'));
       await tester.pumpAndSettle();
       expect(count('startVoice'), 0);
@@ -67,6 +104,9 @@ void main() {
         tester.getCenter(find.text('按住说话')),
       );
       await tester.pump();
+      expect(find.text('松开转文字'), findsOneWidget);
+      expect(tester.widget<AnimatedScale>(find.ancestor(of: find.text('松开转文字'),
+        matching: find.byType(AnimatedScale))).scale, .94);
       expect(count('startVoice'), 1);
       await finger.up();
       await tester.pump();

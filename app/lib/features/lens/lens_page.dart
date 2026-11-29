@@ -7,6 +7,7 @@ import '../../core/platform/android_bridge.dart';
 import '../../core/tts/tts_playback_queue.dart';
 import '../../core/tts/tts_service.dart';
 import 'lens_session.dart';
+import 'lens_voice_button.dart';
 import '../../core/tts/speech_action_button.dart';
 
 class _RouteMark extends CustomPainter {
@@ -118,6 +119,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   static const channel = MethodChannel('ai_companion/lens');
   final session = LensSession();
   final input = TextEditingController();
+  final inputFocus = FocusNode();
   final draft = TextEditingController();
   final speechState = ValueNotifier<TtsQueueState>(TtsQueueState.idle);
   late final audio = TtsPlaybackQueue(
@@ -287,6 +289,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   }
 
   void invalidateRecording() {
+    recordingPointer = null;
     voiceVersion++;
     held = false;
     listening = false;
@@ -331,6 +334,8 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
         setState(() => status = e.message);
     }
   }
+
+  int? recordingPointer;
 
   Future<void> record() async {
     if (!voiceOpen || listening || held || !active || !micReady) return;
@@ -499,6 +504,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     pause();
     unawaited(AndroidBridge.instance.setImmersiveChatPageVisible(false));
+    inputFocus.dispose();
     input.dispose();
     draftFocus.dispose();
     historyVersion.dispose();
@@ -655,7 +661,8 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                     label: '倍率 $value 倍',
                     child: InkWell(
                       borderRadius: BorderRadius.circular(24),
-                      onTap: active && !voiceOpen
+                      canRequestFocus: false,
+                      onTap: active && !held && !listening
                           ? () => changeZoom(value)
                           : null,
                       child: SizedBox(
@@ -703,32 +710,28 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
               ),
             ],
           ),
-          Listener(
-            onPointerDown: (_) => record(),
-            onPointerUp: (_) => release(),
-            onPointerCancel: (_) {
-              invalidateRecording();
-              setState(() {});
-            },
-            child: Semantics(
-              label: '按住说话，松开转文字',
-              button: true,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
-                width: 96, height: 96,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
-                    colors: [Theme.of(context).colorScheme.primaryContainer, Theme.of(context).colorScheme.primary]),
-                  boxShadow: [BoxShadow(blurRadius: held ? 16 : 8,
-                    color: Theme.of(context).colorScheme.primary.withAlpha(held ? 100 : 45))],
-                ),
-                child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  const Icon(Icons.mic_rounded),
-                  Text(held ? '松开转文字' : listening ? '转文字中' : '按住说话',
-                    style: Theme.of(context).textTheme.labelMedium),
-                ]),
-              ),
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: draft,
+            builder: (_, value, __) => value.text.isEmpty
+                ? LensVoiceWave(held: held) : const SizedBox.shrink(),
+          ),
+          Padding(padding: const EdgeInsets.only(top: 8, bottom: 14),
+            child: LensVoiceButton(held: held, listening: listening,
+              onDown: (event) {
+                if (recordingPointer != null || !micReady || !active || listening) return;
+                recordingPointer = event.pointer;
+                unawaited(record());
+              },
+              onUp: (event) {
+                if (recordingPointer != event.pointer) return;
+                recordingPointer = null;
+                release();
+              },
+              onCancel: (event) {
+                if (recordingPointer != event.pointer) return;
+                invalidateRecording();
+                setState(() {});
+              },
             ),
           ),
           ValueListenableBuilder<TextEditingValue>(
@@ -853,13 +856,13 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          AndroidView(
+                          ExcludeFocus(child: AndroidView(
                             viewType: 'ai_companion/lens_preview',
                             onPlatformViewCreated: (id) {
                               view = id;
                               unawaited(permission());
                             },
-                          ),
+                          )),
                           if (!active && !switching)
                             ColoredBox(
                               color: Colors.black87,
@@ -926,7 +929,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                               left: 0,
                               right: 0,
                               bottom: 12,
-                              child: Center(child: zoomBar()),
+                              child: Center(child: TextFieldTapRegion(child: zoomBar())),
                             ),
                         ],
                       ),
@@ -946,10 +949,11 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                   ),
                 ),
               Padding(
+                key: const ValueKey('lens-composer'),
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                 child: typing ? Row(children: [
-                  Expanded(child: TextField(controller: input, autofocus: true,
-                    enabled: active, maxLength: 800, minLines: 1, maxLines: 3,
+                  Expanded(child: TextField(controller: input, focusNode: inputFocus,
+                    enabled: active || switching, maxLength: 800, minLines: 1, maxLines: 3,
                     decoration: InputDecoration(hintText: '和她说句话', counterText: '',
                       suffixIcon: IconButton(tooltip: '收起键盘', icon: const Icon(Icons.keyboard_hide_outlined),
                         onPressed: () => setState(() => typing = false))),
@@ -959,8 +963,12 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                     icon: const Icon(Icons.send_rounded)),
                 ]) : Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
                   IconButton.filledTonal(tooltip: '语音输入', onPressed: active || voiceOpen ? openVoice : null,
-                    style: IconButton.styleFrom(shape: const CircleBorder()),
-                    icon: Icon(voiceOpen ? Icons.keyboard_voice : Icons.mic_none_rounded)),
+                    style: IconButton.styleFrom(shape: const CircleBorder(),
+                      backgroundColor: voiceOpen ? Theme.of(context).colorScheme.secondaryContainer
+                          : Theme.of(context).colorScheme.onSurface.withAlpha(12),
+                      foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
+                      side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant.withAlpha(100))),
+                    icon: const LensMicIcon(size: 18)),
                   FilledButton.icon(
                     style: FilledButton.styleFrom(minimumSize: const Size(116, 48)),
                     onPressed: active && !voiceOpen && !userBusy ? () {
@@ -973,6 +981,9 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                       if (voiceOpen) closeVoice();
                       interrupt();
                       setState(() => typing = true);
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted && typing) inputFocus.requestFocus();
+                      });
                     } : null),
                 ]),
               ),

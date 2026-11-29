@@ -44,6 +44,10 @@ class LensHost(private val activity: Activity, engine: FlutterEngine) {
                 override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
                     detach()
                     val image = FrameLayout(context).apply {
+                        // Flutter owns text editing; the preview is display-only.
+                        descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                        isFocusableInTouchMode = false
+                        isFocusable = false
                         setBackgroundColor(Color.BLACK)
                     }
                     owner = viewId

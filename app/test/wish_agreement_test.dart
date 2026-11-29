@@ -41,4 +41,26 @@ void main() {
       expect(review([candidate, delivery]).active, true);
     }
   });
+  test('agreed film substitution accepts the delivered reflection and keeps the initial wish', () {
+    final movie = CompanionWish(id: 'film', goal: '一起聊一部太空科幻片',
+      reason: '', route: 'user', criterion: '交流看片时走神的那个片段',
+      completionKind: 'user_text', createdAt: start, updatedAt: start);
+    final agreement = WishEvidence(id: 'reply', kind: 'assistant_text',
+      text: '不在太空也行，我们就聊这部。', at: start.add(const Duration(days: 1)));
+    final actual = WishEvidence(id: 'seen', kind: 'user_text',
+      text: '走廊灯灭的时候，我走神想起以前的家。', at: start.add(const Duration(days: 2)));
+    CompanionWish check({required bool observed}) => WishPolicy.apply(
+      wishes: [movie], evidence: [agreement, actual], catalogIds: {}, canGenerate: false,
+      now: start.add(const Duration(days: 3)), payload: {'updates': [
+        {'id': movie.id, 'state': 'completed', 'observed': observed,
+         'same_target': false, 'confidence': .95, 'evidence_id': actual.id,
+         'quote': actual.text, 'agreement': {'evidence_id': agreement.id, 'quote': agreement.text}},
+      ]}).single;
+    expect(check(observed: false).active, isTrue);
+    final done = check(observed: true);
+    expect(done.state, 'completed');
+    expect(done.criterion, movie.criterion);
+    expect(done.evidenceIds, containsAll([agreement.id, actual.id]));
+  });
+
 }
