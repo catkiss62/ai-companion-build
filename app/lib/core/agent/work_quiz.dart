@@ -24,10 +24,10 @@ class WorkQuiz {
     const modifiers = r'(?:请|再|给我|发给我|发送|发|附上|保存|提供|任何|页面|附|的|一张|只要|要)*';
     const deny = r'不要|不用|无需|不必|别|不需要|禁止|不发|不附';
     final directive = RegExp('(?:($phase)\\s*)?(?:($deny)\\s*)?$modifiers(?:($phase)$modifiers)?'
-        r'(截图|截屏|只(?:要|看|需|需要|给我|告诉我|发给我|发)?(?:文字|文本)(?:结果|回复|汇报)?)');
+        r'(截(?:[^，。；！？、,;!?\s]{0,4}?屏|[^，。；！？、,;!?\s]{0,3}?图)|拍一张|只(?:要|看|需|需要|给我|告诉我|发给我|发)?(?:文字|文本)(?:结果|回复|汇报)?)');
     for (final match in directive.allMatches(goal)) {
       final scope = match[3] ?? match[1];
-      final allow = match[2] == null && match[4]!.startsWith('截');
+      final allow = match[2] == null && !match[4]!.startsWith('只');
       if (scope == null) {
         if (allow) {
           requestedWithoutScope = true;
@@ -297,7 +297,7 @@ class WorkQuiz {
       lastCaptureKey=key;
     }
     Future<Map<String,Object?>> finish(Map state,String summary,{bool screenshot=false}) async {
-      if(screenshot || policy.requestProcess || RegExp(r'拍一张').hasMatch(goal)) await capture(state['key'] as String);
+      if(screenshot || policy.requestProcess) await capture(state['key'] as String);
       return {'url':uri.toString(),'page':uri.resolve(state['page'] as String? ?? '').toString(),
         'title':'已完成本次网页任务','summary':summary,'position':location,
         'questions':questions.length,'answers':confirmed,
