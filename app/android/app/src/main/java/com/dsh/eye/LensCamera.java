@@ -4,6 +4,11 @@ import android.app.Activity;
 import android.graphics.Bitmap;
 import android.os.SystemClock;
 import android.widget.ImageView;
+import android.widget.FrameLayout;
+import android.view.TextureView;
+import android.graphics.SurfaceTexture;
+import android.graphics.Matrix;
+import android.view.View;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -12,6 +17,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class LensCamera implements CameraEngine.Sink {
     private static final int WIDTH = 240, HEIGHT = 320;
     private final Activity activity;
+    private final FrameLayout host;
+    private final TextureView live;
     private final ImageView preview;
     private final CameraEngine camera;
     private final CallStream stream = new CallStream();
@@ -27,9 +34,14 @@ public final class LensCamera implements CameraEngine.Sink {
     private boolean firstTravel = true;
     private boolean pendingChange;
 
-    public LensCamera(Activity activity, ImageView preview, LensZoom zoom) {
+    public LensCamera(Activity activity, FrameLayout host, LensZoom zoom) {
         this.activity = activity;
-        this.preview = preview;
+        this.host = host;
+        live = new TextureView(activity);
+        preview = new ImageView(activity);
+        preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        host.addView(live);
+        host.addView(preview);
         Pipeline.Opts opts = new Pipeline.Opts();
         opts.width = WIDTH;
         opts.height = HEIGHT;
@@ -37,6 +49,34 @@ public final class LensCamera implements CameraEngine.Sink {
         stream.open(opts, 12, 1);
         camera = new CameraEngine(activity, this, zoom);
         camera.start();
+        live.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            public void onSurfaceTextureAvailable(SurfaceTexture value, int w, int h) {
+                adjustDisplay();
+                camera.attachTexture(value);
+            }
+            public void onSurfaceTextureSizeChanged(SurfaceTexture value, int w, int h) { adjustDisplay(); }
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture value) {
+                camera.attachTexture(null);
+                return true;
+            }
+            public void onSurfaceTextureUpdated(SurfaceTexture value) {
+                if (preview.getVisibility() == View.VISIBLE && camera.hasLivePreview()) {
+                    preview.setVisibility(View.INVISIBLE);
+                    preview.setImageDrawable(null);
+                }
+            }
+        });
+        if (live.isAvailable()) { adjustDisplay(); camera.attachTexture(live.getSurfaceTexture()); }
+    }
+
+    private void adjustDisplay() {
+        int rotation = activity.getWindowManager().getDefaultDisplay().getRotation();
+        float w = live.getWidth(), h = live.getHeight();
+        if (w == 0 || h == 0) return;
+        Matrix m = new Matrix();
+        if (rotation % 2 != 0) m.setScale(h / w, w / h, w/2, h/2);
+        m.postRotate(-90f * rotation, w/2, h/2);
+        live.setTransform(m);
     }
 
     @Override public void onPreviewBitmap(Bitmap bitmap) {
@@ -52,10 +92,13 @@ public final class LensCamera implements CameraEngine.Sink {
             color[i++] = (byte)pixel;
         }
         rgb = color;
-        if (!previewQueued.compareAndSet(false, true)) { bitmap.recycle(); return; }
+        if (camera.hasLivePreview() || !previewQueued.compareAndSet(false, true)) { bitmap.recycle(); return; }
         activity.runOnUiThread(() -> {
             previewQueued.set(false);
-            if (active) preview.setImageBitmap(bitmap);
+            if (active && !camera.hasLivePreview()) {
+                preview.setVisibility(View.VISIBLE);
+                preview.setImageBitmap(bitmap);
+            }
             else bitmap.recycle();
         });
     }
@@ -117,7 +160,10 @@ public final class LensCamera implements CameraEngine.Sink {
 
     public void stop() {
         active = false;
+        live.setSurfaceTextureListener(null);
         camera.stop();
+        host.removeView(live);
+        host.removeView(preview);
         preview.setImageDrawable(null);
         // Camera and its bounded pipeline become unreachable after queued callbacks finish.
     }

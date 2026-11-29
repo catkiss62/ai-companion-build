@@ -9,6 +9,31 @@ import '../../core/tts/tts_service.dart';
 import 'lens_session.dart';
 import '../../core/tts/speech_action_button.dart';
 
+class _RouteMark extends CustomPainter {
+  const _RouteMark(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 24, size.height / 24);
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 1.6;
+    canvas.drawCircle(const Offset(6.2, 17.8), 1.7, stroke);
+    canvas.drawCircle(const Offset(17.8, 6.2), 1.7, stroke);
+    canvas.drawPath(Path()..moveTo(7.9, 17.8)..lineTo(11.6, 17.8)
+      ..arcToPoint(const Offset(15.6, 13.8), radius: const Radius.circular(4), clockwise: false)
+      ..lineTo(15.6, 8), stroke);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_RouteMark old) => old.color != color;
+}
+
 class LensMenuPage extends StatelessWidget {
   const LensMenuPage({super.key, required this.onSession});
   final ValueChanged<bool> onSession;
@@ -31,9 +56,7 @@ class LensMenuPage extends StatelessWidget {
                   SizedBox.square(
                     dimension: 152,
                     child: Material(
-                      color: travel
-                          ? theme.colorScheme.secondaryContainer
-                          : theme.colorScheme.primaryContainer,
+                      color: theme.colorScheme.surfaceContainerHigh,
                       borderRadius: BorderRadius.circular(24),
                       clipBehavior: Clip.antiAlias,
                       child: InkWell(
@@ -53,11 +76,12 @@ class LensMenuPage extends StatelessWidget {
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(
-                              travel
-                                  ? Icons.directions_walk_rounded
-                                  : Icons.center_focus_strong_rounded,
-                              size: 34,
+                            CircleAvatar(
+                              backgroundColor: travel ? theme.colorScheme.secondaryContainer : theme.colorScheme.primaryContainer,
+                              foregroundColor: theme.colorScheme.onPrimaryContainer,
+                              child: travel
+                                  ? CustomPaint(size: const Size.square(30), painter: _RouteMark(theme.colorScheme.onSecondaryContainer))
+                                  : const Icon(Icons.visibility_outlined),
                             ),
                             const SizedBox(height: 12),
                             Text(
@@ -105,6 +129,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   bool disposing = false,
       exiting = false,
       confirming = false,
+      typing = false,
       voiceOpen = false,
       micReady = false,
       held = false,
@@ -177,7 +202,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       timer?.cancel();
       timer = Timer.periodic(const Duration(seconds: 2), (_) {
         if (switching || confirming) return;
-        if (!voiceOpen &&
+        if (!voiceOpen && !typing &&
             widget.travel &&
             clock.elapsed >= nextTravel &&
             !listening &&
@@ -256,6 +281,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     if (!active || words.isEmpty) return;
     interrupt();
     input.clear();
+    setState(() => typing = false);
     FocusManager.instance.primaryFocus?.unfocus();
     await read(words);
   }
@@ -288,6 +314,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     FocusManager.instance.primaryFocus?.unfocus();
     final generation = ++cardVersion;
     setState(() {
+      typing = false;
       voiceOpen = true;
       micReady = false;
       status = null;
@@ -486,6 +513,11 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       closeVoice();
       return;
     }
+    if (typing) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      setState(() => typing = false);
+      return;
+    }
     confirming = true;
     final end = await showDialog<bool>(
       context: context,
@@ -681,22 +713,21 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
             child: Semantics(
               label: '按住说话，松开转文字',
               button: true,
-              child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                alignment: Alignment.center,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                width: 96, height: 96,
                 decoration: BoxDecoration(
-                  color: held
-                      ? Theme.of(context).colorScheme.primaryContainer
-                      : Theme.of(context).colorScheme.surface,
-                  borderRadius: BorderRadius.circular(22),
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
+                    colors: [Theme.of(context).colorScheme.primaryContainer, Theme.of(context).colorScheme.primary]),
+                  boxShadow: [BoxShadow(blurRadius: held ? 16 : 8,
+                    color: Theme.of(context).colorScheme.primary.withAlpha(held ? 100 : 45))],
                 ),
-                child: Text(
-                  held
-                      ? '松开转文字'
-                      : listening
-                      ? '正在转文字…'
-                      : '按住说话',
-                ),
+                child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  const Icon(Icons.mic_rounded),
+                  Text(held ? '松开转文字' : listening ? '转文字中' : '按住说话',
+                    style: Theme.of(context).textTheme.labelMedium),
+                ]),
               ),
             ),
           ),
@@ -705,17 +736,12 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
             builder: (_, value, __) {
               if (value.text.isEmpty && !(draftFocus.hasFocus))
                 return const SizedBox.shrink();
-              return Row(
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: TextField(
-                      controller: draft,
-                      focusNode: draftFocus,
-                      maxLines: 2,
-                      minLines: 1,
-                      decoration: const InputDecoration(hintText: '确认文字'),
-                    ),
-                  ),
+                  TextField(controller: draft, focusNode: draftFocus, maxLines: 2, minLines: 1,
+                    decoration: const InputDecoration(hintText: '确认文字')),
+                  Row(mainAxisAlignment: MainAxisAlignment.end, children: [
                   TextButton(
                     onPressed: () {
                       invalidateRecording();
@@ -738,6 +764,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                         : null,
                     child: const Text('发送'),
                   ),
+                  ]),
                 ],
               );
             },
@@ -757,7 +784,16 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       child: Scaffold(
         appBar: AppBar(
           leading: BackButton(onPressed: leave),
-          title: Text(widget.travel ? '随行' : '观察'),
+          title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(widget.travel ? '随行' : '观察'),
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              Container(width: 7, height: 7, decoration: BoxDecoration(shape: BoxShape.circle,
+                color: active ? Theme.of(context).colorScheme.primary : Theme.of(context).disabledColor,
+                boxShadow: active ? [BoxShadow(color: Theme.of(context).colorScheme.primary.withAlpha(100), blurRadius: 5)] : null)),
+              const SizedBox(width: 6),
+              Text(manual ? '已暂停' : active ? '取景中' : '等待相机', style: Theme.of(context).textTheme.labelSmall),
+            ]),
+          ]),
           actions: [
             IconButton(
               tooltip: '本场对话',
@@ -910,54 +946,44 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                   ),
                 ),
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                child: Row(
-                  children: [
-                    IconButton(
-                      tooltip: '语音输入',
-                      onPressed: active || voiceOpen ? openVoice : null,
-                      icon: Icon(
-                        voiceOpen
-                            ? Icons.keyboard_voice
-                            : Icons.mic_none_rounded,
-                      ),
-                    ),
-                    Expanded(
-                      child: TextField(
-                        controller: input,
-                        enabled: active,
-                        maxLength: 800,
-                        decoration: const InputDecoration(
-                          hintText: '和她说句话',
-                          counterText: '',
-                          isDense: true,
-                        ),
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: ask,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: '发送',
-                      onPressed: active ? () => ask(input.text) : null,
-                      icon: const Icon(Icons.send_rounded),
-                    ),
-                    TextButton.icon(
-                      onPressed: active && !voiceOpen
-                          ? () {
-                              interrupt();
-                              unawaited(read('', glance: true));
-                            }
-                          : null,
-                      icon: const Icon(Icons.visibility_outlined, size: 18),
-                      label: const Text('看一眼'),
-                    ),
-                  ],
-                ),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: typing ? Row(children: [
+                  Expanded(child: TextField(controller: input, autofocus: true,
+                    enabled: active, maxLength: 800, minLines: 1, maxLines: 3,
+                    decoration: InputDecoration(hintText: '和她说句话', counterText: '',
+                      suffixIcon: IconButton(tooltip: '收起键盘', icon: const Icon(Icons.keyboard_hide_outlined),
+                        onPressed: () => setState(() => typing = false))),
+                    textInputAction: TextInputAction.send, onSubmitted: ask)),
+                  const SizedBox(width: 8),
+                  IconButton.filled(tooltip: '发送', onPressed: active ? () => ask(input.text) : null,
+                    icon: const Icon(Icons.send_rounded)),
+                ]) : Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                  IconButton.filledTonal(tooltip: '语音输入', onPressed: active || voiceOpen ? openVoice : null,
+                    style: IconButton.styleFrom(shape: const CircleBorder()),
+                    icon: Icon(voiceOpen ? Icons.keyboard_voice : Icons.mic_none_rounded)),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(minimumSize: const Size(116, 48)),
+                    onPressed: active && !voiceOpen && !userBusy ? () {
+                      interrupt();
+                      unawaited(read('', glance: true));
+                    } : null,
+                    icon: const Icon(Icons.visibility_outlined), label: const Text('看一眼')),
+                  IconButton.outlined(tooltip: '打字', icon: const Icon(Icons.keyboard_alt_outlined),
+                    onPressed: active ? () {
+                      if (voiceOpen) closeVoice();
+                      interrupt();
+                      setState(() => typing = true);
+                    } : null),
+                ]),
               ),
               AnimatedSize(
                 duration: const Duration(milliseconds: 180),
                 alignment: Alignment.bottomCenter,
-                child: voiceOpen ? voiceCard() : const SizedBox.shrink(),
+                child: voiceOpen ? ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: (MediaQuery.sizeOf(context).height -
+                    MediaQuery.viewInsetsOf(context).bottom) * .44),
+                  child: SingleChildScrollView(child: voiceCard()),
+                ) : const SizedBox.shrink(),
               ),
             ],
           ),

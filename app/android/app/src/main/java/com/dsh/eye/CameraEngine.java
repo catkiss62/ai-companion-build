@@ -93,7 +93,7 @@ final class CameraEngine {
      * 默认 15。别指望改成 12 省电：nova 11 只给 [15,15]/[30,30] 这类**固定档**，
      * 请求 12 会落到 15（实测 14.9fps）。真要更省只能降分辨率或减帧率上限。
      */
-    private int fps = 15;
+    private int fps = 30;
 
     private final CallCapture sampler = new CallCapture();
     private volatile boolean wantRun;
@@ -187,18 +187,31 @@ final class CameraEngine {
         if (v >= 1 && v <= 30 && v != fps) { fps = v; applyRepeating(); }
     }
 
-    void setPreview(Surface s) {
-        // 幂等：界面每 800ms 会来问一次"挂上了吗"，挂上了就别再重建会话。
-        // s == null（视图销毁）必须放行，否则预览再也摘不掉。
-        if (s != null && s == previewSurface && previewInSession) return;
-        previewSurface = s;
+    private android.graphics.SurfaceTexture texture;
+    private boolean sampledPreview;
+    private int sessionGeneration;
+    private Runnable sampleTick;
+
+    void attachTexture(android.graphics.SurfaceTexture value) {
+        Handler target = h;
+        if (target == null) return;
+        target.post(() -> {
+            if (!wantRun || texture == value) return;
+            texture = value;
+            sampledPreview = false;
+            if (dev != null) createSession();
+        });
+    }
+
+    boolean hasLivePreview() { return previewInSession; }
+
+    private void clearSession() {
+        sessionGeneration++;
         previewInSession = false;
-        Handler hh = h;
-        if (hh != null) {
-            hh.post(new Runnable() {
-                public void run() { if (dev != null) createSession(); }
-            });
-        }
+        if (sampleTick != null && h != null) h.removeCallbacks(sampleTick);
+        sampleTick = null;
+        if (session != null) { session.close(); session = null; }
+        if (previewSurface != null) { previewSurface.release(); previewSurface = null; }
     }
 
     boolean isFront() { return front; }
@@ -272,7 +285,7 @@ final class CameraEngine {
     }
 
     private void close() {
-        try { if (session != null) { session.close(); session = null; } } catch (Throwable ignored) { }
+        clearSession();
         try { if (dev != null) { dev.close(); dev = null; } } catch (Throwable ignored) { }
         try { if (reader != null) { reader.close(); reader = null; } } catch (Throwable ignored) { }
     }
@@ -345,46 +358,83 @@ final class CameraEngine {
 
     private void createSession() {
         if (dev == null || reader == null) return;
-        try { if (session != null) { session.close(); session = null; } } catch (Throwable ignored) { }
-
-        List<Surface> outs = new ArrayList<Surface>();
+        clearSession();
+        final int generation = sessionGeneration;
+        List<Surface> outs = new ArrayList<>();
         outs.add(reader.getSurface());
-        Surface pv = previewSurface;
-        if (pv != null && pv.isValid()) outs.add(pv);
-        previewInSession = outs.size() > 1;
-
         try {
-            dev.createCaptureSession(outs, sessionCb, h);
-        } catch (Throwable e) {
-            // 有些机型对非常规比例的预览 Surface 会直接失败 —— 退回"只出流、不预览"
-            fail("建会话失败，退回无预览：" + e);
-            previewSurface = null;
-            previewInSession = false;
-            try { dev.createCaptureSession(outs.subList(0, 1), sessionCb, h); }
-            catch (Throwable e2) { fail("建会话失败：" + e2); retryLater(); }
+            if (texture != null && !sampledPreview) {
+                StreamConfigurationMap map = mgr.getCameraCharacteristics(camId)
+                    .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                Size best = null;
+                for (Size size : map.getOutputSizes(android.graphics.SurfaceTexture.class)) {
+                    if ((long)size.getWidth() * nativeH != (long)size.getHeight() * nativeW ||
+                        size.getWidth() > 1920 || size.getHeight() > 1080) continue;
+                    if (best == null || Math.abs(size.getWidth()-1280) < Math.abs(best.getWidth()-1280)) best = size;
+                }
+                if (best != null) {
+                    texture.setDefaultBufferSize(best.getWidth(), best.getHeight());
+                    previewSurface = new Surface(texture);
+                    outs.add(previewSurface);
+                }
+            }
+            final boolean direct = outs.size() == 2;
+            dev.createCaptureSession(outs, new CameraCaptureSession.StateCallback() {
+                public void onConfigured(CameraCaptureSession configured) {
+                    if (!wantRun || generation != sessionGeneration) { configured.close(); return; }
+                    session = configured;
+                    previewInSession = direct;
+                    error = null;
+                    applyRepeating();
+                }
+                public void onConfigureFailed(CameraCaptureSession failed) {
+                    failed.close();
+                    if (wantRun && generation == sessionGeneration) recoverSession(direct);
+                }
+            }, h);
+        } catch (Exception error) {
+            recoverSession(texture != null && !sampledPreview);
         }
     }
 
-    private final CameraCaptureSession.StateCallback sessionCb = new CameraCaptureSession.StateCallback() {
-        public void onConfigured(CameraCaptureSession s) {
-            session = s;
-            applyRepeating();
-            error = null;
-            state("采集中 " + outW + "x" + outH + " @" + fps + "fps");
-        }
-        public void onConfigureFailed(CameraCaptureSession s) {
+    private void recoverSession(boolean direct) {
+        if (direct) {
+            sampledPreview = true;
+            createSession();
+        } else {
             fail("会话配置失败");
             retryLater();
         }
-    };
+    }
+
+    private void scheduleSamples(final CameraCaptureSession owner, final CaptureRequest request) {
+        final Handler queue = h;
+        if (queue == null) return;
+        if (sampleTick != null) queue.removeCallbacks(sampleTick);
+        sampleTick = new Runnable() {
+            boolean pending;
+            public void run() {
+                if (!wantRun || owner != session) return;
+                if (!pending) {
+                    try {
+                        pending = true;
+                        owner.capture(request, new CameraCaptureSession.CaptureCallback() {
+                            @Override public void onCaptureSequenceCompleted(CameraCaptureSession s, int id, long frame) { pending = false; }
+                            @Override public void onCaptureSequenceAborted(CameraCaptureSession s, int id) { pending = false; }
+                        }, queue);
+                    } catch (Exception failure) { recoverSession(true); return; }
+                }
+                queue.postDelayed(this, 200);
+            }
+        };
+        queue.post(sampleTick);
+    }
 
     private void applyRepeating() {
         if (session == null || dev == null) return;
         try {
             CaptureRequest.Builder b = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-            b.addTarget(reader.getSurface());
-            Surface pv = previewSurface;
-            if (pv != null && pv.isValid()) b.addTarget(pv);
+            b.addTarget(previewInSession ? previewSurface : reader.getSurface());
             b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
             /**
              * 对焦：**必须显式要连续对焦**。
@@ -424,8 +474,13 @@ final class CameraEngine {
                     if (timestamp != null) confirmedAt = timestamp;
                 }
             } : null, h);
+            if (previewInSession) {
+                b.addTarget(reader.getSurface());
+                scheduleSamples(session, b.build());
+            }
         } catch (Throwable e) {
             fail("下发采集请求失败：" + e);
+            if (previewInSession) recoverSession(true);
         }
     }
 
@@ -557,7 +612,7 @@ final class CameraEngine {
         int display = displayRotation();
         int deg = front
             ? (sensorOrientation - display + 360) % 360
-            : (sensorOrientation + display) % 360;
+            : (sensorOrientation - display + 360) % 360;
         return deg;
     }
 

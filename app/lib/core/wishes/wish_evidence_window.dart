@@ -11,7 +11,7 @@ class WishEvidenceWindow {
       List<CompanionWish> wishes, DateTime now) async {
     final byWish = <String,Set<String>>{};
     final pending = wishes.where((w) => w.route == 'user' &&
-        w.completionKind == 'user_photo' && !w.manualHold && !w.legacy &&
+        const {'user_photo','user_text'}.contains(w.completionKind) && !w.manualHold && !w.legacy &&
         (w.active || w.state == 'expired' || w.state == 'paused')).toList()
       ..sort((a, b) {
         if (a.active != b.active) return a.active ? -1 : 1;
@@ -38,7 +38,7 @@ class WishEvidenceWindow {
       }
       final terms = words.take(48).toList();
       String score(String column) => ['0', for (final _ in terms) '(instr($column, ?) > 0)'].join(' + ');
-      final photoRows = await txn.rawQuery('''
+      final photoRows = w.completionKind != 'user_photo' ? <Map<String,Object?>>[] : await txn.rawQuery('''
         SELECT m.id, MAX(${score("coalesce(a.vision_summary,'') || ' ' || m.content")}) AS relevance
         FROM message_attachments a JOIN messages m ON m.id = a.message_id
         WHERE m.role = 'user' AND m.created_at <= ? AND a.kind = 'image'
@@ -54,6 +54,23 @@ class WishEvidenceWindow {
         FROM messages WHERE role = 'user' AND created_at > ? AND created_at <= ?
         AND length(trim(content)) > 0 ORDER BY relevance DESC, created_at DESC, id LIMIT 6
       ''', [...terms, w.createdAt.millisecondsSinceEpoch, end.millisecondsSinceEpoch]);
+      // Keep the negotiation and its immediate answer together, even after
+      // intervening chat pushes both turns out of the shared recent window.
+      final proposals = await txn.rawQuery('''
+        SELECT id, created_at, (${score('content')}) AS relevance FROM messages
+        WHERE role='user' AND created_at > ? AND created_at <= ?
+          AND (instr(content,'可以吗') OR instr(content,'行吗') OR instr(content,'换')
+               OR instr(content,'代替') OR instr(content,'不过') OR instr(content,'但是'))
+        ORDER BY relevance DESC, created_at DESC, id LIMIT 3
+      ''', [...terms, w.createdAt.millisecondsSinceEpoch, end.millisecondsSinceEpoch]);
+      for (final proposal in proposals) {
+        ids.add(proposal['id'] as String);
+        final next = await txn.rawQuery('''
+          SELECT id,role FROM messages WHERE created_at > ? AND created_at <= ?
+          AND role IN ('user','assistant') ORDER BY created_at,id LIMIT 1
+        ''', [proposal['created_at'], end.millisecondsSinceEpoch]);
+        if (next.isNotEmpty && next.first['role'] == 'assistant') ids.add(next.first['id'] as String);
+      }
       ids.addAll([...photoRows, ...textRows].map((r) => r['id'] as String));
     }
     return byWish;

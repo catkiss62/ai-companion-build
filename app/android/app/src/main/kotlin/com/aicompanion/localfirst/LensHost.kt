@@ -10,7 +10,7 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
 import android.speech.RecognizerIntent
-import android.widget.ImageView
+import android.widget.FrameLayout
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -27,7 +27,7 @@ class LensHost(private val activity: Activity, engine: FlutterEngine) {
     private val channel = MethodChannel(engine.dartExecutor.binaryMessenger, "ai_companion/lens")
     private val worker = Executors.newSingleThreadExecutor()
     private var owner = -1
-    private var preview: ImageView? = null
+    private var preview: FrameLayout? = null
     private var camera: LensCamera? = null
     private var permission: MethodChannel.Result? = null
     private var voice: MethodChannel.Result? = null
@@ -43,8 +43,7 @@ class LensHost(private val activity: Activity, engine: FlutterEngine) {
             object : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
                 override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
                     detach()
-                    val image = ImageView(context).apply {
-                        scaleType = ImageView.ScaleType.FIT_CENTER
+                    val image = FrameLayout(context).apply {
                         setBackgroundColor(Color.BLACK)
                     }
                     owner = viewId

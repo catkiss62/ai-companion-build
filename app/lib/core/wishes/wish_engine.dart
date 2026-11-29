@@ -35,8 +35,8 @@ class WishEngine {
   static const generationKey = 'companion_wish_generation_v2';
   static const diagnosticKey = 'companion_wish_last_review_v2';
   static const fingerprintKey = 'companion_wish_sources_v2';
-  static const upgradeKey = 'companion_wish_review_v14_completed';
-  static const upgradeAttemptKey = 'companion_wish_review_v14_attempt';
+  static const upgradeKey = 'companion_wish_review_v15_completed';
+  static const upgradeAttemptKey = 'companion_wish_review_v15_attempt';
   static const upgradeRetry = Duration(minutes: 5);
   static String anon(String id) => sha256.convert(utf8.encode(id)).toString().substring(0,12);
   static const reviewGap = Duration(hours: 2);
@@ -87,6 +87,7 @@ updates 只评估给定愿望的资料；旧创建的愿望也须评估。按来
 每条 active 愿望必须按原 id 返回唯一判断。先读本条的 candidate_evidence 与原条件，再按需查共享资料。候选只是检索结果；须核对对象、范围、日期与归属。照片的 caption 是用户附言，vision 是识图原文，支持照片的 quote 必须逐字摘自 vision。符合原条件时按客观结果格式提交 completed；无充分依据改变状态时，返回形如 {"id":"原ID","state":"unchanged","reason_code":"insufficient_evidence","evidence_ids":[]} 的对象。reason_code 可选 missing_original_photo、missing_user_confirmation、target_ambiguous、new_result_required、insufficient_evidence、criterion_unmet、no_new_evidence；选最具体的原因。evidence_ids 填判断时实际参考的来源 ID，无可引用来源可留空。不为填表猜测或降低条件。state 可 active/paused/abandoned/completed/satisfied，各状态遵守下面的来源规则。用户拒绝/暂停时可以暂停或放弃；手动暂停绝不自动复活。尊重用户不想做，不劝说、不催。
 照片愿望还有一种完成方式：创建后用户主动澄清以前发的某张照片已经符合原条件。主证据为这次用户原话，同时输出 supporting_photo:{evidence_id,quote} 引用那张真实用户照片的视觉识别原文，confirms_photo_meets_criterion:true。确认两者指向同一对象、范围、时间；如果要求的是重新制作、再次展示或以后的新经历，则先前照片不满足条件。含糊指代、猜测或将来的承诺不足以完成。其余完成必须是 created_at 之后的实际结果，匹配原 criterion 的对象、归属、时间和范围。quote 必须逐字来自指定资料并足够说明结果。observed=true 仅已发生结果；用户计划、答应、假设、愿望、工具尝试、读指南、助手自述都不是完成。证据不够保持 active，progress 只记已知进展/障碍，禁止写已经实现。不得修改 criterion 降低标准。aspiration 不按客观 completed 完成，可依下述规则主观满足。
 自主处置：可以根据她对已有具体愿望的认真表达，提出 self_decision=true 的 active/paused/abandoned/satisfied 更新。必须引用 assistant_text，reason（4~240字）解释意愿变化，speech_act=considered_decision；玩笑、撒娇、假设、引用、角色扮演或随口宣称完成不算处置决定。没有明确意愿变化则不更新，也不为了展示自主性频繁改变。用户手动暂停/放下不可自行恢复。
+互动愿望（route=user）如发现对象或题材不一致，自己结合对话判断：你是否明确接受过用这次替代来实现同一个愿望？约定后的用户实物照片或具体分享是否已经兑现？其余参与、内容与时间条件是否也满足？如果都是，返回 completed，same_target:false，附 agreement:{evidence_id,quote}，逐字引用自己接受替代的对话，并在 progress 写明原要求、双方接受的替代和实际结果。evidence_id、quote、observed 仍然取自实际交付。保留愿望原文。只商量过、仅表示也喜欢另一个东西、仍说以后要原对象、用户单方面替换，均不足以按替代完成。共享资料里的相邻话轮用于理解指代。直接吻合仍按原格式。游戏胜负和单纯向往不适用此规则。
 paused=自己暂时不想追求，abandoned=不再追求原目标，active=明确重新想追求自己暂放的目标；satisfied=主观向往已得到满足，仅适用于 aspiration。游戏结果等客观目标，如果她认真表示已经不想继续证明/追求原目标，使用abandoned表示自主放下（并不等于失败），不能当作客观达成或satisfied。单说心情变好、随口“完成了”而没有意愿变化则不算。不要因为没有游戏回执而漏掉明确的自主放下。允许引用旧对话中的决定，不要求她在本轮再说一遍；结合相邻对话与at判断指代和先后，不能把旧决定覆盖更新的意愿。不得把“霸占靠垫、催吃饭”等玩笑新增为真实目标；原有新愿望生成规则保持。原 criterion 不变。
 expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿望；提过就不反复提，不把说过当完成。
 复查时同时整理旧 game/aspiration 活跃或暂停项。仅在原目标及条件能明确判定为单人时，在 solo_archive 数组返回 {"id":"原ID","quote":"原goal的完整逐字引用","solo":true}。明确共同或含糊的一律保留。已完成、手动处置及已有历史均保留。归档不表示她亲口放弃。
@@ -144,7 +145,7 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
       if (evidence.isEmpty) {
         return upgradeOnly && await store.save(wishes, expected: raw, fence: fence,
             sourceGuard: batch.matches, extra: {upgradeKey: '1', diagnosticKey: jsonEncode({
-              'status':'reviewed','upgrade_review':true,'contract':14,'source_count':0,
+              'status':'reviewed','upgrade_review':true,'contract':15,'source_count':0,
               'at':instant.millisecondsSinceEpoch,'decisions':[
                 for (final w in wishes.where((w) => w.active && WishReviewMaterial.reviewable(w)))
                   {'wish_hash':anon(w.id),'result':'unchanged','reason':'no_new_evidence','state':w.state}
@@ -159,7 +160,7 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
               generationGap.inMilliseconds;
       final fingerprint = sha256
           .convert(
-            utf8.encode(jsonEncode({"contract":14,"wishes":wishes.map((w)=>w.toJson()).toList(),"sources":batch.manifest,"catalog":batch.catalog,"guides":batch.guides})),
+            utf8.encode(jsonEncode({"contract":15,"wishes":wishes.map((w)=>w.toJson()).toList(),"sources":batch.manifest,"catalog":batch.catalog,"guides":batch.guides})),
           )
           .toString();
       // An updates-only review cannot consume the next opportunity to propose
@@ -324,7 +325,7 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
             'added': updated.length - wishes.length,
             'active': updated.where((w) => w.active).length,
             'completed': updated.where((w) => w.state == 'completed').length,
-            'contract': 14, 'source_count': evidence.length,
+            'contract': 15, 'source_count': evidence.length,
             'source_kinds': {for (final kind in evidence.map((e) => e.kind).toSet())
               kind: evidence.where((e) => e.kind == kind).length},
             'active_routes': {for (final route in ['game', 'user', 'aspiration'])
@@ -389,7 +390,7 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
       final m = material.message, source = material.source;
       if (!source.mayGrow || source.stamp.ingestSeq <= 0) continue;
       if (m.content.trim().isNotEmpty && (m.isUser || m.isAssistant)) {
-        if (m.isUser && targets.contains(m.id)) {
+        if (targets.contains(m.id)) {
           targetEvidence.add('chat:${m.id}');
           (sourceIdsByMessage[m.id] ??= []).add('chat:${m.id}');
         }
@@ -481,7 +482,7 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
     }
     selected.addAll(WishEvidenceWindow.select(result, wishes));
     final selectedIds = selected.map((e) => e.id).toSet();
-    for (final e in result.where((e) => e.kind == 'user_photo' || e.kind == 'user_text')) {
+    for (final e in result) {
       if (targetEvidence.contains(e.id) && selectedIds.add(e.id)) selected.add(e);
     }
     final receiptsRaw = await BrainWorkFence.value(txn, WishGameEvidence.key);
@@ -642,6 +643,8 @@ class WishPolicy {
           if (u != null) 'reviewed_sources': [
             for (final id in <String>{
               if (u['evidence_id'] is String) u['evidence_id'] as String,
+              if (u['agreement'] is Map && u['agreement']['evidence_id'] is String)
+                u['agreement']['evidence_id'] as String,
               if (u['supporting_photo'] is Map && u['supporting_photo']['evidence_id'] is String)
                 u['supporting_photo']['evidence_id'] as String,
               if (u['evidence_ids'] is List) ...(u['evidence_ids'] as List).whereType<String>(),
@@ -700,7 +703,20 @@ class WishPolicy {
       if (quote.length < 3 || !quoteMatches) {
         return reject(completion && e.kind == 'game_result' ? 'game_outcome_quote_mismatch' : 'quote_mismatch');
       }
-      if (u['same_target'] != true) return reject('target_unconfirmed');
+      WishEvidence? agreement;
+      if (u['agreement'] != null || u['same_target'] != true) {
+        final ref = u['agreement'];
+        if (!completion || w.route != 'user' || e.kind != w.completionKind ||
+            ref is! Map || u['same_target'] is! bool) return reject('target_unconfirmed');
+        agreement = byId[ref['evidence_id']];
+        final accepted = ref['quote'];
+        if (agreement == null || agreement.kind != 'assistant_text' ||
+            !agreement.timeKnown || !agreement.at.isAfter(w.createdAt) ||
+            agreement.at.isAfter(e.at) || accepted is! String ||
+            accepted.trim().length < 2 || !agreement.text.contains(accepted.trim())) {
+          return reject('agreement_unconfirmed');
+        }
+      }
       if (u['confidence'] is! num || (u['confidence'] as num) < .85) return reject('low_confidence');
       if (w.state == 'expired' && u['state'] != 'completed') return reject('expired');
       if (e.kind == 'assistant_text') {
@@ -791,7 +807,8 @@ class WishPolicy {
         lastIntentionAt: userDecision ? e.at : null,
         lastIntentionSource: userDecision ? e.id : null,
         evidenceIds: [
-          ...w.evidenceIds.where((id) => id != e.id && id != photo?.id),
+          ...w.evidenceIds.where((id) => id != e.id && id != photo?.id && id != agreement?.id),
+          if (agreement != null) agreement.id,
           if (photo != null) photo.id,
           e.id,
         ].reversed.take(12).toList().reversed.toList(),
