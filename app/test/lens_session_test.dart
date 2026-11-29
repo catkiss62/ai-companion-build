@@ -20,6 +20,9 @@ void main() {
     }
     final material = jsonDecode(session.prompt('青铜钟旁写着什么')) as Map;
     expect(material['本场先前片段（按时间）'].toString(), contains('青铜钟旁写着黎明'));
+    final long = LensSession()..remember(LensTurn('',
+      '${List.filled(105,'墙').join()}青铜钟旁写着黎明${List.filled(90,'墙').join()}', ''));
+    expect(long.prompt('青铜钟旁写着什么'), contains('青铜钟旁写着黎明'));
   });
 
   test('旁听保留实际观察，用户追问需要回答；新场不继承历史', () {

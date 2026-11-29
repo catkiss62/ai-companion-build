@@ -49,17 +49,28 @@ class LensSession {
     final chars = value.runes.toList();
     if (chars.length <= limit || query.isEmpty) return LensMemory._short(value, limit);
     final width = limit - 2;
-    var best = 0, bestScore = 0;
-    for (var start = 0; start < chars.length; start += width ~/ 2) {
-      final end = (start + width).clamp(0, chars.length).toInt();
-      final part = String.fromCharCodes(chars.sublist(start, end));
-      final score = query.intersection(MemoryRetrievalPolicy.tokensFor(part)).length;
-      if (score > bestScore) { bestScore = score; best = start; }
-      if (end == chars.length) break;
+    var offset = 0, anchor = 0, bestScore = 0;
+    // Rank whole clauses. Inside an unusually long clause, score a narrow
+    // core so the displayed excerpt still has room for the answer on either side.
+    for (final clause in RegExp(r'[^。！？；.!?;\n]+[。！？；.!?;\n]*|[。！？；.!?;\n]+').allMatches(value)) {
+      final words = clause[0]!.runes.toList();
+      final core = words.length <= width ? words.length : width ~/ 3;
+      for (var at = 0; at < words.length; at += (core + 1) ~/ 2) {
+        final end = (at + core).clamp(0, words.length).toInt();
+        final tokens = MemoryRetrievalPolicy.tokensFor(String.fromCharCodes(words.sublist(at, end)));
+        final score = query.intersection(tokens).length;
+        if (score > bestScore) {
+          bestScore = score;
+          anchor = offset + (at + end) ~/ 2;
+        }
+        if (end == words.length) break;
+      }
+      offset += words.length;
     }
-    if (best == 0) return LensMemory._short(value, limit);
-    final end = (best + width).clamp(0, chars.length).toInt();
-    return '…${String.fromCharCodes(chars.sublist(best, end))}${end < chars.length ? '…' : ''}';
+    if (bestScore == 0) return LensMemory._short(value, limit);
+    final start = (anchor - width ~/ 2).clamp(0, chars.length - width).toInt();
+    final end = start + width;
+    return '${start > 0 ? '…' : ''}${String.fromCharCodes(chars.sublist(start, end))}${end < chars.length ? '…' : ''}';
   }
 
   List<LensTurn> _contextTurns(String question) {
