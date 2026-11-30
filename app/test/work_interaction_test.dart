@@ -44,6 +44,7 @@ void main() {
       addTearDown(() => directory.delete(recursive:true));
       final workspace = CommissionWorkspace(directory:directory);
       var ask = select;
+      var interruptRevision = false;
       final calls = <String>[];
       final client = DeepSeekClient(streamClientFactory:()=>MockClient((request) async {
         final payload = jsonDecode(request.body) as Map;
@@ -55,7 +56,9 @@ void main() {
           delta['tool_calls'] = [{'index':0,'id':'ask','type':'function','function':{
             'name':WorkQuestion.name,'arguments':jsonEncode({'question':'改哪一处？','options':['标题','正文']})}}];
         }
-        final frame = {'choices':[{'delta':delta,'finish_reason':delta.containsKey('tool_calls')?'tool_calls':'stop'}]};
+        final finish = interruptRevision ? 'length' : delta.containsKey('tool_calls') ? 'tool_calls' : 'stop';
+        interruptRevision = false;
+        final frame = {'choices':[{'delta':delta,'finish_reason':finish}]};
         return http.Response.bytes(utf8.encode('data: ${jsonEncode(frame)}\n\ndata: [DONE]\n\n'),200);
       }));
       addTearDown(client.close);
@@ -70,11 +73,18 @@ void main() {
         expect(first['state'],'waiting_for_user');
         expect(WorkQuestion.parse(first['question'])!.options,['标题','正文']);
       }
-      final answer = await run(select?'正文':'还是改成 CCC',file:file,
-          revised:select?null:original,turn:select?null:first['id'] as String);
+      if (!select) {
+        interruptRevision = true;
+        await expectLater(run('还是改成 CCC',file:file,revised:original,turn:first['id'] as String), throwsStateError);
+        final paused = (await workspace.conversation(file)).last;
+        expect(paused['state'],'interrupted');
+        expect(paused['revisionText'],'还是改成 CCC');
+      }
+      final answer = await run(select?'正文':'继续任务',file:file);
       expect(answer,'CCC');
       final rows = await workspace.conversation(file);
-      expect(rows.length,2);
+      expect(rows.length,select ? 2 : 3);
+      expect(rows.last.containsKey('revisionText'),isFalse);
       expect(rows.last['orderId'],first['orderId']);
       expect(rows.last['state'],'completed');
       expect(calls.any((s)=>s.contains(original) && s.contains(select?'正文':'还是改成 CCC')),isTrue);
