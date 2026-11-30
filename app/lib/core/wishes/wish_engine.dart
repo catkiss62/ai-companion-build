@@ -310,8 +310,9 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
           final subset = wishes.where((w) => ids.contains(w.id)).toList();
           // The first pass can cite photos from the shared catalogue even when
           // the wish has aged out of the active candidate groups.
-          final latestConfirmation = needsRepair.map((row) => byId[row['evidence_id']]!.at)
-              .reduce((a, b) => a.isAfter(b) ? a : b);
+          final confirmations = needsRepair.map((row) => byId[row['evidence_id']]?.at).nonNulls;
+          final latestConfirmation = confirmations.isEmpty ? instant :
+              confirmations.reduce((a, b) => a.isAfter(b) ? a : b);
           final sources = {
             for (final e in evidence)
               if ((e.kind == 'user_photo' || needsRepair.any((r) => r['same_target'] == false) &&
@@ -436,7 +437,7 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
           (sourceIdsByMessage[m.id] ??= []).add('chat:${m.id}');
         }
         final preceding = <String>[];
-        if (m.isAssistant && wishes.any((w) => w.route == 'user' && WishReviewMaterial.reviewable(w))) {
+        if (m.isAssistant && !m.isProactive && wishes.any((w) => w.route == 'user' && WishReviewMaterial.reviewable(w))) {
           final rows = await txn.rawQuery(
             "SELECT id,role FROM messages WHERE role IN ('user','assistant') AND "
             "(created_at,source_ingest_seq,id) < (?,?,?) "

@@ -4,6 +4,7 @@ import 'package:ai_companion_localfirst/core/wishes/wish_shared_play.dart';
 import 'package:ai_companion_localfirst/core/wishes/companion_wish.dart';
 import 'package:ai_companion_localfirst/core/wishes/wish_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ai_companion_localfirst/core/wishes/wish_continuation.dart';
 
 void main() {
   final start = DateTime(2026, 11, 1);
@@ -59,6 +60,24 @@ void main() {
     final laterYes = line('a','assistant_text',yes.text,4,['p']);
     expect(check([earlyShare,laterOffer,laterYes,late], target:pinned, closingQuote:late.text).state,'completed');
     expect(check([earlyShare,laterOffer,late], target:pinned, closingQuote:late.text).active,isTrue);
+  });
+
+  test('书签接续沿用旧存档，每条用户交付只接续一次，互动加分有上限', () {
+    final now = start.add(const Duration(days: 2));
+    final w = CompanionWish(id:'shared', goal:'互换看法', reason:'', criterion:'双方说出自己的解法',
+        route:'user', completionKind:'user_text', createdAt:start, updatedAt:start, expressedAt:start,
+        notes:const [WishNote('delivery',['chat:user'])]);
+    expect(CompanionWish.fromJson(w.toJson()).mayContinue(now), isTrue);
+    expect(w.copyWith(contactAttemptAt:now).mayContinue(now),isFalse);
+    expect(w.copyWith(state:'paused',manualHold:true).mayContinue(now),isFalse);
+    final sent = w.recordNote(const WishNote(WishNote.companionReply,['chat:user','chat:assistant']),now);
+    final restored = CompanionWish.fromJson(sent.toJson());
+    expect(restored.mayContinue(now.add(const Duration(days:2))), isFalse);
+    expect(restored.linksReply('chat:user','chat:assistant'),isTrue);
+    expect(restored.linksReply('chat:other','chat:assistant'),isFalse);
+    expect(WishNote.kinds.contains(WishNote.companionReply),isFalse);
+    expect(WishContinuation.score(w,now,1,.3)-WishContinuation.score(w,now,.3,.3),
+        closeTo(.03,.000001));
   });
 
   test('共玩只采同房同局的双方实际操作，单方、跨局和待提交都不足', () {

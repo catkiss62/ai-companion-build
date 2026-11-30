@@ -1768,8 +1768,8 @@ class ProactiveEngine {
       try {
         return await ai.jsonCompletion(apiKey: apiKey, endpoint: endpoint, model: model,
           thinking: false, maxTokens: 500, usageLane: 'companion_wish',
-          messages: [{'role':'system','content':instruction}, {'role':'user','content':input}])
-            .timeout(const Duration(seconds: 45));
+          requestTimeout: const Duration(seconds: 45),
+          messages: [{'role':'system','content':instruction}, {'role':'user','content':input}]);
       } catch (_) { return {}; }
     }
     var wishMaterial = '';
