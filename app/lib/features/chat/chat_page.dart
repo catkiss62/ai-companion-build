@@ -156,6 +156,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   Timer? _externalSyncTimer;
   int _externalSyncTicks = 0;
   bool _refreshingPlayfulForm = false;
+  int _playfulWriteRevision = 0;
   bool _appResumed = WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
   ModalRoute<dynamic>? _observedRoute;
   bool _wordSlicePlaying = false;
@@ -246,7 +247,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     if (mounted) unawaited(_restoreWorkOrb());
     unawaited(CalendarReminderFollowup(AppDatabase.instance).deliverOne());
     await _loadVisualSettings();
-    _playfulForm = await PlayfulFormStore(AppDatabase.instance).load();
+    await _refreshPlayfulForm();
     await _restorePresentationCursor();
     if (!mounted) return;
     _initializingMessages = false;
@@ -508,9 +509,11 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   Future<void> _refreshPlayfulForm() async {
     if (_refreshingPlayfulForm) return;
     _refreshingPlayfulForm = true;
+    final revision = _playfulWriteRevision;
     try {
       final state = await PlayfulFormStore(AppDatabase.instance).load();
-      if (mounted && (state.heat != _playfulForm.heat ||
+      if (mounted && revision == _playfulWriteRevision &&
+          (state.manualRevision != _playfulForm.manualRevision || state.heat != _playfulForm.heat ||
           state.qForm != _playfulForm.qForm || state.locked != _playfulForm.locked)) {
         setState(() => _playfulForm = state);
       }
@@ -521,10 +524,25 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
 
   Future<void> _onPlayfulFormAction(String action) async {
     final store = PlayfulFormStore(AppDatabase.instance);
-    final next = action == 'lock'
-        ? await store.lock(!_playfulForm.locked)
-        : await store.interact(action == 'kindle');
-    if (mounted) setState(() => _playfulForm = next);
+    final revision = ++_playfulWriteRevision;
+    try {
+      final next = await (switch (action) {
+        'lock' => store.lock(true),
+        'unlock' => store.lock(false),
+        'kindle' => store.interact(true),
+        'comfort' => store.interact(false),
+        _ => throw ArgumentError.value(action),
+      });
+      if (mounted && revision == _playfulWriteRevision) {
+        // A read started while this write was pending can still return the old state.
+        _playfulWriteRevision++;
+        setState(() => _playfulForm = next);
+      }
+    } catch (_) {
+      if (mounted && revision == _playfulWriteRevision) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('形态状态未能更新，请重试')));
+      }
+    }
   }
 
   bool _onUserScroll(UserScrollNotification notification) {
