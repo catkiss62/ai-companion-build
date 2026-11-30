@@ -291,8 +291,10 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
         final needsRepair = updates.where((row) {
           final wish = byWish[row['id']];
           if (wish != null && wish.route == 'user' && row['state'] == 'completed' && (row['same_target'] == false || wish.needsParticipationAgreement)) {
-            if (wish.needsParticipationAgreement && byId[row['closing_reply_id']]?.proposalIds.contains(row['evidence_id']) != true &&
-                !wish.linksReply(row['evidence_id'], row['closing_reply_id'])) return true;
+            final closing = byId[row['closing_reply_id']];
+            if (wish.needsParticipationAgreement && closing?.proposalIds.contains(row['evidence_id']) != true &&
+                !(wish.linksReply(row['evidence_id'], row['closing_reply_id']) &&
+                  closing?.matchesDeliveryQuote(row['closing_quote']) == true)) return true;
             final agreement = row['agreement'];
             if (agreement is! Map || byId[agreement['proposal_id']] == null ||
                 byId[agreement['evidence_id']]?.matchesAgreement(agreement) != true) return true;

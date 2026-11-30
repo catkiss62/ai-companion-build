@@ -335,6 +335,30 @@ void main() {
         );
       },
     );
+    test('proactive wish message and bookmark roll back together and commit only once', () async {
+      final item = wish(route:'user',kind:'user_text').copyWith(expressedAt:at,
+          notes:const [WishNote('delivery',['chat:contribution'])]);
+      final store = WishStore(db);
+      await store.initialize();
+      final raw = (await db.getSetting(WishStore.stateKey))!;
+      expect(await store.save([item], expected:raw, fence:(await db.captureBrainWorkFence())!),isTrue);
+      final fence = (await db.captureBrainWorkFence(settingKeys:[WishStore.stateKey, WishStore.enabledKey]))!;
+      final reply = ChatMessage(id:'later',role:'assistant',content:'我选的那段有两种解释。',isProactive:true,createdAt:at);
+      Future<String?> send({bool fail = false}) => db.commitProactiveMessageIfCurrent(
+          message:reply, evaluationStartedAt:at, workFence:fence,
+          commitWishReply:(txn) async {
+            await WishStore.commitReply(txn, fence.expectedSettings[WishStore.stateKey]!,
+                item.id,'chat:contribution',reply.id,at);
+            if (fail) throw StateError('rollback test');
+          });
+      await expectLater(send(fail:true),throwsStateError);
+      expect(await db.messageById('later'),isNull);
+      expect((await store.load()).single.outstandingDelivery,'chat:contribution');
+      expect(await send(), isNull);
+      expect(await db.messageById('later'), isNotNull);
+      expect((await store.load()).single.linksReply('chat:contribution','chat:later'),isTrue);
+      expect(await send(),'work_fence');
+    });
     test('manual pause fences an already generated proactive reply', () async {
       await seed();
       final fence = (await db.captureBrainWorkFence(
