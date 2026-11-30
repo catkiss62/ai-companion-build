@@ -291,14 +291,16 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
         final byWish = {for (final w in wishes) w.id: w};
         final needsRepair = updates.where((row) {
           final wish = byWish[row['id']];
-          if (wish != null && wish.route == 'user' && row['state'] == 'completed' && (row['same_target'] == false || wish.needsParticipationAgreement)) {
+          if (wish != null && wish.route == 'user' && row['state'] == 'completed') {
             final closing = byId[row['closing_reply_id']];
             if (closing != null && closing.ownSpeechOnly && !closing.matchesDeliveryQuote(row['closing_quote'])) return true;
-            if (wish.needsParticipationAgreement && closing?.proposalIds.contains(row['evidence_id']) != true &&
+            if ((wish.needsParticipationAgreement || row['closing_reply_id'] != null) &&
+                closing?.proposalIds.contains(row['evidence_id']) != true &&
                 !WishPolicy._delayedExchange(wish, row, byId)) return true;
             final agreement = row['agreement'];
-            if (agreement is! Map || byId[agreement['proposal_id']] == null ||
-                byId[agreement['evidence_id']]?.matchesAgreement(agreement) != true) return true;
+            if ((row['same_target'] == false || wish.needsParticipationAgreement) &&
+                (agreement is! Map || byId[agreement['proposal_id']] == null ||
+                 byId[agreement['evidence_id']]?.matchesAgreement(agreement) != true)) return true;
           }
           if (!upgradeOnly || wish?.completionKind != 'user_photo' || row['state'] != 'completed' ||
               byId[row['evidence_id']]?.kind != 'user_text') return false;
@@ -331,7 +333,8 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
           Map<String,dynamic>? repair;
           try {
             repair = await reviewer({'now':instant.toIso8601String(), 'can_generate':false,
-              'repair_reason':subset.any((w) => w.needsParticipationAgreement)
+              'repair_reason':(subset.any((w) => w.needsParticipationAgreement) ||
+                  needsRepair.any((r) => r['closing_reply_id'] != null))
                   ? '请核对实际协商、交付及对应回应（相邻、companion_reply 绑定，或本愿望旧交付加普通聊天 closing_followup 的实际追问；延后答复须 closing_quote），给出对应来源与实际进展。证据不足时保持 unchanged。'
                   : needsRepair.any((row) => row['same_target'] == false)
                   ? '请重读原提议和完整同意回复，补全替代证据；原资料不足请保持 unchanged。' : 'photo_confirmation_fields_missing',
