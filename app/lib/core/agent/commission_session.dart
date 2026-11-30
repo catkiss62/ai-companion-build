@@ -1,4 +1,5 @@
 import 'commission_thread.dart';
+import 'work_interaction.dart';
 import 'work_error.dart';
 import 'work_host_actions.dart';
 import 'commission_history_search.dart';
@@ -52,6 +53,9 @@ class CommissionSession {
     WorkTurnDetails? details,
     void Function()? onDetails,
     String? previousTask,
+    String? revisedFrom,
+    String? revisedTurnId,
+    void Function(Map<String,Object?>)? onRecord,
     WorkTextSnapshot? reference,
     WorkImageReference? image,
     void Function(String)? proposeEdit,
@@ -94,6 +98,7 @@ class CommissionSession {
     final priorRepositories = <String>{};
     var previousTargets = <String>{};
     final savedReadmes = <String, String>{};
+    Map<String,dynamic>? revisedRow;
     if (previousTask != null) {
       final rows = await workspace.conversation(previousTask);
       if (rows.isEmpty) throw StateError('委托记录已删除');
@@ -101,7 +106,15 @@ class CommissionSession {
       threadId = CommissionThread.key(rows.last);
       context.addAll(CommissionThread.history(rows));
       final last = rows.last;
-      if (!recentContext && last['state'] != 'completed' && resumesOrder(goal)) {
+      if (!recentContext && (last['state'] == 'waiting_for_user' ||
+          revisedFrom != null && last['id'] == revisedTurnId)) {
+        revisedRow = last;
+        revisedFrom = last['orderGoal'] as String? ?? last['goal'] as String;
+        order = last['orderId'] as String? ?? last['id'] as String;
+        started = last['orderStarted'] as int? ?? started;
+        priorReference = last['text_reference'] as Map?;
+        priorImage = last['image_reference'] as Map?;
+      } else if (!recentContext && revisedFrom == null && last['state'] != 'completed' && resumesOrder(goal)) {
         resuming = true;
         order = last['orderId'] as String? ?? last['id'] as String;
         effectiveGoal = last['orderGoal'] as String? ?? last['goal'] as String;
@@ -181,6 +194,29 @@ class CommissionSession {
     }
     // The current directory can change between turns. Keep the transcript
     // and current goal as a stable prefix, then append the fresh catalog.
+    final previousGoal = revisedFrom;
+    if (previousGoal != null) {
+      progress('正在按你的新要求调整任务');
+      final instruction = StringBuffer();
+      final question = WorkQuestion.parse(revisedRow?['question']);
+      final stream = client.streamChat(apiKey:key, endpoint:endpoint, model:model, effort:effort,
+          requestProvider:ChatApiProvider.deepSeek, cancellationToken:cancel,
+          usageLane:ResearchCommission.lane, usageExecutionId:id, messages:[
+        {'role':'system','content':'把原委托和最新补充合成一份当前执行指令。最新改动优先，保留仍适用的对象、文件位置、范围和限制。原样保留文件名、引文和网址。只输出指令，勿自行增加操作。'},
+        {'role':'user','content':jsonEncode({'原委托':previousGoal,if(question!=null)'待回答的问题':question.toJson(),'用户最新要求':goal})}
+      ]);
+      String finish = '';
+      await for (final delta in stream) {
+        cancel.throwIfCancelled();
+        instruction.write(delta.content);
+        finish = delta.finishReason ?? finish;
+      }
+      cancel.throwIfCancelled();
+      effectiveGoal = instruction.toString().trim();
+      if (effectiveGoal.isEmpty || FinalReplyFailurePolicy.isIncompleteFinishReason(finish)) {
+        throw StateError('新要求未整理完成，请重试');
+      }
+    }
     final attachmentsOnly = ResearchCommission.attachmentOnly(effectiveGoal);
     if (attachmentsOnly) {
       context.clear();
@@ -188,23 +224,44 @@ class CommissionSession {
       previousTargets.clear();
       savedReadmes.clear();
     }
-    final offline = ResearchCommission.offline(effectiveGoal);
+    final offline = ResearchCommission.offline(effectiveGoal) ||
+        previousGoal != null && (ResearchCommission.offline(previousGoal) || ResearchCommission.offline(goal));
     final requestedActions = recentContext ? <String>{} : WorkHostActions.requested(effectiveGoal).difference(omitted);
     // A workspace JSON can be imported or edited outside the app. Only the
     // original user request on this installation can authorize a resumed action.
     final authorityKey = 'work_order_authority_$order';
     final authority = jsonEncode([threadId ?? id, effectiveGoal, started]);
+    if (previousGoal != null) {
+      final permitted = WorkHostActions.requested(goal);
+      if (revisedRow != null && await db.getSetting(authorityKey) ==
+          jsonEncode([threadId, previousGoal, started])) {
+        final priorAllowed = await db.getSetting('${authorityKey}_actions');
+        permitted.addAll(priorAllowed == null ? WorkHostActions.requested(previousGoal) :
+            (jsonDecode(priorAllowed) as List).whereType<String>());
+
+      }
+      requestedActions.retainAll(permitted);
+    }
     if (requestedActions.isNotEmpty) {
       if (resuming && await db.getSetting(authorityKey) != authority) {
         throw StateError('请重新明确要执行的提醒或播放操作');
       }
-      if (!resuming) await db.setSetting(authorityKey, authority);
+      if (!resuming) {
+        await db.setSetting(authorityKey, authority);
+        await db.setSetting('${authorityKey}_actions', jsonEncode(requestedActions.toList()));
+      } else {
+        final savedActions = await db.getSetting('${authorityKey}_actions');
+        if (savedActions != null) requestedActions.retainAll((jsonDecode(savedActions) as List).whereType<String>());
+      }
     }
     final deferred = <String>{
       if (requestedActions.contains('ring') && RegExp(r'(?:整理完?|完成|做完|保存|交付)(?:之后|以后|后)[，, ]*(?:请|再|就)?响').hasMatch(effectiveGoal)) 'ring',
     };
     final host = WorkHostActions(db, order, threadId ?? id, requestedActions.difference(deferred), cancel, goal: effectiveGoal);
     final catalog = <Map<String, Object?>>[
+      if (previousGoal != null && revisedRow?['receipts'] is List)
+        {'role':'user','content':'旧要求已经执行过的操作，按实际回执核对后继续：${_clip(jsonEncode(revisedRow?['receipts']),4000)}'},
+      if (previousGoal != null) {'role':'user','content':'当前目标：$effectiveGoal。最新原话：$goal。按实际文件和已执行回执继续，检查旧草稿是否已过期。'},
       if (offline) {'role':'user','content':'本轮遵守用户指定的本地资料范围。外部检索和网页操作已关闭。'},
       if (resuming) {'role': 'user', 'content': '用户要求继续之前中断的工作。原目标：$effectiveGoal。请复用已核实的回执，从未完成处继续。'},
       if (omitted.isNotEmpty) {'role':'user','content':'本轮已取消这些播放动作：${omitted.map((a)=>WorkHostActions.labels[a]).join("、")}，继续其余目标。'},
@@ -240,6 +297,7 @@ class CommissionSession {
     Future<void> save() async {
       await workspace.mergeTurns(name,[...inheritedTurns,{...record,...activity.snapshot()}]);
       inheritedTurns=[];
+      onRecord?.call(Map.of(record));
     }
     cancel.throwIfCancelled();
     if (!recentContext) {
@@ -270,6 +328,7 @@ class CommissionSession {
             : htmlOnly
             ? ResearchCommission.tools.where((t) => (t['function'] as Map)['name'] == ResearchCommission.deliverHtml).toList()
             : [
+                if (!recentContext) WorkQuestion.tool,
                 for (final t in ResearchCommission.tools)
                   if (!offline || !{ResearchCommission.search, ResearchCommission.read}.contains((t['function'] as Map)['name']))
                   if (previousTask != null || (t['function'] as Map)['name'] != ResearchCommission.recall) t,
@@ -292,10 +351,16 @@ class CommissionSession {
       }
       if (FinalReplyFailurePolicy.isIncompleteFinishReason(finish))
         throw StateError('回答未完成');
+      final calls = acc.build();
+      for (final call in calls.where((c) => c.name == WorkQuestion.name && !finalAnswer && !htmlOnly && !recentContext)) {
+        final question = WorkQuestion.parse(jsonDecode(call.arguments));
+        if (question != null) throw question;
+        throw const FormatException('提问选项不完整，请重试');
+      }
       return (
         content: output.toString(),
         reasoning: reasoning.toString(),
-        toolCalls: acc.build(),
+        toolCalls: calls,
         finishReason: finish,
       );
     }
@@ -337,7 +402,7 @@ class CommissionSession {
     }
 
     try {
-      if (resuming && priorReference != null &&
+      if ((resuming || revisedRow != null) && priorReference != null &&
           (reference == null || reference.digest != priorReference['sha256'])) {
         throw StateError('请重新选择中断前的同一份文本附件，然后继续任务');
       }
@@ -551,6 +616,12 @@ class CommissionSession {
       activity.finish();
       if (!recentContext) await save();
       return answer;
+    } on WorkQuestion catch (question) {
+      cancel.throwIfCancelled();
+      activity.finish();
+      record.addAll({'state':'waiting_for_user','question':question.toJson(),'answer':question.text});
+      await save();
+      return question.text;
     } catch (e) {
       activity.finish();
       if (!cancel.isCancelled) {

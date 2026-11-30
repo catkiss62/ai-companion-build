@@ -128,7 +128,21 @@ class WorkConversation extends ChangeNotifier {
   }
   WorkTurnDetails _details = WorkTurnDetails();
   String? _failure;
+  Map<String,Object?> _record = {};
+  final _supplements = <String>[];
+  bool _lookup = false;
+  bool get running => _token != null;
+  bool get canSupplement => running && !_lookup;
+  String get queuedText => _supplements.join('\n');
+  void supplement(String text) {
+    if (!canSupplement || text.trim().isEmpty) return;
+    _supplements.add(text.trim());
+    status = '已收到补充，正在调整任务';
+    _token!.cancel();
+    _update();
+  }
   Map<String, dynamic> get currentTurn => {
+    ..._record,
     if (_failure != null) 'failureReason': _failure,
     'id': _details.executionId,
     if (_turnReference != null) 'text_reference': _turnReference,
@@ -173,6 +187,7 @@ class WorkConversation extends ChangeNotifier {
     _viewGeneration++;
     _image = null;
     _turnImageName = null;
+    _record = {};
     _turnReference = null;
     removeReference();
     _workspace = null;
@@ -183,6 +198,7 @@ class WorkConversation extends ChangeNotifier {
     answer = '';
     status = '';
     _failure = null;
+    _record = {};
     _update();
   }
 
@@ -200,6 +216,8 @@ class WorkConversation extends ChangeNotifier {
   Future<void> send(
     String text, {
     bool lookup = false,
+    String? revisedFrom,
+    String? revisedTurnId,
     CommissionWorkspace? source,
   }) async {
     if (busy || choosingReference || text.trim().isEmpty && _image == null) return;
@@ -207,10 +225,12 @@ class WorkConversation extends ChangeNotifier {
     draftBase = null;
     final token = GenerationCancellationToken();
     _token = token;
+    _lookup = lookup;
     phase = WorkPhase.planning;
     if (goal.isNotEmpty && !lookup) {
       turns = [...turns, currentTurn];
     }
+    _record = {};
     _turnReference = null;
     _turnImageName = lookup ? null : _image?.name;
     if (lookup) {
@@ -252,6 +272,9 @@ class WorkConversation extends ChangeNotifier {
         details: _details,
         onDetails: _update,
         previousTask: _file,
+        revisedFrom: revisedFrom,
+        revisedTurnId: revisedTurnId,
+        onRecord: (row) => _record = row,
         historySearch: _historySearch,
         recentContext: lookup,
         cancel: token,
@@ -271,12 +294,13 @@ class WorkConversation extends ChangeNotifier {
           _update();
         },
       );
-      _image = null;
-      if (proposal != null && !token.isCancelled) {
+      token.throwIfCancelled();
+      if (_record['state'] != 'waiting_for_user') _image = null;
+      if (_record['state'] != 'waiting_for_user' && proposal != null && !token.isCancelled) {
         draftBase = snapshot;
         draft = proposal;
       }
-      status = _details.researchEnd == 'evidence_incomplete' ? '已交付 · 部分依据待核实' : '已完成';
+      status = _record['state'] == 'waiting_for_user' ? '等你决定' : _details.researchEnd == 'evidence_incomplete' ? '已交付 · 部分依据待核实' : '已完成';
     } catch (e) {
       _failure = token.isCancelled ? null : workErrorReason(e);
       status = token.isCancelled ? '已停止' : '工作未完成 · $_failure';
@@ -284,11 +308,25 @@ class WorkConversation extends ChangeNotifier {
       _details.finish();
       _token = null;
       phase = WorkPhase.idle;
-      _update();
+      if (!_disposed && _supplements.isNotEmpty) {
+        final next = queuedText;
+        _supplements.clear();
+        status = '已按新要求调整';
+        final base = _record['orderGoal'] as String? ??
+            (revisedFrom == null ? goal : '$revisedFrom\n用户补充：$goal');
+        await send(next, source: _workspace ?? source, revisedFrom: base,
+            revisedTurnId: _record['id'] as String?);
+      } else {
+        _update();
+      }
     }
   }
 
-  void stop() => _token?.cancel();
+  void stop() {
+    _supplements.clear();
+    _token?.cancel();
+    _update();
+  }
 
   @override
   void dispose() {

@@ -6,6 +6,8 @@ import 'work_markdown.dart';
 import 'work_html_card.dart';
 import 'work_turn_footer.dart';
 import 'work_conversation.dart';
+import '../../core/agent/work_interaction.dart';
+import '../../core/database/app_database.dart';
 
 class WhaleTail extends StatelessWidget {
   const WhaleTail({super.key, this.phase, this.size = 30});
@@ -272,6 +274,9 @@ class _WorkPanelState extends State<WorkPanel>
                           final row = rows[i];
                           final answer = row['answer']?.toString() ?? '';
                           final live = i == rows.length - 1 && work.busy;
+                          final question = i == rows.length - 1 && row['state'] == 'waiting_for_user' && !work.busy
+                              ? WorkQuestion.parse(row['question']) : null;
+                          final memory = WorkQuizMemory.fromTurn(row);
                           final saved = _receipts(
                             row,
                           ).map((e) => e['saved']).whereType<String>().toSet();
@@ -340,6 +345,16 @@ class _WorkPanelState extends State<WorkPanel>
                                       label: Text(file),
                                     ),
                                   ),
+                                if (question != null)
+                                  Wrap(spacing: 8, children: [
+                                    for (final option in question.options)
+                                      ActionChip(label: Text(option), onPressed: () {
+                                        if (!work.busy) work.send(option);
+                                      }),
+                                    ActionChip(label: const Text('自己填写'), onPressed: () => widget.focus.requestFocus()),
+                                  ]),
+                                if (memory != null)
+                                  _QuizMemoryButton(key:ValueKey(memory.key), memory:memory, db:work.db),
                                 WorkTurnFooter(row, live: live),
                               ],
                             ),
@@ -401,6 +416,8 @@ class _WorkPanelState extends State<WorkPanel>
                     ),
                   ),
                 ),
+              if (work.queuedText.isNotEmpty)
+                Text('已收到补充：${work.queuedText}', maxLines:2, overflow:TextOverflow.ellipsis),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 3, 16, 7),
                 child: DecoratedBox(
@@ -460,16 +477,18 @@ class _WorkPanelState extends State<WorkPanel>
                           ),
                         ),
                       ),
+                      if (work.running)
+                        IconButton(tooltip:'停止任务', onPressed:work.stop, icon:const Icon(Icons.stop_circle_outlined)),
                       ValueListenableBuilder(
                         valueListenable: widget.input,
                         builder: (_, value, _) => IconButton(
-                          tooltip: work.busy ? '停止任务' : '发送工作消息',
+                          tooltip: work.running ? '补充工作要求' : '发送工作消息',
                           color: workAccent,
                           disabledColor: workMuted.withValues(alpha: .4),
-                          onPressed: work.busy
-                              ? work.stop
-                              : work.choosingReference || value.text.trim().isEmpty && work.imageName == null
-                              ? null
+                          onPressed: work.applying || work.choosingReference ||
+                              (work.running ? !work.canSupplement || value.text.trim().isEmpty :
+                               value.text.trim().isEmpty && work.imageName == null)
+                            ? null
                               : () {
                                   following = true;
                                   tabs.animateTo(0);
@@ -477,9 +496,7 @@ class _WorkPanelState extends State<WorkPanel>
                                   widget.onSend();
                                 },
                           icon: Icon(
-                            work.busy
-                                ? Icons.stop_circle_outlined
-                                : Icons.arrow_circle_up,
+                            Icons.arrow_circle_up,
                             size: 29,
                           ),
                         ),
@@ -521,6 +538,7 @@ String _status(Map row) =>
       'completed' when row['researchEnd'] == 'evidence_incomplete' => '已交付 · 部分依据待核实',
       'completed' => '已完成',
       'stopped' => '已停止',
+      'waiting_for_user' => '等你决定',
       'interrupted' => '工作已中断',
       _ => '本轮尚未交付',
     };
@@ -684,4 +702,44 @@ class _ResultPhotoState extends State<_ResultPhoto> {
       child:InteractiveViewer(child:Image.memory(image)))),child:Image.memory(image,height:220,
       fit:BoxFit.contain,semanticLabel:'网页答题结果截图'));
   });
+}
+
+
+class _QuizMemoryButton extends StatefulWidget {
+  const _QuizMemoryButton({super.key, required this.memory, required this.db});
+  final WorkQuizMemory memory;
+  final AppDatabase db;
+  @override
+  State<_QuizMemoryButton> createState() => _QuizMemoryButtonState();
+}
+
+class _QuizMemoryButtonState extends State<_QuizMemoryButton> {
+  late Future<bool> saved = widget.memory.saved(widget.db);
+  bool saving = false;
+
+  Future<void> remember() async {
+    if (saving) return;
+    setState(() => saving = true);
+    try {
+      await widget.memory.save(widget.db);
+      if (mounted) setState(() => saved = Future.value(true));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('记忆未保存，请重试')));
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Align(
+    alignment:Alignment.centerLeft,
+    child:FutureBuilder<bool>(future:saved, builder:(_, snapshot) {
+      final done = snapshot.data == true;
+      return TextButton.icon(
+        onPressed:done || saving || snapshot.connectionState == ConnectionState.waiting ? null : remember,
+        icon:Icon(done ? Icons.check : Icons.bookmark_add_outlined, size:17),
+        label:Text(done ? '已记住' : '记住这次结果'),
+      );
+    }),
+  );
 }
