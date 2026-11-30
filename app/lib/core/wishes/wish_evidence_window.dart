@@ -93,6 +93,19 @@ class WishEvidenceWindow {
           "SELECT id,role FROM messages WHERE role IN ('user','assistant') AND created_at > ? AND created_at <= ? "
           'AND (created_at,source_ingest_seq,id) $sign (?,?,?) ORDER BY created_at $order,source_ingest_seq $order,id $order LIMIT 5',
           [w.createdAt.millisecondsSinceEpoch,end.millisecondsSinceEpoch,row['created_at'],row['source_ingest_seq'],id]);
+        // A user can accept the companion's preceding offer too. Load the
+        // opposite neighbour for an older pinned turn outside recent chat.
+        final otherOrder = forward ? 'DESC' : 'ASC';
+        final otherSign = forward ? '<' : '>';
+        final other = await txn.rawQuery(
+          "SELECT id,role FROM messages WHERE role IN ('user','assistant') AND created_at > ? AND created_at <= ? "
+          'AND (created_at,source_ingest_seq,id) $otherSign (?,?,?) ORDER BY created_at $otherOrder,source_ingest_seq $otherOrder,id $otherOrder LIMIT 1',
+          [w.createdAt.millisecondsSinceEpoch,end.millisecondsSinceEpoch,row['created_at'],row['source_ingest_seq'],id]);
+        if (other.isNotEmpty && other.single['role'] != row['role']) {
+          final otherId = other.single['id'] as String;
+          ids.add(otherId);
+          negotiationIds?.add(otherId);
+        }
         ids.add(id);
         negotiationIds?.add(id);
         for (final neighbor in adjacent) {

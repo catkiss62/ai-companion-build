@@ -64,6 +64,26 @@ void main() {
     expect(review({...step,'state':'completed'}).active,isTrue);
   });
 
+  test('ordinary user acceptance points to the preceding companion proposal in retrieved evidence', () async {
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final w = wish(route:'user',kind:'user_text');
+    final offer = ChatMessage(id:'offer',role:'assistant',isProactive:true,
+        content:'我来分析角色，你讲一段好吗？',createdAt:at.add(const Duration(hours:1)));
+    await db.insertMessage(offer);
+    final user = ChatMessage(id:'accept',role:'user',content:'好，我愿意按这个来。',
+        createdAt:at.add(const Duration(hours:2)));
+    final job = await db.createGenerationTurn(user:user,assistantMessageId:'answer',model:'test',reasoningEffort:'high');
+    final owned = (await db.claimGenerationJob(job.id))!;
+    final answer = ChatMessage(id:'answer',role:'assistant',content:'收到你的感想。',createdAt:at.add(const Duration(hours:3)));
+    expect(await db.completeGenerationJobIfCurrent(jobId:owned.id,runToken:owned.runToken,assistant:answer),isTrue);
+    final items = await WishEngine(db).collect(at.add(const Duration(hours:4)),wishes:[w]);
+    final accepted = items.singleWhere((e)=>e.id=='chat:accept').toJson();
+    expect(accepted['preceding_assistant_ids'],['chat:offer']);
+    expect(accepted.containsKey('preceding_user_ids'),isFalse);
+    expect(items.singleWhere((e)=>e.id=='chat:answer').pairedUserId,'chat:accept');
+  });
+
   WishEvidence event({
     String kind = 'game_result',
     String game = 'fishing',

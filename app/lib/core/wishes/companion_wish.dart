@@ -315,12 +315,23 @@ class WishNote {
       final refs = ids.whereType<String>().where((id) => id.isNotEmpty).toSet().take(4).toList();
       if (refs.isNotEmpty) result.add(WishNote(row['kind'] as String, refs));
     }
-    return result.reversed.take(8).toList().reversed.toList();
+    return _bounded(result);
   }
 
   static List<WishNote> merge(List<WishNote> old, WishNote next) {
     if (old.any((n) => n.kind == next.kind && n.ids.join('|') == next.ids.join('|'))) return old;
-    return [...old, next].reversed.take(8).toList().reversed.toList();
+    return _bounded([...old, next]);
+  }
+
+  static List<WishNote> _bounded(List<WishNote> ordered) {
+    if (ordered.length <= 8) return ordered;
+    final delivery = ordered.reversed.where((n) => n.kind == 'delivery').firstOrNull;
+    final user = delivery?.ids.where((id) => id.startsWith('chat:')).firstOrNull;
+    final reply = user == null ? null : ordered.reversed.where((n) =>
+        n.kind == companionReply && n.ids.firstOrNull == user).firstOrNull;
+    final keep = <WishNote>{if (delivery != null) delivery, if (reply != null) reply};
+    keep.addAll(ordered.reversed.where((n) => !keep.contains(n)).take(8 - keep.length));
+    return ordered.where(keep.contains).toList();
   }
 }
 
@@ -335,6 +346,7 @@ class WishEvidence {
     this.fullReplyRef,
     this.pairedUserId,
     this.ownSpeechOnly = false,
+    this.truncated = false,
     this.sharedStart,
     this.gameOutcome,
     this.caption,
@@ -343,11 +355,22 @@ class WishEvidence {
   });
   final List<String> proposalIds;
   final String? fullReplyRef, pairedUserId;
-  final bool ownSpeechOnly;
+  final bool ownSpeechOnly, truncated;
   final DateTime? sharedStart;
 
   bool matchesDeliveryQuote(Object? value) => value is String &&
       value.trim().length >= 4 && text.contains(value.trim());
+
+  // One message can fulfil two roles only when the reviewer can locate both
+  // acts independently in the original, without reusing the same words.
+  bool hasSeparateQuotes(Object? first, Object? second) {
+    if (truncated || first is! String || second is! String) return false;
+    final a = first.trim(), b = second.trim();
+    if (a.isEmpty || b.isEmpty || a.contains(b) || b.contains(a)) return false;
+    final i = text.indexOf(a), j = text.indexOf(b);
+    return i >= 0 && j >= 0 &&
+        (i + a.length <= text.lastIndexOf(b) || j + b.length <= text.lastIndexOf(a));
+  }
 
   bool matchesAgreement(Map reference) {
     final quote = reference['quote'];
@@ -422,7 +445,9 @@ class WishEvidence {
     'kind': kind,
     if (ownSpeechOnly) 'own_speech_only': true,
     if (pairedUserId != null) 'paired_user_id': pairedUserId,
-    if (proposalIds.isNotEmpty) 'preceding_user_ids': proposalIds,
+    if (proposalIds.isNotEmpty && kind == 'assistant_text') 'preceding_user_ids': proposalIds,
+    if (proposalIds.isNotEmpty && kind == 'user_text') 'preceding_assistant_ids': proposalIds,
+    if (truncated) 'truncated': true,
     if (sharedStart != null) 'first_action_at': sharedStart!.toIso8601String(),
     if (fullReplyRef != null) 'full_reply_ref': fullReplyRef,
     if (vision == null) 'text': text,
