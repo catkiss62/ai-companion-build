@@ -109,6 +109,23 @@ class CompanionWish {
         .5,
         max(0, now.difference(lastEvidenceAt ?? createdAt).inHours) / (14 * 24),
       );
+  String? get outstandingDelivery {
+    final delivery = notes.reversed.where((n) => n.kind == 'delivery').firstOrNull;
+    final source = delivery?.ids.where((id) => id.startsWith('chat:')).firstOrNull;
+    if (source == null || notes.any((n) => n.kind == WishNote.companionReply &&
+        n.ids.firstOrNull == source)) return null;
+    return source;
+  }
+
+  bool mayContinue(DateTime now) => active && !legacy && !manualHold &&
+      route == 'user' && completionKind == 'user_text' && expressedAt != null &&
+      outstandingDelivery != null && (deadline == null || now.isBefore(deadline!)) &&
+      (contactAttemptAt == null || now.difference(contactAttemptAt!) >= const Duration(hours: 24));
+
+  bool linksReply(Object? user, Object? reply) => notes.any((n) =>
+      n.kind == WishNote.companionReply && n.ids.length == 2 &&
+      n.ids.first == user && n.ids.last == reply);
+
   bool mayContact(DateTime now) =>
       active &&
       !manualHold &&
@@ -282,6 +299,7 @@ class CompanionWish {
 /// actual words or vision. No duplicate copy of a conversation is stored.
 class WishNote {
   const WishNote(this.kind, this.ids);
+  static const companionReply = 'companion_reply';
   static const kinds = {'proposal','agreement','delivery','correction','progress'};
   final String kind;
   final List<String> ids;
@@ -293,7 +311,7 @@ class WishNote {
     final result = <WishNote>[];
     for (final row in raw.whereType<Map>()) {
       final ids = row['ids'];
-      if (!kinds.contains(row['kind']) || ids is! List) continue;
+      if ((!kinds.contains(row['kind']) && row['kind'] != companionReply) || ids is! List) continue;
       final refs = ids.whereType<String>().where((id) => id.isNotEmpty).toSet().take(4).toList();
       if (refs.isNotEmpty) result.add(WishNote(row['kind'] as String, refs));
     }
@@ -324,6 +342,9 @@ class WishEvidence {
   final List<String> proposalIds;
   final String? fullReplyRef;
   final DateTime? sharedStart;
+
+  bool matchesDeliveryQuote(Object? value) => value is String &&
+      value.trim().length >= 4 && text.contains(value.trim());
 
   bool matchesAgreement(Map reference) {
     final quote = reference['quote'];

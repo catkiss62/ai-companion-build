@@ -24,7 +24,11 @@ class PlayfulHeatGauge extends StatelessWidget {
           const PopupMenuItem(value: 'comfort', child: Text('温柔安抚 · 气焰回落')),
           PopupMenuItem(
             value: locked ? 'unlock' : 'lock',
-            child: Text(locked ? '解锁当前形态' : '锁定当前形态'),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(locked ? '解锁当前形态' : '锁定当前形态'),
+              Text(locked ? '当前已锁定' : '当前未锁定',
+                  style: Theme.of(context).textTheme.bodySmall),
+            ]),
           ),
         ],
         child: Semantics(

@@ -39,15 +39,26 @@ void main() {
         yes=line('a','assistant_text','好，我就听你讲再聊。',2,['p']),
         share=line('s','user_text','小象过河时我想起老家。',3),
         reply=line('r','assistant_text','原来那条河让你想家了。',4,['s']);
-    CompanionWish check(List<WishEvidence> items) => WishPolicy.apply(wishes:[w],evidence:items,
+    CompanionWish check(List<WishEvidence> items, {CompanionWish? target, String? closingQuote}) => WishPolicy.apply(wishes:[target ?? w],evidence:items,
       catalogIds:{},canGenerate:false,now:start.add(const Duration(days:1)),payload:{'updates':[
         {'id':w.id,'state':'completed','observed':true,'confidence':.98,'same_target':false,
          'evidence_id':'s','quote':share.text,'progress':'你讲了渡河的一幕，我们聊了它为什么让你想家。',
-         'agreement':{'proposal_id':'p','evidence_id':'a','quote':yes.text},'closing_reply_id':'r'}]}).single;
+         'agreement':{'proposal_id':'p','evidence_id':'a','quote':yes.text},'closing_reply_id':'r', if (closingQuote != null) 'closing_quote': closingQuote}]}).single;
     expect(check([offer,yes,share]).active,isTrue);
     final done=check([offer,yes,share,reply]);
     expect(done.state,'completed'); expect(done.criterion,w.criterion);
     expect(done.evidenceIds,containsAll(['p','a','s','r']));
+    final late = line('r','assistant_text','那条河在你心里连着老家。',8);
+    final pinned = w.recordNote(const WishNote(WishNote.companionReply,['s','r']), late.at);
+    final sources = [share, offer, yes, late];
+    expect(check(sources, closingQuote: late.text).active, isTrue);
+    expect(check(sources, target: pinned, closingQuote: '以后再说').active, isTrue);
+    expect(check(sources, target: pinned, closingQuote: late.text).state, 'completed');
+    final earlyShare = line('s','user_text',share.text,1);
+    final laterOffer = line('p','user_text',offer.text,3);
+    final laterYes = line('a','assistant_text',yes.text,4,['p']);
+    expect(check([earlyShare,laterOffer,laterYes,late], target:pinned, closingQuote:late.text).state,'completed');
+    expect(check([earlyShare,laterOffer,late], target:pinned, closingQuote:late.text).active,isTrue);
   });
 
   test('共玩只采同房同局的双方实际操作，单方、跨局和待提交都不足', () {

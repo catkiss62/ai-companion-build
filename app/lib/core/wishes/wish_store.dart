@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:sqflite/sqflite.dart';
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../database/conversation_source_store.dart';
@@ -37,7 +38,14 @@ class WishStore {
     // One transaction owns the truth and every UI projection. No partial
     // completed/active moves, including across process death and restore.
     return db.setSettingsAtomically(
-      {
+      {...projection(items), ...extra},
+      expectedSettings: {stateKey: expected},
+      workFence: fence,
+      sourceGuard: sourceGuard,
+    );
+  }
+
+  static Map<String,String> projection(List<CompanionWish> items) => {
         stateKey: jsonEncode({
           'version': 2,
           'items': items.map((e) => e.toJson()).toList(),
@@ -57,13 +65,7 @@ class WishStore {
               .map((e) => e.publicEntry())
               .toList(),
         ),
-        ...extra,
-      },
-      expectedSettings: {stateKey: expected},
-      workFence: fence,
-      sourceGuard: sourceGuard,
-    );
-  }
+      };
 
   Future<void> initialize() async {
     if (await db.getSetting(stateKey) != null || !await db.brainWorkAllowed())
@@ -148,14 +150,30 @@ class WishStore {
     return save(items, expected: raw, fence: fence);
   }
 
-  Future<bool> claimContact(String id, DateTime now, {BrainWorkFence? workFence}) async {
+  Future<bool> claimContact(String id, DateTime now, {BrainWorkFence? workFence, String? delivery}) async {
     var accepted = false;
     final saved = await update(id, (w) {
-      if (!w.mayContact(now)) return w;
+      if (delivery == null ? !w.mayContact(now) :
+          !w.mayContinue(now) || delivery != w.outstandingDelivery) return w;
       accepted = true;
       return w.copyWith(contactAttemptAt: now);
     }, workFence: workFence);
     return saved && accepted;
+  }
+
+  /// Called only inside the transaction that inserts the proactive message.
+  static Future<void> commitReply(DatabaseExecutor txn, String expected, String id,
+      String delivery, String messageId, DateTime at) async {
+    final items = decode(expected);
+    final index = items.indexWhere((w) => w.id == id);
+    if (index < 0 || !items[index].active || items[index].manualHold ||
+        items[index].outstandingDelivery != delivery) throw StateError('wish_reply_changed');
+    items[index] = items[index].recordNote(
+        WishNote(WishNote.companionReply, [delivery, 'chat:$messageId']), at);
+    for (final entry in projection(items).entries) {
+      await txn.insert('settings', {'key': entry.key, 'value': entry.value},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
   }
 
   Future<void> noteTurn(Object? raw, Object? timeSources, List<String> eligible) async {

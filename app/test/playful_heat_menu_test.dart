@@ -21,6 +21,7 @@ void main() {
       await tester.tap(find.byType(PlayfulHeatGauge));
       await tester.pumpAndSettle();
       expect(find.text(label), findsOneWidget);
+      expect(find.text(locked ? '当前已锁定' : '当前未锁定'), findsOneWidget);
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();
     }

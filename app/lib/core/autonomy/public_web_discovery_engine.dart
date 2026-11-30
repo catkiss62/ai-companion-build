@@ -119,6 +119,7 @@ class PublicWebDiscoveryEngine {
   Future<PublicWebDiscoveryDecision> maybeDiscover({
     required DesireSnapshot snapshot,
     DesireIntent? sourceIntentOverride,
+    String? publicWorkTitle,
     DateTime? now,
   }) async {
     final instant = now ?? DateTime.now();
@@ -160,7 +161,13 @@ class PublicWebDiscoveryEngine {
       recentInterestKeys: recentKeys,
     );
     final recentMode = await db.getSetting('public_web_last_recent_mode') != '1';
-    if (recentMode) {
+    if (publicWorkTitle != null) {
+      if (!RegExp(r'^[\u3400-\u9fffA-Za-z0-9 ·：:・-]{1,48}$').hasMatch(publicWorkTitle)) {
+        return const PublicWebDiscoveryDecision(state: 'invalid_work_title');
+      }
+      topic = PublicWebDiscoveryTopic(query: '《$publicWorkTitle》的作品背景与剧情解读',
+          interestKey: 'public_work:$publicWorkTitle', searchMode: 'public_work', domain: 'arts');
+    } else if (recentMode) {
       final sql = await db.database;
       final own = await sql.query('ai_interest_candidates',
         columns: ['label', 'last_evidence_at'],
@@ -257,7 +264,7 @@ class PublicWebDiscoveryEngine {
       return const PublicWebDiscoveryDecision(state: 'claim_lost');
     }
 
-    await db.setSetting('public_web_last_recent_mode', recentMode ? '1' : '0');
+    if (publicWorkTitle == null) await db.setSetting('public_web_last_recent_mode', recentMode ? '1' : '0');
     final planner = _questionPlannerOverride ??
         DeepSeekPublicWebQuestionPlanner(
           model: await FirstChannelModel.read(db),
@@ -265,7 +272,9 @@ class PublicWebDiscoveryEngine {
           endpoint: await secureConfig.readEndpoint(),
           client: ai,
         );
-    final questionPlan = await planner.plan(
+    final questionPlan = publicWorkTitle != null
+        ? PublicWebQuestionPlan(query: topic.query, mode: 'public_work')
+        : await planner.plan(
       topic: topic,
       drive: sourceIntent.drive,
       subjectiveSeed: subjectiveSeed,
@@ -440,7 +449,7 @@ class PublicWebDiscoveryEngine {
       run: run,
       runToken: runToken,
       candidates: kept,
-      suppressInterestEvidence: recentMode,
+      suppressInterestEvidence: recentMode || publicWorkTitle != null,
       now: DateTime.now(),
     );
     if (stored > 0) {

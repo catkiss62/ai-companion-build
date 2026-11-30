@@ -8728,6 +8728,8 @@ class AppDatabase {
     IllustrationJob? illustration,
     List<CedarDeliveryClaim> cedarDeliveries = const [],
     LocalSourceGuard? cedarMediaGuard,
+    LocalSourceGuard? wishSourceGuard,
+    Future<void> Function(DatabaseExecutor)? commitWishReply,
     required DateTime evaluationStartedAt,
     BrainWorkFence? workFence,
     List<PublicWebSourceStamp> publicWebSources = const [],
@@ -8755,6 +8757,7 @@ class AppDatabase {
       if (backgroundRecall != null && !await backgroundRecall.matches(txn, DateTime.now())) return 'background_recall_changed';
       if(qqEvidence!=null && !await qqEvidence.matches(txn)) return 'qq_source_changed';
       if(qqShare!=null && !await qqShare.matches(txn)) return 'qq_share_changed';
+      if (wishSourceGuard != null && !await wishSourceGuard(txn)) return 'wish_source_changed';
       if(cedarMediaGuard!=null && !await cedarMediaGuard(txn))return 'cedar_media_source_changed';
       final webNow = DateTime.now();
       if (expectedPublicWebShare != null) {
@@ -8837,6 +8840,7 @@ class AppDatabase {
       await ConversationSourceStore.insertMessage(txn, message.toDb(),
         conflictAlgorithm: ConflictAlgorithm.abort);
       await _insertLanguageVariants(txn, message);
+      if (commitWishReply != null) await commitWishReply(txn);
       await illustration?.admit(txn);
       for (final attachment in message.attachments) {
         await txn.insert(
