@@ -40,11 +40,11 @@ void main() {
         yes=line('a','assistant_text','好，我就听你讲再聊。',2,['p']),
         share=line('s','user_text','小象过河时我想起老家。',3),
         reply=line('r','assistant_text','原来那条河让你想家了。',4,['s']);
-    CompanionWish check(List<WishEvidence> items, {CompanionWish? target, String? closingQuote}) => WishPolicy.apply(wishes:[target ?? w],evidence:items,
+    CompanionWish check(List<WishEvidence> items, {CompanionWish? target, String? closingQuote, Map? followup}) => WishPolicy.apply(wishes:[target ?? w],evidence:items,
       catalogIds:{},canGenerate:false,now:start.add(const Duration(days:1)),payload:{'updates':[
         {'id':w.id,'state':'completed','observed':true,'confidence':.98,'same_target':false,
          'evidence_id':'s','quote':share.text,'progress':'你讲了渡河的一幕，我们聊了它为什么让你想家。',
-         'agreement':{'proposal_id':'p','evidence_id':'a','quote':yes.text},'closing_reply_id':'r', if (closingQuote != null) 'closing_quote': closingQuote}]}).single;
+         'agreement':{'proposal_id':'p','evidence_id':'a','quote':yes.text},'closing_reply_id':'r', if (followup != null) 'closing_followup': followup, if (closingQuote != null) 'closing_quote': closingQuote}]}).single;
     expect(check([offer,yes,share]).active,isTrue);
     final done=check([offer,yes,share,reply]);
     expect(done.state,'completed'); expect(done.criterion,w.criterion);
@@ -55,6 +55,17 @@ void main() {
     expect(check(sources, closingQuote: late.text).active, isTrue);
     expect(check(sources, target: pinned, closingQuote: '以后再说').active, isTrue);
     expect(check(sources, target: pinned, closingQuote: late.text).state, 'completed');
+    final cue = line('q','user_text','你怎么看那条河？',7);
+    final answer = WishEvidence(id:'r', kind:'assistant_text', at:late.at, text:late.text,
+        pairedUserId:cue.id, proposalIds:[cue.id], ownSpeechOnly:true);
+    final saved = w.recordNote(const WishNote('delivery',['s']), share.at);
+    final ordinary = [offer,yes,share,cue,answer];
+    final ref = {'id':cue.id,'quote':cue.text};
+    expect(check(ordinary,target:saved,followup:ref,closingQuote:answer.text).state,'completed');
+    expect(check(ordinary,target:w,followup:ref,closingQuote:answer.text).active,isTrue);
+    expect(check(ordinary,target:saved,followup:{'id':'p','quote':offer.text},closingQuote:answer.text).active,isTrue);
+    expect(check(ordinary,target:saved,followup:{'id':'q','quote':'无关的追问'},closingQuote:answer.text).active,isTrue);
+    expect(check(ordinary,target:saved,followup:ref,closingQuote:'并未实际说过的答复').active,isTrue);
     final earlyShare = line('s','user_text',share.text,1);
     final laterOffer = line('p','user_text',offer.text,3);
     final laterYes = line('a','assistant_text',yes.text,4,['p']);

@@ -333,6 +333,8 @@ class WishEvidence {
     this.gameId = '',
     this.proposalIds = const [],
     this.fullReplyRef,
+    this.pairedUserId,
+    this.ownSpeechOnly = false,
     this.sharedStart,
     this.gameOutcome,
     this.caption,
@@ -340,7 +342,8 @@ class WishEvidence {
     this.timeKnown = true,
   });
   final List<String> proposalIds;
-  final String? fullReplyRef;
+  final String? fullReplyRef, pairedUserId;
+  final bool ownSpeechOnly;
   final DateTime? sharedStart;
 
   bool matchesDeliveryQuote(Object? value) => value is String &&
@@ -417,6 +420,8 @@ class WishEvidence {
   Map<String, Object?> toJson() => {
     'id': id,
     'kind': kind,
+    if (ownSpeechOnly) 'own_speech_only': true,
+    if (pairedUserId != null) 'paired_user_id': pairedUserId,
     if (proposalIds.isNotEmpty) 'preceding_user_ids': proposalIds,
     if (sharedStart != null) 'first_action_at': sharedStart!.toIso8601String(),
     if (fullReplyRef != null) 'full_reply_ref': fullReplyRef,

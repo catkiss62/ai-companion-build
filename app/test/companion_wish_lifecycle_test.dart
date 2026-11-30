@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/database/conversation_source_store.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
 import 'package:ai_companion_localfirst/core/wishes/companion_wish.dart';
@@ -31,6 +32,38 @@ void main() {
     state: state,
     manualHold: hold,
   );
+  test('带 QQ 参考的普通聊天可记录她的实际选择，答应稍后补完仍保持进行中', () async {
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final w = wish(route:'user', kind:'user_text');
+    final user = ChatMessage(id:'q', role:'user', content:'你选了哪个？', createdAt:at.add(const Duration(hours:1)));
+    final reply = ChatMessage(id:'a', role:'assistant', content:'我选了蓝色，其他感想明天再补。', createdAt:at.add(const Duration(hours:2)));
+    final created = await db.createGenerationTurn(user:user, assistantMessageId:reply.id, model:'test', reasoningEffort:'high');
+    final job = (await db.claimGenerationJob(created.id))!;
+    expect(await db.completeGenerationJobIfCurrent(jobId:job.id, runToken:job.runToken, assistant:reply), isTrue);
+    final sql = await db.database;
+    final source = (await ConversationSourceStore.qualifyMessage(sql, reply.id))!;
+    await sql.insert('qq_receipts', {'id':'a@0','message_id':reply.id,'message_revision':source.stamp.revision,
+        'created_at':reply.createdAt.millisecondsSinceEpoch,'source_stamp':'[]'});
+    final qualified = (await ConversationSourceStore.qualifyMessage(sql, reply.id))!;
+    expect(qualified.mayGrow,isFalse);
+    final now = at.add(const Duration(hours:3));
+    final items = await WishEngine(db).collect(now,wishes:[w]);
+    final e = items.singleWhere((e) => e.id == 'chat:a');
+    expect(e.ownSpeechOnly, isTrue);
+    expect(e.pairedUserId, 'chat:q');
+    final step = {'id':w.id,'state':'active','speech_act':'participation_progress','observed':true,
+        'same_target':true,'confidence':.96,'evidence_id':e.id,'quote':'我选了蓝色','progress':'她选了蓝色，还欠后续的感想。'};
+    CompanionWish review(Map update) => WishPolicy.apply(wishes:[w],payload:{'updates':[update]},
+      evidence:items,now:now,canGenerate:false,catalogIds:{}).single;
+    final active = review(step);
+    expect(active.active,isTrue);
+    expect(active.progress,step['progress']);
+    expect(active.notes.single.ids,[e.id]);
+    expect(review({...step,'observed':false}).progress,w.progress);
+    expect(review({...step,'state':'completed'}).active,isTrue);
+  });
+
   WishEvidence event({
     String kind = 'game_result',
     String game = 'fishing',

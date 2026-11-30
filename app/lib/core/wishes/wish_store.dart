@@ -176,11 +176,19 @@ class WishStore {
     }
   }
 
+  // Wish review may read what she actually said in the app, including a reply
+  // with QQ context. This grants no eligibility for general memory growth.
+  static bool mayReadDialogue(QualifiedConversationSource source) =>
+      source.mayGrow || source.isOrdinary && source.stamp.role == 'assistant' &&
+          source.reason == 'qq_reference_assistant';
+
   Future<void> noteTurn(Object? raw, Object? timeSources, List<String> eligible) async {
     if (raw is! List || timeSources is! Map || eligible.isEmpty) return;
     final user = QualifiedConversationSource.fromJson(timeSources['user']);
     final assistant = QualifiedConversationSource.fromJson(timeSources['assistant']);
-    if (user == null || assistant == null || !user.mayGrow || !assistant.mayGrow) return;
+    if (user == null || assistant == null || !user.mayGrow || !mayReadDialogue(assistant) ||
+        user.stamp.role != 'user' || assistant.stamp.role != 'assistant' ||
+        assistant.userMessageId != user.stamp.id) return;
     final fence = await db.captureBrainWorkFence(settingKeys: [enabledKey]);
     if (fence == null || fence.expectedSettings[enabledKey] == '0') return;
     for (var attempt = 0; attempt < 2; attempt++) {

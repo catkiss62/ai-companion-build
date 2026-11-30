@@ -432,7 +432,7 @@ ${previousAssistant.content}
           for (final memory in memoryCandidates)
             memory.id: MemoryRevisionSnapshot.capture(memory).toJson(),
         };
-        final openWishes = !memoryEnabled || usedQqReference || worldBookContext.knowledgeSources.isNotEmpty
+        final openWishes = !memoryEnabled || worldBookContext.knowledgeSources.isNotEmpty
             ? <Map<String,String>>[] : [for (final w in (await WishStore(db).load())
                 .where((w) => w.active && !w.legacy && !w.manualHold && w.route == 'user').take(4))
               {'id':w.id,'goal':w.goal,'criterion':w.criterion}];
@@ -603,7 +603,7 @@ $learningCandidateContext
 
 ${gameArrangements?.referencePrompt('${user.promptContent}\n${assistant.content}') ?? ''}
 
-${openWishes.isEmpty ? '' : '愿望私有标记：${jsonEncode(openWishes)}。如果本轮与其中某个具体约定、替代、兑现或纠正有关，可返回 wish_notes:[{id,kind}]，kind 用 proposal/agreement/delivery/correction/progress。仅同类话题不记。只作书签，不判断已完成。'}
+${openWishes.isEmpty ? '' : '愿望私有标记：${jsonEncode(openWishes)}。如果本轮与其中某个具体约定、替代、兑现或纠正有关，可返回 wish_notes:[{id,kind}]，kind 用 proposal/agreement/delivery/correction/progress。delivery 只标用户实际交出自己的部分；追问她的部分、她选定对象或给出部分回应记 progress。QQ 转述不作为双方的行为，只标记本轮在 App 里亲自作出的选择或回应。仅同类话题不记。只作书签，不判断已完成。'}
 
 【刚发生的对话】
 用户（${user.historicalFormLabel}）：${user.promptContent}
@@ -648,7 +648,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       );
       await _guardPostTurnJob(job);
       if (memoryEnabled) {
-        if (!usedQqReference && worldBookContext.knowledgeSources.isEmpty && result['_local_wish_ids'] is List) {
+        if (worldBookContext.knowledgeSources.isEmpty && result['_local_wish_ids'] is List) {
           await WishStore(db).noteTurn(result['wish_notes'], result['_local_memory_time_sources_v1'],
               (result['_local_wish_ids'] as List).whereType<String>().toList());
         }
