@@ -263,6 +263,11 @@ class EmotionEnvelope {
   );
   static final RegExp _bareAngleTag = RegExp(r'<\s*([^<>\r\n]{1,16})\s*>');
 
+  static final _plainLabels = {EmotionCatalog.normalLabel, ...EmotionCatalog.labelsByKey.values};
+  static final _plainHeader = RegExp(
+    r'^[ \t]*(' + _plainLabels.join('|') + r')[ \t]*\r?\n[ \t\r\n]*(?=（)',
+  );
+
   static EmotionEnvelopeData parse(String raw) {
     final matches = _complete.allMatches(raw).toList(growable: false);
     var rawTag = '';
@@ -333,6 +338,12 @@ class EmotionEnvelope {
       );
     }
 
+    final plain = _plainHeader.firstMatch(raw);
+    if (plain != null) {
+      return EmotionEnvelopeData(rawTag: plain[1]!, visibleText: _stripReservedMarkup(raw).trim(),
+          found: true, status: EmotionEnvelopeStatus.recovered);
+    }
+
     final hasEmptyEnvelope =
         _selfClosing.hasMatch(raw) || _closing.hasMatch(raw);
     final hasMalformedEnvelope = !hasEmptyEnvelope &&
@@ -351,9 +362,14 @@ class EmotionEnvelope {
 
   /// The envelope is machine-only. Complete, duplicated, misplaced and
   /// incomplete tags are never released to chat bubbles, history or TTS.
-  static String streamingVisible(String raw) => _stripReservedMarkup(raw);
+  static String streamingVisible(String raw) {
+    final prefix = raw.trim();
+    if (_plainLabels.any((label) => label.startsWith(prefix))) return '';
+    return _stripReservedMarkup(raw);
+  }
 
   static String _stripReservedMarkup(String raw) {
+    raw = raw.replaceFirst(_plainHeader, '');
     var value = _stripRecoverableEm(StickerReplyChoice.visible(DeepReflectionUpdate.visible(IllustrationCue.visible(raw)))).replaceAll(_complete, '');
     value = value.replaceFirst(_recoverableXmlFirstLine, '');
     value = value.replaceFirst(_recoverableNamedFirstLine, '');

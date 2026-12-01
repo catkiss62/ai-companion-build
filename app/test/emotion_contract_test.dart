@@ -4,6 +4,19 @@ import 'package:ai_companion_localfirst/core/emotion/emotion_contract.dart';
 import 'package:ai_companion_localfirst/core/tts/tts_provider.dart';
 
 void main() {
+  test('bare emotion requires an entire first line followed by a stage direction', () {
+    for (final label in ['调皮','高兴','正常','平静']) {
+      final raw = '$label\r\n\n（轻轻摇头）「我很高兴。」';
+      expect(EmotionEnvelope.parse(raw).rawTag,label);
+      expect(EmotionEnvelope.streamingVisible(raw), '（轻轻摇头）「我很高兴。」');
+      for (var i = 1; i <= label.length + 3; i++) {
+        expect(EmotionEnvelope.streamingVisible(raw.substring(0,i)),isEmpty);
+      }
+    }
+    for (final words in ['高兴','高兴。\n（摇头）','「高兴」\n（摇头）','我很高兴','高兴\n今天有好消息','高兴起来了（摇头）','开心\n（摇头）']) {
+      expect(EmotionEnvelope.parse(words).visibleText,words);
+    }
+  });
   test('emotion envelope is machine-only throughout streaming', () {
     expect(EmotionEnvelope.streamingVisible('<emo'), isEmpty);
     expect(EmotionEnvelope.streamingVisible('[emo'), isEmpty);
