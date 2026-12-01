@@ -1,7 +1,1210 @@
-status=success
+status=failure
+build_result=failure
 run_id=46643119603
 run_url=https://github.com/catkiss62/ai-companion-build/actions/runs/46643119603
 head_sha=84b8a250549007037103813446a629258d1b06e0
-signer_sha256=30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
-743209c77d6291a113c72e56959b47285b97d8b2fd51db2a380f5d92f828ef8f  AI-Companion-v0.42.282-526-Live2D-APK.apk
+
+=== failed or cancelled job logs ===
+
+--- job=build-apk conclusion=failure id=142630744318 ---
+2026-12-01T12:40:30.2571313Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/daily_balance_spend_test.dart: switching the configured key during HTTP discards the old account response
+2026-12-01T12:40:30.5710828Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_archive_limits_test.dart: capacity boundaries accept exact maxima without allocating large files
+2026-12-01T12:40:30.5791592Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_archive_limits_test.dart: ZIP capacity rejects an empty or one-byte-oversized archive
+2026-12-01T12:40:30.5815163Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_archive_limits_test.dart: state, manifest, bundled bytes and entry limits fail closed
+2026-12-01T12:40:30.5830346Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_archive_limits_test.dart: expanded bytes must include the entire payload and fit its own bound
+2026-12-01T12:40:31.6692169Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_facts_test.dart: legacy completed work needs no delivery text; usage is coarse and does not leak details
+2026-12-01T12:40:32.0968659Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_facts_test.dart: relevant older works outrank five new jobs and omissions are explicit
+2026-12-01T12:40:32.4232377Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: default off; ordinary thinking switch does not grant autonomy
+2026-12-01T12:40:32.4491732Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_facts_test.dart: revision pause preserves the published version without calling the revision completed
+2026-12-01T12:40:32.7854352Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_facts_test.dart: pending or cancelled announcement does not undo completed work
+2026-12-01T12:40:32.9005628Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: unapproved request cannot become an autonomous commission
+2026-12-01T12:40:33.3207171Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_facts_test.dart: autonomous share is a delivered announcement and survives archive restore
+2026-12-01T12:40:33.5597116Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: held idea is private, survives JSON backup and requires explicit resume
+2026-12-01T12:40:33.6554456Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_facts_test.dart: announcement receipt requires the same work request version and actual assistant message
+2026-12-01T12:40:33.9356983Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: a new user turn or toggle roundtrip invalidates in-flight inspiration
+2026-12-01T12:40:33.9459957Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_facts_test.dart: private and deleted works never enter facts, including related-source lookup
+2026-12-01T12:40:34.5346585Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: private finish checks source and never queues ordinary completion
+2026-12-01T12:40:34.6299964Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_facts_test.dart: ordinary and fresh-topic proactive prompts both verify the selected source
+2026-12-01T12:40:34.9343908Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: private worker yields to chat without consuming calls, then resumes saved files
+2026-12-01T12:40:35.2520282Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_facts_test.dart: experience extraction actually receives work facts and only this user message snapshot
+2026-12-01T12:40:35.3458283Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: chat starting during preview keeps the last checkpoint and prevents private finish
+2026-12-01T12:40:35.7372972Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_facts_test.dart: archive roundtrip keeps public facts, private isolation and message-scoped snapshots
+2026-12-01T12:40:35.8799761Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: active private files and tool cursor survive full export/import paused
+2026-12-01T12:40:35.9982389Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_facts_test.dart: new version marks old use as historical, and restart cannot invent previous scores
+2026-12-01T12:40:36.2456829Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_facts_test.dart: outbound guard accepts proven local play, without granting external operations or false recency
+2026-12-01T12:40:36.2713491Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: completed private backup remains private and cannot auto-share after import
+2026-12-01T12:40:36.5004390Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_facts_test.dart: guard uses revealed timestamps and never accepts a future timestamp as just now
+2026-12-01T12:40:36.6486845Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: retired private work stays retired after import and continue
+2026-12-01T12:40:36.8826576Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_facts_test.dart: real fresh-topic prompt carries typed play proof; private work and empty new round do not
+2026-12-01T12:40:37.0736567Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: share visibility, message, receipt and ordinary quota commit together
+2026-12-01T12:40:37.2619577Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: toggle or stale selected version cannot publish a private work
+2026-12-01T12:40:37.4840197Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: chat preemption cannot publish a gift without its message
+2026-12-01T12:40:37.7347080Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: missing private source rejects import without replacing data
+2026-12-01T12:40:38.0407403Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: corrupt private visibility or inspiration state rejects before replacing live data
+2026-12-01T12:40:38.2538015Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/sqlite_settings_backup_v04255_test.dart: small, empty and absent values keep one bounded query
+2026-12-01T12:40:38.3197206Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: ordinary message budget rejection leaves private work and receipts untouched
+2026-12-01T12:40:38.7270058Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: old archives keep public works visible and autonomy default off
+2026-12-01T12:40:38.7867074Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/sqlite_settings_backup_v04255_test.dart: large settings survive a CursorWindow bound without truncation
+2026-12-01T12:40:39.2025950Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: completed card receipt is per commission, not current work status
+2026-12-01T12:40:39.9935575Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_autonomy_test.dart: completed creation badge is visible while card remains collapsed
+2026-12-01T12:40:40.3922687Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/sqlite_settings_backup_v04255_test.dart: export JSON and restore keep complete multi MiB settings
+2026-12-01T12:40:40.6667829Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/sqlite_settings_backup_v04255_test.dart: short chunk is an error, never a successful partial value
+2026-12-01T12:40:41.4818940Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_directory_swap_test.dart: rollback restores the exact previous live tree
+2026-12-01T12:40:41.4885418Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_directory_swap_test.dart: commit keeps only the complete incoming tree
+2026-12-01T12:40:41.4970435Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_directory_swap_test.dart: unsafe expected path aborts preparation without touching live tree
+2026-12-01T12:40:42.1116326Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: real ZIP restores event-owned game pictures without a chat attachment owner
+2026-12-01T12:40:42.8973959Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: real ZIP backup carries the directory and restores originals with stale old handles rejected
+2026-12-01T12:40:42.9409852Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_process_recovery_test.dart: QQ resumes only after restore is consistent; standby=false
+2026-12-01T12:40:43.2722299Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_process_recovery_test.dart: QQ resumes only after restore is consistent; standby=true
+2026-12-01T12:40:43.6293500Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: real backup restore keeps task budget but excludes clock and stale leases
+2026-12-01T12:40:44.2239662Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: formal backup restore ends uncommitted registration before activation
+2026-12-01T12:40:44.8094616Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: formal backup restore ends accepted registration before activation
+2026-12-01T12:40:44.8469246Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_process_recovery_test.dart: SIGKILL at afterBackupFreeze recovers a coherent state on next process start
+2026-12-01T12:40:45.3561521Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: legacy full v7 backup still restores models stickers facts and non-secret settings
+2026-12-01T12:40:45.8692622Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: a failure after database commit completes new state instead of reporting rollback
+2026-12-01T12:40:46.2331857Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: failure after native writes restores files prefs secure config and database
+2026-12-01T12:40:46.4667817Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_process_recovery_test.dart: SIGKILL at duringPrepare recovers a coherent state on next process start
+2026-12-01T12:40:46.5846528Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: database import failure rolls back already applied portable configuration
+2026-12-01T12:40:47.8071149Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: fresh installation restores relative model and sticker paths without copying ownership or keys
+2026-12-01T12:40:48.0572374Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_process_recovery_test.dart: SIGKILL at beforeJournal recovers a coherent state on next process start
+2026-12-01T12:40:48.1837200Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: corrupt missing and unsafe portable entries are rejected before installation
+2026-12-01T12:40:48.7124557Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: v6 archive leaves native and secure settings alone
+2026-12-01T12:40:49.2267331Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: an empty v7 model domain restores absence instead of retaining a foreign model
+2026-12-01T12:40:49.6294905Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_process_recovery_test.dart: SIGKILL at afterJournal recovers a coherent state on next process start
+2026-12-01T12:40:49.8297602Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: collection ZIP restores images and edited meanings independently of main backup
+2026-12-01T12:40:50.5398224Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: legacy v3 collection is extracted explicitly and a later full restore preserves local edits
+2026-12-01T12:40:50.8644024Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: collection restore failure rolls back current images and meanings
+2026-12-01T12:40:51.1809805Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_process_recovery_test.dart: SIGKILL at afterFirstRename recovers a coherent state on next process start
+2026-12-01T12:40:51.3054975Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: restoring empty collection snapshot retains local collection and caption
+2026-12-01T12:40:51.7935648Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: new backup restores settings while retaining externally imported resource files
+2026-12-01T12:40:52.2273789Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: settings-only archive on an installation without resources restores preferences without creating models
+2026-12-01T12:40:52.4640557Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: settings-only payload cannot disguise resource entries as excluded
+2026-12-01T12:40:52.7563801Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: API URL credentials are stripped; unknown secure keys cannot enter portable config
+2026-12-01T12:40:52.8359932Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_process_recovery_test.dart: SIGKILL at afterFirstTree recovers a coherent state on next process start
+2026-12-01T12:40:53.4739217Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: shared stickers survive backup on an empty device and keep local pack on restore
+2026-12-01T12:40:53.9379078Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: restoring an older backup preserves newly imported local shared originals
+2026-12-01T12:40:54.3308095Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: optimizer cannot change owners or bytes after exportAll until archive is complete
+2026-12-01T12:40:54.4561771Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_process_recovery_test.dart: SIGKILL at partialPreferences recovers a coherent state on next process start
+2026-12-01T12:40:54.7186234Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: known missing legacy files are accurately reported through export inspect and restore
+2026-12-01T12:40:55.0977275Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: missing shared bytes are rejected instead of being downgraded to a legacy warning
+2026-12-01T12:40:55.4163075Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: export rejects state overflow and leaves source state intact
+2026-12-01T12:40:55.6848485Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: export rejects manifest overflow and leaves source state intact
+2026-12-01T12:40:55.9830209Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: export rejects entry count overflow and leaves source state intact
+2026-12-01T12:40:56.0500011Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_process_recovery_test.dart: SIGKILL at insideDatabase recovers a coherent state on next process start
+2026-12-01T12:40:56.3006116Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: export rejects expanded bytes overflow and leaves source state intact
+2026-12-01T12:40:56.6693646Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: export rejects ZIP bytes overflow and leaves source state intact
+2026-12-01T12:40:57.1630209Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/portable_snapshot_v04256_test.dart: immersive background image and offscreen geometry survive the real ZIP backup restore
+2026-12-01T12:40:57.6065969Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_process_recovery_test.dart: SIGKILL at duringRollback recovers a coherent state on next process start
+2026-12-01T12:40:59.2580246Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_process_recovery_test.dart: SIGKILL at afterDatabase recovers a coherent state on next process start
+2026-12-01T12:40:59.2750145Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_snapshot_retention_test.dart: delayed memory work keeps its message snapshots across overflow and restore, then releases them
+2026-12-01T12:41:00.0119324Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_snapshot_retention_test.dart: failed reply and current old-timestamp turn stay retained until cancellation
+2026-12-01T12:41:00.6214536Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_snapshot_retention_test.dart: blocking reply states reject a new turn before pruning any snapshot
+2026-12-01T12:41:01.1053199Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_process_recovery_test.dart: SIGKILL at duringCleanup recovers a coherent state on next process start
+2026-12-01T12:41:02.3313074Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: native SSE tools repair preview feedback; isolated context and chat coexist
+2026-12-01T12:41:02.6930450Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/snapshot_process_recovery_test.dart: SIGKILL at afterConsistentMarker recovers a coherent state on next process start
+2026-12-01T12:41:02.8027406Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: chat thinking and model changes during and between turns never cancel authorized work
+2026-12-01T12:41:03.1553817Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: a real user pause survives toggle changes and resume needs no new commission
+2026-12-01T12:41:03.5411326Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: malformed arguments become tool feedback and a later call repairs them
+2026-12-01T12:41:03.8930859Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: foreground and background runners cannot request the same commission twice
+2026-12-01T12:41:04.1334693Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_context_test.dart: snapshot with unavailable observation waits for already queued public save
+2026-12-01T12:41:04.3146724Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: length never executes a seemingly complete tool; existing files survive
+2026-12-01T12:41:04.5119464Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_context_test.dart: failed queued save does not poison later snapshot or adopt its rejected data
+2026-12-01T12:41:04.6910606Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: EOF without finish does not invent a draft and resumes with explicit cause
+2026-12-01T12:41:05.0748384Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_context_test.dart: running version keeps bound metadata through revision, reopen and newer release
+2026-12-01T12:41:05.1161559Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: temporary HTTP errors back off and stop after a finite number of paid attempts
+2026-12-01T12:41:05.4023234Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_context_test.dart: legacy unbound session never adopts metadata from an unfinished or newer version
+2026-12-01T12:41:05.4069625Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: credentials or balance errors pause without repeated calls or secret error bodies
+2026-12-01T12:41:05.6909850Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: a saved model response resumes its remaining append without another API call
+2026-12-01T12:41:05.7050757Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_context_test.dart: legacy current ready version can bind its existing published metadata
+2026-12-01T12:41:06.0215740Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_context_test.dart: seventh result retains totals and IDs; ordinary chat never inherits open-page scope
+2026-12-01T12:41:06.0348719Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: stop during preview fences late publication and explicit resume retains the response
+2026-12-01T12:41:06.3338779Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_context_test.dart: old seven-round public save is usable without rebuilding the HTML
+2026-12-01T12:41:06.3602945Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: delete during generation rejects late calls and does not resurrect files
+2026-12-01T12:41:06.6136747Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_context_test.dart: reverse reveals and repeated reveal retain actual order even at the same millisecond
+2026-12-01T12:41:06.8385847Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: a real restore fences the old worker even after the same commission resumes
+2026-12-01T12:41:06.8645917Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_context_test.dart: legacy reveals use reveal time with choice-time fallback and stable ties
+2026-12-01T12:41:07.1514543Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: file changed after preview cannot publish the old verification
+2026-12-01T12:41:07.1653718Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_context_test.dart: new sessions isolate old callbacks and reset progress, reopening keeps it
+2026-12-01T12:41:07.4889862Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_context_test.dart: static descriptions and observed text are scoped to the message; long-open pages work
+2026-12-01T12:41:07.5805748Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: failed revision cannot finish the old source in the same batch; next turn can repair
+2026-12-01T12:41:07.7658936Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_context_test.dart: snapshot commits with user turn; restart before commit rejects both
+2026-12-01T12:41:07.9659839Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: revision metadata is published with its verified version, not during planning
+2026-12-01T12:41:08.1833014Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_context_test.dart: snapshot after send is immutable across restart and survives backup
+2026-12-01T12:41:08.3714308Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: imported pending failure receipts still block finish after a successful preview
+2026-12-01T12:41:08.4791719Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_context_test.dart: large public and DOM data remain bounded without exposing sealed choices
+2026-12-01T12:41:08.7221673Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: companion works require actual choose and reveal receipts, not just a passing title check
+2026-12-01T12:41:08.8607355Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_context_test.dart: progress and delivery receipts stay associated when a revision replaces metadata
+2026-12-01T12:41:09.0806308Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: archive carries editable files, pauses work, invalidates preview and resumes without regeneration
+2026-12-01T12:41:09.2440273Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: raw user request survives delegation and legacy assistant-card lookup
+2026-12-01T12:41:09.5496133Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: long commission plus a real-size thumbnail remains importable
+2026-12-01T12:41:09.7843397Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: a delegated companion requirement cannot be downgraded to a local opponent
+2026-12-01T12:41:10.0738825Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: revision inherits published companion participation
+2026-12-01T12:41:10.3281316Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: revision inherits legacy workspace companion participation
+2026-12-01T12:41:10.5654045Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: explicit local revision can change the previous companion contract
+2026-12-01T12:41:10.7478602Z ✅ /home/runner/work/ai-companion-build/ai-companion-build/app/test/creative_agent_test.dart: workspace rejects stale edits and unexpected paths and bundles separate assets
+2026-12-01T12:41:10.7728856Z 
+2026-12-01T12:41:10.7736704Z 🎉 178 tests passed.
+2026-12-01T12:41:10.8726591Z ##[group]Run python app/tools/prepare_memory_embedding.py
+2026-12-01T12:41:10.8726986Z [36;1mpython app/tools/prepare_memory_embedding.py[0m
+2026-12-01T12:41:10.8760185Z shell: /usr/bin/bash -e {0}
+2026-12-01T12:41:10.8760426Z env:
+2026-12-01T12:41:10.8760675Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:41:10.8761055Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-01T12:41:10.8761454Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:41:10.8761790Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:41:10.8762119Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:41:10.8762459Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-01T12:41:10.8762843Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:41:10.8763253Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:41:10.8763699Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-01T12:41:10.8764030Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-01T12:41:10.8764514Z   AI_COMPANION_KEYSTORE_PATH: /home/runner/work/_temp/ai-companion-signing/AI-Companion-Private-Test-Signing-v1.p12
+2026-12-01T12:41:10.8765134Z   AI_COMPANION_KEYSTORE_PASSWORD: ***
+2026-12-01T12:41:10.8765433Z   AI_COMPANION_KEY_ALIAS: ai-companion-private-test-v1
+2026-12-01T12:41:10.8765825Z   AI_COMPANION_KEY_PASSWORD: ***
+2026-12-01T12:41:10.8766220Z   AI_COMPANION_SIGNER_SHA256: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-01T12:41:10.8766628Z ##[endgroup]
+2026-12-01T12:41:12.2336256Z Verified offline asset: model.onnx (24010842 bytes)
+2026-12-01T12:41:12.2336661Z Verified offline asset: tokenizer.json (439125 bytes)
+2026-12-01T12:41:12.2456116Z ##[group]Run flutter build apk --release --target-platform android-arm64
+2026-12-01T12:41:12.2456575Z [36;1mflutter build apk --release --target-platform android-arm64[0m
+2026-12-01T12:41:12.2488435Z shell: /usr/bin/bash -e {0}
+2026-12-01T12:41:12.2488688Z env:
+2026-12-01T12:41:12.2488940Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:41:12.2489331Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-01T12:41:12.2489715Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:41:12.2490053Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:41:12.2490379Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:41:12.2490717Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-01T12:41:12.2491090Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:41:12.2491538Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:41:12.2491952Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-01T12:41:12.2492277Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-01T12:41:12.2492756Z   AI_COMPANION_KEYSTORE_PATH: /home/runner/work/_temp/ai-companion-signing/AI-Companion-Private-Test-Signing-v1.p12
+2026-12-01T12:41:12.2493392Z   AI_COMPANION_KEYSTORE_PASSWORD: ***
+2026-12-01T12:41:12.2493695Z   AI_COMPANION_KEY_ALIAS: ai-companion-private-test-v1
+2026-12-01T12:41:12.2494079Z   AI_COMPANION_KEY_PASSWORD: ***
+2026-12-01T12:41:12.2494473Z   AI_COMPANION_SIGNER_SHA256: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-01T12:41:12.2494918Z   ORG_GRADLE_PROJECT_skipGenieNativeBuild: true
+2026-12-01T12:41:12.2495189Z ##[endgroup]
+2026-12-01T12:41:12.4648442Z Resolving dependencies...
+2026-12-01T12:41:12.5524804Z Downloading packages...
+2026-12-01T12:41:12.5828778Z   archive 4.0.9 (4.7.1 available)
+2026-12-01T12:41:12.5829259Z   clock 1.1.2 (1.1.3 available)
+2026-12-01T12:41:12.5829669Z   code_assets 1.2.1 (2.2.0 available)
+2026-12-01T12:41:12.5830056Z   cross_file 0.3.5+5 (0.4.0 available)
+2026-12-01T12:41:12.5830435Z   crypto 3.0.7 (3.0.8 available)
+2026-12-01T12:41:12.5830822Z   file_selector_macos 0.9.5+1 (0.9.5+2 available)
+2026-12-01T12:41:12.5831583Z   flutter_secure_storage 10.3.1 (11.2.0 available)
+2026-12-01T12:41:12.5832037Z   flutter_secure_storage_darwin 0.3.2 (0.4.3 available)
+2026-12-01T12:41:12.5832511Z   flutter_secure_storage_linux 3.0.2 (3.0.3 available)
+2026-12-01T12:41:12.5833060Z   flutter_secure_storage_platform_interface 2.0.3 (2.1.1 available)
+2026-12-01T12:41:12.5833532Z   hooks 2.0.2 (2.2.0 available)
+2026-12-01T12:41:12.5833881Z   image_picker_ios 0.8.13+10 (0.8.13+16 available)
+2026-12-01T12:41:12.5834287Z   intl 0.20.2 (0.20.3 available)
+2026-12-01T12:41:12.5834601Z   jni 1.0.3 (1.2.1 available)
+2026-12-01T12:41:12.5834924Z   jni_flutter 1.0.2 (1.1.0 available)
+2026-12-01T12:41:12.5835302Z   lunar 1.7.8 (1.7.9 available)
+2026-12-01T12:41:12.5835645Z   matcher 0.12.19 (0.12.20 available)
+2026-12-01T12:41:12.5836022Z   material_color_utilities 0.13.0 (0.13.1 available)
+2026-12-01T12:41:12.5836447Z   meta 1.18.0 (1.19.0 available)
+2026-12-01T12:41:12.5836837Z   native_toolchain_c 0.19.2 (0.19.6 available)
+2026-12-01T12:41:12.5837256Z   objective_c 9.5.0 (9.6.4 available)
+2026-12-01T12:41:12.5837859Z   platform 3.1.6 (3.2.0 available)
+2026-12-01T12:41:12.5838240Z   posix 6.5.2 (6.5.4 available)
+2026-12-01T12:41:12.5838589Z   pub_semver 2.2.0 (2.2.1 available)
+2026-12-01T12:41:12.5838951Z   record_use 0.6.0 (1.1.1 available)
+2026-12-01T12:41:12.5839312Z   sqflite 2.4.3 (2.4.6 available)
+2026-12-01T12:41:12.5839679Z   sqflite_android 2.4.3 (2.4.6 available)
+2026-12-01T12:41:12.5840068Z   sqflite_common 2.5.11 (2.5.17 available)
+2026-12-01T12:41:12.5840464Z   sqflite_darwin 2.4.3+1 (2.4.6 available)
+2026-12-01T12:41:12.5840891Z   sqflite_platform_interface 2.4.1 (2.4.4 available)
+2026-12-01T12:41:12.5841606Z   sqlite3 3.5.2 (3.9.2 available)
+2026-12-01T12:41:12.5841962Z   stack_trace 1.12.1 (1.12.2 available)
+2026-12-01T12:41:12.5842361Z   synchronized 3.4.1+1 (3.6.1+1 available)
+2026-12-01T12:41:12.5842737Z   test_api 0.7.11 (0.7.15 available)
+2026-12-01T12:41:12.5843099Z   vector_math 2.2.0 (2.4.4 available)
+2026-12-01T12:41:12.5843477Z   vm_service 15.2.0 (15.4.0 available)
+2026-12-01T12:41:12.5843840Z   web 1.1.1 (1.1.2 available)
+2026-12-01T12:41:12.5844190Z   yaml 3.1.3 (3.1.4 available)
+2026-12-01T12:41:12.5844523Z Got dependencies!
+2026-12-01T12:41:12.5844963Z 38 packages have newer versions incompatible with dependency constraints.
+2026-12-01T12:41:12.5845503Z Try `flutter pub outdated` for more information.
+2026-12-01T12:41:14.1434574Z Running Gradle task 'assembleRelease'...                        
+2026-12-01T12:41:14.1457398Z Warning: Flutter support for your project's Gradle version (8.12.0) will soon be dropped. Please upgrade your Gradle version to a version of at least 8.14.0 soon.
+2026-12-01T12:41:14.1468890Z Alternatively, use the flag "--android-skip-build-dependency-validation" to bypass this check.
+2026-12-01T12:41:14.1469640Z 
+2026-12-01T12:41:14.1471090Z Potential fix: Your project's gradle version is typically defined in the gradle wrapper file. By default, this can be found at /home/runner/work/ai-companion-build/ai-companion-build/app/android/gradle/wrapper/gradle-wrapper.properties. 
+2026-12-01T12:41:14.1473050Z For more information, see https://docs.gradle.org/current/userguide/gradle_wrapper.html.
+2026-12-01T12:41:14.1473743Z 
+2026-12-01T12:41:14.1475028Z Warning: Flutter support for your project's Android Gradle Plugin version (Android Gradle Plugin version 8.9.1) will soon be dropped. Please upgrade your Android Gradle Plugin version to a version of at least Android Gradle Plugin version 8.11.1 soon.
+2026-12-01T12:41:14.1476818Z Alternatively, use the flag "--android-skip-build-dependency-validation" to bypass this check.
+2026-12-01T12:41:14.1477511Z 
+2026-12-01T12:41:14.1479050Z Potential fix: Your project's AGP version is typically defined in the plugins block of the `settings.gradle` file (/home/runner/work/ai-companion-build/ai-companion-build/app/android/settings.gradle), by a plugin with the id of com.android.application. 
+2026-12-01T12:41:14.1482258Z If you don't see a plugins block, your project was likely created with an older template version. In this case it is most likely defined in the top-level build.gradle file (/home/runner/work/ai-companion-build/ai-companion-build/app/android/build.gradle) by the following line in the dependencies block of the buildscript: "classpath 'com.android.tools.build:gradle:<version>'".
+2026-12-01T12:41:14.1484647Z 
+2026-12-01T12:41:14.1485500Z Warning: Flutter support for your project's Kotlin version (2.1.0) will soon be dropped. Please upgrade your Kotlin version to a version of at least 2.2.20 soon.
+2026-12-01T12:41:14.1486921Z Alternatively, use the flag "--android-skip-build-dependency-validation" to bypass this check.
+2026-12-01T12:41:14.1487789Z 
+2026-12-01T12:41:14.1489178Z Potential fix: Your project's KGP version is typically defined in the plugins block of the `settings.gradle` file (/home/runner/work/ai-companion-build/ai-companion-build/app/android/settings.gradle), by a plugin with the id of org.jetbrains.kotlin.android. 
+2026-12-01T12:41:14.1492051Z If you don't see a plugins block, your project was likely created with an older template version, in which case it is most likely defined in the top-level build.gradle file (/home/runner/work/ai-companion-build/ai-companion-build/app/android/build.gradle) by the ext.kotlin_version property.
+2026-12-01T12:41:14.1493721Z 
+2026-12-01T12:41:14.7369273Z Your project is configured with Android NDK 27.2.12479018, but the following plugin(s) depend on a different Android NDK version:
+2026-12-01T12:41:14.7370487Z - flutter_plugin_android_lifecycle requires Android NDK 27.0.12077973
+2026-12-01T12:41:14.7371407Z - flutter_secure_storage requires Android NDK 27.0.12077973
+2026-12-01T12:41:14.7372770Z - image_picker_android requires Android NDK 27.0.12077973
+2026-12-01T12:41:14.7373431Z - jni requires Android NDK 28.2.13676358
+2026-12-01T12:41:14.7374019Z - jni_flutter requires Android NDK 27.0.12077973
+2026-12-01T12:41:14.7374657Z - sqflite_android requires Android NDK 27.0.12077973
+2026-12-01T12:41:14.7375497Z Fix this issue by using the highest Android NDK version (they are backward compatible).
+2026-12-01T12:41:14.7376592Z Add the following to /home/runner/work/ai-companion-build/ai-companion-build/app/android/app/build.gradle.kts:
+2026-12-01T12:41:14.7377367Z 
+2026-12-01T12:41:14.7377785Z     android {
+2026-12-01T12:41:14.7378254Z         ndkVersion = "28.2.13676358"
+2026-12-01T12:41:14.7378753Z         ...
+2026-12-01T12:41:14.7379156Z     }
+2026-12-01T12:41:17.4348805Z Checking the license for package CMake 3.22.1 in /usr/local/lib/android/sdk/licenses
+2026-12-01T12:41:17.4357825Z License for package CMake 3.22.1 accepted.
+2026-12-01T12:41:17.5340376Z Preparing "Install CMake 3.22.1 v.3.22.1".
+2026-12-01T12:41:18.5341415Z "Install CMake 3.22.1 v.3.22.1" ready.
+2026-12-01T12:41:18.5342182Z Installing CMake 3.22.1 in /usr/local/lib/android/sdk/cmake/3.22.1
+2026-12-01T12:41:18.5342772Z "Install CMake 3.22.1 v.3.22.1" complete.
+2026-12-01T12:41:18.7378978Z "Install CMake 3.22.1 v.3.22.1" finished.
+2026-12-01T12:41:50.9347205Z Font asset "MaterialIcons-Regular.otf" was tree-shaken, reducing it from 1645184 to 31056 bytes (98.1% reduction). Tree-shaking can be disabled by providing the --no-tree-shake-icons flag when building your app.
+2026-12-01T12:42:47.8389588Z Caught exception: Already watching path: /home/runner/work/ai-companion-build/ai-companion-build/app/android
+2026-12-01T12:43:18.6353141Z /home/runner/work/ai-companion-build/ai-companion-build/app/android/app/src/main/java/com/live2d/sdk/cubism/framework/model/CubismModel.java:1442: warning: [dep-ann] deprecated item is not annotated with @Deprecated
+2026-12-01T12:43:18.6378545Z     public boolean getOverwriteFlagForModelCullings() {
+2026-12-01T12:43:18.6386438Z                    ^
+2026-12-01T12:43:18.6409084Z /home/runner/work/ai-companion-build/ai-companion-build/app/android/app/src/main/java/com/live2d/sdk/cubism/framework/model/CubismModel.java:1462: warning: [dep-ann] deprecated item is not annotated with @Deprecated
+2026-12-01T12:43:18.6438369Z     public void setOverwriteFlagForModelCullings(boolean value) {
+2026-12-01T12:43:18.6468161Z                 ^
+2026-12-01T12:43:18.6478954Z /home/runner/work/ai-companion-build/ai-companion-build/app/android/app/src/main/java/com/live2d/sdk/cubism/framework/model/CubismModel.java:1483: warning: [dep-ann] deprecated item is not annotated with @Deprecated
+2026-12-01T12:43:18.6508333Z     public boolean getOverwriteFlagForDrawableCullings(int drawableIndex) {
+2026-12-01T12:43:18.6518354Z                    ^
+2026-12-01T12:43:18.6549256Z /home/runner/work/ai-companion-build/ai-companion-build/app/android/app/src/main/java/com/live2d/sdk/cubism/framework/model/CubismModel.java:1505: warning: [dep-ann] deprecated item is not annotated with @Deprecated
+2026-12-01T12:43:18.6550801Z     public void setOverwriteFlagForDrawableCullings(int drawableIndex, boolean value) {
+2026-12-01T12:43:18.6551433Z                 ^
+2026-12-01T12:43:19.6358774Z Note: Some input files use or override a deprecated API.
+2026-12-01T12:43:19.6368380Z Note: Recompile with -Xlint:deprecation for details.
+2026-12-01T12:43:19.6389116Z Note: Some input files use unchecked or unsafe operations.
+2026-12-01T12:43:19.6449144Z Note: Recompile with -Xlint:unchecked for details.
+2026-12-01T12:43:19.6478304Z 4 warnings
+2026-12-01T12:45:11.9927505Z Running Gradle task 'assembleRelease'...                          239.2s
+2026-12-01T12:45:20.0319304Z ✓ Built build/app/outputs/flutter-apk/app-release.apk (823.5MB)
+2026-12-01T12:45:20.1618714Z ##[group]Run python3 app/tools/whale_ar/verify.py app/build/app/outputs/flutter-apk/app-release.apk
+2026-12-01T12:45:20.1619304Z [36;1mpython3 app/tools/whale_ar/verify.py app/build/app/outputs/flutter-apk/app-release.apk[0m
+2026-12-01T12:45:20.1712569Z shell: /usr/bin/bash -e {0}
+2026-12-01T12:45:20.1712804Z env:
+2026-12-01T12:45:20.1713056Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:20.1713447Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-01T12:45:20.1713840Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:20.1714167Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:20.1714490Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:20.1714830Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-01T12:45:20.1715201Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:20.1715642Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:20.1716055Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-01T12:45:20.1716379Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-01T12:45:20.1716862Z   AI_COMPANION_KEYSTORE_PATH: /home/runner/work/_temp/ai-companion-signing/AI-Companion-Private-Test-Signing-v1.p12
+2026-12-01T12:45:20.1717478Z   AI_COMPANION_KEYSTORE_PASSWORD: ***
+2026-12-01T12:45:20.1717872Z   AI_COMPANION_KEY_ALIAS: ai-companion-private-test-v1
+2026-12-01T12:45:20.1718265Z   AI_COMPANION_KEY_PASSWORD: ***
+2026-12-01T12:45:20.1718660Z   AI_COMPANION_SIGNER_SHA256: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-01T12:45:20.1719062Z ##[endgroup]
+2026-12-01T12:45:20.4300179Z Verified 4 AR activities, native trackers, Sense license, 210 voice lines and 16 motions.
+2026-12-01T12:45:20.4428746Z ##[group]Run python app/tools/prepare_memory_embedding.py --verify-apk app/build/app/outputs/flutter-apk/app-release.apk
+2026-12-01T12:45:20.4429495Z [36;1mpython app/tools/prepare_memory_embedding.py --verify-apk app/build/app/outputs/flutter-apk/app-release.apk[0m
+2026-12-01T12:45:20.4462281Z shell: /usr/bin/bash -e {0}
+2026-12-01T12:45:20.4462526Z env:
+2026-12-01T12:45:20.4462779Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:20.4463174Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-01T12:45:20.4463571Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:20.4464116Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:20.4464459Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:20.4464813Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-01T12:45:20.4465229Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:20.4465657Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:20.4466074Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-01T12:45:20.4466417Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-01T12:45:20.4466895Z   AI_COMPANION_KEYSTORE_PATH: /home/runner/work/_temp/ai-companion-signing/AI-Companion-Private-Test-Signing-v1.p12
+2026-12-01T12:45:20.4467535Z   AI_COMPANION_KEYSTORE_PASSWORD: ***
+2026-12-01T12:45:20.4467951Z   AI_COMPANION_KEY_ALIAS: ai-companion-private-test-v1
+2026-12-01T12:45:20.4468336Z   AI_COMPANION_KEY_PASSWORD: ***
+2026-12-01T12:45:20.4468751Z   AI_COMPANION_SIGNER_SHA256: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-01T12:45:20.4469159Z ##[endgroup]
+2026-12-01T12:45:20.6941577Z Packaged offline embedding assets verified
+2026-12-01T12:45:20.7063520Z ##[group]Run python3 tools/prepare_retouched_pet_frames.py --verify-apk build/app/outputs/flutter-apk/app-release.apk
+2026-12-01T12:45:20.7064272Z [36;1mpython3 tools/prepare_retouched_pet_frames.py --verify-apk build/app/outputs/flutter-apk/app-release.apk[0m
+2026-12-01T12:45:20.7097581Z shell: /usr/bin/bash -e {0}
+2026-12-01T12:45:20.7097988Z env:
+2026-12-01T12:45:20.7098258Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:20.7098674Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-01T12:45:20.7099080Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:20.7099436Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:20.7099801Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:20.7100160Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-01T12:45:20.7100575Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:20.7101004Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:20.7101427Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-01T12:45:20.7101776Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-01T12:45:20.7102258Z   AI_COMPANION_KEYSTORE_PATH: /home/runner/work/_temp/ai-companion-signing/AI-Companion-Private-Test-Signing-v1.p12
+2026-12-01T12:45:20.7102997Z   AI_COMPANION_KEYSTORE_PASSWORD: ***
+2026-12-01T12:45:20.7103307Z   AI_COMPANION_KEY_ALIAS: ai-companion-private-test-v1
+2026-12-01T12:45:20.7103705Z   AI_COMPANION_KEY_PASSWORD: ***
+2026-12-01T12:45:20.7104130Z   AI_COMPANION_SIGNER_SHA256: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-01T12:45:20.7104546Z ##[endgroup]
+2026-12-01T12:45:21.0060404Z Pet retouch: 59 preserved 306 sources, 118 derived frames, 177 PNGs verified.
+2026-12-01T12:45:21.0185140Z ##[group]Run set -euo pipefail
+2026-12-01T12:45:21.0185463Z [36;1mset -euo pipefail[0m
+2026-12-01T12:45:21.0185891Z [36;1mAPK='app/build/app/outputs/flutter-apk/app-release.apk'[0m
+2026-12-01T12:45:21.0186411Z [36;1mAPKSIGNER="$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner | sort -V | tail -1)"[0m
+2026-12-01T12:45:21.0186951Z [36;1mtest -x "${APKSIGNER}"[0m
+2026-12-01T12:45:21.0187355Z [36;1m"${APKSIGNER}" verify --print-certs "${APK}" | tee app/app-release.signer.txt[0m
+2026-12-01T12:45:21.0188118Z [36;1mAPK_SIGNER_SHA256="$("${APKSIGNER}" verify --print-certs "${APK}" |[0m
+2026-12-01T12:45:21.0188567Z [36;1m  sed -n 's/^.*certificate SHA-256 digest: //p' | head -1 |[0m
+2026-12-01T12:45:21.0188983Z [36;1m  tr '[:lower:]' '[:upper:]' |[0m
+2026-12-01T12:45:21.0189439Z [36;1m  sed 's/../&:/g;s/:$//')"[0m
+2026-12-01T12:45:21.0189682Z [36;1mtest -n "${APK_SIGNER_SHA256}"[0m
+2026-12-01T12:45:21.0190025Z [36;1mtest "${APK_SIGNER_SHA256}" = "${AI_COMPANION_SIGNER_SHA256}"[0m
+2026-12-01T12:45:21.0190528Z [36;1mtest "${APK_SIGNER_SHA256}" = '30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48'[0m
+2026-12-01T12:45:21.0191046Z [36;1mecho "APK signing identity verified: ${APK_SIGNER_SHA256}"[0m
+2026-12-01T12:45:21.0223583Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-01T12:45:21.0223913Z env:
+2026-12-01T12:45:21.0224172Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:21.0224564Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-01T12:45:21.0224950Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:21.0225291Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:21.0225626Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:21.0225987Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-01T12:45:21.0226371Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:21.0226791Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:21.0227216Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-01T12:45:21.0227553Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-01T12:45:21.0228202Z   AI_COMPANION_KEYSTORE_PATH: /home/runner/work/_temp/ai-companion-signing/AI-Companion-Private-Test-Signing-v1.p12
+2026-12-01T12:45:21.0228846Z   AI_COMPANION_KEYSTORE_PASSWORD: ***
+2026-12-01T12:45:21.0229156Z   AI_COMPANION_KEY_ALIAS: ai-companion-private-test-v1
+2026-12-01T12:45:21.0229561Z   AI_COMPANION_KEY_PASSWORD: ***
+2026-12-01T12:45:21.0229970Z   AI_COMPANION_SIGNER_SHA256: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-01T12:45:21.0230389Z ##[endgroup]
+2026-12-01T12:45:22.6353532Z V2 Signer: certificate DN: CN=AI Companion Private Test, O=Local Development, C=JP
+2026-12-01T12:45:22.6378814Z V2 Signer: certificate SHA-256 digest: 305eb3d80983b963c64818ddf1ad561f279de6d47b3ed2c781ada448c7c25148
+2026-12-01T12:45:22.6379605Z V2 Signer: certificate SHA-1 digest: 1260742e4354c19e749eeb4eb7034de7278c9457
+2026-12-01T12:45:22.6380303Z V2 Signer: certificate MD5 digest: d8f3dcb05f12cae2dece13e29cf119f0
+2026-12-01T12:45:24.0201551Z APK signing identity verified: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-01T12:45:24.0231562Z ##[group]Run set -euo pipefail
+2026-12-01T12:45:24.0231883Z [36;1mset -euo pipefail[0m
+2026-12-01T12:45:24.0232250Z [36;1mAAPT="$(find "${ANDROID_HOME}/build-tools" -type f -name aapt | sort -V | tail -1)"[0m
+2026-12-01T12:45:24.0232648Z [36;1mtest -x "${AAPT}"[0m
+2026-12-01T12:45:24.0233072Z [36;1m"${AAPT}" dump badging app/build/app/outputs/flutter-apk/app-release.apk > app/app-release.badging.txt[0m
+2026-12-01T12:45:24.0233527Z [36;1mpython3 - <<'PY_VERSION'[0m
+2026-12-01T12:45:24.0233777Z [36;1mfrom pathlib import Path[0m
+2026-12-01T12:45:24.0234005Z [36;1mimport re[0m
+2026-12-01T12:45:24.0234351Z [36;1mversion = re.search(r'^version:\s*([^+\s]+)\+(\d+)\s*$', Path('app/pubspec.yaml').read_text(), re.M)[0m
+2026-12-01T12:45:24.0234788Z [36;1massert version, 'Missing application version'[0m
+2026-12-01T12:45:24.0235303Z [36;1mpackage = next(line for line in Path('app/app-release.badging.txt').read_text().splitlines() if line.startswith('package: '))[0m
+2026-12-01T12:45:24.0235870Z [36;1mattributes = dict(re.findall(r"(\w+)='([^']*)'", package))[0m
+2026-12-01T12:45:24.0236279Z [36;1massert attributes.get('name') == 'com.aicompanion.localfirst', attributes[0m
+2026-12-01T12:45:24.0236717Z [36;1massert attributes.get('versionName') == version[1], attributes[0m
+2026-12-01T12:45:24.0237126Z [36;1massert attributes.get('versionCode') == version[2], attributes[0m
+2026-12-01T12:45:24.0238041Z [36;1mprint('APK package/version match the tested source manifest:', attributes['name'], version[0])[0m
+2026-12-01T12:45:24.0238599Z [36;1mPY_VERSION[0m
+2026-12-01T12:45:24.0270232Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-01T12:45:24.0270549Z env:
+2026-12-01T12:45:24.0270799Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:24.0271183Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-01T12:45:24.0271556Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:24.0271895Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:24.0272238Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:24.0272580Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-01T12:45:24.0272954Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:24.0273369Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:24.0273788Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-01T12:45:24.0274114Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-01T12:45:24.0274579Z   AI_COMPANION_KEYSTORE_PATH: /home/runner/work/_temp/ai-companion-signing/AI-Companion-Private-Test-Signing-v1.p12
+2026-12-01T12:45:24.0275198Z   AI_COMPANION_KEYSTORE_PASSWORD: ***
+2026-12-01T12:45:24.0275490Z   AI_COMPANION_KEY_ALIAS: ai-companion-private-test-v1
+2026-12-01T12:45:24.0275876Z   AI_COMPANION_KEY_PASSWORD: ***
+2026-12-01T12:45:24.0276275Z   AI_COMPANION_SIGNER_SHA256: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-01T12:45:24.0276669Z ##[endgroup]
+2026-12-01T12:45:24.2035367Z APK package/version match the tested source manifest: com.aicompanion.localfirst version: 0.42.282+526
+2026-12-01T12:45:24.2035972Z 
+2026-12-01T12:45:24.2092781Z ##[group]Run set -euo pipefail
+2026-12-01T12:45:24.2093512Z [36;1mset -euo pipefail[0m
+2026-12-01T12:45:24.2093756Z [36;1mpython3 - <<'PY2'[0m
+2026-12-01T12:45:24.2094030Z [36;1mimport hashlib, json, pathlib, struct, sys, zipfile[0m
+2026-12-01T12:45:24.2094340Z [36;1mroot = pathlib.Path('app')[0m
+2026-12-01T12:45:24.2094670Z [36;1mapk = root / 'build/app/outputs/flutter-apk/app-release.apk'[0m
+2026-12-01T12:45:24.2094991Z [36;1mpayload = json.loads([0m
+2026-12-01T12:45:24.2095378Z [36;1m    pathlib.Path('.genie-payload/extracted-manifest.json').read_text(encoding='utf-8')[0m
+2026-12-01T12:45:24.2095783Z [36;1m)[0m
+2026-12-01T12:45:24.2096001Z [36;1mwith zipfile.ZipFile(apk) as z:[0m
+2026-12-01T12:45:24.2096308Z [36;1m    for relative, expected in payload.items():[0m
+2026-12-01T12:45:24.2096819Z [36;1m        packed_path = relative if relative.startswith('assets/') else 'lib/arm64-v8a/' + pathlib.Path(relative).name[0m
+2026-12-01T12:45:24.2097360Z [36;1m        packed = z.read(packed_path)[0m
+2026-12-01T12:45:24.2097898Z [36;1m        actual = hashlib.sha256(packed).hexdigest()[0m
+2026-12-01T12:45:24.2098278Z [36;1m        if len(packed) != expected['size'] or actual != expected['sha256']:[0m
+2026-12-01T12:45:24.2098744Z [36;1m            print(f'ERROR: release APK Genie payload mismatch: {relative}', file=sys.stderr)[0m
+2026-12-01T12:45:24.2099124Z [36;1m            sys.exit(1)[0m
+2026-12-01T12:45:24.2099373Z [36;1m    required_genie_libs = {[0m
+2026-12-01T12:45:24.2099641Z [36;1m        'lib/arm64-v8a/libonnxruntime.so',[0m
+2026-12-01T12:45:24.2099939Z [36;1m        'lib/arm64-v8a/libopenjtalk_native.so',[0m
+2026-12-01T12:45:24.2100248Z [36;1m        'lib/arm64-v8a/libgenie_frontend.so',[0m
+2026-12-01T12:45:24.2100535Z [36;1m        'lib/arm64-v8a/libc++_shared.so',[0m
+2026-12-01T12:45:24.2100782Z [36;1m    }[0m
+2026-12-01T12:45:24.2101064Z [36;1m    missing = sorted(required_genie_libs.difference(z.namelist()))[0m
+2026-12-01T12:45:24.2101403Z [36;1m    if missing:[0m
+2026-12-01T12:45:24.2101911Z [36;1m        print(f'ERROR: Genie native libraries missing: {missing}', file=sys.stderr)[0m
+2026-12-01T12:45:24.2102269Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2102584Z [36;1m    # The prior package verified the two Japanese JNI libraries byte[0m
+2026-12-01T12:45:24.2102986Z [36;1m    # for byte but omitted OpenJTalk's transitive C++ runtime. Check[0m
+2026-12-01T12:45:24.2103386Z [36;1m    # the actual release APK dependency closure so this cannot recur.[0m
+2026-12-01T12:45:24.2103752Z [36;1m    import re, subprocess, tempfile[0m
+2026-12-01T12:45:24.2104015Z [36;1m    system_libraries = {[0m
+2026-12-01T12:45:24.2104311Z [36;1m        'libandroid.so', 'libdl.so', 'liblog.so', 'libm.so',[0m
+2026-12-01T12:45:24.2104622Z [36;1m        'libc.so', 'libz.so',[0m
+2026-12-01T12:45:24.2104857Z [36;1m    }[0m
+2026-12-01T12:45:24.2105054Z [36;1m    packaged_native = {[0m
+2026-12-01T12:45:24.2105331Z [36;1m        pathlib.PurePosixPath(name).name[0m
+2026-12-01T12:45:24.2105603Z [36;1m        for name in z.namelist()[0m
+2026-12-01T12:45:24.2105933Z [36;1m        if name.startswith('lib/arm64-v8a/') and name.endswith('.so')[0m
+2026-12-01T12:45:24.2106252Z [36;1m    }[0m
+2026-12-01T12:45:24.2106499Z [36;1m    with tempfile.TemporaryDirectory() as temporary:[0m
+2026-12-01T12:45:24.2106899Z [36;1m        for source_name in ('libopenjtalk_native.so', 'libgenie_frontend.so'):[0m
+2026-12-01T12:45:24.2107312Z [36;1m            source_path = pathlib.Path(temporary) / source_name[0m
+2026-12-01T12:45:24.2107897Z [36;1m            source_path.write_bytes(z.read(f'lib/arm64-v8a/{source_name}'))[0m
+2026-12-01T12:45:24.2108322Z [36;1m            dynamic = subprocess.run([0m
+2026-12-01T12:45:24.2108616Z [36;1m                ['readelf', '-d', str(source_path)],[0m
+2026-12-01T12:45:24.2108891Z [36;1m                check=True,[0m
+2026-12-01T12:45:24.2109143Z [36;1m                capture_output=True,[0m
+2026-12-01T12:45:24.2109568Z [36;1m                text=True,[0m
+2026-12-01T12:45:24.2109811Z [36;1m            ).stdout[0m
+2026-12-01T12:45:24.2110116Z [36;1m            needed = set(re.findall(r'Shared library: \[([^]]+)\]', dynamic))[0m
+2026-12-01T12:45:24.2110545Z [36;1m            unresolved = sorted(needed - system_libraries - packaged_native)[0m
+2026-12-01T12:45:24.2110885Z [36;1m            if unresolved:[0m
+2026-12-01T12:45:24.2111114Z [36;1m                print([0m
+2026-12-01T12:45:24.2111461Z [36;1m                    f'ERROR: {source_name} has unpackaged ELF dependencies: {unresolved}',[0m
+2026-12-01T12:45:24.2111831Z [36;1m                    file=sys.stderr,[0m
+2026-12-01T12:45:24.2112081Z [36;1m                )[0m
+2026-12-01T12:45:24.2112309Z [36;1m                sys.exit(1)[0m
+2026-12-01T12:45:24.2112653Z [36;1m    print('OpenJTalk ELF dependency closure is complete in the release APK.')[0m
+2026-12-01T12:45:24.2113023Z [36;1m    verified_ort = pathlib.Path([0m
+2026-12-01T12:45:24.2113360Z [36;1m        '.genie-payload/unpacked/lib/arm64-v8a/libonnxruntime.so'[0m
+2026-12-01T12:45:24.2113680Z [36;1m    ).read_bytes()[0m
+2026-12-01T12:45:24.2113968Z [36;1m    companion_ort = z.read('lib/arm64-v8a/libonnxruntime.so')[0m
+2026-12-01T12:45:24.2114303Z [36;1m    if companion_ort != verified_ort:[0m
+2026-12-01T12:45:24.2114710Z [36;1m        print('ERROR: companion ONNX Runtime differs from verified Genie APK', file=sys.stderr)[0m
+2026-12-01T12:45:24.2115105Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2115452Z [36;1m    print('ONNX Runtime native library is byte-identical to verified Genie APK.')[0m
+2026-12-01T12:45:24.2115814Z [36;1m    required_live2d = [[0m
+2026-12-01T12:45:24.2116085Z [36;1m        'lib/arm64-v8a/libLive2DCubismCoreJNI.so',[0m
+2026-12-01T12:45:24.2116424Z [36;1m        'assets/maid-parameter-semantics-v1.json',[0m
+2026-12-01T12:45:24.2116741Z [36;1m        'assets/sen-default-profile-v1.json',[0m
+2026-12-01T12:45:24.2117048Z [36;1m        'assets/ev-vtuber-pack/clips.json',[0m
+2026-12-01T12:45:24.2117337Z [36;1m        'assets/ev-vtuber-pack/vocab.json',[0m
+2026-12-01T12:45:24.2118070Z [36;1m        'assets/com/live2d/sdk/cubism/framework/shaders/standardES/VertShaderSrc.vert',[0m
+2026-12-01T12:45:24.2118448Z [36;1m    ][0m
+2026-12-01T12:45:24.2118771Z [36;1m    missing_live2d = [name for name in required_live2d if name not in z.namelist()][0m
+2026-12-01T12:45:24.2119160Z [36;1m    if missing_live2d:[0m
+2026-12-01T12:45:24.2119545Z [36;1m        print(f'ERROR: Caicai runtime payload missing: {missing_live2d}', file=sys.stderr)[0m
+2026-12-01T12:45:24.2119945Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2120256Z [36;1m    if any(name.lower().endswith('.moc3') for name in z.namelist()):[0m
+2026-12-01T12:45:24.2120688Z [36;1m        print('ERROR: private model was bundled into the APK', file=sys.stderr)[0m
+2026-12-01T12:45:24.2121048Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2121373Z [36;1m    print('Caicai Cubism runtime and private-model boundary verified.')[0m
+2026-12-01T12:45:24.2121800Z [36;1m    if 'assets/frontend/english/cmudict.rep' not in z.namelist():[0m
+2026-12-01T12:45:24.2122251Z [36;1m        print('ERROR: production CMUdict frontend asset is missing', file=sys.stderr)[0m
+2026-12-01T12:45:24.2122615Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2122841Z [36;1m    packaged_roberta = [[0m
+2026-12-01T12:45:24.2123113Z [36;1m        name for name in z.namelist()[0m
+2026-12-01T12:45:24.2123422Z [36;1m        if 'roberta' in pathlib.Path(name).name.lower()[0m
+2026-12-01T12:45:24.2123735Z [36;1m        and name.endswith(('.onnx', '.ort'))[0m
+2026-12-01T12:45:24.2124058Z [36;1m    ][0m
+2026-12-01T12:45:24.2124320Z [36;1m    if packaged_roberta:[0m
+2026-12-01T12:45:24.2124895Z [36;1m        print(f'ERROR: user-imported RoBERTa leaked into APK: {packaged_roberta}', file=sys.stderr)[0m
+2026-12-01T12:45:24.2125488Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2126003Z [36;1m    forbidden_meju = [[0m
+2026-12-01T12:45:24.2126361Z [36;1m        name for name in z.namelist()[0m
+2026-12-01T12:45:24.2126787Z [36;1m        if name.startswith('assets/tts_models/')[0m
+2026-12-01T12:45:24.2127237Z [36;1m        or name.startswith('assets/legacy_tts/')[0m
+2026-12-01T12:45:24.2127854Z [36;1m        or pathlib.Path(name).name in {[0m
+2026-12-01T12:45:24.2128339Z [36;1m            'libbertvits2.so', 'libMNN.so', 'libMNN_Express.so',[0m
+2026-12-01T12:45:24.2128871Z [36;1m            'libcppjieba.so', 'libcpptokenizer.so',[0m
+2026-12-01T12:45:24.2129283Z [36;1m        }[0m
+2026-12-01T12:45:24.2129556Z [36;1m    ][0m
+2026-12-01T12:45:24.2129854Z [36;1m    if forbidden_meju:[0m
+2026-12-01T12:45:24.2130437Z [36;1m        print(f'ERROR: retired Meju runtime leaked into APK: {forbidden_meju[:8]}', file=sys.stderr)[0m
+2026-12-01T12:45:24.2131074Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2131421Z [36;1m    forbidden_voice_assets = ([0m
+2026-12-01T12:45:24.2131902Z [36;1m        'naiyou_', 'ref01', 'ref02', 'ref04', 'ref06', 'test_backup'[0m
+2026-12-01T12:45:24.2132368Z [36;1m    )[0m
+2026-12-01T12:45:24.2132640Z [36;1m    if any([0m
+2026-12-01T12:45:24.2133031Z [36;1m        any(token in name for token in forbidden_voice_assets)[0m
+2026-12-01T12:45:24.2133510Z [36;1m        for name in z.namelist()[0m
+2026-12-01T12:45:24.2133884Z [36;1m    ):[0m
+2026-12-01T12:45:24.2134386Z [36;1m        print('ERROR: Tiandou, Naiyou or test-only voice leaked into APK', file=sys.stderr)[0m
+2026-12-01T12:45:24.2134960Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2135416Z [36;1m    manifest = json.loads(z.read('assets/benchmark/manifest.json'))[0m
+2026-12-01T12:45:24.2135936Z [36;1m    expected_cases = {[0m
+2026-12-01T12:45:24.2136284Z [36;1m        'jiuhu_idle50',[0m
+2026-12-01T12:45:24.2136647Z [36;1m        'jiuhu_bento_tools',[0m
+2026-12-01T12:45:24.2137039Z [36;1m        'jiuhu_dream_days',[0m
+2026-12-01T12:45:24.2137418Z [36;1m        'jiuhu_devotion',[0m
+2026-12-01T12:45:24.2137950Z [36;1m    }[0m
+2026-12-01T12:45:24.2138350Z [36;1m    actual_cases = {case['id'] for case in manifest['cases']}[0m
+2026-12-01T12:45:24.2139078Z [36;1m    if actual_cases != expected_cases:[0m
+2026-12-01T12:45:24.2139695Z [36;1m        print(f'ERROR: wrong Jiuhu production cases: {actual_cases}', file=sys.stderr)[0m
+2026-12-01T12:45:24.2140314Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2140780Z [36;1m    if any(case.get('reference_audio') for case in manifest['cases']):[0m
+2026-12-01T12:45:24.2141566Z [36;1m        print('ERROR: a raw reference-audio path remains in the production manifest', file=sys.stderr)[0m
+2026-12-01T12:45:24.2142244Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2142662Z [36;1m    guard_name = manifest.get('reference_echo_guard')[0m
+2026-12-01T12:45:24.2143177Z [36;1m    if guard_name != 'reference_echo_guard.json':[0m
+2026-12-01T12:45:24.2143878Z [36;1m        print(f'ERROR: compact reference echo guard is missing: {guard_name}', file=sys.stderr)[0m
+2026-12-01T12:45:24.2144509Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2144980Z [36;1m    guard = json.loads(z.read(f'assets/benchmark/{guard_name}'))[0m
+2026-12-01T12:45:24.2145579Z [36;1m    if set(guard.get('cases', {})) != expected_cases:[0m
+2026-12-01T12:45:24.2146316Z [36;1m        print('ERROR: compact reference echo signatures do not cover all voices', file=sys.stderr)[0m
+2026-12-01T12:45:24.2146955Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2147302Z [36;1m    packaged_reference_wavs = [[0m
+2026-12-01T12:45:24.2147865Z [36;1m        name for name in z.namelist()[0m
+2026-12-01T12:45:24.2148409Z [36;1m        if name.startswith('assets/benchmark/') and name.lower().endswith('.wav')[0m
+2026-12-01T12:45:24.2148949Z [36;1m    ][0m
+2026-12-01T12:45:24.2149253Z [36;1m    if packaged_reference_wavs:[0m
+2026-12-01T12:45:24.2149912Z [36;1m        print(f'ERROR: raw reference WAV remains in APK: {packaged_reference_wavs}', file=sys.stderr)[0m
+2026-12-01T12:45:24.2150801Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2151179Z [36;1m    expected_reference_inputs = {[0m
+2026-12-01T12:45:24.2151724Z [36;1m        'ref_seq', 'ref_bert', 'ssl_content', 'ref_audio', 'ge', 'ge_advanced'[0m
+2026-12-01T12:45:24.2152247Z [36;1m    }[0m
+2026-12-01T12:45:24.2152563Z [36;1m    for case in manifest['cases']:[0m
+2026-12-01T12:45:24.2153072Z [36;1m        actual_inputs = {item['name'] for item in case['tensors']}[0m
+2026-12-01T12:45:24.2153658Z [36;1m        if actual_inputs != expected_reference_inputs:[0m
+2026-12-01T12:45:24.2154095Z [36;1m            print([0m
+2026-12-01T12:45:24.2154683Z [36;1m                f"ERROR: incomplete Jiuhu V2Pro prompt tensors for {case['id']}: {actual_inputs}",[0m
+2026-12-01T12:45:24.2155343Z [36;1m                file=sys.stderr,[0m
+2026-12-01T12:45:24.2155734Z [36;1m            )[0m
+2026-12-01T12:45:24.2156053Z [36;1m            sys.exit(1)[0m
+2026-12-01T12:45:24.2156516Z [36;1m    integrity = manifest.get('asset_integrity', {})[0m
+2026-12-01T12:45:24.2157039Z [36;1m    for relative, expected in integrity.items():[0m
+2026-12-01T12:45:24.2157614Z [36;1m        data = z.read('assets/benchmark/' + relative)[0m
+2026-12-01T12:45:24.2158458Z [36;1m        if len(data) != expected['bytes'] or hashlib.sha256(data).hexdigest() != expected['sha256']:[0m
+2026-12-01T12:45:24.2159281Z [36;1m            print(f'ERROR: Jiuhu manifest integrity mismatch: {relative}', file=sys.stderr)[0m
+2026-12-01T12:45:24.2159893Z [36;1m            sys.exit(1)[0m
+2026-12-01T12:45:24.2160664Z [36;1m    print(f'All {len(payload)} Genie/Jiuhu/OpenJTalk payload files are size/hash exact; Tiandou, Naiyou and Meju are absent.')[0m
+2026-12-01T12:45:24.2161477Z [36;1m    pet_entries = [[0m
+2026-12-01T12:45:24.2161836Z [36;1m        name for name in z.namelist()[0m
+2026-12-01T12:45:24.2162337Z [36;1m        if name.startswith('assets/pets/dafeiyu/source/assets/')[0m
+2026-12-01T12:45:24.2162862Z [36;1m        and not name.endswith('/')[0m
+2026-12-01T12:45:24.2163253Z [36;1m    ][0m
+2026-12-01T12:45:24.2163544Z [36;1m    if len(pet_entries) != 417:[0m
+2026-12-01T12:45:24.2164431Z [36;1m        print(f'ERROR: APK contains {len(pet_entries)} source-pack files, expected 417', file=sys.stderr)[0m
+2026-12-01T12:45:24.2165114Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2165580Z [36;1m    print('Complete 417-file pet source pack is present in the APK.')[0m
+2026-12-01T12:45:24.2166099Z [36;1m    forbidden_emotion_payloads = [[0m
+2026-12-01T12:45:24.2166555Z [36;1m        name for name in z.namelist()[0m
+2026-12-01T12:45:24.2167047Z [36;1m        if name.startswith('assets/emotion_model_19emo/') and[0m
+2026-12-01T12:45:24.2167917Z [36;1m           (name.endswith('.onnx') or name.endswith('/vocab.txt') or name.endswith('/label_mapping.json'))[0m
+2026-12-01T12:45:24.2168559Z [36;1m    ][0m
+2026-12-01T12:45:24.2168859Z [36;1m    if forbidden_emotion_payloads:[0m
+2026-12-01T12:45:24.2169580Z [36;1m        print(f'ERROR: native 19emo payload unexpectedly present: {forbidden_emotion_payloads}', file=sys.stderr)[0m
+2026-12-01T12:45:24.2170297Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2170899Z [36;1m    print('DeepSeek 19-label contract retained; Genie ONNX Runtime is present without 19emo.')[0m
+2026-12-01T12:45:24.2171701Z [36;1m    background_prefix = 'assets/flutter_assets/assets/lingchat/background/'[0m
+2026-12-01T12:45:24.2172485Z [36;1m    background_names = {'day.webp', 'night.webp', 'day_depth.png', 'night_depth.png'}[0m
+2026-12-01T12:45:24.2173068Z [36;1m    packaged_backgrounds = {[0m
+2026-12-01T12:45:24.2173586Z [36;1m        name.removeprefix(background_prefix) for name in z.namelist()[0m
+2026-12-01T12:45:24.2174117Z [36;1m        if name.startswith(background_prefix) and not name.endswith('/')[0m
+2026-12-01T12:45:24.2174442Z [36;1m    }[0m
+2026-12-01T12:45:24.2174684Z [36;1m    if packaged_backgrounds != background_names:[0m
+2026-12-01T12:45:24.2175321Z [36;1m        print(f'ERROR: unexpected room background payload: {packaged_backgrounds}', file=sys.stderr)[0m
+2026-12-01T12:45:24.2175741Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2176039Z [36;1m    # The pinned original presentation pack still has 62 files.[0m
+2026-12-01T12:45:24.2176465Z [36;1m    # The two reviewed auxiliary depth maps are verified separately below.[0m
+2026-12-01T12:45:24.2176825Z [36;1m    auxiliary_depth_entries = {[0m
+2026-12-01T12:45:24.2177104Z [36;1m        background_prefix + 'day_depth.png',[0m
+2026-12-01T12:45:24.2177421Z [36;1m        background_prefix + 'night_depth.png',[0m
+2026-12-01T12:45:24.2177932Z [36;1m    }[0m
+2026-12-01T12:45:24.2178153Z [36;1m    lingchat_entries = [[0m
+2026-12-01T12:45:24.2178426Z [36;1m        name for name in z.namelist()[0m
+2026-12-01T12:45:24.2178774Z [36;1m        if name.startswith('assets/flutter_assets/assets/lingchat/')[0m
+2026-12-01T12:45:24.2179116Z [36;1m        and not name.endswith('/')[0m
+2026-12-01T12:45:24.2179404Z [36;1m        and not name.endswith('/NOTICE.md')[0m
+2026-12-01T12:45:24.2179708Z [36;1m        and name not in auxiliary_depth_entries[0m
+2026-12-01T12:45:24.2179978Z [36;1m    ][0m
+2026-12-01T12:45:24.2180186Z [36;1m    expected_groups = {[0m
+2026-12-01T12:45:24.2180421Z [36;1m        'deepseek': 21,[0m
+2026-12-01T12:45:24.2180646Z [36;1m        'background': 2,[0m
+2026-12-01T12:45:24.2180887Z [36;1m        'effects': 16,[0m
+2026-12-01T12:45:24.2181112Z [36;1m        'audio': 23,[0m
+2026-12-01T12:45:24.2181324Z [36;1m    }[0m
+2026-12-01T12:45:24.2181559Z [36;1m    for group, expected in expected_groups.items():[0m
+2026-12-01T12:45:24.2181933Z [36;1m        prefix = f'assets/flutter_assets/assets/lingchat/{group}/'[0m
+2026-12-01T12:45:24.2182353Z [36;1m        found = [name for name in lingchat_entries if name.startswith(prefix)][0m
+2026-12-01T12:45:24.2182718Z [36;1m        if len(found) != expected:[0m
+2026-12-01T12:45:24.2182971Z [36;1m            print([0m
+2026-12-01T12:45:24.2183337Z [36;1m                f'ERROR: APK contains {len(found)} LingChat {group} assets, expected {expected}',[0m
+2026-12-01T12:45:24.2183877Z [36;1m                file=sys.stderr,[0m
+2026-12-01T12:45:24.2184125Z [36;1m            )[0m
+2026-12-01T12:45:24.2184336Z [36;1m            sys.exit(1)[0m
+2026-12-01T12:45:24.2184583Z [36;1m    if len(lingchat_entries) != 62:[0m
+2026-12-01T12:45:24.2184850Z [36;1m        print([0m
+2026-12-01T12:45:24.2185218Z [36;1m            f'ERROR: APK contains {len(lingchat_entries)} LingChat presentation assets, expected 62',[0m
+2026-12-01T12:45:24.2185617Z [36;1m            file=sys.stderr,[0m
+2026-12-01T12:45:24.2185853Z [36;1m        )[0m
+2026-12-01T12:45:24.2186054Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2186414Z [36;1m    print('Complete pinned 62-file LingChat presentation pack is present in the APK.')[0m
+2026-12-01T12:45:24.2186920Z [36;1m    reviewed_day = 'assets/flutter_assets/assets/lingchat/background/day.webp'[0m
+2026-12-01T12:45:24.2187518Z [36;1m    if hashlib.sha256(z.read(reviewed_day)).hexdigest() != '6b4296044fd5b882f459e3f66cb586f67d59949a3a49a786a343619149781fb7':[0m
+2026-12-01T12:45:24.2188351Z [36;1m        print('ERROR: reviewed day background changed during asset restoration or APK packaging', file=sys.stderr)[0m
+2026-12-01T12:45:24.2188815Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2189124Z [36;1m    print('Reviewed day background is SHA-256 exact in the APK.')[0m
+2026-12-01T12:45:24.2189440Z [36;1m[0m
+2026-12-01T12:45:24.2189745Z [36;1m    portrait_prefix = 'assets/flutter_assets/assets/portraits/large_whale/'[0m
+2026-12-01T12:45:24.2190099Z [36;1m    portraits = sorted([0m
+2026-12-01T12:45:24.2190348Z [36;1m        name for name in z.namelist()[0m
+2026-12-01T12:45:24.2190699Z [36;1m        if name.startswith(portrait_prefix) and name.endswith('.webp')[0m
+2026-12-01T12:45:24.2191025Z [36;1m    )[0m
+2026-12-01T12:45:24.2191220Z [36;1m    if len(portraits) != 20:[0m
+2026-12-01T12:45:24.2191768Z [36;1m        print(f'ERROR: APK contains {len(portraits)} large-whale portraits, expected 20', file=sys.stderr)[0m
+2026-12-01T12:45:24.2192194Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2192569Z [36;1m    if z.read(portrait_prefix + 'nervous.webp') != z.read(portrait_prefix + 'flustered.webp'):[0m
+2026-12-01T12:45:24.2193099Z [36;1m        print('ERROR: approved nervous/flustered shared source changed', file=sys.stderr)[0m
+2026-12-01T12:45:24.2193477Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2193842Z [36;1m    if any(name.startswith('assets/flutter_assets/assets_source/') for name in z.namelist()):[0m
+2026-12-01T12:45:24.2194338Z [36;1m        print('ERROR: source ZIP was packaged into the APK', file=sys.stderr)[0m
+2026-12-01T12:45:24.2194669Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2194985Z [36;1m    mirror = 'assets/flutter_assets/assets/appearance/large_whale_mirror.jpg'[0m
+2026-12-01T12:45:24.2195562Z [36;1m    if hashlib.sha256(z.read(mirror)).hexdigest() != '3eb20158a962f129adba4d7f732dd5526a2943d4139eea07078ea82c4b0f2071':[0m
+2026-12-01T12:45:24.2196134Z [36;1m        print('ERROR: untouched large-whale mirror image changed', file=sys.stderr)[0m
+2026-12-01T12:45:24.2196502Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2196810Z [36;1m    avatar = 'assets/flutter_assets/assets/appearance/chat_avatar.webp'[0m
+2026-12-01T12:45:24.2197364Z [36;1m    if hashlib.sha256(z.read(avatar)).hexdigest() != 'f5a5eac2c00fa8c15005adea269ed514d778222b8a005ed38693b51b535eda46':[0m
+2026-12-01T12:45:24.2198200Z [36;1m        print('ERROR: approved chat avatar changed during APK packaging', file=sys.stderr)[0m
+2026-12-01T12:45:24.2198589Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2198915Z [36;1m    old_avatar = 'assets/flutter_assets/assets/lingchat/deepseek/avatar.webp'[0m
+2026-12-01T12:45:24.2199501Z [36;1m    if hashlib.sha256(z.read(old_avatar)).hexdigest() != '68772d09789c9557509dad6ae64472fe0046b5cf35b91abffb5c3f03c2d0cb00':[0m
+2026-12-01T12:45:24.2200056Z [36;1m        print('ERROR: preserved LingChat avatar changed', file=sys.stderr)[0m
+2026-12-01T12:45:24.2200513Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2200939Z [36;1m    print('Optimized portraits, new chat avatar, preserved LingChat avatar and mirror are present in the APK.')[0m
+2026-12-01T12:45:24.2201380Z [36;1m[0m
+2026-12-01T12:45:24.2201569Z [36;1m    yawn_tiers = {[0m
+2026-12-01T12:45:24.2201956Z [36;1m        'assets/pets/dafeiyu/source/runtime_overrides/yawning/sleepy_yawn_187.png': (136, 160),[0m
+2026-12-01T12:45:24.2202491Z [36;1m        'assets/pets/dafeiyu/source/runtime_overrides/yawning/sleepy_yawn_238.png': (171, 202),[0m
+2026-12-01T12:45:24.2203027Z [36;1m        'assets/pets/dafeiyu/source/runtime_overrides/yawning/sleepy_yawn_306.png': (222, 261),[0m
+2026-12-01T12:45:24.2203416Z [36;1m    }[0m
+2026-12-01T12:45:24.2203648Z [36;1m    for name, expected in yawn_tiers.items():[0m
+2026-12-01T12:45:24.2203923Z [36;1m        data = z.read(name)[0m
+2026-12-01T12:45:24.2204208Z [36;1m        actual = struct.unpack('>II', data[16:24])[0m
+2026-12-01T12:45:24.2204503Z [36;1m        if actual != expected:[0m
+2026-12-01T12:45:24.2204852Z [36;1m            print(f'ERROR: {name} is {actual}, expected {expected}', file=sys.stderr)[0m
+2026-12-01T12:45:24.2205209Z [36;1m            sys.exit(1)[0m
+2026-12-01T12:45:24.2205535Z [36;1m    # Frozen-source checks above run before the revision is applied.[0m
+2026-12-01T12:45:24.2205941Z [36;1m    # The actual APK must use the reviewed revision, including yawn.[0m
+2026-12-01T12:45:24.2206485Z [36;1m    revision = json.loads(pathlib.Path('app/asset_packs/dafeiyu_retouched/manifest.json').read_text(encoding='utf-8'))[0m
+2026-12-01T12:45:24.2206943Z [36;1m    yawn_hashes = {[0m
+2026-12-01T12:45:24.2207264Z [36;1m        'assets/pets/dafeiyu/source/' + output['target']: output['sha256'][0m
+2026-12-01T12:45:24.2207862Z [36;1m        for frame in revision['frames'] for output in frame['outputs'][0m
+2026-12-01T12:45:24.2208380Z [36;1m        if output['target'].startswith('runtime_overrides/yawning/')[0m
+2026-12-01T12:45:24.2208700Z [36;1m    }[0m
+2026-12-01T12:45:24.2208923Z [36;1m    if set(yawn_hashes) != set(yawn_tiers):[0m
+2026-12-01T12:45:24.2209363Z [36;1m        print('ERROR: reviewed yawn revision must contain exactly three existing tiers', file=sys.stderr)[0m
+2026-12-01T12:45:24.2209778Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2210033Z [36;1m    for name, expected_hash in yawn_hashes.items():[0m
+2026-12-01T12:45:24.2210395Z [36;1m        if hashlib.sha256(z.read(name)).hexdigest() != expected_hash:[0m
+2026-12-01T12:45:24.2210850Z [36;1m            print(f'ERROR: {name} does not match the approved aligned source', file=sys.stderr)[0m
+2026-12-01T12:45:24.2211219Z [36;1m            sys.exit(1)[0m
+2026-12-01T12:45:24.2211573Z [36;1m    appearance = 'assets/flutter_assets/assets/appearance/dafeiyu_reference.webp'[0m
+2026-12-01T12:45:24.2211973Z [36;1m    appearance_bytes = z.read(appearance)[0m
+2026-12-01T12:45:24.2212473Z [36;1m    if hashlib.sha256(appearance_bytes).hexdigest() != 'f8783e2f468a6b226962b33b34acc26e759416c5ca6175f76138cd7adb5a9c80':[0m
+2026-12-01T12:45:24.2213035Z [36;1m        print('ERROR: appearance reference bytes changed', file=sys.stderr)[0m
+2026-12-01T12:45:24.2213379Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2213738Z [36;1m    print('Approved three-tier yawn art and appearance reference are present in the APK.')[0m
+2026-12-01T12:45:24.2214109Z [36;1m[0m
+2026-12-01T12:45:24.2214415Z [36;1m    trial_root = 'assets/pets/dafeiyu/source/runtime_overrides/experimental/'[0m
+2026-12-01T12:45:24.2214860Z [36;1m    pet_catalog = json.loads(z.read(trial_root + 'catalog.json'))[0m
+2026-12-01T12:45:24.2215217Z [36;1m    pet_clips = pet_catalog['clips'][0m
+2026-12-01T12:45:24.2215574Z [36;1m    if len(pet_clips) != 96 or sum(c['frames'] for c in pet_clips) != 23013:[0m
+2026-12-01T12:45:24.2215970Z [36;1m        print('ERROR: incomplete pet catalog', file=sys.stderr)[0m
+2026-12-01T12:45:24.2216278Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2216502Z [36;1m    trial_bytes = 0[0m
+2026-12-01T12:45:24.2216865Z [36;1m    for clip in pet_clips:[0m
+2026-12-01T12:45:24.2217155Z [36;1m        folder, count = clip['folder'], clip['frames'][0m
+2026-12-01T12:45:24.2217485Z [36;1m        prefix = f'{trial_root}{folder}/packed/'[0m
+2026-12-01T12:45:24.2217902Z [36;1m        parts = sorted(name for name in z.namelist()[0m
+2026-12-01T12:45:24.2218253Z [36;1m            if name.startswith(prefix) and name.endswith('.bin'))[0m
+2026-12-01T12:45:24.2218676Z [36;1m        if not parts or parts != [f'{prefix}{i:03d}.bin' for i in range(len(parts))]:[0m
+2026-12-01T12:45:24.2219156Z [36;1m            print(f'ERROR: experimental {folder} frame pack is incomplete', file=sys.stderr)[0m
+2026-12-01T12:45:24.2219530Z [36;1m            sys.exit(1)[0m
+2026-12-01T12:45:24.2219816Z [36;1m        packed = b''.join(z.read(name) for name in parts)[0m
+2026-12-01T12:45:24.2220140Z [36;1m        old = packed.startswith(b'PET241\0')[0m
+2026-12-01T12:45:24.2220453Z [36;1m        if not old and not packed.startswith(b'PETCLIP'):[0m
+2026-12-01T12:45:24.2220873Z [36;1m            print(f'ERROR: experimental {folder} pack header is invalid', file=sys.stderr)[0m
+2026-12-01T12:45:24.2221235Z [36;1m            sys.exit(1)[0m
+2026-12-01T12:45:24.2221453Z [36;1m        offset = 7[0m
+2026-12-01T12:45:24.2221787Z [36;1m        if not old:[0m
+2026-12-01T12:45:24.2222120Z [36;1m            declared, = struct.unpack_from('>I', packed, offset)[0m
+2026-12-01T12:45:24.2222419Z [36;1m            offset += 4[0m
+2026-12-01T12:45:24.2222661Z [36;1m            if declared != count:[0m
+2026-12-01T12:45:24.2223021Z [36;1m                print(f'ERROR: experimental {folder} frame count changed', file=sys.stderr)[0m
+2026-12-01T12:45:24.2223381Z [36;1m                sys.exit(1)[0m
+2026-12-01T12:45:24.2223811Z [36;1m        for index in range(count):[0m
+2026-12-01T12:45:24.2224307Z [36;1m            if offset + 4 > len(packed):[0m
+2026-12-01T12:45:24.2224931Z [36;1m                print(f'ERROR: experimental {folder} frame {index} is missing', file=sys.stderr)[0m
+2026-12-01T12:45:24.2225436Z [36;1m                sys.exit(1)[0m
+2026-12-01T12:45:24.2225837Z [36;1m            length, = struct.unpack_from('>I', packed, offset)[0m
+2026-12-01T12:45:24.2226366Z [36;1m            offset += 4[0m
+2026-12-01T12:45:24.2226742Z [36;1m            data = packed[offset:offset + length][0m
+2026-12-01T12:45:24.2227195Z [36;1m            if data[:4] != b'RIFF' or data[8:12] != b'WEBP':[0m
+2026-12-01T12:45:24.2227947Z [36;1m                print(f'ERROR: invalid experimental {folder} frame {index}', file=sys.stderr)[0m
+2026-12-01T12:45:24.2228415Z [36;1m                sys.exit(1)[0m
+2026-12-01T12:45:24.2228899Z [36;1m            offset += length[0m
+2026-12-01T12:45:24.2229256Z [36;1m            trial_bytes += len(data)[0m
+2026-12-01T12:45:24.2240876Z [36;1m        if offset != len(packed):[0m
+2026-12-01T12:45:24.2241354Z [36;1m            print(f'ERROR: extra experimental {folder} payload bytes', file=sys.stderr)[0m
+2026-12-01T12:45:24.2241749Z [36;1m            sys.exit(1)[0m
+2026-12-01T12:45:24.2242010Z [36;1m    if trial_bytes > 250_000_000:[0m
+2026-12-01T12:45:24.2242372Z [36;1m        print(f'ERROR: pet clips exceed budget: {trial_bytes}', file=sys.stderr)[0m
+2026-12-01T12:45:24.2242728Z [36;1m        sys.exit(1)[0m
+2026-12-01T12:45:24.2243086Z [36;1m    print(f'Experimental pet payload: 96 clips, 23013 frames, {trial_bytes} bytes.')[0m
+2026-12-01T12:45:24.2243564Z [36;1mprint('Pinned Genie TTS runtime payload and APK byte identity verified.')[0m
+2026-12-01T12:45:24.2243910Z [36;1mPY2[0m
+2026-12-01T12:45:24.2275540Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-01T12:45:24.2275847Z env:
+2026-12-01T12:45:24.2276092Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:24.2276474Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-01T12:45:24.2276846Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:24.2277356Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:24.2277783Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:24.2278115Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-01T12:45:24.2278495Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:24.2278910Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:24.2279331Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-01T12:45:24.2279658Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-01T12:45:24.2280124Z   AI_COMPANION_KEYSTORE_PATH: /home/runner/work/_temp/ai-companion-signing/AI-Companion-Private-Test-Signing-v1.p12
+2026-12-01T12:45:24.2280757Z   AI_COMPANION_KEYSTORE_PASSWORD: ***
+2026-12-01T12:45:24.2281051Z   AI_COMPANION_KEY_ALIAS: ai-companion-private-test-v1
+2026-12-01T12:45:24.2281436Z   AI_COMPANION_KEY_PASSWORD: ***
+2026-12-01T12:45:24.2281841Z   AI_COMPANION_SIGNER_SHA256: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-01T12:45:24.2282241Z ##[endgroup]
+2026-12-01T12:45:31.8962978Z OpenJTalk ELF dependency closure is complete in the release APK.
+2026-12-01T12:45:31.8963683Z ONNX Runtime native library is byte-identical to verified Genie APK.
+2026-12-01T12:45:31.8964266Z Caicai Cubism runtime and private-model boundary verified.
+2026-12-01T12:45:31.8964955Z All 49 Genie/Jiuhu/OpenJTalk payload files are size/hash exact; Tiandou, Naiyou and Meju are absent.
+2026-12-01T12:45:31.8965684Z Complete 417-file pet source pack is present in the APK.
+2026-12-01T12:45:31.8966281Z DeepSeek 19-label contract retained; Genie ONNX Runtime is present without 19emo.
+2026-12-01T12:45:31.8966954Z Complete pinned 62-file LingChat presentation pack is present in the APK.
+2026-12-01T12:45:31.8968178Z Reviewed day background is SHA-256 exact in the APK.
+2026-12-01T12:45:31.8968814Z Optimized portraits, new chat avatar, preserved LingChat avatar and mirror are present in the APK.
+2026-12-01T12:45:31.8969568Z Approved three-tier yawn art and appearance reference are present in the APK.
+2026-12-01T12:45:31.8970186Z Experimental pet payload: 96 clips, 23013 frames, 193110738 bytes.
+2026-12-01T12:45:31.8970713Z Pinned Genie TTS runtime payload and APK byte identity verified.
+2026-12-01T12:45:31.9135346Z ##[group]Run set -euo pipefail
+2026-12-01T12:45:31.9135658Z [36;1mset -euo pipefail[0m
+2026-12-01T12:45:31.9135896Z [36;1mpython3 - <<'PY'[0m
+2026-12-01T12:45:31.9136129Z [36;1mfrom hashlib import sha256[0m
+2026-12-01T12:45:31.9136396Z [36;1mfrom pathlib import Path[0m
+2026-12-01T12:45:31.9136666Z [36;1mfrom zipfile import ZipFile[0m
+2026-12-01T12:45:31.9136909Z [36;1m[0m
+2026-12-01T12:45:31.9137191Z [36;1mapk = Path('app/build/app/outputs/flutter-apk/app-release.apk')[0m
+2026-12-01T12:45:31.9137601Z [36;1mmanifest = Path('app/assets/tarot/rws_major/SHA256SUMS')[0m
+2026-12-01T12:45:31.9138195Z [36;1mexpected = {[0m
+2026-12-01T12:45:31.9138406Z [36;1m    name: digest[0m
+2026-12-01T12:45:31.9138638Z [36;1m    for digest, name in ([0m
+2026-12-01T12:45:31.9138878Z [36;1m        line.split()[0m
+2026-12-01T12:45:31.9139193Z [36;1m        for line in manifest.read_text(encoding='utf-8').splitlines()[0m
+2026-12-01T12:45:31.9139563Z [36;1m        if line.strip()[0m
+2026-12-01T12:45:31.9139788Z [36;1m    )[0m
+2026-12-01T12:45:31.9139971Z [36;1m}[0m
+2026-12-01T12:45:31.9140171Z [36;1massert len(expected) == 22[0m
+2026-12-01T12:45:31.9140419Z [36;1mwith ZipFile(apk) as archive:[0m
+2026-12-01T12:45:31.9140700Z [36;1m    for name, digest in expected.items():[0m
+2026-12-01T12:45:31.9141061Z [36;1m        path = f'assets/flutter_assets/assets/tarot/rws_major/{name}'[0m
+2026-12-01T12:45:31.9141429Z [36;1m        actual = sha256(archive.read(path)).hexdigest()[0m
+2026-12-01T12:45:31.9141763Z [36;1m        assert actual == digest, (path, actual, digest)[0m
+2026-12-01T12:45:31.9142335Z [36;1mprint('All 22 pinned tarot JPGs are present and hash-exact in the APK.')[0m
+2026-12-01T12:45:31.9142676Z [36;1mPY[0m
+2026-12-01T12:45:31.9174233Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-01T12:45:31.9174524Z env:
+2026-12-01T12:45:31.9174779Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:31.9175164Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-01T12:45:31.9175538Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:31.9175874Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:31.9176201Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:31.9176529Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-01T12:45:31.9176909Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:31.9177322Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:31.9177849Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-01T12:45:31.9178183Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-01T12:45:31.9178656Z   AI_COMPANION_KEYSTORE_PATH: /home/runner/work/_temp/ai-companion-signing/AI-Companion-Private-Test-Signing-v1.p12
+2026-12-01T12:45:31.9179271Z   AI_COMPANION_KEYSTORE_PASSWORD: ***
+2026-12-01T12:45:31.9179581Z   AI_COMPANION_KEY_ALIAS: ai-companion-private-test-v1
+2026-12-01T12:45:31.9179967Z   AI_COMPANION_KEY_PASSWORD: ***
+2026-12-01T12:45:31.9180380Z   AI_COMPANION_SIGNER_SHA256: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-01T12:45:31.9180782Z ##[endgroup]
+2026-12-01T12:45:31.9899705Z All 22 pinned tarot JPGs are present and hash-exact in the APK.
+2026-12-01T12:45:31.9986249Z ##[group]Run set -euo pipefail
+2026-12-01T12:45:31.9986564Z [36;1mset -euo pipefail[0m
+2026-12-01T12:45:31.9986800Z [36;1mpython3 - <<'PY_GALAXY'[0m
+2026-12-01T12:45:31.9987051Z [36;1mfrom hashlib import sha256[0m
+2026-12-01T12:45:31.9987321Z [36;1mfrom pathlib import Path[0m
+2026-12-01T12:45:31.9987568Z [36;1mfrom zipfile import ZipFile[0m
+2026-12-01T12:45:31.9987938Z [36;1m[0m
+2026-12-01T12:45:31.9988156Z [36;1mroot = Path('app/assets/memory_galaxy')[0m
+2026-12-01T12:45:31.9988514Z [36;1mfiles = sorted(path for path in root.rglob('*') if path.is_file())[0m
+2026-12-01T12:45:31.9988932Z [36;1massert files and any(path.suffix == '.html' for path in files)[0m
+2026-12-01T12:45:31.9989309Z [36;1massert any(path.suffix == '.woff2' for path in files)[0m
+2026-12-01T12:45:31.9989662Z [36;1massert any(path.name == 'LICENSE' for path in files)[0m
+2026-12-01T12:45:31.9990099Z [36;1mwith ZipFile('app/build/app/outputs/flutter-apk/app-release.apk') as archive:[0m
+2026-12-01T12:45:31.9990515Z [36;1m    for source in files:[0m
+2026-12-01T12:45:31.9990875Z [36;1m        target = 'assets/flutter_assets/' + source.relative_to('app').as_posix()[0m
+2026-12-01T12:45:31.9991284Z [36;1m        expected = sha256(source.read_bytes()).hexdigest()[0m
+2026-12-01T12:45:31.9991648Z [36;1m        actual = sha256(archive.read(target)).hexdigest()[0m
+2026-12-01T12:45:31.9992003Z [36;1m        assert actual == expected, (target, actual, expected)[0m
+2026-12-01T12:45:31.9992433Z [36;1mprint(f'All {len(files)} offline Memory Galaxy assets are hash-exact in the APK.')[0m
+2026-12-01T12:45:31.9992806Z [36;1mPY_GALAXY[0m
+2026-12-01T12:45:32.0024595Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-01T12:45:32.0024903Z env:
+2026-12-01T12:45:32.0025153Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:32.0025543Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-01T12:45:32.0025922Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:32.0026261Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:32.0026597Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:32.0027112Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-01T12:45:32.0027492Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:32.0028050Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:32.0028471Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-01T12:45:32.0028799Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-01T12:45:32.0029277Z   AI_COMPANION_KEYSTORE_PATH: /home/runner/work/_temp/ai-companion-signing/AI-Companion-Private-Test-Signing-v1.p12
+2026-12-01T12:45:32.0029905Z   AI_COMPANION_KEYSTORE_PASSWORD: ***
+2026-12-01T12:45:32.0030205Z   AI_COMPANION_KEY_ALIAS: ai-companion-private-test-v1
+2026-12-01T12:45:32.0030609Z   AI_COMPANION_KEY_PASSWORD: ***
+2026-12-01T12:45:32.0031010Z   AI_COMPANION_SIGNER_SHA256: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-01T12:45:32.0031431Z ##[endgroup]
+2026-12-01T12:45:32.0919002Z All 131 offline Memory Galaxy assets are hash-exact in the APK.
+2026-12-01T12:45:32.1007021Z ##[group]Run python3 - <<'PY_DEPTH'
+2026-12-01T12:45:32.1007364Z [36;1mpython3 - <<'PY_DEPTH'[0m
+2026-12-01T12:45:32.1007621Z [36;1mfrom pathlib import Path[0m
+2026-12-01T12:45:32.1008145Z [36;1mfrom hashlib import sha256[0m
+2026-12-01T12:45:32.1008406Z [36;1mfrom zipfile import ZipFile[0m
+2026-12-01T12:45:32.1008779Z [36;1mwith ZipFile('app/build/app/outputs/flutter-apk/app-release.apk') as z:[0m
+2026-12-01T12:45:32.1009260Z [36;1m    for name in ('day.webp', 'night.webp', 'day_depth.png', 'night_depth.png'):[0m
+2026-12-01T12:45:32.1009704Z [36;1m        source = Path('app/assets/lingchat/background') / name[0m
+2026-12-01T12:45:32.1010130Z [36;1m        target = 'assets/flutter_assets/' + source.relative_to('app').as_posix()[0m
+2026-12-01T12:45:32.1010605Z [36;1m        assert sha256(z.read(target)).digest() == sha256(source.read_bytes()).digest()[0m
+2026-12-01T12:45:32.1011113Z [36;1m    assert len(z.read('assets/flutter_assets/shaders/room_depth.frag')) > 100[0m
+2026-12-01T12:45:32.1011593Z [36;1mprint('Original rooms, depth maps and compiled Flutter shader packaged.')[0m
+2026-12-01T12:45:32.1012063Z [36;1mwith ZipFile('app/build/app/outputs/flutter-apk/app-release.apk') as z:[0m
+2026-12-01T12:45:32.1012521Z [36;1m    original = Path('app/assets/model_dialogue/background.jpg').read_bytes()[0m
+2026-12-01T12:45:32.1013071Z [36;1m    assert sha256(original).hexdigest() == '2108cb1b63383f26dd5414a805c1bace8fd72d37790cbbb885d55f194da75e63'[0m
+2026-12-01T12:45:32.1013671Z [36;1m    assert z.read('assets/flutter_assets/assets/model_dialogue/background.jpg') == original[0m
+2026-12-01T12:45:32.1014173Z [36;1mprint('Original model dialogue trial background packaged byte-for-byte.')[0m
+2026-12-01T12:45:32.1014532Z [36;1msupplied = {[0m
+2026-12-01T12:45:32.1014955Z [36;1m    'assets/model_dialogue/deepseek.jpg': '40714757bca99567520eacf5f812bac2865209f19eab1c54078e7266397ea443',[0m
+2026-12-01T12:45:32.1015597Z [36;1m    'assets/model_dialogue/gemini.jpg': 'd8e8ae374de32884c6d302d736f02d0ba2ab231a6c82f391c267943a19f97408',[0m
+2026-12-01T12:45:32.1016224Z [36;1m    'assets/immersive/background.jpg': 'df727d708ba26d08f4f34af7e80fc99e48df1fff3322c04bd58944b57d3dc9db',[0m
+2026-12-01T12:45:32.1016667Z [36;1m}[0m
+2026-12-01T12:45:32.1016964Z [36;1mwith ZipFile('app/build/app/outputs/flutter-apk/app-release.apk') as z:[0m
+2026-12-01T12:45:32.1017349Z [36;1m    for path, expected in supplied.items():[0m
+2026-12-01T12:45:32.1017813Z [36;1m        original = Path('app', path).read_bytes()[0m
+2026-12-01T12:45:32.1018156Z [36;1m        assert sha256(original).hexdigest() == expected[0m
+2026-12-01T12:45:32.1018519Z [36;1m        assert z.read('assets/flutter_assets/' + path) == original[0m
+2026-12-01T12:45:32.1018985Z [36;1mprint('Supplied avatars and current immersive background packaged byte-for-byte.')[0m
+2026-12-01T12:45:32.1019360Z [36;1mPY_DEPTH[0m
+2026-12-01T12:45:32.1051259Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-01T12:45:32.1051755Z env:
+2026-12-01T12:45:32.1051997Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:32.1052372Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-01T12:45:32.1052747Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:32.1053082Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:32.1053407Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:32.1053745Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-01T12:45:32.1054122Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:32.1054534Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:32.1054952Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-01T12:45:32.1055283Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-01T12:45:32.1055912Z   AI_COMPANION_KEYSTORE_PATH: /home/runner/work/_temp/ai-companion-signing/AI-Companion-Private-Test-Signing-v1.p12
+2026-12-01T12:45:32.1056550Z   AI_COMPANION_KEYSTORE_PASSWORD: ***
+2026-12-01T12:45:32.1056843Z   AI_COMPANION_KEY_ALIAS: ai-companion-private-test-v1
+2026-12-01T12:45:32.1057233Z   AI_COMPANION_KEY_PASSWORD: ***
+2026-12-01T12:45:32.1057765Z   AI_COMPANION_SIGNER_SHA256: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-01T12:45:32.1058172Z ##[endgroup]
+2026-12-01T12:45:32.1636749Z Original rooms, depth maps and compiled Flutter shader packaged.
+2026-12-01T12:45:32.1637404Z Original model dialogue trial background packaged byte-for-byte.
+2026-12-01T12:45:32.1638177Z Supplied avatars and current immersive background packaged byte-for-byte.
+2026-12-01T12:45:32.1716765Z ##[group]Run set -euo pipefail
+2026-12-01T12:45:32.1717059Z [36;1mset -euo pipefail[0m
+2026-12-01T12:45:32.1717356Z [36;1mAPK='app/build/app/outputs/flutter-apk/app-release.apk'[0m
+2026-12-01T12:45:32.1717874Z [36;1mstat -c "signed_apk_bytes=%s" "$APK"[0m
+2026-12-01T12:45:32.1718202Z [36;1msha256sum "$APK" | tee app/app-release.apk.sha256[0m
+2026-12-01T12:45:32.1749161Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-01T12:45:32.1749472Z env:
+2026-12-01T12:45:32.1749711Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:32.1750094Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-01T12:45:32.1750454Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:32.1750786Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:32.1751112Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:32.1751467Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-01T12:45:32.1751840Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:32.1752245Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:32.1752660Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-01T12:45:32.1752984Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-01T12:45:32.1753446Z   AI_COMPANION_KEYSTORE_PATH: /home/runner/work/_temp/ai-companion-signing/AI-Companion-Private-Test-Signing-v1.p12
+2026-12-01T12:45:32.1754076Z   AI_COMPANION_KEYSTORE_PASSWORD: ***
+2026-12-01T12:45:32.1754378Z   AI_COMPANION_KEY_ALIAS: ai-companion-private-test-v1
+2026-12-01T12:45:32.1754771Z   AI_COMPANION_KEY_PASSWORD: ***
+2026-12-01T12:45:32.1755164Z   AI_COMPANION_SIGNER_SHA256: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-01T12:45:32.1755559Z ##[endgroup]
+2026-12-01T12:45:32.1833211Z signed_apk_bytes=823478713
+2026-12-01T12:45:33.0973092Z 743209c77d6291a113c72e56959b47285b97d8b2fd51db2a380f5d92f828ef8f  app/build/app/outputs/flutter-apk/app-release.apk
+2026-12-01T12:45:33.1033162Z ##[group]Run actions/upload-artifact@v4
+2026-12-01T12:45:33.1033588Z with:
+2026-12-01T12:45:33.1033806Z   name: AI-Companion-v0.42.282-526-Live2D-APK
+2026-12-01T12:45:33.1034224Z   path: app/build/app/outputs/flutter-apk/app-release.apk
+app/app-release.apk.sha256
+
+2026-12-01T12:45:33.1034613Z   if-no-files-found: error
+2026-12-01T12:45:33.1034841Z   retention-days: 14
+2026-12-01T12:45:33.1035048Z   compression-level: 6
+2026-12-01T12:45:33.1035264Z   overwrite: false
+2026-12-01T12:45:33.1035491Z   include-hidden-files: false
+2026-12-01T12:45:33.1035724Z env:
+2026-12-01T12:45:33.1035971Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:33.1036350Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-01T12:45:33.1036730Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:33.1037067Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:33.1037426Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:33.1037992Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-01T12:45:33.1038382Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:33.1038812Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:33.1039235Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-01T12:45:33.1039571Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-01T12:45:33.1040140Z   AI_COMPANION_KEYSTORE_PATH: /home/runner/work/_temp/ai-companion-signing/AI-Companion-Private-Test-Signing-v1.p12
+2026-12-01T12:45:33.1040868Z   AI_COMPANION_KEYSTORE_PASSWORD: ***
+2026-12-01T12:45:33.1041434Z   AI_COMPANION_KEY_ALIAS: ai-companion-private-test-v1
+2026-12-01T12:45:33.1041924Z   AI_COMPANION_KEY_PASSWORD: ***
+2026-12-01T12:45:33.1042493Z   AI_COMPANION_SIGNER_SHA256: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-01T12:45:33.1043053Z ##[endgroup]
+2026-12-01T12:45:33.2598952Z (node:15979) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-01T12:45:33.2599724Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-01T12:45:33.2658132Z Multiple search paths detected. Calculating the least common ancestor of all paths
+2026-12-01T12:45:33.2660057Z The least common ancestor is /home/runner/work/ai-companion-build/ai-companion-build/app. This will be the root directory of the artifact
+2026-12-01T12:45:33.2661126Z With the provided path, there will be 2 files uploaded
+2026-12-01T12:45:33.2678814Z Artifact name is valid!
+2026-12-01T12:45:33.2679446Z Root directory input is valid!
+2026-12-01T12:45:33.6212410Z Beginning upload of artifact content to blob storage
+2026-12-01T12:45:33.8707950Z (node:15979) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+2026-12-01T12:45:34.5920683Z Uploaded bytes 8388608
+2026-12-01T12:45:34.8472801Z Uploaded bytes 16777216
+2026-12-01T12:45:35.0881120Z Uploaded bytes 25165824
+2026-12-01T12:45:35.1040642Z Uploaded bytes 33554432
+2026-12-01T12:45:35.2955939Z Uploaded bytes 41943040
+2026-12-01T12:45:35.3247205Z Uploaded bytes 50331648
+2026-12-01T12:45:35.5511366Z Uploaded bytes 58720256
+2026-12-01T12:45:35.7846191Z Uploaded bytes 67108864
+2026-12-01T12:45:36.1029625Z Uploaded bytes 75497472
+2026-12-01T12:45:36.2752389Z Uploaded bytes 83886080
+2026-12-01T12:45:36.5301030Z Uploaded bytes 92274688
+2026-12-01T12:45:36.7896332Z Uploaded bytes 100663296
+2026-12-01T12:45:37.1265615Z Uploaded bytes 109051904
+2026-12-01T12:45:37.3478008Z Uploaded bytes 117440512
+2026-12-01T12:45:37.5948302Z Uploaded bytes 125829120
+2026-12-01T12:45:37.8260329Z Uploaded bytes 134217728
+2026-12-01T12:45:37.9938798Z Uploaded bytes 142606336
+2026-12-01T12:45:38.3421441Z Uploaded bytes 150994944
+2026-12-01T12:45:38.6006864Z Uploaded bytes 159383552
+2026-12-01T12:45:38.7641344Z Uploaded bytes 167772160
+2026-12-01T12:45:38.9798936Z Uploaded bytes 176160768
+2026-12-01T12:45:39.2133497Z Uploaded bytes 184549376
+2026-12-01T12:45:39.4537230Z Uploaded bytes 192937984
+2026-12-01T12:45:39.7231829Z Uploaded bytes 201326592
+2026-12-01T12:45:39.9504899Z Uploaded bytes 209715200
+2026-12-01T12:45:40.1990528Z Uploaded bytes 218103808
+2026-12-01T12:45:40.4439531Z Uploaded bytes 226492416
+2026-12-01T12:45:40.6675670Z Uploaded bytes 234881024
+2026-12-01T12:45:40.9505859Z Uploaded bytes 243269632
+2026-12-01T12:45:41.1864832Z Uploaded bytes 251658240
+2026-12-01T12:45:41.3617388Z Uploaded bytes 260046848
+2026-12-01T12:45:41.6755499Z Uploaded bytes 268435456
+2026-12-01T12:45:41.8747072Z Uploaded bytes 276824064
+2026-12-01T12:45:42.1458201Z Uploaded bytes 285212672
+2026-12-01T12:45:42.3372814Z Uploaded bytes 293601280
+2026-12-01T12:45:42.7076297Z Uploaded bytes 301989888
+2026-12-01T12:45:42.8343266Z Uploaded bytes 310378496
+2026-12-01T12:45:43.0676967Z Uploaded bytes 318767104
+2026-12-01T12:45:43.3860438Z Uploaded bytes 327155712
+2026-12-01T12:45:43.6455898Z Uploaded bytes 335544320
+2026-12-01T12:45:43.8409424Z Uploaded bytes 343932928
+2026-12-01T12:45:44.0728121Z Uploaded bytes 352321536
+2026-12-01T12:45:44.5304428Z Uploaded bytes 360710144
+2026-12-01T12:45:44.7462914Z Uploaded bytes 369098752
+2026-12-01T12:45:44.9359573Z Uploaded bytes 377487360
+2026-12-01T12:45:45.3183246Z Uploaded bytes 385875968
+2026-12-01T12:45:45.5640348Z Uploaded bytes 394264576
+2026-12-01T12:45:45.7858922Z Uploaded bytes 402653184
+2026-12-01T12:45:46.1160969Z Uploaded bytes 411041792
+2026-12-01T12:45:46.3272116Z Uploaded bytes 419430400
+2026-12-01T12:45:46.4898361Z Uploaded bytes 427819008
+2026-12-01T12:45:46.7824550Z Uploaded bytes 436207616
+2026-12-01T12:45:46.9895651Z Uploaded bytes 444596224
+2026-12-01T12:45:47.3478231Z Uploaded bytes 452984832
+2026-12-01T12:45:47.5947359Z Uploaded bytes 461373440
+2026-12-01T12:45:47.8304304Z Uploaded bytes 469762048
+2026-12-01T12:45:48.0302053Z Uploaded bytes 478150656
+2026-12-01T12:45:48.2465307Z Uploaded bytes 486539264
+2026-12-01T12:45:48.5206361Z Uploaded bytes 494927872
+2026-12-01T12:45:48.7753798Z Uploaded bytes 503316480
+2026-12-01T12:45:48.9243467Z Uploaded bytes 511705088
+2026-12-01T12:45:49.2796338Z Uploaded bytes 520093696
+2026-12-01T12:45:49.4281986Z Uploaded bytes 528482304
+2026-12-01T12:45:49.8034415Z Uploaded bytes 536870912
+2026-12-01T12:45:49.8395954Z Uploaded bytes 545259520
+2026-12-01T12:45:50.0605208Z Uploaded bytes 553648128
+2026-12-01T12:45:50.3281775Z Uploaded bytes 562036736
+2026-12-01T12:45:50.6158915Z Uploaded bytes 570425344
+2026-12-01T12:45:50.8598814Z Uploaded bytes 578813952
+2026-12-01T12:45:51.0682790Z Uploaded bytes 587202560
+2026-12-01T12:45:51.2165576Z Uploaded bytes 595591168
+2026-12-01T12:45:51.4993806Z Uploaded bytes 603979776
+2026-12-01T12:45:51.5897152Z Uploaded bytes 612368384
+2026-12-01T12:45:51.9300680Z Uploaded bytes 620756992
+2026-12-01T12:45:52.0616007Z Uploaded bytes 629145600
+2026-12-01T12:45:52.3449055Z Uploaded bytes 637534208
+2026-12-01T12:45:52.5526556Z Uploaded bytes 645922816
+2026-12-01T12:45:52.7459797Z Uploaded bytes 654311424
+2026-12-01T12:45:52.9694120Z Uploaded bytes 662700032
+2026-12-01T12:45:53.2402519Z Uploaded bytes 671088640
+2026-12-01T12:45:53.4202772Z Uploaded bytes 679477248
+2026-12-01T12:45:53.6190892Z Uploaded bytes 687865856
+2026-12-01T12:45:53.8861740Z Uploaded bytes 696254464
+2026-12-01T12:45:54.0667603Z Uploaded bytes 704643072
+2026-12-01T12:45:54.3322534Z Uploaded bytes 713031680
+2026-12-01T12:45:54.5239795Z Uploaded bytes 721420288
+2026-12-01T12:45:54.9974181Z Uploaded bytes 729808896
+2026-12-01T12:45:55.3647385Z Uploaded bytes 738197504
+2026-12-01T12:45:55.4637955Z Uploaded bytes 746586112
+2026-12-01T12:45:55.6311426Z Uploaded bytes 754974720
+2026-12-01T12:45:55.7852489Z Uploaded bytes 763363328
+2026-12-01T12:45:56.0075531Z Uploaded bytes 771751936
+2026-12-01T12:45:56.1118997Z Uploaded bytes 780140544
+2026-12-01T12:45:56.2674263Z Uploaded bytes 788529152
+2026-12-01T12:45:56.6148820Z Uploaded bytes 796917760
+2026-12-01T12:45:56.8929714Z Uploaded bytes 805306368
+2026-12-01T12:45:56.9870652Z Uploaded bytes 806077026
+2026-12-01T12:45:57.0474216Z Finished uploading artifact content to blob storage!
+2026-12-01T12:45:57.0476458Z SHA256 digest of uploaded artifact zip is a99811a283c27898e125549b6731b1b3328b1ad57a11bc00f4c0b03d58c92d43
+2026-12-01T12:45:57.0478452Z Finalizing artifact upload
+2026-12-01T12:45:57.6490122Z Artifact AI-Companion-v0.42.282-526-Live2D-APK.zip successfully finalized. Artifact ID 15489566636
+2026-12-01T12:45:57.6491269Z Artifact AI-Companion-v0.42.282-526-Live2D-APK has been successfully uploaded! Final size is 806077026 bytes. Artifact ID is 15489566636
+2026-12-01T12:45:57.6498612Z Artifact download URL: https://github.com/catkiss62/ai-companion-build/actions/runs/46643119603/artifacts/15489566636
+2026-12-01T12:45:57.6733431Z ##[group]Run set -euo pipefail
+2026-12-01T12:45:57.6733784Z [36;1mset -euo pipefail[0m
+2026-12-01T12:45:57.6734035Z [36;1mTAG='v0.42.282-live2d-test'[0m
+2026-12-01T12:45:57.6734392Z [36;1mAPK_NAME='AI-Companion-v0.42.282-526-Live2D-APK.apk'[0m
+2026-12-01T12:45:57.6734723Z [36;1mSHA_NAME="${APK_NAME}.sha256"[0m
+2026-12-01T12:45:57.6735066Z [36;1mCI_NAME='AI-Companion-v0.42.282-526-Live2D-CI-Monitor.txt'[0m
+2026-12-01T12:45:57.6735518Z [36;1mcp app/build/app/outputs/flutter-apk/app-release.apk "app/${APK_NAME}"[0m
+2026-12-01T12:45:57.6735987Z [36;1msed "s#app/build/app/outputs/flutter-apk/app-release.apk#${APK_NAME}#" \[0m
+2026-12-01T12:45:57.6736404Z [36;1m  app/app-release.apk.sha256 > "app/${SHA_NAME}"[0m
+2026-12-01T12:45:57.6736689Z [36;1m{[0m
+2026-12-01T12:45:57.6736897Z [36;1m  echo 'status=success'[0m
+2026-12-01T12:45:57.6737150Z [36;1m  echo "run_id=${GITHUB_RUN_ID}"[0m
+2026-12-01T12:45:57.6737578Z [36;1m  echo "run_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"[0m
+2026-12-01T12:45:57.6738284Z [36;1m  echo "head_sha=${GITHUB_SHA}"[0m
+2026-12-01T12:45:57.6738592Z [36;1m  echo "signer_sha256=${AI_COMPANION_SIGNER_SHA256}"[0m
+2026-12-01T12:45:57.6738928Z [36;1m  cat "app/${SHA_NAME}"[0m
+2026-12-01T12:45:57.6739191Z [36;1m} > "app/${CI_NAME}"[0m
+2026-12-01T12:45:57.6739555Z [36;1mif ! gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then[0m
+2026-12-01T12:45:57.6739941Z [36;1m  gh release create "${TAG}" \[0m
+2026-12-01T12:45:57.6740233Z [36;1m    --repo "${GITHUB_REPOSITORY}" \[0m
+2026-12-01T12:45:57.6740517Z [36;1m    --target "${GITHUB_SHA}" \[0m
+2026-12-01T12:45:57.6740777Z [36;1m    --draft \[0m
+2026-12-01T12:45:57.6741059Z [36;1m    --title 'AI Companion v0.42.282+526 Live2D' \[0m
+2026-12-01T12:45:57.6741365Z [36;1m    --notes '工作测验截图范围、共玩书签和镜头记忆收尾。'[0m
+2026-12-01T12:45:57.6741621Z [36;1melse[0m
+2026-12-01T12:45:57.6742004Z [36;1m  test "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft')" = true[0m
+2026-12-01T12:45:57.6742445Z [36;1m  gh release edit "${TAG}" \[0m
+2026-12-01T12:45:57.6742731Z [36;1m    --repo "${GITHUB_REPOSITORY}" \[0m
+2026-12-01T12:45:57.6743021Z [36;1m    --target "${GITHUB_SHA}" \[0m
+2026-12-01T12:45:57.6743315Z [36;1m    --title 'AI Companion v0.42.282+526 Live2D' \[0m
+2026-12-01T12:45:57.6743617Z [36;1m    --notes '工作测验截图范围、共玩书签和镜头记忆收尾。'[0m
+2026-12-01T12:45:57.6743859Z [36;1mfi[0m
+2026-12-01T12:45:57.6744253Z [36;1mtest "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft')" = true || exit 1[0m
+2026-12-01T12:45:57.6744836Z [36;1mRELEASE_URL="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json url --jq '.url')"[0m
+2026-12-01T12:45:57.6745294Z [36;1mecho "release_url=${RELEASE_URL}" >> "app/${CI_NAME}"[0m
+2026-12-01T12:45:57.6745597Z [36;1mupload_ok=0[0m
+2026-12-01T12:45:57.6745822Z [36;1mfor attempt in 1 2 3 4; do[0m
+2026-12-01T12:45:57.6746099Z [36;1m  if gh release upload "${TAG}" \[0m
+2026-12-01T12:45:57.6746367Z [36;1m    "app/${APK_NAME}" \[0m
+2026-12-01T12:45:57.6746615Z [36;1m    "app/${SHA_NAME}" \[0m
+2026-12-01T12:45:57.6747031Z [36;1m    "app/${CI_NAME}" \[0m
+2026-12-01T12:45:57.6747275Z [36;1m    --clobber \[0m
+2026-12-01T12:45:57.6747528Z [36;1m    --repo "${GITHUB_REPOSITORY}"; then[0m
+2026-12-01T12:45:57.6748065Z [36;1m    upload_ok=1[0m
+2026-12-01T12:45:57.6748281Z [36;1m    break[0m
+2026-12-01T12:45:57.6748480Z [36;1m  fi[0m
+2026-12-01T12:45:57.6748824Z [36;1m  echo "Draft Release upload attempt ${attempt}/4 failed; retrying shortly."[0m
+2026-12-01T12:45:57.6749193Z [36;1m  sleep $((attempt * 5))[0m
+2026-12-01T12:45:57.6749433Z [36;1mdone[0m
+2026-12-01T12:45:57.6749629Z [36;1mtest "${upload_ok}" = '1'[0m
+2026-12-01T12:45:57.6749899Z [36;1mMONITOR_BRANCH='ci-monitor-v0345'[0m
+2026-12-01T12:45:57.6750185Z [36;1mMONITOR_PATH='.ci/v042185-monitor.txt'[0m
+2026-12-01T12:45:57.6750631Z [36;1mMONITOR_CONTENT_FILE="$(mktemp)"[0m
+2026-12-01T12:45:57.6750955Z [36;1mbase64 -w0 "app/${CI_NAME}" > "${MONITOR_CONTENT_FILE}"[0m
+2026-12-01T12:45:57.6751523Z [36;1mMONITOR_SHA="$(gh api "/repos/${GITHUB_REPOSITORY}/contents/${MONITOR_PATH}?ref=${MONITOR_BRANCH}" --jq '.sha' 2>/dev/null || true)"[0m
+2026-12-01T12:45:57.6752036Z [36;1mif test -n "${MONITOR_SHA}"; then[0m
+2026-12-01T12:45:57.6752407Z [36;1m  gh api --method PUT "/repos/${GITHUB_REPOSITORY}/contents/${MONITOR_PATH}" \[0m
+2026-12-01T12:45:57.6752819Z [36;1m    -f message='Update v0.42.188 CI success monitor' \[0m
+2026-12-01T12:45:57.6753152Z [36;1m    -F "content=@${MONITOR_CONTENT_FILE}" \[0m
+2026-12-01T12:45:57.6753446Z [36;1m    -f branch="${MONITOR_BRANCH}" \[0m
+2026-12-01T12:45:57.6753722Z [36;1m    -f sha="${MONITOR_SHA}" >/dev/null[0m
+2026-12-01T12:45:57.6753993Z [36;1melse[0m
+2026-12-01T12:45:57.6754292Z [36;1m  gh api --method PUT "/repos/${GITHUB_REPOSITORY}/contents/${MONITOR_PATH}" \[0m
+2026-12-01T12:45:57.6754699Z [36;1m    -f message='Create v0.42.188 CI success monitor' \[0m
+2026-12-01T12:45:57.6755014Z [36;1m    -F "content=@${MONITOR_CONTENT_FILE}" \[0m
+2026-12-01T12:45:57.6755320Z [36;1m    -f branch="${MONITOR_BRANCH}" >/dev/null[0m
+2026-12-01T12:45:57.6755585Z [36;1mfi[0m
+2026-12-01T12:45:57.6788125Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-01T12:45:57.6788452Z env:
+2026-12-01T12:45:57.6788711Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:57.6789112Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-01T12:45:57.6789499Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:57.6789856Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:57.6790194Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-01T12:45:57.6790557Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-01T12:45:57.6790944Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:57.6791394Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-01T12:45:57.6791824Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-01T12:45:57.6792169Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-01T12:45:57.6792660Z   AI_COMPANION_KEYSTORE_PATH: /home/runner/work/_temp/ai-companion-signing/AI-Companion-Private-Test-Signing-v1.p12
+2026-12-01T12:45:57.6793302Z   AI_COMPANION_KEYSTORE_PASSWORD: ***
+2026-12-01T12:45:57.6793611Z   AI_COMPANION_KEY_ALIAS: ai-companion-private-test-v1
+2026-12-01T12:45:57.6794018Z   AI_COMPANION_KEY_PASSWORD: ***
+2026-12-01T12:45:57.6794434Z   AI_COMPANION_SIGNER_SHA256: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-01T12:45:57.6796659Z   GH_TOKEN: ***
+2026-12-01T12:45:57.6796883Z ##[endgroup]
+2026-12-01T12:46:02.9116891Z https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-8b17736f9430bc2af8a5
+2026-12-01T12:46:52.5576331Z gh: Server Error (HTTP 502)
+2026-12-01T12:46:52.5694073Z ##[error]Process completed with exit code 1.
+2026-12-01T12:46:52.7026141Z Post job cleanup.
+2026-12-01T12:46:52.7508622Z Post job cleanup.
+2026-12-01T12:46:52.8903018Z (node:16058) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-01T12:46:52.8905298Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-01T12:46:52.9276503Z Post job cleanup.
+2026-12-01T12:46:53.0286730Z [command]/usr/bin/git version
+2026-12-01T12:46:53.0348699Z git version 2.56.1
+2026-12-01T12:46:53.0394770Z Temporarily overriding HOME='/home/runner/work/_temp/bffb03c1-4440-440a-a26d-2c57fd7eb4b5' before making global git config changes
+2026-12-01T12:46:53.0395924Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-01T12:46:53.0396928Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-01T12:46:53.0445656Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-01T12:46:53.0495125Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-01T12:46:53.1045796Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-01T12:46:53.1082750Z http.https://github.com/.extraheader
+2026-12-01T12:46:53.1104263Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-01T12:46:53.1145571Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-01T12:46:53.1491151Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-01T12:46:53.1524714Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-01T12:46:53.2101154Z Cleaning up orphan processes
+2026-12-01T12:46:53.2977868Z Terminate orphan process: pid (8948) (java)
+2026-12-01T12:46:53.3112158Z Terminate orphan process: pid (9068) (java)
+2026-12-01T12:46:53.3218196Z Terminate orphan process: pid (9468) (java)
+2026-12-01T12:46:53.3805819Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/cache@v4, actions/checkout@v4, actions/setup-java@v4, actions/setup-python@v5, actions/upload-artifact@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
 release_url=https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-8b17736f9430bc2af8a5
