@@ -73,7 +73,13 @@ String videoError(Object e) {
 }
 
 class VideoReading {
-  const VideoReading(this.reply, this.segments, this.metrics);
+  const VideoReading(
+    this.reply,
+    this.segments,
+    this.metrics, [
+    this.evidence = const [],
+  ]);
+  final List<String> evidence;
   final String reply, metrics;
   final List<String> segments;
 }
@@ -204,10 +210,15 @@ class VideoReader {
     Map<String, dynamic> checkpoint = const {},
     Future<void> Function(Map<String, dynamic>)? save,
     void Function(int)? progress,
+    void Function()? boundary,
+    void Function(BiliTracks)? onTracks,
   }) async {
     final clock = Stopwatch()..start();
     status('正在取得 P${part.number} 的媒体和字幕');
+    boundary?.call();
     final tracks = await source.tracks(video.bvid, part);
+    onTracks?.call(tracks);
+    boundary?.call();
     List<VideoSubtitle> subs = [];
     try {
       subs = await source.subtitles(video.bvid, part);
@@ -215,11 +226,13 @@ class VideoReader {
       if (closed) rethrow;
       // If subtitles are unavailable, the selected part's audio is the evidence.
     }
+    boundary?.call();
     status('正在下载 P${part.number} 视频轨');
     final transfer = await native('download', {
       'urls': tracks.video,
       'track': 'video',
     });
+    boundary?.call();
     final duration = (await WifiVideoClient.channel.invokeMethod<int>(
       'duration',
       {'session': id},
@@ -229,6 +242,7 @@ class VideoReader {
             math.max(3000, part.seconds * 10)) {
       throw StateError('返回的视频时长和所选分 P 不符，已停止阅读');
     }
+    boundary?.call();
     final warnings = <String>{};
     var canDecodeAudio = tracks.muxed;
     var downloadBytes = transfer['bytes'] as int;
@@ -247,7 +261,7 @@ class VideoReader {
       } catch (e) {
         if (closed ||
             e is PlatformException &&
-                {'network', 'source_changed'}.contains(e.code))
+                {'network', 'source_changed', 'no_space'}.contains(e.code))
           rethrow;
         warnings.add(videoError(e));
       }
@@ -261,6 +275,9 @@ class VideoReader {
         message: '分 P 时长已变化，请重新下载',
       );
     }
+    final evidence = List<String>.from(
+      checkpoint['evidence'] ?? List.filled(segments.length, ''),
+    );
     final stamp = RegExp(
       r'(?:^|[^0-9])([0-9]{1,3})[:：]([0-5][0-9])(?:$|[^0-9])',
     ).firstMatch(note);
@@ -285,6 +302,7 @@ class VideoReader {
       if (closed) throw StateError('这次阅读已结束');
       await save?.call({
         'segments': List.of(segments),
+        'evidence': List.of(evidence),
         'duration': duration,
         'frames': frames,
         'audio': windowsWithAudio,
@@ -301,6 +319,7 @@ class VideoReader {
       start < duration;
       start += 60000
     ) {
+      boundary?.call();
       final end = math.min(start + 60000, duration);
       final label = '${videoTime(start)}–${videoTime(end)}';
       status('正在分析 $label / ${videoTime(duration)}');
@@ -333,6 +352,9 @@ class VideoReader {
           warnings.add('$label $sound');
         }
       }
+      evidence.add(
+        ['$sound：$words', '画面采样（毫秒）：${times.join(', ')}'].join('\n'),
+      );
       final content =
           '稿件：${video.title}，P${part.number} ${part.title}。时段 $label。附言：$note\n'
           '采样时刻（毫秒）$times。音频资料：$sound\n$words';
@@ -354,6 +376,7 @@ class VideoReader {
       segments.add('$label $observations');
       await commitWindow();
     }
+    boundary?.call();
     if (frames == 0) throw StateError('没有取得任何有效画面');
     progress?.call(96);
     status('正在整理阅读结果');
@@ -361,6 +384,7 @@ class VideoReader {
     while (notes.join('\n').length > 12000 && notes.length > 1) {
       final reduced = <String>[];
       for (var i = 0; i < notes.length; i += 8) {
+        boundary?.call();
         reduced.add(
           await summary(
             '压缩视频分段笔记，保留主要事件、先后和附言相关事实。',
@@ -370,6 +394,7 @@ class VideoReader {
       }
       notes = reduced;
     }
+    boundary?.call();
     final reply = await summary(
       '依据素材，用自然中文聊聊这段视频，回应附言，举一两个具体细节。'
           '证据缺失时直接说明。',
@@ -386,6 +411,7 @@ class VideoReader {
       reply,
       segments,
       '$metrics${warnings.isEmpty ? "" : "\n资料缺失：${warnings.take(6).join('；')}"}',
+      evidence,
     );
   }
 }

@@ -63,3 +63,5 @@
 普通聊天的加号可选分 P、填写附言并管理当前任务。网络策略涵盖媒体与第一通道请求。入口在 `lib/features/video/shared_video_task.dart`，媒体断点见 Android `SharedVideoDownload.kt`。验收用 `shared_video_task_test.dart`、`shared_video_source_test.dart` 和 `SharedVideoDownloadTest`。真机按总账 +528 复测切网、后台、暂停与重启。
 
 +529 视频任务在本机重启时可接续。恢复提交会更换数据库内的视频任务标识，旧任务、分享卡及迟到回调一起失效。当前存档未收录视频阅读结果。立绘区左上角显示整条阅读任务的估算进度；结果保存后收起。
+
++530 已完成的每次视频分享以独立 ID 保存。BV、CID 和分 P 对应本次所选版本；摘要、每分钟的分析和证据随备份恢复。未完成任务和媒体轨保留在本机私有工作区。恢复事务提交会使旧任务失效。菜单「能力 → B站视频记录」可查看和删除。普通聊天按标题、BV、分 P 或近期指代读取匹配资料。

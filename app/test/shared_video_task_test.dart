@@ -112,6 +112,124 @@ void main() {
     },
   );
   test(
+    'pause accepted before network session exists is durable and starts no next request',
+    () async {
+      final task = SharedVideoTask(database: db);
+      addTearDown(task.dispose);
+      await task.initialize();
+      final reading = task.resume();
+      while (!calls.contains('begin')) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      expect(task.canPause, false);
+      expect(task.canRequestPause, true);
+      await task.pause();
+      await task.pause();
+      expect(saved['pauseRequested'], true);
+      begin.complete('delayed-session');
+      await reading;
+      expect(task.phase, 'paused');
+      expect(saved['checkpoint']['segments'], ['首段已分析']);
+      expect(calls, isNot(contains('request')));
+      saved['phase'] = 'running';
+      saved['pauseRequested'] = true;
+      final reopened = SharedVideoTask(database: db);
+      addTearDown(reopened.dispose);
+      await reopened.initialize();
+      expect(reopened.phase, 'paused');
+      expect(calls.where((c) => c == 'begin'), hasLength(1));
+    },
+  );
+
+  test(
+    'pause during analysis saves that minute and resume starts the next minute',
+    () async {
+      final windows = <int>[];
+      final frames = [Completer<void>(), Completer<void>()];
+      final started = [Completer<void>(), Completer<void>()];
+      saved['checkpoint'] = {};
+      host.setMockMethodCallHandler(WifiVideoClient.channel, (c) async {
+        switch (c.method) {
+          case 'loadJob':
+            return jsonEncode(saved);
+          case 'saveJob':
+            saved = jsonDecode(c.arguments['value']);
+            return null;
+          case 'begin':
+            return 'reading';
+          case 'request':
+            final url = Uri.parse(c.arguments['url']);
+            final data = url.path.endsWith('playurl')
+                ? {
+                    'dash': {
+                      'video': [
+                        {'baseUrl': 'https://example.com/video'},
+                      ],
+                    },
+                  }
+                : {};
+            return {
+              'status': 200,
+              'location': '',
+              'body': Uint8List.fromList(
+                utf8.encode(jsonEncode({'code': 0, 'data': data})),
+              ),
+            };
+          case 'download':
+            return {'bytes': 512, 'resumed': false};
+          case 'duration':
+            return 120000;
+          case 'frames':
+            final minute = (c.arguments['start'] as int) ~/ 60000;
+            windows.add(minute);
+            started[minute].complete();
+            await frames[minute].future;
+            return {
+              'times': [minute * 60000 + 1],
+            };
+          default:
+            return null;
+        }
+      });
+      final task = SharedVideoTask(database: db);
+      addTearDown(task.dispose);
+      await task.initialize();
+      for (var i = 0; i < 2; i++) {
+        final reading = task.resume();
+        await started[i].future.timeout(const Duration(seconds: 5));
+        expect(task.canRequestPause, true);
+        await task.pause();
+        expect(task.pauseRequested, true);
+        frames[i].complete();
+        await reading;
+        expect(task.phase, 'paused');
+        expect(saved['checkpoint']['segments'], hasLength(i + 1));
+      }
+      expect(windows, [0, 1]);
+    },
+  );
+
+  test(
+    'catalog accepts pause immediately and resumes without sharing',
+    () async {
+      final task = SharedVideoTask(database: db);
+      addTearDown(task.dispose);
+      saved['phase'] = 'canceled';
+      await task.initialize();
+      final catalog = task.resolve();
+      await task.pause();
+      expect(task.pauseRequested, true);
+      begin.complete('catalog');
+      await catalog;
+      expect(task.phase, 'catalogPaused');
+      expect(calls, isNot(contains('request')));
+      expect(task.id, isEmpty);
+      await task.cancel();
+      expect(task.phase, 'idle');
+    },
+  );
+
+  test(
     'committed restore retires old media, fences late completion and cold +528 cards',
     () async {
       final task = SharedVideoTask(database: db);

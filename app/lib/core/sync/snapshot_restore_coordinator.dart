@@ -25,10 +25,11 @@ class SnapshotInstallPlan {
     if (stickers != null) yield stickers;
   }
 
-  Future<void> activate() async {
+  Future<void> activate({Future<void> Function(String)? onStage}) async {
     for (final directory in directories) {
       await directory.activate();
     }
+    if (portable != null) await onStage?.call('preferences');
     await portable?.activate();
   }
 
@@ -103,6 +104,7 @@ class SnapshotRestoreCoordinator {
       }
       // The media lock excludes journal creation/prepare in another engine.
       // Only a proven old-process ordinary backup may be unfrozen here.
+      await log.cleanAbandonedMediaStages();
       await db.recoverAbandonedBackupFreeze();
       await resumeLocalQq(db);
       return true;
@@ -166,11 +168,13 @@ class SnapshotRestoreCoordinator {
   }
 
   Future<SnapshotCommitOutcome> install({
+    Future<void> Function(String)? onStage,
     required Future<SnapshotInstallPlan> Function(String transactionId) prepare,
     required Future<void> Function(Map<String, String> runtime) commitDatabase,
-  }) => SharedMediaLock.run(() => _install(prepare: prepare, commitDatabase: commitDatabase), db: db);
+  }) => SharedMediaLock.run(() => _install(onStage: onStage, prepare: prepare, commitDatabase: commitDatabase), db: db);
 
   Future<SnapshotCommitOutcome> _install({
+    Future<void> Function(String)? onStage,
     required Future<SnapshotInstallPlan> Function(String transactionId) prepare,
     required Future<void> Function(Map<String, String> runtime) commitDatabase,
   }) async {
@@ -181,6 +185,8 @@ class SnapshotRestoreCoordinator {
     try {
       final log = await _journal();
       await _recoverLocked(log);
+      if ((await db.getSetting(pendingKey) ?? '').isNotEmpty) throw const SnapshotRecoveryRequired();
+      await log.cleanAbandonedMediaStages();
       final id = const Uuid().v4();
       final plan = await prepare(id);
       final record = <String, dynamic>{
@@ -191,12 +197,15 @@ class SnapshotRestoreCoordinator {
       };
       var warning = '';
       try {
+        await onStage?.call('journal');
         await log.write(record);
         await db.setSetting(pendingKey, id);
         // Restored QQ history is never permission to resume local sending.
+        await onStage?.call('qq');
         await db.setSetting('qq_master_enabled_v2','0');
         try {await const MethodChannel('ai_companion/qq_private_control').invokeMethod<void>('stop', {'reason':'snapshot_restore'});} on MissingPluginException { /* Native-less tests. */ } on PlatformException { /* DB master flag and restore epoch independently fence QQ. */ }
-        await plan.activate();
+        await onStage?.call('activate');
+        await plan.activate(onStage: onStage);
         await commitDatabase({
           commitKey: id, pendingKey: id,
           'runtime_state_epoch_v1': id,

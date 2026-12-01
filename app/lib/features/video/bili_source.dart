@@ -49,8 +49,14 @@ class VideoPart {
 }
 
 class VideoListing {
-  const VideoListing(this.bvid, this.title, this.parts, this.requested);
-  final String bvid, title;
+  const VideoListing(
+    this.bvid,
+    this.title,
+    this.parts,
+    this.requested, [
+    this.author = '',
+  ]);
+  final String bvid, title, author;
   final List<VideoPart> parts;
   final int requested;
   VideoPart? get initial {
@@ -62,7 +68,16 @@ class VideoListing {
 }
 
 class BiliTracks {
-  const BiliTracks(this.video, this.audio, this.muxed);
+  const BiliTracks(
+    this.video,
+    this.audio,
+    this.muxed, {
+    this.videoBytes,
+    this.audioBytes,
+    this.estimated = true,
+  });
+  final int? videoBytes, audioBytes;
+  final bool estimated;
   final List<String> video, audio;
   final bool muxed;
 }
@@ -157,6 +172,7 @@ class BiliSource {
       d['title']?.toString() ?? input.bvid,
       parts,
       input.page,
+      d['owner'] is Map ? d['owner']['name']?.toString() ?? '' : '',
     );
   }
 
@@ -170,6 +186,13 @@ class BiliSource {
         if (value is String && value.isNotEmpty)
           value.replaceFirst(RegExp(r'^http://'), 'https://'),
     ];
+  }
+
+  static int? _estimate(Map track, int seconds) {
+    final rate = track['bandwidth'] as num?;
+    return rate != null && rate > 0 && seconds > 0
+        ? (rate * seconds / 8).ceil()
+        : null;
   }
 
   Future<BiliTracks> tracks(String bv, VideoPart part) async {
@@ -202,6 +225,10 @@ class BiliSource {
           urls(video),
           audio.isEmpty ? [] : urls(audio.first),
           false,
+          videoBytes: _estimate(video, part.seconds),
+          audioBytes: audio.isEmpty
+              ? null
+              : _estimate(audio.first, part.seconds),
         );
       }
     }
@@ -210,7 +237,13 @@ class BiliSource {
         rows.length == 1 &&
         rows.first is Map &&
         urls(rows.first).isNotEmpty) {
-      return BiliTracks(urls(rows.first), [], true);
+      return BiliTracks(
+        urls(rows.first),
+        [],
+        true,
+        videoBytes: (rows.first['size'] as num?)?.toInt(),
+        estimated: false,
+      );
     }
     throw StateError('当前分 P 未提供可完整解码的媒体轨');
   }

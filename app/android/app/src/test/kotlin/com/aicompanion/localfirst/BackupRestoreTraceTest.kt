@@ -32,14 +32,15 @@ class BackupRestoreTraceTest {
         assertEquals("chat_turn_lease", old.getString("lastWriter"))
         assertTrue(old.getLong("atLeastMs") >= 30000)
         assertFalse(old.has("id"))
+        assertTrue(old.getLong("availableMiB") >= 0)
         for (i in 1..3) {
             BackupRestoreTrace.mark(ctx, "try$i", "prepare")
-            BackupRestoreTrace.mark(ctx, "try$i", "validate")
+            BackupRestoreTrace.mark(ctx, "try$i", "shared_media")
             BackupRestoreTrace.mark(ctx, "try$i", "failed")
         }
         val recent = JSONArray(BackupRestoreTrace.diagnostic(ctx))
         assertEquals(3, recent.length())
         assertEquals("failed", recent.getJSONObject(0).getString("status"))
-        assertEquals("validate", recent.getJSONObject(0).getString("stage"))
+        assertEquals("shared_media", recent.getJSONObject(0).getString("stage"))
     }
 }

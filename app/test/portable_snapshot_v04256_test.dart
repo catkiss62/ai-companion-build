@@ -1,3 +1,5 @@
+import 'package:ai_companion_localfirst/features/video/video_records.dart';
+import 'package:ai_companion_localfirst/core/sync/snapshot_restore_coordinator.dart';
 import 'package:ai_companion_localfirst/core/stickers/collected_sticker_archive.dart';
 import 'package:ai_companion_localfirst/core/stickers/collected_sticker_storage.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_activity_media.dart';
@@ -229,6 +231,63 @@ void main() {
       );
   Future<void> writeArchive(Archive archive, String path) async =>
       File(path).writeAsBytes(ZipEncoder().encode(archive));
+
+  test('video archive follows ZIP timeline and rejects late or deleted results', () async {
+    final records=VideoRecords(db);
+    final now=DateTime.now();
+    final old=await service.exportBackupBundle();
+    Map<String,dynamic> share(String id,int number)=>{'id':id,'at':now.millisecondsSinceEpoch-100+number,'title':'水族馆的一天',
+      'bv':'BV1234567890','cid':100+number,'number':number,'part':'第 $number 集','author':'演示作者','note':'留意结尾','reply':'第 $number 集摘要'};
+    final first=share('first',1),second=share('second',2);
+    final scope=await db.getSetting(AppDatabase.videoRestoreScopeKey)??'';
+    expect(await records.complete(scope,first,['开头笔记','片尾笔记'],['00:10 蘑菇','01:12 水獭']),true);
+    expect(await records.complete(scope,second,['第二集开头'],['第二集台词']),true);
+    await records.pending(scope,{...share('active',3),'phase':'paused'});
+    expect(await records.chatContext('今天天气怎么样',now),isEmpty);
+    expect(await records.chatContext('这本小说的结尾呢',now),isEmpty);
+    expect(await records.chatContext('BV1234567890 P1 的 1:12 呢',now),contains('水獭'));
+    expect(await records.chatContext('它的结尾呢',now,previousUser:'我发给你的视频 P1'),contains('水獭'));
+    expect(await records.chatContext('这个视频 P4 呢',now),isEmpty);
+    expect(await records.chatContext('水族馆的一天 P1 里面的水獭呢',now),contains('01:12 水獭'));
+    expect(await records.chatContext('那本小说你看完了吗',now),isEmpty);
+    expect(await records.chatContext('刚才那条看完了吗',now),contains('已暂停'));
+    expect(await records.chatContext('水族馆的一天 P2 讲了什么',now),contains('第二集台词'));
+    final kept=await service.exportBackupBundle();
+    final zip=await decode(kept.filePath);
+    expect((object(zip,'state.json')['tables']['settings'] as List).where((row)=>row['key']==VideoRecords.current),isEmpty);
+    await records.remove('second',scope);
+    expect(await records.complete(scope,second,[],[]),false);
+    final stages=<String>[];
+    await service.restoreBackupBundle(old.filePath,onStage:(s) async {stages.add(s);});
+    expect(stages,containsAllInOrder(['attachments','album','shared_media','portable','journal','qq','activate','preferences','database']));
+    expect(await records.list(),isEmpty);
+    expect(await records.complete(scope,first,[],[]),false);
+    await service.restoreBackupBundle(kept.filePath);
+    expect((await records.list()).map((h)=>h['cid']),[102,101]);
+    await records.remove('second',scope);
+    expect(await records.segments('second'),hasLength(1));
+    expect(await records.chatContext('刚才那条看完了吗',now),contains('第 2 集摘要'));
+    expect(await records.segments('first',offset:1),['片尾笔记\n01:12 水獭']);
+  });
+
+  test('orphan media staging cleanup protects previous, foreign names and live files',() async {
+    final store=MessageAttachmentStorage(db:db);
+    final rootDir=await store.rootDirectory;
+    final source=Directory(p.join(root.path,'unpacked'));
+    await source.create();
+    await File(p.join(source.path,'a')).writeAsBytes([7]);
+    final prepared=await store.prepareSnapshotInstall(extractedAttachments:source,expectedPaths:['originals/a'],snapshotId:'12345678-1234-4abc-8abc-1234567890ab');
+    final staged=prepared.stagedDirectory;
+    final paired=Directory(staged.path.replaceFirst('4abc','4def'));
+    final previous=Directory(p.setExtension(paired.path,'.previous'));
+    final other=Directory(p.join(rootDir.parent.path,'.chat_attachments.snapshot-foreign.staged'));
+    for(final d in [paired,previous,other,rootDir]) { await d.create(recursive:true); }
+    await File(p.join(rootDir.path,'live')).writeAsBytes([9]);
+    expect(await SnapshotRestoreCoordinator(db,portable).recoverIfPending(),true);
+    expect(await staged.exists(),false);
+    for(final d in [paired,previous,other]) {expect(await d.exists(),true);}
+    expect(await File(p.join(rootDir.path,'live')).readAsBytes(),[9]);
+  });
 
   test('real ZIP restores event-owned game pictures without a chat attachment owner',() async {
     await db.setSetting('transfer_lock','0');

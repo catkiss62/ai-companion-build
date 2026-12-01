@@ -14,7 +14,8 @@ internal object BackupRestoreTrace {
     private val main = Handler(Looper.getMainLooper())
     private val timerTokens = mutableMapOf<String, Any>()
     private val stages = setOf("prepare", "picker", "copy", "validate", "confirm", "freeze", "writers",
-        "lock", "files", "database", "commit", "cleanup", "sync", "release")
+        "lock", "files", "attachments", "album", "shared_media", "portable", "journal",
+        "qq", "activate", "preferences", "database", "commit", "cleanup", "sync", "release")
     private val ends = setOf("success", "failed", "canceled", "recovery_pending")
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("local_restore_timing_v1",Context.MODE_PRIVATE)
     private fun records(ctx: Context) = JSONArray(prefs(ctx).getString("recent","[]"))
@@ -33,6 +34,7 @@ internal object BackupRestoreTrace {
                         .put("startTick",now).put("status","running").put("elapsed",JSONObject()).also { rows.put(it) }
                 } else return
             if (entry.optString("status") != "running" || entry.optString("process") != process) return
+            if (stage == "prepare") entry.put("availableMiB", ctx.filesDir.usableSpace / 1048576L)
             val previous = entry.optString("stage")
             if (stage == "writers" && writer != null && writer.matches(Regex("[a-z_]{1,64}"))) {
                 if (entry.optString("lastWriter") == writer) return

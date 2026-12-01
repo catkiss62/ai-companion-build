@@ -104,6 +104,14 @@ class CapabilityHelpPage extends StatelessWidget {
             ],
           ),
           const _HelpSection(
+            icon: Icons.video_library_outlined,
+            title: '分享 B 站视频',
+            children: [
+              _HelpParagraph('在普通聊天的加号里分享链接或 BV 号，选择要看的分 P。左上角可查看进度。阅读中随时可点暂停；需要做完当前步骤时，按钮会显示等待状态。'),
+              _HelpParagraph('能力中的「B站视频记录」保存标题、摘要和分段资料，支持删除并随存档恢复。普通聊天可按标题、分 P 或时间点追问。'),
+            ],
+          ),
+          const _HelpSection(
             icon: Icons.forum_outlined,
             title: 'QQ 私聊与群聊',
             children: [

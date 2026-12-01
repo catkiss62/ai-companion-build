@@ -72,10 +72,17 @@ void main() {
               return ok({
                 'dash': {
                   'video': [
-                    {'baseUrl': 'https://media.bilivideo.com/p2', 'codecid': 7},
+                    {
+                      'baseUrl': 'https://media.bilivideo.com/p2',
+                      'codecid': 7,
+                      'bandwidth': 8000,
+                    },
                   ],
                   'audio': [
-                    {'baseUrl': 'https://media.bilivideo.com/a2'},
+                    {
+                      'baseUrl': 'https://media.bilivideo.com/a2',
+                      'bandwidth': 800,
+                    },
                   ],
                 },
               });
@@ -109,10 +116,29 @@ void main() {
       final tracks = await source.tracks(bv, video.initial!);
       expect(tracks.video.single, endsWith('/p2'));
       expect(tracks.audio.single, endsWith('/a2'));
+      expect(tracks.videoBytes, 51000);
+      expect(tracks.audioBytes, 5100);
+      expect(tracks.estimated, true);
       expect((await source.subtitles(bv, video.initial!)).single.text, '第二集');
       expect(calls, contains('/sub'));
     },
   );
+
+  test('a single muxed download uses its source byte count once', () async {
+    final source = BiliSource(
+      MockClient(
+        (r) async => ok({
+          'durl': [
+            {'url': 'https://example.com/clip', 'size': 43210},
+          ],
+        }),
+      ),
+    );
+    final tracks = await source.tracks(bv, const VideoPart(2, 42, '片尾', 51));
+    expect(tracks.videoBytes, 43210);
+    expect(tracks.audioBytes, isNull);
+    expect(tracks.estimated, false);
+  });
 
   test(
     'a missing selected part requires a new choice and fragmented media is not passed off as complete',

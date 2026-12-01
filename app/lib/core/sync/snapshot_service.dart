@@ -727,9 +727,10 @@ class SnapshotService {
     var databaseMs = 0;
     await onStage?.call('lock');
     final outcome = await _restoreCoordinator.install(
+      onStage: onStage,
       prepare: (id) async {
         await onStage?.call('files');
-        return _prepareValidatedFiles(validated, transactionId: id);
+        return _prepareValidatedFiles(validated, transactionId: id, onStage: onStage);
       },
       commitDatabase: (journalRuntime) async {
         await onStage?.call('database');
@@ -764,25 +765,30 @@ class SnapshotService {
   Future<SnapshotInstallPlan> _prepareValidatedFiles(
     _ValidatedSnapshot validated, {
     required String transactionId,
+    Future<void> Function(String)? onStage,
   }) async {
+    await onStage?.call('attachments');
     final attachments = await attachmentStorage.prepareSnapshotInstall(
       extractedAttachments: validated.attachmentsDirectory,
       expectedPaths: _expectedAttachmentPaths(validated.backup),
       snapshotId: transactionId,
     );
     try {
+      await onStage?.call('album');
       final album = await albumStorage.prepareSnapshotInstall(
         extractedAlbum: validated.albumDirectory,
         expectedPaths: _expectedAlbumPaths(validated.backup),
         snapshotId: transactionId,
       );
       try {
+        await onStage?.call('shared_media');
         final media = await blobStorage.prepareSnapshotInstall(
           extractedMedia: validated.mediaDirectory,
           expectedPaths: _expectedMediaPaths(validated.backup),
           snapshotId: transactionId,
         );
         try {
+          await onStage?.call('portable');
           final portable = validated.metadata.protocolVersion >= 7
               ? await portableStorage.prepare(
                   Directory(p.join(validated.workDirectory.path, 'portable')),

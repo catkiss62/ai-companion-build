@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import '../video/video_records_page.dart';
 import '../../core/tts/speech_action_button.dart';
 import 'work_conversation.dart';
 import 'work_mode_view.dart';
@@ -87,6 +89,23 @@ class ChatPage extends StatefulWidget {
 
 class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAware {
   final _sharedVideoTask = SharedVideoTask.instance;
+  List<Map<String,dynamic>> _savedVideos = [];
+  int _videoRead = 0;
+  String _videoScope = '';
+  Future<void> _refreshVideoHistory() async {
+    if (!mounted || defaultTargetPlatform != TargetPlatform.android) return;
+    final ticket = ++_videoRead;
+    if (_sharedVideoTask.archiveScope != _videoScope) {
+      _videoScope = _sharedVideoTask.archiveScope;
+      setState(() => _savedVideos = []);
+    }
+    try {
+      final rows = await _sharedVideoTask.records.list();
+      if (mounted && ticket == _videoRead) setState(() => _savedVideos = rows);
+    } catch (_) {
+      // Chat remains available during a transient storage failure.
+    }
+  }
   final ChatController controller = ChatController();
   final TextEditingController input = TextEditingController();
   final FocusNode inputFocus = FocusNode();
@@ -236,7 +255,8 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   void initState() {
     super.initState();
     _sharedVideoTask.cardTime.addListener(_videoCardChanged);
-    unawaited(_sharedVideoTask.initialize());
+    _sharedVideoTask.archiveRevision.addListener(_refreshVideoHistory);
+    unawaited(_sharedVideoTask.initialize().then((_) async {if(mounted) await _refreshVideoHistory();}));
     // A newly constructed chat surface has no open Cedar activity window.
     // Clear a fast/spectate flag left behind by process death before the user
     // explicitly opens the window again.
@@ -837,6 +857,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
 
   @override
   void dispose() {
+    _sharedVideoTask.archiveRevision.removeListener(_refreshVideoHistory);
     _sharedVideoTask.cardTime.removeListener(_videoCardChanged);
     _work.dispose();
     _workFocus.dispose();
@@ -1352,12 +1373,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     final timeline = controller.timelineItems;
     final showDraft = controller.showGenerationDraft;
     final tailIndex = timeline.length + (showDraft ? 1 : 0);
-    final indices = {
-      for (var index = 0; index < timeline.length; index++)
-        _timelineItemKey(timeline[index]): index,
-      if (showDraft) _streamingBubbleKey: timeline.length,
-      _timelineTailKey: tailIndex,
-    };
+    final indices = <Key,int>{};
     String? latestAssistantId;
     for (final message in controller.messages.reversed) {
       if (message.isAssistant) {
@@ -1371,31 +1387,41 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
           presentingText: _typewriterEnabled &&
               latestAssistantId != null && _animatedMessageId == latestAssistantId,
         );
-    final videoAt = _sharedVideoTask.cardTime.value;
-    var videoIndex = videoAt == null ? -1 : timeline.indexWhere((e) => e.createdAt.millisecondsSinceEpoch > videoAt);
-    if (videoAt != null && videoIndex < 0) videoIndex = timeline.length;
-    const videoKey = ValueKey('current-shared-video');
+    final active = _sharedVideoTask;
+    final videos=<Map<String,dynamic>>[
+      for(final row in _savedVideos)
+        if(row['id']!=active.id || !active.showCard) row,
+      if(active.showCard) {'id':active.id,'at':active.sharedAt,'title':active.listing?.title??'',
+        'number':active.part?.number,'part':active.part?.title,'note':active.sharedNote,'current':true},
+    ]..sort((a,b)=>(a['at'] as int).compareTo(b['at'] as int));
+    final videoRows=<int,Map<String,dynamic>>{};
+    final messageAt=<int,int>{};
+    var v=0, pos=0;
+    for(var i=0;i<=timeline.length;i++){
+      while(v<videos.length && (i==timeline.length || (videos[v]['at'] as int)<timeline[i].createdAt.millisecondsSinceEpoch)){
+        final row=videos[v++];
+        videoRows[pos]=row;
+        indices[ValueKey('video-${row['id']}')]=pos++;
+      }
+      if(i<timeline.length){indices[_timelineItemKey(timeline[i])]=pos;messageAt[pos++]=i;}
+    }
+    if(showDraft){indices[_streamingBubbleKey]=pos;messageAt[pos++]=timeline.length;}
+    indices[_timelineTailKey]=pos;messageAt[pos]=tailIndex;
     final timelineList = controller.loading
         ? const Center(child: CircularProgressIndicator())
         : ListView.builder(
             controller: scroll,
-            findChildIndexCallback: (key) {
-              if (key == videoKey && videoIndex >= 0) return videoIndex;
-              final index = indices[key];
-              return index != null && videoIndex >= 0 && index >= videoIndex ? index + 1 : index;
-            },
+            findChildIndexCallback: (key) => indices[key],
             padding: const EdgeInsets.fromLTRB(10, 10, 10, 16),
-            itemCount: tailIndex + 1 + (videoIndex >= 0 ? 1 : 0),
+            itemCount: pos + 1,
             itemBuilder: (context, position) {
-              if (position == videoIndex) {
-                return Card(key:videoKey,child:ListTile(leading:const Icon(Icons.video_library_outlined),
-                  title:Text(_sharedVideoTask.listing?.title ?? '',maxLines:1,overflow:TextOverflow.ellipsis),
-                  subtitle:Text('P${_sharedVideoTask.part?.number} · ${_sharedVideoTask.part?.title}'
-                    '${_sharedVideoTask.sharedNote.isEmpty ? "" : "\n${_sharedVideoTask.sharedNote}"}',
-                    maxLines:3,overflow:TextOverflow.ellipsis),
-                  onTap:() => showSharedVideo(context,_sharedVideoTask)));
+              if (videoRows[position] case final row?) {
+                return Card(key:ValueKey('video-${row['id']}'),child:ListTile(leading:const Icon(Icons.video_library_outlined),
+                  title:Text(row['title'],maxLines:1,overflow:TextOverflow.ellipsis),
+                  subtitle:Text('P${row['number']} · ${row['part']}${row['note']=='' ? "" : "\n${row['note']}"}',maxLines:3,overflow:TextOverflow.ellipsis),
+                  onTap:()=>row['current']==true ? showSharedVideo(context,active) : openVideoRecord(context,row)));
               }
-              final index = videoIndex >= 0 && position > videoIndex ? position - 1 : position;
+              final index = messageAt[position]!;
               if (index < timeline.length) {
                 final item = timeline[index];
                 final previous = index == 0 ? null : timeline[index - 1];

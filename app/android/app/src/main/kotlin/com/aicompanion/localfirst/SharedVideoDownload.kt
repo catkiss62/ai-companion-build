@@ -66,7 +66,7 @@ internal class SharedVideoDownload(
                             check(!whole) { "媒体不支持完整下载" }; whole = true; continue
                         }
                         val expected = end?.let { it - offset + 1 } ?: conn.contentLengthLong
-                        require(total < 0 || total - offset + 8388608 < dir.usableSpace) { "临时空间不足" }
+                        if (total >= 0 && total - offset >= dir.usableSpace - SPACE_RESERVE) throw VideoStorageFull()
                         val resumable = offset > 0 && range != null
                         if (offset == 0L) {
                             file.outputStream().close()
@@ -78,6 +78,7 @@ internal class SharedVideoDownload(
                         }
                         var written = 0L
                         var lastUpdate = 0L
+                        var nextSpaceCheck = 0L
                         conn.inputStream.use { input -> java.io.FileOutputStream(file, true).use { out ->
                             val buf = ByteArray(65536)
                             while (true) {
@@ -85,6 +86,10 @@ internal class SharedVideoDownload(
                                 val n = input.read(buf)
                                 if (n < 0) break
                                 if (expected >= 0 && written + n > expected) throw VideoSourceChanged()
+                                if (total < 0 && written >= nextSpaceCheck) {
+                                    if (dir.usableSpace < SPACE_RESERVE + n) throw VideoStorageFull()
+                                    nextSpaceCheck = written + 4L * 1024 * 1024
+                                }
                                 out.write(buf,0,n); written += n
                                 val now = System.nanoTime() / 1_000_000
                                 if (now - lastUpdate >= 250) { progress(offset + written,total,resumable); lastUpdate = now }
@@ -101,7 +106,11 @@ internal class SharedVideoDownload(
                     } finally { release(conn) }
                 }
             } catch (e: VideoSourceChanged) { throw e }
-            catch (e: Exception) { check(); last = e }
+            catch (e: Exception) {
+                if (e is VideoStorageFull || isStorageFull(e)) throw VideoStorageFull()
+                check()
+                last = e
+            }
         }
         if (file.length() > 0 && meta.getProperty("tag","").isNotEmpty() && sources.none {
             val u = URL(it); u.host.lowercase() + u.path == meta.getProperty("origin","")
@@ -110,3 +119,10 @@ internal class SharedVideoDownload(
     }
 }
 internal class VideoSourceChanged : IllegalStateException("媒体源已变化或无法验证断点，可以重新下载。")
+
+private const val SPACE_RESERVE = 8L * 1024 * 1024
+internal class VideoStorageFull : IOException("手机存储空间不足，释放空间后可继续阅读")
+internal fun isStorageFull(error: Throwable): Boolean = generateSequence(error) { it.cause }.any {
+    it is android.system.ErrnoException && it.errno == android.system.OsConstants.ENOSPC ||
+        it.message.orEmpty().contains("ENOSPC") || it.message.orEmpty().contains("No space left on device", ignoreCase = true)
+}

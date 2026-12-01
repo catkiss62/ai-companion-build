@@ -94,6 +94,11 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                       ? null
                       : task.setMobile,
                 ),
+                if (task.part != null && task.phase != 'completed')
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Text(_sizeText(task)),
+                  ),
                 if (task.busy) LinearProgressIndicator(value: task.fraction),
                 if (task.status.isNotEmpty)
                   Padding(
@@ -137,12 +142,14 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                     ],
                   ),
                 const SizedBox(height: 8),
-                if (task.canPause)
+                if (task.canRequestPause)
                   OutlinedButton(
                     onPressed: task.pause,
-                    child: const Text('暂停下载'),
+                    child: Text(task.pauseLabel),
                   ),
-                if (task.phase == 'paused' || task.phase == 'failed')
+                if (task.phase == 'catalogPaused' ||
+                    task.phase == 'paused' ||
+                    task.phase == 'failed')
                   FilledButton(
                     onPressed: task.changing ? null : task.resume,
                     child: const Text('继续阅读'),
@@ -230,7 +237,9 @@ class SharedVideoProgress extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(width: 3),
-                        const Icon(Icons.add, size: 14, color: Colors.white),
+                        _DownloadArrow(
+                          moving: task.downloading && !task.pauseRequested,
+                        ),
                       ],
                     ),
                   ),
@@ -241,5 +250,82 @@ class SharedVideoProgress extends StatelessWidget {
         ),
       );
     },
+  );
+}
+
+String _sizeText(SharedVideoTask task) {
+  String size(int bytes) => bytes >= 1024 * 1024 * 1024
+      ? '${(bytes / 1073741824).toStringAsFixed(1)} GiB'
+      : '${(bytes / 1048576).toStringAsFixed(1)} MiB';
+  final info = task.sizeInfo;
+  final video = info?.videoBytes, audio = info?.audioBytes;
+  return [
+    video == null
+        ? '下载大小未知'
+        : '视频${info!.estimated ? "约 " : " "}${size(video)}',
+    if (audio != null) '若需音轨约 ${size(audio)}',
+    if (task.freeBytes case final free?) '本机可用 ${size(free)}',
+    if (video != null &&
+        task.freeBytes != null &&
+        video + 8 * 1048576 > task.freeBytes!)
+      '可用空间可能不足，请先释放空间'
+    else if (video != null &&
+        audio != null &&
+        task.freeBytes != null &&
+        video + audio + 8 * 1048576 > task.freeBytes!)
+      '若需下载音轨，空间可能不足',
+  ].join(' · ');
+}
+
+class _DownloadArrow extends StatefulWidget {
+  const _DownloadArrow({required this.moving});
+  final bool moving;
+  @override
+  State<_DownloadArrow> createState() => _DownloadArrowState();
+}
+
+class _DownloadArrowState extends State<_DownloadArrow>
+    with SingleTickerProviderStateMixin {
+  late final motion = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 720),
+  );
+  void sync() {
+    if (widget.moving && !MediaQuery.disableAnimationsOf(context)) {
+      if (!motion.isAnimating) motion.repeat(reverse: true);
+    } else {
+      motion.stop();
+      motion.value = 0;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    sync();
+  }
+
+  @override
+  void didUpdateWidget(_DownloadArrow old) {
+    super.didUpdateWidget(old);
+    sync();
+  }
+
+  @override
+  void dispose() {
+    motion.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: motion,
+    child: const Icon(
+      Icons.arrow_downward_rounded,
+      size: 14,
+      color: Colors.white,
+    ),
+    builder: (_, child) =>
+        Transform.translate(offset: Offset(0, motion.value * 2), child: child),
   );
 }

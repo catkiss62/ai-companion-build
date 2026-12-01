@@ -1,3 +1,4 @@
+import '../video/video_records_page.dart';
 import 'package:flutter/material.dart';
 
 import '../memory/memory_page.dart';
@@ -81,6 +82,12 @@ class CapabilitiesDomainPage extends StatelessWidget {
             title: '模型、联网、识图与 TTS',
             subtitle: '现有能力配置真源；后续再按能力继续细拆',
             onTap: () => Navigator.of(context).pushNamed('/settings'),
+          ),
+          _DomainEntry(
+            icon: Icons.video_library_outlined,
+            title: 'B站视频记录',
+            subtitle: '查看分享过的分 P、阅读摘要和分段笔记',
+            onTap: () => _push(context, const VideoRecordsPage()),
           ),
           _DomainEntry(
             icon: Icons.emoji_emotions_outlined,

@@ -20677,7 +20677,7 @@ class AppDatabase {
       for (final table in tables) {
         if (table == 'settings') {
           result[table] = (await SqliteSettingsReader.readAll(txn))
-              .where((r) => !const {'qq_master_enabled_v2', 'qq_master_owner_v2'}.contains(r['key']))
+              .where((r) => !const {'qq_master_enabled_v2', 'qq_master_owner_v2', 'bili_video_current_v1'}.contains(r['key']))
               .map(IllustrationJob.forPortableSnapshot).toList();
         } else if (table == 'post_turn_jobs') {
           // Completed maintenance jobs are device-local bookkeeping; only carry

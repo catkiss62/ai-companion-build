@@ -111,10 +111,15 @@ class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) 
                             null
                         }
                         main.post { if (!disposed) result.success(value) }
-                    } catch (_: Exception) { main.post { if (!disposed) result.error("storage","无法读取或保存视频任务",null) } }
+                    } catch (e: Exception) {
+                        val full = isStorageFull(e)
+                        main.post { if (!disposed) result.error(if (full) "no_space" else "storage",
+                            if (full) "手机存储空间不足，释放空间后可继续" else "无法读取或保存视频任务",null) }
+                    }
                 }
                 return
             }
+            "availableSpace" -> { result.success(context.noBackupFilesDir.usableSpace); return }
             "connectedSession" -> { result.success(id == session && selected == network.activeNetwork && allowed(selected,cellular)); return }
             "network" -> { result.success(allowed(network.activeNetwork,call.argument<Boolean>("mobile") == true)); return }
             "finishJob" -> { stopService(); result.success(null); return }
@@ -191,6 +196,7 @@ class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) 
                 main.post { if (!disposed) result.success(data) }
             } catch (e: Exception) {
                 val message = when (e) {
+                    is VideoStorageFull -> e.message!!
                     is java.net.SocketTimeoutException -> "网络读取超时"
                     is java.net.UnknownHostException -> "无法连接服务，请检查 Wi-Fi"
                     is java.io.IOException -> "媒体或网络读写失败（${e.javaClass.simpleName}）"
@@ -198,6 +204,7 @@ class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) 
                     else -> "处理视频失败（${e.javaClass.simpleName}）"
                 }
                 val code = when {
+                    e is VideoStorageFull || isStorageFull(e) -> "no_space"
                     e is VideoSourceChanged -> "source_changed"
                     id == session && (network.activeNetwork != selected || !allowed(selected,cellular)) -> "network"
                     else -> "video"

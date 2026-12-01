@@ -1,3 +1,4 @@
+import '../../features/video/video_records.dart';
 import '../illustration/illustration_cue.dart';
 import '../illustration/illustration_job.dart';
 import '../illustration/illustration_worker.dart';
@@ -803,6 +804,12 @@ class DurableGenerationRunner {
           runToken: job.runToken, snapshot: generationFormContext)) {
         return const GenerationRunResult(status: 'suspended');
       }
+      var sharedVideoContext = '';
+      try {
+        final lastUser = previous.reversed.where((m) => m.role == 'user').firstOrNull;
+        sharedVideoContext = await VideoRecords(db).chatContext(user.content, user.createdAt,
+          previousUser: lastUser != null && user.createdAt.difference(lastUser.createdAt) < const Duration(hours: 2) ? lastUser.content : '');
+      } catch (_) { /* A missing video record should never interrupt ordinary chat. */ }
       final creativeContext = await CreativePlay.chatContext(db, userMessageId: job.userMessageId);
       creativePlayEvidence = promptBuild.creativePlayEvidence;
       final roomOutcomeMetadata = const {'room','system','memory'}.contains(nsfwRoute.toolRoute.kind) ||
@@ -838,6 +845,7 @@ class DurableGenerationRunner {
           '【用户本轮询问的已发生游戏结果】${deliveryCandidates.isEmpty ? '当前没有待交付的终局或定时任务报告；不得猜测结果。' : jsonEncode(deliveryCandidates.map((c) => c.toJson()).toList())}'
           '只可据这些真实记录回答；旧结果不冒充刚刚发生，是否有开始新游戏是另一项权限。'},
         if (creativeContext.isNotEmpty) {'role': 'system', 'content': creativeContext},
+        if (sharedVideoContext.isNotEmpty) {'role':'system','content': sharedVideoContext},
         {'role': 'system', 'content': job.deepThinking
           ? '小作品只有本轮明确委托才可调用制作工具；开关、反馈或设想不等于委托。工具只登记任务，完成由作品卡的真实状态决定。'
           : '本轮普通聊天不能新建制作或修改委托，但已登记的后台制作照常进行；可以讨论想法、进度或游玩。仅当用户明确要求开始一件尚未登记的新制作时，说明开启深度思考后才能接受该新委托；不把对已有作品的询问误判为新委托，不留下待执行委托。'},

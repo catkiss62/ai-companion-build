@@ -4,6 +4,7 @@
 
 | 领域 | 已有问题/容易回归的边界 | 修改时核对 | 证据 |
 | --- | --- | --- | --- |
+| 读档准备中断 | 写日志前关闭进程会遗留媒体暂存目录 | 无待恢复事务、持有媒体锁、名称及类型匹配，并保护已配对的 previous | [正式备份回归](../../test/portable_snapshot_v04256_test.dart) |
 | 聊天与主动召回 | 多剧回顾曾覆盖完结，助手转题后用户简答曾归入旧剧；子集索引淘汰大集并与另一引擎争用临时文件 | 用原始说话人定话题边界，小集合不清大集，按文件哈希原子发布 | proactive_topic_evidence、local_semantic_index、turn_recall_trace 测试 |
 | 普通聊天换档和重生成 | 同一消息 ID 可对应新正文；旧识图、配图或译文曾写入新数据 | 同 ID 迟到、同文换档、相册保留、旧草稿与正常回包 | [第一组修复记录](../ledger/AI_Companion_总账_v4.md)、[回归测试](../../test/reply_revision_ownership_test.dart) |
 | 语义召回 | 共享缓存淘汰本轮仍要使用的向量，长查询失败并进入冷却 | 每轮持有自己的向量；缓存已满、混合命中、并发淘汰 | [v4：语义召回分段缓存修复](../ledger/AI_Companion_总账_v4.md)、[回归测试](../../test/local_semantic_index_test.dart) |

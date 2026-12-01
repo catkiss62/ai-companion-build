@@ -1,3 +1,4 @@
+import 'restore_trace_export.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 
@@ -102,6 +103,7 @@ class _PreflightDiagnosticsPageState extends State<PreflightDiagnosticsPage> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
       children: [
+        const RestoreTraceExportButton(),
         Text('真机测试前自检', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 6),
         Text(

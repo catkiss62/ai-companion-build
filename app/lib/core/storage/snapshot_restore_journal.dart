@@ -26,6 +26,29 @@ class SnapshotRestoreJournal {
     return record;
   }
 
+  // Called under SharedMediaLock after verifying there is no pending restore.
+  // These three target names and UUID/microsecond tokens are created by the
+  // snapshot preparers. Never follow links or touch live/previous directories.
+  static final _mediaStage = RegExp(
+    r'^\.(chat_attachments|companion_album|media_blobs)\.snapshot-'
+    r'[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}_\d{15,17}\.staged$',
+  );
+  static final _checked = <String>{};
+  Future<void> cleanAbandonedMediaStages() async {
+    if (_checked.contains(directory.path) || !await directory.exists()) return;
+    try {
+      await for (final item in directory.list(followLinks: false)) {
+        if (item is! Directory || !_mediaStage.hasMatch(p.basename(item.path))) continue;
+        final previous = p.setExtension(item.path, '.previous');
+        if (await FileSystemEntity.type(previous, followLinks: false) != FileSystemEntityType.notFound) continue;
+        await item.delete(recursive: true);
+      }
+      _checked.add(directory.path);
+    } on FileSystemException {
+      // Cleanup is optional. Retry at the next recovery entry if storage was busy.
+    }
+  }
+
   Future<void> write(Map<String, dynamic> record) async {
     if (await file.exists()) throw StateError('上次恢复尚未完成');
     await directory.create(recursive: true);

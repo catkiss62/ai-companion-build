@@ -1,4 +1,6 @@
 import 'dart:async';
+import '../system/restore_trace_export.dart';
+import '../video/shared_video_task.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -38,6 +40,9 @@ class _TransferPageState extends State<TransferPage> {
     'prepare': '准备恢复', 'picker': '选择备份文件', 'copy': '复制所选备份',
     'validate': '校验并解包', 'confirm': '等待确认恢复', 'freeze': '冻结本机写入',
     'writers': '等待后台写入结束', 'lock': '等待媒体恢复锁及检查恢复日志', 'files': '准备恢复媒体文件', 'database': '恢复数据库',
+    'attachments':'准备聊天附件', 'album':'准备相册', 'shared_media':'准备共享媒体及本机表情',
+    'portable':'准备可迁移设置和资源', 'journal':'写入恢复日志', 'qq':'暂停 QQ',
+    'activate':'切换媒体目录', 'preferences':'应用本机设置与资源',
     'commit': '提交媒体文件', 'cleanup': '清理临时文件', 'sync': '同步本机状态', 'release': '结束恢复',
   };
 
@@ -505,6 +510,7 @@ class _TransferPageState extends State<TransferPage> {
     SnapshotBundle? bundle;
     String? freezeToken;
     try {
+      if (widget.database == null) await SharedVideoTask.instance.initialize();
       await SnapshotCacheJanitor.clean();
       _append('正在冻结本机写入并等待当前任务安全停下…');
       final acquiredFreeze =
@@ -692,6 +698,7 @@ class _TransferPageState extends State<TransferPage> {
       children: [
         Text('备份与恢复', style: Theme.of(context).textTheme.headlineSmall),
         if (_restoreStatus.isNotEmpty) Text(_restoreStatus),
+        const RestoreTraceExportButton(),
         if (importedStandby) ...[
           const SizedBox(height: 10),
           OutlinedButton.icon(
