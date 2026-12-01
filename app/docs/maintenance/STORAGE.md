@@ -32,3 +32,5 @@
 上述为定位起点，不代表覆盖全部调用者。历史教训及证据见 [回归索引](REGRESSIONS.md)；执行方式见 [验证导航](VERIFICATION.md)。
 
 人工/真机重点：导入中断/重启、磁盘不足、大媒体复制、前后台并行与主设备迁移。
+
++529 普通备份及旧分卷恢复的阶段记录由 Android BackupRestoreTrace 保留在应用本机，最近三次见脱敏诊断 backupRestoreAttempts。picker、confirm 含用户操作时间；中断时 atLeastMs 表示已经观测到的耗时下限。writer 是正在等待的后台租约名。

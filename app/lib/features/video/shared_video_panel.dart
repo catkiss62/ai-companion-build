@@ -17,7 +17,9 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
         final result = task.result;
         return Padding(
           padding: EdgeInsets.only(
-            bottom: MediaQuery.viewInsetsOf(context).bottom,
+            bottom:
+                MediaQuery.viewInsetsOf(context).bottom +
+                MediaQuery.paddingOf(context).bottom,
           ),
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
@@ -173,5 +175,71 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
         );
       },
     ),
+  );
+}
+
+class SharedVideoProgress extends StatelessWidget {
+  const SharedVideoProgress({super.key, required this.task});
+  final SharedVideoTask task;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: task,
+    builder: (context, _) {
+      if (!task.pending) return const SizedBox.shrink();
+      final percent = task.percent;
+      return Semantics(
+        button: true,
+        label: '视频阅读 $percent%，点开查看',
+        excludeSemantics: true,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => showSharedVideo(context, task),
+            child: SizedBox(
+              height: 48,
+              width: 110,
+              child: Center(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 3,
+                    ),
+                    child: Row(
+                      children: [
+                        Text(
+                          '$percent%',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: LinearProgressIndicator(
+                            value: percent / 100,
+                            minHeight: 2,
+                            backgroundColor: Colors.white30,
+                            color: const Color(0xFFDEC8FF),
+                          ),
+                        ),
+                        const SizedBox(width: 3),
+                        const Icon(Icons.add, size: 14, color: Colors.white),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
   );
 }

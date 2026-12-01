@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -275,6 +276,9 @@ class AndroidBridge {
   AndroidBridge._() {
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'calendarReminderChanged') _calendarReminderChanges.add(null);
+      if (call.method == 'backupRestoreCopying' && call.arguments is String) {
+        _backupCopy.add(call.arguments as String);
+      }
       if (call.method == 'openChatLaunch') {
         _openChatLaunchController.add(null);
       }
@@ -716,9 +720,28 @@ class AndroidBridge {
     return raw.map((key, value) => MapEntry(key.toString(), value));
   }
 
-  Future<Map<String, Object?>?> openPlainBackup() async {
+  final _backupCopy = StreamController<String>.broadcast();
+  Stream<String> get backupCopy => _backupCopy.stream;
+
+  Future<void> backupRestoreStage(String attempt, String stage, {String? writer}) async {
+    try {
+      await _channel.invokeMethod<void>('backupRestoreStage', {
+        'attempt': attempt, 'stage': stage, 'writer': writer,
+      });
+    } on PlatformException { /* Timing is best effort. */ }
+      on MissingPluginException { /* No Android host. */ }
+  }
+
+  Future<List<dynamic>> backupRestoreRecent() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('backupRestoreRecent');
+      return jsonDecode(raw ?? '[]') as List<dynamic>;
+    } catch (_) { return const []; }
+  }
+
+  Future<Map<String, Object?>?> openPlainBackup({String? traceId}) async {
     final raw = await _channel.invokeMapMethod<Object?, Object?>(
-      'openPlainBackup',
+      'openPlainBackup', {'attempt': traceId},
     );
     if (raw == null) return null;
     return raw.map((key, value) => MapEntry(key.toString(), value));
@@ -739,9 +762,9 @@ class AndroidBridge {
     return raw.map((key, value) => MapEntry(key.toString(), value));
   }
 
-  Future<Map<String, Object?>?> openMultipartBackup() async {
+  Future<Map<String, Object?>?> openMultipartBackup({String? traceId}) async {
     final raw = await _channel.invokeMapMethod<Object?, Object?>(
-      'openMultipartBackup',
+      'openMultipartBackup', {'attempt': traceId},
     );
     if (raw == null) return null;
     return raw.map((key, value) => MapEntry(key.toString(), value));

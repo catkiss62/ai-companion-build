@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/database/app_database.dart';
 import '../../core/platform/android_bridge.dart';
@@ -32,6 +33,13 @@ class _TransferPageState extends State<TransferPage> {
   final _log = <({String text, _LogKind kind})>[];
   bool busy = false;
   bool importedStandby = false;
+  String _restoreStatus = '';
+  static const _stages = {
+    'prepare': '准备恢复', 'picker': '选择备份文件', 'copy': '复制所选备份',
+    'validate': '校验并解包', 'confirm': '等待确认恢复', 'freeze': '冻结本机写入',
+    'writers': '等待后台写入结束', 'lock': '等待媒体恢复锁及检查恢复日志', 'files': '准备恢复媒体文件', 'database': '恢复数据库',
+    'commit': '提交媒体文件', 'cleanup': '清理临时文件', 'sync': '同步本机状态', 'release': '结束恢复',
+  };
 
   @override
   void initState() {
@@ -99,7 +107,7 @@ class _TransferPageState extends State<TransferPage> {
     setState(() => _log.add((text: '[$now] $text', kind: kind)));
   }
 
-  Future<void> _waitForStateWriters() async {
+  Future<void> _waitForStateWriters({Future<void> Function(String)? onBlocked}) async {
     final deadline = DateTime.now().add(const Duration(seconds: 90));
     const keys = <String>[
       'chat_turn_lease',
@@ -131,6 +139,7 @@ class _TransferPageState extends State<TransferPage> {
       for (final key in keys) {
         if (await db.isLocalLeaseHeld(key)) {
           held = true;
+          if (key != lastHeldKey) await onBlocked?.call(key);
           lastHeldKey = key;
           break;
         }
@@ -576,30 +585,49 @@ class _TransferPageState extends State<TransferPage> {
       );
 
   Future<void> _restoreBackupFromPicker({
-    required Future<Map<String, Object?>?> Function() picker,
+    required Future<Map<String, Object?>?> Function({String? traceId}) picker,
     required String cancelMessage,
   }) async {
     setState(() => busy = true);
+    final attempt = const Uuid().v4();
+    var outcome = 'failed';
+    void showStage(String code) {
+      if (mounted) setState(() => _restoreStatus = _stages[code] ?? '');
+    }
+    Future<void> stage(String code) async {
+      showStage(code);
+      await android.backupRestoreStage(attempt, code);
+    }
+    final copying = android.backupCopy.where((id) => id == attempt).listen((_) => showStage('copy'));
     String? restoredPath;
     String? freezeToken;
     try {
+      await stage('prepare');
       await SnapshotCacheJanitor.clean();
-      final opened = await picker();
+      await stage('picker');
+      final opened = await picker(traceId: attempt);
       restoredPath = opened?['filePath'] as String?;
       if (restoredPath == null) {
+        outcome = 'canceled';
         _append(cancelMessage);
         return;
       }
+      await stage('validate');
       final result = await snapshots.restoreBackupBundle(
         restoredPath,
         allowLineageReplacement: true,
+        onStage: stage,
         confirmRestore: (metadata) async {
+          await stage('confirm');
           if (!await _confirmBackupRestore(metadata)) return false;
           if (!await _confirmLineageReplacement(metadata)) return false;
+          await stage('freeze');
           final acquiredFreeze =
               await db.acquireTransferFreeze(purpose: 'backup_restore');
           freezeToken = acquiredFreeze;
-          await _waitForStateWriters();
+          await stage('writers');
+          await _waitForStateWriters(onBlocked: (key) =>
+            android.backupRestoreStage(attempt, 'writers', writer: key));
           if (!await db.ownsTransferFreeze(acquiredFreeze)) {
             throw StateError('恢复冻结所有权已变化，已拒绝替换本机状态。');
           }
@@ -607,6 +635,7 @@ class _TransferPageState extends State<TransferPage> {
         },
       );
       if (result == null) {
+        outcome = 'canceled';
         if (freezeToken != null) {
           await db.releaseTransferFreeze(freezeToken!);
           freezeToken = null;
@@ -615,6 +644,7 @@ class _TransferPageState extends State<TransferPage> {
         return;
       }
       if (result.recoveryPending) {
+        outcome = 'recovery_pending';
         _append(result.completionWarning, kind: _LogKind.failure);
         return;
       }
@@ -624,6 +654,7 @@ class _TransferPageState extends State<TransferPage> {
         if (mounted) setState(() => importedStandby = true);
         _append('备份已恢复并通过校验。这是另一台设备的备份，本机先保持待机；确认原设备已停用后再手动接管。', kind: _LogKind.success);
       } else {
+        await stage('sync');
         try {
           await _syncRemindersSafely();
           await android.reconcileOverlayAfterTakeover();
@@ -631,14 +662,26 @@ class _TransferPageState extends State<TransferPage> {
         if (mounted) setState(() => importedStandby = false);
         _append('备份已恢复并通过校验。本机仍是当前主设备，可以继续正常使用。', kind: _LogKind.success);
       }
+      outcome = 'success';
     } catch (e) {
       _append('恢复备份未完成：$e', kind: _LogKind.failure);
     } finally {
-      if (restoredPath != null) await _deleteCachePath(restoredPath);
-      if (freezeToken != null) {
-        await db.releaseTransferFreeze(freezeToken!);
+      try {
+        if (outcome == 'success') await stage('cleanup');
+        try {
+          if (restoredPath != null) await _deleteCachePath(restoredPath);
+        } finally {
+          if (outcome == 'success') await stage('release');
+          if (freezeToken != null) await db.releaseTransferFreeze(freezeToken!);
+        }
+      } catch (e) {
+        outcome = 'failed';
+        _append('恢复收尾未完成：$e', kind: _LogKind.failure);
+      } finally {
+        await android.backupRestoreStage(attempt, outcome);
+        await copying.cancel();
+        if (mounted) setState(() { busy = false; _restoreStatus = ''; });
       }
-      if (mounted) setState(() => busy = false);
     }
   }
 
@@ -648,6 +691,7 @@ class _TransferPageState extends State<TransferPage> {
       padding: const EdgeInsets.all(16),
       children: [
         Text('备份与恢复', style: Theme.of(context).textTheme.headlineSmall),
+        if (_restoreStatus.isNotEmpty) Text(_restoreStatus),
         if (importedStandby) ...[
           const SizedBox(height: 10),
           OutlinedButton.icon(

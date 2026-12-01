@@ -404,14 +404,19 @@ class SystemBridge(
                         ?: "AI_Companion_Backup.aibackup",
                     result = result,
                 )
-                "openPlainBackup" -> startPlainBackupOpen(result = result)
+                "backupRestoreStage" -> {
+                    BackupRestoreTrace.mark(activity, call.argument<String>("attempt"), call.argument<String>("stage").orEmpty(), call.argument<String>("writer"))
+                    result.success(null)
+                }
+                "backupRestoreRecent" -> result.success(BackupRestoreTrace.diagnostic(activity))
+                "openPlainBackup" -> startPlainBackupOpen(call.argument<String>("attempt"), result)
                 "saveMultipartBackup" -> startMultipartBackupSave(
                     sourcePath = call.argument<String>("sourcePath") ?: "",
                     suggestedStem = call.argument<String>("suggestedStem")
                         ?: "ai_companion_backup",
                     result = result,
                 )
-                "openMultipartBackup" -> startMultipartBackupOpen(result = result)
+                "openMultipartBackup" -> startMultipartBackupOpen(call.argument<String>("attempt"), result)
                 "saveDiagnosticReport" -> startDiagnosticReportSave(
                     sourcePath = call.argument<String>("sourcePath") ?: "",
                     suggestedName = call.argument<String>("suggestedName") ?: "ai_companion_diagnostics.txt",
@@ -702,6 +707,7 @@ class SystemBridge(
                 clearManualDocumentState()
                 return
             }
+            if (operation == "plain_backup_open") reportBackupCopy()
             manualDocumentResult = null
             manualPassphrase = null
             manualSourcePath = null
@@ -818,6 +824,7 @@ class SystemBridge(
                 clearManualDocumentState()
                 return
             }
+            if (operation == "backup_open") reportBackupCopy()
             manualDocumentResult = null
             manualPassphrase = null
             manualSourcePath = null
@@ -1001,8 +1008,9 @@ class SystemBridge(
             }
     }
 
-    private fun startPlainBackupOpen(result: MethodChannel.Result) {
+    private fun startPlainBackupOpen(attempt: String?, result: MethodChannel.Result) {
         if (!beginPlainBackupOperation("plain_backup_open", null, result)) return
+        backupTraceId = attempt
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -1041,9 +1049,11 @@ class SystemBridge(
     }
 
     private fun startMultipartBackupOpen(
+        attempt: String?,
         result: MethodChannel.Result,
     ) {
         if (!beginMultipartBackupOperation("backup_open", null, result)) return
+        backupTraceId = attempt
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -1315,7 +1325,16 @@ class SystemBridge(
         return total to digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    private var backupTraceId: String? = null
+    private fun reportBackupCopy() {
+        val id = backupTraceId ?: return
+        backupTraceId = null
+        BackupRestoreTrace.mark(activity, id, "copy")
+        methodChannel.invokeMethod("backupRestoreCopying", id)
+    }
+
     private fun clearManualDocumentState() {
+        backupTraceId = null
         manualPassphrase?.fill('\u0000')
         manualPassphrase = null
         manualSourcePath = null

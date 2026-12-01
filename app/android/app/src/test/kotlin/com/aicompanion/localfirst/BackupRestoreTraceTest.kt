@@ -1,0 +1,45 @@
+package com.aicompanion.localfirst
+
+import android.content.Context
+import android.os.Looper
+import org.json.JSONArray
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
+import java.time.Duration
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], manifest = Config.NONE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class BackupRestoreTraceTest {
+    @Test fun interruptedAttemptRetainsLastStageAndBoundedTiming() {
+        val ctx: Context = RuntimeEnvironment.getApplication()
+        BackupRestoreTrace.mark(ctx, "attempt", "prepare")
+        BackupRestoreTrace.mark(ctx, "attempt", "writers", "chat_turn_lease")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(31))
+        val prefs = ctx.getSharedPreferences("local_restore_timing_v1", Context.MODE_PRIVATE)
+        val rows = JSONArray(prefs.getString("recent", "[]"))
+        rows.getJSONObject(0).put("process", "previous-process")
+        prefs.edit().putString("recent", rows.toString()).commit()
+        val old = JSONArray(BackupRestoreTrace.diagnostic(ctx)).getJSONObject(0)
+        assertEquals("interrupted", old.getString("status"))
+        assertEquals("writers", old.getString("stage"))
+        assertEquals("chat_turn_lease", old.getString("lastWriter"))
+        assertTrue(old.getLong("atLeastMs") >= 30000)
+        assertFalse(old.has("id"))
+        for (i in 1..3) {
+            BackupRestoreTrace.mark(ctx, "try$i", "prepare")
+            BackupRestoreTrace.mark(ctx, "try$i", "validate")
+            BackupRestoreTrace.mark(ctx, "try$i", "failed")
+        }
+        val recent = JSONArray(BackupRestoreTrace.diagnostic(ctx))
+        assertEquals(3, recent.length())
+        assertEquals("failed", recent.getJSONObject(0).getString("status"))
+        assertEquals("validate", recent.getJSONObject(0).getString("stage"))
+    }
+}

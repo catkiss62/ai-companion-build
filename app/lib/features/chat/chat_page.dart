@@ -935,12 +935,12 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
-                      tooltip: '表情包',
+                      tooltip: '分享视频',
                       onPressed: () {
                         _closeComposerTools();
-                        unawaited(_openStickerPicker());
+                        unawaited(showSharedVideo(context, _sharedVideoTask));
                       },
-                      icon: const Icon(Icons.emoji_emotions_outlined),
+                      icon: const Icon(Icons.video_library_outlined),
                     ),
                     IconButton(
                       tooltip: '发送图片',
@@ -951,12 +951,12 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                       icon: const Icon(Icons.add_photo_alternate_outlined),
                     ),
                     IconButton(
-                      tooltip: '分享视频',
+                      tooltip: '表情包',
                       onPressed: () {
                         _closeComposerTools();
-                        unawaited(showSharedVideo(context, _sharedVideoTask));
+                        unawaited(_openStickerPicker());
                       },
-                      icon: const Icon(Icons.video_library_outlined),
+                      icon: const Icon(Icons.emoji_emotions_outlined),
                     ),
                     IconButton(
                       tooltip: controller.deepThinking ? '关闭深度思考' : '开启深度思考',
@@ -1728,6 +1728,8 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                         ),
                       ),
                     ),
+                  if (!_showWork && edit == null)
+                    Positioned(top: 5, left: 14, child: SharedVideoProgress(task: _sharedVideoTask)),
                   if (_showCedarActivityWindow)
                     CedarToyActivityWindow(
                       onClose: () =>
@@ -2695,13 +2697,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                           ),
                         ),
                         const SizedBox(width: 9),
-                        Flexible(child:ListenableBuilder(listenable:_sharedVideoTask,builder:(context,_) =>
-                          Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-                            const Text('Little Whale',maxLines:1,overflow:TextOverflow.ellipsis,
-                              style:TextStyle(color:Colors.white,fontWeight:FontWeight.w700)),
-                            if (_sharedVideoTask.pending) Text(_sharedVideoTask.shortStatus,maxLines:1,
-                              overflow:TextOverflow.ellipsis,style:Theme.of(context).textTheme.labelSmall),
-                          ]))),
+                        const Flexible(child: Text('Little Whale', maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700))),
                         if (_showEmotionLabel &&
                             _currentEmotionLabel.isNotEmpty) ...[
                           const SizedBox(width: 8),

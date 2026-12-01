@@ -203,6 +203,7 @@ class VideoReader {
     void Function(String) status, {
     Map<String, dynamic> checkpoint = const {},
     Future<void> Function(Map<String, dynamic>)? save,
+    void Function(int)? progress,
   }) async {
     final clock = Stopwatch()..start();
     status('正在取得 P${part.number} 的媒体和字幕');
@@ -252,6 +253,7 @@ class VideoReader {
       }
     }
     if (needsAudio && !canDecodeAudio) warnings.add('部分时段未取得字幕或音轨，仅有画面证据');
+    progress?.call(30);
     final segments = List<String>.from(checkpoint['segments'] ?? const []);
     if (segments.isNotEmpty && checkpoint['duration'] != duration) {
       throw PlatformException(
@@ -353,6 +355,7 @@ class VideoReader {
       await commitWindow();
     }
     if (frames == 0) throw StateError('没有取得任何有效画面');
+    progress?.call(96);
     status('正在整理阅读结果');
     var notes = List<String>.of(segments);
     while (notes.join('\n').length > 12000 && notes.length > 1) {

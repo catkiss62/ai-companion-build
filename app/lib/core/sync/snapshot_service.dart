@@ -520,6 +520,7 @@ class SnapshotService {
   Future<SnapshotImportResult?> restoreBackupBundle(
     String zipPath, {
     bool allowLineageReplacement = false,
+    Future<void> Function(String)? onStage,
     Future<bool> Function(SnapshotMetadata metadata)? confirmRestore,
   }) async {
     final validationWatch = Stopwatch()..start();
@@ -533,11 +534,14 @@ class SnapshotService {
           !await confirmRestore(validated.metadata)) {
         return null;
       }
-      return await _restoreValidatedBackup(
+      final result = await _restoreValidatedBackup(
         validated,
         allowLineageReplacement: allowLineageReplacement,
         validationMs: validationMs,
+        onStage: onStage,
       );
+      await onStage?.call('cleanup');
+      return result;
     } finally {
       await validated.dispose();
     }
@@ -680,6 +684,7 @@ class SnapshotService {
     _ValidatedSnapshot validated, {
     required bool allowLineageReplacement,
     int validationMs = 0,
+    Future<void> Function(String)? onStage,
   }) async {
     final metadata = validated.metadata;
     final localDeviceId = await db.ensureDeviceId();
@@ -720,14 +725,20 @@ class SnapshotService {
     final watch = Stopwatch()..start();
     var preparedMs = 0;
     var databaseMs = 0;
+    await onStage?.call('lock');
     final outcome = await _restoreCoordinator.install(
-      prepare: (id) => _prepareValidatedFiles(validated, transactionId: id),
+      prepare: (id) async {
+        await onStage?.call('files');
+        return _prepareValidatedFiles(validated, transactionId: id);
+      },
       commitDatabase: (journalRuntime) async {
+        await onStage?.call('database');
         preparedMs = watch.elapsedMilliseconds;
         await db.importAll(validated.backup,
           runtimeSettingOverrides: {...runtime, ...journalRuntime,...await _localCollectionSettings(validated.backup)},
         );
         databaseMs = watch.elapsedMilliseconds - preparedMs;
+        await onStage?.call('commit');
       },
     );
     try {

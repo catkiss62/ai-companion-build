@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show Directory;
 import '../memory/turn_recall_trace.dart';
 import '../phone/phone_history_store.dart';
@@ -135,6 +136,10 @@ class ConversationContextResetResult {
 }
 
 class AppDatabase {
+  static const videoRestoreScopeKey = 'shared_video_restore_scope_v1';
+  final _videoRestoreScopes = StreamController<String>.broadcast(sync: true);
+  Stream<String> get videoRestoreScopes => _videoRestoreScopes.stream;
+
   AppDatabase._({LocalSemanticIndex? index, this.isSimulation = false})
       : semanticMemoryIndex = index ?? LocalSemanticIndex();
 
@@ -20705,6 +20710,7 @@ class AppDatabase {
     Map<String, String> runtimeSettingOverrides = const <String, String>{},
     TransferReceipt? localTransferReceipt,
   }) async {
+    final videoScope = _uuid.v4();
     if (backup['format'] != 'ai-companion-localfirst') {
       throw const FormatException('不是 AI Companion 状态包');
     }
@@ -21228,6 +21234,8 @@ class AppDatabase {
       // Every successful restore creates a new write boundary even when all
       // imported messages are identical. The formal restore coordinator may
       // supply its unique recovery ID so its activation receipt stays bound.
+      await txn.insert('settings', {'key': videoRestoreScopeKey, 'value': videoScope},
+          conflictAlgorithm: ConflictAlgorithm.replace);
       final suppliedEpoch = runtimeSettingOverrides['runtime_state_epoch_v1'];
       await txn.insert('settings', {'key': 'runtime_state_epoch_v1',
         'value': suppliedEpoch != null && suppliedEpoch.isNotEmpty
@@ -21302,6 +21310,7 @@ class AppDatabase {
       // Metadata is always rechecked against restored canonical text.
       await ConversationHistoryCatalog.rebuild(txn);
     });
+    _videoRestoreScopes.add(videoScope);
     await _createV61AiInterestConsumptionTables(await database);
     await _ensureDeepWebColumns(await database);
     await _seedRuleLayers(await database);

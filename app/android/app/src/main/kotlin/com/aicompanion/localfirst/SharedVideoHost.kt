@@ -72,6 +72,29 @@ class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         val id = call.argument<String>("session").orEmpty()
         when (call.method) {
+            "discardBeforeScope" -> {
+                // Sent before another job can begin. Media cleanup shares the worker queue.
+                stop()
+                stopService()
+                val scope = requireNotNull(call.argument<String>("scope"))
+                records.execute {
+                    try {
+                        val raw = try { manifest.readFully() } catch (_: java.io.FileNotFoundException) { null }
+                        if (raw != null) {
+                            val job = org.json.JSONObject(raw.toString(Charsets.UTF_8))
+                            if (job.optString("scope") != scope) {
+                                val target = jobDir(job.getString("id"))
+                                worker.execute { target.deleteRecursively() }
+                                manifest.delete()
+                            }
+                        }
+                        main.post { if (!disposed) result.success(null) }
+                    } catch (_: Exception) {
+                        main.post { if (!disposed) result.error("storage","旧视频任务清理未完成",null) }
+                    }
+                }
+                return
+            }
             "loadJob", "saveJob" -> {
                 records.execute {
                     try {

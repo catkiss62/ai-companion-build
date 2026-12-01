@@ -4,12 +4,19 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
+import '../../core/database/app_database.dart';
 import 'bili_source.dart';
 import 'video_reader.dart';
 
 /// One job per installation. Only the selected part and its local reading
 /// checkpoint are durable; CDN URLs and model credentials are never serialized.
 class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
+  SharedVideoTask({AppDatabase? database})
+    : _db = database ?? AppDatabase.instance;
+  final AppDatabase _db;
+  StreamSubscription<String>? _scopeChanges;
+  String _scope = '';
+  int percent = 0;
   static final instance = SharedVideoTask();
   static const _host = WifiVideoClient.channel;
   final cardTime = ValueNotifier<int?>(null);
@@ -56,10 +63,57 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
           : '视频下载 ${(fraction! * 100).floor()}%',
   };
 
+  void _advance(int value) {
+    if (value > percent) percent = value.clamp(0, 99);
+  }
+
+  Future<void> _discardBeforeScope(String scope) async {
+    try {
+      await _host.invokeMethod<void>('discardBeforeScope', {'scope': scope});
+    } on PlatformException {
+      /* The new scope also fences the manifest after a restart. */
+    }
+  }
+
+  void _afterRestore(String scope) {
+    ++_generation;
+    _scope = scope;
+    _retry?.cancel();
+    final reader = _reader;
+    _reader = null;
+    if (reader != null) unawaited(reader.close().catchError((Object _) {}));
+    unawaited(_discardBeforeScope(scope));
+    phase = 'idle';
+    id = sharedNote = status = error = '';
+    link.clear();
+    note.clear();
+    sharedAt = percent = 0;
+    fraction = null;
+    canPause = changing = uniform = mobile = false;
+    part = null;
+    listing = null;
+    result = null;
+    _checkpoint = {};
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _scopeChanges?.cancel();
+    _retry?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    link.dispose();
+    note.dispose();
+    cardTime.dispose();
+    super.dispose();
+  }
+
   Future<void> initialize() => _ready ??= _restore();
   Future<void> _restore() async {
     if (defaultTargetPlatform != TargetPlatform.android) return;
     WidgetsBinding.instance.addObserver(this);
+    final generation = _generation;
+    _scopeChanges = _db.videoRestoreScopes.listen(_afterRestore);
     _host.setMethodCallHandler((call) async {
       final a = call.arguments;
       if (call.method != 'progress' ||
@@ -69,21 +123,37 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         return;
       final total = a['total'] as int, bytes = a['bytes'] as int;
       fraction = total > 0 ? (bytes / total).clamp(0.0, 1.0) : null;
+      if (fraction != null) {
+        _advance(
+          a['track'] == 'audio'
+              ? 22 + (8 * fraction!).floor()
+              : (22 * fraction!).floor(),
+        );
+      }
       canPause = a['canPause'] == true && bytes < total;
       status =
           '正在下载${a['track'] == 'audio' ? '音轨' : '视频轨'} · ${(bytes / 1048576).toStringAsFixed(1)} MiB';
       notifyListeners();
     });
     try {
+      final scope =
+          await _db.getSetting(AppDatabase.videoRestoreScopeKey) ?? '';
+      if (generation != _generation) return;
+      _scope = scope;
       final raw = await _host.invokeMethod<String>('loadJob');
-      if (raw == null || raw.isEmpty) return;
+      if (generation != _generation || raw == null || raw.isEmpty) return;
       final v = jsonDecode(raw);
+      if ((v['scope'] ?? '') != scope) {
+        await _discardBeforeScope(scope);
+        return;
+      }
       id = v['id'];
       sharedAt = v['at'];
       sharedNote = v['note'];
       phase = v['phase'];
       if (phase == 'canceled') {
         await _clear(id);
+        if (generation != _generation) return;
         id = '';
         phase = 'idle';
         return;
@@ -100,6 +170,8 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       uniform = v['uniform'];
       mobile = v['mobile'];
       _checkpoint = Map.from(v['checkpoint']);
+      percent = (v['percent'] as int? ?? 0).clamp(0, 100);
+      _advance(_analysisPercent(_checkpoint));
       error = v['error'] ?? '';
       if (phase == 'completed') {
         result = VideoReading(
@@ -114,9 +186,9 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (phase == 'paused') status = '已暂停下载';
     } catch (e) {
-      error = videoError(e);
+      if (generation == _generation) error = videoError(e);
     } finally {
-      notifyListeners();
+      if (generation == _generation) notifyListeners();
     }
   }
 
@@ -126,13 +198,22 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       _schedule(immediate: true);
   }
 
-  Future<void> _persist() {
-    final v = listing!, p = part!, r = result;
+  static int _analysisPercent(Map<String, dynamic> data) {
+    final duration = data['duration'] as int? ?? 0;
+    if (duration <= 0) return 0;
+    final count = (data['segments'] as List?)?.length ?? 0;
+    return 30 + (65 * (count * 60000 / duration).clamp(0, 1)).floor();
+  }
+
+  Future<void> _persist({bool completed = false, VideoReading? reading}) {
+    final v = listing!, p = part!, r = reading ?? result;
     return _host.invokeMethod<void>('saveJob', {
       'value': jsonEncode({
         'id': id,
         'at': sharedAt,
-        'phase': phase,
+        'scope': _scope,
+        'percent': completed ? 100 : percent,
+        'phase': completed ? 'completed' : phase,
         'bv': v.bvid,
         'title': v.title,
         'number': p.number,
@@ -143,7 +224,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         'note': sharedNote,
         'mobile': mobile,
         'uniform': uniform,
-        'checkpoint': _checkpoint,
+        'checkpoint': completed ? const {} : _checkpoint,
         'error': error,
         if (r != null) ...{
           'reply': r.reply,
@@ -223,6 +304,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> read() async {
     if (locked || part == null) return;
+    percent = 0;
     id = const Uuid().v4();
     sharedAt = DateTime.now().millisecondsSinceEpoch;
     sharedNote = note.text;
@@ -277,22 +359,29 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
           if (g == _generation) _stage(s);
         },
         checkpoint: _checkpoint,
+        progress: (value) {
+          if (g == _generation) _advance(value);
+        },
         save: (data) async {
           if (g != _generation) throw StateError('这次阅读已结束');
           _checkpoint = data;
+          _advance(_analysisPercent(data));
           await _persist();
         },
       );
       if (g != _generation) return;
+      await _persist(completed: true, reading: value);
+      if (g != _generation) return;
       result = value;
       phase = 'completed';
+      percent = 100;
       _checkpoint = {};
-      await _persist();
+      notifyListeners();
       if (g == _generation) {
         try {
           await _clear(id);
         } catch (_) {
-          error = '阅读结果已保存，重新打开时会重试清理临时文件';
+          if (g == _generation) error = '阅读结果已保存，重新打开时会重试清理临时文件';
         }
       }
     } catch (e) {
@@ -332,7 +421,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _change(String next, {bool? network}) async {
     if (changing) return;
     changing = true;
-    ++_generation;
+    final g = ++_generation;
     _retry?.cancel();
     final reader = _reader;
     _reader = null;
@@ -350,18 +439,24 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     try {
       if (id.isNotEmpty) await _persist();
       await (stopping ?? reader?.close());
+      if (g != _generation) return;
       if (next != 'waiting') await _host.invokeMethod<void>('finishJob');
+      if (g != _generation) return;
       if (next == 'canceled' && id.isNotEmpty) {
         await _clear(id);
+        if (g != _generation) return;
         id = '';
         _checkpoint = {};
       }
     } catch (e) {
+      if (g != _generation) return;
       phase = 'failed';
       error = videoError(e);
     } finally {
-      changing = false;
-      notifyListeners();
+      if (g == _generation) {
+        changing = false;
+        notifyListeners();
+      }
     }
     if (phase == 'waiting') _schedule(immediate: true);
   }

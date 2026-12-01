@@ -703,6 +703,7 @@ class PreflightDiagnosticsService {
         'generationFinalRoute': await _generationFinalRoute(),
         'proactiveRequest': await _generationRequestState(setting: 'proactive_request_timing_v1'),
         'webPromptReadTiming': await _webPromptReadTiming(),
+        'backupRestoreAttempts': await android.backupRestoreRecent(),
         'backupRestoreTiming': {
           for (final entry in _safeJsonObject(await db.getSetting('backup_restore_timing_v1') ?? '').entries)
             if (const ['validationMs', 'prepareFilesMs', 'databaseMs', 'commitFilesMs', 'at'].contains(entry.key) && entry.value is num)
