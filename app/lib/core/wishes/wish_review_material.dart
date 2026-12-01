@@ -50,6 +50,8 @@ class WishReviewMaterial {
       final selected = {for (final e in [
         for (final kind in ['user_text','user_photo','lens_observation','game_result','shared_play','assistant_text'])
           ...ranked.where((r) => r.item.kind == kind).take(kind == 'assistant_text' ? 2 : 6).map((r)=>r.item),
+          if (wish.outstandingDelivery != null)
+            ...ranked.where((r) => r.item.proactive).take(3).map((r) => r.item),
           ...ranked.where((r) => pinned.contains(r.item.id)).map((r) => r.item),
       ]) e.id:e};
       final seeds = selected.keys.toSet();

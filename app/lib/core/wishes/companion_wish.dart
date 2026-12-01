@@ -352,6 +352,7 @@ class WishEvidence {
     this.proposalIds = const [],
     this.fullReplyRef,
     this.pairedUserId,
+    this.proactive = false,
     this.ownSpeechOnly = false,
     this.truncated = false,
     this.sharedStart,
@@ -362,7 +363,7 @@ class WishEvidence {
   });
   final List<String> proposalIds;
   final String? fullReplyRef, pairedUserId;
-  final bool ownSpeechOnly, truncated;
+  final bool ownSpeechOnly, truncated, proactive;
   final DateTime? sharedStart;
 
   bool matchesDeliveryQuote(Object? value) => value is String &&
@@ -451,6 +452,7 @@ class WishEvidence {
     'id': id,
     'kind': kind,
     if (ownSpeechOnly) 'own_speech_only': true,
+    if (proactive) 'proactive': true,
     if (pairedUserId != null) 'paired_user_id': pairedUserId,
     if (proposalIds.isNotEmpty && kind == 'assistant_text') 'preceding_user_ids': proposalIds,
     if (proposalIds.isNotEmpty && kind == 'user_text') 'preceding_assistant_ids': proposalIds,

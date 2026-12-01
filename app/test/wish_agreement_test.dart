@@ -38,19 +38,19 @@ void main() {
         WishEvidence(id:id,kind:kind,text:words,at:start.add(Duration(hours:h)),proposalIds:previous);
     final offer=line('p','user_text','改成我讲一段你来聊可以吗？',1),
         yes=line('a','assistant_text','好，我就听你讲再聊。',2,['p']),
-        share=line('s','user_text','小象过河时我想起老家。',3),
-        reply=line('r','assistant_text','原来那条河让你想家了。',4,['s']);
-    CompanionWish check(List<WishEvidence> items, {CompanionWish? target, String? closingQuote, Map? followup, Map? agreement, String? actualQuote}) => WishPolicy.apply(wishes:[target ?? w],evidence:items,
+        share=line('chat:s','user_text','小象过河时我想起老家。',3),
+        reply=line('r','assistant_text','原来那条河让你想家了。',4,['chat:s']);
+    CompanionWish check(List<WishEvidence> items, {CompanionWish? target, String? closingQuote, Map? followup, Map? continuation, Map? agreement, String? actualQuote}) => WishPolicy.apply(wishes:[target ?? w],evidence:items,
       catalogIds:{},canGenerate:false,now:start.add(const Duration(days:1)),payload:{'updates':[
         {'id':w.id,'state':'completed','observed':true,'confidence':.98,'same_target':false,
-         'evidence_id':'s','quote':actualQuote ?? share.text,'progress':'你讲了渡河的一幕，我们聊了它为什么让你想家。',
-         'agreement':agreement ?? {'proposal_id':'p','evidence_id':'a','quote':yes.text},'closing_reply_id':'r', if (followup != null) 'closing_followup': followup, if (closingQuote != null) 'closing_quote': closingQuote}]}).single;
+         'evidence_id':'chat:s','quote':actualQuote ?? share.text,'progress':'你讲了渡河的一幕，我们聊了它为什么让你想家。',
+         'agreement':agreement ?? {'proposal_id':'p','evidence_id':'a','quote':yes.text},'closing_reply_id':'r', if (followup != null) 'closing_followup': followup, if (continuation != null) 'closing_continuation': continuation, if (closingQuote != null) 'closing_quote': closingQuote}]}).single;
     expect(check([offer,yes,share]).active,isTrue);
     final done=check([offer,yes,share,reply]);
     expect(done.state,'completed'); expect(done.criterion,w.criterion);
-    expect(done.evidenceIds,containsAll(['p','a','s','r']));
+    expect(done.evidenceIds,containsAll(['p','a','chat:s','r']));
     final late = line('r','assistant_text','那条河在你心里连着老家。',8);
-    final pinned = w.recordNote(const WishNote(WishNote.companionReply,['s','r']), late.at);
+    final pinned = w.recordNote(const WishNote(WishNote.companionReply,['chat:s','r']), late.at);
     final sources = [share, offer, yes, late];
     expect(check(sources, closingQuote: late.text).active, isTrue);
     expect(check(sources, target: pinned, closingQuote: '以后再说').active, isTrue);
@@ -58,7 +58,7 @@ void main() {
     final cue = line('q','user_text','你怎么看那条河？',7);
     final answer = WishEvidence(id:'r', kind:'assistant_text', at:late.at, text:late.text,
         pairedUserId:cue.id, proposalIds:[cue.id], ownSpeechOnly:true);
-    final saved = w.recordNote(const WishNote('delivery',['s']), share.at);
+    final saved = w.recordNote(const WishNote('delivery',['chat:s']), share.at);
     final ordinary = [offer,yes,share,cue,answer];
     final ref = {'id':cue.id,'quote':cue.text};
     expect(check(ordinary,target:saved,followup:ref,closingQuote:answer.text).state,'completed');
@@ -66,6 +66,16 @@ void main() {
     expect(check(ordinary,target:saved,followup:{'id':'p','quote':offer.text},closingQuote:answer.text).active,isTrue);
     expect(check(ordinary,target:saved,followup:{'id':'q','quote':'无关的追问'},closingQuote:answer.text).active,isTrue);
     expect(check(ordinary,target:saved,followup:ref,closingQuote:'并未实际说过的答复').active,isTrue);
+    final link = '昨天欠你的下半段', observation = '小象回头等妈妈才过河。';
+    final resumed = WishEvidence(id:'r', kind:'assistant_text', at:late.at,
+        text:'$link。$observation', proactive:true);
+    final progress = saved.recordNote(const WishNote('progress',['a']),yes.at);
+    final bridge = {'id':'a','quote':yes.text,'link_quote':link};
+    final independent = [offer,yes,share,resumed];
+    expect(check(independent,target:progress,continuation:bridge,closingQuote:observation).state,'completed');
+    expect(check(independent,target:saved,continuation:bridge,closingQuote:observation).active,isTrue);
+    expect(check(independent,target:progress,continuation:bridge,closingQuote:link).active,isTrue);
+    expect(check(independent,target:progress,continuation:{...bridge,'quote':'无关的旧话'},closingQuote:observation).active,isTrue);
     final herOffer = line('p','assistant_text','我们改成聊聊小象过河，好吗？',1);
     final userYes = line('a','user_text','可以，就聊那条河。',2,['p']);
     final reversed = {'proposal_id':'p','proposal_quote':herOffer.text,'evidence_id':'a','quote':userYes.text};
@@ -73,22 +83,22 @@ void main() {
     final otherTurn = line('a','user_text',userYes.text,2,['other']);
     expect(check([herOffer,otherTurn,share,reply],agreement:reversed).active,isTrue);
 
-    final acceptsAndShares = line('s','user_text','可以，就聊那条河。小象过河时我想起老家。',3,['p']);
-    final acceptance = {...reversed,'evidence_id':'s','quote':acceptsAndShares.text,'acceptance_quote':'可以，就聊那条河。'};
+    final acceptsAndShares = line('chat:s','user_text','可以，就聊那条河。小象过河时我想起老家。',3,['p']);
+    final acceptance = {...reversed,'evidence_id':'chat:s','quote':acceptsAndShares.text,'acceptance_quote':'可以，就聊那条河。'};
     expect(check([herOffer,acceptsAndShares,reply],agreement:acceptance).state,'completed');
     expect(check([herOffer,acceptsAndShares,reply],agreement:acceptance,actualQuote:'可以，就聊那条河。').active,isTrue);
-    final combined = line('s','user_text','改聊这条河好吗？小象过河时我想起老家。',3);
-    final accepts = line('a','assistant_text',yes.text,4,['s']);
-    final joint = {'proposal_id':'s','proposal_quote':'改聊这条河好吗？','evidence_id':'a','quote':accepts.text};
+    final combined = line('chat:s','user_text','改聊这条河好吗？小象过河时我想起老家。',3);
+    final accepts = line('a','assistant_text',yes.text,4,['chat:s']);
+    final joint = {'proposal_id':'chat:s','proposal_quote':'改聊这条河好吗？','evidence_id':'a','quote':accepts.text};
     final together = [combined,accepts,cue,answer];
     expect(check(together,target:saved,agreement:joint,followup:ref,closingQuote:answer.text).state,'completed');
     expect(check(together,target:saved,agreement:{...joint,'proposal_quote':share.text},
         followup:ref,closingQuote:answer.text).active,isTrue);
-    final fullReply = line('r','assistant_text','好，就聊这条河。那条河在你心里连着老家。',4,['s']);
+    final fullReply = line('r','assistant_text','好，就聊这条河。那条河在你心里连着老家。',4,['chat:s']);
     final both = {...joint,'evidence_id':'r','quote':fullReply.text,'acceptance_quote':'好，就聊这条河。'};
     expect(check([combined,fullReply],agreement:both,closingQuote:'那条河在你心里连着老家。').state,'completed');
     expect(check([combined,fullReply],agreement:both,closingQuote:'好，就聊这条河。').active,isTrue);
-    final earlyShare = line('s','user_text',share.text,1);
+    final earlyShare = line('chat:s','user_text',share.text,1);
     final laterOffer = line('p','user_text',offer.text,3);
     final laterYes = line('a','assistant_text',yes.text,4,['p']);
     expect(check([earlyShare,laterOffer,laterYes,late], target:pinned, closingQuote:late.text).state,'completed');
