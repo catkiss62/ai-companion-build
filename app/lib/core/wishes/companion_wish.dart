@@ -23,6 +23,7 @@ class CompanionWish {
     this.evidenceQuote = '',
     this.expressedAt,
     this.contactAttemptAt,
+    this.replyAttemptAt,
     this.actionAttemptAt,
     this.lastEvidenceAt,
     this.lastIntentionAt,
@@ -52,6 +53,7 @@ class CompanionWish {
   final DateTime createdAt, updatedAt;
   final DateTime? expressedAt,
       contactAttemptAt,
+      replyAttemptAt,
       actionAttemptAt,
       lastEvidenceAt,
       lastIntentionAt,
@@ -120,6 +122,7 @@ class CompanionWish {
   bool mayContinue(DateTime now) => active && !legacy && !manualHold &&
       route == 'user' && completionKind == 'user_text' && expressedAt != null &&
       outstandingDelivery != null && (deadline == null || now.isBefore(deadline!)) &&
+      (replyAttemptAt == null || now.difference(replyAttemptAt!) >= const Duration(minutes: 30)) &&
       (contactAttemptAt == null || now.difference(contactAttemptAt!) >= const Duration(hours: 24));
 
   bool linksReply(Object? user, Object? reply) => notes.any((n) =>
@@ -148,6 +151,7 @@ class CompanionWish {
     DateTime? updatedAt,
     DateTime? expressedAt,
     DateTime? contactAttemptAt,
+    DateTime? replyAttemptAt,
     DateTime? actionAttemptAt,
     DateTime? lastEvidenceAt,
     DateTime? lastIntentionAt,
@@ -180,6 +184,7 @@ class CompanionWish {
     evidenceQuote: evidenceQuote ?? this.evidenceQuote,
     expressedAt: expressedAt ?? this.expressedAt,
     contactAttemptAt: contactAttemptAt ?? this.contactAttemptAt,
+    replyAttemptAt: replyAttemptAt ?? this.replyAttemptAt,
     actionAttemptAt: actionAttemptAt ?? this.actionAttemptAt,
     lastEvidenceAt: lastEvidenceAt ?? this.lastEvidenceAt,
     lastIntentionAt: lastIntentionAt ?? this.lastIntentionAt,
@@ -215,6 +220,7 @@ class CompanionWish {
     'evidence_quote': evidenceQuote,
     'expressed_at': expressedAt?.millisecondsSinceEpoch,
     'contact_attempt_at': contactAttemptAt?.millisecondsSinceEpoch,
+    if (replyAttemptAt != null) 'reply_attempt_at': replyAttemptAt!.millisecondsSinceEpoch,
     'action_attempt_at': actionAttemptAt?.millisecondsSinceEpoch,
     'last_evidence_at': lastEvidenceAt?.millisecondsSinceEpoch,
     'last_intention_at': lastIntentionAt?.millisecondsSinceEpoch,
@@ -253,6 +259,7 @@ class CompanionWish {
       evidenceQuote: text('evidence_quote'),
       expressedAt: date('expressed_at'),
       contactAttemptAt: date('contact_attempt_at'),
+      replyAttemptAt: date('reply_attempt_at'),
       actionAttemptAt: date('action_attempt_at'),
       lastEvidenceAt: date('last_evidence_at'),
       lastIntentionAt: date('last_intention_at'),

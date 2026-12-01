@@ -156,7 +156,7 @@ class WishStore {
       if (delivery == null ? !w.mayContact(now) :
           !w.mayContinue(now) || delivery != w.outstandingDelivery) return w;
       accepted = true;
-      return w.copyWith(contactAttemptAt: now);
+      return delivery == null ? w.copyWith(contactAttemptAt: now) : w.copyWith(replyAttemptAt: now);
     }, workFence: workFence);
     return saved && accepted;
   }
@@ -169,7 +169,7 @@ class WishStore {
     if (index < 0 || !items[index].active || items[index].manualHold ||
         items[index].outstandingDelivery != delivery) throw StateError('wish_reply_changed');
     items[index] = items[index].recordNote(
-        WishNote(WishNote.companionReply, [delivery, 'chat:$messageId']), at);
+        WishNote(WishNote.companionReply, [delivery, 'chat:$messageId']), at).copyWith(contactAttemptAt: at);
     for (final entry in projection(items).entries) {
       await txn.insert('settings', {'key': entry.key, 'value': entry.value},
           conflictAlgorithm: ConflictAlgorithm.replace);

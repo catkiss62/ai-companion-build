@@ -1657,7 +1657,7 @@ class ProactiveEngine {
             'conversation_context_reset_at',
             if (creativeShare != null) ...creativeShare.expected.keys,
             if (selectedWishId.isNotEmpty) ...[WishStore.stateKey, WishStore.enabledKey],
-            if (continuation != null) 'public_web_discovery_enabled',
+            if (continuation != null) ...['public_web_discovery_enabled', 'chat_turn_lease'],
             if (reflectionInvitation != null) ...[DeepReflectionStore.stateKey, DeepReflectionStore.enabledKey, DeepReflectionStore.resetKey],
           ]);
     if (wishDeliveryFence == null) {
@@ -1668,7 +1668,7 @@ class ProactiveEngine {
           .where((w) => w.id == selectedWishId).firstOrNull;
       if (actual == null || !actual.active || actual.manualHold ||
           actual.outstandingDelivery != continuation.delivery ||
-          jsonEncode(actual.toJson()) != jsonEncode(continuation.wish.copyWith(contactAttemptAt: evaluationStartedAt).toJson())) {
+          jsonEncode(actual.toJson()) != jsonEncode(continuation.wish.copyWith(replyAttemptAt: evaluationStartedAt).toJson())) {
         return const ProactiveDecision(sent: false, reason: '愿望已变化');
       }
     }
@@ -1778,6 +1778,10 @@ class ProactiveEngine {
       final plan = await assessWish(WishContinuation.planInstruction, wishMaterial);
       final action = plan['action'];
       final contribution = plan['contribution'];
+      if (action == 'wait') {
+        await continuation.defer(db, wishDeliveryFence, evaluationStartedAt);
+        return const ProactiveDecision(sent: false, reason: '这次愿望接续选择了等待');
+      }
       if (action == 'read') {
         final title = plan['title'];
         if (title is! String || !WishContinuation.titles(wishMaterial).contains(title) ||
@@ -2219,6 +2223,9 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
 
     if (isWait(candidate) && !(stickerChoice.stickerOnly &&
         stickerCandidates.any((c)=>c.id==stickerChoice.id))) {
+      if (continuation != null && candidate.content == 'WAIT') {
+        await continuation.defer(db, wishDeliveryFence, evaluationStartedAt);
+      }
       if(qqShare!=null) {
         await (await db.database).transaction((txn)=>qqShare.settleUnsentApp(txn,declined:true,now:DateTime.now()));
       }
@@ -2397,6 +2404,9 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       candidate = retried.copyWith(content: emotionEnvelope.visibleText);
       groundingRepairApplied = true;
       if (isWait(candidate)) {
+        if (continuation != null && candidate.content == 'WAIT') {
+          await continuation.defer(db, wishDeliveryFence, evaluationStartedAt);
+        }
         if (webShareCandidateId != null) {
           await publicWebSharing.markDeclined(promptBuild.expectedPublicWebShare!,
             workFence: wishDeliveryFence);

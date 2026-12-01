@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/database/brain_work_fence.dart';
 import 'package:ai_companion_localfirst/core/database/conversation_source_store.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
 import 'package:ai_companion_localfirst/core/wishes/companion_wish.dart';
 import 'package:ai_companion_localfirst/core/wishes/wish_engine.dart';
+import 'package:ai_companion_localfirst/core/wishes/wish_continuation.dart';
 import 'package:ai_companion_localfirst/core/wishes/wish_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -388,6 +390,37 @@ void main() {
         );
       },
     );
+    test('interrupted wish claims retry after 30 minutes and only a current WAIT defers a day', () async {
+      final store = WishStore(db);
+      final wishItem = wish(route: 'user', kind: 'user_text').copyWith(
+        expressedAt: at, notes: const [WishNote('delivery', ['chat:contribution'])],
+      );
+      await store.initialize();
+      expect(await store.save([wishItem], expected: (await db.getSetting(WishStore.stateKey))!,
+          fence: (await db.captureBrainWorkFence())!), isTrue);
+      final start = at.add(const Duration(hours: 1));
+      final retry = start.add(const Duration(minutes: 30));
+      const source = 'chat:contribution';
+      final continuation = WishContinuation(wishItem, source, []);
+      Future<bool> claim(DateTime time) => store.claimContact(wishItem.id, time, delivery: source);
+      Future<BrainWorkFence> capture() async => (await db.captureBrainWorkFence(
+        settingKeys: [WishStore.stateKey, WishStore.enabledKey, 'chat_turn_lease'],
+      ))!;
+      expect(await claim(start), isTrue);
+      final first = await capture();
+      expect(await claim(retry.subtract(const Duration(milliseconds: 1))), isFalse);
+      await db.insertMessage(ChatMessage(id: 'interrupt', role: 'user', content: '我还有个想法',
+          createdAt: start.add(const Duration(minutes: 1))));
+      expect(await continuation.defer(db, first, start), isFalse);
+      expect((await store.load()).single.contactAttemptAt, isNull);
+      expect(await claim(retry), isTrue);
+      expect(await continuation.defer(db, first, start), isFalse);
+      final second = await capture();
+      expect(await continuation.defer(db, second, retry), isTrue);
+      expect(await claim(retry.add(const Duration(hours: 23))), isFalse);
+      expect(await claim(retry.add(const Duration(days: 1))), isTrue);
+    });
+
     test('proactive wish message and bookmark roll back together and commit only once', () async {
       final item = wish(route:'user',kind:'user_text').copyWith(expressedAt:at,
           notes:const [WishNote('delivery',['chat:contribution'])]);
@@ -407,7 +440,9 @@ void main() {
       await expectLater(send(fail:true),throwsStateError);
       expect(await db.messageById('later'),isNull);
       expect((await store.load()).single.outstandingDelivery,'chat:contribution');
+      expect((await store.load()).single.contactAttemptAt, isNull);
       expect(await send(), isNull);
+      expect((await store.load()).single.contactAttemptAt, at);
       expect(await db.messageById('later'), isNotNull);
       expect((await store.load()).single.linksReply('chat:contribution','chat:later'),isTrue);
       expect(await send(),'work_fence');
