@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:http/http.dart' as http;
 
 class VideoInput {
@@ -70,6 +71,34 @@ class VideoSubtitle {
   const VideoSubtitle(this.start, this.end, this.text);
   final double start, end;
   final String text;
+
+  static Map<int, List<VideoSubtitle>> byMinute(
+    List<VideoSubtitle> items,
+    int durationMs,
+  ) {
+    final windows = <int, List<VideoSubtitle>>{};
+    for (final item in items) {
+      if (!item.start.isFinite ||
+          !item.end.isFinite ||
+          item.text.trim().isEmpty) {
+        continue;
+      }
+      final from = math.max(0, (item.start * 1000).floor());
+      final until = math.min(durationMs, (item.end * 1000).ceil());
+      if (until <= from) continue;
+      for (
+        var minute = from ~/ 60000;
+        minute <= (until - 1) ~/ 60000;
+        minute++
+      ) {
+        (windows[minute] ??= []).add(item);
+      }
+    }
+    for (final entries in windows.values) {
+      entries.sort((a, b) => a.start.compareTo(b.start));
+    }
+    return windows;
+  }
 }
 
 class BiliSource {

@@ -225,7 +225,10 @@ class VideoReader {
     final warnings = <String>{};
     var canDecodeAudio = tracks.muxed;
     var downloadBytes = transfer['bytes'] as int;
-    if (subs.isEmpty && tracks.audio.isNotEmpty) {
+    // One subtitle at the beginning of a long video does not cover every minute.
+    final captionWindows = VideoSubtitle.byMinute(subs, duration);
+    final needsAudio = captionWindows.length < (duration + 59999) ~/ 60000;
+    if (needsAudio && tracks.audio.isNotEmpty) {
       status('正在下载当前分 P 的音轨');
       try {
         final info = await native('download', {
@@ -239,7 +242,7 @@ class VideoReader {
         warnings.add(videoError(e));
       }
     }
-    if (subs.isEmpty && !canDecodeAudio) warnings.add('未取得字幕或独立音轨，仅有画面证据');
+    if (needsAudio && !canDecodeAudio) warnings.add('部分时段未取得字幕或音轨，仅有画面证据');
     final segments = <String>[];
     final stamp = RegExp(
       r'(?:^|[^0-9])([0-9]{1,3})[:：]([0-5][0-9])(?:$|[^0-9])',
@@ -269,12 +272,11 @@ class VideoReader {
       });
       final times = (sheet['times'] as List).cast<int>();
       frames += times.length;
-      String words = subs
-          .where((s) => s.start < end / 1000 && s.end > start / 1000)
+      String words = (captionWindows[start ~/ 60000] ?? const <VideoSubtitle>[])
           .map((s) => '[${videoTime((s.start * 1000).round())}] ${s.text}')
           .join('\n');
-      var sound = subs.isEmpty ? '无可用对白资料' : '来源：本 P 字幕';
-      if (subs.isEmpty && canDecodeAudio) {
+      var sound = words.isEmpty ? '本时段无可用对白资料' : '来源：本 P 字幕';
+      if (words.isEmpty && canDecodeAudio) {
         try {
           final audio = await native('audio', {'start': start, 'end': end});
           if (audio['state'] == 'wav') {
@@ -331,10 +333,10 @@ class VideoReader {
           '${notes.join('\n')}\n资料限制：${warnings.take(4).join('；')}',
     );
     final metrics =
-        '${uniform ? "均匀对照" : "镜头选帧"} · $frames 帧 · ${segments.length} 个时段 · $modelCalls 次模型调用'
+        '${uniform ? "均匀对照" : "镜头选帧"} · $frames 帧 · ${segments.length} 个时段 · $modelCalls 次文本/识图调用'
         '\n输入 token ${usageReports == modelCalls ? "$inputTokens" : "部分用量未返回（已知 $inputTokens）"}'
         ' · 媒体 ${(downloadBytes / 1048576).toStringAsFixed(1)} MiB · 用时 ${clock.elapsed.inSeconds} 秒'
-        '\n${subs.isNotEmpty ? "字幕 ${subs.length} 条" : "转写 $windowsWithAudio 段 / ${asrMs ~/ 1000} 秒"}'
+        '\n字幕 ${subs.length} 条 · 转写 $windowsWithAudio 段 / ${asrMs ~/ 1000} 秒'
         ' · 视频轨续传：${transfer["resumed"] == true ? "已核对字节偏移" : "未验证"}';
     return VideoReading(
       reply,

@@ -11,6 +11,22 @@ void main() {
     200,
   );
 
+  test(
+    'subtitle segments retain overlaps and expose missing minutes for ASR',
+    () {
+      const items = [
+        VideoSubtitle(66, 67, '下'),
+        VideoSubtitle(59, 61, '跨分钟'),
+        VideoSubtitle(180, 181, '超出片长'),
+        VideoSubtitle(119, 120, '末句'),
+      ];
+      final windows = VideoSubtitle.byMinute(items, 180000);
+      expect(windows[0]!.single.text, '跨分钟');
+      expect(windows[1]!.map((s) => s.text), ['跨分钟', '下', '末句']);
+      expect(windows.containsKey(2), isFalse);
+      expect(windows.containsKey(3), isFalse);
+    },
+  );
   test('BV defaults to P1, an explicit part survives normal share text', () {
     expect(VideoInput.parse(bv).page, 1);
     final link = VideoInput.parse(
