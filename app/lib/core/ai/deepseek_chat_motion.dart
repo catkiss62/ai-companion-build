@@ -180,8 +180,10 @@ class DeepseekChatMotion {
       if (!_current(token, owner)) return;
       if (raw is! String) { _timer?.cancel(); _timer = null; return; }
       _parameters = (jsonDecode(raw) as Map).cast<String, dynamic>();
+      final strongExpression = await _command('getStrongExpression', null) != false;
+      if (!_current(token, owner)) return;
       final plan = await planner.plan(user: user, reply: reply, emotion: emotion,
-        parameters: _parameters, spokenText: spoken, cancellationToken: token);
+        parameters: _parameters, spokenText: spoken, strongExpression: strongExpression, cancellationToken: token);
       if (!_current(token, owner)) return;
       _planReady = true;
       if (plan == null) { _timer?.cancel(); _timer = null; return; }

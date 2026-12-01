@@ -17,6 +17,31 @@ void main() {
     expect(p['effect'],'');
     expect(DeepseekMotionPlanner.preset({'effect_sweat':'invalid','face':'嫌弃眼'},'')['effects'],isEmpty);
   });
+  test('default and light choose the same presets with distinct opening and speech instructions', () async {
+    final requests = <Map>[];
+    final planner = DeepseekMotionPlanner(gateway: JevDecisionGateway(
+      enabledReader: () async => true, keyReader: () async => 'test',
+      clientFactory: () => MockClient((request) async {
+        requests.add(jsonDecode(request.body)['questions'] as Map);
+        return http.Response('{}', 200);
+      }),
+    ));
+    await planner.plan(user: '', reply: '才没有。', emotion: 'shy',
+      parameters: parameters, spokenText: '才没有。');
+    await planner.plan(user: '', reply: '才没有。', emotion: 'shy',
+      parameters: parameters, spokenText: '才没有。', strongExpression: false);
+    final strong = requests.first, light = requests.last;
+    expect(strong.keys.toSet(), light.keys.toSet());
+    for (final prefix in ['', 'speech0_']) {
+      expect(strong['${prefix}face_use']['instructions'], contains('含蓄心动'));
+      expect(light['${prefix}face_use']['instructions'], contains('呆住装傻用圈圈眼'));
+      expect(strong['${prefix}effect_blush']['instructions'], contains('被夸'));
+      expect(light['${prefix}effect_blush']['instructions'], isNot(contains('被夸')));
+      expect(strong['${prefix}effect_shade'], light['${prefix}effect_shade']);
+      expect(strong['${prefix}wink_use'], light['${prefix}wink_use']);
+    }
+    expect((strong['speech0_face']['criteria'] as Map).containsKey('嫌弃眼'), isFalse);
+  });
   test('new effect decisions round trip to speech and one lean does not consume nod',() async {
     var calls=0;
     final gateway=JevDecisionGateway(enabledReader:()async=>true,keyReader:()async=>'synthetic',

@@ -128,6 +128,23 @@ class _DeepseekCalibrationControlsState extends State<DeepseekCalibrationControl
         final ok=await CaicaiLive2DService.command('setDeepseekJev',value);
         if(ok!=true) throw StateError('无法保存DeepSeek动作设置');
       })),
+    ListTile(
+      title: const Text('表情反应力度'),
+      subtitle: const Text('轻沿用原有判断，重让含蓄的心动、脸热等反应也容易表现出来。'),
+      trailing: SegmentedButton<bool>(
+        segments: const [
+          ButtonSegment(value: false, label: Text('轻')),
+          ButtonSegment(value: true, label: Text('重')),
+        ],
+        showSelectedIcon: false,
+        selected: {(widget.status['deepseek_motion'] as Map?)?['strongExpression'] != false},
+        onSelectionChanged: widget.busy ? null : (value) => widget.run(() async {
+          if (await CaicaiLive2DService.command('setStrongExpression', value.single) != true) {
+            throw StateError('无法保存表情反应力度');
+          }
+        }),
+      ),
+    ),
     ExpansionTile(title:const Text('表情与手势预览'),children:[
       const Text('角色左右眼与屏幕相反。不同眼型互斥，眨眼、眉嘴和附加效果可组合；语音接管嘴巴张合。'),
       Wrap(spacing:8,children:[

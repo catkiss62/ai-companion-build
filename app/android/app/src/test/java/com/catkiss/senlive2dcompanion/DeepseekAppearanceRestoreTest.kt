@@ -16,7 +16,7 @@ class DeepseekAppearanceRestoreTest {
     private lateinit var context: Context
     @Before fun setup() {
         context = RuntimeEnvironment.getApplication()
-        for (name in listOf("deepseek_appearance","deepseek_stage","caicai_stage","caicai_appearance",Live2DProfiles.REGISTRY))
+        for (name in listOf("deepseek_appearance","deepseek_stage","deepseek_motion","caicai_stage","caicai_appearance",Live2DProfiles.REGISTRY))
             context.getSharedPreferences(name,0).edit().clear().commit()
         Live2DProfiles.restored(context)
     }
@@ -60,6 +60,29 @@ class DeepseekAppearanceRestoreTest {
         val head=context.getSharedPreferences("caicai_stage",0)
         for ((key,value) in mapOf("headLeft" to .21f,"headTop" to .1f,"headRight" to .75f,"headBottom" to .4f))
             assertEquals(value,head.getFloat(key,0f),0f)
+    }
+
+    @Test fun expressionStrengthRoundTripsAcrossAvatarAndFullBackup() {
+        val portable = PortableCompanionState(context, CaicaiModelRepository(context), releaseModel={}, refreshPreferences={})
+        val prefs = context.getSharedPreferences("deepseek_motion", 0)
+        val profile = Live2DProfiles.DEEPSEEK
+        val oldState = portable.captureAvatar(profile)
+        prefs.edit().putBoolean("strongExpression", false).commit()
+        val light = portable.captureAvatar(profile)
+        val archive = portable.begin()
+        portable.finish(archive["token"] as String, true)
+        prefs.edit().putBoolean("strongExpression", true).commit()
+        val heavy = portable.captureAvatar(profile)
+        portable.applyAvatar(profile, light)
+        assertFalse(prefs.getBoolean("strongExpression", true))
+        portable.applyAvatar(profile, heavy)
+        assertTrue(prefs.getBoolean("strongExpression", false))
+        val token = portable.begin()["token"] as String
+        portable.apply(token, archive["preferences"] as Map<*, *>, restoreModels=false)
+        portable.finish(token, true)
+        assertFalse(prefs.getBoolean("strongExpression", true))
+        portable.applyAvatar(profile, oldState)
+        assertTrue(prefs.getBoolean("strongExpression", true))
     }
 
     @Test fun mouthDefaultsToCatAndLegacyZeroArchivesDoNotReplaceASavedArc() {

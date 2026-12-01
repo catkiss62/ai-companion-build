@@ -13,7 +13,7 @@ class _Planner extends DeepseekMotionPlanner {
   Completer<Map<String, Object?>?>? pending;
   @override
   Future<Map<String, Object?>?> plan({required String user, required String reply,
-    required String emotion, required Map<String, dynamic> parameters, String spokenText = '',
+    required String emotion, required Map<String, dynamic> parameters, String spokenText = '', bool strongExpression = true,
     GenerationCancellationToken? cancellationToken}) async {
     calls++; spoken = spokenText;
     return pending != null ? pending!.future : result;

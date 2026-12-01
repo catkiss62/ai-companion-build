@@ -83,12 +83,25 @@ class DeepseekMotionPlanner {
       : '${text.substring(0, limit ~/ 2)}〔中段略〕${text.substring(text.length - limit ~/ 2)}';
 
   static void _presets(Map<String, JevChoiceQuestion> q, String prefix, String context,
-      {bool optional = false}) {
+      {required bool strongExpression, bool optional = false}) {
     final speech = prefix.startsWith('speech');
-    final faces = {for(final e in eyes.entries) if(!speech || e.key != '嫌弃眼') e.key:e.value};
+    const expressiveEyes = {
+      '圈圈眼': '一时愣住、被问住或故意装傻时可用；日常惊讶也可能只是扬眉',
+      '爱心眼': '被撩得有些心动、对对方有一瞬着迷即可；日常友好本身不足以使用',
+      '><眼': '忍笑、被戳中后的小窘迫、带笑撒娇抗议也可短暂挤眼',
+    };
+    const expressiveEffects = {
+      '脸红': '害羞、难为情或被夸得有点不好意思就可脸红；可以从语气判断',
+      '加载': '一时没转过弯、被反问得卡了一拍，或刻意演出思考时可用',
+      '流冷汗': '露馅时的一丝心虚、被问住的小尴尬或紧张也可用',
+    };
+    final faces = {for (final e in eyes.entries) if (!speech || e.key != '嫌弃眼')
+      e.key: strongExpression ? (expressiveEyes[e.key] ?? e.value) : e.value};
+    final eyeCue = strongExpression
+        ? '含蓄心动、一时愣住、忍笑或撒娇时的小窘迫也可选相符眼型。结合上下文和语气，轻微反应即可，不要求台词写出动作。'
+        : '呆住装傻用圈圈眼，绷不住的开心、窘迫或撒娇抗议可用><眼，心动着迷可用爱心眼；';
     q['${prefix}face_use'] = JevChoiceQuestion(
-      '$context 是否适合特殊眼型？呆住装傻用圈圈眼，绷不住的开心、窘迫或撒娇抗议可用><眼，'
-      '心动着迷可用爱心眼；嫌弃眼只用于明确不屑、受不了或有意摆屑表情，普通打趣、吐槽、嘴硬关心不用。'
+      '$context 是否适合特殊眼型？${eyeCue}嫌弃眼只用于明确不屑、受不了或有意摆屑表情，普通打趣、吐槽、嘴硬关心不用。'
       '${speech ? '嫌弃眼嘴部固定，朗读期间不使用该按键，厌恶情绪仍可使用。' : ''}'
       '符合语义即可使用，其他层已经使用不构成否决；中性或无相符反应选no。',
       const {'yes':'使用相符眼型','no':'保持原眼型'}, optional:optional);
@@ -99,8 +112,9 @@ class DeepseekMotionPlanner {
       const {'yes':'自然地wink示意','no':'没有这个表达意图'},optional:optional);
     q['${prefix}wink'] = JevChoiceQuestion('$context 假设wink，选择动作；吐舌wink与兔牙冲突，由本地保留wink并去掉兔牙。',winks,optional:optional);
     for(final e in effects.entries) {
+      final meaning = strongExpression ? (expressiveEffects[e.key] ?? e.value) : e.value;
       q['${prefix}effect_${effectIds[e.key]}'] = JevChoiceQuestion(
-        '$context 是否需要${e.key}？${e.value}。'
+        '$context 是否需要${e.key}？$meaning。'
         '这是可叠加效果，独立判断，可与其他效果、特殊眼型、眉嘴、wink和动作共存；无相符语气则不用。',
         const {'yes':'使用','no':'不用'},optional:optional);
     }
@@ -115,7 +129,7 @@ class DeepseekMotionPlanner {
 
   Future<Map<String, Object?>?> plan({required String user, required String reply,
       required String emotion, required Map<String, dynamic> parameters,
-      String spokenText = '', GenerationCancellationToken? cancellationToken}) async {
+      String spokenText = '', bool strongExpression = true, GenerationCancellationToken? cancellationToken}) async {
     if (parameters.isEmpty) return null;
     final q = <String, JevChoiceQuestion>{};
     for (var i = 0; i < 4; i++) {
@@ -137,7 +151,7 @@ class DeepseekMotionPlanner {
     q['tempo'] = const JevChoiceQuestion('选择连贯四拍节奏。', {'舒展': '每拍1.1秒', '自然': '每拍0.95秒', '明快': '每拍0.82秒'});
     q['emotion'] = JevChoiceQuestion('选择本轮有限时间内的基础情绪，平直时选normal；眼型或附加效果不替代情绪，仍用眉眼嘴表达。',
       {'normal': '自然', ...EmotionCatalog.labelsByKey});
-    _presets(q, '', '本轮回复');
+    _presets(q, '', '本轮回复', strongExpression: strongExpression);
     final spans = SpeechPerformancePlan.candidates(spokenText);
     if (parameters.containsKey('LeanInput')) {
       q['lean_use'] = const JevChoiceQuestion(
@@ -157,7 +171,7 @@ class DeepseekMotionPlanner {
         {'keep': '延续', 'normal': '自然', ...EmotionCatalog.labelsByKey}, optional: true);
       q['speech${i}_delivery'] = JevChoiceQuestion('参照speech_stage第${i + 1}段选择语气动作，发生在真实音频阶段。',
         {for (final e in deliveries.entries) if (e.key != 'lean') e.key: e.value}, optional: true);
-      _presets(q, 'speech${i}_', 'speech_stage第${i + 1}段', optional: true);
+      _presets(q, 'speech${i}_', 'speech_stage第${i + 1}段', strongExpression: strongExpression, optional: true);
     }
     final answers = await gateway.chooseMany(state: {
       'avatar': 'deepseek-avatar', 'catalog': catalog,

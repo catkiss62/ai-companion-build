@@ -182,7 +182,9 @@ final class DeepseekAvatarModel extends CubismUserModel {
     private void set(String id,float value) { Integer i=indices.get(id); if(i!=null && Float.isFinite(value)) model.setParameterValue(i,Math.max(model.getParameterMinimumValue(i),Math.min(model.getParameterMaximumValue(i),value))); }
     private void applyBase() {
         appearance.forEach(this::set);
-        set("Clothes3",0); set("Clothes5",0); set("Clothes2",form);
+        set("Clothes3",0);
+        set("Clothes5",1); // Tail appearance belongs to the base outfit in both forms.
+        set("Clothes2",form);
     }
     static float mouthStyle(float value) {return Float.isFinite(value) && value>0?1:-1;}
     float mouthStyle() {return appearance.get("MouthPressLipOpen");}

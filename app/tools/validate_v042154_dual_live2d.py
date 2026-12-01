@@ -17,7 +17,8 @@ assert 'CaicaiIdleMotion' not in model and 'ParamAngleX3' not in model
 assert model.count('physics.evaluate(model,delta)') == 1
 assert 'mouthOwner.active' in model and 'MOUTH.contains' in model
 assert 'model.getParameterMinimumValue' in model and 'model.getParameterDefaultValue' in model
-assert 'set("Clothes3",0); set("Clothes5",0)' in model
+base = model.split('private void applyBase()', 1)[1].split('}', 1)[0]
+assert 'set("Clothes3",0)' in base and 'set("Clothes5",1)' in base
 texture = read('android/app/src/main/java/com/catkiss/senlive2dcompanion/NativeTextureManager.java')
 assert 'inSampleSize' not in texture and 'ARGB_8888' in texture
 assert '16_666_667L' in read('android/app/src/main/java/com/catkiss/senlive2dcompanion/CaicaiCompanionView.java')
