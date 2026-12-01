@@ -93,9 +93,13 @@ class VideoReader {
   );
   bool closed = false;
   int modelCalls = 0, inputTokens = 0, usageReports = 0, asrMs = 0;
-  static Future<VideoReader> begin() async => VideoReader._(
-    (await WifiVideoClient.channel.invokeMethod<String>('begin'))!,
-  );
+  static Future<VideoReader> begin({String? job, bool mobile = false}) async =>
+      VideoReader._(
+        (await WifiVideoClient.channel.invokeMethod<String>('begin', {
+          'job': job,
+          'mobile': mobile,
+        }))!,
+      );
   Future<void> close() async {
     if (closed) return;
     closed = true;
@@ -196,8 +200,10 @@ class VideoReader {
     VideoPart part,
     String note,
     bool uniform,
-    void Function(String) status,
-  ) async {
+    void Function(String) status, {
+    Map<String, dynamic> checkpoint = const {},
+    Future<void> Function(Map<String, dynamic>)? save,
+  }) async {
     final clock = Stopwatch()..start();
     status('正在取得 P${part.number} 的媒体和字幕');
     final tracks = await source.tracks(video.bvid, part);
@@ -238,12 +244,21 @@ class VideoReader {
         downloadBytes += info['bytes'] as int;
         canDecodeAudio = true;
       } catch (e) {
-        if (closed) rethrow;
+        if (closed ||
+            e is PlatformException &&
+                {'network', 'source_changed'}.contains(e.code))
+          rethrow;
         warnings.add(videoError(e));
       }
     }
     if (needsAudio && !canDecodeAudio) warnings.add('部分时段未取得字幕或音轨，仅有画面证据');
-    final segments = <String>[];
+    final segments = List<String>.from(checkpoint['segments'] ?? const []);
+    if (segments.isNotEmpty && checkpoint['duration'] != duration) {
+      throw PlatformException(
+        code: 'source_changed',
+        message: '分 P 时长已变化，请重新下载',
+      );
+    }
     final stamp = RegExp(
       r'(?:^|[^0-9])([0-9]{1,3})[:：]([0-5][0-9])(?:$|[^0-9])',
     ).firstMatch(note);
@@ -257,9 +272,33 @@ class VideoReader {
       duration ~/ 2,
       duration * 5 ~/ 6,
     }.toList();
-    var frames = 0;
-    var windowsWithAudio = 0;
-    for (int start = 0; start < duration; start += 60000) {
+    var frames = checkpoint['frames'] as int? ?? 0;
+    var windowsWithAudio = checkpoint['audio'] as int? ?? 0;
+    modelCalls = checkpoint['calls'] as int? ?? 0;
+    inputTokens = checkpoint['tokens'] as int? ?? 0;
+    usageReports = checkpoint['reports'] as int? ?? 0;
+    asrMs = checkpoint['asrMs'] as int? ?? 0;
+    warnings.addAll(List<String>.from(checkpoint['warnings'] ?? const []));
+    Future<void> commitWindow() async {
+      if (closed) throw StateError('这次阅读已结束');
+      await save?.call({
+        'segments': List.of(segments),
+        'duration': duration,
+        'frames': frames,
+        'audio': windowsWithAudio,
+        'calls': modelCalls,
+        'tokens': inputTokens,
+        'reports': usageReports,
+        'asrMs': asrMs,
+        'warnings': warnings.toList(),
+      });
+    }
+
+    for (
+      int start = segments.length * 60000;
+      start < duration;
+      start += 60000
+    ) {
       final end = math.min(start + 60000, duration);
       final label = '${videoTime(start)}–${videoTime(end)}';
       status('正在分析 $label / ${videoTime(duration)}');
@@ -287,7 +326,7 @@ class VideoReader {
             sound = audio['state'] == 'silence' ? '此段为静音' : '此轨无音频';
           }
         } catch (e) {
-          if (closed) rethrow;
+          if (closed || e is PlatformException && e.code == 'network') rethrow;
           sound = videoError(e);
           warnings.add('$label $sound');
         }
@@ -298,6 +337,7 @@ class VideoReader {
       final image = sheet['image'] as Uint8List?;
       if (image == null && words.trim().isEmpty) {
         segments.add('$label 本段对照采样没有画面或可用对白');
+        await commitWindow();
         continue;
       }
       final observations = await summary(
@@ -310,6 +350,7 @@ class VideoReader {
         sheet['detail'] as Uint8List?,
       );
       segments.add('$label $observations');
+      await commitWindow();
     }
     if (frames == 0) throw StateError('没有取得任何有效画面');
     status('正在整理阅读结果');

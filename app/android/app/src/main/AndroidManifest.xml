@@ -14,6 +14,7 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
@@ -35,6 +36,7 @@
         android:usesCleartextTraffic="false">
 
         <meta-data android:name="com.google.ar.core" android:value="optional" />
+        <service android:name=".SharedVideoService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name="com.orb.slam2s.ipc.SlamService" android:exported="false" android:process=":slam_process" />
         <activity android:name="dev.littlewhale.ar.TableActivity" android:exported="false" android:screenOrientation="portrait" android:theme="@android:style/Theme.Material.NoActionBar" />
         <activity android:name="dev.littlewhale.ar.CoreLabActivity" android:exported="false" android:screenOrientation="portrait" android:theme="@android:style/Theme.Material.NoActionBar" />

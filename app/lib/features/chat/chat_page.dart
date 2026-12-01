@@ -86,7 +86,7 @@ class ChatPage extends StatefulWidget {
 }
 
 class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAware {
-  final _sharedVideoTask = SharedVideoTask();
+  final _sharedVideoTask = SharedVideoTask.instance;
   final ChatController controller = ChatController();
   final TextEditingController input = TextEditingController();
   final FocusNode inputFocus = FocusNode();
@@ -230,9 +230,13 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   String _lastPresentedAssistantId = '';
   bool _showCedarActivityWindow = false;
 
+  void _videoCardChanged() { if (mounted) setState(() {}); }
+
   @override
   void initState() {
     super.initState();
+    _sharedVideoTask.cardTime.addListener(_videoCardChanged);
+    unawaited(_sharedVideoTask.initialize());
     // A newly constructed chat surface has no open Cedar activity window.
     // Clear a fast/spectate flag left behind by process death before the user
     // explicitly opens the window again.
@@ -833,7 +837,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
 
   @override
   void dispose() {
-    _sharedVideoTask.dispose();
+    _sharedVideoTask.cardTime.removeListener(_videoCardChanged);
     _work.dispose();
     _workFocus.dispose();
     _workInput.dispose();
@@ -1367,14 +1371,31 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
           presentingText: _typewriterEnabled &&
               latestAssistantId != null && _animatedMessageId == latestAssistantId,
         );
+    final videoAt = _sharedVideoTask.cardTime.value;
+    var videoIndex = videoAt == null ? -1 : timeline.indexWhere((e) => e.createdAt.millisecondsSinceEpoch > videoAt);
+    if (videoAt != null && videoIndex < 0) videoIndex = timeline.length;
+    const videoKey = ValueKey('current-shared-video');
     final timelineList = controller.loading
         ? const Center(child: CircularProgressIndicator())
         : ListView.builder(
             controller: scroll,
-            findChildIndexCallback: (key) => indices[key],
+            findChildIndexCallback: (key) {
+              if (key == videoKey && videoIndex >= 0) return videoIndex;
+              final index = indices[key];
+              return index != null && videoIndex >= 0 && index >= videoIndex ? index + 1 : index;
+            },
             padding: const EdgeInsets.fromLTRB(10, 10, 10, 16),
-            itemCount: tailIndex + 1,
-            itemBuilder: (context, index) {
+            itemCount: tailIndex + 1 + (videoIndex >= 0 ? 1 : 0),
+            itemBuilder: (context, position) {
+              if (position == videoIndex) {
+                return Card(key:videoKey,child:ListTile(leading:const Icon(Icons.video_library_outlined),
+                  title:Text(_sharedVideoTask.listing?.title ?? '',maxLines:1,overflow:TextOverflow.ellipsis),
+                  subtitle:Text('P${_sharedVideoTask.part?.number} · ${_sharedVideoTask.part?.title}'
+                    '${_sharedVideoTask.sharedNote.isEmpty ? "" : "\n${_sharedVideoTask.sharedNote}"}',
+                    maxLines:3,overflow:TextOverflow.ellipsis),
+                  onTap:() => showSharedVideo(context,_sharedVideoTask)));
+              }
+              final index = videoIndex >= 0 && position > videoIndex ? position - 1 : position;
               if (index < timeline.length) {
                 final item = timeline[index];
                 final previous = index == 0 ? null : timeline[index - 1];
@@ -2674,13 +2695,13 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                           ),
                         ),
                         const SizedBox(width: 9),
-                        const Text(
-                          'Little Whale',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
+                        Flexible(child:ListenableBuilder(listenable:_sharedVideoTask,builder:(context,_) =>
+                          Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+                            const Text('Little Whale',maxLines:1,overflow:TextOverflow.ellipsis,
+                              style:TextStyle(color:Colors.white,fontWeight:FontWeight.w700)),
+                            if (_sharedVideoTask.pending) Text(_sharedVideoTask.shortStatus,maxLines:1,
+                              overflow:TextOverflow.ellipsis,style:Theme.of(context).textTheme.labelSmall),
+                          ]))),
                         if (_showEmotionLabel &&
                             _currentEmotionLabel.isNotEmpty) ...[
                           const SizedBox(width: 8),

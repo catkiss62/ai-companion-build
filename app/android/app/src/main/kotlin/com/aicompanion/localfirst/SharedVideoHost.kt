@@ -16,13 +16,32 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
-/** All connections, including model uploads, use the active Wi-Fi network selected
+/** All connections, including model uploads, use the permitted network selected
  * for this session. Losing the network never migrates the socket to mobile data. */
-class SharedVideoHost(context: Context, messenger: BinaryMessenger) {
+class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) {
     private val network = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    private val root = File(context.cacheDir, "shared_video_preview")
+    private val root = File(context.noBackupFilesDir, "shared_video_tasks")
+    @Volatile private var dir: File? = null
+    @Volatile private var cellular = false
+    @Volatile private var service = false
+    private val serviceIntent = android.content.Intent(context,SharedVideoService::class.java)
+    private fun allowed(net: Network?, mobile: Boolean): Boolean {
+        val cap = net?.let(network::getNetworkCapabilities) ?: return false
+        return cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            mobile && cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+    }
+    private fun stopService() {
+        if (service) context.stopService(serviceIntent)
+        service = false
+    }
+    private fun jobDir(id: String): File {
+        require(UUID.fromString(id).toString() == id)
+        return File(root,id)
+    }
     private val channel = MethodChannel(messenger, "ai_companion/shared_video")
     private val main = Handler(Looper.getMainLooper())
+    private val records = Executors.newSingleThreadExecutor()
+    private val manifest = android.util.AtomicFile(File(context.noBackupFilesDir,"shared_video_job.json"))
     private val worker = Executors.newSingleThreadExecutor()
     private val sockets = ConcurrentHashMap<String, HttpURLConnection>()
     @Volatile private var session = ""
@@ -30,7 +49,7 @@ class SharedVideoHost(context: Context, messenger: BinaryMessenger) {
     private var disposed = false
 
     init {
-        worker.execute { root.deleteRecursively() }
+        worker.execute { File(context.cacheDir, "shared_video_preview").deleteRecursively() }
         channel.setMethodCallHandler(::handle)
     }
 
@@ -38,29 +57,72 @@ class SharedVideoHost(context: Context, messenger: BinaryMessenger) {
         session = ""
         selected = null
         sockets.values.forEach { it.disconnect() }
-        worker.execute { root.deleteRecursively() }
+        dir = null
     }
 
     fun dispose() {
         channel.setMethodCallHandler(null)
         disposed = true
         stop()
+        stopService()
         worker.shutdown()
+        records.shutdown()
     }
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         val id = call.argument<String>("session").orEmpty()
         when (call.method) {
+            "loadJob", "saveJob" -> {
+                records.execute {
+                    try {
+                        val value = if (call.method == "loadJob") {
+                            val raw = try { manifest.readFully().toString(Charsets.UTF_8) } catch (_: java.io.FileNotFoundException) { "" }
+                            val keep = if (raw.isBlank()) "" else org.json.JSONObject(raw).optString("id")
+                            worker.execute { root.listFiles()?.filter { it.name != keep }?.forEach { it.deleteRecursively() } }
+                            raw
+                        } else {
+                            val bytes = call.argument<String>("value")!!.toByteArray()
+                            val stream = manifest.startWrite()
+                            try { stream.write(bytes); manifest.finishWrite(stream) }
+                            catch (e: Exception) { manifest.failWrite(stream); throw e }
+                            null
+                        }
+                        main.post { if (!disposed) result.success(value) }
+                    } catch (_: Exception) { main.post { if (!disposed) result.error("storage","无法读取或保存视频任务",null) } }
+                }
+                return
+            }
+            "connectedSession" -> { result.success(id == session && selected == network.activeNetwork && allowed(selected,cellular)); return }
+            "network" -> { result.success(allowed(network.activeNetwork,call.argument<Boolean>("mobile") == true)); return }
+            "finishJob" -> { stopService(); result.success(null); return }
+            "clearJob" -> {
+                val target = jobDir(call.argument<String>("job")!!)
+                worker.execute { val removed = !target.exists() || target.deleteRecursively()
+                    main.post { if (removed) result.success(null) else result.error("disk","临时文件未能清理",null) } }
+                return
+            }
             "begin" -> {
                 stop()
                 val active = network.activeNetwork
-                if (active == null || network.getNetworkCapabilities(active)
-                        ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
-                    result.error("wifi", "请连接 Wi-Fi 后再试", null)
+                cellular = call.argument<Boolean>("mobile") == true
+                val job = call.argument<String>("job")
+                if (!allowed(active,cellular)) {
+                    result.error("network", if (cellular) "等待可用网络" else "等待 Wi-Fi", null)
                     return
                 }
-                selected = active
+                if (job != null && !service) {
+                    try {
+                        SharedVideoService.timedOut = false
+                        if (android.os.Build.VERSION.SDK_INT >= 26) context.startForegroundService(serviceIntent)
+                        else context.startService(serviceIntent)
+                        service = true
+                    } catch (_: IllegalStateException) {
+                        result.error("foreground","回到聊天后可继续视频任务",null); return
+                    }
+                }
                 session = UUID.randomUUID().toString()
+                selected = active
+                dir = if (job != null) jobDir(job) else File(context.cacheDir,"shared_video_preview")
                 result.success(session)
                 return
             }
@@ -80,17 +142,23 @@ class SharedVideoHost(context: Context, messenger: BinaryMessenger) {
                     if (now - lastNetworkCheck < 500) return
                     lastNetworkCheck = now
                     val net = selected
-                    check(net != null && network.activeNetwork == net &&
-                        network.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
-                        "Wi-Fi 已切换或断开，请重新开始阅读"
-                    }
+                    check(!SharedVideoService.timedOut || !service) { "系统已结束本次后台时段，请继续阅读" }
+                    check(network.activeNetwork == net && allowed(net,cellular)) { "网络已切换" }
                 }
                 check()
-                val dir = File(root, id)
+                val dir = checkNotNull(dir)
                 dir.mkdirs()
                 val data: Any? = when (call.method) {
                     "request" -> request(call, ::check)
-                    "download" -> download(call, dir, ::check)
+                    "download" -> {
+                        val track = call.argument<String>("track")!!
+                        SharedVideoDownload({ address -> open(address,"download",::check) }, ::check,
+                            { conn -> sockets.remove("download",conn); conn.disconnect() },
+                            { bytes,total,canPause -> main.post { if (session == id && !disposed)
+                                channel.invokeMethod("progress",mapOf("session" to id,"track" to track,
+                                    "bytes" to bytes,"total" to total,"canPause" to canPause)) } }
+                        ).fetch(dir,track,call.argument<List<String>>("urls").orEmpty())
+                    }
                     "duration" -> SharedVideoFrames.duration(dir)
                     "frames" -> SharedVideoFrames.read(dir, call, ::check)
                     "audio" -> SharedVideoAudio.read(dir, call, ::check)
@@ -106,7 +174,12 @@ class SharedVideoHost(context: Context, messenger: BinaryMessenger) {
                     is IllegalStateException, is IllegalArgumentException -> e.message?.take(160) ?: "视频处理失败"
                     else -> "处理视频失败（${e.javaClass.simpleName}）"
                 }
-                main.post { if (!disposed) result.error("video", message, null) }
+                val code = when {
+                    e is VideoSourceChanged -> "source_changed"
+                    id == session && (network.activeNetwork != selected || !allowed(selected,cellular)) -> "network"
+                    else -> "video"
+                }
+                main.post { if (!disposed) result.error(code, message, null) }
             }
         }
     }
@@ -154,94 +227,4 @@ class SharedVideoHost(context: Context, messenger: BinaryMessenger) {
         } finally { sockets.remove(key); conn.disconnect() }
     }
 
-    private fun download(call: MethodCall, dir: File, check: () -> Unit): Map<String, Any> {
-        val track = call.argument<String>("track")!!
-        require(track == "video" || track == "audio")
-        val target = File(dir, track)
-        val urls = call.argument<List<String>>("urls").orEmpty()
-        var last: Exception? = null
-        for (address in urls.distinct()) {
-            val host = URL(address).host.lowercase()
-            if (listOf("bilivideo.com","bilivideo.cn","bilibili.com","akamaized.net")
-                    .none { host == it || host.endsWith(".$it") }) continue
-            check()
-            target.delete()
-            try {
-                return receive(address, target, check)
-            } catch (e: Exception) { last = e; check() }
-        }
-        throw last ?: IllegalStateException("没有可读取的媒体地址")
-    }
-
-    private fun receive(address: String, file: File, check: () -> Unit): Map<String, Any> {
-        val key = "download"
-        var offset = 0L
-        var total = -1L
-        var validator = ""
-        var resumed = false
-        do {
-            val conn = open(address, key, check)
-            try {
-                conn.setRequestProperty("Referer","https://www.bilibili.com/")
-                conn.setRequestProperty("Range", if (offset == 0L) "bytes=0-65535" else "bytes=$offset-")
-                if (validator.isNotEmpty()) conn.setRequestProperty("If-Range", validator)
-                val status = conn.responseCode
-                require(status == 200 || status == 206) { "媒体服务器返回 HTTP $status" }
-                val append = offset > 0 && status == 206
-                val size = conn.contentLengthLong
-                var expected = size
-                val tag = conn.getHeaderField("ETag")?.takeUnless { it.startsWith("W/") }
-                    ?: conn.getHeaderField("Last-Modified").orEmpty()
-                if (status == 206) {
-                    val range = Regex("""bytes (\d+)-(\d+)/(\d+)""").matchEntire(conn.getHeaderField("Content-Range").orEmpty())
-                        ?: error("媒体断点响应无法核对")
-                    val (start, end, length) = range.destructured
-                    require(start.toLong() == offset && end.toLong() >= offset && end.toLong() < length.toLong()) { "媒体断点位置不一致" }
-                    if (append) require(total == length.toLong() && (validator.isEmpty() || tag.isEmpty() || validator == tag)) { "媒体源已变化" }
-                    total = length.toLong()
-                    expected = end.toLong() - offset + 1
-                    // Without an entity validator, request a single complete representation.
-                    if (!append && tag.isEmpty() && end.toLong() + 1 < total) {
-                        return receiveWhole(address, file, check)
-                    }
-                    if (append) resumed = true
-                } else { total = size; offset = 0L; resumed = false }
-                validator = tag
-                require(total < 0 || total - offset + 8 * 1024 * 1024 < file.parentFile!!.usableSpace) { "临时空间不足" }
-                val written = copy(conn, file, append, check)
-                require(written > 0 && (expected < 0 || written == expected)) { "媒体下载中断" }
-                offset += written
-            } finally { sockets.remove(key); conn.disconnect() }
-        } while (total >= 0 && offset < total)
-        return mapOf("resumed" to resumed, "bytes" to offset)
-    }
-
-    private fun receiveWhole(address: String, file: File, check: () -> Unit): Map<String, Any> {
-        val key = "complete"
-        val conn = open(address, key, check)
-        try {
-            conn.setRequestProperty("Referer","https://www.bilibili.com/")
-            require(conn.responseCode == 200) { "无法取得完整媒体文件" }
-            val expected = conn.contentLengthLong
-            require(expected < 0 || expected + 8 * 1024 * 1024 < file.parentFile!!.usableSpace) { "临时空间不足" }
-            val size = copy(conn, file, false, check)
-            require(size > 0 && (expected < 0 || size == expected)) { "媒体下载中断" }
-            return mapOf("resumed" to false, "bytes" to size)
-        } finally { sockets.remove(key); conn.disconnect() }
-    }
-
-    private fun copy(conn: HttpURLConnection, file: File, append: Boolean, check: () -> Unit): Long {
-        var size = 0L
-        conn.inputStream.use { input -> java.io.FileOutputStream(file, append).use { out ->
-            val buf = ByteArray(65536)
-            while (true) {
-                check()
-                val n = input.read(buf)
-                if (n < 0) break
-                out.write(buf, 0, n)
-                size += n
-            }
-        } }
-        return size
-    }
 }
