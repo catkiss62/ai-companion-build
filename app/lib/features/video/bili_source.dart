@@ -1,0 +1,226 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+
+class VideoInput {
+  const VideoInput(this.bvid, this.page, [this.shortUrl]);
+  final String bvid;
+  final int page;
+  final Uri? shortUrl;
+  static VideoInput parse(String input) {
+    final raw = RegExp(
+      r'https?://[^\s<>【】「」]+',
+      caseSensitive: false,
+    ).firstMatch(input)?.group(0);
+    if (raw != null) {
+      final uri = Uri.tryParse(raw.replaceFirst(RegExp(r'[)，。；！）]+$'), ''));
+      if (uri == null || uri.userInfo.isNotEmpty || uri.hasPort) {
+        throw const FormatException('无效的视频链接');
+      }
+      final p = uri.queryParameters['p'];
+      final page = p == null ? 1 : int.tryParse(p) ?? 0;
+      if (page < 1) throw const FormatException('分 P 编号无效');
+      if (uri.host == 'b23.tv' && uri.path.length > 1) {
+        return VideoInput('', page, uri.replace(scheme: 'https'));
+      }
+      if (![
+        'www.bilibili.com',
+        'bilibili.com',
+        'm.bilibili.com',
+      ].contains(uri.host)) {
+        throw const FormatException('请粘贴 B 站视频链接或 BV 号');
+      }
+      final m = RegExp(
+        r'^/video/(BV[0-9A-Za-z]{10})(?:/|$)',
+      ).firstMatch(uri.path);
+      if (m != null) return VideoInput(m[1]!, page);
+      throw const FormatException('当前入口支持带 BV 号的 B 站投稿视频');
+    }
+    final m = RegExp(r'\b(BV[0-9A-Za-z]{10})\b').firstMatch(input);
+    if (m == null) throw const FormatException('没有找到视频链接或 BV 号');
+    return VideoInput(m[1]!, 1);
+  }
+}
+
+class VideoPart {
+  const VideoPart(this.number, this.cid, this.title, this.seconds);
+  final int number, cid, seconds;
+  final String title;
+}
+
+class VideoListing {
+  const VideoListing(this.bvid, this.title, this.parts, this.requested);
+  final String bvid, title;
+  final List<VideoPart> parts;
+  final int requested;
+  VideoPart? get initial {
+    for (final p in parts) {
+      if (p.number == requested) return p;
+    }
+    return null;
+  }
+}
+
+class BiliTracks {
+  const BiliTracks(this.video, this.audio, this.muxed);
+  final List<String> video, audio;
+  final bool muxed;
+}
+
+class VideoSubtitle {
+  const VideoSubtitle(this.start, this.end, this.text);
+  final double start, end;
+  final String text;
+}
+
+class BiliSource {
+  const BiliSource(this.client);
+  final http.Client client;
+  static const headers = {'Referer': 'https://www.bilibili.com/'};
+  Future<Map> api(String path, Map<String, String> query) async {
+    final r = await client.get(
+      Uri.https('api.bilibili.com', path, query),
+      headers: headers,
+    );
+    if (r.statusCode != 200) throw StateError('B 站返回 HTTP ${r.statusCode}');
+    final json = jsonDecode(utf8.decode(r.bodyBytes));
+    if (json is! Map || json['code'] != 0 || json['data'] is! Map) {
+      throw StateError('B 站暂未提供此资料（${json is Map ? json['code'] : '响应异常'}）');
+    }
+    return json['data'] as Map;
+  }
+
+  Future<VideoListing> resolve(String text) async {
+    var input = VideoInput.parse(text);
+    for (var i = 0; input.shortUrl != null && i < 4; i++) {
+      final source = input.shortUrl!;
+      final r = await client.get(source);
+      final location = r.headers['location'];
+      if (r.statusCode < 300 ||
+          r.statusCode >= 400 ||
+          location == null ||
+          location.isEmpty) {
+        throw StateError('短链没有返回视频地址，可粘贴 BV 号');
+      }
+      final target = source.resolve(location);
+      final next = VideoInput.parse(target.toString());
+      input =
+          source.queryParameters.containsKey('p') &&
+              !target.queryParameters.containsKey('p')
+          ? VideoInput(next.bvid, input.page, next.shortUrl)
+          : next;
+    }
+    if (input.bvid.isEmpty) throw StateError('视频短链跳转次数过多');
+    final d = await api('/x/web-interface/view', {'bvid': input.bvid});
+    if (d['bvid'] != input.bvid) throw StateError('返回的稿件与分享链接不一致');
+    final parts = <VideoPart>[
+      for (final p in (d['pages'] as List? ?? const []).whereType<Map>())
+        if (p['cid'] is int && p['page'] is int && p['duration'] is int)
+          VideoPart(
+            p['page'],
+            p['cid'],
+            p['part']?.toString() ?? '',
+            p['duration'],
+          ),
+    ];
+    if (parts.isEmpty) throw StateError('未取得该视频的分 P 目录');
+    return VideoListing(
+      input.bvid,
+      d['title']?.toString() ?? input.bvid,
+      parts,
+      input.page,
+    );
+  }
+
+  static List<String> urls(Map row) {
+    final backups = row['backupUrl'] ?? row['backup_url'];
+    return [
+      for (final value in [
+        row['baseUrl'] ?? row['base_url'] ?? row['url'],
+        if (backups is List) ...backups,
+      ])
+        if (value is String && value.isNotEmpty)
+          value.replaceFirst(RegExp(r'^http://'), 'https://'),
+    ];
+  }
+
+  Future<BiliTracks> tracks(String bv, VideoPart part) async {
+    final d = await api('/x/player/playurl', {
+      'bvid': bv,
+      'cid': '${part.cid}',
+      'qn': '16',
+      'fnval': '16',
+      'fnver': '0',
+    });
+    final dash = d['dash'];
+    if (dash is Map) {
+      List<Map> available(String key) =>
+          (dash[key] as List? ?? const [])
+              .whereType<Map>()
+              .where((m) => urls(m).isNotEmpty)
+              .toList()
+            ..sort(
+              (a, b) => ((a['bandwidth'] as num?) ?? 0).compareTo(
+                (b['bandwidth'] as num?) ?? 0,
+              ),
+            );
+      final videos = available('video'), audio = available('audio');
+      if (videos.isNotEmpty) {
+        final video = videos.firstWhere(
+          (v) => v['codecid'] == 7,
+          orElse: () => videos.first,
+        );
+        return BiliTracks(
+          urls(video),
+          audio.isEmpty ? [] : urls(audio.first),
+          false,
+        );
+      }
+    }
+    final rows = d['durl'];
+    if (rows is List &&
+        rows.length == 1 &&
+        rows.first is Map &&
+        urls(rows.first).isNotEmpty) {
+      return BiliTracks(urls(rows.first), [], true);
+    }
+    throw StateError('当前分 P 未提供可完整解码的媒体轨');
+  }
+
+  Future<List<VideoSubtitle>> subtitles(String bv, VideoPart part) async {
+    final d = await api('/x/player/v2', {'bvid': bv, 'cid': '${part.cid}'});
+    if (d['cid'] != null && d['cid'] != part.cid) throw StateError('字幕分 P 不匹配');
+    final rows = (d['subtitle']?['subtitles'] as List? ?? const [])
+        .whereType<Map>()
+        .toList();
+    if (rows.isEmpty) return [];
+    final row = rows.firstWhere(
+      (r) => (r['lan']?.toString() ?? '').contains('zh'),
+      orElse: () => rows.first,
+    );
+    final uri = Uri.parse(
+      'https://www.bilibili.com/',
+    ).resolve(row['subtitle_url']?.toString() ?? '');
+    if (uri.scheme != 'https' ||
+        !['hdslb.com', 'bilibili.com', 'bilivideo.com', 'bilivideo.cn'].any(
+          (domain) => uri.host.endsWith('.$domain') || uri.host == domain,
+        )) {
+      return [];
+    }
+    final r = await client.get(uri, headers: headers);
+    if (r.statusCode != 200) return [];
+    final items = jsonDecode(utf8.decode(r.bodyBytes))['body'];
+    if (items is! List) return [];
+    return [
+      for (final e in items.whereType<Map>())
+        if (e['from'] is num &&
+            e['to'] is num &&
+            e['content'] is String &&
+            (e['content'] as String).trim().isNotEmpty)
+          VideoSubtitle(
+            (e['from'] as num).toDouble(),
+            (e['to'] as num).toDouble(),
+            e['content'],
+          ),
+    ];
+  }
+}

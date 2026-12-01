@@ -18,6 +18,7 @@ import '../../widgets/room_depth_background.dart';
 import '../../widgets/caicai_stage_editor.dart';
 import 'dart:async';
 import '../lens/lens_page.dart';
+import '../video/shared_video_panel.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MethodChannel, PlatformException;
@@ -85,6 +86,7 @@ class ChatPage extends StatefulWidget {
 }
 
 class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAware {
+  final _sharedVideoTask = SharedVideoTask();
   final ChatController controller = ChatController();
   final TextEditingController input = TextEditingController();
   final FocusNode inputFocus = FocusNode();
@@ -831,6 +833,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
 
   @override
   void dispose() {
+    _sharedVideoTask.dispose();
     _work.dispose();
     _workFocus.dispose();
     _workInput.dispose();
@@ -942,6 +945,14 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                         unawaited(_chooseImageSource());
                       },
                       icon: const Icon(Icons.add_photo_alternate_outlined),
+                    ),
+                    IconButton(
+                      tooltip: '分享视频',
+                      onPressed: () {
+                        _closeComposerTools();
+                        unawaited(showSharedVideo(context, _sharedVideoTask));
+                      },
+                      icon: const Icon(Icons.video_library_outlined),
                     ),
                     IconButton(
                       tooltip: controller.deepThinking ? '关闭深度思考' : '开启深度思考',
@@ -2746,7 +2757,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                         _pickingImage
                     ? null
                     : _toggleComposerTools,
-                tooltip: controller.deepThinking ? '深度思考已开启' : '表情包、图片与深度思考',
+                tooltip: controller.deepThinking ? '深度思考已开启' : '表情包、图片、分享视频与深度思考',
                 style: controller.deepThinking
                     ? IconButton.styleFrom(foregroundColor: thinkingColor)
                     : null,

@@ -7,6 +7,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var sharedVideoHost: SharedVideoHost? = null
     private var lensHost: LensHost? = null
     private var wordSliceHost: WordSliceHost? = null
     private var reminderCardHost: CalendarReminderCardHost? = null
@@ -45,6 +46,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        sharedVideoHost = SharedVideoHost(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         lensHost = LensHost(this, flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ai_companion/whale_ar")
             .setMethodCallHandler { call, result ->
@@ -208,6 +210,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        sharedVideoHost?.dispose()
+        sharedVideoHost = null
         lensHost?.dispose()
         lensHost = null
         wordSliceHost?.dispose()
