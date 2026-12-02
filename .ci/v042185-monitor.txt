@@ -1,7 +1,7 @@
 status=success
-run_id=46817149245
-run_url=https://github.com/catkiss62/ai-companion-build/actions/runs/46817149245
-head_sha=e85db03c80d3ef8a1354c72a4aa54c8d5db4d639
+run_id=46858129202
+run_url=https://github.com/catkiss62/ai-companion-build/actions/runs/46858129202
+head_sha=13edeb651cbfebe27868a4583a15b88712717c67
 signer_sha256=30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
-93c896be0da01b88b84502e17447f800516943e8d40d5fccd1d24df509197993  AI-Companion-v0.42.290-534-Bili-Video-APK.apk
-release_url=https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-bf01ca0af6a44dead159
+70c8a31ee6c8fd1d5c52cd31b5d5163c0631b7827fb95cfe1a584c9cd2269942  AI-Companion-v0.42.291-535-Bili-Video-APK.apk
+release_url=https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-a62a7acf4de67a196cc8
