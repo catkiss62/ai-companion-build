@@ -26,32 +26,50 @@ internal class SharedVideoDownload(
             temp.outputStream().use { out -> meta.store(out,null); out.fd.sync() }
             check(temp.renameTo(marker)) { "媒体进度无法保存" }
         }
-        val sources = urls.distinct().filter { address ->
-            val u = URL(address)
-            u.protocol == "https" && listOf("bilivideo.com","bilivideo.cn","bilibili.com","akamaized.net")
-                .any { u.host.equals(it,true) || u.host.lowercase().endsWith(".$it") }
-        }
+        val sources = urls.distinct().mapNotNull { runCatching { URL(it) }.getOrNull() }.filter(::trustedMediaUrl)
         var last: Exception? = null
-        for (address in sources) {
-            val url = URL(address)
+        for (url in sources) {
             val origin = url.host.lowercase() + url.path
             val pinned = meta.getProperty("tag","").isNotEmpty() && file.length() > 0
             if (pinned && origin != meta.getProperty("origin","")) continue
+            var target = url
+            var stage = "连接媒体服务器"
+            val trackName = if (track == "audio") "下载音轨" else "下载视频轨"
             try {
+                var hops = 0
                 var whole = false
                 while (true) {
                     check()
                     val tag = meta.getProperty("tag","")
-                    if (tag.isNotEmpty() && file.length() > 0 && file.length() == meta.getProperty("total")?.toLongOrNull())
+                    if (tag.isNotEmpty() && file.length() > 0 && file.length() == meta.getProperty("total")?.toLongOrNull()) {
+                        stage = "核对本机断点"
                         java.io.RandomAccessFile(file,"rw").use { it.setLength(file.length() - 1) }
+                    }
                     val offset = if (tag.isEmpty()) 0L else file.length()
-                    val conn = open(address)
+                    stage = "连接媒体服务器"
+                    val conn = open(target.toExternalForm())
                     try {
+                        conn.instanceFollowRedirects = false
                         conn.setRequestProperty("Referer","https://www.bilibili.com/")
                         if (!whole) conn.setRequestProperty("Range", if (offset == 0L) "bytes=0-65535" else "bytes=$offset-")
                         if (offset > 0) conn.setRequestProperty("If-Range",tag)
                         val status = conn.responseCode
-                        if (status !in setOf(200,206)) throw IOException("HTTP $status")
+                        if (status in mediaRedirectCodes) {
+                            val location = conn.getHeaderField("Location")
+                            val next = location?.takeIf { it.isNotBlank() }?.let { runCatching { URL(target, it) }.getOrNull() }
+                            if (next == null || !trustedMediaUrl(next))
+                                throw MediaRequestFailure("$trackName · ${target.host}：HTTP $status，跳转地址不受支持")
+                            if (++hops > 4)
+                                throw MediaRequestFailure("$trackName · ${target.host}：HTTP $status，跳转次数过多")
+                            target = next
+                            continue
+                        }
+                        if (status !in setOf(200,206))
+                            throw MediaRequestFailure("$trackName · ${target.host}：HTTP $status")
+                        hops = 0
+                        val finalOrigin = mediaIdentity(target)
+                        if (offset > 0 && finalOrigin != meta.getProperty("target", mediaIdentity(url)))
+                            throw VideoSourceChanged()
                         val entity = conn.getHeaderField("ETag").orEmpty().takeIf { it.startsWith('"') && it.endsWith('"') }.orEmpty()
                         val range = if (status == 206) Regex("""bytes (\d+)-(\d+)/(\d+)""")
                             .matchEntire(conn.getHeaderField("Content-Range").orEmpty())?.groupValues
@@ -69,34 +87,43 @@ internal class SharedVideoDownload(
                         if (total >= 0 && total - offset >= dir.usableSpace - SPACE_RESERVE) throw VideoStorageFull()
                         val resumable = offset > 0 && range != null
                         if (offset == 0L) {
+                            stage = "写入本机临时文件"
                             file.outputStream().close()
                             meta.clear()
                             meta.setProperty("tag", if (range != null) entity else "")
                             meta.setProperty("total",total.toString())
                             meta.setProperty("origin",origin)
+                            meta.setProperty("target",finalOrigin)
                             save()
                         }
                         var written = 0L
                         var lastUpdate = 0L
                         var nextSpaceCheck = 0L
-                        conn.inputStream.use { input -> java.io.FileOutputStream(file, true).use { out ->
-                            val buf = ByteArray(65536)
-                            while (true) {
-                                check()
-                                val n = input.read(buf)
-                                if (n < 0) break
-                                if (expected >= 0 && written + n > expected) throw VideoSourceChanged()
-                                if (total < 0 && written >= nextSpaceCheck) {
-                                    if (dir.usableSpace < SPACE_RESERVE + n) throw VideoStorageFull()
-                                    nextSpaceCheck = written + 4L * 1024 * 1024
+                        stage = "读取媒体响应"
+                        conn.inputStream.use { input ->
+                            stage = "写入本机临时文件"
+                            java.io.FileOutputStream(file, true).use { out ->
+                                val buf = ByteArray(65536)
+                                while (true) {
+                                    check()
+                                    stage = "读取媒体响应"
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    if (expected >= 0 && written + n > expected) throw VideoSourceChanged()
+                                    if (total < 0 && written >= nextSpaceCheck) {
+                                        if (dir.usableSpace < SPACE_RESERVE + n) throw VideoStorageFull()
+                                        nextSpaceCheck = written + 4L * 1024 * 1024
+                                    }
+                                    stage = "写入本机临时文件"
+                                    out.write(buf,0,n); written += n
+                                    val now = System.nanoTime() / 1_000_000
+                                    if (now - lastUpdate >= 250) { progress(offset + written,total,resumable); lastUpdate = now }
                                 }
-                                out.write(buf,0,n); written += n
-                                val now = System.nanoTime() / 1_000_000
-                                if (now - lastUpdate >= 250) { progress(offset + written,total,resumable); lastUpdate = now }
+                                stage = "写入本机临时文件"
+                                out.fd.sync()
                             }
-                            out.fd.sync()
-                        } }
-                        if (written <= 0 || expected >= 0 && written != expected) throw IOException("媒体下载中断")
+                        }
+                        if (written <= 0 || expected >= 0 && written != expected) throw MediaRequestFailure("$trackName · ${target.host}：媒体响应提前结束（读取 $written 字节）")
                         if (total < 0 || file.length() == total) {
                             meta.setProperty("complete",file.length().toString())
                             meta.setProperty("resumed",resumable.toString())
@@ -109,11 +136,12 @@ internal class SharedVideoDownload(
             catch (e: Exception) {
                 if (e is VideoStorageFull || isStorageFull(e)) throw VideoStorageFull()
                 check()
-                last = e
+                last = if (e is IOException && e !is MediaRequestFailure)
+                    MediaRequestFailure("$trackName · ${target.host}：$stage，${videoIoReason(e)}", e) else e
             }
         }
         if (file.length() > 0 && meta.getProperty("tag","").isNotEmpty() && sources.none {
-            val u = URL(it); u.host.lowercase() + u.path == meta.getProperty("origin","")
+            it.host.lowercase() + it.path == meta.getProperty("origin","")
         }) throw VideoSourceChanged()
         throw last ?: IllegalStateException("没有可读取的媒体地址")
     }
@@ -125,4 +153,27 @@ internal class VideoStorageFull : IOException("手机存储空间不足，释放
 internal fun isStorageFull(error: Throwable): Boolean = generateSequence(error) { it.cause }.any {
     it is android.system.ErrnoException && it.errno == android.system.OsConstants.ENOSPC ||
         it.message.orEmpty().contains("ENOSPC") || it.message.orEmpty().contains("No space left on device", ignoreCase = true)
+}
+
+
+// A signed query can rotate while a task is paused. The host, port, path,
+// strong ETag and total length still have to identify the saved representation.
+private fun mediaIdentity(url: URL) = "${url.host.lowercase(java.util.Locale.ROOT)}:${if (url.port < 0) 443 else url.port}${url.path}"
+private val mediaDomains = listOf("bilivideo.com", "bilivideo.cn", "bilibili.com", "akamaized.net")
+private val mediaRedirectCodes = setOf(301, 302, 303, 307, 308)
+private fun trustedMediaUrl(url: URL): Boolean {
+    if (url.protocol != "https" || url.userInfo != null) return false
+    if (url.toExternalForm().any { it == '\\' || it.isWhitespace() || it.isISOControl() }) return false
+    val host = url.host.lowercase(java.util.Locale.ROOT)
+    return mediaDomains.any { host == it || host.endsWith(".$it") }
+}
+internal class MediaRequestFailure(message: String, cause: Throwable? = null) : IOException(message,cause)
+internal fun videoIoReason(e: IOException): String = when (e) {
+    is java.net.SocketTimeoutException -> "连接或读取超时"
+    is java.net.UnknownHostException -> "域名解析失败"
+    is javax.net.ssl.SSLException -> "HTTPS 握手或传输失败"
+    is java.net.ConnectException -> "无法建立连接"
+    is java.io.EOFException -> "响应提前结束"
+    is java.net.SocketException -> "连接中断"
+    else -> "读写失败（${e.javaClass.simpleName}）"
 }

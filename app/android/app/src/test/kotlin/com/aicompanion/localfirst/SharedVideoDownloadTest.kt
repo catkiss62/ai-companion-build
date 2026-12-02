@@ -69,4 +69,125 @@ class SharedVideoDownloadTest {
             check(worker().fetch(dir,"audio",urls)["resumed"] == false && !stopped)
         } finally { server.close(); workerThread.join(2000); dir.deleteRecursively() }
     }
+
+    @Test fun downloadsRealBodyAfterCrossHost302OnTheSameTransport() {
+        val server = ServerSocket(0,8,InetAddress.getByName("127.0.0.1"))
+        val dir = Files.createTempDirectory("video-http-redirect").toFile()
+        val paths = mutableListOf<String>()
+        val serving = thread(isDaemon=true) {
+            while (!server.isClosed) {
+                val socket = try {server.accept()} catch (_: java.net.SocketException) {break}
+                socket.use {
+                    val input = it.getInputStream().bufferedReader(Charsets.US_ASCII)
+                    val path = input.readLine().substringAfter("GET ").substringBefore(" HTTP/")
+                    while (!input.readLine().isNullOrEmpty()) { /* Consume request headers. */ }
+                    synchronized(paths) { paths.add(path) }
+                    val body = "bytes"
+                    val response = if (path=="/start") {
+                        "HTTP/1.1 302 Found\r\nLocation: https://edge.bilivideo.cn/media\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n$body"
+                    }
+                    it.getOutputStream().write(response.toByteArray(Charsets.US_ASCII))
+                }
+            }
+        }
+        try {
+            val worker = SharedVideoDownload({ address ->
+                (URL("http://127.0.0.1:${server.localPort}${URL(address).path}").openConnection() as HttpURLConnection).apply { instanceFollowRedirects = false }
+            }, {}, {it.disconnect()}, {_,_,_ ->})
+            worker.fetch(dir,"video",listOf("https://first.bilivideo.com/start"))
+            check(File(dir,"video").readText()=="bytes")
+            check(synchronized(paths) { paths.toList() }==listOf("/start","/media"))
+        } finally {
+            server.close()
+            serving.join(2000)
+            dir.deleteRecursively()
+        }
+    }
+
+    private val entry = "https://first.bilivideo.com/original?token=hidden"
+    private val cdn = "https://edge.bilivideo.cn/path/final?token=secret"
+    private class Reply(address: String, val status: Int, val headers: Map<String,String>, val bytes: ByteArray = byteArrayOf()) : HttpURLConnection(URL(address)) {
+        var released = false
+        override fun disconnect() { released = true }
+        override fun usingProxy() = false
+        override fun connect() {}
+        override fun getResponseCode() = status
+        override fun getHeaderField(name: String) = headers[name]
+        override fun getContentLengthLong() = bytes.size.toLong()
+        override fun getInputStream() = bytes.inputStream()
+    }
+
+    @Test fun followsOnlyTrustedMediaHopsAndPreservesRange() {
+        for (status in listOf(301,302,303,307,308)) {
+            val dir = Files.createTempDirectory("video-redirect").toFile()
+            try {
+                val calls = mutableListOf<Reply>()
+                val download = SharedVideoDownload({ url ->
+                    val response = when (url) {
+                        entry -> Reply(url,status,mapOf("Location" to "/next"))
+                        "https://first.bilivideo.com/next" -> Reply(url,307,mapOf("Location" to cdn))
+                        cdn -> if (calls.count { it.url.toString() == cdn } == 0)
+                            Reply(url,206,mapOf("Content-Range" to "bytes 0-3/8","ETag" to "\"v1\""), byteArrayOf(1,2,3,4))
+                        else Reply(url,206,mapOf("Content-Range" to "bytes 4-7/8","ETag" to "\"v1\""), byteArrayOf(5,6,7,8))
+                        else -> error("unexpected URL")
+                    }
+                    calls.add(response); response
+                }, {}, {it.disconnect()}, {_,_,_ ->})
+                download.fetch(dir,"video",listOf(entry))
+                check(File(dir,"video").readBytes().contentEquals(byteArrayOf(1,2,3,4,5,6,7,8)))
+                check(calls.size == 4 && calls.all { it.released && !it.instanceFollowRedirects })
+                check(calls.take(3).all { it.getRequestProperty("Range") == "bytes=0-65535" })
+                check(calls.last().getRequestProperty("Range") == "bytes=4-")
+                check(calls.last().getRequestProperty("If-Range") == "\"v1\"")
+                check(!File(dir,"video.properties").readText().contains("secret"))
+            } finally {dir.deleteRecursively()}
+        }
+    }
+
+    @Test fun rejectsUntrustedDowngradedAndLoopingMediaHopsAndReportsHttp() {
+        val dir = Files.createTempDirectory("reject-media-redirect").toFile()
+        try {
+            for (location in listOf("http://edge.bilivideo.com/media","https://bilivideo.com.example.org/media","https://user@edge.bilivideo.cn/x","/loop","")) {
+                val calls = mutableListOf<Reply>()
+                val download = SharedVideoDownload({url -> Reply(url,302,mapOf("Location" to location)).also(calls::add)},
+                    {}, {it.disconnect()}, {_,_,_ ->})
+                val e=runCatching {download.fetch(dir,"audio",listOf(entry))}.exceptionOrNull()
+                check(e is MediaRequestFailure && e.message!!.contains("HTTP 302"))
+                check(calls.size == if(location=="/loop") 5 else 1)
+                check(calls.all { it.released })
+                check(!e.message!!.contains("token") && !File(dir,"audio").exists())
+            }
+            val download=SharedVideoDownload({url -> Reply(url,403, emptyMap())}, {}, {it.disconnect()}, {_,_,_ ->})
+            val failure=runCatching { download.fetch(dir,"video",listOf(entry)) }.exceptionOrNull()
+            check(failure is MediaRequestFailure && failure.message=="下载视频轨 · first.bilivideo.com：HTTP 403")
+        } finally {dir.deleteRecursively()}
+    }
+
+    @Test fun changedRedirectTargetNeverAppendsToAPausedFile() {
+        val dir = Files.createTempDirectory("video-target").toFile()
+        var next = cdn
+        var firstRange = true
+        try {
+            fun worker() = SharedVideoDownload({url ->
+                if(url==entry) Reply(url,302,mapOf("Location" to next))
+                else if(firstRange) {
+                    firstRange=false
+                    Reply(url,206,mapOf("Content-Range" to "bytes 0-3/8","ETag" to "\"v1\""),byteArrayOf(1,2,3,4))
+                } else {
+                    if(next==cdn) throw java.net.SocketTimeoutException()
+                    Reply(url,206,mapOf("Content-Range" to "bytes 4-7/8","ETag" to "\"v1\""),byteArrayOf(5,6,7,8))
+                }
+            }, {}, {it.disconnect()}, {_,_,_ ->})
+            val failed=runCatching {worker().fetch(dir,"video",listOf(entry))}.exceptionOrNull()
+            check(failed is MediaRequestFailure && failed.message!!.contains("edge.bilivideo.cn") && failed.message!!.contains("超时"))
+            next=cdn.replace("edge.","other.")
+            check(runCatching {worker().fetch(dir,"video",listOf(entry))}.exceptionOrNull() is VideoSourceChanged)
+            check(File(dir,"video").length()==4L)
+            next=cdn.replace("secret","renewed")
+            check(worker().fetch(dir,"video",listOf(entry))["resumed"]==true)
+            check(File(dir,"video").readBytes().contentEquals(byteArrayOf(1,2,3,4,5,6,7,8)))
+        } finally {dir.deleteRecursively()}
+    }
 }

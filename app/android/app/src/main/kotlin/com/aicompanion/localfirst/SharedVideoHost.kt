@@ -197,9 +197,24 @@ class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) 
             } catch (e: Exception) {
                 val message = when (e) {
                     is VideoStorageFull -> e.message!!
-                    is java.net.SocketTimeoutException -> "网络读取超时"
-                    is java.net.UnknownHostException -> "无法连接服务，请检查 Wi-Fi"
-                    is java.io.IOException -> "媒体或网络读写失败（${e.javaClass.simpleName}）"
+                    is MediaRequestFailure -> e.message!!
+                    is java.io.IOException -> {
+                        val endpoint = if (call.method == "request") runCatching { URL(call.argument<String>("url")) }.getOrNull() else null
+                        val stage = when (call.method) {
+                            "request" -> when (endpoint?.path) {
+                                "/x/web-interface/view" -> "读取分 P 目录"
+                                "/x/player/playurl" -> "获取媒体地址"
+                                "/x/player/v2" -> "获取字幕目录"
+                                else -> "读取网络资料"
+                            }
+                            "download" -> "读写本机下载文件"
+                            "duration" -> "读取视频时长"
+                            "frames" -> "提取画面"
+                            "audio" -> "读取音频"
+                            else -> "处理视频"
+                        }
+                        "${stage}${endpoint?.host?.let { " · $it" }.orEmpty()}：${videoIoReason(e)}"
+                    }
                     is IllegalStateException, is IllegalArgumentException -> e.message?.take(160) ?: "视频处理失败"
                     else -> "处理视频失败（${e.javaClass.simpleName}）"
                 }
