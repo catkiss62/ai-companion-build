@@ -29,6 +29,7 @@ class _CountingProactive extends ProactiveEngine {
   }
   @override Future<ProactiveDecision> evaluate({bool forceForDebug=false,String? forcedThoughtIdForDebug,
     String? directVideoId,
+    bool? expectedVideoReceipt,
     Duration perceptionMinInterval=const Duration(minutes:4)})async{
     decisions++;return const ProactiveDecision(sent:false,reason:'counted_decision');
   }

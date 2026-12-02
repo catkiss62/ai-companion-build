@@ -546,6 +546,7 @@ class _DraftAdmissionEngine extends ProactiveEngine {
   Future<ProactiveDecision> evaluate({bool forceForDebug = false,
     String? forcedThoughtIdForDebug,
     String? directVideoId,
+    bool? expectedVideoReceipt,
     Duration perceptionMinInterval = const Duration(minutes: 4)}) async {
     thoughtId = forcedThoughtIdForDebug;
     return const ProactiveDecision(sent: false, reason: 'draft_admitted');
