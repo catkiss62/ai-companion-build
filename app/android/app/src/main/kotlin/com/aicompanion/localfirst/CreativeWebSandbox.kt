@@ -9,6 +9,7 @@ import android.app.Presentation
 import android.hardware.display.DisplayManager
 import android.media.ImageReader
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
@@ -219,6 +220,30 @@ private data class RestoreAssertion(val selector: String, val property: String, 
     }
 }
 
+private class PreviewStep(raw: Map<String, String>) {
+    val click = raw["click"].orEmpty().trim()
+    val selector = raw["selector"].orEmpty().trim()
+    val text = requireNotNull(raw["text"]) { "检查需要 text" }
+    val reload = raw["reload"] == "true"
+    val milestone = raw.containsKey("repeat") || raw.containsKey("wait_ms")
+    val clicks = when {
+        raw.containsKey("repeat") -> requireNotNull(raw["repeat"]?.toIntOrNull()?.takeIf { it in 2..24 && click.isNotEmpty() }) {
+            "repeat 需要有效的 click，次数为2–24"
+        }
+        click.isNotEmpty() -> 1
+        else -> 0
+    }
+    val waitMs = if (raw.containsKey("wait_ms")) {
+        requireNotNull(raw["wait_ms"]?.toIntOrNull()?.takeIf { it in 250..8000 }) { "等待上限为250–8000毫秒" }
+    } else 2000
+
+    init {
+        require(selector.isNotEmpty() && listOf(selector, text, click).all { it.length <= 300 }) {
+            "检查需要有效的 selector 和 text"
+        }
+    }
+}
+
 /** Renders only app-owned content on a private virtual display. Never launches an Activity,
  * requests screen capture, mirrors the device display or creates a phone overlay. */
 class CreativePreview(private val context: Context) {
@@ -226,6 +251,91 @@ class CreativePreview(private val context: Context) {
     private var stop: (() -> Unit)? = null
 
     fun cancel() { handler.post { stop?.invoke() } }
+
+    /** One accepted callback per check. Every repetition resolves the selector again, so
+     * a replacement button, an async handler, or a stale page cannot manufacture a pass. */
+    private fun runStep(view: WebView, step: PreviewStep, current: () -> Boolean,
+                        complete: (String?, Int) -> Unit) {
+        val visible = """const exposed = (n, forClick) => {
+            if (!n || !n.getClientRects().length) return false;
+            const rect = n.getBoundingClientRect();
+            let left = Math.max(0,rect.left), top = Math.max(0,rect.top);
+            let right = Math.min(innerWidth,rect.right), bottom = Math.min(innerHeight,rect.bottom);
+            if (getComputedStyle(n).visibility !== 'visible') return false;
+            for (let p=n; p; p=p.parentElement) {
+                const css=getComputedStyle(p);
+                if (+css.opacity===0) return false;
+                if (p!==n) {
+                    const bounds=p.getBoundingClientRect();
+                    if (css.overflowX!=='visible') {left=Math.max(left,bounds.left);right=Math.min(right,bounds.right);}
+                    if (css.overflowY!=='visible') {top=Math.max(top,bounds.top);bottom=Math.min(bottom,bounds.bottom);}
+                }
+            }
+            if (right<=left || bottom<=top) return false;
+            const points = [[.5,.5],[.25,.25],[.75,.25],[.25,.75],[.75,.75]];
+            return points.some(([dx,dy]) => {
+                const hit=document.elementFromPoint(left+(right-left)*dx,top+(bottom-top)*dy);
+                // Non-interactive captions can pass through to an ancestor. A sibling
+                // covering every sample cannot count as an observed reveal.
+                return hit && (n.contains(hit) || (!forClick && hit.contains(n)));
+            });
+        };"""
+        val selector = JSONObject.quote(step.selector)
+        val text = JSONObject.quote(step.text)
+        val match = if (step.milestone) "exposed(n,false) && (typeof n.innerText==='string' ? n.innerText : n.textContent).includes($text)"
+                    else "!!n && n.textContent.includes($text)"
+        val target = "(()=>{try{$visible const n=document.querySelector($selector);return $match;}catch(e){return null}})()"
+        val click = JSONObject.quote(step.click)
+        val ready = if (step.milestone)
+            """n.scrollIntoView({block:'nearest',inline:'nearest'});
+               if (!exposed(n,true) || n.matches(':disabled') || n.closest('[inert]')) return false;"""
+            else ""
+        val action = "(()=>{try{$visible const n=document.querySelector($click);if(!n)return false;$ready if(typeof n.click==='function')n.click();else n.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,view:window}));return true;}catch(e){return null}})()"
+        var delivered = 0
+        fun verify(deadline: Long) {
+            if (!current()) return
+            view.evaluateJavascript(target) { matched ->
+                if (!current()) return@evaluateJavascript
+                when {
+                    matched == "true" -> complete(null, delivered)
+                    matched != "false" -> complete("结果选择器无效", delivered)
+                    SystemClock.uptimeMillis() >= deadline -> complete("未观察到预期结果（${step.selector}）", delivered)
+                    else -> handler.postDelayed({ verify(deadline) }, 200)
+                }
+            }
+        }
+        fun act(readyUntil: Long) {
+            if (!current()) return
+            if (delivered == step.clicks) {
+                verify(SystemClock.uptimeMillis() + step.waitMs)
+                return
+            }
+            view.evaluateJavascript(action) { outcome ->
+                if (!current()) return@evaluateJavascript
+                val now = SystemClock.uptimeMillis()
+                when {
+                    outcome == "true" -> {
+                        delivered++
+                        if (delivered == step.clicks) verify(now + step.waitMs)
+                        else handler.postDelayed({ act(SystemClock.uptimeMillis() + 2000) }, 200)
+                    }
+                    outcome == "false" && step.milestone && now < readyUntil ->
+                        handler.postDelayed({ act(readyUntil) }, 150)
+                    else -> complete("无法点击 ${step.click}（第${delivered+1}次）", delivered)
+                }
+            }
+        }
+        if (step.milestone) {
+            view.evaluateJavascript(target) { baseline ->
+                if (!current()) return@evaluateJavascript
+                when (baseline) {
+                    "false" -> act(SystemClock.uptimeMillis() + 2000)
+                    "true" -> complete("目标在本步开始时已经可见，请选取本步真正揭晓的结果", 0)
+                    else -> complete("结果选择器无效", 0)
+                }
+            }
+        } else act(SystemClock.uptimeMillis())
+    }
 
     fun run(html: String, checks: List<Map<String, String>>,
             restoreAssertions: List<Map<String, String>> = emptyList(), requireRestore: Boolean = false,
@@ -241,6 +351,9 @@ class CreativePreview(private val context: Context) {
             var assertions = emptyList<RestoreAssertion>()
             var pageText = ""
             var elements = emptyList<Map<String,String>>()
+            var checkingStep = 0
+            var milestoneSteps = 0
+            var milestoneClicks = 0
             var chooseCount = 0
             var revealCount = 0
             var saveCount = 0
@@ -289,7 +402,8 @@ class CreativePreview(private val context: Context) {
                 presentation?.dismiss(); display?.release(); reader?.close(); frame?.recycle()
                 stop = null
                 done(mapOf("ok" to (loaded && errors.isEmpty()),"errors" to errors.distinct(),"checks" to checked,"screenshot" to screenshot,"display" to "private_virtual",
-                    "page_text" to pageText, "elements" to elements, "choose_count" to chooseCount, "reveal_count" to revealCount,
+                    "page_text" to pageText, "elements" to elements, "milestone_steps" to milestoneSteps,
+                    "milestone_clicks" to milestoneClicks, "choose_count" to chooseCount, "reveal_count" to revealCount,
                     "save_count" to saveCount, "reload_count" to reloadCount,
                     "proof_version" to 2, "source_hash" to sourceHash, "restore_required" to (requireRestore || saveCount > 0),
                     "baseline_verified" to baselineVerified, "checkpoint_verified" to checkpointVerified,
@@ -297,10 +411,15 @@ class CreativePreview(private val context: Context) {
                     "assertion_count" to assertions.size, "changed_count" to changedCount, "restored_count" to restoredCount,
                     "proof_phase" to phase))
             }
-            stop = { finish("预览已取消或超时 ($phase)") }
+            stop = {
+                val stage = if (phase == "exercise" && checkingStep > 0) "第${checkingStep}项检查" else phase
+                finish("预览已取消或达到全程25秒上限 ($stage)")
+            }
             handler.postDelayed(timeout,25_000)
             try {
                 require(checks.size in 1..6) { "试玩需要1至6个检查" }
+                val steps = checks.map { PreviewStep(it) }
+                require(steps.sumOf { it.clicks } <= 32) { "单次试玩最多32次点击" }
                 require(restoreAssertions.size <= 4) { "恢复断言最多4个" }
                 assertions = restoreAssertions.map { RestoreAssertion.parse(it) }
                 if (requireRestore) require(assertions.isNotEmpty()) { "互动作品需要恢复断言" }
@@ -462,34 +581,25 @@ class CreativePreview(private val context: Context) {
                 }
                 fun inspect(index: Int) {
                     if (finished) return
-                    if (index >= checks.size) { checkpoint(); return }
-                    val step=checks[index]
-                    if (step["reload"]=="true") { reloadCount++; load(previewState) }
+                    if (index >= steps.size) { checkpoint(); return }
+                    checkingStep = index + 1
+                    val step = steps[index]
+                    if (step.reload) { reloadCount++; load(previewState) }
                     fun interact() {
-                        if(finished)return
-                        val owner=generation
-                        val view=page!!
-                        val click=JSONObject.quote(step["click"].orEmpty())
-                        val selector=JSONObject.quote(step["selector"].orEmpty())
-                        val text=JSONObject.quote(step["text"].orEmpty())
-                        view.evaluateJavascript("(()=>{try{const s=$click;if(s){const n=document.querySelector(s);if(!n)return 'missing_click';n.click();}return 'clicked';}catch(e){return 'invalid_click'}})()") { value ->
-                            if(finished || owner != generation || page !== view)return@evaluateJavascript
-                            if(value!="\"clicked\"") errors.add("交互检查${index+1}: $value")
-                            fun verify(remaining: Int) {
-                                if(finished || owner != generation)return
-                                view.evaluateJavascript("(()=>{try{const s=$selector;if(!s)return false;const n=document.querySelector(s);return !!n&&n.textContent.includes($text);}catch(e){return false}})()") { answer ->
-                                    if(finished || owner != generation || page !== view)return@evaluateJavascript
-                                    if(answer!="true" && remaining>0) handler.postDelayed({ verify(remaining-1) },250)
-                                    else {
-                                        if(answer=="true") checked.add("step:${index+1}") else errors.add("交互检查${index+1}未通过：${step["selector"]}")
-                                        settle { inspect(index+1) }
-                                    }
-                                }
+                        if (finished) return
+                        val owner = generation
+                        val view = page!!
+                        runStep(view, step, { !finished && owner == generation && page === view }) { error, clicks ->
+                            if (error != null) { finish("交互检查${index+1}：$error"); return@runStep }
+                            checked.add("step:${index+1}")
+                            if (step.milestone) {
+                                milestoneSteps++
+                                milestoneClicks += clicks
                             }
-                            handler.postDelayed({ verify(7) },250)
+                            settle { inspect(index+1) }
                         }
                     }
-                    if (step["reload"]=="true") settle { interact() } else interact()
+                    if (step.reload) settle { interact() } else interact()
                 }
                 load("{}")
                 settle { data ->

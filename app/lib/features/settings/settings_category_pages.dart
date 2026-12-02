@@ -1029,7 +1029,7 @@ class _ModelNetworkSettingsPageState
                       _sectionFeedback('work'),
                       SwitchListTile(contentPadding: EdgeInsets.zero,
                         title: const Text('自主创作'),
-                        subtitle: const Text('空闲时酝酿和制作，想分享时再送给你。关闭会暂停自主制作与分享，保留成果。'),
+                        subtitle: const Text('空闲时酝酿和制作，想分享时再送给你。读档后从新经历开始构思，旧任务可在下方继续。关闭会暂停自主制作与分享。'),
                         value: _creativeAutonomy,
                         onChanged: (value) async {
                           await CreativeStore(_db).setAutonomyEnabled(value);
@@ -1046,8 +1046,8 @@ class _ModelNetworkSettingsPageState
                         }),
                       TextButton(onPressed: !_creativeAutonomy ? null : () => _sectionAction('work', (feedback) async {
                         await CreativeStore(_db).resumeAutonomous();
-                        if (mounted) setState(() => feedback.brief = '已允许暂停的自主创作在空闲时继续');
-                      }), child: const Text('继续暂停的自主创作')),
+                        if (mounted) setState(() => feedback.brief = '已允许读档前的构思和暂停作品继续');
+                      }), child: const Text('继续读档前的构思和暂停作品')),
 
                     ],
                   ),

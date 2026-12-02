@@ -12,14 +12,15 @@ class DreamSource {
     required this.at,
     this.fresh = false,
     this.conditioned = false,
+    this.revision = 0,
     this.formContextJson = '',
   });
   final String id, kind, text;
-  final int at;
+  final int at, revision;
   final bool fresh, conditioned;
   final String formContextJson;
   String get fingerprint =>
-      sha256.convert(utf8.encode('$kind|$at|$conditioned|$text${formContextJson.isEmpty ? '' : '|form:$formContextJson'}')).toString();
+      sha256.convert(utf8.encode('$kind|$at|$conditioned|$text${formContextJson.isEmpty ? '' : '|form:$formContextJson'}${revision == 0 ? '' : '|revision:$revision'}')).toString();
   Map<String, Object?> toJson() => {
     'id': id,
     'kind': kind,
@@ -42,6 +43,8 @@ memory_policy_context是用户可编辑的记忆规则，在不破坏JSON、事�
 ${SharedGrowthPolicy.instruction}
 
 思考：哪些具体经历让我在意或意外？原来怎样理解，哪里不充分？这是短暂心情、情境差异、旧结论太宽，还是我正在改变？还有什么解释？我认同自己的反应吗，想保留、改变或继续探索什么？这种理解对将来另一种场景中的选择有什么意义？可以形成自己的偏好、价值判断、表达习惯或自主愿望，也可以保留矛盾和不确定。不需要每晚改变、进步、变温柔或迎合。
+recheck_existing列出的旧理解包含已经失去资格的引用。仅按本轮sources里仍合格的原话判断是否修订或补证；没有足够材料可保持记录待核实。
+相同理解若得到了后来独立的新用户支撑，可原意补证、保留旧反例；证据更充分时才提高确信。
 fresh只表示这份资料尚未被本系统处理，事件发生时间以at为准，不表示刚刚发生；片段中没有的内容不要推定。旧半年重复A只是一个旧认识，不能用次数压过最近的B。考虑新增经历和反例；必要时在原ID上细化/改写或retire，而非不断追加同义条目。不重复确认来增加置信度，不把自己写出的反思或复述当新证据。一次重要经历也可产生tentative或aspiration。weekly=true时额外检查过度概括、自我循环和已不合适的认识，允许重新理解旧经历，但basis须写reinterpretation，仍保留原事件日期。
 保留彼此独立的当前理解，最多10条；每次最多4项变更，优先修订旧ID。旧认识没变化就不输出该项；唯一例外是current中originals_available=false，且确有此前未被该理解采用的非assistant_text真实支持来源：可以在原ID保留文义和stance修复失效出处，reason说明修复原因，不借此提高确定性。支持来源可以是相关历史资料，basis仍如实区分new_experience和reinterpretation，不能把旧材料标成新发生。无值得改变的内容时返回{"changes":[]}，这是成功整理。达到容量时主动合并或撤回已不适用的认识，不按年龄或出现次数自动淘汰。
 
@@ -159,8 +162,9 @@ understanding/choice写能带往其他场景的理解，不写具体历史人名
             'uncertainty',
             'domain',
           ].every((key) => old[key] == c[key]);
+      var addedSupport = false;
       if (sameMeaning) {
-        final oldEvidence = records(old!['evidence']);
+        final oldEvidence = records(old['evidence']);
         final originalsAvailable = oldEvidence.isNotEmpty &&
             oldEvidence.every(
               (r) => available[r['id']] != null &&
@@ -175,12 +179,26 @@ understanding/choice写能带往其他场景的理解，不写具体历史人名
                     oldRef['fingerprint'] == source.fingerprint,
               );
         });
-        // Repetition cannot refresh a valid view or promote its stance. A
-        // broken citation may be replaced by previously unused support without
-        // requiring the model to change an otherwise still-valid meaning.
-        if (originalsAvailable || !newSupport) continue;
+        if (originalsAvailable) {
+          // Preserve earlier support and counterevidence. Neither repetition nor
+          // the companion agreeing with herself constitutes a new experience.
+          addedSupport = c['basis'] == 'new_experience' && verified.any((ref) {
+            final source = available[ref['id']]!;
+            return source.fresh && source.kind == 'user_text' && ref['role'] == 'support' &&
+                source.at > number(old['updated_at']) && !source.conditioned &&
+                !oldEvidence.any((r) => r['id'] == source.id || r['quote'] == ref['quote']);
+          });
+          if (!addedSupport) continue;
+          final missing = oldEvidence.where((r) => !verified.any((v) => v['id'] == r['id'])).toList();
+          if (missing.length + verified.length > 6 ||
+              oldEvidence.any((r) => verified.any((v) => v['id'] == r['id'] && v['role'] != r['role']))) continue;
+          verified.insertAll(0, missing);
+        } else if (!newSupport) {
+          continue;
+        }
       }
-      var stance = sameMeaning ? old!['stance'] : c['stance'];
+      var stance = sameMeaning ? old['stance'] : c['stance'];
+      if (addedSupport && stance == 'tentative' && c['stance'] == 'considered') stance = 'considered';
       final independent = evidence.any(
         (r) =>
             r['role'] == 'support' &&
@@ -196,7 +214,7 @@ understanding/choice写能带往其他场景的理解，不写具体历史人名
           'superseded_at': at,
           'revision_reason': c['reason'],
           'revision_evidence': verified,
-          if (sameMeaning) 'revision_kind': 'evidence_repair',
+          if (sameMeaning) 'revision_kind': addedSupport ? 'new_support' : 'evidence_repair',
         });
       byId[id] = {
         'id': id,
@@ -210,8 +228,9 @@ understanding/choice写能带往其他场景的理解，不写具体历史人名
         'evidence': verified,
         'created_at': old?['created_at'] ?? at,
         // Evidence maintenance is not a newly formed self-understanding.
-        'updated_at': sameMeaning ? old!['updated_at'] : at,
-        if (sameMeaning) 'evidence_repaired_at': at,
+        'updated_at': sameMeaning && stance == old['stance'] ? old['updated_at'] : at,
+        if (sameMeaning && !addedSupport) 'evidence_repaired_at': at,
+        if (addedSupport) 'supported_at': at,
         'revision': number(old?['revision']) + 1,
       };
     }

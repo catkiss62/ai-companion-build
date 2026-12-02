@@ -608,7 +608,7 @@ ${gameArrangements?.referencePrompt('${user.promptContent}\n${assistant.content}
 
 ${openWishes.isEmpty ? '' : '愿望私有标记：${jsonEncode(openWishes)}。如果本轮与其中某个具体约定、替代、兑现或纠正有关，可返回 wish_notes:[{id,kind,change,wish_quote,speaker,quote}]。change 用一句话写清这次发言给该愿望的哪一部分带来了什么新变化，wish_quote 逐字摘该愿望中本轮推进的那部分约定，speaker 填 user 或 assistant，quote 从该人的本轮发言逐字摘录。换题、闲聊、与愿望无关的活动不写。kind 用 proposal/agreement/delivery/correction/progress。delivery 只标用户实际交出自己的部分；追问她的部分、她选定对象或给出部分回应记 progress。QQ 转述不作为双方的行为，只标记本轮在 App 里亲自作出的选择或回应。仅同类话题不记。只作书签，不判断已完成。'}
 
-${video == null ? '' : '本轮可给已分享视频写独立的对话笔记：${jsonEncode({for (final k in ["id","title","direct","previous","notes"]) if (video.containsKey(k)) k:video[k]})}。视频画面已有阅读摘要。仅在用户解释、纠正或明确认可一个关于该视频的具体含义、共同回忆、喜好时返回 video_note:{video_id,kind:confirmation/explanation/correction/shared_memory/preference,text,user_quote,previous_quote?,replaces?}。用短句记谁说了什么，user_quote 逐字摘当轮用户原话。若用户在确认上一句，kind 必须填 confirmation，previous_quote 必须摘上一句中的具体解释，不能只摘赞美。只有上一轮关联时同样需要这两处原话。普通夸奖、换题、只问收到没有、助手自行猜测等返回 null。纠正以前的笔记可引用同视频的旧笔记 id 为 replaces。'}
+${video == null ? '' : '本轮可给已分享视频写独立的对话笔记：${jsonEncode({for (final k in ["id","title","direct","previous","notes"]) if (video.containsKey(k)) k:video[k]})}。视频画面已有阅读摘要。仅在用户解释、纠正或明确认可一个关于该视频的具体含义、共同回忆、喜好时返回 video_note:{video_id,kind:confirmation/explanation/correction/shared_memory/preference,text,user_quote,previous_quote?,replaces?}。用短句记谁说了什么，user_quote 逐字摘当轮用户原话。若用户在确认上一句，kind 必须填 confirmation，previous_quote 必须摘上一句中的具体解释，不能只摘赞美。只有上一轮关联时同样需要这两处原话。只是继续讨论这一条、尚无值得长记的新内容时，可返回 video_continuation:{video_id,user_quote,previous_quote}，双引文分别逐字摘当轮用户和上条中属于同一视频的具体信息。普通夸奖、换题、只问收到没有、助手自行猜测等两项均返回 null。纠正以前的笔记可引用同视频的旧笔记 id 为 replaces。'}
 
 【刚发生的对话】
 用户（${user.historicalFormLabel}）：${user.promptContent}
@@ -655,7 +655,10 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       await _guardPostTurnJob(job);
       if (memoryEnabled) {
         if (!usedQqReference && worldBookContext.knowledgeSources.isEmpty && result['_local_video_discussion'] is Map) {
-          await VideoRecords(db).saveDiscussion(result['video_note'], result['_local_video_discussion']);
+          final record = VideoRecords(db);
+          final note = result['video_note'];
+          await record.saveDiscussion(note ?? result['video_continuation'],
+              result['_local_video_discussion'], continuationOnly:note == null);
         }
         if (worldBookContext.knowledgeSources.isEmpty && result['_local_wish_ids'] is List) {
           await WishStore(db).noteTurn(result['wish_notes'], result['_local_memory_time_sources_v1'],

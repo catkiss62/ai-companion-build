@@ -52,6 +52,7 @@ class VideoRecords {
     String messageId,
     int at, {
     bool receipt = false,
+    bool discussionOnly = false,
   }) async {
     final scope = await _setting(txn, AppDatabase.videoRestoreScopeKey) ?? '';
     final active = _map(await _setting(txn, current));
@@ -59,22 +60,34 @@ class VideoRecords {
     if (saved == null &&
         (active?['id'] != videoId || active?['scope'] != scope))
       return;
+    await _bindTurn(txn, videoId, messageId, at, scope);
+    if (!discussionOnly && (receipt || active?['id'] == videoId)) {
+      await _put(txn, _receipt, {'id': videoId, 'scope': scope});
+    }
+  }
+
+  // A comparison of several videos has no single note owner. Keep the
+  // boundary so a later generic confirmation cannot inherit an earlier share.
+  static Future<void> ambiguousTurn(DatabaseExecutor txn,String messageId,int at) async {
+    await _bindTurn(txn, '', messageId, at, await _setting(txn,AppDatabase.videoRestoreScopeKey) ?? '');
+  }
+
+  static Future<void> _bindTurn(DatabaseExecutor txn,String videoId,String messageId,int at,String scope) async {
     final previous = _map(await _setting(txn, _thread));
     final stamp = await ConversationSourceStore.captureMessage(txn,messageId);
     final bindings = previous?['scope'] == scope ? (previous?['bindings'] as List?) : null;
+    final keepLatest = previous?['scope'] == scope && (previous?['at'] as int? ?? 0) > at;
     await _put(txn, _thread, {
+      if (previous?['scope'] == scope && previous?['shares'] is List) 'shares':previous!['shares'],
       'bindings': [
         if (stamp != null) {'message':messageId,'hash':stamp.contentHash,'id':videoId,'at':at},
         ...?bindings?.whereType<Map>().where((b) => b['message'] != messageId).take(31),
       ],
-      'id': videoId,
-      'message': messageId,
-      'at': at,
+      'id': keepLatest ? previous!['id'] : videoId,
+      'message': keepLatest ? previous!['message'] : messageId,
+      'at': keepLatest ? previous!['at'] : at,
       'scope': scope,
     });
-    if (receipt || active?['id'] == videoId) {
-      await _put(txn, _receipt, {'id': videoId, 'scope': scope});
-    }
   }
 
   static Future<bool> _newerShare(DatabaseExecutor sql, Map h, {int? through}) async {
@@ -85,6 +98,11 @@ class VideoRecords {
         (through == null || (active['at'] as int) <= through) &&
         (active['at'] as int) >= (h['at'] as int))
       return true;
+    final thread = _map(await _setting(sql,_thread));
+    if (thread?['scope'] == h['scope'] && thread?['shares'] is List &&
+        (thread!['shares'] as List).whereType<Map>().any((s) =>
+            s['id'] != h['id'] && s['at'] is int && (s['at'] as int) >= (h['at'] as int) &&
+            (through == null || (s['at'] as int) <= through))) return true;
     final floor =
         '$titles${((h['at'] as int) + 1).toString().padLeft(16, '0')}:';
     return (await sql.query(
@@ -99,6 +117,7 @@ class VideoRecords {
   Future<Map<String, dynamic>?> waitingResponse(
     DateTime now, {
     String? direct,
+    bool includeBusy = false,
   }) async {
     final sql = await db.database;
     final scope = await _setting(sql, AppDatabase.videoRestoreScopeKey) ?? '';
@@ -164,7 +183,7 @@ class VideoRecords {
       'direct': direct != null,
     };
     if (direct != null && await _newerShare(sql, offer)) return null;
-    if (await db.blockingGenerationJob() != null) return null;
+    if (!includeBusy && await db.blockingGenerationJob() != null) return null;
     return offer;
   }
 
@@ -252,13 +271,32 @@ class VideoRecords {
   }) async {
     await (await db.database).transaction((txn) async {
       if (await _scope(txn) != scope) return;
+      final old = _map(await _setting(txn,current));
       if (clear) {
-        await txn.delete('settings', where: 'key = ?', whereArgs: [current]);
-      } else {
-        await _put(txn, current, {...info, 'scope': scope});
+        if (old?['id'] == info['id'] && old?['scope'] == scope) {
+          await txn.delete('settings', where: 'key = ?', whereArgs: [current]);
+        }
+        return;
       }
+      final same = old != null && old['id'] == info['id'] && old['scope'] == scope;
+      if (!same) {
+        final thread = _map(await _setting(txn,_thread));
+        final previous = thread?['scope'] == scope ? thread : null;
+        final shares = (previous?['shares'] as List? ?? const []).whereType<Map>();
+        if (shares.isNotEmpty && (shares.first['at'] as int) > (info['at'] as int)) return;
+        await _put(txn,_thread,{
+          ...?previous, 'scope':scope,
+          'shares':[{'id':info['id'],'at':info['at']}, ...shares.where((h) => h['id'] != info['id']).take(31)],
+        });
+      }
+      await _put(txn,current,{...info,'scope':scope, if(same) ..._discussionFields(old)});
     });
   }
+
+  static Map<String,Object?> _discussionFields(Map source) => {
+    if (source['dialogue_notes'] is List) 'dialogue_notes':source['dialogue_notes'],
+    if (source['superseded_notes'] is List) 'superseded_notes':source['superseded_notes'],
+  };
 
   static Future<void> _put(
     DatabaseExecutor txn,
@@ -287,7 +325,17 @@ class VideoRecords {
         whereArgs: ['$headers$id'],
       );
       if (existing.isNotEmpty) return existing.single['value'] != 'null';
-      await _put(txn, '$headers$id', {...info, 'count': notes.length});
+      final pending = _map(await _setting(txn,current));
+      final discussion = <String,Object?>{};
+      if (pending != null && pending['id'] == id && pending['scope'] == scope) {
+        discussion.addAll(_discussionFields(pending));
+        if (discussion.containsKey('dialogue_notes')) {
+          discussion['dialogue_notes'] = await VideoDialogueNotes._liveNotes(txn,pending);
+        }
+      }
+      await _put(txn, '$headers$id', {...info, 'count': notes.length,
+        'read_at':DateTime.now().millisecondsSinceEpoch, ...discussion,
+      });
       if (info['followup'] == true) {
         await txn.insert('settings', {
           'key': responseKey(info),
@@ -305,7 +353,9 @@ class VideoRecords {
             'source': evidence[i],
         });
       }
-      await txn.delete('settings', where: 'key = ?', whereArgs: [current]);
+      if (pending?['id'] == id && pending?['scope'] == scope) {
+        await txn.delete('settings', where: 'key = ?', whereArgs: [current]);
+      }
       return true;
     });
   }
@@ -625,14 +675,14 @@ class VideoRecords {
         0;
     final linked =
         thread != null &&
-        previousMessageId.isNotEmpty &&
+        previousMessageId.isNotEmpty && thread['id'] != '' &&
         thread['message'] == previousMessageId &&
         (thread['at'] as int) >= since &&
         (thread['at'] as int) >= reset &&
-        thread['scope'] ==
-            (await _setting(sql, AppDatabase.videoRestoreScopeKey) ?? '');
+        thread['scope'] == (await _setting(sql, AppDatabase.videoRestoreScopeKey) ?? '') &&
+        !await _newerShare(sql,thread,through:now);
     final followupWording = RegExp(
-      r'你还记得|不记得了|跟你说过|你觉得|怎么看|然后呢|后来呢|最后|结尾|那[个段只]|当时|为什么|为啥|字幕|画面|开头|那里|这段|几分|哪一秒|\d+[:：]\d+',
+      r'^(?:你还记得|不记得了|你觉得|你怎么看|怎么看|为什么|为啥)(?:呢|吗|呀|了)?[？?。！!]*$|跟你说过的那段|然后呢|后来呢|最后那里|结尾|那段|字幕|画面|开头|这段|哪一秒|\d+[:：]\d+',
     ).hasMatch(q);
     final statusAsk =
         RegExp(
@@ -729,6 +779,9 @@ class VideoRecords {
           !selector.contains(title) &&
           (h['at'] as int) < (reset > since ? reset : since))
         continue;
+      if (specific.isEmpty && !named && bv == null && num == null && await _newerShare(sql,{
+        ...h,'scope':await _setting(sql,AppDatabase.videoRestoreScopeKey) ?? '',
+      },through:now)) continue;
       onSelected?.call(h['id'] as String);
       final discussion = await VideoDialogueNotes._liveNotes(sql,h);
       final data = <String, dynamic>{

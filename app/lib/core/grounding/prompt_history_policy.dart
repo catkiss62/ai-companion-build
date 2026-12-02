@@ -85,7 +85,7 @@ class PromptHistoryPolicy {
   }
 
   static Map<String, Object?> proactiveHistoryTranscript(
-    List<ChatMessage> recent,
+    List<ChatMessage> recent, {bool directVideoShare = false}
   ) {
     final promptRecent = recent
         .where(
@@ -94,6 +94,7 @@ class PromptHistoryPolicy {
               !isLegacyCannedPersonaReply(message.promptContent),
         )
         .toList(growable: false);
+    if (promptRecent.isEmpty && directVideoShare) return {'role': 'system', 'content': '没有较早的聊天文字；本轮已有用户分享附件。'};
     if (promptRecent.isEmpty) {
       return const <String, Object?>{
         'role': 'system',
@@ -107,7 +108,7 @@ class PromptHistoryPolicy {
     final buffer = StringBuffer()
       ..writeln('【已完成聊天历史 / ANSWERED CHAT HISTORY】')
       ..writeln('以下是已经发生过的只读聊天记录。它们用于保持连续性，不代表“当前用户刚发来一条消息”。')
-      ..writeln('本轮是 AI 主动联系；除非 REALITY GROUNDING 明确写 pendingUserTurn=true，否则不得把任何历史 REAL_USER_HISTORY 当成当前待回复输入。');
+      ..writeln(directVideoShare ? '当前发来的视频由宿主另列，以下对话都早于这次分享回应。' : '本轮是 AI 主动联系；除非 REALITY GROUNDING 明确写 pendingUserTurn=true，否则不得把任何历史 REAL_USER_HISTORY 当成当前待回复输入。');
 
     for (final message in promptRecent) {
       final local = message.createdAt.toLocal();

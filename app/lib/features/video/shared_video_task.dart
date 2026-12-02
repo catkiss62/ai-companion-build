@@ -12,6 +12,7 @@ import '../../core/diagnostics/model_usage_telemetry.dart';
 import '../../core/platform/android_bridge.dart';
 import 'bili_source.dart';
 import 'video_reader.dart';
+import 'video_share_reply_queue.dart';
 import 'video_records.dart';
 
 class _PauseAtBoundary implements Exception {
@@ -147,53 +148,38 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     reading.evidence,
   );
 
-  Timer? _receiptTimer;
-  Future<void>? _receiptInFlight;
+  final _replies = VideoShareReplyQueue();
 
-  void _scheduleReceipt(String job, {int attempt = 0}) {
-    _receiptTimer?.cancel();
-    _receiptTimer = Timer(Duration(seconds: attempt == 0 ? 3 : 6), () {
-      if (job != id || !['running','waiting'].contains(phase)) return;
-      _receiptInFlight = _replyIfWaiting(job, receipt: true).catchError((Object _) => false).then<void>((sent) {
-        if (!sent && attempt < 2 && job == id && const {'running','waiting'}.contains(phase)) {
-          _scheduleReceipt(job, attempt: attempt + 1);
-        }
-      });
+  void _scheduleReceipt(String job) => _startReply(job, receipt: true);
+
+  void _startReply(String job, {bool receipt = false}) {
+    final scope = _scope;
+    _replies.start(receipt: receipt, attempt: (current) async {
+      bool valid() => current() && scope == _scope &&
+          (!receipt || job == id && const {'running','waiting'}.contains(phase));
+      if (!valid() || !await _db.brainWorkAllowed()) return VideoReplyAttempt.finished;
+      // Let an arriving real turn resolve first. Its final message may already
+      // have satisfied this share, or moved the conversation elsewhere.
+      if (await _db.blockingGenerationJob() != null || await _db.isLocalLeaseHeld('chat_turn_lease')) {
+        return VideoReplyAttempt.writerBusy;
+      }
+      final offer = await records.waitingResponse(DateTime.now(), direct:job, includeBusy:true);
+      if (!valid() || offer == null || (offer['receipt'] == true) != receipt) return VideoReplyAttempt.finished;
+      if (await _db.isLocalLeaseHeld('proactive_lease_until')) return VideoReplyAttempt.writerBusy;
+      final client = DeepSeekClient(
+        abortWhen: () async => !valid() || !await _db.brainWorkAllowed(),
+        onUsage: (event) => ModelUsageTelemetry.record(_db, event),
+      );
+      try {
+        if (!valid()) return VideoReplyAttempt.finished;
+        final decision = await ProactiveEngine(db:_db, desireEngine:DesireEngine(_db),
+          ai:client, android:AndroidBridge.instance).evaluate(directVideoId:job, expectedVideoReceipt:receipt);
+        if (decision.sent || !valid()) return VideoReplyAttempt.finished;
+        return decision.writerBusy ? VideoReplyAttempt.writerBusy : VideoReplyAttempt.failed;
+      } finally {
+        client.close();
+      }
     });
-  }
-
-  Future<void> _finishReply(String job) async {
-    _receiptTimer?.cancel();
-    await _receiptInFlight;
-    // A progress question may still own the chat lease as reading finishes.
-    // Each attempt rechecks the share, recent messages and persisted delivery.
-    for (final delay in [0, 3, 10, 25]) {
-      if (delay > 0) await Future<void>.delayed(Duration(seconds:delay));
-      if (id != job || phase != 'completed') return;
-      if (await _replyIfWaiting(job)) return;
-    }
-  }
-
-  Future<bool> _replyIfWaiting(String job, {bool receipt = false}) async {
-    final offer = await records.waitingResponse(DateTime.now(), direct: job);
-    if (offer == null || (offer['receipt'] == true) != receipt) return false;
-    final client = DeepSeekClient(
-      abortWhen: () async => id != job ||
-          (receipt && !const {'running', 'waiting'}.contains(phase)) ||
-          !await _db.brainWorkAllowed(),
-      onUsage: (event) => ModelUsageTelemetry.record(_db, event),
-    );
-    try {
-      final decision = await ProactiveEngine(
-        db: _db,
-        desireEngine: DesireEngine(_db),
-        ai: client,
-        android: AndroidBridge.instance,
-      ).evaluate(directVideoId: job);
-      return decision.sent;
-    } finally {
-      client.close();
-    }
   }
 
   Future<void> deleteRecord(String job, String scope) async {
@@ -262,6 +248,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _afterRestore(String scope) {
+    _replies.cancel();
     ++_generation;
     _forgetLocal();
     _finishing = false;
@@ -290,7 +277,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    _receiptTimer?.cancel();
+    _replies.cancel();
     _scopeChanges?.cancel();
     _retry?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -335,7 +322,18 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       if (generation != _generation) return;
       _scope = scope;
       final raw = await _host.invokeMethod<String>('loadJob');
-      if (generation != _generation || raw == null || raw.isEmpty) return;
+      if (generation != _generation) return;
+      if (raw == null || raw.isEmpty) {
+        // A completed native job can already have been cleaned when the
+        // process stopped. Its unsent response lives in the local database.
+        final now = DateTime.now();
+        final pending = await records.waitingResponse(now, includeBusy:true);
+        if (pending != null && generation == _generation &&
+            now.millisecondsSinceEpoch - ((pending['read_at'] ?? pending['at']) as int) <= const Duration(hours:2).inMilliseconds) {
+          _startReply(pending['id'] as String);
+        }
+        return;
+      }
       final v = jsonDecode(raw);
       if ((v['scope'] ?? '') != scope) {
         await _discardBeforeScope(scope);
@@ -395,7 +393,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         }
         archiveRevision.value++;
         await _clear(job);
-        if (kept && _followup) unawaited(_finishReply(job).catchError((Object _) {}));
+        if (kept && _followup) _startReply(job);
       } else if (v['pauseRequested'] == true) {
         phase = 'paused';
       } else if (phase == 'running' || phase == 'waiting') {
@@ -567,6 +565,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> read() async {
     if (locked || part == null) return;
+    _replies.cancel();
     percent = 0;
     id = _draftJob ?? const Uuid().v4();
     _draftJob = null;
@@ -672,7 +671,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       pauseRequested = false;
       result = value;
       phase = 'completed';
-      if (_followup) unawaited(_finishReply(id).catchError((Object _) {}));
+      if (_followup) _startReply(id);
       percent = 100;
       _checkpoint = {};
       notifyListeners();

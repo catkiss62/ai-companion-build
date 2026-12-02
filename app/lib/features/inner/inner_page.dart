@@ -135,7 +135,17 @@ class _InnerPageState extends State<InnerPage> {
     });
     try {
       final completed = await DreamEngine(db).maybeDream(manual: true);
-      result = completed ? '梦境整理已完成；当前理解可以保留不变。' : '暂未执行：可能已完成今日整理、正在忙碌或等待重试。';
+      if (completed) {
+        final status = DreamContract.decode(await db.getSetting(DreamStore.diagnosticKey))['status'];
+        result = switch (status) {
+          'catchup_started' => '已开始补读历史，后续空闲时会继续。',
+          'catchup_read' => '这一批历史已读完，所有批次读完后再统一整理。',
+          'quiet' => '已核对，目前没有需要整理的新材料。',
+          _ => '本次梦境整理已完成。',
+        };
+      } else {
+        result = '本次未执行。可能还没有新材料、今天已整理，或正在等待空闲和重试。';
+      }
     } catch (_) {
       result = '这次未完成，原有理解和待整理内容已保留。';
     } finally {

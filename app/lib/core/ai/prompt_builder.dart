@@ -144,6 +144,7 @@ class PromptBuilder {
     Set<String> excludedAssistantSources = const {},
     PromptGenerationMode mode = PromptGenerationMode.userTurn,
     String? retrievalQuery,
+    bool directVideoShare = false,
     DateTime? now,
     GroundingSnapshot? groundingOverride,
     bool? nsfwActive,
@@ -436,7 +437,7 @@ class PromptBuilder {
         ? await LowFrequencyClarification(db).offer(query: latestUserText, now: instant)
         : '';
     final context = StringBuffer()
-      ..writeln(_groundingSection(grounding, mode))
+      ..writeln(_groundingSection(grounding, mode, directVideoShare: directVideoShare))
       ..writeln()
       ..writeln(personalityLearningCapability)
       ..writeln()
@@ -566,7 +567,8 @@ $roleplayContinuity''',
       {
         'role': 'system',
         'content': _visibleInnerVoiceContract(
-          mode,
+          directVideoShare ? PromptGenerationMode.userTurn : mode,
+          directVideoShare: directVideoShare,
           template: layerBundle.templates['08_visible_inner_voice'],
           ordinaryActionExperimentActive: ordinaryActionExperimentActive,
         ),
@@ -581,10 +583,12 @@ $roleplayContinuity''',
     // answered “你好”). reasoning_content is intentionally not replayed in
     // either mode; the database still keeps it for the user-facing panel.
     if (mode == PromptGenerationMode.proactive) {
-      messages.add(PromptHistoryPolicy.proactiveHistoryTranscript(promptRecent));
+      messages.add(PromptHistoryPolicy.proactiveHistoryTranscript(promptRecent, directVideoShare: directVideoShare));
       messages.add({
         'role': 'system',
-        'content': (layerBundle.templates['08_proactive_turn'] ?? '''
+        'content': directVideoShare
+            ? '当前是用户亲自发来的视频。旧聊天只作背景，本轮回应这次附件及其附言。'
+            : (layerBundle.templates['08_proactive_turn'] ?? '''
 【CURRENT TURN CONTRACT】
 CURRENT_USER_TURN = NONE
 ANSWERED_HISTORY_ONLY = true
@@ -611,7 +615,7 @@ ANSWERED_HISTORY_ONLY = true
       messages.add({
         'role': 'system',
         'content': visibleChineseGenerationReminder(
-          proactive: true,
+          proactive: !directVideoShare,
           ordinaryActionExperimentActive: ordinaryActionExperimentActive,
         ),
       });
@@ -1069,9 +1073,11 @@ Memory / Thread / Summary / Thought 的“现在想起”不刷新原事件时�
   String _visibleInnerVoiceContract(
     PromptGenerationMode mode, {
     String? template,
+    bool directVideoShare = false,
     bool ordinaryActionExperimentActive = false,
   }) {
-    final turn = mode == PromptGenerationMode.proactive
+    final turn = directVideoShare ? '接住你分享的这条视频。看看你在附言里写了什么、此刻实际读到了哪一步。'
+        : mode == PromptGenerationMode.proactive
         ? '这次是自己忽然想联系你；先找到此刻真正牵动我的那一点，再决定说不说。'
         : '这次先让你刚说的具体内容真正碰到我，再形成回应。';
     final fallback = '''
@@ -1143,8 +1149,9 @@ reasoning_content 使用自然简体中文，像一段没打算给任何人看�
 
   String _groundingSection(
     GroundingSnapshot grounding,
-    PromptGenerationMode mode,
-  ) {
+    PromptGenerationMode mode, {
+    bool directVideoShare = false,
+  }) {
     String age(int? minutes) {
       if (minutes == null) return '无';
       if (minutes < 60) return '${minutes}分钟';
@@ -1178,7 +1185,7 @@ reasoning_content 使用自然简体中文，像一段没打算给任何人看�
     }
     final ordinarySceneContract =
         OrdinaryChatSceneBoundaryPolicy.promptContract(grounding);
-    final triggerLabel = mode == PromptGenerationMode.userTurn
+    final triggerLabel = directVideoShare ? '本次视频分享回应时间' : mode == PromptGenerationMode.userTurn
         ? '当前真实用户消息时间'
         : '当前 AI 主动触发时间';
     final ordinaryTurnTiming = switch (grounding.timeBoundaryPromptMode) {
@@ -1196,15 +1203,15 @@ reasoning_content 使用自然简体中文，像一段没打算给任何人看�
 - 手机预计算用户现场分类：${grounding.userSceneGapBand}''',
       _ => '',
     };
-    final modeText = mode == PromptGenerationMode.proactive
+    final modeText = directVideoShare ? '用户刚刚分享了一条视频；这是本轮需要回应的真实附件。' : mode == PromptGenerationMode.proactive
         ? 'AI 主动联系：此刻没有新的用户输入需要回答。'
         : '用户发起的聊天轮次：只回答当前真实 user turn。';
-    final turnRule = grounding.pendingUserTurn
+    final turnRule = directVideoShare ? '本轮待回复的是已验证的视频分享；之前的文字仅供回顾。' : grounding.pendingUserTurn
         ? '存在尚未回答的真实用户轮次。'
         : grounding.lastUserAnswered
             ? '最后一条真实用户消息已经被 AI 回答；不得再次把它当成待回复输入。'
             : '当前没有可确认的待回复用户轮次。';
-    final silenceRule = !grounding.userSpokeAfterLastAssistant &&
+    final silenceRule = directVideoShare ? '文字消息的计数只涵盖聊天文字；本轮附件和用户的实际附言由宿主单独提供。' : !grounding.userSpokeAfterLastAssistant &&
             grounding.lastAssistantMessageId != null
         ? '用户在 AI 最近一次发言之后没有再说话。若本次为主动联系，应当作为新的主动开口，而不是伪造用户续话。'
         : '用户在 AI 最近一次发言之后有新的真实发言。';
@@ -1216,7 +1223,7 @@ UTC offset：$offsetText
 星期：${grounding.weekdayZh}
 时段：${grounding.daypart.zhLabel} (${grounding.daypart.key})
 生成类型：$modeText
-对话状态：${grounding.conversationState}
+${directVideoShare ? '过往文字对话状态' : '对话状态'}：${grounding.conversationState}
 - $turnRule
 - $silenceRule
 $ordinaryTurnTiming

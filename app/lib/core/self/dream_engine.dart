@@ -61,9 +61,24 @@ class DreamEngine {
       final fence = await db.captureBrainWorkFence(leaseKey: DreamStore.leaseKey,
           settingKeys: [DreamStore.enabledKey, 'conversation_context_reset_at', ...DreamStore.busyLeases]);
       if (fence == null || fence.expectedSettings[DreamStore.enabledKey] == '0') return false;
-      final raw = await db.getSetting(DreamStore.stateKey) ?? '';
+      var raw = await db.getSetting(DreamStore.stateKey) ?? '';
       final state = DreamContract.decode(raw);
       if (raw.isNotEmpty && (state['schema'] != 1 || state['insights'] is! List)) return false;
+      final day = DreamContract.day(instant);
+      // Restore a legacy empty pass before attempting work. Failure during the
+      // first paid review must not silently lock the rest of this day again.
+      if (state['last_success_day'] == day && !state.containsKey('last_quiet_day')) {
+        final previous = DreamContract.decode(await db.getSetting(DreamStore.diagnosticKey));
+        if (previous['status'] == 'quiet' && previous['phase'] == 'ordinary' &&
+            previous['at'] == state['last_completed_at']) {
+          state.remove('last_success_day');
+          state['last_quiet_day'] = day;
+          final migrated = jsonEncode(state);
+          if (!await db.setSettingsAtomically({DreamStore.stateKey: migrated},
+              workFence: fence, expectedSettings: {DreamStore.stateKey: raw})) return false;
+          raw = migrated;
+        }
+      }
       var catchup = DreamCatchup.read(state);
       if (state.containsKey('catchup') && (catchup == null || !DreamCatchup.valid(catchup))) return false;
       // Partition old and future sources atomically. Moving the ordinary cursor
@@ -78,8 +93,10 @@ class DreamEngine {
                 'at': instant.millisecondsSinceEpoch, 'has_backlog': true, 'content_included': false});
         }
       }
-      final day = DreamContract.day(instant);
-      final ordinaryDue = DreamContract.string(state['last_success_day']).compareTo(day) < 0;
+      var ordinaryDue = DreamContract.string(state['last_success_day']).compareTo(day) < 0;
+      if (ordinaryDue && state['last_quiet_day'] == day && state['cursor'] is Map) {
+        ordinaryDue = await DreamMaterial.hasUnread(db, state['cursor'] as Map, instant);
+      }
       if (!ordinaryDue && catchup == null) return false;
       final lastWeekly = DreamContract.number(state['last_weekly_at']);
       final weekly = lastWeekly == 0 || instant.millisecondsSinceEpoch - lastWeekly >= const Duration(days: 7).inMilliseconds;
@@ -114,11 +131,15 @@ class DreamEngine {
       final usable = await store.usableInsights(working);
       final draftUnchanged = catchup != null &&
           jsonEncode((catchup['draft'] as Map)['insights']) == jsonEncode(catchup['baseline_insights']);
+      final weeklyReview = phase == 'ordinary' && catchup == null && weekly;
+      final staleInsights = phase == 'ordinary' && working['evidence_policy'] != 2
+          ? DreamContract.records(working['insights']).where((i) =>
+              !usable.any((u) => u['id'] == i['id'])).map((i) => i['id']).toSet() : const <Object?>{};
       final needsReview = phase == 'catchup_integrate' ? !draftUnchanged && material.sources.isNotEmpty :
-          material.hasNew || (phase == 'ordinary' && weekly && material.sources.isNotEmpty);
+          material.hasNew || (phase == 'ordinary' && (weeklyReview || staleInsights.isNotEmpty) && material.sources.isNotEmpty);
       final diagnostic = <String, Object?>{
         'content_included': false,
-        'at': instant.millisecondsSinceEpoch, 'weekly': phase != 'catchup_read' && weekly,
+        'at': instant.millisecondsSinceEpoch, 'weekly': weeklyReview,
         'phase': phase, 'source_count': material.sources.length, 'batch_limit': batchLimit,
         'has_backlog': catchup != null || material.hasBacklog, 'bootstrap': material.bootstrap,
         'recovered_after_process_interruption': interruptedProcess,
@@ -137,12 +158,17 @@ class DreamEngine {
       if (needsReview) {
         final rules = (await db.listRuleLayers()).where((r) => r.key == '04_memory_rules');
         final input = <String, Object?>{
-          'day': day, 'phase': phase, 'weekly': phase != 'catchup_read' && weekly,
+          if (staleInsights.isNotEmpty) 'recheck_existing': staleInsights.toList(),
+          'day': day, 'phase': phase, 'weekly': weeklyReview,
           'sources': material.sources.map((s) => s.toJson()).toList(),
           'current': DreamContract.records(working['insights']).map((i) => {
             ...i, 'originals_available': usable.any((u) => u['id'] == i['id']),
+            'evidence': DreamContract.records(i['evidence']).where((ref) => material.sources.any(
+                (s) => s.id == ref['id'] && s.fingerprint == ref['fingerprint'])).toList(),
           }).toList(),
-          'recent_revisions': DreamContract.records(working['history']).take(8).toList(),
+          'recent_revisions': DreamContract.records(working['history']).take(8).map((i) => {
+            for (final k in ['id','revision','stance','understanding','choice','revision_reason']) k:i[k],
+          }).toList(),
           'background': material.background,
           'memory_policy_context': rules.isEmpty ? '' : DreamStore.clip(rules.first.content, 3000),
           'bootstrap_recent_sample': material.bootstrap,
@@ -226,9 +252,18 @@ class DreamEngine {
             'batches': catchup!['batches'], 'before_insights': catchup['baseline_insights']};
           diagnostic['has_backlog'] = false;
         } else { next['cursor'] = material.cursor; }
-        if (needsReview || !material.hasBacklog) next['last_success_day'] = day;
+        if (phase == 'ordinary') {
+          next['evidence_policy'] = 2;
+          if (needsReview) {
+            next['last_success_day'] = day;
+            next.remove('last_quiet_day');
+          } else if (!material.hasBacklog) {
+            next['last_quiet_day'] = day;
+          }
+        }
+        if (needsReview) next['last_reviewed_at'] = instant.millisecondsSinceEpoch;
         next['last_completed_at'] = instant.millisecondsSinceEpoch;
-        next['last_weekly_at'] = weekly && needsReview ? instant.millisecondsSinceEpoch : lastWeekly;
+        next['last_weekly_at'] = weeklyReview && needsReview ? instant.millisecondsSinceEpoch : lastWeekly;
       }
       final changed = phase == 'catchup_read' ? 0 :
           DreamContract.records(next['insights']).where((i) => i['updated_at'] == instant.millisecondsSinceEpoch).length +

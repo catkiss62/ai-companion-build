@@ -462,11 +462,15 @@ class CreativeStore {
 
   Future<void> resumeAutonomous() async {
     if (await db.getSetting(CreativeAutonomyPolicy.enabledKey) != '1') return;
-    final state = CreativeContract.decode(await db.getSetting(CreativeAutonomyPolicy.stateKey));
+    final raw = await db.getSetting(CreativeAutonomyPolicy.stateKey) ?? '';
+    final state = CreativeContract.decode(raw);
     if (state.isNotEmpty) {
       CreativeAutonomyPolicy.validateState(state);
-      await db.setSettingsAtomically({CreativeAutonomyPolicy.stateKey: jsonEncode({...state, 'suspended': false}),
-        CreativeAutonomyPolicy.attemptKey: ''});
+      final ideas = [for (final item in (state['ideas'] as List).whereType<Map>())
+        Map.of(item)..remove('restore_frozen')];
+      if (!await db.setSettingsAtomically({CreativeAutonomyPolicy.stateKey: jsonEncode({...state, 'suspended': false,'ideas':ideas}),
+          CreativeAutonomyPolicy.attemptKey: ''},expectedSettings:{CreativeAutonomyPolicy.stateKey:raw,
+          CreativeAutonomyPolicy.enabledKey:'1'})) return;
     }
     for (final work in await list(includePrivate: true)) {
       if (!CreativeAutonomyPolicy.autonomous(work) || work['preempt'] == 'self_retired') continue;
@@ -486,6 +490,7 @@ class CreativeStore {
     return {'schema': 1, 'id': id, 'origin': 'autonomous', 'visibility': 'private',
       'idea_id': idea['id'], 'request_id': request, 'message_id': '', 'original_request': '',
       'motive': idea['motive'], 'brief': idea['brief'], 'evidence': idea['evidence'],
+      if (idea['experience'] is String) 'experience':idea['experience'],
       'interaction': 'unspecified', 'title': '小作品', 'intro': '', 'status': 'queued',
       'attempts': 0, 'updated': at.millisecondsSinceEpoch, 'model': model, 'effort': effort,
       'note': '等待空闲制作', 'draft': '', 'errors': <Object?>[], 'retry_at': 0,
@@ -528,8 +533,9 @@ class CreativeStore {
   Future<Map<String, Object?>> diagnostics() async {
     final allWorks = await list(includePrivate: true);
     final works = allWorks.where(CreativeAutonomyPolicy.visible);
-    final privateCount = allWorks.where((w) => CreativeAutonomyPolicy.autonomous(w) &&
-        w['visibility'] == 'private' && w['preempt'] != 'self_retired').length;
+    final privateCount = allWorks.where(CreativeAutonomyPolicy.usesPrivateSlot).length;
+    final frozenCount = allWorks.where((w) => CreativeAutonomyPolicy.autonomous(w) &&
+        w['visibility']=='private' && w['preempt']=='import').length;
     final delivery = <Object?>[];
     final play = <Object?>[];
     for (final work in works.take(20)) {
@@ -545,9 +551,19 @@ class CreativeStore {
       final trace = CreativeContract.decode(await db.getSetting('${CreativeContract.playTracePrefix}$id'));
       if (trace.isNotEmpty) play.add({'id': id, 'events': trace['events']});
     }
+    bool? restoredSourcesOnly;
+    try {
+      final inspiration = CreativeContract.decode(await db.getSetting(CreativeAutonomyPolicy.stateKey));
+      restoredSourcesOnly = inspiration['suspended'] == true && inspiration['restore_bounded'] == true;
+    } on FormatException {
+      // Preserve the rest of the diagnostic if this optional JSON is damaged.
+    } on TypeError {
+      // An older malformed setting can hold a non-object value.
+    }
     return {'feature': 'creative_work', 'worker': 'tool_agent_v1',
+      'post_restore_new_sources_only': restoredSourcesOnly,
       'completion_delivery': delivery, 'interaction_events': play,
-      'private_slots_used': privateCount, 'private_slots_limit': CreativeAutonomyPolicy.maxPrivateWorks,
+      'private_imported_paused': frozenCount, 'private_slots_used': privateCount, 'private_slots_limit': CreativeAutonomyPolicy.maxPrivateWorks,
       'autonomy_enabled': await db.getSetting(CreativeAutonomyPolicy.enabledKey) == '1',
       'ui': CreativeContract.decode(await db.getSetting('creative_ui_trace_v1')),
       'continuation_owner': 'creative_worker_lease_until', 'usage_lane': 'creative_build',

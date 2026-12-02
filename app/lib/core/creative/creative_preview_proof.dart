@@ -3,7 +3,29 @@
 class CreativePreviewProof {
   static const fields = ['proof_version', 'source_hash', 'restore_required',
     'restore_verified', 'baseline_verified', 'checkpoint_verified', 'save_seq',
-    'reload_generation', 'assertion_count', 'changed_count', 'restored_count', 'proof_phase'];
+    'reload_generation', 'assertion_count', 'changed_count', 'restored_count', 'proof_phase',
+    'milestone_steps', 'milestone_clicks'];
+
+  static Map<String, String>? milestone(Object? value) {
+    if (value == null) return null;
+    if (value is! Map || value['selector'] is! String || value['text'] is! String) {
+      throw const FormatException('作品关键变化需要一个可见结果的 selector 和 text');
+    }
+    final selector = (value['selector'] as String).trim();
+    final text = value['text'] as String;
+    if (selector.isEmpty || selector.length > 300 || text.length > 300) {
+      throw const FormatException('关键结果的选择器或文字无效');
+    }
+    return {'selector': selector, 'text': text};
+  }
+
+  static List<String> milestoneErrors(Object? planned, Iterable<Map> checks) {
+    final target = milestone(planned);
+    if (target == null || checks.any((s) =>
+        (s.containsKey('repeat') || s.containsKey('wait_ms')) &&
+        s['selector'] == target['selector'] && s['text'] == target['text'])) return [];
+    return ['本次试玩没有走到制作计划中的可见结果，请在同一次试玩内操作到目标并检查计划的 selector 和 text'];
+  }
 
   static List<Map<String, String>> assertions(Object? value) {
     if (value == null) return const [];
@@ -33,9 +55,21 @@ class CreativePreviewProof {
   };
 
   static List<String> errors(Map? result, {required String sourceHash,
-      required bool companion, required int assertionCount}) {
+      required bool companion, required int assertionCount, Iterable<Map> checks = const []}) {
     if (result == null || result['proof_version'] != 2 || result['source_hash'] != sourceHash) {
       return ['当前源码缺少版本2原生试玩证明，请重新运行 work_preview'];
+    }
+    final milestones = checks.where((s) => s.containsKey('repeat') || s.containsKey('wait_ms'));
+    if (milestones.isNotEmpty) {
+      var clicks = 0;
+      for (final s in milestones) {
+        final repeat = int.tryParse(s['repeat']?.toString() ?? '1');
+        if (repeat == null || repeat < 1 || repeat > 24) return ['关键阶段点击次数无效'];
+        if ((s['click'] as String? ?? '').trim().isNotEmpty) clicks += repeat;
+      }
+      if (result['milestone_steps'] != milestones.length || result['milestone_clicks'] != clicks) {
+        return ['关键阶段缺少实际点击和可见结果的原生证明，请重新试玩'];
+      }
     }
     final saves = result['save_count'];
     if (saves is! int || saves < 0) return ['试玩保存计数无效'];

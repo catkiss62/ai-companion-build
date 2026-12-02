@@ -78,6 +78,59 @@ class CreativePreviewSmokeTest {
         ).use { it.readBytes() }
         assertArrayEquals("Keep the actual frame before test cleanup",screenshot.readBytes(),retained)
     }
+    @Test fun repeatedClicksAndTimedRevealMustReachRealVisibleMilestones() {
+        // The reward text is present but initially invisible. The current button is replaced
+        // after every click and the finale is driven by a real page timer.
+        val source = """<style>body{background:#31557a;color:white}button{padding:12px}</style>
+            <button id="next">敲门</button><p id="reward" hidden>开门了</p><p id="ending" hidden>晚安</p>
+            <script>let knocks=0;
+            document.addEventListener('click',e=>{
+              if(e.target.id!=='next')return;
+              if(++knocks===16){e.target.remove();document.querySelector('#reward').hidden=false;
+                setTimeout(()=>document.querySelector('#ending').hidden=false,4000);}
+              else e.target.replaceWith(e.target.cloneNode(true));
+            });
+            </script>"""
+        val result = check(source, listOf(
+            mapOf("click" to "#next", "repeat" to "16", "selector" to "#reward", "text" to "开门了"),
+            mapOf("wait_ms" to "7000", "selector" to "#ending", "text" to "晚安")))
+        assertEquals(result.toString(), true, result["ok"])
+        assertEquals(2, result["milestone_steps"])
+        assertEquals(16, result["milestone_clicks"])
+    }
+
+    @Test fun coveredControlCannotProvePlayerCanReachTheMilestone() {
+        val source = """<style>body{background:#61849a}aside{position:fixed;inset:0;background:white;z-index:2}</style>
+            <button id="press" onclick="document.querySelector('#reward').hidden=false">继续</button>
+            <aside>挡住了</aside><span id="reward" hidden>奖励</span>"""
+        val result = check(source, listOf(mapOf("click" to "#press", "repeat" to "2",
+            "selector" to "#reward", "text" to "奖励")))
+        assertEquals(false, result["ok"])
+        assertEquals(0, result["milestone_clicks"])
+        assertTrue(result["errors"].toString().contains("无法点击"))
+    }
+
+    @Test fun obscuredEndingCannotCountAsAVisibleReveal() {
+        val source = """<style>body{background:#61849a}aside{position:fixed;inset:0;background:white;z-index:2}</style>
+            <button id="press">继续</button><aside hidden>遮住结尾</aside><span id="reward" hidden>奖励</span>
+            <script>document.querySelector('#press').onclick=()=>{
+              document.querySelector('#reward').hidden=false;document.querySelector('aside').hidden=false;
+            };</script>"""
+        val result = check(source, listOf(mapOf("click" to "#press", "wait_ms" to "800",
+            "selector" to "#reward", "text" to "奖励")))
+        assertEquals(false, result["ok"])
+        assertEquals(0, result["milestone_steps"])
+        assertTrue(result["errors"].toString().contains("未观察到预期结果"))
+    }
+
+    @Test fun alreadyVisibleTitleCannotProveNewReward() {
+        val result = check(html, listOf(mapOf("click" to "#light", "repeat" to "3",
+            "selector" to "h1", "text" to "一扇小窗")))
+        assertEquals(false, result["ok"])
+        assertEquals(0, result["milestone_steps"])
+        assertEquals(0, result["milestone_clicks"])
+    }
+
     @Test fun rendersOnlyTheImageGrantedToThisWork() {
         val granted = "${CreativeWebSandbox.ORIGIN}generated/${"a".repeat(64)}.image"
         val other = "${CreativeWebSandbox.ORIGIN}generated/${"b".repeat(64)}.image"

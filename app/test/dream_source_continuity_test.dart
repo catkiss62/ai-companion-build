@@ -72,6 +72,88 @@ void main() {
     ),
   );
 
+  test('legacy and current quiet passes keep the same day open for a genuine ordinary review', () async {
+    final store = DreamStore(db);
+    var calls = 0;
+    final engine = DreamEngine(db, reviewer:(m) async {
+      calls++;
+      return calls == 1 ? null : {'changes':[]};
+    });
+    expect(await engine.maybeDream(now:night,manual:true),true);
+    expect(await engine.maybeDream(now:night,manual:true),false);
+    expect(calls,0);
+    final old=await store.load();
+    old.remove('last_quiet_day');
+    old['last_success_day']=DreamContract.day(night);
+    await db.setSetting(DreamStore.stateKey,jsonEncode(old));
+    await seed(id:'received',at:night.add(const Duration(minutes:5)));
+    final later=night.add(const Duration(minutes:15));
+    expect(await engine.maybeDream(now:later,manual:true),false);
+    expect(await engine.maybeDream(now:later,manual:true),true);
+    expect(calls,2);
+    expect((await store.load())['cursor']['chat_id'],'received');
+    await seed(id:'tomorrow',at:later.add(const Duration(minutes:1)));
+    expect(await engine.maybeDream(now:later.add(const Duration(hours:1)),manual:true),false);
+    expect(calls,2);
+  });
+
+  test('a legacy QQ-assisted source is withheld, then reviewed against nearby independent originals',() async {
+    final at=night.subtract(const Duration(hours:1));
+    await seed(id:'independent',at:at);
+    await seed(id:'old',at:at.add(const Duration(minutes:2)),role:'assistant');
+    final store=DreamStore(db);
+    expect(await DreamEngine(db,reviewer:(_)async=>_payload(_change(source:'chat:old')))
+        .maybeDream(now:night,manual:true),true);
+    final old=await store.load()..remove('evidence_policy');
+    await db.setSetting(DreamStore.stateKey,jsonEncode(old));
+    final sql=await db.database;
+    await sql.insert('qq_receipts',{'id':'old@0','message_id':'old','message_revision':0,
+      'created_at':at.millisecondsSinceEpoch,'source_stamp':'[]'});
+    expect(await store.usableInsights(),isEmpty);
+    expect((await store.load())['insights'],hasLength(1));
+    final engine=DreamEngine(db,reviewer:(m) async {
+      expect(m['recheck_existing'],['play.own_pace']);
+      final current=(m['current'] as List).single;
+      expect(current['originals_available'],false);
+      expect(current['evidence'],isEmpty);
+      final ids=(m['sources'] as List).map((s)=>s['id']);
+      expect(ids,contains('chat:independent'));
+      expect(ids,isNot(contains('chat:old')));
+      return _payload(_change(source:'chat:independent',basis:'reinterpretation'));
+    });
+    expect(await engine.maybeDream(now:night.add(const Duration(days:1)),manual:true),true);
+    expect((await store.usableInsights()).single['id'],'play.own_pace');
+    expect((await store.load())['evidence_policy'],2);
+  });
+
+  test('regenerating an identical source at a different revision during review refuses the entire write',() async {
+    await seed(id:'fresh',at:night.subtract(const Duration(hours:1)));
+    final sql=await db.database;
+    final engine=DreamEngine(db,reviewer:(_) async {
+      await sql.update('messages',{'source_revision':1},where:'id=?',whereArgs:['fresh']);
+      return _payload();
+    });
+    expect(await engine.maybeDream(now:night,manual:true),false);
+    expect((await DreamStore(db).load())['insights'],isNull);
+  });
+
+  test('a distinct later user contribution can corroborate an unchanged view without losing prior evidence',() {
+    final oldSource=DreamSource(id:'chat:old',kind:'user_text',at:night.millisecondsSinceEpoch-1,
+        text:_words,fresh:true);
+    final initial=DreamContract.apply(payload:_payload(_change(source:'chat:old')),state:{},sources:[oldSource],now:night)!;
+    const laterWords='这一次我特意停下来观察，还是更喜欢这个节奏。';
+    final newSource=DreamSource(id:'chat:later',kind:'user_text',at:night.add(const Duration(hours:1)).millisecondsSinceEpoch,
+        text:laterWords,fresh:true);
+    final change=_change(source:'chat:later',stance:'considered');
+    (change['evidence'] as List).single['quote']=laterWords;
+    final updated=DreamContract.apply(payload:_payload(change),state:initial,sources:[oldSource,newSource],
+        now:night.add(const Duration(hours:2)))!;
+    final view=(updated['insights'] as List).single;
+    expect(view['stance'],'considered');
+    expect((view['evidence'] as List).map((r)=>r['id']),['chat:old','chat:later']);
+    expect((updated['history'] as List).first['revision_kind'],'new_support');
+  });
+
   // Both SQL projections must reach commit with the same canonical source
   // fields, even when the model uses none of the material in a conclusion.
   for (final form in ['legacy', 'normal', 'q']) {

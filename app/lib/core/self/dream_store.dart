@@ -3,6 +3,7 @@ import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
+import '../database/conversation_source_store.dart';
 import '../models/world_book_turn_context.dart';
 import 'dream_contract.dart';
 
@@ -29,6 +30,7 @@ class DreamStore {
     'worldbook_context_json',
     'form_context_json',
     'source_ingest_seq',
+    'source_revision',
   ];
   static const webColumns = [
     'id',
@@ -62,6 +64,7 @@ class DreamStore {
     return DreamSource(
       id: 'chat:${row['id']}',
       kind: role == 'user' ? 'user_text' : 'assistant_text',
+      revision: DreamContract.number(row['source_revision']),
       formContextJson: row['form_context_json'] as String? ?? '',
       text: text,
       at: DreamContract.number(row['created_at']),
@@ -70,6 +73,14 @@ class DreamStore {
           provenance.behaviorSources.isNotEmpty ||
           provenance.knowledgeSources.isNotEmpty,
     );
+  }
+
+  static Future<DreamSource?> eligibleChat(DatabaseExecutor sql,
+      Map<String, Object?> row, {bool fresh = false}) async {
+    final original = chatSource(row, fresh: fresh);
+    if (original == null) return null;
+    final source = await ConversationSourceStore.qualifyMessage(sql, row['id'] as String);
+    return source?.mayGrow == true && source!.stamp.revision == original.revision ? original : null;
   }
 
   static DreamSource? webSource(
@@ -161,7 +172,7 @@ class DreamStore {
           : <String>{};
       for (final row in rows) {
         if (excluded.contains(row['id'])) continue;
-        final source = prefix == 'chat' ? chatSource(row) : webSource(row);
+        final source = prefix == 'chat' ? await eligibleChat(handle, row) : webSource(row);
         if (source != null) result[source.id] = source;
       }
     }
@@ -308,6 +319,8 @@ class DreamStore {
       'enabled': await db.getSetting(enabledKey) != '0',
       'last_completed_at': DreamContract.number(state['last_completed_at']),
       'last_weekly_at': DreamContract.number(state['last_weekly_at']),
+      'last_reviewed_at': DreamContract.number(state['last_reviewed_at']),
+      'last_quiet_day': DreamContract.string(state['last_quiet_day']),
       'insight_count': DreamContract.records(state['insights']).length,
       'usable_insight_count': valid.length,
       'history_count': DreamContract.records(state['history']).length,

@@ -28,6 +28,26 @@ extension VideoDialogueNotes on VideoRecords {
     return notes;
   }
 
+  static Future<({String key, Map<String, dynamic> row})?> _target(
+    DatabaseExecutor sql,
+    String id,
+    String scope,
+  ) async {
+    if (id.isEmpty) return null;
+    final key = '${VideoRecords.headers}$id';
+    final raw = await VideoRecords._setting(sql, key);
+    if (raw != null) {
+      final row = VideoRecords._map(raw);
+      return row == null ? null : (key: key, row: row);
+    }
+    final pending = VideoRecords._map(
+      await VideoRecords._setting(sql, VideoRecords.current),
+    );
+    return pending != null && pending['id'] == id && pending['scope'] == scope
+        ? (key: VideoRecords.current, row: pending)
+        : null;
+  }
+
   Future<List<String>> dialogueNotes(String id) async {
     final sql = await db.database;
     final header = VideoRecords._map(
@@ -82,10 +102,9 @@ extension VideoDialogueNotes on VideoRecords {
         .lastOrNull;
     if (direct == null && parent == null) return null;
     final id = (direct ?? parent)!['id'] as String;
-    final header = VideoRecords._map(
-      await VideoRecords._setting(txn, '${VideoRecords.headers}$id'),
-    );
-    if (header == null) return null;
+    final target = await _target(txn, id, thread['scope'] as String);
+    if (target == null) return null;
+    final header = target.row;
     final prior = parent?['id'] == id
         ? await ConversationSourceStore.captureMaterial(
             txn,
@@ -121,24 +140,29 @@ extension VideoDialogueNotes on VideoRecords {
     };
   });
 
-  Future<void> saveDiscussion(Object? proposal, Object? capture) async {
+  Future<void> saveDiscussion(
+    Object? proposal,
+    Object? capture, {
+    bool continuationOnly = false,
+  }) async {
     if (proposal is! Map ||
         capture is! Map ||
         proposal['video_id'] != capture['id'])
       return;
     final note = proposal['text'], quote = proposal['user_quote'];
-    if (note is! String ||
-        note.trim().length < 4 ||
-        note.length > 240 ||
-        quote is! String ||
-        quote.trim().length < 2 ||
-        !const {
-          'explanation',
-          'confirmation',
-          'correction',
-          'shared_memory',
-          'preference',
-        }.contains(proposal['kind']))
+    if (quote is! String || quote.trim().isEmpty) return;
+    if (!continuationOnly &&
+        (note is! String ||
+            note.trim().length < 4 ||
+            note.length > 240 ||
+            (quote.trim().length < 2 && proposal['kind'] != 'confirmation') ||
+            !const {
+              'explanation',
+              'confirmation',
+              'correction',
+              'shared_memory',
+              'preference',
+            }.contains(proposal['kind'])))
       return;
     final user = QualifiedConversationSource.fromJson(capture['user']),
         reply = QualifiedConversationSource.fromJson(capture['reply']);
@@ -159,19 +183,20 @@ extension VideoDialogueNotes on VideoRecords {
                   0))
         return;
       final id = capture['id'] as String;
-      final key = '${VideoRecords.headers}$id';
-      final header = VideoRecords._map(await VideoRecords._setting(txn, key));
-      if (header == null ||
+      final target = await _target(txn, id, capture['scope'] as String);
+      if (target == null ||
           !await user.matches(txn) ||
           !await reply.matches(txn))
         return;
+      final key = target.key, header = target.row;
       final turn = await ConversationSourceStore.captureMaterial(
         txn,
         user.stamp.id,
       );
       if (turn == null || !turn.message.content.contains(quote.trim())) return;
       final stamps = [user.stamp, reply.stamp];
-      if (capture['direct'] != true ||
+      if (continuationOnly ||
+          capture['direct'] != true ||
           proposal['kind'] == 'confirmation' ||
           proposal['previous_quote'] != null) {
         final excerpt = proposal['previous_quote'];
@@ -184,9 +209,25 @@ extension VideoDialogueNotes on VideoRecords {
         stamps.add(prior.stamp);
       }
       final at = reply.stamp.observedAt.millisecondsSinceEpoch;
-      final old = await _liveNotes(txn, header);
-      if (old.any((n) => n['id'] == reply.stamp.id || n['text'] == note.trim()))
+      Future<void> extendBinding() async {
+        if (capture['direct'] != true) {
+          await VideoRecords.linkTurn(
+            txn,
+            id,
+            reply.stamp.id,
+            at,
+            discussionOnly: true,
+          );
+        }
+      }
+
+      if (continuationOnly) {
+        await extendBinding();
         return;
+      }
+      final text = (note as String).trim();
+      final old = await _liveNotes(txn, header);
+      if (old.any((n) => n['id'] == reply.stamp.id)) return;
       final superseded =
           (header['superseded_notes'] is List
                   ? (header['superseded_notes'] as List).whereType<String>()
@@ -201,10 +242,14 @@ extension VideoDialogueNotes on VideoRecords {
         old.removeWhere((n) => n['id'] == replaced);
         superseded.add(replaced);
       }
+      await extendBinding();
+      if (old.any((n) => n['text'] == text) &&
+          (replaced is! String || replaced.isEmpty))
+        return;
       old.add({
         'id': reply.stamp.id,
         'at': at,
-        'text': note.trim(),
+        'text': text,
         'kind': proposal['kind'],
         'sources': [for (final stamp in stamps) stamp.toJson()],
       });

@@ -202,15 +202,14 @@ class WishStore {
         if (index < 0) continue;
         final w = wishes[index];
         if (!w.active || w.manualHold || w.legacy || !user.stamp.observedAt.isAfter(w.createdAt)) continue;
-        final change = row['change'], quote = row['quote'], role = row['speaker'];
-        final clause = row['wish_quote'];
-        if (clause is! String || clause.trim().length < 2 ||
-            !(w.criterion.contains(clause.trim()) || w.goal.contains(clause.trim()))) continue;
-        if (change is! String || change.trim().length < 4 || change.length > 240 ||
-            quote is! String || quote.trim().length < 2 || !const {'user','assistant'}.contains(role) ||
-            row['kind'] == 'delivery' && role != 'user' ||
-            !(role == 'user' ? userText : assistantText).contains(quote.trim())) continue;
-        final note = WishNote(row['kind'] as String, ['chat:${user.stamp.id}', 'chat:${assistant.stamp.id}'], change:change.trim());
+        final isUser = row['speaker'] == 'user';
+        final stamp = isUser ? user.stamp : assistant.stamp;
+        final source = WishEvidence(id:'chat:${stamp.id}',
+          kind:isUser ? 'user_text' : 'assistant_text',
+          text:isUser ? userText : assistantText, at:stamp.observedAt);
+        final note = WishNote.fromSource(w, row, source,
+          turnIds:['chat:${user.stamp.id}', 'chat:${assistant.stamp.id}']);
+        if (note == null) continue;
         final at = assistant.stamp.observedAt;
         if (at.isBefore(user.stamp.observedAt) || at.isAfter(DateTime.now()) ||
             (w.deadline != null && at.isAfter(w.deadline!))) continue;

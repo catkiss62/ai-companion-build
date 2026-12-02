@@ -42,6 +42,71 @@ void main() {
     fixture.write(fixture.repaired), fixture.previewCall(), fixture.call('work_finish', {})];
   const measuredCounts = {'choose_count': 1, 'reveal_count': 1, 'save_count': 1, 'reload_count': 1};
 
+  Map<String,dynamic> planEnding() => fixture.call('work_plan', {
+    'title':'敲门', 'intro':'看最后一幕', 'plan':'等门开后才出现片尾',
+    'interaction':'local', 'milestone':{'selector':'#ending','text':'结尾'},
+  }, id:'c_ending_plan');
+  List<Map<String, dynamic>> milestoneCalls(List<Map<String, dynamic>> checks) => [
+    planEnding(), fixture.write(fixture.repaired),
+    fixture.call('work_preview', {'checks':checks}), fixture.call('work_finish', {}),
+  ];
+  final extended = <Map<String,dynamic>>[
+    {'click':'#light', 'repeat':16, 'selector':'#state', 'text':'揭晓'},
+    {'wait_ms':5000, 'selector':'#ending', 'text':'结尾'},
+  ];
+  for (final delivered in [1,16]) {
+    test('extended preview must measure all steps and all clicks ($delivered)', () async {
+      final work = await commission('local');
+      final id = work['id'] as String;
+      var called = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        CreativeWorker.preview, (method) async {
+          called = true;
+          final checks=(method.arguments['checks'] as List).cast<Map>();
+          expect(checks[0]['repeat'], '16');
+          expect(checks[1]['wait_ms'], '5000');
+          return fixture.nativePreviewResult(method.arguments,
+            {'milestone_steps':2, 'milestone_clicks':delivered});
+        });
+      await worker(milestoneCalls(extended)).runOnce();
+      expect(called, isTrue);
+      expect((await store.get(id))['status'] == 'ready', delivered == 16);
+    });
+  }
+  for (final changedAfterPreview in [false,true]) {
+    test('a planned ending cannot be certified with a title-only preview, updated plan=$changedAfterPreview', () async {
+      final work = await commission('local');
+      var previews = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        CreativeWorker.preview, (method) async { previews++; return fixture.nativePreviewResult(method.arguments); });
+      await worker([
+        if (changedAfterPreview) fixture.plan() else planEnding(),
+        fixture.write(fixture.repaired),
+        fixture.call('work_preview', {'checks':[{'selector':'h1','text':'一盏灯'}]}),
+        if (changedAfterPreview) planEnding(),
+        fixture.call('work_finish', {}),
+      ]).runOnce();
+      expect(previews, changedAfterPreview ? 1 : 0);
+      expect((await store.get(work['id'] as String))['status'], isNot('ready'));
+    });
+  }
+  for (final invalid in [
+    [{...extended[0], 'repeat':25}],
+    [{...extended[0], 'click':''}],
+    [{...extended[1], 'wait_ms':9000}],
+    [{...extended[0], 'repeat':22}, {...extended[0], 'repeat':12}],
+  ]) {
+    test('out-of-contract preview is rejected before native dispatch: $invalid', () async {
+      final work = await commission('local');
+      var calls=0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        CreativeWorker.preview, (method) async { calls++; return fixture.nativePreviewResult(method.arguments); });
+      await worker(milestoneCalls(invalid)).runOnce();
+      expect(calls, 0);
+      expect((await store.get(work['id'] as String))['status'], isNot('ready'));
+    });
+  }
+
   final defects = <String, Map<String, Object?>>{
     'old count-only proof': {'proof_version': 1},
     'different source': {'source_hash': 'wrong-source'},

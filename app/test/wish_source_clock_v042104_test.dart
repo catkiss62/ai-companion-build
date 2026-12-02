@@ -131,7 +131,7 @@ void main() {
         final state=(await WishStore(db).load()).single.state,marked=await db.getSetting(WishEngine.upgradeKey);
         final kept=WishGameEvidence.decode((await db.getSetting(WishGameEvidence.key))!).length;
         expect(state, scenario == 'input' ? 'active' : scenario == 'manual' ? 'paused' : 'completed');
-        expect(marked,'1');
+        expect(marked,scenario=='input' ? isNot('1') : '1');
         expect(calls,scenario=='manual'?0:1);
         expect(found, scenario != 'manual');
         expect(kept,1);

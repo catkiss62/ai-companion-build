@@ -125,6 +125,35 @@ void main() {
       webReader: (page, _, __) async => page.copyWith(appraisalState: 'share_candidate', readAt: DateTime.now()));
   }
 
+  for (final wronglyQuotesHistory in [false, true]) {
+    test('a live user share is a real turn; earlier text stays historical, wrong=$wronglyQuotesHistory', () async {
+      final now = DateTime.now();
+      final user = ChatMessage(id:'old-user',role:'user',content:'明天再聊吧。',createdAt:now.subtract(const Duration(minutes:8)));
+      final job = await db.createGenerationTurn(user:user,assistantMessageId:'old-assistant',model:'test',reasoningEffort:'high');
+      final owned = (await db.claimGenerationJob(job.id))!;
+      expect(await db.completeGenerationJobIfCurrent(jobId:job.id,runToken:owned.runToken,assistant:
+          ChatMessage(id:'old-assistant',role:'assistant',content:'好。',createdAt:now.subtract(const Duration(minutes:7)))),true);
+      final records = VideoRecords(db);
+      await records.pending('',{'id':'bridge','at':now.millisecondsSinceEpoch,'phase':'running',
+        'source':'local','title':'老栈桥','note':'海边','followup':true});
+      var requests = 0;
+      final e = engine(writer:(req) async {
+        requests++;
+        final prompt = utf8.decode(req.bodyBytes);
+        expect(prompt,isNot(contains('CURRENT_USER_TURN = NONE')));
+        if (requests == 1 && wronglyQuotesHistory) return _answer('「你刚才说要辞职了，我有点惊讶。」');
+        if (requests > 1) {
+          expect(prompt,contains('你确实刚收到宿主标出的这条视频'));
+          expect(prompt,isNot(contains('推理和正文都不能虚构用户刚刚说了、回复了或发来了任何内容')));
+        }
+        return _answer('「你刚刚发的视频我收到了，我留意一下。」');
+      });
+      final ack = await e.evaluate(directVideoId:'bridge',expectedVideoReceipt:true);
+      expect(ack.sent,true,reason:ack.reason);
+      expect(requests,wronglyQuotesHistory ? 2 : 1);
+      expect(await records.waitingResponse(now,direct:'bridge'),isNull);
+    });
+  }
   for (final completesDuringDraft in [false,true]) {
     test('shared video receipt and completion use separate atomic deliveries, fast=$completesDuringDraft', () async {
       final records=VideoRecords(db);
@@ -209,6 +238,55 @@ void main() {
       final share=(await sql.query('qq_shares')).single;
       expect(share['state'],mode=='sent'?'sent':mode=='WAIT'?'skipped':'pending');
       expect((await sql.query('messages',where:"role='assistant'")).length,mode=='sent'?1:0);
+    });
+  }
+
+  for (final mode in ['draw', 'retry_draw', 'retry_text', 'wait', 'disabled']) {
+    test('only the accepted proactive draft can enqueue its illustration: $mode', () async {
+      const intent = '窗台的狸花猫和半透明的绿叶';
+      const finalText = '「窗台的叶子透着光，刚好把猫耳朵染绿了一点。」';
+      final retry = mode.startsWith('retry_');
+      final shouldDraw = mode == 'draw' || mode == 'retry_draw';
+      FlutterSecureStorage.setMockInitialValues({
+        'openrouter_jev_short_judgments_enabled': '0',
+        'illustration_connection_v1': jsonEncode({
+          'enabled': true, 'autonomous': mode != 'disabled',
+          'url': 'https://illustration.invalid', 'key': 'fixture-only',
+        }),
+      });
+      // Inspect the atomic admission before the separate image worker processes it.
+      expect(await db.tryAcquireLocalLease('illustration_worker_lease_until',
+        holdFor: const Duration(minutes: 2)), isTrue);
+      await db.upsertThought(id: 'window-cat', text: '窗台上的猫被树影围住了',
+        drive: DriveKey.curiosity, kind: 'idea', strength: .9);
+      var attempts = 0;
+      final e = engine(writer: (request) async {
+        attempts++;
+        final body = utf8.decode(request.bodyBytes);
+        expect(body.contains('<illustrate>'), mode != 'disabled');
+        if (retry && attempts == 1) {
+          return _answer('「我刚刚创建了闹钟。」<illustrate>被退回的旧画意</illustrate>');
+        }
+        if (mode == 'wait') return _answer('WAIT<illustrate>画意</illustrate>');
+        return _answer(mode == 'retry_text' ? finalText :
+            '<emotion>平静</emotion>\n$finalText\n<illustrate>$intent</illustrate>');
+      });
+      final result = await e.evaluate(forceForDebug: true, forcedThoughtIdForDebug: 'window-cat');
+      expect(result.sent, mode != 'wait', reason: result.reason);
+      expect(attempts, retry ? 2 : 1);
+      final sql = await db.database;
+      final jobs = await sql.query('settings', where: 'key GLOB ?',
+        whereArgs: ['illustration_job:proactive:*']);
+      expect(jobs.length, shouldDraw ? 1 : 0);
+      if (result.sent) {
+        expect(result.message!.content, finalText);
+        if (shouldDraw) {
+          final job = jsonDecode(jobs.single['value'] as String);
+          expect(job['intent'], intent);
+          expect(job['context'], finalText);
+          expect(job['owner_id'], result.message!.id);
+        }
+      }
     });
   }
 

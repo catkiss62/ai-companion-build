@@ -102,16 +102,43 @@ class WishReviewMaterial {
       final group = groups[row['id']] ?? const <WishEvidence>[];
       final refs = {for (var i = 0; i < group.length; i++) 'S${i+1}':group[i].id};
       Object? resolve(Object? value) => refs[value] ?? value;
-      final fixed = Map.of(row);
+      final fixed = Map.of(row)..remove('_invalid_progress_sources');
+      final localIds = refs.values.toSet();
+      final bookmark = row['private_note'];
+      if (bookmark is Map) {
+        final source = resolve(bookmark['source_id']);
+        // A review adds one attributed source. Only the chat writer can attest
+        // that another message belongs to that same turn.
+        if (localIds.contains(source)) {
+          fixed['private_note'] = {...bookmark, 'source_id':source};
+        } else {
+          fixed.remove('private_note');
+        }
+      }
       if (row['state'] == 'unchanged') {
         final ids = row['evidence_ids'];
-        final localIds = refs.values.toSet();
         final resolved = ids is List ? ids.map(resolve).toList() : [];
         fixed['evidence_ids'] = resolved.whereType<String>().where(sourceIds.contains).toSet().take(12).toList();
-        if (resolved.length > 12 || resolved.any((id) => !localIds.contains(id))) fixed.remove('current_progress');
-      } else if (row['speech_act'] == 'conversation_settlement') {
+        if (resolved.length > 12 || resolved.any((id) => !localIds.contains(id))) {
+          if (fixed.remove('current_progress') != null) fixed['_invalid_progress_sources'] = true;
+        }
+      } else {
         fixed['evidence_id'] = resolve(row['evidence_id']);
-        fixed['closing_reply_id'] = resolve(row['closing_reply_id']);
+        if (row.containsKey('closing_reply_id')) fixed['closing_reply_id'] = resolve(row['closing_reply_id']);
+        for (final entry in const {
+          'agreement':['proposal_id','evidence_id'],
+          'supporting_photo':['evidence_id'],
+          'closing_continuation':['id'],
+          'closing_followup':['id'],
+        }.entries) {
+          final detail = row[entry.key];
+          if (detail is Map) {
+            fixed[entry.key] = {
+              ...detail,
+              for (final key in entry.value) if (detail.containsKey(key)) key:resolve(detail[key]),
+            };
+          }
+        }
       }
       normalized.add(fixed);
     }

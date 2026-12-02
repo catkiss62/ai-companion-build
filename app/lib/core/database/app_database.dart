@@ -1983,6 +1983,7 @@ class AppDatabase {
       await ConversationSourceStore.ensureSchema(txn);
       await ConversationSummaryStore.ensureSchema(txn);
       await ConversationHistoryCatalog.ensureSchema(txn);
+      await CreativeContract.establishInspirationBoundary(txn);
       if ((await txn.rawQuery('PRAGMA table_info(personality_learning_candidates)')).isNotEmpty) {
         final legacy = await txn.query('personality_learning_candidates', columns: ['id'], where: "lifecycle_json = ''");
         for (final row in legacy) await _recomputePersonalityLearningCandidate(txn, row['id'] as String, DateTime.now().millisecondsSinceEpoch);
@@ -21319,6 +21320,7 @@ class AppDatabase {
         "CASE WHEN expires_at > ${DateTime.now().millisecondsSinceEpoch} THEN 'unread' ELSE 'reviewed' END "
         "ELSE lifecycle_state END, share_stage_token = '', share_stage_until = 0");
       await ConversationSourceStore.initializeSequences(txn);
+      await CreativeContract.establishInspirationBoundary(txn);
       // Metadata is always rechecked against restored canonical text.
       await ConversationHistoryCatalog.rebuild(txn);
     });

@@ -38,8 +38,8 @@ class WishEngine {
   static const generationKey = 'companion_wish_generation_v2';
   static const diagnosticKey = 'companion_wish_last_review_v2';
   static const fingerprintKey = 'companion_wish_sources_v2';
-  static const upgradeKey = 'companion_wish_review_v21_completed';
-  static const upgradeAttemptKey = 'companion_wish_review_v21_attempt';
+  static const upgradeKey = 'companion_wish_review_v22_completed';
+  static const upgradeAttemptKey = 'companion_wish_review_v22_attempt';
   static const upgradeRetry = Duration(minutes: 5);
   static String anon(String id) => sha256.convert(utf8.encode(id)).toString().substring(0,12);
   static const reviewGap = Duration(hours: 2);
@@ -86,7 +86,7 @@ wishes 是要复查的完整状态。wish_history 仅用于语义去重；其中
 source_ids 引用实际灵感来源，game baseline 来自给定游戏真实结果；不得把助手说过/念头/愿望本身当成发生过的事实。deadline 仅目标本身带时间时填写 ISO8601，不能默认给所有愿望加截止时间。
 updates 只评估给定愿望的资料；旧创建的愿望也须评估。按来源使用完整格式：
 客观结果或用户决定：{id,state,progress,evidence_id,quote,confidence,same_target,observed,expressed}。
-她在聊天中亲自选定对象或给出部分内容时，返回 state:"active",speech_act:"participation_progress",same_target:true,observed:true,quote 和 progress，写明双方已交和仍欠的内容。仅转述他人、承诺日后处理或重复进度无需更新。own_speech_only 标记的发言只可证明她本人此刻的选择、接受或具体回应，引用本人原话，作为最终答复时也须给出 closing_quote；群友的行为或评价不能替任何一方交付。
+她在聊天中亲自选定对象或给出部分内容时，返回 state:"active",speech_act:"participation_progress",same_target:true,observed:true,quote、wish_quote 和 progress，按本愿望候选来源逐字摘 quote、按原条件逐字摘 wish_quote，写明双方已交和仍欠的内容。用本轮用户发言更新进行中进展同样要提供这两处引文。仅转述他人、承诺日后处理或重复进度无需更新。own_speech_only 标记的发言只可证明她本人此刻的选择、接受或具体回应，引用本人原话，作为最终答复时也须给出 closing_quote；群友的行为或评价不能替任何一方交付。
 她自己的处置：{id,state,progress,evidence_id,quote,confidence,same_target,self_decision:true,speech_act:"considered_decision",reason,expressed}。三个自主处置字段必填，不能只写state。
 机制处置：{id,state:"paused"或"abandoned",evidence_id,quote,confidence,same_target:true,self_decision:true,speech_act:"mechanism_review",reason,mechanic_incompatible:true,permanent_constraint:true,temporary_block:false}。只针对原有 game 愿望：完整已知指南或真实游戏结果明确说明原 criterion 依赖的机制不存在、不可重复或无法达到时，可自行暂停/放下，保留原条件和历史，不需要先在聊天编造一段决定。引用该游戏的 game_guide/game_result 原文，confidence 至少0.90，reason 解释明确规则怎样与原条件冲突。缺少资料、指南没提、临时冷却、缺钱、未解锁、参数错误、网络错误或一次失败都不是永久不兼容；不因此处置。不把状态查询次数当成长阶段，不为完成而放宽原目标，不将处置标completed/satisfied。game_guide 只是约束资料，不能作为新愿望的经历来源。用户手动暂停/放下仍不能自动改变。
 每条 active 愿望必须按原 id 返回唯一判断。先读本条的 candidate_evidence 与原条件，再按需查共享资料。候选只是检索结果；须核对对象、范围、日期与归属。照片的 caption 是用户附言，vision 是识图原文，支持照片的 quote 必须逐字摘自 vision。符合原条件时按客观结果格式提交 completed；无充分依据改变状态时，返回形如 {"id":"原ID","state":"unchanged","reason_code":"insufficient_evidence","evidence_ids":[]} 的对象。reason_code 可选 missing_original_photo、missing_user_confirmation、target_ambiguous、new_result_required、insufficient_evidence、criterion_unmet、no_new_evidence；选最具体的原因。evidence_ids 填判断时实际参考的来源 ID，无可引用来源可留空。不为填表猜测或降低条件。state 可 active/paused/abandoned/completed/satisfied，各状态遵守下面的来源规则。用户拒绝/暂停时可以暂停或放弃；手动暂停绝不自动复活。尊重用户不想做，不劝说、不催。
@@ -98,7 +98,7 @@ paused=自己暂时不想追求，abandoned=不再追求原目标，active=明�
 expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿望；提过就不反复提，不把说过当完成。
 复查时同时整理旧 game/aspiration 活跃或暂停项。仅在原目标及条件能明确判定为单人时，在 solo_archive 数组返回 {"id":"原ID","quote":"原goal的完整逐字引用","solo":true}。明确共同或含糊的一律保留。已完成、手动处置及已有历史均保留。归档不表示她亲口放弃。
 共同聊天交付的结案由你判断。先独立核对完整时间线；旧 progress 与书签只反映过去的一次判断。双方已经按实际约定分享具体内容（如各讲自己的观后感、后来主动补完）时，即使话题早已结束、发言不相邻、或后来又随口复述，可以直接结案。摘录双方各自真正交出的内容，写明你认定这次交换已经兑现的具体依据；仅预告、泛泛说交卷了、只交一半或对方仍有异议时保留进展。此处记录的是已完成的互动，不据此宣称已独立从头观看某个外部作品。格式 {id,state:"completed",speech_act:"conversation_settlement",evidence_id:"本条候选的用户S编号",quote:"用户实际交付原句",closing_reply_id:"本条候选的助手S编号",closing_quote:"她实际交付原句",same_target:true,observed:true,confidence:0.95,progress:"双方实际交换的内容与结案依据"}。如果有具体调整，按双方实际接受的交换形式判断；实物、观测或游戏结果仍需各自来源。
-本轮先独立按原话重建进展。相关笔记有 change 可帮你定位。对每个已有变动但尚未完成的愿望可以返回 unchanged 加 current_progress（目前进展与还缺的一部分）和 evidence_ids（可用本条 S 编号），按真实情况重写旧进度。发现明确与愿望无关的旧书签，在本条 update 的 discard_notes 列出其 N 编号。每个愿望的 private_notes 是待核对的私有书签；必须重新阅读所引的原资料。新发现的重要协商、交付或纠正可在该愿望的 update 加 private_note:{kind,ids,change}，change 写明本次变化，最多四个真实来源，kind 用 proposal/agreement/delivery/correction/progress。有关联但尚未兑现可记书签并保持 unchanged。只想亲眼看的愿望可用用户已选存的 lens_observation，当时镜头的 vision 必须实际辨认到目标；quote 引用 vision 中独立、肯定、明确识别目标的完整观察句，模糊猜测仅作进展；返回 visual_suffices:true。明确索要照片时仍需用户原图。
+本轮先独立按原话重建进展。相关笔记有 change 可帮你定位。新书签必须写清愿望中被推进的具体条款与来源中证明变化的原话。对每个已有变动但尚未完成的愿望可以返回 unchanged 加 current_progress（目前进展与还缺的一部分）和 evidence_ids（可用本条 S 编号），按真实情况重写旧进度。发现明确与愿望无关的旧书签，在本条 update 的 discard_notes 列出其 N 编号。每个愿望的 private_notes 是待核对的私有书签；必须重新阅读所引的原资料。新发现的重要协商、交付或纠正可在该愿望的 update 加 private_note:{kind,source_id,wish_quote,speaker,quote,change}，source_id 用本愿望候选的 S 编号，wish_quote 逐字引用愿望条件或目标，quote 逐字引用相应来源，speaker 填 user/assistant 或相应的 user_photo/lens_observation/shared_play/game_result，change 写明本次变化。要改写 current_progress 必须同时给出支持它的 private_note 与 evidence_ids，只在原话确实改变了此愿望进展时填写，kind 用 proposal/agreement/delivery/correction/progress。有关联但尚未兑现可记书签并保持 unchanged。只想亲眼看的愿望可用用户已选存的 lens_observation，当时镜头的 vision 必须实际辨认到目标；quote 引用 vision 中独立、肯定、明确识别目标的完整观察句，模糊猜测仅作进展；返回 visual_suffices:true。明确索要照片时仍需用户原图。
 格式 {"solo_archive":[],"new_wish":null或{"goal":"","reason":"","route":"","game_id":"","next_step":"","criterion":"","completion_kind":"","companion_action":"","source_ids":[],"interest":0.6,"deadline":""},"updates":[]}。''';
 
   Future<bool> maybeRefresh({DateTime? now, bool upgradeOnly = false}) async {
@@ -180,7 +180,7 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
       if (evidence.isEmpty) {
         return upgradeOnly && await store.save(wishes, expected: raw, fence: fence,
             sourceGuard: batch.matches, extra: {upgradeKey: '1', diagnosticKey: jsonEncode({
-              'status':'reviewed','upgrade_review':true,'contract':21,'source_count':0,
+              'status':'reviewed','upgrade_review':true,'contract':22,'source_count':0,
               'at':instant.millisecondsSinceEpoch,'decisions':[
                 for (final w in wishes.where((w) => w.active && WishReviewMaterial.reviewable(w)))
                   {'wish_hash':anon(w.id),'result':'unchanged','reason':'no_new_evidence','state':w.state}
@@ -195,7 +195,7 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
               generationGap.inMilliseconds;
       final fingerprint = sha256
           .convert(
-            utf8.encode(jsonEncode({"contract":21,"wishes":wishes.map((w)=>w.toJson()).toList(),"sources":batch.manifest,"catalog":batch.catalog,"guides":batch.guides})),
+            utf8.encode(jsonEncode({"contract":22,"wishes":wishes.map((w)=>w.toJson()).toList(),"sources":batch.manifest,"catalog":batch.catalog,"guides":batch.guides})),
           )
           .toString();
       // An updates-only review cannot consume the next opportunity to propose
@@ -266,10 +266,12 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
         return false;
       }
       
-      final sourceIds = evidence.map((e) => e.id).toSet();
+      final sourceCatalogue = {for (final source in evidence) source.id: source};
+      final sourceIds = sourceCatalogue.keys.toSet();
       payload = WishReviewMaterial.resolveReferences(payload, batch.groups, sourceIds);
       final exchangeFailures = <String>{};
       final verifiedExchanges = <String>{};
+      final focusedProgress = <String>{};
       final rows = payload['updates'];
       if (rows is List) {
         final cases = <CompanionWish>[];
@@ -279,8 +281,13 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
           final row = proposals.single;
           if (!WishExchangeReview.eligible(w,batch.groups[w.id] ?? []) ||
               !const {'unchanged','active','completed'}.contains(row['state'])) continue;
+          final source = sourceCatalogue[row['evidence_id']];
+          if (row['state'] == 'completed' && source != null &&
+              !{'user_text','assistant_text'}.contains(source.kind)) continue;
           if (row['speech_act'] == 'conversation_settlement' ||
-              (upgradeOnly || pendingReview.isNotEmpty) && w.notes.any((n) => const {'delivery','progress','correction'}.contains(n.kind))) cases.add(w);
+              row['state'] == 'completed' && w.acceptsSharedPlay && source?.kind == 'user_text' ||
+              upgradeOnly && (w.progress.isNotEmpty || w.notes.isNotEmpty) ||
+              pendingReview.isNotEmpty && w.notes.any((n) => const {'delivery','progress','correction'}.contains(n.kind))) cases.add(w);
         }
         if (cases.isNotEmpty) {
           Map? audit;
@@ -297,7 +304,13 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
               exchangeFailures.add(w.id);
               replacements[w.id] = {'id':w.id,'state':'unchanged','reason_code':'insufficient_evidence','evidence_ids':[]};
             } else {
-              replacements[w.id] = result;
+              final proposal = rows.whereType<Map>().firstWhere((r) => r['id'] == w.id);
+              replacements[w.id] = {
+                if (result['state'] == 'unchanged' && proposal['private_note'] is Map)
+                  'private_note': proposal['private_note'],
+                ...result,
+              };
+              if (result.containsKey('current_progress')) focusedProgress.add(w.id);
               if (result['state'] == 'completed') verifiedExchanges.add(w.id);
             }
           }
@@ -325,15 +338,14 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
         }
         payload = {'updates':acceptedRows};
       }
-      final completeReview = invalid == null && incomplete.isEmpty;
       final repairedIds = <String>{};
       {
         final updates = List<Map>.from(payload['updates'] as List);
-        final byId = {for (final item in evidence) item.id: item};
+        final byId = sourceCatalogue;
         final byWish = {for (final w in wishes) w.id: w};
         final needsRepair = updates.where((row) {
           final wish = byWish[row['id']];
-          if (row['speech_act'] == 'conversation_settlement') return false;
+          if (const {'conversation_settlement','verified_user_delivery'}.contains(row['speech_act'])) return false;
           if (wish != null && wish.route == 'user' && row['state'] == 'completed') {
             final closing = byId[row['closing_reply_id']];
             if (closing != null && closing.ownSpeechOnly && !closing.matchesDeliveryQuote(row['closing_quote'])) return true;
@@ -382,6 +394,7 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
               ...WishReviewMaterial.forReviewer(subset,batch.groups),
               'sources':sources.values.map((e)=>e.toJson()).toList()});
           } catch (_) { /* Keep the original unconfirmed decision. */ }
+          if (repair != null) repair = WishReviewMaterial.resolveReferences(repair, batch.groups, sources.keys.toSet());
           if (repair != null && WishReviewMaterial.responseError(subset,repair,sources.keys.toSet()) == null) {
             final replacements = {for (final row in (repair['updates'] as List).whereType<Map>()) row['id']:row};
             payload = {...payload, 'updates':[for (final row in updates) replacements[row['id']] ?? row]};
@@ -400,7 +413,11 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
         decisions: decisions,
         proposalDiagnostic: proposalDiagnostic,
         verifiedExchanges: verifiedExchanges,
+        verifiedProgress: focusedProgress,
+        candidateGroups: batch.groups,
+        unappliedWishes: incomplete,
       );
+      final completeReview = invalid == null && incomplete.isEmpty;
       final committed = await store.save(
         updated,
         expected: raw,
@@ -413,7 +430,7 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
           if (completeReview && pendingReview.isNotEmpty) WishStore.pendingReviewKey:'',
           diagnosticKey: jsonEncode({
             'status': completeReview ? 'reviewed' : 'incomplete_review',
-            if (!completeReview) 'reason':invalid ?? 'exchange_review_unavailable',
+            if (!completeReview) 'reason':invalid ?? (exchangeFailures.isNotEmpty ? 'exchange_review_unavailable' : 'update_not_applied'),
             if (!completeReview) 'unreviewed_wishes':[for(final id in incomplete) anon(id)],
             'upgrade_review': upgradeOnly,
             'candidate_sources':candidateIds,
@@ -421,7 +438,7 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
             'added': updated.length - wishes.length,
             'active': updated.where((w) => w.active).length,
             'completed': updated.where((w) => w.state == 'completed').length,
-            'contract': 21, 'source_count': evidence.length,
+            'contract': 22, 'source_count': evidence.length,
             'source_kinds': {for (final kind in evidence.map((e) => e.kind).toSet())
               kind: evidence.where((e) => e.kind == kind).length},
             'active_routes': {for (final route in ['game', 'user', 'aspiration'])
@@ -868,6 +885,9 @@ class WishPolicy {
     List<Map<String, Object?>>? decisions,
     Map<String, Object?>? proposalDiagnostic,
     Set<String> verifiedExchanges = const {},
+    Set<String> verifiedProgress = const {},
+    Map<String,List<WishEvidence>> candidateGroups = const {},
+    Set<String>? unappliedWishes,
   }) {
     final byId = {for (final e in evidence) e.id: e};
     final changes = {
@@ -891,6 +911,10 @@ class WishPolicy {
       final u = changes[w.id];
       final requested = u?['state']?.toString() ?? '';
       void note(String reason, {String? applied}) {
+        if (u != null && requested != 'unchanged' && applied == null &&
+            !(reason == 'duplicate_evidence' && requested == w.state)) {
+          unappliedWishes?.add(w.id);
+        }
         decisions?.add({
           if (u != null) 'reviewed_sources': [
             for (final id in <String>{
@@ -922,6 +946,8 @@ class WishPolicy {
       if ((!w.active && w.state != 'expired' && w.state != 'paused') || w.manualHold || w.legacy) {
         return reject(w.manualHold ? 'manual_hold' : w.legacy ? 'legacy_protected' : 'terminal_state');
       }
+      final group = candidateGroups[w.id] ?? const <WishEvidence>[];
+      final localIds = group.map((source) => source.id).toSet();
       final removals = u['discard_notes'];
       final removedSources = <String>{};
       if (removals is List) {
@@ -929,35 +955,33 @@ class WishPolicy {
         for (var i = 0; i < w.notes.length; i++) {
           final n = w.notes[i];
           if (!removals.contains('N${i+1}') || n.kind == WishNote.companionReply ||
-              !n.ids.every(byId.containsKey)) { kept.add(n); } else { removedSources.addAll(n.ids); }
+              !n.ids.every(localIds.contains)) { kept.add(n); } else { removedSources.addAll(n.ids); }
         }
         if (kept.length != w.notes.length) w = w.copyWith(notes:kept);
       }
       final originalWish = w;
-      final entry = WishNote.decode([u['private_note']]).firstOrNull;
-      if (entry != null && !entry.ids.every(removedSources.contains) && WishNote.kinds.contains(entry.kind) && entry.ids.every((id) {
-        final item = byId[id];
-        return item != null && item.timeKnown && item.at.isAfter(w.createdAt) && !item.at.isAfter(now) &&
-            (w.deadline == null || !item.at.isAfter(w.deadline!)) &&
-            ({'user_photo','user_text','assistant_text'}.contains(item.kind) || w.acceptsLens && item.kind == 'lens_observation' ||
-             item.kind == 'shared_play' && w.acceptsSharedPlay &&
-             item.sharedStart?.isAfter(w.createdAt) == true && (w.gameId.isEmpty || item.gameId == w.gameId));
-      })) {
-        final latest = entry.ids.map((id) => byId[id]!.at)
-            .reduce((a, b) => a.isAfter(b) ? a : b);
-        w = w.recordNote(entry, latest);
+      final bookmark = u['private_note'];
+      WishNote? entry;
+      if (bookmark is Map) {
+        final source = group.where((e) => e.id == bookmark['source_id']).firstOrNull;
+        if (source != null && !removedSources.contains(source.id) && !source.at.isAfter(now)) {
+          entry = WishNote.fromSource(w, bookmark, source);
+          if (entry != null) w = w.recordNote(entry, source.at);
+        }
       }
       if (u['state'] == 'unchanged') {
         final progress = text(u,'current_progress',240);
         final refs = u['evidence_ids'];
-        if (w.active && progress.length >= 4 && refs is List && refs.isNotEmpty &&
-            refs.every((id) {
-              final source = byId[id];
-              return source != null && source.timeKnown && source.at.isAfter(w.createdAt) &&
-                  !source.at.isAfter(now) && (w.deadline == null || !source.at.isAfter(w.deadline!));
-            })) {
+        if (w.active && WishExchangeReview.validProgress(progress) && refs is List && refs.isNotEmpty &&
+            (verifiedProgress.contains(w.id) || entry != null && refs.contains(entry.ids.first)) &&
+            refs.every((id) => group.any((source) => source.id == id && source.timeKnown &&
+                source.at.isAfter(w.createdAt) && !source.at.isAfter(now) &&
+                (w.deadline == null || !source.at.isAfter(w.deadline!))))) {
           final through = refs.map((id) => byId[id]!.at).reduce((a,b) => a.isAfter(b) ? a : b);
           w = w.copyWith(progress:progress,updatedAt:through.isAfter(w.updatedAt) ? through : w.updatedAt);
+        } else if (w.active && (u['_invalid_progress_sources'] == true ||
+            u['current_progress'] != null && u['current_progress'] != '' && u['current_progress'] != w.progress)) {
+          unappliedWishes?.add(w.id);
         }
         note(text(u,'reason_code',40));
         return w;
@@ -999,13 +1023,18 @@ class WishPolicy {
       if (quote.length < 3 || !quoteMatches) {
         return reject(completion && e.kind == 'game_result' ? 'game_outcome_quote_mismatch' : 'quote_mismatch');
       }
+      if (u['speech_act'] == 'verified_user_delivery' &&
+          (!verifiedExchanges.contains(w.id) || !w.active || !w.conversationExchange ||
+              !completion || e.kind != 'user_text')) {
+        return reject('unverified_user_delivery');
+      }
       if (u['speech_act'] == 'conversation_settlement') {
         final other = byId[u['closing_reply_id']];
         final summary = text(u, 'progress', 240);
         final closeQuote = u['closing_quote'];
         if (!verifiedExchanges.contains(w.id) || !w.active || !w.conversationExchange || !completion || !e.timeKnown ||
             e.kind != 'user_text' || u['same_target'] != true || u['observed'] != true ||
-            u['confidence'] is! num || (u['confidence'] as num) < .85 || summary.length < 8 ||
+            u['confidence'] is! num || (u['confidence'] as num) < .85 || !WishExchangeReview.validProgress(summary) ||
             quote.length < 6 || other == null || other.kind != 'assistant_text' ||
             !other.timeKnown || !other.at.isAfter(w.createdAt) || other.at.isAfter(now) ||
             (w.deadline != null && other.at.isAfter(w.deadline!)) ||
@@ -1045,6 +1074,18 @@ class WishPolicy {
       }
       if (u['confidence'] is! num || (u['confidence'] as num) < .85) return reject('low_confidence');
       if (w.state == 'expired' && u['state'] != 'completed') return reject('expired');
+      // An open wish can progress without changing state. Source and criterion
+      // checks are identical to an ordinary post-turn note and periodic bookmark.
+      final participation = w.route == 'user' && w.active && u['state'] == 'active' &&
+          {'user_text','assistant_text'}.contains(e.kind);
+      WishNote? progressNote;
+      if (participation && localIds.contains(e.id) && u['observed'] == true && u['same_target'] == true) {
+        progressNote = WishNote.fromSource(w, {
+          'kind':'progress', 'speaker': e.kind == 'user_text' ? 'user' : 'assistant',
+          'wish_quote':u['wish_quote'], 'quote':quote, 'change':u['progress'],
+        }, e);
+      }
+      if (participation && progressNote == null) return reject('progress_source_unverified');
       if (e.kind == 'assistant_text') {
         final state = text(u, 'state', 20);
         final reason = text(u, 'reason', 240);
@@ -1053,7 +1094,7 @@ class WishPolicy {
             e.timeKnown && text(u, 'progress', 240).isNotEmpty && !w.evidenceIds.contains(e.id) &&
             (w.lastEvidenceAt == null || !e.at.isBefore(w.lastEvidenceAt!))) {
           note('participation_progress', applied: 'active');
-          return w.recordNote(WishNote('progress', [e.id]), e.at).copyWith(
+          return w.recordNote(progressNote!, e.at).copyWith(
             progress: text(u, 'progress', 240), updatedAt: now, lastEvidenceAt: e.at,
             evidenceIds: [...w.evidenceIds, e.id].reversed.take(12).toList().reversed.toList(),
             evidenceQuote: quote);
@@ -1101,6 +1142,10 @@ class WishPolicy {
         return reject('shared_play_source');
       }
       if (state == 'completed') {
+        if (w.conversationExchange && w.acceptsSharedPlay && e.kind == 'user_text' &&
+            !(u['speech_act'] == 'verified_user_delivery' && verifiedExchanges.contains(w.id))) {
+          return reject('game_participation_or_verified_discussion_required');
+        }
         if (w.route == 'aspiration' || w.criterion.isEmpty) return reject('missing_objective_criterion');
         if (u['observed'] != true || !e.timeKnown) return reject('result_not_observed');
         if (e.kind == 'game_result' && e.contradictsGameCriterion(w.criterion, quote)) {
@@ -1143,6 +1188,7 @@ class WishPolicy {
       if (state != 'completed' && w.evidenceIds.contains(e.id) && (photo == null || w.evidenceIds.contains(photo.id))) return reject('duplicate_evidence');
       if (w.active && state != 'active') activeCount--;
       note('evidence_applied', applied: state);
+      if (progressNote != null) w = w.recordNote(progressNote, e.at);
       return w.copyWith(
         state: state,
         progress: text(u, 'progress', 240),
@@ -1180,8 +1226,10 @@ class WishPolicy {
       final goal = text(draft, 'goal', 100),
           reason = text(draft, 'reason', 240);
       final route = text(draft, 'route', 20), game = text(draft, 'game_id', 80);
-      final criterion = text(draft, 'criterion', 240),
-          kind = text(draft, 'completion_kind', 30);
+      final criterion = text(draft, 'criterion', 240);
+      // A declared intention to play together needs the actual session's receipt.
+      final kind = draft['companion_action'] == 'shared_game'
+          ? 'shared_play' : text(draft, 'completion_kind', 30);
       final sources =
           (draft['source_ids'] is List ? draft['source_ids'] as List : [])
               .whereType<String>()

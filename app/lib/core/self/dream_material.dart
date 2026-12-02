@@ -1,5 +1,4 @@
 import 'dart:convert';
-import '../database/conversation_source_store.dart';
 import '../database/app_database.dart';
 import '../memory/memory_retrieval_policy.dart';
 import '../reflection/deep_reflection_store.dart';
@@ -21,6 +20,16 @@ class DreamMaterial {
   final String stamp;
   final bool hasBacklog, bootstrap;
   bool get hasNew => sources.any((s) => s.fresh);
+
+  static Future<bool> hasUnread(AppDatabase db, Map cursor, DateTime now) async {
+    final handle = await db.database;
+    if ((await handle.query('messages', columns: ['id'], where: 'source_ingest_seq > ?',
+        whereArgs: [DreamContract.number(cursor['chat_seq'])], limit: 1)).isNotEmpty) return true;
+    final at = DreamContract.number(cursor['web_at']);
+    return (await handle.query('public_web_candidates', columns: ['id'],
+        where: "read_state = 'verified' AND semantic_state = 'valid' AND lifecycle_state NOT IN ('discarded','declined','user_deleted') AND (read_at > ? OR (read_at = ? AND id > ?)) AND read_at <= ?",
+        whereArgs: [at, at, DreamContract.string(cursor['web_id']), now.millisecondsSinceEpoch], limit: 1)).isNotEmpty;
+  }
 
   static Future<DreamMaterial> collect(
     AppDatabase db,
@@ -85,10 +94,9 @@ class DreamMaterial {
     var chars = 0;
     var consumed = 0;
     for (final row in ordered) {
-      final qualified = await ConversationSourceStore.qualifyMessage(handle, row['id'] as String);
-      var source = excluded.contains(row['id']) || qualified?.mayGrow != true ||
+      var source = excluded.contains(row['id']) ||
           DreamContract.number(row['created_at']) < reset
-          ? null : DreamStore.chatSource(row, fresh: true);
+          ? null : await DreamStore.eligibleChat(handle, row, fresh: true);
       final candidate = source;
       if (candidate != null && usedEvidence.any((e) => e['id'] == candidate.id && e['fingerprint'] == candidate.fingerprint)) {
         source = DreamStore.chatSource(row); // unchanged representative evidence is not a new vote
@@ -129,6 +137,29 @@ class DreamMaterial {
     for (final old in (await DreamStore.originals(handle, refs)).values) {
       if (knownIds.add(old.id)) sources.add(old);
     }
+    // Give the first upgraded review nearby eligible originals when an old
+    // bookmark no longer qualifies. Never feed its ineligible excerpt back.
+    if (upperCursor == null && state['evidence_policy'] != 2) {
+      final priorIds = DreamContract.records(state['insights'])
+          .expand((i) => DreamContract.records(i['evidence']));
+      final live = {for (final source in sources) source.id: source};
+      final anchors = priorIds.where((ref) => DreamContract.string(ref['id']).startsWith('chat:') &&
+          live[ref['id']]?.fingerprint != ref['fingerprint']).map((ref) => DreamContract.number(ref['at']))
+          .where((at) => at >= reset && at <= now.millisecondsSinceEpoch).toSet();
+      for (final anchor in anchors.take(12)) {
+        final nearby = await handle.rawQuery(
+          'SELECT ${DreamStore.chatColumns.join(',')} FROM messages WHERE role = ? AND created_at BETWEEN ? AND ? AND source_ingest_seq <= ? ORDER BY abs(created_at - ?) LIMIT 3',
+          ['user', (anchor - const Duration(minutes: 30).inMilliseconds).clamp(reset, anchor),
+            (anchor + const Duration(minutes: 30).inMilliseconds).clamp(anchor, now.millisecondsSinceEpoch),
+            chatSeq, anchor]);
+        final excludedNearby = await DreamStore.roleplayUsers(handle, nearby);
+        for (final row in nearby) {
+          if (knownIds.contains('chat:${row['id']}') || excludedNearby.contains(row['id'])) continue;
+          final source = await DreamStore.eligibleChat(handle, row);
+          if (source != null && knownIds.add(source.id)) sources.add(source);
+        }
+      }
+    }
     final query = sources.where((s) => s.fresh).map((s) => s.text).join('\n');
     if (weekly || query.isNotEmpty) {
       final recent = await handle.query(
@@ -146,14 +177,15 @@ class DreamMaterial {
       final excludedRecent = await DreamStore.roleplayUsers(handle, recent);
       for (final row in recent) {
         if (excludedRecent.contains(row['id'])) continue;
-        final source = DreamStore.chatSource(row);
-        if (source == null || knownIds.contains(source.id)) continue;
+        if (knownIds.contains('chat:${row['id']}')) continue;
         // Never put not-yet-processed backlog in the old/context bucket.
         if (DreamContract.number(row['source_ingest_seq']) > chatSeq) continue;
         final pending = state['catchup'];
         if (pending is Map && pending['cursor'] is Map && pending['boundary'] is Map &&
             DreamContract.number(row['source_ingest_seq']) > DreamContract.number((pending['cursor'] as Map)['chat_seq']) &&
             DreamContract.number(row['source_ingest_seq']) <= DreamContract.number((pending['boundary'] as Map)['chat_seq'])) continue;
+        final source = await DreamStore.eligibleChat(handle, row);
+        if (source == null) continue;
         if (!weekly &&
             !MemoryRetrievalPolicy.hasDirectTextEvidence(query, source.text))
           continue;

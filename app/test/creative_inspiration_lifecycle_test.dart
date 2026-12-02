@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
@@ -45,6 +46,22 @@ void main() {
       'evidence': [{'id': source['id'], 'quote': source['text']}]};
   }
 
+  test('a repeated-experience nudge is optional, stable and shows just one mechanism', () {
+    const examples = ['熟悉以后','不同次序','停下动作','对应的痕迹'];
+    expect(CreativeInspirationEngine.variationHint('0000',2),isNull);
+    expect(CreativeInspirationEngine.variationHint('0100',3),isNull);
+    final variants = <String>{};
+    for (var i=0;i<examples.length;i++) {
+      final key = '000${i}';
+      final hint = CreativeInspirationEngine.variationHint(key,3)!;
+      expect(examples.where(hint.contains), [examples[i]]);
+      expect(hint, contains('完全跳过'));
+      expect(CreativeInspirationEngine.variationHint(key,3),hint);
+      variants.add(hint);
+    }
+    expect(variants,hasLength(examples.length));
+  });
+
   test('inspiration sees shared and private forms without a feedback scoring field', () async {
     await privateWork('published-card', shared: true);
     await privateWork('private-card');
@@ -54,11 +71,124 @@ void main() {
       final recent = (input['recent_works'] as List).whereType<Map>().toList();
       expect(recent, hasLength(2));
       expect(recent.map((w) => w['visibility']), containsAll(['shared', 'private']));
-      expect(recent.every((w) => w['brief'] == '树叶小灯'), isTrue);
+      expect(recent.every((w) => w['experience'] == '树叶小灯' && !w.containsKey('brief')), isTrue);
       expect(recent.any((w) => w.containsKey('feedback') || w.containsKey('rating')), isFalse);
       return {'action': 'none'};
     }).maybeThink(now: clock, manual: true);
     expect(reviewed, isTrue);
+  });
+
+  test('restored work with a legacy nonnumeric completion time uses its known update time', () async {
+    final first = await privateWork('legacy', shared:true);
+    final second = await privateWork('dated', shared:true);
+    final later = clock.add(const Duration(minutes: 7));
+    expect(await store.write(first,{...first, 'intro':'晚一件', 'completed_at':'旧字段',
+      'updated':later.millisecondsSinceEpoch}), true);
+    expect(await store.write(second,{...second, 'intro':'早一件'}), true);
+    await db.importAll(Map<String,dynamic>.from(jsonDecode(jsonEncode(await db.exportAll()))));
+    await db.insertMessage(ChatMessage(id:'fresh',role:'user',content:'刚在公园捡到一颗松果',createdAt:later));
+    var reviewed = false;
+    final engine = CreativeInspirationEngine(db,reviewer:(input) async {
+      reviewed = true;
+      expect((input['recent_works'] as List).map((w) => w['experience']), ['晚一件','早一件']);
+      return {'action':'none'};
+    });
+    expect(await engine.maybeThink(now:later, manual:true),true);
+    expect(reviewed,true);
+  });
+
+  test('restored chat and webpages wait; fresh chat can make a different work without reviving old work', () async {
+    final when = clock.subtract(const Duration(hours:1));
+    final oldPage = {'id':'za','fingerprint':'za','title':'旧页','summary':'归档前已读',
+      'url':'https://example.org/a','source_domain':'example.org','provider':'fixture','drive_key':'curiosity',
+      'intent_action':'read','action_run_id':'fixture','discovered_at':when.millisecondsSinceEpoch,
+      'expires_at':clock.add(const Duration(days:1)).millisecondsSinceEpoch,'read_at':when.millisecondsSinceEpoch,
+      'read_state':'verified','semantic_state':'valid','lifecycle_state':'shared'};
+    final sql = await db.database;
+    await sql.insert('public_web_candidates',oldPage);
+    await sql.insert('public_web_candidates',{...oldPage,'id':'zb','fingerprint':'zb'});
+    for (var i=0;i<CreativeAutonomyPolicy.maxPrivateWorks;i++) {
+      await privateWork('imported-$i');
+    }
+    await db.setSetting(CreativeAutonomyPolicy.stateKey,jsonEncode({'schema':1,'ideas':[{
+      'id':'frozen','motive':'旧想法','brief':'旧作品','status':'held','evidence':[]}
+    ]}));
+    await db.importAll(Map<String,dynamic>.from(jsonDecode(jsonEncode(await db.exportAll()))));
+    var calls=0;
+    final engine=CreativeInspirationEngine(db,reviewer:(m) async {
+      calls++;
+      expect((m['ideas'] as List),isEmpty);
+      expect((m['private_works'] as List),isEmpty);
+      final input=(m['sources'] as List).whereType<Map>().map((r)=>r['id']).toList();
+      expect(input,['chat:after']);
+      return start(m);
+    });
+    await db.setSetting('background_offpeak_enabled','0');
+    expect(await engine.maybeThink(now:clock),false);
+    expect(calls,0);
+    expect((await store.diagnostics())['private_imported_paused'],8);
+    await db.insertMessage(ChatMessage(id:'after',role:'user',content:'我看到玻璃上映着雨树的影子',createdAt:when));
+    final bad=CreativeInspirationEngine(db,reviewer:(_) async => throw Exception('offline'));
+    expect(await bad.maybeThink(now:clock),false);
+    final paused=CreativeContract.decode(await db.getSetting(CreativeAutonomyPolicy.stateKey));
+    expect((paused['ideas'] as List).single['id'],'frozen');
+    expect(await engine.maybeThink(now:clock.add(const Duration(hours:1))),true);
+    expect(calls,1);
+    final works=await store.list(includePrivate:true);
+    expect(works.where((item)=>item['preempt']=='import'),hasLength(8));
+    expect(works.where((item)=>item['status']=='queued'),hasLength(1));
+    expect(await store.shareCandidates(clock),isEmpty);
+    final finalState=CreativeContract.decode(await db.getSetting(CreativeAutonomyPolicy.stateKey));
+    expect((finalState['ideas'] as List).first['restore_frozen'],true);
+  });
+
+  test('a batch of excluded post-restore messages advances before new experience; no empty model calls', () async {
+    await db.importAll(Map<String,dynamic>.from(jsonDecode(jsonEncode(await db.exportAll()))));
+    final sql=await db.database;
+    final base=clock.millisecondsSinceEpoch;
+    final cursor=CreativeContract.decode(await db.getSetting(CreativeAutonomyPolicy.stateKey))['cursor'];
+    final seq=cursor['chat_seq'] as int;
+    await sql.transaction((txn) async {
+      for(var i=0;i<240;i++) {
+        await txn.insert('messages',{'id':'s$i','role':'system','created_at':base,'content':'system',
+          'source_ingest_seq':seq+i+1});
+      }
+    });
+    await db.insertMessage(ChatMessage(id:'new',role:'user',content:'这阵风把窗帘吹得像层层的波浪',createdAt:clock));
+    var calls=0;
+    final engine=CreativeInspirationEngine(db,reviewer:(m) async {
+      calls++;
+      expect((m['sources'] as List).single['id'],'chat:new');
+      return start(m);
+    });
+    expect(await engine.maybeThink(now:clock,manual:true),false);
+    final advanced=CreativeContract.decode(await db.getSetting(CreativeAutonomyPolicy.stateKey))['cursor'];
+    expect(advanced['chat_seq'],seq+240);
+    expect(calls,0);
+    expect(await engine.maybeThink(now:clock,manual:true),true);
+    expect(calls,1);
+  });
+
+  test('an already suspended +537 database establishes its boundary on first open', () async {
+    final dir=await Directory.systemTemp.createTemp('whale-legacy-inspiration');
+    addTearDown(()=>dir.delete(recursive:true));
+    final path='${dir.path}/old.sqlite';
+    final old=await AppDatabase.createForTesting(databaseFactoryFfi,path:path);
+    await old.setSetting(CreativeAutonomyPolicy.stateKey,'{ "schema":1,"ideas":[],"suspended":true }');
+    await old.setSetting(CreativeAutonomyPolicy.enabledKey,'1');
+    await old.insertMessage(ChatMessage(id:'old',role:'user',content:'上个版本已经有的旧文字',createdAt:clock));
+    await old.closeForTesting();
+    final reopened=await AppDatabase.createForTesting(databaseFactoryFfi,path:path,reopenExisting:true);
+    addTearDown(reopened.closeForTesting);
+    var calls=0;
+    final engine=CreativeInspirationEngine(reopened,reviewer:(m) async {
+      calls++; expect((m['sources'] as List).single['id'],'chat:new'); return start(m);
+    });
+    expect(await engine.maybeThink(now:clock,manual:true),false);
+    expect(calls,0);
+    await reopened.insertMessage(ChatMessage(id:'new',role:'user',content:'刚发现窗子上有一团松软的羽毛',createdAt:clock));
+    expect(await engine.maybeThink(now:clock,manual:true),true);
+    expect(calls,1);
   });
 
   test('private work outlives its clipped idea and can retire to release a private slot', () async {

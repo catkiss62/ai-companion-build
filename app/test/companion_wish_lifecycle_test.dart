@@ -37,7 +37,8 @@ void main() {
   test('带 QQ 参考的普通聊天可记录她的实际选择，答应稍后补完仍保持进行中', () async {
     final db = await AppDatabase.createForTesting(databaseFactoryFfi);
     addTearDown(db.closeForTesting);
-    final w = wish(route:'user', kind:'user_text');
+    final w = CompanionWish(id:'w',goal:'我们各挑一种颜色聊感想',criterion:'两个人都要选颜色并交流感想',
+        route:'user',reason:'想听听不同想法',completionKind:'user_text',createdAt:at,updatedAt:at);
     final user = ChatMessage(id:'q', role:'user', content:'你选了哪个？', createdAt:at.add(const Duration(hours:1)));
     final reply = ChatMessage(id:'a', role:'assistant', content:'我选了蓝色，其他感想明天再补。', createdAt:at.add(const Duration(hours:2)));
     final created = await db.createGenerationTurn(user:user, assistantMessageId:reply.id, model:'test', reasoningEffort:'high');
@@ -55,14 +56,16 @@ void main() {
     expect(e.ownSpeechOnly, isTrue);
     expect(e.pairedUserId, 'chat:q');
     final step = {'id':w.id,'state':'active','speech_act':'participation_progress','observed':true,
-        'same_target':true,'confidence':.96,'evidence_id':e.id,'quote':'我选了蓝色','progress':'她选了蓝色，还欠后续的感想。'};
+        'same_target':true,'confidence':.96,'evidence_id':e.id,'quote':'我选了蓝色','wish_quote':'选颜色','progress':'她选了蓝色，还欠后续的感想。'};
     CompanionWish review(Map update) => WishPolicy.apply(wishes:[w],payload:{'updates':[update]},
-      evidence:items,now:now,canGenerate:false,catalogIds:{}).single;
+      evidence:items,now:now,canGenerate:false,catalogIds:{},candidateGroups:{w.id:items}).single;
     final active = review(step);
     expect(active.active,isTrue);
     expect(active.progress,step['progress']);
     expect(active.notes.single.ids,[e.id]);
     expect(review({...step,'observed':false}).progress,w.progress);
+    expect(review({...step,'wish_quote':'晚饭'}).notes,isEmpty);
+    expect(review({...step,'wish_quote':null}).progress,w.progress);
     expect(review({...step,'state':'completed'}).active,isTrue);
   });
 
@@ -800,12 +803,14 @@ void main() {
              if(!{'denied','repair_exhausted'}.contains(scenario) && (!{'missing_support','aged_missing','empty_fields'}.contains(scenario) || calls==2)) ...{'confirms_photo_meets_criterion':true,
                'supporting_photo':{'evidence_id':'photo:img:piece','quote':'蓝色积木成品'}}}]};
         });
-        expect(await engine.maybeRefresh(now:now,upgradeOnly:true),true);
+        final applied = !{'aged_late','repair_exhausted','denied'}.contains(scenario);
+        expect(await engine.maybeRefresh(now:now,upgradeOnly:true),applied);
         final diag=jsonDecode((await db.getSetting(WishEngine.diagnosticKey))!);
         final decision=diag['decisions'].single;
         final live=(await store.load()).single;
-        expect(await db.getSetting(WishEngine.upgradeKey),'1');
-        expect(await engine.maybeRefresh(now:now.add(const Duration(days:1)),upgradeOnly:true),true);
+        expect(await db.getSetting(WishEngine.upgradeKey),applied ? '1' : isNot('1'));
+        expect(diag['status'],applied ? 'reviewed' : 'incomplete_review');
+        expect(await engine.maybeRefresh(now:now.add(WishEngine.upgradeRetry),upgradeOnly:true),applied);
         expect(calls,{'missing_support','repair_exhausted','aged_missing','empty_fields'}.contains(scenario)?2:1);
         expect(live.state,scenario=='aged_late'?'paused':{'repair_exhausted','unchanged','denied'}.contains(scenario)?'active':'completed');
         expect(decision['reason'],isNotEmpty);

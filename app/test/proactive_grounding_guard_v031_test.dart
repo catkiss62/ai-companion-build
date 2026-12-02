@@ -25,6 +25,24 @@ GroundingSnapshot snapshot({required bool userSpokeAfterAssistant}) {
 }
 
 void main() {
+  test('a share establishes its action and caption, never a new claim from an old conversation', () {
+    final grounding = snapshot(userSpokeAfterAssistant:false);
+    bool text(String value,{String note=''}) => ProactiveGroundingGuard.evaluate(
+        grounding:grounding,text:value,sharedVideoNote:note).allowed;
+    bool thought(String value,{String note=''}) => ProactiveReasoningGroundingGuard.evaluate(
+        grounding:grounding,reasoning:value,sharedVideoNote:note,lastUserText:'明天聊天').allowed;
+    expect(text('你刚才发我那段视频我收到了。'),true);
+    expect(thought('用户刚发给我一条海边的视频，我看看。'),true);
+    expect(text('你刚才说「听听最后的风声」，我记着。',note:'听听最后的风声'),true);
+    expect(text('你刚才说要辞职，我没听错吧？'),false);
+    expect(thought('用户刚说他要辞职，得回答一下。'),false);
+    final first=ConversationGroundingPolicy.build(now:DateTime.now(),recent:const []);
+    expect(ProactiveGroundingGuard.evaluate(grounding:first,text:'你刚才说要辞职。',sharedVideoNote:'').allowed,false);
+    expect(ProactiveReasoningGroundingGuard.evaluate(grounding:first,reasoning:'用户刚说他要辞职。',sharedVideoNote:'').allowed,false);
+    expect(thought('当前用户输入是明天聊天'),false);
+    expect(text('你刚才发我语音说你要去看这个视频。'),false);
+    expect(text('你刚才说听听最后的风声然后辞职。',note:'听听最后的风声'),false);
+  });
   test('blocks invented recent user speech while user is actually silent', () {
     final result = ProactiveGroundingGuard.evaluate(
       grounding: snapshot(userSpokeAfterAssistant: false),

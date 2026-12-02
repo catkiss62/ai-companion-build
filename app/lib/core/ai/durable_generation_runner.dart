@@ -2381,8 +2381,17 @@ $finalGenerationReminder
       final stickerOnly = selectedSticker != null && stickerChoice.stickerOnly;
       // Share the existing transaction cleanup on every cancellation/failure.
       if (selectedSticker != null) preparedAgentAttachments.add(selectedSticker.attachment);
-      final videoRead = agentToolResults.where((r) => r.toolId == 'video.read' && r.succeeded).lastOrNull;
-      if (videoRead != null && videoRead.submittedArguments['handle'] is String) {
+      final videoReads = agentToolResults.where((r) => r.toolId == 'video.read' && r.succeeded);
+      final readIds = <String>{
+        ?selectedVideoId,
+        ...videoReads.map((read) => read.submittedArguments['handle']).whereType<String>(),
+      };
+      final ambiguousVideo = readIds.length > 1;
+      final videoRead = videoReads.lastOrNull;
+      if (ambiguousVideo) {
+        selectedVideoId = null;
+        videoResponseKey = null;
+      } else if (videoRead != null && videoRead.submittedArguments['handle'] is String) {
         selectedVideoId = videoRead.submittedArguments['handle'] as String;
         sharedVideoContext = videoRead.promptData;
         final raw = await db.getSetting('${VideoRecords.headers}$selectedVideoId');
@@ -2477,7 +2486,9 @@ $finalGenerationReminder
           onCommittedSource: (source) => committedMoeSource = source,
           secondChannelReply: finalTextFromGemini,
           onCommitAccepted: takeover.seal,
-          commitVideoTurn: selectedVideoId == null ? null : (txn) => VideoRecords.linkTurn(txn,
+          commitVideoTurn: ambiguousVideo
+              ? (txn) => VideoRecords.ambiguousTurn(txn,assistant.id,assistant.createdAt.millisecondsSinceEpoch)
+              : selectedVideoId == null ? null : (txn) => VideoRecords.linkTurn(txn,
               selectedVideoId!, assistant.id, assistant.createdAt.millisecondsSinceEpoch),
           answeredVideoKey: VideoRecords.discussed(assistant.content, sharedVideoContext) ? videoResponseKey : null,
           recallSnapshot: promptBuild.recallTrace?.snapshot(submittedMessages,

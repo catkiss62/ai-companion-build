@@ -126,11 +126,13 @@ class ProactiveDecision {
     required this.reason,
     this.message,
     this.gateScore = 0,
+    this.writerBusy = false,
     this.intentKind,
     this.deliveryStyle,
   });
 
   final bool sent;
+  final bool writerBusy;
   final String reason;
   final ChatMessage? message;
   final double gateScore;
@@ -142,12 +144,14 @@ class _ProactiveGenerationCandidate {
   const _ProactiveGenerationCandidate({
     required this.reasoning,
     required this.content,
+    required this.drawingCue,
     this.finishReason = '',
     this.sawTerminalSignal = false,
   });
 
   final String reasoning;
   final String content;
+  final String? drawingCue;
   final String finishReason;
   final bool sawTerminalSignal;
 
@@ -158,6 +162,7 @@ class _ProactiveGenerationCandidate {
       _ProactiveGenerationCandidate(
         reasoning: reasoning ?? this.reasoning,
         content: content ?? this.content,
+        drawingCue: drawingCue,
         finishReason: finishReason,
         sawTerminalSignal: sawTerminalSignal,
       );
@@ -537,6 +542,7 @@ class ProactiveEngine {
   Future<ProactiveDecision> evaluate({
     bool forceForDebug = false,
     String? directVideoId,
+    bool? expectedVideoReceipt,
     String? forcedThoughtIdForDebug,
     Duration perceptionMinInterval = const Duration(minutes: 4),
   }) async {
@@ -550,7 +556,7 @@ class ProactiveEngine {
       holdFor: const Duration(minutes: 5),
     );
     if (!leaseAcquired) {
-      return const ProactiveDecision(sent: false, reason: '主动心跳正在由另一引擎处理');
+      return const ProactiveDecision(sent: false, writerBusy: true, reason: '主动心跳正在由另一引擎处理');
     }
     PendingMediaOwner? pendingMediaOwner;
     QqShareOffer? pendingQqShare;
@@ -601,7 +607,7 @@ class ProactiveEngine {
       }
       // A user-initiated chat turn has higher priority than an outbound ping.
       if (await db.isLocalLeaseHeld('chat_turn_lease')) {
-        return const ProactiveDecision(sent: false, reason: '用户正在与我聊天');
+        return const ProactiveDecision(sent: false, writerBusy: true, reason: '用户正在与我聊天');
       }
       if (await android.isImmersiveChatPageVisible()) {
         await recordWait(reasonTag: 'immersive_chat_page_visible');
@@ -613,7 +619,8 @@ class ProactiveEngine {
 
       final videoOffer = await VideoRecords(db).waitingResponse(evaluationStartedAt, direct: directVideoId);
       final directVideo = directVideoId != null && videoOffer != null;
-      if (directVideoId != null && !directVideo) return const ProactiveDecision(sent: false, reason: 'video_conversation_moved');
+      if (directVideoId != null && (!directVideo || (expectedVideoReceipt != null &&
+          (videoOffer['receipt'] == true) != expectedVideoReceipt))) return const ProactiveDecision(sent: false, reason: 'video_conversation_moved');
       final localHeartbeat = await _runLocalHeartbeat(
         forceForDebug: forceForDebug,
         perceptionMinInterval: perceptionMinInterval,
@@ -1697,6 +1704,7 @@ class ProactiveEngine {
       desire: snapshot,
       thoughts: nightContact ? (intentThought == null ? const [] : [intentThought]) : thoughts,
       mode: PromptGenerationMode.proactive,
+      directVideoShare: directVideo,
       now: evaluationStartedAt,
       groundingOverride: proactiveGrounding,
       selectedPublicWebCandidateId: webShareCandidateId,
@@ -2071,9 +2079,13 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
             'candidateOrdinal': finalCandidateOrdinal, 'contentIncluded': false,
           }));
         } catch (_) { /* Timing never changes a successful candidate. */ }
+        // Visible-text cleanup removes the cue. Keep it on this draft so a
+        // replacement draft carries only its own decision to draw.
+        final rawContent = content.toString().trim();
         return _ProactiveGenerationCandidate(
           reasoning: reasoning.toString().trim(),
-          content: content.toString().trim(),
+          content: rawContent,
+          drawingCue: canOfferDrawing ? IllustrationCue.read(rawContent) : null,
           finishReason: finishReason,
           sawTerminalSignal: sawTerminalSignal,
         );
@@ -2290,12 +2302,14 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
 
     var textGuard = ProactiveGroundingGuard.evaluate(
       grounding: proactiveGrounding,
+      sharedVideoNote: directVideo ? (selectedVideo?['note'] as String? ?? '') : null,
       text: candidate.content,
     );
     var reasoningGuard = ProactiveReasoningGroundingGuard.evaluate(
       grounding: proactiveGrounding,
       reasoning: candidate.reasoning,
       lastUserText: lastGroundedUserText,
+      sharedVideoNote: directVideo ? (selectedVideo?['note'] as String? ?? '') : null,
     );
     final recentAssistantTexts = recent
         .where((message) => message.isAssistant)
@@ -2394,7 +2408,9 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
           {'role': 'system', 'content': lateTopicEvidence},
         {
           'role': 'system',
-          'content': '''
+          'content': directVideo
+            ? '你确实刚收到宿主标出的这条视频。参照附言和当前阅读阶段，重新给用户自然地接一句。只使用本条分享的事实；早先的文字属于过去。'
+            : '''
 【PROACTIVE OUTPUT CORRECTION · ONE RETRY】
 上一份候选违反了当前出站约束：$retryReason。
 CURRENT_USER_TURN = NONE。最后一条真实用户消息已经回答完毕，用户之后没有新的发言。
@@ -2467,12 +2483,14 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       }
       textGuard = ProactiveGroundingGuard.evaluate(
         grounding: proactiveGrounding,
+        sharedVideoNote: directVideo ? (selectedVideo?['note'] as String? ?? '') : null,
         text: candidate.content,
       );
       reasoningGuard = ProactiveReasoningGroundingGuard.evaluate(
         grounding: proactiveGrounding,
         reasoning: candidate.reasoning,
         lastUserText: lastGroundedUserText,
+        sharedVideoNote: directVideo ? (selectedVideo?['note'] as String? ?? '') : null,
       );
       serviceGuard = ServiceTemplateGuard.evaluate(
         text: candidate.content,
@@ -2517,11 +2535,11 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       );
     }
 
-    if (!groundingRepairApplied && !textGuard.allowed) {
+    if ((!groundingRepairApplied || directVideo) && !textGuard.allowed) {
       await noteGeneration('guard_blocked', reasonTag: 'grounding_guard');
       return blockGrounding(textGuard.reason);
     }
-    if (!groundingRepairApplied && !reasoningGuard.allowed) {
+    if ((!groundingRepairApplied || directVideo) && !reasoningGuard.allowed) {
       await noteGeneration('guard_blocked', reasonTag: 'grounding_guard');
       return blockGrounding(reasoningGuard.reason);
     }
@@ -2679,7 +2697,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       await noteGeneration('guard_blocked', reasonTag: 'cedar_delivery_unverified');
       return const ProactiveDecision(sent: false, reason: 'cedar_share_delivery_unverified');
     }
-    final drawingCue = canOfferDrawing ? IllustrationCue.read(candidate.content) : null;
+    final drawingCue = candidate.drawingCue;
     final illustration = drawingCue == null ? null : IllustrationJob(
       source: IllustrationSource.proactive, ownerId: message.id,
       intent: drawingCue, context: message.content, requiresAutonomy: true,

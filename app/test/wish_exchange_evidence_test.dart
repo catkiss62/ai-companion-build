@@ -254,4 +254,354 @@ void main() {
       expect(saved.evidenceIds, containsAll(['chat:u', 'chat:a']));
     },
   );
+  test(
+    'a rejected state change retains the upgrade and pending work until its retry commits',
+    () async {
+      final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(db.closeForTesting);
+      final store = WishStore(db);
+      final w = wish.copyWith(
+        notes: [
+          const WishNote('progress', ['chat:u', 'chat:a']),
+        ],
+      );
+      await store.save(
+        [w],
+        expected: '',
+        fence: (await db.captureBrainWorkFence())!,
+      );
+      await db.setSetting('companion_wish_review_v21_completed', '1');
+      await db.setSetting(WishStore.pendingReviewKey, 'pending');
+      for (final s in group) {
+        await db.insertMessage(
+          ChatMessage(
+            id: s.id.substring(5),
+            role: s.kind == 'user_text' ? 'user' : 'assistant',
+            content: s.text,
+            createdAt: s.at,
+            isProactive: s.proactive,
+          ),
+        );
+      }
+      int calls = 0;
+      final engine = WishEngine(
+        db,
+        reviewer: (m) async {
+          if (m['exchange_review'] != true)
+            return {
+              'updates': [
+                {
+                  'id': w.id,
+                  'state': 'unchanged',
+                  'reason_code': 'criterion_unmet',
+                  'evidence_ids': [],
+                },
+              ],
+            };
+          calls++;
+          final timeline = (m['wishes'] as List).single['timeline'] as List;
+          String ref(WishEvidence s) =>
+              timeline.singleWhere((e) => e['text'] == s.text)['ref'];
+          return {
+            'decisions': [
+              {
+                ...answer,
+                'why': '双方均已交付',
+                'user_ref': ref(group.first),
+                'reply_ref': ref(group.last),
+                'reply_quote': calls == 1 ? '没有出现的原句' : answer['reply_quote'],
+              },
+            ],
+          };
+        },
+      );
+      expect(await engine.maybeRefresh(now: now, upgradeOnly: true), false);
+      expect((await store.load()).single.active, true);
+      expect(await db.getSetting(WishEngine.upgradeKey), isNot('1'));
+      expect(await db.getSetting(WishStore.pendingReviewKey), 'pending');
+      expect(
+        await engine.maybeRefresh(
+          now: now.add(WishEngine.reviewGap),
+          upgradeOnly: true,
+        ),
+        true,
+      );
+      final saved = (await store.load()).single;
+      expect(saved.state, 'completed');
+      expect(saved.progress, '双方均已交付');
+      expect(await db.getSetting(WishStore.pendingReviewKey), '');
+      expect(await db.getSetting(WishEngine.upgradeKey), '1');
+    },
+  );
+
+  test(
+    'periodic review prunes exactly the unrelated note from an active wish and rewrites grounded progress',
+    () async {
+      final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(db.closeForTesting);
+      final store = WishStore(db);
+      await store.save(
+        [
+          wish.copyWith(
+            notes: [
+              const WishNote('proposal', ['chat:old']),
+              const WishNote('agreement', ['chat:keep']),
+            ],
+          ),
+        ],
+        expected: '',
+        fence: (await db.captureBrainWorkFence())!,
+      );
+      for (final item in [
+        ('old', '午饭有土豆。'),
+        ('keep', '我们各自讲讲这幅画的名字。'),
+        ('u', group.first.text),
+      ]) {
+        await db.insertMessage(
+          ChatMessage(
+            id: item.$1,
+            role: 'user',
+            content: item.$2,
+            createdAt: start.add(Duration(hours: item.$1.length)),
+          ),
+        );
+      }
+      final engine = WishEngine(
+        db,
+        reviewer: (m) async {
+          final view = (m['wishes'] as List).single;
+          final candidates = view['candidate_evidence'] as List;
+          final notes = view['private_notes'] as List;
+          final ref = candidates.singleWhere((e) => e['id'] == 'chat:u')['ref'];
+          final oldRef = notes.singleWhere(
+            (e) => (e['ids'] as List).contains('chat:old'),
+          )['ref'];
+          return {
+            'updates': [
+              {
+                'id': wish.id,
+                'state': 'unchanged',
+                'reason_code': 'criterion_unmet',
+                'discard_notes': [oldRef],
+                'evidence_ids': [ref],
+                'current_progress': '他已经取好名字并讲了小船，另一方尚未取名。',
+                'private_note': {
+                  'kind': 'delivery',
+                  'source_id': ref,
+                  'wish_quote': '给出名字和理由',
+                  'speaker': 'user',
+                  'quote': '晚渡，因为小船靠岸了',
+                  'change': '他取名叫晚渡，理由是小船靠岸。',
+                },
+              },
+            ],
+          };
+        },
+      );
+      expect(await engine.maybeRefresh(now: now, upgradeOnly: true), true);
+      final saved = (await store.load()).single;
+      expect(saved.active, true);
+      expect(saved.notes.map((n) => n.ids.single), ['chat:keep', 'chat:u']);
+      expect(saved.progress, contains('另一方尚未取名'));
+    },
+  );
+
+  test(
+    'unguarded review notes, wrong speakers, another wish’s sources and unsupported summaries cannot change progress',
+    () {
+      final aside = WishEvidence(
+        id: 'chat:elsewhere',
+        kind: 'user_text',
+        text: '午饭有土豆。',
+        at: group.first.at,
+      );
+      final good = {
+        'source_id': group.first.id,
+        'kind': 'progress',
+        'speaker': 'user',
+        'wish_quote': '给出名字和理由',
+        'quote': '晚渡，因为小船靠岸了',
+        'change': '用户已经取了名字。',
+      };
+      for (final bad in [
+        {
+          'kind': 'progress',
+          'ids': ['chat:elsewhere'],
+        },
+        {...good, 'speaker': 'assistant'},
+        {...good, 'source_id': 'chat:elsewhere', 'quote': '午饭有土豆。'},
+        {...good, 'wish_quote': '搭起五彩的桥'},
+        {...good, 'quote': '并未发生的交付'},
+      ]) {
+        final saved = WishPolicy.apply(
+          wishes: [wish],
+          evidence: [...group, aside],
+          now: now,
+          catalogIds: {},
+          canGenerate: false,
+          candidateGroups: {wish.id: group},
+          payload: {
+            'updates': [
+              {
+                'id': wish.id,
+                'state': 'unchanged',
+                'evidence_ids': [group.first.id],
+                'current_progress': '这行不能写入进度。',
+                'private_note': bad,
+              },
+            ],
+          },
+        ).single;
+        expect(saved.notes, isEmpty);
+        expect(saved.progress, wish.progress);
+      }
+    },
+  );
+  test(
+    'a discussion about a game can settle by dialogue while actually playing requires a receipt',
+    () {
+      CompanionWish goal(String criterion, String kind) => CompanionWish(
+        id: 'w',
+        goal: '聊聊这款游戏',
+        criterion: criterion,
+        reason: '想和你试试',
+        route: 'user',
+        completionKind: kind,
+        createdAt: start,
+        updatedAt: start,
+      );
+      final discussion = goal('各自说说喜欢的游戏剧情', 'user_text');
+      final play = goal('一起玩这款游戏通关', 'user_text');
+      final actual = goal('一起玩这款游戏通关', 'shared_play');
+      final single = goal('请你推荐一款喜欢的游戏', 'user_text');
+      final singleAnswer = {
+        ...answer,
+        'outcome': 'user_text_delivered',
+        'goal_kind': 'discussion',
+        'goal_quote': '推荐一款喜欢的游戏',
+      };
+      final singleDecision = WishExchangeReview.decision(
+        single,
+        group,
+        singleAnswer,
+        now,
+      )!;
+      CompanionWish singleResult(Set<String> verified) => WishPolicy.apply(
+        wishes: [single],
+        payload: {
+          'updates': [singleDecision],
+        },
+        evidence: group,
+        catalogIds: {},
+        now: now,
+        canGenerate: false,
+        verifiedExchanges: verified,
+      ).single;
+      expect(singleResult({}).active, true);
+      expect(singleResult({'w'}).state, 'completed');
+      final classified = {
+        ...answer,
+        'goal_kind': 'discussion',
+        'goal_quote': '说说喜欢的游戏剧情',
+      };
+      expect(WishExchangeReview.eligible(discussion, group), true);
+      expect(
+        WishExchangeReview.decision(
+          discussion,
+          group,
+          classified,
+          now,
+        )?['state'],
+        'completed',
+      );
+      expect(WishExchangeReview.decision(play, group, classified, now), isNull);
+      expect(
+        WishExchangeReview.decision(play, group, {
+          ...answer,
+          'goal_kind': 'play',
+        }, now),
+        isNull,
+      );
+      expect(WishExchangeReview.eligible(actual, group), false);
+      final raw = {
+        'id': 'w',
+        'state': 'completed',
+        'same_target': true,
+        'confidence': .99,
+        'observed': true,
+        'evidence_id': group.first.id,
+        'quote': group.first.text,
+        'progress': '她们提到了这款游戏',
+      };
+      expect(
+        WishPolicy.apply(
+          wishes: [play],
+          evidence: group,
+          now: now,
+          catalogIds: {},
+          canGenerate: false,
+          payload: {
+            'updates': [raw],
+          },
+        ).single.active,
+        true,
+      );
+    },
+  );
+
+  test(
+    'photo and negotiated target short references resolve in their own wish',
+    () {
+      final result = WishReviewMaterial.resolveReferences(
+        {
+          'updates': [
+            {
+              'id': 'w',
+              'state': 'completed',
+              'evidence_id': 'S1',
+              'agreement': {'evidence_id': 'S2', 'proposal_id': 'S1'},
+              'supporting_photo': {'evidence_id': 'photo:original'},
+            },
+          ],
+        },
+        {'w': group},
+        {'chat:u', 'chat:a', 'photo:original'},
+      );
+      final row = (result['updates'] as List).single;
+      expect(row['evidence_id'], 'chat:u');
+      expect(row['agreement'], {
+        'evidence_id': 'chat:a',
+        'proposal_id': 'chat:u',
+      });
+      expect(row['supporting_photo'], {'evidence_id': 'photo:original'});
+    },
+  );
+
+  test(
+    'declared joint play keeps a game receipt requirement even when a draft labels it as text',
+    () {
+      List<CompanionWish> draft(Set<String> catalog) => WishPolicy.apply(
+        wishes: [],
+        evidence: group,
+        now: now,
+        catalogIds: catalog,
+        canGenerate: true,
+        payload: {
+          'updates': [],
+          'new_wish': {
+            'goal': '想和你一起把图案连完整',
+            'reason': '想配合看看',
+            'route': 'user',
+            'game_id': 'puzzle',
+            'criterion': '同一局中双方都落过一子',
+            'completion_kind': 'user_text',
+            'companion_action': 'shared_game',
+            'source_ids': [group.first.id],
+          },
+        },
+      );
+      expect(draft({'puzzle'}).single.completionKind, 'shared_play');
+      expect(draft({}), isEmpty);
+    },
+  );
 }

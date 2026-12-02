@@ -274,7 +274,9 @@ class CreativeWorker {
                 if (work['interaction'] == 'companion' && args['interaction'] != 'companion') {
                   throw const FormatException('委托要求伴侣实际参与，不能改成本地随机对手');
                 }
+                final milestone = CreativePreviewProof.milestone(args['milestone']);
                 agent['plan'] = {'plan': CreativeContract.clip(args['plan'], 2400), 'interaction': args['interaction'],
+                  if (milestone != null) 'milestone': milestone,
                   'title': CreativeContract.clip(args['title'], 60), 'intro': CreativeContract.clip(args['intro'], 180)};
                 agent['verification'] = <String, Object?>{};
                 // A playable current version keeps its own published metadata
@@ -374,6 +376,8 @@ class CreativeWorker {
                 }
               case 'work_preview':
                 final checks = _checks(args['checks']);
+                final goals = CreativePreviewProof.milestoneErrors((agent['plan'] as Map?)?['milestone'], checks);
+                if (goals.isNotEmpty) throw FormatException(goals.first);
                 final restoreAssertions = CreativePreviewProof.assertions(args['restore_assertions']);
                 final html = CreativeWorkspace.assemble(agent);
                 final hash = CreativeContract.hash(html);
@@ -397,7 +401,7 @@ class CreativeWorker {
                   errors.add('互动作品需要实际完成 companion.choose 和 reveal 的试玩回合，不能只检查标题或随机对手');
                 }
                 errors.addAll(CreativePreviewProof.errors(observed, sourceHash: hash,
-                  companion: companion, assertionCount: restoreAssertions.length));
+                  companion: companion, checks: checks, assertionCount: restoreAssertions.length));
                 final ok = observed?['ok'] == true && errors.isEmpty;
                 var cover = '';
                 final path = observed?['screenshot'];
@@ -461,8 +465,12 @@ class CreativeWorker {
                 if (plan['interaction'] == null || verified['ok'] != true || verified['hash'] != hash) {
                   throw const FormatException('请先明确体验计划，并对当前版本完成 work_preview；修改后的版本需要重新试玩');
                 }
+                final checks = (verified['checks'] as List? ?? const []).whereType<Map>();
+                final goals = CreativePreviewProof.milestoneErrors(plan['milestone'], checks);
+                if (goals.isNotEmpty) throw FormatException(goals.first);
                 final proofErrors = CreativePreviewProof.errors(verified, sourceHash: hash,
                   companion: work['interaction'] == 'companion' || plan['interaction'] == 'companion',
+                  checks: checks,
                   assertionCount: CreativePreviewProof.assertions(verified['restore_assertions']).length);
                 if (proofErrors.isNotEmpty) throw FormatException(proofErrors.first);
                 if ((work['interaction'] == 'companion' || plan['interaction'] == 'companion') &&
@@ -603,15 +611,33 @@ class CreativeWorker {
     if (raw is! List || raw.isEmpty || raw.length > 6) {
       throw const FormatException('试玩需要 1–6 项检查');
     }
+    var clicks = 0;
     return raw.map((item) {
       if (item is! Map || item['selector'] is! String ||
           (item['selector'] as String).trim().isEmpty || item['text'] is! String ||
           (item['click'] != null && item['click'] is! String)) {
         throw const FormatException('每项检查需要 selector 和 text，可选 click');
       }
-      final check = <String, String>{for (final k in ['click', 'selector', 'text']) k: item[k] as String? ?? ''};
+      final check = <String, String>{'click': (item['click'] as String? ?? '').trim(),
+        'selector': (item['selector'] as String).trim(), 'text': item['text'] as String};
       if (item['reload'] != null && item['reload'] is! bool) throw const FormatException('reload 必须为布尔值');
       if (item['reload'] == true) check['reload'] = 'true';
+      final repeat = item['repeat'];
+      final wait = item['wait_ms'];
+      if (repeat != null) {
+        if (repeat is! int || repeat < 2 || repeat > 24 || check['click']!.trim().isEmpty) {
+          throw const FormatException('repeat 需要有效的 click，次数为2–24');
+        }
+        check['repeat'] = repeat.toString();
+      }
+      if (wait != null) {
+        if (wait is! int || wait < 250 || wait > 8000) {
+          throw const FormatException('wait_ms 等待上限为250–8000毫秒');
+        }
+        check['wait_ms'] = wait.toString();
+      }
+      if (check['click']!.trim().isNotEmpty) clicks += (repeat as int?) ?? 1;
+      if (clicks > 32) throw const FormatException('单次试玩最多32次点击');
       if (check.values.any((v) => v.length > 300)) throw const FormatException('检查内容超过 300 字符');
       return check;
     }).toList();

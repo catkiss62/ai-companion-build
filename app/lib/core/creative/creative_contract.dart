@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:sqflite/sqflite.dart';
 import 'package:crypto/crypto.dart';
 import 'creative_workspace.dart';
 import 'creative_autonomy_policy.dart';
@@ -51,12 +52,51 @@ class CreativeContract {
     }
   }
 
+  /// Called in the import transaction after legacy chat sequence assignment, and
+  /// on first open for an already-suspended pre-538 installation. Never derive
+  /// a restore boundary from an old inspiration cursor or the phone's clock.
+  static Future<void> establishInspirationBoundary(DatabaseExecutor txn) async {
+    final tables = await txn.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('settings','messages','public_web_candidates')");
+    if (tables.length != 3) return;
+    final rows = await txn.query('settings', columns: ['value'], where: 'key = ?',
+        whereArgs: [CreativeAutonomyPolicy.stateKey], limit: 1);
+    if (rows.isEmpty) return;
+    final raw = rows.single['value'] as String?;
+    Map<String, dynamic> state;
+    try {
+      state = decode(raw);
+      if (state['suspended'] != true || state['restore_bounded'] == true) return;
+      CreativeAutonomyPolicy.validateState(state);
+    } on TypeError {
+      return;
+    } on FormatException {
+      // Bad optional feature data must not prevent opening the app.
+      return;
+    }
+    final chat = (await txn.query('messages', columns: ['source_ingest_seq','created_at','id'],
+        orderBy: 'source_ingest_seq DESC', limit: 1)).firstOrNull;
+    final web = (await txn.query('public_web_candidates', columns: ['read_at','id'],
+        where: 'read_at IS NOT NULL', orderBy: 'read_at DESC, id DESC', limit: 1)).firstOrNull;
+    final bounded = {...state, 'restore_bounded': true, 'next_at': 0,
+      'cursor': {'chat_seq': chat?['source_ingest_seq'] ?? 0, 'chat_at': chat?['created_at'] ?? 0,
+        'chat_id': chat?['id'] ?? '', 'web_at': web?['read_at'] ?? 0, 'web_id': web?['id'] ?? ''},
+      'ideas': [for (final idea in (state['ideas'] as List).whereType<Map>()) {...idea, 'restore_frozen':true}],
+    };
+    await txn.update('settings', {'value': jsonEncode(bounded)}, where:'key = ? AND value = ?',
+        whereArgs:[CreativeAutonomyPolicy.stateKey,raw]);
+  }
+
   /// Runs before import mutates the database. Restoring never commissions work.
   static void normalizeImport(Map<String, dynamic> tables) {
     final rawRows = tables['settings'];
     if (rawRows is! List) return;
     final rows = <Object?>[...rawRows];
     tables['settings'] = rows;
+    // Even an enabled account with no prior ideas can carry pre-restore chat.
+    if (rows.whereType<Map>().any((r) => r['key'] == CreativeAutonomyPolicy.enabledKey && r['value'] == '1') &&
+        !rows.whereType<Map>().any((r) => r['key'] == CreativeAutonomyPolicy.stateKey)) {
+      rows.add({'key': CreativeAutonomyPolicy.stateKey, 'value': jsonEncode({'schema':1,'ideas':[]})});
+    }
     for (var i = 0; i < rows.length; i++) {
       final row = rows[i];
       if (row is! Map || row['key'] is! String) continue;
@@ -82,7 +122,9 @@ class CreativeContract {
       if (key == CreativeAutonomyPolicy.stateKey) {
         final state = decode(value);
         CreativeAutonomyPolicy.validateState(state);
-        if (state.isNotEmpty) rows[i] = {...row, 'value': jsonEncode({...state, 'suspended': true})};
+        if (state.isNotEmpty || rows.whereType<Map>().any((r) => r['key'] == CreativeAutonomyPolicy.enabledKey && r['value']=='1')) {
+          rows[i] = {...row, 'value': jsonEncode({'schema':1,'ideas':[],...state,'suspended':true,'restore_bounded':false})};
+        }
         continue;
       }
       if (key == CreativeAutonomyPolicy.lease || key == CreativeAutonomyPolicy.attemptKey) {

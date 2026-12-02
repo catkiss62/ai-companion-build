@@ -68,8 +68,10 @@ class CompanionWish {
       RegExp(r'(?:各自|分别|各挑|各选|每人|你我各|一人一部|各看|我自己|我独自|我也要|我会自己|我单独)[^。！？；\n]{0,26}(?:电影|影片|片子|长片|科幻片|纪录片|一部片)|(?:各自|分别)[^。！？；\n]{0,10}(?:看完|观看)[^。！？；\n]{0,8}一部').hasMatch(text);
   bool get needsParticipationAgreement => route == 'user' &&
       needsIndependentViewing('$goal。$criterion');
-  bool get conversationExchange => route == 'user' && completionKind == 'user_text' &&
-      !acceptsSharedPlay;
+  bool get conversationExchange => route == 'user' && completionKind == 'user_text';
+
+  bool containsClause(Object? clause) => clause is String && clause.trim().length >= 2 &&
+      (criterion.contains(clause.trim()) || goal.contains(clause.trim()));
   bool get acceptsSharedPlay => route == 'user' && (completionKind == 'shared_play' ||
       completionKind == 'user_text' && RegExp(r'共玩|游戏|对弈|下棋|棋局|解谜|密信|盲盒|联机').hasMatch('$goal $criterion'));
 
@@ -315,6 +317,35 @@ class WishNote {
   final String change;
 
   Map<String,Object?> toJson() => {'kind':kind, 'ids':ids, if (change.isNotEmpty) 'change':change};
+
+  /// Both capture paths check the original condition and the identified speaker's
+  /// own words. Paired context IDs are supplied only by the verified chat turn.
+  static WishNote? fromSource(CompanionWish wish, Map fields, WishEvidence source,
+      {List<String>? turnIds}) {
+    final kind = fields['kind'], change = fields['change'], quote = fields['quote'];
+    if (!kinds.contains(kind) || !wish.containsClause(fields['wish_quote']) ||
+        change is! String || change.trim().length < 4 || change.length > 240 ||
+        quote is! String || quote.trim().length < 2 || quote.length > 1200) return null;
+    final speaker = switch (source.kind) {
+      'user_text' => 'user', 'assistant_text' => 'assistant',
+      'user_photo' when {'user_photo','user_visual'}.contains(wish.completionKind) => 'user_photo',
+      'lens_observation' when wish.acceptsLens => 'lens_observation',
+      'shared_play' when wish.acceptsSharedPlay && source.sharedStart?.isAfter(wish.createdAt) == true &&
+          (wish.gameId.isEmpty || source.gameId == wish.gameId) => 'shared_play',
+      'game_result' when wish.route == 'game' && source.gameId == wish.gameId => 'game_result',
+      _ => null,
+    };
+    if (speaker == null || fields['speaker'] != speaker ||
+        kind == 'delivery' && !{'user','user_photo'}.contains(speaker) ||
+        !source.timeKnown || !source.at.isAfter(wish.createdAt) ||
+        wish.deadline != null && source.at.isAfter(wish.deadline!)) return null;
+    final matches = switch (speaker) {
+      'user_photo' => source.quotesVision(quote.trim()),
+      'game_result' => source.quotesOutcome(quote.trim()),
+      _ => source.text.contains(quote.trim()),
+    };
+    return matches ? WishNote(kind as String, turnIds ?? [source.id], change: change.trim()) : null;
+  }
 
   static List<WishNote> decode(Object? raw) {
     if (raw is! List) return [];

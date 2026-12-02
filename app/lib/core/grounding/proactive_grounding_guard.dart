@@ -10,6 +10,62 @@ class ProactiveGroundingGuardResult {
   final String reason;
 }
 
+/// A real attachment establishes a send/share action. For any attributed
+/// spoken words, the user's actual caption is the only new text source.
+class _VideoShareAttribution {
+  static final _current = RegExp(
+    r'(?:你|用户|对方)(?:刚刚|刚才|方才|刚)(?:又|还)?(分享|发送|发|告诉我|说|讲|提到|提过|回复|回我)|当前用户输入|用户这句',
+  );
+  static final _clause = RegExp(r'[。！？；，,;：:」』”\n]');
+  static final _video = RegExp(
+    r'视频|短片|片段|链接|分享卡|BV[0-9a-z]+',
+    caseSensitive: false,
+  );
+  static final _differentObject = RegExp(r'说|告诉|留言|信息|消息|文字|语音|照片|图片|红包');
+
+  static String? verified(
+    String text,
+    String caption, {
+    bool reasoning = false,
+  }) {
+    final source = text.replaceAll(RegExp(r'\s+'), '');
+    final note = caption.replaceAll(RegExp(r'\s+'), '');
+    final result = StringBuffer();
+    var start = 0;
+    for (final hit in _current.allMatches(source)) {
+      final tail = source.substring(hit.end);
+      final words = tail.replaceFirst(RegExp(r'^[过了：:“「『，,]*'), '');
+      final clause = words.split(_clause).first;
+      final action = hit.group(1);
+      final noun = _video.firstMatch(clause);
+      final other = _differentObject.firstMatch(clause);
+      final sentVideo =
+          (action == '发' ||
+              action == '发送' ||
+              action == '分享' ||
+              action == null) &&
+          noun != null &&
+          noun.start <= 24 &&
+          (other == null || other.start > noun.start);
+      final completeCaption =
+          note.isNotEmpty &&
+          words.startsWith(note) &&
+          (words.length == note.length || _clause.hasMatch(words[note.length]));
+      final quotedCaption =
+          completeCaption || (clause.length >= 3 && note.contains(clause));
+      final prefix = source.substring(start, hit.start);
+      final disclaimed =
+          reasoning &&
+          RegExp(r'(?:不能|不要|并非|没有|避免)[^。！？；，,]{0,9}$').hasMatch(prefix);
+      if (!sentVideo && !quotedCaption && !disclaimed) return null;
+      result.write(source.substring(start, hit.start));
+      start = hit.end;
+    }
+    result.write(source.substring(start));
+    return result.toString();
+  }
+}
+
 /// Deterministic final safety check for proactive text.
 ///
 /// The prompt is the primary grounding mechanism, but a model can still invent
@@ -40,16 +96,25 @@ class ProactiveGroundingGuard {
   static ProactiveGroundingGuardResult evaluate({
     required GroundingSnapshot grounding,
     required String text,
+    String? sharedVideoNote,
   }) {
-    if (grounding.userSpokeAfterLastAssistant ||
-        grounding.lastAssistantMessageId == null) {
+    if (sharedVideoNote == null &&
+        (grounding.userSpokeAfterLastAssistant ||
+            grounding.lastAssistantMessageId == null)) {
       return const ProactiveGroundingGuardResult(
         allowed: true,
         reason: 'recent_user_speech_possible',
       );
     }
 
-    final normalized = text.replaceAll(RegExp(r'\s+'), '');
+    final normalized = sharedVideoNote == null
+        ? text.replaceAll(RegExp(r'\s+'), '')
+        : _VideoShareAttribution.verified(text, sharedVideoNote);
+    if (normalized == null)
+      return const ProactiveGroundingGuardResult(
+        allowed: false,
+        reason: 'invented_recent_user_speech',
+      );
     for (final marker in _recentUserSpeechClaims) {
       if (normalized.contains(marker)) {
         return const ProactiveGroundingGuardResult(
@@ -104,18 +169,32 @@ class ProactiveReasoningGroundingGuard {
     required GroundingSnapshot grounding,
     required String reasoning,
     String lastUserText = '',
+    String? sharedVideoNote,
   }) {
-    if (grounding.pendingUserTurn ||
-        !grounding.lastUserAnswered ||
-        grounding.userSpokeAfterLastAssistant ||
-        reasoning.trim().isEmpty) {
+    if (reasoning.trim().isEmpty ||
+        sharedVideoNote == null &&
+            (grounding.pendingUserTurn ||
+                !grounding.lastUserAnswered ||
+                grounding.userSpokeAfterLastAssistant)) {
       return const ProactiveGroundingGuardResult(
         allowed: true,
         reason: 'reasoning_current_turn_possible',
       );
     }
 
-    final normalized = _normalize(reasoning);
+    final verified = sharedVideoNote == null
+        ? reasoning
+        : _VideoShareAttribution.verified(
+            reasoning,
+            sharedVideoNote,
+            reasoning: true,
+          );
+    if (verified == null)
+      return const ProactiveGroundingGuardResult(
+        allowed: false,
+        reason: 'reasoning_invented_current_user_turn',
+      );
+    final normalized = _normalize(verified);
     final userSnippet = _normalize(lastUserText);
 
     for (final marker in _currentTurnMarkers) {
@@ -127,14 +206,18 @@ class ProactiveReasoningGroundingGuard {
         final prefix = normalized.substring(prefixStart, index);
         final negated = _negations.any(prefix.contains);
         if (!negated) {
-          if (marker.startsWith('用户刚') || marker == '当前用户输入' || marker == '用户这句') {
+          if (marker.startsWith('用户刚') ||
+              marker == '当前用户输入' ||
+              marker == '用户这句') {
             return const ProactiveGroundingGuardResult(
               allowed: false,
               reason: 'reasoning_invented_current_user_turn',
             );
           }
           if (userSnippet.length >= 2) {
-            final windowEnd = (index + marker.length + 48).clamp(0, normalized.length).toInt();
+            final windowEnd = (index + marker.length + 48)
+                .clamp(0, normalized.length)
+                .toInt();
             final window = normalized.substring(index, windowEnd);
             final probe = userSnippet.length > 24
                 ? userSnippet.substring(0, 24)
@@ -193,7 +276,8 @@ class ProactiveMemoryTemporalGuard {
       );
     }
     final instant = now ?? DateTime.now();
-    final sourceIsFresh = lastEvidenceAt != null &&
+    final sourceIsFresh =
+        lastEvidenceAt != null &&
         !instant.isBefore(lastEvidenceAt) &&
         instant.difference(lastEvidenceAt) <= const Duration(hours: 2);
     if (sourceIsFresh || _recallFraming.hasMatch(text)) {
