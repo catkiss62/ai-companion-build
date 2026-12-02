@@ -1,5 +1,4 @@
 import 'dart:async';
-import '../system/restore_trace_export.dart';
 import '../video/shared_video_task.dart';
 import 'dart:io';
 
@@ -698,7 +697,6 @@ class _TransferPageState extends State<TransferPage> {
       children: [
         Text('备份与恢复', style: Theme.of(context).textTheme.headlineSmall),
         if (_restoreStatus.isNotEmpty) Text(_restoreStatus),
-        const RestoreTraceExportButton(),
         if (importedStandby) ...[
           const SizedBox(height: 10),
           OutlinedButton.icon(
