@@ -9,6 +9,7 @@ import 'package:ai_companion_localfirst/features/video/shared_video_panel.dart'
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ai_companion_localfirst/features/video/shared_video_task.dart';
+import 'package:ai_companion_localfirst/features/video/bili_source.dart';
 import 'package:ai_companion_localfirst/features/video/video_reader.dart';
 
 void main() {
@@ -157,17 +158,23 @@ void main() {
             return null;
           case 'begin':
             return 'reading';
-          case 'referenceTracks':
-            expect(c.arguments['cid'], saved['cid']);
-            expect(c.arguments['page'], saved['number']);
-            return jsonEncode({
-              'video': ['https://media.bilivideo.com/video'], 'audio': [],
-              'muxed': false, 'videoBytes': 512, 'estimated': true,
-            });
           case 'request':
+            final url = Uri.parse(c.arguments['url']);
+            final data = url.path.endsWith('playurl')
+                ? {
+                    'dash': {
+                      'video': [
+                        {'baseUrl': 'https://example.com/video'},
+                      ],
+                    },
+                  }
+                : {};
             return {
-              'status': 200, 'location': '',
-              'body': Uint8List.fromList(utf8.encode('{"code":0,"data":{}}')),
+              'status': 200,
+              'location': '',
+              'body': Uint8List.fromList(
+                utf8.encode(jsonEncode({'code': 0, 'data': data})),
+              ),
             };
           case 'download':
             return {'bytes': 512, 'resumed': false};
@@ -202,6 +209,78 @@ void main() {
       expect(windows, [0, 1]);
     },
   );
+
+  test('reader tries HTML5 once on a fresh video-track refusal and resumes the same format', () async {
+    const part = VideoPart(2, 42, '第二集', 51);
+    const video = VideoListing('BV17x411w7KC', '标题', [part], 2);
+    for (final resumeMp4 in [false, true]) {
+      final formats = <String>[];
+      final downloads = <bool>[];
+      host.setMockMethodCallHandler(WifiVideoClient.channel, (c) async {
+        switch (c.method) {
+          case 'begin':
+            return 'session';
+          case 'hasHtml5Video':
+            return resumeMp4;
+          case 'request':
+            final url = Uri.parse(c.arguments['url']);
+            Map data = {};
+            if (url.path.endsWith('playurl')) {
+              expect(url.queryParameters['cid'], '42');
+              final format = url.queryParameters['fnval']!;
+              formats.add(format);
+              data = format == '0'
+                  ? {
+                      'durl': [
+                        {'url': 'https://media.bilivideo.com/mp4'},
+                      ],
+                    }
+                  : {
+                      'dash': {
+                        'video': [
+                          {'baseUrl': 'https://media.bilivideo.com/dash'},
+                        ],
+                      },
+                    };
+            }
+            return {
+              'status': 200,
+              'location': '',
+              'body': Uint8List.fromList(
+                utf8.encode(jsonEncode({'code': 0, 'data': data})),
+              ),
+            };
+          case 'download':
+            final html5 = c.arguments['html5'] == true;
+            downloads.add(html5);
+            if (!html5) throw PlatformException(code: 'video_track_denied');
+            expect(c.arguments['page'], 2);
+            return {'bytes': 256};
+          case 'duration':
+            return 3000;
+          default:
+            return null;
+        }
+      });
+      final reader = await VideoReader.begin();
+      try {
+        await expectLater(
+          reader.read(video, part, '', false, (_) {}),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('时长'),
+            ),
+          ),
+        );
+      } finally {
+        await reader.close();
+      }
+      expect(formats, resumeMp4 ? ['0'] : ['16', '0']);
+      expect(downloads, resumeMp4 ? [true] : [false, true]);
+    }
+  });
 
   test(
     'catalog accepts pause immediately and resumes without sharing',

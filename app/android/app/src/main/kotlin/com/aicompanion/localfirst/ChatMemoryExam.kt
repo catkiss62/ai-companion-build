@@ -3,6 +3,8 @@ package com.aicompanion.localfirst
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -21,7 +23,7 @@ internal object ChatMemoryExam {
                 val main = Handler(Looper.getMainLooper())
                 Thread({
                     try {
-                        val python = companionPython(context)
+                        if (!Python.isStarted()) Python.start(AndroidPlatform(context))
                         val archive = File(context.cacheDir, "chat-memory-0d8cde3.zip")
                         if (!archive.exists()) {
                             val temporary = File(context.cacheDir, "chat-memory-0d8cde3.tmp")
@@ -31,7 +33,7 @@ internal object ChatMemoryExam {
                             check(temporary.renameTo(archive))
                         }
                         val payload = call.arguments as? String ?: error("缺少评测参数")
-                        val report = python.getModule("chat_exam_android")
+                        val report = Python.getInstance().getModule("chat_exam_android")
                             .callAttr("dispatch", archive.path, context.cacheDir.path, call.method, payload).toString()
                         main.post { result.success(report) }
                     } catch (error: Exception) {

@@ -142,10 +142,7 @@ dependencies {
 }
 
 chaquopy {
-    defaultConfig {
-        version = "3.11"
-        pip { install("-r", project.file("requirements-bili.txt").absolutePath) }
-    }
+    defaultConfig { version = "3.11" }
 }
 
 tasks.matching { it.name == "preReleaseBuild" }.configureEach {

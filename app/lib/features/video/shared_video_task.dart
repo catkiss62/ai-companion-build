@@ -514,7 +514,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
           final free = await _host.invokeMethod<int>('availableSpace');
           if (g != _generation || pauseRequested) return;
           freeBytes = free;
-          final tracks = await reader.tracks(listing!.bvid, part!);
+          final tracks = await reader.source.tracks(listing!.bvid, part!);
           if (g == _generation) sizeInfo = tracks;
         } catch (_) {
           /* Size is optional. Download validates the selected source again. */

@@ -201,19 +201,7 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                 val source = LocalVideoInput(context,local,dir)
                 val data: Any? = when (call.method) {
                     "request" -> request(call, ::check)
-                    "referenceTracks" -> {
-                        val transport = BiliPageTransport(
-                            { address -> open(address, "extractor", ::check) },
-                            { conn -> sockets.remove("extractor", conn); conn.disconnect() }, ::check
-                        )
-                        val answer = companionPython(context).getModule("bili_video_source")
-                            .callAttr("resolve", transport, call.argument<String>("bvid"),
-                                call.argument<Int>("page"), call.argument<Number>("cid")?.toLong(),
-                                call.argument<Int>("seconds")).toString()
-                        val parsed = org.json.JSONObject(answer)
-                        if (parsed.has("error")) throw IllegalStateException(parsed.getString("error"))
-                        answer
-                    }
+                    "hasHtml5Video" -> hasHtml5Video(dir)
                     "download" -> {
                         val track = call.argument<String>("track")!!
                         SharedVideoDownload({ address -> open(address,"download",::check) }, ::check,
@@ -222,7 +210,8 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                                 channel.invokeMethod("progress",mapOf("session" to id,"track" to track,
                                     "bytes" to bytes,"total" to total,"canPause" to canPause)) } }
                         ).fetch(dir,track,call.argument<List<String>>("urls").orEmpty(),
-                            call.argument<String>("bvid"),call.argument<Int>("page") ?: 1)
+                            call.argument<String>("bvid"),call.argument<Int>("page") ?: 1,
+                            call.argument<Boolean>("html5") == true)
                     }
                     "duration" -> SharedVideoFrames.duration(source)
                     "frames" -> SharedVideoFrames.read(source, call, ::check)
@@ -239,7 +228,8 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                         val endpoint = if (call.method == "request") runCatching { URL(call.argument<String>("url")) }.getOrNull() else null
                         val stage = when (call.method) {
                             "request" -> when (endpoint?.path) {
-                                "/x/web-interface/view" -> "读取分 P 目录"
+                                "/x/web-interface/view", "/x/player/pagelist" -> "读取分 P 目录"
+                                "/x/player/playurl" -> "获取媒体地址"
                                 "/x/player/v2" -> "获取字幕目录"
                                 else -> "读取网络资料"
                             }
@@ -258,6 +248,7 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                     e is VideoStorageFull || isStorageFull(e) -> "no_space"
                     e is VideoSourceChanged -> "source_changed"
                     id == session && (network.activeNetwork != selected || !allowed(selected,cellular)) -> "network"
+                    e is VideoTrackDenied -> "video_track_denied"
                     else -> "video"
                 }
                 main.post { if (!disposed) result.error(code, message, null) }

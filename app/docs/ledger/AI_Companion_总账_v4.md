@@ -2,6 +2,8 @@
 
 ## 当前接班快照
 
+- **v0.42.291+535 已实现，本地专项通过，待 CI 与红米验证。** 默认恢复 +533 分轨，目录缺失可使用独立 pagelist。公开分轨候选在零字节时全部返回 403，可尝试同一 P 的 HTML5 单文件 MP4。见文末「+535 B 站目录和媒体下载」。
+
 - **v0.42.290+534 已实现，全套 CI 通过。Redmi 本轮在分 P 目录收到 62012，媒体直连尚待验证。** 已用 dsh-video-storyboard 所用的 yt-dlp 取得当前分 P 的媒体地址，包内提取器与稳定签名均已校验。测试网络同一 P1 完整下载 4,919,741 字节，校验与参考文件一致。[签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/46817149245/artifacts/15574769278)。后续见文末「+534 使用参考项目的 B 站媒体取址」。
 
 - **v0.42.289+533 已实现，全套 CI 通过，签名 APK 已生成，Redmi 复测仍有直连 403。** 聊天中可分享相册视频、按时机回应，能力页统一为视频记录。相册与择机回应尚待真机反馈。[+533 签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/46807187527/artifacts/15570463379)。真机清单和取址验证见文末「+533 两种视频来源与聊天回应」。
@@ -443,7 +445,7 @@
 
 <!-- CURRENT_SOURCE_IDENTITY -->
 ```json
-{"app_version": "0.42.290+534", "schema": 67}
+{"app_version": "0.42.291+535", "schema": 67}
 ```
 <!-- END_CURRENT_SOURCE_IDENTITY -->
 
@@ -2778,3 +2780,11 @@ B站对照。相同 BV/CID 和 AVC 视频轨。旧地址交给参考下载器可
 交付。分支 agent/v042107-review-recovery，取址接入 a80a570，发布代码 e85db03。[系统逻辑](https://github.com/catkiss62/ai-companion-build/actions/runs/46817149234)、[文档](https://github.com/catkiss62/ai-companion-build/actions/runs/46817149237)与[签名构建](https://github.com/catkiss62/ai-companion-build/actions/runs/46817149245)全部通过。CI 使用固定版本的提取器运行回归，检查最终 APK 内实际存在 bili_video_source 和 yt_dlp/extractor/bilibili，再验证包名、版本和签名。产物 15574769278（ZIP 811,967,869 字节）与草稿 Release 已上传。尚待 Redmi 同一网络关 VPN，对 BV11A1pzBEp3 的 P1 点继续阅读，核对是否能实际下载。
 
 +534 真机反馈（12 月 2 日 15:53）。截图中的 BV11A1pzBEp3 与前次完全相同；本次在「读取分 P」返回 B 站稿件详情业务码 62012，尚无标题和目录，未调用 yt-dlp，未发起媒体请求。该接口的公开错误码资料将 62012 列为仅 UP 主可见。仅据此记录此请求的结果，无法据此判定作者何时改动或 +534 直连下载成败。外部测试网络本轮查询该 BV 和另一对照 BV 的详情均为 HTTP 412，未取得可独立验证的实时可见性。此前 4,919,741 字节实链测试从已知 CID 开始，未覆盖本次目录失败。后续用另一条当时可公开播放的视频从「读取分 P」开始验证。
+
+## +535 B 站目录和媒体下载
+
+- 开始前：+533 在红米开 VPN 成功，关 VPN 时下载视频轨返回 403。+534 改用参考提取器后，同一稿件在更早的目录阶段收到 62012。按用户要求保留 +533 可用路径，核对公开项目源码后再落地改善。
+
+- 实现。恢复 +533 的媒体获取路径；+534 的实验取址保留在 Git 提交 e85db03，包内恢复原有记忆测评 Python 依赖。参考 SZUold8/dsh-video-learning 的 fetcher.py 和 moxingovo/dsh-bilibili 的 src/provider.ts。在详情缺少完整 pages 或 HTTP 5xx 时可使用独立的公开 pagelist；明确单 P 允许由有效顶层 cid 和时长确定 P1。62012 原样标记访问限制。原生下载器逐一处理可信视频候选，仅当零字节且全部 HTTP 403 时允许尝试同 CID 的 HTML5 单文件，要求一段完整媒体并复核实际时长。已写入的 MP4 记录格式，暂停后沿同格式恢复；其他异常继续保留原语义。
+
+- 本地验证。9 项 Dart 数据源测试通过；Kotlin 2.2.21 的下载器 JUnit 6 项通过，包含回环实传、断点和禁止混接。总账身份、历史归档和差异空白校验通过。加入普通阅读入口的格式切换与恢复测试，由 Flutter CI 执行。本次测试网络对公开对照 BV17x411w7KC 的详情和独立目录均返回 HTTP 412，未取得直连媒体实测。+535 的签名构建与红米关 VPN 测试分开登记。

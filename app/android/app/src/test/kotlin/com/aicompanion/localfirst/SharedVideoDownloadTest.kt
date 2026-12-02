@@ -148,6 +148,33 @@ class SharedVideoDownloadTest {
         }
     }
 
+    @Test fun onlyUnstartedVideoWithAllMirrorsForbiddenCanSelectAnotherFormat() {
+        val dir = Files.createTempDirectory("media-formats").toFile()
+        try {
+            var second = 403
+            fun worker() = SharedVideoDownload({ url ->
+                Reply(url, if (url == entry) 403 else second, emptyMap(), byteArrayOf(1,2,3))
+            }, {}, { it.disconnect() }, { _,_,_ -> })
+            fun failure(track: String = "video", html5: Boolean = false) = runCatching {
+                worker().fetch(dir, track, listOf(entry, cdn), html5 = html5)
+            }.exceptionOrNull()
+            check(failure() is VideoTrackDenied)
+            check(failure("audio") !is VideoTrackDenied)
+            check(failure(html5 = true) !is VideoTrackDenied)
+            second = 503
+            check(failure() !is VideoTrackDenied)
+            second = 403
+            File(dir, "video").writeBytes(byteArrayOf(0))
+            check(failure() !is VideoTrackDenied)
+            File(dir, "video").delete()
+            check(!hasHtml5Video(dir))
+            second = 200
+            worker().fetch(dir, "video", listOf(cdn), html5 = true)
+            check(hasHtml5Video(dir))
+            check(File(dir, "video").readBytes().contentEquals(byteArrayOf(1,2,3)))
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun rejectsUntrustedDowngradedAndLoopingMediaHopsAndReportsHttp() {
         val dir = Files.createTempDirectory("reject-media-redirect").toFile()
         try {

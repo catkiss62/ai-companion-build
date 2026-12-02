@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math' as math;
+
 import 'package:http/http.dart' as http;
 
 class VideoInput {
@@ -30,9 +31,8 @@ class VideoInput {
       ].contains(uri.host)) {
         throw const FormatException('请粘贴 B 站视频链接或 BV 号');
       }
-      final m = RegExp(
-        r'^/video/(BV[0-9A-Za-z]{10})(?:/|$)',
-      ).firstMatch(uri.path);
+      final m = RegExp(r'^/video/(BV[0-9A-Za-z]{10})(?:/|$)')
+          .firstMatch(uri.path);
       if (m != null) return VideoInput(m[1]!, page);
       throw const FormatException('当前入口支持带 BV 号的 B 站投稿视频');
     }
@@ -116,21 +116,35 @@ class VideoSubtitle {
   }
 }
 
+class _BiliHttpError extends StateError {
+  _BiliHttpError(this.status) : super('B 站返回 HTTP $status');
+  final int status;
+}
+
 class BiliSource {
   const BiliSource(this.client);
   final http.Client client;
   static const headers = {'Referer': 'https://www.bilibili.com/'};
-  Future<Map> api(String path, Map<String, String> query) async {
+  Future<dynamic> _data(String path, Map<String, String> query) async {
     final r = await client.get(
       Uri.https('api.bilibili.com', path, query),
       headers: headers,
     );
-    if (r.statusCode != 200) throw StateError('B 站返回 HTTP ${r.statusCode}');
+    if (r.statusCode != 200) throw _BiliHttpError(r.statusCode);
     final json = jsonDecode(utf8.decode(r.bodyBytes));
-    if (json is! Map || json['code'] != 0 || json['data'] is! Map) {
+    if (json is Map && json['code'] == 62012) {
+      throw StateError('B 站返回「仅 UP 主可见」（62012）');
+    }
+    if (json is! Map || json['code'] != 0) {
       throw StateError('B 站暂未提供此资料（${json is Map ? json['code'] : '响应异常'}）');
     }
-    return json['data'] as Map;
+    return json['data'];
+  }
+
+  Future<Map> api(String path, Map<String, String> query) async {
+    final data = await _data(path, query);
+    if (data is! Map) throw StateError('B 站返回的资料格式异常');
+    return data;
   }
 
   Future<VideoListing> resolve(String text) async {
@@ -154,18 +168,31 @@ class BiliSource {
           : next;
     }
     if (input.bvid.isEmpty) throw StateError('视频短链跳转次数过多');
-    final d = await api('/x/web-interface/view', {'bvid': input.bvid});
-    if (d['bvid'] != input.bvid) throw StateError('返回的稿件与分享链接不一致');
-    final parts = <VideoPart>[
-      for (final p in (d['pages'] as List? ?? const []).whereType<Map>())
-        if (p['cid'] is int && p['page'] is int && p['duration'] is int)
-          VideoPart(
-            p['page'],
-            p['cid'],
-            p['part']?.toString() ?? '',
-            p['duration'],
-          ),
-    ];
+    final query = {'bvid': input.bvid};
+    Map d = const {};
+    try {
+      d = await api('/x/web-interface/view', query);
+      if (d['bvid'] != input.bvid) throw StateError('返回的稿件与分享链接不一致');
+    } on _BiliHttpError catch (e) {
+      if (e.status < 500 || e.status > 599) rethrow;
+    }
+    final declared = d['videos'];
+    var parts = _parts(d['pages']);
+    if (parts.isEmpty || (declared is int && declared != parts.length)) {
+      final cid = d['cid'], seconds = d['duration'];
+      if (declared == 1 &&
+          cid is int &&
+          cid > 0 &&
+          seconds is int &&
+          seconds > 0) {
+        parts = [VideoPart(1, cid, d['title']?.toString() ?? '', seconds)];
+      } else {
+        parts = _parts(await _data('/x/player/pagelist', query));
+        if (declared is int && declared > 0 && parts.length != declared) {
+          throw StateError('B 站返回的分 P 目录不完整');
+        }
+      }
+    }
     if (parts.isEmpty) throw StateError('未取得该视频的分 P 目录');
     return VideoListing(
       input.bvid,
@@ -174,6 +201,108 @@ class BiliSource {
       input.page,
       d['owner'] is Map ? d['owner']['name']?.toString() ?? '' : '',
     );
+  }
+
+  static List<VideoPart> _parts(dynamic rows) {
+    if (rows is! List) return [];
+    final parts = <VideoPart>[];
+    final numbers = <int>{};
+    for (final row in rows) {
+      if (row is! Map) return [];
+      final cid = row['cid'], page = row['page'], seconds = row['duration'];
+      if (cid is! int ||
+          cid <= 0 ||
+          page is! int ||
+          page <= 0 ||
+          seconds is! int ||
+          seconds <= 0 ||
+          !numbers.add(page))
+        return [];
+      parts.add(VideoPart(page, cid, row['part']?.toString() ?? '', seconds));
+    }
+    return parts;
+  }
+
+  static List<String> urls(Map row) {
+    final backups = row['backupUrl'] ?? row['backup_url'];
+    return [
+      for (final value in [
+        row['baseUrl'] ?? row['base_url'] ?? row['url'],
+        if (backups is List) ...backups,
+      ])
+        if (value is String && value.isNotEmpty)
+          value.replaceFirst(RegExp(r'^http://'), 'https://'),
+    ];
+  }
+
+  static int? _estimate(Map track, int seconds) {
+    final rate = track['bandwidth'] as num?;
+    return rate != null && rate > 0 && seconds > 0
+        ? (rate * seconds / 8).ceil()
+        : null;
+  }
+
+  Future<BiliTracks> tracks(
+    String bv,
+    VideoPart part, {
+    bool html5 = false,
+  }) async {
+    final d = await api('/x/player/playurl', {
+      'bvid': bv,
+      'cid': '${part.cid}',
+      'qn': '16',
+      'fnval': html5 ? '0' : '16',
+      if (html5) ...{
+        'platform': 'html5',
+        'high_quality': '1',
+      } else
+        'fnver': '0',
+    });
+    if (d['cid'] != null && d['cid'] != part.cid)
+      throw StateError('媒体与所选分 P 不符');
+    final dash = d['dash'];
+    if (!html5 && dash is Map) {
+      List<Map> available(String key) =>
+          (dash[key] as List? ?? const [])
+              .whereType<Map>()
+              .where((m) => urls(m).isNotEmpty)
+              .toList()
+            ..sort(
+              (a, b) => ((a['bandwidth'] as num?) ?? 0).compareTo(
+                (b['bandwidth'] as num?) ?? 0,
+              ),
+            );
+      final videos = available('video'), audio = available('audio');
+      if (videos.isNotEmpty) {
+        final video = videos.firstWhere(
+          (v) => v['codecid'] == 7,
+          orElse: () => videos.first,
+        );
+        return BiliTracks(
+          urls(video),
+          audio.isEmpty ? [] : urls(audio.first),
+          false,
+          videoBytes: _estimate(video, part.seconds),
+          audioBytes: audio.isEmpty
+              ? null
+              : _estimate(audio.first, part.seconds),
+        );
+      }
+    }
+    final rows = d['durl'];
+    if (rows is List &&
+        rows.length == 1 &&
+        rows.first is Map &&
+        urls(rows.first).isNotEmpty) {
+      return BiliTracks(
+        urls(rows.first),
+        [],
+        true,
+        videoBytes: (rows.first['size'] as num?)?.toInt(),
+        estimated: false,
+      );
+    }
+    throw StateError('当前分 P 未提供可完整解码的媒体轨');
   }
 
   Future<List<VideoSubtitle>> subtitles(String bv, VideoPart part) async {
@@ -187,9 +316,8 @@ class BiliSource {
       (r) => (r['lan']?.toString() ?? '').contains('zh'),
       orElse: () => rows.first,
     );
-    final uri = Uri.parse(
-      'https://www.bilibili.com/',
-    ).resolve(row['subtitle_url']?.toString() ?? '');
+    final uri = Uri.parse('https://www.bilibili.com/')
+        .resolve(row['subtitle_url']?.toString() ?? '');
     if (uri.scheme != 'https' ||
         !['hdslb.com', 'bilibili.com', 'bilivideo.com', 'bilivideo.cn'].any(
           (domain) => uri.host.endsWith('.$domain') || uri.host == domain,

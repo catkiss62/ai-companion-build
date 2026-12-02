@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
+
 import '../../core/ai/routed_vision_client.dart';
 import '../../core/database/app_database.dart';
 import '../../core/models/message_attachment.dart';
@@ -119,20 +121,6 @@ class VideoReader {
     vision.close();
     wifi.close();
     await WifiVideoClient.channel.invokeMethod<void>('end', {'session': id});
-  }
-
-  Future<BiliTracks> tracks(String bvid, VideoPart part) async {
-    if (closed) throw StateError('这次阅读已结束');
-    final raw = await WifiVideoClient.channel.invokeMethod<String>('referenceTracks', {
-      'session': id, 'bvid': bvid, 'page': part.number,
-      'cid': part.cid, 'seconds': part.seconds,
-    });
-    final result = jsonDecode(raw!) as Map<String, dynamic>;
-    return BiliTracks(
-      (result['video'] as List).cast<String>(), (result['audio'] as List).cast<String>(),
-      result['muxed'] as bool, videoBytes: result['videoBytes'] as int?,
-      audioBytes: result['audioBytes'] as int?, estimated: result['estimated'] as bool,
-    );
   }
 
   Future<Map> native(String method, Map<String, Object> args) async {
@@ -252,7 +240,12 @@ class VideoReader {
       status('正在读取相册视频');
     } else {
       status('正在取得 P${part.number} 的媒体和字幕');
-      tracks = await this.tracks(video.bvid, part);
+      var html5 =
+          await WifiVideoClient.channel.invokeMethod<bool>('hasHtml5Video', {
+            'session': id,
+          }) ==
+          true;
+      tracks = await source.tracks(video.bvid, part, html5: html5);
       onTracks?.call(tracks);
       boundary?.call();
       try {
@@ -262,12 +255,30 @@ class VideoReader {
       }
       boundary?.call();
       status('正在下载 P${part.number} 视频轨');
-      transfer = await native('download', {
-        'urls': tracks.video,
+      Future<Map> download(BiliTracks selected) => native('download', {
+        'urls': selected.video,
         'track': 'video',
         'bvid': video.bvid,
         'page': part.number,
+        'html5': html5,
       });
+      try {
+        transfer = await download(tracks);
+      } on PlatformException catch (e) {
+        if (e.code != 'video_track_denied' || html5 || tracks.muxed) rethrow;
+        boundary?.call();
+        status('视频轨返回 403，正在获取 P${part.number} 的单文件 MP4');
+        html5 = true;
+        try {
+          tracks = await source.tracks(video.bvid, part, html5: true);
+        } on StateError catch (reason) {
+          throw StateError('视频轨返回 403，单文件 MP4 取址失败：${reason.message}');
+        }
+        onTracks?.call(tracks);
+        boundary?.call();
+        status('正在下载 P${part.number} 单文件 MP4');
+        transfer = await download(tracks);
+      }
     }
     boundary?.call();
     final duration = (await WifiVideoClient.channel.invokeMethod<int>(

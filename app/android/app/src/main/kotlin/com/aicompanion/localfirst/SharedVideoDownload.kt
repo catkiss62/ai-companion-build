@@ -13,7 +13,8 @@ internal class SharedVideoDownload(
     private val release: (HttpURLConnection) -> Unit,
     private val progress: (Long, Long, Boolean) -> Unit,
 ) {
-    fun fetch(dir: File, track: String, urls: List<String>, bvid: String? = null, page: Int = 1): Map<String, Any> {
+    fun fetch(dir: File, track: String, urls: List<String>, bvid: String? = null, page: Int = 1,
+              html5: Boolean = false): Map<String, Any> {
         require(track in setOf("video", "audio"))
         val pageUrl = if (bvid != null && bvid.matches(Regex("BV[0-9A-Za-z]{10}")) && page >= 1)
             "https://www.bilibili.com/video/$bvid/?p=$page" else "https://www.bilibili.com/"
@@ -30,6 +31,7 @@ internal class SharedVideoDownload(
         }
         val sources = urls.distinct().mapNotNull { runCatching { URL(it) }.getOrNull() }.filter(::trustedMediaUrl)
         var last: Exception? = null
+        var denied = 0
         for (url in sources) {
             val origin = url.host.lowercase() + url.path
             val pinned = meta.getProperty("tag","").isNotEmpty() && file.length() > 0
@@ -69,7 +71,7 @@ internal class SharedVideoDownload(
                             continue
                         }
                         if (status !in setOf(200,206))
-                            throw MediaRequestFailure("$trackName · ${target.host}：HTTP $status")
+                            throw MediaHttpFailure("$trackName · ${target.host}：HTTP $status", status)
                         hops = 0
                         val finalOrigin = mediaIdentity(target)
                         if (offset > 0 && finalOrigin != meta.getProperty("target", mediaIdentity(url)))
@@ -94,6 +96,7 @@ internal class SharedVideoDownload(
                             stage = "写入本机临时文件"
                             file.outputStream().close()
                             meta.clear()
+                            if (html5) meta.setProperty("html5", "true")
                             meta.setProperty("tag", if (range != null) entity else "")
                             meta.setProperty("total",total.toString())
                             meta.setProperty("origin",origin)
@@ -140,6 +143,7 @@ internal class SharedVideoDownload(
             catch (e: Exception) {
                 if (e is VideoStorageFull || isStorageFull(e)) throw VideoStorageFull()
                 check()
+                if (e is MediaHttpFailure && e.status == 403) denied++
                 last = if (e is IOException && e !is MediaRequestFailure)
                     MediaRequestFailure("$trackName · ${target.host}：$stage，${videoIoReason(e)}", e) else e
             }
@@ -147,6 +151,8 @@ internal class SharedVideoDownload(
         if (file.length() > 0 && meta.getProperty("tag","").isNotEmpty() && sources.none {
             it.host.lowercase() + it.path == meta.getProperty("origin","")
         }) throw VideoSourceChanged()
+        if (track == "video" && !html5 && file.length() == 0L && denied > 0 && denied == sources.size)
+            throw VideoTrackDenied(checkNotNull(last).message.orEmpty())
         throw last ?: IllegalStateException("没有可读取的媒体地址")
     }
 }
@@ -171,7 +177,16 @@ private fun trustedMediaUrl(url: URL): Boolean {
     val host = url.host.lowercase(java.util.Locale.ROOT)
     return mediaDomains.any { host == it || host.endsWith(".$it") }
 }
-internal class MediaRequestFailure(message: String, cause: Throwable? = null) : IOException(message,cause)
+internal open class MediaRequestFailure(message: String, cause: Throwable? = null) : IOException(message,cause)
+private class MediaHttpFailure(message: String, val status: Int) : MediaRequestFailure(message)
+internal class VideoTrackDenied(message: String) : MediaRequestFailure(message)
+internal fun hasHtml5Video(dir: File): Boolean {
+    val marker = File(dir, "video.properties")
+    if (File(dir, "video").length() == 0L || !marker.isFile) return false
+    val meta = Properties()
+    marker.inputStream().use(meta::load)
+    return meta.getProperty("html5") == "true"
+}
 internal fun videoIoReason(e: IOException): String = when (e) {
     is java.net.SocketTimeoutException -> "连接或读取超时"
     is java.net.UnknownHostException -> "域名解析失败"
