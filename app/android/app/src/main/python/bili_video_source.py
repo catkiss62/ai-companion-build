@@ -8,6 +8,7 @@ from yt_dlp.extractor.bilibili import BiliBiliIE
 from yt_dlp.networking import Response
 from yt_dlp.networking.exceptions import HTTPError, TransportError
 from yt_dlp.utils import ExtractorError
+from yt_dlp.utils.networking import HTTPHeaderDict
 
 
 class MobileYoutubeDL(YoutubeDL):
@@ -22,11 +23,11 @@ class MobileYoutubeDL(YoutubeDL):
     def urlopen(self, request):
         if request.method != 'GET' or request.data is not None:
             raise TransportError('不支持的媒体资料请求')
-        headers = request.headers
+        headers = HTTPHeaderDict(self.params['http_headers'], request.headers)
         try:
             reply = self.transport.get(request.url, headers.get('Referer', ''),
                                        headers.get('Accept', '*/*'), headers.get('Accept-Language', ''),
-                                       headers.get('Origin', ''))
+                                       headers.get('Origin', ''), headers['User-Agent'])
         except Exception as exc:
             raise TransportError('无法连接到 B 站播放页或资料服务', cause=exc) from exc
         response = Response(io.BytesIO(bytes(reply.getBody())), str(reply.getUrl()),

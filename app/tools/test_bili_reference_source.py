@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'android/app/src/main/python'))
 from bili_video_source import media_tracks, resolve
+from yt_dlp.utils.networking import std_headers
 
 BV = 'BV17x411w7KC'
 MEDIA = 'https://media.bilivideo.com'
@@ -32,6 +33,7 @@ class Metadata:
         parts = urlsplit(url)
         query = parse_qs(parts.query)
         self.requests.append((parts.path, query))
+        assert headers[-1] == std_headers['User-Agent']
         if parts.hostname == 'www.bilibili.com' and parts.path == f'/video/{BV}/':
             if self.deny:
                 return Reply(url, '', 403)

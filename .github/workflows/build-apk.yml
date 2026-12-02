@@ -1357,6 +1357,7 @@ jobs:
             --tests 'com.catkiss.senlive2dcompanion.Caicai*Test' \
             --tests 'com.catkiss.senlive2dcompanion.Deepseek*Test' \
             --tests 'com.aicompanion.localfirst.SharedVideoDownloadTest' \
+            --tests 'com.aicompanion.localfirst.BiliPageTransportTest' \
             --tests 'com.aicompanion.localfirst.BackupRestoreTraceTest' \
             --tests 'com.aicompanion.localfirst.CalendarReminderScheduleTest' \
             --tests 'com.aicompanion.localfirst.RoomTiltFilterTest' \

@@ -6,6 +6,7 @@ import com.chaquo.python.android.AndroidPlatform
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.zip.GZIPInputStream
 
 internal fun companionPython(context: Context): Python = synchronized(Python::class.java) {
     if (!Python.isStarted()) Python.start(AndroidPlatform(context.applicationContext))
@@ -20,7 +21,7 @@ class BiliPageTransport(
     private val release: (HttpURLConnection) -> Unit,
     private val checkSession: () -> Unit
 ) {
-    fun get(address: String, referer: String, accept: String, language: String, origin: String): BiliPageResponse {
+    fun get(address: String, referer: String, accept: String, language: String, origin: String, userAgent: String): BiliPageResponse {
         var url = URL(address)
         repeat(5) {
             require(url.protocol == "https" && url.host in setOf("www.bilibili.com", "api.bilibili.com") &&
@@ -28,7 +29,8 @@ class BiliPageTransport(
             val connection = open(url.toExternalForm())
             try {
                 connection.instanceFollowRedirects = false
-                connection.setRequestProperty("User-Agent", "LittleWhale/0.42 (Android)")
+                connection.setRequestProperty("User-Agent", userAgent)
+                connection.setRequestProperty("Accept-Encoding", "gzip")
                 if (referer.isNotEmpty()) connection.setRequestProperty("Referer", referer)
                 if (origin == "https://www.bilibili.com") connection.setRequestProperty("Origin", origin)
                 connection.setRequestProperty("Accept", accept)
@@ -38,14 +40,21 @@ class BiliPageTransport(
                     url = URL(url, requireNotNull(connection.getHeaderField("Location")))
                 } else {
                     val data = ByteArrayOutputStream()
-                    if (status in 200..299) connection.inputStream.use { input ->
-                        val buffer = ByteArray(32768)
-                        while (true) {
-                            checkSession()
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            require(data.size() + count <= 8 * 1024 * 1024) { "B 站播放资料过大" }
-                            data.write(buffer, 0, count)
+                    if (status in 200..299) connection.inputStream.buffered().use { stream ->
+                        // Android can transparently decode gzip. Inspect the entity before decoding it again.
+                        stream.mark(2)
+                        val gzip = stream.read() == 0x1f && stream.read() == 0x8b
+                        stream.reset()
+                        val input = if (gzip) GZIPInputStream(stream) else stream
+                        input.use { decoded ->
+                            val buffer = ByteArray(32768)
+                            while (true) {
+                                checkSession()
+                                val count = decoded.read(buffer)
+                                if (count < 0) break
+                                require(data.size() + count <= 8 * 1024 * 1024) { "B 站播放资料过大" }
+                                data.write(buffer, 0, count)
+                            }
                         }
                     }
                     return BiliPageResponse(url.toString(), status, connection.contentType.orEmpty(), data.toByteArray())
