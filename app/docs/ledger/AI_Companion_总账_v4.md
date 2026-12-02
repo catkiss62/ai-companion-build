@@ -2,7 +2,7 @@
 
 ## 当前接班快照
 
-- **v0.42.290+534 已接入参考提取器，待完整构建与真机验证。** 按用户要求将 B 站媒体取址直接切到 dsh-video-storyboard 所用的 yt-dlp；不新增对照开关。见文末。
+- **v0.42.290+534 已实现，全套 CI 通过，待 Redmi 直连。** 已用 dsh-video-storyboard 所用的 yt-dlp 取得当前分 P 的媒体地址，包内提取器与稳定签名均已校验。测试网络同一 P1 完整下载 4,919,741 字节，校验与参考文件一致。[签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/46817149245/artifacts/15574769278)。后续见文末「+534 使用参考项目的 B 站媒体取址」。
 
 - **v0.42.289+533 已实现，全套 CI 通过，签名 APK 已生成，Redmi 复测仍有直连 403。** 聊天中可分享相册视频、按时机回应，能力页统一为视频记录。相册与择机回应尚待真机反馈。[+533 签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/46807187527/artifacts/15570463379)。真机清单和取址验证见文末「+533 两种视频来源与聊天回应」。
 
@@ -2774,3 +2774,5 @@ B站对照。相同 BV/CID 和 AVC 视频轨。旧地址交给参考下载器可
 实现。锁定参考对照实际使用的 yt-dlp 2026.11.23 并校验 wheel；复用 Chaquopy 3.11 和线程安全的公共启动入口。Android 负责当前许可网络上的播放页/资料传输，原版 Bilibili 提取器决定从哪里取得媒体。校对 BV、页面和提取器使用的 CID，保留同一轨道备用地址、原清晰度取向与续传。删除 Dart 媒体取址旧入口；相册、分 P 目录与字幕继续走原流程。临时离线回归走真实提取器，P2、主备音视频、CID 不符、拒绝/多段拒收和单文件精确大小共 4 项通过。15 项 Flutter 视频测试通过，全项目 Dart 分析无错误，8 个 Kotlin 生产文件已针对真实 Chaquopy 17 与 Android/Flutter 类库编译。修正交接机器标记与版本对应，交接和 16 个版本门禁通过。待签名 CI 与 Redmi 直连。
 
 实链验证与修正。用生产 BiliPageTransport 和同版上游提取器在桌面 JVM 测 BV11A1pzBEp3 的 P1。初版传输层强加 Android 标识时，公开播放页 302 到上游不解析的手机版；沿用提取器的原始请求信息后页面返回 200，又发现实际响应是 gzip，未解压时取不到页面元数据。修正后桌面 JVM 正常解压并从真实播放页及上游媒体接口取得成功响应，各返回两条视频/音频候选。单取首条测试时视频节点 403；将完整候选组交给生产下载器，4,919,741 字节成功并与已保存的参考文件 SHA-256 相同。未写死节点，未改视频传输策略。测试增加实际取址请求信息、允许/拒绝跳转和压缩页面，3 项 Kotlin 测试与 4 项上游提取器测试通过。这些是桌面测试网络证据，不能代替 Redmi 关 VPN 复测。
+
+交付。分支 agent/v042107-review-recovery，取址接入 a80a570，发布代码 e85db03。[系统逻辑](https://github.com/catkiss62/ai-companion-build/actions/runs/46817149234)、[文档](https://github.com/catkiss62/ai-companion-build/actions/runs/46817149237)与[签名构建](https://github.com/catkiss62/ai-companion-build/actions/runs/46817149245)全部通过。CI 使用固定版本的提取器运行回归，检查最终 APK 内实际存在 bili_video_source 和 yt_dlp/extractor/bilibili，再验证包名、版本和签名。产物 15574769278（ZIP 811,967,869 字节）与草稿 Release 已上传。尚待 Redmi 同一网络关 VPN，对 BV11A1pzBEp3 的 P1 点继续阅读，核对是否能实际下载。
