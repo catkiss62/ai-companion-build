@@ -1,3 +1,5 @@
+import 'video_reader.dart';
+import 'video_records.dart';
 import 'package:flutter/material.dart';
 import 'shared_video_task.dart';
 
@@ -43,7 +45,7 @@ class _VideoRecordsPageState extends State<VideoRecordsPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('B站视频记录')),
+    appBar: AppBar(title: const Text('视频记录')),
     body: FutureBuilder(
       future: records,
       builder: (context, snap) {
@@ -65,7 +67,7 @@ class _VideoRecordsPageState extends State<VideoRecordsPage> {
                 overflow: TextOverflow.ellipsis,
               ),
               subtitle: Text(
-                'P${h['number']} · ${h['part']}\n${DateTime.fromMillisecondsSinceEpoch(h['at']).toLocal().toString().substring(0, 16)}',
+                '${VideoRecords.sourceLabel(h)}\n${DateTime.fromMillisecondsSinceEpoch(h['at']).toLocal().toString().substring(0, 16)}',
               ),
               onTap: () => openVideoRecord(context, h),
             );
@@ -150,7 +152,15 @@ class _VideoRecordPageState extends State<_VideoRecordPage> {
           padding: const EdgeInsets.all(16),
           children: [
             Text(h['title'], style: Theme.of(context).textTheme.titleLarge),
-            Text('P${h['number']} · ${h['part']}  ${h['bv']}'),
+            Text(VideoRecords.sourceLabel(h)),
+            if (h['source'] == 'local') ...[
+              if ((h['filename'] ?? '') != '') Text('原文件名 · ${h['filename']}'),
+              Text('时长 · ${videoTime((h['seconds'] as int) * 1000)}'),
+              Text(
+                '分享时间 · ${DateTime.fromMillisecondsSinceEpoch(h['at']).toLocal().toString().substring(0, 16)}',
+              ),
+            ] else
+              Text('BV号 · ${h['bv']}'),
             if ((h['author'] ?? '') != '') Text('UP主 · ${h['author']}'),
             if (h['note'] != '') Text('分享附言 · ${h['note']}'),
             const SizedBox(height: 16),

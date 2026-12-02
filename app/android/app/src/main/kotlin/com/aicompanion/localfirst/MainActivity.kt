@@ -46,7 +46,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        sharedVideoHost = SharedVideoHost(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+        sharedVideoHost = SharedVideoHost(this, flutterEngine.dartExecutor.binaryMessenger)
         lensHost = LensHost(this, flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ai_companion/whale_ar")
             .setMethodCallHandler { call, result ->
@@ -270,6 +270,7 @@ class MainActivity : FlutterActivity() {
             pendingMemoryGalaxyResult = null
             return
         }
+        if (sharedVideoHost?.onPickerResult(requestCode, resultCode, data) == true) return
         if (caicaiLive2DBridge?.onActivityResult(requestCode, resultCode, data) == true) return
         bridge?.onActivityResult(requestCode, resultCode, data)
     }

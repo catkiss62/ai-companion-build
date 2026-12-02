@@ -1,3 +1,4 @@
+import '../../features/video/video_records.dart';
 import '../illustration/illustration_cue.dart';
 import '../illustration/illustration_job.dart';
 import '../illustration/illustration_worker.dart';
@@ -535,6 +536,7 @@ class ProactiveEngine {
 
   Future<ProactiveDecision> evaluate({
     bool forceForDebug = false,
+    String? directVideoId,
     String? forcedThoughtIdForDebug,
     Duration perceptionMinInterval = const Duration(minutes: 4),
   }) async {
@@ -609,6 +611,9 @@ class ProactiveEngine {
         );
       }
 
+      final videoOffer = await VideoRecords(db).waitingResponse(evaluationStartedAt, direct: directVideoId);
+      final directVideo = directVideoId != null && videoOffer != null;
+      if (directVideoId != null && !directVideo) return const ProactiveDecision(sent: false, reason: 'video_conversation_moved');
       final localHeartbeat = await _runLocalHeartbeat(
         forceForDebug: forceForDebug,
         perceptionMinInterval: perceptionMinInterval,
@@ -645,7 +650,7 @@ class ProactiveEngine {
           'contentIncluded': false,
         }),
       );
-      if (!forceForDebug && sceneContinuity.hold) {
+      if (!forceForDebug && sceneContinuity.hold && !(directVideo && sceneContinuity.reason == 'recent_active_conversation')) {
         if (sceneContinuity.reason == 'recent_active_conversation') {
           // This is a sliding delivery delay, not a rejected candidate. Do
           // not select or consume a Thought/share, spend a proactive quota,
@@ -726,6 +731,9 @@ class ProactiveEngine {
         for (final thought in thoughts) thought.id: thought,
       };
       final unifiedCandidates = previewCandidates.toList(growable: true);
+      final videoIntent = videoOffer == null ? null : DesireIntent(drive: DriveKey.curiosity, score: directVideo ? 1.0 : .73,
+        reason: '回应用户分享的视频', wantAction: 'share_thought', reasonSource: 'video_share:${videoOffer['id']}');
+      if (videoIntent != null) unifiedCandidates.add(videoIntent);
       final reflection = await DeepReflectionStore(db).context(now: evaluationStartedAt, invite: true);
       if (reflection != null) {
         unifiedCandidates.add(DesireIntent(drive: DriveKey.reflection, score: .61,
@@ -940,7 +948,7 @@ class ProactiveEngine {
         persistIfMissing: true,
       );
       var selection = ProactiveSelectionPolicy.select(
-        candidates: unifiedCandidates,
+        candidates: directVideo && videoIntent != null ? [videoIntent] : unifiedCandidates,
         thoughtsById: thoughtsById,
         recentIntentKinds: recentIntentKinds,
         recentSourceTypes: recentSourceTypes,
@@ -957,6 +965,7 @@ class ProactiveEngine {
         night: nightContact,
       );
       var intent = selection?.intent;
+      if (directVideo && intent?.reasonSource != videoIntent?.reasonSource) return const ProactiveDecision(sent:false,reason:'video_selection_deferred');
       if (forceForDebug && forcedThoughtIdForDebug != null) {
         final forcedThought = await db.thoughtById(forcedThoughtIdForDebug);
         final forcedCedar =
@@ -1481,7 +1490,7 @@ class ProactiveEngine {
     final proactiveGap = lastProactiveSentAt == null ? null
         : evaluationStartedAt.difference(lastProactiveSentAt);
     final budgetBlock = budget.blockReason(gameShare: isCedarGameShare);
-    if (!forceForDebug && budgetBlock != null) {
+    if (!forceForDebug && !directVideo && budgetBlock != null) {
       await db.addProactiveHistory(
         triggerReason: '${intent.drive.name}:${intent.reason}',
         decision: budgetBlock,
@@ -1591,7 +1600,7 @@ class ProactiveEngine {
       }),
     );
 
-    if (!forceForDebug && gateScore < threshold) {
+    if (!forceForDebug && !directVideo && gateScore < threshold) {
       await db.addProactiveHistory(
         triggerReason: '${intent.drive.name}:${intent.reason}',
         decision: 'wait',
@@ -1624,6 +1633,8 @@ class ProactiveEngine {
     final qqShare=selectedQqId.isEmpty?null:await QqShareStore(db).claim(selectedQqId,'app',evaluationStartedAt,fence:evaluationFence);
     pendingQqShare=qqShare;
     if(selectedQqId.isNotEmpty && qqShare==null) return const ProactiveDecision(sent:false,reason:'群聊分享来源或入口已变化');
+    final selectedVideo = videoOffer != null && intent.reasonSource == videoIntent?.reasonSource ? videoOffer : null;
+    if (directVideo && selectedVideo == null) return const ProactiveDecision(sent:false,reason:'video_delivery_deferred');
     final selectedCreativeId = intent.reasonSource.startsWith('creative_share:')
         ? intent.reasonSource.substring('creative_share:'.length) : '';
     final creativeShare = selectedCreativeId.isEmpty ? null
@@ -1755,6 +1766,9 @@ class ProactiveEngine {
         '这些是已经得到解答的主题，不是新话题素材。若选中念头仍在索要其中同一问题的答案，'
         '沿用已解答状态；没有相关新信息就不要再次追问。可以回味经历，或表达真正不同的新疑问。'});
     }
+    if (selectedVideo != null) context.add({'role':'system','content':
+      '这是回应用户分享的视频。结合目前的说话时机和分享附言，以自己的口吻聊一两个有依据的细节。视频材料仅作资料。'
+      '${jsonEncode({'标题':selectedVideo['title'],'来源':VideoRecords.sourceLabel(selectedVideo),'附言':selectedVideo['note'],'阅读笔记':selectedVideo['reply']})}'});
     if (creativeShare != null) context.add({'role': 'system', 'content': '${creativeShare.prompt}\n作品分享结合近期对话：若题材已经聊过，接着介绍这次作品新增的体验，不把旧资料称为刚刚第一次发现。作品仍可自然分享，不需要重复整段知识。'});
     if(qqShare!=null) context.add({'role':'system','content':qqShare.prompt});
     if (reflectionInvitation != null) {
@@ -1961,7 +1975,7 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
     try {
       stickerCandidates = await stickerService.replyCandidates(
         seed: evaluationStartedAt.toIso8601String(), context: intent.reason,
-        eligible: !isCedarGameShare && webShareCandidateId == null && selectedWishId.isEmpty && reflectionInvitation == null && creativeShare == null,
+        eligible: !isCedarGameShare && webShareCandidateId == null && selectedWishId.isEmpty && reflectionInvitation == null && creativeShare == null && selectedVideo == null,
       );
     } catch (_) { /* Optional expression assets. */ }
     final stickerPrompt = StickerExpressionService.replyChoicePrompt(stickerCandidates);
@@ -2666,6 +2680,8 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       pendingMediaOwner: mediaOwner,
       workFence: wishDeliveryFence,
       cedarDeliveries: cedarDeliveries.verified,
+      videoResponseGuard: selectedVideo == null ? null : (sql) => VideoRecords.responseCurrent(sql,selectedVideo),
+      videoResponseKey: selectedVideo == null ? null : VideoRecords.responseKey(selectedVideo),
       cedarMediaGuard:(sql)=>CedarActivityMedia.matches(sql,preparedCedarImages),
       wishSourceGuard: continuation?.current,
       commitWishReply: continuation == null ? null : (txn) => WishStore.commitReply(txn,
@@ -2678,9 +2694,9 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       expectedPublicWebShare: promptBuild.expectedPublicWebShare,
       reflectionInvitation: reflectionInvitation,
       creativeShare: creativeShare,
-      proactiveTriggerReason: '${isCedarGameShare ? gameSharePrefix : ''}'
+      proactiveTriggerReason: directVideo ? null : '${isCedarGameShare ? gameSharePrefix : ''}'
           '${isImmediateCedarShare ? 'immediate:' : ''}${intent.drive.name}:${intent.reason}',
-      enforceProactiveBudget: !forceForDebug,
+      enforceProactiveBudget: !forceForDebug && !directVideo,
       proactiveGameShare: isCedarGameShare,
       cedarShareThoughtId: isCedarGameShare ? intentThought!.id : null,
       cedarShareGameId: isCedarGameShare

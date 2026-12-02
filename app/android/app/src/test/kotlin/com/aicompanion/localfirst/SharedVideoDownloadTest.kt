@@ -135,7 +135,9 @@ class SharedVideoDownloadTest {
                     }
                     calls.add(response); response
                 }, {}, {it.disconnect()}, {_,_,_ ->})
-                download.fetch(dir,"video",listOf(entry))
+                download.fetch(dir,"video",listOf(entry),"BV11A1pzBEp3",2)
+                check(calls.all { it.getRequestProperty("Referer")=="https://www.bilibili.com/video/BV11A1pzBEp3/?p=2" })
+                check(calls.all { it.getRequestProperty("User-Agent")=="LittleWhale/0.42 (Android)" })
                 check(File(dir,"video").readBytes().contentEquals(byteArrayOf(1,2,3,4,5,6,7,8)))
                 check(calls.size == 4 && calls.all { it.released && !it.instanceFollowRedirects })
                 check(calls.take(3).all { it.getRequestProperty("Range") == "bytes=0-65535" })

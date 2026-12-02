@@ -12,16 +12,15 @@ import kotlin.math.abs
 
 /** Decode one bounded time interval from the selected part. Keep time on the
  * original presentation timeline, including silence between encoded samples. */
-object SharedVideoAudio {
-    fun read(dir: File, call: MethodCall, check: () -> Unit): Map<String, Any> {
+internal object SharedVideoAudio {
+    fun read(source: LocalVideoInput, call: MethodCall, check: () -> Unit): Map<String, Any> {
         val start = call.argument<Number>("start")!!.toLong() * 1000
         val end = call.argument<Number>("end")!!.toLong() * 1000
         require(end > start && end-start <= 60_000_000)
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
-            val audio = File(dir,"audio")
-            extractor.setDataSource((if (audio.exists()) audio else File(dir,"video")).path)
+            source.open(extractor)
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
             } ?: return mapOf("state" to "noTrack")

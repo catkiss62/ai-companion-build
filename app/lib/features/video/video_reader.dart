@@ -78,8 +78,10 @@ class VideoReading {
     this.segments,
     this.metrics, [
     this.evidence = const [],
+    this.suggestedTitle,
   ]);
   final List<String> evidence;
+  final String? suggestedTitle;
   final String reply, metrics;
   final List<String> segments;
 }
@@ -98,14 +100,19 @@ class VideoReader {
     clientFactory: () => WifiVideoClient(id),
   );
   bool closed = false;
+  String? _suggestedTitle;
   int modelCalls = 0, inputTokens = 0, usageReports = 0, asrMs = 0;
-  static Future<VideoReader> begin({String? job, bool mobile = false}) async =>
-      VideoReader._(
-        (await WifiVideoClient.channel.invokeMethod<String>('begin', {
-          'job': job,
-          'mobile': mobile,
-        }))!,
-      );
+  static Future<VideoReader> begin({
+    String? job,
+    bool mobile = false,
+    String? localUri,
+  }) async => VideoReader._(
+    (await WifiVideoClient.channel.invokeMethod<String>('begin', {
+      'job': job,
+      if (localUri != null) 'localUri': localUri,
+      'mobile': mobile,
+    }))!,
+  );
   Future<void> close() async {
     if (closed) return;
     closed = true;
@@ -167,7 +174,14 @@ class VideoReader {
     raw = raw
         .replaceFirst(RegExp(r'^\x60\x60\x60(?:json)?\s*'), '')
         .replaceFirst(RegExp(r'\s*\x60\x60\x60$'), '');
-    return (jsonDecode(raw)['summary'] as String).trim();
+    final fields = jsonDecode(raw) as Map;
+    final title = fields['title'];
+    if (title is String &&
+        title.trim().isNotEmpty &&
+        title.trim().runes.length <= 40) {
+      _suggestedTitle = title.trim().split('\n').first;
+    }
+    return (fields['summary'] as String).trim();
   }
 
   Future<String> transcribe(Uint8List wav) async {
@@ -212,26 +226,35 @@ class VideoReader {
     void Function(int)? progress,
     void Function()? boundary,
     void Function(BiliTracks)? onTracks,
+    bool local = false,
+    bool requestTitle = false,
   }) async {
     final clock = Stopwatch()..start();
-    status('正在取得 P${part.number} 的媒体和字幕');
-    boundary?.call();
-    final tracks = await source.tracks(video.bvid, part);
-    onTracks?.call(tracks);
-    boundary?.call();
     List<VideoSubtitle> subs = [];
-    try {
-      subs = await source.subtitles(video.bvid, part);
-    } catch (_) {
-      if (closed) rethrow;
-      // If subtitles are unavailable, the selected part's audio is the evidence.
-    }
+    BiliTracks? tracks;
+    Map transfer = const {};
     boundary?.call();
-    status('正在下载 P${part.number} 视频轨');
-    final transfer = await native('download', {
-      'urls': tracks.video,
-      'track': 'video',
-    });
+    if (local) {
+      status('正在读取相册视频');
+    } else {
+      status('正在取得 P${part.number} 的媒体和字幕');
+      tracks = await source.tracks(video.bvid, part);
+      onTracks?.call(tracks);
+      boundary?.call();
+      try {
+        subs = await source.subtitles(video.bvid, part);
+      } catch (_) {
+        if (closed) rethrow;
+      }
+      boundary?.call();
+      status('正在下载 P${part.number} 视频轨');
+      transfer = await native('download', {
+        'urls': tracks.video,
+        'track': 'video',
+        'bvid': video.bvid,
+        'page': part.number,
+      });
+    }
     boundary?.call();
     final duration = (await WifiVideoClient.channel.invokeMethod<int>(
       'duration',
@@ -240,21 +263,23 @@ class VideoReader {
     if (part.seconds > 0 &&
         (duration - part.seconds * 1000).abs() >
             math.max(3000, part.seconds * 10)) {
-      throw StateError('返回的视频时长和所选分 P 不符，已停止阅读');
+      throw StateError(local ? '相册视频时长已变化，请重新选择' : '返回的视频时长和所选分 P 不符，已停止阅读');
     }
     boundary?.call();
     final warnings = <String>{};
-    var canDecodeAudio = tracks.muxed;
-    var downloadBytes = transfer['bytes'] as int;
+    var canDecodeAudio = local || tracks?.muxed == true;
+    var downloadBytes = transfer['bytes'] as int? ?? 0;
     // One subtitle at the beginning of a long video does not cover every minute.
     final captionWindows = VideoSubtitle.byMinute(subs, duration);
     final needsAudio = captionWindows.length < (duration + 59999) ~/ 60000;
-    if (needsAudio && tracks.audio.isNotEmpty) {
+    if (needsAudio && tracks != null && tracks.audio.isNotEmpty) {
       status('正在下载当前分 P 的音轨');
       try {
         final info = await native('download', {
           'urls': tracks.audio,
           'track': 'audio',
+          'bvid': video.bvid,
+          'page': part.number,
         });
         downloadBytes += info['bytes'] as int;
         canDecodeAudio = true;
@@ -395,23 +420,29 @@ class VideoReader {
       notes = reduced;
     }
     boundary?.call();
+    _suggestedTitle = null;
+    final sourceLabel = local ? '手机相册' : 'P${part.number} ${part.title}';
+    final titleInstruction = requestTitle
+        ? '同一 JSON 的 title 字段用简短中文写画面或对白可证实的标题。内容不明确时留空。'
+        : '';
     final reply = await summary(
       '依据素材，用自然中文聊聊这段视频，回应附言，举一两个具体细节。'
-          '证据缺失时直接说明。',
-      '${video.title} · P${part.number} ${part.title}\n附言：$note\n'
+          '证据缺失时直接说明。$titleInstruction',
+      '${video.title} · $sourceLabel\n附言：$note\n'
           '${notes.join('\n')}\n资料限制：${warnings.take(4).join('；')}',
     );
     final metrics =
         '${uniform ? "均匀对照" : "镜头选帧"} · $frames 帧 · ${segments.length} 个时段 · $modelCalls 次文本/识图调用'
         '\n输入 token ${usageReports == modelCalls ? "$inputTokens" : "部分用量未返回（已知 $inputTokens）"}'
-        ' · 媒体 ${(downloadBytes / 1048576).toStringAsFixed(1)} MiB · 用时 ${clock.elapsed.inSeconds} 秒'
+        ' · ${local ? "手机相册" : "媒体 ${(downloadBytes / 1048576).toStringAsFixed(1)} MiB"} · 用时 ${clock.elapsed.inSeconds} 秒'
         '\n字幕 ${subs.length} 条 · 转写 $windowsWithAudio 段 / ${asrMs ~/ 1000} 秒'
-        ' · 视频轨续传：${transfer["resumed"] == true ? "已核对字节偏移" : "未验证"}';
+        '${local ? "" : " · 视频轨续传：${transfer["resumed"] == true ? "已核对字节偏移" : "未验证"}"}';
     return VideoReading(
       reply,
       segments,
       '$metrics${warnings.isEmpty ? "" : "\n资料缺失：${warnings.take(6).join('；')}"}',
       evidence,
+      requestTitle ? _suggestedTitle : null,
     );
   }
 }

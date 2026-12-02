@@ -18,7 +18,8 @@ import java.util.concurrent.Executors
 
 /** All connections, including model uploads, use the permitted network selected
  * for this session. Losing the network never migrates the socket to mobile data. */
-class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) {
+class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger) {
+    private val context = activity.applicationContext
     private val network = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val root = File(context.noBackupFilesDir, "shared_video_tasks")
     @Volatile private var dir: File? = null
@@ -43,6 +44,9 @@ class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) 
     private val records = Executors.newSingleThreadExecutor()
     private val manifest = android.util.AtomicFile(File(context.noBackupFilesDir,"shared_video_job.json"))
     private val worker = Executors.newSingleThreadExecutor()
+    private val picker = LocalVideoPicker(activity, worker)
+    fun onPickerResult(code: Int, status: Int, data: android.content.Intent?) = picker.onResult(code,status,data)
+    @Volatile private var localUri: android.net.Uri? = null
     private val sockets = ConcurrentHashMap<String, HttpURLConnection>()
     @Volatile private var session = ""
     @Volatile private var selected: Network? = null
@@ -56,6 +60,7 @@ class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) 
     private fun stop() {
         session = ""
         selected = null
+        localUri = null
         sockets.values.forEach { it.disconnect() }
         dir = null
     }
@@ -72,6 +77,21 @@ class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         val id = call.argument<String>("session").orEmpty()
         when (call.method) {
+            "pickLocal" -> { picker.pick(jobDir(requireNotNull(call.argument<String>("job"))), result); return }
+            "copyLocal" -> {
+                val target = jobDir(requireNotNull(call.argument<String>("job")))
+                val uri = LocalVideoInput.uri(requireNotNull(call.argument<String>("uri")))
+                val size = call.argument<Number>("bytes")?.toLong()
+                worker.execute {
+                    try {
+                        val duration = picker.copy(uri, target, size)
+                        main.post { if (!disposed) result.success(duration) }
+                    } catch (e: Exception) {
+                        main.post { if (!disposed) result.error("local", if (e is VideoStorageFull || isStorageFull(e)) "临时复制所需空间不足" else "无法读取这段本地视频", null) }
+                    }
+                }
+                return
+            }
             "discardBeforeScope" -> {
                 // Sent before another job can begin. Media cleanup shares the worker queue.
                 stop()
@@ -84,7 +104,7 @@ class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) 
                             val job = org.json.JSONObject(raw.toString(Charsets.UTF_8))
                             if (job.optString("scope") != scope) {
                                 val target = jobDir(job.getString("id"))
-                                worker.execute { target.deleteRecursively() }
+                                worker.execute { picker.clear(target) }
                                 manifest.delete()
                             }
                         }
@@ -101,7 +121,7 @@ class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) 
                         val value = if (call.method == "loadJob") {
                             val raw = try { manifest.readFully().toString(Charsets.UTF_8) } catch (_: java.io.FileNotFoundException) { "" }
                             val keep = if (raw.isBlank()) "" else org.json.JSONObject(raw).optString("id")
-                            worker.execute { root.listFiles()?.filter { it.name != keep }?.forEach { it.deleteRecursively() } }
+                            worker.execute { root.listFiles()?.filter { it.name != keep }?.forEach { picker.clear(it) } }
                             raw
                         } else {
                             val bytes = call.argument<String>("value")!!.toByteArray()
@@ -125,7 +145,7 @@ class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) 
             "finishJob" -> { stopService(); result.success(null); return }
             "clearJob" -> {
                 val target = jobDir(call.argument<String>("job")!!)
-                worker.execute { val removed = !target.exists() || target.deleteRecursively()
+                worker.execute { val removed = picker.clear(target)
                     main.post { if (removed) result.success(null) else result.error("disk","临时文件未能清理",null) } }
                 return
             }
@@ -148,6 +168,7 @@ class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) 
                         result.error("foreground","回到聊天后可继续视频任务",null); return
                     }
                 }
+                localUri = call.argument<String>("localUri")?.let(LocalVideoInput::uri)
                 session = UUID.randomUUID().toString()
                 selected = active
                 dir = if (job != null) jobDir(job) else File(context.cacheDir,"shared_video_preview")
@@ -176,6 +197,8 @@ class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) 
                 check()
                 val dir = checkNotNull(dir)
                 dir.mkdirs()
+                val local = localUri
+                val source = LocalVideoInput(context,local,dir)
                 val data: Any? = when (call.method) {
                     "request" -> request(call, ::check)
                     "download" -> {
@@ -185,11 +208,12 @@ class SharedVideoHost(private val context: Context, messenger: BinaryMessenger) 
                             { bytes,total,canPause -> main.post { if (session == id && !disposed)
                                 channel.invokeMethod("progress",mapOf("session" to id,"track" to track,
                                     "bytes" to bytes,"total" to total,"canPause" to canPause)) } }
-                        ).fetch(dir,track,call.argument<List<String>>("urls").orEmpty())
+                        ).fetch(dir,track,call.argument<List<String>>("urls").orEmpty(),
+                            call.argument<String>("bvid"),call.argument<Int>("page") ?: 1)
                     }
-                    "duration" -> SharedVideoFrames.duration(dir)
-                    "frames" -> SharedVideoFrames.read(dir, call, ::check)
-                    "audio" -> SharedVideoAudio.read(dir, call, ::check)
+                    "duration" -> SharedVideoFrames.duration(source)
+                    "frames" -> SharedVideoFrames.read(source, call, ::check)
+                    "audio" -> SharedVideoAudio.read(source, call, ::check)
                     else -> error("未知的视频操作")
                 }
                 check()

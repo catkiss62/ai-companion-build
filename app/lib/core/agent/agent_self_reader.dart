@@ -107,7 +107,7 @@ class AgentSelfReader {
   // Historical validator token: v0.42.5+249
   // Historical validator token: v0.42.6+250
   // Historical validator token: buildLabel = 'v0.42.13+257'
-  static const buildLabel = 'v0.42.288+532';
+  static const buildLabel = 'v0.42.289+533';
 
   static const systemFacts = <AgentSystemFact>[
     AgentSystemFact(
@@ -118,7 +118,7 @@ class AgentSelfReader {
       detail: 'App每批图片可选DS或千问识图，多图一次回复，App和悬浮聊天同批附件可左右滑动查看；千问需视觉凭据，失败可回退DS。QQ本人绑定、群聊、主动消息、语音和生图各受对应配置约束。QQ图片画面和可辨文字分别记录，不完整时标注，长资料按需追读；引用图片和动图仅在可获取材料与预算内读取，部分帧不代表通用视频理解。'),
     AgentSystemFact(
       id: 'development_boundary', title: '未开放的扩展与自修改', status: 'not_implemented',
-      detail: '普通聊天加号可分享 B 站视频，选择分 P 后后台阅读，可在分享卡查看进度与结果。已完成的资料随存档恢复，可在能力里的B站视频记录浏览和删除，普通聊天可按标题、分P或时间点追问。App插件化、Agent修改自身代码和通用视频理解尚未开放；制作HTML小作品、QQ动图选帧及Cedar专用MCP不等于这些能力。'),
+      detail: '普通聊天加号可分享 B 站分 P 或手机相册视频，在分享卡查看进度与结果。能力里的视频记录保存文字摘要及分段资料，随存档恢复。可按标题、分P或时间点追问，看完可择机回应。App插件化、Agent修改自身代码和通用视频理解尚未开放；制作HTML小作品、QQ动图选帧及Cedar专用MCP不等于这些能力。'),
     AgentSystemFact(id:'qq_history',title:'QQ历史档案读取',status:'implemented_bounded',
       detail:'可用qq_history.search/read按中文群名定位已收到的QQ私聊/群聊档案并分页追读。连接关闭或读档暂停发送后仍可查询历史；未收到的QQ历史不在其中。群成员与本人分开，群名/昵称不认主。当前能力及真实查询结果优先于旧的接口未接通描述；只读取，不发送、不改记忆或欲望。'),
     AgentSystemFact(id:'room_history',title:'房间历史回看',status:'implemented_bounded',

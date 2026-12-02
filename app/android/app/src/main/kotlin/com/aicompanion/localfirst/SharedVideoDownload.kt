@@ -13,8 +13,10 @@ internal class SharedVideoDownload(
     private val release: (HttpURLConnection) -> Unit,
     private val progress: (Long, Long, Boolean) -> Unit,
 ) {
-    fun fetch(dir: File, track: String, urls: List<String>): Map<String, Any> {
+    fun fetch(dir: File, track: String, urls: List<String>, bvid: String? = null, page: Int = 1): Map<String, Any> {
         require(track in setOf("video", "audio"))
+        val pageUrl = if (bvid != null && bvid.matches(Regex("BV[0-9A-Za-z]{10}")) && page >= 1)
+            "https://www.bilibili.com/video/$bvid/?p=$page" else "https://www.bilibili.com/"
         val file = File(dir, track)
         val marker = File(dir, "$track.properties")
         val meta = Properties()
@@ -50,7 +52,9 @@ internal class SharedVideoDownload(
                     val conn = open(target.toExternalForm())
                     try {
                         conn.instanceFollowRedirects = false
-                        conn.setRequestProperty("Referer","https://www.bilibili.com/")
+                        conn.setRequestProperty("Referer",pageUrl)
+                        conn.setRequestProperty("User-Agent","LittleWhale/0.42 (Android)")
+                        conn.setRequestProperty("Accept","*/*")
                         if (!whole) conn.setRequestProperty("Range", if (offset == 0L) "bytes=0-65535" else "bytes=$offset-")
                         if (offset > 0) conn.setRequestProperty("If-Range",tag)
                         val status = conn.responseCode

@@ -42,18 +42,61 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                     ),
                   ],
                 ),
-                TextField(
-                  controller: task.link,
-                  enabled: !task.locked,
-                  onChanged: (_) => task.resetInput(),
-                  decoration: const InputDecoration(
-                    labelText: 'B 站链接、分享文案或 BV 号',
+                if (!task.locked)
+                  Wrap(
+                    spacing: 12,
+                    children: [
+                      TextButton.icon(
+                        icon: const Icon(Icons.link),
+                        label: const Text('B站链接'),
+                        onPressed: task.isLocal ? task.resetInput : null,
+                      ),
+                      TextButton.icon(
+                        icon: const Icon(Icons.video_library_outlined),
+                        label: const Text('手机相册'),
+                        onPressed: () => task.pickLocal((bytes) async {
+                          if (!context.mounted) return false;
+                          return await showDialog<bool>(
+                                context: context,
+                                builder: (dialog) => AlertDialog(
+                                  title: const Text('临时复制这段视频？'),
+                                  content: Text(
+                                    bytes == null
+                                        ? '相册无法直接读取这段视频，复制体积未知。阅读结束后会清理副本。'
+                                        : '相册无法直接读取这段视频，需要临时占用约 ${(bytes / 1048576).toStringAsFixed(1)} MiB。阅读结束后会清理副本。',
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () =>
+                                          Navigator.pop(dialog, false),
+                                      child: const Text('取消'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () =>
+                                          Navigator.pop(dialog, true),
+                                      child: const Text('临时复制'),
+                                    ),
+                                  ],
+                                ),
+                              ) ??
+                              false;
+                        }),
+                      ),
+                    ],
                   ),
-                ),
+                if (!task.isLocal)
+                  TextField(
+                    controller: task.link,
+                    enabled: !task.locked,
+                    onChanged: (_) => task.resetInput(),
+                    decoration: const InputDecoration(
+                      labelText: 'B 站链接、分享文案或 BV 号',
+                    ),
+                  ),
                 if (task.listing case final listing?) ...[
                   const SizedBox(height: 12),
                   Text(
-                    listing.title,
+                    task.displayTitle,
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                   if (listing.parts.length > 1 || task.part == null)
@@ -75,7 +118,9 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                     )
                   else
                     Text(
-                      'P${task.part!.number} · ${videoTime(task.part!.seconds * 1000)}',
+                      task.isLocal
+                          ? '手机相册 · ${videoTime(task.part!.seconds * 1000)}'
+                          : 'P${task.part!.number} · ${videoTime(task.part!.seconds * 1000)}',
                     ),
                 ],
                 TextField(
@@ -135,7 +180,11 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         title: const Text('全片均匀取 3 帧'),
-                        subtitle: const Text('关闭时按镜头变化选帧。再次阅读会重新下载并调用模型。'),
+                        subtitle: Text(
+                          task.isLocal
+                              ? '关闭时按镜头变化选帧。'
+                              : '关闭时按镜头变化选帧。再次阅读会重新下载并调用模型。',
+                        ),
                         value: task.uniform,
                         onChanged: task.setUniform,
                       ),
@@ -171,7 +220,7 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                         : task.resolve,
                     child: const Text('读取分 P'),
                   )
-                else
+                else if (!task.isLocal || result == null)
                   FilledButton(
                     onPressed: task.part == null ? null : task.read,
                     child: Text(result == null ? '分享给她' : '重新阅读'),
@@ -257,6 +306,8 @@ String _sizeText(SharedVideoTask task) {
   String size(int bytes) => bytes >= 1024 * 1024 * 1024
       ? '${(bytes / 1073741824).toStringAsFixed(1)} GiB'
       : '${(bytes / 1048576).toStringAsFixed(1)} MiB';
+  if (task.isLocal)
+    return task.localBytes == null ? '相册视频' : '原片 ${size(task.localBytes!)}';
   final info = task.sizeInfo;
   final video = info?.videoBytes, audio = info?.audioBytes;
   return [

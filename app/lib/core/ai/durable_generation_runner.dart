@@ -805,9 +805,11 @@ class DurableGenerationRunner {
         return const GenerationRunResult(status: 'suspended');
       }
       var sharedVideoContext = '';
+      String? videoResponseKey;
       try {
         final lastUser = previous.reversed.where((m) => m.role == 'user').firstOrNull;
         sharedVideoContext = await VideoRecords(db).chatContext(user.content, user.createdAt,
+          onReadCompleted: (key) => videoResponseKey = key,
           previousUser: lastUser != null && user.createdAt.difference(lastUser.createdAt) < const Duration(hours: 2) ? lastUser.content : '');
       } catch (_) { /* A missing video record should never interrupt ordinary chat. */ }
       final creativeContext = await CreativePlay.chatContext(db, userMessageId: job.userMessageId);
@@ -2454,6 +2456,7 @@ $finalGenerationReminder
           onCommittedSource: (source) => committedMoeSource = source,
           secondChannelReply: finalTextFromGemini,
           onCommitAccepted: takeover.seal,
+          answeredVideoKey: VideoRecords.discussed(assistant.content, sharedVideoContext) ? videoResponseKey : null,
           recallSnapshot: promptBuild.recallTrace?.snapshot(submittedMessages,
               finalTextFromThird ? 'third' : finalTextFromGemini ? 'second' : 'first',
               historyTools: {for (final r in agentToolResults)

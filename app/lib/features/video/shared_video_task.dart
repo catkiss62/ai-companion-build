@@ -5,6 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 import '../../core/database/app_database.dart';
+import '../../core/ai/deepseek_client.dart';
+import '../../core/desire/desire_engine.dart';
+import '../../core/desire/proactive_engine.dart';
+import '../../core/diagnostics/model_usage_telemetry.dart';
+import '../../core/platform/android_bridge.dart';
 import 'bili_source.dart';
 import 'video_reader.dart';
 import 'video_records.dart';
@@ -25,6 +30,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   bool pauseRequested = false;
   BiliTracks? sizeInfo;
   bool _finishing = false;
+  bool _followup = false;
   String get archiveScope => _scope;
   int? freeBytes;
   final archiveRevision = ValueNotifier<int>(0);
@@ -40,25 +46,125 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     return '当前步骤完成后暂停';
   }
 
+  String? _localName, _localUri, _draftJob;
+  int? localBytes;
+  bool get isLocal => _localName != null;
+  String get displayTitle => result?.suggestedTitle ?? listing?.title ?? '';
+  static String? filenameTitle(String name) {
+    final base = name.replaceFirst(RegExp(r'\.[a-zA-Z0-9]{1,6}$'), '').trim();
+    final generated = RegExp(
+      r'^(?:(?:vid(?:eo)?|img|pxl|mvimg|screen[_ -]?(?:record(?:ing)?|capture)|mmexport|wx_camera|录屏|视频)[_ -]*)?[\d_. :T()-]{5,}(?:[_ -]?\d+)*$|^[0-9a-f-]{20,}$',
+      caseSensitive: false,
+    );
+    return base.isEmpty || generated.hasMatch(base) ? null : base;
+  }
+
+  void _forgetLocal() {
+    final draft = _draftJob;
+    _draftJob = _localName = _localUri = null;
+    localBytes = null;
+    if (draft != null) unawaited(_clear(draft).catchError((Object _) {}));
+  }
+
+  Future<void> pickLocal(Future<bool> Function(int?) confirmCopy) async {
+    if (locked) return;
+    final generation = ++_generation;
+    final draft = const Uuid().v4();
+    changing = true;
+    error = '';
+    notifyListeners();
+    var adopted = false;
+    try {
+      final raw = await _host.invokeMapMethod<String, dynamic>('pickLocal', {
+        'job': draft,
+      });
+      if (raw == null || generation != _generation) return;
+      final size = raw['bytes'] as int?;
+      int? ms = raw['duration'] as int?;
+      String? uri = raw['uri'] as String;
+      if (ms == null) {
+        if (!await confirmCopy(size) || generation != _generation) return;
+        _stage('正在临时复制所选视频');
+        ms = await _host.invokeMethod<int>('copyLocal', {
+          'job': draft,
+          'uri': uri,
+          'bytes': size,
+        });
+        uri = null;
+      }
+      if (generation != _generation || ms == null) return;
+      _forgetLocal();
+      id = '';
+      _draftJob = draft;
+      adopted = true;
+      _localName = raw['filename'] as String? ?? '';
+      _localUri = uri;
+      localBytes = size;
+      part = VideoPart(0, 0, '', (ms / 1000).round());
+      listing = VideoListing('', filenameTitle(_localName!) ?? '相册视频', [
+        part!,
+      ], 0);
+      link.clear();
+      result = null;
+      sizeInfo = null;
+      phase = 'idle';
+    } catch (e) {
+      if (generation == _generation) error = videoError(e);
+    } finally {
+      if (!adopted) await _clear(draft).catchError((Object _) {});
+      if (generation == _generation) {
+        changing = false;
+        _stage('');
+      }
+    }
+  }
+
   Map<String, dynamic> get _info => {
     'id': id,
+    'followup': _followup,
     'at': sharedAt,
-    'bv': listing!.bvid,
+    'source': isLocal ? 'local' : 'bili',
+    if (isLocal) 'filename': _localName,
+    if (!isLocal) 'bv': listing!.bvid,
     'title': listing!.title,
-    'author': listing!.author,
-    'cid': part!.cid,
-    'number': part!.number,
-    'part': part!.title,
+    if (!isLocal) 'author': listing!.author,
+    if (!isLocal) 'cid': part!.cid,
+    if (!isLocal) 'number': part!.number,
+    if (!isLocal) 'part': part!.title,
     'seconds': part!.seconds,
     'note': sharedNote,
   };
 
   Future<bool> _archive(VideoReading reading) => records.complete(
     _scope,
-    {..._info, 'reply': reading.reply, 'metrics': reading.metrics},
+    {
+      ..._info,
+      if (reading.suggestedTitle != null) 'title': reading.suggestedTitle,
+      'reply': reading.reply,
+      'metrics': reading.metrics,
+    },
     reading.segments,
     reading.evidence,
   );
+
+  Future<void> _replyIfWaiting(String job) async {
+    if (await records.waitingResponse(DateTime.now(), direct: job) == null)
+      return;
+    final client = DeepSeekClient(
+      abortWhen: () async => !await _db.brainWorkAllowed(),
+      onUsage: (event) => ModelUsageTelemetry.record(_db, event),
+    );
+    try {
+      await ProactiveEngine(
+        db: _db,
+        desireEngine: DesireEngine(_db),
+        ai: client,
+        android: AndroidBridge.instance,
+      ).evaluate(directVideoId: job);
+    } finally {
+      client.close();
+    }
+  }
 
   Future<void> deleteRecord(String job, String scope) async {
     await records.remove(job, scope);
@@ -127,6 +233,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
 
   void _afterRestore(String scope) {
     ++_generation;
+    _forgetLocal();
     _finishing = false;
     _scope = scope;
     _retry?.cancel();
@@ -204,6 +311,10 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       id = v['id'];
+      _followup = v['followup'] == true;
+      _localName = v['filename'];
+      _localUri = v['localUri'];
+      localBytes = v['localBytes'];
       sharedAt = v['at'];
       sharedNote = v['note'];
       phase = v['phase'];
@@ -241,6 +352,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
           List<String>.from(v['segments']),
           v['metrics'],
           List<String>.from(v['evidence'] ?? const []),
+          v['suggestedTitle'],
         );
         final job = id;
         final kept = await _archive(result!);
@@ -293,7 +405,12 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         'id': id,
         'at': sharedAt,
         'scope': _scope,
+        'followup': _followup,
         'author': v.author,
+        if (isLocal) 'filename': _localName,
+        if (isLocal && !completed) 'localUri': _localUri,
+        if (isLocal) 'localBytes': localBytes,
+        if (r?.suggestedTitle != null) 'suggestedTitle': r!.suggestedTitle,
         'pauseRequested': pauseRequested && !completed,
         'percent': completed ? 100 : percent,
         'phase': completed ? 'completed' : phase,
@@ -339,6 +456,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
 
   void resetInput() {
     if (locked) return;
+    _forgetLocal();
     if (id.isNotEmpty || phase == 'canceled') mobile = false;
     sizeInfo = null;
     listing = null;
@@ -418,9 +536,17 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> read() async {
     if (locked || part == null) return;
     percent = 0;
-    id = const Uuid().v4();
+    id = _draftJob ?? const Uuid().v4();
+    _draftJob = null;
+    _followup = true;
     sharedAt = DateTime.now().millisecondsSinceEpoch;
     sharedNote = note.text;
+    if (isLocal && filenameTitle(_localName!) == null) {
+      final date = DateTime.fromMillisecondsSinceEpoch(
+        sharedAt,
+      ).toString().substring(0, 16);
+      listing = VideoListing('', '本地视频 · $date', [part!], 0);
+    }
     _checkpoint = {};
     result = null;
     await _run();
@@ -462,7 +588,11 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       await _persist(updateChat: true);
       if (g != _generation) return;
       if (pauseRequested) throw const _PauseAtBoundary();
-      reader = await VideoReader.begin(job: id, mobile: mobile);
+      reader = await VideoReader.begin(
+        job: id,
+        mobile: mobile,
+        localUri: _localUri,
+      );
       if (g != _generation) return;
       _reader = reader;
       final value = await reader.read(
@@ -473,6 +603,8 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         (s) {
           if (g == _generation) _stage(s);
         },
+        local: isLocal,
+        requestTitle: isLocal && filenameTitle(_localName!) == null,
         checkpoint: _checkpoint,
         boundary: () {
           if (g != _generation || pauseRequested)
@@ -507,6 +639,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       pauseRequested = false;
       result = value;
       phase = 'completed';
+      if (_followup) unawaited(_replyIfWaiting(id).catchError((Object _) {}));
       percent = 100;
       _checkpoint = {};
       notifyListeners();
@@ -601,6 +734,11 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         await _clear(id);
         if (g != _generation) return;
         id = '';
+        if (isLocal) {
+          _forgetLocal();
+          listing = null;
+          part = null;
+        }
         _checkpoint = {};
       }
     } catch (e) {

@@ -12,11 +12,11 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.abs
 
-object SharedVideoFrames {
-    fun duration(dir: File): Long {
+internal object SharedVideoFrames {
+    fun duration(input: LocalVideoInput): Long {
         val r = MediaMetadataRetriever()
         try {
-            r.setDataSource(File(dir, "video").path)
+            input.open(r)
             return r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
                 ?.takeIf { it > 0 } ?: error("视频轨未提供有效时长")
         } finally { r.release() }
@@ -52,13 +52,13 @@ object SharedVideoFrames {
         return sum.toDouble() / (current.size * 3)
     }
 
-    fun read(dir: File, call: MethodCall, check: () -> Unit): Map<String, Any> {
+    fun read(input: LocalVideoInput, call: MethodCall, check: () -> Unit): Map<String, Any> {
         val start = call.argument<Number>("start")!!.toLong()
         val end = call.argument<Number>("end")!!.toLong()
         require(end > start)
         val r = MediaMetadataRetriever()
         try {
-            r.setDataSource(File(dir,"video").path)
+            input.open(r)
             val times = mutableSetOf<Long>()
             var candidates = 0
             val fixed = call.argument<List<Number>>("fixed")

@@ -85,8 +85,8 @@ class CapabilitiesDomainPage extends StatelessWidget {
           ),
           _DomainEntry(
             icon: Icons.video_library_outlined,
-            title: 'B站视频记录',
-            subtitle: '查看分享过的分 P、阅读摘要和分段笔记',
+            title: '视频记录',
+            subtitle: '查看 B站和相册视频的阅读摘要与分段笔记',
             onTap: () => _push(context, const VideoRecordsPage()),
           ),
           _DomainEntry(

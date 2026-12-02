@@ -1,3 +1,4 @@
+import '../video/video_records.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import '../video/video_records_page.dart';
 import '../../core/tts/speech_action_button.dart';
@@ -1391,7 +1392,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     final videos=<Map<String,dynamic>>[
       for(final row in _savedVideos)
         if(row['id']!=active.id || !active.showCard) row,
-      if(active.showCard) {'id':active.id,'at':active.sharedAt,'title':active.listing?.title??'',
+      if(active.showCard) {'id':active.id,'at':active.sharedAt,'title':active.displayTitle,'source':active.isLocal ? 'local' : 'bili',
         'number':active.part?.number,'part':active.part?.title,'note':active.sharedNote,'current':true},
     ]..sort((a,b)=>(a['at'] as int).compareTo(b['at'] as int));
     final videoRows=<int,Map<String,dynamic>>{};
@@ -1418,7 +1419,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
               if (videoRows[position] case final row?) {
                 return Card(key:ValueKey('video-${row['id']}'),child:ListTile(leading:const Icon(Icons.video_library_outlined),
                   title:Text(row['title'],maxLines:1,overflow:TextOverflow.ellipsis),
-                  subtitle:Text('P${row['number']} · ${row['part']}${row['note']=='' ? "" : "\n${row['note']}"}',maxLines:3,overflow:TextOverflow.ellipsis),
+                  subtitle:Text('${VideoRecords.sourceLabel(row)}${row['note']=='' ? "" : "\n${row['note']}"}',maxLines:3,overflow:TextOverflow.ellipsis),
                   onTap:()=>row['current']==true ? showSharedVideo(context,active) : openVideoRecord(context,row)));
               }
               final index = messageAt[position]!;

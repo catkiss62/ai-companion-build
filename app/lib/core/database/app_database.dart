@@ -8354,6 +8354,7 @@ class AppDatabase {
     bool Function()? isCancelled,
     bool secondChannelReply = false,
     void Function()? onCommitAccepted,
+    String? answeredVideoKey,
     Map<String, Object?>? recallSnapshot,
     PlayfulSelfActivity? playfulActivity,
     DeepReflectionContext? deepReflection,
@@ -8585,6 +8586,9 @@ class AppDatabase {
           reply: assistant.id, revision: finalSource.revision, at: now, model: assistant.model);
         requireTurnNotCancelled(isCancelled);
       }
+      if (answeredVideoKey != null) {
+        await txn.delete('settings',where:'key=?',whereArgs:[answeredVideoKey]);
+      }
       onCommitAccepted?.call();
       return true;
     });
@@ -8733,6 +8737,8 @@ class AppDatabase {
     IllustrationJob? illustration,
     List<CedarDeliveryClaim> cedarDeliveries = const [],
     LocalSourceGuard? cedarMediaGuard,
+    LocalSourceGuard? videoResponseGuard,
+    String? videoResponseKey,
     LocalSourceGuard? wishSourceGuard,
     Future<void> Function(DatabaseExecutor)? commitWishReply,
     required DateTime evaluationStartedAt,
@@ -8763,6 +8769,7 @@ class AppDatabase {
       if(qqEvidence!=null && !await qqEvidence.matches(txn)) return 'qq_source_changed';
       if(qqShare!=null && !await qqShare.matches(txn)) return 'qq_share_changed';
       if (wishSourceGuard != null && !await wishSourceGuard(txn)) return 'wish_source_changed';
+      if (videoResponseGuard != null && !await videoResponseGuard(txn)) return 'video_response_changed';
       if(cedarMediaGuard!=null && !await cedarMediaGuard(txn))return 'cedar_media_source_changed';
       final webNow = DateTime.now();
       if (expectedPublicWebShare != null) {
@@ -8845,6 +8852,7 @@ class AppDatabase {
       await ConversationSourceStore.insertMessage(txn, message.toDb(),
         conflictAlgorithm: ConflictAlgorithm.abort);
       await _insertLanguageVariants(txn, message);
+      if (videoResponseKey != null) await txn.delete('settings',where:'key=?',whereArgs:[videoResponseKey]);
       if (commitWishReply != null) await commitWishReply(txn);
       await illustration?.admit(txn);
       for (final attachment in message.attachments) {
@@ -20677,7 +20685,7 @@ class AppDatabase {
       for (final table in tables) {
         if (table == 'settings') {
           result[table] = (await SqliteSettingsReader.readAll(txn))
-              .where((r) => !const {'qq_master_enabled_v2', 'qq_master_owner_v2', 'bili_video_current_v1'}.contains(r['key']))
+              .where((r) => !const {'qq_master_enabled_v2', 'qq_master_owner_v2', 'bili_video_current_v1'}.contains(r['key']) && !(r['key'] as String).startsWith('video_response_v1:'))
               .map(IllustrationJob.forPortableSnapshot).toList();
         } else if (table == 'post_turn_jobs') {
           // Completed maintenance jobs are device-local bookkeeping; only carry
