@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:ai_companion_localfirst/features/video/video_records.dart';
 
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/autonomy/public_web_share_coordinator.dart';
@@ -122,6 +123,30 @@ void main() {
     return ProactiveEngine(db: db, desireEngine: _MiddayDesireEngine(db), ai: ai,
       android: AndroidBridge.instance, secureConfig: _Config(beforeKey: beforeKey),
       webReader: (page, _, __) async => page.copyWith(appraisalState: 'share_candidate', readAt: DateTime.now()));
+  }
+
+  for (final preempt in [false,true]) {
+    test('shared video goes through normal routed writer, preempt=$preempt', () async {
+      final at = DateTime.now();
+      final records = VideoRecords(db);
+      final h = {'id':'video-direct','source':'local','at':at.millisecondsSinceEpoch,
+        'filename':'cat.mp4','title':'猫玩纸箱','seconds':60,'note':'看看它','reply':'猫咪伸出爪子敲纸箱','followup':true};
+      await records.complete('',h,['猫咪敲纸箱'],[]);
+      var wrote = false;
+      final e = engine(writer: (request) async {
+        expect(utf8.decode(request.bodyBytes),contains('猫咪伸出爪子敲纸箱'));
+        wrote = true;
+        if (preempt) {
+          await db.insertMessage(ChatMessage(id:'new-message',role:'user',content:'聊点别的',
+            createdAt:DateTime.now().add(const Duration(seconds:1))));
+        }
+        return _answer('「这猫伸出爪子敲纸箱的时候也太认真了。」');
+      });
+      final result = await e.evaluate(directVideoId:'video-direct');
+      expect(wrote,isTrue,reason:result.reason);
+      expect(result.sent,!preempt,reason:result.reason);
+      expect(await db.getSetting(VideoRecords.responseKey(h)), preempt ? isNotNull : isNull);
+    });
   }
 
   for (final mode in ['WAIT', 'preempt', 'exception', 'sent']) {

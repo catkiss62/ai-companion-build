@@ -710,7 +710,7 @@ class ProactiveEngine {
         now: evaluationStartedAt,
       );
       final dailyWake = await DailyWakeStore.read(await db.database, evaluationStartedAt);
-      final nightContact = !forceForDebug && ProactiveFrequencyPolicy.isNight(
+      final nightContact = !directVideo && !forceForDebug && ProactiveFrequencyPolicy.isNight(
         evaluationStartedAt, wakeAt: dailyWake.wakeAt);
       final nightRestScore = DesireCorePolicy.fatigueRestScore(fatigue, affect: fatigueAffect);
       DateTime? nightEvidence(CompanionThought? thought) {
@@ -1911,7 +1911,7 @@ MCP Outcome 是她自己刚完成的真实游戏操作结果，可以用第一�
     context.add({
       'role': 'system',
       'content': '''
-这是一次“AI 自己主动联系用户”的出站判断。不是用户刚发来的消息。
+${directVideo ? '用户刚分享了视频，现在仍在等她回应。直接接这次分享。' : '这是一次“AI 自己主动联系用户”的出站判断。不是用户刚发来的消息。'}
 当前最高意图：${intent.wantAction}
 驱动：${intent.drive.name}
 内部线索来源：${ThoughtProvenancePolicy.fromSource(intent.reasonSource).key}
