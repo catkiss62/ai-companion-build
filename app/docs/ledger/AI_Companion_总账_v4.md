@@ -2,7 +2,7 @@
 
 ## 当前接班快照
 
-- **v0.42.291+535 已实现，全套 CI 通过，签名 APK 已生成，待 Redmi 真机验证。** 已恢复 +533 分轨路径，补齐分 P 目录及零字节 403 后的同 CID 单文件 MP4 下载。[签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/46858129202/artifacts/15594759271)。真机复测入口见文末「+535 B 站目录和媒体下载」。
+- **v0.42.291+535 已实现，全套 CI 通过，签名 APK 已生成。Redmi 关 VPN 复测仍在读取分 P 时收到 62012，直连下载未通过。** 已恢复 +533 分轨路径，补齐分 P 目录及零字节 403 后的同 CID 单文件 MP4 下载。[签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/46858129202/artifacts/15594759271)。本次真机记录见文末「+535 B 站目录和媒体下载」。
 
 - **v0.42.290+534 已实现，全套 CI 通过。Redmi 本轮在分 P 目录收到 62012，媒体直连尚待验证。** 已用 dsh-video-storyboard 所用的 yt-dlp 取得当前分 P 的媒体地址，包内提取器与稳定签名均已校验。测试网络同一 P1 完整下载 4,919,741 字节，校验与参考文件一致。[签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/46817149245/artifacts/15574769278)。后续见文末「+534 使用参考项目的 B 站媒体取址」。
 
@@ -2792,3 +2792,5 @@ B站对照。相同 BV/CID 和 AVC 视频轨。旧地址交给参考下载器可
 - 交付核验。运行提交 `13edeb651cbfebe27868a4583a15b88712717c67` 的[完整构建 #1780](https://github.com/catkiss62/ai-companion-build/actions/runs/46858129202)、[独立回归 #498](https://github.com/catkiss62/ai-companion-build/actions/runs/46858129070)及[文档验证 #189](https://github.com/catkiss62/ai-companion-build/actions/runs/46858129201)全部成功。Flutter 分析与测试、Android 原生检查、APK 包名版本及原签名校验通过。[签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/46858129202/artifacts/15594759271)已上传，草稿发布上传步骤成功。上个窗口结束时构建尚在运行，本次补记最终结果。
 
 - 下一步（待真机）。在 Redmi K80 Ultra 关闭 VPN，复测之前报错的同一 BV 和同一 P。分别观察目录能否加载、选中的 P 能否完整下载，以及下载后能否继续视频阅读。若失败，按目录 62012、媒体下载 403 或后续阅读阶段记录；此前开 VPN 成功是 +533 的结果。
+
+- 12 月 2 日 Redmi 复测。诊断确认安装 v0.42.291+535。与 +533 同一 BV 的 P1，关闭 VPN 时分享界面的「读取分 P」显示 62012，尚未进入媒体下载。+533 在同一手机开 VPN 下载成功，关 VPN 能取得分 P，随后视频轨在 0% 返回 HTTP 403；用户此前已确认同一 Wi-Fi 下官方 App 关 VPN 可播放同一 P1。+535 与 +533 都先请求同一稿件详情接口并保留 BV 大小写；+535 对 62012 显示本地映射文案。截图及两份导出没有区分是哪一个目录请求返回该码，不能据此确认稿件已转私密。下次定位同一网络下公开播放页与目录接口的响应差异；目录通过后再核验媒体直连。脱敏结论入账，用户附件不入仓。
