@@ -46,14 +46,32 @@ class SimulatedPhoneReader {
         .where((item) => activity != 'writing' || const {'diary', 'note'}.contains(item.section))
         .toList(growable: false);
     final needle = _semanticQuery(query);
-    final matched = needle.isEmpty
-        ? candidates
-        : candidates.where((item) {
-            final text = '${item.title}\n${item.body}\n${item.source}'.toLowerCase();
-            return text.contains(needle) ||
-                _tokens(needle).any((token) => text.contains(token));
-          }).toList(growable: false);
-    matched.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final terms = _tokens(needle);
+    final ranks = <String, int>{};
+    final matched = <SimulatedPhoneReadItem>[];
+    for (final item in candidates) {
+      final title = item.title.toLowerCase();
+      final text = '$title\n${item.body}\n${item.source}'.toLowerCase();
+      var score = 0;
+      if (needle.isNotEmpty) {
+        if (title == needle) {
+          score = 4000;
+        } else if (title.contains(needle)) {
+          score = 3000;
+        } else if (text.contains(needle)) {
+          score = 2000;
+        } else {
+          score = terms.where(text.contains).length;
+          if (score == 0) continue;
+        }
+      }
+      ranks[item.handle] = score;
+      matched.add(item);
+    }
+    matched.sort((a, b) {
+      final relevance = ranks[b.handle]!.compareTo(ranks[a.handle]!);
+      return relevance != 0 ? relevance : b.createdAt.compareTo(a.createdAt);
+    });
     return matched.take(limit.clamp(1, 12).toInt()).toList(growable: false);
   }
 

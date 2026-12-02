@@ -147,20 +147,44 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     reading.evidence,
   );
 
-  Future<void> _replyIfWaiting(String job) async {
-    if (await records.waitingResponse(DateTime.now(), direct: job) == null)
-      return;
+  Timer? _receiptTimer;
+  Future<void>? _receiptInFlight;
+
+  void _scheduleReceipt(String job) {
+    _receiptTimer?.cancel();
+    _receiptTimer = Timer(const Duration(seconds: 3), () {
+      if (job != id || !['running','waiting'].contains(phase)) return;
+      _receiptInFlight = _replyIfWaiting(job, receipt: true).then<void>((_) {}).catchError((Object _) {});
+    });
+  }
+
+  Future<void> _finishReply(String job) async {
+    _receiptTimer?.cancel();
+    await _receiptInFlight;
+    // A progress question may still own the chat lease as reading finishes.
+    // Each attempt rechecks the share, recent messages and persisted delivery.
+    for (final delay in [0, 3, 10, 25]) {
+      if (delay > 0) await Future<void>.delayed(Duration(seconds:delay));
+      if (id != job || phase != 'completed') return;
+      if (await _replyIfWaiting(job)) return;
+    }
+  }
+
+  Future<bool> _replyIfWaiting(String job, {bool receipt = false}) async {
+    final offer = await records.waitingResponse(DateTime.now(), direct: job);
+    if (offer == null || (offer['receipt'] == true) != receipt) return false;
     final client = DeepSeekClient(
       abortWhen: () async => !await _db.brainWorkAllowed(),
       onUsage: (event) => ModelUsageTelemetry.record(_db, event),
     );
     try {
-      await ProactiveEngine(
+      final decision = await ProactiveEngine(
         db: _db,
         desireEngine: DesireEngine(_db),
         ai: client,
         android: AndroidBridge.instance,
       ).evaluate(directVideoId: job);
+      return decision.sent;
     } finally {
       client.close();
     }
@@ -260,6 +284,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _receiptTimer?.cancel();
     _scopeChanges?.cancel();
     _retry?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -364,6 +389,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         }
         archiveRevision.value++;
         await _clear(job);
+        if (kept && _followup) unawaited(_finishReply(job).catchError((Object _) {}));
       } else if (v['pauseRequested'] == true) {
         phase = 'paused';
       } else if (phase == 'running' || phase == 'waiting') {
@@ -587,6 +613,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await _persist(updateChat: true);
       if (g != _generation) return;
+      if (_followup) _scheduleReceipt(id);
       if (pauseRequested) throw const _PauseAtBoundary();
       reader = await VideoReader.begin(
         job: id,
@@ -639,7 +666,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       pauseRequested = false;
       result = value;
       phase = 'completed';
-      if (_followup) unawaited(_replyIfWaiting(id).catchError((Object _) {}));
+      if (_followup) unawaited(_finishReply(id).catchError((Object _) {}));
       percent = 100;
       _checkpoint = {};
       notifyListeners();

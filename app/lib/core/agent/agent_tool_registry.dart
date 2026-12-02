@@ -137,6 +137,14 @@ class AgentToolRegistry {
     description:'按句柄读取房间摘要、按需详细整理或有界分页原文；不写公共记忆。',
     risk:AgentToolRisk.readOnly,executable:true,userTurnAvailable:true,autonomousAvailable:false,
   );
+  static const videoSearch = AgentToolDefinition(
+    id:'video.search', title:'查找分享过的视频', description:'按主题、日期或标题查询用户分享的视频目录。',
+    risk:AgentToolRisk.readOnly, executable:true, userTurnAvailable:true, autonomousAvailable:true,
+  );
+  static const videoRead = AgentToolDefinition(
+    id:'video.read', title:'回看已分享的视频', description:'按真实视频记录标识读取已保存的摘要、时间段、字幕和画面笔记。',
+    risk:AgentToolRisk.readOnly, executable:true, userTurnAvailable:true, autonomousAvailable:true,
+  );
   static const phoneSearch = AgentToolDefinition(
     id: 'phone.search',
     title: '搜索自己的手机',
@@ -319,6 +327,8 @@ class AgentToolRegistry {
     systemSelfRead,
     roomHistorySearch,
     roomHistoryRead,
+    videoSearch,
+    videoRead,
     phoneSearch,
     phoneRead,
     attachmentSave,

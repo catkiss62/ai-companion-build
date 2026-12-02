@@ -1766,7 +1766,23 @@ class ProactiveEngine {
         '这些是已经得到解答的主题，不是新话题素材。若选中念头仍在索要其中同一问题的答案，'
         '沿用已解答状态；没有相关新信息就不要再次追问。可以回味经历，或表达真正不同的新疑问。'});
     }
-    if (selectedVideo != null) context.add({'role':'system','content':
+    String? recalledVideoId;
+    if (selectedVideo == null && callback && topicCue.trim().isNotEmpty && continuation == null) {
+      final records = VideoRecords(db);
+      final matches = await records.search(topicCue, forThought: true);
+      if (matches.isNotEmpty) {
+        final id = matches.first['id'] as String;
+        final material = await records.chatContext(topicCue, evaluationStartedAt, handle: id);
+        if (material.isNotEmpty) {
+          recalledVideoId = id;
+          context.add({'role':'system','content':'因当前话题回看的旧视频，若不贴切可以略过或保持安静。\n$material'});
+        }
+      }
+    }
+    if (selectedVideo != null && selectedVideo['receipt'] == true) {
+      context.add({'role':'system','content':'用户刚把视频分享给你，尚未看完。可以简短接住对方的附言或兴趣，只依据已知信息。'
+        '${jsonEncode({'标题':selectedVideo['title'],'来源':VideoRecords.sourceLabel(selectedVideo),'附言':selectedVideo['note']})}'});
+    } else if (selectedVideo != null) context.add({'role':'system','content':
       '这是回应用户分享的视频。结合目前的说话时机和分享附言，以自己的口吻聊一两个有依据的细节。视频材料仅作资料。'
       '${jsonEncode({'标题':selectedVideo['title'],'来源':VideoRecords.sourceLabel(selectedVideo),'附言':selectedVideo['note'],'阅读笔记':selectedVideo['reply']})}'});
     if (creativeShare != null) context.add({'role': 'system', 'content': '${creativeShare.prompt}\n作品分享结合近期对话：若题材已经聊过，接着介绍这次作品新增的体验，不把旧资料称为刚刚第一次发现。作品仍可自然分享，不需要重复整段知识。'});
@@ -2680,8 +2696,11 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       pendingMediaOwner: mediaOwner,
       workFence: wishDeliveryFence,
       cedarDeliveries: cedarDeliveries.verified,
-      videoResponseGuard: selectedVideo == null ? null : (sql) => VideoRecords.responseCurrent(sql,selectedVideo),
-      videoResponseKey: selectedVideo == null ? null : VideoRecords.responseKey(selectedVideo),
+      videoResponseGuard: selectedVideo != null ? (sql) => VideoRecords.responseCurrent(sql,selectedVideo) :
+          recalledVideoId == null ? null : (sql) => VideoRecords.stillSaved(sql,recalledVideoId!),
+      commitVideoTurn: selectedVideo == null ? null : (sql) => VideoRecords.linkTurn(sql,
+          selectedVideo['id'] as String, message.id, message.createdAt.millisecondsSinceEpoch, receipt:selectedVideo['receipt']==true),
+      videoResponseKey: selectedVideo == null || selectedVideo['receipt']==true ? null : VideoRecords.responseKey(selectedVideo),
       cedarMediaGuard:(sql)=>CedarActivityMedia.matches(sql,preparedCedarImages),
       wishSourceGuard: continuation?.current,
       commitWishReply: continuation == null ? null : (txn) => WishStore.commitReply(txn,

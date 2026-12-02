@@ -806,11 +806,20 @@ class DurableGenerationRunner {
       }
       var sharedVideoContext = '';
       String? videoResponseKey;
+      String? selectedVideoId;
+      var receivedVideoFact = '';
       try {
         final lastUser = previous.reversed.where((m) => m.role == 'user').firstOrNull;
-        sharedVideoContext = await VideoRecords(db).chatContext(user.content, user.createdAt,
+        final records = VideoRecords(db);
+        sharedVideoContext = await records.chatContext(user.content, user.createdAt,
+          previousMessageId: previous.lastOrNull?.id ?? '',
+          previousAt: previous.lastOrNull?.createdAt,
+          onSelected: (id) => selectedVideoId = id,
           onReadCompleted: (key) => videoResponseKey = key,
           previousUser: lastUser != null && user.createdAt.difference(lastUser.createdAt) < const Duration(hours: 2) ? lastUser.content : '');
+        if (sharedVideoContext.isEmpty) {
+          receivedVideoFact = await records.recentFact(user.createdAt, previous.lastOrNull?.createdAt);
+        }
       } catch (_) { /* A missing video record should never interrupt ordinary chat. */ }
       final creativeContext = await CreativePlay.chatContext(db, userMessageId: job.userMessageId);
       creativePlayEvidence = promptBuild.creativePlayEvidence;
@@ -847,6 +856,7 @@ class DurableGenerationRunner {
           '【用户本轮询问的已发生游戏结果】${deliveryCandidates.isEmpty ? '当前没有待交付的终局或定时任务报告；不得猜测结果。' : jsonEncode(deliveryCandidates.map((c) => c.toJson()).toList())}'
           '只可据这些真实记录回答；旧结果不冒充刚刚发生，是否有开始新游戏是另一项权限。'},
         if (creativeContext.isNotEmpty) {'role': 'system', 'content': creativeContext},
+        if (receivedVideoFact.isNotEmpty) {'role':'system','content':receivedVideoFact},
         if (sharedVideoContext.isNotEmpty) {'role':'system','content': sharedVideoContext},
         {'role': 'system', 'content': job.deepThinking
           ? '小作品只有本轮明确委托才可调用制作工具；开关、反馈或设想不等于委托。工具只登记任务，完成由作品卡的真实状态决定。'
@@ -2371,6 +2381,17 @@ $finalGenerationReminder
       final stickerOnly = selectedSticker != null && stickerChoice.stickerOnly;
       // Share the existing transaction cleanup on every cancellation/failure.
       if (selectedSticker != null) preparedAgentAttachments.add(selectedSticker.attachment);
+      final videoRead = agentToolResults.where((r) => r.toolId == 'video.read' && r.succeeded).lastOrNull;
+      if (videoRead != null && videoRead.submittedArguments['handle'] is String) {
+        selectedVideoId = videoRead.submittedArguments['handle'] as String;
+        sharedVideoContext = videoRead.promptData;
+        final raw = await db.getSetting('${VideoRecords.headers}$selectedVideoId');
+        videoResponseKey = null;
+        if (raw != null && raw != 'null') {
+          final row = jsonDecode(raw) as Map;
+          if (row['followup'] == true) videoResponseKey = VideoRecords.responseKey(row);
+        }
+      }
       final assistant = baseAssistant.copyWith(
         content: stickerOnly ? '' : baseAssistant.content,
         segments: stickerOnly ? const <ChatSegment>[] : baseAssistant.segments,
@@ -2456,6 +2477,8 @@ $finalGenerationReminder
           onCommittedSource: (source) => committedMoeSource = source,
           secondChannelReply: finalTextFromGemini,
           onCommitAccepted: takeover.seal,
+          commitVideoTurn: selectedVideoId == null ? null : (txn) => VideoRecords.linkTurn(txn,
+              selectedVideoId!, assistant.id, assistant.createdAt.millisecondsSinceEpoch),
           answeredVideoKey: VideoRecords.discussed(assistant.content, sharedVideoContext) ? videoResponseKey : null,
           recallSnapshot: promptBuild.recallTrace?.snapshot(submittedMessages,
               finalTextFromThird ? 'third' : finalTextFromGemini ? 'second' : 'first',

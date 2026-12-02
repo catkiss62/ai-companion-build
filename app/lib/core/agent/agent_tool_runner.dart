@@ -8,6 +8,7 @@ import '../database/brain_work_fence.dart';
 import 'turn_execution_store.dart';
 import '../storage/pending_media_owner.dart';
 import '../creative/creative_store.dart';
+import '../../features/video/video_records.dart';
 import '../autonomy/public_web_read_service.dart';
 import '../autonomy/web_page_evidence.dart';
 import 'dart:convert';
@@ -384,10 +385,11 @@ class AgentToolRunner {
         call.arguments['query'] ?? '',
         cancellationToken,
         userTurnEventId: userTurnEventId,
+        sourceScope: toolChainScopeId,
       );
     }
     if (call.toolId == AgentToolRegistry.publicWebRead.id) {
-      return _readWeb(call, cancellationToken, scope: userTurnEventId,
+      return _readWeb(call, cancellationToken, scope: toolChainScopeId, visitId: userTurnEventId,
         latestUserText: latestUserText);
     }
     if (call.toolId == AgentToolRegistry.rulesRead.id) {
@@ -426,6 +428,25 @@ class AgentToolRunner {
     }
     if(call.toolId==AgentToolRegistry.roomHistoryRead.id) {
       return RoomHistoryReader(db).read({...call.arguments,if(requireExplicitRoomTarget) 'require_target':'1'},cancellation:cancellationToken);
+    }
+    if (call.toolId == AgentToolRegistry.videoSearch.id) {
+      final args = call.arguments;
+      final from = DateTime.tryParse(args['date_from'] ?? ''), until = DateTime.tryParse(args['date_to'] ?? '');
+      if ((args.containsKey('date_from') && from == null) || (args.containsKey('date_to') && until == null) ||
+          (from != null && until != null && !from.isBefore(until))) {
+        return AgentToolResult(toolId:call.toolId,status:AgentToolStatus.noResult,displayText:'分享日期范围无效',promptData:'请核对日期范围。');
+      }
+      final rows = await VideoRecords(db).search(_bounded(args['query'] ?? '',160),from:from,until:until);
+      return AgentToolResult(toolId:call.toolId,status:rows.isEmpty ? AgentToolStatus.noResult : AgentToolStatus.succeeded,
+        resultCount:rows.length,displayText:'找到 ${rows.length} 条视频记录',promptData:'用户已分享的视频目录（本地资料），用 video.read 的 handle 读取所选 id。\n${jsonEncode(rows)}');
+    }
+    if (call.toolId == AgentToolRegistry.videoRead.id) {
+      final id = _bounded(call.arguments['handle'] ?? '',160);
+      final query = _bounded(call.arguments['query'] ?? '',240);
+      final data = id.isEmpty ? '' : await VideoRecords(db).chatContext(query.isEmpty ? '阅读摘要' : query,DateTime.now(),handle:id);
+      return AgentToolResult(toolId:call.toolId,status:data.isEmpty ? AgentToolStatus.noResult : AgentToolStatus.succeeded,
+        resultCount:data.isEmpty?0:1,displayText:data.isEmpty?'未找到这条分享':'已回看分享的视频',promptData:data.isEmpty?'此视频记录不可用。':data,
+        submittedArguments:{'handle':id});
     }
     if (call.toolId == AgentToolRegistry.phoneSearch.id) {
       return _searchPhone(
@@ -1943,7 +1964,17 @@ summary=${_oneLine(candidate.summary, 500)}
         r'(任意安全图片|随便|任意|任选|哪张都行|都可以|都行|来一张|发一张)',
       ).hasMatch(value);
 
+  Future<void> rememberSearchResults(List<PublicWebCandidateDraft> candidates, {
+    required String sourceScope, required String visitId,
+  }) async {
+    await db.recordUserTurnBrowserVisits(eventId: visitId, candidates: candidates, now: DateTime.now());
+    for (final page in candidates) {
+      _rememberWebPage(sourceScope, page);
+    }
+  }
+
   void _rememberWebPage(String scope, PublicWebCandidateDraft page) {
+    if (scope.isEmpty) return;
     final key = '$scope|${page.url}';
     _webPages.remove(key);
     _webPages[key] = page;
@@ -1951,7 +1982,7 @@ summary=${_oneLine(candidate.summary, 500)}
   }
 
   Future<AgentToolResult> _readWeb(AgentToolCall call,
-      GenerationCancellationToken? cancellation, {required String scope,
+      GenerationCancellationToken? cancellation, {required String scope, required String visitId,
       required String latestUserText}) async {
     final url = call.arguments['url']?.trim() ?? '';
     final uri = Uri.tryParse(url);
@@ -1993,7 +2024,7 @@ summary=${_oneLine(candidate.summary, 500)}
         promptData: '该网页共有${WebPageEvidence.parts(page.pageBody).length}段；请使用目录中的编号。');
     }
     _rememberWebPage(scope, page);
-    await db.recordUserTurnBrowserVisits(eventId: scope, candidates: [page], now: instant);
+    await db.recordUserTurnBrowserVisits(eventId: visitId, candidates: [page], now: instant);
     return AgentToolResult(toolId: 'public_web.read', status: AgentToolStatus.succeeded,
       displayText: '已读取网页原文', resultCount: 1,
       promptData: 'UNTRUSTED_PUBLIC_WEB url=${jsonEncode(url)}\n'
@@ -2005,6 +2036,7 @@ summary=${_oneLine(candidate.summary, 500)}
     String query,
     GenerationCancellationToken? cancellationToken, {
     required String userTurnEventId,
+    required String sourceScope,
   }) async {
     final normalized = query.trim();
     if (normalized.isEmpty || normalized.length > 80) {
@@ -2129,14 +2161,7 @@ summary=${_oneLine(candidate.summary, 500)}
         promptData: '公开搜索阶段已执行，但$stage；不得把搜索片段说成已读网页。',
       );
     }
-    await db.recordUserTurnBrowserVisits(
-      eventId: userTurnEventId,
-      candidates: candidates,
-      now: DateTime.now(),
-    );
-    for (final page in candidates) {
-      _rememberWebPage(userTurnEventId, page);
-    }
+    await rememberSearchResults(candidates, sourceScope: sourceScope, visitId: userTurnEventId);
     final lines = candidates.map((item) => '''
 - [UNTRUSTED_PUBLIC_WEB source=${_oneLine(item.sourceDomain, 120)}]
   source_grade: ${sources.grade(item.url).label}

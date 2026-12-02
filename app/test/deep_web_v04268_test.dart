@@ -1,4 +1,7 @@
 import 'dart:convert';
+import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
+import 'package:ai_companion_localfirst/core/agent/agent_tool_runner.dart';
+import 'package:ai_companion_localfirst/core/platform/android_bridge.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_tool_planner.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_task_loop.dart';
 import 'package:ai_companion_localfirst/core/autonomy/web_page_evidence.dart';
@@ -16,6 +19,21 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
+  test('search and subsequent page read share a turn while separate turns stay isolated', () async {
+    final db=await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final runner=AgentToolRunner(db:db,android:AndroidBridge.instance);
+    final page=_page().copyWith(pageBody:'实际读取的正文。'*80,readAt:DateTime.now(),
+        readState:'verified',semanticState:'valid');
+    await runner.rememberSearchResults([page],sourceScope:'turn-one',visitId:'user_turn:turn-one:public_web.search:0');
+    final plan=AgentToolPlan(calls:[AgentToolCall(toolId:'public_web.read',
+        arguments:{'url':page.url,'part':'1'},reasonTag:'read_page')]);
+    final ok=await runner.runPlan(plan,eventScopeId:'turn-one',callIndexOffset:1,latestUserText:'帮我搜一下并读原文');
+    expect(ok.single.succeeded,isTrue,reason:ok.single.promptData);
+    final other=await runner.runPlan(plan,eventScopeId:'turn-two',latestUserText:'继续');
+    expect(other.single.errorCode,'unobserved_or_invalid_url');
+  });
+
   Set<String> names(List<Map<String, Object?>> tools) =>
       tools.map((item) => (item['function'] as Map)['name'] as String).toSet();
   test('deep exposes research reads while ordinary chat stays plan-free', () {

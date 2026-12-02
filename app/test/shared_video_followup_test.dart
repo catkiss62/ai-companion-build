@@ -56,6 +56,51 @@ void main() {
       expect(calls, isNot(contains('download')));
     },
   );
+  test('send, receipt, status, finish and revisit stay on the exact share', () async {
+    sqfliteFfiInit();
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final sql = await db.database;
+    final records = VideoRecords(db);
+    final now = DateTime.now();
+    final at = now.millisecondsSinceEpoch;
+    final h = {'id':'one','at':at,'title':'纸箱里的狸花猫','source':'local',
+      'filename':'猫.mp4','seconds':90,'note':'注意最后那一下','followup':true};
+    await records.pending('',{...h,'phase':'running'});
+    final offer=(await records.waitingResponse(now,direct:'one'))!;
+    expect(offer['receipt'],true);
+    expect(await records.chatContext('能看到视频吗？',now),contains('正在阅读'));
+    expect(await records.chatContext('你看到我的手机屏幕吗？',now),isEmpty);
+    final ackAt=now.add(const Duration(seconds:3));
+    await db.insertMessage(ChatMessage(id:'ack',role:'assistant',content:'行，我留意结尾。',createdAt:ackAt));
+    await VideoRecords.linkTurn(sql,'one','ack',ackAt.millisecondsSinceEpoch,receipt:true);
+    expect(await records.waitingResponse(ackAt,direct:'one'),isNull);
+    expect(await records.complete('',{...h,'reply':'狸花猫跳上了纸箱，落地时纸箱翻倒'},['它靠近纸箱','落地时纸箱翻倒'],['','画面中箱底朝上']),isTrue);
+    expect(await VideoRecords.responseCurrent(sql,offer),isFalse);
+    final finalOffer=(await records.waitingResponse(ackAt,direct:'one'))!;
+    expect(finalOffer['receipt'],isNull);
+    expect(await VideoRecords.responseCurrent(sql,finalOffer),isTrue);
+    final ending=await records.chatContext('最后那里呢？',ackAt,previousMessageId:'ack');
+    expect(ending,contains('箱底朝上'));
+    expect(VideoRecords.discussed('我会注意最后那一下',ending),isFalse);
+    expect(VideoRecords.discussed('那一下纸箱翻倒了',ending),isTrue);
+    expect(await records.chatContext('晚饭吃什么',ackAt,previousMessageId:'ack'),isEmpty);
+    final nextDay=now.add(const Duration(days:1));
+    expect(await records.chatContext('能看到视频吗？',nextDay),isEmpty);
+    final relevant=await records.search('又想起那只狸花猫',forThought:true);
+    expect(relevant.single['id'],'one');
+    expect(await records.search('午饭想吃什么',forThought:true),isEmpty);
+    expect(await records.chatContext('最后',nextDay,handle:'one'),contains('箱底朝上'));
+    expect(await records.chatContext('最后',nextDay,handle:'missing'),isEmpty);
+    final h2={...h,'id':'two','title':'刚分享的海边','at':at+5000,'phase':'running'};
+    await records.pending('',h2);
+    expect(await VideoRecords.responseCurrent(sql,finalOffer),isFalse);
+    expect(await records.waitingResponse(nextDay,direct:'one'),isNull);
+    expect(await records.recentFact(now.add(const Duration(seconds:6)),ackAt),contains('刚分享的海边'));
+    await records.remove('one','');
+    expect(await records.chatContext('最后',nextDay,handle:'one'),isEmpty);
+  });
+
   test('display titles preserve filenames and recognize camera timestamps', () {
     expect(SharedVideoTask.filenameTitle('桌宠的尾巴.mp4'), '桌宠的尾巴');
     expect(SharedVideoTask.filenameTitle('VID_20261202_110105.mp4'), isNull);

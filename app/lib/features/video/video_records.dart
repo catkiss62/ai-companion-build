@@ -18,71 +18,178 @@ class VideoRecords {
   static String responseKey(Map h) =>
       '$followups${h['at'].toString().padLeft(16, '0')}:${h['id']}';
 
+  static const _thread = 'video_chat_thread_v1';
+  static const _receipt = 'video_share_receipt_v1';
+
+  static Future<String?> _setting(DatabaseExecutor sql, String key) async {
+    final rows = await sql.query(
+      'settings',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: [key],
+      limit: 1,
+    );
+    return rows.firstOrNull?['value'] as String?;
+  }
+
+  static Map<String, dynamic>? _map(String? raw) => raw == null || raw.isEmpty
+      ? null
+      : jsonDecode(raw) as Map<String, dynamic>?;
+
+  static Future<Map<String, Object?>?> _lastMessage(
+    DatabaseExecutor sql,
+  ) async => (await sql.rawQuery(
+    "SELECT id, created_at FROM messages WHERE role IN ('user','assistant') ORDER BY created_at DESC, rowid DESC LIMIT 1",
+  )).firstOrNull;
+
+  static Future<void> linkTurn(
+    DatabaseExecutor txn,
+    String videoId,
+    String messageId,
+    int at, {
+    bool receipt = false,
+  }) async {
+    final scope = await _setting(txn, AppDatabase.videoRestoreScopeKey) ?? '';
+    final active = _map(await _setting(txn, current));
+    final saved = _map(await _setting(txn, '$headers$videoId'));
+    if (saved == null &&
+        (active?['id'] != videoId || active?['scope'] != scope))
+      return;
+    await _put(txn, _thread, {
+      'id': videoId,
+      'message': messageId,
+      'at': at,
+      'scope': scope,
+    });
+    if (receipt || active?['id'] == videoId) {
+      await _put(txn, _receipt, {'id': videoId, 'scope': scope});
+    }
+  }
+
+  static Future<bool> _newerShare(DatabaseExecutor sql, Map h) async {
+    final active = _map(await _setting(sql, current));
+    if (active != null &&
+        active['scope'] == h['scope'] &&
+        active['id'] != h['id'] &&
+        (active['at'] as int) >= (h['at'] as int))
+      return true;
+    final floor =
+        '$titles${((h['at'] as int) + 1).toString().padLeft(16, '0')}:';
+    return (await sql.query(
+      'settings',
+      columns: ['key'],
+      where: 'key GLOB ? AND key >= ?',
+      whereArgs: ['$titles*', floor],
+      limit: 1,
+    )).isNotEmpty;
+  }
+
   Future<Map<String, dynamic>?> waitingResponse(
     DateTime now, {
     String? direct,
   }) async {
     final sql = await db.database;
-    final scope = await db.getSetting(AppDatabase.videoRestoreScopeKey) ?? '';
+    final scope = await _setting(sql, AppDatabase.videoRestoreScopeKey) ?? '';
     final reset =
         int.tryParse(
-          await db.getSetting('conversation_context_reset_at') ?? '',
+          await _setting(sql, 'conversation_context_reset_at') ?? '',
         ) ??
         0;
-    final keys = await sql.query(
-      'settings',
-      columns: ['key'],
-      where: 'key GLOB ? AND key >= ? AND value = ?',
-      whereArgs: [
-        '$followups*:${direct ?? '*'}',
-        '$followups${reset.toString().padLeft(16, '0')}:',
-        scope,
-      ],
-      orderBy: 'key DESC',
-      limit: 1,
-    );
-    if (keys.isEmpty) return null;
-    final key = keys.single['key'] as String;
-    final raw = await db.getSetting('$headers${key.split(':').last}');
-    if (raw == null || raw == 'null') return null;
-    final h = jsonDecode(raw) as Map<String, dynamic>;
-    final last = await sql.rawQuery(
-      "SELECT MAX(created_at) AS at FROM messages WHERE role IN ('user','assistant')",
-    );
-    final lastAt = last.single['at'] as int? ?? 0;
-    final moved = lastAt > (h['at'] as int);
+    Map<String, dynamic>? h;
+    if (direct != null) {
+      final active = _map(await _setting(sql, current));
+      if (active != null &&
+          active['id'] == direct &&
+          active['scope'] == scope &&
+          active['followup'] == true &&
+          ['running', 'waiting'].contains(active['phase'])) {
+        final ack = _map(await _setting(sql, _receipt));
+        if (ack?['id'] == direct && ack?['scope'] == scope) return null;
+        h = {...active, 'receipt': true};
+      }
+    }
+    if (h == null) {
+      final keys = await sql.query(
+        'settings',
+        columns: ['key'],
+        where: 'key GLOB ? AND key >= ? AND value = ?',
+        whereArgs: [
+          '$followups*:${direct ?? '*'}',
+          '$followups${reset.toString().padLeft(16, '0')}:',
+          scope,
+        ],
+        orderBy: 'key DESC',
+        limit: 1,
+      );
+      if (keys.isEmpty) return null;
+      h = _map(
+        await _setting(
+          sql,
+          '$headers${(keys.single['key'] as String).split(':').last}',
+        ),
+      );
+    }
+    if (h == null || (h['at'] as int) < reset) return null;
+    final last = await _lastMessage(sql);
+    final cursor = last?['created_at'] as int? ?? 0;
+    final thread = _map(await _setting(sql, _thread));
+    final linked =
+        thread != null &&
+        thread['id'] == h['id'] &&
+        thread['scope'] == scope &&
+        thread['message'] == last?['id'];
+    final moved = cursor > (h['at'] as int) && !linked;
     if (moved &&
         (direct != null ||
-            now.millisecondsSinceEpoch - lastAt <
+            now.millisecondsSinceEpoch - cursor <
                 const Duration(minutes: 10).inMilliseconds))
       return null;
+    final offer = {
+      ...h,
+      'cursor': cursor,
+      'message': last?['id'],
+      'scope': scope,
+      'direct': direct != null,
+    };
+    if (direct != null && await _newerShare(sql, offer)) return null;
     if (await db.blockingGenerationJob() != null) return null;
-    return {...h, 'cursor': lastAt, 'scope': scope};
+    return offer;
   }
 
   static Future<bool> responseCurrent(DatabaseExecutor txn, Map h) async {
-    final state = await txn.query(
-      'settings',
-      columns: ['value'],
-      where: 'key=?',
-      whereArgs: [responseKey(h)],
-    );
-    if (state.isEmpty || state.single['value'] != h['scope']) return false;
-    final scope = await txn.query(
-      'settings',
-      columns: ['value'],
-      where: 'key=?',
-      whereArgs: [AppDatabase.videoRestoreScopeKey],
-    );
-    if ((scope.firstOrNull?['value'] ?? '') != h['scope']) return false;
-    final last = await txn.rawQuery(
-      "SELECT MAX(created_at) AS at FROM messages WHERE role IN ('user','assistant')",
-    );
-    return (last.single['at'] ?? 0) == h['cursor'];
+    if ((await _setting(txn, AppDatabase.videoRestoreScopeKey) ?? '') !=
+        h['scope'])
+      return false;
+    if (h['receipt'] == true) {
+      final active = _map(await _setting(txn, current));
+      final ack = _map(await _setting(txn, _receipt));
+      if (active?['id'] != h['id'] ||
+          active?['scope'] != h['scope'] ||
+          !['running', 'waiting'].contains(active?['phase']) ||
+          (ack?['id'] == h['id'] && ack?['scope'] == h['scope']))
+        return false;
+    } else if (await _setting(txn, responseKey(h)) != h['scope']) {
+      return false;
+    }
+    if (h['direct'] == true && await _newerShare(txn, h)) return false;
+    final last = await _lastMessage(txn);
+    return (last?['created_at'] ?? 0) == h['cursor'] &&
+        last?['id'] == h['message'];
   }
+
+  static Future<bool> stillSaved(DatabaseExecutor sql, String id) async =>
+      _map(await _setting(sql, '$headers$id')) != null;
 
   static bool discussed(String reply, String evidence) {
     if (evidence.isEmpty) return false;
+    final jsonStart = evidence.indexOf('\n{');
+    if (jsonStart >= 0) {
+      final record = jsonDecode(evidence.substring(jsonStart + 1)) as Map;
+      evidence = [
+        record['阅读摘要'],
+        ...(record['相关时段'] as List? ?? []),
+      ].whereType<String>().join('\n');
+    }
     final words = RegExp(
       r'[\u3400-\u9fff]{3,}|[A-Za-z0-9]{4,}',
     ).allMatches(reply);
@@ -140,7 +247,11 @@ class VideoRecords {
     });
   }
 
-  static Future<void> _put(Transaction txn, String key, Object value) async {
+  static Future<void> _put(
+    DatabaseExecutor txn,
+    String key,
+    Object value,
+  ) async {
     await txn.insert('settings', {
       'key': key,
       'value': jsonEncode(value),
@@ -261,6 +372,177 @@ class VideoRecords {
     ];
   }
 
+  /// Returns small catalog entries; segments stay on disk until a particular share is chosen.
+  Future<List<Map<String, dynamic>>> search(
+    String query, {
+    DateTime? from,
+    DateTime? until,
+    bool forThought = false,
+    DatabaseExecutor? executor,
+  }) async {
+    final sql = executor ?? await db.database;
+    final words = <String>{};
+    final topic = query.toLowerCase().replaceAll(
+      RegExp(
+        r'用户|小鲸鱼|分享|之前|记得|上次|刚才|视频|那个|这个|这段|看看|一起|自己|今天|昨天|好像|想起|我们|一下|时候|感觉|觉得|最近|不知道|是不是|怎么样|主人|想要|然后',
+      ),
+      ' ',
+    );
+    for (final run in RegExp(
+      r'[a-z0-9]{2,}|[\u3400-\u9fff]+',
+    ).allMatches(topic)) {
+      final s = run[0]!;
+      if (RegExp('[a-z0-9]').hasMatch(s)) {
+        words.add(s);
+      } else if (s.length == 1 && !forThought) {
+        if (!'的吗呢了在是哪啊你我她和有跟看说着很还去就也从上下'.contains(s)) words.add(s);
+      } else {
+        for (var i = 0; i + 2 <= s.length && words.length < 48; i++) {
+          words.add(s.substring(i, i + 2));
+          if (i + 3 <= s.length) words.add(s.substring(i, i + 3));
+        }
+      }
+    }
+    if (forThought && words.isEmpty) return [];
+    final clauses = <String>['key GLOB ?'];
+    final args = <Object?>['$titles*'];
+    for (final bound in [(from, '>='), (until, '<')]) {
+      if (bound.$1 == null) continue;
+      clauses.add('key ${bound.$2} ?');
+      args.add(
+        '$titles${bound.$1!.millisecondsSinceEpoch.toString().padLeft(16, '0')}:',
+      );
+    }
+    final where = clauses.join(' AND ');
+    final terms = words.take(48).toList();
+    final result = <Map<String, dynamic>>[];
+    final rows = <Map<String, Object?>>[];
+    if (terms.isEmpty) {
+      final keys = await sql.query(
+        'settings',
+        columns: ['key'],
+        where: where,
+        whereArgs: args,
+        orderBy: 'key DESC',
+        limit: 6,
+      );
+      for (final key in keys) {
+        final id = (key['key'] as String).split(':').last;
+        rows.add({'value': await _setting(sql, '$headers$id')});
+      }
+    } else {
+      final matching = List.filled(
+        terms.length,
+        'instr(lower(value), ?) > 0',
+      ).join(' OR ');
+      rows.addAll(
+        await sql.rawQuery(
+          'SELECT value FROM settings WHERE key GLOB ? AND value != ? AND ($matching)',
+          ['$headers*', 'null', ...terms],
+        ),
+      );
+    }
+    for (final row in rows) {
+      final h = _map(row['value'] as String?);
+      if (h == null) continue;
+      final at = h['at'] as int;
+      if (from != null && at < from.millisecondsSinceEpoch ||
+          until != null && at >= until.millisecondsSinceEpoch)
+        continue;
+      final title = (h['title'] as String).toLowerCase();
+      final note =
+          '${h['note'] ?? ''} ${h['part'] ?? ''} ${h['filename'] ?? ''} ${h['bv'] ?? ''}'
+              .toLowerCase();
+      final summary = (h['reply'] as String? ?? '').toLowerCase();
+      var score = 0;
+      var strong = false;
+      for (final term in terms) {
+        final weight = term.length >= 3 ? 3 : 1;
+        final hit = title.contains(term)
+            ? 4
+            : note.contains(term)
+            ? 3
+            : summary.contains(term)
+            ? 1
+            : 0;
+        score += hit * weight;
+        if (hit > 0 && term.length >= 3) strong = true;
+      }
+      if (title.length >= 2 && query.toLowerCase().contains(title)) {
+        score += 200;
+        strong = true;
+      }
+      if (terms.isNotEmpty && score == 0 ||
+          forThought && (!strong || score < 6))
+        continue;
+      result.add({
+        'id': h['id'],
+        'title': h['title'],
+        'at': h['at'],
+        'source': sourceLabel(h),
+        'note': h['note'],
+        'score': score,
+      });
+    }
+    result.sort((a, b) {
+      final relevance = (b['score'] as int).compareTo(a['score'] as int);
+      return relevance != 0
+          ? relevance
+          : (b['at'] as int).compareTo(a['at'] as int);
+    });
+    if (forThought &&
+        result.length > 1 &&
+        result[0]['score'] == result[1]['score'])
+      return [];
+    return result.take(forThought ? 1 : 6).toList();
+  }
+
+  Future<String> recentFact(DateTime now, DateTime? previousTurn) async {
+    final sql = await db.database;
+    final floor = [
+      now.subtract(const Duration(hours: 2)).millisecondsSinceEpoch,
+      previousTurn?.millisecondsSinceEpoch ?? 0,
+      int.tryParse(
+            await _setting(sql, 'conversation_context_reset_at') ?? '',
+          ) ??
+          0,
+    ].reduce((a, b) => a > b ? a : b);
+    final active = _map(await _setting(sql, current));
+    Map<String, dynamic>? h;
+    if (active != null &&
+        active['scope'] ==
+            (await _setting(sql, AppDatabase.videoRestoreScopeKey) ?? ''))
+      h = active;
+    final keys = await sql.query(
+      'settings',
+      columns: ['key'],
+      where: 'key GLOB ? AND key >= ? AND key < ?',
+      whereArgs: [
+        '$titles*',
+        '$titles${floor.toString().padLeft(16, '0')}:',
+        '$titles${(now.millisecondsSinceEpoch + 1).toString().padLeft(16, '0')}:',
+      ],
+      orderBy: 'key DESC',
+      limit: 1,
+    );
+    if (keys.isNotEmpty) {
+      final saved = _map(
+        await _setting(
+          sql,
+          '$headers${(keys.single['key'] as String).split(':').last}',
+        ),
+      );
+      if (saved != null &&
+          (h == null || (saved['at'] as int) >= (h['at'] as int)))
+        h = saved;
+    }
+    if (h == null ||
+        (h['at'] as int) < floor ||
+        (h['at'] as int) > now.millisecondsSinceEpoch)
+      return '';
+    return '近期收到用户分享的视频（聊天附件事实，接当前话题时按需使用）：${jsonEncode({'标题': h['title'], '来源': sourceLabel(h), '附言': h['note'], '状态': h['phase'] ?? '已读完'})}';
+  }
+
   Future<void> remove(String id, String scope) async {
     await (await db.database).transaction((txn) async {
       if (await _scope(txn) != scope) return;
@@ -296,6 +578,10 @@ class VideoRecords {
     DateTime turnAt, {
     String previousUser = '',
     void Function(String)? onReadCompleted,
+    void Function(String)? onSelected,
+    String previousMessageId = '',
+    DateTime? previousAt,
+    String handle = '',
   }) async {
     final q = query.trim();
     if (q.isEmpty) return '';
@@ -314,9 +600,39 @@ class VideoRecords {
         (reference.hasMatch(previousUser) ||
             bvPattern.hasMatch(previousUser) ||
             partPattern.hasMatch(previousUser));
-    final implicit = RegExp(
-      r'刚才那条|刚发的那条|^(?:你|她)?看完了?[吗没][？?。！!]*$|^看得怎么样[？?。！!]*$',
+    final sql = await db.database;
+    final thread = _map(await _setting(sql, _thread));
+    final reset =
+        int.tryParse(
+          await _setting(sql, 'conversation_context_reset_at') ?? '',
+        ) ??
+        0;
+    final linked =
+        thread != null &&
+        previousMessageId.isNotEmpty &&
+        thread['message'] == previousMessageId &&
+        (thread['at'] as int) >= since &&
+        (thread['at'] as int) >= reset &&
+        thread['scope'] ==
+            (await _setting(sql, AppDatabase.videoRestoreScopeKey) ?? '');
+    final followupWording = RegExp(
+      r'你觉得|怎么看|然后呢|后来呢|最后|结尾|那[个段只]|当时|为什么|为啥|字幕|画面|开头|那里|这段|几分|哪一秒|\d+[:：]\d+',
     ).hasMatch(q);
+    final statusAsk =
+        RegExp(
+          r'(能|可以|有|已经|你)?看(得?到|见|完|过).{0,5}视频|视频.{0,5}(收到了|收到没|看完|看得到)|读完了?吗',
+        ).hasMatch(q) &&
+        !RegExp(r'屏幕|摄像头|镜头|视频通话').hasMatch(q);
+    final justSharedFollowup =
+        previousAt != null &&
+        followupWording &&
+        (await recentFact(turnAt, previousAt)).isNotEmpty;
+    final implicit =
+        justSharedFollowup ||
+        statusAsk ||
+        RegExp(
+          r'刚才那条|刚发的那条|^(?:你|她)?看完了?[吗没][？?。！!]*$|^看得怎么样[？?。！!]*$',
+        ).hasMatch(q);
     final selector =
         followup &&
             !reference.hasMatch(q) &&
@@ -337,7 +653,6 @@ class VideoRecords {
         ? 'LOCAL'
         : (biliOnly && bv == null ? 'BV*' : bv ?? '*');
     final referenced = localOnly || biliOnly || reference.hasMatch(selector);
-    final sql = await db.database;
     // Project only matching title keys. Large summaries and evidence stay on
     // disk until the conversation identifies a particular share.
     Future<List<Map<String, Object?>>> lookup({required bool named}) =>
@@ -358,9 +673,16 @@ class VideoRecords {
     var keys = await lookup(named: true);
     final named = keys.isNotEmpty;
     if (!named && (referenced || implicit)) keys = await lookup(named: false);
+    final specific = handle.isNotEmpty
+        ? handle
+        : linked && followupWording && !named && !referenced && !implicit
+        ? thread['id'] as String
+        : '';
     final candidates = <Map<String, dynamic>>[];
-    if (keys.isNotEmpty) {
-      final id = (keys.first['key'] as String).split(':').last;
+    if (specific.isNotEmpty || keys.isNotEmpty) {
+      final id = specific.isNotEmpty
+          ? specific
+          : (keys.first['key'] as String).split(':').last;
       final value = await db.getSetting('$headers$id');
       if (value != null && value != 'null')
         candidates.add(jsonDecode(value) as Map<String, dynamic>);
@@ -376,18 +698,22 @@ class VideoRecords {
           (!biliOnly || active['source'] != 'local') &&
           (bv == null || active['bv'].toString().toUpperCase() == bv) &&
           (num == null || active['number'] == num) &&
-          (title.length >= 2 && selector.contains(title) ||
-              !named && (referenced || implicit)))
+          (specific.isNotEmpty
+              ? active['id'] == specific
+              : title.length >= 2 && selector.contains(title) ||
+                    !named && (referenced || implicit)))
         candidates.add(active);
     }
     candidates.sort((a, b) => (b['at'] as int).compareTo(a['at'] as int));
     for (final h in candidates) {
       final title = h['title'] as String;
-      if (!named &&
+      if (specific.isEmpty &&
+          !named &&
           !referenced &&
           !selector.contains(title) &&
-          (h['at'] as int) < since)
+          (h['at'] as int) < (reset > since ? reset : since))
         continue;
+      onSelected?.call(h['id'] as String);
       final data = <String, dynamic>{
         '标题': title,
         '来源': h['source'] == 'local' ? '手机相册' : 'B站',
@@ -415,10 +741,11 @@ class VideoRecords {
         final stamp = RegExp(r'(\d{1,3})[:：]([0-5]\d)').firstMatch(q);
         final index = stamp != null
             ? int.parse(stamp[1]!)
-            : q.contains('尾') && n > 0
+            : RegExp('尾|最后').hasMatch(q) && n > 0
             ? n - 1
             : 0;
-        final positioned = stamp != null || RegExp(r'开头|片头|结尾|片尾').hasMatch(q);
+        final positioned =
+            stamp != null || RegExp(r'开头|片头|结尾|片尾|最后').hasMatch(q);
         final topicNotes = positioned
             ? <String>[]
             : await _matchingSegments(h['id'], q, title);

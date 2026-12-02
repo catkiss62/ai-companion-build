@@ -11,8 +11,8 @@ class OnDemandAgentEntry {
   final String goal;
   final Set<String> families;
   static const name = 'agent_request';
-  static const prompt = '''你有可按需使用的 Agent 能力。需要查证、追读记忆、查看相册图片、了解游戏或核实工具结果时，可以调用 agent_request。分类只是起点，可按真实结果切换可用的读取工具、多步核验，直到足够回答或确实受阻。刚画好图后用户问你能不能看到或让你去相册看，就定位刚生成的那张并识图，文字索引只是线索。能直接聊就直接聊，不要求每轮调用，也不用宣布启动 Agent。游戏、创作和发送等操作使用本轮已有授权任务入口。排查任务时可用 system_self.read(scope=runtime/outcomes) 查看实际状态，不得从一次未执行推断网络或服务坏了。''';
-  static const familyNames = ['web','memory','game','system','rules','phone','room','album','device','qq'];
+  static const prompt = '''你有可按需使用的 Agent 能力。需要按当前话题回看用户分享过的B站或相册视频（video.search/read）、查证、追读记忆、查看相册图片、了解游戏或核实工具结果时，可以调用 agent_request。分类只是起点，可按真实结果切换可用的读取工具、多步核验，直到足够回答或确实受阻。刚画好图后用户问你能不能看到或让你去相册看，就定位刚生成的那张并识图，文字索引只是线索。能直接聊就直接聊，不要求每轮调用，也不用宣布启动 Agent。游戏、创作和发送等操作使用本轮已有授权任务入口。排查任务时可用 system_self.read(scope=runtime/outcomes) 查看实际状态，不得从一次未执行推断网络或服务坏了。''';
+  static const familyNames = ['web','memory','game','system','rules','phone','room','album','device','qq','video'];
   static const definition = <String,Object?>{
     'type':'function', 'function':{
       'name':name, 'description':'按需请求内部 Agent 规划读取、查证或诊断；无需每轮使用。',

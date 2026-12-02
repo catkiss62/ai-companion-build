@@ -125,6 +125,36 @@ void main() {
       webReader: (page, _, __) async => page.copyWith(appraisalState: 'share_candidate', readAt: DateTime.now()));
   }
 
+  for (final completesDuringDraft in [false,true]) {
+    test('shared video receipt and completion use separate atomic deliveries, fast=$completesDuringDraft', () async {
+      final records=VideoRecords(db);
+      final h={'id':'share-receipt','source':'local','at':DateTime.now().millisecondsSinceEpoch,
+        'filename':'cat.mp4','title':'狸花猫','seconds':60,'note':'留意最后一下','followup':true};
+      await records.pending('',{...h,'phase':'running'});
+      Future<void> finish() => records.complete('',{...h,'reply':'猫踩翻了纸箱'},['猫踩翻了纸箱'],[]).then((_) {});
+      var calls=0;
+      final e=engine(writer:(req) async {
+        final body=utf8.decode(req.bodyBytes);
+        calls++;
+        if(calls==1){
+          expect(body,contains('留意最后一下'));
+          expect(body,contains('尚未看完'));
+          if(completesDuringDraft) await finish();
+          return _answer('「行，我留意最后那一下。」');
+        }
+        expect(body,contains('猫踩翻了纸箱'));
+        return _answer('「它踩翻纸箱以后还坐得挺端正。」');
+      });
+      final ack=await e.evaluate(directVideoId:'share-receipt');
+      expect(ack.sent,!completesDuringDraft,reason:ack.reason);
+      if(!completesDuringDraft) await finish();
+      final done=await e.evaluate(directVideoId:'share-receipt');
+      expect(done.sent,true,reason:done.reason);
+      expect(await db.getSetting(VideoRecords.responseKey(h)),isNull);
+      final messages=await (await db.database).query('messages',where:"role='assistant'");
+      expect(messages.length,completesDuringDraft?1:2);
+    });
+  }
   for (final preempt in [false,true]) {
     test('shared video goes through normal routed writer, preempt=$preempt', () async {
       final at = DateTime.now();

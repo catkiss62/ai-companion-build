@@ -70,6 +70,18 @@ void main() {
     expect(await db.getSetting('simulated_phone_tarot_json'), before);
   });
 
+  test('exact title wins over a newer partial hit while browsing stays chronological', () async {
+    final now=DateTime.now();
+    await db.setSetting('simulated_phone_diary_json',jsonEncode([
+      for(final row in [('old','海边日落','看落日',now.subtract(const Duration(days:1))),
+                        ('new','下班路上','路过海边',now)])
+        SimulatedPhoneEntry(id:row.$1,kind:'diary',title:row.$2,body:row.$3,localDay:'2026-12-02',
+          createdAt:row.$4,provenance:'self_written',state:'active').toJson()
+    ]));
+    final reader=SimulatedPhoneReader(db);
+    expect((await reader.search('海边日落',section:'diary')).first.title,'海边日落');
+    expect((await reader.search('',section:'diary')).first.title,'下班路上');
+  });
   test('fictional cart is explicit only and never a purchased capability', () async {
     await entry('simulated_phone_cart_json', 'cart', 'cart');
     final reader = SimulatedPhoneReader(db);

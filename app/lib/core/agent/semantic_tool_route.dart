@@ -17,7 +17,7 @@ class SemanticToolRoute {
   final bool available, uncertain, targetUncertain, singleRead, multiStep;
   final Set<String> candidateKinds;
   static const kinds = {'none','workspace','qq','room','phone','web','memory','system','rules','album','device','mixed'};
-  static const readKinds = {'qq','room','phone','web','memory','system','rules','album','device'};
+  static const readKinds = {'qq','room','phone','web','memory','system','rules','album','device','video'};
   Map<String, Object?> toJson() => {'kind':kind, 'room_id':roomId,
     'room_kind':roomKind, 'view':view, 'phone_section':phoneSection,
     'available':available, 'uncertain':uncertain, 'target_uncertain':targetUncertain,
@@ -37,6 +37,7 @@ class SemanticToolRoute {
     'workspace'=>{'workspace.lookup'},
     'qq'=>{'qq_history.search','qq_history.read'},
     'room' => {'room_history.search','room_history.read'},
+    'video' => {'video.search','video.read'},
     'phone' => {'phone.search','phone.read','album.search','album.inspect'},
     'web' => {'public_web.search','public_web.read'},
     'memory' => {'memory.search','room_history.search','room_history.read','chat_history.search','chat_history.read','qq_history.search','qq_history.read'},

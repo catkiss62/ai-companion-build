@@ -614,6 +614,15 @@ class AgentToolPlanner {
           'description':'先摘要，需要完整事件整理选detail，逐字核对选transcript。detail若complete=false可携带next_cursor再次读取以整理后文。'};
         properties['cursor']=const {'type':'string','description':'detail或transcript返回的next_cursor，保持相同view原样续读；清空可重新读取。'};
       }
+    } else if (tool.id == AgentToolRegistry.videoSearch.id || tool.id == AgentToolRegistry.videoRead.id) {
+      properties['query'] = const {'type':'string','description':'检索的具体内容，或想回看的重点，如结尾、2:15的画面。'};
+      if (tool.id == AgentToolRegistry.videoSearch.id) {
+        properties['date_from'] = const {'type':'string','description':'分享日期起点，含，本地 ISO 时间'};
+        properties['date_to'] = const {'type':'string','description':'分享日期终点，不含，本地 ISO 时间'};
+      } else {
+        properties['handle'] = const {'type':'string','description':'video.search 返回的记录 id'};
+        required.add('handle');
+      }
     } else if (tool.id == AgentToolRegistry.phoneSearch.id) {
       properties['query'] = const <String, Object?>{
         'type': 'string',
@@ -894,6 +903,7 @@ class AgentToolPlanner {
     'system_self.read': 'system_self_read',
     'room_history.search':'room_history_search',
     'room_history.read':'room_history_read',
+    'video.search':'video_search', 'video.read':'video_read',
     'phone.search': 'phone_search',
     'phone.read': 'phone_read',
     'attachment.save': 'attachment_save',
@@ -925,6 +935,7 @@ class AgentToolPlanner {
     'system_self_read': 'system_self.read',
     'room_history_search':'room_history.search',
     'room_history_read':'room_history.read',
+    'video_search':'video.search', 'video_read':'video.read',
     'phone_search': 'phone.search',
     'phone_read': 'phone.read',
     'attachment_save': 'attachment.save',

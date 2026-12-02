@@ -2,6 +2,7 @@ import '../ai/background_cost_policy.dart';
 import '../ai/first_channel_model.dart';
 import '../self/dream_store.dart';
 import 'dart:convert';
+import '../../features/video/video_records.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import '../ai/deepseek_client.dart';
@@ -97,6 +98,26 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
         'text': clip(m.content), 'at': m.createdAt.millisecondsSinceEpoch,
         'event_time_known': true});
       manifest.add(source.toJson()); guards.add(source.matches);
+    }
+    // A reflection can privately revisit a share without creating an outgoing message.
+    final cue = sources.where((row) => row['kind'] == 'user_text' &&
+        RegExp(r'那只|上回|上次|之前.{0,8}(?:分享|发给)|视频|那段').hasMatch(row['text'] as String))
+        .lastOrNull;
+    if (cue != null) {
+      final found = await VideoRecords(db).search(cue['text'] as String,
+          until:now, forThought:true, executor:txn);
+      if (found.isNotEmpty) {
+        final key = '${VideoRecords.headers}${found.first['id']}';
+        final raw = await BrainWorkFence.value(txn,key);
+        if (raw.isNotEmpty && raw != 'null') {
+          final header = jsonDecode(raw) as Map;
+          sources.add({'id':'video:${header['id']}','kind':'read_material',
+            'text':clip('此前用户分享的视频《${header['title']}》，阅读笔记：${header['reply']}'),
+            'at':header['at'],'event_time_known':true});
+          manifest.add(['video',header['id'],header['at']]);
+          guards.add((handle) async => await BrainWorkFence.value(handle,key) == raw);
+        }
+      }
     }
     for (final memory in await db.memoryCandidatesForSelfDriveInTransaction(txn, limit: 6)) {
       if (memory.evidenceTimeKnown && memory.lastEvidenceAt.isAfter(now)) continue;
