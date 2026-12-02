@@ -201,6 +201,19 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                 val source = LocalVideoInput(context,local,dir)
                 val data: Any? = when (call.method) {
                     "request" -> request(call, ::check)
+                    "referenceTracks" -> {
+                        val transport = BiliPageTransport(
+                            { address -> open(address, "extractor", ::check) },
+                            { conn -> sockets.remove("extractor", conn); conn.disconnect() }, ::check
+                        )
+                        val answer = companionPython(context).getModule("bili_video_source")
+                            .callAttr("resolve", transport, call.argument<String>("bvid"),
+                                call.argument<Int>("page"), call.argument<Number>("cid")?.toLong(),
+                                call.argument<Int>("seconds")).toString()
+                        val parsed = org.json.JSONObject(answer)
+                        if (parsed.has("error")) throw IllegalStateException(parsed.getString("error"))
+                        answer
+                    }
                     "download" -> {
                         val track = call.argument<String>("track")!!
                         SharedVideoDownload({ address -> open(address,"download",::check) }, ::check,
@@ -227,7 +240,6 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                         val stage = when (call.method) {
                             "request" -> when (endpoint?.path) {
                                 "/x/web-interface/view" -> "读取分 P 目录"
-                                "/x/player/playurl" -> "获取媒体地址"
                                 "/x/player/v2" -> "获取字幕目录"
                                 else -> "读取网络资料"
                             }

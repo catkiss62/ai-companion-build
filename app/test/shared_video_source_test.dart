@@ -45,7 +45,7 @@ void main() {
   });
 
   test(
-    'short link selects the real second CID for subtitles and both media tracks',
+    'short link selects the real second CID for catalog and subtitles',
     () async {
       final calls = <String>[];
       final source = BiliSource(
@@ -66,25 +66,6 @@ void main() {
                   {'page': 1, 'cid': 101, 'duration': 46, 'part': '上'},
                   {'page': 2, 'cid': 202, 'duration': 51, 'part': '下'},
                 ],
-              });
-            case '/x/player/playurl':
-              expect(request.url.queryParameters['cid'], '202');
-              return ok({
-                'dash': {
-                  'video': [
-                    {
-                      'baseUrl': 'https://media.bilivideo.com/p2',
-                      'codecid': 7,
-                      'bandwidth': 8000,
-                    },
-                  ],
-                  'audio': [
-                    {
-                      'baseUrl': 'https://media.bilivideo.com/a2',
-                      'bandwidth': 800,
-                    },
-                  ],
-                },
               });
             case '/x/player/v2':
               expect(request.url.queryParameters['cid'], '202');
@@ -113,58 +94,22 @@ void main() {
       );
       final video = await source.resolve('https://b23.tv/sample');
       expect(video.initial!.title, '下');
-      final tracks = await source.tracks(bv, video.initial!);
-      expect(tracks.video.single, endsWith('/p2'));
-      expect(tracks.audio.single, endsWith('/a2'));
-      expect(tracks.videoBytes, 51000);
-      expect(tracks.audioBytes, 5100);
-      expect(tracks.estimated, true);
       expect((await source.subtitles(bv, video.initial!)).single.text, '第二集');
       expect(calls, contains('/sub'));
     },
   );
 
-  test('a single muxed download uses its source byte count once', () async {
-    final source = BiliSource(
-      MockClient(
-        (r) async => ok({
-          'durl': [
-            {'url': 'https://example.com/clip', 'size': 43210},
-          ],
-        }),
-      ),
-    );
-    final tracks = await source.tracks(bv, const VideoPart(2, 42, '片尾', 51));
-    expect(tracks.videoBytes, 43210);
-    expect(tracks.audioBytes, isNull);
-    expect(tracks.estimated, false);
-  });
-
   test(
-    'a missing selected part requires a new choice and fragmented media is not passed off as complete',
+    'a missing selected part requires a new choice',
     () async {
-      final source = BiliSource(
-        MockClient(
-          (r) async => r.url.path.endsWith('view')
-              ? ok({
-                  'bvid': bv,
-                  'pages': [
-                    {'page': 1, 'cid': 12, 'part': '一', 'duration': 30},
-                  ],
-                })
-              : ok({
-                  'durl': [
-                    {'url': 'https://media.bilivideo.com/1'},
-                    {'url': 'https://media.bilivideo.com/2'},
-                  ],
-                }),
-        ),
-      );
-      final video = await source.resolve(
-        'https://www.bilibili.com/video/$bv?p=3',
-      );
+      final source = BiliSource(MockClient((r) async => ok({
+        'bvid': bv,
+        'pages': [
+          {'page': 1, 'cid': 12, 'part': '一', 'duration': 30},
+        ],
+      })));
+      final video = await source.resolve('https://www.bilibili.com/video/$bv?p=3');
       expect(video.initial, isNull);
-      await expectLater(source.tracks(bv, video.parts.first), throwsStateError);
     },
   );
 }

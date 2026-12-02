@@ -121,6 +121,20 @@ class VideoReader {
     await WifiVideoClient.channel.invokeMethod<void>('end', {'session': id});
   }
 
+  Future<BiliTracks> tracks(String bvid, VideoPart part) async {
+    if (closed) throw StateError('这次阅读已结束');
+    final raw = await WifiVideoClient.channel.invokeMethod<String>('referenceTracks', {
+      'session': id, 'bvid': bvid, 'page': part.number,
+      'cid': part.cid, 'seconds': part.seconds,
+    });
+    final result = jsonDecode(raw!) as Map<String, dynamic>;
+    return BiliTracks(
+      (result['video'] as List).cast<String>(), (result['audio'] as List).cast<String>(),
+      result['muxed'] as bool, videoBytes: result['videoBytes'] as int?,
+      audioBytes: result['audioBytes'] as int?, estimated: result['estimated'] as bool,
+    );
+  }
+
   Future<Map> native(String method, Map<String, Object> args) async {
     if (closed) throw StateError('这次阅读已结束');
     return (await WifiVideoClient.channel.invokeMapMethod<String, dynamic>(
@@ -238,7 +252,7 @@ class VideoReader {
       status('正在读取相册视频');
     } else {
       status('正在取得 P${part.number} 的媒体和字幕');
-      tracks = await source.tracks(video.bvid, part);
+      tracks = await this.tracks(video.bvid, part);
       onTracks?.call(tracks);
       boundary?.call();
       try {

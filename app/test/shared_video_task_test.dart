@@ -157,23 +157,17 @@ void main() {
             return null;
           case 'begin':
             return 'reading';
+          case 'referenceTracks':
+            expect(c.arguments['cid'], saved['cid']);
+            expect(c.arguments['page'], saved['number']);
+            return jsonEncode({
+              'video': ['https://media.bilivideo.com/video'], 'audio': [],
+              'muxed': false, 'videoBytes': 512, 'estimated': true,
+            });
           case 'request':
-            final url = Uri.parse(c.arguments['url']);
-            final data = url.path.endsWith('playurl')
-                ? {
-                    'dash': {
-                      'video': [
-                        {'baseUrl': 'https://example.com/video'},
-                      ],
-                    },
-                  }
-                : {};
             return {
-              'status': 200,
-              'location': '',
-              'body': Uint8List.fromList(
-                utf8.encode(jsonEncode({'code': 0, 'data': data})),
-              ),
+              'status': 200, 'location': '',
+              'body': Uint8List.fromList(utf8.encode('{"code":0,"data":{}}')),
             };
           case 'download':
             return {'bytes': 512, 'resumed': false};
