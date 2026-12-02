@@ -252,9 +252,16 @@ void main() {
     expect(await records.chatContext('那本小说你看完了吗',now),isEmpty);
     expect(await records.chatContext('刚才那条看完了吗',now),contains('已暂停'));
     expect(await records.chatContext('水族馆的一天 P2 讲了什么',now),contains('第二集台词'));
+    await (await db.database).transaction((txn) =>
+      VideoRecords.linkTurn(txn, 'active', 'receipt', now.millisecondsSinceEpoch, receipt: true));
+    const transientKeys = [VideoRecords.current, 'video_chat_thread_v1', 'video_share_receipt_v1'];
+    for (final key in transientKeys) {
+      expect(await db.getSetting(key), isNotNull);
+    }
     final kept=await service.exportBackupBundle();
     final zip=await decode(kept.filePath);
-    expect((object(zip,'state.json')['tables']['settings'] as List).where((row)=>row['key']==VideoRecords.current),isEmpty);
+    final settings = object(zip,'state.json')['tables']['settings'] as List;
+    expect(settings.where((row) => transientKeys.contains(row['key'])), isEmpty);
     await records.remove('second',scope);
     expect(await records.complete(scope,second,[],[]),false);
     final stages=<String>[];
