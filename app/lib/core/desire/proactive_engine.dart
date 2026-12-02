@@ -593,7 +593,7 @@ class ProactiveEngine {
       }
       final forcedShare = forcedThoughtIdForDebug == null ? null : await db.thoughtById(forcedThoughtIdForDebug);
       final directGameShare = forceForDebug && (forcedShare?.source.startsWith('mcp/cedar_game:') ?? false);
-      if (!directGameShare && (await CalendarReminderStateStore.read(await db.database, android: android)).ordinaryPaused(DateTime.now())) {
+      if (directVideoId == null && !directGameShare && (await CalendarReminderStateStore.read(await db.database, android: android)).ordinaryPaused(DateTime.now())) {
         return const ProactiveDecision(sent: false, reason: 'calendar_reminder_quiet');
       }
       if (!await db.brainWorkAllowed()) {
@@ -650,7 +650,7 @@ class ProactiveEngine {
           'contentIncluded': false,
         }),
       );
-      if (!forceForDebug && sceneContinuity.hold && !(directVideo && sceneContinuity.reason == 'recent_active_conversation')) {
+      if (!forceForDebug && sceneContinuity.hold && !directVideo) {
         if (sceneContinuity.reason == 'recent_active_conversation') {
           // This is a sliding delivery delay, not a rejected candidate. Do
           // not select or consume a Thought/share, spend a proactive quota,
@@ -1926,8 +1926,10 @@ MCP Outcome 是她自己刚完成的真实游戏操作结果，可以用第一�
 这是一个游戏相关事项，旧事项只证明曾经惦记或计划继续，不是本轮真实游玩结果，也不能证明现在仍未完成。当前没有该游戏的 Cedar Outcome 时，不得编造正在钓鱼、挂着鱼漂、漂没动、图鉴刚才没涨或已经补完物资。本地自制作品及其交互不属于 Cedar 游戏厅，以作品事实记录为准；没有本轮 Cedar 结果不等于从未制作或玩过。可以回忆已证实的过去经历，或表达下一步想怎么玩。''';
     context.add({
       'role': 'system',
-      'content': '''
-${directVideo ? '用户刚分享了视频，现在仍在等她回应。直接接这次分享。' : '这是一次“AI 自己主动联系用户”的出站判断。不是用户刚发来的消息。'}
+      'content': directVideo
+          ? '用户已在普通聊天中亲自给你分享了这条视频。现在轮到你回话。依据前面的分享资料和附言，用平时的口吻回应；阅读中只接对方的话，已有阅读结果时可以直接聊具体内容。'
+          : '''
+这是一次“AI 自己主动联系用户”的出站判断。不是用户刚发来的消息。
 当前最高意图：${intent.wantAction}
 驱动：${intent.drive.name}
 内部线索来源：${ThoughtProvenancePolicy.fromSource(intent.reasonSource).key}
@@ -1959,7 +1961,7 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
     context.add({
       'role': 'system',
       'content': PromptBuilder.visibleChineseGenerationReminder(
-        proactive: true,
+        proactive: !directVideo,
         ordinaryActionExperimentActive: promptBuild.ordinaryActionActive,
       ),
     });
@@ -1978,6 +1980,8 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
     var lastProactiveLeaseRefresh = DateTime.now();
 
     Future<bool> proactiveRequestAllowed() async {
+      if (directVideo && selectedVideo != null &&
+          !await VideoRecords.responseCurrent(await db.database, selectedVideo)) return false;
       if (!await db.brainWorkFenceCurrent(wishDeliveryFence) ||
           await db.isLocalLeaseHeld('chat_turn_lease') ||
           await db.blockingGenerationJob() != null ||

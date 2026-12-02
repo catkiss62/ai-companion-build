@@ -108,12 +108,13 @@ class _VideoRecordPageState extends State<_VideoRecordPage> {
   late final notes = SharedVideoTask.instance.records.segments(
     widget.header['id'],
   );
+  late final discussion = SharedVideoTask.instance.records.dialogueNotes(widget.header['id']);
   Future<void> remove() async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('删除这条视频记录？'),
-        content: const Text('会一并删除这次分享的摘要和分段笔记。'),
+        content: const Text('会一并删除这次分享的阅读资料和视频笔记。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -165,6 +166,14 @@ class _VideoRecordPageState extends State<_VideoRecordPage> {
             if (h['note'] != '') Text('分享附言 · ${h['note']}'),
             const SizedBox(height: 16),
             SelectableText(h['reply']),
+            FutureBuilder<List<String>>(future: discussion, builder: (context, result) {
+              final items = result.data ?? const <String>[];
+              if (items.isEmpty) return const SizedBox.shrink();
+              return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                const Divider(), Text('视频笔记',style:Theme.of(context).textTheme.titleMedium),
+                for (final note in items) Padding(padding:const EdgeInsets.symmetric(vertical:4),child:SelectableText(note)),
+              ]);
+            }),
             const Divider(),
             if (snap.hasError) const Text('分段资料读取失败'),
             for (final text in snap.data ?? const <String>[])

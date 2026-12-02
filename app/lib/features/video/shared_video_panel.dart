@@ -4,6 +4,8 @@ import 'video_reader.dart';
 export 'shared_video_task.dart';
 
 Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
+  // Clear the chat route’s remembered editor before the sheet takes focus.
+  FocusManager.instance.primaryFocus?.unfocus(disposition: UnfocusDisposition.scope);
   await task.initialize();
   if (!context.mounted) return;
   await showModalBottomSheet<void>(

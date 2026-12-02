@@ -1,9 +1,13 @@
 import 'dart:convert';
+import '../../core/database/conversation_source_store.dart';
+import '../../core/database/brain_work_fence.dart';
 import 'package:sqflite/sqflite.dart';
 import '../../core/database/app_database.dart';
 
 /// Each completed share owns a small index row and one row per minute. These
 /// rows follow the existing transactional backup of settings, including old saves.
+part 'video_dialogue_notes.dart';
+
 class VideoRecords {
   VideoRecords(this.db);
   final AppDatabase db;
@@ -55,7 +59,14 @@ class VideoRecords {
     if (saved == null &&
         (active?['id'] != videoId || active?['scope'] != scope))
       return;
+    final previous = _map(await _setting(txn, _thread));
+    final stamp = await ConversationSourceStore.captureMessage(txn,messageId);
+    final bindings = previous?['scope'] == scope ? (previous?['bindings'] as List?) : null;
     await _put(txn, _thread, {
+      'bindings': [
+        if (stamp != null) {'message':messageId,'hash':stamp.contentHash,'id':videoId,'at':at},
+        ...?bindings?.whereType<Map>().where((b) => b['message'] != messageId).take(31),
+      ],
       'id': videoId,
       'message': messageId,
       'at': at,
@@ -66,11 +77,12 @@ class VideoRecords {
     }
   }
 
-  static Future<bool> _newerShare(DatabaseExecutor sql, Map h) async {
+  static Future<bool> _newerShare(DatabaseExecutor sql, Map h, {int? through}) async {
     final active = _map(await _setting(sql, current));
     if (active != null &&
         active['scope'] == h['scope'] &&
         active['id'] != h['id'] &&
+        (through == null || (active['at'] as int) <= through) &&
         (active['at'] as int) >= (h['at'] as int))
       return true;
     final floor =
@@ -78,8 +90,8 @@ class VideoRecords {
     return (await sql.query(
       'settings',
       columns: ['key'],
-      where: 'key GLOB ? AND key >= ?',
-      whereArgs: ['$titles*', floor],
+      where: 'key GLOB ? AND key >= ?' + (through == null ? '' : ' AND key < ?'),
+      whereArgs: ['$titles*', floor, if (through != null) '$titles${(through + 1).toString().padLeft(16, '0')}:'],
       limit: 1,
     )).isNotEmpty;
   }
@@ -187,6 +199,7 @@ class VideoRecords {
       final record = jsonDecode(evidence.substring(jsonStart + 1)) as Map;
       evidence = [
         record['阅读摘要'],
+        ...(record['我们聊过的视频笔记'] as List? ?? []),
         ...(record['相关时段'] as List? ?? []),
       ].whereType<String>().join('\n');
     }
@@ -454,6 +467,7 @@ class VideoRecords {
           '${h['note'] ?? ''} ${h['part'] ?? ''} ${h['filename'] ?? ''} ${h['bv'] ?? ''}'
               .toLowerCase();
       final summary = (h['reply'] as String? ?? '').toLowerCase();
+      final discussion = (await VideoDialogueNotes._liveNotes(sql,h)).map((n) => n['text']).join(' ').toLowerCase();
       var score = 0;
       var strong = false;
       for (final term in terms) {
@@ -461,6 +475,8 @@ class VideoRecords {
         final hit = title.contains(term)
             ? 4
             : note.contains(term)
+            ? 3
+            : discussion.contains(term)
             ? 3
             : summary.contains(term)
             ? 1
@@ -616,7 +632,7 @@ class VideoRecords {
         thread['scope'] ==
             (await _setting(sql, AppDatabase.videoRestoreScopeKey) ?? '');
     final followupWording = RegExp(
-      r'你觉得|怎么看|然后呢|后来呢|最后|结尾|那[个段只]|当时|为什么|为啥|字幕|画面|开头|那里|这段|几分|哪一秒|\d+[:：]\d+',
+      r'你还记得|不记得了|跟你说过|你觉得|怎么看|然后呢|后来呢|最后|结尾|那[个段只]|当时|为什么|为啥|字幕|画面|开头|那里|这段|几分|哪一秒|\d+[:：]\d+',
     ).hasMatch(q);
     final statusAsk =
         RegExp(
@@ -714,7 +730,9 @@ class VideoRecords {
           (h['at'] as int) < (reset > since ? reset : since))
         continue;
       onSelected?.call(h['id'] as String);
+      final discussion = await VideoDialogueNotes._liveNotes(sql,h);
       final data = <String, dynamic>{
+        if (discussion.isNotEmpty) '我们聊过的视频笔记': [for (final n in discussion) n['text']],
         '标题': title,
         '来源': h['source'] == 'local' ? '手机相册' : 'B站',
         if (h['source'] == 'local') '原文件名': h['filename'],

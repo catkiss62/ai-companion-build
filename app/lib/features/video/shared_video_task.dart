@@ -150,11 +150,15 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _receiptTimer;
   Future<void>? _receiptInFlight;
 
-  void _scheduleReceipt(String job) {
+  void _scheduleReceipt(String job, {int attempt = 0}) {
     _receiptTimer?.cancel();
-    _receiptTimer = Timer(const Duration(seconds: 3), () {
+    _receiptTimer = Timer(Duration(seconds: attempt == 0 ? 3 : 6), () {
       if (job != id || !['running','waiting'].contains(phase)) return;
-      _receiptInFlight = _replyIfWaiting(job, receipt: true).then<void>((_) {}).catchError((Object _) {});
+      _receiptInFlight = _replyIfWaiting(job, receipt: true).catchError((Object _) => false).then<void>((sent) {
+        if (!sent && attempt < 2 && job == id && const {'running','waiting'}.contains(phase)) {
+          _scheduleReceipt(job, attempt: attempt + 1);
+        }
+      });
     });
   }
 
@@ -174,7 +178,9 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     final offer = await records.waitingResponse(DateTime.now(), direct: job);
     if (offer == null || (offer['receipt'] == true) != receipt) return false;
     final client = DeepSeekClient(
-      abortWhen: () async => !await _db.brainWorkAllowed(),
+      abortWhen: () async => id != job ||
+          (receipt && !const {'running', 'waiting'}.contains(phase)) ||
+          !await _db.brainWorkAllowed(),
       onUsage: (event) => ModelUsageTelemetry.record(_db, event),
     );
     try {

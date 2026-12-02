@@ -1,3 +1,4 @@
+import '../../features/video/video_records.dart';
 import '../rules/user_address_policy.dart';
 import 'background_cost_policy.dart';
 import '../../integrations/qq_private/qq_history_context_policy.dart';
@@ -432,6 +433,8 @@ ${previousAssistant.content}
           for (final memory in memoryCandidates)
             memory.id: MemoryRevisionSnapshot.capture(memory).toJson(),
         };
+        final video = !memoryEnabled || usedQqReference || worldBookContext.knowledgeSources.isNotEmpty ? null
+            : await VideoRecords(db).captureDiscussion(user.id, assistant.id);
         final openWishes = !memoryEnabled || worldBookContext.knowledgeSources.isNotEmpty
             ? <Map<String,String>>[] : [for (final w in (await WishStore(db).load())
                 .where((w) => w.active && !w.legacy && !w.manualHold && w.route == 'user').take(4))
@@ -603,7 +606,9 @@ $learningCandidateContext
 
 ${gameArrangements?.referencePrompt('${user.promptContent}\n${assistant.content}') ?? ''}
 
-${openWishes.isEmpty ? '' : '愿望私有标记：${jsonEncode(openWishes)}。如果本轮与其中某个具体约定、替代、兑现或纠正有关，可返回 wish_notes:[{id,kind}]，kind 用 proposal/agreement/delivery/correction/progress。delivery 只标用户实际交出自己的部分；追问她的部分、她选定对象或给出部分回应记 progress。QQ 转述不作为双方的行为，只标记本轮在 App 里亲自作出的选择或回应。仅同类话题不记。只作书签，不判断已完成。'}
+${openWishes.isEmpty ? '' : '愿望私有标记：${jsonEncode(openWishes)}。如果本轮与其中某个具体约定、替代、兑现或纠正有关，可返回 wish_notes:[{id,kind,change,wish_quote,speaker,quote}]。change 用一句话写清这次发言给该愿望的哪一部分带来了什么新变化，wish_quote 逐字摘该愿望中本轮推进的那部分约定，speaker 填 user 或 assistant，quote 从该人的本轮发言逐字摘录。换题、闲聊、与愿望无关的活动不写。kind 用 proposal/agreement/delivery/correction/progress。delivery 只标用户实际交出自己的部分；追问她的部分、她选定对象或给出部分回应记 progress。QQ 转述不作为双方的行为，只标记本轮在 App 里亲自作出的选择或回应。仅同类话题不记。只作书签，不判断已完成。'}
+
+${video == null ? '' : '本轮可给已分享视频写独立的对话笔记：${jsonEncode({for (final k in ["id","title","direct","previous","notes"]) if (video.containsKey(k)) k:video[k]})}。视频画面已有阅读摘要。仅在用户解释、纠正或明确认可一个关于该视频的具体含义、共同回忆、喜好时返回 video_note:{video_id,kind:confirmation/explanation/correction/shared_memory/preference,text,user_quote,previous_quote?,replaces?}。用短句记谁说了什么，user_quote 逐字摘当轮用户原话。若用户在确认上一句，kind 必须填 confirmation，previous_quote 必须摘上一句中的具体解释，不能只摘赞美。只有上一轮关联时同样需要这两处原话。普通夸奖、换题、只问收到没有、助手自行猜测等返回 null。纠正以前的笔记可引用同视频的旧笔记 id 为 replaces。'}
 
 【刚发生的对话】
 用户（${user.historicalFormLabel}）：${user.promptContent}
@@ -614,6 +619,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
         );
         // Replace any model-supplied value: this authority belongs exclusively
         // to the pre-request local read, including on durable worker replay.
+        result['_local_video_discussion'] = video;
         result['_local_wish_ids'] = openWishes.map((w) => w['id']).toList();
         result['_local_game_arrangements_v1'] = gameArrangements?.toJson() ?? const {};
         result['_local_memory_revision_snapshots_v1'] = localMemorySnapshots;
@@ -648,9 +654,12 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       );
       await _guardPostTurnJob(job);
       if (memoryEnabled) {
+        if (!usedQqReference && worldBookContext.knowledgeSources.isEmpty && result['_local_video_discussion'] is Map) {
+          await VideoRecords(db).saveDiscussion(result['video_note'], result['_local_video_discussion']);
+        }
         if (worldBookContext.knowledgeSources.isEmpty && result['_local_wish_ids'] is List) {
           await WishStore(db).noteTurn(result['wish_notes'], result['_local_memory_time_sources_v1'],
-              (result['_local_wish_ids'] as List).whereType<String>().toList());
+              (result['_local_wish_ids'] as List).whereType<String>().toList(), userText:user.content, assistantText:assistant.content);
         }
         await CedarGameArrangementStore(db).applyExtraction(result['game_arrangements'],
           localContext: result['_local_game_arrangements_v1'],

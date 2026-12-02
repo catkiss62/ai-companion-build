@@ -68,6 +68,8 @@ class CompanionWish {
       RegExp(r'(?:各自|分别|各挑|各选|每人|你我各|一人一部|各看|我自己|我独自|我也要|我会自己|我单独)[^。！？；\n]{0,26}(?:电影|影片|片子|长片|科幻片|纪录片|一部片)|(?:各自|分别)[^。！？；\n]{0,10}(?:看完|观看)[^。！？；\n]{0,8}一部').hasMatch(text);
   bool get needsParticipationAgreement => route == 'user' &&
       needsIndependentViewing('$goal。$criterion');
+  bool get conversationExchange => route == 'user' && completionKind == 'user_text' &&
+      !acceptsSharedPlay;
   bool get acceptsSharedPlay => route == 'user' && (completionKind == 'shared_play' ||
       completionKind == 'user_text' && RegExp(r'共玩|游戏|对弈|下棋|棋局|解谜|密信|盲盒|联机').hasMatch('$goal $criterion'));
 
@@ -305,13 +307,14 @@ class CompanionWish {
 /// A private bookmark. The reviewer must reopen the sources for their
 /// actual words or vision. No duplicate copy of a conversation is stored.
 class WishNote {
-  const WishNote(this.kind, this.ids);
+  const WishNote(this.kind, this.ids, {this.change = ''});
   static const companionReply = 'companion_reply';
   static const kinds = {'proposal','agreement','delivery','correction','progress'};
   final String kind;
   final List<String> ids;
+  final String change;
 
-  Map<String,Object?> toJson() => {'kind':kind, 'ids':ids};
+  Map<String,Object?> toJson() => {'kind':kind, 'ids':ids, if (change.isNotEmpty) 'change':change};
 
   static List<WishNote> decode(Object? raw) {
     if (raw is! List) return [];
@@ -320,7 +323,7 @@ class WishNote {
       final ids = row['ids'];
       if ((!kinds.contains(row['kind']) && row['kind'] != companionReply) || ids is! List) continue;
       final refs = ids.whereType<String>().where((id) => id.isNotEmpty).toSet().take(4).toList();
-      if (refs.isNotEmpty) result.add(WishNote(row['kind'] as String, refs));
+      if (refs.isNotEmpty) result.add(WishNote(row['kind'] as String, refs, change: row['change'] is String && (row['change'] as String).length <= 240 ? row['change'] as String : ''));
     }
     return _bounded(result);
   }

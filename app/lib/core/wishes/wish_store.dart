@@ -8,6 +8,7 @@ import 'companion_wish.dart';
 class WishStore {
   WishStore(this.db);
   final AppDatabase db;
+  static const pendingReviewKey = 'companion_wish_pending_review_v21';
   static const stateKey = 'companion_wishes_v2';
   static const enabledKey = 'simulated_phone_enabled';
   static const activeKey = 'simulated_phone_wishes_json';
@@ -182,7 +183,7 @@ class WishStore {
       source.mayGrow || source.isOrdinary && source.stamp.role == 'assistant' &&
           source.reason == 'qq_reference_assistant';
 
-  Future<void> noteTurn(Object? raw, Object? timeSources, List<String> eligible) async {
+  Future<void> noteTurn(Object? raw, Object? timeSources, List<String> eligible, {required String userText, required String assistantText}) async {
     if (raw is! List || timeSources is! Map || eligible.isEmpty) return;
     final user = QualifiedConversationSource.fromJson(timeSources['user']);
     final assistant = QualifiedConversationSource.fromJson(timeSources['assistant']);
@@ -201,7 +202,15 @@ class WishStore {
         if (index < 0) continue;
         final w = wishes[index];
         if (!w.active || w.manualHold || w.legacy || !user.stamp.observedAt.isAfter(w.createdAt)) continue;
-        final note = WishNote(row['kind'] as String, ['chat:${user.stamp.id}', 'chat:${assistant.stamp.id}']);
+        final change = row['change'], quote = row['quote'], role = row['speaker'];
+        final clause = row['wish_quote'];
+        if (clause is! String || clause.trim().length < 2 ||
+            !(w.criterion.contains(clause.trim()) || w.goal.contains(clause.trim()))) continue;
+        if (change is! String || change.trim().length < 4 || change.length > 240 ||
+            quote is! String || quote.trim().length < 2 || !const {'user','assistant'}.contains(role) ||
+            row['kind'] == 'delivery' && role != 'user' ||
+            !(role == 'user' ? userText : assistantText).contains(quote.trim())) continue;
+        final note = WishNote(row['kind'] as String, ['chat:${user.stamp.id}', 'chat:${assistant.stamp.id}'], change:change.trim());
         final at = assistant.stamp.observedAt;
         if (at.isBefore(user.stamp.observedAt) || at.isAfter(DateTime.now()) ||
             (w.deadline != null && at.isAfter(w.deadline!))) continue;
@@ -211,6 +220,7 @@ class WishStore {
         changed = true;
       }
       if (!changed || await save(wishes, expected:before, fence:fence,
+          extra:{pendingReviewKey:'${assistant.stamp.id}:${assistant.stamp.revision}'},
           sourceGuard:(txn) async => await user.matches(txn) && await assistant.matches(txn))) return;
     }
   }

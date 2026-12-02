@@ -79,13 +79,43 @@ class WishReviewMaterial {
       final group = groups[w['id']];
       final notes = WishNote.decode(w.remove('private_notes'));
       if (group != null) {
-        w['candidate_evidence'] = group.map((e)=>e.toJson()).toList();
+        w['candidate_evidence'] = [for (var i = 0; i < group.length; i++)
+          {...group[i].toJson(), 'ref': 'S${i+1}'}];
         final live = group.map((e) => e.id).toSet();
         final available = notes.where((n) => n.ids.every(live.contains)).toList();
-        if (available.isNotEmpty) w['private_notes'] = available.map((n) => n.toJson()).toList();
+        if (available.isNotEmpty) w['private_notes'] = [for (final n in available) {...n.toJson(),'ref':'N${notes.indexOf(n)+1}'}];
       }
     }
     return view;
+  }
+
+  // Short references belong to the wish that received this candidate list.
+  // Informational references on an unchanged decision can be omitted. Never
+  // substitute or discard missing evidence on a requested state change.
+  static Map<String, dynamic> resolveReferences(Map<String, dynamic> payload,
+      Map<String, List<WishEvidence>> groups, Set<String> sourceIds) {
+    final updates = payload['updates'];
+    if (updates is! List) return payload;
+    final normalized = <Object?>[];
+    for (final row in updates) {
+      if (row is! Map) { normalized.add(row); continue; }
+      final group = groups[row['id']] ?? const <WishEvidence>[];
+      final refs = {for (var i = 0; i < group.length; i++) 'S${i+1}':group[i].id};
+      Object? resolve(Object? value) => refs[value] ?? value;
+      final fixed = Map.of(row);
+      if (row['state'] == 'unchanged') {
+        final ids = row['evidence_ids'];
+        final localIds = refs.values.toSet();
+        final resolved = ids is List ? ids.map(resolve).toList() : [];
+        fixed['evidence_ids'] = resolved.whereType<String>().where(sourceIds.contains).toSet().take(12).toList();
+        if (resolved.length > 12 || resolved.any((id) => !localIds.contains(id))) fixed.remove('current_progress');
+      } else if (row['speech_act'] == 'conversation_settlement') {
+        fixed['evidence_id'] = resolve(row['evidence_id']);
+        fixed['closing_reply_id'] = resolve(row['closing_reply_id']);
+      }
+      normalized.add(fixed);
+    }
+    return {...payload, 'updates': normalized};
   }
 
   /// Updates on paused/expired wishes are optional. Every active item needs
