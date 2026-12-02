@@ -2,7 +2,7 @@
 
 ## 当前接班快照
 
-- **v0.42.291+535 已实现，本地专项通过，待 CI 与红米验证。** 默认恢复 +533 分轨，目录缺失可使用独立 pagelist。公开分轨候选在零字节时全部返回 403，可尝试同一 P 的 HTML5 单文件 MP4。见文末「+535 B 站目录和媒体下载」。
+- **v0.42.291+535 已实现，全套 CI 通过，签名 APK 已生成，待 Redmi 真机验证。** 已恢复 +533 分轨路径，补齐分 P 目录及零字节 403 后的同 CID 单文件 MP4 下载。[签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/46858129202/artifacts/15594759271)。真机复测入口见文末「+535 B 站目录和媒体下载」。
 
 - **v0.42.290+534 已实现，全套 CI 通过。Redmi 本轮在分 P 目录收到 62012，媒体直连尚待验证。** 已用 dsh-video-storyboard 所用的 yt-dlp 取得当前分 P 的媒体地址，包内提取器与稳定签名均已校验。测试网络同一 P1 完整下载 4,919,741 字节，校验与参考文件一致。[签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/46817149245/artifacts/15574769278)。后续见文末「+534 使用参考项目的 B 站媒体取址」。
 
@@ -2788,3 +2788,7 @@ B站对照。相同 BV/CID 和 AVC 视频轨。旧地址交给参考下载器可
 - 实现。恢复 +533 的媒体获取路径；+534 的实验取址保留在 Git 提交 e85db03，包内恢复原有记忆测评 Python 依赖。参考 SZUold8/dsh-video-learning 的 fetcher.py 和 moxingovo/dsh-bilibili 的 src/provider.ts。在详情缺少完整 pages 或 HTTP 5xx 时可使用独立的公开 pagelist；明确单 P 允许由有效顶层 cid 和时长确定 P1。62012 原样标记访问限制。原生下载器逐一处理可信视频候选，仅当零字节且全部 HTTP 403 时允许尝试同 CID 的 HTML5 单文件，要求一段完整媒体并复核实际时长。已写入的 MP4 记录格式，暂停后沿同格式恢复；其他异常继续保留原语义。
 
 - 本地验证。9 项 Dart 数据源测试通过；Kotlin 2.2.21 的下载器 JUnit 6 项通过，包含回环实传、断点和禁止混接。总账身份、历史归档和差异空白校验通过。加入普通阅读入口的格式切换与恢复测试，由 Flutter CI 执行。本次测试网络对公开对照 BV17x411w7KC 的详情和独立目录均返回 HTTP 412，未取得直连媒体实测。+535 的签名构建与红米关 VPN 测试分开登记。
+
+- 交付核验。运行提交 `13edeb651cbfebe27868a4583a15b88712717c67` 的[完整构建 #1780](https://github.com/catkiss62/ai-companion-build/actions/runs/46858129202)、[独立回归 #498](https://github.com/catkiss62/ai-companion-build/actions/runs/46858129070)及[文档验证 #189](https://github.com/catkiss62/ai-companion-build/actions/runs/46858129201)全部成功。Flutter 分析与测试、Android 原生检查、APK 包名版本及原签名校验通过。[签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/46858129202/artifacts/15594759271)已上传，草稿发布上传步骤成功。上个窗口结束时构建尚在运行，本次补记最终结果。
+
+- 下一步（待真机）。在 Redmi K80 Ultra 关闭 VPN，复测之前报错的同一 BV 和同一 P。分别观察目录能否加载、选中的 P 能否完整下载，以及下载后能否继续视频阅读。若失败，按目录 62012、媒体下载 403 或后续阅读阶段记录；此前开 VPN 成功是 +533 的结果。
