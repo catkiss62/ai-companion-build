@@ -28,6 +28,7 @@ class _CountingProactive extends ProactiveEngine {
     return LocalCompanionHeartbeat(snapshot:await db.loadDesire(),userBusy:false,busyScore:.2);
   }
   @override Future<ProactiveDecision> evaluate({bool forceForDebug=false,String? forcedThoughtIdForDebug,
+    String? directVideoId,
     Duration perceptionMinInterval=const Duration(minutes:4)})async{
     decisions++;return const ProactiveDecision(sent:false,reason:'counted_decision');
   }
