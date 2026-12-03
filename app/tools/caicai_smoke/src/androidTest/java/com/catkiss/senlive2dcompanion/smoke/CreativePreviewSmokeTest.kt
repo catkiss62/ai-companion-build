@@ -99,11 +99,17 @@ class CreativePreviewSmokeTest {
         assertEquals(16, result["milestone_clicks"])
     }
 
-    @Test fun singleRootCardAndPureSvgRender() {
+    @Test fun singleRootCardChangesContentAfterClick() {
         val card = """<main><button id="light" onclick="document.querySelector('#state').textContent='亮了'">点亮</button><p id="state">打开</p></main>"""
-        assertEquals(true, check(card)["ok"])
-        val art = """<svg id="art" aria-label="月亮" width="260" height="160"><rect width="260" height="160" fill="purple"/><circle cx="100" cy="50" r="30" fill="yellow"/></svg>"""
-        assertEquals(true, check(art, emptyList())["ok"])
+        val result = check(card)
+        assertEquals(result["errors"].toString(), true, result["ok"])
+    }
+
+    @Test fun pureSvgRendersVisibleArtAndNamedShape() {
+        val art = """<svg id="art" aria-label="月亮" width="260" height="160"><rect width="260" height="160" fill="purple"/><circle id="moon" cx="100" cy="50" r="30" fill="yellow"><title>月亮</title></circle></svg>"""
+        val result = check(art, listOf(mapOf("selector" to "svg#art > circle#moon", "text" to "月亮")))
+        assertEquals(result["errors"].toString(), true, result["ok"])
+        assertNotNull(result["screenshot"])
     }
 
     @Test fun scrollingToAnInertButtonDoesNotRevealAnExistingReward() {
