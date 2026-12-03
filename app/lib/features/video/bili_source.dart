@@ -74,9 +74,10 @@ class BiliTracks {
     this.muxed, {
     this.videoBytes,
     this.audioBytes,
+    this.durationMs,
     this.estimated = true,
   });
-  final int? videoBytes, audioBytes;
+  final int? videoBytes, audioBytes, durationMs;
   final bool estimated;
   final List<String> video, audio;
   final bool muxed;
@@ -260,6 +261,8 @@ class BiliSource {
     });
     if (d['cid'] != null && d['cid'] != part.cid)
       throw StateError('媒体与所选分 P 不符');
+    final ms = d['timelength'];
+    final durationMs = ms is int && ms > 0 ? ms : null;
     final dash = d['dash'];
     if (!html5 && dash is Map) {
       List<Map> available(String key) =>
@@ -282,6 +285,7 @@ class BiliSource {
           urls(video),
           audio.isEmpty ? [] : urls(audio.first),
           false,
+          durationMs: durationMs,
           videoBytes: _estimate(video, part.seconds),
           audioBytes: audio.isEmpty
               ? null
@@ -298,6 +302,7 @@ class BiliSource {
         urls(rows.first),
         [],
         true,
+        durationMs: durationMs,
         videoBytes: (rows.first['size'] as num?)?.toInt(),
         estimated: false,
       );

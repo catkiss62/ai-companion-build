@@ -32,9 +32,15 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                 Row(
                   children: [
                     Expanded(
-                      child: Text(
-                        '分享视频',
-                        style: Theme.of(context).textTheme.titleLarge,
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 12,
+                        runSpacing: 2,
+                        children: [
+                          Text('分享视频', style: Theme.of(context).textTheme.titleLarge),
+                          Text('每段最多 30 分钟', style: Theme.of(context).textTheme.bodySmall),
+                        ],
                       ),
                     ),
                     IconButton(
@@ -64,8 +70,8 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                                   title: const Text('临时复制这段视频？'),
                                   content: Text(
                                     bytes == null
-                                        ? '相册无法直接读取这段视频，复制体积未知。阅读结束后会清理副本。'
-                                        : '相册无法直接读取这段视频，需要临时占用约 ${(bytes / 1048576).toStringAsFixed(1)} MiB。阅读结束后会清理副本。',
+                                        ? '相册无法直接读取这段视频，复制体积未知。临时副本用于阅读和回看。'
+                                        : '相册无法直接读取这段视频，需要临时占用约 ${(bytes / 1048576).toStringAsFixed(1)} MiB。临时副本用于阅读和回看。',
                                   ),
                                   actions: [
                                     TextButton(
@@ -228,6 +234,7 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                         ? null
                         : () => task.read(
                             onShared: () => _closeSharedSheet(context),
+                            onDurationExceeded: (message) => _showDurationLimit(context, message),
                           ),
                     child: Text(result == null ? '分享给她' : '重新阅读'),
                   ),
@@ -236,6 +243,23 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
           ),
         );
       },
+    ),
+  );
+}
+
+Future<void> _showDurationLimit(BuildContext context, String message) async {
+  if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) return;
+  await showDialog<void>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      title: const Text('视频过长'),
+      content: Text(message),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialog).pop(),
+          child: const Text('知道了'),
+        ),
+      ],
     ),
   );
 }

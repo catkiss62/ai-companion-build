@@ -21,7 +21,8 @@ import java.util.concurrent.Executors
 class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger) {
     private val context = activity.applicationContext
     private val network = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    private val root = File(context.noBackupFilesDir, "shared_video_tasks")
+    private val cacheFiles = VideoCacheFiles(context)
+    private val root = cacheFiles.tasks
     @Volatile private var dir: File? = null
     @Volatile private var cellular = false
     @Volatile private var service = false
@@ -44,7 +45,13 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
     private val records = Executors.newSingleThreadExecutor()
     private val manifest = android.util.AtomicFile(File(context.noBackupFilesDir,"shared_video_job.json"))
     private val worker = Executors.newSingleThreadExecutor()
-    private val picker = LocalVideoPicker(activity, worker)
+    private val picker = LocalVideoPicker(activity, worker, cacheFiles.ownership)
+    private val cacheChannel = VideoCacheChannel(context, cacheFiles, main, worker) {
+        readManifest()?.let { org.json.JSONObject(it.toString(Charsets.UTF_8)) }
+    }
+    private fun readManifest() = synchronized(manifest) {
+        try { manifest.readFully() } catch (_: java.io.FileNotFoundException) { null }
+    }
     fun onPickerResult(code: Int, status: Int, data: android.content.Intent?) = picker.onResult(code,status,data)
     @Volatile private var localUri: android.net.Uri? = null
     private val sockets = ConcurrentHashMap<String, HttpURLConnection>()
@@ -68,6 +75,7 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
     fun dispose() {
         channel.setMethodCallHandler(null)
         disposed = true
+        cacheChannel.dispose()
         stop()
         stopService()
         worker.shutdown()
@@ -75,6 +83,7 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
     }
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
+        if (cacheChannel.handle(call, result)) return
         val id = call.argument<String>("session").orEmpty()
         when (call.method) {
             "pickLocal" -> { picker.pick(jobDir(requireNotNull(call.argument<String>("job"))), result); return }
@@ -97,15 +106,16 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                 stop()
                 stopService()
                 val scope = requireNotNull(call.argument<String>("scope"))
+                cacheChannel.activate(scope)
                 records.execute {
                     try {
-                        val raw = try { manifest.readFully() } catch (_: java.io.FileNotFoundException) { null }
+                        val raw = readManifest()
                         if (raw != null) {
                             val job = org.json.JSONObject(raw.toString(Charsets.UTF_8))
                             if (job.optString("scope") != scope) {
                                 val target = jobDir(job.getString("id"))
                                 worker.execute { picker.clear(target) }
-                                manifest.delete()
+                                synchronized(manifest) { manifest.delete() }
                             }
                         }
                         main.post { if (!disposed) result.success(null) }
@@ -119,15 +129,17 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                 records.execute {
                     try {
                         val value = if (call.method == "loadJob") {
-                            val raw = try { manifest.readFully().toString(Charsets.UTF_8) } catch (_: java.io.FileNotFoundException) { "" }
+                            val raw = readManifest()?.toString(Charsets.UTF_8).orEmpty()
                             val keep = if (raw.isBlank()) "" else org.json.JSONObject(raw).optString("id")
                             worker.execute { root.listFiles()?.filter { it.name != keep }?.forEach { picker.clear(it) } }
                             raw
                         } else {
                             val bytes = call.argument<String>("value")!!.toByteArray()
-                            val stream = manifest.startWrite()
-                            try { stream.write(bytes); manifest.finishWrite(stream) }
-                            catch (e: Exception) { manifest.failWrite(stream); throw e }
+                            synchronized(manifest) {
+                                val stream = manifest.startWrite()
+                                try { stream.write(bytes); manifest.finishWrite(stream) }
+                                catch (e: Exception) { manifest.failWrite(stream); throw e }
+                            }
                             null
                         }
                         main.post { if (!disposed) result.success(value) }

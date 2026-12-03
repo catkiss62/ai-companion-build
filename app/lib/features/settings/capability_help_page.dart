@@ -26,23 +26,6 @@ class CapabilityHelpPage extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 10, 16, 32),
         children: [
-          Card(
-            color: Theme.of(context).colorScheme.surfaceContainerHighest,
-            child: const Padding(
-              padding: EdgeInsets.all(14),
-              child: Text(
-                '这里按当前程序实际能力整理，不把计划中的功能写成已经可用。'
-                '这里不是当前设备的可用性检测：还需开启对应功能、配置服务并授予必要权限；执行结果以实际回执为准。',
-              ),
-            ),
-          ),
-          const _HelpSection(
-            icon: Icons.sports_esports_rounded,
-            title: '聊天挂件与切字小游戏',
-            children: [
-              _HelpParagraph('聊天立绘界面右侧的小鲸鱼挂件随聊天框顶部移动，转动手机时可以绕挂点摆动，也可以暂时摆出画面。开场文字来自当前可见的聊天正文。向下拉一小段后松手开始切字，再次下拉退出。游戏中其他按钮暂不可操作，Live2D仍可跟随手指。切中粉色“爱”字可连切3秒，避开飞出的小鲸鱼。切到后台或离开聊天会结束本局；此功能不改聊天记录，不调用模型。'),
-            ],
-          ),
           const _HelpSection(
             icon: Icons.manage_search_rounded,
             title: '让她检查自己的系统',
@@ -58,6 +41,23 @@ class CapabilityHelpPage extends StatelessWidget {
                 '自然语言也可以触发相关能力；前缀只用于明确自查范围，不是授权口令。'
                 '沉浸房间是独立玩法，不执行这条系统检查命令。',
               ),
+            ],
+          ),
+          Card(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            child: const Padding(
+              padding: EdgeInsets.all(14),
+              child: Text(
+                '这里按当前程序实际能力整理，不把计划中的功能写成已经可用。'
+                '这里不是当前设备的可用性检测：还需开启对应功能、配置服务并授予必要权限；执行结果以实际回执为准。',
+              ),
+            ),
+          ),
+          const _HelpSection(
+            icon: Icons.sports_esports_rounded,
+            title: '聊天挂件与切字小游戏',
+            children: [
+              _HelpParagraph('聊天立绘界面右侧的小鲸鱼挂件随聊天框顶部移动，转动手机时可以绕挂点摆动，也可以暂时摆出画面。开场文字来自当前可见的聊天正文。向下拉一小段后松手开始切字，再次下拉退出。游戏中其他按钮暂不可操作，Live2D仍可跟随手指。切中粉色“爱”字可连切3秒，避开飞出的小鲸鱼。切到后台或离开聊天会结束本局；此功能不改聊天记录，不调用模型。'),
             ],
           ),
           _ToolSection(
@@ -105,10 +105,10 @@ class CapabilityHelpPage extends StatelessWidget {
           ),
           const _HelpSection(
             icon: Icons.video_library_outlined,
-            title: '分享 B 站视频',
+            title: '分享视频',
             children: [
-              _HelpParagraph('在普通聊天的加号里分享链接或 BV 号，选择要看的分 P。左上角可查看进度。阅读中随时可点暂停；需要做完当前步骤时，按钮会显示等待状态。'),
-              _HelpParagraph('能力中的「B站视频记录」保存标题、摘要和分段资料，支持删除并随存档恢复。普通聊天可按标题、分 P 或时间点追问。'),
+              _HelpParagraph('在普通聊天点加号，再点「分享视频」。可以贴 B 站链接或 BV 号并选择分 P，也可以从手机相册选视频。每段最多 30 分钟。左上角可查看进度或暂停阅读。'),
+              _HelpParagraph('在「视频记录」查看标题、摘要和分段资料。原片缓存最多保留 2 条，每条从读完起最多保留 24 小时。缓存清理后，文字记录和笔记仍可查看，也可随存档恢复。'),
             ],
           ),
           const _HelpSection(

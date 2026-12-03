@@ -13,13 +13,15 @@ Future<void> openVideoRecord(
 }
 
 class VideoRecordsPage extends StatefulWidget {
-  const VideoRecordsPage({super.key});
+  const VideoRecordsPage({super.key, this.task});
+
+  final SharedVideoTask? task;
   @override
   State<VideoRecordsPage> createState() => _VideoRecordsPageState();
 }
 
 class _VideoRecordsPageState extends State<VideoRecordsPage> {
-  final task = SharedVideoTask.instance;
+  late final task = widget.task ?? SharedVideoTask.instance;
   late Future<List<Map<String, dynamic>>> records;
   Future<List<Map<String, dynamic>>> load() async {
     await task.initialize();
@@ -37,6 +39,44 @@ class _VideoRecordsPageState extends State<VideoRecordsPage> {
     if (mounted) setState(() => records = load());
   }
 
+  Future<void> clearSources() async {
+    await task.initialize();
+    if (!mounted) return;
+    final scope = task.archiveScope;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('清理复看缓存？'),
+        content: const Text('清除已读视频在 App 中的复看缓存。阅读记录、笔记和手机相册原片都会保留。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('清理'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || scope != task.archiveScope) return;
+    try {
+      await task.clearCachedSources(scope);
+      if (mounted && scope == task.archiveScope) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已清理视频复看缓存')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('清理失败，请重试')),
+        );
+      }
+    }
+  }
+
   @override
   void dispose() {
     task.archiveRevision.removeListener(refresh);
@@ -45,33 +85,62 @@ class _VideoRecordsPageState extends State<VideoRecordsPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('视频记录')),
+    appBar: AppBar(title: const Text('视频记录'), actions: [
+      PopupMenuButton<String>(
+        tooltip: '更多操作',
+        onSelected: (_) => clearSources(),
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: 'clearSources', child: Text('清理复看缓存')),
+        ],
+      ),
+    ]),
     body: FutureBuilder(
       future: records,
       builder: (context, snap) {
-        if (snap.hasError) return const Center(child: Text('视频记录读取失败'));
-        if (!snap.hasData)
-          return const Center(child: CircularProgressIndicator());
-        final items = snap.data!;
-        if (items.isEmpty) return const Center(child: Text('还没有看过的视频'));
-        return ListView.separated(
-          itemCount: items.length,
-          separatorBuilder: (_, _) => const Divider(height: 1),
-          itemBuilder: (context, i) {
-            final h = items[i];
-            return ListTile(
-              leading: const Icon(Icons.video_library_outlined),
-              title: Text(
-                h['title'],
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+        final items = snap.data ?? const <Map<String, dynamic>>[];
+        return CustomScrollView(
+          slivers: [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                child: Text(
+                  '原片缓存最多保留 2 条，每条从读完起最多保留 24 小时。缓存清理后，文字记录和笔记仍可查看。',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               ),
-              subtitle: Text(
-                '${VideoRecords.sourceLabel(h)}\n${DateTime.fromMillisecondsSinceEpoch(h['at']).toLocal().toString().substring(0, 16)}',
+            ),
+            if (snap.hasError || !snap.hasData || items.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(
+                  child: snap.hasError
+                      ? const Text('视频记录读取失败')
+                      : !snap.hasData
+                          ? const CircularProgressIndicator()
+                          : const Text('还没有看过的视频'),
+                ),
+              )
+            else
+              SliverList.separated(
+                itemCount: items.length,
+                separatorBuilder: (_, _) => const Divider(height: 1),
+                itemBuilder: (context, i) {
+                  final h = items[i];
+                  return ListTile(
+                    leading: const Icon(Icons.video_library_outlined),
+                    title: Text(
+                      h['title'],
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      '${VideoRecords.sourceLabel(h)}\n${DateTime.fromMillisecondsSinceEpoch(h['at']).toLocal().toString().substring(0, 16)}',
+                    ),
+                    onTap: () => openVideoRecord(context, h),
+                  );
+                },
               ),
-              onTap: () => openVideoRecord(context, h),
-            );
-          },
+          ],
         );
       },
     ),

@@ -33,6 +33,20 @@ internal object SharedVideoFrames {
         return small
     }
 
+    fun reviewFrame(input: LocalVideoInput, atMs: Long): ByteArray? {
+        val retriever = MediaMetadataRetriever()
+        try {
+            input.open(retriever)
+            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: return null
+            if (atMs !in 0 until duration) return null
+            val bitmap = frame(retriever, atMs, 1000, 1000) ?: return null
+            try {
+                val output = ByteArrayOutputStream()
+                return if (bitmap.compress(Bitmap.CompressFormat.JPEG, 82, output)) output.toByteArray() else null
+            } finally { bitmap.recycle() }
+        } finally { retriever.release() }
+    }
+
     private fun pixels(bitmap: Bitmap): IntArray {
         val small = Bitmap.createScaledBitmap(bitmap, 32, 24, true)
         val values = IntArray(32 * 24)

@@ -62,6 +62,25 @@ class WifiVideoClient extends http.BaseClient {
 
 String videoTime(int ms) =>
     '${ms ~/ 60000}:${(ms ~/ 1000 % 60).toString().padLeft(2, '0')}';
+class VideoDurationExceeded extends StateError {
+  static const limitMs = 30 * 60 * 1000;
+  final int durationMs;
+
+  VideoDurationExceeded(this.durationMs)
+      : super('所选视频时长为 ${_display(durationMs)}，每次分享最长支持 30:00。');
+
+  static String _display(int ms) {
+    final remainder = ms % 1000;
+    return remainder == 0
+        ? videoTime(ms)
+        : '${videoTime(ms)}.${remainder.toString().padLeft(3, '0')}';
+  }
+
+  static void check(int? ms) {
+    if (ms != null && ms > limitMs) throw VideoDurationExceeded(ms);
+  }
+}
+
 String videoError(Object e) {
   if (e is PlatformException) return e.message ?? '安卓视频处理失败';
   if (e is FormatException) {
@@ -228,9 +247,12 @@ class VideoReader {
     void Function(int)? progress,
     void Function()? boundary,
     void Function(BiliTracks)? onTracks,
+    Future<void> Function(int)? onDurationVerified,
+    int? selectedDurationMs,
     bool local = false,
     bool requestTitle = false,
   }) async {
+    VideoDurationExceeded.check(selectedDurationMs ?? part.seconds * 1000);
     final clock = Stopwatch()..start();
     List<VideoSubtitle> subs = [];
     BiliTracks? tracks;
@@ -246,6 +268,7 @@ class VideoReader {
           }) ==
           true;
       tracks = await source.tracks(video.bvid, part, html5: html5);
+      VideoDurationExceeded.check(tracks.durationMs);
       onTracks?.call(tracks);
       boundary?.call();
       try {
@@ -274,6 +297,7 @@ class VideoReader {
         } on StateError catch (reason) {
           throw StateError('视频轨返回 403，单文件 MP4 取址失败：${reason.message}');
         }
+        VideoDurationExceeded.check(tracks.durationMs);
         onTracks?.call(tracks);
         boundary?.call();
         status('正在下载 P${part.number} 单文件 MP4');
@@ -285,11 +309,15 @@ class VideoReader {
       'duration',
       {'session': id},
     ))!;
+    VideoDurationExceeded.check(duration);
+    if (duration <= 0) throw StateError('无法确认所选视频的时长，请重新选择');
     if (part.seconds > 0 &&
         (duration - part.seconds * 1000).abs() >
             math.max(3000, part.seconds * 10)) {
       throw StateError(local ? '相册视频时长已变化，请重新选择' : '返回的视频时长和所选分 P 不符，已停止阅读');
     }
+    boundary?.call();
+    await onDurationVerified?.call(duration);
     boundary?.call();
     final warnings = <String>{};
     var canDecodeAudio = local || tracks?.muxed == true;

@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:ai_companion_localfirst/features/video/bili_source.dart';
 import 'package:ai_companion_localfirst/features/video/shared_video_panel.dart';
 import 'package:ai_companion_localfirst/features/video/video_reader.dart';
+import 'package:ai_companion_localfirst/features/video/video_records.dart';
+import 'package:ai_companion_localfirst/features/video/video_records_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -15,6 +17,7 @@ class _SharingTask extends SharedVideoTask {
 
   final bool local;
   VoidCallback? cardCommitted;
+  ValueChanged<String>? rejectDuration;
   final readingFinished = Completer<void>();
 
   @override
@@ -24,10 +27,28 @@ class _SharingTask extends SharedVideoTask {
   Future<void> initialize() async {}
 
   @override
-  Future<void> read({VoidCallback? onShared}) {
+  Future<void> read({VoidCallback? onShared, ValueChanged<String>? onDurationExceeded}) {
+    rejectDuration = onDurationExceeded;
     cardCommitted = onShared;
     return readingFinished.future;
   }
+}
+
+class _TestRecords extends Fake implements VideoRecords {
+  _TestRecords(this.items);
+  final List<Map<String, dynamic>> items;
+
+  @override
+  Future<List<Map<String, dynamic>>> list() async => items;
+}
+
+class _RecordsTask extends SharedVideoTask {
+  _RecordsTask(this.records);
+  @override
+  final VideoRecords records;
+
+  @override
+  Future<void> initialize() async {}
 }
 
 Future<void> openPanel(
@@ -58,6 +79,21 @@ Future<void> openPanel(
 }
 
 void main() {
+  for (final populated in [false, true]) {
+    testWidgets('视频记录在${populated ? '有内容' : '为空'}时都显示原片保留说明', (tester) async {
+      final task = _RecordsTask(_TestRecords([
+        if (populated) {'id': 'v', 'at': 1, 'source': 'local', 'title': '海边'},
+      ]));
+      addTearDown(task.dispose);
+      await tester.pumpWidget(MaterialApp(home: VideoRecordsPage(task: task)));
+      await tester.pumpAndSettle();
+      final note = find.text('原片缓存最多保留 2 条，每条从读完起最多保留 24 小时。缓存清理后，文字记录和笔记仍可查看。');
+      final body = find.text(populated ? '海边' : '还没有看过的视频');
+      expect(note, findsOneWidget);
+      expect(tester.getTopLeft(note).dy, lessThan(tester.getTopLeft(body).dy));
+    });
+  }
+
   for (final (source, action) in [
     ('B 站视频', '分享给她'),
     ('本地视频', '分享给她'),
@@ -88,6 +124,37 @@ void main() {
       task.readingFinished.complete();
     });
   }
+
+  testWidgets('分享标题在窄屏放大后仍显示时长提示；超限保留附言', (tester) async {
+    tester.view.physicalSize = const Size(320, 600);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final task = _SharingTask()..note.text = '看看中间的一幕';
+    final focus = FocusNode();
+    addTearDown(task.dispose);
+    addTearDown(focus.dispose);
+    await openPanel(tester, task, focus);
+    final limit = find.text('每段最多 30 分钟');
+    // Opening a nearly full-height sheet can keep an input field in view.
+    await tester.ensureVisible(limit);
+    expect(limit.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    final share = find.text('分享给她');
+    await tester.ensureVisible(share);
+    await tester.tap(share);
+    await tester.pump();
+    task.rejectDuration!('请分享 30 分钟以内的视频。');
+    await tester.pumpAndSettle();
+    expect(find.text('视频过长'), findsOneWidget);
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    expect(find.text('分享视频'), findsOneWidget);
+    expect(task.note.text, '看看中间的一幕');
+    task.readingFinished.complete();
+  });
 
   testWidgets('未选分 P 或卡片保存失败时保留面板与错误', (tester) async {
     final task = _SharingTask()..part = null;

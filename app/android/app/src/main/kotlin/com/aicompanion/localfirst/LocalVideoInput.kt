@@ -9,6 +9,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.Executor
 
 /** Only the selected document is readable. Originals are never modified. */
@@ -27,7 +28,8 @@ internal class LocalVideoInput(private val context: Context, private val uri: Ur
     }
 }
 
-internal class LocalVideoPicker(private val activity: Activity, private val worker: Executor) {
+internal class LocalVideoPicker(private val activity: Activity, private val worker: Executor,
+    private val ownership: VideoSourceOwnership) {
     private var pending: MethodChannel.Result? = null
     private var draft: File? = null
     private val resolver get() = activity.contentResolver
@@ -68,7 +70,7 @@ internal class LocalVideoPicker(private val activity: Activity, private val work
                 }
                 val duration = runCatching {
                     resolver.openFileDescriptor(uri, "r")!!.use { android.system.Os.lseek(it.fileDescriptor, 0, android.system.OsConstants.SEEK_CUR) }
-                    SharedVideoFrames.duration(LocalVideoInput(activity, uri, dir)).also { retain(uri, dir) }
+                    SharedVideoFrames.duration(LocalVideoInput(activity, uri, dir)).also { ownership.retain(uri.toString(), dir) }
                 }.getOrNull()
                 val data = mapOf("uri" to uri.toString(), "filename" to name.substringAfterLast('/'), "bytes" to size, "duration" to duration)
                 activity.runOnUiThread { result.success(data) }
@@ -91,32 +93,67 @@ internal class LocalVideoPicker(private val activity: Activity, private val work
         finally { temp.delete() }
     }
 
-    fun retain(uri: Uri, dir: File) {
-        if (resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }) {
-            // Several drafts may refer to the same photo-picker grant. Only release our own grants.
-            if (otherOwner(dir, uri.toString())) {
-                dir.mkdirs()
-                File(dir,"local-grant").writeText(uri.toString())
+    fun clear(dir: File) = ownership.clear(dir)
+}
+
+internal class VideoSourceOwnership(
+    private val ownershipRoots: List<File>,
+    val canRead: (String) -> Boolean,
+    private val takeRead: (String) -> Unit,
+    private val releaseRead: (String) -> Unit,
+) {
+    constructor(context: Context, roots: List<File>) : this(roots, { value ->
+        val uri = LocalVideoInput.uri(value)
+        context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+    }, { value ->
+        context.contentResolver.takePersistableUriPermission(LocalVideoInput.uri(value), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }, { value ->
+        context.contentResolver.releasePersistableUriPermission(LocalVideoInput.uri(value), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    })
+
+    fun retain(value: String, dir: File) = synchronized(videoSourceFilesLock) {
+        check(dir.isDirectory || dir.mkdirs()) { "无法记录所选视频" }
+        writeVideoSourceMarker(File(dir, "local-source"), value)
+        if (canRead(value)) {
+            // A borrowed grant must never become ours solely because it entered the cache.
+            if (otherOwner(dir, value)) writeVideoSourceMarker(File(dir, "local-grant"), value)
+        } else {
+            val marker = File(dir, "local-grant")
+            writeVideoSourceMarker(marker, value)
+            try { takeRead(value) }
+            catch (e: SecurityException) {
+                marker.delete()
+                throw IllegalStateException("视频访问授权已失效，请重新选择原视频", e)
             }
-            return
         }
-        dir.mkdirs()
-        val marker = File(dir, "local-grant")
-        marker.writeText(uri.toString())
-        try { resolver.takePersistableUriPermission(uri, flag) }
-        catch (e: SecurityException) { marker.delete(); throw IllegalStateException("视频访问授权已失效，请重新选择原视频",e) }
     }
 
-    private fun otherOwner(dir: File, value: String) = dir.parentFile?.listFiles()?.any { other ->
-        other != dir && runCatching { File(other,"local-grant").readText() == value }.getOrDefault(false)
-    } == true
-
-    fun clear(dir: File): Boolean {
-        val marker = File(dir, "local-grant")
-        if (marker.exists()) runCatching {
-            val value = marker.readText()
-            if (!otherOwner(dir,value)) resolver.releasePersistableUriPermission(LocalVideoInput.uri(value), flag)
+    private fun otherOwner(dir: File, value: String) = ownershipRoots.any { root ->
+        root.listFiles().orEmpty().any { other ->
+            val marker = File(other, "local-grant")
+            other != dir && marker.isFile && marker.readText() == value
         }
-        return !dir.exists() || dir.deleteRecursively()
     }
+
+    fun clear(dir: File): Boolean = synchronized(videoSourceFilesLock) {
+        try {
+            val marker = File(dir, "local-grant")
+            if (marker.isFile) {
+                val value = marker.readText()
+                if (!otherOwner(dir, value)) {
+                    try { releaseRead(value) }
+                    catch (_: SecurityException) { /* The provider already revoked it. */ }
+                }
+            }
+            !dir.exists() || dir.deleteRecursively()
+        } catch (_: Exception) { false }
+    }
+}
+
+
+/** Never publish a half-written permission marker that could release another owner's grant. */
+internal fun writeVideoSourceMarker(file: File, value: String) {
+    val temp = File(file.parentFile, file.name + ".tmp")
+    temp.outputStream().use { out -> out.write(value.toByteArray(Charsets.UTF_8)); out.fd.sync() }
+    if (!temp.renameTo(file)) throw IOException("未能保存视频授权归属")
 }

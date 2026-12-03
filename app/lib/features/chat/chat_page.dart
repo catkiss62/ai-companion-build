@@ -13,6 +13,7 @@ import '../illustration/illustration_result_view.dart';
 import '../creative/creative_pages.dart';
 import '../creative/balance_with_spend.dart';
 import 'chat_tail_follower.dart';
+import 'chat_composer_tools.dart';
 import 'chat_attachment_gallery.dart';
 import 'chat_attachment_thumbnail.dart';
 import 'chat_image_send_dialog.dart';
@@ -116,6 +117,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   late final StickerPackStorage _stickerStorage =
       StickerPackStorage(db: AppDatabase.instance);
   final LayerLink _composerToolsLink = LayerLink();
+  final GlobalKey _composerToolsAnchor = GlobalKey();
   final _workFocus = FocusNode();
   final _workInput = TextEditingController();
   late final _work = WorkConversation(controller.db, controller.secureConfig,
@@ -930,72 +932,46 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     }
     final overlay = Overlay.of(context, rootOverlay: true);
     _composerToolsOverlay = OverlayEntry(
-      builder: (overlayContext) => Stack(
-        children: [
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onTap: _closeComposerTools,
-            ),
-          ),
-          CompositedTransformFollower(
-            link: _composerToolsLink,
-            targetAnchor: Alignment.topLeft,
-            followerAnchor: Alignment.bottomLeft,
-            offset: const Offset(0, -8),
-            showWhenUnlinked: false,
-            child: Material(
-              elevation: 8,
-              color: Theme.of(overlayContext)
-                  .colorScheme
-                  .surfaceContainerHighest
-                  .withValues(alpha: 0.98),
-              shape: const StadiumBorder(),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 5),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: '分享视频',
-                      onPressed: () {
-                        _closeComposerTools();
-                        unawaited(showSharedVideo(context, _sharedVideoTask));
-                      },
-                      icon: const Icon(Icons.video_library_outlined),
-                    ),
-                    IconButton(
-                      tooltip: '发送图片',
-                      onPressed: () {
-                        _closeComposerTools();
-                        unawaited(_chooseImageSource());
-                      },
-                      icon: const Icon(Icons.add_photo_alternate_outlined),
-                    ),
-                    IconButton(
-                      tooltip: '表情包',
-                      onPressed: () {
-                        _closeComposerTools();
-                        unawaited(_openStickerPicker());
-                      },
-                      icon: const Icon(Icons.emoji_emotions_outlined),
-                    ),
-                    IconButton(
-                      tooltip: controller.deepThinking ? '关闭深度思考' : '开启深度思考',
-                      onPressed: () {
-                        _closeComposerTools();
-                        unawaited(controller.setDeepThinking(!controller.deepThinking));
-                      },
-                      icon: ThinkingIcon(
-                        color: controller.deepThinking ? thinkingColor : null),
-                    ),
-                  ],
-                ),
+      builder: (overlayContext) {
+        final insets = MediaQuery.of(overlayContext);
+        final anchor = _composerToolsAnchor.currentContext?.findRenderObject() as RenderBox?;
+        final anchorY = anchor?.localToGlobal(Offset.zero).dy ?? insets.size.height - insets.viewInsets.bottom;
+        final availableHeight = (anchorY - insets.padding.top - 8).clamp(0.0, insets.size.height).toDouble();
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: _closeComposerTools,
               ),
             ),
-          ),
-        ],
-      ),
+            CompositedTransformFollower(
+              link: _composerToolsLink,
+              targetAnchor: Alignment.topLeft,
+              followerAnchor: Alignment.bottomLeft,
+              offset: const Offset(0, -8),
+              showWhenUnlinked: false,
+              child: ChatComposerTools(
+                availableHeight: availableHeight,
+                deepThinking: controller.deepThinking,
+                onSelected: (action) {
+                  _closeComposerTools();
+                  switch (action) {
+                    case ComposerAction.sticker:
+                      unawaited(_openStickerPicker());
+                    case ComposerAction.image:
+                      unawaited(_chooseImageSource());
+                    case ComposerAction.video:
+                      unawaited(showSharedVideo(context, _sharedVideoTask));
+                    case ComposerAction.thinking:
+                      unawaited(controller.setDeepThinking(!controller.deepThinking));
+                  }
+                },
+              ),
+            ),
+          ],
+        );
+      },
     );
     overlay.insert(_composerToolsOverlay!);
     _wordSlice.hide();
@@ -2795,6 +2771,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             CompositedTransformTarget(
+              key: _composerToolsAnchor,
               link: _composerToolsLink,
               child: IconButton.filledTonal(
                 onPressed: controller.generationActive ||

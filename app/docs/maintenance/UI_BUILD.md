@@ -24,6 +24,7 @@ UI 小修覆盖窄屏、输入法、长文案及返回栈。新增能力在同�
 
 ## 回归入口
 
+- 分享视频涉及 B 站当前分 P 与相册单文件两个入口。检查标题小字、30 分钟临界值、长片拒绝后附言与面板、已读文字与原片保留提示，参见 [分享卡测试](../../test/shared_video_panel_commit_test.dart) 和 [阅读任务测试](../../test/shared_video_task_test.dart)。
 - [capability_help_page_test.dart](../../test/capability_help_page_test.dart)
 - [agent_self_reader_v0416_test.dart](../../test/agent_self_reader_v0416_test.dart)
 - [unhandled_error_recorder_test.dart](../../test/unhandled_error_recorder_test.dart)

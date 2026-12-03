@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ai_companion_localfirst/features/video/shared_video_task.dart';
 import 'package:ai_companion_localfirst/features/video/bili_source.dart';
 import 'package:ai_companion_localfirst/features/video/video_reader.dart';
+import 'package:ai_companion_localfirst/features/video/video_records.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -350,6 +351,115 @@ void main() {
       expect(task.result?.reply, '结尾');
     },
   );
+  test('a video source is retained after archiving and clearing it keeps the reading', () async {
+    saved.addAll({
+      'phase': 'completed', 'reply': '结尾', 'segments': ['仍能查到这一段'], 'metrics': '摘要',
+      'completedAt': DateTime.now().millisecondsSinceEpoch,
+    });
+    final task = SharedVideoTask(database: db);
+    addTearDown(task.dispose);
+    var cached = false;
+    final retaining = Completer<void>(), retained = Completer<void>();
+    host.setMockMethodCallHandler(WifiVideoClient.channel, (call) async {
+      calls.add(call.method);
+      final args = call.arguments as Map?;
+      switch (call.method) {
+        case 'loadJob':
+          return jsonEncode(saved);
+        case 'cacheCompletedVideo':
+          final times = await task.records.readTimes('', ['a']);
+          expect(args?['completedAt'], times['a']);
+          expect(times['a'], isNotNull);
+          retaining.complete();
+          await retained.future;
+          cached = true;
+          return true;
+        case 'clearVideoCache':
+          cached = false;
+          break;
+        case 'deleteCachedVideo':
+          expect(await task.records.readTimes('', ['a']), isEmpty);
+          expect(args?['job'], 'a');
+          break;
+      }
+      return null;
+    });
+    final initializing = task.initialize();
+    await retaining.future;
+    expect(task.locked, isTrue);
+    await task.read();
+    expect(calls, isNot(contains('saveJob')));
+    retained.complete();
+    await initializing;
+    expect(cached, isTrue);
+    expect(calls, containsAllInOrder(['cacheCompletedVideo', 'clearJob']));
+    await task.clearCachedSources('');
+    expect(cached, isFalse);
+    expect(await task.records.segments('a'), contains('仍能查到这一段'));
+    await task.deleteRecord('a', '');
+    expect(calls, contains('deleteCachedVideo'));
+    // A late completed manifest cannot recreate the deleted archive or its cache.
+    final reopened = SharedVideoTask(database: db);
+    addTearDown(reopened.dispose);
+    await reopened.initialize();
+    expect(calls.where((method) => method == 'cacheCompletedVideo'), hasLength(1));
+  });
+
+  for (final legacy in [false, true]) {
+    test('late recovery archives text without restarting the source TTL (legacy=$legacy)', () async {
+      final expired = DateTime.now().subtract(const Duration(hours: 26)).millisecondsSinceEpoch;
+      saved.addAll({
+        'phase': 'completed',
+        'reply': '结尾',
+        'segments': ['保存这段资料'],
+        'metrics': '摘要',
+        'at': expired - const Duration(minutes: 20).inMilliseconds,
+        if (!legacy) 'completedAt': expired,
+      });
+      final task = SharedVideoTask(database: db);
+      addTearDown(task.dispose);
+      await task.initialize();
+      expect((await task.records.readTimes('', ['a']))['a'], legacy ? saved['at'] : expired);
+      expect(await task.records.segments('a'), contains('保存这段资料'));
+      expect(calls, isNot(contains('cacheCompletedVideo')));
+      expect(calls, contains('clearJob'));
+    });
+  }
+
+  test('startup checks cached IDs by completion time and restore fences old clear actions', () async {
+    final task = SharedVideoTask(database: db);
+    addTearDown(task.dispose);
+    for (final job in ['recent', 'expired']) {
+      await task.records.complete('', {...saved, 'id': job}, [], []);
+    }
+    const key = '${VideoRecords.headers}expired';
+    final expired = jsonDecode((await db.getSetting(key))!) as Map<String, dynamic>;
+    expired['read_at'] = DateTime.now().subtract(const Duration(hours: 25)).millisecondsSinceEpoch;
+    await db.setSetting(key, jsonEncode(expired));
+    final cached = {'recent', 'expired'};
+    host.setMockMethodCallHandler(WifiVideoClient.channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'pruneVideoCache') {
+        final inspected = cached.toList();
+        cached.add('justCompleted');
+        return inspected;
+      }
+      if (call.method == 'deleteCachedVideo') {
+        cached.remove(call.arguments['job']);
+      }
+      return null;
+    });
+    await task.initialize();
+    expect(cached, {'recent', 'justCompleted'});
+    expect(calls, containsAllInOrder(['pruneVideoCache', 'deleteCachedVideo', 'loadJob']));
+    final snapshot = await db.exportAll();
+    await db.importAll(snapshot);
+    await task.clearCachedSources('');
+    expect(calls, contains('discardBeforeScope'));
+    expect(calls, isNot(contains('clearVideoCache')));
+    expect(await task.records.readTimes('', ['recent']), isEmpty);
+    expect((await task.records.readTimes(task.archiveScope, ['recent'])).keys, contains('recent'));
+  });
   testWidgets(
     'progress opens the same panel, completion hides it, bottom action clears system UI',
     (tester) async {

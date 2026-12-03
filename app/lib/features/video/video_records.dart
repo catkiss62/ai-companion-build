@@ -216,6 +216,21 @@ class VideoRecords {
   static Future<bool> stillSaved(DatabaseExecutor sql, String id) async =>
       _map(await _setting(sql, '$headers$id')) != null;
 
+  /// The native cache holds at most two source files, so only inspect the
+  /// corresponding archive headers. A restored backup has a new local scope.
+  Future<Map<String, int>> readTimes(String scope, Iterable<String> jobs) async {
+    return (await db.database).transaction((txn) async {
+      final times = <String, int>{};
+      if (await _scope(txn) != scope) return times;
+      for (final job in jobs) {
+        final header = _map(await _setting(txn, '$headers$job'));
+        final at = header?['read_at'];
+        if (header?['id'] == job && at is int) times[job] = at;
+      }
+      return times;
+    });
+  }
+
   static bool discussed(String rawReply, String evidence, {String? visibleReply}) =>
       VideoReplyEvidence.delivered(rawReply, evidence, visibleReply:visibleReply);
 
@@ -292,8 +307,9 @@ class VideoRecords {
     String scope,
     Map<String, dynamic> info,
     List<String> notes,
-    List<String> evidence,
-  ) async {
+    List<String> evidence, {
+    int? completedAt,
+  }) async {
     return (await db.database).transaction((txn) async {
       if (await _scope(txn) != scope) return false;
       final id = info['id'] as String;
@@ -313,7 +329,7 @@ class VideoRecords {
         }
       }
       await _put(txn, '$headers$id', {...info, 'count': notes.length,
-        'read_at':DateTime.now().millisecondsSinceEpoch, ...discussion,
+        'read_at':completedAt ?? DateTime.now().millisecondsSinceEpoch, ...discussion,
       });
       if (info['followup'] == true) {
         await txn.insert('settings', {

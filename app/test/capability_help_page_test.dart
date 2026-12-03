@@ -16,10 +16,13 @@ void main() {
         ),
         home: const CapabilityHelpPage(),
       ));
+      final selfCheck = find.text('让她检查自己的系统');
+      final overview = find.textContaining('这里按当前程序实际能力整理');
+      expect(tester.getTopLeft(selfCheck).dy, lessThan(tester.getTopLeft(overview).dy));
       // Exercise real expandable sections, including registry-generated lists.
       for (final title in [
         '普通聊天可调用', '她可自主使用', '模型通道与深度思考',
-        '小作品、委托与自主创作', 'QQ 私聊与群聊', '记忆、原文与房间',
+        '小作品、委托与自主创作', '分享视频', 'QQ 私聊与群聊', '记忆、原文与房间',
         '停止、刷新与卡住时怎么办', '网页、图片与查手机', 'Cedar Toy 游戏厅',
         '本地语音与呈现', '备份、恢复与设备接管', '权限与隐私边界',
         '尚未开放', '排查问题时提供什么',
@@ -27,14 +30,22 @@ void main() {
         final heading = find.text(title);
         await tester.scrollUntilVisible(heading, 200,
             scrollable: find.byType(Scrollable).first, maxScrolls: 100);
-        await tester.tap(heading);
-        await tester.pumpAndSettle();
+        Future<void> tapHeading() async {
+          await Scrollable.ensureVisible(tester.element(heading), alignment: 0.3);
+          await tester.pumpAndSettle();
+          expect(heading.hitTestable(), findsOneWidget, reason: title);
+          await tester.tap(heading);
+          await tester.pumpAndSettle();
+        }
+        final expansion = ExpansibleController.of(tester.element(heading));
+        expect(expansion.isExpanded, isFalse, reason: title);
+        await tapHeading();
+        expect(expansion.isExpanded, isTrue, reason: title);
         expect(tester.takeException(), isNull, reason: title);
         // Collapse before moving on so offscreen retained paragraphs do not
         // conceal a missing section or cause excessive test scrolling.
-        await tester.ensureVisible(heading);
-        await tester.tap(heading);
-        await tester.pumpAndSettle();
+        await tapHeading();
+        expect(expansion.isExpanded, isFalse, reason: title);
       }
     });
   }
