@@ -2,6 +2,7 @@ package com.aicompanion.localfirst.singing
 
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.TensorInfo
 import ai.onnxruntime.OrtSession
 import java.io.Closeable
 import java.io.File
@@ -33,37 +34,63 @@ private class SingingGraphs(modelDir: File) : Closeable {
         IllegalArgumentException("模型缺少输出 $name")
     } as OnnxTensor
 
-    fun convert(samples: FloatArray, check: () -> Unit): FloatArray {
-        OnnxTensor.createTensor(env, FloatBuffer.wrap(samples), longArrayOf(1L, samples.size.toLong())).use { wave ->
-            infer("content", "wave" to wave).use { content ->
-                check()
-                infer("pitch", "wave" to wave).use { pitch ->
-                    val f0 = pitch.tensor("f0")
-                    check()
-                    infer("condition", "wave" to wave, "units" to content.tensor("units"), "f0" to f0).use { condition ->
-                        val cond = condition.tensor("cond")
-                        var state = condition.tensor("state")
-                        var previous: OrtSession.Result? = null
-                        try {
-                            for (i in 0 until 20) {
-                                check()
-                                val time = floatArrayOf(.7f + i * .015f)
-                                val next = OnnxTensor.createTensor(env, FloatBuffer.wrap(time), longArrayOf(1)).use { t ->
-                                    infer("flow", "state" to state, "time" to t, "cond" to cond)
-                                }
-                                previous?.close()
-                                previous = next
-                                state = next.tensor("next")
-                            }
-                            check()
-                            infer("vocoder", "state" to state, "f0" to f0, "wave" to wave).use { result ->
-                                val data = result.tensor("audio").floatBuffer
-                                require(data.remaining() == samples.size) { "歌声输出长度与模型包规格不一致" }
-                                return FloatArray(samples.size).also { data.get(it) }
-                            }
-                        } finally { previous?.close() }
-                    }
+    fun phraseContext(guide: SongPcm): SingingContentWindows? {
+        val input = graphs.getValue("content").inputInfo.getValue("wave").info as TensorInfo
+        val shape = input.shape
+        require(shape.size == 2 && shape[0] == 1L) { "歌声内容模型的输入规格不符" }
+        if (shape[1] == SingingContentWindows.SHORT.toLong()) return null
+        require(shape[1] == SingingContentWindows.LONG.toLong()) { "歌声内容模型的采样窗口不受支持" }
+        return SingingContentWindows(guide.frames, { start, wave, offset, count ->
+            guide.read(start, wave, null, offset, count)
+        }) { samples ->
+            waveTensor(samples).use { wave ->
+                infer("content", "wave" to wave).use { result -> result.tensor("units").floatBuffer }
+            }
+        }
+    }
+
+    private fun waveTensor(samples: FloatArray) =
+        OnnxTensor.createTensor(env, FloatBuffer.wrap(samples), longArrayOf(1L, samples.size.toLong()))
+
+    fun convert(samples: FloatArray, phrase: FloatBuffer?, check: () -> Unit): FloatArray =
+        waveTensor(samples).use { wave ->
+            if (phrase == null) {
+                infer("content", "wave" to wave).use { content ->
+                    synthesize(wave, content.tensor("units"), check)
                 }
+            } else {
+                val shape = longArrayOf(1, SingingContentWindows.SHORT_FRAMES.toLong(), SingingContentWindows.WIDTH.toLong())
+                OnnxTensor.createTensor(env, phrase, shape).use { units -> synthesize(wave, units, check) }
+            }
+        }
+
+    private fun synthesize(wave: OnnxTensor, units: OnnxTensor, check: () -> Unit): FloatArray {
+        check()
+        infer("pitch", "wave" to wave).use { pitch ->
+            val f0 = pitch.tensor("f0")
+            check()
+            infer("condition", "wave" to wave, "units" to units, "f0" to f0).use { condition ->
+                val cond = condition.tensor("cond")
+                var state = condition.tensor("state")
+                var previous: OrtSession.Result? = null
+                try {
+                    for (i in 0 until 20) {
+                        check()
+                        val time = floatArrayOf(.7f + i * .015f)
+                        val next = OnnxTensor.createTensor(env, FloatBuffer.wrap(time), longArrayOf(1)).use { t ->
+                            infer("flow", "state" to state, "time" to t, "cond" to cond)
+                        }
+                        previous?.close()
+                        previous = next
+                        state = next.tensor("next")
+                    }
+                    check()
+                    infer("vocoder", "state" to state, "f0" to f0, "wave" to wave).use { result ->
+                        val data = result.tensor("audio").floatBuffer
+                        require(data.remaining() == SingingContentWindows.SHORT) { "歌声输出长度与模型包规格不一致" }
+                        return FloatArray(SingingContentWindows.SHORT).also { data.get(it) }
+                    }
+                } finally { previous?.close() }
             }
         }
     }
@@ -72,10 +99,10 @@ private class SingingGraphs(modelDir: File) : Closeable {
 }
 
 internal object SingingPipeline {
-    private const val chunkSize = 131072
-    private const val context = 12288
-    private const val overlap = 8192
-    private const val core = chunkSize - 2 * context
+    private const val chunkSize = SingingContentWindows.SHORT
+    private const val context = SingingContentWindows.CONTEXT
+    private const val overlap = SingingContentWindows.OVERLAP
+    private const val core = SingingContentWindows.CORE
 
     fun render(
         modelDir: File, source: SongPcm, stems: SongPcm?, preSeparated: Boolean, aCappella: Boolean,
@@ -140,6 +167,7 @@ internal object SingingPipeline {
         val tail = FloatArray(overlap)
         progress(0f)
         SingingGraphs(modelDir).use { graphs ->
+            val phrases = graphs.phraseContext(guide)
             var start = 0
             while (start < length) {
                 val n = minOf(core, length - start)
@@ -148,7 +176,8 @@ internal object SingingPipeline {
                 val pad = maxOf(0, context - start)
                 guide.read(a, waveform, null, pad, minOf(chunkSize - pad, length - a))
                 val estimate = if (waveform.any { abs(it) > .0005f }) {
-                    graphs.convert(waveform) { progress(start.toFloat() / length) }
+                    val check = { progress(start.toFloat() / length) }
+                    graphs.convert(waveform, phrases?.units(start, check), check)
                 } else waveform
                 val last = start + n == length
                 val write = if (last) n else n - overlap

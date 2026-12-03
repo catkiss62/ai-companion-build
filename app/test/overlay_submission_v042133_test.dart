@@ -8,6 +8,7 @@ import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/platform/background_chat_command_server.dart';
 import 'package:ai_companion_localfirst/features/chat/chat_controller.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_request.dart';
 import 'package:ai_companion_localfirst/widgets/immersive_lobby_controls.dart';
 
 class _Chat extends ChatController {
@@ -19,7 +20,7 @@ class _DurableAccept extends _Chat {
   _DurableAccept(super.db);
   final generation = Completer<void>();
   @override Future<bool> sendText(String raw, {String? requestedMessageId,
-      dynamic userStickerPack, dynamic userSticker, dynamic workContext,
+      dynamic userStickerPack, dynamic userSticker, dynamic workContext, SingingRequest? singingRequest,
       void Function()? onAccepted, bool Function()? submissionCancelled}) async {
     await db.createGenerationTurn(user: ChatMessage(id: requestedMessageId!, role: 'user',
       content: raw, createdAt: DateTime.now()), assistantMessageId: 'accepted-assistant',

@@ -16,6 +16,9 @@ from torch import nn
 from torch.nn import functional as fn
 from torchaudio.transforms import Resample
 
+# Keep the spectral synthesizer at ~3 s, but give linguistic features
+# enough of the surrounding line to retain initial consonants and syllables.
+CONTENT_SAMPLES = 647168
 N = 131072
 HOP = 512
 FRAMES = N // HOP + 1
@@ -72,7 +75,9 @@ class Content(nn.Module):
         ).eval()
         self.resample = Resample(RATE, 16000, lowpass_filter_width=128)
         ratio = (HOP / RATE) / (320 / 16000)
-        self.register_buffer("indices", (torch.arange(FRAMES) * ratio).round().long())
+        self.register_buffer(
+            "indices", (torch.arange(CONTENT_SAMPLES // HOP + 1) * ratio).round().long()
+        )
 
     def forward(self, wave):
         signal = fn.pad(self.resample(wave), (160, 160))
@@ -274,7 +279,7 @@ def main():
     base = args.assets / "pretrain"
     torch.set_num_threads(2)
     torch.manual_seed(0)
-    wave = torch.randn(1, N) * 0.05
+    wave = torch.randn(1, CONTENT_SAMPLES if args.stage == "content" else N) * 0.05
     inputs, names = (wave,), ["wave"]
     if args.stage == "content":
         model, outputs = Content(base / "contentvec_hf"), ["units"]

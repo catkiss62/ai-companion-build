@@ -29,7 +29,7 @@ https://github.com/wu-hupy/dafeiyu-svc
 https://modelscope.cn/models/wuhupy/dafeiyu-svc-v6
 https://github.com/yxlllc/DDSP-SVC
 https://creativecommons.org/licenses/by-nc/4.0/
-Modifications: ONNX export for 44.1 kHz fixed windows, deterministic DDSP excitation, compact weight storage and volume gating. Artist and license details are in LICENSE-WEIGHTS.md.
+Modifications: ONNX export for 44.1 kHz inference with a 647168-sample content window and 131072-sample synthesis window, deterministic DDSP excitation, compact weight storage and volume gating. Artist and license details are in LICENSE-WEIGHTS.md.
 
 ContentVec (contentvec-500 HF adaptation) — https://huggingface.co/TechInterMezzo/contentvec-500
 Original ContentVec authors — https://github.com/auspicious3000/contentvec
@@ -78,6 +78,10 @@ def build(args):
         raise ValueError("Wrong separator checkpoint for the v1 runner.")
     with TemporaryDirectory(dir=args.graphs.parent) as scratch:
         temp = Path(scratch)
+        content = onnx.load(args.graphs / "content.onnx", load_external_data=False)
+        if content.graph.input[0].type.tensor_type.shape.dim[-1].dim_value != 647168:
+            raise ValueError("Use the phrase-context ContentVec graph for revision 2.")
+        del content
         for stage in STAGES:
             filename = stage + ".onnx"
             compact(args.graphs / filename, temp / filename)
@@ -107,6 +111,8 @@ def build(args):
         manifest = {
             "format": "little-whale-singing",
             "version": 1,
+            "revision": 2,
+            "contentWindowSamples": 647168,
             "name": "大肥鱼 v6",
             "files": [
                 {"path": name, "bytes": path.stat().st_size, "sha256": digest(path)}
