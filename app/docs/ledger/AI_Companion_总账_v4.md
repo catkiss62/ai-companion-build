@@ -2866,3 +2866,7 @@ B站对照。相同 BV/CID 和 AVC 视频轨。旧地址交给参考下载器可
 - 首次 CI 的 Android 15 作品原生试玩通过（46962083318）。独立全库静态分析（46962083218）发现两处旧测试替身没有同步视频分享时机的可选参数。已同步游戏报告和被动判断时钟的测试接口，重新验证并构建。
 - 最终交付（北京时间 12 月 3 日）。修正后源码 `1a0b0a7b9245382cef8afbe0218b273ae5ad2bf4`，分支 `agent/v042107-review-recovery`，本地全库静态分析和 52 项相关回归通过。主构建 [46963781143](https://github.com/catkiss62/ai-companion-build/actions/runs/46963781143) 完成，全量 Flutter、打包前作品存档恢复、原生生命周期及导入、语音导出、发布包版本和签名身份均通过。[独立系统回归](https://github.com/catkiss62/ai-companion-build/actions/runs/46963781274)与[文档校验](https://github.com/catkiss62/ai-companion-build/actions/runs/46963781161)通过。[Android 15 作品试玩](https://github.com/catkiss62/ai-companion-build/actions/runs/46962083318)验证连续 16 次替换按钮、定时结尾及遮挡反例，最终提交仅更新测试替身和文档，沿用同一套原生实现。
 - [下载签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/46963781143/artifacts/15653539571)，产物 15653539571，806276999 字节，ZIP SHA-256 `8c1aa8e7eff2f3ab5e0e1a79672dee6d2abbbeed66e344018fdf44d69d598eae`。已有旧愿望可直接覆盖安装，等启动或回前台后空闲复核；视频可按用户原定时间回档后重试。下一步从本节记录 Redmi 的真实结案、首轮回应、键盘、跨轮笔记和一段日常使用后的创作情况。
+
+### +538 交付后逻辑复查
+
+- 仅核查已交付的 +538，源码 `1a0b0a7b9245382cef8afbe0218b273ae5ad2bf4`。范围为愿望复核和笔记、梦境、视频回执与笔记、作品灵感与试玩、普通及主动绘图。重点检查真实入口、旧状态和任务交错。保持发布包作为基线。
