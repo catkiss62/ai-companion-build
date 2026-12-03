@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/desire/daily_wake_store.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_play_session_policy.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_timed_play_task.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_toy_activity.dart';
@@ -128,6 +129,12 @@ void main() {
 
   Future<DateTime> makeDue(CedarGameSession s) async {
     final now = DateTime.now();
+    // The guide tests model an accepted task. Keep the real dispatch clock and
+    // avoid randomly scheduling its turn at the instant of waking up.
+    await db.setSetting(DailyWakeStore.keyFor(now), jsonEncode({
+      'minute': now.hour < 9 ? 9 * 60 : 8 * 60,
+      'sampledAt': now.millisecondsSinceEpoch,
+    }));
     await store.save(
       s.copyWith(nextActionAt: now.subtract(const Duration(seconds: 1))),
     );

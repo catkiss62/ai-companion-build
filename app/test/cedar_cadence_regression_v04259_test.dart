@@ -36,6 +36,13 @@ void main() {
         ]), mode: CedarParticipationMode.solo, nextActor: 'companion',
         shareLevel: 'quiet', invitationApproved: false);
       final now = DateTime.now();
+      // The execution path rechecks the real clock immediately before MCP
+      // dispatch. Keep a real instant and choose a valid daily wake time that
+      // places this cadence fixture outside the high-fatigue wake transition.
+      final wakeMinute = now.hour < 9 ? 9 * 60 : 8 * 60;
+      await db.setSetting(DailyWakeStore.keyFor(now), jsonEncode({
+        'minute': wakeMinute, 'sampledAt': now.millisecondsSinceEpoch,
+      }));
       await store.save(session.copyWith(nextActionAt: now.subtract(const Duration(seconds: 1))));
       if (taskId.isNotEmpty) {
         await db.setSetting(CedarTimedPlayTaskStore.activeKey, jsonEncode({
