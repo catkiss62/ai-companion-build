@@ -2,7 +2,7 @@
 
 ## 当前接班快照
 
-- **v0.42.298+542 / schema67 分享视频已实现、本地专项已过，签名 CI 与 Redmi 待验**。基线 v0.42.297+541 / schema67，分支 agent/v042107-review-recovery，源码 d0694de9。范围、失败证据、验收及后续进度见文末「+542 分享视频的分镜、复看、下载与回执」。
+- **v0.42.298+542 / schema67 分享视频已交付，签名、完整 CI 与独立系统回归通过，Redmi 待验。** 分支 agent/v042107-review-recovery，发布源码 54efd513。分镜、按秒复看、字幕与笔记、VPN 切换及首回修正见文末「+542 分享视频的分镜、复看、下载与回执」。[测试 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47155914197/artifacts/15753807925)。下一步用同片分别做首读盲测和只给秒数的局部核对，再验切换 VPN、继续原卡与回复提示。
 
 - **v0.42.297+541 / schema67**。B 站所选分 P 和相册单条均限制在 30 分钟以内，含 30:00。视频原片缓存按读完时间最多保留 24 小时、2 条。视频记录与分享面板已加说明，帮助页和聊天加号菜单已重排。本批实现、测试与发布进度见文末「+540 后分享时长、原片保留和界面顺序」。分镜和聊天按秒复看仍从下列方案继续。
 
@@ -3002,3 +3002,7 @@ B站对照。相同 BV/CID 和 AVC 视频轨。旧地址交给参考下载器可
 首次远端整合：源码 c1b5c60b 的系统逻辑 47152211748 与签名流程 47152211751 均在主动消息来源回归的 fast=false/true 两例停下。两例的首回生成时仍在阅读，提示只有“正在阅读”，既有断言要求明确“尚未看完”。修正 running 状态同时带上两层含义；已归档但延迟生成的首回仍使用“阅读已完成，稍后另聊内容”。保留两阶段原始回归。此次未产生可交付签名 APK。
 
 补充「归档完成后首回才开始」的生产写入回归，检查首回的已完成状态和附言，首回中不能提前带入读后摘要，读后仍可单独投递。修正后的主动来源全套 28 项通过。
+
+交付。2026-12-04 01:29（北京时间），发布源码 54efd5130fb7e1c26580f4b30e3c122239642c51，树 07b1eafce0c9c1c49da412654972fe5f7c9170d1，与本地修正提交 8dac129 同树。签名 [Actions #1793](https://github.com/catkiss62/ai-companion-build/actions/runs/47155914197) 全部必需作业成功，Android 原生/模拟器、源码回归、视频专项、Flutter 分析及全量测试、APK 包内资源、签名身份和实际版本均通过。[独立系统逻辑](https://github.com/catkiss62/ai-companion-build/actions/runs/47155914310)及[交接校验](https://github.com/catkiss62/ai-companion-build/actions/runs/47155914261)通过。额外的本地 21 文件联跑在既有第三通道 loopback 用例观测到 2 条 TCP 连接而预期 1 条，单文件也有相同现象；同一用例在远端独立系统组和全量流程都通过，本次未修改第三通道传输。
+
+APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee75511c88dc3f005a3fecd3ecbd8e46。[未发布签名 APK](https://github.com/catkiss62/ai-companion-build/releases/download/untagged-557f32cd224562fd42b2/AI-Companion-v0.42.298-542-Companion-APK.apk) · [Actions 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47155914197/artifacts/15753807925)。CI PASSED / APK READY。真机视觉、下载及卡片体验按本节约定待用户实际验收。
