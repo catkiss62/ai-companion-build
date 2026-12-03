@@ -139,24 +139,32 @@ class DreamMaterial {
     }
     // Give the first upgraded review nearby eligible originals when an old
     // bookmark no longer qualifies. Never feed its ineligible excerpt back.
-    if (upperCursor == null && state['evidence_policy'] != 2) {
+    if (upperCursor == null && state['insights'] is List) {
       final priorIds = DreamContract.records(state['insights'])
           .expand((i) => DreamContract.records(i['evidence']));
       final live = {for (final source in sources) source.id: source};
       final anchors = priorIds.where((ref) => DreamContract.string(ref['id']).startsWith('chat:') &&
           live[ref['id']]?.fingerprint != ref['fingerprint']).map((ref) => DreamContract.number(ref['at']))
           .where((at) => at >= reset && at <= now.millisecondsSinceEpoch).toSet();
-      for (final anchor in anchors.take(12)) {
-        final nearby = await handle.rawQuery(
-          'SELECT ${DreamStore.chatColumns.join(',')} FROM messages WHERE role = ? AND created_at BETWEEN ? AND ? AND source_ingest_seq <= ? ORDER BY abs(created_at - ?) LIMIT 3',
-          ['user', (anchor - const Duration(minutes: 30).inMilliseconds).clamp(reset, anchor),
-            (anchor + const Duration(minutes: 30).inMilliseconds).clamp(anchor, now.millisecondsSinceEpoch),
-            chatSeq, anchor]);
-        final excludedNearby = await DreamStore.roleplayUsers(handle, nearby);
-        for (final row in nearby) {
-          if (knownIds.contains('chat:${row['id']}') || excludedNearby.contains(row['id'])) continue;
-          final source = await DreamStore.eligibleChat(handle, row);
-          if (source != null && knownIds.add(source.id)) sources.add(source);
+      for (final anchor in anchors) {
+        var added = 0, offset = 0;
+        while (added < 3) {
+          final nearby = await handle.rawQuery(
+            'SELECT ${DreamStore.chatColumns.join(',')} FROM messages WHERE role = ? AND created_at BETWEEN ? AND ? AND source_ingest_seq <= ? ORDER BY abs(created_at - ?), id LIMIT 24 OFFSET ?',
+            ['user', (anchor - const Duration(minutes: 30).inMilliseconds).clamp(reset, anchor),
+              (anchor + const Duration(minutes: 30).inMilliseconds).clamp(anchor, now.millisecondsSinceEpoch),
+              chatSeq, anchor, offset]);
+          final excludedNearby = await DreamStore.roleplayUsers(handle, nearby);
+          for (final row in nearby) {
+            if (knownIds.contains('chat:${row['id']}') || excludedNearby.contains(row['id'])) continue;
+            final source = await DreamStore.eligibleChat(handle, row);
+            if (source != null && knownIds.add(source.id)) {
+              sources.add(source);
+              if (++added >= 3) break;
+            }
+          }
+          if (nearby.length < 24) break;
+          offset += nearby.length;
         }
       }
     }

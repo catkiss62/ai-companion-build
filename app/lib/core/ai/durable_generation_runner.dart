@@ -2490,7 +2490,7 @@ $finalGenerationReminder
               ? (txn) => VideoRecords.ambiguousTurn(txn,assistant.id,assistant.createdAt.millisecondsSinceEpoch)
               : selectedVideoId == null ? null : (txn) => VideoRecords.linkTurn(txn,
               selectedVideoId!, assistant.id, assistant.createdAt.millisecondsSinceEpoch),
-          answeredVideoKey: VideoRecords.discussed(assistant.content, sharedVideoContext) ? videoResponseKey : null,
+          answeredVideoKey: VideoRecords.discussed(generated.content, sharedVideoContext, visibleReply:assistant.content) ? videoResponseKey : null,
           recallSnapshot: promptBuild.recallTrace?.snapshot(submittedMessages,
               finalTextFromThird ? 'third' : finalTextFromGemini ? 'second' : 'first',
               historyTools: {for (final r in agentToolResults)

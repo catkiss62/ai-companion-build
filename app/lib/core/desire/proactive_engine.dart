@@ -621,7 +621,10 @@ class ProactiveEngine {
       final directVideo = directVideoId != null && videoOffer != null;
       if (directVideoId != null && (!directVideo || (expectedVideoReceipt != null &&
           (videoOffer['receipt'] == true) != expectedVideoReceipt))) return const ProactiveDecision(sent: false, reason: 'video_conversation_moved');
-      final localHeartbeat = await _runLocalHeartbeat(
+      final localHeartbeat = directVideo
+          ? LocalCompanionHeartbeat(snapshot: await db.loadDesire(), userBusy: false,
+              busyScore: (await db.latestPerceptionBusyScore() ?? .30).clamp(0.0, 1.0).toDouble())
+          : await _runLocalHeartbeat(
         forceForDebug: forceForDebug,
         perceptionMinInterval: perceptionMinInterval,
       );
@@ -1717,7 +1720,8 @@ class ProactiveEngine {
     }
     final drawingConnection = await secureConfig.readIllustration();
     final canOfferDrawing = drawingConnection.active && drawingConnection.autonomous &&
-        !isCedarGameShare && webShareCandidateId == null && qqShare == null;
+        !isCedarGameShare && webShareCandidateId == null && qqShare == null &&
+        !IllustrationCue.vetoed(selectedVideo?['note']?.toString() ?? '');
     final context = promptBuild.messages.toList(growable: true);
     if (canOfferDrawing) {
       context.add({'role': 'system', 'content': IllustrationCue.instruction(requested: false)});
@@ -2453,7 +2457,8 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       emotionEnvelope = EmotionEnvelope.parse(retried.content);
       candidate = retried.copyWith(content: emotionEnvelope.visibleText);
       groundingRepairApplied = true;
-      if (isWait(candidate)) {
+      if (isWait(candidate) && !(candidate.content.isEmpty && stickerChoice.stickerOnly &&
+          stickerCandidates.any((c) => c.id == stickerChoice.id))) {
         if (continuation != null && candidate.content == 'WAIT') {
           await continuation.defer(db, wishDeliveryFence, evaluationStartedAt);
         }

@@ -106,9 +106,9 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
       if (selected.isEmpty) {
         // A full batch of excluded sources must not starve later eligible input.
         final previousCursor = state['cursor'];
-        if (afterRestore && (previousCursor is! Map ||
-            material.cursor.entries.any((entry) => previousCursor[entry.key] != entry.value))) {
-          await db.setSettingsAtomically({CreativeAutonomyPolicy.stateKey:jsonEncode({...state,'cursor':material.cursor})},
+        if (previousCursor is! Map ||
+            material.cursor.entries.any((entry) => previousCursor[entry.key] != entry.value)) {
+          await db.setSettingsAtomically({CreativeAutonomyPolicy.stateKey:jsonEncode({...state,'schema':1,'ideas':allIdeas,'cursor':material.cursor})},
             workFence:fence, sourceGuard:(txn) async => await DreamStore.messageStamp(txn) == material.stamp);
         }
         return false;
@@ -137,7 +137,7 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
           {'01_core', '01_relationship', '03_personality_seed'}.contains(l.key)).map((l) => l.content).join('\n'), 10000),
         'personality': layers.personalityExecutionAnchor, 'self_understanding': understanding,
         'sources': inputSources, 'background': material.background.take(8).toList(),
-        'recent_works': recentWorks, 'ideas': ideas,
+        'recent_works': recentWorks, 'ideas': ideas.reversed.take(CreativeAutonomyPolicy.maxIdeas).toList(),
         if (variation != null) '可选手法': variation,
         'private_works': works.where(CreativeAutonomyPolicy.usesPrivateSlot).map((w) =>
           {'idea_id': w['idea_id'], 'status': w['status'], 'visibility': w['visibility'], 'title': w['title']}).toList()};
@@ -223,8 +223,12 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
             effort: await db.getSetting('creative_work_effort') ?? 'max');
         }
       } else if (action != 'none') { return false; }
+      final frozenIdeas = allIdeas.where((idea) => idea['restore_frozen'] == true).toList();
+      final kept = ideas.where((idea) => idea['restore_kept'] == true);
+      final recent = ideas.where((idea) => idea['restore_kept'] != true)
+          .toList().reversed.take(CreativeAutonomyPolicy.maxIdeas).toList().reversed;
       final next = {'schema': 1, if (afterRestore) ...{'suspended':true,'restore_bounded':true},
-        'ideas': [...allIdeas.where((i) => i['restore_frozen'] == true),...ideas].reversed.take(CreativeAutonomyPolicy.maxIdeas).toList().reversed.toList(),
+        'ideas': [...frozenIdeas,...kept,...recent],
         'cursor': material.cursor, 'fingerprint': fingerprint,
         'blocked_sources': blocked.toList().reversed.take(64).toList(),
         'next_at': instant.add(reviewGap).millisecondsSinceEpoch};

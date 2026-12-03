@@ -83,7 +83,7 @@ void main() {
     final ending=await records.chatContext('最后那里呢？',ackAt,previousMessageId:'ack');
     expect(ending,contains('箱底朝上'));
     expect(VideoRecords.discussed('我会注意最后那一下',ending),isFalse);
-    expect(VideoRecords.discussed('那一下纸箱翻倒了',ending),isTrue);
+    expect(VideoRecords.discussed('箱子整个倒过来了<video_discussed>{"id":"one","quote":"纸箱翻倒","reply_quote":"箱子整个倒过来了"}</video_discussed>',ending),isTrue);
     expect(await records.chatContext('晚饭吃什么',ackAt,previousMessageId:'ack'),isEmpty);
     final nextDay=now.add(const Duration(days:1));
     expect(await records.chatContext('能看到视频吗？',nextDay),isEmpty);
@@ -160,7 +160,7 @@ void main() {
       expect(context, isNot(contains('BV号')));
       expect(await records.chatContext('B站的那条视频讲了什么？', next), isEmpty);
       expect(VideoRecords.discussed('看完了', context), isFalse);
-      expect(VideoRecords.discussed('它伸出爪子那段太好笑了', context), isTrue);
+      expect(VideoRecords.discussed('它拍箱子那一下真好笑<video_discussed>{"id":"camera","quote":"伸出爪子","reply_quote":"它拍箱子那一下真好笑"}</video_discussed>', context), isTrue);
       expect(await VideoRecords.responseCurrent(sql, later), isTrue);
       await sql.transaction((txn) => VideoRecords.answered(txn, answered!));
       expect(

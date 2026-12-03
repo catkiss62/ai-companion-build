@@ -125,6 +125,24 @@ void main() {
       webReader: (page, _, __) async => page.copyWith(appraisalState: 'share_candidate', readAt: DateTime.now()));
   }
 
+  for (final note in ['这条只聊，别画。', '这条很可爱。']) {
+    test('direct video drawing cue after $note', () async {
+      FlutterSecureStorage.setMockInitialValues({
+        'openrouter_jev_short_judgments_enabled': '0',
+        'illustration_connection_v1':jsonEncode({'enabled':true,'autonomous':true,
+          'url':'https://illustration.invalid','key':'fixture-only'}),
+      });
+      expect(await db.tryAcquireLocalLease('illustration_worker_lease_until',holdFor:const Duration(minutes:2)),isTrue);
+      await VideoRecords(db).pending('',{'id':'v','at':DateTime.now().millisecondsSinceEpoch,'phase':'running',
+        'source':'local','title':'猫玩纸箱','note':note,'followup':true});
+      final e=engine(writer:(_) async => _answer('「你发的这段视频我收到了，我先看看。」<illustrate>窗台上的猫</illustrate>'));
+      final result=await e.evaluate(directVideoId:'v',expectedVideoReceipt:true);
+      expect(result.sent,true,reason:result.reason);
+      final jobs=await (await db.database).query('settings',where:'key GLOB ?',whereArgs:['illustration_job:proactive:*']);
+      expect(jobs.length,note.contains('别画') ? 0 : 1);
+    });
+  }
+
   for (final wronglyQuotesHistory in [false, true]) {
     test('a live user share is a real turn; earlier text stays historical, wrong=$wronglyQuotesHistory', () async {
       final now = DateTime.now();

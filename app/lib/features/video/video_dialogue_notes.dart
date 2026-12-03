@@ -235,6 +235,9 @@ extension VideoDialogueNotes on VideoRecords {
               .toList();
       if (superseded.contains(reply.stamp.id)) return;
       final replaced = proposal['replaces'];
+      final capturedNotes = (capture['notes'] as List).whereType<Map>();
+      if (proposal['kind'] == 'correction' && capturedNotes.isNotEmpty &&
+          (replaced is! String || replaced.isEmpty) && proposal['correction_scope'] != 'conversation_only') return;
       if (replaced is String && replaced.isNotEmpty) {
         if (!(capture['notes'] as List).any((n) => n['id'] == replaced) ||
             !old.any((n) => n['id'] == replaced && (n['at'] as int) <= at))

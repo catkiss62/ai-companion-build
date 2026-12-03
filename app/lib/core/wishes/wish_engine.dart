@@ -38,8 +38,8 @@ class WishEngine {
   static const generationKey = 'companion_wish_generation_v2';
   static const diagnosticKey = 'companion_wish_last_review_v2';
   static const fingerprintKey = 'companion_wish_sources_v2';
-  static const upgradeKey = 'companion_wish_review_v22_completed';
-  static const upgradeAttemptKey = 'companion_wish_review_v22_attempt';
+  static const upgradeKey = 'companion_wish_review_v23_completed';
+  static const upgradeAttemptKey = 'companion_wish_review_v23_attempt';
   static const upgradeRetry = Duration(minutes: 5);
   static String anon(String id) => sha256.convert(utf8.encode(id)).toString().substring(0,12);
   static const reviewGap = Duration(hours: 2);
@@ -180,7 +180,7 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
       if (evidence.isEmpty) {
         return upgradeOnly && await store.save(wishes, expected: raw, fence: fence,
             sourceGuard: batch.matches, extra: {upgradeKey: '1', diagnosticKey: jsonEncode({
-              'status':'reviewed','upgrade_review':true,'contract':22,'source_count':0,
+              'status':'reviewed','upgrade_review':true,'contract':23,'source_count':0,
               'at':instant.millisecondsSinceEpoch,'decisions':[
                 for (final w in wishes.where((w) => w.active && WishReviewMaterial.reviewable(w)))
                   {'wish_hash':anon(w.id),'result':'unchanged','reason':'no_new_evidence','state':w.state}
@@ -195,7 +195,7 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
               generationGap.inMilliseconds;
       final fingerprint = sha256
           .convert(
-            utf8.encode(jsonEncode({"contract":22,"wishes":wishes.map((w)=>w.toJson()).toList(),"sources":batch.manifest,"catalog":batch.catalog,"guides":batch.guides})),
+            utf8.encode(jsonEncode({"contract":23,"wishes":wishes.map((w)=>w.toJson()).toList(),"sources":batch.manifest,"catalog":batch.catalog,"guides":batch.guides})),
           )
           .toString();
       // An updates-only review cannot consume the next opportunity to propose
@@ -228,9 +228,9 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
         return false;
       final requiredPaused = upgradeOnly ? {
         for (final w in wishes)
-          if (w.state == 'paused' && w.autoPausedAt != null && WishReviewMaterial.reviewable(w) &&
+          if ((w.state == 'paused' && w.autoPausedAt != null || w.state == 'expired' && w.conversationExchange) && WishReviewMaterial.reviewable(w) &&
               batch.groups[w.id]?.any((e) => e.timeKnown && e.at.isAfter(w.createdAt) &&
-                  !e.at.isAfter(w.autoPausedAt!) &&
+                  (w.autoPausedAt == null || !e.at.isAfter(w.autoPausedAt!)) &&
                   (e.kind == w.completionKind || w.completionKind == 'user_photo' && e.kind == 'user_text' &&
                    batch.groups[w.id]!.any((p) => p.kind == 'user_photo' && !p.at.isAfter(e.at)))) == true)
             w.id,
@@ -284,8 +284,10 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
           final source = sourceCatalogue[row['evidence_id']];
           if (row['state'] == 'completed' && source != null &&
               !{'user_text','assistant_text'}.contains(source.kind)) continue;
+          if (row['state'] != 'completed' && !w.acceptsSharedPlay &&
+              !(batch.groups[w.id] ?? []).any((e) => e.kind == 'assistant_text')) continue;
           if (row['speech_act'] == 'conversation_settlement' ||
-              row['state'] == 'completed' && w.acceptsSharedPlay && source?.kind == 'user_text' ||
+              row['state'] == 'completed' && source?.kind == 'user_text' ||
               upgradeOnly && (w.progress.isNotEmpty || w.notes.isNotEmpty) ||
               pendingReview.isNotEmpty && w.notes.any((n) => const {'delivery','progress','correction'}.contains(n.kind))) cases.add(w);
         }
@@ -309,6 +311,15 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
                 if (result['state'] == 'unchanged' && proposal['private_note'] is Map)
                   'private_note': proposal['private_note'],
                 ...result,
+                if (proposal['discard_notes'] is List || result['discard_notes'] is List)
+                  'discard_notes': <String>{
+                    if (proposal['discard_notes'] is List) ...(proposal['discard_notes'] as List).whereType<String>(),
+                    if (result['discard_notes'] is List) ...(result['discard_notes'] as List).whereType<String>(),
+                  }.toList(),
+                if (result['speech_act'] == 'verified_user_delivery' && proposal['agreement'] is Map)
+                  ...{'agreement':proposal['agreement'],'same_target':proposal['same_target']},
+                if (result['speech_act'] == 'verified_user_delivery' && proposal['same_target'] == false)
+                  'same_target':false,
               };
               if (result.containsKey('current_progress')) focusedProgress.add(w.id);
               if (result['state'] == 'completed') verifiedExchanges.add(w.id);
@@ -974,7 +985,7 @@ class WishPolicy {
         final refs = u['evidence_ids'];
         if (w.active && WishExchangeReview.validProgress(progress) && refs is List && refs.isNotEmpty &&
             (verifiedProgress.contains(w.id) || entry != null && refs.contains(entry.ids.first)) &&
-            refs.every((id) => group.any((source) => source.id == id && source.timeKnown &&
+            refs.every((id) => !removedSources.contains(id) && group.any((source) => source.id == id && source.timeKnown &&
                 source.at.isAfter(w.createdAt) && !source.at.isAfter(now) &&
                 (w.deadline == null || !source.at.isAfter(w.deadline!))))) {
           final through = refs.map((id) => byId[id]!.at).reduce((a,b) => a.isAfter(b) ? a : b);
@@ -989,6 +1000,14 @@ class WishPolicy {
       final e = byId[u['evidence_id']];
       final quote = text(u, 'quote', 1200);
       if (e == null) return reject('missing_source');
+      if (removedSources.isNotEmpty && [
+        e.id, u['closing_reply_id'],
+        if (u['evidence_ids'] is List) ...u['evidence_ids'] as List,
+        if (u['agreement'] case final Map agreement) ...[agreement['proposal_id'], agreement['evidence_id']],
+        if (u['closing_followup'] case final Map followup) followup['id'],
+        if (u['closing_continuation'] case final Map continuation) continuation['id'],
+        if (u['supporting_photo'] case final Map photo) photo['evidence_id'],
+      ].any(removedSources.contains)) return reject('discarded_source');
       if (u['speech_act'] == 'mechanism_review') {
         final state = text(u, 'state', 20), reason = text(u, 'reason', 240);
         if (w.route != 'game' || !w.active || w.gameId != e.gameId ||
@@ -1012,6 +1031,8 @@ class WishPolicy {
       if (!e.at.isAfter(w.createdAt) || e.at.isAfter(now) ||
           (w.deadline != null && e.at.isAfter(w.deadline!))) return reject('source_time');
       final completion = u['state'] == 'completed';
+      final focused = verifiedExchanges.contains(w.id);
+      if (removedSources.contains(e.id) || removedSources.contains(u['closing_reply_id'])) return reject('discarded_source');
       final quoteMatches = switch (e.kind) {
         'lens_observation' when completion => e.confirmsLensObservation(quote),
         'user_photo' when completion => e.quotesVision(quote),
@@ -1020,11 +1041,11 @@ class WishPolicy {
         'game_result' when completion => e.quotesOutcome(quote),
         _ => e.text.contains(quote),
       };
-      if (quote.length < 3 || !quoteMatches) {
+      if ((focused ? !e.matchesExchangeQuote(quote) : quote.length < 3) || !quoteMatches) {
         return reject(completion && e.kind == 'game_result' ? 'game_outcome_quote_mismatch' : 'quote_mismatch');
       }
       if (u['speech_act'] == 'verified_user_delivery' &&
-          (!verifiedExchanges.contains(w.id) || !w.active || !w.conversationExchange ||
+          (!focused || !w.conversationExchange ||
               !completion || e.kind != 'user_text')) {
         return reject('unverified_user_delivery');
       }
@@ -1032,16 +1053,17 @@ class WishPolicy {
         final other = byId[u['closing_reply_id']];
         final summary = text(u, 'progress', 240);
         final closeQuote = u['closing_quote'];
-        if (!verifiedExchanges.contains(w.id) || !w.active || !w.conversationExchange || !completion || !e.timeKnown ||
+        if (!focused || !w.conversationExchange || !completion || !e.timeKnown ||
             e.kind != 'user_text' || u['same_target'] != true || u['observed'] != true ||
             u['confidence'] is! num || (u['confidence'] as num) < .85 || !WishExchangeReview.validProgress(summary) ||
-            quote.length < 6 || other == null || other.kind != 'assistant_text' ||
+            !e.matchesExchangeQuote(quote) || other == null || other.kind != 'assistant_text' ||
             !other.timeKnown || !other.at.isAfter(w.createdAt) || other.at.isAfter(now) ||
             (w.deadline != null && other.at.isAfter(w.deadline!)) ||
-            closeQuote is! String || closeQuote.trim().length < 6 || !other.matchesDeliveryQuote(closeQuote)) {
+            w.state == 'paused' && (w.autoPausedAt == null || e.at.isAfter(w.autoPausedAt!) || other.at.isAfter(w.autoPausedAt!)) ||
+            !other.matchesExchangeQuote(closeQuote)) {
           return reject('conversation_settlement_unverified');
         }
-        activeCount--;
+        if (w.active) activeCount--;
         note('conversation_settlement', applied: 'completed');
         return w.copyWith(state:'completed', updatedAt:now, progress:summary,
           lastEvidenceAt:w.evidenceThrough(other.at.isAfter(e.at) ? other.at : e.at),
@@ -1142,7 +1164,7 @@ class WishPolicy {
         return reject('shared_play_source');
       }
       if (state == 'completed') {
-        if (w.conversationExchange && w.acceptsSharedPlay && e.kind == 'user_text' &&
+        if (w.conversationExchange && e.kind == 'user_text' && closing == null && agreement == null &&
             !(u['speech_act'] == 'verified_user_delivery' && verifiedExchanges.contains(w.id))) {
           return reject('game_participation_or_verified_discussion_required');
         }

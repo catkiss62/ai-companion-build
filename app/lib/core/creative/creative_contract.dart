@@ -93,8 +93,7 @@ class CreativeContract {
     final rows = <Object?>[...rawRows];
     tables['settings'] = rows;
     // Even an enabled account with no prior ideas can carry pre-restore chat.
-    if (rows.whereType<Map>().any((r) => r['key'] == CreativeAutonomyPolicy.enabledKey && r['value'] == '1') &&
-        !rows.whereType<Map>().any((r) => r['key'] == CreativeAutonomyPolicy.stateKey)) {
+    if (!rows.whereType<Map>().any((r) => r['key'] == CreativeAutonomyPolicy.stateKey)) {
       rows.add({'key': CreativeAutonomyPolicy.stateKey, 'value': jsonEncode({'schema':1,'ideas':[]})});
     }
     for (var i = 0; i < rows.length; i++) {
@@ -122,9 +121,7 @@ class CreativeContract {
       if (key == CreativeAutonomyPolicy.stateKey) {
         final state = decode(value);
         CreativeAutonomyPolicy.validateState(state);
-        if (state.isNotEmpty || rows.whereType<Map>().any((r) => r['key'] == CreativeAutonomyPolicy.enabledKey && r['value']=='1')) {
-          rows[i] = {...row, 'value': jsonEncode({'schema':1,'ideas':[],...state,'suspended':true,'restore_bounded':false})};
-        }
+        rows[i] = {...row, 'value': jsonEncode({'schema':1,'ideas':[],...state,'suspended':true,'restore_bounded':false})};
         continue;
       }
       if (key == CreativeAutonomyPolicy.lease || key == CreativeAutonomyPolicy.attemptKey) {

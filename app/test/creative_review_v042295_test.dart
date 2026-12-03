@@ -1,0 +1,186 @@
+import 'dart:convert';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/creative/creative_autonomy_policy.dart';
+import 'package:ai_companion_localfirst/core/creative/creative_contract.dart';
+import 'package:ai_companion_localfirst/core/creative/creative_store.dart';
+import 'package:ai_companion_localfirst/core/creative/creative_inspiration_engine.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  final now = DateTime(2026, 10, 12, 12);
+  late AppDatabase db;
+  late CreativeStore store;
+  setUp(() async {
+    db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    store = CreativeStore(db);
+  });
+  tearDown(() => db.closeForTesting());
+  Future<void> msg(String id) async {
+    await db.insertMessage(
+      ChatMessage(
+        id: id,
+        role: 'user',
+        content: '这一片树叶的颜色很漂亮',
+        createdAt: now.subtract(const Duration(minutes: 5)),
+      ),
+    );
+  }
+
+  Future<void> restore() async {
+    await db.importAll(
+      Map<String, dynamic>.from(jsonDecode(jsonEncode(await db.exportAll()))),
+    );
+  }
+
+  Map<String, dynamic> choose(Map<String, Object?> input, String action) {
+    final src = (input['sources'] as List).whereType<Map>().first;
+    return {
+      'classification': [
+        {'id': src['id'], 'kind': 'experience'},
+      ],
+      'action': action,
+      'idea_id': '',
+      'brief': '记录树叶的颜色',
+      'motive': '想留住这个颜色',
+      'evidence': [
+        {'id': src['id'], 'quote': src['text']},
+      ],
+    };
+  }
+
+  Future<Map<String, dynamic>> state() async => CreativeContract.decode(
+    await db.getSetting(CreativeAutonomyPolicy.stateKey),
+  );
+  test(
+    'turning on after restoring a disabled account excludes pre-restore chat',
+    () async {
+      await store.setAutonomyEnabled(false);
+      await msg('imported');
+      expect(await db.getSetting(CreativeAutonomyPolicy.stateKey), isNull);
+      await restore();
+      await store.setAutonomyEnabled(true);
+      List<Map> seen = [];
+      final didThink = await CreativeInspirationEngine(
+        db,
+        reviewer: (m) async {
+          seen = (m['sources'] as List).cast<Map>();
+          return choose(m, 'start');
+        },
+      ).maybeThink(now: now, manual: true);
+      expect(didThink, false);
+      expect(seen, isEmpty);
+      expect(await store.list(includePrivate: true), isEmpty);
+    },
+  );
+  test(
+    'a new hold preserves all frozen ideas from a full restored archive before manual resume',
+    () async {
+      await store.setAutonomyEnabled(true);
+      final count = CreativeAutonomyPolicy.maxIdeas;
+      await db.setSetting(
+        CreativeAutonomyPolicy.stateKey,
+        jsonEncode({
+          'schema': 1,
+          'ideas': [
+            for (var i = 0; i < count; i++)
+              {
+                'id': 'old-$i',
+                'brief': '旧构思$i',
+                'motive': '当时的想法',
+                'evidence': [],
+                'status': 'held',
+              },
+          ],
+        }),
+      );
+      await restore();
+      expect(
+        ((await state())['ideas'] as List).where(
+          (i) => i['restore_frozen'] == true,
+        ),
+        hasLength(count),
+      );
+      await msg('fresh');
+      expect(
+        await CreativeInspirationEngine(
+          db,
+          reviewer: (m) async => choose(m, 'hold'),
+        ).maybeThink(now: now, manual: true),
+        true,
+      );
+      expect(
+        ((await state())['ideas'] as List).where(
+          (i) => i['restore_frozen'] == true,
+        ),
+        hasLength(count),
+      );
+      await store.resumeAutonomous();
+      expect(
+        ((await state())['ideas'] as List).map((i) => i['id']),
+        contains('old-0'),
+      );
+    },
+  );
+  test(
+    'an ordinary first batch of excluded material advances to newer eligible experience',
+    () async {
+      await store.setAutonomyEnabled(true);
+      final sql = await db.database;
+      await db.setSetting(
+        CreativeAutonomyPolicy.stateKey,
+        jsonEncode({
+          'schema': 1,
+          'ideas': [],
+          'cursor': {
+            'chat_seq': 0,
+            'chat_at': 0,
+            'chat_id': '',
+            'web_at': 0,
+            'web_id': '',
+          },
+        }),
+      );
+      final base = now
+          .subtract(const Duration(hours: 1))
+          .millisecondsSinceEpoch;
+      await sql.transaction((txn) async {
+        for (var i = 0; i < 240; i++) {
+          await txn.insert('messages', {
+            'id': 'ignored-$i',
+            'role': i.isEven ? 'user' : 'assistant',
+            'content': '旧角色扮演对白',
+            'worldbook_context_json': jsonEncode({
+              'v': 1,
+              'roleplay_session_id': 'session-old',
+            }),
+            'created_at': base + i,
+            'source_ingest_seq': i + 1,
+          });
+        }
+      });
+      await msg('fresh');
+      var calls = 0;
+      final engine = CreativeInspirationEngine(
+        db,
+        reviewer: (m) async {
+          calls++;
+          return choose(m, 'hold');
+        },
+      );
+      expect(await engine.maybeThink(now: now, manual: true), false);
+      expect((await state())['cursor']['chat_seq'], 240);
+      expect(
+        await engine.maybeThink(
+          now: now.add(const Duration(hours: 7)),
+          manual: true,
+        ),
+        true,
+      );
+      expect(calls, 1);
+    },
+  );
+}

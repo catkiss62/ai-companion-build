@@ -14,7 +14,7 @@ class WishReviewMaterial {
     Map<String, List<String>> targetIds, {bool includePaused = false}
   ) {
     final result = <String,List<WishEvidence>>{};
-    for (final wish in wishes.where((w) => reviewable(w) && (w.active || includePaused && w.autoPausedAt != null))) {
+    for (final wish in wishes.where((w) => reviewable(w) && (w.active || (includePaused || w.conversationExchange) && (w.autoPausedAt != null || w.state == 'expired')))) {
       final target = '${wish.goal} ${wish.criterion}';
       final terms = <String>{
         for (var i = 0; i + 2 <= target.length; i++)
@@ -33,7 +33,7 @@ class WishReviewMaterial {
             (wish.gameId.isNotEmpty && e.gameId != wish.gameId) || e.sharedStart?.isAfter(wish.createdAt) != true)) continue;
         final index = targetIds[wish.id]?.indexOf(e.id) ?? -1;
         final overlap = terms.where(e.text.contains).length;
-        if (!wish.active && (e.at.isAfter(wish.autoPausedAt!) ||
+        if (!wish.active && (wish.autoPausedAt != null && e.at.isAfter(wish.autoPausedAt!) ||
             overlap == 0 && !matchingGame && !wish.sourceIds.contains(e.id) &&
             !(index >= 0 && e.kind == 'user_text' && RegExp(r'那张|之前|上次|愿望').hasMatch(e.text)))) continue;
         final score = overlap + (matchingGame || e.kind == 'shared_play' ? 30 : 0) +
@@ -166,7 +166,8 @@ class WishReviewMaterial {
         if (refs is! List || refs.length > 12 || refs.any((s) => !sourceIds.contains(s))) return 'invalid_review_sources';
       } else if (!const {'active','completed','satisfied','paused','abandoned'}.contains(row['state'])) {
         return 'invalid_state';
-      } else if (row['quote'] is! String || (row['quote'] as String).trim().length < 3 ||
+      } else if (row['quote'] is! String || (row['quote'] as String).trim().isEmpty ||
+          (row['quote'] as String).trim().length < 3 && !const {'verified_user_delivery','conversation_settlement'}.contains(row['speech_act']) ||
           row['confidence'] is! num || row['same_target'] is! bool ||
           row['state'] == 'completed' && row['observed'] is! bool) {
         return 'malformed_update';

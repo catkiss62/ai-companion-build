@@ -67,6 +67,10 @@ abstract final class IllustrationCue {
         RegExp(r'怎么生图|生图设置|生图功能|提示词|测试接口|我自己画|我来画').hasMatch(value)) {
       return false;
     }
+    final lastClause = value.split(RegExp(r'[，,。；;！？!?]')).where((s) => s.trim().isNotEmpty).lastOrNull ?? value;
+    if (RegExp(r'上次|之前|先前|刚才|那时候|你说过|你说要').hasMatch(value) &&
+        RegExp(r'哪[里儿]|在哪|存哪|放哪|找得到|还在|还记得|画过|画好了|画完了').hasMatch(lastClause) &&
+        !RegExp(r'(?:再|重新|现在).{0,4}(?:画|生成)').hasMatch(lastClause)) return false;
     return requestsStyledArtwork(value) ||
         requestsNewSelfie(value) ||
         RegExp(

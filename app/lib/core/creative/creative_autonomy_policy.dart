@@ -25,8 +25,9 @@ class CreativeAutonomyPolicy {
   static void validateState(Map state) {
     if (state.isEmpty) return;
     if (state['schema'] != 1 || state['ideas'] is! List ||
-        (state['ideas'] as List).length > maxIdeas ||
-        utf8.encode(jsonEncode(state)).length > 48000) {
+        (state['ideas'] as List).where((idea) => idea is! Map || (idea['restore_frozen'] != true && idea['restore_kept'] != true)).length > maxIdeas ||
+        utf8.encode(jsonEncode(state)).length > 48000 + 16000 * (state['ideas'] as List).whereType<Map>()
+            .where((idea) => idea['restore_frozen'] == true || idea['restore_kept'] == true).length) {
       throw const FormatException('自主构思存档无效');
     }
     if ((state.containsKey('suspended') && state['suspended'] is! bool) ||

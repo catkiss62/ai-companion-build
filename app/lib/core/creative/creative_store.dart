@@ -467,7 +467,7 @@ class CreativeStore {
     if (state.isNotEmpty) {
       CreativeAutonomyPolicy.validateState(state);
       final ideas = [for (final item in (state['ideas'] as List).whereType<Map>())
-        Map.of(item)..remove('restore_frozen')];
+        {...item, if (item['restore_frozen'] == true) 'restore_kept':true}..remove('restore_frozen')];
       if (!await db.setSettingsAtomically({CreativeAutonomyPolicy.stateKey: jsonEncode({...state, 'suspended': false,'ideas':ideas}),
           CreativeAutonomyPolicy.attemptKey: ''},expectedSettings:{CreativeAutonomyPolicy.stateKey:raw,
           CreativeAutonomyPolicy.enabledKey:'1'})) return;

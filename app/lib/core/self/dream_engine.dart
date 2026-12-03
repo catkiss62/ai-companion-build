@@ -23,6 +23,13 @@ class DreamEngine {
   final DreamReviewer? reviewer;
   final SecureConfig secureConfig;
   final DeepSeekClient Function(Future<bool> Function() abort)? clientFactory;
+  static String _citedExcerpt(String text, String quote) {
+    if (text.length <= 480) return text;
+    final at = quote.isEmpty ? 0 : text.indexOf(quote);
+    final start = (at - 80).clamp(0, text.length - 480).toInt();
+    return text.substring(start, start + 480);
+  }
+
   static const requestBudgetKey = 'nightly_dream_request_budget_v1';
   static const catchupBatchKey = 'nightly_dream_catchup_batch_limit_v1';
 
@@ -126,17 +133,22 @@ class DreamEngine {
       final sameAttemptDay = attempt['day'] == day;
       final previousAttempts = sameAttemptDay ? DreamContract.number(attempt['count']) : 0;
       final attempts = interruptedProcess ? (previousAttempts - 1).clamp(0, 1000).toInt() : previousAttempts;
-      if (!manual && !interruptedProcess && sameAttemptDay &&
-          instant.millisecondsSinceEpoch < DreamContract.number(attempt['retry_at'])) return false;
+      final backingOff = !manual && !interruptedProcess && sameAttemptDay &&
+          instant.millisecondsSinceEpoch < DreamContract.number(attempt['retry_at']);
       final usable = await store.usableInsights(working);
       final draftUnchanged = catchup != null &&
           jsonEncode((catchup['draft'] as Map)['insights']) == jsonEncode(catchup['baseline_insights']);
       final weeklyReview = phase == 'ordinary' && catchup == null && weekly;
-      final staleInsights = phase == 'ordinary' && working['evidence_policy'] != 2
+      final staleInsights = phase == 'ordinary'
           ? DreamContract.records(working['insights']).where((i) =>
               !usable.any((u) => u['id'] == i['id'])).map((i) => i['id']).toSet() : const <Object?>{};
+      final repairFingerprint = sha256.convert(utf8.encode(jsonEncode([
+        staleInsights.toList()..sort((a,b) => a.toString().compareTo(b.toString())),
+        for (final s in material.sources) [s.id,s.fingerprint],
+      ]))).toString();
+      final pendingRepair = staleInsights.isNotEmpty && working['repair_examined'] != repairFingerprint;
       final needsReview = phase == 'catchup_integrate' ? !draftUnchanged && material.sources.isNotEmpty :
-          material.hasNew || (phase == 'ordinary' && (weeklyReview || staleInsights.isNotEmpty) && material.sources.isNotEmpty);
+          material.hasNew || (phase == 'ordinary' && (weeklyReview || pendingRepair) && material.sources.isNotEmpty);
       final diagnostic = <String, Object?>{
         'content_included': false,
         'at': instant.millisecondsSinceEpoch, 'weekly': weeklyReview,
@@ -148,13 +160,14 @@ class DreamEngine {
         final diagnosticFence = BrainWorkFence(identity: fence.identity,
             leaseKey: fence.leaseKey, leaseToken: fence.leaseToken);
         await db.setSettingsAtomically({
-          DreamStore.attemptKey: jsonEncode({...attempt, 'day': day, 'count': attempts,
+          DreamStore.attemptKey: jsonEncode({...attempt, 'day': day, 'count': attempts, 'status':'preempted_by_activity',
             'retry_at': instant.add(const Duration(minutes: 2)).millisecondsSinceEpoch}),
           DreamStore.diagnosticKey: jsonEncode({...diagnostic, 'status': reason}),
         }, workFence: diagnosticFence, expectedSettings: {DreamStore.stateKey: raw});
       }
       Map<String, dynamic>? payload = {'changes': <Object?>[]};
       Map<String, Object?>? requestAttempt;
+      Map<String,String>? excerptsSent;
       if (needsReview) {
         final rules = (await db.listRuleLayers()).where((r) => r.key == '04_memory_rules');
         final input = <String, Object?>{
@@ -176,7 +189,25 @@ class DreamEngine {
         };
         final reviewModel = await FirstChannelModel.read(db);
         diagnostic['model'] = reviewModel.apiName;
-        final inputText = jsonEncode(input);
+        var inputText = jsonEncode(input);
+        if (phase == 'catchup_integrate' && inputText.length > 155000) {
+          // Retain every original's identity and its cited passage. The full
+          // originals remain available for final quote and revision checks.
+          final citations = <String,String>{};
+          for (final insight in [...usable, ...DreamContract.records((catchup!['draft'] as Map)['insights'])]) {
+            for (final ref in DreamContract.records(insight['evidence'])) {
+              citations[DreamContract.string(ref['id'])] = DreamContract.string(ref['quote']);
+            }
+          }
+          final excerpts = {for (final source in material.sources) source.id: _citedExcerpt(source.text, citations[source.id] ?? '')};
+          excerptsSent = excerpts;
+          input['sources'] = [for (final source in material.sources) {
+            'id':source.id, 'kind':source.kind, 'at':source.at, 'conditioned':source.conditioned,
+            'fresh':source.fresh, 'may_be_excerpt':true, 'text':excerpts[source.id],
+            if (source.formContextJson.isNotEmpty) 'form_context':DreamContract.decode(source.formContextJson),
+          }];
+          inputText = jsonEncode(input);
+        }
         // Includes existing evidence and background, not just new chat text.
         if (inputText.length + DreamContract.instruction.length + DreamCatchup.instruction(phase).length > 180000) {
           await db.setSettingsAtomically({
@@ -189,6 +220,7 @@ class DreamEngine {
         final paid = budget['day'] == day ? DreamContract.number(budget['requests']) : 0;
         final key = reviewer == null ? (await secureConfig.readApiKey())?.trim() ?? '' : 'injected';
         if (key.isEmpty) {
+          if (backingOff) return false;
           await db.setSettingsAtomically({
             DreamStore.attemptKey: jsonEncode({'day': day, 'count': attempts + 1,
               'retry_at': instant.add(Duration(minutes: 30 * (1 << attempts.clamp(0, 3).toInt()))).millisecondsSinceEpoch}),
@@ -202,6 +234,7 @@ class DreamEngine {
         final config = reviewer == null ? '${await secureConfig.readEndpoint()}|$key' : key;
         final hash = sha256.convert(utf8.encode('${reviewModel.apiName}|$config|$inputText')).toString();
         final sameFailures = sameAttemptDay && attempt['input_hash'] == hash ? DreamContract.number(attempt['same_failures']) : 0;
+        if (backingOff && (attempt['input_hash'] == hash || attempt['status'] == 'preempted_by_activity')) return false;
         if (paid >= 24 || sameFailures >= 3) {
           await db.setSettingsAtomically({DreamStore.diagnosticKey: jsonEncode({...diagnostic,
             'status': paid >= 24 ? 'request_budget_paused' : 'repeated_failure_paused'})},
@@ -224,7 +257,10 @@ class DreamEngine {
       }
       // Integration has one overall mutation budget, not two changes per old batch.
       final tooMany = phase == 'catchup_integrate' && payload?['changes'] is List && (payload!['changes'] as List).length > 2;
-      final proposed = tooMany ? null : DreamContract.apply(payload: payload, state: working,
+      final outsideExcerpt = excerptsSent != null && DreamContract.records(payload?['changes']).any((change) =>
+          DreamContract.records(change['evidence']).any((ref) =>
+              excerptsSent![ref['id']]?.contains(DreamContract.string(ref['quote'])) != true));
+      final proposed = tooMany || outsideExcerpt ? null : DreamContract.apply(payload: payload, state: working,
           sources: material.sources, now: instant);
       if (proposed == null) {
         await db.setSettingsAtomically({
@@ -254,6 +290,7 @@ class DreamEngine {
         } else { next['cursor'] = material.cursor; }
         if (phase == 'ordinary') {
           next['evidence_policy'] = 2;
+          if (pendingRepair && needsReview) next['repair_examined'] = repairFingerprint;
           if (needsReview) {
             next['last_success_day'] = day;
             next.remove('last_quiet_day');

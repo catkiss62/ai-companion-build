@@ -321,11 +321,15 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
           await _db.getSetting(AppDatabase.videoRestoreScopeKey) ?? '';
       if (generation != _generation) return;
       _scope = scope;
+      final priorCurrent = await _db.getSetting(VideoRecords.current);
       final raw = await _host.invokeMethod<String>('loadJob');
       if (generation != _generation) return;
       if (raw == null || raw.isEmpty) {
         // A completed native job can already have been cleaned when the
         // process stopped. Its unsent response lives in the local database.
+        if (priorCurrent != null && priorCurrent.isNotEmpty) {
+          await records.reconcileMissingTask(scope, priorCurrent);
+        }
         final now = DateTime.now();
         final pending = await records.waitingResponse(now, includeBusy:true);
         if (pending != null && generation == _generation &&
@@ -348,6 +352,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       sharedNote = v['note'];
       phase = v['phase'];
       if (phase == 'canceled') {
+        await records.pending(scope, {'id':id}, clear:true);
         await _clear(id);
         if (generation != _generation) return;
         id = '';
@@ -401,8 +406,10 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         _schedule(immediate: true);
       }
       if (phase == 'paused') status = '已暂停';
-      if (pending && part != null)
+      if (pending && part != null) {
         await records.pending(_scope, {..._info, 'phase': phase});
+        if (generation == _generation && _followup && phase == 'waiting') _scheduleReceipt(id);
+      }
     } catch (e) {
       if (generation == _generation) error = videoError(e);
     } finally {

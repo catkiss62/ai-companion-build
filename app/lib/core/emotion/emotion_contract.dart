@@ -1,3 +1,4 @@
+import '../ai/video_reply_evidence.dart';
 import '../illustration/illustration_cue.dart';
 import '../reflection/deep_reflection_contract.dart';
 import '../stickers/sticker_reply_choice.dart';
@@ -370,7 +371,7 @@ class EmotionEnvelope {
 
   static String _stripReservedMarkup(String raw) {
     raw = raw.replaceFirst(_plainHeader, '');
-    var value = _stripRecoverableEm(StickerReplyChoice.visible(DeepReflectionUpdate.visible(IllustrationCue.visible(raw)))).replaceAll(_complete, '');
+    var value = _stripRecoverableEm(StickerReplyChoice.visible(DeepReflectionUpdate.visible(IllustrationCue.visible(VideoReplyEvidence.visible(raw))))).replaceAll(_complete, '');
     value = value.replaceFirst(_recoverableXmlFirstLine, '');
     value = value.replaceFirst(_recoverableNamedFirstLine, '');
     value = value.replaceFirst(_malformedFirstLine, '');

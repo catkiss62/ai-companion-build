@@ -99,6 +99,20 @@ class CreativePreviewSmokeTest {
         assertEquals(16, result["milestone_clicks"])
     }
 
+    @Test fun singleRootCardAndPureSvgRender() {
+        val card = """<main><button id="light" onclick="document.querySelector('#state').textContent='亮了'">点亮</button><p id="state">打开</p></main>"""
+        assertEquals(true, check(card)["ok"])
+        val art = """<svg id="art" aria-label="月亮" width="260" height="160"><rect width="260" height="160" fill="purple"/><circle cx="100" cy="50" r="30" fill="yellow"/></svg>"""
+        assertEquals(true, check(art, emptyList())["ok"])
+    }
+
+    @Test fun scrollingToAnInertButtonDoesNotRevealAnExistingReward() {
+        val source = """<div style="height:220vh">长页面</div><p id="prize">奖励</p><button id="go">领取</button>"""
+        val result = check(source, listOf(mapOf("click" to "#go","repeat" to "2","selector" to "#prize","text" to "奖励")))
+        assertEquals(false,result["ok"])
+        assertEquals(0,result["milestone_steps"])
+    }
+
     @Test fun coveredControlCannotProvePlayerCanReachTheMilestone() {
         val source = """<style>body{background:#61849a}aside{position:fixed;inset:0;background:white;z-index:2}</style>
             <button id="press" onclick="document.querySelector('#reward').hidden=false">继续</button>

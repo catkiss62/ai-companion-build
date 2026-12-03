@@ -130,7 +130,7 @@ class WishEvidenceWindow {
       }
     }
     final pending = wishes.where((w) => !w.legacy && !w.manualHold &&
-        (w.active || w.state == 'paused')).toList();
+        (w.active || w.state == 'paused' || w.state == 'expired')).toList();
     final ranked = <({int index, int score})>[];
     for (var i = 0; i < chat.length; i++) {
       final e = chat[i];

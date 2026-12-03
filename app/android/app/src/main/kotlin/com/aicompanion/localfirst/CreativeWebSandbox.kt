@@ -290,7 +290,11 @@ class CreativePreview(private val context: Context) {
             """n.scrollIntoView({block:'nearest',inline:'nearest'});
                if (!exposed(n,true) || n.matches(':disabled') || n.closest('[inert]')) return false;"""
             else ""
-        val action = "(()=>{try{$visible const n=document.querySelector($click);if(!n)return false;$ready if(typeof n.click==='function')n.click();else n.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,view:window}));return true;}catch(e){return null}})()"
+        val afterPositioning = "(()=>{try{$visible const button=document.querySelector($click);if(button)button.scrollIntoView({block:'nearest',inline:'nearest'});const n=document.querySelector($selector);return $match;}catch(e){return null}})()"
+        fun action(checkBeforeClick: Boolean): String {
+            val beforeClick = if (checkBeforeClick) "if(($target)===true)return 'already-visible';" else ""
+            return "(()=>{try{$visible const n=document.querySelector($click);if(!n)return false;$ready $beforeClick if(typeof n.click==='function')n.click();else n.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,view:window}));return true;}catch(e){return null}})()"
+        }
         var delivered = 0
         fun verify(deadline: Long) {
             if (!current()) return
@@ -310,10 +314,11 @@ class CreativePreview(private val context: Context) {
                 verify(SystemClock.uptimeMillis() + step.waitMs)
                 return
             }
-            view.evaluateJavascript(action) { outcome ->
+            view.evaluateJavascript(action(step.milestone && delivered == 0)) { outcome ->
                 if (!current()) return@evaluateJavascript
                 val now = SystemClock.uptimeMillis()
                 when {
+                    outcome == "\"already-visible\"" -> complete("定位按钮后目标已经可见", delivered)
                     outcome == "true" -> {
                         delivered++
                         if (delivered == step.clicks) verify(now + step.waitMs)
@@ -326,7 +331,7 @@ class CreativePreview(private val context: Context) {
             }
         }
         if (step.milestone) {
-            view.evaluateJavascript(target) { baseline ->
+            view.evaluateJavascript(if (step.click.isEmpty()) target else afterPositioning) { baseline ->
                 if (!current()) return@evaluateJavascript
                 when (baseline) {
                     "false" -> act(SystemClock.uptimeMillis() + 2000)
@@ -401,6 +406,7 @@ class CreativePreview(private val context: Context) {
                 page?.let { (it.parent as? ViewGroup)?.removeView(it); it.stopLoading(); it.destroy() }
                 presentation?.dismiss(); display?.release(); reader?.close(); frame?.recycle()
                 stop = null
+                if (!loaded) errors.add("作品页面尚未加载完成")
                 done(mapOf("ok" to (loaded && errors.isEmpty()),"errors" to errors.distinct(),"checks" to checked,"screenshot" to screenshot,"display" to "private_virtual",
                     "page_text" to pageText, "elements" to elements, "milestone_steps" to milestoneSteps,
                     "milestone_clicks" to milestoneClicks, "choose_count" to chooseCount, "reveal_count" to revealCount,
@@ -504,7 +510,7 @@ class CreativePreview(private val context: Context) {
                     view.loadDataWithBaseURL(CreativeWebSandbox.ORIGIN,CreativeWebSandbox.document(html,state,true),"text/html","UTF-8",null)
                 }
                 fun remember(data: JSONObject) {
-                    loaded=data.optInt("nodes")>1 && (data.optString("text").isNotBlank() || html.contains("canvas"))
+                    loaded=data.optBoolean("ready")
                     pageText=data.optString("text")
                     val nodes=data.optJSONArray("elements") ?: JSONArray()
                     elements=(0 until nodes.length()).map { i ->

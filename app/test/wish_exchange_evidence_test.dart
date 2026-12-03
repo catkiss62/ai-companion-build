@@ -476,7 +476,7 @@ void main() {
       final single = goal('请你推荐一款喜欢的游戏', 'user_text');
       final singleAnswer = {
         ...answer,
-        'outcome': 'user_text_delivered',
+        'outcome': 'user_text_delivered', 'required_parties':'user',
         'goal_kind': 'discussion',
         'goal_quote': '推荐一款喜欢的游戏',
       };

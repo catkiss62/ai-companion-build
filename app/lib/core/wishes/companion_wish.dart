@@ -400,6 +400,9 @@ class WishEvidence {
   final bool ownSpeechOnly, truncated, proactive;
   final DateTime? sharedStart;
 
+  bool matchesExchangeQuote(Object? value) => value is String && value.trim().isNotEmpty &&
+      (matchesDeliveryQuote(value) || !truncated && value.trim() == text.trim());
+
   bool matchesDeliveryQuote(Object? value) => value is String &&
       value.trim().length >= 4 && text.contains(value.trim());
 
