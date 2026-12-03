@@ -1816,7 +1816,7 @@ class ProactiveEngine {
     }
     if (selectedVideo != null && selectedVideo['receipt'] == true) {
       final readingState = switch (selectedVideo['phase']) {
-        'running' => '正在阅读',
+        'running' => '正在阅读，尚未看完',
         'waiting' => '等待读取条件恢复',
         'paused' => '阅读已暂停',
         'failed' => '本次阅读失败',

@@ -207,6 +207,26 @@ void main() {
       expect(await records.waitingResponse(now,direct:'bridge'),isNull);
     });
   }
+  test('late first receipt uses the actual completed phase without sending the read summary', () async {
+    final records = VideoRecords(db);
+    final h = {
+      'id': 'fast-read', 'source': 'local', 'at': DateTime.now().millisecondsSinceEpoch,
+      'filename': 'clip.mp4', 'title': '短片', 'seconds': 2, 'note': '留意最后一下',
+      'followup': true, 'receipt_state': 'pending',
+    };
+    await records.pending('', {...h, 'phase': 'running'});
+    await records.complete('', {...h, 'reply': '窗边的小猫打了个哈欠'}, ['窗边的小猫打了个哈欠'], []);
+    final e = engine(writer: (req) async {
+      final body = utf8.decode(req.bodyBytes);
+      expect(body, contains('阅读已完成'));
+      expect(body, isNot(contains('尚未看完')));
+      expect(body, isNot(contains('窗边的小猫打了个哈欠')));
+      return _answer('「收到了，我记着你说的最后一下。」');
+    });
+    final ack = await e.evaluate(directVideoId: 'fast-read', expectedVideoReceipt: true);
+    expect(ack.sent, isTrue, reason: ack.reason);
+    expect(await db.getSetting(VideoRecords.responseKey(h)), isNotNull);
+  });
   for (final completesDuringDraft in [false,true]) {
     test('shared video receipt and completion use separate atomic deliveries, fast=$completesDuringDraft', () async {
       final records=VideoRecords(db);
