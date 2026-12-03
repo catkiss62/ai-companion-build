@@ -22,6 +22,7 @@ import '../database/app_database.dart';
 import 'conversation_initiative_telemetry.dart';
 import 'attachment_pipeline_telemetry.dart';
 import 'video_reply_diagnostic.dart';
+import 'video_sampling_diagnostic.dart';
 import 'conversation_initiative_ablation_telemetry.dart';
 import 'dialogue_expression_telemetry.dart';
 import 'provider_health.dart';
@@ -100,6 +101,32 @@ class PreflightDiagnosticsService {
   final AppDatabase db;
   final AndroidBridge android;
   final TtsService tts;
+
+  static Future<List<Map<String, Object?>>> _videoDownloads() async {
+    try {
+      final raw = await const MethodChannel('ai_companion/shared_video')
+          .invokeMethod<String>('downloadDiagnostics').timeout(const Duration(seconds: 2));
+      final rows = jsonDecode(raw ?? '[]');
+      if (rows is! List) return [];
+      const events = {'waiting_permission', 'network_changed', 'lookup', 'lookup_http_error',
+        'download', 'restarted_track', 'verified_range', 'complete', 'source_changed',
+        'dns_failure', 'timeout', 'tls_failure', 'http_error', 'storage_full', 'transfer_error'};
+      final route = RegExp(r'^(offline|(vpn_)?(wifi|mobile|mixed|unknown))$');
+      return [
+        for (final row in rows.whereType<Map>().take(32))
+          if (row['at'] is int && events.contains(row['event']) &&
+              row['route'] is String && route.hasMatch(row['route'] as String))
+            {
+              for (final k in ['at', 'event', 'route']) k: row[k],
+              if (const {'dash', 'mp4'}.contains(row['format'])) 'format': row['format'],
+              if (row['http'] is int && (row['http'] as int) >= 100 &&
+                  (row['http'] as int) <= 599) 'http': row['http'],
+            },
+      ];
+    } catch (_) {
+      return [];
+    }
+  }
 
   /// Show a small, truthful local snapshot before the full diagnostic's many
   /// database queries finish. Only run() produces an exportable full report.
@@ -1146,6 +1173,8 @@ class PreflightDiagnosticsService {
           ),
         },
         'sharedVideoReplies': await VideoReplyDiagnostic.snapshot(db),
+        'sharedVideoSampling': await VideoSamplingDiagnostic.snapshot(db),
+        'sharedVideoDownloads': await _videoDownloads(),
         'nightlyDream': await DreamStore(db).diagnostics(),
         'deepReflection': _safeJsonObject(
           await db.getSetting('deep_reflection_last_execution_v1') ?? '{}',

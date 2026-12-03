@@ -1,5 +1,6 @@
 import 'video_reader.dart';
 import 'video_records.dart';
+import 'video_visual_review.dart';
 import 'package:flutter/material.dart';
 import 'shared_video_task.dart';
 
@@ -178,6 +179,28 @@ class _VideoRecordPageState extends State<_VideoRecordPage> {
     widget.header['id'],
   );
   late final discussion = SharedVideoTask.instance.records.dialogueNotes(widget.header['id']);
+  bool selectingOriginal = false;
+  Future<void> selectOriginal() async {
+    if (selectingOriginal) return;
+    setState(() => selectingOriginal = true);
+    try {
+      final review = VideoVisualReview(SharedVideoTask.instance.records.db);
+      final message = await review.selectLocal(widget.header,scope,confirm:(name,size,copy) async {
+        if (!mounted) return false;
+        return await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+          title:Text(copy ? '临时复制以核对原片？' : '将原片关联到这条分享？'),
+          content:Text(copy ? '系统无法直接解码「$name」，需要临时复制后检查时长。' :
+            '原分享：${widget.header['title']}\n所选文件：$name\n请确认这是当时分享的同一段视频。'),
+          actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('取消')),
+            FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(copy ? '临时复制' : '确认原片'))],
+        )) ?? false;
+      });
+      if (mounted && message != null) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(message),duration:const Duration(seconds:4)));
+      }
+    } finally { if (mounted) setState(()=>selectingOriginal=false); }
+  }
+
   Future<void> remove() async {
     final ok = await showDialog<bool>(
       context: context,
@@ -226,6 +249,10 @@ class _VideoRecordPageState extends State<_VideoRecordPage> {
             if (h['source'] == 'local') ...[
               if ((h['filename'] ?? '') != '') Text('原文件名 · ${h['filename']}'),
               Text('时长 · ${videoTime((h['seconds'] as int) * 1000)}'),
+              Align(alignment:Alignment.centerLeft,child:TextButton.icon(
+                onPressed:selectingOriginal ? null : selectOriginal, icon:const Icon(Icons.video_file_outlined),
+                label:const Text('重新选择原片'),
+              )),
               Text(
                 '分享时间 · ${DateTime.fromMillisecondsSinceEpoch(h['at']).toLocal().toString().substring(0, 16)}',
               ),

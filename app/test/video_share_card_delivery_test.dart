@@ -60,11 +60,16 @@ void main() {
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
         host.setMockMethodCallHandler(system, (_) async => null);
         String? savedManifest;
+        final resetJobs = <String>[];
+        var begins = 0;
         final resumeReader = Completer<void>();
         host.setMockMethodCallHandler(WifiVideoClient.channel, (call) async {
           switch (call.method) {
             case 'loadJob':
               return savedManifest;
+            case 'resetChangedTransfer':
+              resetJobs.add(call.arguments['job'] as String);
+              return null;
             case 'saveJob':
               savedManifest = call.arguments['value'] as String;
               return null;
@@ -76,7 +81,10 @@ void main() {
                 'bytes': 2048,
               };
             case 'begin':
-              if (!local) await resumeReader.future;
+              if (!local && ++begins == 1) {
+                await resumeReader.future;
+                throw PlatformException(code: 'network', message: 'Fixture route changed');
+              }
               throw PlatformException(
                 code: 'source_changed',
                 message: 'Fixture source is unavailable',
@@ -122,6 +130,8 @@ void main() {
             ),
           ),
         );
+        final typing = <bool>[];
+        task.receiptWriter.addListener(() => typing.add(task.receiptWriter.value != null));
         Future<void>? reading;
         try {
           await task.initialize();
@@ -159,6 +169,26 @@ void main() {
             contains('转场'),
           );
           expect(messages.where((m) => m.isUser), isEmpty);
+          await _until(() async => typing.contains(false), 'Receipt typing did not clear.');
+          expect(typing, [true, false]);
+          final at = task.sharedAt;
+          if (!local) await task.pause();
+          if (!resumeReader.isCompleted) resumeReader.complete();
+          await reading;
+          if (!local) {
+            expect(task.phase, 'paused');
+            await task.resume();
+            expect(task.id, card['id']);
+            expect(task.sharedAt, at);
+          }
+          expect(task.phase, 'changed');
+          await task.restart();
+          expect(task.phase, 'changed');
+          expect(resetJobs, [card['id']]);
+          expect(task.id, card['id']);
+          expect(task.sharedAt, at);
+          expect((await db.recentMessages()).where((m) => m.isAssistant), hasLength(1));
+          expect(typing, [true, false]);
           expect(
             await task.records.waitingResponse(DateTime.now(), direct: task.id),
             isNull,

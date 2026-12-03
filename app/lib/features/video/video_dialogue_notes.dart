@@ -70,7 +70,7 @@ extension VideoDialogueNotes on VideoRecords {
     final turn = await ConversationSourceStore.captureMaterial(txn, userId);
     final reply = await ConversationSourceStore.captureMaterial(txn, replyId);
     if (turn?.source.mayGrow != true ||
-        reply?.source.mayGrow != true ||
+        reply?.source.isOrdinary != true ||
         reply!.source.userMessageId != userId)
       return null;
     final at = turn!.message.createdAt.millisecondsSinceEpoch;
@@ -113,7 +113,7 @@ extension VideoDialogueNotes on VideoRecords {
         : null;
     final usablePrior =
         prior != null &&
-        prior.source.mayGrow &&
+        prior.source.isOrdinary &&
         prior.source.stamp.contentHash == parent?['hash'];
     if (direct == null &&
         (!usablePrior ||
@@ -133,12 +133,127 @@ extension VideoDialogueNotes on VideoRecords {
       'reply': reply.source.toJson(),
       if (usablePrior) 'parent': prior.source.toJson(),
       if (usablePrior) 'previous': prior.message.content,
+      'user_correction_only':
+          !reply.source.mayGrow ||
+          (direct == null && usablePrior && !prior.source.mayGrow),
       'notes': [
         for (final n in await _liveNotes(txn, header))
-          {'id': n['id'], 'text': n['text']},
+          if (n['kind'] != 'visual_review') {'id': n['id'], 'text': n['text']},
       ],
     };
   });
+
+  static bool _isUserAssertion(String message, String quote) {
+    if (quote.isEmpty || quote.length > 240) return false;
+    // Check the original sentence so extracting a fragment from a question or
+    // an attributed statement cannot turn it into the user's own observation.
+    for (final match in RegExp(r'[^。！？!?\n]+[。！？!?]?').allMatches(message)) {
+      final sentence = match[0]!.trim();
+      if (!sentence.contains(quote)) continue;
+      final clauses = sentence.split(RegExp(r'[，,；;]'));
+      final relevant =
+          clauses.where((c) => c.contains(quote)).firstOrNull ?? sentence;
+      if (RegExp(
+        r'[?？]|是不是|有没有|会不会|能不能|是什么|是谁|在哪[里儿]|(?:吗|么|对吧)[。！!]?\s*$',
+      ).hasMatch(relevant))
+        continue;
+      if (RegExp(
+        r'[，,]\s*(?:对吗|对吧|是吗|是吧|对不对|是不是)[？?。!！]?\s*$',
+      ).hasMatch(sentence))
+        continue;
+      final before = sentence.substring(
+        0,
+        sentence.indexOf(quote) + quote.length,
+      );
+      final attributed = RegExp(
+        r'听说|据说|转述|(?:群里|群友|群员|网友|有人|别人|你|他|她)(?:有人|刚才)?(?:说|猜|觉得)|可能是|也许是|我猜',
+      );
+      final claim = before
+          .split(RegExp(r'[，,；;](?=\s*(?:其实|我看到|我看见|我确认|实际上))'))
+          .last;
+      if (attributed.hasMatch(claim)) continue;
+      return true;
+    }
+    return false;
+  }
+
+  /// The live reply writer calls this only after receiving a result from fresh
+  /// source frames. A chat extraction proposal cannot set this provenance.
+  static Future<void> linkReview(
+    DatabaseExecutor txn,
+    String videoId,
+    String replyId,
+    int at,
+    String scope, {
+    required int timeMs,
+    required String observation,
+    required bool recognized,
+  }) async {
+    final seen = observation.trim();
+    if (timeMs < 0 ||
+        seen.isEmpty ||
+        (await VideoRecords._setting(txn, AppDatabase.videoRestoreScopeKey) ??
+                '') !=
+            scope)
+      return;
+    final thread = VideoRecords._map(
+      await VideoRecords._setting(txn, VideoRecords._thread),
+    );
+    final reply = await ConversationSourceStore.captureMaterial(txn, replyId);
+    if (reply == null ||
+        !reply.source.isOrdinary ||
+        reply.source.userMessageId == null ||
+        thread?['scope'] != scope ||
+        !((thread?['bindings'] as List?) ?? const []).whereType<Map>().any(
+          (b) =>
+              b['id'] == videoId &&
+              b['message'] == replyId &&
+              b['hash'] == reply.source.stamp.contentHash,
+        ))
+      return;
+    final user = await ConversationSourceStore.captureMessage(
+      txn,
+      reply.source.userMessageId!,
+    );
+    final target = await _target(txn, videoId, scope);
+    if (target == null || user == null) return;
+    final old = await _liveNotes(txn, target.row);
+    final id = 'review:$replyId';
+    final time = _timeLabel(timeMs);
+    final detail = seen.length > 800 ? seen.substring(0, 800) : seen;
+    final label = recognized ? '画面已核实' : '未能辨认';
+    final text = '$label · $time · $detail';
+    if (old.any(
+      (n) => n['id'] == id || n['kind'] == 'visual_review' && n['text'] == text,
+    ))
+      return;
+    old.add({
+      'id': id,
+      'at': at,
+      'text': text,
+      'kind': 'visual_review',
+      'origin': recognized ? 'visual_verified' : 'visual_unclear',
+      'time_ms': timeMs,
+      'sources': [user.toJson(), reply.source.stamp.toJson()],
+    });
+    await VideoRecords._put(txn, target.key, {
+      ...target.row,
+      'dialogue_notes': _recentNotes(old),
+    });
+  }
+
+  static String _timeLabel(int ms) {
+    final seconds = ms ~/ 1000;
+    final clock =
+        '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+    final millis = ms % 1000;
+    return millis == 0 ? clock : '$clock.${millis.toString().padLeft(3, '0')}';
+  }
+
+  static List<Map> _recentNotes(List<Map> notes) {
+    notes.sort((a, b) => (a['at'] as int).compareTo(b['at'] as int));
+    return notes.reversed.take(16).toList().reversed.toList();
+  }
 
   Future<void> saveDiscussion(
     Object? proposal,
@@ -149,12 +264,15 @@ extension VideoDialogueNotes on VideoRecords {
         capture is! Map ||
         proposal['video_id'] != capture['id'])
       return;
+    final correction = proposal['kind'] == 'correction' && !continuationOnly;
+    if (capture['user_correction_only'] == true && !correction) return;
     final note = proposal['text'], quote = proposal['user_quote'];
     if (quote is! String || quote.trim().isEmpty) return;
     if (!continuationOnly &&
-        (note is! String ||
-            note.trim().length < 4 ||
-            note.length > 240 ||
+        ((!correction &&
+                (note is! String ||
+                    note.trim().length < 4 ||
+                    note.length > 240)) ||
             (quote.trim().length < 2 && proposal['kind'] != 'confirmation') ||
             !const {
               'explanation',
@@ -194,6 +312,10 @@ extension VideoDialogueNotes on VideoRecords {
         user.stamp.id,
       );
       if (turn == null || !turn.message.content.contains(quote.trim())) return;
+      if (!continuationOnly &&
+          ((correction && quote.trim().length < 3) ||
+              !_isUserAssertion(turn.message.content, quote.trim())))
+        return;
       final stamps = [user.stamp, reply.stamp];
       if (continuationOnly ||
           capture['direct'] != true ||
@@ -201,6 +323,7 @@ extension VideoDialogueNotes on VideoRecords {
           proposal['previous_quote'] != null) {
         final excerpt = proposal['previous_quote'];
         if (prior == null ||
+            (!prior.mayGrow && !correction) ||
             excerpt is! String ||
             excerpt.trim().length < 4 ||
             !(capture['previous'] as String).contains(excerpt.trim()) ||
@@ -225,7 +348,22 @@ extension VideoDialogueNotes on VideoRecords {
         await extendBinding();
         return;
       }
-      final text = (note as String).trim();
+      // For a correction, the user owns the evidence. Never store answers,
+      // guesses or a model's paraphrase as though a frame had been inspected.
+      final timeQuote = proposal['time_quote'];
+      final timeMs = correction
+          ? videoPositionMs(quote) ??
+                (timeQuote is String && turn.message.content.contains(timeQuote)
+                    ? videoPositionMs(timeQuote)
+                    : null)
+          : null;
+      final text = correction
+          ? [
+              '用户补充',
+              if (timeMs != null) _timeLabel(timeMs),
+              quote.trim(),
+            ].join(' · ')
+          : (note as String).trim();
       final old = await _liveNotes(txn, header);
       if (old.any((n) => n['id'] == reply.stamp.id)) return;
       final superseded =
@@ -236,8 +374,11 @@ extension VideoDialogueNotes on VideoRecords {
       if (superseded.contains(reply.stamp.id)) return;
       final replaced = proposal['replaces'];
       final capturedNotes = (capture['notes'] as List).whereType<Map>();
-      if (proposal['kind'] == 'correction' && capturedNotes.isNotEmpty &&
-          (replaced is! String || replaced.isEmpty) && proposal['correction_scope'] != 'conversation_only') return;
+      if (proposal['kind'] == 'correction' &&
+          capturedNotes.isNotEmpty &&
+          (replaced is! String || replaced.isEmpty) &&
+          proposal['correction_scope'] != 'conversation_only')
+        return;
       if (replaced is String && replaced.isNotEmpty) {
         if (!(capture['notes'] as List).any((n) => n['id'] == replaced) ||
             !old.any((n) => n['id'] == replaced && (n['at'] as int) <= at))
@@ -246,17 +387,20 @@ extension VideoDialogueNotes on VideoRecords {
         superseded.add(replaced);
       }
       await extendBinding();
-      if (old.any((n) => n['text'] == text) &&
-          (replaced is! String || replaced.isEmpty))
-        return;
-      old.add({
-        'id': reply.stamp.id,
-        'at': at,
-        'text': text,
-        'kind': proposal['kind'],
-        'sources': [for (final stamp in stamps) stamp.toJson()],
-      });
-      old.sort((a, b) => (a['at'] as int).compareTo(b['at'] as int));
+      if (old.any((n) => n['text'] == text)) {
+        if (replaced is! String || replaced.isEmpty) return;
+      } else {
+        old.add({
+          'id': reply.stamp.id,
+          'at': at,
+          'text': text,
+          'kind': proposal['kind'],
+          if (correction) 'origin': 'user',
+          if (timeMs != null) 'time_ms': timeMs,
+          if (correction) 'user_quote': quote.trim(),
+          'sources': [for (final stamp in stamps) stamp.toJson()],
+        });
+      }
       await VideoRecords._put(txn, key, {
         ...header,
         if (superseded.isNotEmpty)
@@ -265,7 +409,7 @@ extension VideoDialogueNotes on VideoRecords {
               .toList()
               .reversed
               .toList(),
-        'dialogue_notes': old.reversed.take(16).toList().reversed.toList(),
+        'dialogue_notes': _recentNotes(old),
       });
     });
   }

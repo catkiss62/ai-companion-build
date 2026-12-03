@@ -13,6 +13,28 @@ internal class SharedVideoDownload(
     private val release: (HttpURLConnection) -> Unit,
     private val progress: (Long, Long, Boolean) -> Unit,
 ) {
+    /** Reuse checked ranges on the same representation. Never combine bytes
+     * from different responses or throw away another track in this job. */
+    fun fetchTrack(dir: File, track: String, urls: List<String>, bvid: String?, page: Int,
+                   html5: Boolean): Map<String, Any> {
+        check()
+        val stored = storedVideoFormat(dir, track)
+        var restarted = false
+        if (stored != null && track == "video" && stored != html5) {
+            restarted = resetIncompleteVideoTrack(dir, track)
+            check(restarted) { "已有其他模式的完整媒体，不能替换" }
+        }
+        val result = try {
+            fetch(dir, track, urls, bvid, page, html5)
+        } catch (changed: VideoSourceChanged) {
+            check()
+            if (restarted || !resetIncompleteVideoTrack(dir, track)) throw changed
+            restarted = true
+            fetch(dir, track, urls, bvid, page, html5)
+        }
+        return result + ("restarted" to restarted)
+    }
+
     fun fetch(dir: File, track: String, urls: List<String>, bvid: String? = null, page: Int = 1,
               html5: Boolean = false): Map<String, Any> {
         require(track in setOf("video", "audio"))
@@ -23,19 +45,22 @@ internal class SharedVideoDownload(
         val meta = Properties()
         if (marker.exists()) marker.inputStream().use(meta::load)
         if (file.length() > 0 && meta.getProperty("complete")?.toLongOrNull() == file.length())
-            return mapOf("bytes" to file.length(), "resumed" to meta.getProperty("resumed").toBoolean())
+            return mapOf("cached" to true, "bytes" to file.length(), "resumed" to meta.getProperty("resumed").toBoolean())
         fun save() {
             val temp = File(dir, "$track.properties.tmp")
             temp.outputStream().use { out -> meta.store(out,null); out.fd.sync() }
             check(temp.renameTo(marker)) { "媒体进度无法保存" }
         }
-        val sources = urls.distinct().mapNotNull { runCatching { URL(it) }.getOrNull() }.filter(::trustedMediaUrl)
+        val sources = urls.distinct().mapNotNull { runCatching { URL(it) }.getOrNull() }.filter(::trustedMediaUrl).take(3)
         var last: Exception? = null
         var denied = 0
+        var attempts = 0
+        var routeFailures = 0
         for (url in sources) {
             val origin = url.host.lowercase() + url.path
             val pinned = meta.getProperty("tag","").isNotEmpty() && file.length() > 0
             if (pinned && origin != meta.getProperty("origin","")) continue
+            attempts++
             var target = url
             var stage = "连接媒体服务器"
             val trackName = if (track == "audio") "下载音轨" else "下载视频轨"
@@ -130,7 +155,7 @@ internal class SharedVideoDownload(
                                 out.fd.sync()
                             }
                         }
-                        if (written <= 0 || expected >= 0 && written != expected) throw MediaRequestFailure("$trackName · ${target.host}：媒体响应提前结束（读取 $written 字节）")
+                        if (written <= 0 || expected >= 0 && written != expected) throw PrematureMediaEnd("$trackName · ${target.host}：媒体响应提前结束（读取 $written 字节）")
                         if (total < 0 || file.length() == total) {
                             meta.setProperty("complete",file.length().toString())
                             meta.setProperty("resumed",resumable.toString())
@@ -144,6 +169,10 @@ internal class SharedVideoDownload(
                 if (e is VideoStorageFull || isStorageFull(e)) throw VideoStorageFull()
                 check()
                 if (e is MediaHttpFailure && e.status == 403) denied++
+                val remoteIo = e is IOException && e !is MediaRequestFailure &&
+                    stage in setOf("连接媒体服务器", "读取媒体响应")
+                if (remoteIo || e is PrematureMediaEnd || e is MediaHttpFailure &&
+                    (e.status in setOf(403, 404, 408, 410) || e.status in 500..599)) routeFailures++
                 last = if (e is IOException && e !is MediaRequestFailure)
                     MediaRequestFailure("$trackName · ${target.host}：$stage，${videoIoReason(e)}", e) else e
             }
@@ -153,6 +182,8 @@ internal class SharedVideoDownload(
         }) throw VideoSourceChanged()
         if (track == "video" && !html5 && file.length() == 0L && denied > 0 && denied == sources.size)
             throw VideoTrackDenied(checkNotNull(last).message.orEmpty())
+        if (track == "video" && attempts > 0 && routeFailures == attempts)
+            throw VideoRouteFailure(checkNotNull(last).message.orEmpty(), last)
         throw last ?: IllegalStateException("没有可读取的媒体地址")
     }
 }
@@ -180,13 +211,40 @@ private fun trustedMediaUrl(url: URL): Boolean {
 internal open class MediaRequestFailure(message: String, cause: Throwable? = null) : IOException(message,cause)
 private class MediaHttpFailure(message: String, val status: Int) : MediaRequestFailure(message)
 internal class VideoTrackDenied(message: String) : MediaRequestFailure(message)
-internal fun hasHtml5Video(dir: File): Boolean {
-    val marker = File(dir, "video.properties")
-    if (File(dir, "video").length() == 0L || !marker.isFile) return false
+internal class VideoRouteFailure(message: String, cause: Throwable?) : MediaRequestFailure(message, cause)
+private class PrematureMediaEnd(message: String) : MediaRequestFailure(message)
+
+internal fun storedVideoFormat(dir: File, track: String = "video"): Boolean? {
+    require(track in setOf("video", "audio"))
+    val marker = File(dir, "$track.properties")
+    if (File(dir, track).length() == 0L || !marker.isFile) return null
     val meta = Properties()
     marker.inputStream().use(meta::load)
     return meta.getProperty("html5") == "true"
 }
+
+internal fun isCompletedVideoTrack(dir: File, track: String): Boolean {
+    require(track in setOf("video", "audio"))
+    val length = File(dir, track).length()
+    val marker = File(dir, "$track.properties")
+    if (length <= 0 || !marker.isFile) return false
+    val meta = Properties()
+    marker.inputStream().use(meta::load)
+    return meta.getProperty("complete")?.toLongOrNull() == length
+}
+
+internal fun resetIncompleteVideoTrack(dir: File, track: String): Boolean {
+    require(track in setOf("video", "audio"))
+    val file = File(dir, track)
+    val marker = File(dir, "$track.properties")
+    if (!file.isFile || file.length() == 0L) return false
+    if (isCompletedVideoTrack(dir, track)) return false
+    if (marker.exists() && !marker.delete()) throw IOException("无法重置媒体断点")
+    if (!file.delete()) throw IOException("无法重置未完成的媒体文件")
+    return true
+}
+
+internal fun hasHtml5Video(dir: File) = storedVideoFormat(dir) == true
 internal fun videoIoReason(e: IOException): String = when (e) {
     is java.net.SocketTimeoutException -> "连接或读取超时"
     is java.net.UnknownHostException -> "域名解析失败"

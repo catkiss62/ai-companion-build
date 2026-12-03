@@ -48,3 +48,6 @@ python3 -m unittest discover -s tools -p test_documentation_handoff.py -v
 ```
 
 本地相对链接检查不验证外链可达性、Markdown anchor 或真实模型能力；文档检查不能代替功能测试。
+
+
++542 视频专项使用 app/test 下的 video_storyboard_read_test、video_visual_review_test、video_dialogue_test、video_sampling_diagnostic_test，以及既有的 shared_video_task、video_share_card_delivery、shared_video_notes 与 g3_source_pipeline。Android 的 VideoStoryboardTest、SharedVideoDownloadTest、CompletedVideoCacheTest 和 SharedVideoSubtitlesTest 纳入 APK 构建。首读的实拍盲测、指定秒数的真实模型辨认与设备/VPN 切换需分别取证。

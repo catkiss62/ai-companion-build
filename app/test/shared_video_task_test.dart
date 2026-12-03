@@ -211,18 +211,100 @@ void main() {
     },
   );
 
-  test('reader tries HTML5 once on a fresh video-track refusal and resumes the same format', () async {
+  test('waiting panel and progress explain an opaque VPN without enabling cellular data', () async {
+    saved['phase'] = 'running';
+    final checked = Completer<void>();
+    host.setMockMethodCallHandler(WifiVideoClient.channel, (c) async {
+      if (c.method == 'loadJob') return jsonEncode(saved);
+      if (c.method == 'network') {
+        expect(c.arguments['mobile'], false);
+        expect(c.arguments['withReason'], true);
+        if (!checked.isCompleted) checked.complete();
+        return {'allowed': false, 'reason': 'vpn_unknown'};
+      }
+      if (c.method == 'begin') fail('unverified Wi-Fi must not start a transfer');
+      return null;
+    });
+    final task = SharedVideoTask(database: db);
+    addTearDown(task.dispose);
+    await task.initialize();
+    await checked.future.timeout(const Duration(seconds: 2));
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    expect(task.phase, 'waiting');
+    expect(task.vpnWait?.short, 'VPN 待确认 Wi-Fi');
+    expect(task.panelStatus, contains('VPN 未报告底层网络'));
+    expect(task.panelStatus, contains('这条视频允许使用流量'));
+    expect(task.mobile, false);
+    await task.cancel();
+    expect(task.vpnWait, isNull);
+  });
+
+  test('a new route retries an exhausted transfer once on the same card and respects cancel', () async {
+    var revision = 2;
+    final jobs = <String>[];
+    final modes = <bool>[];
+    host.setMockMethodCallHandler(WifiVideoClient.channel, (c) async {
+      switch (c.method) {
+        case 'loadJob': return jsonEncode(saved);
+        case 'saveJob': saved = jsonDecode(c.arguments['value']); return null;
+        case 'network':
+        case 'connectedSession': return true;
+        case 'begin': jobs.add(c.arguments['job'] as String); return 'session-${jobs.length}';
+        case 'downloadPlan': return {'revision': revision, 'html5': revision == 3};
+        case 'request':
+          return {'status': 200, 'location': '', 'body': Uint8List.fromList(utf8.encode(jsonEncode({
+            'code': 0, 'data': {'durl': [{'url': 'https://example.bilivideo.com/clip'}]},
+          })))};
+        case 'download':
+          modes.add(c.arguments['html5'] == true);
+          throw PlatformException(code: 'media_unavailable', message: '连接或读取超时');
+        default: return null;
+      }
+    });
+    final task = SharedVideoTask(database: db);
+    addTearDown(task.dispose);
+    await task.initialize();
+    Future<void> notifyRoute(int number) async {
+      revision = number;
+      await host.handlePlatformMessage(WifiVideoClient.channel.name,
+          const StandardMethodCodec().encodeMethodCall(MethodCall('networkChanged', number)), null);
+    }
+    await task.resume();
+    expect(task.phase, 'failed');
+    await notifyRoute(2);
+    expect(jobs, ['a']);
+    await notifyRoute(3);
+    for (var i = 0; i < 200 && (jobs.length < 2 || task.phase != 'failed'); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(task.phase, 'failed');
+    expect(jobs, ['a', 'a']);
+    expect(modes, [false, true, true, false]);
+    expect(saved['checkpoint']['segments'], ['首段已分析']);
+    await task.cancel();
+    await notifyRoute(4);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(jobs, ['a', 'a']);
+    expect(saved['phase'], 'canceled');
+  });
+
+  test('reader uses the preferred route and switches media format at most once', () async {
     const part = VideoPart(2, 42, '第二集', 51);
     const video = VideoListing('BV17x411w7KC', '标题', [part], 2);
-    for (final resumeMp4 in [false, true]) {
+    for (final sample in [
+      (preferred: false, fails: false, code: 'video_track_denied', success: true),
+      (preferred: true, fails: false, code: 'video_track_denied', success: true),
+      (preferred: true, fails: true, code: 'media_unavailable', success: true),
+      (preferred: false, fails: false, code: 'network', success: false),
+    ]) {
       final formats = <String>[];
       final downloads = <bool>[];
       host.setMockMethodCallHandler(WifiVideoClient.channel, (c) async {
         switch (c.method) {
           case 'begin':
             return 'session';
-          case 'hasHtml5Video':
-            return resumeMp4;
+          case 'downloadPlan':
+            return {'html5': sample.preferred, 'revision': 7};
           case 'request':
             final url = Uri.parse(c.arguments['url']);
             Map data = {};
@@ -254,7 +336,7 @@ void main() {
           case 'download':
             final html5 = c.arguments['html5'] == true;
             downloads.add(html5);
-            if (!html5) throw PlatformException(code: 'video_track_denied');
+            if (html5 == sample.fails) throw PlatformException(code: sample.code);
             expect(c.arguments['page'], 2);
             return {'bytes': 256};
           case 'duration':
@@ -267,19 +349,17 @@ void main() {
       try {
         await expectLater(
           reader.read(video, part, '', false, (_) {}),
-          throwsA(
-            isA<StateError>().having(
-              (e) => e.message,
-              'message',
-              contains('时长'),
-            ),
-          ),
+          sample.success
+              ? throwsA(isA<StateError>().having((e) => e.message, 'message', contains('时长')))
+              : throwsA(isA<PlatformException>().having((e) => e.code, 'code', 'network')),
         );
       } finally {
         await reader.close();
       }
-      expect(formats, resumeMp4 ? ['0'] : ['16', '0']);
-      expect(downloads, resumeMp4 ? [true] : [false, true]);
+      final expected = [sample.preferred,
+        if (sample.preferred == sample.fails && sample.success) !sample.preferred];
+      expect(formats, expected.map((html5) => html5 ? '0' : '16'));
+      expect(downloads, expected);
     }
   });
 

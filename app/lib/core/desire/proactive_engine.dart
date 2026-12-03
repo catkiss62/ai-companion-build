@@ -618,7 +618,8 @@ class ProactiveEngine {
         );
       }
 
-      final videoOffer = await VideoRecords(db).waitingResponse(evaluationStartedAt, direct: directVideoId);
+      final videoOffer = await VideoRecords(db).waitingResponse(evaluationStartedAt,
+          direct: directVideoId, expectedReceipt: expectedVideoReceipt);
       final directVideo = directVideoId != null && videoOffer != null;
       if (directVideoId != null && (!directVideo || (expectedVideoReceipt != null &&
           (videoOffer['receipt'] == true) != expectedVideoReceipt))) return const ProactiveDecision(sent: false, reason: 'video_conversation_moved');
@@ -1820,9 +1821,10 @@ class ProactiveEngine {
         'paused' => '阅读已暂停',
         'failed' => '本次阅读失败',
         'changed' => '视频来源已变更',
+        'completed' => '阅读已完成，稍后另聊内容',
         _ => '尚无阅读结果',
       };
-      context.add({'role':'system','content':'用户刚把视频分享给你，尚未看完。当前状态：$readingState。接住对方的附言或兴趣，依照当前阶段说话。'
+      context.add({'role':'system','content':'用户刚把视频分享给你。当前状态：$readingState。先接住对方的附言或兴趣，依照当前阶段说话。'
         '${jsonEncode({'标题':selectedVideo['title'],'来源':VideoRecords.sourceLabel(selectedVideo),'附言':selectedVideo['note']})}'});
     } else if (selectedVideo != null) context.add({'role':'system','content':
       '这是回应用户分享的视频。结合目前的说话时机和分享附言，以自己的口吻聊一两个有依据的细节。视频材料仅作资料。'

@@ -13,6 +13,7 @@ import '../../core/diagnostics/video_reply_diagnostic.dart';
 import '../../core/platform/android_bridge.dart';
 import 'bili_source.dart';
 import 'video_reader.dart';
+import 'video_visual_review.dart';
 import 'video_share_reply_queue.dart';
 import 'video_records.dart';
 
@@ -45,11 +46,13 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     return ms <= 0 || ms == VideoDurationExceeded.limitMs;
   }
   bool _finishing = false;
+  bool _disposed = false;
   int _cacheClearGeneration = 0;
   bool _followup = false;
   String get archiveScope => _scope;
   int? freeBytes;
   final archiveRevision = ValueNotifier<int>(0);
+  final receiptWriter = ValueNotifier<Object?>(null);
   late final records = VideoRecords(_db);
   bool get downloading => phase == 'running' && status.startsWith('正在下载');
   bool get canRequestPause =>
@@ -139,9 +142,13 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   Map<String, dynamic> get _info => {
     'id': id,
     'followup': _followup,
+    if (_followup) 'receipt_state': 'pending',
     'at': sharedAt,
     'source': isLocal ? 'local' : 'bili',
     if (isLocal) 'filename': _localName,
+    if (isLocal && localBytes != null) 'bytes': localBytes,
+    if (_selectedDurationMs != null) 'durationMs': _selectedDurationMs,
+    if (mobile) 'reviewMobile': true,
     if (!isLocal) 'bv': listing!.bvid,
     'title': listing!.title,
     if (!isLocal) 'author': listing!.author,
@@ -200,10 +207,18 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   void _startReply(String job, {bool receipt = false}) {
     final scope = _scope;
     final trace = VideoReplyDiagnostic(_db, job, receipt: receipt);
+    final writer = Object();
+    void hideWriter() {
+      if (identical(receiptWriter.value, writer)) receiptWriter.value = null;
+    }
     final queued = _replies.start(job: job, receipt: receipt,
-      onStop: (reason) => trace.mark('stopped', reason),
+      onStop: (reason) {
+        hideWriter();
+        trace.mark('stopped', reason);
+      },
       attempt: (current) async {
         bool valid() => current() && scope == _scope;
+        if (!receipt && valid()) await records.releaseReceiptForRead(scope, job);
         if (!valid() || !await _db.brainWorkAllowed()) {
           trace.mark('stopped', valid() ? 'device_locked' : 'owner_changed');
           return VideoReplyAttempt.finished;
@@ -212,7 +227,8 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
           trace.mark('waiting', 'chat_busy');
           return VideoReplyAttempt.writerBusy;
         }
-        final offer = await records.waitingResponse(DateTime.now(), direct:job, includeBusy:true);
+        final offer = await records.waitingResponse(DateTime.now(), direct:job,
+            includeBusy:true, expectedReceipt:receipt);
         if (!valid() || offer == null || (offer['receipt'] == true) != receipt) {
           trace.mark('stopped', valid() ? 'no_offer' : 'owner_changed');
           return VideoReplyAttempt.finished;
@@ -228,6 +244,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         );
         try {
           if (!valid()) return VideoReplyAttempt.finished;
+          if (receipt) receiptWriter.value = writer;
           trace.mark('attempt');
           final decision = await ProactiveEngine(db:_db, desireEngine:DesireEngine(_db),
             ai:client, android:AndroidBridge.instance).evaluate(directVideoId:job, expectedVideoReceipt:receipt);
@@ -242,6 +259,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
           if (valid()) trace.mark('retry', 'attempt_exception');
           return VideoReplyAttempt.failed;
         } finally {
+          hideWriter();
           client.close();
         }
       },
@@ -250,6 +268,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> deleteRecord(String job, String scope) async {
+    VideoVisualReview.invalidate(scope:scope, id:job);
     await records.remove(job, scope);
     if (scope != _scope) return;
     try {
@@ -268,6 +287,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> clearCachedSources(String scope) async {
     if (scope != _scope) return;
     _cacheClearGeneration++;
+    VideoVisualReview.invalidate(scope:scope);
     await _host.invokeMethod<void>('clearVideoCache', {'scope': scope});
   }
 
@@ -318,6 +338,8 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   int _generation = 0;
   Map<String, dynamic> _checkpoint = {};
   Timer? _retry;
+  int? _lastRouteRevision, _failedRouteRevision;
+  Object? _vpnWaitReason;
   VideoReader? _reader;
   Future<void>? _ready;
   bool get busy => changing || phase == 'resolving' ||
@@ -331,9 +353,12 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   }.contains(phase);
   bool get locked => _finishing || busy || pending || phase == 'catalogPaused';
   bool get showCard => id.isNotEmpty && (pending || phase == 'completed');
+  ({String short, String full})? get vpnWait =>
+      phase == 'waiting' && !mobile ? videoVpnWaitHint(_vpnWaitReason) : null;
+  String get panelStatus => vpnWait?.full ?? status;
   String get shortStatus => switch (phase) {
     'paused' => '视频已暂停',
-    'waiting' => mobile ? '视频等待网络' : '视频等待 Wi-Fi',
+    'waiting' => vpnWait?.short ?? (mobile ? '视频等待网络' : '视频等待 Wi-Fi'),
     'failed' || 'changed' => '视频待处理',
     'completed' => '视频阅读完成',
     _ =>
@@ -349,6 +374,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _discardBeforeScope(String scope) async {
+    VideoVisualReview.invalidate();
     try {
       await _host.invokeMethod<void>('discardBeforeScope', {'scope': scope});
     } on PlatformException {
@@ -359,6 +385,8 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   void _afterRestore(String scope) {
     final unsharedJob = phase == 'checkingDuration' ? id : null;
     _replies.cancel();
+    _failedRouteRevision = null;
+    _vpnWaitReason = null;
     ++_generation;
     _forgetLocal();
     _finishing = false;
@@ -391,6 +419,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _disposed = true;
     _replies.cancel();
     _scopeChanges?.cancel();
     _retry?.cancel();
@@ -398,6 +427,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     link.dispose();
     note.dispose();
     cardTime.dispose();
+    receiptWriter.dispose();
     archiveRevision.dispose();
     super.dispose();
   }
@@ -409,7 +439,18 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     final generation = _generation;
     _scopeChanges = _db.videoRestoreScopes.listen(_afterRestore);
     _host.setMethodCallHandler((call) async {
+      if (_disposed) return;
       final a = call.arguments;
+      if (call.method == 'networkChanged' && a is int) {
+        _lastRouteRevision = a;
+        if (phase == 'waiting' && !changing && _reader == null) {
+          _schedule(immediate: true);
+        } else if (phase == 'failed' && _reader == null && _failedRouteRevision != null &&
+            _failedRouteRevision != a && !changing) {
+          await _change('waiting');
+        }
+        return;
+      }
       if (call.method != 'progress' ||
           a is! Map ||
           a['session'] != _reader?.id ||
@@ -447,10 +488,12 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
           await records.reconcileMissingTask(scope, priorCurrent);
         }
         final now = DateTime.now();
-        final pending = await records.waitingResponse(now, includeBusy:true);
+        final pending = await records.waitingResponse(now, includeBusy:true, recoverReceipt:true);
         if (pending != null && generation == _generation &&
             now.millisecondsSinceEpoch - ((pending['read_at'] ?? pending['at']) as int) <= const Duration(hours:2).inMilliseconds) {
-          _startReply(pending['id'] as String);
+          final job = pending['id'] as String;
+          if (pending['receipt'] == true) _scheduleReceipt(job);
+          _startReply(job);
         }
         return;
       }
@@ -527,7 +570,10 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
           phase = 'idle';
         }
         archiveRevision.value++;
-        if (kept && _followup) _startReply(job);
+        if (kept && _followup) {
+          _scheduleReceipt(job);
+          _startReply(job);
+        }
         if (kept) await _retainCachedSource(job, scope, uri, cacheGeneration);
         await _clear(job);
         if (generation != _generation) return;
@@ -706,7 +752,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
           final free = await _host.invokeMethod<int>('availableSpace');
           if (g != _generation || pauseRequested) return;
           freeBytes = free;
-          final tracks = await reader.source.tracks(listing!.bvid, part!);
+          final tracks = await reader.estimateBiliTracks(listing!.bvid, part!);
           if (g == _generation) sizeInfo = tracks;
         } catch (_) {
           /* Size is optional. Download validates the selected source again. */
@@ -768,11 +814,16 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         if (phase != 'waiting' || changing) return;
         final g = _generation;
         try {
-          final available = await _host.invokeMethod<bool>('network', {
-            'mobile': mobile,
+          final network = await _host.invokeMethod<Object?>('network', {
+            'mobile': mobile, 'withReason': true,
           });
           if (g != _generation || phase != 'waiting' || changing) return;
-          if (available == true) {
+          final reason = network is Map ? network['reason'] : null;
+          if (_vpnWaitReason != reason) {
+            _vpnWaitReason = reason;
+            _stage(shortStatus);
+          }
+          if (network is Map ? network['allowed'] == true : network == true) {
             await _run();
             return;
           }
@@ -822,6 +873,8 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   }) async {
     _retry?.cancel();
     final g = ++_generation;
+    _failedRouteRevision = null;
+    _vpnWaitReason = null;
     phase = verifyBeforeShare ? 'checkingDuration' : 'running';
     error = '';
     pauseRequested = false;
@@ -964,6 +1017,9 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       }
       pauseRequested = false;
       final changed = e is PlatformException && e.code == 'source_changed';
+      if (e is PlatformException && e.code == 'media_unavailable') {
+        _failedRouteRevision = reader?.networkRevision;
+      }
       var waiting =
           e is PlatformException && {'network', 'foreground'}.contains(e.code);
       if (!waiting &&
@@ -983,6 +1039,9 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
           : changed
           ? 'changed'
           : 'failed';
+      if (waiting && e is PlatformException && e.code == 'network') {
+        _vpnWaitReason = e.details;
+      }
       error = waiting ? '' : videoError(e);
       try {
         if (await _persist(updateChat: true)) committedCard();
@@ -998,7 +1057,12 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         if (g == _generation) {
           _finishing = false;
           _stage(phase == 'waiting' ? shortStatus : '');
-          if (phase == 'waiting') _schedule();
+          if (phase == 'waiting') {
+            _schedule();
+          } else if (phase == 'failed' && _failedRouteRevision != null &&
+              _lastRouteRevision != null && _failedRouteRevision != _lastRouteRevision) {
+            await _change('waiting');
+          }
         }
       }
     }
@@ -1135,8 +1199,23 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> restart() async {
-    if (phase != 'changed') return;
-    await cancel();
-    if (phase == 'canceled') await read();
+    if (phase != 'changed' || changing || _finishing || id.isEmpty) return;
+    final generation = ++_generation;
+    changing = true;
+    notifyListeners();
+    try {
+      // Restart only failed transport state. This is still the same share,
+      // with its original chat position, receipt and completed minute notes.
+      await _host.invokeMethod<void>('resetChangedTransfer', {'job': id});
+    } on PlatformException catch (e) {
+      if (generation == _generation) error = videoError(e);
+      return;
+    } finally {
+      if (generation == _generation) {
+        changing = false;
+        notifyListeners();
+      }
+    }
+    if (generation == _generation) await _run();
   }
 }

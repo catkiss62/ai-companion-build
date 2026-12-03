@@ -1,5 +1,6 @@
 import '../../core/ai/video_reply_evidence.dart';
 import 'dart:convert';
+import 'video_review_time.dart';
 import '../../core/database/conversation_source_store.dart';
 import '../../core/database/brain_work_fence.dart';
 import 'package:sqflite/sqflite.dart';
@@ -65,6 +66,14 @@ class VideoRecords {
     await _bindTurn(txn, videoId, messageId, at, scope);
     if (!discussionOnly && (receipt || active?['id'] == videoId)) {
       await _put(txn, _receipt, {'id': videoId, 'scope': scope});
+      // Keep the acknowledgement on this exact card as well, across restarts
+      // and after a later share takes over the legacy receipt setting.
+      if (active?['id'] == videoId && active?['scope'] == scope) {
+        await _put(txn, current, {...active!, 'receipt_state': 'sent'});
+      }
+      if (saved != null) {
+        await _put(txn, '$headers$videoId', {...saved, 'receipt_state': 'sent'});
+      }
     }
   }
 
@@ -120,6 +129,8 @@ class VideoRecords {
     DateTime now, {
     String? direct,
     bool includeBusy = false,
+    bool? expectedReceipt,
+    bool recoverReceipt = false,
   }) async {
     final sql = await db.database;
     final scope = await _setting(sql, AppDatabase.videoRestoreScopeKey) ?? '';
@@ -129,7 +140,7 @@ class VideoRecords {
         ) ??
         0;
     Map<String, dynamic>? h;
-    if (direct != null) {
+    if (direct != null && expectedReceipt != false) {
       final active = _map(await _setting(sql, current));
       if (active != null &&
           active['id'] == direct &&
@@ -137,7 +148,8 @@ class VideoRecords {
           active['followup'] == true &&
           _receiptPhases.contains(active['phase'])) {
         final ack = _map(await _setting(sql, _receipt));
-        if (ack?['id'] == direct && ack?['scope'] == scope) return null;
+        if (active['receipt_state'] == 'sent' ||
+            (ack?['id'] == direct && ack?['scope'] == scope)) return null;
         h = {...active, 'receipt': true};
       }
     }
@@ -163,6 +175,24 @@ class VideoRecords {
       );
     }
     if (h == null || (h['at'] as int) < reset) return null;
+    if (h['receipt'] != true) {
+      final needsReceipt = h['receipt_state'] == 'pending';
+      if (expectedReceipt == true || (recoverReceipt && needsReceipt)) {
+        if (!needsReceipt) return null;
+        final ack = _map(await _setting(sql, _receipt));
+        if (ack?['id'] == h['id'] && ack?['scope'] == scope) {
+          if (expectedReceipt == true) return null;
+        } else {
+          h = {...h, 'receipt': true, 'phase': 'completed'};
+        }
+      } else if (needsReceipt && direct == null &&
+          now.millisecondsSinceEpoch - (h['read_at'] as int? ?? 0) <
+              const Duration(hours: 2).inMilliseconds) {
+        // The direct queue owns the first reply. A concurrent heartbeat can
+        // revisit an old unconsumed reading even if its process disappeared.
+        return null;
+      }
+    }
     final last = await _lastMessage(sql);
     final cursor = last?['created_at'] as int? ?? 0;
     final thread = _map(await _setting(sql, _thread));
@@ -189,6 +219,20 @@ class VideoRecords {
     return offer;
   }
 
+  // The direct queue reached the read stage after its receipt finished or
+  // exhausted its retries. Release any remaining reservation so the ordinary
+  // heartbeat can still deliver a deferred read after the conversation moves.
+  Future<void> releaseReceiptForRead(String scope, String id) async {
+    await (await db.database).transaction((txn) async {
+      if (await _scope(txn) != scope) return;
+      final key = '$headers$id';
+      final saved = _map(await _setting(txn, key));
+      if (saved?['receipt_state'] == 'pending') {
+        await _put(txn, key, {...saved!, 'receipt_state': 'skipped'});
+      }
+    });
+  }
+
   static Future<bool> responseCurrent(DatabaseExecutor txn, Map h) async {
     if ((await _setting(txn, AppDatabase.videoRestoreScopeKey) ?? '') !=
         h['scope'])
@@ -197,12 +241,17 @@ class VideoRecords {
       final active = _map(await _setting(txn, current));
       final ack = _map(await _setting(txn, _receipt));
       if (ack?['id'] == h['id'] && ack?['scope'] == h['scope']) return false;
+      if (active?['id'] == h['id'] && active?['scope'] == h['scope'] &&
+          active?['receipt_state'] == 'sent') return false;
       final reading = active?['id'] == h['id'] &&
           active?['scope'] == h['scope'] && _receiptPhases.contains(active?['phase']);
       // The writer can be mid-sentence when the reading is archived. Only an
       // unconsumed response for this same share can carry that receipt across.
-      if (!reading && await _setting(txn, responseKey(h)) != h['scope']) {
-        return false;
+      if (!reading) {
+        if (await _setting(txn, responseKey(h)) != h['scope']) return false;
+        final archived = _map(await _setting(txn, '$headers${h['id']}'));
+        if (archived?['receipt_state'] == 'sent' ||
+            archived?['receipt_state'] == 'skipped') return false;
       }
     } else if (await _setting(txn, responseKey(h)) != h['scope']) {
       return false;
@@ -282,7 +331,9 @@ class VideoRecords {
           'shares':[{'id':info['id'],'at':info['at']}, ...shares.where((h) => h['id'] != info['id']).take(31)],
         });
       }
-      await _put(txn,current,{...info,'scope':scope, if(same) ..._discussionFields(old)});
+      await _put(txn,current,{...info,'scope':scope, if(same) ..._discussionFields(old),
+        if (same && old['receipt_state'] != null) 'receipt_state': old['receipt_state'],
+      });
       return true;
     });
   }
@@ -324,6 +375,7 @@ class VideoRecords {
       final discussion = <String,Object?>{};
       if (pending != null && pending['id'] == id && pending['scope'] == scope) {
         discussion.addAll(_discussionFields(pending));
+        if (pending['receipt_state'] != null) discussion['receipt_state'] = pending['receipt_state'];
         if (discussion.containsKey('dialogue_notes')) {
           discussion['dialogue_notes'] = await VideoDialogueNotes._liveNotes(txn,pending);
         }
@@ -640,6 +692,8 @@ class VideoRecords {
     String previousUser = '',
     void Function(String)? onReadCompleted,
     void Function(String)? onSelected,
+    void Function(Map<String, dynamic>, int, String)? onReviewTarget,
+    void Function()? onAmbiguous,
     String previousMessageId = '',
     DateTime? previousAt,
     String handle = '',
@@ -649,11 +703,14 @@ class VideoRecords {
     final now = turnAt.millisecondsSinceEpoch;
     final since = now - const Duration(hours: 2).inMilliseconds;
     final bvPattern = RegExp(r'BV[0-9A-Za-z]{10}', caseSensitive: false);
-    final partPattern = RegExp(r'(?:[Pp]\s*(\d+)|第\s*(\d+)\s*[Pp])');
+    final partPattern = RegExp(r'(?:(?<![A-Za-z._])[Pp]\s*(\d+)|第\s*(\d+)\s*[Pp])');
     final reference = RegExp(
       r'(?:上次|刚才|之前|刚刚|看过|分享|发给|发你|这[个条部]|那[个条部]).{0,12}视频|视频.{0,6}(?:里|中|看|讲|说|结尾|内容|怎么样)|分\s*[Pp]',
     );
-    final detail = RegExp(
+    final requestedMs = videoPositionMs(q);
+    final timed = requestedMs != null;
+    final reviewAt = timed && requestsVideoReview(q) ? requestedMs : null;
+    final detail = reviewAt != null || RegExp(
       r'结尾|片尾|开头|片头|画面|对白|字幕|讲了什么|\d{1,3}[:：]\d{2}',
     ).hasMatch(q);
     final followup =
@@ -676,7 +733,7 @@ class VideoRecords {
         (thread['at'] as int) >= reset &&
         thread['scope'] == (await _setting(sql, AppDatabase.videoRestoreScopeKey) ?? '') &&
         !await _newerShare(sql,thread,through:now);
-    final followupWording = RegExp(
+    final followupWording = reviewAt != null || RegExp(
       r'^(?:你还记得|不记得了|你觉得|你怎么看|怎么看|为什么|为啥)(?:呢|吗|呀|了)?[？?。！!]*$|跟你说过的那段|然后呢|后来呢|最后那里|结尾|那段|字幕|画面|开头|这段|哪一秒|\d+[:：]\d+',
     ).hasMatch(q);
     final statusAsk =
@@ -695,7 +752,7 @@ class VideoRecords {
           r'刚才那条|刚发的那条|^(?:你|她)?看完了?[吗没][？?。！!]*$|^看得怎么样[？?。！!]*$',
         ).hasMatch(q);
     final selector =
-        followup &&
+        !timed && followup &&
             !reference.hasMatch(q) &&
             !bvPattern.hasMatch(q) &&
             !partPattern.hasMatch(q)
@@ -716,7 +773,30 @@ class VideoRecords {
     final referenced = localOnly || biliOnly || reference.hasMatch(selector);
     // Project only matching title keys. Large summaries and evidence stay on
     // disk until the conversation identifies a particular share.
-    Future<List<Map<String, Object?>>> lookup({required bool named}) =>
+    final active = _map(await db.getSetting(current));
+    final scope = active == null && !timed ? '' : await _setting(sql, AppDatabase.videoRestoreScopeKey) ?? '';
+    final activeEligible = active != null && active['scope'] == scope && active['at'] <= now;
+    final activeNamed = activeEligible && (active['title'] as String).length >= 2 &&
+        selector.contains(active['title'] as String);
+    final compared = RegExp(r'两个视频|两条视频|两段视频|这两[条个段部]|两[条部段]都|两者').hasMatch(q);
+    final comparingTimes = timed && compared && RegExp(r'看看|比较|核对|对比|谁|什么|[?？]').hasMatch(q);
+    if ((reviewAt != null || comparingTimes) && handle.isEmpty) {
+      final namedRows = await sql.query('settings', distinct:true, columns:['value'],
+        where:'key GLOB ? AND key < ? AND length(value)>=2 AND instr(?,value)>0',
+        whereArgs:['$titles*', '$titles${(now + 1).toString().padLeft(16, '0')}', q], limit:2);
+      final mentionedTitles = {for(final row in namedRows) row['value'], if(activeNamed) active['title']};
+      final bvs = bvPattern.allMatches(q).map((m)=>m[0]!.toUpperCase()).toSet();
+      final ps = partPattern.allMatches(q).map((m)=>int.tryParse(m[1] ?? m[2]!)).toSet();
+      if (mentionedTitles.length > 1 || bvs.length > 1 || ps.length > 1 || compared) {
+        onAmbiguous?.call();
+        return '这轮涉及多条视频或多个分P，尚未选定一份原片。请对方指定先核对哪一条。';
+      }
+      if (mentionedTitles.isEmpty && bvs.isEmpty && RegExp(r'《[^》]+》').hasMatch(q)) {
+        onAmbiguous?.call();
+        return '未找到这轮点名的视频记录，请对方指明分享卡。';
+      }
+    }
+    Future<List<Map<String, Object?>>> lookup({required bool named, String? identity}) =>
         sql.query(
           'settings',
           columns: ['key'],
@@ -724,21 +804,41 @@ class VideoRecords {
               "key GLOB ? AND key < ?" +
               (named ? " AND length(value)>=2 AND instr(?,value)>0" : ""),
           whereArgs: [
-            '$titles*:$sourcePattern:${num ?? '*'}:*',
+            '$titles*:$sourcePattern:${num ?? '*'}:${identity ?? '*'}',
             '$titles${(now + 1).toString().padLeft(16, '0')}',
             if (named) selector,
           ],
           orderBy: 'key DESC',
-          limit: 1,
+          limit: reviewAt == null ? 1 : 2,
         );
     var keys = await lookup(named: true);
     final named = keys.isNotEmpty;
-    if (!named && (referenced || implicit)) keys = await lookup(named: false);
-    final specific = handle.isNotEmpty
+    if (!named && !activeNamed && (referenced || implicit)) keys = await lookup(named: false);
+    String? boundChoice;
+    if (reviewAt != null && handle.isEmpty && (named || activeNamed || bv != null || num != null) &&
+        !RegExp(r'最新|最近(?:那|一)|刚才|刚(?:刚)?发').hasMatch(q)) {
+      final activeMatches = activeEligible && (!localOnly || active['source'] == 'local') &&
+          (!biliOnly || active['source'] != 'local') &&
+          (bv == null || active['bv'].toString().toUpperCase() == bv) &&
+          (num == null || active['number'] == num) && (!named || activeNamed);
+      final matches = {for (final k in keys) (k['key'] as String).split(':').last,
+        if (activeMatches) active['id']};
+      if (matches.length > 1) {
+        final bound = linked ? thread['id'] as String : null;
+        if (bound != null && (matches.contains(bound) ||
+            (await lookup(named:named || activeNamed,identity:bound)).isNotEmpty)) {
+          boundChoice = bound;
+        } else {
+          onAmbiguous?.call();
+          return '有多条分享符合这轮指定的名称或分P，尚未复看。请对方指明哪一次分享或哪一个分P。';
+        }
+      }
+    }
+    final specific = boundChoice ?? (handle.isNotEmpty
         ? handle
-        : linked && followupWording && !named && !referenced && !implicit
+        : linked && followupWording && !named && !activeNamed && !referenced && !implicit
         ? thread['id'] as String
-        : '';
+        : '');
     final candidates = <Map<String, dynamic>>[];
     if (specific.isNotEmpty || keys.isNotEmpty) {
       final id = specific.isNotEmpty
@@ -748,9 +848,7 @@ class VideoRecords {
       if (value != null && value != 'null')
         candidates.add(jsonDecode(value) as Map<String, dynamic>);
     }
-    final activeValue = await db.getSetting(current);
-    if (activeValue != null && activeValue != '') {
-      final active = jsonDecode(activeValue) as Map<String, dynamic>;
+    if (active != null) {
       final title = active['title'] as String;
       if (active['scope'] ==
               (await db.getSetting(AppDatabase.videoRestoreScopeKey) ?? '') &&
@@ -774,7 +872,7 @@ class VideoRecords {
           !selector.contains(title) &&
           (h['at'] as int) < (reset > since ? reset : since))
         continue;
-      if (specific.isEmpty && !named && bv == null && num == null && await _newerShare(sql,{
+      if (specific.isEmpty && !named && !activeNamed && bv == null && num == null && await _newerShare(sql,{
         ...h,'scope':await _setting(sql,AppDatabase.videoRestoreScopeKey) ?? '',
       },through:now)) continue;
       onSelected?.call(h['id'] as String);
@@ -804,15 +902,18 @@ class VideoRecords {
           '阅读摘要': h['reply'],
       };
       if (!h.containsKey('phase')) {
+        if (reviewAt != null && (named || referenced || linked || justSharedFollowup || handle.isNotEmpty)) {
+          onReviewTarget?.call(h, reviewAt, scope);
+        }
         final n = h['count'] as int? ?? 0;
         final stamp = RegExp(r'(\d{1,3})[:：]([0-5]\d)').firstMatch(q);
-        final index = stamp != null
+        final index = reviewAt != null ? reviewAt ~/ 60000 : stamp != null
             ? int.parse(stamp[1]!)
             : RegExp('尾|最后').hasMatch(q) && n > 0
             ? n - 1
             : 0;
         final positioned =
-            stamp != null || RegExp(r'开头|片头|结尾|片尾|最后').hasMatch(q);
+            reviewAt != null || stamp != null || RegExp(r'开头|片头|结尾|片尾|最后').hasMatch(q);
         final topicNotes = positioned
             ? <String>[]
             : await _matchingSegments(h['id'], q, title);

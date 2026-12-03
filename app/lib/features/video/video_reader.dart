@@ -11,6 +11,8 @@ import '../../core/database/app_database.dart';
 import '../../core/models/message_attachment.dart';
 import '../../core/storage/secure_config.dart';
 import 'bili_source.dart';
+import 'video_dialogue.dart';
+import 'video_review_time.dart';
 
 class WifiVideoClient extends http.BaseClient {
   WifiVideoClient(this.session);
@@ -81,8 +83,25 @@ class VideoDurationExceeded extends StateError {
   }
 }
 
+({String short, String full})? videoVpnWaitHint(Object? reason) {
+  final label = switch (reason) {
+    'vpn_unknown' => 'VPN 未报告底层网络',
+    'vpn_mixed' => 'VPN 同时报告 Wi-Fi 和移动网络',
+    'vpn_mobile' => 'VPN 正在使用移动网络',
+    _ => null,
+  };
+  if (label == null) return null;
+  return (
+    short: reason == 'vpn_mobile' ? 'VPN 正在用流量' : 'VPN 待确认 Wi-Fi',
+    full: '$label。正在等待可确认的 Wi-Fi，也可开启「这条视频允许使用流量」。',
+  );
+}
+
 String videoError(Object e) {
-  if (e is PlatformException) return e.message ?? '安卓视频处理失败';
+  if (e is PlatformException) {
+    final hint = e.code == 'network' ? videoVpnWaitHint(e.details) : null;
+    return hint?.full ?? e.message ?? '安卓视频处理失败';
+  }
   if (e is FormatException) {
     return e.message.contains(RegExp('[\\u3400-\\u9fff]'))
         ? e.message
@@ -134,6 +153,11 @@ class VideoReader {
       'mobile': mobile,
     }))!,
   );
+  static Future<VideoReader> beginReview({required String job, required bool mobile, String? localUri}) async =>
+      VideoReader._((await WifiVideoClient.channel.invokeMethod<String>('beginReview', {
+        'job': job, 'mobile': mobile, if (localUri != null) 'localUri': localUri,
+      }))!);
+
   Future<void> close() async {
     if (closed) return;
     closed = true;
@@ -153,14 +177,13 @@ class VideoReader {
   Future<String> summary(
     String instruction,
     String content, [
-    Uint8List? image,
-    Uint8List? detail,
+    List<Uint8List> images = const [],
   ]) async {
     final r = await vision.post(
       Uri.parse(SecureConfig.defaultEndpoint),
       body: jsonEncode({
         'response_format': {'type': 'json_object'},
-        'max_tokens': 850,
+        'max_tokens': images.length > 1 ? 1500 : 850,
         'messages': [
           {
             'role': 'system',
@@ -171,7 +194,7 @@ class VideoReader {
             'role': 'user',
             'content': [
               {'type': 'text', 'text': content},
-              for (final pixels in [image, detail].whereType<Uint8List>())
+              for (final pixels in images)
                 {
                   'type': 'image_url',
                   'image_url': {
@@ -232,9 +255,60 @@ class VideoReader {
     if (r.statusCode != 200) throw StateError('音轨转写失败（HTTP ${r.statusCode}）');
     final data = jsonDecode(utf8.decode(r.bodyBytes));
     if (data['text'] is! String) throw const FormatException('没有返回转写文字');
-    asrMs += (data['duration_ms'] as num?)?.toInt() ?? 0;
+    asrMs += (data['duration_ms'] as num?)?.toInt() ??
+        math.max(0, (wav.length - 44) * 1000 ~/ 32000);
     return (data['text'] as String).trim();
   }
+
+  int? networkRevision;
+
+  Future<T> _withBiliFormat<T>(
+    Future<T> Function(bool html5, bool alternate) attempt,
+  ) async {
+    final plan = await WifiVideoClient.channel.invokeMapMethod<String, dynamic>(
+      'downloadPlan', {'session': id},
+    );
+    final preferred = plan?['html5'] == true;
+    networkRevision = plan?['revision'] as int?;
+    final failures = <String>[];
+    for (final html5 in [preferred, !preferred]) {
+      try {
+        return await attempt(html5, failures.isNotEmpty);
+      } catch (e) {
+        final mediaFailure = e is PlatformException &&
+            const {'media_unavailable', 'video_track_denied'}.contains(e.code);
+        if (closed || !mediaFailure && !isBiliFormatFailure(e)) rethrow;
+        failures.add('${html5 ? "单文件 MP4" : "分轨 DASH"}：${videoError(e)}');
+        if (plan?['complete'] == true) break;
+      }
+    }
+    throw PlatformException(code: 'media_unavailable', message: failures.join('；'));
+  }
+
+  Future<BiliTracks> estimateBiliTracks(String bv, VideoPart part) =>
+      _withBiliFormat((html5, _) => source.tracks(bv, part, html5: html5));
+
+  Future<({BiliTracks tracks, Map transfer})> downloadBiliVideo(
+    VideoListing video,
+    VideoPart part, {
+    required void Function(String) status,
+    void Function()? boundary,
+    void Function(BiliTracks)? onTracks,
+  }) => _withBiliFormat((html5, alternate) async {
+    boundary?.call();
+    final mode = html5 ? '单文件 MP4' : '分轨 DASH';
+    status(alternate ? '正在换用 P${part.number} 的$mode' : '正在取得 P${part.number} 的$mode地址');
+    final tracks = await source.tracks(video.bvid, part, html5: html5);
+    VideoDurationExceeded.check(tracks.durationMs);
+    onTracks?.call(tracks);
+    boundary?.call();
+    status('正在下载 P${part.number} $mode');
+    final transfer = await native('download', {
+      'urls': tracks.video, 'track': 'video', 'bvid': video.bvid,
+      'page': part.number, 'html5': html5,
+    });
+    return (tracks: tracks, transfer: transfer);
+  });
 
   Future<VideoReading> read(
     VideoListing video,
@@ -261,47 +335,15 @@ class VideoReader {
     if (local) {
       status('正在读取相册视频');
     } else {
-      status('正在取得 P${part.number} 的媒体和字幕');
-      var html5 =
-          await WifiVideoClient.channel.invokeMethod<bool>('hasHtml5Video', {
-            'session': id,
-          }) ==
-          true;
-      tracks = await source.tracks(video.bvid, part, html5: html5);
-      VideoDurationExceeded.check(tracks.durationMs);
-      onTracks?.call(tracks);
+      final media = await downloadBiliVideo(video, part, status: status,
+          boundary: boundary, onTracks: onTracks);
+      tracks = media.tracks;
+      transfer = media.transfer;
       boundary?.call();
       try {
         subs = await source.subtitles(video.bvid, part);
-      } catch (_) {
-        if (closed) rethrow;
-      }
-      boundary?.call();
-      status('正在下载 P${part.number} 视频轨');
-      Future<Map> download(BiliTracks selected) => native('download', {
-        'urls': selected.video,
-        'track': 'video',
-        'bvid': video.bvid,
-        'page': part.number,
-        'html5': html5,
-      });
-      try {
-        transfer = await download(tracks);
-      } on PlatformException catch (e) {
-        if (e.code != 'video_track_denied' || html5 || tracks.muxed) rethrow;
-        boundary?.call();
-        status('视频轨返回 403，正在获取 P${part.number} 的单文件 MP4');
-        html5 = true;
-        try {
-          tracks = await source.tracks(video.bvid, part, html5: true);
-        } on StateError catch (reason) {
-          throw StateError('视频轨返回 403，单文件 MP4 取址失败：${reason.message}');
-        }
-        VideoDurationExceeded.check(tracks.durationMs);
-        onTracks?.call(tracks);
-        boundary?.call();
-        status('正在下载 P${part.number} 单文件 MP4');
-        transfer = await download(tracks);
+      } catch (e) {
+        if (closed || e is PlatformException && e.code == 'network') rethrow;
       }
     }
     boundary?.call();
@@ -320,11 +362,31 @@ class VideoReader {
     await onDurationVerified?.call(duration);
     boundary?.call();
     final warnings = <String>{};
+    if (local) {
+      try {
+        final track = await native('embeddedSubtitles', {'duration': duration});
+        final language = track['language'] as String? ?? '';
+        for (final cue in (track['cues'] as List? ?? const []).whereType<Map>()) {
+          if (cue['start'] is num && cue['end'] is num && cue['text'] is String) {
+            subs.add(VideoSubtitle((cue['start'] as num) / 1000,
+                (cue['end'] as num) / 1000, cue['text'] as String,
+                language: language, endKnown: cue['endKnown'] != false));
+          }
+        }
+      } catch (e) {
+        if (closed || e is PlatformException && e.code == 'network') rethrow;
+        warnings.add('内嵌字幕未能读取，继续检查音轨');
+      }
+    }
     var canDecodeAudio = local || tracks?.muxed == true;
     var downloadBytes = transfer['bytes'] as int? ?? 0;
     // One subtitle at the beginning of a long video does not cover every minute.
     final captionWindows = VideoSubtitle.byMinute(subs, duration);
-    final needsAudio = captionWindows.length < (duration + 59999) ~/ 60000;
+    List<VideoTimeRange> missing(int start) => uncoveredVideoDialogue(
+      start, math.min(start + 60000, duration), captionWindows[start ~/ 60000] ?? const [],
+    );
+    final needsAudio = Iterable<int>.generate((duration + 59999) ~/ 60000,
+        (minute) => minute * 60000).any((start) => missing(start).isNotEmpty);
     if (needsAudio && tracks != null && tracks.audio.isNotEmpty) {
       status('正在下载当前分 P 的音轨');
       try {
@@ -344,10 +406,11 @@ class VideoReader {
         warnings.add(videoError(e));
       }
     }
-    if (needsAudio && !canDecodeAudio) warnings.add('部分时段未取得字幕或音轨，仅有画面证据');
+    if (needsAudio && !canDecodeAudio) warnings.add('部分缺字幕的时段没有可用音轨');
     progress?.call(30);
     final segments = List<String>.from(checkpoint['segments'] ?? const []);
-    if (segments.isNotEmpty && checkpoint['duration'] != duration) {
+    final pendingAudio = Map<String, dynamic>.from(checkpoint['pendingAudio'] as Map? ?? {});
+    if ((segments.isNotEmpty || pendingAudio.isNotEmpty) && checkpoint['duration'] != duration) {
       throw PlatformException(
         code: 'source_changed',
         message: '分 P 时长已变化，请重新下载',
@@ -356,21 +419,19 @@ class VideoReader {
     final evidence = List<String>.from(
       checkpoint['evidence'] ?? List.filled(segments.length, ''),
     );
-    final stamp = RegExp(
-      r'(?:^|[^0-9])([0-9]{1,3})[:：]([0-5][0-9])(?:$|[^0-9])',
-    ).firstMatch(note);
-    final focusMs = stamp != null
-        ? (int.parse(stamp[1]!) * 60 + int.parse(stamp[2]!)) * 1000
-        : RegExp('片尾|结尾|最后').hasMatch(note)
-        ? math.max(0, duration - 2500)
-        : null;
+    final focusMs = videoPositionMs(note) ??
+        (RegExp('片尾|结尾|最后').hasMatch(note) ? math.max(0, duration - 2500) : null);
     final fixed = <int>{
       duration ~/ 6,
       duration ~/ 2,
       duration * 5 ~/ 6,
     }.toList();
     var frames = checkpoint['frames'] as int? ?? 0;
+    var pageCount = checkpoint['storyboardPages'] as int? ?? 0;
+    final unknownOldPages = checkpoint['unknownOldPages'] == true ||
+        segments.isNotEmpty && !checkpoint.containsKey('storyboardPages');
     var windowsWithAudio = checkpoint['audio'] as int? ?? 0;
+    final asksSubtitles = requestsVideoSubtitles(note);
     modelCalls = checkpoint['calls'] as int? ?? 0;
     inputTokens = checkpoint['tokens'] as int? ?? 0;
     usageReports = checkpoint['reports'] as int? ?? 0;
@@ -383,7 +444,10 @@ class VideoReader {
         'evidence': List.of(evidence),
         'duration': duration,
         'frames': frames,
+        'storyboardPages': pageCount,
+        'unknownOldPages': unknownOldPages,
         'audio': windowsWithAudio,
+        'pendingAudio': Map.of(pendingAudio),
         'calls': modelCalls,
         'tokens': inputTokens,
         'reports': usageReports,
@@ -401,6 +465,39 @@ class VideoReader {
       final end = math.min(start + 60000, duration);
       final label = '${videoTime(start)}–${videoTime(end)}';
       status('正在分析 $label / ${videoTime(duration)}');
+      final cues = captionWindows[start ~/ 60000] ?? const <VideoSubtitle>[];
+      final dialogue = await collectVideoDialogue(
+        cues: cues, local: local, gaps: missing(start), canDecode: canDecodeAudio,
+        cache: pendingAudio, checkpoint: commitWindow,
+        readAudio: (gap) => native('audio', {'start': gap.start, 'end': gap.end}),
+        transcribe: transcribe,
+        reportError: (range, error) {
+          if (closed || error is PlatformException && error.code == 'network') throw error;
+          warnings.add('$range ${videoError(error)}');
+        },
+      );
+      final words = dialogue.words;
+      final sound = dialogue.notes;
+      Uint8List? subtitleStripImage;
+      final subtitleFocus = focusMs != null && focusMs >= start && focusMs < end;
+      final explicitStrip = asksSubtitles && (focusMs == null || subtitleFocus);
+      final stripCenter = focusMs ?? start;
+      if (explicitStrip || words.isEmpty) {
+        try {
+          final strip = await native('subtitleStrip', {
+            'start': explicitStrip && subtitleFocus ? math.max(start, stripCenter - 2500) : start,
+            'end': explicitStrip && subtitleFocus ? math.min(end, stripCenter + 2501) : end,
+            'requested': explicitStrip,
+          });
+          subtitleStripImage = strip['image'] as Uint8List?;
+        } catch (e) {
+          if (closed || e is PlatformException && e.code == 'network') rethrow;
+          if (explicitStrip) warnings.add('$label 未能取得画面字幕区域');
+        }
+      }
+      // commitWindow below includes this completed minute's evidence and counts.
+      windowsWithAudio += dialogue.transcribed;
+      pendingAudio.clear();
       final sheet = await native('frames', {
         'start': start,
         'end': end,
@@ -409,47 +506,44 @@ class VideoReader {
           'focus': focusMs,
       });
       final times = (sheet['times'] as List).cast<int>();
+      final pages = (sheet['images'] as List? ?? const []).cast<Uint8List>();
+      final pageTimes = (sheet['pageTimes'] as List? ?? const []).cast<List>();
+      final sizes = (sheet['sizes'] as List? ?? const []).join(', ');
+      final ranges = (sheet['ranges'] as List? ?? const []).cast<List>();
+      final layout = [
+        '画面采样（毫秒）：${times.join(', ')}',
+        '分镜分页（格数）：${pageTimes.map((page) => page.length).join(', ')}',
+        if (sizes.isNotEmpty) '分镜页尺寸：$sizes',
+        if (sheet['sourceSize'] != null) '原轨显示尺寸：${sheet['sourceSize']}',
+        if (!uniform && sheet['candidates'] != null) '候选采样数：${sheet['candidates']}',
+        if (!uniform && sheet['detected'] != null) '分镜候选段数：${sheet['detected']}',
+        if (!uniform && ranges.isNotEmpty)
+          '镜头内候选首末与代表时刻（毫秒）：${ranges.map((r) => r.join('/')).join(', ')}',
+      ].join('\n');
       frames += times.length;
-      String words = (captionWindows[start ~/ 60000] ?? const <VideoSubtitle>[])
-          .map((s) => '[${videoTime((s.start * 1000).round())}] ${s.text}')
-          .join('\n');
-      var sound = words.isEmpty ? '本时段无可用对白资料' : '来源：本 P 字幕';
-      if (words.isEmpty && canDecodeAudio) {
-        try {
-          final audio = await native('audio', {'start': start, 'end': end});
-          if (audio['state'] == 'wav') {
-            words = await transcribe(audio['wav'] as Uint8List);
-            windowsWithAudio++;
-            sound = '分段转写，逐句时间未知';
-          } else {
-            sound = audio['state'] == 'silence' ? '此段为静音' : '此轨无音频';
-          }
-        } catch (e) {
-          if (closed || e is PlatformException && e.code == 'network') rethrow;
-          sound = videoError(e);
-          warnings.add('$label $sound');
-        }
-      }
-      evidence.add(
-        ['$sound：$words', '画面采样（毫秒）：${times.join(', ')}'].join('\n'),
-      );
-      final content =
-          '稿件：${video.title}，P${part.number} ${part.title}。时段 $label。附言：$note\n'
-          '采样时刻（毫秒）$times。音频资料：$sound\n$words';
-      final image = sheet['image'] as Uint8List?;
-      if (image == null && words.trim().isEmpty) {
+      pageCount += pages.length;
+      evidence.add('$sound：$words\n$layout');
+      final detail = sheet['detail'] as Uint8List?;
+      final images = [
+        ...pages,
+        ?detail,
+        ?subtitleStripImage,
+      ];
+      if (images.isEmpty && words.trim().isEmpty) {
         segments.add('$label 本段对照采样没有画面或可用对白');
         await commitWindow();
         continue;
       }
       final observations = await summary(
-        '按先后写出本段最有辨识度的可见动作、人物和对白。'
-        '附言相关细节优先，区分画面、字幕和推测。没有提供图像时只使用文字。',
-        sheet['detail'] != null
-            ? '$content\n另附时间 ${focusMs}ms 的放大画面。'
-            : content,
-        image,
-        sheet['detail'] as Uint8List?,
+        '按分镜页顺序写下人物、静止镜头、动作变化和可读对白，重要变化注明看得到的格子时码。'
+        '优先记录附言涉及的线索。只描述实际可辨的图格，不用两个采样点推断中间动作；'
+        '区分画面文字、字幕、转写和推测。转写只说明区间内听到的词，歌词与角色台词分开；'
+        '音乐、音效单独描述，发言者需要画面或字幕佐证。没有图像时只使用文字。',
+        '稿件：${video.title}，P${part.number} ${part.title}。时段 $label。附言：$note\n'
+        '$layout\n音频或字幕资料：$sound\n$words\n前 ${pages.length} 张是按时间排列的分镜。'
+        '${detail != null ? "随后一张为 ${focusMs}ms 的独立原帧。" : ""}'
+        '${subtitleStripImage != null ? "最后一张是带时码的画面下部候选字带，仅读取清晰文字，作为画面文字单独标记。" : ""}',
+        images,
       );
       segments.add('$label $observations');
       await commitWindow();
@@ -486,6 +580,7 @@ class VideoReader {
     );
     final metrics =
         '${uniform ? "均匀对照" : "镜头选帧"} · $frames 帧 · ${segments.length} 个时段 · $modelCalls 次文本/识图调用'
+        ' · 分镜 $pageCount 页${unknownOldPages ? "（旧时段页数未记录）" : ""}'
         '\n输入 token ${usageReports == modelCalls ? "$inputTokens" : "部分用量未返回（已知 $inputTokens）"}'
         ' · ${local ? "手机相册" : "媒体 ${(downloadBytes / 1048576).toStringAsFixed(1)} MiB"} · 用时 ${clock.elapsed.inSeconds} 秒'
         '\n字幕 ${subs.length} 条 · 转写 $windowsWithAudio 段 / ${asrMs ~/ 1000} 秒'

@@ -252,12 +252,17 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   String _lastPresentedAssistantId = '';
   bool _showCedarActivityWindow = false;
 
-  void _videoCardChanged() { if (mounted) setState(() {}); }
+  void _videoCardChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (_mayFollowTimeline) _anchorTimelineTail();
+  }
 
   @override
   void initState() {
     super.initState();
     _sharedVideoTask.cardTime.addListener(_videoCardChanged);
+    _sharedVideoTask.receiptWriter.addListener(_videoCardChanged);
     _sharedVideoTask.archiveRevision.addListener(_refreshVideoHistory);
     unawaited(_sharedVideoTask.initialize().then((_) async {if(mounted) await _refreshVideoHistory();}));
     // A newly constructed chat surface has no open Cedar activity window.
@@ -862,6 +867,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   void dispose() {
     _sharedVideoTask.archiveRevision.removeListener(_refreshVideoHistory);
     _sharedVideoTask.cardTime.removeListener(_videoCardChanged);
+    _sharedVideoTask.receiptWriter.removeListener(_videoCardChanged);
     _work.dispose();
     _workFocus.dispose();
     _workInput.dispose();
@@ -1348,7 +1354,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   @override
   Widget build(BuildContext context) {
     final timeline = controller.timelineItems;
-    final showDraft = controller.showGenerationDraft;
+    final showReceiptDraft = !controller.showGenerationDraft &&
+        _sharedVideoTask.receiptWriter.value != null;
+    final showDraft = controller.showGenerationDraft || showReceiptDraft;
     final tailIndex = timeline.length + (showDraft ? 1 : 0);
     final indices = <Key,int>{};
     String? latestAssistantId;
@@ -1527,6 +1535,12 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                 );
               }
               if (showDraft && index == timeline.length) {
+                if (showReceiptDraft) {
+                  return const _AssistantTranscriptSurface(
+                    key: _streamingBubbleKey,
+                    child: Text(_preparingReply),
+                  );
+                }
                 return _StreamingBubble(
                   key: _streamingBubbleKey,
                   controller: controller,
@@ -3563,6 +3577,7 @@ class _AssistantSegmentSequenceState
 
 class _AssistantTranscriptSurface extends StatelessWidget {
   const _AssistantTranscriptSurface({
+    super.key,
     required this.child,
   });
 
@@ -3717,6 +3732,8 @@ class _VisionStatus extends StatelessWidget {
   }
 }
 
+const _preparingReply = '她正在准备回复…';
+
 class _StreamingBubble extends StatelessWidget {
   const _StreamingBubble({
     super.key,
@@ -3774,7 +3791,7 @@ class _StreamingBubble extends StatelessWidget {
                     children: [
                       Flexible(child: Text(controller.failedReplyAvailable
                           ? '这次回复失败。' : controller.recoveringGeneration
-                          ? '正在恢复上次中断的回复…' : '她正在准备回复…')),
+                          ? '正在恢复上次中断的回复…' : _preparingReply)),
                       if (controller.failedReplyAvailable) TextButton(
                         onPressed: controller.cancelCurrentGeneration, child: const Text('放弃这次回复')),
                       if (controller.showManualReplyControl) ...[

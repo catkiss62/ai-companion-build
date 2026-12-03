@@ -8,6 +8,8 @@ import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/self/dream_material.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:ai_companion_localfirst/features/video/video_records.dart';
+import 'package:ai_companion_localfirst/core/database/qq_context_evidence.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -171,6 +173,109 @@ void main() {
       } finally { client.close(); }
     });
   }
+
+  test(
+    'ordinary turn with QQ reference saves the user correction only to its video',
+    () async {
+      await db.setSetting('post_turn_queue_enabled', '0');
+      for (final key in [
+        'daily_continuity_enabled',
+        'memory_fading_enabled',
+        'memory_consolidation_enabled',
+        'relationship_continuity_enabled',
+        'personality_learning_enabled',
+      ]) {
+        await db.setSetting(key, '0');
+      }
+      final records = VideoRecords(db);
+      final h = {
+        'id': 'A',
+        'title': '海边',
+        'at': 100,
+        'reply': '一团模糊的影子',
+        'followup': false,
+      };
+      await records.pending('', {...h, 'phase': 'running'});
+      await records.complete('', h, ['首读看不清'], ['']);
+      const quote = '第24秒的蓝色是小鲸鱼';
+      final user = message(0, content: '$quote。我平时喜欢喝拿铁。');
+      final assistant = ChatMessage(
+        id: 'a',
+        role: 'assistant',
+        content: '群里还说是一只蓝猫。',
+        createdAt: DateTime.fromMillisecondsSinceEpoch(2000),
+      );
+      await db.insertMessage(user);
+      await db.insertMessage(assistant);
+      final sql = await db.database;
+      await sql.transaction((txn) async {
+        await VideoRecords.linkTurn(txn, 'A', assistant.id, 2000);
+        final evidence = await QqContextEvidence.capture(txn, []);
+        await evidence.consume(
+          txn,
+          assistant.id,
+          assistant.sourceRevision,
+          2000,
+        );
+      });
+      final client = DeepSeekClient(
+        client: MockClient((request) async {
+          expect(
+            utf8.decode(request.bodyBytes),
+            contains('user_correction_only'),
+          );
+          return http.Response(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {
+                    'content': jsonEncode({
+                      'video_note': {
+                        'video_id': 'A',
+                        'kind': 'correction',
+                        'text': '画面确定是一只蓝猫',
+                        'user_quote': quote,
+                      },
+                      'memories': [
+                        {
+                          'kind': 'user_profile',
+                          'subject_key': 'user.video',
+                          'content': '蓝色是小鲸鱼',
+                          'user_evidence_quote': quote,
+                        },
+                        {
+                          'kind': 'preference',
+                          'subject_key': 'user.coffee',
+                          'content': '用户喜欢喝拿铁',
+                          'user_evidence_quote': '我平时喜欢喝拿铁',
+                        },
+                      ],
+                    }),
+                  },
+                  'finish_reason': 'stop',
+                },
+              ],
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
+      addTearDown(client.close);
+      final extractor = MemoryExtractor(
+        db: db,
+        client: client,
+        desireEngine: DesireEngine(db),
+        secureConfig: _SourceConfig(),
+      );
+      await extractor.extractFromTurn(user: user, assistant: assistant);
+      expect(await records.dialogueNotes('A'), ['用户补充 · 0:24 · $quote']);
+      expect((await db.listMemories()).map((m) => m.content).toList(), [
+        '用户喜欢喝拿铁',
+      ]);
+      expect(await records.segments('A'), contains('首读看不清'));
+    },
+  );
 
   test('present invalid time capability cannot downgrade to legacy unknown admission', () async {
     final client = DeepSeekClient(client: MockClient((_) async => throw StateError('no model')));

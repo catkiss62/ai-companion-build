@@ -31,8 +31,9 @@ class VideoInput {
       ].contains(uri.host)) {
         throw const FormatException('请粘贴 B 站视频链接或 BV 号');
       }
-      final m = RegExp(r'^/video/(BV[0-9A-Za-z]{10})(?:/|$)')
-          .firstMatch(uri.path);
+      final m = RegExp(
+        r'^/video/(BV[0-9A-Za-z]{10})(?:/|$)',
+      ).firstMatch(uri.path);
       if (m != null) return VideoInput(m[1]!, page);
       throw const FormatException('当前入口支持带 BV 号的 B 站投稿视频');
     }
@@ -84,9 +85,17 @@ class BiliTracks {
 }
 
 class VideoSubtitle {
-  const VideoSubtitle(this.start, this.end, this.text);
+  const VideoSubtitle(
+    this.start,
+    this.end,
+    this.text, {
+    this.language = '',
+    this.endKnown = true,
+  });
   final double start, end;
   final String text;
+  final String language;
+  final bool endKnown;
 
   static Map<int, List<VideoSubtitle>> byMinute(
     List<VideoSubtitle> items,
@@ -116,6 +125,16 @@ class VideoSubtitle {
     return windows;
   }
 }
+
+class BiliFormatUnavailable extends StateError {
+  BiliFormatUnavailable(super.message);
+}
+
+bool isBiliFormatFailure(Object error) =>
+    error is BiliFormatUnavailable ||
+    error is _BiliHttpError &&
+        (const {403, 404, 408, 410}.contains(error.status) ||
+            error.status >= 500 && error.status <= 599);
 
 class _BiliHttpError extends StateError {
   _BiliHttpError(this.status) : super('B 站返回 HTTP $status');
@@ -307,7 +326,7 @@ class BiliSource {
         estimated: false,
       );
     }
-    throw StateError('当前分 P 未提供可完整解码的媒体轨');
+    throw BiliFormatUnavailable('当前分 P 未提供可完整解码的媒体轨');
   }
 
   Future<List<VideoSubtitle>> subtitles(String bv, VideoPart part) async {
@@ -316,34 +335,49 @@ class BiliSource {
     final rows = (d['subtitle']?['subtitles'] as List? ?? const [])
         .whereType<Map>()
         .toList();
-    if (rows.isEmpty) return [];
-    final row = rows.firstWhere(
-      (r) => (r['lan']?.toString() ?? '').contains('zh'),
-      orElse: () => rows.first,
-    );
-    final uri = Uri.parse('https://www.bilibili.com/')
-        .resolve(row['subtitle_url']?.toString() ?? '');
-    if (uri.scheme != 'https' ||
-        !['hdslb.com', 'bilibili.com', 'bilivideo.com', 'bilivideo.cn'].any(
-          (domain) => uri.host.endsWith('.$domain') || uri.host == domain,
-        )) {
-      return [];
+    bool chinese(Map row) =>
+        (row['lan']?.toString().toLowerCase() ?? '').contains('zh');
+    final seen = <Uri>{};
+    for (final row in [
+      ...rows.where(chinese),
+      ...rows.where((r) => !chinese(r)),
+    ]) {
+      final address = row['subtitle_url']?.toString().trim() ?? '';
+      if (address.isEmpty) continue;
+      final path = Uri.tryParse(address);
+      if (path == null) continue;
+      final uri = Uri.parse('https://www.bilibili.com/').resolveUri(path);
+      if (uri.scheme != 'https' ||
+          !['hdslb.com', 'bilibili.com', 'bilivideo.com', 'bilivideo.cn'].any(
+            (domain) => uri.host.endsWith('.$domain') || uri.host == domain,
+          ) ||
+          !seen.add(uri))
+        continue;
+      final response = await client.get(uri, headers: headers);
+      if (response.statusCode != 200) continue;
+      final dynamic data;
+      try {
+        data = jsonDecode(utf8.decode(response.bodyBytes));
+      } on FormatException {
+        continue;
+      }
+      if (data is! Map || data['body'] is! List) continue;
+      final cues = [
+        for (final e in (data['body'] as List).whereType<Map>())
+          if (e['from'] is num &&
+              e['to'] is num &&
+              (e['to'] as num) > (e['from'] as num) &&
+              e['content'] is String &&
+              (e['content'] as String).trim().isNotEmpty)
+            VideoSubtitle(
+              (e['from'] as num).toDouble(),
+              (e['to'] as num).toDouble(),
+              e['content'],
+              language: row['lan']?.toString() ?? '',
+            ),
+      ];
+      if (cues.isNotEmpty) return cues;
     }
-    final r = await client.get(uri, headers: headers);
-    if (r.statusCode != 200) return [];
-    final items = jsonDecode(utf8.decode(r.bodyBytes))['body'];
-    if (items is! List) return [];
-    return [
-      for (final e in items.whereType<Map>())
-        if (e['from'] is num &&
-            e['to'] is num &&
-            e['content'] is String &&
-            (e['content'] as String).trim().isNotEmpty)
-          VideoSubtitle(
-            (e['from'] as num).toDouble(),
-            (e['to'] as num).toDouble(),
-            e['content'],
-          ),
-    ];
+    return [];
   }
 }

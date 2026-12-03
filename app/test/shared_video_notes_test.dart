@@ -189,6 +189,133 @@ void main() {
     },
   );
   test(
+    'user statements and verified frames have distinct owners across replay and restore',
+    () async {
+      final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(db.closeForTesting);
+      final records = VideoRecords(db);
+      final sql = await db.database;
+      var tick = DateTime.now()
+          .subtract(const Duration(hours: 1))
+          .millisecondsSinceEpoch;
+      DateTime next() => DateTime.fromMillisecondsSinceEpoch(++tick);
+      for (final id in ['A', 'B']) {
+        final h = {
+          'id': id,
+          'title': '视频$id',
+          'at': ++tick,
+          'reply': '首读未认清',
+          'followup': false,
+        };
+        await records.pending('', {...h, 'phase': 'running'});
+        expect(await records.complete('', h, ['首读未认清'], ['']), isTrue);
+      }
+      for (final rejected in [
+        '24秒的小人是蓝猫吗？',
+        '24秒的小人是蓝猫，对吧？',
+        '群友说，24秒的小人是蓝猫。',
+      ]) {
+        final capture = await _turn(
+          db,
+          next,
+          '$tick',
+          rejected,
+          '我也猜是蓝猫。',
+          owner: 'A',
+        );
+        for (final kind in ['correction', 'explanation']) {
+          await records.saveDiscussion({
+            'video_id': 'A',
+            'kind': kind,
+            'user_quote': '24秒的小人是蓝猫',
+            'text': '蓝猫出现在这里',
+          }, capture);
+        }
+        expect(await records.dialogueNotes('A'), isEmpty);
+      }
+      final capture = await _turn(
+        db,
+        next,
+        'review',
+        '再看第24秒，那个是鲸尾。',
+        '收到。',
+        owner: 'A',
+      );
+      final proposal = {
+        'video_id': 'A',
+        'kind': 'correction',
+        'text': '助手觉得是鱼鳍',
+        'user_quote': '那个是鲸尾',
+        'time_quote': '第24秒',
+      };
+      Future<void> review(
+        String id,
+        bool recognized,
+        String observation,
+        int at,
+      ) => sql.transaction(
+        (txn) => VideoDialogueNotes.linkReview(
+          txn,
+          id,
+          'rreview',
+          at,
+          '',
+          timeMs: 24000,
+          recognized: recognized,
+          observation: observation,
+        ),
+      );
+      await review('B', true, '别的视频内容', tick);
+      await review('A', false, '尾部太模糊', tick);
+      await review('A', false, '尾部太模糊', tick);
+      await records.saveDiscussion(proposal, capture);
+      await records.saveDiscussion(proposal, capture);
+      final nextCapture = await _turn(
+        db,
+        next,
+        'clear',
+        '仔细复看第24秒',
+        '可以辨认。',
+        owner: 'A',
+      );
+      expect(
+        (nextCapture!['notes'] as List).where(
+          (n) => n['id'] == 'review:rreview',
+        ),
+        isEmpty,
+      );
+      await sql.transaction(
+        (txn) => VideoDialogueNotes.linkReview(
+          txn,
+          'A',
+          'rclear',
+          tick,
+          '',
+          timeMs: 24000,
+          recognized: true,
+          observation: '尾端有鲸尾轮廓',
+        ),
+      );
+      final backup = await db.exportAll();
+      await db.importAll(backup);
+      final notes = await records.dialogueNotes('A');
+      expect(
+        notes,
+        unorderedEquals([
+          '用户补充 · 0:24 · 那个是鲸尾',
+          '未能辨认 · 0:24 · 尾部太模糊',
+          '画面已核实 · 0:24 · 尾端有鲸尾轮廓',
+        ]),
+      );
+      expect(await records.dialogueNotes('B'), isEmpty);
+      expect(
+        await records.chatContext('这条视频呢', next(), handle: 'A'),
+        contains('画面已核实'),
+      );
+    },
+  );
+
+  test(
     'notes written while reading survive promotion; only sourced continuations extend the thread',
     () async {
       final db = await AppDatabase.createForTesting(databaseFactoryFfi);
@@ -409,7 +536,9 @@ void main() {
       held.complete();
       await tester.pump();
       await tester.pump(Duration.zero);
-      await tester.pump(const Duration(minutes: 1));
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump(const Duration(seconds: 15));
+      await tester.pump(Duration.zero);
       expect(currentAfterReading, true);
       expect(sent, 2);
     },

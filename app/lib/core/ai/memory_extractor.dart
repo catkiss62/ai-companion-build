@@ -433,7 +433,7 @@ ${previousAssistant.content}
           for (final memory in memoryCandidates)
             memory.id: MemoryRevisionSnapshot.capture(memory).toJson(),
         };
-        final video = !memoryEnabled || usedQqReference || worldBookContext.knowledgeSources.isNotEmpty ? null
+        final video = !memoryEnabled || worldBookContext.knowledgeSources.isNotEmpty ? null
             : await VideoRecords(db).captureDiscussion(user.id, assistant.id);
         final openWishes = !memoryEnabled || worldBookContext.knowledgeSources.isNotEmpty
             ? <Map<String,String>>[] : [for (final w in (await WishStore(db).load())
@@ -608,7 +608,14 @@ ${gameArrangements?.referencePrompt('${user.promptContent}\n${assistant.content}
 
 ${openWishes.isEmpty ? '' : '愿望私有标记：${jsonEncode(openWishes)}。如果本轮与其中某个具体约定、替代、兑现或纠正有关，可返回 wish_notes:[{id,kind,change,wish_quote,speaker,quote}]。change 用一句话写清这次发言给该愿望的哪一部分带来了什么新变化，wish_quote 逐字摘该愿望中本轮推进的那部分约定，speaker 填 user 或 assistant，quote 从该人的本轮发言逐字摘录。换题、闲聊、与愿望无关的活动不写。kind 用 proposal/agreement/delivery/correction/progress。delivery 只标用户实际交出自己的部分；追问她的部分、她选定对象或给出部分回应记 progress。QQ 转述不作为双方的行为，只标记本轮在 App 里亲自作出的选择或回应。仅同类话题不记。只作书签，不判断已完成。'}
 
-${video == null ? '' : '本轮可给已分享视频写独立的对话笔记：${jsonEncode({for (final k in ["id","title","direct","previous","notes"]) if (video.containsKey(k)) k:video[k]})}。视频画面已有阅读摘要。仅在用户解释、纠正或明确认可一个关于该视频的具体含义、共同回忆、喜好时返回 video_note:{video_id,kind:confirmation/explanation/correction/shared_memory/preference,text,user_quote,previous_quote?,replaces?}。用短句记谁说了什么，user_quote 逐字摘当轮用户原话。若用户在确认上一句，kind 必须填 confirmation，previous_quote 必须摘上一句中的具体解释，不能只摘赞美。只有上一轮关联时同样需要这两处原话。只是继续讨论这一条、尚无值得长记的新内容时，可返回 video_continuation:{video_id,user_quote,previous_quote}，双引文分别逐字摘当轮用户和上条中属于同一视频的具体信息。普通夸奖、换题、只问收到没有、助手自行猜测等两项均返回 null。纠正已存事实时必须写旧笔记的 id 为 replaces；只纠正当前聊天且与已存笔记无冲突时填 correction_scope=conversation_only。'}
+${video == null ? '' : '''【已分享视频的对话笔记】
+${jsonEncode({for (final k in ['id', 'title', 'direct', 'previous', 'notes', 'user_correction_only']) if (video.containsKey(k)) k:video[k]})}
+用户解释、纠正或明确确认该视频的具体含义、共同回忆或喜好时，返回 video_note:{video_id,kind:confirmation/explanation/correction/shared_memory/preference,text,user_quote,previous_quote?,time_quote?,replaces?}。text 用短句记谁说了什么，user_quote 逐字摘本轮用户原话。
+用户亲自指出画面、纠正以前的判断时，用 correction，逐字摘完整的具体陈述；本轮给出的相关时间逐字摘为 time_quote。user_correction_only=true 时只收这种纠正。助手发言仅辅助识别对话归属。群友转述、猜测、纯疑问、请求复看均不能充作用户补充。
+修订已存笔记要用 replaces 指定旧笔记 id。只纠正当前聊天且与已存笔记无冲突时，填 correction_scope=conversation_only。
+确认上一句用 confirmation，previous_quote 逐字摘上一句的具体解释；只继承上一轮关联时，同样需要 user_quote 和 previous_quote。普通夸奖、换题、只问收到没有，两项均返回 null。
+只是继续讨论同一条视频且尚无新笔记时，可返回 video_continuation:{video_id,user_quote,previous_quote}，双引文要分别摘当轮用户和上条中属于同一视频的具体信息。
+画面纠正只写进 video_note；普通 memories 只保留用户在本轮另外陈述的个人事实，其 user_evidence_quote 逐字摘与画面纠正独立的完整原话。'''}
 
 【刚发生的对话】
 用户（${user.historicalFormLabel}）：${user.promptContent}
@@ -654,11 +661,16 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       );
       await _guardPostTurnJob(job);
       if (memoryEnabled) {
-        if (!usedQqReference && worldBookContext.knowledgeSources.isEmpty && result['_local_video_discussion'] is Map) {
+        String videoCorrectionQuote = '';
+        if (worldBookContext.knowledgeSources.isEmpty && result['_local_video_discussion'] is Map) {
           final record = VideoRecords(db);
           var note = result['video_note'];
           final capture = result['_local_video_discussion'] as Map;
           final notes = (capture['notes'] as List?) ?? const [];
+          if (note is Map && note['video_id'] == capture['id'] && note['kind'] == 'correction' &&
+              note['user_quote'] is String && user.content.contains(note['user_quote'] as String)) {
+            videoCorrectionQuote = (note['user_quote'] as String).trim();
+          }
           if (note is Map && note['video_id'] == capture['id'] && note['kind'] == 'correction' && notes.isNotEmpty &&
               !notes.whereType<Map>().any((n) => n['id'] == note['replaces']) &&
               note['correction_scope'] != 'conversation_only') {
@@ -667,7 +679,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
                 model:await FirstChannelModel.read(db), thinking:false, maxTokens:200, usageLane:'memory_extraction',
                 messages:[
                   {'role':'system','content':'判断本次纠正针对哪条同一视频的已存笔记。若明确更正一条，返回 {"replaces":"笔记id"}；若仅纠正聊天误解且与现存笔记均无冲突，返回 {"correction_scope":"conversation_only"}；无法确定返回空对象。'},
-                  {'role':'user','content': jsonEncode({'notes':notes,'correction':note['text'],'user':user.promptContent})},
+                  {'role':'user','content': jsonEncode({'notes':notes,'user_correction':note['user_quote'],'user':user.content})},
                 ]);
               note = {...note, 'replaces':binding?['replaces'],'correction_scope':binding?['correction_scope']};
             } catch (_) { /* Leave ambiguous existing memories intact. */ }
@@ -697,6 +709,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           knowledgeReferenceActive:
               worldBookContext.knowledgeSources.isNotEmpty || usedQqReference,
           externalQqReference:usedQqReference,
+          videoCorrectionQuote:videoCorrectionQuote,
           automaticGuard: permitForWrite?.matches,
           specialStyleTrialId: specialStyleTrialId,
           specialStyleKey: specialStyleKey,
@@ -1393,6 +1406,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     String sourceContextJson = '',
     required bool knowledgeReferenceActive,
     bool externalQqReference=false,
+    String videoCorrectionQuote = '',
     LocalSourceGuard? automaticGuard,
     String specialStyleTrialId = '',
     String specialStyleKey = '',
@@ -1464,9 +1478,14 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         rejected++;
         continue;
       }
-      if (knowledgeReferenceActive) {
+      if (knowledgeReferenceActive || videoCorrectionQuote.isNotEmpty) {
         final quote = (item['user_evidence_quote'] as String? ?? '').trim();
-        if (quote.isEmpty || !userText.contains(quote)) { rejected++; continue; }
+        if (quote.isEmpty || !userText.contains(quote) ||
+            (videoCorrectionQuote.isNotEmpty &&
+                (quote.contains(videoCorrectionQuote) || videoCorrectionQuote.contains(quote)))) {
+          rejected++;
+          continue;
+        }
       }
       if ((item['subject_key'] as String? ?? '').startsWith('game_plan.')) { rejected++; continue; }
       final proposedKind = item['kind'] as String?;

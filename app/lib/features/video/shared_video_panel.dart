@@ -153,10 +153,10 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                     child: Text(_sizeText(task)),
                   ),
                 if (task.busy) LinearProgressIndicator(value: task.fraction),
-                if (task.status.isNotEmpty)
+                if (task.panelStatus.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: Text(task.status),
+                    child: Text(task.panelStatus),
                   ),
                 if (task.error.isNotEmpty)
                   SelectableText(
@@ -280,9 +280,10 @@ class SharedVideoProgress extends StatelessWidget {
     builder: (context, _) {
       if (!task.pending) return const SizedBox.shrink();
       final percent = task.percent;
+      final vpn = task.vpnWait;
       return Semantics(
         button: true,
-        label: '视频阅读 $percent%，点开查看',
+        label: vpn == null ? '视频阅读 $percent%，点开查看' : '${vpn.short}，点开查看',
         excludeSemantics: true,
         child: Material(
           color: Colors.transparent,
@@ -303,7 +304,9 @@ class SharedVideoProgress extends StatelessWidget {
                       horizontal: 7,
                       vertical: 3,
                     ),
-                    child: Row(
+                    child: vpn != null
+                        ? Text(vpn.short, style: const TextStyle(color: Colors.white, fontSize: 11))
+                        : Row(
                       children: [
                         Text(
                           '$percent%',

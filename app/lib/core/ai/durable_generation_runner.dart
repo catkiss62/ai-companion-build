@@ -1,4 +1,5 @@
 import '../../features/video/video_records.dart';
+import '../../features/video/video_visual_review.dart';
 import '../illustration/illustration_cue.dart';
 import '../illustration/illustration_job.dart';
 import '../illustration/illustration_worker.dart';
@@ -807,16 +808,34 @@ class DurableGenerationRunner {
       var sharedVideoContext = '';
       String? videoResponseKey;
       String? selectedVideoId;
+      VideoReviewResult? videoReview;
+      var ambiguousVideoQuery = false;
       var receivedVideoFact = '';
       try {
         final lastUser = previous.reversed.where((m) => m.role == 'user').firstOrNull;
         final records = VideoRecords(db);
+        Map<String,dynamic>? reviewHeader;
+        int? reviewAt;
+        String? reviewScope;
         sharedVideoContext = await records.chatContext(user.content, user.createdAt,
           previousMessageId: previous.lastOrNull?.id ?? '',
           previousAt: previous.lastOrNull?.createdAt,
           onSelected: (id) => selectedVideoId = id,
+          onReviewTarget: (header, ms, scope) {
+            reviewHeader = header; reviewAt = ms; reviewScope = scope;
+          },
+          onAmbiguous: () => ambiguousVideoQuery = true,
           onReadCompleted: (key) => videoResponseKey = key,
           previousUser: lastUser != null && user.createdAt.difference(lastUser.createdAt) < const Duration(hours: 2) ? lastUser.content : '');
+        final knownReadIds = agentToolResults.where((r) => r.toolId == 'video.read' && r.succeeded)
+            .map((r) => r.submittedArguments['handle']).whereType<String>().toSet();
+        if (reviewHeader != null && reviewAt != null && reviewScope != null &&
+            !knownReadIds.any((id) => id != selectedVideoId)) {
+          videoReview = await VideoVisualReview(db).read(header:reviewHeader!, scope:reviewScope!,
+            timeMs:reviewAt!, question:user.content, current:() async =>
+              !effectiveCancellation.isCancelled &&
+              await db.isGenerationRunCurrent(job.id, runToken:job.runToken) && await db.brainWorkAllowed());
+        }
         if (sharedVideoContext.isEmpty) {
           receivedVideoFact = await records.recentFact(user.createdAt, previous.lastOrNull?.createdAt);
         }
@@ -858,6 +877,7 @@ class DurableGenerationRunner {
         if (creativeContext.isNotEmpty) {'role': 'system', 'content': creativeContext},
         if (receivedVideoFact.isNotEmpty) {'role':'system','content':receivedVideoFact},
         if (sharedVideoContext.isNotEmpty) {'role':'system','content': sharedVideoContext},
+        if (videoReview != null) {'role':'system','content':videoReview.prompt},
         {'role': 'system', 'content': job.deepThinking
           ? '小作品只有本轮明确委托才可调用制作工具；开关、反馈或设想不等于委托。工具只登记任务，完成由作品卡的真实状态决定。'
           : '本轮普通聊天不能新建制作或修改委托，但已登记的后台制作照常进行；可以讨论想法、进度或游玩。仅当用户明确要求开始一件尚未登记的新制作时，说明开启深度思考后才能接受该新委托；不把对已有作品的询问误判为新委托，不留下待执行委托。'},
@@ -2386,7 +2406,7 @@ $finalGenerationReminder
         ?selectedVideoId,
         ...videoReads.map((read) => read.submittedArguments['handle']).whereType<String>(),
       };
-      final ambiguousVideo = readIds.length > 1;
+      final ambiguousVideo = ambiguousVideoQuery || readIds.length > 1;
       final videoRead = videoReads.lastOrNull;
       if (ambiguousVideo) {
         selectedVideoId = null;
@@ -2488,8 +2508,15 @@ $finalGenerationReminder
           onCommitAccepted: takeover.seal,
           commitVideoTurn: ambiguousVideo
               ? (txn) => VideoRecords.ambiguousTurn(txn,assistant.id,assistant.createdAt.millisecondsSinceEpoch)
-              : selectedVideoId == null ? null : (txn) => VideoRecords.linkTurn(txn,
-              selectedVideoId!, assistant.id, assistant.createdAt.millisecondsSinceEpoch),
+              : selectedVideoId == null ? null : (txn) async {
+                  final at = assistant.createdAt.millisecondsSinceEpoch;
+                  await VideoRecords.linkTurn(txn, selectedVideoId!, assistant.id, at);
+                  final review = videoReview;
+                  if (review != null && review.id == selectedVideoId && review.recognized != null) {
+                    await VideoDialogueNotes.linkReview(txn, review.id, assistant.id, at, review.scope,
+                      timeMs:review.timeMs, observation:review.observation, recognized:review.recognized!);
+                  }
+                },
           answeredVideoKey: VideoRecords.discussed(generated.content, sharedVideoContext, visibleReply:assistant.content) ? videoResponseKey : null,
           recallSnapshot: promptBuild.recallTrace?.snapshot(submittedMessages,
               finalTextFromThird ? 'third' : finalTextFromGemini ? 'second' : 'first',

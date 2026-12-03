@@ -194,6 +194,62 @@ class SharedVideoDownloadTest {
         } finally {dir.deleteRecursively()}
     }
 
+    @Test fun vpnUsesOnlyPermittedDataAndPrefersVerifiedOrPreviouslySuccessfulFormat() {
+        val wifi = VideoNetworkRoute(false, true, false)
+        val vpn = wifi.copy(vpn = true)
+        check(wifi.allowed(false) && vpn.allowed(false) && vpn.waitingReason(false) == null)
+        check(vpn.copy(wifi=false).waitingReason(false) == "vpn_unknown")
+        check(vpn.copy(cell=true).waitingReason(false) == "vpn_mixed")
+        check(vpn.copy(wifi=false, cell=true).waitingReason(false) == "vpn_mobile")
+        for (unknownOrMobile in listOf(vpn.copy(wifi=false), vpn.copy(cell=true), vpn.copy(wifi=false, cell=true))) {
+            check(!unknownOrMobile.allowed(false) && unknownOrMobile.allowed(true))
+        }
+        check(!wifi.preferMp4(null, null) && vpn.preferMp4(null, null))
+        check(!vpn.preferMp4(null, "dash") && wifi.preferMp4(null, "mp4"))
+        check(!vpn.preferMp4(false, "mp4") && wifi.preferMp4(true, "dash"))
+    }
+
+    @Test fun restartsOnlyThePartialTrackWhenRouteReturnsADifferentRepresentation() {
+        val dir = Files.createTempDirectory("video-reconnect").toFile()
+        try {
+            val ranges = mutableListOf<String>()
+            val worker = SharedVideoDownload({ url ->
+                val reply = if (ranges.isEmpty())
+                    Reply(url,206,mapOf("Content-Range" to "bytes 2-3/4","ETag" to "\"new\""),byteArrayOf(7,8))
+                else Reply(url,200,emptyMap(),byteArrayOf(5,6,7,8))
+                reply
+            }, {}, { c -> ranges.add(c.getRequestProperty("Range")); c.disconnect() }, { _,_,_ -> })
+            File(dir,"video").writeBytes(byteArrayOf(1,2))
+            File(dir,"video.properties").writeText("origin=first.bilivideo.com/original\ntag=\"old\"\ntotal=4\n")
+            File(dir,"audio").writeText("keep")
+            File(dir,"audio.properties").writeText("complete=4")
+            val info = worker.fetchTrack(dir,"video",listOf(entry),null,1,false)
+            check(info["restarted"] == true && ranges == listOf("bytes=2-", "bytes=0-65535"))
+            check(File(dir,"video").readBytes().contentEquals(byteArrayOf(5,6,7,8)))
+            check(isCompletedVideoTrack(dir,"video") && !resetIncompleteVideoTrack(dir,"video"))
+            check(!resetIncompleteVideoTrack(dir,"audio") && File(dir,"audio").readText() == "keep")
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun mediaTransportAndServerErrorsCanSelectTheOtherFormatInBothDirections() {
+        val dir = Files.createTempDirectory("video-mode").toFile()
+        try {
+            val worker = SharedVideoDownload({ url ->
+                if (url == entry) throw java.net.UnknownHostException("private-address")
+                Reply(url, 503, emptyMap())
+            }, {}, { it.disconnect() }, { _,_,_ -> })
+            for (html5 in listOf(false, true)) {
+                val failure = runCatching { worker.fetchTrack(dir,"video",listOf(entry,cdn),null,1,html5) }.exceptionOrNull()
+                check(failure is VideoRouteFailure && failure.message.orEmpty().contains("503"))
+                check(!failure.message.orEmpty().contains("token"))
+            }
+            val restricted = SharedVideoDownload({ url -> Reply(url,401,emptyMap()) }, {},
+                { it.disconnect() }, { _,_,_ -> })
+            val failure = runCatching { restricted.fetchTrack(dir,"video",listOf(entry),null,1,false) }.exceptionOrNull()
+            check(failure is MediaRequestFailure && failure !is VideoRouteFailure)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun changedRedirectTargetNeverAppendsToAPausedFile() {
         val dir = Files.createTempDirectory("video-target").toFile()
         var next = cdn

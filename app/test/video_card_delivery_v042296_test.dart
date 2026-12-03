@@ -81,8 +81,36 @@ void main() {
     },
   );
 
+  test('unanswered archived card recovers receipt then read; a sent receipt stays sent', () async {
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final sql = await db.database;
+    final now = DateTime.now();
+    final records = VideoRecords(db);
+    final info = {
+      'id': 'fast', 'at': now.millisecondsSinceEpoch, 'followup': true,
+      'title': '鲸鱼', 'source': 'local', 'receipt_state': 'pending',
+    };
+    await records.pending('', {...info, 'phase': 'running'});
+    await records.complete('', {...info, 'reply': '出现了一只手捧托盘的鲸鱼'}, [], []);
+    final restored = VideoRecords(db);
+    expect(await restored.waitingResponse(now), isNull);
+    final first = await restored.waitingResponse(now, recoverReceipt: true);
+    expect(first?['receipt'], isTrue);
+    final held = (await restored.waitingResponse(now, direct: 'fast', expectedReceipt: true))!;
+    expect(await VideoRecords.responseCurrent(sql, held), isTrue);
+    await VideoRecords.linkTurn(sql, 'fast', 'receipt', now.millisecondsSinceEpoch, receipt: true);
+    expect(await VideoRecords.responseCurrent(sql, held), isFalse);
+    expect(await restored.waitingResponse(now, direct: 'fast', expectedReceipt: true), isNull);
+    final read = (await restored.waitingResponse(now, recoverReceipt: true))!;
+    expect(read['receipt'], isNull);
+    expect(read['reply'], contains('托盘'));
+    await VideoRecords.answered(sql, VideoRecords.responseKey(read));
+    expect(await restored.waitingResponse(now, recoverReceipt: true), isNull);
+  });
+
   testWidgets(
-    'fast completion replaces the queued receipt before any model call',
+    'fast completion keeps the queued receipt ahead of the read reply',
     (tester) async {
       final queue = VideoShareReplyQueue();
       addTearDown(queue.cancel);
@@ -105,7 +133,8 @@ void main() {
         isTrue,
       );
       await tester.pump(Duration.zero);
-      expect(attempts, ['read']);
+      await tester.pump(Duration.zero);
+      expect(attempts, ['receipt', 'read']);
       expect(
         queue.start(job: 'a', receipt: true, attempt: (_) => submit('late')),
         isFalse,

@@ -27,10 +27,29 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
     @Volatile private var cellular = false
     @Volatile private var service = false
     private val serviceIntent = android.content.Intent(context,SharedVideoService::class.java)
-    private fun allowed(net: Network?, mobile: Boolean): Boolean {
-        val cap = net?.let(network::getNetworkCapabilities) ?: return false
-        return cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            mobile && cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+    private fun route(net: Network?): VideoNetworkRoute? {
+        val cap = net?.let(network::getNetworkCapabilities) ?: return null
+        val vpn = cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        // VPNs can expose both their tunnel and their physical transport on
+        // the default network. Unmetered alone doesn't prove a Wi-Fi route.
+        return VideoNetworkRoute(vpn, cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+            cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
+    }
+    private val preferences = context.getSharedPreferences("shared_video_network", Context.MODE_PRIVATE)
+    private val traceLock = Any()
+    // Fixed labels and HTTP status only. Keep neither address, filename, BV, CID nor session ID.
+    private fun trace(event: String, route: VideoNetworkRoute?, mode: String = "", http: Int? = null) {
+        synchronized(traceLock) {
+            val history = runCatching { org.json.JSONArray(preferences.getString("events", "[]")) }.getOrDefault(org.json.JSONArray())
+            while (history.length() >= 32) history.remove(0)
+            history.put(org.json.JSONObject().apply {
+                put("at", System.currentTimeMillis()); put("event", event)
+                put("route", route?.label ?: "offline")
+                if (mode.isNotEmpty()) put("format", mode)
+                if (http != null) put("http", http)
+            })
+            preferences.edit().putString("events", history.toString()).apply()
+        }
     }
     private fun stopService() {
         if (service) context.stopService(serviceIntent)
@@ -57,7 +76,46 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
     private val sockets = ConcurrentHashMap<String, HttpURLConnection>()
     @Volatile private var session = ""
     @Volatile private var selected: Network? = null
+    @Volatile private var selectedRoute: VideoNetworkRoute? = null
+    @Volatile private var invalidated = false
+    private var observedNetwork = network.activeNetwork
+    private var observedRoute = route(observedNetwork)
+    @Volatile private var routeRevision = 0
     private var disposed = false
+
+    // Callbacks may already be queued when a new session starts. Recheck the
+    // current system default on the main thread before invalidating its owner.
+    private fun observeRoute() {
+        if (disposed) return
+        val current = network.activeNetwork
+        val state = route(current)
+        if (observedNetwork == current && observedRoute == state) return
+        observedNetwork = current
+        observedRoute = state
+        routeRevision++
+        if (session.isNotEmpty() && (current != selected || state != selectedRoute)) {
+            invalidated = true
+            trace("network_changed", state)
+            sockets.values.forEach { it.disconnect() }
+        }
+        channel.invokeMethod("networkChanged", routeRevision)
+    }
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { main.post { observeRoute() } }
+        override fun onLost(network: Network) { main.post { observeRoute() } }
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { main.post { observeRoute() } }
+    }
+
+    private var monitoring = false
+
+    private fun ensureMonitoring() {
+        if (!monitoring) {
+            monitoring = runCatching { network.registerDefaultNetworkCallback(networkCallback) }.isSuccess
+        }
+    }
+
+    private fun isConnected() = !invalidated && selected != null &&
+        network.activeNetwork == selected && route(selected)?.let { it == selectedRoute && it.allowed(cellular) } == true
 
     init {
         worker.execute { File(context.cacheDir, "shared_video_preview").deleteRecursively() }
@@ -67,6 +125,8 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
     private fun stop() {
         session = ""
         selected = null
+        selectedRoute = null
+        invalidated = false
         localUri = null
         sockets.values.forEach { it.disconnect() }
         dir = null
@@ -75,6 +135,7 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
     fun dispose() {
         channel.setMethodCallHandler(null)
         disposed = true
+        if (monitoring) network.unregisterNetworkCallback(networkCallback)
         cacheChannel.dispose()
         stop()
         stopService()
@@ -152,25 +213,56 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                 return
             }
             "availableSpace" -> { result.success(context.noBackupFilesDir.usableSpace); return }
-            "connectedSession" -> { result.success(id == session && selected == network.activeNetwork && allowed(selected,cellular)); return }
-            "network" -> { result.success(allowed(network.activeNetwork,call.argument<Boolean>("mobile") == true)); return }
+            "connectedSession" -> { result.success(id == session && isConnected()); return }
+            "network" -> {
+                ensureMonitoring()
+                val state = route(network.activeNetwork)
+                val mobile = call.argument<Boolean>("mobile") == true
+                val allowed = state?.allowed(mobile) == true
+                result.success(if (call.argument<Boolean>("withReason") == true)
+                    mapOf("allowed" to allowed, "reason" to state?.waitingReason(mobile)) else allowed)
+                return
+            }
+            "downloadDiagnostics" -> { result.success(preferences.getString("events", "[]")); return }
             "finishJob" -> { stopService(); result.success(null); return }
+            "resetChangedTransfer" -> {
+                val target = jobDir(requireNotNull(call.argument<String>("job")))
+                worker.execute {
+                    try {
+                        resetIncompleteVideoTrack(target, "video")
+                        resetIncompleteVideoTrack(target, "audio")
+                        main.post { result.success(null) }
+                    } catch (e: Exception) {
+                        main.post { result.error("disk", "无法重置媒体下载断点", null) }
+                    }
+                }
+                return
+            }
             "clearJob" -> {
                 val target = jobDir(call.argument<String>("job")!!)
                 worker.execute { val removed = picker.clear(target)
                     main.post { if (removed) result.success(null) else result.error("disk","临时文件未能清理",null) } }
                 return
             }
-            "begin" -> {
-                stop()
-                val active = network.activeNetwork
-                cellular = call.argument<Boolean>("mobile") == true
-                val job = call.argument<String>("job")
-                if (!allowed(active,cellular)) {
-                    result.error("network", if (cellular) "等待可用网络" else "等待 Wi-Fi", null)
+            "begin", "beginReview" -> {
+                val review = call.method == "beginReview"
+                if (review && session.isNotEmpty()) {
+                    result.error("review_busy", "正在处理另一段视频", null)
                     return
                 }
-                if (job != null && !service) {
+                stop()
+                ensureMonitoring()
+                observeRoute()
+                val active = network.activeNetwork
+                val chosenRoute = route(active)
+                cellular = call.argument<Boolean>("mobile") == true
+                val job = call.argument<String>("job")
+                if (chosenRoute?.allowed(cellular) != true) {
+                    trace("waiting_permission", chosenRoute)
+                    result.error("network", if (cellular) "等待可用网络" else "等待 Wi-Fi", chosenRoute?.waitingReason(cellular))
+                    return
+                }
+                if (!review && job != null && !service) {
                     try {
                         SharedVideoService.timedOut = false
                         if (android.os.Build.VERSION.SDK_INT >= 26) context.startForegroundService(serviceIntent)
@@ -183,6 +275,7 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                 localUri = call.argument<String>("localUri")?.let(LocalVideoInput::uri)
                 session = UUID.randomUUID().toString()
                 selected = active
+                selectedRoute = chosenRoute
                 dir = if (job != null) jobDir(job) else File(context.cacheDir,"shared_video_preview")
                 result.success(session)
                 return
@@ -199,12 +292,13 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                 var lastNetworkCheck = -1000L
                 fun check() {
                     check(id.isNotEmpty() && session == id) { "这次阅读已结束" }
+                    check(!invalidated) { "网络已切换" }
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (now - lastNetworkCheck < 500) return
                     lastNetworkCheck = now
-                    val net = selected
+
                     check(!SharedVideoService.timedOut || !service) { "系统已结束本次后台时段，请继续阅读" }
-                    check(network.activeNetwork == net && allowed(net,cellular)) { "网络已切换" }
+                    check(isConnected()) { "网络已切换" }
                 }
                 check()
                 val dir = checkNotNull(dir)
@@ -213,20 +307,42 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                 val source = LocalVideoInput(context,local,dir)
                 val data: Any? = when (call.method) {
                     "request" -> request(call, ::check)
-                    "hasHtml5Video" -> hasHtml5Video(dir)
+                    "downloadPlan" -> {
+                        val state = checkNotNull(selectedRoute)
+                        val preference = preferences.getString("format_${state.label}", null)
+                        mapOf("html5" to state.preferMp4(storedVideoFormat(dir), preference),
+                            "complete" to isCompletedVideoTrack(dir, "video"), "revision" to routeRevision)
+                    }
                     "download" -> {
                         val track = call.argument<String>("track")!!
-                        SharedVideoDownload({ address -> open(address,"download",::check) }, ::check,
+                        val mode = if (call.argument<Boolean>("html5") == true) "mp4" else "dash"
+                        val state = selectedRoute
+                        if (track == "video") trace("download", state, mode)
+                        val downloaded = SharedVideoDownload({ address -> open(address,"download",::check) }, ::check,
                             { conn -> sockets.remove("download",conn); conn.disconnect() },
                             { bytes,total,canPause -> main.post { if (session == id && !disposed)
                                 channel.invokeMethod("progress",mapOf("session" to id,"track" to track,
                                     "bytes" to bytes,"total" to total,"canPause" to canPause)) } }
-                        ).fetch(dir,track,call.argument<List<String>>("urls").orEmpty(),
+                        ).fetchTrack(dir,track,call.argument<List<String>>("urls").orEmpty(),
                             call.argument<String>("bvid"),call.argument<Int>("page") ?: 1,
                             call.argument<Boolean>("html5") == true)
+                        check()
+                        if (track == "video" && state != null && downloaded["cached"] != true) {
+                            preferences.edit().putString("format_${state.label}", mode).apply()
+                            trace(when {
+                                downloaded["restarted"] == true -> "restarted_track"
+                                downloaded["resumed"] == true -> "verified_range"
+                                else -> "complete"
+                            }, state, mode)
+                        }
+                        downloaded
                     }
+                    "reviewFrame" -> SharedVideoFrames.reviewFrame(source, requireNotNull(call.argument<Number>("atMs")).toLong())
                     "duration" -> SharedVideoFrames.duration(source)
                     "frames" -> SharedVideoFrames.read(source, call, ::check)
+                    "embeddedSubtitles" -> SharedVideoSubtitles.read(source, call.argument<Number>("duration")!!.toLong(), ::check)
+                    "subtitleStrip" -> VideoSubtitleStrip.read(source, call.argument<Number>("start")!!.toLong(),
+                        call.argument<Number>("end")!!.toLong(), call.argument<Boolean>("requested") == true, ::check)
                     "audio" -> SharedVideoAudio.read(source, call, ::check)
                     else -> error("未知的视频操作")
                 }
@@ -259,11 +375,32 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                 val code = when {
                     e is VideoStorageFull || isStorageFull(e) -> "no_space"
                     e is VideoSourceChanged -> "source_changed"
-                    id == session && (network.activeNetwork != selected || !allowed(selected,cellular)) -> "network"
+                    id == session && !isConnected() -> "network"
                     e is VideoTrackDenied -> "video_track_denied"
+                    e is VideoRouteFailure -> "media_unavailable"
+                    e is java.io.IOException && call.method == "request" &&
+                        runCatching { URL(call.argument<String>("url")).path }.getOrNull() == "/x/player/playurl" -> "media_unavailable"
                     else -> "video"
                 }
-                main.post { if (!disposed) result.error(code, message, null) }
+                val lookup = if (call.method == "request")
+                    runCatching { URL(call.argument<String>("url")) }.getOrNull()?.takeIf { it.path == "/x/player/playurl" } else null
+                if (id == session && (call.method == "download" || lookup != null)) {
+                    val status = Regex("""HTTP (\d{3})""").find(message)?.groupValues?.get(1)?.toIntOrNull()
+                    val event = when {
+                        code == "network" -> "network_changed"
+                        code == "source_changed" -> "source_changed"
+                        message.contains("域名解析") -> "dns_failure"
+                        message.contains("超时") -> "timeout"
+                        message.contains("HTTPS") -> "tls_failure"
+                        status != null -> "http_error"
+                        code == "no_space" -> "storage_full"
+                        else -> "transfer_error"
+                    }
+                    val html5 = call.argument<Boolean>("html5") == true || lookup?.query?.split('&')?.contains("fnval=0") == true
+                    trace(event, selectedRoute, if (html5) "mp4" else "dash", status)
+                }
+                val detail = if (code == "network") route(network.activeNetwork)?.waitingReason(cellular) else null
+                main.post { if (!disposed) result.error(code, message, detail) }
             }
         }
     }
@@ -274,10 +411,18 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
         require(url.protocol == "https") { "视频请求需要 HTTPS" }
         val conn = (checkNotNull(selected).openConnection(url) as HttpURLConnection)
         conn.instanceFollowRedirects = false
-        conn.connectTimeout = 20_000
-        conn.readTimeout = 100_000
+        conn.connectTimeout = if (key == "download") 10_000 else 20_000
+        conn.readTimeout = if (key == "download") 20_000 else 100_000
         conn.setRequestProperty("Accept-Encoding", "identity")
         sockets[key] = conn
+        // A session can be superseded while constructing the connection.
+        try {
+            check()
+        } catch (e: Exception) {
+            sockets.remove(key, conn)
+            conn.disconnect()
+            throw e
+        }
         return conn
     }
 
@@ -294,6 +439,10 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                 conn.outputStream.use { it.write(body) }
             }
             val status = conn.responseCode
+            if (conn.url.path == "/x/player/playurl") {
+                val mode = if (conn.url.query?.split('&')?.contains("fnval=0") == true) "mp4" else "dash"
+                trace(if (status >= 400) "lookup_http_error" else "lookup", selectedRoute, mode, status)
+            }
             val stream = if (status >= 400) conn.errorStream else conn.inputStream
             val bytes = java.io.ByteArrayOutputStream()
             stream?.use { input ->

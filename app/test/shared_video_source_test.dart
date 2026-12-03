@@ -5,6 +5,53 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test(
+    'selected CID tries Chinese captions first and uses another available track when empty',
+    () async {
+      final paths = <String>[];
+      final source = BiliSource(
+        MockClient((request) async {
+          paths.add(request.url.path);
+          if (request.url.path == '/x/player/v2') {
+            expect(request.url.queryParameters['cid'], '77');
+            return http.Response(
+              jsonEncode({
+                'code': 0,
+                'data': {
+                  'cid': 77,
+                  'subtitle': {
+                    'subtitles': [
+                      {'lan': 'en', 'subtitle_url': '//i.hdslb.com/en'},
+                      {'lan': 'zh-CN', 'subtitle_url': '//i.hdslb.com/empty'},
+                    ],
+                  },
+                },
+              }),
+              200,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'body': request.url.path == '/empty'
+                  ? []
+                  : [
+                      {'from': 0.25, 'to': 1.5, 'content': 'Hi'},
+                    ],
+            }),
+            200,
+          );
+        }),
+      );
+      final cues = await source.subtitles(
+        'BV17x411w7KC',
+        const VideoPart(2, 77, '', 32),
+      );
+      expect(paths, ['/x/player/v2', '/empty', '/en']);
+      expect(cues.single.language, 'en');
+      expect((cues.single.start, cues.single.end), (0.25, 1.5));
+    },
+  );
+
   const bv = 'BV17x411w7KC';
   http.Response ok(Object value) => http.Response.bytes(
     utf8.encode(jsonEncode({'code': 0, 'data': value})),

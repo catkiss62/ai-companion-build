@@ -94,13 +94,21 @@ internal class VideoCacheChannel(
                             expiresAt = source.completedAt + CompletedVideoCache.lifetimeMs
                             val ms = requireNotNull(call.argument<Number>("atMs")).toLong()
                             val input = LocalVideoInput(context, source.uri?.let(LocalVideoInput::uri), source.dir)
-                            val bytes = runCatching { SharedVideoFrames.reviewFrame(input, ms) }.getOrNull()
+                            val bytes = runCatching {
+                                if (call.method == "cachedSubtitleStrip") {
+                                    val duration = SharedVideoFrames.duration(input)
+                                    if (ms !in 0 until duration) null else VideoSubtitleStrip.read(input,
+                                        maxOf(0L, ms-1800), minOf(duration, ms+1801), true) {
+                                            check(valid(scope) && generation == readGeneration)
+                                        }["image"] as? ByteArray
+                                } else SharedVideoFrames.reviewFrame(input, ms)
+                            }.getOrNull()
                             bytes?.takeIf { valid(scope) && cache.lookup(job, scope) != null }
                         }
                     }
                 }
                 main.post {
-                    val canceled = call.method == "cachedVideoFrame" &&
+                    val canceled = (call.method == "cachedVideoFrame" || call.method == "cachedSubtitleStrip") &&
                         (generation != readGeneration || System.currentTimeMillis() >= expiresAt)
                     if (!closed) result.success(if (valid(scope) && !canceled) value else unavailable)
                 }
@@ -113,6 +121,6 @@ internal class VideoCacheChannel(
 
     companion object {
         private val methods = setOf("pruneVideoCache", "deleteCachedVideo", "clearVideoCache",
-            "cacheCompletedVideo", "hasCachedVideo", "cachedVideoFrame")
+            "cacheCompletedVideo", "hasCachedVideo", "cachedVideoFrame", "cachedSubtitleStrip")
     }
 }

@@ -6,30 +6,33 @@ typedef _VideoAttempt = Future<VideoReplyAttempt> Function(
   bool Function() current,
 );
 
-/// One writer per share. A completed reading can replace a queued receipt, but
-/// an already running writer gets to finish before the new stage starts.
+typedef _ReplyStage = ({
+  _VideoAttempt attempt,
+  void Function(String reason)? onStop,
+});
+
+/// One writer per share. Finishing the download queues a separate read reply
+/// behind the receipt, including when its writer is busy or still retrying.
 class VideoShareReplyQueue {
+  final _pending = <_ReplyStage>[];
   Timer? _timer;
   String? _job;
   int _generation = 0;
   int _failures = 0;
-  bool _receipt = false;
-  bool _running = false;
-  _VideoAttempt? _attempt;
-  void Function(String reason)? _onStop;
-  void Function(String reason)? _inFlightStop;
+  bool _receiptScheduled = false;
+  bool _readScheduled = false;
 
   void cancel() {
     ++_generation;
     _timer?.cancel();
     _timer = null;
+    for (final stage in _pending) {
+      stage.onStop?.call('owner_changed');
+    }
+    _pending.clear();
     _job = null;
-    _attempt = null;
-    _running = false;
-    _onStop?.call('owner_changed');
-    if (_inFlightStop != _onStop) _inFlightStop?.call('owner_changed');
-    _onStop = null;
-    _inFlightStop = null;
+    _failures = 0;
+    _receiptScheduled = _readScheduled = false;
   }
 
   bool start({
@@ -41,15 +44,15 @@ class VideoShareReplyQueue {
     if (job != _job) {
       cancel();
       _job = job;
-    } else {
-      if (!_receipt || receipt) return false;
-      if (!_running) _onStop?.call('reading_finished');
     }
-    _receipt = receipt;
-    _attempt = attempt;
-    _onStop = onStop;
-    _failures = 0;
-    if (!_running) _schedule(Duration.zero);
+    if (_readScheduled || (receipt && _receiptScheduled)) return false;
+    if (receipt) {
+      _receiptScheduled = true;
+    } else {
+      _readScheduled = true;
+    }
+    _pending.add((attempt: attempt, onStop: onStop));
+    if (_pending.length == 1) _schedule(Duration.zero);
     return true;
   }
 
@@ -59,36 +62,27 @@ class VideoShareReplyQueue {
   }
 
   Future<void> _run() async {
-    final attempt = _attempt;
-    if (attempt == null) return;
+    final stage = _pending.first;
     final generation = _generation;
-    final receipt = _receipt;
     bool current() => generation == _generation;
-    _running = true;
-    _inFlightStop = _onStop;
     VideoReplyAttempt result;
     try {
-      result = await attempt(current);
+      result = await stage.attempt(current);
     } catch (_) {
       result = VideoReplyAttempt.failed;
     }
     if (!current()) return;
-    _running = false;
-    final previousStop = _inFlightStop;
-    _inFlightStop = null;
-    if (receipt != _receipt) {
-      if (result != VideoReplyAttempt.finished)
-        previousStop?.call('reading_finished');
-      _schedule(Duration.zero);
-    } else if (result == VideoReplyAttempt.writerBusy) {
+    if (result == VideoReplyAttempt.writerBusy) {
       _schedule(const Duration(seconds: 5));
     } else if (result == VideoReplyAttempt.failed && ++_failures < 3) {
       _schedule(Duration(seconds: _failures == 1 ? 6 : 15));
     } else {
-      if (result == VideoReplyAttempt.failed)
-        _onStop?.call('attempts_exhausted');
-      _onStop = null;
-      _attempt = null;
+      if (result == VideoReplyAttempt.failed) {
+        stage.onStop?.call('attempts_exhausted');
+      }
+      _pending.removeAt(0);
+      _failures = 0;
+      if (_pending.isNotEmpty) _schedule(Duration.zero);
     }
   }
 }
