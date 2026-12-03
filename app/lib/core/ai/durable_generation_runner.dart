@@ -1,3 +1,5 @@
+import '../../features/singing/singing_request.dart';
+import '../../features/singing/singing_service.dart';
 import '../../features/video/video_records.dart';
 import '../../features/video/video_visual_review.dart';
 import '../illustration/illustration_cue.dart';
@@ -840,6 +842,20 @@ class DurableGenerationRunner {
           receivedVideoFact = await records.recentFact(user.createdAt, previous.lastOrNull?.createdAt);
         }
       } catch (_) { /* A missing video record should never interrupt ordinary chat. */ }
+      var singingReceipt = '';
+      if (SingingRequest.parse(user.content) != null) {
+        try {
+          final song = await SingingService.readForRequest(job.userMessageId);
+          singingReceipt = song == null ? '本轮没有已登记的点歌任务。' :
+              '本轮点歌卡回执：${jsonEncode({
+                '歌名': song.title, '唱法': song.aCappella ? '清唱' : '带伴奏',
+                '状态': song.status, '阶段': song.stage, if (song.error.isNotEmpty) '原因': song.error,
+                if (song.isPreview) '范围': '试听片段',
+              })}。按真实阶段自然回应；只有 completed 有已生成的录音。';
+        } catch (_) {
+          singingReceipt = '本轮点歌回执暂时无法读取。';
+        }
+      }
       final creativeContext = await CreativePlay.chatContext(db, userMessageId: job.userMessageId);
       creativePlayEvidence = promptBuild.creativePlayEvidence;
       final roomOutcomeMetadata = const {'room','system','memory'}.contains(nsfwRoute.toolRoute.kind) ||
@@ -874,6 +890,7 @@ class DurableGenerationRunner {
         if (taskIntent.gameAction == 'report' && taskIntent.gameExecutionResolved) {'role': 'system', 'content':
           '【用户本轮询问的已发生游戏结果】${deliveryCandidates.isEmpty ? '当前没有待交付的终局或定时任务报告；不得猜测结果。' : jsonEncode(deliveryCandidates.map((c) => c.toJson()).toList())}'
           '只可据这些真实记录回答；旧结果不冒充刚刚发生，是否有开始新游戏是另一项权限。'},
+        if (singingReceipt.isNotEmpty) {'role':'system', 'content':singingReceipt},
         if (creativeContext.isNotEmpty) {'role': 'system', 'content': creativeContext},
         if (receivedVideoFact.isNotEmpty) {'role':'system','content':receivedVideoFact},
         if (sharedVideoContext.isNotEmpty) {'role':'system','content': sharedVideoContext},

@@ -1,3 +1,5 @@
+import '../singing/singing_request.dart';
+import '../singing/singing_service.dart';
 import 'package:ai_companion_localfirst/core/presentation/inline_feedback.dart';
 import '../../core/ai/routed_vision_client.dart';
 import '../../core/ai/final_reply_control.dart';
@@ -1327,6 +1329,7 @@ class ChatController extends ChangeNotifier {
     StickerPackMeta? userStickerPack,
     StickerRecord? userSticker,
     CreativeChatSnapshot? workContext,
+    SingingRequest? singingRequest,
     void Function()? onAccepted,
     bool Function()? submissionCancelled,
   }) async {
@@ -1504,6 +1507,18 @@ class ChatController extends ChangeNotifier {
       checkSubmission();
       messages = [...messages, user];
       _safeNotify();
+
+      if (singingRequest != null) {
+        // Persist one song receipt per accepted user turn. Rendering continues
+        // in its own worker and never holds the chat generation lease.
+        try {
+          await SingingService.instance.enqueueFromChat(singingRequest.title,
+              aCappella: singingRequest.aCappella, requestId: user.id);
+        } catch (e) {
+          _showTemporaryHint('点歌未登记 · ${e.toString().replaceFirst("Bad state: ", "")}');
+        }
+        checkSubmission();
+      }
 
       // The committed user turn + generation job are already crash-safe. These
       // enrichment steps are best-effort: if Android kills the process here,

@@ -108,7 +108,7 @@ class AgentSelfReader {
   // Historical validator token: v0.42.6+250
   // Historical validator token: buildLabel = 'v0.42.13+257'
   // Historical validator token: v0.42.291+535
-  static const buildLabel = 'v0.42.298+542';
+  static const buildLabel = 'v0.42.299+543';
 
   static const systemFacts = <AgentSystemFact>[
     AgentSystemFact(
@@ -143,6 +143,12 @@ class AgentSelfReader {
       title: '本地语音与桌面陪伴',
       status: 'implemented',
       detail: '支持本地 TTS、停止/撤回、主动通知，以及桌宠或悬浮球陪伴；具体权限和系统状态仍以设备实际结果为准。',
+    ),
+    AgentSystemFact(
+      id: 'singing',
+      title: '点歌与翻唱',
+      status: 'implemented_bounded',
+      detail: '普通聊天里用户可按歌名点歌。导入本地大肥鱼模型包并找到可用音源后才能翻唱，默认带伴奏，用户明确清唱时仅保留换声人声。实际进度和成品以唱歌卡片及能力里的唱歌记录为准。现阶段仅 App 普通聊天可点歌。',
     ),
     AgentSystemFact(
       id: 'proactive_web',

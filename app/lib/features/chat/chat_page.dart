@@ -1,3 +1,6 @@
+import '../singing/singing_request.dart';
+import '../singing/singing_records_page.dart';
+import '../singing/singing_service.dart';
 import '../video/video_records.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import '../video/video_records_page.dart';
@@ -261,6 +264,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   @override
   void initState() {
     super.initState();
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      unawaited(SingingService.instance.initialize().catchError((Object _) {}));
+    }
     _sharedVideoTask.cardTime.addListener(_videoCardChanged);
     _sharedVideoTask.receiptWriter.addListener(_videoCardChanged);
     _sharedVideoTask.archiveRevision.addListener(_refreshVideoHistory);
@@ -918,6 +924,8 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       text,
       userStickerPack: sticker?.pack,
       userSticker: sticker?.record,
+      singingRequest: sticker == null && defaultTargetPlatform == TargetPlatform.android
+          ? SingingRequest.parse(text) : null,
     );
     if (!accepted && mounted) {
       if (input.text.isEmpty) input.text = text;
@@ -1528,6 +1536,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                               }
                             : null,
                       ),
+                    if (item.message?.isUser == true &&
+                        SingingRequest.parse(item.message!.content) != null)
+                      SingingChatCard(requestId: item.message!.id),
                     if (!item.isInterruption && (item.message!.proactiveIntent == 'creative_ready' ||
                         controller.toolOutcomesForMessage(item.message!.id).any((o) => o.toolId == 'creative_work.commission')))
                       CreativeCards(chat: controller, messageId: item.message!.id),

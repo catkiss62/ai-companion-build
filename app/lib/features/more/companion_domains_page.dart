@@ -1,3 +1,4 @@
+import '../singing/singing_records_page.dart';
 import '../video/video_records_page.dart';
 import 'package:flutter/material.dart';
 
@@ -88,6 +89,12 @@ class CapabilitiesDomainPage extends StatelessWidget {
             title: '视频记录',
             subtitle: '查看 B站和相册视频的阅读摘要与分段笔记',
             onTap: () => _push(context, const VideoRecordsPage()),
+          ),
+          _DomainEntry(
+            icon: Icons.library_music_outlined,
+            title: '唱歌记录',
+            subtitle: '管理本地歌声模型，查看和播放点过的歌',
+            onTap: () => _push(context, const SingingRecordsPage()),
           ),
           _DomainEntry(
             icon: Icons.emoji_emotions_outlined,

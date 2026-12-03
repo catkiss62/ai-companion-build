@@ -7,6 +7,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var singingHost: com.aicompanion.localfirst.singing.SingingHost? = null
     private var sharedVideoHost: SharedVideoHost? = null
     private var lensHost: LensHost? = null
     private var wordSliceHost: WordSliceHost? = null
@@ -18,6 +19,7 @@ class MainActivity : FlutterActivity() {
     private var live2DModelStorageBridge: Live2DModelStorageBridge? = null
     private var roomDepthMotion: RoomDepthMotionBridge? = null
     private var caicaiLive2DBridge: CaicaiLive2DBridge? = null
+    private var singingPlayback: SingingPlayback? = null
     private var nativeFateWheelChannel: MethodChannel? = null
     private var pendingFateWheelResult: MethodChannel.Result? = null
     private var nativeMemoryGalaxyChannel: MethodChannel? = null
@@ -46,6 +48,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        singingHost = com.aicompanion.localfirst.singing.SingingHost(this, flutterEngine.dartExecutor.binaryMessenger)
         sharedVideoHost = SharedVideoHost(this, flutterEngine.dartExecutor.binaryMessenger)
         lensHost = LensHost(this, flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ai_companion/whale_ar")
@@ -64,6 +67,7 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
             }
+        singingPlayback = SingingPlayback(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         ChatMemoryExam.bind(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ai_companion/task_navigation")
             .setMethodCallHandler { call, result ->
@@ -177,6 +181,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onStop() {
+        singingPlayback?.pause()
         traceCaicaiLifecycle("activity_stop")
         caicaiLive2DBridge?.onPause()
         CompanionRuntimeState.activityStopped()
@@ -210,10 +215,14 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        singingHost?.dispose()
+        singingHost = null
         sharedVideoHost?.dispose()
         sharedVideoHost = null
         lensHost?.dispose()
         lensHost = null
+        singingPlayback?.dispose()
+        singingPlayback = null
         wordSliceHost?.dispose()
         wordSliceHost = null
         CompanionRuntimeState.setImmersiveChatPageVisible(false)
@@ -271,6 +280,7 @@ class MainActivity : FlutterActivity() {
             return
         }
         if (sharedVideoHost?.onPickerResult(requestCode, resultCode, data) == true) return
+        if (singingHost?.handleResult(requestCode, resultCode, data) == true) return
         if (caicaiLive2DBridge?.onActivityResult(requestCode, resultCode, data) == true) return
         bridge?.onActivityResult(requestCode, resultCode, data)
     }

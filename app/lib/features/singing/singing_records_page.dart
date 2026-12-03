@@ -1,0 +1,354 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'singing_playback.dart';
+import 'singing_service.dart';
+
+String _errorText(Object error) {
+  if (error is PlatformException && error.message != null) {
+    return error.message!;
+  }
+  return error.toString().replaceFirst(
+    RegExp(r'^(Bad state|Exception|StateError):\s*'),
+    '',
+  );
+}
+
+Future<void> _perform(
+  BuildContext context,
+  Future<void> Function() action,
+) async {
+  try {
+    await action();
+  } catch (error) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(_errorText(error))));
+    }
+  }
+}
+
+Future<bool> _confirm(BuildContext context, String title, String body) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('保留'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    ) ??
+    false;
+
+class SingingRecordsPage extends StatefulWidget {
+  const SingingRecordsPage({super.key});
+  @override
+  State<SingingRecordsPage> createState() => _SingingRecordsPageState();
+}
+
+class _SingingRecordsPageState extends State<SingingRecordsPage> {
+  final service = SingingService.instance;
+  late Future<void> _ready;
+
+  @override
+  void initState() {
+    super.initState();
+    _ready = service.initialize();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('唱歌记录')),
+    body: FutureBuilder<void>(
+      future: _ready,
+      builder: (context, ready) {
+        if (ready.hasError) {
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('读取失败 · ${_errorText(ready.error!)}'),
+                TextButton(
+                  onPressed: () =>
+                      setState(() => _ready = service.initialize()),
+                  child: const Text('重试'),
+                ),
+              ],
+            ),
+          );
+        }
+        if (ready.connectionState != ConnectionState.done) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        return ListenableBuilder(
+          listenable: service,
+          builder: (context, _) {
+            final jobs = service.jobs;
+            return ListView.builder(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
+              itemCount: jobs.length + 1,
+              itemBuilder: (context, index) {
+                if (index > 0) {
+                  return _SongTile(job: jobs[index - 1], inChat: false);
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                const Icon(Icons.library_music_outlined),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    service.hasModel
+                                        ? service.modelName
+                                        : '歌声模型包',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.titleMedium,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              service.modelBusy
+                                  ? '正在处理本地模型包…'
+                                  : service.hasModel
+                                  ? '本机占用 ${(service.modelBytes / 1048576).toStringAsFixed(1)} MiB'
+                                  : '先导入包含大肥鱼音色的 ZIP 包。',
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              children: [
+                                TextButton.icon(
+                                  icon: const Icon(Icons.folder_open),
+                                  label: Text(
+                                    service.hasModel ? '更换模型包' : '导入模型包',
+                                  ),
+                                  onPressed: service.modelBusy || service.busy
+                                      ? null
+                                      : () => _perform(
+                                          context,
+                                          service.importModel,
+                                        ),
+                                ),
+                                if (service.hasModel)
+                                  TextButton.icon(
+                                    icon: const Icon(Icons.delete_outline),
+                                    label: const Text('删除模型'),
+                                    onPressed: service.modelBusy || service.busy
+                                        ? null
+                                        : () async {
+                                            if (await _confirm(
+                                                  context,
+                                                  '删除歌声模型包？',
+                                                  '将释放本机模型空间。已经生成的歌曲仍可播放。',
+                                                ) &&
+                                                context.mounted) {
+                                              await _perform(
+                                                context,
+                                                service.removeModel,
+                                              );
+                                            }
+                                          },
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(6, 16, 6, 8),
+                      child: Text(
+                        jobs.isEmpty
+                            ? '还没有唱歌记录。在聊天里说「唱一首月亮代表我的心」就能点歌。'
+                            : '歌曲 · ${jobs.length}',
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                    ),
+                  ],
+                );
+              },
+            );
+          },
+        );
+      },
+    ),
+  );
+}
+
+class SingingChatCard extends StatelessWidget {
+  const SingingChatCard({super.key, required this.requestId});
+  final String requestId;
+  @override
+  Widget build(BuildContext context) {
+    final service = SingingService.instance;
+    return ListenableBuilder(
+      listenable: service,
+      builder: (_, _) {
+        final job = service.byId(SingingJob.idForRequest(requestId));
+        if (job == null) return const SizedBox.shrink();
+        return _SongTile(job: job, inChat: true);
+      },
+    );
+  }
+}
+
+class _SongTile extends StatelessWidget {
+  const _SongTile({required this.job, required this.inChat});
+  final SingingJob job;
+  final bool inChat;
+
+  @override
+  Widget build(BuildContext context) {
+    final service = SingingService.instance;
+    final status = switch (job.status) {
+      'completed' => '已生成',
+      'interrupted' => '已中断',
+      'cancelled' => '已取消',
+      'failed' => '生成失败',
+      'queued' => '等待生成',
+      _ => '生成中',
+    };
+    final canRetry = {
+      'interrupted',
+      'cancelled',
+      'failed',
+    }.contains(job.status);
+    final source = [
+      job.provider,
+      job.sourceTitle,
+      job.artist,
+    ].where((s) => s.isNotEmpty).join(' · ');
+    final canPlay = job.playable;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 8, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  canPlay ? Icons.music_note_rounded : Icons.mic_none_rounded,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    job.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                if (!inChat && !job.active)
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline),
+                    tooltip: '删除这条记录',
+                    onPressed: () async {
+                      if (await _confirm(
+                            context,
+                            '删除《${job.title}》？',
+                            '将同时移除这条记录与它的本地录音。',
+                          ) &&
+                          context.mounted) {
+                        await _perform(
+                          context,
+                          () => service.deleteRecord(job.id),
+                        );
+                      }
+                    },
+                  ),
+              ],
+            ),
+            Text(
+              [
+                job.aCappella ? '清唱' : '带伴奏',
+                if (job.isPreview) '试听片段',
+                if (job.durationMs > 0)
+                  '${job.durationMs ~/ 60000}:${(job.durationMs ~/ 1000 % 60).toString().padLeft(2, '0')}',
+                job.active && job.stage.isNotEmpty ? job.stage : status,
+              ].join(' · '),
+            ),
+            if (source.isNotEmpty)
+              Text(
+                '音源 · $source',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            if (job.active)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: LinearProgressIndicator(
+                  value: job.progress > 0
+                      ? job.progress.clamp(0.0, 1.0).toDouble()
+                      : null,
+                ),
+              ),
+            if (job.error.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  job.error,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            Wrap(
+              spacing: 4,
+              children: [
+                if (canPlay)
+                  TextButton.icon(
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('播放'),
+                    onPressed: () =>
+                        playSingingRecord(context, job.title, job.outputPath),
+                  ),
+                if (job.active)
+                  TextButton(
+                    onPressed: () =>
+                        _perform(context, () => service.cancel(job.id)),
+                    child: const Text('取消'),
+                  ),
+                if (canRetry && service.hasModel)
+                  TextButton(
+                    onPressed: service.modelBusy
+                        ? null
+                        : () => _perform(context, () => service.retry(job.id)),
+                    child: const Text('重试'),
+                  ),
+                if (inChat && (!canPlay || !service.hasModel))
+                  TextButton(
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => const SingingRecordsPage(),
+                      ),
+                    ),
+                    child: Text(service.hasModel ? '唱歌记录' : '管理模型'),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

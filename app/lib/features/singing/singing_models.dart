@@ -1,0 +1,147 @@
+import 'package:uuid/uuid.dart';
+
+class SingingJob {
+  const SingingJob({
+    required this.id,
+    required this.requestId,
+    required this.title,
+    required this.aCappella,
+    required this.createdAt,
+    required this.scope,
+    required this.attempt,
+    this.status = 'queued',
+    this.stage = '等待开始',
+    this.progress = 0,
+    this.error = '',
+    this.outputPath = '',
+    this.sourceTitle = '',
+    this.artist = '',
+    this.provider = '',
+    this.pageUrl = '',
+    this.isPreview = false,
+    this.durationMs = 0,
+  });
+
+  final String id, requestId, title, scope, attempt;
+  final String status,
+      stage,
+      error,
+      outputPath,
+      sourceTitle,
+      artist,
+      provider,
+      pageUrl;
+  final bool aCappella, isPreview;
+  final double progress;
+  final int createdAt, durationMs;
+  bool get active => status == 'running' || status == 'queued';
+  bool get playable => status == 'completed' && outputPath.isNotEmpty;
+
+  static String idForRequest(String requestId) => const Uuid().v5(
+    Namespace.url.value,
+    'ai-companion/singing/v1/$requestId',
+  );
+
+  static final _uuid = RegExp(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+
+  // A backup can come from another device. Rebuild all local paths from checked
+  // IDs rather than following a path embedded in a backup.
+  static SingingJob? fromMap(Map<String, dynamic> m, String songsPath) {
+    final id = m['id'], attempt = m['attempt'], request = m['requestId'];
+    if (id is! String ||
+        attempt is! String ||
+        request is! String ||
+        !_uuid.hasMatch(attempt) ||
+        id != idForRequest(request) ||
+        m['title'] is! String ||
+        m['createdAt'] is! int ||
+        !{
+          'queued',
+          'running',
+          'completed',
+          'cancelled',
+          'failed',
+          'interrupted',
+        }.contains(m['status'])) {
+      return null;
+    }
+    final done = m['status'] == 'completed';
+    return SingingJob(
+      id: id,
+      attempt: attempt,
+      requestId: request,
+      title: m['title'],
+      createdAt: m['createdAt'],
+      scope: m['scope'] as String? ?? '',
+      status: m['status'],
+      stage: m['stage'] as String? ?? '',
+      progress: (m['progress'] as num?)?.toDouble() ?? 0,
+      error: m['error'] as String? ?? '',
+      aCappella: m['aCappella'] == true,
+      sourceTitle: m['sourceTitle'] as String? ?? '',
+      artist: m['artist'] as String? ?? '',
+      provider: m['provider'] as String? ?? '',
+      pageUrl: m['pageUrl'] as String? ?? '',
+      isPreview: m['isPreview'] == true,
+      durationMs: m['durationMs'] as int? ?? 0,
+      outputPath: done && songsPath.isNotEmpty
+          ? '$songsPath/$id.$attempt.wav'
+          : '',
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+    'id': id,
+    'requestId': requestId,
+    'title': title,
+    'aCappella': aCappella,
+    'createdAt': createdAt,
+    'attempt': attempt,
+    'scope': scope,
+    'status': status,
+    'stage': stage,
+    'progress': progress,
+    'error': error,
+    'sourceTitle': sourceTitle,
+    'artist': artist,
+    'provider': provider,
+    'pageUrl': pageUrl,
+    'isPreview': isPreview,
+    'durationMs': durationMs,
+  };
+
+  SingingJob update({
+    String? scope,
+    String? attempt,
+    String? status,
+    String? stage,
+    double? progress,
+    String? error,
+    String? outputPath,
+    String? sourceTitle,
+    String? artist,
+    String? provider,
+    String? pageUrl,
+    bool? isPreview,
+    int? durationMs,
+  }) => SingingJob(
+    id: id,
+    requestId: requestId,
+    title: title,
+    aCappella: aCappella,
+    createdAt: createdAt,
+    scope: scope ?? this.scope,
+    attempt: attempt ?? this.attempt,
+    status: status ?? this.status,
+    stage: stage ?? this.stage,
+    progress: progress ?? this.progress,
+    error: error ?? this.error,
+    outputPath: outputPath ?? this.outputPath,
+    sourceTitle: sourceTitle ?? this.sourceTitle,
+    artist: artist ?? this.artist,
+    provider: provider ?? this.provider,
+    pageUrl: pageUrl ?? this.pageUrl,
+    isPreview: isPreview ?? this.isPreview,
+    durationMs: durationMs ?? this.durationMs,
+  );
+}

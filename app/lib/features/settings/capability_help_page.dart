@@ -112,6 +112,14 @@ class CapabilityHelpPage extends StatelessWidget {
             ],
           ),
           const _HelpSection(
+            icon: Icons.music_note_outlined,
+            title: '点歌与翻唱',
+            children: [
+              _HelpParagraph('在「能力 → 唱歌记录」导入大肥鱼唱歌模型 ZIP，然后在普通聊天说「给我唱一首月亮代表我的心」。她会按歌名找音源，默认保留伴奏。想只听她的声音，可以说「清唱《月亮代表我的心》」。'),
+              _HelpParagraph('聊天卡片显示进度，完成后可在唱歌记录回听。找不到合适音源时，卡片会说明原因。模型可以单独删除，已经生成的歌仍可播放。'),
+            ],
+          ),
+          const _HelpSection(
             icon: Icons.forum_outlined,
             title: 'QQ 私聊与群聊',
             children: [
