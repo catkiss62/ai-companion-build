@@ -26,6 +26,7 @@ import '../wishes/wish_engine.dart';
 import '../wishes/wish_store.dart';
 import '../wishes/wish_continuation.dart';
 import '../autonomy/public_web_share_contract.dart';
+import '../models/public_web_candidate.dart';
 import '../autonomy/web_page_evidence.dart';
 import '../stickers/sticker_expression_service.dart';
 import '../stickers/sticker_reply_choice.dart';
@@ -612,7 +613,7 @@ class ProactiveEngine {
       if (await android.isImmersiveChatPageVisible()) {
         await recordWait(reasonTag: 'immersive_chat_page_visible');
         return const ProactiveDecision(
-          sent: false,
+          sent: false, writerBusy: true,
           reason: '沉浸房间聊天页面正在打开',
         );
       }
@@ -631,509 +632,521 @@ class ProactiveEngine {
       final userBusy = localHeartbeat.userBusy;
       final snapshot = localHeartbeat.snapshot;
       final fatigue = snapshot.drives[DriveKey.fatigue] ?? 0.0;
-      if (!forceForDebug &&
-          fatigue >= DesireCorePolicy.fatigueProactiveQuietGate) {
-        // Keep the old threshold as diagnostic evidence only. Fatigue already
-        // contributes a scored rest candidate and an action penalty inside
-        // Desire, so returning here would bypass the shared competition.
-        await db.setSetting(
-          'circadian_fatigue_quiet_gate_last_at',
-          evaluationStartedAt.millisecondsSinceEpoch.toString(),
-        );
-        await db.setSetting(
-          'circadian_fatigue_quiet_gate_last_value',
-          fatigue.toStringAsFixed(4),
-        );
-      }
-      final recentScene = await db.recentMessagesForPrompt(limit: 8);
-      final sceneContinuity = ProactiveSceneContinuityPolicy.evaluate(
-        recent: recentScene,
-        now: evaluationStartedAt,
-      );
-      await db.setSetting(
-        'proactive_scene_continuity_last_v1',
-        jsonEncode({
-          'hold': sceneContinuity.hold,
-          'reason': sceneContinuity.reason,
-          'closedAt': sceneContinuity.closedAt?.millisecondsSinceEpoch ?? 0,
-          'evaluatedAt': evaluationStartedAt.millisecondsSinceEpoch,
-          'contentIncluded': false,
-        }),
-      );
-      if (!forceForDebug && sceneContinuity.hold && !directVideo) {
-        if (sceneContinuity.reason == 'recent_active_conversation') {
-          // This is a sliding delivery delay, not a rejected candidate. Do
-          // not select or consume a Thought/share, spend a proactive quota,
-          // or record a synthetic WAIT while the user is still talking.
-          return const ProactiveDecision(
-            sent: false,
-            reason: '最近对话仍在 10 分钟连续场景内，保留新话题等待安静窗口',
-          );
-        }
-        await db.addProactiveHistory(
-          triggerReason: 'scene_continuity:${sceneContinuity.reason}',
-          decision: 'scene_rest_hold',
-        );
-        await recordWait(
-          reasonTag: 'scene_rest_hold',
-          sourceType: 'conversation',
-          intentKind: 'gentle_ping',
-          topicKey: 'scene_rest_hold',
-        );
-        return const ProactiveDecision(
-          sent: false,
-          reason: '刚刚已经互道晚安并结束场景，短时间内保持休息连续性',
-        );
-      }
-      final queuedCedarShares = (await CedarToyActivityStore(db).pendingDirectShares()).toSet();
-      final unsupportedQqTopics=await QqHistoryContextPolicy.unsupportedTopics(db);
-      final thoughts = (await db.activeThoughts(limit: 40))
-          .where((thought)=>!thought.source.startsWith('self_drive/thread') || !unsupportedQqTopics.contains(thought.topicKey))
-          .where((thought) => forceForDebug || !queuedCedarShares.contains(thought.id))
-          .where(
-            (thought) => ProactiveThoughtReadinessPolicy.isReady(
-              thought,
-              evaluationStartedAt,
-            ),
-          )
-          .toList();
-      // Session is retained only for notification privacy and scene continuity;
-      // it no longer decides whether libido may form an intent.
       final activeSession = await db.activeInteractionSession();
       final readySinceByThoughtId = <String, DateTime>{};
-      final readyWebCandidate = await db.activeReadyPublicWebShareCandidate(
-        now: evaluationStartedAt,
-      );
-      if (readyWebCandidate != null) {
-        final readyThought = await db.thoughtBySource(
-          PublicWebSharePolicy.source(readyWebCandidate.id),
-        );
-        if (readyThought != null) {
-          if (!thoughts.any((thought) => thought.id == readyThought.id)) {
-            thoughts.add(readyThought);
-          }
-          readySinceByThoughtId[readyThought.id] =
-              readyWebCandidate.discoveredAt;
-        }
-      }
-      final fatigueAffect = await FatigueAffectController(db).snapshot(
-        now: evaluationStartedAt,
-      );
-      final dailyWake = await DailyWakeStore.read(await db.database, evaluationStartedAt);
-      final nightContact = !directVideo && !forceForDebug && ProactiveFrequencyPolicy.isNight(
-        evaluationStartedAt, wakeAt: dailyWake.wakeAt);
-      final nightRestScore = DesireCorePolicy.fatigueRestScore(fatigue, affect: fatigueAffect);
+      final videoIntent = videoOffer == null ? null : DesireIntent(drive: DriveKey.curiosity, score: directVideo ? 1.0 : .73,
+        reason: '回应用户分享的视频', wantAction: 'share_thought', reasonSource: 'video_share:${videoOffer['id']}');
+      final thoughts = <CompanionThought>[];
+      final thoughtsById = <String, CompanionThought>{};
+      late final PublicWebShareCandidate? pendingWebShare;
+      ProactiveSelectionResult? selection;
+      DesireIntent? intent;
+      var nightContact = false;
+      var nightRestScore = 0.0;
+      late final String? Function(DesireIntent) nightBlock;
       DateTime? nightEvidence(CompanionThought? thought) {
         if (thought == null) return null;
         if (CedarGameThoughtPolicy.isOutcomeThought(thought)) return CedarGameThoughtPolicy.evidenceAt(thought);
         return readySinceByThoughtId[thought.id];
       }
-      final previewCandidates = desireEngine.previewCandidates(
-        snapshot,
-        nightContact ? thoughts.where((t) => ProactiveNightPolicy.currentSource(
-          t, evaluationStartedAt, nightEvidence(t))).toList() : thoughts,
-        now: evaluationStartedAt,
-        intimacyAllowed: true,
-        includeThoughtAlternatives: true,
-        fatigueAffect: fatigueAffect,
-      );
-      final thoughtsById = <String, CompanionThought>{
-        for (final thought in thoughts) thought.id: thought,
-      };
-      final unifiedCandidates = previewCandidates.toList(growable: true);
-      final videoIntent = videoOffer == null ? null : DesireIntent(drive: DriveKey.curiosity, score: directVideo ? 1.0 : .73,
-        reason: '回应用户分享的视频', wantAction: 'share_thought', reasonSource: 'video_share:${videoOffer['id']}');
-      if (videoIntent != null) unifiedCandidates.add(videoIntent);
-      final reflection = await DeepReflectionStore(db).context(now: evaluationStartedAt, invite: true);
-      if (reflection != null) {
-        unifiedCandidates.add(DesireIntent(drive: DriveKey.reflection, score: .61,
-          reason: reflection.topic['question'] as String, wantAction: 'share_thought',
-          reasonSource: 'deep_reflection:${reflection.topic['id']}'));
-      }
-      for (final work in await CreativeStore(db).shareCandidates(evaluationStartedAt)) {
-        unifiedCandidates.add(DesireIntent(drive: DriveKey.curiosity, score: .56,
-          reason: '有一件已检查完成的私存小作品，可以考虑是否分享', wantAction: 'share_thought',
-          reasonSource: 'creative_share:${work['id']}'));
-      }
-      for(final share in await QqShareStore(db).candidates(evaluationStartedAt)) {
-        unifiedCandidates.add(DesireIntent(drive:DriveKey.curiosity,score:.54,reason:'有一段带来源的群聊见闻可以自然向本人分享',
-          wantAction:'share_thought',reasonSource:'qq_group_share:${share['id']}'));
-      }
-      final liveWishes = await WishStore(db).load();
-      for (final wish in liveWishes.where((w) => w.mayContact(evaluationStartedAt))) {
-        unifiedCandidates.add(DesireIntent(drive: DriveKey.curiosity,
-          score: (0.45 + wish.priority(evaluationStartedAt) * 0.24).clamp(0.0, .66),
-          reason: wish.goal, wantAction: 'share_thought', reasonSource: 'wish:${wish.id}'));
-      }
-      final social = snapshot.drives[DriveKey.social] ?? 0.0;
-      for (final wish in liveWishes.where((w) => w.mayContinue(evaluationStartedAt))) {
-        unifiedCandidates.add(DesireIntent(drive: DriveKey.social,
-          score: WishContinuation.score(wish, evaluationStartedAt, social,
-              snapshot.baselines[DriveKey.social] ?? social),
-          reason: wish.goal, wantAction: 'continue_thread', reasonSource: 'wish_reply:${wish.id}'));
-      }
-      DesireIntent? discoverySource;
-      for (final candidate in previewCandidates) {
-        final thought = candidate.thoughtId == null
-            ? null
-            : thoughtsById[candidate.thoughtId!];
-        if (ProactiveSelectionPolicy.sourceTypeFor(
-                  thought: thought,
-                  reasonSource: candidate.reasonSource,
-                ) !=
-                'public_web' &&
-            PublicWebDiscoveryPolicy.eligible(candidate)) {
-          discoverySource = candidate;
-          break;
+
+      if (directVideo) {
+        // The user has chosen the subject. Other autonomous candidates, including
+        // game discovery and scheduled wishes, are unrelated to this reply.
+        intent = videoIntent;
+        pendingWebShare = null;
+      } else {
+        if (!forceForDebug &&
+            fatigue >= DesireCorePolicy.fatigueProactiveQuietGate) {
+          // Keep the old threshold as diagnostic evidence only. Fatigue already
+          // contributes a scored rest candidate and an action penalty inside
+          // Desire, so returning here would bypass the shared competition.
+          await db.setSetting(
+            'circadian_fatigue_quiet_gate_last_at',
+            evaluationStartedAt.millisecondsSinceEpoch.toString(),
+          );
+          await db.setSetting(
+            'circadian_fatigue_quiet_gate_last_value',
+            fatigue.toStringAsFixed(4),
+          );
         }
-      }
-      if (discoverySource != null) {
-        final discoveryScore = (discoverySource.score - 0.03)
-            .clamp(0.0, 1.0)
-            .toDouble();
-        final routedDiscoveryIntent = DesireIntent(
-          drive: discoverySource.drive,
-          score: discoveryScore,
-          reason: '从自己此刻在意的东西形成一个可公开搜索的问题',
-          wantAction: 'discover_interest',
-          thoughtId: discoverySource.thoughtId,
-          reasonSource: discoverySource.reasonSource,
-        );
-        final capability = await publicWebDiscovery.availability(
-          sourceIntent: routedDiscoveryIntent,
+        final recentScene = await db.recentMessagesForPrompt(limit: 8);
+        final sceneContinuity = ProactiveSceneContinuityPolicy.evaluate(
+          recent: recentScene,
           now: evaluationStartedAt,
         );
-        // Tool availability filters an action; it does not manufacture a
-        // stronger wish to wait and steal attention from executable choices.
-        if (capability.available) {
-          unifiedCandidates.add(routedDiscoveryIntent);
-        } else {
-          await db.setSetting('proactive_discovery_unavailable_v2', jsonEncode({
-            'reason': capability.reason, 'at': evaluationStartedAt.millisecondsSinceEpoch,
-            'thought_retained': true,
-          }));
-        }
-      }
-      final pendingWebShare =
-          await db.nextPublicWebCandidateForSharing(now: evaluationStartedAt);
-      if (pendingWebShare != null) {
-        final drive = DriveKey.values.firstWhere(
-          (value) => value.name == pendingWebShare.driveKey,
-          orElse: () => DriveKey.curiosity,
-        );
-        final waitingHours = evaluationStartedAt
-            .difference(pendingWebShare.discoveredAt)
-            .inMinutes /
-            60.0;
-        unifiedCandidates.add(
-          DesireIntent(
-            drive: drive,
-            score: (0.64 + min(0.16, max(0.0, waitingHours) * 0.015))
-                .clamp(0.0, 0.80)
-                .toDouble(),
-            reason: '重新读取一条公开网页候选并决定是否分享',
-            wantAction: 'prepare_public_web_share',
-            reasonSource: 'public_web_pending:${pendingWebShare.id}',
-          ),
-        );
-      }
-      final gameSession = await CedarToyActivityStore(db).load();
-      final activeGame = gameSession?.gameId ?? '';
-      final attitude = await CedarGameAttitudeStore(db).load();
-      final gameBias = attitude?.bonusAt(evaluationStartedAt, activeGame) ?? 0.0;
-      final period = await CedarPlaySessionStore(db).load();
-      final sessionActive = period?.validAt(evaluationStartedAt, activeGame) ?? false;
-      final cedarAvailability = await cedarToyAutonomy.availability(
-        now: evaluationStartedAt,
-      );
-      if (cedarAvailability.available && !sessionActive) {
-        final curiosity = snapshot.drives[DriveKey.curiosity] ?? 0.0;
-        final reflection = snapshot.drives[DriveKey.reflection] ?? 0.0;
-        unifiedCandidates.add(DesireIntent(
-          drive: DriveKey.curiosity,
-          score: (max(curiosity, reflection * 0.82) + 0.08 + gameBias)
-              .clamp(0.0, 0.78)
-              .toDouble(),
-          reason: '想去游戏厅找一点真实、轻松而未知的事情做',
-          wantAction: CedarPlaySessionStore.offer(
-            interest: max(curiosity, reflection * 0.82) + gameBias,
-            fatigue: fatigue, saturation: 0) ? 'play_game_session' : 'play_game',
-          reasonSource: 'mcp/cedar_game:desire',
-        ));
-      }
-      var strongestGameThought = 0.0;
-      for (final thought in thoughts) {
-        if (thought.source.startsWith('mcp/cedar_game:')) {
-          strongestGameThought = max(strongestGameThought, thought.strength);
-        }
-      }
-      final gameEngagement = await cedarToyAutonomy.engagementSnapshot(
-        now: evaluationStartedAt,
-        affect: fatigueAffect,
-      );
-      final resumeBaseScore = (max(
-                snapshot.drives[DriveKey.curiosity] ?? 0.0,
-                (snapshot.drives[DriveKey.reflection] ?? 0.0) * 0.82,
-              ) +
-              0.08 +
-              strongestGameThought.clamp(0.0, 1.0) * 0.22 +
-              gameEngagement.scoreAdjustment + gameBias -
-              DesireCorePolicy.fatigueActionPenalty(fatigue))
-          .clamp(0.0, 0.92)
-          .toDouble();
-      final resumeOptions = await cedarToyAutonomy.resumeOptions(
-        now: evaluationStartedAt,
-        baseScore: resumeBaseScore,
-      );
-      for (final option in sessionActive ? <CedarResumeOption>[] : resumeOptions) {
-        unifiedCandidates.add(DesireIntent(
-          drive: DriveKey.curiosity,
-          score: option.score,
-          reason: option.action == 'self_reset_and_resume'
-              ? '防沉迷允许自行重置，但只有重新竞争后仍真正想继续才重置一次'
-              : '短暂离开后，重新决定是否继续当前同一局游戏',
-          wantAction: option.action == 'resume_game' && CedarPlaySessionStore.offer(
-            interest: resumeBaseScore, fatigue: fatigue,
-            saturation: gameEngagement.saturation) ? 'resume_game_session' : option.action,
-          reasonSource:
-              'mcp/cedar_game:${option.gameId}:episode:${option.reason}',
-        ));
-      }
-      final recentFeedback = (await db.recentProactiveFeedback(limit: 8))
-          .where(
-            (item) =>
-                evaluationStartedAt.difference(item.sentAt) <=
-                const Duration(hours: 24),
-          )
-          .toList(growable: false);
-      final recentIntentKinds = recentFeedback
-          .map((item) => item.intentKind)
-          .toList(growable: false);
-      final lastNightUserAt = nightContact ? await db.lastUserMessageAt() : null;
-      final nightFeedback = nightContact ? await (await db.database).rawQuery('''
-        SELECT f.* FROM proactive_feedback f JOIN proactive_history h ON h.message_id=f.proactive_message_id
-        WHERE h.decision='sent' AND h.trigger_reason NOT GLOB 'game_share:immediate:*'
-          AND f.sent_at>=? ORDER BY f.sent_at DESC LIMIT 2
-      ''', [ProactiveFrequencyPolicy.boundary(evaluationStartedAt, 0).millisecondsSinceEpoch]) : const <Map<String,Object?>>[];
-      String? nightBlock(DesireIntent candidate) {
-        final thought = candidate.thoughtId == null ? null : thoughtsById[candidate.thoughtId!];
-        final kind = ProactivePresentationPolicy.classify(intent: candidate,
-          sourceType: ProactiveSelectionPolicy.sourceTypeFor(thought: thought, reasonSource: candidate.reasonSource)).key;
-        DateTime? previous;
-        for (final item in nightFeedback) {
-          if (thought != null ? item['topic_key'] != thought.topicKey : item['intent_kind'] != kind) continue;
-          final sentAt=DateTime.fromMillisecondsSinceEpoch(item['sent_at'] as int);
-          if (previous == null || sentAt.isAfter(previous)) previous = sentAt;
-        }
-        return ProactiveNightPolicy.blockReason(intent: candidate, snapshot: snapshot,
-          restScore: nightRestScore, now: evaluationStartedAt, thought: thought,
-          evidenceAt: thought == null ? lastNightUserAt : nightEvidence(thought), previousSameContactAt: previous);
-      }
-      if (nightContact) {
-        // A very strong present emotional drive can compete on its own. Old
-        // callback Thoughts must not be its evidence or silently boost it.
-        unifiedCandidates.removeWhere((candidate) {
-          final behavior = ProactiveSelectionPolicy.behaviorKindFor(candidate);
-          return const {'proactive_message','public_web_share','game_share'}.contains(behavior) && nightBlock(candidate) != null;
-        });
-        unifiedCandidates.sort((a,b) => b.score.compareTo(a.score));
-      }
-      final recentTopicKeys = recentFeedback
-          .map((item) => item.topicKey)
-          .where((value) => value.trim().isNotEmpty)
-          .toList(growable: false);
-      final recentSourceTypes = await db.recentDeliveredProactiveSourceTypes(
-        now: evaluationStartedAt,
-        limit: 8,
-      );
-      final selectionSeed =
-          evaluationStartedAt.millisecondsSinceEpoch & 0x7fffffff;
-      final selectionUnit = Random(selectionSeed).nextDouble();
-      final recentBehaviors = await db.recentAutonomousBehaviors(
-        now: evaluationStartedAt,
-      );
-      final satisfactionLedger =
-          await DesireSatisfactionLedgerController(db).load(
-        now: evaluationStartedAt,
-        persistIfMissing: true,
-      );
-      var selection = ProactiveSelectionPolicy.select(
-        candidates: directVideo && videoIntent != null ? [videoIntent] : unifiedCandidates,
-        thoughtsById: thoughtsById,
-        recentIntentKinds: recentIntentKinds,
-        recentSourceTypes: recentSourceTypes,
-        recentTopicKeys: recentTopicKeys,
-        now: evaluationStartedAt,
-        readySinceByThoughtId: readySinceByThoughtId,
-        recentBehaviors: recentBehaviors,
-        lastSatisfiedAtByLane: <String, DateTime>{
-          for (final entry in satisfactionLedger.actions.entries)
-            entry.key: entry.value.lastAt,
-        },
-        satisfactionLedgerStartedAt: satisfactionLedger.startedAt,
-        samplingUnit: selectionUnit,
-        night: nightContact,
-      );
-      var intent = selection?.intent;
-      if (directVideo && intent?.reasonSource != videoIntent?.reasonSource) return const ProactiveDecision(sent:false,reason:'video_selection_deferred');
-      if (forceForDebug && forcedThoughtIdForDebug != null) {
-        final forcedThought = await db.thoughtById(forcedThoughtIdForDebug);
-        final forcedCedar =
-            forcedThought?.source.startsWith('mcp/cedar_game:') ?? false;
-        if (PublicWebSharePolicy.isCandidateThought(forcedThought) ||
-            forcedCedar) {
-          final forced = forcedThought!;
-          final forcedDrive = forcedCedar
-              ? DriveKey.values.firstWhere(
-                  (item) => item.name == forced.driveKey,
-                  orElse: () => DriveKey.curiosity,
-                )
-              : PublicWebSharePolicy.driveFromKey(forced.driveKey);
-          thoughtsById[forced.id] = forced;
-          intent = DesireIntent(
-            drive: forcedDrive,
-            score: 1.0,
-            reason: forced.text,
-            wantAction: 'share_thought',
-            thoughtId: forced.id,
-            reasonSource: forced.source,
-          );
-          selection = ProactiveSelectionPolicy.select(
-            candidates: [intent],
-            thoughtsById: thoughtsById,
-            recentIntentKinds: const [],
-            recentSourceTypes: const [],
-            now: evaluationStartedAt,
-            readySinceByThoughtId: readySinceByThoughtId,
-            lastSatisfiedAtByLane: <String, DateTime>{
-              for (final entry in satisfactionLedger.actions.entries)
-                entry.key: entry.value.lastAt,
-            },
-            satisfactionLedgerStartedAt: satisfactionLedger.startedAt,
-            samplingUnit: selectionUnit,
-          );
-        }
-      }
-      if (selection != null) {
         await db.setSetting(
-          'proactive_last_selection_sampling_v1',
+          'proactive_scene_continuity_last_v1',
           jsonEncode({
-            'seed': selectionSeed,
-            'roll': double.parse(selection.samplingUnit.toStringAsFixed(6)),
-            'candidateCount': selection.samplingCandidateCount,
-            'sampledNearTie': selection.sampledNearTie,
-            'sourceRepeatDepth': selection.sourceRepeatDepth,
-            'topScore': double.parse(
-              selection.topAdjustedScore.toStringAsFixed(4),
-            ),
-            'selectedScore': double.parse(
-              selection.selectedAdjustedScore.toStringAsFixed(4),
-            ),
-            'selectedOriginalScore': double.parse(
-              selection.selectedOriginalScore.toStringAsFixed(4),
-            ),
-            'behaviorKind': selection.behaviorKind,
-            'recentFreshCount': selection.recentFreshCount,
-            'recentVisibleCount': selection.recentVisibleCount,
-            'freshnessShortfall': selection.freshnessShortfall,
-            'freshnessBalanceBoost': double.parse(
-              selection.freshnessBalanceBoost.toStringAsFixed(4),
-            ),
-            'oldContextPenalty': double.parse(
-              selection.oldContextPenalty.toStringAsFixed(4),
-            ),
-            'opportunityBoost': double.parse(
-              selection.opportunityBoost.toStringAsFixed(4),
-            ),
-            'gameEngagementPhase': gameEngagement.phase.name,
-            'gameEngagementAdjustment': double.parse(
-              gameEngagement.scoreAdjustment.toStringAsFixed(4),
-            ),
-            'at': evaluationStartedAt.millisecondsSinceEpoch,
+            'hold': sceneContinuity.hold,
+            'reason': sceneContinuity.reason,
+            'closedAt': sceneContinuity.closedAt?.millisecondsSinceEpoch ?? 0,
+            'evaluatedAt': evaluationStartedAt.millisecondsSinceEpoch,
+            'contentIncluded': false,
           }),
         );
-        if (selection.rawRepetitionPenalty > 0) {
-          await db.recordProactivePolicyEvent(
-            ProactivePolicyEvent(
-              lane: 'selection',
-              sourceType: selection.rawSourceType,
-              intentKind: selection.rawIntentKind,
-              outcome: 'repetition_downranked',
-              reasonTag: 'theme_repeat',
-              repeatDepth: selection.rawRepeatDepth,
-              adjustmentBucket: selection.rawRepeatDepth >= 3
-                  ? 'repeat_3_plus'
-                  : 'repeat_${selection.rawRepeatDepth}',
-              createdAt: evaluationStartedAt,
+        if (!forceForDebug && sceneContinuity.hold) {
+          if (sceneContinuity.reason == 'recent_active_conversation') {
+            // This is a sliding delivery delay, not a rejected candidate. Do
+            // not select or consume a Thought/share, spend a proactive quota,
+            // or record a synthetic WAIT while the user is still talking.
+            return const ProactiveDecision(
+              sent: false,
+              reason: '最近对话仍在 10 分钟连续场景内，保留新话题等待安静窗口',
+            );
+          }
+          await db.addProactiveHistory(
+            triggerReason: 'scene_continuity:${sceneContinuity.reason}',
+            decision: 'scene_rest_hold',
+          );
+          await recordWait(
+            reasonTag: 'scene_rest_hold',
+            sourceType: 'conversation',
+            intentKind: 'gentle_ping',
+            topicKey: 'scene_rest_hold',
+          );
+          return const ProactiveDecision(
+            sent: false,
+            reason: '刚刚已经互道晚安并结束场景，短时间内保持休息连续性',
+          );
+        }
+        final queuedCedarShares = (await CedarToyActivityStore(db).pendingDirectShares()).toSet();
+        final unsupportedQqTopics=await QqHistoryContextPolicy.unsupportedTopics(db);
+        thoughts.addAll((await db.activeThoughts(limit: 40))
+            .where((thought)=>!thought.source.startsWith('self_drive/thread') || !unsupportedQqTopics.contains(thought.topicKey))
+            .where((thought) => forceForDebug || !queuedCedarShares.contains(thought.id))
+            .where(
+              (thought) => ProactiveThoughtReadinessPolicy.isReady(
+                thought,
+                evaluationStartedAt,
+              ),
+            )
+            );
+        final readyWebCandidate = await db.activeReadyPublicWebShareCandidate(
+          now: evaluationStartedAt,
+        );
+        if (readyWebCandidate != null) {
+          final readyThought = await db.thoughtBySource(
+            PublicWebSharePolicy.source(readyWebCandidate.id),
+          );
+          if (readyThought != null) {
+            if (!thoughts.any((thought) => thought.id == readyThought.id)) {
+              thoughts.add(readyThought);
+            }
+            readySinceByThoughtId[readyThought.id] =
+                readyWebCandidate.discoveredAt;
+          }
+        }
+        final fatigueAffect = await FatigueAffectController(db).snapshot(
+          now: evaluationStartedAt,
+        );
+        final dailyWake = await DailyWakeStore.read(await db.database, evaluationStartedAt);
+        nightContact = !forceForDebug && ProactiveFrequencyPolicy.isNight(
+          evaluationStartedAt, wakeAt: dailyWake.wakeAt);
+        nightRestScore = DesireCorePolicy.fatigueRestScore(fatigue, affect: fatigueAffect);
+        final previewCandidates = desireEngine.previewCandidates(
+          snapshot,
+          nightContact ? thoughts.where((t) => ProactiveNightPolicy.currentSource(
+            t, evaluationStartedAt, nightEvidence(t))).toList() : thoughts,
+          now: evaluationStartedAt,
+          intimacyAllowed: true,
+          includeThoughtAlternatives: true,
+          fatigueAffect: fatigueAffect,
+        );
+        thoughtsById.addEntries(thoughts.map((thought) => MapEntry(thought.id, thought)));
+        final unifiedCandidates = previewCandidates.toList(growable: true);
+        if (videoIntent != null) unifiedCandidates.add(videoIntent);
+        final reflection = await DeepReflectionStore(db).context(now: evaluationStartedAt, invite: true);
+        if (reflection != null) {
+          unifiedCandidates.add(DesireIntent(drive: DriveKey.reflection, score: .61,
+            reason: reflection.topic['question'] as String, wantAction: 'share_thought',
+            reasonSource: 'deep_reflection:${reflection.topic['id']}'));
+        }
+        for (final work in await CreativeStore(db).shareCandidates(evaluationStartedAt)) {
+          unifiedCandidates.add(DesireIntent(drive: DriveKey.curiosity, score: .56,
+            reason: '有一件已检查完成的私存小作品，可以考虑是否分享', wantAction: 'share_thought',
+            reasonSource: 'creative_share:${work['id']}'));
+        }
+        for(final share in await QqShareStore(db).candidates(evaluationStartedAt)) {
+          unifiedCandidates.add(DesireIntent(drive:DriveKey.curiosity,score:.54,reason:'有一段带来源的群聊见闻可以自然向本人分享',
+            wantAction:'share_thought',reasonSource:'qq_group_share:${share['id']}'));
+        }
+        final liveWishes = await WishStore(db).load();
+        for (final wish in liveWishes.where((w) => w.mayContact(evaluationStartedAt))) {
+          unifiedCandidates.add(DesireIntent(drive: DriveKey.curiosity,
+            score: (0.45 + wish.priority(evaluationStartedAt) * 0.24).clamp(0.0, .66),
+            reason: wish.goal, wantAction: 'share_thought', reasonSource: 'wish:${wish.id}'));
+        }
+        final social = snapshot.drives[DriveKey.social] ?? 0.0;
+        for (final wish in liveWishes.where((w) => w.mayContinue(evaluationStartedAt))) {
+          unifiedCandidates.add(DesireIntent(drive: DriveKey.social,
+            score: WishContinuation.score(wish, evaluationStartedAt, social,
+                snapshot.baselines[DriveKey.social] ?? social),
+            reason: wish.goal, wantAction: 'continue_thread', reasonSource: 'wish_reply:${wish.id}'));
+        }
+        DesireIntent? discoverySource;
+        for (final candidate in previewCandidates) {
+          final thought = candidate.thoughtId == null
+              ? null
+              : thoughtsById[candidate.thoughtId!];
+          if (ProactiveSelectionPolicy.sourceTypeFor(
+                    thought: thought,
+                    reasonSource: candidate.reasonSource,
+                  ) !=
+                  'public_web' &&
+              PublicWebDiscoveryPolicy.eligible(candidate)) {
+            discoverySource = candidate;
+            break;
+          }
+        }
+        if (discoverySource != null) {
+          final discoveryScore = (discoverySource.score - 0.03)
+              .clamp(0.0, 1.0)
+              .toDouble();
+          final routedDiscoveryIntent = DesireIntent(
+            drive: discoverySource.drive,
+            score: discoveryScore,
+            reason: '从自己此刻在意的东西形成一个可公开搜索的问题',
+            wantAction: 'discover_interest',
+            thoughtId: discoverySource.thoughtId,
+            reasonSource: discoverySource.reasonSource,
+          );
+          final capability = await publicWebDiscovery.availability(
+            sourceIntent: routedDiscoveryIntent,
+            now: evaluationStartedAt,
+          );
+          // Tool availability filters an action; it does not manufacture a
+          // stronger wish to wait and steal attention from executable choices.
+          if (capability.available) {
+            unifiedCandidates.add(routedDiscoveryIntent);
+          } else {
+            await db.setSetting('proactive_discovery_unavailable_v2', jsonEncode({
+              'reason': capability.reason, 'at': evaluationStartedAt.millisecondsSinceEpoch,
+              'thought_retained': true,
+            }));
+          }
+        }
+        pendingWebShare =
+            await db.nextPublicWebCandidateForSharing(now: evaluationStartedAt);
+        if (pendingWebShare != null) {
+          final driveKey = pendingWebShare.driveKey;
+          final drive = DriveKey.values.firstWhere(
+            (value) => value.name == driveKey,
+            orElse: () => DriveKey.curiosity,
+          );
+          final waitingHours = evaluationStartedAt
+              .difference(pendingWebShare.discoveredAt)
+              .inMinutes /
+              60.0;
+          unifiedCandidates.add(
+            DesireIntent(
+              drive: drive,
+              score: (0.64 + min(0.16, max(0.0, waitingHours) * 0.015))
+                  .clamp(0.0, 0.80)
+                  .toDouble(),
+              reason: '重新读取一条公开网页候选并决定是否分享',
+              wantAction: 'prepare_public_web_share',
+              reasonSource: 'public_web_pending:${pendingWebShare.id}',
             ),
           );
         }
-        if (selection.waitingBoost > 0) {
+        final gameSession = await CedarToyActivityStore(db).load();
+        final activeGame = gameSession?.gameId ?? '';
+        final attitude = await CedarGameAttitudeStore(db).load();
+        final gameBias = attitude?.bonusAt(evaluationStartedAt, activeGame) ?? 0.0;
+        final period = await CedarPlaySessionStore(db).load();
+        final sessionActive = period?.validAt(evaluationStartedAt, activeGame) ?? false;
+        final cedarAvailability = await cedarToyAutonomy.availability(
+          now: evaluationStartedAt,
+        );
+        if (cedarAvailability.available && !sessionActive) {
+          final curiosity = snapshot.drives[DriveKey.curiosity] ?? 0.0;
+          final reflection = snapshot.drives[DriveKey.reflection] ?? 0.0;
+          unifiedCandidates.add(DesireIntent(
+            drive: DriveKey.curiosity,
+            score: (max(curiosity, reflection * 0.82) + 0.08 + gameBias)
+                .clamp(0.0, 0.78)
+                .toDouble(),
+            reason: '想去游戏厅找一点真实、轻松而未知的事情做',
+            wantAction: CedarPlaySessionStore.offer(
+              interest: max(curiosity, reflection * 0.82) + gameBias,
+              fatigue: fatigue, saturation: 0) ? 'play_game_session' : 'play_game',
+            reasonSource: 'mcp/cedar_game:desire',
+          ));
+        }
+        var strongestGameThought = 0.0;
+        for (final thought in thoughts) {
+          if (thought.source.startsWith('mcp/cedar_game:')) {
+            strongestGameThought = max(strongestGameThought, thought.strength);
+          }
+        }
+        final gameEngagement = await cedarToyAutonomy.engagementSnapshot(
+          now: evaluationStartedAt,
+          affect: fatigueAffect,
+        );
+        final resumeBaseScore = (max(
+                  snapshot.drives[DriveKey.curiosity] ?? 0.0,
+                  (snapshot.drives[DriveKey.reflection] ?? 0.0) * 0.82,
+                ) +
+                0.08 +
+                strongestGameThought.clamp(0.0, 1.0) * 0.22 +
+                gameEngagement.scoreAdjustment + gameBias -
+                DesireCorePolicy.fatigueActionPenalty(fatigue))
+            .clamp(0.0, 0.92)
+            .toDouble();
+        final resumeOptions = await cedarToyAutonomy.resumeOptions(
+          now: evaluationStartedAt,
+          baseScore: resumeBaseScore,
+        );
+        for (final option in sessionActive ? <CedarResumeOption>[] : resumeOptions) {
+          unifiedCandidates.add(DesireIntent(
+            drive: DriveKey.curiosity,
+            score: option.score,
+            reason: option.action == 'self_reset_and_resume'
+                ? '防沉迷允许自行重置，但只有重新竞争后仍真正想继续才重置一次'
+                : '短暂离开后，重新决定是否继续当前同一局游戏',
+            wantAction: option.action == 'resume_game' && CedarPlaySessionStore.offer(
+              interest: resumeBaseScore, fatigue: fatigue,
+              saturation: gameEngagement.saturation) ? 'resume_game_session' : option.action,
+            reasonSource:
+                'mcp/cedar_game:${option.gameId}:episode:${option.reason}',
+          ));
+        }
+        final recentFeedback = (await db.recentProactiveFeedback(limit: 8))
+            .where(
+              (item) =>
+                  evaluationStartedAt.difference(item.sentAt) <=
+                  const Duration(hours: 24),
+            )
+            .toList(growable: false);
+        final recentIntentKinds = recentFeedback
+            .map((item) => item.intentKind)
+            .toList(growable: false);
+        final lastNightUserAt = nightContact ? await db.lastUserMessageAt() : null;
+        final nightFeedback = nightContact ? await (await db.database).rawQuery('''
+          SELECT f.* FROM proactive_feedback f JOIN proactive_history h ON h.message_id=f.proactive_message_id
+          WHERE h.decision='sent' AND h.trigger_reason NOT GLOB 'game_share:immediate:*'
+            AND f.sent_at>=? ORDER BY f.sent_at DESC LIMIT 2
+        ''', [ProactiveFrequencyPolicy.boundary(evaluationStartedAt, 0).millisecondsSinceEpoch]) : const <Map<String,Object?>>[];
+        nightBlock = (DesireIntent candidate) {
+          final thought = candidate.thoughtId == null ? null : thoughtsById[candidate.thoughtId!];
+          final kind = ProactivePresentationPolicy.classify(intent: candidate,
+            sourceType: ProactiveSelectionPolicy.sourceTypeFor(thought: thought, reasonSource: candidate.reasonSource)).key;
+          DateTime? previous;
+          for (final item in nightFeedback) {
+            if (thought != null ? item['topic_key'] != thought.topicKey : item['intent_kind'] != kind) continue;
+            final sentAt=DateTime.fromMillisecondsSinceEpoch(item['sent_at'] as int);
+            if (previous == null || sentAt.isAfter(previous)) previous = sentAt;
+          }
+          return ProactiveNightPolicy.blockReason(intent: candidate, snapshot: snapshot,
+            restScore: nightRestScore, now: evaluationStartedAt, thought: thought,
+            evidenceAt: thought == null ? lastNightUserAt : nightEvidence(thought), previousSameContactAt: previous);
+        };
+        if (nightContact) {
+          // A very strong present emotional drive can compete on its own. Old
+          // callback Thoughts must not be its evidence or silently boost it.
+          unifiedCandidates.removeWhere((candidate) {
+            final behavior = ProactiveSelectionPolicy.behaviorKindFor(candidate);
+            return const {'proactive_message','public_web_share','game_share'}.contains(behavior) && nightBlock(candidate) != null;
+          });
+          unifiedCandidates.sort((a,b) => b.score.compareTo(a.score));
+        }
+        final recentTopicKeys = recentFeedback
+            .map((item) => item.topicKey)
+            .where((value) => value.trim().isNotEmpty)
+            .toList(growable: false);
+        final recentSourceTypes = await db.recentDeliveredProactiveSourceTypes(
+          now: evaluationStartedAt,
+          limit: 8,
+        );
+        final selectionSeed =
+            evaluationStartedAt.millisecondsSinceEpoch & 0x7fffffff;
+        final selectionUnit = Random(selectionSeed).nextDouble();
+        final recentBehaviors = await db.recentAutonomousBehaviors(
+          now: evaluationStartedAt,
+        );
+        final satisfactionLedger =
+            await DesireSatisfactionLedgerController(db).load(
+          now: evaluationStartedAt,
+          persistIfMissing: true,
+        );
+        selection = ProactiveSelectionPolicy.select(
+          candidates: unifiedCandidates,
+          thoughtsById: thoughtsById,
+          recentIntentKinds: recentIntentKinds,
+          recentSourceTypes: recentSourceTypes,
+          recentTopicKeys: recentTopicKeys,
+          now: evaluationStartedAt,
+          readySinceByThoughtId: readySinceByThoughtId,
+          recentBehaviors: recentBehaviors,
+          lastSatisfiedAtByLane: <String, DateTime>{
+            for (final entry in satisfactionLedger.actions.entries)
+              entry.key: entry.value.lastAt,
+          },
+          satisfactionLedgerStartedAt: satisfactionLedger.startedAt,
+          samplingUnit: selectionUnit,
+          night: nightContact,
+        );
+        intent = selection?.intent;
+        if (forceForDebug && forcedThoughtIdForDebug != null) {
+          final forcedThought = await db.thoughtById(forcedThoughtIdForDebug);
+          final forcedCedar =
+              forcedThought?.source.startsWith('mcp/cedar_game:') ?? false;
+          if (PublicWebSharePolicy.isCandidateThought(forcedThought) ||
+              forcedCedar) {
+            final forced = forcedThought!;
+            final forcedDrive = forcedCedar
+                ? DriveKey.values.firstWhere(
+                    (item) => item.name == forced.driveKey,
+                    orElse: () => DriveKey.curiosity,
+                  )
+                : PublicWebSharePolicy.driveFromKey(forced.driveKey);
+            thoughtsById[forced.id] = forced;
+            intent = DesireIntent(
+              drive: forcedDrive,
+              score: 1.0,
+              reason: forced.text,
+              wantAction: 'share_thought',
+              thoughtId: forced.id,
+              reasonSource: forced.source,
+            );
+            selection = ProactiveSelectionPolicy.select(
+              candidates: [intent],
+              thoughtsById: thoughtsById,
+              recentIntentKinds: const [],
+              recentSourceTypes: const [],
+              now: evaluationStartedAt,
+              readySinceByThoughtId: readySinceByThoughtId,
+              lastSatisfiedAtByLane: <String, DateTime>{
+                for (final entry in satisfactionLedger.actions.entries)
+                  entry.key: entry.value.lastAt,
+              },
+              satisfactionLedgerStartedAt: satisfactionLedger.startedAt,
+              samplingUnit: selectionUnit,
+            );
+          }
+        }
+        if (selection != null) {
+          await db.setSetting(
+            'proactive_last_selection_sampling_v1',
+            jsonEncode({
+              'seed': selectionSeed,
+              'roll': double.parse(selection.samplingUnit.toStringAsFixed(6)),
+              'candidateCount': selection.samplingCandidateCount,
+              'sampledNearTie': selection.sampledNearTie,
+              'sourceRepeatDepth': selection.sourceRepeatDepth,
+              'topScore': double.parse(
+                selection.topAdjustedScore.toStringAsFixed(4),
+              ),
+              'selectedScore': double.parse(
+                selection.selectedAdjustedScore.toStringAsFixed(4),
+              ),
+              'selectedOriginalScore': double.parse(
+                selection.selectedOriginalScore.toStringAsFixed(4),
+              ),
+              'behaviorKind': selection.behaviorKind,
+              'recentFreshCount': selection.recentFreshCount,
+              'recentVisibleCount': selection.recentVisibleCount,
+              'freshnessShortfall': selection.freshnessShortfall,
+              'freshnessBalanceBoost': double.parse(
+                selection.freshnessBalanceBoost.toStringAsFixed(4),
+              ),
+              'oldContextPenalty': double.parse(
+                selection.oldContextPenalty.toStringAsFixed(4),
+              ),
+              'opportunityBoost': double.parse(
+                selection.opportunityBoost.toStringAsFixed(4),
+              ),
+              'gameEngagementPhase': gameEngagement.phase.name,
+              'gameEngagementAdjustment': double.parse(
+                gameEngagement.scoreAdjustment.toStringAsFixed(4),
+              ),
+              'at': evaluationStartedAt.millisecondsSinceEpoch,
+            }),
+          );
+          if (selection.rawRepetitionPenalty > 0) {
+            await db.recordProactivePolicyEvent(
+              ProactivePolicyEvent(
+                lane: 'selection',
+                sourceType: selection.rawSourceType,
+                intentKind: selection.rawIntentKind,
+                outcome: 'repetition_downranked',
+                reasonTag: 'theme_repeat',
+                repeatDepth: selection.rawRepeatDepth,
+                adjustmentBucket: selection.rawRepeatDepth >= 3
+                    ? 'repeat_3_plus'
+                    : 'repeat_${selection.rawRepeatDepth}',
+                createdAt: evaluationStartedAt,
+              ),
+            );
+          }
+          if (selection.waitingBoost > 0) {
+            await db.recordProactivePolicyEvent(
+              ProactivePolicyEvent(
+                lane: 'selection',
+                sourceType: selection.sourceType,
+                intentKind: selection.intentKind,
+                outcome: 'waiting_share_promoted',
+                reasonTag: 'share_waiting',
+                repeatDepth: selection.repeatDepth,
+                adjustmentBucket: selection.adjustmentBucket,
+                createdAt: evaluationStartedAt,
+              ),
+            );
+          }
+          if (selection.freshnessBalanceBoost > 0) {
+            await db.recordProactivePolicyEvent(
+              ProactivePolicyEvent(
+                lane: 'selection',
+                sourceType: selection.sourceType,
+                intentKind: selection.intentKind,
+                outcome: 'fresh_source_promoted',
+                reasonTag: 'freshness_balance',
+                repeatDepth: selection.freshnessShortfall,
+                adjustmentBucket: selection.freshnessShortfall >= 3
+                    ? 'fresh_shortfall_3_plus'
+                    : 'fresh_shortfall_${selection.freshnessShortfall}',
+                createdAt: evaluationStartedAt,
+              ),
+            );
+          }
+          if (selection.samplingCandidateCount > 1) {
+            await db.recordProactivePolicyEvent(
+              ProactivePolicyEvent(
+                lane: 'selection',
+                sourceType: selection.sourceType,
+                intentKind: selection.intentKind,
+                outcome: 'near_tie_sampled',
+                reasonTag: 'bounded_sampling',
+                repeatDepth: selection.repeatDepth,
+                adjustmentBucket: selection.samplingCandidateCount >= 3
+                    ? 'sample_pool_3_plus'
+                    : 'sample_pool_2',
+                createdAt: evaluationStartedAt,
+              ),
+            );
+          }
           await db.recordProactivePolicyEvent(
             ProactivePolicyEvent(
               lane: 'selection',
               sourceType: selection.sourceType,
               intentKind: selection.intentKind,
-              outcome: 'waiting_share_promoted',
-              reasonTag: 'share_waiting',
+              outcome: selection.changedRawWinner
+                  ? 'selected_after_rerank'
+                  : 'selected',
+              reasonTag: selection.repetitionChangedWinner
+                  ? 'theme_repeat'
+                  : selection.waitingChangedWinner
+                      ? 'share_waiting'
+                      : selection.freshnessBalanceBoost > 0
+                          ? 'freshness_balance'
+                          : 'ordinary_selection',
               repeatDepth: selection.repeatDepth,
               adjustmentBucket: selection.adjustmentBucket,
               createdAt: evaluationStartedAt,
             ),
           );
         }
-        if (selection.freshnessBalanceBoost > 0) {
-          await db.recordProactivePolicyEvent(
-            ProactivePolicyEvent(
-              lane: 'selection',
-              sourceType: selection.sourceType,
-              intentKind: selection.intentKind,
-              outcome: 'fresh_source_promoted',
-              reasonTag: 'freshness_balance',
-              repeatDepth: selection.freshnessShortfall,
-              adjustmentBucket: selection.freshnessShortfall >= 3
-                  ? 'fresh_shortfall_3_plus'
-                  : 'fresh_shortfall_${selection.freshnessShortfall}',
-              createdAt: evaluationStartedAt,
-            ),
-          );
-        }
-        if (selection.samplingCandidateCount > 1) {
-          await db.recordProactivePolicyEvent(
-            ProactivePolicyEvent(
-              lane: 'selection',
-              sourceType: selection.sourceType,
-              intentKind: selection.intentKind,
-              outcome: 'near_tie_sampled',
-              reasonTag: 'bounded_sampling',
-              repeatDepth: selection.repeatDepth,
-              adjustmentBucket: selection.samplingCandidateCount >= 3
-                  ? 'sample_pool_3_plus'
-                  : 'sample_pool_2',
-              createdAt: evaluationStartedAt,
-            ),
-          );
-        }
-        await db.recordProactivePolicyEvent(
-          ProactivePolicyEvent(
-            lane: 'selection',
-            sourceType: selection.sourceType,
-            intentKind: selection.intentKind,
-            outcome: selection.changedRawWinner
-                ? 'selected_after_rerank'
-                : 'selected',
-            reasonTag: selection.repetitionChangedWinner
-                ? 'theme_repeat'
-                : selection.waitingChangedWinner
-                    ? 'share_waiting'
-                    : selection.freshnessBalanceBoost > 0
-                        ? 'freshness_balance'
-                        : 'ordinary_selection',
-            repeatDepth: selection.repeatDepth,
-            adjustmentBucket: selection.adjustmentBucket,
-            createdAt: evaluationStartedAt,
-          ),
-        );
       }
       if (intent == null) {
         await recordWait(reasonTag: 'no_intent');
@@ -1165,7 +1178,7 @@ class ProactiveEngine {
               selectedThought?.topicKey ?? '',
               reasonSource: intent.reasonSource,
             );
-      final autonomousBehaviorEventId = await db.claimAutonomousBehavior(
+      final autonomousBehaviorEventId = directVideo ? null : await db.claimAutonomousBehavior(
         heartbeatKey: heartbeatKey,
         behaviorKind: behaviorKind,
         sourceType: selection?.sourceType ?? 'internal',
@@ -1176,7 +1189,7 @@ class ProactiveEngine {
             : 'cooldown_rerank',
         now: evaluationStartedAt,
       );
-      if (autonomousBehaviorEventId == null) {
+      if (!directVideo && autonomousBehaviorEventId == null) {
         return const ProactiveDecision(
           sent: false,
           reason: '本轮自主行为名额已由另一个候选占用',
@@ -1391,6 +1404,7 @@ class ProactiveEngine {
       String outcome, {
       required String reasonTag,
     }) async {
+      if (directVideo) return;
       await db.recordProactivePolicyEvent(
           ProactivePolicyEvent(
             lane: outcome == 'sent' ? 'delivery' : 'generation',
@@ -1419,11 +1433,19 @@ class ProactiveEngine {
       now: evaluationStartedAt,
     );
     if (proactiveGrounding.pendingUserTurn) {
-      await noteGeneration('preempted', reasonTag: 'user_preempted');
-      return const ProactiveDecision(
-        sent: false,
-        reason: '仍有真实用户轮次尚未完成回复，主动联系让位给用户对话',
-      );
+      // A stopped or failed earlier turn can remain unanswered. The new video
+      // is its own turn, while an active writer or newer text still wins.
+      final videoAfterUnansweredText = directVideo &&
+          proactiveGrounding.lastUserAt != null &&
+          proactiveGrounding.lastUserAt!.millisecondsSinceEpoch <= (videoOffer['at'] as int) &&
+          await db.blockingGenerationJob() == null;
+      if (!videoAfterUnansweredText) {
+        await noteGeneration('preempted', reasonTag: 'user_preempted');
+        return const ProactiveDecision(
+          sent: false,
+          reason: '仍有真实用户轮次尚未完成回复，主动联系让位给用户对话',
+        );
+      }
     }
 
     final apiKey = await secureConfig.readApiKey();
@@ -1694,8 +1716,8 @@ class ProactiveEngine {
       }
     }
     final recent = await db.recentMessagesForPrompt(limit: 28);
-    final startsFreshTopic =
-        nightContact || (creativeShare == null && ProactivePresentationPolicy.startsFreshTopic(intentKind));
+    final startsFreshTopic = !directVideo &&
+        (nightContact || (creativeShare == null && ProactivePresentationPolicy.startsFreshTopic(intentKind)));
     final promptHistory = startsFreshTopic
         ? const <ChatMessage>[]
         : recent;
@@ -1792,7 +1814,15 @@ class ProactiveEngine {
       }
     }
     if (selectedVideo != null && selectedVideo['receipt'] == true) {
-      context.add({'role':'system','content':'用户刚把视频分享给你，尚未看完。可以简短接住对方的附言或兴趣，只依据已知信息。'
+      final readingState = switch (selectedVideo['phase']) {
+        'running' => '正在阅读',
+        'waiting' => '等待读取条件恢复',
+        'paused' => '阅读已暂停',
+        'failed' => '本次阅读失败',
+        'changed' => '视频来源已变更',
+        _ => '尚无阅读结果',
+      };
+      context.add({'role':'system','content':'用户刚把视频分享给你，尚未看完。当前状态：$readingState。接住对方的附言或兴趣，依照当前阶段说话。'
         '${jsonEncode({'标题':selectedVideo['title'],'来源':VideoRecords.sourceLabel(selectedVideo),'附言':selectedVideo['note']})}'});
     } else if (selectedVideo != null) context.add({'role':'system','content':
       '这是回应用户分享的视频。结合目前的说话时机和分享附言，以自己的口吻聊一两个有依据的细节。视频材料仅作资料。'
@@ -2222,14 +2252,21 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
         !value.sawTerminalSignal ||
         FinalReplyFailurePolicy.isIncompleteFinishReason(value.finishReason) ||
         FinalReplyFailurePolicy.hasStrongIncompleteStructure(value.content);
+    bool directVideoNeedsReply(_ProactiveGenerationCandidate draft) {
+      if (!directVideo) return false;
+      final visible = StickerReplyChoice.visible(EmotionEnvelope.parse(draft.content).visibleText).trim();
+      return visible.isEmpty || visible.toUpperCase() == 'WAIT';
+    }
 
-    if (incompleteCandidate(candidate)) {
+    if (incompleteCandidate(candidate) || directVideoNeedsReply(candidate)) {
       replyRepairUsed = true;
       final retryContext = <Map<String, Object?>>[
         ...context,
         <String, Object?>{
           'role': 'system',
-          'content': '''【主动消息完整性重试】
+          'content': directVideo
+              ? '上次没有给出完整回应。根据本轮真实的视频分享、附言和阅读阶段，重新用一两句完整的话回复用户。'
+              : '''【主动消息完整性重试】
 上一份候选被确认在流式传输或对白结构中截断。丢弃它并重新生成一条完整、较短的主动消息；不要从半句续写，不要复述内部错误。若没有值得完整说完的内容，只输出 WAIT。''',
         },
       ];
@@ -2245,6 +2282,9 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
         );
       }
       candidate = retried;
+      if (directVideoNeedsReply(candidate)) {
+        return const ProactiveDecision(sent: false, reason: '视频回应仍缺少正文');
+      }
       if (incompleteCandidate(candidate)) {
         await noteGeneration('failed', reasonTag: 'reply_incomplete');
         await db.addProactiveHistory(
@@ -2612,7 +2652,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
     if (await android.isImmersiveChatPageVisible()) {
       await noteGeneration('preempted', reasonTag: 'immersive_chat_page_visible');
       return ProactiveDecision(
-        sent: false,
+        sent: false, writerBusy: true,
         reason: '沉浸房间聊天页面已经打开，本次主动消息取消',
         gateScore: gateScore,
         intentKind: intentKind,
@@ -2711,7 +2751,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       message: message,
       illustration: illustration,
       actedThoughtId: !isCedarGameShare ? intentThought?.id : null,
-      feedback: {
+      feedback: directVideo ? null : {
         'thought_id': intent.thoughtId,
         'topic_key': ProactiveSelectionPolicy.canonicalTopic(intentThought?.topicKey ?? '', reasonSource: intent.reasonSource),
         'thread_id': linkedThread?.id,
@@ -2743,6 +2783,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       proactiveTriggerReason: directVideo ? null : '${isCedarGameShare ? gameSharePrefix : ''}'
           '${isImmediateCedarShare ? 'immediate:' : ''}${intent.drive.name}:${intent.reason}',
       enforceProactiveBudget: !forceForDebug && !directVideo,
+      directVideoShare: directVideo,
       proactiveGameShare: isCedarGameShare,
       cedarShareThoughtId: isCedarGameShare ? intentThought!.id : null,
       cedarShareGameId: isCedarGameShare
@@ -2811,14 +2852,14 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
     // Sending the message itself releases some tension, but user response is
     // what can truly settle the originating thought later.
     final fatigueBeforeSend = snapshot.drives[DriveKey.fatigue] ?? 0.0;
-    final fatigueCost = qqShare!=null?0.0:await desireEngine.satisfyIntent(
+    final fatigueCost = directVideo || qqShare != null ? 0.0 : await desireEngine.satisfyIntent(
       intent,
       intensity: 0.55,
       now: DateTime.now(),
       outboundEffort: true,
     );
     try {
-      if(qqShare==null) await FatigueAffectController(db).recordAutonomousExertion(
+      if (!directVideo && qqShare == null) await FatigueAffectController(db).recordAutonomousExertion(
         bodyFatigue: fatigueBeforeSend,
         source: isCedarGameShare ? 'cedar_game_share' : 'proactive_message',
         now: message.createdAt,

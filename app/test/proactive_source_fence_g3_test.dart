@@ -12,6 +12,7 @@ import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
 import 'package:ai_companion_localfirst/core/desire/proactive_engine.dart';
 import 'package:ai_companion_localfirst/core/models/desire_state.dart';
 import 'package:ai_companion_localfirst/core/platform/android_bridge.dart';
+import 'package:ai_companion_localfirst/core/phone/calendar_reminder_state.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 import 'package:ai_companion_localfirst/core/database/automatic_memory_permit.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
@@ -125,6 +126,40 @@ void main() {
       webReader: (page, _, __) async => page.copyWith(appraisalState: 'share_candidate', readAt: DateTime.now()));
   }
 
+  test('a direct video receipt survives calendar quiet and an initial WAIT', () async {
+    final now = DateTime.now();
+    final sql = await db.database;
+    await db.setSetting(CalendarReminderStateStore.key, jsonEncode({
+      'revision': await CalendarReminderStateStore.revision(sql),
+      'records': [{'status': 'stopped', 'stoppedAt': now.millisecondsSinceEpoch}],
+    }));
+    // An older interrupted turn has no active writer. Only the new video is due.
+    await db.insertMessage(ChatMessage(id: 'interrupted', role: 'user',
+        content: '上一轮已经中止了。', createdAt: now.subtract(const Duration(minutes: 1))));
+    final records = VideoRecords(db);
+    await records.pending('', {
+      'id': 'quiet-video', 'at': now.millisecondsSinceEpoch, 'phase': 'waiting',
+      'source': 'local', 'title': '海边', 'note': '等回家再一起看', 'followup': true,
+    });
+    var calls = 0;
+    final e = engine(writer: (request) async {
+      calls++;
+      expect(utf8.decode(request.bodyBytes), contains('等待读取条件恢复'));
+      return _answer(calls == 1 ? 'WAIT' : '「好呀，回家再一起看。」');
+    });
+    final ordinary = await e.evaluate();
+    expect(ordinary.reason, 'calendar_reminder_quiet');
+    expect(calls, 0);
+    final receipt = await e.evaluate(directVideoId: 'quiet-video', expectedVideoReceipt: true);
+    expect(receipt.sent, isTrue, reason: receipt.reason);
+    expect(calls, 2);
+    expect(await records.waitingResponse(DateTime.now(), direct: 'quiet-video'), isNull);
+    expect(await db.getSetting('proactive_last_selection_sampling_v1'), isNull);
+    expect(await sql.query('proactive_history', where: "decision='sent'"), isEmpty);
+    expect(await sql.query('proactive_feedback'), isEmpty);
+    expect(await sql.query('autonomous_behavior_events'), isEmpty);
+  });
+
   for (final note in ['这条只聊，别画。', '这条很可爱。']) {
     test('direct video drawing cue after $note', () async {
       FlutterSecureStorage.setMockInitialValues({
@@ -193,13 +228,18 @@ void main() {
         return _answer('「它踩翻纸箱以后还坐得挺端正。」');
       });
       final ack=await e.evaluate(directVideoId:'share-receipt');
-      expect(ack.sent,!completesDuringDraft,reason:ack.reason);
+      expect(ack.sent,isTrue,reason:ack.reason);
       if(!completesDuringDraft) await finish();
       final done=await e.evaluate(directVideoId:'share-receipt');
       expect(done.sent,true,reason:done.reason);
       expect(await db.getSetting(VideoRecords.responseKey(h)),isNull);
-      final messages=await (await db.database).query('messages',where:"role='assistant'");
-      expect(messages.length,completesDuringDraft?1:2);
+      final messages=await (await db.database).query('messages',columns:['content'],
+          where:"role='assistant'", orderBy:'created_at ASC,source_ingest_seq ASC');
+      expect(messages.map((row) => row['content']), [
+        '「行，我留意最后那一下。」', '「它踩翻纸箱以后还坐得挺端正。」',
+      ]);
+      expect(await records.waitingResponse(DateTime.now(), direct:'share-receipt'), isNull);
+      expect(calls,2);
     });
   }
   for (final preempt in [false,true]) {

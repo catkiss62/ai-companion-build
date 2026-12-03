@@ -21,6 +21,7 @@ import 'package:flutter/services.dart';
 import '../database/app_database.dart';
 import 'conversation_initiative_telemetry.dart';
 import 'attachment_pipeline_telemetry.dart';
+import 'video_reply_diagnostic.dart';
 import 'conversation_initiative_ablation_telemetry.dart';
 import 'dialogue_expression_telemetry.dart';
 import 'provider_health.dart';
@@ -1144,6 +1145,7 @@ class PreflightDiagnosticsService {
             await db.getSetting('presence_last_gate_breakdown') ?? '',
           ),
         },
+        'sharedVideoReplies': await VideoReplyDiagnostic.snapshot(db),
         'nightlyDream': await DreamStore(db).diagnostics(),
         'deepReflection': _safeJsonObject(
           await db.getSetting('deep_reflection_last_execution_v1') ?? '{}',

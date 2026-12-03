@@ -25,6 +25,7 @@ class VideoRecords {
 
   static const _thread = 'video_chat_thread_v1';
   static const _receipt = 'video_share_receipt_v1';
+  static const _receiptPhases = {'running', 'waiting', 'paused', 'failed', 'changed'};
 
   static Future<String?> _setting(DatabaseExecutor sql, String key) async {
     final rows = await sql.query(
@@ -134,7 +135,7 @@ class VideoRecords {
           active['id'] == direct &&
           active['scope'] == scope &&
           active['followup'] == true &&
-          ['running', 'waiting'].contains(active['phase'])) {
+          _receiptPhases.contains(active['phase'])) {
         final ack = _map(await _setting(sql, _receipt));
         if (ack?['id'] == direct && ack?['scope'] == scope) return null;
         h = {...active, 'receipt': true};
@@ -195,11 +196,14 @@ class VideoRecords {
     if (h['receipt'] == true) {
       final active = _map(await _setting(txn, current));
       final ack = _map(await _setting(txn, _receipt));
-      if (active?['id'] != h['id'] ||
-          active?['scope'] != h['scope'] ||
-          !['running', 'waiting'].contains(active?['phase']) ||
-          (ack?['id'] == h['id'] && ack?['scope'] == h['scope']))
+      if (ack?['id'] == h['id'] && ack?['scope'] == h['scope']) return false;
+      final reading = active?['id'] == h['id'] &&
+          active?['scope'] == h['scope'] && _receiptPhases.contains(active?['phase']);
+      // The writer can be mid-sentence when the reading is archived. Only an
+      // unconsumed response for this same share can carry that receipt across.
+      if (!reading && await _setting(txn, responseKey(h)) != h['scope']) {
         return false;
+      }
     } else if (await _setting(txn, responseKey(h)) != h['scope']) {
       return false;
     }
@@ -238,32 +242,33 @@ class VideoRecords {
     });
   }
 
-  Future<void> pending(
+  Future<bool> pending(
     String scope,
     Map<String, dynamic> info, {
     bool clear = false,
   }) async {
-    await (await db.database).transaction((txn) async {
-      if (await _scope(txn) != scope) return;
+    return (await db.database).transaction((txn) async {
+      if (await _scope(txn) != scope) return false;
       final old = _map(await _setting(txn,current));
       if (clear) {
         if (old?['id'] == info['id'] && old?['scope'] == scope) {
           await txn.delete('settings', where: 'key = ?', whereArgs: [current]);
         }
-        return;
+        return true;
       }
       final same = old != null && old['id'] == info['id'] && old['scope'] == scope;
       if (!same) {
         final thread = _map(await _setting(txn,_thread));
         final previous = thread?['scope'] == scope ? thread : null;
         final shares = (previous?['shares'] as List? ?? const []).whereType<Map>();
-        if (shares.isNotEmpty && (shares.first['at'] as int) > (info['at'] as int)) return;
+        if (shares.isNotEmpty && (shares.first['at'] as int) > (info['at'] as int)) return false;
         await _put(txn,_thread,{
           ...?previous, 'scope':scope,
           'shares':[{'id':info['id'],'at':info['at']}, ...shares.where((h) => h['id'] != info['id']).take(31)],
         });
       }
       await _put(txn,current,{...info,'scope':scope, if(same) ..._discussionFields(old)});
+      return true;
     });
   }
 

@@ -258,12 +258,12 @@ void main() {
             (await records.waitingResponse(next(), direct: 'A'))?['receipt'],
             true,
           );
-          expect(timers, contains(const Duration(seconds: 3)));
+          expect(timers, contains(Duration.zero));
           final reading = task.resume();
           while (!calls.contains('begin')) {
             await Future<void>.delayed(const Duration(milliseconds: 1));
           }
-          expect(timers, contains(const Duration(seconds: 3)));
+          expect(timers, contains(Duration.zero));
           await task.cancel();
           begin.complete('late');
           await reading;
@@ -279,7 +279,7 @@ void main() {
     },
   );
   test(
-    'restarting in the middle of cancel keeps a stale SQL reading card after native cleanup',
+    'restarting in the middle of cancel clears the stale SQL reading card',
     () async {
       final h = header('A');
       await records.pending('', {...h, 'phase': 'running'});

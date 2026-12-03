@@ -360,12 +360,13 @@ void main() {
     },
   );
   testWidgets(
-    'writer contention does not spend model attempts; ready supersedes an in-flight receipt',
+    'writer contention does not spend attempts; an in-flight receipt finishes before the read reply',
     (tester) async {
       final queue = VideoShareReplyQueue();
       addTearDown(queue.cancel);
       var busy = true, calls = 0, sent = 0;
       queue.start(
+        job: 'first',
         receipt: true,
         attempt: (current) async {
           calls++;
@@ -386,6 +387,7 @@ void main() {
       final held = Completer<void>();
       bool? currentAfterReading;
       queue.start(
+        job: 'second',
         receipt: true,
         attempt: (current) async {
           await held.future;
@@ -395,6 +397,7 @@ void main() {
       );
       await tester.pump(const Duration(seconds: 3));
       queue.start(
+        job: 'second',
         receipt: false,
         attempt: (_) async {
           sent++;
@@ -402,10 +405,12 @@ void main() {
         },
       );
       await tester.pump(const Duration(milliseconds: 1));
+      expect(sent, 1);
       held.complete();
       await tester.pump();
+      await tester.pump(Duration.zero);
       await tester.pump(const Duration(minutes: 1));
-      expect(currentAfterReading, false);
+      expect(currentAfterReading, true);
       expect(sent, 2);
     },
   );

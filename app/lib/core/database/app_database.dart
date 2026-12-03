@@ -5829,13 +5829,13 @@ class AppDatabase {
   }
 
   Future<void> finishAutonomousBehavior(
-    String eventId, {
+    String? eventId, {
     required String status,
     required String reasonTag,
     DateTime? now,
   }) async {
     const statuses = {'completed', 'wait', 'blocked', 'failed'};
-    if (!statuses.contains(status)) return;
+    if (eventId == null || !statuses.contains(status)) return;
     final db = await database;
     await db.update(
       'autonomous_behavior_events',
@@ -8757,6 +8757,7 @@ class AppDatabase {
     String? proactiveTriggerReason,
     bool enforceProactiveBudget = false,
     bool proactiveGameShare = false,
+    bool directVideoShare = false,
     String? cedarShareThoughtId,
     String? cedarShareGameId,
     String? actedThoughtId,
@@ -8826,7 +8827,7 @@ class AppDatabase {
       }
 
       final sentAt = deliveryAt ?? DateTime.now();
-      if (!proactiveGameShare &&
+      if (!proactiveGameShare && !directVideoShare &&
           (await CalendarReminderStateStore.read(txn)).ordinaryPaused(sentAt)) {
         return 'calendar_reminder_quiet';
       }

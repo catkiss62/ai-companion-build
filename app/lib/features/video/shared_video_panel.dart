@@ -40,7 +40,7 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                     IconButton(
                       tooltip: '返回聊天',
                       icon: const Icon(Icons.close),
-                      onPressed: () => Navigator.pop(context),
+                      onPressed: () => _closeSharedSheet(context),
                     ),
                   ],
                 ),
@@ -224,7 +224,11 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                   )
                 else if (!task.isLocal || result == null)
                   FilledButton(
-                    onPressed: task.part == null ? null : task.read,
+                    onPressed: task.part == null
+                        ? null
+                        : () => task.read(
+                            onShared: () => _closeSharedSheet(context),
+                          ),
                     child: Text(result == null ? '分享给她' : '重新阅读'),
                   ),
               ],
@@ -234,6 +238,12 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
       },
     ),
   );
+}
+
+void _closeSharedSheet(BuildContext context) {
+  if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) return;
+  FocusManager.instance.primaryFocus?.unfocus(disposition: UnfocusDisposition.scope);
+  Navigator.of(context).pop();
 }
 
 class SharedVideoProgress extends StatelessWidget {
