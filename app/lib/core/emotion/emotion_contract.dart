@@ -371,7 +371,8 @@ class EmotionEnvelope {
 
   static String _stripReservedMarkup(String raw) {
     raw = raw.replaceFirst(_plainHeader, '');
-    var value = _stripRecoverableEm(StickerReplyChoice.visible(DeepReflectionUpdate.visible(IllustrationCue.visible(VideoReplyEvidence.visible(raw))))).replaceAll(_complete, '');
+    raw = VideoReplyEvidence.visible(raw);
+    var value = _stripRecoverableEm(StickerReplyChoice.visible(DeepReflectionUpdate.visible(IllustrationCue.visible(raw)))).replaceAll(_complete, '');
     value = value.replaceFirst(_recoverableXmlFirstLine, '');
     value = value.replaceFirst(_recoverableNamedFirstLine, '');
     value = value.replaceFirst(_malformedFirstLine, '');
