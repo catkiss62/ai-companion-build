@@ -3,8 +3,7 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../ai/deepseek_client.dart';
 import '../ai/final_reply_failure_policy.dart';
-import '../ai/final_reply_route.dart';
-import '../diagnostics/third_channel_diagnostics.dart';
+import '../ai/app_delivery_writer.dart';
 import '../ai/model_profile.dart';
 import '../ai/prompt_builder.dart';
 import '../database/app_database.dart';
@@ -16,7 +15,6 @@ import '../emotion/emotion_contract.dart';
 import '../models/chat_message.dart';
 import '../models/chat_segment.dart';
 import '../platform/android_bridge.dart';
-import '../storage/secure_config.dart';
 import 'creative_contract.dart';
 import 'creative_autonomy_policy.dart';
 import 'creative_store.dart';
@@ -141,61 +139,16 @@ class CreativeDelivery {
           client = clientFactory?.call(() async => !await current()) ?? DeepSeekClient(
             abortWhen: () async => !await current(),
             onUsage: (event) async { if (await db.brainWorkFenceCurrent(fence)) await ModelUsageTelemetry.record(db, event); });
-          final config = SecureConfig.instance;
-          final provider = await config.readChatProvider();
-          final model = DeepSeekModelProfile.fromApiName(await db.getSetting('deepseek_model'));
-          final route = FinalReplyRoute(secondChannelEnabled: provider.isGeminiRelay,
-              onThirdDiagnostic: (await ThirdChannelDiagnostics.capture(db, lane: 'creative_completion'))?.record);
-          String text = '';
-          String modelName = model.apiName;
-          Future<String> request(bool second) async {
-            if (!await current()) throw const BrainWorkInvalidated();
-            final apiKey = (second ? await config.readFinalReplyApiKey() : await config.readApiKey())?.trim() ?? '';
-            if (apiKey.isEmpty) throw const FormatException('missing_api_key');
-            await save({'model_calls': (notice['model_calls'] as num? ?? 0).toInt() + 1});
-            final buffer = StringBuffer();
-            var done = false; var finish = '';
-            modelName = second ? await config.readFinalReplyModel() : model.apiName;
-            await for (final delta in client!.streamChat(
-              apiKey: apiKey, endpoint: second ? await config.readFinalReplyEndpoint() : await config.readEndpoint(),
-              requestProvider: second ? provider : null, modelName: second ? modelName : null,
-              // Delivery is visible dialogue, with provider-default output
-              // limits like ordinary chat; the body-size safeguard stays below.
-              model: model, effort: ReasoningEffort.high, thinking: second,
-              finalReplyRoute: route, thirdChannelSecure: config, thirdChannelCurrent: current,
-              requestTimeout: const Duration(seconds: 60), messages: messages,
-              usageLane: second ? 'creative_completion_final' : 'creative_completion', usageExecutionId: '${notice['request_id']}:${notice['attempts']}',
-            )) {
-              buffer.write(delta.content);
-              if (buffer.length > 6000) throw const FormatException('completion_too_long');
-              if (delta.done || delta.finishReason != null) done = true;
-              if (delta.finishReason != null) finish = delta.finishReason!;
-            }
-            if (route.thirdChannelIncomplete) {
-              throw GenerationStreamIncompleteException(content:buffer.toString(),finishReason:finish);
-            }
-            final body = buffer.toString().trim();
-            final failure = FinalReplyFailurePolicy.incompleteResponseFailure(
-              sawTerminalSignal: done, finishReason: finish, content: body);
-            if (failure != null) throw failure;
-            if (body.isEmpty || body == 'WAIT') throw const EmptyFinalReplyException();
-            return body;
-          }
-          if (route.useSecondChannel) {
-            try { text = await request(true); }
-            on BrainWorkInvalidated { rethrow; }
-            catch (error) {
-              if (!await current()) throw const BrainWorkInvalidated();
-              if (route.thirdChannelIncomplete) rethrow;
-              route.recordFailure(error);
-              await save({'provider_failure': FinalReplyFailurePolicy.userCategory(error)});
-            }
-          }
-          if (text.isEmpty) text = await request(false);
-          if (route.usedThirdChannel) modelName = route.thirdModelName;
+          final result = await writeAppDelivery(
+            db: db, client: client, messages: messages, current: current,
+            model: DeepSeekModelProfile.fromApiName(await db.getSetting('deepseek_model')),
+            lane: 'creative_completion', executionId: '${notice['request_id']}:${notice['attempts']}',
+            onAttempt: () => save({'model_calls': (notice['model_calls'] as num? ?? 0).toInt() + 1}),
+            onSecondaryFailure: (reason) => save({'provider_failure': reason}),
+          );
           // Persist the body before delivery. A restart can commit it without
           // buying another answer, provided the user's conversation is unchanged.
-          await save({'text': text, 'model': modelName, 'phase': 'generated',
+          await save({'text': result.text, 'model': result.model, 'phase': 'generated',
             'form_context_json': built.formContext.encode()});
         }
         if (!await _idle(sql)) return;

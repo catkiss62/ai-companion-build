@@ -445,4 +445,423 @@ void main() {
     );
     expect(await work.list().toList(), isEmpty);
   });
+  test('分享文案提取唯一歌曲并保留明确分 P，屏蔽无效地址', () {
+    expect(
+      SongSource.normalizeShare(
+        '分享一首歌《歌》 https://y.music.163.com/m/song?id=83&userid=12。',
+      ),
+      'https://music.163.com/song?id=83',
+    );
+    expect(
+      SongSource.normalizeShare('https://music.163.com/#/song?id=81'),
+      endsWith('id=81'),
+    );
+    expect(
+      SongSource.normalizeShare('看这段 BV1234567890'),
+      endsWith('/BV1234567890'),
+    );
+    expect(
+      SongSource.normalizeShare(
+        'https://m.bilibili.com/video/BV1234567890/?p=3&spm=0',
+      ),
+      'https://www.bilibili.com/video/BV1234567890?p=3',
+    );
+    for (final bad in [
+      'https://example.com/video/BV1234567890',
+      'https://music.163.com/#/playlist?id=81',
+      'https://music.163.com@other.example/song?id=22',
+      'https://music.163.com/song?id=22 https://music.163.com/song?id=33',
+    ]) {
+      expect(() => SongSource.normalizeShare(bad), throwsFormatException);
+    }
+  });
+
+  test('网易云指定短链只取指定的完整录音，绝不换至同名歌曲', () async {
+    var trial = true;
+    final downloads = <String>[];
+    final source = SongSource(
+      clientFactory: () => MockClient((request) async {
+        final path = request.url.path;
+        if (request.url.host == '163cn.tv') {
+          expect(request.followRedirects, isFalse);
+          return http.Response(
+            '',
+            302,
+            headers: {'location': 'https://music.163.com/song?id=37'},
+          );
+        }
+        if (path == '/api/song/detail') {
+          expect(request.url.queryParameters['id'], '37');
+          return json({
+            'songs': [
+              {'name': '误导', 'id': 99},
+              {
+                'name': '指定的歌',
+                'id': 37,
+                'artists': [
+                  {'name': '歌手'},
+                ],
+              },
+            ],
+          });
+        }
+        if (path == '/api/song/enhance/player/url') {
+          expect(request.url.queryParameters['ids'], '[37]');
+          return json({
+            'data': [
+              {
+                'id': 37,
+                'code': 200,
+                'size': sample.length,
+                'url': 'https://audio.126.net/selected.mp3',
+                if (trial) 'freeTrialInfo': {'end': 20},
+              },
+            ],
+          });
+        }
+        expect(request.url.host, 'audio.126.net');
+        downloads.add(path);
+        return http.Response.bytes(sample, 200);
+      }),
+    );
+    Future<SongRecording> run() => source.downloadSelection(
+      title: '',
+      sourceLink: 'https://163cn.tv/publicSong',
+      directory: work,
+      isCancelled: () => false,
+    );
+    await expectLater(
+      run(),
+      throwsA(
+        isA<SongSourceException>().having(
+          (e) => e.message,
+          '仅提供试听',
+          contains('试听'),
+        ),
+      ),
+    );
+    expect(downloads, isEmpty);
+    trial = false;
+    final result = await run();
+    expect(result.artist, '歌手');
+    expect(result.pageUrl, 'https://music.163.com/song?id=37');
+    expect(downloads, ['/selected.mp3']);
+  });
+
+  test('公开短链跳转离开所属来源即停止解析', () async {
+    final visited = <String>[];
+    final source = SongSource(
+      clientFactory: () => MockClient((req) async {
+        visited.add(req.url.host);
+        return http.Response(
+          '',
+          302,
+          headers: {'location': 'https://other.example/web'},
+        );
+      }),
+    );
+    await expectLater(
+      source.downloadSelection(
+        title: '',
+        directory: work,
+        isCancelled: () => false,
+        sourceLink: 'https://b23.tv/Clip123',
+      ),
+      throwsA(isA<SongSourceException>()),
+    );
+    expect(visited, ['b23.tv']);
+  });
+
+  for (final muxed in [false, true]) {
+    test('指定 B 站分 P 用实际标题，合流在传输前征求同意：$muxed', () async {
+      final downloads = <String>[];
+      const id = 'BV1234567890';
+      final audio = container('soun');
+      final src = SongSource(
+        clientFactory: () => MockClient((req) async {
+          if (req.url.host == 'b23.tv') {
+            return http.Response(
+              '',
+              302,
+              headers: {'location': 'https://www.bilibili.com/video/$id'},
+            );
+          }
+          switch (req.url.path) {
+            case '/x/web-interface/view':
+              return json({
+                'code': 0,
+                'data': {
+                  'bvid': id,
+                  'videos': 2,
+                  'title': '自制',
+                  'pages': [
+                    {'page': 1, 'cid': 42, 'duration': 20, 'part': '前言'},
+                    {'page': 2, 'cid': 43, 'duration': 31, 'part': '小演唱'},
+                  ],
+                },
+              });
+            case '/x/player/playurl':
+              expect(req.url.queryParameters['cid'], '43');
+              return json({
+                'code': 0,
+                'data': {
+                  'cid': 43,
+                  if (muxed)
+                    'durl': [
+                      {
+                        'url': 'https://media.test/combined',
+                        'size': audio.length,
+                      },
+                    ]
+                  else
+                    'dash': {
+                      'audio': [
+                        {'baseUrl': 'https://media.test/audio'},
+                      ],
+                    },
+                },
+              });
+            default:
+              expect(req.url.host, 'media.test');
+              downloads.add(req.url.path);
+              return http.Response.bytes(audio, 200);
+          }
+        }),
+      );
+      Future<SongRecording> run(String link, {bool allow = false}) =>
+          src.downloadSelection(
+            title: '',
+            sourceLink: link,
+            allowMuxed: allow,
+            directory: work,
+            isCancelled: () => false,
+          );
+      const link = 'https://b23.tv/Example?p=2';
+      late final SongRecording recording;
+      if (muxed) {
+        try {
+          await run(link);
+          fail('未询问合流确认');
+        } on SongSourceConfirmation catch (e) {
+          expect(e.allowMuxed, isTrue);
+          expect(e.title, '小演唱');
+          expect(e.sourceLink, endsWith('$id?p=2'));
+          expect(downloads, isEmpty);
+          recording = await run(e.sourceLink, allow: e.allowMuxed);
+        }
+      } else {
+        recording = await run(link);
+      }
+      expect(recording.title, '小演唱');
+      expect(recording.pageUrl, endsWith('$id?p=2'));
+      expect(downloads, [muxed ? '/combined' : '/audio']);
+    });
+  }
+
+  for (final outcome in [
+    'near',
+    'exact',
+    'paid exact',
+    'ambiguous',
+    'network',
+  ]) {
+    test('搜索时只在没有精确匹配时保留单个真实候选：$outcome', () async {
+      var officialSearches = 0;
+      final src = SongSource(
+        clientFactory: () => MockClient((req) async {
+          if (req.url.host == 'c.y.qq.com') {
+            if (outcome == 'network') return http.Response('unavailable', 500);
+            return json({
+              'data': {
+                'song': {'list': []},
+              },
+            });
+          }
+          if (req.url.path == '/api/search/get') {
+            officialSearches++;
+            expect(req.url.queryParameters['s'], '烂奇绩 杨羊烊');
+            Map row(int id, String title, String artist, {int fee = 0}) => {
+              'id': id,
+              'name': title,
+              'artists': [
+                {'name': artist},
+              ],
+              'fee': fee,
+            };
+            return json({
+              'result': {
+                'songs': [
+                  row(45, '烂奇迹 (不小心惹了上帝)', '杨羊烊'),
+                  row(46, '烂奇绩', '其他歌手'),
+                  if (outcome == 'exact' || outcome == 'paid exact')
+                    row(47, '烂奇绩', '杨羊烊', fee: outcome == 'exact' ? 0 : 1),
+                  if (outcome == 'ambiguous') row(48, '烂奇祭', '杨羊烊'),
+                ],
+              },
+            });
+          }
+          if (req.url.path == '/api/song/detail') {
+            expect(req.url.queryParameters['id'], '45');
+            return json({
+              'songs': [
+                {
+                  'id': 45,
+                  'name': '烂奇迹 (不小心惹了上帝)',
+                  'artists': [
+                    {'name': '杨羊烊'},
+                  ],
+                },
+              ],
+            });
+          }
+          if (req.url.path == '/api/song/enhance/player/url') {
+            final id = outcome == 'exact' ? 47 : 45;
+            expect(req.url.queryParameters['ids'], '[$id]');
+            return json({
+              'data': [
+                {
+                  'id': id,
+                  'url': 'https://audio.126.net/$id.mp3',
+                  'size': sample.length,
+                  'code': 200,
+                },
+              ],
+            });
+          }
+          if (req.url.host == 'audio.126.net') {
+            return http.Response.bytes(sample, 200);
+          }
+          if (req.url.host == 'api.bilibili.com') {
+            return json({
+              'code': 0,
+              'data': {'result': []},
+            });
+          }
+          if (req.url.host == 'archive.org') {
+            return json({
+              'response': {'docs': []},
+            });
+          }
+          fail('Unexpected request ${req.url.path}');
+        }),
+      );
+      final run = src.downloadSelection(
+        title: '烂奇绩',
+        artist: '杨羊烊',
+        directory: work,
+        isCancelled: () => false,
+      );
+      if (outcome == 'near') {
+        try {
+          await run;
+          fail('typo should request confirmation');
+        } on SongSourceConfirmation catch (e) {
+          expect(e.sourceLink, endsWith('id=45'));
+          expect(e.allowMuxed, isFalse);
+          expect(await work.list().isEmpty, isTrue);
+          final song = await src.downloadSelection(
+            title: e.title,
+            artist: e.artist,
+            sourceLink: e.sourceLink,
+            directory: work,
+            isCancelled: () => false,
+          );
+          expect(song.title, '烂奇迹 (不小心惹了上帝)');
+          expect(officialSearches, 1);
+        }
+      } else if (outcome == 'exact') {
+        expect((await run).title, '烂奇绩');
+      } else {
+        await expectLater(
+          run,
+          throwsA(
+            isA<SongSourceException>()
+                .having((e) => e is SongSourceConfirmation, '不误提问', isFalse)
+                .having(
+                  (e) => e.message,
+                  '原因',
+                  contains(
+                    outcome == 'paid exact'
+                        ? '已找到'
+                        : outcome == 'network'
+                        ? 'HTTP 500'
+                        : '多个',
+                  ),
+                ),
+          ),
+        );
+      }
+    });
+  }
+  test('指定投稿若受限直接说明权限且不访问其他平台', () async {
+    final hosts = <String>[];
+    final src = SongSource(
+      clientFactory: () => MockClient((req) async {
+        hosts.add(req.url.host);
+        return json({'code': 62012});
+      }),
+    );
+    await expectLater(
+      src.downloadSelection(
+        title: '',
+        sourceLink: 'BV1234567890',
+        directory: work,
+        isCancelled: () => false,
+      ),
+      throwsA(
+        isA<SongSourceException>().having(
+          (e) => e.message,
+          '限制原因',
+          contains('仅 UP 主可见'),
+        ),
+      ),
+    );
+    expect(hosts, ['api.bilibili.com']);
+  });
+
+  test('同名优先完整歌名，保留实质版本，原文按歌手和全名查询', () async {
+    final src = SongSource(
+      clientFactory: () => MockClient((r) async {
+        if (r.url.host == 'c.y.qq.com') {
+          return json({
+            'data': {
+              'song': {
+                'list': [
+                  qq('language', '烂奇迹（日语版）', '某歌手'),
+                  qq('subtitle', '烂奇迹(不小心惹了上帝)', '某歌手'),
+                  qq('full', '烂奇迹', '某歌手'),
+                ],
+              },
+            },
+          });
+        }
+        if (r.url.host == 'u.y.qq.com') {
+          expect(
+            jsonDecode(
+              r.url.queryParameters['data']!,
+            )['req_0']['param']['songmid'],
+            ['full', 'subtitle'],
+          );
+          return json({
+            'req_0': {
+              'data': {
+                'sip': ['https://cdn.qq.com/'],
+                'midurlinfo': [
+                  {'songmid': 'full', 'result': 0, 'purl': 'C400full.m4a'},
+                ],
+              },
+            },
+          });
+        }
+        expect(r.url.path, '/C400full.m4a');
+        return http.Response.bytes(sample, 200);
+      }),
+    );
+    final song = await src.downloadSelection(
+      title: '某歌手的烂奇迹',
+      directory: work,
+      isCancelled: () => false,
+    );
+    expect(song.title, '烂奇迹');
+  });
 }

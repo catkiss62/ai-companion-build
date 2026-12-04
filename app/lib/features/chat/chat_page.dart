@@ -1,4 +1,5 @@
 import '../singing/singing_request.dart';
+import '../singing/singing_request_panel.dart';
 import '../singing/singing_records_page.dart';
 import '../singing/singing_service.dart';
 import '../video/video_records.dart';
@@ -968,6 +969,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
               child: ChatComposerTools(
                 availableHeight: availableHeight,
                 deepThinking: controller.deepThinking,
+                singingAvailable: defaultTargetPlatform == TargetPlatform.android,
                 onSelected: (action) {
                   _closeComposerTools();
                   switch (action) {
@@ -975,6 +977,11 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                       unawaited(_openStickerPicker());
                     case ComposerAction.image:
                       unawaited(_chooseImageSource());
+                    case ComposerAction.singing:
+                      unawaited(showSingingRequestPanel(context, onSubmit: (text, request, accepted) {
+                        _followLatest = true;
+                        return controller.sendText(text, singingRequest: request, onAccepted: accepted);
+                      }));
                     case ComposerAction.video:
                       unawaited(showSharedVideo(context, _sharedVideoTask));
                     case ComposerAction.thinking:
@@ -1536,9 +1543,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                               }
                             : null,
                       ),
-                    if (item.message?.isUser == true &&
-                        SingingRequest.parse(item.message!.content) != null)
-                      SingingChatCard(requestId: item.message!.id),
+                    if (defaultTargetPlatform == TargetPlatform.android &&
+                        (item.message?.isUser == true || item.message?.id.startsWith('singing-result.') == true))
+                      SingingChatCard(service: SingingService.instance, messageId: item.message!.id),
                     if (!item.isInterruption && (item.message!.proactiveIntent == 'creative_ready' ||
                         controller.toolOutcomesForMessage(item.message!.id).any((o) => o.toolId == 'creative_work.commission')))
                       CreativeCards(chat: controller, messageId: item.message!.id),
@@ -1757,7 +1764,19 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                       ),
                     ),
                   if (!_showWork && edit == null)
-                    Positioned(top: 5, left: 14, child: SharedVideoProgress(task: _sharedVideoTask)),
+                    Positioned(
+                      top: 5,
+                      left: 14,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SharedVideoProgress(task: _sharedVideoTask),
+                          if (defaultTargetPlatform == TargetPlatform.android)
+                            SingingProgress(service: SingingService.instance),
+                        ],
+                      ),
+                    ),
                   if (_showCedarActivityWindow)
                     CedarToyActivityWindow(
                       onClose: () =>
@@ -2805,7 +2824,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                         _pickingImage
                     ? null
                     : _toggleComposerTools,
-                tooltip: controller.deepThinking ? '深度思考已开启' : '表情包、图片、分享视频与深度思考',
+                tooltip: controller.deepThinking ? '深度思考已开启' : '表情包、图片与工具',
                 style: controller.deepThinking
                     ? IconButton.styleFrom(foregroundColor: thinkingColor)
                     : null,

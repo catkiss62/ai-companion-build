@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../widgets/media_task_progress.dart';
 import 'shared_video_task.dart';
 import 'video_reader.dart';
 export 'shared_video_task.dart';
@@ -281,61 +282,15 @@ class SharedVideoProgress extends StatelessWidget {
       if (!task.pending) return const SizedBox.shrink();
       final percent = task.percent;
       final vpn = task.vpnWait;
-      return Semantics(
-        button: true,
+      return MediaTaskProgress(
+        icon: Icons.video_library_outlined,
+        percent: percent,
         label: vpn == null ? '视频阅读 $percent%，点开查看' : '${vpn.short}，点开查看',
-        excludeSemantics: true,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: () => showSharedVideo(context, task),
-            child: SizedBox(
-              height: 48,
-              width: 110,
-              child: Center(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: Colors.black54,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 3,
-                    ),
-                    child: vpn != null
-                        ? Text(vpn.short, style: const TextStyle(color: Colors.white, fontSize: 11))
-                        : Row(
-                      children: [
-                        Text(
-                          '$percent%',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11,
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                        Expanded(
-                          child: LinearProgressIndicator(
-                            value: percent / 100,
-                            minHeight: 2,
-                            backgroundColor: Colors.white30,
-                            color: const Color(0xFFDEC8FF),
-                          ),
-                        ),
-                        const SizedBox(width: 3),
-                        _DownloadArrow(
-                          moving: task.downloading && !task.pauseRequested,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
+        status: vpn?.short,
+        trailing: task.downloading && !task.pauseRequested
+            ? const _DownloadArrow()
+            : null,
+        onTap: () => showSharedVideo(context, task),
       );
     },
   );
@@ -368,8 +323,7 @@ String _sizeText(SharedVideoTask task) {
 }
 
 class _DownloadArrow extends StatefulWidget {
-  const _DownloadArrow({required this.moving});
-  final bool moving;
+  const _DownloadArrow();
   @override
   State<_DownloadArrow> createState() => _DownloadArrowState();
 }
@@ -381,7 +335,7 @@ class _DownloadArrowState extends State<_DownloadArrow>
     duration: const Duration(milliseconds: 720),
   );
   void sync() {
-    if (widget.moving && !MediaQuery.disableAnimationsOf(context)) {
+    if (!MediaQuery.disableAnimationsOf(context)) {
       if (!motion.isAnimating) motion.repeat(reverse: true);
     } else {
       motion.stop();
@@ -392,12 +346,6 @@ class _DownloadArrowState extends State<_DownloadArrow>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    sync();
-  }
-
-  @override
-  void didUpdateWidget(_DownloadArrow old) {
-    super.didUpdateWidget(old);
     sync();
   }
 

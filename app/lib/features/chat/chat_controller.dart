@@ -1,3 +1,4 @@
+import '../singing/singing_chat_records.dart';
 import '../singing/singing_request.dart';
 import '../singing/singing_service.dart';
 import 'package:ai_companion_localfirst/core/presentation/inline_feedback.dart';
@@ -1508,14 +1509,27 @@ class ChatController extends ChangeNotifier {
       messages = [...messages, user];
       _safeNotify();
 
-      if (singingRequest != null) {
+      final linkedReplay = !hasSticker && workContext == null && SingingChatRecords.asksForLinkedRecording(text);
+      if (singingRequest != null && !linkedReplay) {
         // Persist one song receipt per accepted user turn. Rendering continues
         // in its own worker and never holds the chat generation lease.
         try {
-          await SingingService.instance.enqueueFromChat(singingRequest.title,
-              aCappella: singingRequest.aCappella, requestId: user.id);
+          await SingingService.instance.enqueueRequest(singingRequest, requestId: user.id);
         } catch (e) {
           _showTemporaryHint('点歌未登记 · ${e.toString().replaceFirst("Bad state: ", "")}');
+        }
+        checkSubmission();
+      } else if (!hasSticker && workContext == null && text.length <= 120) {
+        try {
+          final previous = await SingingChatRecords.previousTurn(await db.database, user.id);
+          if (previous != null && linkedReplay) {
+            await SingingService.instance.replayRecording(previous.jobId, requestId: user.id);
+          } else if (previous != null && previous.status == 'awaiting_confirmation') {
+            await SingingService.instance.respondToConfirmation(text, requestId: user.id,
+                jobId: previous.jobId, questionMessageId: previous.messageId);
+          }
+        } catch (e) {
+          _showTemporaryHint('点歌操作暂未登记 · ${e.toString().replaceFirst("Bad state: ", "")}');
         }
         checkSubmission();
       }

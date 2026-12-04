@@ -48,6 +48,101 @@ void main() {
     },
   );
 
+  testWidgets(
+    'WAV save uses the selected recording, supports cancel and retry, and ignores a late UI callback',
+    (tester) async {
+      const player = MethodChannel('ai_companion/singing_playback');
+      const singing = MethodChannel('com.aicompanion.localfirst/singing');
+      const system = MethodChannel('ai_companion/system');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      final covers = <String>[];
+      var pending = Completer<bool>();
+      messenger.setMockMethodCallHandler(
+        player,
+        (call) async => call.method == 'close'
+            ? null
+            : {'playing': false, 'duration': 12000, 'position': 0},
+      );
+      messenger.setMockMethodCallHandler(singing, (call) async {
+        calls.add(call);
+        return pending.future;
+      });
+      messenger.setMockMethodCallHandler(system, (call) async {
+        covers.add(call.method);
+        return true;
+      });
+      addTearDown(() {
+        for (final channel in [player, singing, system]) {
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () =>
+                    playSingingRecord(context, '月亮代表我的心', '/saved/job.wav'),
+                child: const Text('听歌'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('听歌'));
+      await tester.pumpAndSettle();
+      final save = find.text('保存 WAV');
+      expect(
+        tester.getCenter(save).dx,
+        lessThan(tester.getCenter(find.text('关闭')).dx),
+      );
+      await tester.tap(save);
+      await tester.pump();
+      await tester.tap(find.text('保存中…'));
+      await tester.pump();
+      expect(calls, hasLength(1));
+      expect(calls.single.method, 'saveRecording');
+      expect(calls.single.arguments, {
+        'title': '月亮代表我的心',
+        'path': '/saved/job.wav',
+      });
+      pending.complete(false);
+      await tester.pumpAndSettle();
+      expect(save, findsOneWidget);
+      expect(find.text('WAV 已保存'), findsNothing);
+      pending = Completer<bool>();
+      await tester.tap(save);
+      await tester.pump();
+      pending.completeError(PlatformException(code: 'save', message: '空间不足'));
+      await tester.pumpAndSettle();
+      expect(find.text('空间不足'), findsOneWidget);
+      pending = Completer<bool>();
+      await tester.tap(save);
+      await tester.pump();
+      pending.complete(true);
+      await tester.pumpAndSettle();
+      expect(find.text('WAV 已保存'), findsOneWidget);
+      pending = Completer<bool>();
+      await tester.tap(save);
+      await tester.pump();
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      pending.complete(true);
+      await tester.pump();
+      expect(calls, hasLength(4));
+      expect(covers, [
+        for (var i = 0; i < 4; i++) ...[
+          'beginSystemPickerOverlayGuard',
+          'endSystemPickerOverlayGuard',
+        ],
+      ]);
+      expect(find.text('WAV 已保存'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('a saved song plays inside the app and releases its own player', (
     tester,
   ) async {

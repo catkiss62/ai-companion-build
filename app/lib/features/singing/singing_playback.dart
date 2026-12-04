@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
+import '../../core/platform/android_bridge.dart';
 
 Future<void> playSingingRecord(
   BuildContext context,
@@ -21,13 +22,14 @@ class _RecordingPlayer extends StatefulWidget {
 
 class _RecordingPlayerState extends State<_RecordingPlayer> {
   static const _audio = MethodChannel('ai_companion/singing_playback');
+  static const _singing = MethodChannel('com.aicompanion.localfirst/singing');
   final _session = const Uuid().v4();
-  Timer? _timer;
+  Timer? _timer, _noticeTimer;
   int _duration = 0, _position = 0;
   bool _playing = false, _ready = false, _reading = false;
-  bool _closed = false;
+  bool _closed = false, _saving = false;
   double? _drag;
-  String? _error;
+  String? _error, _saveNotice;
 
   @override
   void initState() {
@@ -76,10 +78,49 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
     }
   }
 
+  Future<void> _save() async {
+    if (_saving || _closed) return;
+    _noticeTimer?.cancel();
+    setState(() {
+      _saving = true;
+      _saveNotice = null;
+    });
+    final bridge = AndroidBridge.instance;
+    const reason = 'singing_wav_export';
+    final guarded = await bridge.beginSystemPickerOverlayGuard(reason: reason);
+    String? notice;
+    try {
+      if (_closed || !mounted) return;
+      final saved = await _singing.invokeMethod<bool>('saveRecording', {
+        'path': widget.path,
+        'title': widget.title,
+      });
+      if (saved == true) notice = 'WAV 已保存';
+    } on PlatformException catch (e) {
+      notice = e.message ?? '录音保存失败，请重试';
+    } on MissingPluginException {
+      notice = '此设备无法打开文件保存窗口';
+    } finally {
+      if (guarded) await bridge.endSystemPickerOverlayGuard(reason: reason);
+      if (!_closed && mounted) {
+        setState(() {
+          _saving = false;
+          _saveNotice = notice;
+        });
+        if (notice != null) {
+          _noticeTimer = Timer(const Duration(seconds: 4), () {
+            if (!_closed && mounted) setState(() => _saveNotice = null);
+          });
+        }
+      }
+    }
+  }
+
   void _close() {
     if (_closed) return;
     _closed = true;
     _timer?.cancel();
+    _noticeTimer?.cancel();
     unawaited(
       _audio
           .invokeMethod<void>('close', {'session': _session})
@@ -106,43 +147,45 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
 
   Widget _dialog(BuildContext context) => AlertDialog(
     title: Text(widget.title),
-    content: _error != null
-        ? Text(_error!)
-        : !_ready
-        ? const LinearProgressIndicator()
-        : Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Slider(
-                semanticFormatterCallback: (v) => _clock(v.round()),
-                value: (_drag ?? _position.toDouble())
-                    .clamp(
-                      0.0,
-                      _duration.toDouble().clamp(1.0, double.infinity),
-                    )
-                    .toDouble(),
-                max: _duration.toDouble().clamp(1.0, double.infinity),
-                onChanged: _duration <= 0
-                    ? null
-                    : (v) => setState(() => _drag = v),
-                onChangeEnd: (v) async {
-                  await _command('seek', {'position': v.round()});
-                  if (mounted) setState(() => _drag = null);
-                },
-              ),
-              Text(
-                '${_clock(_drag?.round() ?? _position)} / ${_clock(_duration)}',
-              ),
-              IconButton.filledTonal(
-                tooltip: _playing ? '暂停' : '播放',
-                icon: Icon(
-                  _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                ),
-                onPressed: () => _command(_playing ? 'pause' : 'play'),
-              ),
-            ],
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (_error != null)
+          Text(_error!)
+        else if (!_ready)
+          const LinearProgressIndicator()
+        else ...[
+          Slider(
+            semanticFormatterCallback: (v) => _clock(v.round()),
+            value: (_drag ?? _position.toDouble())
+                .clamp(0.0, _duration.toDouble().clamp(1.0, double.infinity))
+                .toDouble(),
+            max: _duration.toDouble().clamp(1.0, double.infinity),
+            onChanged: _duration <= 0 ? null : (v) => setState(() => _drag = v),
+            onChangeEnd: (v) async {
+              await _command('seek', {'position': v.round()});
+              if (mounted) setState(() => _drag = null);
+            },
           ),
+          Text('${_clock(_drag?.round() ?? _position)} / ${_clock(_duration)}'),
+          IconButton.filledTonal(
+            tooltip: _playing ? '暂停' : '播放',
+            icon: Icon(
+              _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+            ),
+            onPressed: () => _command(_playing ? 'pause' : 'play'),
+          ),
+        ],
+        if (_saveNotice != null) Text(_saveNotice!),
+      ],
+    ),
+    actionsAlignment: MainAxisAlignment.spaceBetween,
     actions: [
+      TextButton.icon(
+        onPressed: _saving ? null : _save,
+        icon: const Icon(Icons.file_download_outlined),
+        label: Text(_saving ? '保存中…' : '保存 WAV'),
+      ),
       TextButton(
         onPressed: () => Navigator.of(context).pop(),
         child: const Text('关闭'),

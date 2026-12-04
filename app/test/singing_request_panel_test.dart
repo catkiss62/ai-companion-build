@@ -1,0 +1,89 @@
+import 'dart:async';
+
+import 'package:ai_companion_localfirst/features/singing/singing_request.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_request_panel.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+Future<void> openPanel(WidgetTester tester, SubmitSongRequest onSubmit) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () =>
+                showSingingRequestPanel(context, onSubmit: onSubmit),
+            child: const Text('打开'),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.tap(find.text('打开'));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('按歌名保留独立歌手、清唱，正文提交后立即收起', (tester) async {
+    String? message;
+    SingingRequest? song;
+    final finishReply = Completer<bool>();
+    await openPanel(tester, (text, request, committed) {
+      message = text;
+      song = request;
+      committed();
+      return finishReply.future;
+    });
+    await tester.tap(find.text('发送点歌'));
+    await tester.pump();
+    expect(find.text('请输入歌名。'), findsOneWidget);
+    expect(song, isNull);
+    await tester.enterText(
+      find.widgetWithText(TextField, '歌名'),
+      '烂奇迹（不小心惹了上帝）',
+    );
+    await tester.enterText(find.widgetWithText(TextField, '歌手（选填）'), '杨羊烊');
+    await tester.tap(find.text('清唱'));
+    await tester.tap(find.text('发送点歌'));
+    await tester.pumpAndSettle();
+    expect(find.text('发送点歌'), findsNothing);
+    expect(song?.title, '烂奇迹（不小心惹了上帝）');
+    expect(song?.artist, '杨羊烊');
+    expect(song?.aCappella, true);
+    expect(message, '清唱杨羊烊的《烂奇迹（不小心惹了上帝）》');
+    finishReply.complete(true);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('分享链接页仅发送规范链接，失败可保留输入重发', (tester) async {
+    final requests = <SingingRequest>[];
+    final texts = <String>[];
+    await openPanel(tester, (text, request, committed) async {
+      requests.add(request);
+      texts.add(text);
+      return requests.length == 2;
+    });
+    await tester.enterText(find.widgetWithText(TextField, '歌名'), '另一首歌');
+    await tester.tap(find.text('分享链接'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '没有分享链接');
+    await tester.tap(find.text('发送点歌'));
+    await tester.pumpAndSettle();
+    expect(requests, isEmpty);
+    const share = '复制打开哔哩哔哩 https://www.bilibili.com/video/BV17x411w7KC/?p=2';
+    await tester.enterText(find.byType(TextField), share);
+    await tester.tap(find.text('发送点歌'));
+    await tester.pumpAndSettle();
+    expect(find.text('点歌未送达，请稍后重试。'), findsOneWidget);
+    expect(requests.single.sourceLink, contains('BV17x411w7KC'));
+    expect(requests.single.sourceLink, contains('p=2'));
+    expect(requests.single.title, isEmpty);
+    expect(requests.single.aCappella, false);
+    expect(texts.single, isNot(contains('复制打开哔哩哔哩')));
+    await tester.tap(find.text('发送点歌'));
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(2));
+    expect(find.text('发送点歌'), findsNothing);
+  });
+}

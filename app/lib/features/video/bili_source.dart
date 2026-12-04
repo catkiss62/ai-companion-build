@@ -266,6 +266,7 @@ class BiliSource {
     String bv,
     VideoPart part, {
     bool html5 = false,
+    bool audioOnly = false,
   }) async {
     final d = await api('/x/player/playurl', {
       'bvid': bv,
@@ -294,7 +295,17 @@ class BiliSource {
                 (b['bandwidth'] as num?) ?? 0,
               ),
             );
-      final videos = available('video'), audio = available('audio');
+      final audio = available('audio');
+      if (audioOnly && audio.isNotEmpty) {
+        return BiliTracks(
+          const [],
+          urls(audio.first),
+          false,
+          durationMs: durationMs,
+          audioBytes: _estimate(audio.first, part.seconds),
+        );
+      }
+      final videos = available('video');
       if (videos.isNotEmpty) {
         final video = videos.firstWhere(
           (v) => v['codecid'] == 7,

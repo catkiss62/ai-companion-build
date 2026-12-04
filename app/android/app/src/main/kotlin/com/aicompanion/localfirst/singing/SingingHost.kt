@@ -28,6 +28,7 @@ internal class SingingHost(private val activity: Activity, messenger: BinaryMess
     private var heldId: String? = null
     private var picker: MethodChannel.Result? = null
     private val pickerIo = Executors.newSingleThreadExecutor()
+    private val wavExport = SingingWavExport(activity, pickerIo)
     private val receiver = Messenger(Handler(Looper.getMainLooper()) { msg ->
         requests.remove(msg.what)?.invoke(msg.data)
         true
@@ -64,8 +65,14 @@ internal class SingingHost(private val activity: Activity, messenger: BinaryMess
     init {
         channel.setMethodCallHandler { call, result ->
             try {
-                if (call.method == "pickPack") {
+                if (call.method == "saveRecording") {
                     check(picker == null) { "正在选择歌声模型包" }
+                    wavExport.start(call.argument<String>("path").orEmpty(),
+                        call.argument<String>("title").orEmpty(), result)
+                    return@setMethodCallHandler
+                }
+                if (call.method == "pickPack") {
+                    check(picker == null && !wavExport.busy) { "请先完成当前文件操作" }
                     picker = result
                     try {
                         activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -129,6 +136,7 @@ internal class SingingHost(private val activity: Activity, messenger: BinaryMess
     }
 
     fun handleResult(code: Int, status: Int, intent: Intent?): Boolean {
+        if (wavExport.handleResult(code, status, intent)) return true
         if (code != PICK_PACK) return false
         val result = picker ?: return true
         val uri = intent?.data
@@ -173,6 +181,7 @@ internal class SingingHost(private val activity: Activity, messenger: BinaryMess
         channel.setMethodCallHandler(null)
         picker?.success(null)
         picker = null
+        wavExport.dispose()
         pickerIo.shutdownNow()
         // Detaching this engine drops its result callback. Cancel the old attempt
         // before unbinding so the recreated engine can retry the original card.

@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../../widgets/media_task_progress.dart';
 import 'package:flutter/services.dart';
 import 'singing_playback.dart';
 import 'singing_service.dart';
@@ -97,7 +99,11 @@ class _SingingRecordsPageState extends State<SingingRecordsPage> {
               itemCount: jobs.length + 1,
               itemBuilder: (context, index) {
                 if (index > 0) {
-                  return _SongTile(job: jobs[index - 1], inChat: false);
+                  return _SongTile(
+                    service: service,
+                    job: jobs[index - 1],
+                    inChat: false,
+                  );
                 }
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -194,50 +200,91 @@ class _SingingRecordsPageState extends State<SingingRecordsPage> {
   );
 }
 
+class SingingProgress extends StatelessWidget {
+  const SingingProgress({super.key, required this.service});
+  final SingingService service;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: service,
+    builder: (context, _) {
+      final job = service.progressJob;
+      if (job == null) return const SizedBox.shrink();
+      final percent = (job.progress.clamp(0.0, 1.0) * 100).round();
+      return MediaTaskProgress(
+        icon: Icons.mic_none_rounded,
+        percent: percent,
+        label: '唱歌 ${job.displayTitle}，${job.stage}，$percent%，点开查看',
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute<void>(builder: (_) => const SingingRecordsPage()),
+        ),
+      );
+    },
+  );
+}
+
 class SingingChatCard extends StatelessWidget {
-  const SingingChatCard({super.key, required this.requestId});
-  final String requestId;
+  const SingingChatCard({
+    super.key,
+    required this.service,
+    required this.messageId,
+  });
+  final SingingService service;
+  final String messageId;
+
   @override
   Widget build(BuildContext context) {
-    final service = SingingService.instance;
     return ListenableBuilder(
       listenable: service,
       builder: (_, _) {
-        final job = service.byId(SingingJob.idForRequest(requestId));
+        final SingingJob? job;
+        if (messageId.startsWith('singing-result.')) {
+          final parts = messageId.split('.');
+          if (parts.length != 3) return const SizedBox.shrink();
+          job = service.byId(parts[1]);
+          if (job == null || !job.playable || job.attempt != parts[2]) {
+            return const SizedBox.shrink();
+          }
+        } else {
+          job = service.forRequest(messageId);
+        }
         if (job == null) return const SizedBox.shrink();
-        return _SongTile(job: job, inChat: true);
+        return _SongTile(service: service, job: job, inChat: true);
       },
     );
   }
 }
 
 class _SongTile extends StatelessWidget {
-  const _SongTile({required this.job, required this.inChat});
+  const _SongTile({
+    required this.service,
+    required this.job,
+    required this.inChat,
+  });
+  final SingingService service;
   final SingingJob job;
   final bool inChat;
 
   @override
   Widget build(BuildContext context) {
-    final service = SingingService.instance;
     final status = switch (job.status) {
       'completed' => '已生成',
+      'awaiting_confirmation' => '等待你确认',
       'interrupted' => '已中断',
       'cancelled' => '已取消',
       'failed' => '生成失败',
+      'unavailable' => '没有可播放的成品',
       'queued' => '等待生成',
       _ => '生成中',
     };
-    final canRetry = {
-      'interrupted',
-      'cancelled',
-      'failed',
-    }.contains(job.status);
     final source = [
       job.provider,
       job.sourceTitle,
       job.artist,
     ].where((s) => s.isNotEmpty).join(' · ');
     final canPlay = job.playable;
+    final title = job.displayTitle;
     return Card(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 12, 8, 10),
@@ -252,7 +299,7 @@ class _SongTile extends StatelessWidget {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    job.title,
+                    title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.titleMedium,
@@ -265,7 +312,7 @@ class _SongTile extends StatelessWidget {
                     onPressed: () async {
                       if (await _confirm(
                             context,
-                            '删除《${job.title}》？',
+                            '删除《$title》？',
                             '将同时移除这条记录与它的本地录音。',
                           ) &&
                           context.mounted) {
@@ -308,7 +355,9 @@ class _SongTile extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
                   job.error,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                  style: job.status == 'awaiting_confirmation'
+                      ? null
+                      : TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ),
             Wrap(
@@ -319,15 +368,15 @@ class _SongTile extends StatelessWidget {
                     icon: const Icon(Icons.play_arrow),
                     label: const Text('播放'),
                     onPressed: () =>
-                        playSingingRecord(context, job.title, job.outputPath),
+                        playSingingRecord(context, title, job.outputPath),
                   ),
-                if (job.active)
+                if (job.active || job.status == 'awaiting_confirmation')
                   TextButton(
                     onPressed: () =>
                         _perform(context, () => service.cancel(job.id)),
                     child: const Text('取消'),
                   ),
-                if (canRetry && service.hasModel)
+                if (job.canRetry && service.hasModel)
                   TextButton(
                     onPressed: service.modelBusy
                         ? null

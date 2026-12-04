@@ -1,18 +1,27 @@
 /// A direct, named-song request from the ordinary App chat composer.
 class SingingRequest {
-  const SingingRequest(this.title, {required this.aCappella});
-  final String title;
-  final bool aCappella;
+  const SingingRequest(
+    this.title, {
+    required this.aCappella,
+    this.artist = '',
+    this.sourceLink = '',
+    this.forceNew = false,
+    this.replayOnly = false,
+    this.styleSpecified = false,
+  });
+  final String title, artist, sourceLink;
+  final bool aCappella, forceNew, replayOnly, styleSpecified;
 
   static final _command = RegExp(
     r'^(?:(?:小鲸鱼|小豆丁|大肥鱼)[，,：:\s]*)?'
     r'(?:(?:拜托|麻烦|请|可以|能不能|能否|可不可以|想请|我想请|能|那就|那|要不|帮忙|帮我|给我|替我|你来|你|让我听你|我想听你|想听你|我想听你来|给我来)[，,\s]*)*'
-    r'(清唱|翻唱|唱|点歌|来一首)\s*'
+    r'(重新清唱|重新翻唱|重新唱|重唱|清唱|翻唱|唱|点歌|来一首)\s*'
     r'(?:(一首|一曲|一段|一版|首|一遍|一下|个|下)\s*)?[：:\s]*',
   );
   static final _unquotedQuestion = RegExp(
-    r'^(歌(?:的|时|真|好|太|很|不|给|吗|了)|错了|完了|得|过|不了|不出来|不了解|不唱|的是|的那|是什么|什么|哪|几首|这首|那首|歌给我|歌吗|首歌|一首歌|一段歌|首什么)|'
+    r'^(歌(?:的|时|真|好|太|很|不|给|吗|了|单)|错了|完了|得|过|不了|不出来|不了解|不唱|的是|的那|是什么|什么|哪|几首|这首|那首|歌给我|歌吗|首歌|一首歌|一段歌|首什么)|'
     r'怎么唱|有什么区别|的时候|的人是谁|就算了|真好听|太好听|^一首诗|^(?:唐诗|古诗|情诗|藏头诗|打油诗|现代诗|宋词)|^(?:写|作|创作)(?:一首|首)|'
+    r'^(?:完(?:了)?|好(?:了)?|了)(?:吗|没(?:有)?|嘛|么)?$|'
     r'(怎么样|好听吗|这首歌的歌词|是什么歌)$',
   );
   // In “唱歌需要联网吗” 歌 is the object of 唱, not the start of a
@@ -28,9 +37,48 @@ class SingingRequest {
     r'(?:给我听听|给我听|给我|好吗|好不好|可以吗|行吗|听听|一下)?[吧呗嘛吗呀哦啦]?[。！!？?～~]*$',
   );
 
+  // Explicit requests for an existing recording should never create a new song.
+  static const _recordedTitle =
+      r'(?:你)?(?:(?:刚才|之前|上次|以前|刚刚)?(?:唱过|唱好|唱|录好|录过)的)?'
+      r'(?:那首|一首)?(?:([^《「“，,。！？]{1,32})的)?[《「“]([^》」”]{1,72})[》」”]'
+      r'(?:的?(清唱|伴奏)版)?';
+  static final _replay = RegExp(
+    '^(?:请)?(?:把|将)?$_recordedTitle'
+    r'(?:再|重新)?(?:发给我|发我|放给我|播给我|放一下|播一下)(?:听听|听|一遍|一次|一下)?[吧呗。！!？?]*$',
+  );
+  static final _replayLeadingVerb = RegExp(
+    r'^(?:请|给我|帮我)?(?:再)?(?:播放|重播|再放|发一下|发给我|发我)(?:一下|一遍)?' +
+        _recordedTitle +
+        r'[吧呗。！!？?]*$',
+  );
+
+  // Without quotation marks, require an explicit reference to a finished
+  // performance as well as a replay verb so feedback remains ordinary chat.
+  static final _unquotedReplay = RegExp(
+    r'^(?:请)?(?:把|将)?(?:你)?(?:之前|刚才|刚刚|上次|以前)?(?:你)?'
+    r'(?:唱过|唱好|唱|录好|录过)的(?:那首)?([^《》「」“”，,。！？]{1,72}?)'
+    r'(?:再|重新)?(?:发给我|发我|放给我|播给我|放一下|播一下)(?:听听|听|一遍|一次|一下)?[吧呗。！!？?]*$',
+  );
+
   static SingingRequest? parse(String raw) {
     final text = raw.trim();
     if (text.isEmpty || text.length > 160 || text.contains('\n')) return null;
+    final replay =
+        _replay.firstMatch(text) ?? _replayLeadingVerb.firstMatch(text);
+    if (replay != null) {
+      final style = replay.group(3);
+      return SingingRequest(
+        replay.group(2)!.trim(),
+        aCappella: style == '清唱',
+        artist: replay.group(1)?.trim() ?? '',
+        replayOnly: true,
+        styleSpecified: style != null,
+      );
+    }
+    final plainReplay = _unquotedReplay.firstMatch(text)?.group(1)?.trim();
+    if (plainReplay != null && plainReplay.isNotEmpty) {
+      return SingingRequest(plainReplay, aCappella: false, replayOnly: true);
+    }
     final command = _command.firstMatch(text);
     if (command == null) return null;
     var title = text.substring(command.end).trim();
@@ -40,7 +88,7 @@ class SingingRequest {
             _singingTopic.hasMatch(title)) {
       return null;
     }
-    var aCappella = command.group(1) == '清唱';
+    var aCappella = command.group(1)!.endsWith('清唱');
     title = title.replaceFirst(RegExp(r'[。！!？?～~]+$'), '').trim();
     final style = _styleSuffix.firstMatch(title);
     if (style != null) {
@@ -62,9 +110,6 @@ class SingingRequest {
         return null;
       }
       title = title.substring(1, end).trim();
-      if (artist != null && title.isNotEmpty) {
-        title = '${artist.group(1)}的$title';
-      }
     } else {
       title = title.replaceFirst(_tail, '').trim();
       if (_unquotedQuestion.hasMatch(title) ||
@@ -90,6 +135,12 @@ class SingingRequest {
         }.contains(title)) {
       return null;
     }
-    return SingingRequest(title, aCappella: aCappella);
+    return SingingRequest(
+      title,
+      aCappella: aCappella,
+      artist: artist?.group(1)?.trim() ?? '',
+      forceNew: command.group(1)!.startsWith('重'),
+      styleSpecified: style != null || command.group(1)!.endsWith('清唱'),
+    );
   }
 }

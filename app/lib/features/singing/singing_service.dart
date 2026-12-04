@@ -8,14 +8,21 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 
 import '../../core/database/app_database.dart';
 import '../../core/database/brain_work_fence.dart';
 import 'singing_model_store.dart';
+import 'singing_request.dart';
+import 'singing_chat_delivery.dart';
+import 'singing_chat_records.dart';
+import 'song_title_match.dart';
 import 'singing_models.dart';
 import 'song_source.dart';
 
 export 'singing_models.dart';
+
+part 'singing_catalog.dart';
 
 class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   SingingService({
@@ -31,12 +38,14 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   static final instance = SingingService();
   static const _channel = MethodChannel('com.aicompanion.localfirst/singing');
   static const _prefix = 'singing_record_v1:';
+  static const _linkPrefix = 'singing_link_v1:';
   static const _missingModel = '请先在「能力 → 唱歌记录」导入歌声模型包，再重试。';
   static const _devicePaused = '本机已待机或正在交接。请在当前主设备重试。';
   final AppDatabase _db;
   final Future<Directory> Function() _support, _temp;
   final SongSource _source;
   final _jobs = <String, SingingJob>{};
+  final _links = <String, String>{};
   late Directory _songs, _cache;
   late File _workerMarker;
   late SingingModelStore _models;
@@ -52,6 +61,36 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   List<SingingJob> get jobs =>
       _jobs.values.toList()..sort((a, b) => b.createdAt.compareTo(a.createdAt));
   SingingJob? byId(String id) => _jobs[id];
+
+  SingingJob? get progressJob {
+    SingingJob? next;
+    for (final job in _jobs.values) {
+      if (!job.active) continue;
+      if (job.attempt == _running || job.status == 'running') return job;
+      if (next == null || job.createdAt < next.createdAt) next = job;
+    }
+    return next;
+  }
+
+  SingingJob? forRequest(String requestId) {
+    if (_jobs.isEmpty) return null;
+    final id = SingingJob.idForRequest(requestId);
+    return _jobs[id] ?? _jobs[_links[id]];
+  }
+
+  void _adoptRecordingLinks(
+    Map<String, String> links,
+    SingingJob? waiting,
+    SingingJob target,
+  ) {
+    if (waiting != null) {
+      _jobs.remove(waiting.id);
+      _links.updateAll((_, value) => value == waiting.id ? target.id : value);
+    }
+    _links.addAll(links);
+    notifyListeners();
+  }
+
   bool get hasModel => _pack != null;
   String get modelName => _pack?.name ?? '';
   int get modelBytes => _pack?.bytes ?? 0;
@@ -60,11 +99,20 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
 
   // A background chat engine can describe an accepted request without starting
   // a second scheduler or assuming that its own process has the song file.
-  static Future<SingingJob?> readForRequest(String requestId) async {
-    final value = await AppDatabase.instance.getSetting(
-      '$_prefix${SingingJob.idForRequest(requestId)}',
+  static Future<SingingJob?> readForRequest(
+    String requestId, {
+    AppDatabase? database,
+  }) async {
+    final db = await (database ?? AppDatabase.instance).database;
+    final id = SingingJob.idForRequest(requestId);
+    // Both lookups use the primary-key index in one SQLite snapshot; ordinary
+    // chat never opens a scheduler or scans the singing history for a receipt.
+    final rows = await db.rawQuery(
+      'SELECT value FROM settings WHERE key = ? || COALESCE('
+      '(SELECT value FROM settings WHERE key = ?), ?)',
+      [_prefix, '$_linkPrefix$id', id],
     );
-    return _decode(value, '');
+    return rows.isEmpty ? null : _decode(rows.single['value'] as String?, '');
   }
 
   static SingingJob? _decode(String? value, String path) {
@@ -108,6 +156,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       _restores = _db.videoRestoreScopes.listen(_restored);
     }
     await _serial(_recover);
+    if (identical(this, instance)) ensureSingingChatDelivery(this);
   }
 
   void _restored(String scope) {
@@ -115,6 +164,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     _epoch++;
     _scope = scope;
     _jobs.clear();
+    _links.clear();
     notifyListeners();
     unawaited(
       _serial(_recover).catchError((Object e) {
@@ -147,6 +197,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         if (_needsReconcile && !busy && !_closed) await _recover();
       });
     }
+    if (!_closed && identical(this, instance)) ensureSingingChatDelivery(this);
   }
 
   @override
@@ -198,8 +249,8 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         await txn.query(
           'settings',
           columns: ['key', 'value'],
-          where: 'key GLOB ?',
-          whereArgs: ['$_prefix*'],
+          where: 'key GLOB ? OR key GLOB ?',
+          whereArgs: ['$_prefix*', '$_linkPrefix*'],
         ),
       ),
     );
@@ -207,8 +258,16 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     _scope = scope;
     _needsReconcile = false;
     _jobs.clear();
+    _links.clear();
     final kept = <String>{};
     for (final row in rows) {
+      final key = row['key'] as String;
+      if (key.startsWith(_linkPrefix)) {
+        if (row['value'] is String) {
+          _links[key.substring(_linkPrefix.length)] = row['value'] as String;
+        }
+        continue;
+      }
       var job = _decode(row['value'] as String?, _songs.path);
       if (job == null || row['key'] != '$_prefix${job.id}') continue;
       final original = job;
@@ -218,12 +277,12 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         if (job.status == 'running' &&
             job.scope == scope &&
             _canRecoverOutput(job, fence)) {
-          duration = await _waveDuration(out);
+          duration = await waveDuration(out);
           if (duration == null) {
             // Android publishes a closed complete mix to this exact attempt
             // by rename. Flutter may die before it moves it to its final name.
             final part = _partial(job);
-            duration = await _waveDuration(part);
+            duration = await waveDuration(part);
             if (epoch != _epoch || _closed) return;
             if (duration != null) await part.rename(out.path);
           }
@@ -244,8 +303,10 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
             error: '上次生成中断，可以在这张卡片上重试。',
           );
         }
+      } else if (job.status == 'awaiting_confirmation' && job.scope != scope) {
+        job = job.update(status: 'cancelled', stage: '原存档中的确认已结束', error: '');
       } else if (job.playable &&
-          await _waveDuration(File(job.outputPath)) == null) {
+          await waveDuration(File(job.outputPath)) == null) {
         job = job.update(
           status: 'failed',
           stage: '音频不在本机',
@@ -284,15 +345,23 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     String scope, {
     required BrainWorkFence workFence,
     bool requireUserTurn = false,
+    Map<String, String> aliases = const {},
+    Future<bool> Function(DatabaseExecutor)? guard,
   }) async {
     if (scope != _scope || _closed) return false;
     final ok = await _db.setSettingsAtomically(
-      {'$_prefix${job.id}': jsonEncode(job.toMap())},
+      {
+        '$_prefix${job.id}': jsonEncode(job.toMap()),
+        for (final entry in aliases.entries)
+          '$_linkPrefix${entry.key}': entry.value,
+      },
       guardKey: AppDatabase.videoRestoreScopeKey,
       expectedGuardValue: scope,
       workFence: workFence,
-      sourceGuard: requireUserTurn
+      sourceGuard: requireUserTurn || guard != null
           ? (txn) async {
+              if (guard != null && !await guard(txn)) return false;
+              if (!requireUserTurn) return true;
               final rows = await txn.rawQuery(
                 "SELECT 1 FROM messages WHERE id = ? AND role = 'user' LIMIT 1",
                 [job.requestId],
@@ -303,6 +372,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     );
     if (ok && scope == _scope && !_closed) {
       _jobs[job.id] = job;
+      _links.addAll(aliases);
       return true;
     }
     if (!ok) await _checkScope();
@@ -358,30 +428,50 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     String title, {
     required String requestId,
     bool aCappella = false,
+  }) => enqueueRequest(
+    SingingRequest(title, aCappella: aCappella),
+    requestId: requestId,
+  );
+
+  Future<SingingJob> enqueueRequest(
+    SingingRequest request, {
+    required String requestId,
   }) async {
     await initialize();
-    title = title.trim();
-    if (title.isEmpty ||
+    final link = request.sourceLink.trim().isEmpty
+        ? ''
+        : SongSource.normalizeShare(request.sourceLink);
+    final title = request.title.trim();
+    if ((title.isEmpty && link.isEmpty) ||
         title.length > 200 ||
+        request.artist.length > 120 ||
         requestId.trim().isEmpty ||
         requestId.length > 512) {
       throw const FormatException('歌名或点歌消息无效');
     }
     final epoch = _epoch;
     return _serial(() async {
-      if (epoch != _epoch) throw StateError('存档已切换');
-      final id = SingingJob.idForRequest(requestId);
-      final existing = byId(id);
+      if (epoch != _epoch || _closed) throw StateError('存档已切换');
+      final existing = forRequest(requestId);
       if (existing != null) return existing;
       final job = SingingJob(
-        id: id,
+        id: SingingJob.idForRequest(requestId),
         requestId: requestId,
-        title: title,
-        aCappella: aCappella,
+        title: title.isEmpty ? '分享的歌曲' : title,
+        aCappella: request.aCappella,
+        requestedArtist: request.artist.trim(),
+        sourceLink: link,
+        notifyChat: true,
+        replayOnly: request.replayOnly,
+        forceNew: request.forceNew,
         scope: _scope,
         attempt: const Uuid().v4(),
         createdAt: DateTime.now().millisecondsSinceEpoch,
       );
+      if (!request.forceNew) {
+        final found = await _checkCatalog(request, job);
+        if (found != null) return found;
+      }
       return _queue(job, requireUserTurn: true);
     });
   }
@@ -389,24 +479,38 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   Future<SingingJob> _queue(
     SingingJob job, {
     bool requireUserTurn = false,
+    Map<String, String> aliases = const {},
+    Future<bool> Function(DatabaseExecutor)? guard,
   }) async {
     final fence = await _captureOwner();
     if (fence == null) throw StateError(_devicePaused);
-    job = job.update(executionIdentity: _identity(fence));
-    final next = _modelBusy
-        ? job.update(
-            status: 'failed',
-            stage: '模型处理中',
-            error: '正在管理歌声模型包，请在操作结束后重试。',
-          )
-        : !hasModel
-        ? job.update(status: 'failed', stage: '等待导入模型', error: _missingModel)
-        : job;
+    job = job.update(
+      executionIdentity: _identity(fence),
+      modelIdentity: _pack?.identity ?? '',
+      modelName: _pack?.name ?? '',
+    );
+    if (job.status == 'queued') {
+      if (_modelBusy) {
+        job = job.update(
+          status: 'failed',
+          stage: '模型处理中',
+          error: '正在管理歌声模型包，请在操作结束后重试。',
+        );
+      } else if (!hasModel) {
+        job = job.update(
+          status: 'failed',
+          stage: '等待导入模型',
+          error: _missingModel,
+        );
+      }
+    }
     if (!await _save(
-      next,
+      job,
       job.scope,
       workFence: fence,
       requireUserTurn: requireUserTurn,
+      aliases: aliases,
+      guard: guard,
     )) {
       if (!await _db.brainWorkFenceCurrent(fence)) {
         throw StateError(_devicePaused);
@@ -415,22 +519,35 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     }
     notifyListeners();
     _kick();
-    return next;
+    return job;
   }
 
   Future<void> retry(String id) async {
     await initialize();
     await _serial(() async {
       final job = byId(id);
-      if (job == null || job.active || job.playable) return;
-      final next = SingingJob(
-        id: job.id,
-        requestId: job.requestId,
-        title: job.title,
-        aCappella: job.aCappella,
-        createdAt: job.createdAt,
+      if (job == null || !job.canRetry) return;
+      final next = job.update(
+        notifyChat: true,
         scope: _scope,
         attempt: const Uuid().v4(),
+        status: 'queued',
+        stage: '等待开始',
+        error: '',
+        outputPath: '',
+        progress: 0,
+        durationMs: 0,
+        sourceTitle: '',
+        artist: '',
+        provider: '',
+        pageUrl: '',
+        isPreview: false,
+        // A declined or interrupted question must be asked again before downloading.
+        selectedTitle: '',
+        selectedArtist: '',
+        selectedLink: '',
+        allowMuxed: false,
+        localChoices: [],
       );
       await _queue(next);
     });
@@ -440,7 +557,9 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     await initialize();
     await _serial(() async {
       final job = byId(id);
-      if (job == null || !job.active) return;
+      if (job == null || !job.active && job.status != 'awaiting_confirmation') {
+        return;
+      }
       final fence = BrainWorkFence(identity: job.executionIdentity);
       if (!await _save(
         job.update(status: 'cancelled', stage: '已取消', error: ''),
@@ -475,12 +594,18 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
             where: 'key = ?',
             whereArgs: ['$_prefix$id'],
           );
+          await txn.delete(
+            'settings',
+            where: 'key GLOB ? AND value = ?',
+            whereArgs: ['$_linkPrefix*', id],
+          );
           return true;
         },
       )) {
         throw StateError('设备或存档已切换，请刷新后重试');
       }
       _jobs.remove(id);
+      _links.removeWhere((_, target) => target == id);
       notifyListeners();
       await _discard(_output(job));
     });
@@ -582,7 +707,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
 
   // Mirrors the native renderer's fixed canonical PCM16 WAV header. Check the
   // physical length, format and complete frames before publishing any artifact.
-  static Future<int?> _waveDuration(File file) async {
+  static Future<int?> waveDuration(File file) async {
     if (!await file.exists()) return null;
     final stream = await file.open();
     try {
@@ -703,8 +828,15 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       });
       await work.create(recursive: true);
       if (!await _canRun(job, fence)) return;
-      final track = await _source.download(
-        title: job.title,
+      final track = await _source.downloadSelection(
+        title: job.selectedTitle.isEmpty ? job.title : job.selectedTitle,
+        artist: job.selectedTitle.isEmpty
+            ? job.requestedArtist
+            : job.selectedArtist,
+        sourceLink: job.selectedLink.isEmpty
+            ? job.sourceLink
+            : job.selectedLink,
+        allowMuxed: job.allowMuxed,
         directory: work,
         isCancelled: () => !_owned(job),
       );
@@ -724,6 +856,11 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       if (!await _canRun(job, fence)) return;
+      final installed = await _models.describe();
+      if (!await _canRun(job, fence)) return;
+      if (installed == null || installed.identity != job.modelIdentity) {
+        throw const FormatException('本机歌声音色已更换，请用当前音色重试。');
+      }
       rendering = true;
       final rendered = await _channel
           .invokeMapMethod<String, dynamic>('render', {
@@ -735,7 +872,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
           });
       poll.cancel();
       if (!await _canRun(job, fence)) return;
-      final duration = await _waveDuration(part);
+      final duration = await waveDuration(part);
       if (rendered?['path'] != part.path || duration == null) {
         throw const FormatException('生成未返回可播放的 WAV 文件');
       }
@@ -757,7 +894,17 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         await _change(
           job,
           fence,
-          (j) => j.update(status: 'failed', stage: '生成失败', error: _error(e)),
+          (j) => e is SongSourceConfirmation
+              ? j.update(
+                  status: 'awaiting_confirmation',
+                  stage: '等你确认',
+                  error: e.message,
+                  selectedTitle: e.title,
+                  selectedArtist: e.artist,
+                  selectedLink: e.sourceLink,
+                  allowMuxed: e.allowMuxed,
+                )
+              : j.update(status: 'failed', stage: '生成失败', error: _error(e)),
         );
       } catch (_) {
         // A full or unavailable database may reject the failure checkpoint too.

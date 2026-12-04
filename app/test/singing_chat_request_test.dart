@@ -20,7 +20,9 @@ void main() {
     expect(SingingRequest.parse('唱首月亮代表我的心，清唱版就好。')?.aCappella, true);
     expect(SingingRequest.parse('清唱《不要说话》，这次要带伴奏')?.aCappella, false);
     expect(SingingRequest.parse('给我唱《不要说话》')?.title, '不要说话');
-    expect(SingingRequest.parse('能帮我唱王菲的《红豆》吗？')?.title, '王菲的红豆');
+    final qualified = SingingRequest.parse('能帮我唱王菲的《红豆》吗？');
+    expect(qualified?.title, '红豆');
+    expect(qualified?.artist, '王菲');
     expect(SingingRequest.parse('唱《月亮代表我的心》（清唱版）')?.aCappella, true);
     final unspaced = SingingRequest.parse('唱首《红豆》不要伴奏');
     expect(unspaced?.title, '红豆');
@@ -31,6 +33,19 @@ void main() {
     expect(SingingRequest.parse('唱一首歌会长大')?.title, '歌会长大');
     expect(SingingRequest.parse('唱首《怎么唱》')?.title, '怎么唱');
   });
+  test(
+    'explicitly distinguishes replay, new recording and ordinary feedback',
+    () {
+      expect(SingingRequest.parse('把上次唱的《西风颂》再发我')?.replayOnly, true);
+      expect(SingingRequest.parse('把你上次唱的红豆再发我')?.title, '红豆');
+      final replay = SingingRequest.parse('播放王菲的《红豆》清唱版');
+      expect(replay?.artist, '王菲');
+      expect(replay?.aCappella, true);
+      expect(replay?.styleSpecified, true);
+      expect(SingingRequest.parse('重新唱一首《西风颂》')?.forceNew, true);
+      expect(SingingRequest.parse('上次唱的《西风颂》特别好听'), isNull);
+    },
+  );
   test('ordinary discussion, negatives and unnamed requests stay in chat', () {
     for (final text in [
       '别唱月亮代表我的心',
@@ -38,6 +53,12 @@ void main() {
       '我在听月亮代表我的心',
       '你唱过《月亮代表我的心》吗',
       '能唱歌吗？',
+      '唱好了吗',
+      '唱好了没',
+      '唱了吗',
+      '唱完没',
+      '唱完了吗',
+      '唱歌单',
       '你唱的是什么歌',
       '你会唱《月亮代表我的心》吗',
       '你唱歌需要多长时间？',

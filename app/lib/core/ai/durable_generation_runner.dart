@@ -1,5 +1,4 @@
-import '../../features/singing/singing_request.dart';
-import '../../features/singing/singing_service.dart';
+import '../../features/singing/singing_chat_records.dart';
 import '../../features/video/video_records.dart';
 import '../../features/video/video_visual_review.dart';
 import '../illustration/illustration_cue.dart';
@@ -807,54 +806,48 @@ class DurableGenerationRunner {
           runToken: job.runToken, snapshot: generationFormContext)) {
         return const GenerationRunResult(status: 'suspended');
       }
+      var singingTurn = const SingingChatTurn('');
+      try {
+        singingTurn = await SingingChatRecords(db).context(user, previous.lastOrNull);
+      } catch (_) { /* An unavailable local recording must not block the conversation. */ }
       var sharedVideoContext = '';
       String? videoResponseKey;
       String? selectedVideoId;
       VideoReviewResult? videoReview;
       var ambiguousVideoQuery = false;
       var receivedVideoFact = '';
-      try {
-        final lastUser = previous.reversed.where((m) => m.role == 'user').firstOrNull;
-        final records = VideoRecords(db);
-        Map<String,dynamic>? reviewHeader;
-        int? reviewAt;
-        String? reviewScope;
-        sharedVideoContext = await records.chatContext(user.content, user.createdAt,
-          previousMessageId: previous.lastOrNull?.id ?? '',
-          previousAt: previous.lastOrNull?.createdAt,
-          onSelected: (id) => selectedVideoId = id,
-          onReviewTarget: (header, ms, scope) {
-            reviewHeader = header; reviewAt = ms; reviewScope = scope;
-          },
-          onAmbiguous: () => ambiguousVideoQuery = true,
-          onReadCompleted: (key) => videoResponseKey = key,
-          previousUser: lastUser != null && user.createdAt.difference(lastUser.createdAt) < const Duration(hours: 2) ? lastUser.content : '');
-        final knownReadIds = agentToolResults.where((r) => r.toolId == 'video.read' && r.succeeded)
-            .map((r) => r.submittedArguments['handle']).whereType<String>().toSet();
-        if (reviewHeader != null && reviewAt != null && reviewScope != null &&
-            !knownReadIds.any((id) => id != selectedVideoId)) {
-          videoReview = await VideoVisualReview(db).read(header:reviewHeader!, scope:reviewScope!,
-            timeMs:reviewAt!, question:user.content, current:() async =>
-              !effectiveCancellation.isCancelled &&
-              await db.isGenerationRunCurrent(job.id, runToken:job.runToken) && await db.brainWorkAllowed());
-        }
-        if (sharedVideoContext.isEmpty) {
-          receivedVideoFact = await records.recentFact(user.createdAt, previous.lastOrNull?.createdAt);
-        }
-      } catch (_) { /* A missing video record should never interrupt ordinary chat. */ }
-      var singingReceipt = '';
-      if (SingingRequest.parse(user.content) != null) {
+      // The same Bilibili URL can also occur in a previously shared video.
+      // A song request uses only its audio source and never requests a frame.
+      if (!singingTurn.directRequest) {
         try {
-          final song = await SingingService.readForRequest(job.userMessageId);
-          singingReceipt = song == null ? '本轮没有已登记的点歌任务。' :
-              '本轮点歌卡回执：${jsonEncode({
-                '歌名': song.title, '唱法': song.aCappella ? '清唱' : '带伴奏',
-                '状态': song.status, '阶段': song.stage, if (song.error.isNotEmpty) '原因': song.error,
-                if (song.isPreview) '范围': '试听片段',
-              })}。按真实阶段自然回应；只有 completed 有已生成的录音。';
-        } catch (_) {
-          singingReceipt = '本轮点歌回执暂时无法读取。';
-        }
+          final lastUser = previous.reversed.where((m) => m.role == 'user').firstOrNull;
+          final records = VideoRecords(db);
+          Map<String,dynamic>? reviewHeader;
+          int? reviewAt;
+          String? reviewScope;
+          sharedVideoContext = await records.chatContext(user.content, user.createdAt,
+            previousMessageId: previous.lastOrNull?.id ?? '',
+            previousAt: previous.lastOrNull?.createdAt,
+            onSelected: (id) => selectedVideoId = id,
+            onReviewTarget: (header, ms, scope) {
+              reviewHeader = header; reviewAt = ms; reviewScope = scope;
+            },
+            onAmbiguous: () => ambiguousVideoQuery = true,
+            onReadCompleted: (key) => videoResponseKey = key,
+            previousUser: lastUser != null && user.createdAt.difference(lastUser.createdAt) < const Duration(hours: 2) ? lastUser.content : '');
+          final knownReadIds = agentToolResults.where((r) => r.toolId == 'video.read' && r.succeeded)
+              .map((r) => r.submittedArguments['handle']).whereType<String>().toSet();
+          if (reviewHeader != null && reviewAt != null && reviewScope != null &&
+              !knownReadIds.any((id) => id != selectedVideoId)) {
+            videoReview = await VideoVisualReview(db).read(header:reviewHeader!, scope:reviewScope!,
+              timeMs:reviewAt!, question:user.content, current:() async =>
+                !effectiveCancellation.isCancelled &&
+                await db.isGenerationRunCurrent(job.id, runToken:job.runToken) && await db.brainWorkAllowed());
+          }
+          if (sharedVideoContext.isEmpty) {
+            receivedVideoFact = await records.recentFact(user.createdAt, previous.lastOrNull?.createdAt);
+          }
+        } catch (_) { /* A missing video record should never interrupt ordinary chat. */ }
       }
       final creativeContext = await CreativePlay.chatContext(db, userMessageId: job.userMessageId);
       creativePlayEvidence = promptBuild.creativePlayEvidence;
@@ -890,7 +883,7 @@ class DurableGenerationRunner {
         if (taskIntent.gameAction == 'report' && taskIntent.gameExecutionResolved) {'role': 'system', 'content':
           '【用户本轮询问的已发生游戏结果】${deliveryCandidates.isEmpty ? '当前没有待交付的终局或定时任务报告；不得猜测结果。' : jsonEncode(deliveryCandidates.map((c) => c.toJson()).toList())}'
           '只可据这些真实记录回答；旧结果不冒充刚刚发生，是否有开始新游戏是另一项权限。'},
-        if (singingReceipt.isNotEmpty) {'role':'system', 'content':singingReceipt},
+        if (singingTurn.prompt.isNotEmpty) {'role':'system', 'content':singingTurn.prompt},
         if (creativeContext.isNotEmpty) {'role': 'system', 'content': creativeContext},
         if (receivedVideoFact.isNotEmpty) {'role':'system','content':receivedVideoFact},
         if (sharedVideoContext.isNotEmpty) {'role':'system','content': sharedVideoContext},
@@ -2523,17 +2516,22 @@ $finalGenerationReminder
           onCommittedSource: (source) => committedMoeSource = source,
           secondChannelReply: finalTextFromGemini,
           onCommitAccepted: takeover.seal,
-          commitVideoTurn: ambiguousVideo
-              ? (txn) => VideoRecords.ambiguousTurn(txn,assistant.id,assistant.createdAt.millisecondsSinceEpoch)
-              : selectedVideoId == null ? null : (txn) async {
-                  final at = assistant.createdAt.millisecondsSinceEpoch;
-                  await VideoRecords.linkTurn(txn, selectedVideoId!, assistant.id, at);
-                  final review = videoReview;
-                  if (review != null && review.id == selectedVideoId && review.recognized != null) {
-                    await VideoDialogueNotes.linkReview(txn, review.id, assistant.id, at, review.scope,
-                      timeMs:review.timeMs, observation:review.observation, recognized:review.recognized!);
-                  }
-                },
+          commitVideoTurn: !ambiguousVideo && selectedVideoId == null && singingTurn.job == null ? null : (txn) async {
+            if (singingTurn.job != null) {
+              await SingingChatRecords.commitTurn(txn, assistant.id, singingTurn, assistant.content);
+            }
+            final at = assistant.createdAt.millisecondsSinceEpoch;
+            if (ambiguousVideo) {
+              await VideoRecords.ambiguousTurn(txn, assistant.id, at);
+            } else if (selectedVideoId != null) {
+              await VideoRecords.linkTurn(txn, selectedVideoId!, assistant.id, at);
+              final review = videoReview;
+              if (review != null && review.id == selectedVideoId && review.recognized != null) {
+                await VideoDialogueNotes.linkReview(txn, review.id, assistant.id, at, review.scope,
+                    timeMs:review.timeMs, observation:review.observation, recognized:review.recognized!);
+              }
+            }
+          },
           answeredVideoKey: VideoRecords.discussed(generated.content, sharedVideoContext, visibleReply:assistant.content) ? videoResponseKey : null,
           recallSnapshot: promptBuild.recallTrace?.snapshot(submittedMessages,
               finalTextFromThird ? 'third' : finalTextFromGemini ? 'second' : 'first',

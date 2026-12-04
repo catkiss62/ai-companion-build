@@ -1,0 +1,215 @@
+import 'package:flutter/material.dart';
+
+import 'singing_request.dart';
+import 'song_source.dart';
+
+typedef SubmitSongRequest =
+    Future<bool> Function(
+      String text,
+      SingingRequest request,
+      VoidCallback onAccepted,
+    );
+
+Future<void> showSingingRequestPanel(
+  BuildContext context, {
+  required SubmitSongRequest onSubmit,
+}) async {
+  FocusManager.instance.primaryFocus?.unfocus(
+    disposition: UnfocusDisposition.scope,
+  );
+  await showModalBottomSheet<void>(
+    context: context,
+    useSafeArea: true,
+    isScrollControlled: true,
+    builder: (_) => _SongRequestPanel(onSubmit: onSubmit),
+  );
+}
+
+class _SongRequestPanel extends StatefulWidget {
+  const _SongRequestPanel({required this.onSubmit});
+  final SubmitSongRequest onSubmit;
+
+  @override
+  State<_SongRequestPanel> createState() => _SongRequestPanelState();
+}
+
+class _SongRequestPanelState extends State<_SongRequestPanel> {
+  final _title = TextEditingController();
+  final _artist = TextEditingController();
+  final _share = TextEditingController();
+  bool _linkTab = false, _aCappella = false, _sending = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _title.dispose();
+    _artist.dispose();
+    _share.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    if (_sending) return;
+    final title = _linkTab ? '' : _title.text.trim();
+    final artist = _linkTab ? '' : _artist.text.trim();
+    String link = '';
+    if (_linkTab) {
+      try {
+        link = SongSource.normalizeShare(_share.text.trim());
+      } on FormatException catch (error) {
+        setState(() => _error = error.message);
+        return;
+      }
+    } else if (title.isEmpty) {
+      setState(() => _error = '请输入歌名。');
+      return;
+    }
+    final singer = artist.isEmpty ? '' : '$artist的';
+    final target = _linkTab ? '这条链接里的歌：$link' : '$singer《$title》';
+    final text = '${_aCappella ? '清唱' : '唱'}$target';
+    final request = SingingRequest(
+      title,
+      artist: artist,
+      sourceLink: link,
+      aCappella: _aCappella,
+      styleSpecified: true,
+    );
+    setState(() {
+      _sending = true;
+      _error = null;
+    });
+    void closeAfterCommit() {
+      // The turn is durable before model generation finishes. A later callback
+      // must not close whichever route the user opened since.
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.pop(context);
+      }
+    }
+
+    try {
+      final accepted = await widget.onSubmit(text, request, closeAfterCommit);
+      if (accepted) {
+        closeAfterCommit();
+      } else if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        setState(() {
+          _sending = false;
+          _error = '点歌未送达，请稍后重试。';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _sending = false;
+          _error = '点歌未送达，请稍后重试。';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+    child: SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
+        child: DefaultTabController(
+          length: 2,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '点歌',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '返回聊天',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+              TabBar(
+                tabs: const [
+                  Tab(text: '按歌名'),
+                  Tab(text: '分享链接'),
+                ],
+                onTap: (index) {
+                  FocusScope.of(context).unfocus();
+                  setState(() {
+                    _linkTab = index == 1;
+                    _error = null;
+                  });
+                },
+              ),
+              const SizedBox(height: 16),
+              if (_linkTab)
+                TextField(
+                  controller: _share,
+                  minLines: 2,
+                  maxLines: 4,
+                  maxLength: 2048,
+                  decoration: const InputDecoration(
+                    labelText: '歌曲链接或 BV 号',
+                    hintText: '可直接粘贴网易云或 B 站的分享文字',
+                    counterText: '',
+                  ),
+                )
+              else ...[
+                TextField(
+                  controller: _title,
+                  maxLength: 72,
+                  textInputAction: TextInputAction.next,
+                  decoration: const InputDecoration(
+                    labelText: '歌名',
+                    counterText: '',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _artist,
+                  maxLength: 32,
+                  decoration: const InputDecoration(
+                    labelText: '歌手（选填）',
+                    counterText: '',
+                  ),
+                ),
+              ],
+              const SizedBox(height: 16),
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: false, label: Text('带伴奏')),
+                  ButtonSegment(value: true, label: Text('清唱')),
+                ],
+                selected: {_aCappella},
+                onSelectionChanged: (v) =>
+                    setState(() => _aCappella = v.single),
+              ),
+              if (_error case final message?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    message,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 14),
+              FilledButton.icon(
+                icon: const Icon(Icons.mic_none_rounded),
+                label: Text(_sending ? '正在发送…' : '发送点歌'),
+                onPressed: _sending ? null : _send,
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}

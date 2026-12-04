@@ -7,6 +7,10 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 import '../video/bili_source.dart';
+import 'song_title_match.dart';
+
+part 'song_lookup.dart';
+part 'song_source_link.dart';
 
 class SongRecording {
   const SongRecording({
@@ -27,6 +31,23 @@ class SongSourceException implements Exception {
   final String message;
   @override
   String toString() => message;
+}
+
+class SongSourceConfirmation extends SongSourceException {
+  const SongSourceConfirmation(
+    super.message, {
+    required this.title,
+    required this.artist,
+    required this.sourceLink,
+    this.allowMuxed = false,
+  });
+  final String title, artist, sourceLink;
+  final bool allowMuxed;
+}
+
+class _SongHttpFailure implements Exception {
+  const _SongHttpFailure(this.code);
+  final int code;
 }
 
 class _Track {
@@ -51,7 +72,6 @@ class SongSource {
   final http.Client Function() _clientFactory;
   static const _timeout = Duration(seconds: 15);
   static const _maxSize = 128 * 1024 * 1024;
-  static final _extra = RegExp(r'[（(【\[].*?[）)】\]]');
   static final _nonVocal = RegExp(
     r'伴奏|伴唱|卡拉[OoＯｏ]?[KkＫｋ]|纯音乐|純音樂|纯钢琴|钢琴曲|鋼琴曲|纯器乐|无人声|無人聲|消音|'
     r'オルゴール|カラオケ|オーケストラストーリーズ|instrumental|karaoke|off[\s-]*vocal|backing track|music box|orchestral suite',
@@ -64,13 +84,50 @@ class SongSource {
   );
   static final _live = RegExp(r'\blive\b|现场|現場', caseSensitive: false);
 
+  static String normalizeShare(String pasted) => _normalizeShare(pasted);
+
   Future<SongRecording> download({
     required String title,
     required Directory directory,
     required bool Function() isCancelled,
+  }) => _load(_SongLookup(title.trim(), ''), directory, isCancelled);
+
+  Future<SongRecording> downloadSelection({
+    required String title,
+    String artist = '',
+    String sourceLink = '',
+    bool allowMuxed = false,
+    required Directory directory,
+    required bool Function() isCancelled,
+  }) {
+    if (artist.trim().isEmpty && sourceLink.trim().isEmpty) {
+      return download(
+        title: title,
+        directory: directory,
+        isCancelled: isCancelled,
+      );
+    }
+    return _load(
+      _SongLookup(title.trim(), artist.trim()),
+      directory,
+      isCancelled,
+      sourceLink: sourceLink.trim(),
+      allowMuxed: allowMuxed,
+    );
+  }
+
+  static const _help = '请输入歌曲的准确信息，或粘贴分享链接。';
+
+  Future<SongRecording> _load(
+    _SongLookup lookup,
+    Directory directory,
+    bool Function() isCancelled, {
+    String sourceLink = '',
+    bool allowMuxed = false,
   }) async {
-    final query = title.trim();
-    if (query.isEmpty) throw const SongSourceException('请告诉我想听的歌名');
+    if (lookup.title.isEmpty && sourceLink.isEmpty) {
+      throw const SongSourceException('请告诉我想听的歌名');
+    }
     final client = _clientFactory();
     final timer = Timer.periodic(const Duration(milliseconds: 350), (_) {
       if (isCancelled()) client.close();
@@ -80,30 +137,55 @@ class SongSource {
     }
 
     try {
+      check();
       await directory.create(recursive: true);
       final partial = File('${directory.path}/song-source.part');
       final file = File('${directory.path}/song-source.audio');
       try {
-        Stream<_Track> catalog(Future<List<_Track>> tracks) =>
-            tracks.asStream().expand((list) => list);
-        final loaders = <String, Stream<_Track> Function()>{
-          'QQ 音乐': () => catalog(_qq(client, query)),
-          '网易云音乐': () => catalog(_netease(client, query)),
-          '哔哩哔哩': () => _bili(client, query, check),
-          'Internet Archive': () => catalog(_archive(client, query)),
-        };
-        var successfulSearch = false;
+        final Map<String, Stream<_Track> Function()> loaders;
+        if (sourceLink.isEmpty) {
+          loaders = {
+            'QQ 音乐': () =>
+                Stream.fromFuture(_qq(client, lookup)).expand((list) => list),
+            '网易云音乐': () => Stream.fromFuture(
+              _netease(client, lookup),
+            ).expand((list) => list),
+            '哔哩哔哩': () => _bili(client, lookup, check),
+            'Internet Archive': () => Stream.fromFuture(
+              _archive(client, lookup),
+            ).expand((list) => list),
+          };
+        } else {
+          final direct = await _specified(
+            client,
+            sourceLink,
+            lookup,
+            check,
+            allowMuxed,
+          );
+          loaders = {direct.provider: () => direct.tracks};
+        }
+        final stages = <String>[];
+        var mediaFailed = false, searched = false;
         for (final provider in loaders.entries) {
           check();
+          var attempted = false;
+          var lastHttp = '';
+          lookup.providerMatch = false;
           try {
             await for (final track in provider.value().take(4)) {
               check();
+              attempted = true;
               try {
                 await _downloadAudio(client, track, partial, check);
               } on FileSystemException {
                 rethrow;
-              } on Exception {
+              } on Exception catch (error) {
                 check();
+                lastHttp = error is _SongHttpFailure
+                    ? ' HTTP ${error.code}'
+                    : '';
+                mediaFailed = true;
                 continue;
               }
               check();
@@ -116,18 +198,36 @@ class SongSource {
                 pageUrl: track.page.toString(),
               );
             }
-            successfulSearch = true;
+            searched = true;
+            if (attempted) stages.add('${provider.key}下载失败$lastHttp');
+          } on SongSourceConfirmation {
+            rethrow;
           } on FileSystemException {
             rethrow;
-          } on Exception {
+          } on Object catch (error) {
             check();
+            if (error is! Exception && error is! StateError) rethrow;
+            if (sourceLink.isNotEmpty && error is SongSourceException) rethrow;
+            final stage = lookup.providerMatch ? '取址失败' : '查询失败';
+            final http = error is _SongHttpFailure ? ' HTTP ${error.code}' : '';
+            stages.add('${provider.key}$stage$http');
+            if (!lookup.providerMatch &&
+                (provider.key == 'QQ 音乐' || provider.key == '网易云音乐')) {
+              lookup.incompleteCatalog = true;
+            }
           }
         }
-        throw SongSourceException(
-          successfulSearch
-              ? '没有找到《$query》可用的完整人声录音。可以补充歌手后重试。'
-              : '暂时连不上音乐来源，请检查网络后重试。',
+        check();
+        if (sourceLink.isEmpty && !mediaFailed && lookup.suggestion != null) {
+          throw lookup.suggestion!;
+        }
+        final reason = lookup.failure(
+          mediaFailed: mediaFailed,
+          searched: searched,
+          specified: sourceLink.isNotEmpty,
         );
+        final detail = stages.isEmpty ? '' : '（${stages.join('、')}）';
+        throw SongSourceException('$reason$detail。$_help');
       } finally {
         if (await partial.exists()) await partial.delete();
       }
@@ -137,10 +237,7 @@ class SongSource {
     }
   }
 
-  static String _norm(String text) => text.toLowerCase().replaceAll(
-    RegExp(r'''[\s《》「」『』〈〉"'“”‘’·・，,。.！!？?~～：:&＋+、_\-]'''),
-    '',
-  );
+  static String _norm(String text) => SongTitleMatch.normalize(text);
 
   static Map _map(dynamic data) => data is Map ? data : const {};
 
@@ -157,20 +254,27 @@ class SongSource {
     if (_wrongVersion.hasMatch(title) && !_wrongVersion.hasMatch(query)) {
       return false;
     }
+    return _matchesForm(query, _norm(title), artists) ||
+        _matchesForm(
+          query,
+          SongTitleMatch.base(title, allowLive: true),
+          artists,
+        );
+  }
+
+  static bool _matchesForm(String query, String form, List<String> artists) {
+    if (form.isEmpty) return false;
     final wanted = _norm(query);
-    final forms = {_norm(title), _norm(title.replaceAll(_extra, ''))};
-    forms.remove('');
-    return forms.any(
-      (t) =>
-          t == wanted ||
-          artists.any(
-            (a) =>
-                a.trim().isNotEmpty &&
-                (_norm('$a的$t') == wanted ||
-                    (query.contains(' - ') &&
-                        (_norm('$a$t') == wanted || _norm('$t$a') == wanted))),
-          ),
-    );
+    if (form == wanted) return true;
+    return artists
+        .where((name) => name.trim().isNotEmpty)
+        .any(
+          (name) =>
+              _norm('$name的$form') == wanted ||
+              query.contains(' - ') &&
+                  (_norm('$name$form') == wanted ||
+                      _norm('$form$name') == wanted),
+        );
   }
 
   static Future<Map> _json(
@@ -183,7 +287,7 @@ class SongSource {
         .timeout(_timeout);
     if (response.statusCode != 200) {
       await response.stream.listen((_) {}).cancel();
-      throw const FormatException('来源没有返回资料');
+      throw _SongHttpFailure(response.statusCode);
     }
     final bytes = BytesBuilder(copy: false);
     await for (final block in response.stream.timeout(_timeout)) {
@@ -197,34 +301,69 @@ class SongSource {
     return data;
   }
 
-  static List<Map> _rank(List<Map> matches, String nameKey) {
+  static List<Map> _rank(
+    List<Map> matches,
+    String nameKey,
+    _SongLookup lookup,
+  ) {
     // Stable partition, retaining the catalogue's relevance order within each group.
     return [
       for (final live in [false, true])
-        ...matches.where((s) => _live.hasMatch('${s[nameKey]}') == live),
+        for (final full in [true, false])
+          ...matches.where((s) {
+            final name = '${s[nameKey]}';
+            return _live.hasMatch(name) == live &&
+                _matchesForm(
+                      lookup.title,
+                      _norm(name),
+                      _artists(s['singer'] ?? s['artists'] ?? s['ar']),
+                    ) ==
+                    full;
+          }),
     ];
   }
 
-  static Future<List<_Track>> _qq(http.Client client, String query) async {
+  static Future<List<_Track>> _qq(
+    http.Client client,
+    _SongLookup lookup,
+  ) async {
     const headers = {'Referer': 'https://y.qq.com/'};
     final result = await _json(
       client,
       Uri.https('c.y.qq.com', '/soso/fcgi-bin/client_search_cp', {
-        'w': query,
+        'w': lookup.terms,
         'format': 'json',
         'p': '1',
         'n': '18',
       }),
       headers,
     );
-    final songs = _rows(_map(_map(result['data'])['song'])['list']).where((s) {
-      final pay = s['pay'];
-      return s['songmid'] is String &&
-          (pay is! Map || pay['payplay'] != 1) &&
-          _matches(query, '${s['songname'] ?? ''}', _artists(s['singer']));
+    final rows = _map(_map(result['data'])['song'])['list'];
+    if (rows is! List) throw const FormatException('QQ 音乐搜索暂不可用');
+    final songs = _rows(rows).where((song) {
+      final id = song['songmid'], pay = song['pay'];
+      if (id is! String || !RegExp(r'^[a-zA-Z0-9]+$').hasMatch(id)) {
+        return false;
+      }
+      return lookup.catalogSong(
+        '${song['songname'] ?? ''}',
+        _artists(song['singer']),
+        Uri.https('y.qq.com', '/n/ryqq/songDetail/$id'),
+        pay is! Map || pay['payplay'] != 1,
+      );
     }).toList();
-    final ranked = _rank(songs, 'songname').take(8).toList();
+    return _qqPlayback(
+      client,
+      _rank(songs, 'songname', lookup).take(8).toList(),
+    );
+  }
+
+  static Future<List<_Track>> _qqPlayback(
+    http.Client client,
+    List<Map> ranked,
+  ) async {
     if (ranked.isEmpty) return [];
+    const headers = {'Referer': 'https://y.qq.com/'};
     final ids = ranked.map((s) => s['songmid']).toList();
     final data = await _json(
       client,
@@ -281,31 +420,47 @@ class SongSource {
     return tracks;
   }
 
-  static Future<List<_Track>> _netease(http.Client client, String query) async {
+  static Future<List<_Track>> _netease(
+    http.Client client,
+    _SongLookup lookup,
+  ) async {
     const headers = {'Referer': 'https://music.163.com/'};
     final result = await _json(
       client,
       Uri.https('music.163.com', '/api/search/get', {
-        's': query,
+        's': lookup.terms,
         'type': '1',
         'limit': '18',
       }),
       headers,
     );
     final body = result['result'];
-    if (body is! Map) return [];
-    final songs = _rank(
-      _rows(body['songs'])
-          .where(
-            (s) =>
-                s['id'] is int &&
-                s['fee'] != 1 &&
-                s['fee'] != 4 &&
-                _matches(query, '${s['name'] ?? ''}', _artists(s['artists'])),
-          )
-          .toList(),
-      'name',
-    ).take(8).toList();
+    if (body is! Map || body['songs'] != null && body['songs'] is! List) {
+      throw const FormatException('网易云搜索暂不可用');
+    }
+    final songs = _rows(body['songs']).where((song) {
+      final id = song['id'];
+      if (id is! int || id <= 0) return false;
+      return lookup.catalogSong(
+        '${song['name'] ?? ''}',
+        _artists(song['artists'] ?? song['ar']),
+        _neteasePage(id),
+        song['fee'] != 1 && song['fee'] != 4,
+      );
+    }).toList();
+    return _neteasePlayback(
+      client,
+      _rank(songs, 'name', lookup).take(8).toList(),
+      lookup,
+    );
+  }
+
+  static Future<List<_Track>> _neteasePlayback(
+    http.Client client,
+    List<Map> songs,
+    _SongLookup lookup,
+  ) async {
+    const headers = {'Referer': 'https://music.163.com/'};
     if (songs.isEmpty) return [];
     final playback = await _json(
       client,
@@ -319,9 +474,12 @@ class SongSource {
     final tracks = <_Track>[];
     for (final song in songs) {
       final record = byId[song['id']];
+      if (record?['freeTrialInfo'] != null) {
+        lookup.restricted = true;
+        continue;
+      }
       final url = Uri.tryParse('${record?['url'] ?? ''}');
       if (record?['code'] != 200 ||
-          record?['freeTrialInfo'] != null ||
           url == null ||
           !url.host.endsWith('.126.net') ||
           url.userInfo.isNotEmpty) {
@@ -330,7 +488,7 @@ class SongSource {
       tracks.add(
         _Track(
           song['name'],
-          _artists(song['artists']).join(' / '),
+          _artists(song['artists'] ?? song['ar']).join(' / '),
           url.replace(scheme: 'https'),
           Uri.https('music.163.com', '/song', {'id': '${song['id']}'}),
           int.tryParse('${record?['size']}'),
@@ -340,13 +498,17 @@ class SongSource {
     return tracks;
   }
 
-  static Future<List<_Track>> _archive(http.Client client, String query) async {
+  static Future<List<_Track>> _archive(
+    http.Client client,
+    _SongLookup lookup,
+  ) async {
+    final query = lookup.title;
     final terms = {query};
     final qualified = RegExp(r'^.{1,20}?的(.{2,60})$').firstMatch(query);
     if (qualified != null) terms.add(qualified.group(1)!);
     if (query.contains(' - ')) terms.addAll(query.split(' - '));
     for (final term in terms) {
-      final tracks = await _archiveTitle(client, query, term);
+      final tracks = await _archiveTitle(client, lookup, term);
       if (tracks.isNotEmpty) return tracks;
     }
     return [];
@@ -354,7 +516,7 @@ class SongSource {
 
   static Future<List<_Track>> _archiveTitle(
     http.Client client,
-    String query,
+    _SongLookup lookup,
     String term,
   ) async {
     final quoted = term.replaceAll(RegExp(r'["\\]'), ' ');
@@ -367,7 +529,9 @@ class SongSource {
         'rows': '6',
       }),
     );
-    final items = _rows(_map(search['response'])['docs']);
+    final docs = _map(search['response'])['docs'];
+    if (docs is! List) throw const FormatException('录音档案搜索暂不可用');
+    final items = _rows(docs);
     final results = await Future.wait(
       items.map((item) async {
         final id = '${item['identifier'] ?? ''}';
@@ -407,11 +571,12 @@ class SongSource {
               .replaceFirst(RegExp(r'\.mp3$', caseSensitive: false), '')
               .replaceFirst(RegExp(r'^\d{1,3}\s*[-._ ]+'), '');
           final title = '${file['title'] ?? filename}';
-          if (!_matches(query, title, [artist]) ||
+          if (!lookup.matches(title, [artist]) ||
               _nonVocal.hasMatch('${file['album'] ?? ''} $filename') ||
               _wrongVersion.hasMatch(filename)) {
             continue;
           }
+          lookup.noteExact();
           final url = Uri(
             scheme: 'https',
             host: 'archive.org',
@@ -433,18 +598,23 @@ class SongSource {
 
   static Stream<_Track> _bili(
     http.Client client,
-    String query,
+    _SongLookup lookup,
     void Function() check,
   ) async* {
+    final query = lookup.artist.isEmpty
+        ? lookup.title
+        : '${lookup.artist}的${lookup.title}';
     final data = await _json(
       client,
       Uri.https('api.bilibili.com', '/x/web-interface/search/type', {
         'search_type': 'video',
-        'keyword': query,
+        'keyword': lookup.terms,
       }),
       BiliSource.headers,
     );
-    if (data['code'] != 0 || data['data'] is! Map) return;
+    if (data['code'] != 0 || data['data'] is! Map) {
+      throw const FormatException('B 站搜索暂不可用');
+    }
     final api = BiliSource(client);
     final badVideo = RegExp(
       r'解说|解說|反应|反應|教学|教學|混剪|翻跳|串烧|合集|舞蹈|跳舞|reaction|cover dance',
@@ -474,6 +644,7 @@ class SongSource {
               tokens.any((token) => _matches(query, token.trim(), [])))) {
         continue;
       }
+      lookup.noteExact();
       if (probed.contains(id)) continue;
       if (probed.length == 3) break;
       probed.add(id);
@@ -483,33 +654,15 @@ class SongSource {
         if (listing.parts.length != 1) continue;
         check();
         final part = listing.parts.single;
-        BiliTracks? media;
-        try {
-          media = await api.tracks(id, part).timeout(_timeout);
-        } on BiliFormatUnavailable {
-          // Some videos only expose a combined file via the HTML5 format.
-        }
-        if (media == null || !media.muxed && media.audio.isEmpty) {
-          check();
-          media = await api.tracks(id, part, html5: true).timeout(_timeout);
-        }
-        final size = media.muxed && !media.estimated ? media.videoBytes : null;
-        if (size != null && size > _maxSize) continue;
-        final urls = (media.muxed ? media.video : media.audio)
-            .map(Uri.tryParse)
-            .whereType<Uri>()
-            .where((url) => url.scheme == 'https');
-        final page = Uri.https('www.bilibili.com', '/video/$id');
-        for (final url in urls.toSet().take(3)) {
-          check();
-          yield _Track(
-            name,
-            '',
-            url,
-            page,
-            (size ?? 0) > 0 ? size : null,
-            media.muxed,
-          );
+        await for (final track in _biliTracks(
+          api,
+          listing,
+          part,
+          name,
+          check,
+          allowMuxed: true,
+        )) {
+          yield track;
         }
       } on StateError {
         check();
@@ -517,6 +670,161 @@ class SongSource {
         check();
       }
     }
+  }
+
+  static Stream<_Track> _biliTracks(
+    BiliSource api,
+    VideoListing listing,
+    VideoPart part,
+    String name,
+    void Function() check, {
+    required bool allowMuxed,
+  }) async* {
+    BiliTracks? media;
+    try {
+      media = await api
+          .tracks(listing.bvid, part, audioOnly: true)
+          .timeout(_timeout);
+    } on BiliFormatUnavailable {
+      // Some recordings only expose a combined HTML5 stream.
+    }
+    if (media == null || !media.muxed && media.audio.isEmpty) {
+      check();
+      media = await api
+          .tracks(listing.bvid, part, html5: true)
+          .timeout(_timeout);
+    }
+    final size = media.muxed && !media.estimated ? media.videoBytes : null;
+    if (size != null && size > _maxSize) {
+      throw const SongSourceException('该投稿的音视频文件超过 128 MiB，请换一个链接。');
+    }
+    final urls = (media.muxed ? media.video : media.audio)
+        .map(Uri.tryParse)
+        .whereType<Uri>()
+        .where((url) => url.scheme == 'https')
+        .toSet();
+    final page = _biliPage(listing.bvid, part.number);
+    if (media.muxed && !allowMuxed && urls.isNotEmpty) {
+      final length = size != null && size > 0
+          ? '（约 ${(size / 1048576).toStringAsFixed(1)} MiB）'
+          : '';
+      throw SongSourceConfirmation(
+        '这个投稿只有音视频合流，需要下载合流文件$length才能取出声音。要继续吗？',
+        title: name,
+        artist: '',
+        sourceLink: page.toString(),
+        allowMuxed: true,
+      );
+    }
+    for (final url in urls.take(3)) {
+      check();
+      yield _Track(
+        name,
+        '',
+        url,
+        page,
+        (size ?? 0) > 0 ? size : null,
+        media.muxed,
+      );
+    }
+  }
+
+  static Future<({String provider, Stream<_Track> tracks})> _specified(
+    http.Client client,
+    String input,
+    _SongLookup lookup,
+    void Function() check,
+    bool allowMuxed,
+  ) async {
+    // A QQ candidate comes from a previously confirmed catalogue row. The
+    // public paste field accepts NetEase and Bilibili, not arbitrary QQ URLs.
+    final qq = RegExp(
+      r'^https://y\.qq\.com/n/ryqq/songDetail/([a-zA-Z0-9]+)$',
+    ).firstMatch(input);
+    if (qq != null && lookup.title.isNotEmpty) {
+      final row = {
+        'songmid': qq.group(1),
+        'songname': lookup.title,
+        'singer': [
+          {'name': lookup.artist},
+        ],
+      };
+      return (
+        provider: 'QQ 音乐',
+        tracks: Stream.fromFuture(
+          _qqPlayback(client, [row]),
+        ).expand((list) => list),
+      );
+    }
+    final start = Uri.parse(normalizeShare(input));
+    Uri page;
+    try {
+      page = await _resolveSongLink(client, start, check);
+    } on SongSourceException {
+      rethrow;
+    } on Exception {
+      check();
+      throw const SongSourceException('分享短链解析失败，请检查网络或粘贴完整链接。');
+    }
+    check();
+    if (_biliHosts.contains(page.host)) {
+      Stream<_Track> selected() async* {
+        final api = BiliSource(client);
+        late final VideoListing listing;
+        try {
+          listing = await api.resolve(page.toString()).timeout(_timeout);
+        } on StateError catch (error) {
+          if (error.message.contains('仅 UP 主可见')) {
+            throw const SongSourceException('这条 B 站投稿仅 UP 主可见，无法取得音频。$_help');
+          }
+          rethrow;
+        }
+        final part = listing.initial;
+        if (part == null) {
+          throw const SongSourceException('这个投稿没有指定的分 P，请检查链接。');
+        }
+        final name = listing.parts.length > 1 && part.title.isNotEmpty
+            ? part.title
+            : listing.title;
+        yield* _biliTracks(
+          api,
+          listing,
+          part,
+          name,
+          check,
+          allowMuxed: allowMuxed,
+        );
+      }
+
+      return (provider: '哔哩哔哩', tracks: selected());
+    }
+    final id = int.parse(page.queryParameters['id']!);
+    Stream<_Track> selectedSong() async* {
+      final info = await _json(
+        client,
+        Uri.https('music.163.com', '/api/song/detail', {
+          'id': '$id',
+          'ids': '[$id]',
+        }),
+        const {'Referer': 'https://music.163.com/'},
+      );
+      final song = _rows(
+        info['songs'],
+      ).where((item) => item['id'] == id && item['name'] is String).firstOrNull;
+      if (song == null) {
+        throw const SongSourceException('网易云没有返回链接指定的录音。$_help');
+      }
+      if (song['fee'] == 1 || song['fee'] == 4) {
+        throw const SongSourceException('这份网易云录音需要付费或会员权限。$_help');
+      }
+      check();
+      lookup.noteExact();
+      yield* Stream.fromIterable(
+        await _neteasePlayback(client, [song], lookup),
+      );
+    }
+
+    return (provider: '网易云音乐', tracks: selectedSong());
   }
 
   static Future<void> _downloadAudio(
@@ -533,6 +841,9 @@ class SongSource {
         response.headers['content-type']?.toLowerCase().contains('text/') ==
             true) {
       await response.stream.listen((_) {}).cancel();
+      if (response.statusCode != 200) {
+        throw _SongHttpFailure(response.statusCode);
+      }
       throw const FormatException('来源没有提供完整音频');
     }
     final output = await part.open(mode: FileMode.write);

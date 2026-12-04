@@ -6,38 +6,46 @@ import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_model_store.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_service.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_request.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_chat_records.dart';
 import 'package:ai_companion_localfirst/features/singing/song_source.dart';
 import 'package:archive/archive.dart';
+import 'support/singing_wave.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-Uint8List _testWave({int channels = 1}) {
-  const frames = 4410, rate = 44100;
-  final block = channels * 2, bytes = frames * block;
-  final data = Uint8List(44 + bytes), h = ByteData.sublistView(data);
-  void tag(int at, String text) =>
-      data.setRange(at, at + 4, ascii.encode(text));
-  tag(0, 'RIFF');
-  h.setUint32(4, bytes + 36, Endian.little);
-  tag(8, 'WAVE');
-  tag(12, 'fmt ');
-  h.setUint32(16, 16, Endian.little);
-  h.setUint16(20, 1, Endian.little);
-  h.setUint16(22, channels, Endian.little);
-  h.setUint32(24, rate, Endian.little);
-  h.setUint32(28, rate * block, Endian.little);
-  h.setUint16(32, block, Endian.little);
-  h.setUint16(34, 16, Endian.little);
-  tag(36, 'data');
-  h.setUint32(40, bytes, Endian.little);
-  return data;
-}
-
 class _RecordingSource extends SongSource {
   int requests = 0;
   Completer<void>? searchGate;
+  SongSourceConfirmation? question;
+  String selectedLink = '';
+  bool acceptedMuxed = false;
+
+  @override
+  Future<SongRecording> downloadSelection({
+    required String title,
+    String artist = '',
+    String sourceLink = '',
+    bool allowMuxed = false,
+    required Directory directory,
+    required bool Function() isCancelled,
+  }) async {
+    final ask = question;
+    if (ask != null &&
+        (sourceLink != ask.sourceLink || allowMuxed != ask.allowMuxed)) {
+      throw ask;
+    }
+    selectedLink = sourceLink;
+    acceptedMuxed = allowMuxed;
+    return download(
+      title: title,
+      directory: directory,
+      isCancelled: isCancelled,
+    );
+  }
+
   @override
   Future<SongRecording> download({
     required String title,
@@ -61,6 +69,7 @@ Future<File> _pack(
   Directory dir, {
   bool broken = false,
   bool incomplete = false,
+  String flowPayload = 'fixture:flow',
 }) async {
   final archive = Archive();
   final items = <Map<String, Object?>>[];
@@ -72,7 +81,7 @@ Future<File> _pack(
     'separation',
     if (!incomplete) 'condition',
   ]) {
-    final payload = utf8.encode('fixture:$name');
+    final payload = utf8.encode(name == 'flow' ? flowPayload : 'fixture:$name');
     archive.add(ArchiveFile.bytes('$name.onnx', payload));
     items.add({
       'path': '$name.onnx',
@@ -114,6 +123,7 @@ void main() {
   late SingingService service;
   late _RecordingSource source;
   late List<String> calls;
+  late String flowPayload;
   Completer<void>? renderGate;
   SingingService open() => SingingService(
     database: db,
@@ -137,16 +147,21 @@ void main() {
     db = await AppDatabase.createForTesting(databaseFactoryFfi);
     dir = await Directory.systemTemp.createTemp('singing-test-');
     source = _RecordingSource();
+    flowPayload = 'fixture:flow';
     calls = [];
     renderGate = null;
     host.setMockMethodCallHandler(channel, (call) async {
       calls.add(call.method);
-      if (call.method == 'pickPack') return (await _pack(dir)).path;
+      if (call.method == 'pickPack') {
+        return (await _pack(dir, flowPayload: flowPayload)).path;
+      }
       if (call.method == 'render') {
         final part = File(call.arguments['outputPath'] as String);
         if (renderGate != null) await renderGate!.future;
         await part.writeAsBytes(
-          _testWave(channels: call.arguments['aCappella'] == true ? 1 : 2),
+          testSingingWave(
+            channels: call.arguments['aCappella'] == true ? 1 : 2,
+          ),
         );
         return {'path': part.path, 'durationMs': 100};
       }
@@ -160,6 +175,26 @@ void main() {
     await db.closeForTesting();
     await dir.delete(recursive: true);
   });
+
+  test(
+    'pack identity tracks verified contents across restarts and same-name replacements',
+    () async {
+      final store = SingingModelStore(Directory('${dir.path}/models'));
+      final old = await store.install(await _pack(dir));
+      final manifest = File('${store.current.path}/manifest.json');
+      final metadata = jsonDecode(await manifest.readAsString()) as Map;
+      metadata['files'] = (metadata['files'] as List).reversed.toList();
+      await manifest.writeAsString(jsonEncode(metadata));
+      expect((await store.recover())?.identity, old.identity);
+      final replacement = await store.install(
+        await _pack(dir, flowPayload: 'fixture:FLOW'),
+      );
+      expect(replacement.name, old.name);
+      expect(replacement.bytes, old.bytes);
+      expect(replacement.identity, isNot(old.identity));
+      expect((await store.describe())?.identity, replacement.identity);
+    },
+  );
 
   test(
     'bad replacement leaves installed graphs intact; absent graphs rejected and interrupted swap recovered',
@@ -226,6 +261,266 @@ void main() {
       expect((await store.recover())?.bytes, pack.bytes);
       expect(await store.root.list().length, 1);
       expect((await store.describe())?.name, '测试音色');
+    },
+  );
+
+  test(
+    'reuse binds a fresh real message to the single local WAV, survives restart, and deletes links with the recording',
+    () async {
+      await service.importModel();
+      await commitTurn('first-song');
+      final first = await service.enqueueFromChat(
+        '烂奇迹（不小心惹了上帝）',
+        requestId: 'first-song',
+      );
+      await _wait(() => !service.busy);
+      await commitTurn('another-turn');
+      final same = await service.enqueueFromChat(
+        '烂奇迹',
+        requestId: 'another-turn',
+      );
+      expect(same.id, first.id);
+      expect(same.modelIdentity, isNotEmpty);
+      expect(service.forRequest('another-turn')?.outputPath, same.outputPath);
+      expect(service.jobs, hasLength(1));
+      expect(await File(same.outputPath).exists(), true);
+      expect(source.requests, 1);
+      expect(
+        (await SingingService.readForRequest('another-turn', database: db))?.id,
+        first.id,
+      );
+      service.dispose();
+      service = open();
+      await service.initialize();
+      expect(service.forRequest('another-turn')?.id, first.id);
+      await service.deleteRecord(first.id);
+      expect(
+        await SingingService.readForRequest('another-turn', database: db),
+        isNull,
+      );
+      expect(service.forRequest('another-turn'), isNull);
+    },
+  );
+
+  test(
+    'unavailable and legacy files are never silently reused for new performances; explicit replay and re-record respect intent',
+    () async {
+      await service.importModel();
+      await commitTurn('legacy');
+      final song = await service.enqueueFromChat('红豆', requestId: 'legacy');
+      await _wait(() => !service.busy);
+      final key = 'singing_record_v1:${song.id}';
+      final raw = jsonDecode((await db.getSetting(key))!) as Map;
+      raw.remove('modelIdentity');
+      raw.remove('modelName');
+      raw.remove('notifyChat');
+      await db.setSetting(key, jsonEncode(raw));
+      service.dispose();
+      service = open();
+      await service.initialize();
+      await commitTurn('replay');
+      final old = await service.enqueueRequest(
+        const SingingRequest('红豆', aCappella: false, replayOnly: true),
+        requestId: 'replay',
+      );
+      expect(old.id, song.id);
+      await File(old.outputPath).delete();
+      await commitTurn('missing');
+      final missing = await service.enqueueRequest(
+        const SingingRequest('红豆', aCappella: false, replayOnly: true),
+        requestId: 'missing',
+      );
+      expect(missing.status, 'unavailable');
+      expect(source.requests, 1);
+      await commitTurn('new');
+      final fresh = await service.enqueueFromChat('红豆', requestId: 'new');
+      await _wait(() => !service.busy);
+      expect(fresh.id, isNot(song.id));
+      expect(source.requests, 2);
+      await commitTurn('force');
+      await service.enqueueRequest(
+        const SingingRequest('红豆', aCappella: false, forceNew: true),
+        requestId: 'force',
+      );
+      await _wait(() => !service.busy);
+      expect(source.requests, 3);
+      await commitTurn('dry');
+      await service.enqueueFromChat('红豆', requestId: 'dry', aCappella: true);
+      await _wait(() => !service.busy);
+      expect(source.requests, 4);
+    },
+  );
+
+  test(
+    'typo and muxed-source questions persist; unrelated, unbound, cancelled or repeated replies cannot start the source',
+    () async {
+      await service.importModel();
+      for (final muxed in [false, true]) {
+        final request = 'ask-$muxed',
+            q = 'question-$muxed',
+            reply = 'reply-$muxed';
+        await commitTurn(request);
+        source.question = SongSourceConfirmation(
+          '请确认',
+          title: '一首真歌',
+          artist: '歌手',
+          sourceLink: 'https://www.bilibili.com/video/BV17x411w7KC',
+          allowMuxed: muxed,
+        );
+        final task = await service.enqueueFromChat('一首针歌', requestId: request);
+        await _wait(() => !service.busy);
+        expect(service.byId(task.id)?.status, 'awaiting_confirmation');
+        final before = source.requests;
+        service.dispose();
+        service = open();
+        await service.initialize();
+        final pending = service.byId(task.id)!;
+        await commitTurn(q, role: 'assistant');
+        await commitTurn(reply);
+        Future<SingingJob?> answer(String text) =>
+            service.respondToConfirmation(
+              text,
+              requestId: reply,
+              jobId: pending.id,
+              questionMessageId: q,
+            );
+        expect(await answer('嗯，今天下雨了'), isNull);
+        await expectLater(answer('确定吧'), completion(isNull));
+        expect(source.requests, before);
+        await expectLater(answer('可以'), throwsStateError);
+        await (await db.database).transaction(
+          (txn) => SingingChatRecords.link(txn, q, pending),
+        );
+        await commitTurn('unrelated-$muxed', role: 'assistant');
+        await commitTurn('too-late-$muxed');
+        await expectLater(
+          service.respondToConfirmation(
+            '可以',
+            requestId: 'too-late-$muxed',
+            jobId: pending.id,
+            questionMessageId: q,
+          ),
+          throwsStateError,
+        );
+        expect(source.requests, before);
+        if (muxed) expect(await answer('一首真歌'), isNull);
+        final chosen = await answer(muxed ? '取消' : '是的');
+        expect(chosen?.id, pending.id);
+        await _wait(() => !service.busy);
+        if (!muxed) {
+          expect(source.requests, before + 1);
+          expect(source.selectedLink, source.question!.sourceLink);
+          expect(service.byId(pending.id)?.displayTitle, '一首真歌');
+        } else {
+          expect(source.requests, before);
+          expect(service.byId(pending.id)?.status, 'cancelled');
+        }
+        expect((await answer('可以'))?.id, pending.id);
+        expect(source.requests, before + (muxed ? 0 : 1));
+      }
+    },
+  );
+
+  test(
+    'fuzzy replay can be confirmed in chat without downloading or duplicating files',
+    () async {
+      await service.importModel();
+      await commitTurn('original');
+      final first = await service.enqueueFromChat('烂奇迹', requestId: 'original');
+      await _wait(() => !service.busy);
+      await commitTurn('inexact');
+      final ask = await service.enqueueRequest(
+        const SingingRequest('烂奇绩', aCappella: false, replayOnly: true),
+        requestId: 'inexact',
+      );
+      expect(ask.status, 'awaiting_confirmation');
+      expect(ask.localChoices, [first.id]);
+      await commitTurn('clarification', role: 'assistant');
+      await (await db.database).transaction(
+        (txn) => SingingChatRecords.link(txn, 'clarification', ask),
+      );
+      await commitTurn('confirmed');
+      final stored = await service.respondToConfirmation(
+        '就是它',
+        requestId: 'confirmed',
+        jobId: ask.id,
+        questionMessageId: 'clarification',
+      );
+      expect(stored?.id, first.id);
+      expect(service.jobs, hasLength(1));
+      expect(source.requests, 1);
+      expect(service.forRequest('inexact')?.id, first.id);
+      expect(service.forRequest('confirmed')?.id, first.id);
+    },
+  );
+
+  test('same-named replacement renders with its actual new weights', () async {
+    await service.importModel();
+    await commitTurn('first-model');
+    final before = await service.enqueueFromChat(
+      '红豆',
+      requestId: 'first-model',
+    );
+    await _wait(() => !service.busy);
+    flowPayload = 'fixture:FLOW';
+    await service.importModel();
+    await commitTurn('second-model');
+    final after = await service.enqueueFromChat(
+      '红豆',
+      requestId: 'second-model',
+    );
+    await _wait(() => !service.busy);
+    final old = service.byId(before.id)!, fresh = service.byId(after.id)!;
+    expect(fresh.modelName, old.modelName);
+    expect(fresh.modelIdentity, isNot(old.modelIdentity));
+    expect(old.playable && fresh.playable, true);
+    expect(source.requests, 2);
+    await commitTurn('which-recording');
+    final ask = await service.enqueueRequest(
+      const SingingRequest('红豆', aCappella: false, replayOnly: true),
+      requestId: 'which-recording',
+    );
+    expect(ask.localChoices, [fresh.id, old.id]);
+    expect(source.requests, 2);
+  });
+
+  test(
+    'context replay binds to the previous completed assistant turn and exact attempt only',
+    () async {
+      await service.importModel();
+      await commitTurn('song');
+      final first = await service.enqueueFromChat('春日', requestId: 'song');
+      await _wait(() => !service.busy);
+      final done = service.byId(first.id)!;
+      Future<void> card(String id, SingingJob state) async {
+        await commitTurn(id, role: 'assistant');
+        await (await db.database).transaction(
+          (txn) => SingingChatRecords.link(txn, id, state),
+        );
+      }
+
+      await card('done', done);
+      await commitTurn('again');
+      expect(
+        (await service.replayRecording(done.id, requestId: 'again'))?.id,
+        done.id,
+      );
+      await card('old-card', done.update(attempt: 'obsolete'));
+      await commitTurn('old-reply');
+      await expectLater(
+        service.replayRecording(done.id, requestId: 'old-reply'),
+        throwsStateError,
+      );
+      await card('new-card', done);
+      await commitTurn('off-topic', role: 'assistant');
+      await commitTurn('late-reply');
+      await expectLater(
+        service.replayRecording(done.id, requestId: 'late-reply'),
+        throwsStateError,
+      );
+      expect(service.forRequest('old-reply'), isNull);
+      expect(service.forRequest('late-reply'), isNull);
+      expect(source.requests, 1);
     },
   );
 
@@ -405,7 +700,7 @@ void main() {
         return job;
       }
 
-      final audio = _testWave(channels: 2);
+      final audio = testSingingWave(channels: 2);
       final ok = await seed('ok', audio);
       final truncated = await seed('cut', audio.sublist(0, audio.length - 4));
       final cancelled = await seed('cancelled', audio, status: 'cancelled');
@@ -549,7 +844,7 @@ void main() {
       // exact old attempt. A valid WAV does not restore its execution right.
       await File(
         '${songs.path}/${job.id}.${job.attempt}.part',
-      ).writeAsBytes(_testWave());
+      ).writeAsBytes(testSingingWave());
       service.dispose();
       service = open();
       await service.initialize();

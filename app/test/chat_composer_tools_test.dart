@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   for (final height in [300.0, 105.0]) {
-    testWidgets('聊天加号菜单从上到下排列，在高度 $height 时每项仍可触达', (tester) async {
+    testWidgets('加号菜单和工具子菜单在高度 $height 时都能触达', (tester) async {
       final selected = <ComposerAction>[];
       await tester.pumpWidget(
         MaterialApp(
@@ -20,19 +20,41 @@ void main() {
           ),
         ),
       );
-      final labels = ['表情包', '发送图片', '分享视频', '开启深度思考'];
-      final positions = labels
-          .map((label) => tester.getCenter(find.byTooltip(label)).dy)
-          .toList();
-      expect(positions, orderedEquals(positions.toList()..sort()));
-      for (final label in labels) {
+      Future<void> tap(String label) async {
         final button = find.byTooltip(label);
         await tester.ensureVisible(button);
         await tester.pumpAndSettle();
         await tester.tap(button);
+        await tester.pumpAndSettle();
       }
+
+      expect(find.byTooltip('唱歌'), findsNothing);
+      for (final label in ['表情包', '发送图片', '工具']) {
+        await tap(label);
+      }
+      for (final label in ['唱歌', '分享视频', '开启深度思考', '返回加号菜单']) {
+        await tap(label);
+      }
+      expect(find.byTooltip('工具'), findsOneWidget);
       expect(selected, ComposerAction.values);
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('子菜单沿用深度思考开关状态', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ChatComposerTools(
+            availableHeight: 300,
+            deepThinking: true,
+            onSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('工具'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('关闭深度思考'), findsOneWidget);
+  });
 }

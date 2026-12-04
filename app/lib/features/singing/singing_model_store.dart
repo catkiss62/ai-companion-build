@@ -11,8 +11,8 @@ import 'package:crypto/crypto.dart';
 import 'singing_model_lock.dart';
 
 class SingingPack {
-  const SingingPack(this.name, this.bytes);
-  final String name;
+  const SingingPack(this.name, this.bytes, this.identity);
+  final String name, identity;
   final int bytes;
 }
 
@@ -63,7 +63,7 @@ class SingingModelStore {
         return null;
       }
     }
-    return SingingPack(manifest.name, manifest.bytes + await file.length());
+    return manifest.describe(await file.length());
   }
 
   Future<SingingPack> install(File zip) {
@@ -136,6 +136,18 @@ class _PackManifest {
   final String name;
   final Map<String, ({int bytes, String hash})> entries;
   final int bytes;
+
+  SingingPack describe(int manifestBytes) {
+    // Reuse the hashes already checked on install. This works for existing
+    // packs and avoids reading hundreds of MB when the app reopens.
+    final paths = entries.keys.toList()..sort();
+    final inventory = [
+      for (final path in paths)
+        [path, entries[path]!.bytes, entries[path]!.hash],
+    ];
+    final identity = sha256.convert(utf8.encode(jsonEncode(inventory)));
+    return SingingPack(name, bytes + manifestBytes, identity.toString());
+  }
 
   static _PackManifest parse(List<int> bytes) {
     final data = jsonDecode(utf8.decode(bytes));
@@ -276,7 +288,7 @@ Future<SingingPack> _extractPack(String zip, String stage) async {
       }
     }
     await File('$stage/manifest.json').writeAsBytes(raw, flush: true);
-    return SingingPack(manifest.name, manifest.bytes + raw.length);
+    return manifest.describe(raw.length);
   } finally {
     await input.close();
   }

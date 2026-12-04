@@ -1,0 +1,347 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_chat_delivery.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_chat_records.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_service.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'support/singing_wave.dart';
+
+class _LocalHttp extends HttpOverrides {}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  late AppDatabase db;
+  late Directory root;
+  late SingingJob song;
+  late SingingChatRecords records;
+  ChatMessage msg(String id, String role, String text) =>
+      ChatMessage(id: id, role: role, content: text, createdAt: DateTime.now());
+  Future<void> save(SingingJob value) =>
+      db.setSetting('singing_record_v1:${value.id}', jsonEncode(value.toMap()));
+
+  setUp(() async {
+    db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    root = await Directory.systemTemp.createTemp('companion-singing-chat');
+    records = SingingChatRecords(db, support: () async => root);
+    const request = 'singing-test-request';
+    const attempt = '00000000-0000-0000-0000-000000000001';
+    final id = SingingJob.idForRequest(request);
+    final out = await Directory(
+      '${root.path}/singing/songs',
+    ).create(recursive: true);
+    final audio = await File(
+      '${out.path}/$id.$attempt.wav',
+    ).writeAsBytes(testSingingWave());
+    song = SingingJob(
+      id: id,
+      requestId: request,
+      attempt: attempt,
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+      scope: '',
+      title: '西风颂',
+      artist: '演唱者',
+      aCappella: false,
+      durationMs: 100,
+      status: 'completed',
+      outputPath: audio.path,
+      notifyChat: true,
+      modelName: '可爱',
+    );
+    await db.insertMessage(msg(request, 'user', '唱一首《西风颂》'));
+    await save(song);
+  });
+  tearDown(() async {
+    await db.closeForTesting();
+    await root.delete(recursive: true);
+  });
+
+  test(
+    'actual App final writer sends real facts and stores its returned words',
+    () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        FlutterSecureStorage.setMockInitialValues({'deepseek_api_key': 'test'});
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final requests = <Map>[];
+        server.listen((request) async {
+          requests.add(
+            jsonDecode(await utf8.decoder.bind(request).join()) as Map,
+          );
+          request.response.headers.set(
+            'content-type',
+            'text/event-stream; charset=utf-8',
+          );
+          final delta = jsonEncode({
+            'choices': [
+              {
+                'delta': {'content': '西风颂唱好啦，在卡片里等你听。'},
+                'finish_reason': 'stop',
+              },
+            ],
+          });
+          request.response.write('data: $delta\n\ndata: [DONE]\n\n');
+          await request.response.close();
+        });
+        try {
+          await SecureConfig.instance.writeEndpoint(
+            'http://127.0.0.1:${server.port}/v1/chat/completions',
+          );
+          expect(
+            await SingingChatDelivery(db).run(song),
+            SingingDeliveryResult.finished,
+          );
+          expect(requests, hasLength(1));
+          final facts = (requests.single['messages'] as List)
+              .where(
+                (m) =>
+                    m['role'] == 'system' &&
+                    (m['content'] as String).contains('【App 点歌任务的最新事实】'),
+              )
+              .single['content'];
+          expect(
+            facts,
+            allOf(
+              contains('西风颂'),
+              contains('可爱'),
+              contains('completed'),
+              isNot(contains(song.outputPath)),
+            ),
+          );
+          final message = await db.messageById(
+            SingingChatRecords.deliveryId(song),
+          );
+          expect(message?.content, '西风颂唱好啦，在卡片里等你听。');
+          expect(message?.proactiveIntent, 'singing_ready');
+        } finally {
+          await server.close(force: true);
+        }
+      }, _LocalHttp());
+    },
+  );
+
+  test('completed song is delivered once and on a different runner', () async {
+    var writes = 0;
+    Future<ChatMessage> writer(
+      SingingJob j,
+      String id,
+      Future<bool> Function() current,
+    ) async {
+      expect(await current(), isTrue);
+      writes++;
+      return msg(id, 'assistant', '西风颂唱好了，给你听。');
+    }
+
+    for (var i = 0; i < 2; i++) {
+      expect(
+        await SingingChatDelivery(db, writer: writer).run(song),
+        SingingDeliveryResult.finished,
+      );
+    }
+    expect(writes, 1);
+    final id = SingingChatRecords.deliveryId(song);
+    expect((await db.messageById(id))?.content, contains('西风颂'));
+    expect(await db.getSetting(SingingChatRecords.deliveredKey(song)), id);
+  });
+
+  test(
+    'turn immediately after acknowledgement reads actual file despite queued/running race',
+    () async {
+      final original = await db.messageById(song.requestId);
+      final queued = song.update(status: 'queued', outputPath: '');
+      await save(queued);
+      final turn = await records.context(original!, null);
+      expect(turn.prompt, contains('queued'));
+      expect(turn.prompt, isNot(contains(song.outputPath)));
+      final ack = msg('ordinary-ack', 'assistant', '收到，给我点时间。');
+      await save(queued.update(status: 'running'));
+      await db.insertMessage(ack);
+      await SingingChatRecords.commitTurn(
+        await db.database,
+        ack.id,
+        turn,
+        ack.content,
+      );
+      await save(song);
+
+      final feedback = msg('later', 'user', '不错不错，豪汀');
+      expect(
+        (await records.context(feedback, ack)).prompt,
+        allOf(contains('completed'), contains('可爱')),
+      );
+      expect(
+        (await records.context(msg('other', 'user', '那首诗叫什么？'), ack)).prompt,
+        isEmpty,
+      );
+      expect(
+        (await records.context(msg('other', 'user', '今天天气真不错'), ack)).prompt,
+        isEmpty,
+      );
+      expect(
+        (await records.context(
+          feedback,
+          msg('different', 'assistant', '晚安'),
+        )).prompt,
+        isEmpty,
+      );
+      await File(song.outputPath).delete();
+      expect(
+        (await records.context(feedback, ack)).prompt,
+        allOf(contains('没有可播放'), isNot(contains('completed'))),
+      );
+    },
+  );
+
+  test(
+    'an ordinary acknowledgement with an existing card consumes delivery',
+    () async {
+      final turn = await records.context(
+        (await db.messageById(song.requestId))!,
+        null,
+      );
+      expect(turn.canDeliver, isTrue);
+      await SingingChatRecords.commitTurn(
+        await db.database,
+        'initial-ack',
+        turn,
+        '好呀。',
+      );
+      expect(
+        await db.getSetting(SingingChatRecords.deliveredKey(song)),
+        isNull,
+      );
+      await SingingChatRecords.commitTurn(
+        await db.database,
+        'ordinary-delivery',
+        turn,
+        '西风颂给你。',
+      );
+      expect(
+        await db.getSetting(SingingChatRecords.deliveredKey(song)),
+        'ordinary-delivery',
+      );
+      await SingingChatDelivery(
+        db,
+        writer: (_, _, _) => throw StateError('duplicate'),
+      ).run(song);
+      expect(await db.messageById(SingingChatRecords.deliveryId(song)), isNull);
+    },
+  );
+
+  for (final restore in [false, true]) {
+    test(
+      'new user or changed restore scope invalidates the late model reply (restore=$restore)',
+      () async {
+        final started = Completer<void>(), release = Completer<void>();
+        final work = SingingChatDelivery(
+          db,
+          writer: (_, id, current) async {
+            started.complete();
+            await release.future;
+            expect(await current(), isFalse);
+            return msg(id, 'assistant', '迟到的正文');
+          },
+        ).run(song);
+        await started.future.timeout(const Duration(seconds: 10));
+        if (restore) {
+          await db.setSetting(AppDatabase.videoRestoreScopeKey, 'restored');
+        } else {
+          await db.insertMessage(msg('new-user', 'user', '换个话题'));
+        }
+        release.complete();
+        expect(await work, SingingDeliveryResult.wait);
+        expect(
+          await db.messageById(SingingChatRecords.deliveryId(song)),
+          isNull,
+        );
+        expect(
+          await db.getSetting(SingingChatRecords.deliveredKey(song)),
+          isNull,
+        );
+      },
+    );
+  }
+
+  test(
+    'only a visible question binds the next answer and resetting the conversation detaches it',
+    () async {
+      final pending = song.update(
+        status: 'awaiting_confirmation',
+        selectedTitle: '烂奇迹',
+        error: '你想唱《烂奇迹》吗？',
+        outputPath: '',
+      );
+      await save(pending);
+      final questionTurn = await records.context(
+        (await db.messageById(song.requestId))!,
+        null,
+      );
+      final vague = msg('vague', 'assistant', '还在找这首。');
+      await db.insertMessage(vague);
+      await SingingChatRecords.commitTurn(
+        await db.database,
+        vague.id,
+        questionTurn,
+        vague.content,
+      );
+      expect(
+        await db.getSetting(SingingChatRecords.deliveredKey(pending)),
+        isNull,
+      );
+      final late = msg('yes1', 'user', '好的');
+      await db.insertMessage(late);
+      expect(
+        (await SingingChatRecords.previousTurn(
+          await db.database,
+          late.id,
+        ))?.status,
+        'pending_question',
+      );
+      expect(
+        await SingingChatDelivery(
+          db,
+          writer: (_, id, _) async => msg(id, 'assistant', '你想唱《烂奇迹》吗？'),
+        ).run(pending),
+        SingingDeliveryResult.finished,
+      );
+      final answer = msg('yes2', 'user', '是的');
+      await db.insertMessage(answer);
+      expect(
+        (await SingingChatRecords.previousTurn(
+          await db.database,
+          answer.id,
+        ))?.status,
+        'awaiting_confirmation',
+      );
+      await db.setSetting(
+        'conversation_context_reset_at',
+        '${answer.createdAt.millisecondsSinceEpoch + 1}',
+      );
+      expect(
+        await SingingChatRecords.previousTurn(await db.database, answer.id),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'missing local WAV and legacy jobs cannot trigger unsolicited delivery',
+    () async {
+      final delivery = SingingChatDelivery(
+        db,
+        writer: (_, _, _) => throw StateError('no model call'),
+      );
+      await delivery.run(song.update(notifyChat: false));
+      await File(song.outputPath).writeAsString('broken WAV data');
+      await delivery.run(song);
+      expect(await db.messageById(SingingChatRecords.deliveryId(song)), isNull);
+    },
+  );
+}
