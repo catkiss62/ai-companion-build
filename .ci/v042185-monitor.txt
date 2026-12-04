@@ -1,7 +1,554 @@
-status=success
-run_id=47409565584
-run_url=https://github.com/catkiss62/ai-companion-build/actions/runs/47409565584
-head_sha=24d9b9abe474226c789b44f4c45a00fdd2e0de9a
-signer_sha256=30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
-2353780a664e27fbbe87f03fcee1b3a74a997cddd5c5c1aaf629e4dfab312bad  AI-Companion-v0.42.305-549-Companion-APK.apk
-release_url=https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-283a454bf0603e148162
+status=failure
+build_result=cancelled
+run_id=47430802901
+run_url=https://github.com/catkiss62/ai-companion-build/actions/runs/47430802901
+head_sha=b53ee9a3463d811f3d228a092152a1dc6e22ab38
+
+=== failed or cancelled job logs ===
+
+--- job=build-apk conclusion=cancelled id=145387455800 ---
+﻿2026-12-04T21:47:34.3193251Z Current runner version: '2.338.2'
+2026-12-04T21:47:34.3214693Z ##[group]Runner Image Provisioner
+2026-12-04T21:47:34.3215454Z Hosted Compute Agent
+2026-12-04T21:47:34.3215995Z Version: 20261111.635
+2026-12-04T21:47:34.3216541Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-04T21:47:34.3217196Z Build Date: 2026-11-11T01:49:01Z
+2026-12-04T21:47:34.3217771Z Worker ID: {ae8e81d8-24fe-4a63-a241-a31ec9d637da}
+2026-12-04T21:47:34.3218379Z Region: westus
+2026-12-04T21:47:34.3218852Z Cloud: Azure
+2026-12-04T21:47:34.3219359Z ##[endgroup]
+2026-12-04T21:47:34.3220536Z ##[group]Operating System
+2026-12-04T21:47:34.3221058Z Ubuntu
+2026-12-04T21:47:34.3221542Z 26.04.1
+2026-12-04T21:47:34.3221987Z LTS
+2026-12-04T21:47:34.3222604Z ##[endgroup]
+2026-12-04T21:47:34.3223138Z ##[group]Runner Image
+2026-12-04T21:47:34.3223638Z Image: ubuntu-26.04
+2026-12-04T21:47:34.3224144Z Version: 20261129.15.1
+2026-12-04T21:47:34.3225219Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-04T21:47:34.3226524Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-04T21:47:34.3227304Z ##[endgroup]
+2026-12-04T21:47:34.3228349Z ##[group]GITHUB_TOKEN Permissions
+2026-12-04T21:47:34.3229942Z Actions: read
+2026-12-04T21:47:34.3230505Z Contents: write
+2026-12-04T21:47:34.3231040Z Metadata: read
+2026-12-04T21:47:34.3231501Z ##[endgroup]
+2026-12-04T21:47:34.3233451Z Secret source: Actions
+2026-12-04T21:47:34.3234263Z Cache mode: write
+2026-12-04T21:47:34.3234922Z Prepare workflow directory
+2026-12-04T21:47:34.3495647Z Prepare all required actions
+2026-12-04T21:47:34.3535393Z Getting action download info
+2026-12-04T21:47:34.7381041Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-04T21:47:34.8166621Z Download action repository 'actions/setup-python@v5' (SHA:a26af69be951a213d495a4c3e4e4022e16d87065)
+2026-12-04T21:47:34.9540596Z Download action repository 'actions/setup-java@v4' (SHA:cf277c60eb25467037889841efdb72551f06f6c3)
+2026-12-04T21:47:35.4217836Z Download action repository 'subosito/flutter-action@v2' (SHA:1a449444c387b1966244ae4d4f8c696479add0b2)
+2026-12-04T21:47:35.6760120Z Download action repository 'actions/cache@v4' (SHA:0057852bfaa89a56745cba8c7296529d2fc39830)
+2026-12-04T21:47:35.8240529Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-04T21:47:36.1513827Z Getting action download info
+2026-12-04T21:47:36.2805959Z Download action repository 'actions/cache@v5' (SHA:caa296126883cff596d87d8935842f9db880ef25)
+2026-12-04T21:47:36.5230328Z Complete job name: build-apk
+2026-12-04T21:47:36.6373119Z ##[group]Run actions/checkout@v4
+2026-12-04T21:47:36.6374360Z with:
+2026-12-04T21:47:36.6375215Z   repository: catkiss62/ai-companion-build
+2026-12-04T21:47:36.6383852Z   token: ***
+2026-12-04T21:47:36.6384683Z   ssh-strict: true
+2026-12-04T21:47:36.6385511Z   ssh-user: git
+2026-12-04T21:47:36.6386371Z   persist-credentials: true
+2026-12-04T21:47:36.6387310Z   clean: true
+2026-12-04T21:47:36.6388186Z   sparse-checkout-cone-mode: true
+2026-12-04T21:47:36.6389163Z   fetch-depth: 1
+2026-12-04T21:47:36.6389978Z   fetch-tags: false
+2026-12-04T21:47:36.6390817Z   show-progress: true
+2026-12-04T21:47:36.6391650Z   lfs: false
+2026-12-04T21:47:36.6392541Z   submodules: false
+2026-12-04T21:47:36.6393411Z   set-safe-directory: true
+2026-12-04T21:47:36.6394403Z   allow-unsafe-pr-checkout: false
+2026-12-04T21:47:36.6395592Z ##[endgroup]
+2026-12-04T21:47:36.8330973Z Syncing repository: catkiss62/ai-companion-build
+2026-12-04T21:47:36.8334720Z ##[group]Getting Git version info
+2026-12-04T21:47:36.8336773Z Working directory is '/home/runner/work/ai-companion-build/ai-companion-build'
+2026-12-04T21:47:36.8339538Z [command]/usr/bin/git version
+2026-12-04T21:47:36.8374110Z git version 2.56.1
+2026-12-04T21:47:36.8377975Z ##[endgroup]
+2026-12-04T21:47:36.8385200Z Temporarily overriding HOME='/home/runner/work/_temp/f2733573-995c-48fd-a7c4-41dfcf5a711d' before making global git config changes
+2026-12-04T21:47:36.8387636Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-04T21:47:36.8389606Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-04T21:47:36.8419299Z Deleting the contents of '/home/runner/work/ai-companion-build/ai-companion-build'
+2026-12-04T21:47:36.8422014Z ##[group]Initializing the repository
+2026-12-04T21:47:36.8426121Z [command]/usr/bin/git init /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-04T21:47:36.8494465Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-04T21:47:36.8497382Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-04T21:47:36.8499970Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-04T21:47:36.8502018Z hint: call:
+2026-12-04T21:47:36.8503380Z hint:
+2026-12-04T21:47:36.8504898Z hint: 	git config --global init.defaultBranch <name>
+2026-12-04T21:47:36.8506639Z hint:
+2026-12-04T21:47:36.8508292Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-04T21:47:36.8510795Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-04T21:47:36.8513010Z hint:
+2026-12-04T21:47:36.8514303Z hint: 	git branch -m <name>
+2026-12-04T21:47:36.8516000Z hint:
+2026-12-04T21:47:36.8517769Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-04T21:47:36.8520893Z Initialized empty Git repository in /home/runner/work/ai-companion-build/ai-companion-build/.git/
+2026-12-04T21:47:36.8525986Z [command]/usr/bin/git remote add origin https://github.com/catkiss62/ai-companion-build
+2026-12-04T21:47:36.8552695Z ##[endgroup]
+2026-12-04T21:47:36.8554599Z ##[group]Disabling automatic garbage collection
+2026-12-04T21:47:36.8556477Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-04T21:47:36.8592962Z ##[endgroup]
+2026-12-04T21:47:36.8594632Z ##[group]Setting up auth
+2026-12-04T21:47:36.8595800Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-04T21:47:36.8623186Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-04T21:47:36.9118189Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-04T21:47:36.9148660Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-04T21:47:36.9390638Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-04T21:47:36.9420487Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-04T21:47:36.9664345Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-04T21:47:36.9701389Z ##[endgroup]
+2026-12-04T21:47:36.9703661Z ##[group]Fetching the repository
+2026-12-04T21:47:36.9711102Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +b53ee9a3463d811f3d228a092152a1dc6e22ab38:refs/remotes/origin/agent/v042107-review-recovery
+2026-12-04T21:47:41.7839562Z From https://github.com/catkiss62/ai-companion-build
+2026-12-04T21:47:41.7840403Z  * [new ref]         b53ee9a3463d811f3d228a092152a1dc6e22ab38 -> origin/agent/v042107-review-recovery
+2026-12-04T21:47:41.7842591Z ##[endgroup]
+2026-12-04T21:47:41.7843318Z ##[group]Determining the checkout info
+2026-12-04T21:47:41.7845745Z ##[endgroup]
+2026-12-04T21:47:41.7850865Z [command]/usr/bin/git sparse-checkout disable
+2026-12-04T21:47:41.7897784Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-04T21:47:41.7925060Z ##[group]Checking out the ref
+2026-12-04T21:47:41.7936867Z [command]/usr/bin/git checkout --progress --force -B agent/v042107-review-recovery refs/remotes/origin/agent/v042107-review-recovery
+2026-12-04T21:47:42.1951897Z Switched to a new branch 'agent/v042107-review-recovery'
+2026-12-04T21:47:42.1954922Z branch 'agent/v042107-review-recovery' set up to track 'origin/agent/v042107-review-recovery'.
+2026-12-04T21:47:42.1986466Z ##[endgroup]
+2026-12-04T21:47:42.2034381Z [command]/usr/bin/git log -1 --format=%H
+2026-12-04T21:47:42.2057599Z b53ee9a3463d811f3d228a092152a1dc6e22ab38
+2026-12-04T21:47:42.2256559Z ##[group]Run install -D -m 0644 app/tools/ci/maven-central.gradle ~/.gradle/init.d/companion-maven-central.gradle
+2026-12-04T21:47:42.2257309Z [36;1minstall -D -m 0644 app/tools/ci/maven-central.gradle ~/.gradle/init.d/companion-maven-central.gradle[0m
+2026-12-04T21:47:42.2289877Z shell: /usr/bin/bash -e {0}
+2026-12-04T21:47:42.2290132Z ##[endgroup]
+2026-12-04T21:47:42.2469970Z ##[group]Run actions/setup-python@v5
+2026-12-04T21:47:42.2470254Z with:
+2026-12-04T21:47:42.2470439Z   python-version: 3.11
+2026-12-04T21:47:42.2470657Z   check-latest: false
+2026-12-04T21:47:42.2472984Z   token: ***
+2026-12-04T21:47:42.2473192Z   update-environment: true
+2026-12-04T21:47:42.2473416Z   allow-prereleases: false
+2026-12-04T21:47:42.2473619Z   freethreaded: false
+2026-12-04T21:47:42.2473813Z ##[endgroup]
+2026-12-04T21:47:42.3574938Z ##[group]Installed versions
+2026-12-04T21:47:42.4718305Z (node:2209) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-04T21:47:42.4719081Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-04T21:47:42.4719657Z Successfully set up CPython (3.11.18)
+2026-12-04T21:47:42.4720273Z ##[endgroup]
+2026-12-04T21:47:42.4847838Z ##[group]Run set -euo pipefail
+2026-12-04T21:47:42.4848702Z [36;1mset -euo pipefail[0m
+2026-12-04T21:47:42.4848993Z [36;1mGENIE_TAG='genie-tts-private-runtime-v0.7.6-jiuhu'[0m
+2026-12-04T21:47:42.4849498Z [36;1mGENIE_APK='Genie-TTS-Android-v0.7.6-Jiuhu-4-candidates-test.apk'[0m
+2026-12-04T21:47:42.4850045Z [36;1mGENIE_APK_SHA256='af90aeaf84afdb383bd71584a5512609666c9af38110ea192ebde6f2c84ceb43'[0m
+2026-12-04T21:47:42.4850488Z [36;1mFRONTEND_TAG='genie-tts-private-runtime-v0.6.4'[0m
+2026-12-04T21:47:42.4850882Z [36;1mFRONTEND_APK='Genie-TTS-v0.6.4-Verified.apk'[0m
+2026-12-04T21:47:42.4851208Z [36;1mFRONTEND_SHA='Genie-TTS-v0.6.4-Verified.apk.sha256'[0m
+2026-12-04T21:47:42.4851573Z [36;1mmkdir -p .genie-payload/unpacked[0m
+2026-12-04T21:47:42.4851906Z [36;1m# GitHub's release-by-tag endpoint returns 404 for an unpublished[0m
+2026-12-04T21:47:42.4852469Z [36;1m# draft, even though authenticated release-list calls can see it.[0m
+2026-12-04T21:47:42.4852896Z [36;1m# Resolve the private draft by tag_name, then download each asset by[0m
+2026-12-04T21:47:42.4853374Z [36;1m# its authenticated release-asset ID without publishing the model.[0m
+2026-12-04T21:47:42.4853729Z [36;1mGENIE_RELEASE_ID="$(gh api --paginate \[0m
+2026-12-04T21:47:42.4854126Z [36;1m  "/repos/${GITHUB_REPOSITORY}/releases?per_page=100" \[0m
+2026-12-04T21:47:42.4854506Z [36;1m  --jq ".[] | select(.draft and .tag_name == \"${GENIE_TAG}\") | .id" | head -1)"[0m
+2026-12-04T21:47:42.4854938Z [36;1mtest -n "${GENIE_RELEASE_ID}"[0m
+2026-12-04T21:47:42.4855176Z [36;1mGENIE_ASSET_ID="$(gh api \[0m
+2026-12-04T21:47:42.4855599Z [36;1m  "/repos/${GITHUB_REPOSITORY}/releases/${GENIE_RELEASE_ID}/assets?per_page=100" \[0m
+2026-12-04T21:47:42.4855993Z [36;1m  --jq ".[] | select(.name == \"${GENIE_APK}\") | .id")"[0m
+2026-12-04T21:47:42.4856350Z [36;1mtest -n "${GENIE_ASSET_ID}"[0m
+2026-12-04T21:47:42.4856736Z [36;1mgh api --method GET \[0m
+2026-12-04T21:47:42.4857143Z [36;1m  -H 'Accept: application/octet-stream' \[0m
+2026-12-04T21:47:42.4857558Z [36;1m  "/repos/${GITHUB_REPOSITORY}/releases/assets/${GENIE_ASSET_ID}" \[0m
+2026-12-04T21:47:42.4857878Z [36;1m  > ".genie-payload/${GENIE_APK}"[0m
+2026-12-04T21:47:42.4858457Z [36;1mecho "${GENIE_APK_SHA256}  .genie-payload/${GENIE_APK}" | sha256sum -c -[0m
+2026-12-04T21:47:42.4858919Z [36;1m# The v0.7.6 Jiuhu candidate APK intentionally carries only the[0m
+2026-12-04T21:47:42.4859304Z [36;1m# acoustic pack. Keep the already built-and-verified multilingual[0m
+2026-12-04T21:47:42.4859784Z [36;1m# OpenJTalk dictionary/JNI adapter as a separate pinned dependency;[0m
+2026-12-04T21:47:42.4860168Z [36;1m# never extract its retired Tiandou benchmark into this build.[0m
+2026-12-04T21:47:42.4860578Z [36;1mFRONTEND_RELEASE_ID="$(gh api --paginate \[0m
+2026-12-04T21:47:42.4860891Z [36;1m  "/repos/${GITHUB_REPOSITORY}/releases?per_page=100" \[0m
+2026-12-04T21:47:42.4861345Z [36;1m  --jq ".[] | select(.draft and .tag_name == \"${FRONTEND_TAG}\") | .id" | head -1)"[0m
+2026-12-04T21:47:42.4861684Z [36;1mtest -n "${FRONTEND_RELEASE_ID}"[0m
+2026-12-04T21:47:42.4862034Z [36;1mfor FRONTEND_ASSET in "${FRONTEND_APK}" "${FRONTEND_SHA}"; do[0m
+2026-12-04T21:47:42.4862607Z [36;1m  FRONTEND_ASSET_ID="$(gh api \[0m
+2026-12-04T21:47:42.4863048Z [36;1m    "/repos/${GITHUB_REPOSITORY}/releases/${FRONTEND_RELEASE_ID}/assets?per_page=100" \[0m
+2026-12-04T21:47:42.4863459Z [36;1m    --jq ".[] | select(.name == \"${FRONTEND_ASSET}\") | .id")"[0m
+2026-12-04T21:47:42.4863845Z [36;1m  test -n "${FRONTEND_ASSET_ID}"[0m
+2026-12-04T21:47:42.4864093Z [36;1m  gh api --method GET \[0m
+2026-12-04T21:47:42.4864397Z [36;1m    -H 'Accept: application/octet-stream' \[0m
+2026-12-04T21:47:42.4864760Z [36;1m    "/repos/${GITHUB_REPOSITORY}/releases/assets/${FRONTEND_ASSET_ID}" \[0m
+2026-12-04T21:47:42.4865154Z [36;1m    > ".genie-payload/${FRONTEND_ASSET}"[0m
+2026-12-04T21:47:42.4865437Z [36;1mdone[0m
+2026-12-04T21:47:42.4865847Z [36;1msed "s#  ${FRONTEND_APK}#  .genie-payload/${FRONTEND_APK}#" \[0m
+2026-12-04T21:47:42.4866273Z [36;1m  ".genie-payload/${FRONTEND_SHA}" | sha256sum -c -[0m
+2026-12-04T21:47:42.4866565Z [36;1munzip -q ".genie-payload/${GENIE_APK}" \[0m
+2026-12-04T21:47:42.4866906Z [36;1m  'assets/benchmark_jiuhu/*' \[0m
+2026-12-04T21:47:42.4867164Z [36;1m  'lib/arm64-v8a/libonnxruntime.so' \[0m
+2026-12-04T21:47:42.4867419Z [36;1m  -d .genie-payload/unpacked[0m
+2026-12-04T21:47:42.4867811Z [36;1m# Keep the pinned Jiuhu ORT only as the post-build byte-identity[0m
+2026-12-04T21:47:42.4868208Z [36;1m# reference. The app dependency still supplies the packaged library.[0m
+2026-12-04T21:47:42.4868659Z [36;1munzip -q ".genie-payload/${FRONTEND_APK}" \[0m
+2026-12-04T21:47:42.4868939Z [36;1m  'assets/openjtalk/*' \[0m
+2026-12-04T21:47:42.4869269Z [36;1m  'lib/arm64-v8a/libopenjtalk_native.so' \[0m
+2026-12-04T21:47:42.4869550Z [36;1m  'lib/arm64-v8a/libgenie_frontend.so' \[0m
+2026-12-04T21:47:42.4869827Z [36;1m  'lib/arm64-v8a/libc++_shared.so' \[0m
+2026-12-04T21:47:42.4870164Z [36;1m  -d .genie-payload/unpacked[0m
+2026-12-04T21:47:42.4870510Z [36;1m# MAINTENANCE: base jiuhu_idle50 is historical, NOT the current lively reference.[0m
+2026-12-04T21:47:42.4871032Z [36;1m# +446 overlay and all six prompt tensors are required. Do not remove[0m
+2026-12-04T21:47:42.4871598Z [36;1m# this step or reuse old features unless the user explicitly requests rollback.[0m
+2026-12-04T21:47:42.4872042Z [36;1m# Replace only lively prompts; the encrypted payload is unlocked by[0m
+2026-12-04T21:47:42.4872797Z [36;1m# the already pinned private base APK, never by a source-tree secret.[0m
+2026-12-04T21:47:42.4873230Z [36;1mpython3 app/tools/test_jiuhu_lively_overlay.py[0m
+2026-12-04T21:47:42.4873547Z [36;1mpython3 app/tools/apply_jiuhu_lively_overlay.py \[0m
+2026-12-04T21:47:42.4873890Z [36;1m  --base-apk ".genie-payload/${GENIE_APK}" \[0m
+2026-12-04T21:47:42.4874255Z [36;1m  --root .genie-payload/unpacked/assets/benchmark_jiuhu \[0m
+2026-12-04T21:47:42.4874623Z [36;1m  --overlay app/private-overlays/jiuhu-lively-20261117.enc[0m
+2026-12-04T21:47:42.4875125Z [36;1mpython3 -m pip install --quiet --target .voice-verify numpy==2.2.6 onnxruntime==1.22.1[0m
+2026-12-04T21:47:42.4875723Z [36;1mPYTHONPATH=.voice-verify python3 app/tools/verify_jiuhu_voice_bundle.py \[0m
+2026-12-04T21:47:42.4876100Z [36;1m  .genie-payload/unpacked/assets/benchmark_jiuhu[0m
+2026-12-04T21:47:42.4876447Z [36;1mpython3 - <<'PY'[0m
+2026-12-04T21:47:42.4876703Z [36;1mimport hashlib, json, pathlib, math, struct, wave[0m
+2026-12-04T21:47:42.4876960Z [36;1m[0m
+2026-12-04T21:47:42.4877228Z [36;1mroot = pathlib.Path('.genie-payload/unpacked/assets/benchmark_jiuhu')[0m
+2026-12-04T21:47:42.4877568Z [36;1mpath = root / 'manifest.json'[0m
+2026-12-04T21:47:42.4877857Z [36;1mmanifest = json.loads(path.read_text(encoding='utf-8'))[0m
+2026-12-04T21:47:42.4878149Z [36;1mexpected_models = {[0m
+2026-12-04T21:47:42.4878641Z [36;1m    'models/t2s_encoder_fp32.bin': (11465732, '2729a0bc3bfa297b86dae07190f010653806a5f466ffe654a7cd9291445ee986'),[0m
+2026-12-04T21:47:42.4879241Z [36;1m    'models/t2s_encoder_fp32.onnx': (14568, 'f6eb1acd47c8e6d36b777886981a49122e8e070a5eb9888d458fb188dc139f75'),[0m
+2026-12-04T21:47:42.4879855Z [36;1m    'models/t2s_first_stage_decoder_fp32.onnx': (416803, '868f395999508905128c5325c5db4f4b37b2e70e04d6e2719fec64cbb60ee7f9'),[0m
+2026-12-04T21:47:42.4880466Z [36;1m    'models/t2s_shared_fp32.bin': (306827268, '07c40df473ddb08e259357ddf17173ffc3f82ce1a3e208cd1dd438f0dd01c445'),[0m
+2026-12-04T21:47:42.4881070Z [36;1m    'models/t2s_stage_decoder_fp32.onnx': (417625, '3f02881c517423deb610f86d5441bd9825937c5069f3887cacefa1e9dc403b0d'),[0m
+2026-12-04T21:47:42.4881659Z [36;1m    'models/vits_fp32.bin': (175582720, 'bfd6558dee03e06fafa2225d906f27e0f303395951d8cc4b8f2b26b3da2e99c2'),[0m
+2026-12-04T21:47:42.4882364Z [36;1m    'models/vits_fp32.onnx': (1654702, 'ce3495f0cd976270274d0f5c68377acb10e7347ca03e86346a42a0a99e769168'),[0m
+2026-12-04T21:47:42.4882864Z [36;1m}[0m
+2026-12-04T21:47:42.4883070Z [36;1massert manifest['models'] == {[0m
+2026-12-04T21:47:42.4883336Z [36;1m    'encoder': 'models/t2s_encoder_fp32.onnx',[0m
+2026-12-04T21:47:42.4883663Z [36;1m    'first_decoder': 'models/t2s_first_stage_decoder_fp32.onnx',[0m
+2026-12-04T21:47:42.4884011Z [36;1m    'stage_decoder': 'models/t2s_stage_decoder_fp32.onnx',[0m
+2026-12-04T21:47:42.4884306Z [36;1m    'vocoder': 'models/vits_fp32.onnx',[0m
+2026-12-04T21:47:42.4884546Z [36;1m}[0m
+2026-12-04T21:47:42.4884719Z [36;1m[0m
+2026-12-04T21:47:42.4884895Z [36;1mdef sha256(candidate):[0m
+2026-12-04T21:47:42.4885125Z [36;1m    digest = hashlib.sha256()[0m
+2026-12-04T21:47:42.4885382Z [36;1m    with candidate.open('rb') as source:[0m
+2026-12-04T21:47:42.4885687Z [36;1m        for chunk in iter(lambda: source.read(1024 * 1024), b''):[0m
+2026-12-04T21:47:42.4885989Z [36;1m            digest.update(chunk)[0m
+2026-12-04T21:47:42.4886239Z [36;1m    return digest.hexdigest()[0m
+2026-12-04T21:47:42.4886467Z [36;1m[0m
+2026-12-04T21:47:42.4886696Z [36;1msource_integrity = manifest.get('asset_integrity', {})[0m
+2026-12-04T21:47:42.4887027Z [36;1mfor relative, expected in expected_models.items():[0m
+2026-12-04T21:47:42.4887313Z [36;1m    candidate = root / relative[0m
+2026-12-04T21:47:42.4887574Z [36;1m    expected_bytes, expected_sha = expected[0m
+2026-12-04T21:47:42.4887883Z [36;1m    assert candidate.stat().st_size == expected_bytes, relative[0m
+2026-12-04T21:47:42.4888222Z [36;1m    assert sha256(candidate) == expected_sha, relative[0m
+2026-12-04T21:47:42.4888526Z [36;1m    declared = source_integrity.get(relative, {})[0m
+2026-12-04T21:47:42.4888845Z [36;1m    assert declared.get('bytes') == expected_bytes, relative[0m
+2026-12-04T21:47:42.4889193Z [36;1m    assert declared.get('sha256') == expected_sha, relative[0m
+2026-12-04T21:47:42.4889591Z [36;1mproduction_ids = {[0m
+2026-12-04T21:47:42.4889811Z [36;1m    'jiuhu_idle50',[0m
+2026-12-04T21:47:42.4890056Z [36;1m    'jiuhu_bento_tools',[0m
+2026-12-04T21:47:42.4890278Z [36;1m    'jiuhu_dream_days',[0m
+2026-12-04T21:47:42.4890499Z [36;1m    'jiuhu_devotion',[0m
+2026-12-04T21:47:42.4890704Z [36;1m}[0m
+2026-12-04T21:47:42.4891110Z [36;1mcases = [case for case in manifest['cases'] if case.get('id') in production_ids][0m
+2026-12-04T21:47:42.4891501Z [36;1massert {case['id'] for case in cases} == production_ids[0m
+2026-12-04T21:47:42.4891815Z [36;1massert [case['id'] for case in cases] == [[0m
+2026-12-04T21:47:42.4892062Z [36;1m    'jiuhu_idle50',[0m
+2026-12-04T21:47:42.4892460Z [36;1m    'jiuhu_bento_tools',[0m
+2026-12-04T21:47:42.4892683Z [36;1m    'jiuhu_dream_days',[0m
+2026-12-04T21:47:42.4892898Z [36;1m    'jiuhu_devotion',[0m
+2026-12-04T21:47:42.4893099Z [36;1m][0m
+2026-12-04T21:47:42.4893285Z [36;1mdef normalized(values):[0m
+2026-12-04T21:47:42.4893516Z [36;1m    mean = sum(values) / len(values)[0m
+2026-12-04T21:47:42.4893841Z [36;1m    variance = sum((value - mean) ** 2 for value in values) / len(values)[0m
+2026-12-04T21:47:42.4894175Z [36;1m    scale = max(math.sqrt(variance), 1e-9)[0m
+2026-12-04T21:47:42.4894490Z [36;1m    return [round((value - mean) / scale, 7) for value in values][0m
+2026-12-04T21:47:42.4894823Z [36;1m[0m
+2026-12-04T21:47:42.4895033Z [36;1mdef reference_features(candidate, bins=64):[0m
+2026-12-04T21:47:42.4895339Z [36;1m    with wave.open(str(candidate), 'rb') as source:[0m
+2026-12-04T21:47:42.4895632Z [36;1m        channels = source.getnchannels()[0m
+2026-12-04T21:47:42.4895895Z [36;1m        width = source.getsampwidth()[0m
+2026-12-04T21:47:42.4896156Z [36;1m        rate = source.getframerate()[0m
+2026-12-04T21:47:42.4896420Z [36;1m        frames = source.getnframes()[0m
+2026-12-04T21:47:42.4896671Z [36;1m        raw = source.readframes(frames)[0m
+2026-12-04T21:47:42.4896951Z [36;1m    assert width in (1, 2, 4), (candidate, width)[0m
+2026-12-04T21:47:42.4897217Z [36;1m    formats = {1: 'B', 2: 'h', 4: 'i'}[0m
+2026-12-04T21:47:42.4897606Z [36;1m    unit = struct.calcsize('<' + formats[width])[0m
+2026-12-04T21:47:42.4897956Z [36;1m    values = struct.unpack('<' + formats[width] * (len(raw) // unit), raw)[0m
+2026-12-04T21:47:42.4898297Z [36;1m    peak = float((1 << (width * 8 - 1)) - 1)[0m
+2026-12-04T21:47:42.4898573Z [36;1m    offset = 128.0 if width == 1 else 0.0[0m
+2026-12-04T21:47:42.4898822Z [36;1m    mono = [][0m
+2026-12-04T21:47:42.4899060Z [36;1m    for index in range(0, len(values), channels):[0m
+2026-12-04T21:47:42.4899500Z [36;1m        mono.append(sum((float(value) - offset) / peak for value in values[index:index + channels]) / channels)[0m
+2026-12-04T21:47:42.4899899Z [36;1m    envelope, crossing = [], [][0m
+2026-12-04T21:47:42.4900145Z [36;1m    for bin_index in range(bins):[0m
+2026-12-04T21:47:42.4900399Z [36;1m        start = len(mono) * bin_index // bins[0m
+2026-12-04T21:47:42.4900724Z [36;1m        end = min(len(mono), max(start + 1, len(mono) * (bin_index + 1) // bins))[0m
+2026-12-04T21:47:42.4901041Z [36;1m        chunk = mono[start:end][0m
+2026-12-04T21:47:42.4901340Z [36;1m        rms = math.sqrt(sum(value * value for value in chunk) / len(chunk))[0m
+2026-12-04T21:47:42.4901741Z [36;1m        changes = sum((chunk[i] >= 0) != (chunk[i - 1] >= 0) for i in range(1, len(chunk)))[0m
+2026-12-04T21:47:42.4902106Z [36;1m        envelope.append(math.log(1.0 + 1000.0 * rms))[0m
+2026-12-04T21:47:42.4902611Z [36;1m        crossing.append(changes / max(1, len(chunk) - 1))[0m
+2026-12-04T21:47:42.4902988Z [36;1m    return {[0m
+2026-12-04T21:47:42.4903209Z [36;1m        'duration_ms': frames * 1000 // rate,[0m
+2026-12-04T21:47:42.4903480Z [36;1m        'envelope': normalized(envelope),[0m
+2026-12-04T21:47:42.4903753Z [36;1m        'zero_crossing': normalized(crossing),[0m
+2026-12-04T21:47:42.4903997Z [36;1m    }[0m
+2026-12-04T21:47:42.4904172Z [36;1m[0m
+2026-12-04T21:47:42.4904379Z [36;1mecho_guard = {'version': 1, 'cases': {}}[0m
+2026-12-04T21:47:42.4904626Z [36;1mfor case in cases:[0m
+2026-12-04T21:47:42.4904881Z [36;1m    reference_audio = case.get('reference_audio')[0m
+2026-12-04T21:47:42.4905202Z [36;1m    reference_text = case.get('reference_text', '').strip()[0m
+2026-12-04T21:47:42.4905501Z [36;1m    assert reference_audio, case['id'][0m
+2026-12-04T21:47:42.4905918Z [36;1m    features = reference_features(root / reference_audio)[0m
+2026-12-04T21:47:42.4906347Z [36;1m    features['input_text_sha256'] = hashlib.sha256(reference_text.encode('utf-8')).hexdigest()[0m
+2026-12-04T21:47:42.4906740Z [36;1m    echo_guard['cases'][case['id']] = features[0m
+2026-12-04T21:47:42.4907004Z [36;1m    case.pop('reference_audio', None)[0m
+2026-12-04T21:47:42.4907254Z [36;1m    case.pop('feature_tensors', None)[0m
+2026-12-04T21:47:42.4907529Z [36;1mguard_path = root / 'reference_echo_guard.json'[0m
+2026-12-04T21:47:42.4907973Z [36;1mguard_path.write_text(json.dumps(echo_guard, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')[0m
+2026-12-04T21:47:42.4908422Z [36;1mmanifest['reference_echo_guard'] = guard_path.name[0m
+2026-12-04T21:47:42.4908702Z [36;1mmanifest['cases'] = cases[0m
+2026-12-04T21:47:42.4908924Z [36;1mmanifest['presets'] = [][0m
+2026-12-04T21:47:42.4909153Z [36;1mmanifest['feature_modes'] = [][0m
+2026-12-04T21:47:42.4909385Z [36;1m[0m
+2026-12-04T21:47:42.4909568Z [36;1mdef strings(value):[0m
+2026-12-04T21:47:42.4909783Z [36;1m    if isinstance(value, str):[0m
+2026-12-04T21:47:42.4910004Z [36;1m        yield value[0m
+2026-12-04T21:47:42.4910213Z [36;1m    elif isinstance(value, dict):[0m
+2026-12-04T21:47:42.4910462Z [36;1m        for item in value.values():[0m
+2026-12-04T21:47:42.4910720Z [36;1m            yield from strings(item)[0m
+2026-12-04T21:47:42.4910965Z [36;1m    elif isinstance(value, list):[0m
+2026-12-04T21:47:42.4911196Z [36;1m        for item in value:[0m
+2026-12-04T21:47:42.4911425Z [36;1m            yield from strings(item)[0m
+2026-12-04T21:47:42.4911647Z [36;1m[0m
+2026-12-04T21:47:42.4911821Z [36;1mreferenced = set(strings({[0m
+2026-12-04T21:47:42.4912397Z [36;1m    key: value for key, value in manifest.items() if key != 'asset_files'[0m
+2026-12-04T21:47:42.4912738Z [36;1m}))[0m
+2026-12-04T21:47:42.4912967Z [36;1mexternal_roberta = manifest['frontend']['roberta'][0m
+2026-12-04T21:47:42.4913294Z [36;1mfor candidate in tuple(root.rglob('*')):[0m
+2026-12-04T21:47:42.4913587Z [36;1m    if not candidate.is_file() or candidate == path:[0m
+2026-12-04T21:47:42.4913853Z [36;1m        continue[0m
+2026-12-04T21:47:42.4914097Z [36;1m    relative = candidate.relative_to(root).as_posix()[0m
+2026-12-04T21:47:42.4914444Z [36;1m    # Keep only the seven exact model assets whose graph/data hashes[0m
+2026-12-04T21:47:42.4914818Z [36;1m    # were validated above. In particular, reject interrupted atomic[0m
+2026-12-04T21:47:42.4915183Z [36;1m    # write remnants such as models/.vits_fp32.bin.* rather than[0m
+2026-12-04T21:47:42.4915551Z [36;1m    # copying every file found under models/ into the production APK.[0m
+2026-12-04T21:47:42.4915848Z [36;1m    if ([0m
+2026-12-04T21:47:42.4916050Z [36;1m        relative == external_roberta[0m
+2026-12-04T21:47:42.4916395Z [36;1m        or (relative.startswith('models/') and relative not in expected_models)[0m
+2026-12-04T21:47:42.4916816Z [36;1m        or (not relative.startswith('models/') and relative not in referenced)[0m
+2026-12-04T21:47:42.4917128Z [36;1m    ):[0m
+2026-12-04T21:47:42.4917317Z [36;1m        candidate.unlink()[0m
+2026-12-04T21:47:42.4917544Z [36;1mfor directory in sorted([0m
+2026-12-04T21:47:42.4917848Z [36;1m    (candidate for candidate in root.rglob('*') if candidate.is_dir()),[0m
+2026-12-04T21:47:42.4918199Z [36;1m    key=lambda candidate: len(candidate.parts),[0m
+2026-12-04T21:47:42.4918458Z [36;1m    reverse=True,[0m
+2026-12-04T21:47:42.4918659Z [36;1m):[0m
+2026-12-04T21:47:42.4918830Z [36;1m    try:[0m
+2026-12-04T21:47:42.4919017Z [36;1m        directory.rmdir()[0m
+2026-12-04T21:47:42.4919237Z [36;1m    except OSError:[0m
+2026-12-04T21:47:42.4919466Z [36;1m        pass[0m
+2026-12-04T21:47:42.4919676Z [36;1mmanifest['asset_files'] = sorted([0m
+2026-12-04T21:47:42.4919936Z [36;1m    candidate.relative_to(root).as_posix()[0m
+2026-12-04T21:47:42.4920197Z [36;1m    for candidate in root.rglob('*')[0m
+2026-12-04T21:47:42.4920597Z [36;1m    if candidate.is_file() and candidate != path[0m
+2026-12-04T21:47:42.4920860Z [36;1m) + ['manifest.json'][0m
+2026-12-04T21:47:42.4921091Z [36;1mexpected_reference_inputs = {[0m
+2026-12-04T21:47:42.4921389Z [36;1m    'ref_seq', 'ref_bert', 'ssl_content', 'ref_audio', 'ge', 'ge_advanced'[0m
+2026-12-04T21:47:42.4921683Z [36;1m}[0m
+2026-12-04T21:47:42.4921854Z [36;1mfor case in cases:[0m
+2026-12-04T21:47:42.4922125Z [36;1m    actual_inputs = {item['name'] for item in case['tensors']}[0m
+2026-12-04T21:47:42.4922626Z [36;1m    assert actual_inputs == expected_reference_inputs, ([0m
+2026-12-04T21:47:42.4923001Z [36;1m        f"incomplete Jiuhu V2Pro prompt tensors: {case['id']} {actual_inputs}"[0m
+2026-12-04T21:47:42.4923321Z [36;1m    )[0m
+2026-12-04T21:47:42.4923506Z [36;1mactual_models = {[0m
+2026-12-04T21:47:42.4923733Z [36;1m    candidate.relative_to(root).as_posix()[0m
+2026-12-04T21:47:42.4924010Z [36;1m    for candidate in (root / 'models').iterdir()[0m
+2026-12-04T21:47:42.4924284Z [36;1m    if candidate.is_file()[0m
+2026-12-04T21:47:42.4924494Z [36;1m}[0m
+2026-12-04T21:47:42.4924731Z [36;1massert actual_models == set(expected_models), actual_models[0m
+2026-12-04T21:47:42.4925029Z [36;1mprompt_signatures = {}[0m
+2026-12-04T21:47:42.4925339Z [36;1mindependent_prompt_names = {'ssl_content', 'ref_audio', 'ge', 'ge_advanced'}[0m
+2026-12-04T21:47:42.4925667Z [36;1mfor case in cases:[0m
+2026-12-04T21:47:42.4925890Z [36;1m    signature = tuple([0m
+2026-12-04T21:47:42.4926110Z [36;1m        sha256(root / item['file'])[0m
+2026-12-04T21:47:42.4926355Z [36;1m        for item in case['tensors'][0m
+2026-12-04T21:47:42.4926619Z [36;1m        if item['name'] in independent_prompt_names[0m
+2026-12-04T21:47:42.4926994Z [36;1m    )[0m
+2026-12-04T21:47:42.4927267Z [36;1m    assert len(signature) == len(independent_prompt_names), case['id'][0m
+2026-12-04T21:47:42.4927601Z [36;1m    prompt_signatures[case['id']] = signature[0m
+2026-12-04T21:47:42.4927961Z [36;1massert len(set(prompt_signatures.values())) == len(cases), prompt_signatures[0m
+2026-12-04T21:47:42.4928279Z [36;1m[0m
+2026-12-04T21:47:42.4928464Z [36;1mmanifest['asset_integrity'] = {[0m
+2026-12-04T21:47:42.4928696Z [36;1m    relative: {[0m
+2026-12-04T21:47:42.4928996Z [36;1m        'bytes': (root / relative).stat().st_size,[0m
+2026-12-04T21:47:42.4929326Z [36;1m        'sha256': sha256(root / relative),[0m
+2026-12-04T21:47:42.4929560Z [36;1m    }[0m
+2026-12-04T21:47:42.4929769Z [36;1m    for relative in manifest['asset_files'][0m
+2026-12-04T21:47:42.4930040Z [36;1m    if relative != 'manifest.json'[0m
+2026-12-04T21:47:42.4930269Z [36;1m}[0m
+2026-12-04T21:47:42.4930449Z [36;1mpath.write_text([0m
+2026-12-04T21:47:42.4930714Z [36;1m    json.dumps(manifest, ensure_ascii=False, indent=2),[0m
+2026-12-04T21:47:42.4930997Z [36;1m    encoding='utf-8',[0m
+2026-12-04T21:47:42.4931197Z [36;1m)[0m
+2026-12-04T21:47:42.4931365Z [36;1massert not any([0m
+2026-12-04T21:47:42.4931591Z [36;1m    token in candidate.as_posix().lower()[0m
+2026-12-04T21:47:42.4931863Z [36;1m    for candidate in root.rglob('*')[0m
+2026-12-04T21:47:42.4932343Z [36;1m    for token in ('naiyou_', 'ref01', 'ref02', 'ref04', 'ref06', 'test_backup')[0m
+2026-12-04T21:47:42.4932649Z [36;1m)[0m
+2026-12-04T21:47:42.4933027Z [36;1mprint('Curated paired Jiuhu GPT/T2S + SoVITS/VITS runtime and four independent voices; discarded model temp remnants.')[0m
+2026-12-04T21:47:42.4933451Z [36;1mPY[0m
+2026-12-04T21:47:42.4933655Z [36;1mTTS_MAIN='app/android/app/src/main'[0m
+2026-12-04T21:47:42.4933955Z [36;1mmkdir -p "${TTS_MAIN}/assets" "${TTS_MAIN}/jniLibs/arm64-v8a"[0m
+2026-12-04T21:47:42.4934381Z [36;1mcp -a .genie-payload/unpacked/assets/benchmark_jiuhu "${TTS_MAIN}/assets/benchmark"[0m
+2026-12-04T21:47:42.4934815Z [36;1mcp -a .genie-payload/unpacked/assets/openjtalk "${TTS_MAIN}/assets/"[0m
+2026-12-04T21:47:42.4935209Z [36;1mcp .genie-payload/unpacked/lib/arm64-v8a/libopenjtalk_native.so \[0m
+2026-12-04T21:47:42.4935660Z [36;1m  "${TTS_MAIN}/jniLibs/arm64-v8a/"[0m
+2026-12-04T21:47:42.4935969Z [36;1mcp .genie-payload/unpacked/lib/arm64-v8a/libgenie_frontend.so \[0m
+2026-12-04T21:47:42.4950330Z [36;1m  "${TTS_MAIN}/jniLibs/arm64-v8a/"[0m
+2026-12-04T21:47:42.4950821Z [36;1mcp .genie-payload/unpacked/lib/arm64-v8a/libc++_shared.so \[0m
+2026-12-04T21:47:42.4951272Z [36;1m  "${TTS_MAIN}/jniLibs/arm64-v8a/"[0m
+2026-12-04T21:47:42.4951599Z [36;1mpython3 - <<'PY'[0m
+2026-12-04T21:47:42.4951896Z [36;1mimport hashlib, json, pathlib[0m
+2026-12-04T21:47:42.4952449Z [36;1mroot = pathlib.Path('app/android/app/src/main')[0m
+2026-12-04T21:47:42.4952823Z [36;1mfiles = [[0m
+2026-12-04T21:47:42.4953265Z [36;1m    path for base in (root / 'assets' / 'benchmark', root / 'assets' / 'openjtalk')[0m
+2026-12-04T21:47:42.4953819Z [36;1m    for path in base.rglob('*') if path.is_file()[0m
+2026-12-04T21:47:42.4954182Z [36;1m][0m
+2026-12-04T21:47:42.4954546Z [36;1mfiles.append(root / 'jniLibs/arm64-v8a/libopenjtalk_native.so')[0m
+2026-12-04T21:47:42.4955171Z [36;1mfiles.append(root / 'jniLibs/arm64-v8a/libgenie_frontend.so')[0m
+2026-12-04T21:47:42.4955738Z [36;1mfiles.append(root / 'jniLibs/arm64-v8a/libc++_shared.so')[0m
+2026-12-04T21:47:42.4956187Z [36;1mmanifest = {[0m
+2026-12-04T21:47:42.4956521Z [36;1m    str(path.relative_to(root)): {[0m
+2026-12-04T21:47:42.4956926Z [36;1m        'size': path.stat().st_size,[0m
+2026-12-04T21:47:42.4957373Z [36;1m        'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),[0m
+2026-12-04T21:47:42.4957818Z [36;1m    }[0m
+2026-12-04T21:47:42.4958108Z [36;1m    for path in files[0m
+2026-12-04T21:47:42.4958421Z [36;1m}[0m
+2026-12-04T21:47:42.4959050Z [36;1mpathlib.Path('.genie-payload/extracted-manifest.json').write_text([0m
+2026-12-04T21:47:42.4959667Z [36;1m    json.dumps(manifest, sort_keys=True), encoding='utf-8'[0m
+2026-12-04T21:47:42.4960118Z [36;1m)[0m
+2026-12-04T21:47:42.4960543Z [36;1mprint(f'Restored {len(manifest)} curated Genie/OpenJTalk payload files.')[0m
+2026-12-04T21:47:42.4961067Z [36;1mPY[0m
+2026-12-04T21:47:42.5060743Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-04T21:47:42.5061235Z env:
+2026-12-04T21:47:42.5061603Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-04T21:47:42.5062328Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-04T21:47:42.5062923Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-04T21:47:42.5063443Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-04T21:47:42.5063954Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-04T21:47:42.5064391Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-04T21:47:42.5067442Z   GH_TOKEN: ***
+2026-12-04T21:47:42.5067739Z ##[endgroup]
+2026-12-04T21:48:05.4341413Z .genie-payload/Genie-TTS-Android-v0.7.6-Jiuhu-4-candidates-test.apk: OK
+2026-12-04T21:48:17.0721004Z .genie-payload/Genie-TTS-v0.6.4-Verified.apk: OK
+2026-12-04T21:48:24.7446630Z .......
+2026-12-04T21:48:24.7447231Z ----------------------------------------------------------------------
+2026-12-04T21:48:24.7447713Z Ran 7 tests in 0.038s
+2026-12-04T21:48:24.7447896Z 
+2026-12-04T21:48:24.7448003Z OK
+2026-12-04T21:48:24.7463052Z Lively reference and six tensors updated; three other voices and model paths unchanged.
+2026-12-04T21:48:25.2436653Z Lively reference and six tensors updated; three other voices and model paths unchanged.
+2026-12-04T21:48:49.4853504Z benchmark_jiuhu:jiuhu_idle50: PASS · 100 decoder steps · 126720 samples · 3.96s
+2026-12-04T21:48:49.4854124Z benchmark_jiuhu:jiuhu_bento_tools: PASS · 88 decoder steps · 111360 samples · 3.48s
+2026-12-04T21:48:49.4854685Z benchmark_jiuhu:jiuhu_dream_days: PASS · 110 decoder steps · 139520 samples · 4.36s
+2026-12-04T21:48:49.4855155Z benchmark_jiuhu:jiuhu_devotion: PASS · 89 decoder steps · 112640 samples · 3.52s
+2026-12-04T21:48:50.5833877Z Curated paired Jiuhu GPT/T2S + SoVITS/VITS runtime and four independent voices; discarded model temp remnants.
+2026-12-04T21:48:51.4115639Z Restored 49 curated Genie/OpenJTalk payload files.
+2026-12-04T21:48:51.4190455Z ##[group]Run set -euo pipefail
+2026-12-04T21:48:51.4190763Z [36;1mset -euo pipefail[0m
+2026-12-04T21:48:51.4190991Z [36;1mtest -f app/pubspec.yaml[0m
+2026-12-04T21:48:51.4191280Z [36;1mgrep -Fqx 'version: 0.42.306+550' app/pubspec.yaml[0m
+2026-12-04T21:48:51.4191691Z [36;1mgrep -Fqx '  static const int schemaVersion = 67;' app/lib/core/database/app_database.dart[0m
+2026-12-04T21:48:51.4192058Z [36;1mtest -d app/lib[0m
+2026-12-04T21:48:51.4192397Z [36;1mtest -d app/android[0m
+2026-12-04T21:48:51.4192597Z [36;1mtest -d app/test[0m
+2026-12-04T21:48:51.4192794Z [36;1mtest -d app/tools[0m
+2026-12-04T21:48:51.4193095Z [36;1mtest ! -f app/android/app/src/main/assets/emotion_model_19emo/model.onnx[0m
+2026-12-04T21:48:51.4193490Z [36;1mtest -f app/android/app/src/main/assets/benchmark/manifest.json[0m
+2026-12-04T21:48:51.4194020Z [36;1mtest -n "$(find app/android/app/src/main/assets/benchmark/models -maxdepth 1 -type f -name '*.onnx' -print -quit)"[0m
+2026-12-04T21:48:51.4194570Z [36;1mtest -f app/android/app/src/main/jniLibs/arm64-v8a/libopenjtalk_native.so[0m
+2026-12-04T21:48:51.4195009Z [36;1mtest -f app/android/app/src/main/jniLibs/arm64-v8a/libgenie_frontend.so[0m
+2026-12-04T21:48:51.4195412Z [36;1mtest -f app/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so[0m
+2026-12-04T21:48:51.4195775Z [36;1mtest ! -d app/android/app/src/main/assets/tts_models[0m
+2026-12-04T21:48:51.4196089Z [36;1mtest ! -d app/android/app/src/main/assets/legacy_tts[0m
+2026-12-04T21:48:51.4196508Z [36;1mecho 'Building v0.42.306+550 Companion Logic after focused regression verification.'[0m
+2026-12-04T21:48:51.4226660Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-04T21:48:51.4226949Z env:
+2026-12-04T21:48:51.4227174Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-04T21:48:51.4227535Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-04T21:48:51.4227911Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-04T21:48:51.4228212Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-04T21:48:51.4228513Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-04T21:48:51.4228815Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-04T21:48:51.4229078Z ##[endgroup]
+2026-12-04T21:48:51.4319286Z Building v0.42.306+550 Companion Logic after focused regression verification.
+2026-12-04T21:48:51.4351254Z ##[group]Run set -euo pipefail
+2026-12-04T21:48:51.4351529Z [36;1mset -euo pipefail[0m
+2026-12-04T21:48:51.4351788Z [36;1mSOURCE="${RUNNER_TEMP}/pet-source-v04229.zip"[0m
+2026-12-04T21:48:51.4352121Z [36;1mcurl --fail --location --silent --show-error --retry 3 \[0m
+2026-12-04T21:48:51.4352743Z [36;1m  --connect-timeout 30 --max-time 300 --speed-limit 1024 --speed-time 60 \[0m
+2026-12-04T21:48:51.4353261Z [36;1m  -H "Authorization: ***" \[0m
+2026-12-04T21:48:51.4353583Z [36;1m  -H 'Accept: application/octet-stream' \[0m
+2026-12-04T21:48:51.4353867Z [36;1m  -H 'X-GitHub-Api-Version: 2022-11-28' \[0m
+2026-12-04T21:48:51.4354225Z [36;1m  "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/591363139" \[0m
+2026-12-04T21:48:51.4354573Z [36;1m  --output "${SOURCE}"[0m
+2026-12-04T21:48:51.4355012Z [36;1mecho 'ad94e2aa8829ddb5b8f0640e383b29bbccfbb5a77d9a957559e34cff17aea489  '"${SOURCE}" | sha256sum --check --status[0m
+2026-12-04T21:48:51.4355497Z [36;1msudo apt-get update -qq[0m
+2026-12-04T21:48:51.4355757Z [36;1msudo apt-get install -y -qq ffmpeg >/dev/null[0m
+2026-12-04T21:48:51.4356076Z [36;1mpython3 app/tools/prepare_full_pet_clips.py "${SOURCE}"[0m
+2026-12-04T21:48:51.4356368Z [36;1mrm -f "${SOURCE}"[0m
+2026-12-04T21:48:51.4384413Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-04T21:48:51.4384705Z env:
+2026-12-04T21:48:51.4384937Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-04T21:48:51.4385414Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-04T21:48:51.4385757Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-04T21:48:51.4386070Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-04T21:48:51.4386392Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-04T21:48:51.4386705Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-04T21:48:51.4388925Z   GH_TOKEN: ***
+2026-12-04T21:48:51.4389119Z ##[endgroup]
+2026-12-04T21:49:08.6125686Z 
+2026-12-04T21:49:08.6126226Z Running kernel seems to be up-to-date.
+2026-12-04T21:49:08.6126598Z 
+2026-12-04T21:49:08.6126721Z Restarting services...
+2026-12-04T21:49:08.6213895Z 
+2026-12-04T21:49:08.6214396Z Service restarts being deferred:
+2026-12-04T21:49:08.6216493Z  systemctl restart hosted-compute-agent.service
+2026-12-04T21:49:08.6216783Z 
+2026-12-04T21:49:08.6217814Z No containers need to be restarted.
+2026-12-04T21:49:08.6218080Z 
+2026-12-04T21:49:08.6218207Z No user sessions are running outdated binaries.
+2026-12-04T21:49:08.6218400Z 
+2026-12-04T21:49:08.6242888Z No VM guests are running outdated hypervisor (qemu) binaries on this host.
+2026-12-04T21:49:27.5297799Z Prepared 10/91 new pet clips
+2026-12-04T21:49:46.5975552Z Prepared 20/91 new pet clips
+2026-12-04T21:50:05.4188942Z Prepared 30/91 new pet clips
+2026-12-04T21:50:23.5064052Z Prepared 40/91 new pet clips
+2026-12-04T21:50:40.7991802Z Prepared 50/91 new pet clips
+2026-12-04T21:50:59.3353044Z Prepared 60/91 new pet clips
+2026-12-04T21:51:19.4170106Z Prepared 70/91 new pet clips
+2026-12-04T21:51:36.8727145Z ##[error]The operation was canceled.
+2026-12-04T21:51:36.9011713Z Post job cleanup.
+2026-12-04T21:51:36.9858252Z [command]/usr/bin/git version
+2026-12-04T21:51:36.9916994Z git version 2.56.1
+2026-12-04T21:51:36.9958467Z Temporarily overriding HOME='/home/runner/work/_temp/a823316e-4ff7-473a-b93a-3009b454a698' before making global git config changes
+2026-12-04T21:51:36.9959632Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-04T21:51:36.9964078Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-04T21:51:37.0033788Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-04T21:51:37.0126621Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-04T21:51:37.0573409Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-04T21:51:37.0574503Z http.https://github.com/.extraheader
+2026-12-04T21:51:37.0576227Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-04T21:51:37.0615314Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-04T21:51:37.1039074Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-04T21:51:37.1114644Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-04T21:51:37.1744584Z Cleaning up orphan processes
+2026-12-04T21:51:37.2016466Z Terminate orphan process: pid (3392) (python3)
+2026-12-04T21:51:37.2036725Z Terminate orphan process: pid (5011) (ffmpeg)
+2026-12-04T21:51:37.2099703Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-python@v5. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+release_url=https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-2852257eb6c3f63929b8
