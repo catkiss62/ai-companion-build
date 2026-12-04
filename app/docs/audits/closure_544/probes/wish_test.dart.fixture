@@ -1,0 +1,112 @@
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/desire/proactive_topic_evidence.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/wishes/companion_wish.dart';
+import 'package:ai_companion_localfirst/core/wishes/wish_store.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  final at = DateTime(2026, 12, 1, 12);
+  CompanionWish item(String id, {String state = 'active'}) => CompanionWish(
+    id: id,
+    goal: '目标$id',
+    criterion: '条件$id',
+    route: 'user',
+    reason: '缘由$id',
+    completionKind: 'user_text',
+    createdAt: at.subtract(const Duration(days: 2)),
+    updatedAt: at,
+    state: state,
+  );
+  test('observes current normal-chat prompt vs active wish list', () async {
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final store = WishStore(db);
+    await store.initialize();
+    final wishes = [
+      item('newer-done', state: 'completed'),
+      item('recent-pause', state: 'paused'),
+      item('new-active'),
+      item('middle-active'),
+      item('old-active'),
+    ];
+    expect(
+      await store.save(
+        wishes,
+        expected: (await db.getSetting(WishStore.stateKey))!,
+        fence: (await db.captureBrainWorkFence())!,
+      ),
+      isTrue,
+    );
+    final normal = await store.prompt(now: at, includeCompleted: true);
+    final active = await store.prompt(now: at);
+    expect(normal, contains('newer-done'));
+    expect(normal, contains('recent-pause'));
+    expect(normal, isNot(contains('old-active')));
+    expect(active, contains('old-active'));
+  });
+  test(
+    'observes persisted first contact and interrupted post-commit bookkeeping',
+    () async {
+      final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(db.closeForTesting);
+      final store = WishStore(db);
+      await store.initialize();
+      expect(
+        await store.save(
+          [item('old-active')],
+          expected: (await db.getSetting(WishStore.stateKey))!,
+          fence: (await db.captureBrainWorkFence())!,
+        ),
+        isTrue,
+      );
+      expect(await store.claimContact('old-active', at), isTrue);
+      final fence = (await db.captureBrainWorkFence(
+        settingKeys: [WishStore.stateKey, WishStore.enabledKey],
+      ))!;
+      final message = ChatMessage(
+        id: 'first-contact',
+        role: 'assistant',
+        content: '我们今天各挑一本书聊聊吧。',
+        isProactive: true,
+        createdAt: at,
+      );
+      expect(
+        await db.commitProactiveMessageIfCurrent(
+          message: message,
+          evaluationStartedAt: at,
+          workFence: fence,
+        ),
+        isNull,
+      );
+      expect(await db.messageById('first-contact'), isNotNull);
+      final saved = (await store.load()).single;
+      expect(saved.expressedAt, isNull);
+      expect(saved.mayContact(at.add(const Duration(days: 1))), isTrue);
+    },
+  );
+  test(
+    'observes viewing status with ordinary Chinese negation and downstream positive control',
+    () {
+      expect(
+        ProactiveTopicEvidence.progressIn('《三体》我还没完全看完。', viewing: true),
+        TopicProgress.completed,
+      );
+      expect(
+        ProactiveTopicEvidence.progressIn('《三体》我没时间看完。', viewing: true),
+        TopicProgress.completed,
+      );
+      expect(
+        ProactiveTopicEvidence.progressIn('《三体》我看完了。', viewing: true),
+        TopicProgress.completed,
+      );
+      expect(
+        ProactiveTopicEvidence.progressIn('《三体》我没看完。', viewing: true),
+        isNot(TopicProgress.completed),
+      );
+    },
+  );
+}

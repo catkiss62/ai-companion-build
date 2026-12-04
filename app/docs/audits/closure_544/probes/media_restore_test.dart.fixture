@@ -1,0 +1,268 @@
+import 'package:ai_companion_localfirst/features/video/video_reader.dart';
+import 'package:flutter/foundation.dart';
+import 'package:ai_companion_localfirst/features/video/shared_video_task.dart';
+import 'package:ai_companion_localfirst/features/video/bili_source.dart';
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data' show Endian;
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_model_store.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_service.dart';
+import 'package:ai_companion_localfirst/features/singing/song_source.dart';
+import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+Uint8List _testWave({int channels = 1}) {
+  const frames = 4410, rate = 44100;
+  final block = channels * 2, bytes = frames * block;
+  final data = Uint8List(44 + bytes), h = ByteData.sublistView(data);
+  void tag(int at, String text) =>
+      data.setRange(at, at + 4, ascii.encode(text));
+  tag(0, 'RIFF');
+  h.setUint32(4, bytes + 36, Endian.little);
+  tag(8, 'WAVE');
+  tag(12, 'fmt ');
+  h.setUint32(16, 16, Endian.little);
+  h.setUint16(20, 1, Endian.little);
+  h.setUint16(22, channels, Endian.little);
+  h.setUint32(24, rate, Endian.little);
+  h.setUint32(28, rate * block, Endian.little);
+  h.setUint16(32, block, Endian.little);
+  h.setUint16(34, 16, Endian.little);
+  tag(36, 'data');
+  h.setUint32(40, bytes, Endian.little);
+  return data;
+}
+
+class _RecordingSource extends SongSource {
+  int requests = 0;
+  @override
+  Future<SongRecording> download({
+    required String title,
+    required Directory directory,
+    required bool Function() isCancelled,
+  }) async {
+    requests++;
+    return SongRecording(
+      file: await File('${directory.path}/source').writeAsString('fixture'),
+      title: title,
+      artist: '演唱者',
+      provider: '音源',
+      pageUrl: 'https://example.test/track/1',
+    );
+  }
+}
+
+Future<File> _pack(
+  Directory dir, {
+  bool broken = false,
+  bool incomplete = false,
+}) async {
+  final archive = Archive();
+  final items = <Map<String, Object?>>[];
+  for (final name in [
+    'content',
+    'pitch',
+    'flow',
+    'vocoder',
+    'separation',
+    if (!incomplete) 'condition',
+  ]) {
+    final payload = utf8.encode('fixture:$name');
+    archive.add(ArchiveFile.bytes('$name.onnx', payload));
+    items.add({
+      'path': '$name.onnx',
+      'bytes': payload.length,
+      'sha256': sha256.convert(broken ? [0] : payload).toString(),
+    });
+  }
+  archive.add(
+    ArchiveFile.string(
+      'manifest.json',
+      jsonEncode({
+        'format': 'little-whale-singing',
+        'version': 1,
+        'name': '测试音色',
+        'files': items,
+      }),
+    ),
+  );
+  return File(
+    '${dir.path}/pack.zip',
+  ).writeAsBytes(ZipEncoder().encode(archive));
+}
+
+Future<void> _wait(bool Function() condition) async {
+  for (var tries = 0; tries < 500; tries++) {
+    if (condition()) return;
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+  fail('任务状态未被更新');
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('com.aicompanion.localfirst/singing');
+  final host =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  late Directory dir;
+  late AppDatabase db;
+  late SingingService service;
+  late _RecordingSource source;
+  late List<String> calls;
+  Completer<void>? renderGate;
+  SingingService open() => SingingService(
+    database: db,
+    supportDirectory: () async => Directory('${dir.path}/files'),
+    cacheDirectory: () async => Directory('${dir.path}/cache'),
+    source: source,
+  );
+
+  Future<void> commitTurn(String id, {String role = 'user'}) =>
+      db.insertMessage(
+        ChatMessage(
+          id: id,
+          role: role,
+          content: '点歌',
+          createdAt: DateTime.now(),
+        ),
+      );
+
+  setUp(() async {
+    sqfliteFfiInit();
+    db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    dir = await Directory.systemTemp.createTemp('singing-test-');
+    source = _RecordingSource();
+    calls = [];
+    renderGate = null;
+    host.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'pickPack') return (await _pack(dir)).path;
+      if (call.method == 'render') {
+        final part = File(call.arguments['outputPath'] as String);
+        if (renderGate != null) await renderGate!.future;
+        await part.writeAsBytes(
+          _testWave(channels: call.arguments['aCappella'] == true ? 1 : 2),
+        );
+        return {'path': part.path, 'durationMs': 100};
+      }
+      return <String, Object?>{};
+    });
+    service = open();
+  });
+  tearDown(() async {
+    service.dispose();
+    host.setMockMethodCallHandler(channel, null);
+    await db.closeForTesting();
+    await dir.delete(recursive: true);
+  });
+
+  for (final gate in ['standby', 'handoff_frozen']) {
+    test('audit544 song retry during $gate writes the new result', () async {
+      await commitTurn('audit-retry');
+      final original = await service.enqueueFromChat(
+        '测试曲',
+        requestId: 'audit-retry',
+      );
+      expect(original.status, 'failed');
+      await service.importModel();
+      final before = await db.getSetting('singing_record_v1:${original.id}');
+      if (gate == 'standby') {
+        await db.setSetting('active_brain', '0');
+      } else {
+        await db.setSetting('active_brain', '1');
+        await db.setSetting('transfer_lock', '1');
+      }
+      expect(await db.brainWorkAllowed(), isFalse);
+      await service.retry(original.id);
+      await _wait(() => !service.busy);
+      final after = service.byId(original.id)!;
+      expect(calls, containsAllInOrder(['begin', 'render', 'end']));
+      expect(source.requests, 1);
+      expect(after.status, 'completed');
+      expect(after.attempt, isNot(original.attempt));
+      expect(await File(after.outputPath).exists(), isTrue);
+      expect(
+        await db.getSetting('singing_record_v1:${original.id}'),
+        isNot(before),
+      );
+    });
+  }
+
+  test('audit544 restore with two media callbacks in flight', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      host.setMockMethodCallHandler(WifiVideoClient.channel, null);
+    });
+    final videoCalls = <String>[];
+    final begin = Completer<String>();
+    var saved = <String, dynamic>{
+      'id': 'a',
+      'at': 123,
+      'phase': 'paused',
+      'bv': 'test',
+      'title': '标题',
+      'number': 2,
+      'cid': 42,
+      'part': '第二集',
+      'seconds': 120,
+      'link': 'test?p=2',
+      'note': '看结尾',
+      'mobile': false,
+      'uniform': false,
+      'checkpoint': {
+        'duration': 120000,
+        'segments': ['首段已分析'],
+      },
+    };
+    host.setMockMethodCallHandler(WifiVideoClient.channel, (
+      MethodCall c,
+    ) async {
+      videoCalls.add(c.method);
+      switch (c.method) {
+        case 'loadJob':
+          return jsonEncode(saved);
+        case 'saveJob':
+          saved = jsonDecode(c.arguments['value']);
+          return null;
+        case 'begin':
+          return begin.future;
+        case 'network':
+          return false;
+        default:
+          return null;
+      }
+    });
+
+    final video = SharedVideoTask(database: db);
+    addTearDown(video.dispose);
+    await service.importModel();
+    final before = await db.exportAll();
+    await video.initialize();
+    final videoPending = video.resume();
+    await _wait(() => videoCalls.contains('begin'));
+    renderGate = Completer<void>();
+    await commitTurn('both-active');
+    final song = await service.enqueueFromChat('测试歌', requestId: 'both-active');
+    await _wait(() => calls.contains('render'));
+    await db.importAll(before);
+    expect(video.cardTime.value, isNull);
+    expect(service.byId(song.id), isNull);
+    begin.complete('old-session');
+    renderGate!.complete();
+    await videoPending;
+    await _wait(() => !service.busy);
+    expect(video.phase, 'idle');
+    expect(videoCalls, contains('discardBeforeScope'));
+    expect(await video.records.list(), isEmpty);
+    expect(await db.getSetting('singing_record_v1:${song.id}'), isNull);
+    expect(Directory('${dir.path}/files/singing/songs').listSync(), isEmpty);
+    expect(service.hasModel, isTrue);
+  });
+}

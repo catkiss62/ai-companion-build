@@ -1,0 +1,117 @@
+import 'package:ai_companion_localfirst/core/database/automatic_memory_permit.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_archive_reader.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_options.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_private_config.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_runtime.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_share_store.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_store.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  late AppDatabase db;
+  late DateTime now;
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
+    db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    now = DateTime.fromMillisecondsSinceEpoch(
+      DateTime.now().millisecondsSinceEpoch,
+    );
+  });
+  tearDown(() async => db.closeForTesting());
+
+  Future<String> qqNote() async {
+    await db.ensureStateLineageId();
+    await db.setSetting('post_turn_queue_enabled', '0');
+    const config = QqPrivateConfig(
+      appId: '12345',
+      secret: 'fixture-only',
+      namespace: 'share153',
+      owner: 'owner',
+      replyChannel: 'first',
+    );
+    await config.save();
+    await QqPrivateConfig.bind(config.namespace, config.owner);
+    await QqOptions(
+      namespace: 'share153',
+      groups: const {'group'},
+      ownerShare: true,
+    ).save(db: db);
+    await db.setSetting('qq_master_enabled_v2', '1');
+    final store = QqStore(db), scope = QqRuntime.scope(config);
+    final cid = QqStore.conversationId(scope, 'group', 'group'),
+        fence = await store.capture();
+    await store.append(
+      fence: fence,
+      scope: scope,
+      kind: 'group',
+      target: 'group',
+      platformId: 'source',
+      sender: 'peer',
+      text: '群友讨论周末看珊瑚',
+      observedAt: now
+          .subtract(const Duration(minutes: 2))
+          .millisecondsSinceEpoch,
+      receivedAt: now.millisecondsSinceEpoch,
+    );
+    final sql = await db.database,
+        rows = await sql.query(
+          'qq_archive',
+          where: 'conversation_id=?',
+          whereArgs: [cid],
+        );
+    final stamps = <Map<String, Object?>>[], reader = QqArchiveReader(sql);
+    for (final row in rows) {
+      await reader.render(row, stamp: stamps);
+    }
+    final permit = await AutomaticMemoryPermit.capture(sql, 'auto_memory');
+    expect(
+      await store.saveNote(
+        fence,
+        cid,
+        rows,
+        stamps,
+        permit,
+        '群友讨论周末看珊瑚',
+        '群里聊到珊瑚',
+        now.millisecondsSinceEpoch,
+      ),
+      true,
+    );
+    return QqStore.hash(['note', cid, rows.last['seq']]);
+  }
+
+  test(
+    'audit same-account QQ restart while active App share owns its claim',
+    () async {
+      final id = await qqNote(),
+          store = QqShareStore(db),
+          sql = await db.database;
+      final offer = (await store.claim(id, 'app', now))!;
+      expect(await offer.matches(sql), true);
+      final q = QqStore(db);
+      await q.recover(
+        await q.capture(),
+      ); // QqRuntime.start calls this exact path.
+      final state = (await sql.query(
+        'qq_shares',
+        where: 'id=?',
+        whereArgs: [id],
+      )).single['state'];
+      final valid = await offer.matches(sql);
+      final repair = await store.recoverAbandonedAppClaims(
+        now.add(const Duration(minutes: 11)),
+      );
+      print(
+        'QQ restart: active App share state=$state, valid=$valid, later repaired=$repair',
+      );
+      expect(state, 'interrupted');
+      expect(valid, false);
+      expect(repair, 0);
+    },
+  );
+}

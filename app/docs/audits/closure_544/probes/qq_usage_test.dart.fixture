@@ -1,0 +1,106 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:ai_companion_localfirst/core/ai/chat_api_provider.dart';
+import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
+import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_private_config.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_reply_generator.dart';
+
+class _Config extends SecureConfig {
+  _Config({this.onEndpointRead})
+    : super.forTesting(const FlutterSecureStorage());
+  final void Function()? onEndpointRead;
+  @override
+  Future<String?> readApiKey() async => 'first-key';
+  @override
+  Future<String> readEndpoint() async {
+    onEndpointRead?.call();
+    return 'https://first.test/chat';
+  }
+
+  @override
+  Future<String?> readAiWangYouApiKey() async => 'second-key';
+  @override
+  Future<String> readAiWangYouEndpoint() async => 'https://second.test/chat';
+  @override
+  Future<String> readAiWangYouModel() async => 'configurable-second-model';
+  @override
+  Future<ChatApiProvider> readChatProvider() async =>
+      ChatApiProvider.aiWangYouGemini;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test('audit compare finish followed by a separate real usage block', () async {
+    final usage = <DeepSeekUsageEvent>[];
+    String frame(Object o) => 'data: ${jsonEncode(o)}\n\n';
+    final stream =
+        frame({
+          'choices': [
+            {
+              'delta': {'content': 'ok'},
+              'finish_reason': 'stop',
+            },
+          ],
+        }) +
+        frame({
+          'choices': [],
+          'usage': {'prompt_tokens': 11, 'completion_tokens': 7},
+        }) +
+        'data: [DONE]\n\n';
+    final client = DeepSeekClient(
+      onUsage: (e) async {
+        usage.add(e);
+      },
+      streamClientFactory: () => MockClient(
+        (req) async => http.Response.bytes(
+          utf8.encode(stream),
+          200,
+          headers: {'content-type': 'text/event-stream; charset=utf-8'},
+        ),
+      ),
+    );
+    final model = DeepSeekModelProfile.fromApiName('configured-deepseek-next');
+    const msgs = [
+      {'role': 'user', 'content': 'hello'},
+    ];
+    try {
+      final p = QqReplyGenerator(
+        client: client,
+        secure: _Config(),
+        current: () async => true,
+      );
+      final reply = await p.generate(
+        channel: 'first',
+        firstModel: model,
+        firstEffort: ReasoningEffort.high,
+        secondEffort: ReasoningEffort.low,
+        messages: msgs,
+      );
+      expect(reply, 'ok');
+      final qq = usage.length;
+      await client
+          .streamChat(
+            apiKey: 'test',
+            endpoint: 'https://first.test/chat',
+            model: model,
+            effort: ReasoningEffort.high,
+            messages: msgs,
+            requestProvider: ChatApiProvider.deepSeek,
+          )
+          .drain<void>();
+      expect(usage.length - qq, 1);
+      print(
+        'Finish-then-usage, identical response: QQ recorded $qq, full reader recorded ${usage.length - qq}',
+      );
+      expect(qq, 0);
+    } finally {
+      client.close();
+    }
+  });
+}

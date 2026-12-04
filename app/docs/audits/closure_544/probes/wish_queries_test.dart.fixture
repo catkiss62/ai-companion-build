@@ -1,0 +1,99 @@
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/wishes/companion_wish.dart';
+import 'package:ai_companion_localfirst/core/wishes/wish_engine.dart';
+import 'package:ai_companion_localfirst/core/wishes/wish_store.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:sqflite_common/sqflite_logger.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  test(
+    'unchanged wish materials are re-read on adjacent heartbeats beyond the cooldown',
+    () async {
+      int selects = 0;
+      final factory = SqfliteDatabaseFactoryLogger(
+        databaseFactoryFfi,
+        options: SqfliteLoggerOptions(
+          log: (event) {
+            if (event is SqfliteLoggerSqlEvent &&
+                event.sql.toUpperCase().startsWith('SELECT '))
+              selects++;
+          },
+        ),
+      );
+      final db = await AppDatabase.createForTesting(factory);
+      addTearDown(db.closeForTesting);
+      final at = DateTime.now().subtract(const Duration(hours: 4));
+      final store = WishStore(db);
+      await store.initialize();
+      final w = CompanionWish(
+        id: 'w',
+        goal: '看看阳台的向日葵',
+        criterion: '看到花瓣的颜色',
+        reason: '春天',
+        route: 'user',
+        completionKind: 'user_visual',
+        createdAt: at.subtract(const Duration(days: 2)),
+        updatedAt: at,
+      );
+      expect(
+        await store.save(
+          [w],
+          expected: (await db.getSetting(WishStore.stateKey))!,
+          fence: (await db.captureBrainWorkFence())!,
+        ),
+        isTrue,
+      );
+      for (int i = 0; i < 64; i++) {
+        await db.insertMessage(
+          ChatMessage(
+            id: 'u$i',
+            role: 'user',
+            content: '聊聊花草，第$i条记录',
+            createdAt: at.subtract(Duration(minutes: 64 - i)),
+          ),
+        );
+      }
+      await db.setSetting(
+        WishEngine.generationKey,
+        '${at.millisecondsSinceEpoch}',
+      );
+      int calls = 0;
+      final engine = WishEngine(
+        db,
+        reviewer: (m) async {
+          calls++;
+          return {
+            'updates': [
+              {
+                'id': 'w',
+                'state': 'unchanged',
+                'reason_code': 'no_new_evidence',
+                'evidence_ids': [],
+              },
+            ],
+          };
+        },
+      );
+      await engine.maybeRefresh(now: at);
+      expect(calls, 1);
+      selects = 0;
+      await engine.maybeRefresh(now: at.add(const Duration(hours: 3)));
+      final a = selects;
+      selects = 0;
+      await engine.maybeRefresh(
+        now: at.add(const Duration(hours: 3, minutes: 1)),
+      );
+      final b = selects;
+      print(
+        'CLOSURE544 wish unchanged source fixture 64 rows, selects $a then $b, total model calls $calls',
+      );
+      expect(calls, 1);
+      expect(a, greaterThan(300));
+      expect(b, greaterThan(300));
+    },
+  );
+}

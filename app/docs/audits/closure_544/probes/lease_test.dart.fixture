@@ -1,0 +1,71 @@
+import 'dart:async';
+import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
+import 'package:ai_companion_localfirst/core/desire/proactive_engine.dart';
+import 'package:ai_companion_localfirst/core/platform/android_bridge.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _Gated extends Fake implements AppDatabase {
+  _Gated(this.real);
+  final AppDatabase real;
+  final entered = Completer<void>(),
+      resume = Completer<void>(),
+      released = Completer<void>();
+  @override
+  Future<String?> getSetting(String k) => real.getSetting(k);
+  @override
+  Future<bool> brainWorkAllowed() => real.brainWorkAllowed();
+  @override
+  Future<bool> isLocalLeaseHeld(String k) => real.isLocalLeaseHeld(k);
+  @override
+  Future<bool> tryAcquireProactiveLease({
+    Duration holdFor = const Duration(seconds: 90),
+  }) => real.tryAcquireProactiveLease(holdFor: holdFor);
+  @override
+  Future<void> releaseProactiveLease() async {
+    await real.releaseProactiveLease();
+    released.complete();
+  }
+
+  @override
+  Future<int> repairLegacySelfDriveGameThoughtDrives() async {
+    entered.complete();
+    await resume.future;
+    return 0;
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  test(
+    'the pending local heartbeat has already relinquished its outer SQLite lease',
+    () async {
+      final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(db.closeForTesting);
+      final gate = _Gated(db);
+      final engine = ProactiveEngine(
+        db: gate,
+        desireEngine: DesireEngine(gate),
+        ai: DeepSeekClient(),
+        android: AndroidBridge.instance,
+      );
+      final task = engine.maintainLocalStateOnly();
+      // Only the initial DB operation is held. Unused downstream methods are
+      // deliberately absent in the fixture after release, which ends the probe.
+      final ended = task.then<void>((_) {}, onError: (Object _) {});
+      try {
+        await gate.entered.future.timeout(const Duration(seconds: 3));
+        await gate.released.future.timeout(const Duration(seconds: 3));
+        expect(gate.resume.isCompleted, isFalse);
+        expect(await db.tryAcquireProactiveLease(), isTrue);
+      } finally {
+        gate.resume.complete();
+        await ended;
+        await db.releaseProactiveLease();
+      }
+    },
+  );
+}
