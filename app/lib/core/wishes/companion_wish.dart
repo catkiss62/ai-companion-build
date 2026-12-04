@@ -133,13 +133,15 @@ class CompanionWish {
       n.kind == WishNote.companionReply && n.ids.length == 2 &&
       n.ids.first == user && n.ids.last == reply);
 
+  bool _canExpressAt(DateTime now) =>
+      active && !manualHold && expressedAt == null &&
+      (deadline == null || now.isBefore(deadline!));
   bool mayContact(DateTime now) =>
-      active &&
-      !manualHold &&
-      expressedAt == null &&
-      (deadline == null || now.isBefore(deadline!)) &&
-      (contactAttemptAt == null ||
+      _canExpressAt(now) && (contactAttemptAt == null ||
           now.difference(contactAttemptAt!) >= const Duration(days: 1));
+  bool holdsFirstContact(DateTime claim, DateTime now) =>
+      _canExpressAt(now) &&
+      contactAttemptAt?.millisecondsSinceEpoch == claim.millisecondsSinceEpoch;
   bool mayAct(DateTime now) =>
       active &&
       !manualHold &&

@@ -37,6 +37,7 @@ Uint8List _testWave({int channels = 1}) {
 
 class _RecordingSource extends SongSource {
   int requests = 0;
+  Completer<void>? searchGate;
   @override
   Future<SongRecording> download({
     required String title,
@@ -44,6 +45,8 @@ class _RecordingSource extends SongSource {
     required bool Function() isCancelled,
   }) async {
     requests++;
+    if (searchGate != null) await searchGate!.future;
+    if (isCancelled()) throw const SongSourceException('已取消找歌');
     return SongRecording(
       file: await File('${directory.path}/source').writeAsString('fixture'),
       title: title,
@@ -411,6 +414,111 @@ void main() {
       }
       expect(service.jobs, isEmpty);
       expect(source.requests, 0);
+    },
+  );
+
+  for (final standby in [true, false]) {
+    test(
+      'standby=$standby blocks new work and retries, then permits an explicit retry',
+      () async {
+        await commitTurn('old');
+        await commitTurn('new');
+        final job = await service.enqueueFromChat('原歌', requestId: 'old');
+        await service.importModel();
+        final previous = await db.getSetting('singing_record_v1:${job.id}');
+        final freeze = standby ? null : await db.acquireTransferFreeze();
+        if (standby) await db.setSetting('active_brain', '0');
+        await expectLater(service.retry(job.id), throwsStateError);
+        await expectLater(
+          service.enqueueFromChat('新歌', requestId: 'new'),
+          throwsStateError,
+        );
+        expect(await db.getSetting('singing_record_v1:${job.id}'), previous);
+        expect(service.jobs.single.id, job.id);
+        expect(calls, isNot(contains('begin')));
+        expect(source.requests, 0);
+        if (standby) {
+          await db.setSetting('active_brain', '1');
+        } else {
+          expect(await db.releaseTransferFreeze(freeze!), isTrue);
+        }
+        await service.retry(job.id);
+        await _wait(() => !service.busy);
+        final song = service.byId(job.id)!;
+        expect(song.playable, isTrue);
+        expect(source.requests, 1);
+        await db.setSetting('active_brain', '0');
+        service.dispose();
+        service = open();
+        await service.initialize();
+        expect(service.byId(job.id)!.playable, isTrue);
+        await expectLater(service.deleteRecord(job.id), throwsStateError);
+        await service.removeModel();
+        expect(await File(song.outputPath).exists(), isTrue);
+      },
+    );
+  }
+
+  test(
+    'standby during a search stops the worker and queued requests without rendering',
+    () async {
+      await service.importModel();
+      source.searchGate = Completer<void>();
+      await commitTurn('first');
+      final job = await service.enqueueFromChat('找歌中', requestId: 'first');
+      await _wait(() => source.requests == 1);
+      await commitTurn('second');
+      final queued = await service.enqueueFromChat('等待', requestId: 'second');
+      final key = 'singing_record_v1:${job.id}';
+      final before = await db.getSetting(key);
+      await db.setSetting('active_brain', '0');
+      try {
+        await _wait(() => calls.contains('cancel'));
+      } finally {
+        source.searchGate!.complete();
+      }
+      await _wait(() => !service.busy);
+      expect(service.byId(job.id)!.status, 'interrupted');
+      expect(service.byId(queued.id)!.status, 'interrupted');
+      expect(calls.where((c) => c == 'begin').length, 1);
+      expect(calls, isNot(contains('render')));
+      expect(await db.getSetting(key), before);
+      expect(source.requests, 1);
+      expect(Directory('${dir.path}/files/singing/songs').listSync(), isEmpty);
+    },
+  );
+
+  test(
+    'render from before a short transfer freeze cannot publish after release or cold restart',
+    () async {
+      await service.importModel();
+      renderGate = Completer<void>();
+      await commitTurn('late');
+      final job = await service.enqueueFromChat('旧的尝试', requestId: 'late');
+      await _wait(() => calls.contains('render'));
+      final token = await db.acquireTransferFreeze();
+      expect(await db.releaseTransferFreeze(token), isTrue);
+      renderGate!.complete();
+      await _wait(() => !service.busy);
+      expect(service.byId(job.id)!.status, 'interrupted');
+      final songs = Directory('${dir.path}/files/singing/songs');
+      expect(songs.listSync(), isEmpty);
+
+      // Simulate a complete native file left across process death for this
+      // exact old attempt. A valid WAV does not restore its execution right.
+      await File(
+        '${songs.path}/${job.id}.${job.attempt}.part',
+      ).writeAsBytes(_testWave());
+      service.dispose();
+      service = open();
+      await service.initialize();
+      expect(service.byId(job.id)!.status, 'interrupted');
+      expect(songs.listSync(), isEmpty);
+      expect(source.requests, 1);
+      await service.retry(job.id);
+      await _wait(() => !service.busy);
+      expect(service.byId(job.id)!.playable, isTrue);
+      expect(source.requests, 2);
     },
   );
 }

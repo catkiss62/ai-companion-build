@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data' show Endian;
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/database/app_database.dart';
+import '../../core/database/brain_work_fence.dart';
 import 'singing_model_store.dart';
 import 'singing_models.dart';
 import 'song_source.dart';
@@ -30,6 +32,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   static const _channel = MethodChannel('com.aicompanion.localfirst/singing');
   static const _prefix = 'singing_record_v1:';
   static const _missingModel = '请先在「能力 → 唱歌记录」导入歌声模型包，再重试。';
+  static const _devicePaused = '本机已待机或正在交接。请在当前主设备重试。';
   final AppDatabase _db;
   final Future<Directory> Function() _support, _temp;
   final SongSource _source;
@@ -44,7 +47,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   String _scope = '';
   String? _running;
   int _epoch = 0;
-  bool _modelBusy = false, _closed = false;
+  bool _modelBusy = false, _closed = false, _needsReconcile = false;
 
   List<SingingJob> get jobs =>
       _jobs.values.toList()..sort((a, b) => b.createdAt.compareTo(a.createdAt));
@@ -128,11 +131,29 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     if (epoch == _epoch) _restored(scope);
   }
 
+  Future<BrainWorkFence?> _captureOwner() => _db.captureBrainWorkFence(
+    settingKeys: const [AppDatabase.singingAuthorityRevisionKey],
+  );
+
+  Map<String, String> _identity(BrainWorkFence fence) => {
+    ...fence.identity,
+    ...fence.expectedSettings,
+  };
+
+  Future<void> _onResume() async {
+    await _checkScope();
+    if (_needsReconcile && !busy && await _db.brainWorkAllowed()) {
+      await _serial(() async {
+        if (_needsReconcile && !busy && !_closed) await _recover();
+      });
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && !_closed) {
       unawaited(
-        _checkScope().catchError((Object e) {
+        _onResume().catchError((Object e) {
           debugPrint('Singing scope: ${e.runtimeType}');
         }),
       );
@@ -151,19 +172,40 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     await _discard(_workerMarker);
   }
 
+  bool _canRecoverOutput(SingingJob job, BrainWorkFence? fence) {
+    if (fence == null) return false;
+    if (job.executionIdentity.isNotEmpty) {
+      return mapEquals(job.executionIdentity, _identity(fence));
+    }
+    // Older builds recorded the restore scope but not the device owner.
+    // Their interrupted work is recoverable only before the first revocation.
+    final revision =
+        fence.expectedSettings[AppDatabase.singingAuthorityRevisionKey];
+    return revision == null || revision.isEmpty;
+  }
+
   Future<void> _recover() async {
     final epoch = _epoch;
     await _drainWorker();
     final db = await _db.database;
-    final scope = await _db.getSetting(AppDatabase.videoRestoreScopeKey) ?? '';
-    final rows = await db.query(
-      'settings',
-      columns: ['key', 'value'],
-      where: 'key GLOB ?',
-      whereArgs: ['$_prefix*'],
+    final (scope, fence, rows) = await db.transaction(
+      (txn) async => (
+        await BrainWorkFence.value(txn, AppDatabase.videoRestoreScopeKey),
+        await _db.captureBrainWorkFenceInTransaction(
+          txn,
+          settingKeys: const [AppDatabase.singingAuthorityRevisionKey],
+        ),
+        await txn.query(
+          'settings',
+          columns: ['key', 'value'],
+          where: 'key GLOB ?',
+          whereArgs: ['$_prefix*'],
+        ),
+      ),
     );
     if (epoch != _epoch || _closed) return;
     _scope = scope;
+    _needsReconcile = false;
     _jobs.clear();
     final kept = <String>{};
     for (final row in rows) {
@@ -173,7 +215,9 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       if (job.active) {
         final out = _output(job);
         int? duration;
-        if (job.status == 'running' && job.scope == scope) {
+        if (job.status == 'running' &&
+            job.scope == scope &&
+            _canRecoverOutput(job, fence)) {
           duration = await _waveDuration(out);
           if (duration == null) {
             // Android publishes a closed complete mix to this exact attempt
@@ -210,12 +254,17 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
       if (epoch != _epoch || _closed) return;
-      if (job.playable) kept.add(job.outputPath);
       if (identical(original, job)) {
         _jobs[job.id] = job;
-      } else if (!await _save(job, scope)) {
-        return;
+      } else if (fence == null || !await _save(job, scope, workFence: fence)) {
+        if (_closed || epoch != _epoch) return;
+        // Browsing on standby is allowed. Only project unavailable/stopped
+        // records locally until the active device can reconcile the index.
+        if (original.active) job = _interrupted(original);
+        _jobs[job.id] = job;
+        _needsReconcile = true;
       }
+      if (job.playable) kept.add(job.outputPath);
     }
     // This directory contains only this feature's outputs. On rollback, test
     // songs which have disappeared from the restored index release their space.
@@ -233,6 +282,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   Future<bool> _save(
     SingingJob job,
     String scope, {
+    required BrainWorkFence workFence,
     bool requireUserTurn = false,
   }) async {
     if (scope != _scope || _closed) return false;
@@ -240,6 +290,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       {'$_prefix${job.id}': jsonEncode(job.toMap())},
       guardKey: AppDatabase.videoRestoreScopeKey,
       expectedGuardValue: scope,
+      workFence: workFence,
       sourceGuard: requireUserTurn
           ? (txn) async {
               final rows = await txn.rawQuery(
@@ -332,6 +383,9 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     SingingJob job, {
     bool requireUserTurn = false,
   }) async {
+    final fence = await _captureOwner();
+    if (fence == null) throw StateError(_devicePaused);
+    job = job.update(executionIdentity: _identity(fence));
     final next = _modelBusy
         ? job.update(
             status: 'failed',
@@ -341,7 +395,15 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         : !hasModel
         ? job.update(status: 'failed', stage: '等待导入模型', error: _missingModel)
         : job;
-    if (!await _save(next, _scope, requireUserTurn: requireUserTurn)) {
+    if (!await _save(
+      next,
+      job.scope,
+      workFence: fence,
+      requireUserTurn: requireUserTurn,
+    )) {
+      if (!await _db.brainWorkFenceCurrent(fence)) {
+        throw StateError(_devicePaused);
+      }
       throw StateError('点歌消息已移除或存档已切换');
     }
     notifyListeners();
@@ -372,11 +434,13 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     await _serial(() async {
       final job = byId(id);
       if (job == null || !job.active) return;
+      final fence = BrainWorkFence(identity: job.executionIdentity);
       if (!await _save(
         job.update(status: 'cancelled', stage: '已取消', error: ''),
-        _scope,
+        job.scope,
+        workFence: fence,
       )) {
-        return;
+        _retire(job);
       }
       notifyListeners();
       if (_running == job.attempt) await _hostStop(job.attempt);
@@ -391,8 +455,11 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       if (job.active || _running == job.attempt) {
         throw StateError('请先取消并等待当前任务结束');
       }
+      final fence = await _captureOwner();
+      if (fence == null) throw StateError(_devicePaused);
       if (!await _db.setSettingsAtomically(
         {},
+        workFence: fence,
         guardKey: AppDatabase.videoRestoreScopeKey,
         expectedGuardValue: _scope,
         sourceGuard: (txn) async {
@@ -404,7 +471,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
           return true;
         },
       )) {
-        return;
+        throw StateError('设备或存档已切换，请刷新后重试');
       }
       _jobs.remove(id);
       notifyListeners();
@@ -428,13 +495,68 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       byId(job.id)?.attempt == job.attempt &&
       byId(job.id)?.active == true;
 
+  SingingJob _interrupted(SingingJob job) => job.update(
+    status: 'interrupted',
+    stage: '任务已中断',
+    error: '设备执行权已切换，可在当前主设备重试。',
+  );
+
+  void _retire(SingingJob job) {
+    if (!_owned(job)) return;
+    _jobs[job.id] = _interrupted(byId(job.id)!);
+    _needsReconcile = true;
+    notifyListeners();
+  }
+
+  Future<bool> _canRun(SingingJob job, BrainWorkFence fence) async {
+    if (!_owned(job)) return false;
+    if (await _db.brainWorkFenceCurrent(fence)) return _owned(job);
+    _retire(job);
+    return false;
+  }
+
+  Future<bool> _stopIfRevoked(SingingJob job) async {
+    // Called once per second only during an active song. The revision covers
+    // even a short offline/freeze interval. Importing another snapshot changes
+    // the restore scope, including across Flutter engines.
+    final db = await _db.database;
+    final rows = await db.query(
+      'settings',
+      columns: ['key', 'value'],
+      where: 'key IN (?, ?)',
+      whereArgs: const [
+        AppDatabase.singingAuthorityRevisionKey,
+        AppDatabase.videoRestoreScopeKey,
+      ],
+    );
+    final current = {for (final row in rows) row['key']: row['value']};
+    if (!_owned(job)) return true;
+    if ((current[AppDatabase.singingAuthorityRevisionKey] ?? '') ==
+            job.executionIdentity[AppDatabase.singingAuthorityRevisionKey] &&
+        (current[AppDatabase.videoRestoreScopeKey] ?? '') == job.scope) {
+      return false;
+    }
+    _retire(job);
+    await _hostStop(job.attempt);
+    return true;
+  }
+
   Future<bool> _change(
     SingingJob owner,
+    BrainWorkFence fence,
     SingingJob Function(SingingJob) change,
   ) => _serial(() async {
     if (!_owned(owner)) return false;
-    final ok = await _save(change(byId(owner.id)!), owner.scope);
-    if (ok) notifyListeners();
+    final ok = await _save(
+      change(byId(owner.id)!),
+      owner.scope,
+      workFence: fence,
+    );
+    if (ok) {
+      notifyListeners();
+    } else {
+      _retire(owner);
+    }
     return ok;
   });
 
@@ -510,20 +632,22 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _run(SingingJob job) async {
+    final fence = BrainWorkFence(identity: job.executionIdentity);
     final arg = {'jobId': job.attempt};
     final work = Directory('${_cache.path}/${job.attempt}');
     final out = _output(job);
     final part = _partial(job);
     Timer? poll;
-    bool reading = false;
+    bool reading = false, rendering = false, nativeRequested = false;
     try {
       final claimed = await _serial(() async {
-        if (!_owned(job)) return false;
+        if (!await _canRun(job, fence)) return false;
         await _drainWorker();
         final pending = File('${_workerMarker.path}.new');
         await pending.writeAsString(job.attempt, flush: true);
         await pending.rename(_workerMarker.path);
-        if (!_owned(job)) return false;
+        if (!await _canRun(job, fence)) return false;
+        nativeRequested = true;
         await _channel
             .invokeMethod<void>('begin', arg)
             .timeout(const Duration(seconds: 30));
@@ -532,27 +656,8 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       if (!claimed) return;
       if (!await _change(
         job,
+        fence,
         (j) => j.update(status: 'running', stage: '正在找歌', progress: .02),
-      )) {
-        return;
-      }
-      await work.create(recursive: true);
-      final track = await _source.download(
-        title: job.title,
-        directory: work,
-        isCancelled: () => !_owned(job),
-      );
-      if (!await _change(
-        job,
-        (j) => j.update(
-          sourceTitle: track.title,
-          artist: track.artist,
-          provider: track.provider,
-          pageUrl: track.pageUrl,
-          isPreview: track.isPreview,
-          stage: '正在准备音轨',
-          progress: .14,
-        ),
       )) {
         return;
       }
@@ -560,10 +665,11 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         if (reading || !_owned(job)) return;
         reading = true;
         try {
-          final result = await _channel.invokeMapMethod<String, dynamic>(
-            'status',
-            arg,
-          );
+          if (await _stopIfRevoked(job)) return;
+          if (!rendering) return;
+          final result = await _channel
+              .invokeMapMethod<String, dynamic>('status', arg)
+              .timeout(const Duration(seconds: 3));
           if (result == null || !_owned(job)) return;
           final stage = const {
             'decode': '正在解码',
@@ -588,6 +694,30 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
           reading = false;
         }
       });
+      await work.create(recursive: true);
+      if (!await _canRun(job, fence)) return;
+      final track = await _source.download(
+        title: job.title,
+        directory: work,
+        isCancelled: () => !_owned(job),
+      );
+      if (!await _change(
+        job,
+        fence,
+        (j) => j.update(
+          sourceTitle: track.title,
+          artist: track.artist,
+          provider: track.provider,
+          pageUrl: track.pageUrl,
+          isPreview: track.isPreview,
+          stage: '正在准备音轨',
+          progress: .14,
+        ),
+      )) {
+        return;
+      }
+      if (!await _canRun(job, fence)) return;
+      rendering = true;
       final rendered = await _channel
           .invokeMapMethod<String, dynamic>('render', {
             ...arg,
@@ -597,7 +727,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
             'aCappella': job.aCappella,
           });
       poll.cancel();
-      if (!_owned(job)) return;
+      if (!await _canRun(job, fence)) return;
       final duration = await _waveDuration(part);
       if (rendered?['path'] != part.path || duration == null) {
         throw const FormatException('生成未返回可播放的 WAV 文件');
@@ -605,6 +735,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       await part.rename(out.path);
       final kept = await _change(
         job,
+        fence,
         (j) => j.update(
           status: 'completed',
           stage: '已完成',
@@ -618,6 +749,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       try {
         await _change(
           job,
+          fence,
           (j) => j.update(status: 'failed', stage: '生成失败', error: _error(e)),
         );
       } catch (_) {
@@ -633,9 +765,11 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       poll?.cancel();
       var ended = false;
       try {
-        await _channel
-            .invokeMethod<void>('end', arg)
-            .timeout(const Duration(seconds: 3));
+        if (nativeRequested) {
+          await _channel
+              .invokeMethod<void>('end', arg)
+              .timeout(const Duration(seconds: 3));
+        }
         ended = true;
       } catch (_) {
         /* The next owner drains the marker before opening the engine. */

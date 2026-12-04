@@ -253,8 +253,15 @@ class QqStore {
     await txn.execute("UPDATE qq_deliveries SET state=CASE WHEN state='sending' THEN 'send_uncertain' ELSE 'interrupted' END WHERE state IN ('checking','generating','generated','sending')");
     await txn.execute("UPDATE qq_deliveries SET state='sent_archive_failed' WHERE state='sent_archive_pending'");
     await txn.execute("UPDATE qq_reply_tasks SET stage=CASE WHEN stage='sending' THEN 'send_uncertain' WHEN stage='sent_archive_pending' THEN 'sent_archive_failed' ELSE 'interrupted' END WHERE stage IN ('checking','generating','generated','sending','sent_archive_pending')");
-    await txn.execute("UPDATE qq_shares SET state=CASE WHEN state='sending' THEN 'send_uncertain' ELSE 'interrupted' END WHERE state IN ('claimed','sending')");
-    await txn.execute("UPDATE qq_shares SET state='sent_archive_failed' WHERE state='sent_archive_pending'");
+    // The App may still be writing its message while the QQ service restarts.
+    await txn.execute("""
+      UPDATE qq_shares SET state = CASE state
+        WHEN 'claimed' THEN 'interrupted'
+        WHEN 'sending' THEN 'send_uncertain'
+        WHEN 'sent_archive_pending' THEN 'sent_archive_failed'
+      END
+      WHERE destination = 'qq' AND state IN ('claimed','sending','sent_archive_pending')
+    """);
     final now=DateTime.now().millisecondsSinceEpoch;
     await txn.rawUpdate("UPDATE qq_work_items SET state=CASE WHEN attempts>=3 THEN 'failed' ELSE 'pending' END,run_token='',next_at=MAX(next_at,?+120000),updated_at=? WHERE state='running'",[now,now]);
   });

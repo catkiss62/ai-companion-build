@@ -482,7 +482,8 @@ class ProactiveEngine {
     try {
       if (!await db.brainWorkAllowed()) return null;
       if (await db.isLocalLeaseHeld('chat_turn_lease')) return null;
-      return _runLocalHeartbeat(
+      // Keep the writer lease until the asynchronous maintenance work settles.
+      return await _runLocalHeartbeat(
         forceForDebug: forceForDebug,
         perceptionMinInterval: perceptionMinInterval,
       );
@@ -1707,14 +1708,18 @@ class ProactiveEngine {
     if (wishDeliveryFence == null) {
       return const ProactiveDecision(sent: false, reason: '主动任务的写入权限或来源状态已变化');
     }
-    if (continuation != null) {
-      final actual = WishStore.decode(wishDeliveryFence.expectedSettings[WishStore.stateKey] ?? '')
-          .where((w) => w.id == selectedWishId).firstOrNull;
-      if (actual == null || !actual.active || actual.manualHold ||
-          actual.outstandingDelivery != continuation.delivery ||
-          jsonEncode(actual.toJson()) != jsonEncode(continuation.wish.copyWith(replyAttemptAt: evaluationStartedAt).toJson())) {
+    final claimedWish = selectedWishId.isEmpty ? null :
+        WishStore.decode(wishDeliveryFence.expectedSettings[WishStore.stateKey] ?? '')
+            .where((w) => w.id == selectedWishId).firstOrNull;
+    if (selectedWishId.isNotEmpty) {
+      if (claimedWish == null || wishDeliveryFence.expectedSettings[WishStore.enabledKey] == '0') {
         return const ProactiveDecision(sent: false, reason: '愿望已变化');
       }
+      final claimCurrent = continuation == null
+          ? claimedWish.holdsFirstContact(evaluationStartedAt, evaluationStartedAt)
+          : jsonEncode(claimedWish.toJson()) ==
+              jsonEncode(continuation.wish.copyWith(replyAttemptAt: evaluationStartedAt).toJson());
+      if (!claimCurrent) return const ProactiveDecision(sent: false, reason: '愿望已变化');
     }
     final recent = await db.recentMessagesForPrompt(limit: 28);
     final startsFreshTopic = !directVideo &&
@@ -2771,10 +2776,11 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
           selectedVideo['id'] as String, message.id, message.createdAt.millisecondsSinceEpoch, receipt:selectedVideo['receipt']==true),
       videoResponseKey: selectedVideo == null || selectedVideo['receipt']==true ? null : VideoRecords.responseKey(selectedVideo),
       cedarMediaGuard:(sql)=>CedarActivityMedia.matches(sql,preparedCedarImages),
-      wishSourceGuard: continuation?.current,
-      commitWishReply: continuation == null ? null : (txn) => WishStore.commitReply(txn,
-          wishDeliveryFence.expectedSettings[WishStore.stateKey]!, selectedWishId,
-          continuation.delivery, message.id, message.createdAt),
+      wishSourceGuard: continuation?.current ?? (claimedWish == null ? null :
+          (_) async => claimedWish.holdsFirstContact(evaluationStartedAt, DateTime.now())),
+      commitWishContact: claimedWish == null ? null : (txn) => WishStore.commitContact(txn,
+          wishDeliveryFence.expectedSettings[WishStore.stateKey]!, claimedWish.id,
+          message.id, message.createdAt, claimedAt: evaluationStartedAt, delivery: continuation?.delivery),
       publicWebSources: [...promptBuild.publicWebSources, ...wishPages.sourceStamps],
       backgroundRecall: promptBuild.backgroundRecall,
       qqEvidence:promptBuild.qqEvidence??qqShare?.evidence,
@@ -2822,9 +2828,6 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       final source = await ConversationSourceStore.captureMessage(await db.database, message.id);
       if (source != null) await cedarDeliveryAttempts.recordFailure(claims: cedarCandidates,
         declined: false, fence: wishDeliveryFence, source: source);
-    }
-    if (selectedWishId.isNotEmpty && continuation == null) {
-      await WishStore(db).noteExpressed(selectedWishId, DateTime.now());
     }
     if (selectedSticker != null) {
       try { await stickerService.markUsed(selectedSticker.record); }

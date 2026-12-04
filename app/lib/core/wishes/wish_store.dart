@@ -163,14 +163,22 @@ class WishStore {
   }
 
   /// Called only inside the transaction that inserts the proactive message.
-  static Future<void> commitReply(DatabaseExecutor txn, String expected, String id,
-      String delivery, String messageId, DateTime at) async {
+  static Future<void> commitContact(DatabaseExecutor txn, String expected, String id,
+      String messageId, DateTime at, {required DateTime claimedAt, String? delivery}) async {
     final items = decode(expected);
     final index = items.indexWhere((w) => w.id == id);
-    if (index < 0 || !items[index].active || items[index].manualHold ||
-        items[index].outstandingDelivery != delivery) throw StateError('wish_reply_changed');
-    items[index] = items[index].recordNote(
-        WishNote(WishNote.companionReply, [delivery, 'chat:$messageId']), at).copyWith(contactAttemptAt: at);
+    if (index < 0) throw StateError('wish_contact_changed');
+    final wish = items[index];
+    if (delivery == null) {
+      if (!wish.holdsFirstContact(claimedAt, at)) throw StateError('wish_contact_changed');
+      items[index] = wish.copyWith(expressedAt: at);
+    } else {
+      if (!wish.active || wish.manualHold || wish.outstandingDelivery != delivery) {
+        throw StateError('wish_reply_changed');
+      }
+      items[index] = wish.recordNote(
+          WishNote(WishNote.companionReply, [delivery, 'chat:$messageId']), at).copyWith(contactAttemptAt: at);
+    }
     for (final entry in projection(items).entries) {
       await txn.insert('settings', {'key': entry.key, 'value': entry.value},
           conflictAlgorithm: ConflictAlgorithm.replace);
@@ -222,10 +230,6 @@ class WishStore {
           extra:{pendingReviewKey:'${assistant.stamp.id}:${assistant.stamp.revision}'},
           sourceGuard:(txn) async => await user.matches(txn) && await assistant.matches(txn))) return;
     }
-  }
-
-  Future<void> noteExpressed(String id, DateTime now) async {
-    await update(id, (w) => w.copyWith(expressedAt: now));
   }
 
   Future<void> noteAction(String id, DateTime now) async {

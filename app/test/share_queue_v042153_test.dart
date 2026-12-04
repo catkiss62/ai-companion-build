@@ -128,14 +128,44 @@ void main() {
     expect(await sql.transaction((txn)=>old.settleUnsentApp(txn,declined:false,now:now)),false);
     expect(await newer.matches(sql),true);
   });
-  test('atomic App delivery stays sent when finally attempts unsent cleanup',() async {
+  test('QQ restart preserves the App claim through atomic delivery and final cleanup',() async {
     final id=await qqNote(),sql=await db.database;
     final offer=(await QqShareStore(db).claim(id,'app',now))!;
+    final qq = QqStore(db);
+    await qq.recover(await qq.capture());
+    expect(await offer.matches(sql), isTrue);
     expect(await db.commitProactiveMessageIfCurrent(message:ChatMessage(id:'sent153',role:'assistant',content:'群里在聊珊瑚',createdAt:now,isProactive:true),
       evaluationStartedAt:now,qqEvidence:offer.evidence,qqShare:offer),isNull);
     expect(await sql.transaction((txn)=>offer.settleUnsentApp(txn,declined:false,now:now)),false);
     expect((await sql.query('qq_shares')).single['state'],'sent');
     expect((await sql.query('qq_receipts')).single['message_id'],'sent153');
+  });
+  test('QQ restart recovers its own deliveries and an abandoned App claim keeps its lease',() async {
+    final id = await qqNote();
+    final sql = await db.database;
+    final shares = QqShareStore(db);
+    final row = (await sql.query('qq_shares')).single;
+    expect(row['destination'], '');
+    await sql.insert('qq_shares', {...row, 'id': 'unclaimed'});
+    expect(await shares.claim(id, 'app', now), isNotNull);
+    const transitions = {
+      'claimed': 'interrupted',
+      'sending': 'send_uncertain',
+      'sent_archive_pending': 'sent_archive_failed',
+    };
+    for (final state in transitions.keys) {
+      await sql.insert('qq_shares', {...row, 'id': 'qq-$state', 'destination': 'qq', 'state': state});
+    }
+    final qq = QqStore(db);
+    await qq.recover(await qq.capture());
+    expect(await shares.recoverAbandonedAppClaims(now.add(const Duration(minutes: 9))), 0);
+    expect(await shares.recoverAbandonedAppClaims(now.add(const Duration(minutes: 11))), 1);
+    final rows = await sql.query('qq_shares');
+    expect({for (final r in rows) r['id']: r['state']}, {
+      id: 'pending',
+      'unclaimed': 'pending',
+      for (final e in transitions.entries) 'qq-${e.key}': e.value,
+    });
   });
   for(final state in ['sending','send_uncertain','sent_archive_pending','sent_archive_failed','partially_sent','sent']) {
     test('cleanup and stale recovery never reopen $state delivery',() async {

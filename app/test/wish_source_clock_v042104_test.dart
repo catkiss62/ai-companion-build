@@ -199,7 +199,13 @@ void main() {
       expect(await store.setUserState('w', 'active', now: at(10)), isTrue);
       await store.claimContact('w', at(13));
       await store.noteAction('w', at(13));
-      await store.noteExpressed('w', at(13));
+      final contactFence = (await db.captureBrainWorkFence(
+          settingKeys:[WishStore.stateKey,WishStore.enabledKey]))!;
+      final message = ChatMessage(id:'expressed',role:'assistant',content:'我想看懂白房间的纸角折痕。',
+          createdAt:at(13),isProactive:true);
+      expect(await db.commitProactiveMessageIfCurrent(message:message, evaluationStartedAt:at(13),
+          workFence:contactFence, commitWishContact:(txn) => WishStore.commitContact(txn,
+              contactFence.expectedSettings[WishStore.stateKey]!, 'w', message.id, at(13), claimedAt:at(13))), isNull);
       final snapshot = await db.exportAll();
       await db.importAll(snapshot);
       final restored = (await store.load()).single;

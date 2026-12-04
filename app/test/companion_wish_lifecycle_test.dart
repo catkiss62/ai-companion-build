@@ -424,6 +424,59 @@ void main() {
       expect(await claim(retry.add(const Duration(days: 1))), isTrue);
     });
 
+    test('first wish expression and message survive or roll back as a single delivery', () async {
+      await seed();
+      final store = WishStore(db);
+      expect(await store.claimContact('w', at), isTrue);
+      final fence = (await db.captureBrainWorkFence(
+        settingKeys: [WishStore.stateKey, WishStore.enabledKey],
+      ))!;
+      final sentAt = at.add(const Duration(seconds: 5));
+      final message = ChatMessage(id: 'first-wish', role: 'assistant', isProactive: true,
+          content: '今天想钓到一条新图鉴。', createdAt: sentAt);
+      Future<String?> send({bool fail = false}) => db.commitProactiveMessageIfCurrent(
+          message: message, evaluationStartedAt: at, workFence: fence,
+          commitWishContact: (txn) async {
+            await WishStore.commitContact(txn, fence.expectedSettings[WishStore.stateKey]!,
+                'w', message.id, message.createdAt, claimedAt: at);
+            if (fail) throw StateError('simulate interruption before SQLite commit');
+          });
+
+      await expectLater(send(fail: true), throwsStateError);
+      expect(await db.messageById(message.id), isNull);
+      expect((await store.load()).single.expressedAt, isNull);
+      expect(await send(), isNull);
+      expect((await db.messageById(message.id))!.createdAt, sentAt);
+      final delivered = (await store.load()).single;
+      expect(delivered.expressedAt, sentAt);
+      expect(delivered.active, isTrue);
+      expect(delivered.mayContact(sentAt.add(const Duration(days: 2))), isFalse);
+      expect(await send(), 'work_fence');
+    });
+
+    test('a paused or superseded first contact never marks a wish as expressed', () async {
+      await seed();
+      final store = WishStore(db);
+      expect(await store.claimContact('w', at), isTrue);
+      final fence = (await db.captureBrainWorkFence(
+        settingKeys: [WishStore.stateKey, WishStore.enabledKey],
+      ))!;
+      final claimed = (await store.load()).single;
+      expect(claimed.holdsFirstContact(at.add(const Duration(minutes: 1)), at), isFalse);
+      final expiring = CompanionWish.fromJson({...claimed.toJson(), 'deadline': at.millisecondsSinceEpoch});
+      expect(expiring.holdsFirstContact(at, at), isFalse);
+      expect(await store.setUserState('w', 'paused', now: at), isTrue);
+      final message = ChatMessage(id: 'paused-first', role: 'assistant', isProactive: true,
+          content: '想去钓一条新鱼', createdAt: at);
+      expect(await db.commitProactiveMessageIfCurrent(
+          message: message, evaluationStartedAt: at, workFence: fence,
+          commitWishContact: (txn) => WishStore.commitContact(txn,
+              fence.expectedSettings[WishStore.stateKey]!, 'w', message.id, at, claimedAt: at)),
+          'work_fence');
+      expect(await db.messageById(message.id), isNull);
+      expect((await store.load()).single.expressedAt, isNull);
+    });
+
     test('proactive wish message and bookmark roll back together and commit only once', () async {
       final item = wish(route:'user',kind:'user_text').copyWith(expressedAt:at,
           notes:const [WishNote('delivery',['chat:contribution'])]);
@@ -435,9 +488,9 @@ void main() {
       final reply = ChatMessage(id:'later',role:'assistant',content:'我选的那段有两种解释。',isProactive:true,createdAt:at);
       Future<String?> send({bool fail = false}) => db.commitProactiveMessageIfCurrent(
           message:reply, evaluationStartedAt:at, workFence:fence,
-          commitWishReply:(txn) async {
-            await WishStore.commitReply(txn, fence.expectedSettings[WishStore.stateKey]!,
-                item.id,'chat:contribution',reply.id,at);
+          commitWishContact:(txn) async {
+            await WishStore.commitContact(txn, fence.expectedSettings[WishStore.stateKey]!,
+                item.id,reply.id,at, claimedAt: at, delivery: 'chat:contribution');
             if (fail) throw StateError('rollback test');
           });
       await expectLater(send(fail:true),throwsStateError);

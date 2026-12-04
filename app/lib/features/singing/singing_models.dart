@@ -9,6 +9,7 @@ class SingingJob {
     required this.createdAt,
     required this.scope,
     required this.attempt,
+    this.executionIdentity = const {},
     this.status = 'queued',
     this.stage = '等待开始',
     this.progress = 0,
@@ -23,6 +24,7 @@ class SingingJob {
   });
 
   final String id, requestId, title, scope, attempt;
+  final Map<String, String> executionIdentity;
   final String status,
       stage,
       error,
@@ -73,6 +75,9 @@ class SingingJob {
       title: m['title'],
       createdAt: m['createdAt'],
       scope: m['scope'] as String? ?? '',
+      executionIdentity: m['executionIdentity'] == null
+          ? const {}
+          : Map<String, String>.from(m['executionIdentity'] as Map),
       status: m['status'],
       stage: m['stage'] as String? ?? '',
       progress: (m['progress'] as num?)?.toDouble() ?? 0,
@@ -98,6 +103,7 @@ class SingingJob {
     'createdAt': createdAt,
     'attempt': attempt,
     'scope': scope,
+    if (executionIdentity.isNotEmpty) 'executionIdentity': executionIdentity,
     'status': status,
     'stage': stage,
     'progress': progress,
@@ -113,6 +119,7 @@ class SingingJob {
   SingingJob update({
     String? scope,
     String? attempt,
+    Map<String, String>? executionIdentity,
     String? status,
     String? stage,
     double? progress,
@@ -132,6 +139,7 @@ class SingingJob {
     createdAt: createdAt,
     scope: scope ?? this.scope,
     attempt: attempt ?? this.attempt,
+    executionIdentity: executionIdentity ?? this.executionIdentity,
     status: status ?? this.status,
     stage: stage ?? this.stage,
     progress: progress ?? this.progress,

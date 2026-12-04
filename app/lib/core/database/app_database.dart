@@ -137,6 +137,8 @@ class ConversationContextResetResult {
 
 class AppDatabase {
   static const videoRestoreScopeKey = 'shared_video_restore_scope_v1';
+  // Device-local generation. A freeze can begin and end between worker polls.
+  static const singingAuthorityRevisionKey = 'singing_authority_revision_v1';
   final _videoRestoreScopes = StreamController<String>.broadcast(sync: true);
   Stream<String> get videoRestoreScopes => _videoRestoreScopes.stream;
 
@@ -4954,6 +4956,7 @@ class AppDatabase {
       for (final entry in <String, String>{
         'transfer_lock': '1',
         'transfer_lock_owner': token,
+        singingAuthorityRevisionKey: _uuid.v4(),
         // Fence any Cedar result that was computed from the pre-freeze state.
         // The transfer page still waits for the narrow Cedar action lease to
         // drain before reading the snapshot.
@@ -5331,11 +5334,7 @@ class AppDatabase {
           await setting('transfer_lock') != '1') {
         throw StateError('手动接管包已经不是本机当前冻结的状态。');
       }
-      await txn.insert(
-        'settings',
-        {'key': 'active_brain', 'value': '0'},
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      await _writeControlledSetting(txn, 'active_brain', '0');
       await txn.insert(
         'settings',
         {'key': 'transfer_lock', 'value': '0'},
@@ -8744,7 +8743,7 @@ class AppDatabase {
     String? videoResponseKey,
     Future<void> Function(DatabaseExecutor)? commitVideoTurn,
     LocalSourceGuard? wishSourceGuard,
-    Future<void> Function(DatabaseExecutor)? commitWishReply,
+    Future<void> Function(DatabaseExecutor)? commitWishContact,
     required DateTime evaluationStartedAt,
     BrainWorkFence? workFence,
     List<PublicWebSourceStamp> publicWebSources = const [],
@@ -8859,7 +8858,7 @@ class AppDatabase {
       await _insertLanguageVariants(txn, message);
       if (commitVideoTurn != null) await commitVideoTurn(txn);
       if (videoResponseKey != null) await txn.delete('settings',where:'key=?',whereArgs:[videoResponseKey]);
-      if (commitWishReply != null) await commitWishReply(txn);
+      if (commitWishContact != null) await commitWishContact(txn);
       await illustration?.admit(txn);
       for (final attachment in message.attachments) {
         await txn.insert(
@@ -19457,16 +19456,24 @@ class AppDatabase {
             rows.isEmpty ? '' : rows.first['value'] as String? ?? '';
         if (owner.isNotEmpty) return;
       }
-      if (AutomaticMemoryPermit.features.contains(key) && await BrainWorkFence.value(txn, key) != value) {
-        await txn.insert('settings', {'key': AutomaticMemoryPermit.versionKey(key), 'value': _uuid.v4()}, conflictAlgorithm: ConflictAlgorithm.replace);
-      }
-      await txn.insert(
-        'settings',
-        {'key': key, 'value': value},
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
-      if(key==CedarMediaSchema.stateKey)await CedarMediaSchema.prune(txn,value);
+      await _writeControlledSetting(txn, key, value);
     });
+  }
+
+  Future<void> _writeControlledSetting(Transaction txn, String key, String value) async {
+    final revokesSinging = (key == 'active_brain' && value == '0') ||
+        (key == 'transfer_lock' && value == '1');
+    if ((revokesSinging || AutomaticMemoryPermit.features.contains(key)) &&
+        await BrainWorkFence.value(txn, key) != value) {
+      final revisionKey = revokesSinging
+          ? singingAuthorityRevisionKey
+          : AutomaticMemoryPermit.versionKey(key);
+      await txn.insert('settings', {'key': revisionKey, 'value': _uuid.v4()},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    await txn.insert('settings', {'key': key, 'value': value},
+        conflictAlgorithm: ConflictAlgorithm.replace);
+    if (key == CedarMediaSchema.stateKey) await CedarMediaSchema.prune(txn, value);
   }
 
   /// Writes a related group of settings in one SQLite transaction.
@@ -19525,15 +19532,7 @@ class AppDatabase {
           depictsCompanion: image.depictsCompanion, reason: '她为作品绘制的插画');
       }
       for (final entry in values.entries) {
-        if (AutomaticMemoryPermit.features.contains(entry.key) && await BrainWorkFence.value(txn, entry.key) != entry.value) {
-          await txn.insert('settings', {'key': AutomaticMemoryPermit.versionKey(entry.key), 'value': _uuid.v4()}, conflictAlgorithm: ConflictAlgorithm.replace);
-        }
-        await txn.insert(
-          'settings',
-          <String, String>{'key': entry.key, 'value': entry.value},
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-        if(entry.key==CedarMediaSchema.stateKey)await CedarMediaSchema.prune(txn,entry.value);
+        await _writeControlledSetting(txn, entry.key, entry.value);
       }
       return true;
     });
@@ -20691,7 +20690,7 @@ class AppDatabase {
       for (final table in tables) {
         if (table == 'settings') {
           result[table] = (await SqliteSettingsReader.readAll(txn))
-              .where((r) => !const {'qq_master_enabled_v2', 'qq_master_owner_v2', 'bili_video_current_v1', 'video_chat_thread_v1', 'video_share_receipt_v1'}.contains(r['key']) && !(r['key'] as String).startsWith('video_response_v1:'))
+              .where((r) => !const {singingAuthorityRevisionKey, 'qq_master_enabled_v2', 'qq_master_owner_v2', 'bili_video_current_v1', 'video_chat_thread_v1', 'video_share_receipt_v1'}.contains(r['key']) && !(r['key'] as String).startsWith('video_response_v1:'))
               .map(IllustrationJob.forPortableSnapshot).toList();
         } else if (table == 'post_turn_jobs') {
           // Completed maintenance jobs are device-local bookkeeping; only carry
@@ -21013,7 +21012,8 @@ class AppDatabase {
             continue;
           }
           if (table == 'settings' &&
-              (row['key'] == 'chat_temperature' ||
+              (row['key'] == singingAuthorityRevisionKey ||
+                  row['key'] == 'chat_temperature' ||
                   row['key'] == 'chat_thinking_enabled')) {
             continue;
           }
