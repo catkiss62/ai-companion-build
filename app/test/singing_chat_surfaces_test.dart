@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:ai_companion_localfirst/features/singing/singing_records_page.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_service.dart';
 import 'package:ai_companion_localfirst/features/video/shared_video_panel.dart';
+import 'package:ai_companion_localfirst/widgets/microphone_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -76,7 +77,9 @@ void main() {
       ),
     );
     final movieIcon = find.byIcon(Icons.video_library_outlined);
-    final micIcon = find.byIcon(Icons.mic_none_rounded);
+    final micIcon = find.byType(MicrophoneIcon);
+    expect(tester.getSize(micIcon), const Size.square(14));
+    expect(tester.getSize(movieIcon), tester.getSize(micIcon));
     final first = tester.getTopLeft(movieIcon);
     final second = tester.getTopLeft(micIcon);
     expect(first.dx, second.dx);

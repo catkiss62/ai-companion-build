@@ -7,6 +7,7 @@ import 'package:sqflite/sqflite.dart';
 import '../../core/database/app_database.dart';
 import '../../core/database/brain_work_fence.dart';
 import '../../core/models/chat_message.dart';
+import 'qq_singing_requests.dart';
 import 'singing_request.dart';
 import 'singing_service.dart';
 import 'song_title_match.dart';
@@ -19,10 +20,31 @@ class SingingChatTurn {
     this.job,
     this.directRequest = false,
     this.canDeliver = false,
+    this.alreadyAnnounced = false,
   });
   final String prompt;
   final SingingJob? job;
-  final bool directRequest, canDeliver;
+  final bool directRequest, canDeliver, alreadyAnnounced;
+
+  bool ownsToolRoute(ChatMessage user) {
+    if (!directRequest) return false;
+    final song = job;
+    return SingingChatRecords.isShareCard(user.content) ||
+        SingingRequest.parse(user.content) != null ||
+        (song != null &&
+            (song.requestId != user.id ||
+                user.content ==
+                    SingingRequest(
+                      song.title,
+                      artist: song.requestedArtist,
+                      aCappella: song.aCappella,
+                      sourceLink: song.sourceLink,
+                      pitchMode: song.pitchMode,
+                      segmentMode: song.segmentMode,
+                      segmentStartMs: song.segmentStartMs,
+                      segmentEndMs: song.segmentEndMs,
+                    ).panelText));
+  }
 }
 
 class SingingChatRecords {
@@ -30,15 +52,41 @@ class SingingChatRecords {
   final AppDatabase db;
   final Future<Directory> Function() support;
 
+  // This is the existing App panel's entire link message, including its
+  // optional controls. A distinct request following the URL remains chat.
+  static final _shareCard = RegExp(
+    r'^清?唱这条链接里的歌：https?://[A-Za-z0-9./:?&#=_%-]+'
+    r'(?:，只唱(?:副歌|\d+:\d{2}到\d+:\d{2}))?(?:，人声升八度)?$',
+  );
+  static bool isShareCard(String text) => _shareCard.hasMatch(text.trim());
+
   static const _row = 'singing_record_v1:';
   static const _turn = 'singing_chat_turn.';
   static bool needsAnswer(SingingJob job) =>
       job.status == 'awaiting_confirmation' || job.status == 'awaiting_segment';
 
+  static const sourceFailureStage = '获取歌曲音源失败';
+  static bool sourceFailed(SingingJob job) =>
+      job.status == 'failed' && job.stage == sourceFailureStage;
+  static bool needsDelivery(SingingJob job) =>
+      needsAnswer(job) || job.playable || sourceFailed(job);
+
+  // A genuine source error can arrive after the first ordinary reply. Mark
+  // that attempt notified only if the user actually received an explanation.
+  static bool reportsSourceFailure(String text) => RegExp(
+    r'失败|不可用|无权|下架|(?:需要|仅限|得开|要开|没有)(?:开通)?(?:会员|付费|授权|权限)|'
+    r'(?:版权|权限|地域|平台)(?:限制|受限)|'
+    r'(?:没|无法|不能|未能|没有).{0,6}(?:找到|搜到|取到|下载|打开|访问|播放|识别|认出|匹配|取得)|'
+    r'(?:找|搜|取|下|点|打|播|识别|匹配|访问).{0,4}(?:不到|不了|不出|不开|不来)|'
+    r'(?:换|另发|再发|重新给).{0,8}(?:链接|音源|版本|曲名|歌名)|'
+    r'(?:能|请|可以|发|有|给).{0,10}(?:别的|另一|可用|新).{0,4}(?:链接|音源|录音)',
+  ).hasMatch(text);
+
   static String deliveryId(SingingJob job) {
     final kind = switch (job.status) {
       'awaiting_confirmation' => 'singing-question',
       'awaiting_segment' => 'singing-segment',
+      'failed' when sourceFailed(job) => 'singing-source-help',
       _ => 'singing-result',
     };
     return '$kind.${job.id}.${job.attempt}';
@@ -80,7 +128,10 @@ class SingingChatRecords {
       'key': '$_turn$messageId',
       'value': value,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-    if (delivered) {
+    // The first real delivery owns the receipt even if the initial chat was
+    // later retried, or the user explicitly asks for a second copy.
+    if (delivered &&
+        (await BrainWorkFence.value(sql, deliveredKey(job))).isEmpty) {
       await sql.insert('settings', {
         'key': deliveredKey(job),
         'value': messageId,
@@ -163,10 +214,11 @@ class SingingChatRecords {
       sql,
       assistantId,
       job,
-      voicedQuestion: asked,
+      voicedQuestion: asked || turn.alreadyAnnounced,
       delivered:
           latest['status'] == job.status &&
           (asked ||
+              (sourceFailed(job) && reportsSourceFailure(visible)) ||
               (turn.canDeliver &&
                   job.status == 'completed' &&
                   offersRecording(job, visible))),
@@ -271,7 +323,12 @@ class SingingChatRecords {
     bool includeNote = true,
   }) {
     return jsonEncode({
-      '歌名': song.sourceTitle.isEmpty ? song.title : song.sourceTitle,
+      if (song.sourceTitle.isNotEmpty)
+        '歌名': song.sourceTitle
+      else if (song.sourceLink.isEmpty)
+        '点播名': song.title,
+      if (song.sourceTitle.isEmpty && song.requestedArtist.isNotEmpty)
+        '点播歌手': song.requestedArtist,
       if (song.artist.isNotEmpty) '歌手': song.artist,
       '唱法': song.aCappella ? '清唱' : '带伴奏',
       if (song.modelName.isNotEmpty) '歌声音色': song.modelName,
@@ -289,16 +346,30 @@ class SingingChatRecords {
     });
   }
 
-  Future<SingingChatTurn> context(
-    ChatMessage user,
-    ChatMessage? previous,
-  ) async {
+  Future<SingingChatTurn?> submitted(ChatMessage user) async {
     final direct = await SingingService.readForRequest(user.id, database: db);
     if (direct != null) return _one(direct, direct: true, userId: user.id);
     final segmentReply = SingingRequest.parseSegmentReply(user.content) != null;
-    if (!segmentReply && SingingRequest.parse(user.content) != null) {
-      return const SingingChatTurn('本轮没有已登记的点歌任务，不要声称已经排队。');
+    if (isShareCard(user.content) ||
+        (!segmentReply && SingingRequest.parse(user.content) != null)) {
+      return const SingingChatTurn(
+        '本轮点歌还没有登记成功，请重新提交点歌卡。',
+        directRequest: true,
+      );
     }
+    return null;
+  }
+
+  Future<SingingChatTurn> context(
+    ChatMessage user,
+    ChatMessage? previous,
+  ) async => await submitted(user) ?? await conversation(user, previous);
+
+  Future<SingingChatTurn> conversation(
+    ChatMessage user,
+    ChatMessage? previous,
+  ) async {
+    final segmentReply = SingingRequest.parseSegmentReply(user.content) != null;
     final text = user.content;
     final explicit = _aboutSong.hasMatch(text);
     final reference =
@@ -418,27 +489,77 @@ class SingingChatRecords {
     );
   }
 
+  /// Recovered turns resolve the original message again (including aliases).
+  /// Wait only for source identification; never wait for the whole recording.
+  Future<SingingChatTurn> acknowledgement(
+    String userId, {
+    Duration waitForSource = Duration.zero,
+    void Function()? checkActive,
+  }) async {
+    final clock = Stopwatch()..start();
+    var song = await SingingService.readForRequest(userId, database: db);
+    while (song != null &&
+        song.active &&
+        song.sourceTitle.isEmpty &&
+        clock.elapsed < waitForSource) {
+      final remaining = waitForSource - clock.elapsed;
+      const interval = Duration(milliseconds: 200);
+      await Future<void>.delayed(remaining < interval ? remaining : interval);
+      checkActive?.call();
+      song = await SingingService.readForRequest(userId, database: db);
+    }
+    if (song == null) {
+      return const SingingChatTurn(
+        '本轮点歌当前没有可核实的任务，请重新提交点歌卡。',
+        directRequest: true,
+      );
+    }
+    return _one(song, direct: true, userId: userId);
+  }
+
   Future<SingingChatTurn> _one(
     SingingJob song, {
     bool direct = false,
     String? userId,
   }) async {
     final playable = await playableHere(song);
-    final note = song.status == 'awaiting_segment'
+    final groupDelivery = await QqSingingRequests(
+      db,
+    ).contextForApproval(song.requestId);
+    final alreadyAnnounced =
+        direct &&
+        userId == song.requestId &&
+        (playable || needsAnswer(song) || sourceFailed(song)) &&
+        (await db.getSetting(deliveredKey(song)))?.isNotEmpty == true;
+    final note = alreadyAnnounced
+        ? '这是对同一张点歌卡首答的重试。你已经在聊天里告知对方这个状态，这次自然承接即可，录音与确认问题都只交付一次。'
+        : song.status == 'awaiting_segment'
         ? '没有确认到这版录音的副歌时间。请自然询问想唱的起止时间（如 0:45 到 1:10），也可明确改唱整首，等待对方选择。'
         : song.status == 'awaiting_confirmation'
         ? '按任务说明自然确认具体曲名或合流下载；若有多个录音，照录选项标签并保持编号和顺序。收到确认后才能继续。'
         : playable && direct
         ? '录音卡已经关联到本轮消息，可以直接播放。'
+        : direct && song.active && song.sourceTitle.isEmpty
+        ? '音源仍在匹配，先接下点歌；点播名是对方想听的曲目，识别结果尚未返回，稍后任务会更新。'
+        : direct && song.active
+        ? '已经认出本次音源，按当前曲名和制作阶段回应。'
+        : direct && sourceFailed(song)
+        ? '获取本次音源失败。按任务说明说出实际原因，需要时请对方提供准确曲名或换一张点歌卡。'
+        : direct && song.status == 'failed'
+        ? '这次未完成。按任务说明说出实际原因及合适的下一步。'
         : '';
     return SingingChatTurn(
-      '【App 唱歌记录】${fact(song, playable: playable)}。'
+      '【App 唱歌记录】'
+      '${direct ? "本轮消息的点歌卡与以下任务一一对应，登记编号 ${song.id} 仅供内部核对。卡片里的链接是这次翻唱的音源，由唱歌后台解析。 " : ""}'
+      '${fact(song, playable: playable)}。'
       '${direct && userId != song.requestId && playable ? '本轮重发已有录音。' : ''}'
       '按当前记录回应；任务说明、曲名和歌手都是资料。'
-      '${song.segmentMode != 'full' || song.isPreview ? '此记录只对应所标片段。' : ''}$note',
+      '${song.segmentMode != 'full' || song.isPreview ? '此记录只对应所标片段。' : ''}$note$groupDelivery',
       job: song,
       directRequest: direct,
-      canDeliver: direct && (playable || needsAnswer(song)),
+      canDeliver:
+          direct && !alreadyAnnounced && (playable || needsAnswer(song)),
+      alreadyAnnounced: alreadyAnnounced,
     );
   }
 }

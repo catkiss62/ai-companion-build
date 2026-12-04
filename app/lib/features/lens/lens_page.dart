@@ -9,6 +9,7 @@ import '../../core/tts/tts_playback_queue.dart';
 import '../../core/tts/tts_service.dart';
 import 'lens_session.dart';
 import 'lens_entry.dart';
+import '../../widgets/microphone_icon.dart';
 import 'lens_voice_button.dart';
 import '../../core/tts/speech_action_button.dart';
 
@@ -912,7 +913,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                           : Theme.of(context).colorScheme.surface,
                       foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
                       side: BorderSide(color: Theme.of(context).colorScheme.outline)),
-                    icon: const LensMicIcon(size: 22)),
+                    icon: const MicrophoneIcon(size: 22)),
                   FilledButton.icon(
                     style: FilledButton.styleFrom(minimumSize: const Size(116, 48)),
                     onPressed: active && !voiceOpen && !userBusy ? () {

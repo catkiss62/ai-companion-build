@@ -17,14 +17,14 @@ class MonthlyRestDays {
   String get monthLabel => '${month.year}年${month.month}月';
   String get key => 'user_rest_days_v1_${month.year}_${month.month}';
 
-  String get prompt {
+  String get _monthSummary {
     final rest = days;
     final schedule = rest == null
         ? '用户尚未确认本月排班；工作日和休息日都未知，星期几不能确定用户是否休息。'
         : rest.isEmpty
         ? '用户已确认本月没有排定的休息日。'
         : '用户已确认本月排班，休息日为 ${rest.join("、")} 日，其余日期按工作日理解。';
-    return '【用户手动登记的月度排班】$monthLabel：$schedule 仅适用于这个月。当前聊天里用户说的临时调班或请假优先。仅在相关时参考。';
+    return '$monthLabel：$schedule';
   }
 
   static const _enabledKey = 'user_rest_days_enabled_v1';
@@ -34,12 +34,32 @@ class MonthlyRestDays {
   static Future<void> setEnabled(AppDatabase db, bool value) =>
       db.setSetting(_enabledKey, value ? '1' : '0');
 
-  static Future<MonthlyRestDays?> forPrompt(
-    AppDatabase db,
-    DateTime date,
-  ) async {
+  String _datedStatus(String label, DateTime local) {
+    final month = local.month.toString().padLeft(2, '0');
+    final day = local.day.toString().padLeft(2, '0');
+    final weekday = '一二三四五六日'[local.weekday - 1];
+    final status = switch (days?.contains(local.day)) {
+      true => '休息日',
+      false => '工作日',
+      null => '排班未确认',
+    };
+    return '$label ${local.year}-$month-$day（周$weekday）：$status';
+  }
+
+  static Future<String?> forPrompt(AppDatabase db, DateTime date) async {
     if (!await enabled(db)) return null;
-    return read(db, date);
+    final today = date.toLocal();
+    // Construct the next calendar date even across a clock change or New Year.
+    final tomorrow = DateTime(today.year, today.month, today.day + 1);
+    final currentMonth = await read(db, today);
+    final nextDayRoster = tomorrow.month == today.month
+        ? currentMonth
+        : await read(db, tomorrow);
+    return '【用户手动登记的月度排班】${currentMonth._monthSummary}\n'
+        '${currentMonth._datedStatus("今天", today)}；'
+        '${nextDayRoster._datedStatus("明天", tomorrow)}。\n'
+        '谈到具体日期，以用户针对那一天明确说过的临时调班或请假为先，其次按已确认的月表。'
+        '以前的周末习惯只作背景；起床时间以用户另外说过的安排为准。仅在相关时参考。';
   }
 
   static Future<MonthlyRestDays> read(AppDatabase db, DateTime date) async {

@@ -5,6 +5,11 @@ import '../../core/ai/background_cost_policy.dart';
 import 'qq_reply_recovery.dart';
 import 'qq_ingress_buffer.dart';
 import 'dart:async';
+import 'dart:io';
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor, ConflictAlgorithm;
+import '../../features/singing/qq_singing_requests.dart';
+import 'qq_singing_intent.dart';
+import 'qq_song_voice.dart';
 import 'dart:convert';
 import 'package:qq_private_bridge/qq_private_bridge.dart';
 import '../../core/ai/chat_api_provider.dart';
@@ -56,6 +61,7 @@ import '../../core/tts/tts_playback_tuning.dart';
 import 'qq_echo.dart';
 
 part 'qq_group_presence.dart';
+part 'qq_group_singing.dart';
 
 /// Independent coordinator. Reception only persists and schedules; all model
 /// work is scheduled here, never in the WebSocket acceptance path. One drawing
@@ -66,11 +72,13 @@ class QqRuntime {
     Future<QqPrivateConfig> Function()? configReader,Future<QqOptions> Function()? optionsReader,
     QqIngressBuffer? ingressBuffer,DeepSeekClient Function(Future<bool> Function())? clientFactory,QqVision? vision,QqStickers? stickerService,
     JevDecisionGateway? groupDecisions,QqVoiceService? voiceService,
+    QqSingingRequests? singingRequests, QqSongVoice? songVoice,
     IllustrationClient? illustrationClient,QqPublicWeb? publicWeb,this.privatePrompt,this.privateCurrent})
     :now=now??DateTime.now,configReader=configReader??QqPrivateConfig.read,
      ingressBuffer=ingressBuffer??QqIngressBuffer(),optionsReader=optionsReader??QqOptions.read,
      clientFactory=clientFactory??((abort)=>DeepSeekClient(abortWhen:abort,secureConfig:secure,
        onUsage:(event)async {await ModelUsageTelemetry.record(store.db,event);})),vision=vision??QqVision(secure,usageDb:store.db),
+     singingRequests=singingRequests??QqSingingRequests(store.db),songVoice=songVoice??QqSongVoice(api),
      stickers=stickerService??QqStickers(store.db),voice=voiceService??QqVoiceService(),
      illustrations=QqIllustrationService(store,illustrationClient??IllustrationClient()),
      publicWeb=publicWeb??QqPublicWeb(),echoes=QqEchoService(store),groupDecisions=groupDecisions??JevDecisionGateway(
@@ -79,6 +87,7 @@ class QqRuntime {
   final QqIngressBuffer ingressBuffer;
   Timer? _replyRecoveryTimer, _presenceTimer;
   bool _checkingPresence=false;
+  bool _sendingReadySongs=false;
   bool _recoveringReplies=false;
   final QqStore store;final QqApi api;final SecureConfig secure;final QqPrivateConfig config;
   final Future<bool> Function() allowed;
@@ -89,6 +98,8 @@ class QqRuntime {
   final DeepSeekClient Function(Future<bool> Function()) clientFactory;
   final QqVision vision;final QqStickers stickers;
   final QqVoiceService voice;
+  final QqSingingRequests singingRequests;
+  final QqSongVoice songVoice;
   final QqIllustrationService illustrations;
   final QqPublicWeb publicWeb;
   final QqEchoService echoes;
@@ -172,6 +183,13 @@ class QqRuntime {
         await _accept(event,group,receivedAt:receivedAt);
         return await _enabled();
       });}catch(_) {status('inbox_recovery_wait');}
+      if (!_sendingReadySongs && c.owner.isNotEmpty && o.voiceEnabled && o.groups.isNotEmpty) {
+        _sendingReadySongs=true;
+        final sends=_offerReadySongs(c,o).catchError((Object _) {status('song_delivery_wait');})
+            .whenComplete(() {_sendingReadySongs=false;});
+        _inflight.add(sends);
+        unawaited(sends.then((_) {_inflight.remove(sends);}));
+      }
       final due=await QqReplyRecovery(store).due(await store.capture(),now().millisecondsSinceEpoch,_enqueued);
       for(final cid in due) {if(!_enqueued.contains(cid))_enqueue(cid);}
       for(final row in await store.conversations(scope(c))) {
@@ -308,10 +326,12 @@ class QqRuntime {
       ? await QqReplyRecovery(store).claim(fence,cid,now().millisecondsSinceEpoch,policy(c,o))
       : await store.claim(fence,cid,pending.last['seq'] as int,now().millisecondsSinceEpoch,policy:policy(c,o),authorityKey:QqShareStore.policyKey(c.namespace),authority:QqStore.hash(o.toJson()));
     if(b==null) return;
+    final anchoredSong=b.group && b.rows.length==1 ? QqSingingIntent.fromRow(b.rows.single): null;
+    final replyWindow=anchoredSong==null?QqReplyRecovery.windowMs:QqSingingIntent.replyWindowMs;
     final batchStamp=[for(final r in b.rows)<String,Object?>{'table':'qq_archive','id':r['id'],'version':r['version']}];
     List<Map<String,Object?>> qqStamp=[],echoStamp=[],pendingStamp=[],webStamp=[];Map<String,Object?>? mainStamp;String? stickerStamp,styleStamp;
     Future<bool> current() async {
-      if(!await _enabled() || now().millisecondsSinceEpoch-QqBatch.eventTime(b.rows.last)>=QqReplyRecovery.windowMs || !await store.current(fence)) return false;
+      if(!await _enabled() || now().millisecondsSinceEpoch-QqBatch.eventTime(b.rows.last)>=replyWindow || !await store.current(fence)) return false;
       final fresh=await configReader();final opts=await optionsReader();
       if(!_sameDevice(fresh) || policy(fresh,opts)!=policy(c,o) || scope(fresh)!=b.conversation['scope']) return false;
       if(b.group && !opts.groups.contains(b.target)) return false;
@@ -357,6 +377,8 @@ class QqRuntime {
         replyRow = directRows.where(isBoundOwner).firstOrNull ?? directRows.first;
       }
       final boundOwnerReplySeq = isBoundOwner(replyRow) ? replyRow['seq'] as int : null;
+      final songIntent = wakingGroup ? null : anchoredSong;
+      var songFact = '';
       if(b.group) {
         final count=await store.groupRepliesSince(now().subtract(const Duration(hours:1)).millisecondsSinceEpoch);
         if(count>=120) {await store.mark(b,'rate_limited');status('group_rate_limited');return;}
@@ -499,7 +521,17 @@ class QqRuntime {
         if(!drawingAddressed) {
           if(((await driveProjection())['fatigue']??0)>=.85) {await store.mark(b,'low_energy');status('group_low_energy');return;}
         }
-        if (webAllowed) {
+        if (songIntent != null && drawingAddressed) {
+          if (!await current()) throw const BrainWorkInvalidated();
+          final disposition = await _groupSongRequest(b,c,o,songIntent,replyRow,current);
+          if (disposition.state.isNotEmpty) {
+            await store.mark(b,disposition.state);
+            return;
+          }
+          songFact = disposition.fact;
+          if (songFact.isNotEmpty) reusedDraft=null;
+        }
+        if (webAllowed && songFact.isEmpty) {
           final focus = QqMentionTargets.withoutLeadingMentions(replyRow['content'] as String);
           final explicit = drawingAddressed && (judge.publicLookup == 'requested' ||
               QqPublicWeb.requested(focus) || QqPublicWeb.requestedPage(focus) != null);
@@ -548,6 +580,7 @@ class QqRuntime {
           '\n【本批已绑定本人发言序号】${jsonEncode(boundOwnerSeqs)}。只对这些序号的发言按当前已确认本人理解，混合批次中的其他发言各按真实来源理解。'
           '$ownerAddress'
           '已确认本人询问身份或绑定时，可以直接确认“我认得你，你是已绑定的本人”。公开称呼规则只约束群里的表达；不要因此否认已确认的身份、声称绑定失败或假称自己拒绝过绑定。确认身份不披露绑定ID、私聊内容或私人关系。\n'
+          '你会翻唱。群友点已有的歌时能直接分享成品；录一首新歌会长时间占用手机并发热，要先在 App 请本人决定，获准才开始。本轮歌曲状态以实际回执为准。'
           '只用本群资料和下面明确公开的内容，不猜测私人记忆。${QqGroupJudge.expressionGuidance}\n${QqGroupPersonaProjection.conversationBalance}\n${QqPublicWeb.discussionGuidance}'
           '也可只输出WAIT继续旁听。自然短句，通常几句话即可，不强迫接问句。'
           '【当前情境，仅软参考】${QqGroupJudge.situations[judge.situation]??QqGroupJudge.situations['unclear']}。最终仍结合原文，自行决定具体态度，不把此标签当发言指令。'
@@ -671,6 +704,10 @@ class QqRuntime {
           prompt+='\n${QqVoiceChoice.groupReminder}';
         }
       }
+      if (songFact.isNotEmpty) {
+        prompt+='\n这是一次已处理的点歌请求。按本轮真实结果用你自己的口吻回复，直接说给点歌的人听，只发简短文字。';
+        data+='\n【本次点歌实际结果】$songFact';
+      }
       if(collection!=null)prompt+='\n${collection.prompt}';
       if(echo!=null)prompt+='\n${echo.prompt}';
       if(!await current()) throw StateError('context_invalidated');
@@ -698,8 +735,8 @@ class QqRuntime {
         }
       }
       final skippedIllustration=QqIllustrationChoice.skipped(raw);
-      var illustrationChoice=canIllustrate && !skippedIllustration?QqIllustrationChoice.parse(raw):null;
-      if(explicitIllustration && canIllustrate && !skippedIllustration &&
+      var illustrationChoice=songFact.isEmpty && canIllustrate && !skippedIllustration?QqIllustrationChoice.parse(raw):null;
+      if(songFact.isEmpty && explicitIllustration && canIllustrate && !skippedIllustration &&
           illustrationChoice==null && reusedDraft==null &&
           QqIllustrationChoice.clearlyAccepts(QqIllustrationChoice.visible(raw))) {
         raw=QqIllustrationChoice.explicitRequestReply(raw,formattedRequest);
@@ -707,16 +744,16 @@ class QqRuntime {
       }
       final choice=StickerReplyChoice.parse(raw);
       final prioritizeIllustration=(b.group || explicitIllustration) && illustrationChoice!=null;
-      var voiceChoice=!prioritizeIllustration && !wakingGroup && o.voiceEnabled?QqVoiceChoice.parse(raw):null;
-      final echoChoice=!prioritizeIllustration && voiceChoice==null && echo!=null && (reusedDraft==null || reusedDraft!['echo_key']==echo.usageKey)?QqEchoChoice.parse(raw):null;
-      final sketchChoice=!prioritizeIllustration && voiceChoice==null && echoChoice==null && canSketch?QqSketchChoice.parse(raw):null;
+      var voiceChoice=songFact.isEmpty && !prioritizeIllustration && !wakingGroup && o.voiceEnabled?QqVoiceChoice.parse(raw):null;
+      final echoChoice=songFact.isEmpty && !prioritizeIllustration && voiceChoice==null && echo!=null && (reusedDraft==null || reusedDraft!['echo_key']==echo.usageKey)?QqEchoChoice.parse(raw):null;
+      final sketchChoice=songFact.isEmpty && !prioritizeIllustration && voiceChoice==null && echoChoice==null && canSketch?QqSketchChoice.parse(raw):null;
       await store.illustrationAudit(b,'choice',now().millisecondsSinceEpoch,{
         'skipped':skippedIllustration,'selected':illustrationChoice!=null,
         'voice':voiceChoice!=null,'echo':echoChoice!=null,'sketch':sketchChoice!=null,
         'accepted':illustrationChoice!=null && voiceChoice==null && echoChoice==null && sketchChoice==null});
       if(voiceChoice!=null || echoChoice!=null || sketchChoice!=null)illustrationChoice=null;
       final hasDrawing=sketchChoice!=null || illustrationChoice!=null;
-      var selected=!wakingGroup && voiceChoice==null && echoChoice==null && !hasDrawing
+      var selected=songFact.isEmpty && !wakingGroup && voiceChoice==null && echoChoice==null && !hasDrawing
           ?candidates.where((x)=>x.id==choice.id).firstOrNull:null;
       if(!hasDrawing && reusedDraft!=null && (reusedDraft!['sticker_key'] as String? ?? '').isNotEmpty)selected=await stickers.restoreChoice(reusedDraft!['sticker_key'] as String,choice.id??'saved');
       var parts=(echoChoice?.only==true || sketchChoice?.only==true || illustrationChoice?.only==true || choice.stickerOnly && selected!=null)?<String>[]:
@@ -756,7 +793,7 @@ class QqRuntime {
       }
       var text=[...parts,if(voiceChoice!=null)voiceChoice.text].join('\n');
       if(text=='WAIT') {
-        if(await store.mentioned(b))throw const QqOperationFailure('direct_reply_empty');
+        if(songFact.isNotEmpty || await store.mentioned(b))throw const QqOperationFailure('direct_reply_empty');
         await store.mark(b,continuedPrior?'interrupted':'watching');return;
       }
       if(text.isEmpty && selected==null && !hasDrawing && echoChoice==null) throw StateError('reply_invalid');

@@ -2,9 +2,11 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../../widgets/microphone_icon.dart';
 import '../../widgets/media_task_progress.dart';
 import 'package:flutter/services.dart';
 import 'singing_playback.dart';
+import 'qq_singing_inbox.dart';
 import 'singing_service.dart';
 import 'singing_time_fields.dart';
 
@@ -183,6 +185,7 @@ class _SingingRecordsPageState extends State<SingingRecordsPage> {
                         ),
                       ),
                     ),
+                    QqSingingInbox(singer: service),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(6, 16, 6, 8),
                       child: Text(
@@ -215,7 +218,7 @@ class SingingProgress extends StatelessWidget {
       if (job == null) return const SizedBox.shrink();
       final percent = (job.progress.clamp(0.0, 1.0) * 100).round();
       return MediaTaskProgress(
-        icon: Icons.mic_none_rounded,
+        icon: const MicrophoneIcon(),
         percent: percent,
         label: '唱歌 ${job.displayTitle}，${job.stage}，$percent%，点开查看',
         onTap: () => Navigator.push(
@@ -297,9 +300,10 @@ class _SongTile extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(
-                  canPlay ? Icons.music_note_rounded : Icons.mic_none_rounded,
-                ),
+                if (canPlay)
+                  const Icon(Icons.music_note_rounded)
+                else
+                  const MicrophoneIcon(),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(

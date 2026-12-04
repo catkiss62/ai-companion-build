@@ -385,10 +385,17 @@ class DurableGenerationRunner {
           }
         }
       }
-      final cedarConfigured =
+      final singingRecords = SingingChatRecords(db);
+      var singingTurn = const SingingChatTurn('');
+      try {
+        singingTurn = await singingRecords.submitted(user) ?? singingTurn;
+      } catch (_) { /* An unavailable local recording must not block the conversation. */ }
+      final songOnly = singingTurn.ownsToolRoute(user);
+      var mayWaitForSongSource = songOnly;
+      final cedarConfigured = !songOnly &&
           (await db.getSetting('cedar_toy_enabled')) != '0' &&
           ((await secureConfig.readCedarToyToken())?.trim().isNotEmpty ?? false);
-      final historicalWebCandidates = await db.activePublicWebKnowledgeContext(
+      final historicalWebCandidates = songOnly ? null : await db.activePublicWebKnowledgeContext(
         query: user.promptContent);
       final creativeTargetSnapshot = await CreativeStore(db).list();
       final nsfwRoute = await nsfwRouter.decide(
@@ -398,12 +405,13 @@ class DurableGenerationRunner {
         latestUserText: user.promptContent,
         recent: recent,
         cedarConfigured: cedarConfigured,
-        historicalWebCandidates: historicalWebCandidates,
+        historicalWebCandidates: historicalWebCandidates ?? const [],
+        songReceipt: singingTurn.directRequest ? singingTurn.prompt : null,
         cancellationToken: effectiveCancellation,
       );
       onNsfwRoute?.call(nsfwRoute);
       final executionStore = TurnExecutionStore(db);
-      var taskIntent = nsfwRoute.taskIntent.resolvePresentInvitation(
+      var taskIntent = songOnly ? const TurnTaskIntent(available: true) : nsfwRoute.taskIntent.resolvePresentInvitation(
         cedarIntent:nsfwRoute.cedarIntent,certain:nsfwRoute.cedarCertain);
       if (cedarConfigured && TurnTaskQuestionSet.needsReview(taskIntent,
           nsfwRoute.cedarIntent, certain:nsfwRoute.cedarCertain)) {
@@ -540,7 +548,7 @@ class DurableGenerationRunner {
             (effectiveCedarCertain && const {'act_now','accept'}.contains(effectiveCedarIntent))));
       final pendingPuzzle = cedarSession;
       var answeredQuestion = '';
-      if (pendingPuzzle != null && pendingPuzzle.puzzle.questionId.isNotEmpty &&
+      if (!songOnly && pendingPuzzle != null && pendingPuzzle.puzzle.questionId.isNotEmpty &&
           (explicitCedarGameId == pendingPuzzle.gameId || !mentionsCatalogGame) &&
           (previous.any((message) => message.id == pendingPuzzle.puzzle.questionId) ||
               explicitCedarGameId == pendingPuzzle.gameId)) {
@@ -618,7 +626,7 @@ class DurableGenerationRunner {
         return results;
       }
 
-      var localPlan = AgentToolPlanner.routeForTurn(user.content, nsfwRoute.toolRoute);
+      var localPlan = songOnly ? null : AgentToolPlanner.routeForTurn(user.content, nsfwRoute.toolRoute);
       if (job.deepThinking) localPlan = null;
       if (blindPlayRequested &&
           (localPlan?.calls.any((call) => const <String>{
@@ -786,6 +794,7 @@ class DurableGenerationRunner {
       final promptBuild = await PromptBuilder(db).buildChatPrompt(
         excludedAssistantSources:{job.assistantMessageId},
         webCancellationToken: effectiveCancellation,
+        skipPublicWeb: songOnly,
         historicalWebIds: nsfwRoute.historicalWebIds,
         onWebReadActivity: emitToolActivity,
         latestUserText: user.promptContent,
@@ -806,10 +815,11 @@ class DurableGenerationRunner {
           runToken: job.runToken, snapshot: generationFormContext)) {
         return const GenerationRunResult(status: 'suspended');
       }
-      var singingTurn = const SingingChatTurn('');
-      try {
-        singingTurn = await SingingChatRecords(db).context(user, previous.lastOrNull);
-      } catch (_) { /* An unavailable local recording must not block the conversation. */ }
+      if (!singingTurn.directRequest) {
+        try {
+          singingTurn = await singingRecords.conversation(user, previous.lastOrNull);
+        } catch (_) { /* A missing recording should not interrupt other chat. */ }
+      }
       var sharedVideoContext = '';
       String? videoResponseKey;
       String? selectedVideoId;
@@ -859,8 +869,8 @@ class DurableGenerationRunner {
                 'result_count': r['result_count']}).toList()
           : const <Map<String, Object?>>[];
       final drawingConnection = await secureConfig.readIllustration();
-      final drawingRequested = IllustrationCue.explicitRequest(user.content);
-      final canOfferDrawing = drawingConnection.active && !IllustrationCue.vetoed(user.content) &&
+      final drawingRequested = !songOnly && IllustrationCue.explicitRequest(user.content);
+      final canOfferDrawing = !songOnly && drawingConnection.active && !IllustrationCue.vetoed(user.content) &&
           (drawingRequested || (drawingConnection.autonomous && !nsfwRoute.active));
       final baseRequestMessages = <Map<String, Object?>>[
         if (canOfferDrawing) {
@@ -872,7 +882,7 @@ class DurableGenerationRunner {
           '【同一用户请求的持久操作回执·独立于回复】${jsonEncode(priorRemoteHistory)}'
           'known表示已取得回包；仍须阅读回包判断实际动作成功或失败。已成功操作不重做；'
           'dispatching表示结果未知，应先安全查询状态。已有失败可据真实协议修正，不把旧正文或记忆当成功回执。'},
-        if (nsfwRoute.toolRoute.planningContext.isNotEmpty)
+        if (!songOnly && nsfwRoute.toolRoute.planningContext.isNotEmpty)
           {'role':'system','content':nsfwRoute.toolRoute.planningContext},
         if (deferredToolIds.isNotEmpty)
           {'role':'system','content':'本轮部分操作或目标尚未确定，相关写操作已暂缓。若当前请求确实需要这些操作，请定位或确认未确定之处；不额外给闲聊制造任务。保留已有明确需求，不得说用户没有提出请求或操作已完成。'},
@@ -883,7 +893,7 @@ class DurableGenerationRunner {
         if (taskIntent.gameAction == 'report' && taskIntent.gameExecutionResolved) {'role': 'system', 'content':
           '【用户本轮询问的已发生游戏结果】${deliveryCandidates.isEmpty ? '当前没有待交付的终局或定时任务报告；不得猜测结果。' : jsonEncode(deliveryCandidates.map((c) => c.toJson()).toList())}'
           '只可据这些真实记录回答；旧结果不冒充刚刚发生，是否有开始新游戏是另一项权限。'},
-        if (singingTurn.prompt.isNotEmpty) {'role':'system', 'content':singingTurn.prompt},
+        if (!songOnly && singingTurn.prompt.isNotEmpty) {'role':'system', 'content':singingTurn.prompt},
         if (creativeContext.isNotEmpty) {'role': 'system', 'content': creativeContext},
         if (receivedVideoFact.isNotEmpty) {'role':'system','content':receivedVideoFact},
         if (sharedVideoContext.isNotEmpty) {'role':'system','content': sharedVideoContext},
@@ -956,6 +966,15 @@ class DurableGenerationRunner {
         ReasoningEffort? requestEffort,
         GenerationCancellationToken? requestCancellation,
       }) async {
+        if (songOnly && usageLane == 'final_reply') {
+          // Resolve by this message on every final attempt, including provider
+          // retries. A status change while building the prompt is common.
+          singingTurn = await singingRecords.acknowledgement(user.id,
+            waitForSource: mayWaitForSongSource ? const Duration(milliseconds: 1200) : Duration.zero,
+            checkActive: effectiveCancellation.throwIfCancelled);
+          mayWaitForSongSource = false;
+          messages = [...messages, {'role': 'system', 'content': singingTurn.prompt}];
+        }
         final allowThird = usageLane == 'final_reply' && !takeover.requested;
         var reasoning = '';
         var content = '';
@@ -1431,7 +1450,7 @@ class DurableGenerationRunner {
         final history=<Map<String,Object?>>[...messages];
         final entryKeys=<String>{};
         while(true) {
-          final offer=!agentProgress.stalled && agentPlanningRounds<planningRoundLimit() &&
+          final offer=!songOnly && !agentProgress.stalled && agentPlanningRounds<planningRoundLimit() &&
               agentToolCalls<toolCallLimit();
           final result=await generateFinalAttempt([
             ...history, if(offer) {'role':'system','content':OnDemandAgentEntry.prompt},
@@ -1578,7 +1597,7 @@ class DurableGenerationRunner {
             toolCallLimit: toolCallLimit(),
           );
 
-      List<Map<String, Object?>> currentTaskToolDefinitions() =>
+      List<Map<String, Object?>> currentTaskToolDefinitions() => songOnly ? const [] :
           // Historical validator compatibility:
           // AgentToolPlanner.nativeToolDefinitionsFor(user.content)
           AgentToolPlanner.nativeToolDefinitionsFor(

@@ -139,6 +139,7 @@ class AppDatabase {
   static const videoRestoreScopeKey = 'shared_video_restore_scope_v1';
   // Device-local generation. A freeze can begin and end between worker polls.
   static const singingAuthorityRevisionKey = 'singing_authority_revision_v1';
+  static const qqSingingLocalPrefix = 'local_qq_singing_v1:';
   final _videoRestoreScopes = StreamController<String>.broadcast(sync: true);
   Stream<String> get videoRestoreScopes => _videoRestoreScopes.stream;
 
@@ -20694,7 +20695,8 @@ class AppDatabase {
       for (final table in tables) {
         if (table == 'settings') {
           result[table] = (await SqliteSettingsReader.readAll(txn))
-              .where((r) => !const {singingAuthorityRevisionKey, 'qq_master_enabled_v2', 'qq_master_owner_v2', 'bili_video_current_v1', 'video_chat_thread_v1', 'video_share_receipt_v1'}.contains(r['key']) && !(r['key'] as String).startsWith('video_response_v1:'))
+              .where((r) => !const {singingAuthorityRevisionKey, 'qq_master_enabled_v2', 'qq_master_owner_v2', 'bili_video_current_v1', 'video_chat_thread_v1', 'video_share_receipt_v1'}.contains(r['key']) && !(r['key'] as String).startsWith('video_response_v1:')
+                  && !(r['key'] as String).startsWith(qqSingingLocalPrefix))
               .map(IllustrationJob.forPortableSnapshot).toList();
         } else if (table == 'post_turn_jobs') {
           // Completed maintenance jobs are device-local bookkeeping; only carry
@@ -21017,6 +21019,7 @@ class AppDatabase {
           }
           if (table == 'settings' &&
               (row['key'] == singingAuthorityRevisionKey ||
+                  (row['key'] as String? ?? '').startsWith(qqSingingLocalPrefix) ||
                   row['key'] == 'chat_temperature' ||
                   row['key'] == 'chat_thinking_enabled')) {
             continue;

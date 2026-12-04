@@ -14,7 +14,7 @@ class ThirdChannelDiagnostics {
   static const lanes = {'final_reply', 'proactive_final_reply',
     'qq_private_reply', 'qq_group_reply', 'app_vision', 'qq_vision',
     'connection_test', 'calendar_followup', 'creative_completion', 'cedar_live_share',
-    'immersive_final_reply'};
+    'immersive_final_reply', 'singing_delivery', 'qq_singing_request'};
   final AppDatabase db;
   final BrainWorkFence fence;
   final String lane;

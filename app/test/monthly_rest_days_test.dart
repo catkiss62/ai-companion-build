@@ -47,8 +47,8 @@ void main() {
           RememberedUserFact(subject: '早餐', content: '八点'),
         ]),
       );
-      final date = DateTime(2028, 2, 10, 12);
-      await MonthlyRestDays(date, [3, 18]).save(db);
+      final date = DateTime(2026, 12, 4, 23, 13);
+      await MonthlyRestDays(date, [6]).save(db);
       for (final mode in PromptGenerationMode.values) {
         final prompt = await PromptBuilder(db).buildChatPrompt(
           latestUserText: '今天休息吗',
@@ -65,8 +65,45 @@ void main() {
             .toList();
         final facts = messages.indexWhere((s) => s.contains('用户明确保存的日常事实'));
         expect(facts, greaterThan(0));
-        expect(messages[facts + 1], contains('3、18 日'));
+        final roster = messages[facts + 1];
+        expect(roster, contains('休息日为 6 日'));
+        expect(roster, contains('今天 2026-12-04（周五）：工作日'));
+        expect(roster, contains('明天 2026-12-05（周六）：工作日'));
+        expect(roster, contains('临时调班或请假为先'));
+        expect(roster, contains('周末习惯只作背景'));
+        expect(roster, contains('起床时间以用户另外说过的安排为准'));
+        expect(prompt.messages[facts + 1]['role'], 'system');
       }
+    },
+  );
+
+  test(
+    'tomorrow uses the roster of its own local month, including New Year',
+    () async {
+      final dec = DateTime(2026, 12, 31, 23, 59);
+      await MonthlyRestDays(dec, [31]).save(db);
+      final unknown = await MonthlyRestDays.forPrompt(db, dec.toUtc());
+      expect(unknown, contains('今天 2026-12-31（周四）：休息日'));
+      expect(unknown, contains('明天 2027-01-01（周五）：排班未确认'));
+
+      final jan = DateTime(2027, 1);
+      await MonthlyRestDays(jan, []).save(db);
+      expect(
+        await MonthlyRestDays.forPrompt(db, dec),
+        contains('明天 2027-01-01（周五）：工作日'),
+      );
+      await MonthlyRestDays(jan, [1]).save(db);
+      expect(
+        await MonthlyRestDays.forPrompt(db, dec),
+        contains('明天 2027-01-01（周五）：休息日'),
+      );
+
+      final sat = DateTime(2026, 12, 5);
+      await MonthlyRestDays(sat, [6]).save(db);
+      expect(
+        await MonthlyRestDays.forPrompt(db, sat),
+        contains('今天 2026-12-05（周六）：工作日；明天 2026-12-06（周日）：休息日'),
+      );
     },
   );
 
@@ -102,10 +139,10 @@ void main() {
       expect((await MonthlyRestDays.read(db, date)).days, [4, 22]);
       expect(await MonthlyRestDays.forPrompt(db, DateTime(2028, 3)), isNull);
       await MonthlyRestDays.setEnabled(db, true);
-      expect((await MonthlyRestDays.forPrompt(db, date))!.days, [4, 22]);
+      expect(await MonthlyRestDays.forPrompt(db, date), contains('4、22 日'));
       expect(
-        (await MonthlyRestDays.forPrompt(db, DateTime(2028, 3)))!.days,
-        isNull,
+        await MonthlyRestDays.forPrompt(db, DateTime(2028, 3)),
+        contains('今天 2028-03-01（周三）：排班未确认'),
       );
     },
   );

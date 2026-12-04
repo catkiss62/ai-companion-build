@@ -1,4 +1,5 @@
 import 'package:ai_companion_localfirst/features/chat/chat_composer_tools.dart';
+import 'package:ai_companion_localfirst/widgets/microphone_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -32,6 +33,13 @@ void main() {
       for (final label in ['表情包', '发送图片', '工具']) {
         await tap(label);
       }
+      expect(
+        find.descendant(
+          of: find.byTooltip('唱歌'),
+          matching: find.byType(MicrophoneIcon),
+        ),
+        findsOneWidget,
+      );
       for (final label in ['唱歌', '分享视频', '开启深度思考', '返回加号菜单']) {
         await tap(label);
       }

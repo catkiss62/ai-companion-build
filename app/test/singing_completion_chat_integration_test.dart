@@ -52,11 +52,20 @@ void main() {
       );
       final service = SingingService.instance;
       final facts = <String>[];
+      final submittedToolNames = <String>[];
+      var singingCapability = false;
       final client = DeepSeekClient(
         streamClientFactory: () => MockClient((request) async {
           final body = jsonDecode(utf8.decode(request.bodyBytes)) as Map;
+          for (final tool in body['tools'] as List? ?? const []) {
+            submittedToolNames.add(tool['function']['name'] as String);
+          }
           for (final message in body['messages'] as List) {
             final content = message['content'];
+            if (message['role'] == 'system' &&
+                content is String &&
+                content.contains('App 导入歌声模型后'))
+              singingCapability = true;
             if (message['role'] == 'system' &&
                 content is String &&
                 content.contains('【App 唱歌记录】')) {
@@ -88,13 +97,22 @@ void main() {
         client: client,
         externalRecoveryOrchestrator: true,
       );
-      Future<void> send(String text, String id) async {
+      Future<void> send(
+        String text,
+        String id, {
+        SingingRequest? panel,
+        bool enqueue = true,
+      }) async {
         facts.clear();
+        submittedToolNames.clear();
+        singingCapability = false;
         expect(
           await chat.sendText(
             text,
             requestedMessageId: id,
-            singingRequest: SingingRequest.parse(text),
+            singingRequest: enqueue
+                ? panel ?? SingingRequest.parse(text)
+                : null,
           ),
           isTrue,
           reason: chat.error,
@@ -190,6 +208,53 @@ void main() {
         await send('刚才那首歌还能听吗', 'missing');
         expect(facts.any((s) => s.contains('本机没有可播放的成品文件')), isTrue);
         await send('我出门买菜了', 'unrelated');
+        expect(facts, isEmpty);
+        expect(singingCapability, isTrue);
+        expect(submittedToolNames, isNotEmpty);
+
+        // Submit the same Bilibili link text and structured request as the panel.
+        // A missing installed pack is a real singing failure, never a web task.
+        const link = 'https://www.bilibili.com/video/BV1234567890';
+        const card = SingingRequest('', aCappella: false, sourceLink: link);
+        await send(card.panelText, 'bili-panel', panel: card);
+        expect(facts.last, contains('等待导入模型'));
+        expect(submittedToolNames, isEmpty);
+
+        // A recovered turn may already have a selected recording by the time
+        // it enters ordinary generation. Bind precisely that receipt to its link.
+        const id = 'resolved-bili-card';
+        final linked = SingingJob(
+          id: SingingJob.idForRequest(id),
+          requestId: id,
+          attempt: song.attempt,
+          scope: '',
+          title: '分享的歌曲',
+          sourceLink: link,
+          createdAt: DateTime.now().millisecondsSinceEpoch,
+          aCappella: false,
+          sourceTitle: '烂奇迹',
+          status: 'running',
+          stage: '正在准备音轨',
+        );
+        await db.setSetting(
+          'singing_record_v1:${linked.id}',
+          jsonEncode(linked.toMap()),
+        );
+        // Simulate recovery from the persisted receipt rather than a fresh submission.
+        await send(card.panelText, id, enqueue: false);
+        expect(
+          facts.last,
+          allOf(
+            contains('点歌卡与以下任务一一对应'),
+            contains(linked.id),
+            contains('烂奇迹'),
+            contains('正在准备音轨'),
+          ),
+        );
+        expect(submittedToolNames, isEmpty);
+
+        await send('看看这个网页有什么资料：$link', 'separate-web');
+        expect(submittedToolNames, isNotEmpty);
         expect(facts, isEmpty);
       } finally {
         await chat.stopSpeech();

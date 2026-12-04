@@ -283,7 +283,7 @@ class SharedVideoProgress extends StatelessWidget {
       final percent = task.percent;
       final vpn = task.vpnWait;
       return MediaTaskProgress(
-        icon: Icons.video_library_outlined,
+        icon: const Icon(Icons.video_library_outlined),
         percent: percent,
         label: vpn == null ? '视频阅读 $percent%，点开查看' : '${vpn.short}，点开查看',
         status: vpn?.short,

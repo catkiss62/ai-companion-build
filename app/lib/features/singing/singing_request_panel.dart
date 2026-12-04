@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../widgets/microphone_icon.dart';
 import 'singing_request.dart';
 import 'singing_time_fields.dart';
 import 'song_source.dart';
@@ -74,15 +75,6 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
       setState(() => _error = SingingTimeFields.invalidRange);
       return;
     }
-    final singer = artist.isEmpty ? '' : '$artist的';
-    final target = _linkTab ? '这条链接里的歌：$link' : '$singer《$title》';
-    final text = [
-      '${_aCappella ? '清唱' : '唱'}$target',
-      if (_segment == 'chorus') '只唱副歌',
-      if (range != null)
-        '只唱${formatSingingTime(range.startMs)}到${formatSingingTime(range.endMs)}',
-      if (_octave) '人声升八度',
-    ].join('，');
     final request = SingingRequest(
       title,
       artist: artist,
@@ -107,7 +99,11 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
     }
 
     try {
-      final accepted = await widget.onSubmit(text, request, closeAfterCommit);
+      final accepted = await widget.onSubmit(
+        request.panelText,
+        request,
+        closeAfterCommit,
+      );
       if (accepted) {
         closeAfterCommit();
       } else if (mounted && ModalRoute.of(context)?.isCurrent == true) {
@@ -254,7 +250,7 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
                 ),
               const SizedBox(height: 14),
               FilledButton.icon(
-                icon: const Icon(Icons.mic_none_rounded),
+                icon: const MicrophoneIcon(),
                 label: Text(_sending ? '正在发送…' : '发送点歌'),
                 onPressed: _sending ? null : _send,
               ),

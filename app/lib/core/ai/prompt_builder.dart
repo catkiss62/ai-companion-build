@@ -145,6 +145,7 @@ class PromptBuilder {
     PromptGenerationMode mode = PromptGenerationMode.userTurn,
     String? retrievalQuery,
     bool directVideoShare = false,
+    bool skipPublicWeb = false,
     DateTime? now,
     GroundingSnapshot? groundingOverride,
     bool? nsfwActive,
@@ -385,12 +386,12 @@ class PromptBuilder {
       selectedThought: selectedConversationThought,
       selectedCandidateId: selectedPublicWebCandidateId,
     );
-    final historicalPublicKnowledge = freshTopicSourceOnly || worldBookContext.hasRoleplay
+    final historicalPublicKnowledge = skipPublicWeb || freshTopicSourceOnly || worldBookContext.hasRoleplay
         ? const <PublicWebContextItem>[]
         : (await db.activePublicWebKnowledgeContext(query: query))
             .where((page) => historicalWebIds == null || historicalWebIds.contains(page.id))
             .toList();
-    final webBundle = await PublicWebReadService(db, reader: webReader,
+    final webBundle = skipPublicWeb ? const PublicWebPromptBundle() : await PublicWebReadService(db, reader: webReader,
         workFence: webWorkFence).preparePromptBundle(
       candidateIds: publicWebCandidateIds,
       historicalKnowledgeIds: historicalPublicKnowledge.map((page) => page.id)
@@ -439,6 +440,9 @@ class PromptBuilder {
     final context = StringBuffer()
       ..writeln(_groundingSection(grounding, mode, directVideoShare: directVideoShare))
       ..writeln()
+      ..write(mode == PromptGenerationMode.userTurn
+          ? 'App 导入歌声模型后，我能按歌名或分享链接翻唱，在手机后台制作，完成后把录音送到聊天里。具体哪首已接单、做到哪里，以本轮点歌回执为准。\n'
+          : '')
       ..writeln(personalityLearningCapability)
       ..writeln()
       ..writeln(matureLearning.formatForPrompt())
@@ -523,7 +527,7 @@ class PromptBuilder {
     recallTrace?.section('dated_history', datedHistory);
     if (backgroundRecall != null) recallTrace?.section('background_recall', backgroundRecall.prompt(instant));
     if (userFacts.items.isNotEmpty) recallTrace?.section('remembered_user_facts', userFacts.prompt);
-    if (restDays != null) recallTrace?.section('monthly_rest_days', restDays.prompt);
+    if (restDays != null) recallTrace?.section('monthly_rest_days', restDays);
     final messages = <Map<String, Object?>>[
       {
         'role': 'system',
@@ -555,7 +559,7 @@ $roleplayContinuity''',
         {'role': 'system', 'content': _agentToolResultSection(agentToolResults)},
       if (userFacts.items.isNotEmpty)
         {'role': 'system', 'content': userFacts.prompt},
-      if (restDays != null) {'role': 'system', 'content': restDays.prompt},
+      if (restDays != null) {'role': 'system', 'content': restDays},
       {'role': 'system', 'content': _operationalTruthContract()},
       if (!worldBookContext.hasRoleplay)
         const {'role': 'system', 'content': UserAddressPolicy.dialogue},

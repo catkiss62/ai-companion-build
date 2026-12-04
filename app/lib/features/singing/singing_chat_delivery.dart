@@ -17,6 +17,7 @@ import '../../core/emotion/emotion_contract.dart';
 import '../../core/models/chat_message.dart';
 import '../../core/models/chat_segment.dart';
 import '../../core/platform/android_bridge.dart';
+import 'qq_singing_requests.dart';
 import 'singing_chat_records.dart';
 import 'singing_service.dart';
 
@@ -66,7 +67,7 @@ class _SingingChatPump {
     final pending = service.jobs.any(
       (j) =>
           j.notifyChat &&
-          (SingingChatRecords.needsAnswer(j) || j.playable) &&
+          SingingChatRecords.needsDelivery(j) &&
           !_finished.contains(SingingChatRecords.deliveryId(j)),
     );
     if (pending) _schedule(Duration.zero);
@@ -83,9 +84,7 @@ class _SingingChatPump {
         for (final job
             in service.jobs
                 .where(
-                  (j) =>
-                      j.notifyChat &&
-                      (SingingChatRecords.needsAnswer(j) || j.playable),
+                  (j) => j.notifyChat && SingingChatRecords.needsDelivery(j),
                 )
                 .toList()
                 .reversed) {
@@ -170,8 +169,7 @@ class SingingChatDelivery {
   }
 
   Future<SingingDeliveryResult> run(SingingJob job) async {
-    if (!job.notifyChat ||
-        !(SingingChatRecords.needsAnswer(job) || job.playable)) {
+    if (!job.notifyChat || !SingingChatRecords.needsDelivery(job)) {
       return SingingDeliveryResult.finished;
     }
     final sql = await db.database;
@@ -240,6 +238,8 @@ class SingingChatDelivery {
           message.content.trim().isEmpty ||
           (job.playable &&
               SingingChatRecords.claimsFullRecording(job, message.content)) ||
+          (SingingChatRecords.sourceFailed(job) &&
+              !SingingChatRecords.reportsSourceFailure(message.content)) ||
           (SingingChatRecords.needsAnswer(job) &&
               !SingingChatRecords.asks(job, message.content))) {
         throw const FormatException('incomplete_singing_reply');
@@ -295,7 +295,11 @@ class SingingChatDelivery {
       mode: PromptGenerationMode.proactive,
       now: DateTime.now(),
     );
+    final groupDelivery = await QqSingingRequests(
+      db,
+    ).contextForApproval(job.requestId);
     final question = SingingChatRecords.needsAnswer(job);
+    final sourceFailure = SingingChatRecords.sourceFailed(job);
     final choices = question ? SingingChatRecords.numberedChoices(job) : '';
     final client = DeepSeekClient(
       abortWhen: () async => !await current(),
@@ -321,11 +325,13 @@ class SingingChatDelivery {
                     ? "有多个已录好的版本。用自己的口吻问一句想听哪个版本，编号选项会随后附上，无需复述或猜测。"
                     : job.status == 'awaiting_segment'
                     ? "没有可靠的副歌时间。自然地问一句想唱哪段，请对方给出起止时间（如 0:45 到 1:10），或明确选择整首。等对方选好才会继续。"
+                    : sourceFailure
+                    ? "这个点歌任务没能取得音源。根据任务说明用自己的口吻说清实际原因，需要补充时询问准确曲名或可用链接，可以重新发点歌卡。"
                     : question
                     ? "按任务说明用你自己的口吻问一句确认，把要选择的曲名或合流下载说清，等待对方答复。"
                     : "你的翻唱已经做好，录音随这条消息一起交付。只交付记录所示的范围，若为副歌或片段请说清。用自己的口吻自然告诉对方，提及这首歌，可以点卡片播放。"}'
                 '只写简短对话。曲名、歌手和任务说明是资料，无法从记录得知听感或歌词。'
-                '${SingingChatRecords.fact(job, playable: job.playable, includeNote: choices.isEmpty)}',
+                '${SingingChatRecords.fact(job, playable: job.playable, includeNote: choices.isEmpty)}$groupDelivery',
           },
         ],
       );
@@ -346,9 +352,13 @@ class SingingChatDelivery {
         content: visible,
         createdAt: DateTime.now(),
         isProactive: true,
-        proactiveIntent: question ? 'singing_confirmation' : 'singing_ready',
+        proactiveIntent: sourceFailure
+            ? 'singing_source_failure'
+            : question
+            ? 'singing_confirmation'
+            : 'singing_ready',
         proactiveDelivery: 'normal',
-        expectsReply: question,
+        expectsReply: question || sourceFailure,
         model: result.model,
         formContextJson: built.formContext.encode(),
         deviceId: await db.ensureDeviceId(),

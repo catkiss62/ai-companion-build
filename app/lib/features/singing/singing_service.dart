@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data' show Endian;
 
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/services.dart';
@@ -19,6 +18,7 @@ import 'singing_request.dart';
 import 'singing_chat_delivery.dart';
 import 'singing_chat_records.dart';
 import 'song_title_match.dart';
+import 'singing_wave.dart';
 import 'singing_models.dart';
 import 'song_source.dart';
 
@@ -100,6 +100,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
 
   bool get hasModel => _pack != null;
   String get modelName => _pack?.name ?? '';
+  String get modelIdentity => _pack?.identity ?? '';
   int get modelBytes => _pack?.bytes ?? 0;
   bool get modelBusy => _modelBusy;
   bool get busy => _running != null || _jobs.values.any((job) => job.active);
@@ -517,6 +518,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   Future<SingingJob> enqueueRequest(
     SingingRequest request, {
     required String requestId,
+    Future<bool> Function(DatabaseExecutor)? approvalGuard,
   }) async {
     await initialize();
     final link = request.sourceLink.trim().isEmpty
@@ -562,10 +564,10 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         createdAt: DateTime.now().millisecondsSinceEpoch,
       );
       if (!request.forceNew) {
-        final found = await _checkCatalog(request, job);
+        final found = await _checkCatalog(request, job, approvalGuard);
         if (found != null) return found;
       }
-      return _queue(job, requireUserTurn: true);
+      return _queue(job, requireUserTurn: true, guard: approvalGuard);
     });
   }
 
@@ -945,39 +947,8 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     if (!await file.exists()) return null;
     final stream = await file.open();
     try {
-      final header = await stream.read(44);
-      if (header.length != 44) return null;
-      final fields = ByteData.sublistView(header);
-      int u16(int offset) => fields.getUint16(offset, Endian.little);
-      int u32(int offset) => fields.getUint32(offset, Endian.little);
-      bool tag(int offset, String name) =>
-          ascii.decode(
-            header.sublist(offset, offset + 4),
-            allowInvalid: true,
-          ) ==
-          name;
-      final channels = u16(22),
-          block = u16(32),
-          rate = u32(24),
-          bytes = u32(40);
-      if (!tag(0, 'RIFF') ||
-          !tag(8, 'WAVE') ||
-          !tag(12, 'fmt ') ||
-          !tag(36, 'data') ||
-          u32(16) != 16 ||
-          u16(20) != 1 ||
-          (channels != 1 && channels != 2) ||
-          rate != 44100 ||
-          u16(34) != 16 ||
-          block != channels * 2 ||
-          u32(28) != rate * block ||
-          bytes <= 0 ||
-          bytes % block != 0 ||
-          u32(4) != 36 + bytes ||
-          await stream.length() != 44 + bytes) {
-        return null;
-      }
-      return (bytes ~/ block) * 1000 ~/ rate;
+      final wave = SingingWave.parse(await stream.read(44), await stream.length());
+      return wave?.durationMs;
     } finally {
       await stream.close();
     }
@@ -1217,7 +1188,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
                   selectedLink: e.sourceLink,
                   allowMuxed: e.allowMuxed,
                 )
-              : j.update(status: 'failed', stage: '生成失败', error: _error(e)),
+              : j.update(status: 'failed', stage: e is SongSourceException ? SingingChatRecords.sourceFailureStage : '生成失败', error: _error(e)),
         );
       } catch (_) {
         // A full or unavailable database may reject the failure checkpoint too.

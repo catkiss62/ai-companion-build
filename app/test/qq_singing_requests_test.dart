@@ -1,0 +1,348 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/database/qq_singing_cleanup.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/features/singing/qq_singing_notice.dart';
+import 'package:ai_companion_localfirst/features/singing/qq_singing_requests.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_request.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_service.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'support/singing_wave.dart';
+
+class _SharedSinger extends SingingService {
+  _SharedSinger(this.usedDb) : super(database: usedDb);
+  final AppDatabase usedDb;
+  final jobsByRequest = <String, SingingJob>{};
+  int dispatchCount = 0;
+  @override
+  Future<void> initialize() async {}
+  @override
+  String get modelIdentity => 'installed-voice';
+  @override
+  SingingJob? forRequest(String id) => jobsByRequest[id];
+  @override
+  Future<SingingJob> enqueueRequest(
+    SingingRequest r, {
+    required String requestId,
+    Future<bool> Function(DatabaseExecutor)? approvalGuard,
+  }) async {
+    final job = jobsByRequest.putIfAbsent(requestId, () {
+      dispatchCount++;
+      return SingingJob(
+        id: SingingJob.idForRequest(requestId),
+        requestId: requestId,
+        scope: '',
+        attempt: '00000000-0000-0000-0000-000000000001',
+        title: r.title,
+        aCappella: r.aCappella,
+        createdAt: 1,
+        status: 'running',
+        modelIdentity: modelIdentity,
+      );
+    });
+    await usedDb.setSetting(
+      'singing_record_v1:${job.id}',
+      jsonEncode(job.toMap()),
+    );
+    return job;
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  late AppDatabase db;
+  late Directory root;
+  late QqSingingRequests store;
+  late int time;
+  const request = SingingRequest('晴窗', aCappella: false);
+  Future<QqSingingTicket> submit(
+    String message, {
+    String group = 'g',
+    String requester = 'm',
+    SingingRequest song = request,
+  }) => store.submit(
+    scope: 'bot',
+    group: group,
+    groupName: '测试群',
+    requester: requester,
+    requesterName: '群友甲',
+    messageId: message,
+    request: song,
+    receivedAt: time++,
+    conversationId: 'cid-$group',
+  );
+  Future<SingingJob> record(
+    String title, {
+    String artist = '',
+    String id = 'old',
+    bool dry = false,
+    String mode = 'full',
+  }) async {
+    final j = SingingJob(
+      id: SingingJob.idForRequest(id),
+      requestId: id,
+      scope: '',
+      attempt: '00000000-0000-0000-0000-000000000001',
+      title: title,
+      sourceTitle: title,
+      artist: artist,
+      aCappella: dry,
+      createdAt: 100,
+      segmentMode: mode,
+      status: 'completed',
+      durationMs: 100,
+    );
+    final directory = await Directory(
+      '${root.path}/singing/songs',
+    ).create(recursive: true);
+    await File(
+      '${directory.path}/${j.id}.${j.attempt}.wav',
+    ).writeAsBytes(testSingingWave());
+    await db.setSetting('singing_record_v1:${j.id}', jsonEncode(j.toMap()));
+    return j;
+  }
+
+  setUp(() async {
+    db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    root = await Directory.systemTemp.createTemp('qq-song-request');
+    await db.setSetting('qq_master_enabled_v2', '1');
+    store = QqSingingRequests(
+      db,
+      supportDirectory: () async => root,
+      currentScope: () async => 'bot',
+      publishNotices: false,
+    );
+    time = DateTime.now().millisecondsSinceEpoch;
+  });
+  tearDown(() async {
+    await (await db.database).close();
+    await root.delete(recursive: true);
+  });
+  test(
+    'new request needs App consent and one proactive message; same name in another group stays independent',
+    () async {
+      final t = await submit('m1'),
+          duplicate = await submit('m1'),
+          repeated = await submit('m2');
+      expect(t.state, 'pending');
+      expect(duplicate.id, t.id);
+      expect(repeated.id, t.id);
+      expect((await submit('m1')).state, 'superseded');
+      final other = await submit('m3', group: 'other');
+      expect(other.id, isNot(t.id));
+      expect(await store.readyForScope('bot'), isEmpty);
+      int calls = 0;
+      final delivery = QqSingingNotice(
+        store,
+        writer: (ticket, id, current) async {
+          calls++;
+          expect(await current(), isTrue);
+          return ChatMessage(
+            id: id,
+            role: 'assistant',
+            isProactive: true,
+            content: '群友甲想听晴窗，要唱给她听吗？',
+            createdAt: DateTime.now(),
+          );
+        },
+      );
+      expect(await delivery.deliver(repeated), isTrue);
+      expect(await delivery.deliver(repeated), isTrue);
+      expect(calls, 1);
+      await store.decline(repeated);
+      expect(await store.openForRequester('bot', 'g', 'm'), isEmpty);
+      expect(
+        (await store.openForRequester('bot', 'other', 'm')).single.id,
+        other.id,
+      );
+      final dbh = await db.database;
+      expect(
+        await dbh.query(
+          'settings',
+          where: 'key LIKE ?',
+          whereArgs: ['singing_record_v1:%'],
+        ),
+        isEmpty,
+      );
+    },
+  );
+  test(
+    'exact file, segment and artist checks; same anchor has one send, failure retries on a fresh message',
+    () async {
+      final original = await record('晴窗', artist: '甲');
+      final req = await submit('m1');
+      expect(req.state, 'ready');
+      expect(req.jobId, original.id);
+      final wrongArtist = await submit(
+        'm2',
+        song: const SingingRequest('晴窗', aCappella: false, artist: '乙'),
+      );
+      final chorus = await submit(
+        'm3',
+        song: const SingingRequest(
+          '晴窗',
+          aCappella: false,
+          segmentMode: 'chorus',
+        ),
+      );
+      expect([wrongArtist.state, chorus.state], ['pending', 'pending']);
+      final outcomes = await Future.wait([store.claim(req), store.claim(req)]);
+      expect(outcomes.whereType<Object>(), hasLength(1));
+      final token = outcomes.firstWhere((x) => x != null)!.token;
+      expect(
+        await store.finish(
+          req,
+          token,
+          delivered: false,
+          receipt: '',
+          uncertain: true,
+        ),
+        isTrue,
+      );
+      expect((await submit('m1')).state, 'uncertain');
+      expect(await store.readyForScope('bot'), isEmpty);
+      final again = await submit('m4');
+      final claim = (await store.claim(again))!;
+      expect(
+        await store.finish(req, token, delivered: true, receipt: 'wrong'),
+        isFalse,
+      );
+      expect(
+        await store.finish(
+          again,
+          claim.token,
+          delivered: true,
+          receipt: 'real',
+        ),
+        isTrue,
+      );
+      expect((await submit('m4')).state, 'sent');
+      expect(await store.claim(again), isNull);
+      final other = await submit('other', group: 'other');
+      expect(other.group, 'other');
+      await File(
+        '${root.path}/singing/songs/${original.id}.${original.attempt}.wav',
+      ).delete();
+      expect(await store.claim(other), isNull);
+      expect(await store.stateOf(other), 'unavailable');
+      expect((await submit('again', group: 'other')).state, 'pending');
+    },
+  );
+  test(
+    'approval anchors the real App queue and completed job to the exact requester; restore stops old send',
+    () async {
+      final r = await submit('ask'),
+          singer = SingingService(
+            database: db,
+            supportDirectory: () async => root,
+            cacheDirectory: () async => root,
+          );
+      try {
+        await store.approve(r, singer);
+        await store.approve(r, singer);
+        final dbh = await db.database;
+        expect(
+          await dbh.query('messages', where: 'id=?', whereArgs: [r.approvalId]),
+          hasLength(1),
+        );
+        expect(
+          singer.forRequest(r.approvalId)?.status,
+          'failed',
+        ); // No local pack.
+        final j = await record('晴窗', id: r.approvalId);
+        final rr = (await store.readyForScope('bot')).single;
+        expect(rr.jobId, j.id);
+        final send = (await store.claim(rr))!;
+        expect(await store.isClaimCurrent(rr, send.token), isTrue);
+        await db.setSetting(AppDatabase.videoRestoreScopeKey, 'restore');
+        expect(await store.isClaimCurrent(rr, send.token), isFalse);
+        expect(
+          await store.finish(rr, send.token, delivered: true, receipt: 'late'),
+          isFalse,
+        );
+        expect(await store.appTickets(), isEmpty);
+      } finally {
+        singer.dispose();
+      }
+    },
+  );
+  test(
+    'two independent approvals for the same active rendition share one render and keep separate destinations',
+    () async {
+      final first = await submit('one');
+      final second = await submit('two', group: 'other', requester: 'another');
+      final singer = _SharedSinger(db);
+      try {
+        await Future.wait([
+          store.approve(first, singer),
+          store.approve(second, singer),
+        ]);
+        expect(singer.dispatchCount, 1);
+        final tickets = await store.appTickets();
+        expect(tickets.map((e) => e.renderRequest).toSet(), hasLength(1));
+        expect(tickets.map((e) => e.group).toSet(), {'g', 'other'});
+        await record('晴窗', id: tickets.first.renderRequest);
+        final ready = await store.readyForScope('bot');
+        expect(ready, hasLength(2));
+        expect(ready[0].jobId, ready[1].jobId);
+        final sent = (await store.claim(ready[0]))!;
+        expect(
+          await store.finish(
+            ready[0],
+            sent.token,
+            delivered: true,
+            receipt: 'ack',
+          ),
+          isTrue,
+        );
+        expect(
+          await store.contextForApproval(ready[0].approvalId),
+          contains('原群已确认接收'),
+        );
+        expect(
+          await store.contextForApproval(ready[1].approvalId),
+          contains('还没有'),
+        );
+      } finally {
+        singer.dispose();
+      }
+    },
+  );
+  test(
+    'expiring a reply window preserves request and forgetting its group clears every local route',
+    () async {
+      final x = await submit('a');
+      await submit('b');
+      await submit('c', group: 'other');
+      expect(
+        await store.readyForScope('bot', minReceivedAt: time + 1),
+        isEmpty,
+      );
+      expect(await store.pendingNotices(), hasLength(2));
+      final sql = await db.database;
+      await sql.transaction((txn) => forgetQqSongRequests(txn, 'cid-g'));
+      expect((await store.appTickets()).map((t) => t.group), ['other']);
+      expect((await store.pendingNotices()).map((t) => t.group), ['other']);
+      const pre = AppDatabase.qqSingingLocalPrefix;
+      final keys = await sql.query(
+        'settings',
+        columns: ['key', 'value'],
+        where: 'key>=? AND key<?',
+        whereArgs: [pre, '$pre\u{10ffff}'],
+      );
+      expect(
+        keys.any(
+          (kv) =>
+              kv['value'].toString().contains(x.id) ||
+              kv['key'].toString().contains(x.id),
+        ),
+        isFalse,
+      );
+    },
+  );
+}

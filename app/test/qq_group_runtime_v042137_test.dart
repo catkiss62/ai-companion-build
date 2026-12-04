@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'package:ai_companion_localfirst/features/singing/qq_singing_requests.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_models.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_singing_intent.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_song_voice.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'dart:io';
 import 'dart:convert';
@@ -98,6 +102,24 @@ class _Api extends QqApi {
     if(uncertain) throw QqApiException('network',uncertain:true);
   }
 }
+class _RecordedSongVoice extends QqSongVoice {
+  _RecordedSongVoice(super.api);
+  final anchors=<String>[];
+  bool uncertain=false;
+  @override
+  Future<QqMessageReceipt> send({required String groupId, required String messageId,
+    required int sequence,required File recording,required Future<bool> Function() current,
+    required Future<void> Function() beforeSend}) async {
+    expect(await recording.length(), greaterThan(44));
+    expect(await current(), isTrue);
+    await beforeSend();
+    expect(await current(), isTrue);
+    anchors.add('$groupId:$messageId:$sequence');
+    if(uncertain)throw QqApiException('network',uncertain:true);
+    return QqMessageReceipt('song-receipt-$messageId',index:'index-$messageId');
+  }
+}
+
 class _Vision extends QqVision {
   _Vision(super.secure);
   int calls=0;bool? lastFirstChannel;
@@ -144,11 +166,11 @@ void main(){
   late List<http.Request> requests;late List<String> statuses;late List<http.Request> jevRequests;
   late Future<http.Response> Function(http.Request,Map) handler;var enabled=true;
   QqRuntime create({QqStickers? stickerService,JevDecisionGateway? decisions,QqVoiceService? voiceService,
-    IllustrationClient? illustrationClient,QqPublicWeb? publicWeb})=>QqRuntime(store:store,api:api,secure:secure,config:config,allowed:()async=>enabled,
+    IllustrationClient? illustrationClient,QqPublicWeb? publicWeb,QqSingingRequests? singingRequests,QqSongVoice? songVoice})=>QqRuntime(store:store,api:api,secure:secure,config:config,allowed:()async=>enabled,
     now:()=>clock,configReader:()async=>config,optionsReader:()async=>options,status:statuses.add,vision:vision,stickerService:stickerService,voiceService:voiceService,groupDecisions:decisions,
     privatePrompt:(query,stamp,scope,through)async=>QqReadOnlyContext(await db.database).build(query,stamp:stamp,qqScope:scope,through:through,media:true),
     privateCurrent:(stamp)async=>QqReadOnlyContext(await db.database).matchesStamp(stamp),
-    illustrationClient:illustrationClient,publicWeb:publicWeb,
+    illustrationClient:illustrationClient,publicWeb:publicWeb,singingRequests:singingRequests,songVoice:songVoice,
     clientFactory:(abort)=>DeepSeekClient(abortWhen:abort,
       jsonClientFactory:()=>MockClient((r){requests.add(r);return handler(r,jsonDecode(r.body) as Map);}),
       streamClientFactory:()=>MockClient((r){requests.add(r);return handler(r,jsonDecode(r.body) as Map);})));
@@ -175,6 +197,75 @@ void main(){
     await db.setSetting('sticker_expression_mode_v1','off');await db.setSetting('deepseek_model','configured-next-first-model');
     handler=(r,b)async=>b['stream']==true?_sse('哈哈哈'):_json(b['max_tokens']==60?{'safe':true}:{'participation':'watch'});
     runtime=create();
+  });
+  Future<({QqSingingRequests tickets,_RecordedSongVoice media})> songRuntime() async {
+    await runtime.stop();
+    await db.setSetting('qq_master_enabled_v2','1');
+    final tickets=QqSingingRequests(db,supportDirectory:()async=>mediaRoot,currentScope:()async=>QqRuntime.scope(config),publishNotices:false);
+    final media=_RecordedSongVoice(api);
+    runtime=create(singingRequests:tickets,songVoice:media);
+    handler=(r,b)async=>b['stream']==true?_sse('我去跟本人申请。'):
+      _json(b['max_tokens']==60?{'safe':true}:{'participation':'direct'});
+    return (tickets:tickets,media:media);
+  }
+  Future<void> recording(String title) async {
+    const attempt='779a8188-c50e-4705-9bdf-64d99c0836ff';
+    final id=SingingJob.idForRequest(title),at=clock.millisecondsSinceEpoch;
+    final job=SingingJob(id:id,requestId:title,title:title,sourceTitle:title,artist:'叶里',aCappella:false,
+      createdAt:at,scope:'',attempt:attempt,status:'completed',durationMs:100);
+    final root=await Directory('${mediaRoot.path}/singing/songs').create(recursive:true);
+    final raw=Uint8List(44+8820);final view=ByteData.sublistView(raw);
+    raw.setRange(0,4,ascii.encode('RIFF'));raw.setRange(8,16,ascii.encode('WAVEfmt '));raw.setRange(36,40,ascii.encode('data'));
+    for(final e in {4:raw.length-8,16:16,24:44100,28:88200,40:8820}.entries){view.setUint32(e.key,e.value,Endian.little);}
+    for(final e in {20:1,22:1,32:2,34:16}.entries){view.setUint16(e.key,e.value,Endian.little);}
+    await File('${root.path}/$id.$attempt.wav').writeAsBytes(raw);
+    await db.setSetting('singing_record_v1:$id',jsonEncode(job.toMap()));
+  }
+  test('QQ song anchors multiple requesters separately and keeps new songs pending',()async {
+    final flow=await songRuntime();
+    await runtime.accept(event('s1','唱《无归》',sender:'member-a',mention:true),group:true);
+    await runtime.accept(event('s2','唱《红豆》',sender:'member-b',mention:true),group:true);
+    await runtime.process(cid());await runtime.process(cid());
+    final tickets=await flow.tickets.appTickets();
+    expect({for(final t in tickets) t.messageId:t.requester},{'s1':'member-a','s2':'member-b'});
+    expect(tickets.every((t)=>t.state=='pending'),true);
+    expect(flow.media.anchors,isEmpty);
+    expect(requests.where((r)=>jsonDecode(r.body)['stream']==true).map((r)=>r.body).join(),contains('等本人批准'));
+    expect(await (await db.database).rawQuery("SELECT key FROM settings WHERE key LIKE 'singing_record_v1:%'"),isEmpty);
+  });
+  test('QQ song sends an existing take at minute four to its real group and archives its actual receipt',()async {
+    final flow=await songRuntime();await recording('无归');
+    await accept('music','请唱《无归》',mention:true);clock=clock.add(const Duration(minutes:4,seconds:1));
+    await runtime.process(cid());
+    expect(flow.media.anchors,['group-a:music:5']);expect(api.sent,isEmpty);
+    final t=(await flow.tickets.appTickets()).single;
+    expect(t.state,'sent');expect(t.receipt,'song-receipt-music');
+    final row=(await (await db.database).query('qq_archive',where:"role='assistant'")).single;
+    expect(row['conversation_id'],cid());expect(row['platform_id'],t.receipt);expect(row['content'],contains('无归'));
+    await accept('music','请唱《无归》',mention:true);await runtime.process(cid());expect(flow.media.anchors,hasLength(1));
+    await runtime.accept(event('expired','请唱《无归》',mention:true,target:'group-b'),group:true);clock=clock.add(const Duration(minutes:5));
+    await runtime.process(cid('group-b'));expect(flow.media.anchors,hasLength(1));
+  });
+  test('QQ song uncertain delivery cannot fabricate a receipt or retry on an unrelated turn',()async {
+    final flow=await songRuntime();await recording('无归');flow.media.uncertain=true;
+    await accept('music','请唱《无归》',mention:true);await runtime.process(cid());
+    expect(flow.media.anchors,['group-a:music:5']);
+    expect((await flow.tickets.appTickets()).single.state,'uncertain');
+    expect(await (await db.database).query('qq_archive',where:"platform_id='song-receipt-music'"),isEmpty);
+    await runtime.accept(event('other','唱好了吗？',sender:'other',mention:true),group:true);
+    await runtime.process(cid());expect(flow.media.anchors,hasLength(1));
+    flow.media.uncertain=false;
+    await accept('again','唱好了吗？',mention:true);await runtime.process(cid());
+    expect(flow.media.anchors,['group-a:music:5','group-a:again:5']);
+  });
+  test('QQ song intent reads the outer speaker and does not turn discussions or mentions of other people into orders',(){
+    QqSingingIntent? intent(String text,{bool mine=false})=>QqSingingIntent.fromRow({'role':'user','content':text,'mentioned':mine?1:0});
+    expect(intent('你唱《无归》的时候用的是什么音色？'),isNull);
+    expect(intent('<@friend> 唱《无归》'),isNull);expect(intent('做好了吗？'),isNull);
+    expect(intent('我上次点的歌做好了吗？'),isNotNull);
+    expect(intent('请唱《无归》的副歌')?.request?.segmentMode,'chorus');
+    expect(intent('<@bot> 唱 BV16s411C7Fm',mine:true)?.request?.sourceLink,contains('BV16s411C7Fm'));
+    expect(intent('看 BV16s411C7Fm'),isNull);
   });
   test('group presence uses active group delivery once and respects opt-out and sleep',() async {
     final scope=QqRuntime.scope(config);

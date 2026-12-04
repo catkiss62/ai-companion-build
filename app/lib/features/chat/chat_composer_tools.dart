@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../widgets/microphone_icon.dart';
 import '../../widgets/thinking_icon.dart';
 
 enum ComposerAction { sticker, image, singing, video, thinking }
@@ -47,7 +48,7 @@ class _ChatComposerToolsState extends State<ChatComposerTools> {
                       tooltip: '唱歌',
                       onPressed: () =>
                           widget.onSelected(ComposerAction.singing),
-                      icon: const Icon(Icons.mic_none_rounded),
+                      icon: const MicrophoneIcon(),
                     ),
                   IconButton(
                     tooltip: '分享视频',

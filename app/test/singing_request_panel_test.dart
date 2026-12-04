@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:ai_companion_localfirst/features/singing/singing_request.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_request_panel.dart';
+import 'package:ai_companion_localfirst/widgets/microphone_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -34,6 +35,7 @@ void main() {
       committed();
       return finishReply.future;
     });
+    expect(find.byType(MicrophoneIcon), findsOneWidget);
     await tester.tap(find.text('发送点歌'));
     await tester.pump();
     expect(find.text('请输入歌名。'), findsOneWidget);

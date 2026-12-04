@@ -12,7 +12,7 @@ class MediaTaskProgress extends StatelessWidget {
     this.trailing,
   });
 
-  final IconData icon;
+  final Widget icon;
   final int percent;
   final String label;
   final String? status;
@@ -44,7 +44,13 @@ class MediaTaskProgress extends StatelessWidget {
                   style: const TextStyle(color: Colors.white, fontSize: 11),
                   child: Row(
                     children: [
-                      Icon(icon, color: Colors.white, size: 14),
+                      IconTheme(
+                        data: const IconThemeData(
+                          color: Colors.white,
+                          size: 14,
+                        ),
+                        child: icon,
+                      ),
                       const SizedBox(width: 4),
                       if (status case final value?)
                         Flexible(

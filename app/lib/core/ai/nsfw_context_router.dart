@@ -73,6 +73,7 @@ class NsfwContextRouter {
     required String latestUserText,
     required List<ChatMessage> recent,
     bool cedarConfigured = false,
+    String? songReceipt,
     List<PublicWebContextItem> historicalWebCandidates = const [],
     GenerationCancellationToken? cancellationToken,
   }) async {
@@ -147,6 +148,7 @@ class NsfwContextRouter {
             ? transcript.substring(transcript.length - 2400)
             : transcript,
         'latest_user_text': latestUserText,
+        if (songReceipt != null) 'app_singing_receipt': songReceipt,
         if (historicalWebCandidates.isNotEmpty)
           'historical_web': WebKnowledgeSelection.describe(historicalWebCandidates),
         'active_game': attitudeGame,
@@ -323,6 +325,7 @@ Judge FLUSTERED independently: yes only for clear intense flustered embarrassmen
                 'mood_impact: none|mild|clear|strong. Uncertain interpretation must use none. '
                 'Pending cause for targeted repair: ${causeMessage == null ? "none" : jsonEncode({"id": pendingCause!.id, "evidence": causeMessage.promptContent.length > 500 ? causeMessage.promptContent.substring(0, 500) : causeMessage.promptContent})}',
           },
+          if (songReceipt != null) {'role': 'system', 'content': songReceipt},
           {
             'role': 'user',
               'content': '''CURRENT_ROUTE=${currentActive ? 'nsfw' : 'daily'}

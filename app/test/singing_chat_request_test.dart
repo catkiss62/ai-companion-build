@@ -2,6 +2,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_request.dart';
 
 void main() {
+  test(
+    'a copied song panel link still uses its audio source and keeps its options',
+    () {
+      const original = SingingRequest(
+        '',
+        aCappella: true,
+        sourceLink: 'https://www.bilibili.com/video/BV1234567890?p=2',
+        segmentMode: 'custom',
+        segmentStartMs: 45000,
+        segmentEndMs: 70000,
+        pitchMode: 'octave',
+      );
+      final parsed = SingingRequest.parse(original.panelText)!;
+      expect(parsed.title, isEmpty);
+      expect(parsed.sourceLink, original.sourceLink);
+      expect(parsed.panelText, original.panelText);
+      expect(SingingRequest.parse('${original.panelText}，顺便读一下简介'), isNull);
+    },
+  );
+
   test('accepts a named song without requiring markup', () {
     for (final text in [
       '唱一首月亮代表我的心',

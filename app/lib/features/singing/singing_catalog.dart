@@ -189,6 +189,7 @@ extension _SingingCatalog on SingingService {
   Future<SingingJob?> _checkCatalog(
     SingingRequest request,
     SingingJob incoming,
+    Future<bool> Function(DatabaseExecutor)? approvalGuard,
   ) async {
     final exact = <SingingJob>[], near = <SingingJob>[];
     final segmentRequested =
@@ -274,7 +275,7 @@ extension _SingingCatalog on SingingService {
       target.add(song);
     }
     if (exact.length == 1) {
-      return _linkRecording(exact.single, incoming.requestId);
+      return _linkRecording(exact.single, incoming.requestId, guard: approvalGuard);
     }
     final options = (exact.isNotEmpty ? exact : near).take(4).toList();
     if (options.isNotEmpty) {
@@ -300,6 +301,7 @@ extension _SingingCatalog on SingingService {
           error: question,
         ),
         requireUserTurn: true,
+        guard: approvalGuard,
       );
     }
     if (request.replayOnly) {
@@ -310,6 +312,7 @@ extension _SingingCatalog on SingingService {
           error: '本机没有找到这首歌的对应录音。请补充歌名、歌手或唱法。',
         ),
         requireUserTurn: true,
+        guard: approvalGuard,
       );
     }
     return null;

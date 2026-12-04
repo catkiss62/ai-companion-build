@@ -2,46 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart' show PointerCancelEvent, PointerDownEvent, PointerUpEvent;
 import 'package:flutter/material.dart';
 
-/// The outline shared by the recorder and its smaller toolbar control.
-class LensMicIcon extends StatelessWidget {
-  const LensMicIcon({super.key, required this.size, this.recorder = false});
-
-  final double size;
-  final bool recorder;
-
-  @override
-  Widget build(BuildContext context) => CustomPaint(
-    size: Size.square(size),
-    painter: _MicPainter(IconTheme.of(context).color ?? Theme.of(context).colorScheme.onSurface,
-        recorder ? 1.5 : 2.2),
-  );
-}
-
-class _MicPainter extends CustomPainter {
-  const _MicPainter(this.color, this.weight);
-  final Color color;
-  final double weight;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.save();
-    canvas.scale(size.width / 24, size.height / 24);
-    final pen = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = weight
-      ..strokeCap = StrokeCap.round
-      ..color = color;
-    canvas.drawRRect(RRect.fromRectAndRadius(const Rect.fromLTWH(9, 3, 6, 11),
-        const Radius.circular(3)), pen);
-    canvas.drawArc(const Rect.fromLTWH(5.5, 5, 13, 13), 0, math.pi, false, pen);
-    canvas.drawLine(const Offset(12, 18), const Offset(12, 21), pen);
-    canvas.drawLine(const Offset(9, 21), const Offset(15, 21), pen);
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(_MicPainter old) => color != old.color || weight != old.weight;
-}
+import '../../widgets/microphone_icon.dart';
 
 class LensVoiceButton extends StatelessWidget {
   const LensVoiceButton({super.key, required this.held, required this.listening,
@@ -82,7 +43,7 @@ class LensVoiceButton extends StatelessWidget {
                 colors: [held ? const Color(0x3dffffff) : const Color(0x33ffffff), Colors.transparent])),
             child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
               const IconTheme(data: IconThemeData(color: Colors.white),
-                child: LensMicIcon(size: 24, recorder: true)),
+                child: MicrophoneIcon(size: 24, recorder: true)),
               const SizedBox(height: 6),
               Text(held ? '松开转文字' : listening ? '转文字中' : '按住说话',
                 style: const TextStyle(color: Colors.white, fontSize: 10, letterSpacing: 1.2)),

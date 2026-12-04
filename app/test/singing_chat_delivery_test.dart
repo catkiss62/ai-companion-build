@@ -127,6 +127,157 @@ void main() {
     },
   );
 
+  test(
+    'a source can resolve during bounded recognition wait; a slow source stays pending',
+    () async {
+      final queued = song.update(
+        status: 'running',
+        stage: '正在找歌',
+        outputPath: '',
+      );
+      await save(queued);
+      final update = Future<void>.delayed(
+        const Duration(milliseconds: 30),
+        () => save(queued.update(sourceTitle: '烂奇迹', stage: '正在准备音轨')),
+      );
+      final ack = await records.acknowledgement(
+        song.requestId,
+        waitForSource: const Duration(seconds: 1),
+      );
+      await update;
+      expect(
+        ack.prompt,
+        allOf(contains(song.id), contains('烂奇迹'), contains('已经认出')),
+      );
+
+      await save(queued);
+      final stillWaiting = await records.acknowledgement(
+        song.requestId,
+        waitForSource: const Duration(milliseconds: 20),
+      );
+      expect(stillWaiting.prompt, contains('识别结果尚未返回'));
+      expect(stillWaiting.prompt, isNot(contains('获取本次音源失败')));
+      await save(song);
+      final done = await records.acknowledgement(song.requestId);
+      expect(done.canDeliver, isTrue);
+      await SingingChatRecords.commitTurn(
+        await db.database,
+        'first',
+        done,
+        '唱好啦，点开听听。',
+      );
+      expect(
+        await db.getSetting(SingingChatRecords.deliveredKey(song)),
+        'first',
+      );
+    },
+  );
+
+  test(
+    'an actual source failure gets one update after an in-flight acknowledgement',
+    () async {
+      final queued = song.update(
+        status: 'running',
+        stage: '正在找歌',
+        outputPath: '',
+      );
+      await save(queued);
+      final first = await records.acknowledgement(song.requestId);
+      final failed = queued.update(
+        status: 'failed',
+        stage: SingingChatRecords.sourceFailureStage,
+        error: '这份录音需要会员权限。',
+      );
+      await save(failed);
+      await SingingChatRecords.commitTurn(
+        await db.database,
+        'ack',
+        first,
+        '我在找这首。',
+      );
+      var delivered = 0;
+      final delivery = SingingChatDelivery(
+        db,
+        writer: (job, id, current) async {
+          delivered++;
+          return msg(id, 'assistant', '这版需要会员权限，再给我个链接？');
+        },
+      );
+      expect(await delivery.run(failed), SingingDeliveryResult.finished);
+      expect(await delivery.run(failed), SingingDeliveryResult.finished);
+      expect(delivered, 1);
+      expect(
+        SingingChatRecords.deliveryId(failed),
+        startsWith('singing-source-help.'),
+      );
+      expect(
+        SingingChatRecords.needsDelivery(failed.update(stage: '生成失败')),
+        isFalse,
+      );
+      await db.setSetting(SingingChatRecords.deliveredKey(failed), '');
+      final seen = await records.acknowledgement(song.requestId);
+      const checking = '我去查一下版权，你先等我，马上唱。';
+      await SingingChatRecords.commitTurn(
+        await db.database,
+        'checking',
+        seen,
+        checking,
+      );
+      expect(
+        await db.getSetting(SingingChatRecords.deliveredKey(failed)),
+        isEmpty,
+      );
+      expect(
+        SingingChatRecords.reportsSourceFailure('这条链接我点不开，能再发一条吗？'),
+        isTrue,
+      );
+      final vague = SingingChatDelivery(
+        db,
+        writer: (_, id, _) async => msg(id, 'assistant', checking),
+      );
+      await expectLater(vague.run(failed), throwsFormatException);
+      await SingingChatRecords.commitTurn(
+        await db.database,
+        'first-failure',
+        seen,
+        '这份需要会员，换个链接？',
+      );
+      expect(await delivery.run(failed), SingingDeliveryResult.finished);
+      expect(delivered, 1);
+    },
+  );
+
+  test(
+    'retrying the original acknowledgement preserves an earlier proactive delivery; a distinct replay still offers it',
+    () async {
+      final source = SingingChatRecords.deliveryId(song);
+      final sql = await db.database;
+      await SingingChatRecords.link(sql, source, song, delivered: true);
+      final retry = await records.acknowledgement(song.requestId);
+      expect(retry.alreadyAnnounced, isTrue);
+      expect(retry.canDeliver, isFalse);
+      expect(retry.prompt, contains('已经在聊天里告知'));
+      await SingingChatRecords.commitTurn(sql, 'retry', retry, '唱好啦，给你听。');
+      expect(
+        await db.getSetting(SingingChatRecords.deliveredKey(song)),
+        source,
+      );
+      final alias = 'replay';
+      await db.setSetting(
+        'singing_link_v1:${SingingJob.idForRequest(alias)}',
+        song.id,
+      );
+      final replay = await records.acknowledgement(alias);
+      expect(replay.alreadyAnnounced, isFalse);
+      expect(replay.canDeliver, isTrue);
+      await SingingChatRecords.commitTurn(sql, 'another', replay, '来，录音给你听。');
+      expect(
+        await db.getSetting(SingingChatRecords.deliveredKey(song)),
+        source,
+      );
+    },
+  );
+
   test('completed song is delivered once and on a different runner', () async {
     var writes = 0;
     Future<ChatMessage> writer(

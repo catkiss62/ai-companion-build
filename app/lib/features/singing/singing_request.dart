@@ -31,6 +31,23 @@ class SingingRequest {
   final int segmentStartMs, segmentEndMs;
   final bool segmentSpecified, pitchSpecified;
 
+  String get panelText {
+    final singer = artist.isEmpty ? '' : '${artist}的';
+    final target = sourceLink.isNotEmpty
+        ? '这条链接里的歌：$sourceLink'
+        : '$singer《$title》';
+    return [
+      '${aCappella ? '清唱' : '唱'}$target',
+      if (segmentMode == 'chorus') '只唱副歌',
+      if (segmentMode == 'custom')
+        '只唱${formatSingingTime(segmentStartMs)}到${formatSingingTime(segmentEndMs)}',
+      if (pitchMode == 'octave') '人声升八度',
+    ].join('，');
+  }
+
+  static final _panelLink = RegExp(
+    r'^(清?唱)这条链接里的歌：(https?://[A-Za-z0-9./:?&#=_%-]+)$',
+  );
   static const _range =
       r'(\d{1,4}[:：][0-5]\d)\s*(?:唱到|唱至|到|至|[-–—~～])\s*(\d{1,4}[:：][0-5]\d)';
   static final _rangeReply = RegExp(
@@ -161,6 +178,23 @@ class SingingRequest {
         style = !{'带伴奏', '带伴奏版', '加伴奏'}.contains(dry![1]);
       }
       text = text.substring(0, match.start).trim();
+    }
+    // Keep a copied panel message a source-link request when sent from
+    // the ordinary composer. The service validates the supported platform.
+    final shared = _panelLink.firstMatch(text);
+    if (shared != null) {
+      return SingingRequest(
+        '',
+        aCappella: style ?? shared[1] == '清唱',
+        sourceLink: shared[2]!,
+        styleSpecified: true,
+        segmentMode: mode,
+        segmentStartMs: startMs,
+        segmentEndMs: endMs,
+        pitchMode: pitch,
+        segmentSpecified: hasSegment,
+        pitchSpecified: hasPitch,
+      );
     }
     final replay = _replayLeadingVerb.firstMatch(text);
     if (replay != null) {

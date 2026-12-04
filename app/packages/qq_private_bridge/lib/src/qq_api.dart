@@ -120,6 +120,9 @@ class QqApi {
     required String filename,required Future<bool> Function() current}) async =>
     (await uploadMedia(group:group,target:target,bytes:bytes,filename:filename,current:current,fileType:1)).fileInfo;
 
+  // Per-type budget used by the platform's @tencent-connect/qqbot-nodejs SDK.
+  static const maxVoiceUploadBytes = 20 * 1024 * 1024;
+
   Future<QqMediaUpload> uploadVoice({required bool group,required String target,required Uint8List bytes,
     required Future<bool> Function() current}) =>
     uploadMedia(group:group,target:target,bytes:bytes,filename:'voice.wav',current:current,fileType:3);
@@ -127,14 +130,15 @@ class QqApi {
   Future<QqMediaUpload> uploadMedia({required bool group,required String target,required Uint8List bytes,
     required String filename,required Future<bool> Function() current,required int fileType}) async {
     if(fileType!=1 && fileType!=3)throw QqApiException('media_type');
-    if(bytes.isEmpty || bytes.length>10*1024*1024) throw QqApiException('image_too_large');
+    final limit = fileType == 3 ? maxVoiceUploadBytes : 10 * 1024 * 1024;
+    if(bytes.isEmpty || bytes.length>limit) throw QqApiException(fileType == 3 ? 'voice_too_large' : 'image_too_large');
     Future<void> check() async {if(_closed || !await current()) throw QqApiException('stopped');}
     await check(); final root=_target(group,target);
     final prepare=await authenticated('POST','$root/upload_prepare',body:{'file_type':fileType,'file_name':filename,
       'file_size':bytes.length,'md5':md5.convert(bytes).toString(),'sha1':sha1.convert(bytes).toString(),
-      'md5_10m':md5.convert(bytes.sublist(0,bytes.length<10002432?bytes.length:10002432)).toString()});
+      'md5_10m':md5.convert(Uint8List.sublistView(bytes,0,bytes.length<10002432?bytes.length:10002432)).toString()});
     final upload=prepare['upload_id']; final block=int.tryParse('${prepare['block_size']}')??0; final rawParts=prepare['parts'];
-    if(upload is! String || upload.isEmpty || block<=0 || rawParts is! List || rawParts.isEmpty || rawParts.length>32) throw QqApiException('upload_invalid');
+    if(upload is! String || upload.isEmpty || block<=0 || rawParts is! List || rawParts.length!=(bytes.length+block-1)~/block) throw QqApiException('upload_invalid');
     final parts=rawParts.map((p){if(p is! Map) throw QqApiException('upload_invalid');return p;}).toList()
       ..sort((a,b)=>(int.tryParse('${a['index']}')??0).compareTo(int.tryParse('${b['index']}')??0));
     var offset=0;
@@ -148,7 +152,7 @@ class QqApi {
       final uri=Uri.tryParse('${part['presigned_url']}');
       if(uri==null || uri.scheme!='https' || uri.userInfo.isNotEmpty ||
         !(uri.host.endsWith('.myqcloud.com') || uri.host.endsWith('.qq.com'))) throw QqApiException('upload_url_invalid');
-      final chunk=bytes.sublist(offset,offset+length); HttpClientRequest? put;
+      final chunk=Uint8List.sublistView(bytes,offset,offset+length); HttpClientRequest? put;
       try {
         await (() async {
           put=await _client.putUrl(uri);put!.followRedirects=false;put!.contentLength=length;put!.add(chunk);

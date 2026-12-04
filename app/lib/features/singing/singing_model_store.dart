@@ -47,6 +47,17 @@ class SingingModelStore {
 
   Future<SingingPack?> describe() => withSingingModelLock(root, _describe);
 
+  /// The QQ catalog can prefer the currently installed voice when two
+  /// recordings differ only by timbre, without recovery or model loading.
+  Future<SingingPack?> describeInstalled() async {
+    try {
+      return await _describe();
+    } on FileSystemException {
+      // An import swapped the directory during this optional preference read.
+      return null;
+    }
+  }
+
   Future<SingingPack?> _describe() async {
     final file = File('${current.path}/manifest.json');
     if (!await file.exists()) return null;

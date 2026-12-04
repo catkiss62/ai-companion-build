@@ -1,3 +1,4 @@
+import '../../core/database/qq_singing_cleanup.dart';
 import '../../core/ai/qq_vision_observation.dart';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
@@ -13,6 +14,7 @@ import 'qq_failure_history.dart';
 import 'qq_voice_usage.dart';
 import 'qq_illustration_audit.dart';
 import 'qq_reply_tasks.dart';
+import 'qq_singing_intent.dart';
 
 class QqBatch {
   QqBatch(this.id,this.conversation,this.rows,this.fence);
@@ -180,14 +182,22 @@ class QqStore {
     if(authorityKey.isNotEmpty) {final stored=await BrainWorkFence.value(txn,authorityKey);if(stored.isNotEmpty && stored!=authority)return null;}
     final c=(await txn.query('qq_conversations',where:'id = ?',whereArgs:[cid],limit:1)).single;
     final checked=c['checked_seq'] as int;
-    final rows=await txn.rawQuery(_pendingRowsSql,[cid,through]);
+    var rows=await txn.rawQuery(_pendingRowsSql,[cid,through]);
+    if (c['kind'] == 'group') {
+      final length = QqSingingIntent.groupBatchLength(rows);
+      if (length < rows.length) {
+        rows = rows.take(length).toList();
+        through = rows.last['seq'] as int;
+      }
+    }
     // A late @ may arrive between pending() and claim(). Keep an unread row
     // displaced by the batch limit eligible for the next poll.
     if (rows.length == 40) through = rows.last['seq'] as int;
     final admitted=<Map<String,Object?>>[];
     for(final r in rows) {
       await txn.update('qq_attention_events',{'consumed':1},where:'conversation_id=? AND consumed=0 AND archive_seq=?',whereArgs:[cid,r['seq']]);
-      if(now-QqBatch.eventTime(r)<240000 && acceptsIngress(r['accepted_identity'] as String,fence) && r['accepted_policy']==policy &&
+      final window=c['kind']=='group' && QqSingingIntent.fromRow(r)!=null ? QqSingingIntent.replyWindowMs : 240000;
+      if(now-QqBatch.eventTime(r)<window && acceptsIngress(r['accepted_identity'] as String,fence) && r['accepted_policy']==policy &&
         ((r['seq'] as int)>checked || !await _responded(txn,cid,r['seq'] as int)))admitted.add(r);
     }
     if(admitted.isEmpty) { await txn.update('qq_conversations',{'checked_seq':through>checked?through:checked},where:'id=?',whereArgs:[cid]); return null; }
@@ -283,6 +293,7 @@ class QqStore {
     await txn.rawUpdate("UPDATE qq_work_items SET state=CASE WHEN attempts>=3 THEN 'failed' ELSE 'pending' END,run_token='',next_at=MAX(next_at,?+120000),updated_at=? WHERE state='running'",[now,now]);
   });
   Future<void> forget(BrainWorkFence fence,String cid)=>write(fence,(txn) async {
+    await forgetQqSongRequests(txn,cid);
     await txn.rawDelete('DELETE FROM qq_shares WHERE note_id IN (SELECT id FROM qq_notes WHERE conversation_id=?)',[cid]);
     await txn.delete('qq_notes',where:'conversation_id=?',whereArgs:[cid]);
     await txn.delete('qq_reply_tasks',where:'conversation_id=?',whereArgs:[cid]);
