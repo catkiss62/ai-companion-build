@@ -188,13 +188,16 @@ void main() {
       );
       String? selected;
       int? frame;
+      var unresolved = false;
       Future<String> ask(String q) {
         selected = null;
         frame = null;
+        unresolved = false;
         return r.chatContext(
           q,
           at,
           onSelected: (id) => selected = id,
+          onAmbiguous: () => unresolved = true,
           onReviewTarget: (h, time, scope) => frame = time,
         );
       }
@@ -203,8 +206,9 @@ void main() {
       expect(selected, isNull);
       expect(
         await ask('帮我看 https://www.bilibili.com/video/BV1234567890/?p=2 的第26秒'),
-        isNot(contains('总述')),
+        isEmpty,
       );
+      expect(unresolved, isTrue);
       expect(frame, isNull);
       for (final time in ['第5分钟', '05:00']) {
         expect(await ask('请帮我看空镜的${time}画面'), contains('minute-5'));

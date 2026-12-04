@@ -854,7 +854,9 @@ class DurableGenerationRunner {
                 !effectiveCancellation.isCancelled &&
                 await db.isGenerationRunCurrent(job.id, runToken:job.runToken) && await db.brainWorkAllowed());
           }
-          if (sharedVideoContext.isEmpty) {
+          if (sharedVideoContext.isEmpty && ambiguousVideoQuery) {
+            sharedVideoContext = '未找到所指定的视频或分 P，请对方提供对应的分享卡。';
+          } else if (sharedVideoContext.isEmpty) {
             receivedVideoFact = await records.recentFact(user.createdAt, previous.lastOrNull?.createdAt);
           }
         } catch (_) { /* A missing video record should never interrupt ordinary chat. */ }
