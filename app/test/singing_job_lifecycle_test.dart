@@ -21,6 +21,9 @@ class _RecordingSource extends SongSource {
   Completer<void>? searchGate;
   SongSourceConfirmation? question;
   String selectedLink = '';
+  String? redirected;
+  @override
+  Future<String> catalogLink(String link) async => redirected ?? link;
   bool acceptedMuxed = false;
 
   @override
@@ -175,6 +178,125 @@ void main() {
     await db.closeForTesting();
     await dir.delete(recursive: true);
   });
+
+  test(
+    'two links to the same recording reuse the finished file before another source download',
+    () async {
+      await service.importModel();
+      await commitTurn('original-song');
+      await service.enqueueFromChat('晴窗', requestId: 'original-song');
+      await _wait(() => !service.busy);
+      final old = service.forRequest('original-song')!;
+      expect(old.playable, isTrue);
+      source.redirected = old.pageUrl;
+      final count = source.requests;
+      await commitTurn('short-share');
+      final replay = await service.enqueueRequest(
+        const SingingRequest(
+          '',
+          sourceLink: 'https://163cn.tv/sample',
+          aCappella: false,
+        ),
+        requestId: 'short-share',
+      );
+      expect(replay.id, old.id);
+      expect(source.requests, count);
+    },
+  );
+
+  test(
+    'a submitted song from an old authority is not dispatched on restart',
+    () async {
+      const request = SingingRequest('旧申请', aCappella: false);
+      await db.createGenerationTurn(
+        user: ChatMessage(
+          id: 'stale-song',
+          role: 'user',
+          content: request.panelText,
+          createdAt: DateTime.now(),
+        ),
+        assistantMessageId: 'stale-reply',
+        model: 'test',
+        reasoningEffort: 'high',
+        singingIntent: request.toMap(),
+      );
+      await db.setSetting(
+        AppDatabase.singingAuthorityRevisionKey,
+        'new-authority',
+      );
+      await service.initialize();
+      expect(service.forRequest('stale-song'), isNull);
+      expect(
+        await db.getSetting('${AppDatabase.pendingSongPrefix}stale-song'),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'an accepted song survives a stop before the foreground dispatched it',
+    () async {
+      const request = SingingRequest(
+        '晴窗',
+        aCappella: true,
+        segmentMode: 'chorus',
+        pitchMode: 'octave',
+      );
+      await db.createGenerationTurn(
+        user: ChatMessage(
+          id: 'accepted-song',
+          role: 'user',
+          content: request.panelText,
+          createdAt: DateTime.now(),
+        ),
+        assistantMessageId: 'accepted-reply',
+        model: 'test',
+        reasoningEffort: 'high',
+        singingIntent: request.toMap(),
+      );
+      await service.initialize();
+      final song = service.forRequest('accepted-song')!;
+      expect(song.aCappella, true);
+      expect(song.pitchMode, 'octave');
+      expect(song.segmentMode, 'chorus');
+      await service.finishAccepted('accepted-song');
+      expect(
+        service.jobs.where((j) => j.requestId == 'accepted-song'),
+        hasLength(1),
+      );
+      expect(
+        await db.getSetting('${AppDatabase.pendingSongPrefix}accepted-song'),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'original card can confirm after another chat turn and rejects stale taps',
+    () async {
+      await service.importModel();
+      await commitTurn('card-question');
+      source.question = const SongSourceConfirmation(
+        '选择录音',
+        title: '歌名',
+        artist: '歌手',
+        sourceLink: 'https://www.bilibili.com/video/BV17x411w7KC',
+        allowMuxed: true,
+      );
+      final task = await service.enqueueFromChat(
+        '候选',
+        requestId: 'card-question',
+      );
+      await _wait(() => !service.busy);
+      final card = service.byId(task.id)!;
+      expect(card.status, 'awaiting_confirmation');
+      await commitTurn('other', role: 'assistant');
+      await service.confirmCard(card);
+      await _wait(() => !service.busy);
+      expect(service.byId(card.id)?.status, 'completed');
+      await expectLater(service.confirmCard(card), throwsStateError);
+    },
+  );
 
   test(
     'pack identity tracks verified contents across restarts and same-name replacements',

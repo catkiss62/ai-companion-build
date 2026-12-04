@@ -1485,6 +1485,7 @@ class ChatController extends ChangeNotifier {
           reasoningEffort: effort.apiName,
           thinking: true,
           deepThinking: turnDeepThinking,
+          singingIntent: singingRequest?.toMap(),
           creativeContext: workContext?.data,
           creativeFence: workContext?.fence,
           isCancelled: () => cancellation.isCancelled || submissionCancelled?.call() == true,
@@ -1515,7 +1516,7 @@ class ChatController extends ChangeNotifier {
         // Persist one song receipt per accepted user turn. Rendering continues
         // in its own worker and never holds the chat generation lease.
         try {
-          await SingingService.instance.enqueueRequest(singingRequest, requestId: user.id);
+          await SingingService.instance.finishAccepted(user.id);
         } catch (e) {
           _showTemporaryHint('点歌未登记 · ${e.toString().replaceFirst("Bad state: ", "")}');
         }

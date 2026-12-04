@@ -166,6 +166,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       _restores = _db.videoRestoreScopes.listen(_restored);
     }
     await _serial(_recover);
+    await _restoreAccepted();
     if (identical(this, instance)) ensureSingingChatDelivery(this);
   }
 
@@ -207,6 +208,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         if (_needsReconcile && !busy && !_closed) await _recover();
       });
     }
+    if (!_closed) await _restoreAccepted();
     if (!_closed && identical(this, instance)) ensureSingingChatDelivery(this);
   }
 
@@ -521,6 +523,71 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     Future<bool> Function(DatabaseExecutor)? approvalGuard,
   }) async {
     await initialize();
+    return _enqueuePrepared(
+      request,
+      requestId: requestId,
+      approvalGuard: approvalGuard,
+    );
+  }
+
+  Future<void> finishAccepted(String userId) async {
+    await initialize();
+    final key = '${AppDatabase.pendingSongPrefix}$userId';
+    final raw = await _db.getSetting(key);
+    if (raw != null) await _finishIntent(key, raw);
+  }
+
+  Future<void> _restoreAccepted() async {
+    final rows = await (await _db.database).query(
+      'settings',
+      where: 'key GLOB ?',
+      whereArgs: ['${AppDatabase.pendingSongPrefix}*'],
+    );
+    for (final row in rows) {
+      await _finishIntent(row['key'] as String, row['value'] as String);
+    }
+  }
+
+  Future<void> _finishIntent(String key, String raw) async {
+    final sql = await _db.database;
+    final id = key.substring(AppDatabase.pendingSongPrefix.length);
+    final data = jsonDecode(raw) as Map;
+    final owner = BrainWorkFence(
+      identity: Map<String, String>.from(data['owner']),
+    );
+    Future<bool> current(DatabaseExecutor txn) async =>
+        await BrainWorkFence.value(txn, key) == raw &&
+        await owner.matches(txn) &&
+        (await txn.query(
+          'messages',
+          columns: ['id'],
+          where: "id=? AND role='user'",
+          whereArgs: [id],
+          limit: 1,
+        )).isNotEmpty;
+    if (await current(sql)) {
+      try {
+        await _enqueuePrepared(
+          SingingRequest.fromMap(data['request']),
+          requestId: id,
+          approvalGuard: current,
+        );
+      } catch (_) {
+        if (await current(sql)) rethrow;
+      }
+    }
+    await sql.delete(
+      'settings',
+      where: 'key=? AND value=?',
+      whereArgs: [key, raw],
+    );
+  }
+
+  Future<SingingJob> _enqueuePrepared(
+    SingingRequest request, {
+    required String requestId,
+    Future<bool> Function(DatabaseExecutor)? approvalGuard,
+  }) async {
     final link = request.sourceLink.trim().isEmpty
         ? ''
         : SongSource.normalizeShare(request.sourceLink);
@@ -541,6 +608,17 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       throw const FormatException('歌名或点歌消息无效');
     }
     final epoch = _epoch;
+    var canonical = link;
+    if (!request.forceNew &&
+        SongSource.isShortLink(link) &&
+        _jobs.values.any((j) => j.playable)) {
+      final known = _jobs.values
+          .where(
+            (j) => j.playable && j.sourceLink == link && j.pageUrl.isNotEmpty,
+          )
+          .firstOrNull;
+      canonical = known?.pageUrl ?? await _source.catalogLink(link);
+    }
     return _serial(() async {
       if (epoch != _epoch || _closed) throw StateError('存档已切换');
       final existing = forRequest(requestId);
@@ -556,6 +634,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         pitchMode: request.pitchMode,
         requestedArtist: request.artist.trim(),
         sourceLink: link,
+        selectedLink: canonical == link ? '' : canonical,
         notifyChat: true,
         replayOnly: request.replayOnly,
         forceNew: request.forceNew,
@@ -947,7 +1026,10 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     if (!await file.exists()) return null;
     final stream = await file.open();
     try {
-      final wave = SingingWave.parse(await stream.read(44), await stream.length());
+      final wave = SingingWave.parse(
+        await stream.read(44),
+        await stream.length(),
+      );
       return wave?.durationMs;
     } finally {
       await stream.close();
@@ -1062,6 +1144,39 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (cached == null || !await _canRun(job, fence)) return;
       final track = cached.track;
+      if (!job.forceNew &&
+          SongSource.isShortLink(job.sourceLink) &&
+          track.pageUrl.isNotEmpty) {
+        final reused = await _serial(() async {
+          if (!await _canRun(job, fence)) return false;
+          for (final song in jobs) {
+            if (song.pageUrl != track.pageUrl ||
+                song.isPreview ||
+                song.modelIdentity != job.modelIdentity ||
+                song.aCappella != job.aCappella ||
+                song.pitchMode != job.pitchMode ||
+                !song.matchesSegment(
+                  job.segmentMode,
+                  job.segmentStartMs,
+                  job.segmentEndMs,
+                ) ||
+                !await _validRecording(song))
+              continue;
+            final waiting = byId(job.id)!;
+            await _linkRecording(
+              song,
+              job.requestId,
+              waiting: waiting,
+              guard: (txn) async =>
+                  await fence.matches(txn) &&
+                  await SingingChatRecords.stillSame(txn, waiting),
+            );
+            return true;
+          }
+          return false;
+        });
+        if (reused) return;
+      }
       if (!await _change(
         job,
         fence,
@@ -1188,7 +1303,13 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
                   selectedLink: e.sourceLink,
                   allowMuxed: e.allowMuxed,
                 )
-              : j.update(status: 'failed', stage: e is SongSourceException ? SingingChatRecords.sourceFailureStage : '生成失败', error: _error(e)),
+              : j.update(
+                  status: 'failed',
+                  stage: e is SongSourceException
+                      ? SingingChatRecords.sourceFailureStage
+                      : '生成失败',
+                  error: _error(e),
+                ),
         );
       } catch (_) {
         // A full or unavailable database may reject the failure checkpoint too.

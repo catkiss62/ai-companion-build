@@ -40,7 +40,7 @@ int? _firstPositionMs(String text) {
   final words = RegExp(
     '(?:第\\s*)?(?:($number)\\s*分(?:钟)?\\s*)?($number)(?:[.．](\\d{1,3}))?\\s*秒',
   ).firstMatch(text);
-  if (words == null) return null;
+
   int read(String? word) {
     if (word == null) return 0;
     final numeric = int.tryParse(word);
@@ -58,6 +58,11 @@ int? _firstPositionMs(String text) {
     return total + digit;
   }
 
+  if (words == null) {
+    final minutes = RegExp('(?:第\\s*)?($number)\\s*分(?:钟|整|半|(?=处|时|附近|那里))([半]?)').firstMatch(text);
+    if (minutes == null) return null;
+    return read(minutes[1]) * 60000 + (minutes[0]!.endsWith('半') ? 30000 : 0);
+  }
   return (read(words[1]) * 60 + read(words[2])) * 1000 +
       int.parse((words[3] ?? '').padRight(3, '0'));
 }

@@ -40,24 +40,11 @@ class QqSingingTicket {
       Map<String, String>.from(_data['authority'] as Map? ?? {});
   SingingRequest get request {
     final r = _data['request'] as Map;
-    return SingingRequest(
-      r['title'],
-      artist: r['artist'],
-      sourceLink: r['link'],
-      aCappella: r['dry'],
-      forceNew: r['new'],
-      replayOnly: r['replay'],
-      styleSpecified: r['styleSpecified'],
-      segmentMode: r['segment'],
-      segmentStartMs: r['from'],
-      segmentEndMs: r['to'],
-      pitchMode: r['pitch'],
-      segmentSpecified: r['segmentSpecified'],
-      pitchSpecified: r['pitchSpecified'],
-    );
+    return SingingRequest.fromMap(r);
   }
 
-  String get title => request.title.isEmpty ? '分享链接里的歌' : request.title;
+  String get title =>
+      request.title.isEmpty ? request.sourceLink : request.title;
   String get description {
     final r = request;
     return [
@@ -77,21 +64,7 @@ class QqSingingTicket {
   String encode() => jsonEncode(_data);
   QqSingingTicket withFields(Map<String, dynamic> update) =>
       QqSingingTicket({..._data, ...update});
-  static Map<String, dynamic> encodeRequest(SingingRequest r) => {
-    'title': r.title,
-    'artist': r.artist,
-    'link': r.sourceLink,
-    'dry': r.aCappella,
-    'new': r.forceNew,
-    'replay': r.replayOnly,
-    'styleSpecified': r.styleSpecified,
-    'segment': r.segmentMode,
-    'from': r.segmentStartMs,
-    'to': r.segmentEndMs,
-    'pitch': r.pitchMode,
-    'segmentSpecified': r.segmentSpecified,
-    'pitchSpecified': r.pitchSpecified,
-  };
+  static Map<String, dynamic> encodeRequest(SingingRequest r) => r.toMap();
   static String signatureFor(SingingRequest r) => qqSongDigest([
     SongTitleMatch.normalize(r.title),
     SongTitleMatch.normalize(r.artist),

@@ -139,6 +139,7 @@ class AppDatabase {
   static const videoRestoreScopeKey = 'shared_video_restore_scope_v1';
   // Device-local generation. A freeze can begin and end between worker polls.
   static const singingAuthorityRevisionKey = 'singing_authority_revision_v1';
+  static const pendingSongPrefix = 'local_singing_submit_v1:';
   static const qqSingingLocalPrefix = 'local_qq_singing_v1:';
   final _videoRestoreScopes = StreamController<String>.broadcast(sync: true);
   Stream<String> get videoRestoreScopes => _videoRestoreScopes.stream;
@@ -7322,6 +7323,7 @@ class AppDatabase {
     Map<String, dynamic>? creativeContext,
     BrainWorkFence? creativeFence,
     bool Function()? isCancelled,
+    Map<String, dynamic>? singingIntent,
   }) async {
     if (creativeContext != null) CreativeContract.validateSnapshot(creativeContext);
     if (user.attachments.any((item) => item.messageId != user.id)) {
@@ -7398,6 +7400,15 @@ class AppDatabase {
         await _userMessageWithFormContext(txn, user),
         conflictAlgorithm: ConflictAlgorithm.abort,
       );
+      if (singingIntent != null) {
+        final owner = await captureBrainWorkFenceInTransaction(txn,
+            settingKeys: const [singingAuthorityRevisionKey, videoRestoreScopeKey]);
+        if (owner == null) throw const BrainWorkInvalidated();
+        await txn.insert('settings', {
+          'key': '$pendingSongPrefix${user.id}',
+          'value': jsonEncode({'request': singingIntent, 'owner': {...owner.identity, ...owner.expectedSettings}}),
+        });
+      }
       for (final attachment in user.attachments) {
         await txn.insert(
           'message_attachments',
@@ -20696,7 +20707,7 @@ class AppDatabase {
         if (table == 'settings') {
           result[table] = (await SqliteSettingsReader.readAll(txn))
               .where((r) => !const {singingAuthorityRevisionKey, 'qq_master_enabled_v2', 'qq_master_owner_v2', 'bili_video_current_v1', 'video_chat_thread_v1', 'video_share_receipt_v1'}.contains(r['key']) && !(r['key'] as String).startsWith('video_response_v1:')
-                  && !(r['key'] as String).startsWith(qqSingingLocalPrefix))
+                  && !(r['key'] as String).startsWith(pendingSongPrefix) && !(r['key'] as String).startsWith(qqSingingLocalPrefix))
               .map(IllustrationJob.forPortableSnapshot).toList();
         } else if (table == 'post_turn_jobs') {
           // Completed maintenance jobs are device-local bookkeeping; only carry
@@ -21020,6 +21031,7 @@ class AppDatabase {
           if (table == 'settings' &&
               (row['key'] == singingAuthorityRevisionKey ||
                   (row['key'] as String? ?? '').startsWith(qqSingingLocalPrefix) ||
+                  (row['key'] as String? ?? '').startsWith(pendingSongPrefix) ||
                   row['key'] == 'chat_temperature' ||
                   row['key'] == 'chat_thinking_enabled')) {
             continue;

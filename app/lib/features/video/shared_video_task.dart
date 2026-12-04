@@ -112,6 +112,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         uri = null;
       }
       if (generation != _generation || ms == null) return;
+      _resetClipOptions();
       _forgetLocal();
       id = '';
       _draftJob = draft;
@@ -689,9 +690,16 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     _resetInput();
   }
 
+  void _resetClipOptions() {
+    if (id.isNotEmpty || listing != null || phase == 'canceled') {
+      mobile = false;
+      note.clear();
+    }
+  }
+
   void _resetInput() {
+    _resetClipOptions();
     _forgetLocal();
-    if (id.isNotEmpty || phase == 'canceled') mobile = false;
     _preciseDurationMs = null;
     sizeInfo = null;
     listing = null;
@@ -705,7 +713,8 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void choose(int? cid) {
-    if (cid == null || locked) return;
+    if (cid == null || locked || cid == part?.cid) return;
+    _resetClipOptions();
     _preciseDurationMs = null;
     sizeInfo = null;
     part = listing!.parts.firstWhere((p) => p.cid == cid);
@@ -1127,7 +1136,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     } else {
       mobile = v;
       notifyListeners();
-      if (phase == 'idle' && part != null && sizeInfo == null)
+      if (phase == 'idle' && !isLocal && part != null && sizeInfo == null)
         await _catalog(onlySize: true);
     }
   }

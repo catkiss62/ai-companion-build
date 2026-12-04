@@ -349,6 +349,9 @@ class SingingChatRecords {
   Future<SingingChatTurn?> submitted(ChatMessage user) async {
     final direct = await SingingService.readForRequest(user.id, database: db);
     if (direct != null) return _one(direct, direct: true, userId: user.id);
+    if ((await db.getSetting('${AppDatabase.pendingSongPrefix}${user.id}')) != null) {
+      return const SingingChatTurn('本轮点歌请求已保存，等待本机唱歌任务接手，可如实说明当前进度。', directRequest: true);
+    }
     final segmentReply = SingingRequest.parseSegmentReply(user.content) != null;
     if (isShareCard(user.content) ||
         (!segmentReply && SingingRequest.parse(user.content) != null)) {

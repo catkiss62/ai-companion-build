@@ -32,14 +32,13 @@ class QqSingingIntent {
           r'^(?:https?://|BV[0-9A-Za-z]{10}(?![0-9A-Za-z]))',
         ).hasMatch(link[2]!)) {
       try {
-        return QqSingingIntent(
-          SingingRequest(
-            '',
-            sourceLink: SongSource.normalizeShare(link[2]!),
-            aCappella: link[1] == '清唱',
-          ),
+        final verb = link[1] == '清唱' ? '清唱' : '唱';
+        final request = SingingRequest.parse(
+          '${verb}这条链接里的歌：${link[2]}',
+          normalizeLink: SongSource.normalizeShare,
         );
-      } on SongSourceException {
+        return request == null ? null : QqSingingIntent(request);
+      } on FormatException {
         return null;
       }
     }

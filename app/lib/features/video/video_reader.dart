@@ -263,7 +263,7 @@ class VideoReader {
   int? networkRevision;
 
   Future<T> _withBiliFormat<T>(
-    Future<T> Function(bool html5, bool alternate) attempt,
+    Future<T> Function(bool html5, bool alternate, Map plan) attempt,
   ) async {
     final plan = await WifiVideoClient.channel.invokeMapMethod<String, dynamic>(
       'downloadPlan', {'session': id},
@@ -273,7 +273,7 @@ class VideoReader {
     final failures = <String>[];
     for (final html5 in [preferred, !preferred]) {
       try {
-        return await attempt(html5, failures.isNotEmpty);
+        return await attempt(html5, failures.isNotEmpty, plan ?? const {});
       } catch (e) {
         final mediaFailure = e is PlatformException &&
             const {'media_unavailable', 'video_track_denied'}.contains(e.code);
@@ -286,7 +286,7 @@ class VideoReader {
   }
 
   Future<BiliTracks> estimateBiliTracks(String bv, VideoPart part) =>
-      _withBiliFormat((html5, _) => source.tracks(bv, part, html5: html5));
+      _withBiliFormat((html5, _, plan) => source.tracks(bv, part, html5: html5));
 
   Future<({BiliTracks tracks, Map transfer})> downloadBiliVideo(
     VideoListing video,
@@ -294,7 +294,18 @@ class VideoReader {
     required void Function(String) status,
     void Function()? boundary,
     void Function(BiliTracks)? onTracks,
-  }) => _withBiliFormat((html5, alternate) async {
+  }) => _withBiliFormat((html5, alternate, plan) async {
+    if (plan['complete'] == true) {
+      boundary?.call();
+      status('正在读取已下载的 P${part.number}');
+      final tracks = BiliTracks(const [], const [], plan['muxed'] as bool? ?? html5,
+          videoBytes: plan['bytes'] as int?, estimated: false);
+      return (tracks: tracks, transfer: <String, dynamic>{
+        'cached': true, 'bytes': plan['bytes'] ?? 0,
+        'audioCached': plan['audioComplete'] == true,
+        'needsAudioLookup': !tracks.muxed && plan['audioComplete'] != true,
+      });
+    }
     boundary?.call();
     final mode = html5 ? '单文件 MP4' : '分轨 DASH';
     status(alternate ? '正在换用 P${part.number} 的$mode' : '正在取得 P${part.number} 的$mode地址');
@@ -305,7 +316,7 @@ class VideoReader {
     status('正在下载 P${part.number} $mode');
     final transfer = await native('download', {
       'urls': tracks.video, 'track': 'video', 'bvid': video.bvid,
-      'page': part.number, 'html5': html5,
+      'page': part.number, 'html5': html5, 'muxed': tracks.muxed,
     });
     return (tracks: tracks, transfer: transfer);
   });
@@ -378,7 +389,7 @@ class VideoReader {
         warnings.add('内嵌字幕未能读取，继续检查音轨');
       }
     }
-    var canDecodeAudio = local || tracks?.muxed == true;
+    var canDecodeAudio = local || tracks?.muxed == true || transfer['audioCached'] == true;
     var downloadBytes = transfer['bytes'] as int? ?? 0;
     // One subtitle at the beginning of a long video does not cover every minute.
     final captionWindows = VideoSubtitle.byMinute(subs, duration);
@@ -387,6 +398,14 @@ class VideoReader {
     );
     final needsAudio = Iterable<int>.generate((duration + 59999) ~/ 60000,
         (minute) => minute * 60000).any((start) => missing(start).isNotEmpty);
+    if (needsAudio && transfer['needsAudioLookup'] == true) {
+      try {
+        tracks = await source.tracks(video.bvid, part, audioOnly: true);
+      } catch (e) {
+        if (closed || e is PlatformException && e.code == 'network') rethrow;
+        warnings.add(videoError(e));
+      }
+    }
     if (needsAudio && tracks != null && tracks.audio.isNotEmpty) {
       status('正在下载当前分 P 的音轨');
       try {

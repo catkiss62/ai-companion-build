@@ -1,6 +1,12 @@
 import 'dart:math';
 
 abstract final class SongTitleMatch {
+  static bool artistMatches(String requested, String credited, String original) {
+    final name = normalize(requested);
+    return name.isEmpty || [credited, original, ...credited.split(' / ')]
+        .any((artist) => normalize(artist) == name);
+  }
+
   static String normalize(String text) => text
       .toLowerCase()
       .replaceAll('（', '(')

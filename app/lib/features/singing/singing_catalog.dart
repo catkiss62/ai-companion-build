@@ -39,6 +39,29 @@ extension SingingConfirmation on SingingService {
     required String requestId,
     required String jobId,
     required String questionMessageId,
+  }) => _answerConfirmation(
+    text,
+    requestId: requestId,
+    jobId: jobId,
+    questionMessageId: questionMessageId,
+  );
+
+  Future<void> confirmCard(SingingJob card, {int choice = 1}) async {
+    final result = await _answerConfirmation(
+      card.localChoices.isEmpty ? '确认' : '第${choice}个',
+      requestId: card.requestId,
+      jobId: card.id,
+      card: card,
+    );
+    if (result == null) throw StateError('这张点歌卡已更新，请查看当前记录。');
+  }
+
+  Future<SingingJob?> _answerConfirmation(
+    String text, {
+    required String requestId,
+    required String jobId,
+    String? questionMessageId,
+    SingingJob? card,
   }) async {
     await initialize();
     final epoch = _epoch;
@@ -46,14 +69,17 @@ extension SingingConfirmation on SingingService {
       if (_closed || epoch != _epoch) return null;
       final pending = byId(jobId);
       final existing = forRequest(requestId);
-      if (existing != null) {
+      if (card == null && existing != null) {
         return existing.id == jobId || _links[jobId] == existing.id
             ? existing
             : null;
       }
       if (pending == null ||
           pending.status != 'awaiting_confirmation' ||
-          pending.scope != _scope) {
+          pending.scope != _scope ||
+          card != null &&
+              (card.scope != pending.scope ||
+                  card.attempt != pending.attempt)) {
         return null;
       }
       final answer = text.trim().toLowerCase().replaceAll(
@@ -107,6 +133,7 @@ extension SingingConfirmation on SingingService {
         return null;
       }
       Future<bool> questionCurrent(DatabaseExecutor txn) async {
+        if (card != null) return SingingChatRecords.stillSame(txn, pending);
         final question = await SingingChatRecords.previousTurn(txn, requestId);
         return question != null &&
             question.jobId == jobId &&
@@ -165,7 +192,9 @@ extension SingingConfirmation on SingingService {
             );
       return _queue(
         next,
-        aliases: {SingingJob.idForRequest(requestId): pending.id},
+        aliases: {
+          if (card == null) SingingJob.idForRequest(requestId): pending.id,
+        },
         guard: questionCurrent,
       );
     });
@@ -222,21 +251,20 @@ extension _SingingCatalog on SingingService {
         continue;
       }
       if (pitchRequested && song.pitchMode != request.pitchMode) continue;
-      if (incoming.requestedArtist.isNotEmpty &&
-          ![song.artist, song.requestedArtist].any(
-            (a) =>
-                SongTitleMatch.normalize(a) ==
-                SongTitleMatch.normalize(incoming.requestedArtist),
-          )) {
+      if (!SongTitleMatch.artistMatches(
+        incoming.requestedArtist,
+        song.artist,
+        song.requestedArtist,
+      )) {
         continue;
       }
       final List<SingingJob> target;
       if (incoming.sourceLink.isNotEmpty) {
-        if (![
-          song.sourceLink,
-          song.selectedLink,
-          song.pageUrl,
-        ].contains(incoming.sourceLink)) {
+        if (![song.sourceLink, song.selectedLink, song.pageUrl].any(
+          (link) =>
+              link == incoming.sourceLink ||
+              link.isNotEmpty && link == incoming.selectedLink,
+        )) {
           continue;
         }
         target = exact;
@@ -275,7 +303,11 @@ extension _SingingCatalog on SingingService {
       target.add(song);
     }
     if (exact.length == 1) {
-      return _linkRecording(exact.single, incoming.requestId, guard: approvalGuard);
+      return _linkRecording(
+        exact.single,
+        incoming.requestId,
+        guard: approvalGuard,
+      );
     }
     final options = (exact.isNotEmpty ? exact : near).take(4).toList();
     if (options.isNotEmpty) {

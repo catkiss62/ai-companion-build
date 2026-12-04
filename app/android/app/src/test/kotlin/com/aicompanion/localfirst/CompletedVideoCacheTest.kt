@@ -17,8 +17,8 @@ class CompletedVideoCacheTest {
     private var now = 500_000_000L
     private val ownership get() = VideoSourceOwnership(listOf(tasks, finished), readable::contains,
         { readable.add(it) }, { readable.remove(it); released.add(it) })
-    private fun store() = CompletedVideoCache(finished, tasks, ownership::clear, readable::contains,
-        { from, to -> Files.createLink(to.toPath(), from.toPath()) }, { now }, 10)
+    private fun store(version: ((String) -> String?)? = null) = CompletedVideoCache(finished, tasks, ownership::clear, readable::contains,
+        { from, to -> Files.createLink(to.toPath(), from.toPath()) }, { now }, 10, version)
     private fun task() = File(tasks, UUID.randomUUID().toString()).apply { mkdirs() }
     private fun video(bytes: Int, local: Boolean = false): File = task().apply {
         File(this, "video").writeBytes(ByteArray(bytes) { 7 })
@@ -88,6 +88,20 @@ class CompletedVideoCacheTest {
         assertTrue(released.isEmpty())
         ownership.clear(other)
         assertEquals(listOf(uri), released)
+    }
+
+    @Test fun changingTheVersionAtTheSameUriInvalidatesTheOldShare() {
+        val uri = "content://test/editable"
+        readable.add(uri)
+        val local = task()
+        ownership.retain(uri, local)
+        File(local, "local-version").writeText("initial")
+        var version = "initial"
+        val cache = store { version }
+        assertTrue(cache.retain(local.name, "", now, true, uri))
+        assertTrue(cache.lookup(local.name, "") != null)
+        version = "edited"
+        assertNull(cache.lookup(local.name, ""))
     }
 
     @Test fun preexistingPermissionIsBorrowedAndRevocationIsAnImmediateMiss() {

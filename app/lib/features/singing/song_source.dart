@@ -90,6 +90,24 @@ class SongSource {
 
   static String normalizeShare(String pasted) => _normalizeShare(pasted);
 
+  static bool isShortLink(String link) =>
+      {'163cn.tv', 'b23.tv'}.contains(Uri.tryParse(link)?.host);
+
+  Future<String> catalogLink(String link) async {
+    if (!isShortLink(link)) return link;
+    final client = _clientFactory();
+    try {
+      final uri = await _resolveSongLink(client, Uri.parse(link), () {})
+          .timeout(const Duration(seconds: 4));
+      return uri.toString();
+    } on Exception {
+      // An old exact short-link match remains usable without its redirect service.
+      return link;
+    } finally {
+      client.close();
+    }
+  }
+
   Future<SongRecording> download({
     required String title,
     required Directory directory,

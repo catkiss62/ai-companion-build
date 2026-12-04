@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_singing_intent.dart';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/database/qq_singing_cleanup.dart';
@@ -343,6 +344,101 @@ void main() {
         ),
         isFalse,
       );
+    },
+  );
+  test(
+    'recording with two artists: name alone, full credits, one named performer',
+    () async {
+      final old = await record('晴窗', artist: '甲 / 乙');
+      final singer = SingingService(
+        database: db,
+        supportDirectory: () async => root,
+        cacheDirectory: () async => Directory('${root.path}/cache'),
+      );
+      try {
+        for (final (id, artist) in [
+          ('one', ''),
+          ('two', '甲 / 乙'),
+          ('three', '甲'),
+        ]) {
+          await db.insertMessage(
+            ChatMessage(
+              id: id,
+              role: 'user',
+              content: '再发《晴窗》',
+              createdAt: DateTime.now(),
+            ),
+          );
+          final replay = await singer.enqueueRequest(
+            SingingRequest(
+              '晴窗',
+              artist: artist,
+              aCappella: false,
+              replayOnly: true,
+            ),
+            requestId: id,
+          );
+          expect(replay.status, 'completed');
+          expect(replay.id, old.id);
+          final ticket = await submit(
+            'group-$id',
+            song: SingingRequest('晴窗', artist: artist, aCappella: false),
+          );
+          expect(ticket.state, 'ready');
+        }
+      } finally {
+        singer.dispose();
+      }
+    },
+  );
+  test(
+    'failed no-model app job, same group same requester asks again',
+    () async {
+      final ask = await submit('ask');
+      final singer = SingingService(
+        database: db,
+        supportDirectory: () async => root,
+        cacheDirectory: () async => Directory('${root.path}/cache'),
+      );
+      try {
+        await store.approve(ask, singer);
+        final job = singer.forRequest(ask.approvalId)!;
+        expect(job.status, 'failed');
+        await store.readyForScope('bot');
+        final list = (await store.appTickets()).single;
+        final again = await submit('ask-again');
+        expect(list.state, 'production_failed');
+        expect(again.state, 'production_failed');
+        expect(again.id, ask.id);
+      } finally {
+        singer.dispose();
+      }
+    },
+  );
+  test('same member requests two NetEase links with different IDs', () async {
+    SingingRequest parse(int id) => QqSingingIntent.fromRow({
+      'role': 'user',
+      'content': '点歌 https://music.163.com/song?id=$id',
+    })!.request!;
+    final a = await submit('one', song: parse(12345));
+    final b = await submit('two', song: parse(67890));
+    expect(a.id, isNot(b.id));
+    expect(a.request.sourceLink, isNot(b.request.sourceLink));
+    expect(a.description, isNot(b.description));
+    expect(a.description, contains('12345'));
+  });
+  test(
+    'group link parser keeps rendition options and declines unsupported sources',
+    () {
+      SingingRequest? parse(String text) =>
+          QqSingingIntent.fromRow({'role': 'user', 'content': text})?.request;
+      expect(parse('点歌 https://music.example.test/album'), isNull);
+      final request = parse(
+        '点歌 https://music.163.com/song?id=12345，只唱副歌，人声升八度，清唱',
+      )!;
+      expect(request.segmentMode, 'chorus');
+      expect(request.pitchMode, 'octave');
+      expect(request.aCappella, isTrue);
     },
   );
 }

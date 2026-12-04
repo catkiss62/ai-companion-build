@@ -17,6 +17,7 @@ import 'singing_request.dart';
 import 'singing_service.dart';
 import 'singing_model_store.dart';
 import 'song_title_match.dart';
+import 'song_source.dart';
 import 'qq_singing_notice.dart';
 
 export 'qq_singing_ticket.dart';
@@ -31,9 +32,12 @@ class QqSingingRequests {
     Future<Directory> Function()? supportDirectory,
     Future<String> Function()? currentScope,
     this.publishNotices = true,
-  }) : _support = supportDirectory ?? getApplicationSupportDirectory,
+    SongSource? source,
+  }) : _source = source ?? SongSource(),
+       _support = supportDirectory ?? getApplicationSupportDirectory,
        _currentScope = currentScope ?? configuredScope;
   final AppDatabase db;
+  final SongSource _source;
   final Future<Directory> Function() _support;
   final Future<String> Function() _currentScope;
   final bool publishNotices;
@@ -94,16 +98,15 @@ class QqSingingRequests {
       whereArgs: ['singing_record_v1:', 'singing_record_v1;'],
     );
     final matches = <SingingJob>[];
+    String? canonical;
     for (final r in rows) {
       final song = _decodeSong(r['value'] as String, root);
       if (song == null || !song.playable) continue;
       if (request.sourceLink.isNotEmpty) {
-        if (![
-          song.pageUrl,
-          song.sourceLink,
-          song.selectedLink,
-        ].contains(request.sourceLink)) {
-          continue;
+        final urls = [song.pageUrl, song.sourceLink, song.selectedLink];
+        if (!urls.contains(request.sourceLink)) {
+          canonical ??= await _source.catalogLink(request.sourceLink);
+          if (!urls.contains(canonical)) continue;
         }
       } else {
         final titles = [
@@ -115,12 +118,11 @@ class QqSingingRequests {
           continue;
         }
       }
-      if (request.artist.isNotEmpty &&
-          ![song.artist, song.requestedArtist].any(
-            (a) =>
-                SongTitleMatch.normalize(a) ==
-                SongTitleMatch.normalize(request.artist),
-          )) {
+      if (!SongTitleMatch.artistMatches(
+        request.artist,
+        song.artist,
+        song.requestedArtist,
+      )) {
         continue;
       }
       if ((!request.replayOnly ||
@@ -312,8 +314,29 @@ class QqSingingRequests {
     if (publishNotices && t.state == 'pending' && !t.notified) {
       wakeQqSingingNotice(this);
     }
-    return t;
+    return _productionState(sql, t, path);
   }
+
+  Future<QqSingingTicket> _productionState(
+    DatabaseExecutor sql,
+    QqSingingTicket t,
+    String root,
+  ) async {
+    if (t.state != 'approved') return t;
+    final id = SingingJob.idForRequest(t.renderRequest);
+    final alias = await BrainWorkFence.value(sql, 'singing_link_v1:$id');
+    final job = await _job(sql, alias.isEmpty ? id : alias, root);
+    return _showJobState(t, job);
+  }
+
+  QqSingingTicket _showJobState(QqSingingTicket ticket, SingingJob? job) =>
+      switch (job?.status) {
+        'cancelled' => ticket.withFields({'state': 'production_cancelled'}),
+        'failed' ||
+        'unavailable' => ticket.withFields({'state': 'production_failed'}),
+        'interrupted' => ticket.withFields({'state': 'production_interrupted'}),
+        _ => ticket,
+      };
 
   Future<List<QqSingingTicket>> appTickets() async {
     final scope = await _currentScope();
@@ -373,7 +396,9 @@ class QqSingingRequests {
               'attempt': j.attempt,
             });
             await _put(txn, r);
-          } else if (j == null && r.dispatched) {
+          } else if (j != null) {
+            r = _showJobState(r, j);
+          } else if (r.dispatched) {
             r = r.withFields({'state': 'unavailable'});
             await _put(txn, r);
           }

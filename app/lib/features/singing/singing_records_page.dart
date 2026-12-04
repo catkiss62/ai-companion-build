@@ -392,6 +392,25 @@ class _SongTile extends StatelessWidget {
                       }
                     }),
                   ),
+                if (job.status == 'awaiting_confirmation')
+                  if (job.localChoices.isEmpty)
+                    TextButton(
+                      onPressed: () =>
+                          _perform(context, () => service.confirmCard(job)),
+                      child: Text(job.allowMuxed ? '同意下载合流文件' : '确认这首歌'),
+                    )
+                  else
+                    for (var i = 0; i < job.localChoices.length; i++)
+                      TextButton(
+                        onPressed:
+                            service.byId(job.localChoices[i])?.playable == true
+                            ? () => _perform(
+                                context,
+                                () => service.confirmCard(job, choice: i + 1),
+                              )
+                            : null,
+                        child: Text('选第${i + 1}个录音'),
+                      ),
                 if (job.status == 'awaiting_segment') ...[
                   TextButton(
                     onPressed: () async {

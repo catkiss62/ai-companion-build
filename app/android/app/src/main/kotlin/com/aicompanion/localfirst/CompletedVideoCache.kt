@@ -17,6 +17,7 @@ internal class CompletedVideoCache(
     private val linkOrMove: (File, File) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
     private val maxBytes: Long = 512L * 1024 * 1024,
+    private val uriVersion: ((String) -> String?)? = null,
 ) {
     companion object {
         const val lifetimeMs = 24L * 60 * 60 * 1000
@@ -38,7 +39,8 @@ internal class CompletedVideoCache(
             val uri = p.getProperty("uri")
             val bytes = p.getProperty("bytes").toLong()
             val source = File(dir, "video")
-            val available = if (uri != null) bytes == 0L && mayReadUri(uri)
+            val available = if (uri != null) bytes == 0L && mayReadUri(uri) &&
+                (uriVersion == null || p.getProperty("uriVersion")?.let { it == uriVersion.invoke(uri) } == true)
                 else bytes in 1..maxBytes && source.isFile && source.length() == bytes
             if (available && fresh(at, now)) Entry(dir, scope, at, uri, bytes) else null
         }.getOrNull()
@@ -93,6 +95,11 @@ internal class CompletedVideoCache(
                 if (value == null || !mayReadUri(value)) return@synchronized false
                 value
             } else null
+            val version = if (uri != null && uriVersion != null) {
+                val selectedVersion = File(task, "local-version").takeIf { it.isFile }?.readText()
+                if (selectedVersion == null || uriVersion.invoke(uri) != selectedVersion) return@synchronized false
+                selectedVersion
+            } else null
             val bytes = if (uri != null) 0L else source.length()
             if (uri == null && (!source.isFile || bytes !in 1..maxBytes)) return@synchronized false
             if (!local && runCatching {
@@ -108,6 +115,7 @@ internal class CompletedVideoCache(
                     setProperty("completedAt", completedAt.toString())
                     setProperty("bytes", bytes.toString())
                     if (uri != null) setProperty("uri", uri)
+                    if (version != null) setProperty("uriVersion", version)
                 }
                 if (uri != null && grant.isFile && grant.readText() == uri) writeVideoSourceMarker(File(dir, "local-grant"), uri)
                 File(dir, "entry").outputStream().use { output -> data.store(output, null); output.fd.sync() }

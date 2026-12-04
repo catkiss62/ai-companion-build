@@ -311,7 +311,9 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                         val state = checkNotNull(selectedRoute)
                         val preference = preferences.getString("format_${state.label}", null)
                         mapOf("html5" to state.preferMp4(storedVideoFormat(dir), preference),
-                            "complete" to isCompletedVideoTrack(dir, "video"), "revision" to routeRevision)
+                            "complete" to isCompletedVideoTrack(dir, "video"), "revision" to routeRevision,
+                            "bytes" to File(dir, "video").length(), "audioComplete" to isCompletedVideoTrack(dir, "audio"),
+                            "muxed" to File(dir, "video-muxed").takeIf { it.isFile }?.readText()?.toBooleanStrictOrNull())
                     }
                     "download" -> {
                         val track = call.argument<String>("track")!!
@@ -327,6 +329,9 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                             call.argument<String>("bvid"),call.argument<Int>("page") ?: 1,
                             call.argument<Boolean>("html5") == true)
                         check()
+                        if (track == "video") call.argument<Boolean>("muxed")?.let {
+                            writeVideoSourceMarker(File(dir, "video-muxed"), it.toString())
+                        }
                         if (track == "video" && state != null && downloaded["cached"] != true) {
                             preferences.edit().putString("format_${state.label}", mode).apply()
                             trace(when {

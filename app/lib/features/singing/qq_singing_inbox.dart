@@ -108,6 +108,9 @@ class _QqSingingInboxState extends State<QqSingingInbox> {
                   Text('${t.where} · ${t.who}'),
                   Text(switch (t.state) {
                     'pending' => '等你决定',
+                    'production_failed' => '这次歌曲制作失败，可在 App 的唱歌记录查看原因并重试。',
+                    'production_interrupted' => '这次制作已中断，可在 App 唱歌记录中继续。',
+                    'production_cancelled' => '这次歌曲制作已取消。',
                     'approved' => '已批准 · 可在歌曲记录里查看制作进度',
                     'ready' => '录音已就绪 · 等原群接收',
                     'sent' => '已发回原群',

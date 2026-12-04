@@ -31,6 +31,39 @@ class SingingRequest {
   final int segmentStartMs, segmentEndMs;
   final bool segmentSpecified, pitchSpecified;
 
+  factory SingingRequest.fromMap(Map r) {
+    return SingingRequest(
+      r['title'],
+      artist: r['artist'],
+      sourceLink: r['link'],
+      aCappella: r['dry'],
+      forceNew: r['new'],
+      replayOnly: r['replay'],
+      styleSpecified: r['styleSpecified'],
+      segmentMode: r['segment'],
+      segmentStartMs: r['from'],
+      segmentEndMs: r['to'],
+      pitchMode: r['pitch'],
+      segmentSpecified: r['segmentSpecified'],
+      pitchSpecified: r['pitchSpecified'],
+    );
+  }
+  Map<String, dynamic> toMap() => {
+    'title': title,
+    'artist': artist,
+    'link': sourceLink,
+    'dry': aCappella,
+    'new': forceNew,
+    'replay': replayOnly,
+    'styleSpecified': styleSpecified,
+    'segment': segmentMode,
+    'from': segmentStartMs,
+    'to': segmentEndMs,
+    'pitch': pitchMode,
+    'segmentSpecified': segmentSpecified,
+    'pitchSpecified': pitchSpecified,
+  };
+
   String get panelText {
     final singer = artist.isEmpty ? '' : '${artist}的';
     final target = sourceLink.isNotEmpty
@@ -140,9 +173,16 @@ class SingingRequest {
     r'(?:再|重新)?(?:发给我|发我|放给我|播给我|放一下|播一下)(?:听听|听|一遍|一次|一下)?[吧呗。！!？?]*$',
   );
 
-  static SingingRequest? parse(String raw) {
+  static SingingRequest? parse(
+    String raw, {
+    String Function(String)? normalizeLink,
+  }) {
     var text = raw.trim();
-    if (text.isEmpty || text.length > 160 || text.contains('\n')) return null;
+    if (text.isEmpty ||
+        (normalizeLink == null
+            ? text.length > 160 || text.contains('\n')
+            : text.length > 6060))
+      return null;
     text = text.replaceFirst(RegExp(r'[。！!？?～~]+$'), '').trim();
     final trailingReplay = _quotedReplayTail.firstMatch(text);
     if (trailingReplay != null) text = '播放${trailingReplay[1]}';
@@ -182,11 +222,18 @@ class SingingRequest {
     // Keep a copied panel message a source-link request when sent from
     // the ordinary composer. The service validates the supported platform.
     final shared = _panelLink.firstMatch(text);
-    if (shared != null) {
+    final linkCommand = normalizeLink == null
+        ? null
+        : RegExp(r'^(清?唱)这条链接里的歌：(.+)$', dotAll: true).firstMatch(text);
+    if (shared != null || linkCommand != null) {
+      final command = linkCommand ?? shared!;
+      final url = normalizeLink == null
+          ? command[2]!
+          : normalizeLink(command[2]!);
       return SingingRequest(
         '',
-        aCappella: style ?? shared[1] == '清唱',
-        sourceLink: shared[2]!,
+        aCappella: style ?? command[1] == '清唱',
+        sourceLink: url,
         styleSpecified: true,
         segmentMode: mode,
         segmentStartMs: startMs,

@@ -21,7 +21,7 @@ internal class VideoCacheFiles(context: Context) {
             // Both are private files on the same volume. Completed tasks no longer need their video track.
             if (!from.renameTo(to)) throw IOException("不能转存已完成的视频", linkError)
         }
-    })
+    }, uriVersion = { value -> localVideoVersion(context, value) })
 }
 
 class VideoCacheExpiryService : JobService() {

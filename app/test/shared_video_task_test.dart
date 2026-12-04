@@ -147,6 +147,8 @@ void main() {
     'pause during analysis saves that minute and resume starts the next minute',
     () async {
       final windows = <int>[];
+      var complete = false;
+      var playRequests = 0;
       final frames = [Completer<void>(), Completer<void>()];
       final started = [Completer<void>(), Completer<void>()];
       saved['checkpoint'] = {};
@@ -160,15 +162,17 @@ void main() {
             return null;
           case 'begin':
             return 'reading';
+          case 'downloadPlan':
+            return {'complete': complete, 'html5': false, 'muxed': true, 'bytes': 512};
           case 'request':
             final url = Uri.parse(c.arguments['url']);
+            if (url.path.endsWith('playurl')) {
+              playRequests++;
+              if (complete) return {'status':403, 'body':Uint8List(0), 'location':''};
+            }
             final data = url.path.endsWith('playurl')
                 ? {
-                    'dash': {
-                      'video': [
-                        {'baseUrl': 'https://example.com/video'},
-                      ],
-                    },
+                    'durl': [{'url': 'https://example.com/video'}],
                   }
                 : {};
             return {
@@ -179,6 +183,7 @@ void main() {
               ),
             };
           case 'download':
+            complete = true;
             return {'bytes': 512, 'resumed': false};
           case 'duration':
             return 120000;
@@ -209,6 +214,7 @@ void main() {
         expect(task.phase, 'paused');
         expect(saved['checkpoint']['segments'], hasLength(i + 1));
       }
+      expect(playRequests, 1);
       expect(windows, [0, 1]);
     },
   );

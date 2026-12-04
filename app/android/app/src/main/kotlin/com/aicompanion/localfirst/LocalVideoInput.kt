@@ -28,6 +28,18 @@ internal class LocalVideoInput(private val context: Context, private val uri: Ur
     }
 }
 
+/** An opened provider file can keep its URI after an in-place edit. */
+internal fun localVideoVersion(context: Context, value: String): String? = runCatching {
+    context.contentResolver.openFileDescriptor(LocalVideoInput.uri(value), "r")?.use { descriptor ->
+        val attrs = java.nio.file.Files.readAttributes(
+            java.nio.file.Paths.get("/proc/self/fd/${descriptor.fd}"),
+            java.nio.file.attribute.BasicFileAttributes::class.java)
+        val modified = attrs.lastModifiedTime().to(java.util.concurrent.TimeUnit.NANOSECONDS)
+        if (!attrs.isRegularFile || modified <= 0 || attrs.size() <= 0) null
+        else "${attrs.fileKey()}:${attrs.size()}:$modified"
+    }
+}.getOrNull()
+
 internal class LocalVideoPicker(private val activity: Activity, private val worker: Executor,
     private val ownership: VideoSourceOwnership) {
     private var pending: MethodChannel.Result? = null
@@ -70,7 +82,12 @@ internal class LocalVideoPicker(private val activity: Activity, private val work
                 }
                 val duration = runCatching {
                     resolver.openFileDescriptor(uri, "r")!!.use { android.system.Os.lseek(it.fileDescriptor, 0, android.system.OsConstants.SEEK_CUR) }
-                    SharedVideoFrames.duration(LocalVideoInput(activity, uri, dir)).also { ownership.retain(uri.toString(), dir) }
+                    SharedVideoFrames.duration(LocalVideoInput(activity, uri, dir)).also {
+                        ownership.retain(uri.toString(), dir)
+                        localVideoVersion(activity, uri.toString())?.let { version ->
+                            writeVideoSourceMarker(File(dir, "local-version"), version)
+                        }
+                    }
                 }.getOrNull()
                 val data = mapOf("uri" to uri.toString(), "filename" to name.substringAfterLast('/'), "bytes" to size, "duration" to duration)
                 activity.runOnUiThread { result.success(data) }

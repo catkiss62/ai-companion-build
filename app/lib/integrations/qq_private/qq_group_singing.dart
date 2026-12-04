@@ -71,7 +71,10 @@ extension QqGroupSingingRuntime on QqRuntime {
     }
     final fact = switch (ticket.state) {
       'pending' => '已为这位群友在 App 留下点歌申请，等本人批准。现在还没开始唱，可以解释时间长、手机会发热。',
-      'approved' => '本人已同意这个点歌请求，目前还没有可发的成品。',
+      'production_failed' => '这次歌曲制作失败，可在 App 的唱歌记录查看原因并重试。',
+                    'production_interrupted' => '这次制作已中断，可在 App 唱歌记录中继续。',
+                    'production_cancelled' => '这次歌曲制作已取消。',
+                    'approved' => '本人已同意这个点歌请求，目前还没有可发的成品。',
       'declined' => '本人已婉拒这次点歌。',
       'ambiguous' => '有几个可能的版本。请群友补充准确歌名和歌手，或说明要哪个版本。',
       'uncertain' => '上次发送这首成品时没有得到平台确认。',
