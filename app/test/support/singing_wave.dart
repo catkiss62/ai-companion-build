@@ -1,8 +1,9 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-Uint8List testSingingWave({int channels = 1}) {
-  const frames = 4410, rate = 44100;
+Uint8List testSingingWave({int channels = 1, int durationMs = 100}) {
+  const rate = 44100;
+  final frames = durationMs * rate ~/ 1000;
   final block = channels * 2, bytes = frames * block;
   final data = Uint8List(44 + bytes), h = ByteData.sublistView(data);
   void tag(int at, String text) =>

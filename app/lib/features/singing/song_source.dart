@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import '../video/bili_source.dart';
@@ -19,9 +20,11 @@ class SongRecording {
     required this.artist,
     required this.provider,
     required this.pageUrl,
+    this.durationMs,
   });
   final File file;
   final String title, artist, provider, pageUrl;
+  final int? durationMs;
   // All adapters request the public full recording. Trial streams are skipped.
   bool get isPreview => false;
 }
@@ -55,13 +58,14 @@ class _Track {
     this.title,
     this.artist,
     this.url,
-    this.page, [
+    this.page, {
     this.bytes,
+    this.durationMs,
     this.muxed = false,
-  ]);
+  });
   final String title, artist;
   final Uri url, page;
-  final int? bytes;
+  final int? bytes, durationMs;
   final bool muxed;
 }
 
@@ -176,8 +180,16 @@ class SongSource {
             await for (final track in provider.value().take(4)) {
               check();
               attempted = true;
+              late final Uri recordingPage;
               try {
-                await _downloadAudio(client, track, partial, check);
+                recordingPage = await _downloadAudio(
+                  client,
+                  track,
+                  partial,
+                  check,
+                );
+              } on SongSourceException {
+                rethrow;
               } on FileSystemException {
                 rethrow;
               } on Exception catch (error) {
@@ -195,7 +207,8 @@ class SongSource {
                 title: track.title,
                 artist: track.artist,
                 provider: provider.key,
-                pageUrl: track.page.toString(),
+                pageUrl: recordingPage.toString(),
+                durationMs: track.durationMs,
               );
             }
             searched = true;
@@ -491,7 +504,10 @@ class SongSource {
           _artists(song['artists'] ?? song['ar']).join(' / '),
           url.replace(scheme: 'https'),
           Uri.https('music.163.com', '/song', {'id': '${song['id']}'}),
-          int.tryParse('${record?['size']}'),
+          bytes: int.tryParse('${record?['size']}'),
+          durationMs: int.tryParse(
+            '${song['duration'] ?? song['dt'] ?? record?['time']}',
+          ),
         ),
       );
     }
@@ -536,6 +552,7 @@ class SongSource {
       items.map((item) async {
         final id = '${item['identifier'] ?? ''}';
         if (!RegExp(r'^[\w.-]+$').hasMatch(id) ||
+            !_validArchivePart(id) ||
             _nonVocal.hasMatch('${item['title']}')) {
           return null;
         }
@@ -545,55 +562,97 @@ class SongSource {
         } on Exception {
           return null;
         }
-        final meta = data['metadata'];
-        if (meta is! Map ||
-            meta['mediatype'] != 'audio' ||
-            meta['access-restricted-item'] == 'true' ||
-            data['is_dark'] == true ||
-            ('${meta['licenseurl']}'.contains('-nd/') ||
-                '${meta['licenseurl']}'.contains('/nd/'))) {
-          return null;
-        }
-        for (final file in _rows(data['files'])) {
-          final name = '${file['name'] ?? ''}';
-          if (!name.toLowerCase().endsWith('.mp3') ||
-              file['private'] == 'true') {
-            continue;
-          }
-          final size = int.tryParse('${file['size']}');
-          if (size == null || size <= 0 || size > _maxSize) continue;
-          final artist = '${file['artist'] ?? meta['creator'] ?? ''}'
-              .replaceAll(RegExp(r'\s*\[(?:https?://|www\.)[^\]]*\]'), '')
-              .trim();
-          final filename = name
-              .split('/')
-              .last
-              .replaceFirst(RegExp(r'\.mp3$', caseSensitive: false), '')
-              .replaceFirst(RegExp(r'^\d{1,3}\s*[-._ ]+'), '');
-          final title = '${file['title'] ?? filename}';
-          if (!lookup.matches(title, [artist]) ||
-              _nonVocal.hasMatch('${file['album'] ?? ''} $filename') ||
-              _wrongVersion.hasMatch(filename)) {
-            continue;
-          }
-          lookup.noteExact();
-          final url = Uri(
-            scheme: 'https',
-            host: 'archive.org',
-            pathSegments: ['download', id, ...name.split('/')],
-          );
-          return _Track(
-            title,
-            artist,
-            url,
-            Uri.https('archive.org', '/details/$id'),
-            size,
-          );
-        }
-        return null;
+        return _archiveFile(data, id, lookup);
       }),
     );
     return results.whereType<_Track>().toList();
+  }
+
+  static bool _validArchivePart(String part) =>
+      part.isNotEmpty &&
+      part != '.' &&
+      part != '..' &&
+      !RegExp(r'[\x00-\x1f\x7f/\\]').hasMatch(part);
+
+  static _Track? _archiveFile(
+    Map data,
+    String id,
+    _SongLookup lookup, {
+    Uri? pinned,
+  }) {
+    final meta = data['metadata'];
+    if (meta is! Map ||
+        (meta['identifier'] != null && meta['identifier'] != id) ||
+        meta['mediatype'] != 'audio' ||
+        '${meta['access-restricted-item']}' == 'true' ||
+        '${data['is_dark']}' == 'true' ||
+        ('${meta['licenseurl']}'.contains('-nd/') ||
+            '${meta['licenseurl']}'.contains('/nd/'))) {
+      return null;
+    }
+    final requiredName = pinned?.pathSegments.skip(2).join('/');
+    for (final file in _rows(data['files'])) {
+      final name = '${file['name'] ?? ''}';
+      if ((requiredName != null && name != requiredName) ||
+          !name.toLowerCase().endsWith('.mp3') ||
+          !name.split('/').every(_validArchivePart) ||
+          '${file['private']}' == 'true') {
+        continue;
+      }
+      final size = int.tryParse('${file['size']}');
+      if (size == null || size <= 0 || size > _maxSize) continue;
+      final artist = '${file['artist'] ?? meta['creator'] ?? ''}'
+          .replaceAll(RegExp(r'\s*\[(?:https?://|www\.)[^\]]*\]'), '')
+          .trim();
+      final filename = name
+          .split('/')
+          .last
+          .replaceFirst(RegExp(r'\.mp3$', caseSensitive: false), '')
+          .replaceFirst(RegExp(r'^\d{1,3}\s*[-._ ]+'), '');
+      final title = '${file['title'] ?? filename}';
+      if (pinned == null &&
+          (!lookup.matches(title, [artist]) ||
+              _nonVocal.hasMatch('${file['album'] ?? ''} $filename') ||
+              _wrongVersion.hasMatch(filename))) {
+        continue;
+      }
+      lookup.noteExact();
+      final url = Uri(
+        scheme: 'https',
+        host: 'archive.org',
+        pathSegments: ['download', id, ...name.split('/')],
+      );
+      return _Track(title, artist, url, pinned ?? url, bytes: size);
+    }
+    return null;
+  }
+
+  static Stream<_Track> _resumeArchive(
+    http.Client client,
+    Uri locator,
+    _SongLookup lookup,
+  ) async* {
+    final parts = locator.pathSegments;
+    const unknown = SongSourceException('原参考录音已清理，旧记录没有保存具体档案文件。请重新点歌选择录音。');
+    if (locator.scheme != 'https' ||
+        locator.hasPort ||
+        locator.userInfo.isNotEmpty ||
+        locator.hasQuery ||
+        parts.length < 3 ||
+        parts.first != 'download' ||
+        !RegExp(r'^[\w.-]+$').hasMatch(parts[1]) ||
+        !parts.skip(1).every(_validArchivePart) ||
+        !parts.last.toLowerCase().endsWith('.mp3') ||
+        !RegExp(r'^sha256=[0-9a-f]{64}$').hasMatch(locator.fragment)) {
+      throw unknown;
+    }
+    final id = parts[1];
+    final data = await _json(client, Uri.https('archive.org', '/metadata/$id'));
+    final track = _archiveFile(data, id, lookup, pinned: locator);
+    if (track == null) {
+      throw const SongSourceException('档案里的原录音文件已不可用，请重新点歌选择录音。');
+    }
+    yield track;
   }
 
   static Stream<_Track> _bili(
@@ -723,8 +782,8 @@ class SongSource {
         '',
         url,
         page,
-        (size ?? 0) > 0 ? size : null,
-        media.muxed,
+        bytes: (size ?? 0) > 0 ? size : null,
+        muxed: media.muxed,
       );
     }
   }
@@ -754,6 +813,13 @@ class SongSource {
         tracks: Stream.fromFuture(
           _qqPlayback(client, [row]),
         ).expand((list) => list),
+      );
+    }
+    final internal = Uri.tryParse(input);
+    if (internal?.host == 'archive.org') {
+      return (
+        provider: 'Internet Archive',
+        tracks: _resumeArchive(client, internal!, lookup),
       );
     }
     final start = Uri.parse(normalizeShare(input));
@@ -827,7 +893,7 @@ class SongSource {
     return (provider: '网易云音乐', tracks: selectedSong());
   }
 
-  static Future<void> _downloadAudio(
+  static Future<Uri> _downloadAudio(
     http.Client client,
     _Track track,
     File part,
@@ -869,6 +935,20 @@ class SongSource {
         track.muxed && !await _hasMp4AudioTrack(part, bytes, check)) {
       throw const FormatException('下载不完整或该地址并非音频');
     }
+    if (track.page.host != 'archive.org') return track.page;
+    final digest = await sha256
+        .bind(
+          part.openRead().map((chunk) {
+            check();
+            return chunk;
+          }),
+        )
+        .single;
+    final locator = track.url.replace(fragment: 'sha256=$digest');
+    if (track.page.hasFragment && track.page != locator) {
+      throw const SongSourceException('档案中的文件内容已更换，无法继续使用之前的录音。请重新点歌选择录音。');
+    }
+    return locator;
   }
 
   // A combined Bilibili URL can also contain video alone. Read only MP4 box

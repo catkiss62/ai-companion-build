@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../../widgets/media_task_progress.dart';
 import 'package:flutter/services.dart';
 import 'singing_playback.dart';
 import 'singing_service.dart';
+import 'singing_time_fields.dart';
 
 String _errorText(Object error) {
   if (error is PlatformException && error.message != null) {
@@ -270,6 +273,7 @@ class _SongTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final status = switch (job.status) {
       'completed' => '已生成',
+      'awaiting_segment' => '等待选择片段',
       'awaiting_confirmation' => '等待你确认',
       'interrupted' => '已中断',
       'cancelled' => '已取消',
@@ -328,7 +332,9 @@ class _SongTile extends StatelessWidget {
             Text(
               [
                 job.aCappella ? '清唱' : '带伴奏',
-                if (job.isPreview) '试听片段',
+                job.segmentLabel,
+                if (job.isPreview && job.segmentMode != 'full') '试听音源',
+                if (job.pitchMode == 'octave') job.pitchLabel,
                 if (job.durationMs > 0)
                   '${job.durationMs ~/ 60000}:${(job.durationMs ~/ 1000 % 60).toString().padLeft(2, '0')}',
                 job.active && job.stage.isNotEmpty ? job.stage : status,
@@ -355,7 +361,9 @@ class _SongTile extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
                   job.error,
-                  style: job.status == 'awaiting_confirmation'
+                  style:
+                      job.status == 'awaiting_confirmation' ||
+                          job.status == 'awaiting_segment'
                       ? null
                       : TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
@@ -367,10 +375,47 @@ class _SongTile extends StatelessWidget {
                   TextButton.icon(
                     icon: const Icon(Icons.play_arrow),
                     label: const Text('播放'),
-                    onPressed: () =>
-                        playSingingRecord(context, title, job.outputPath),
+                    onPressed: () => _perform(context, () async {
+                      final duration = await SingingService.recordingDuration(
+                        File(job.outputPath),
+                        job,
+                      );
+                      if (duration == null) {
+                        throw StateError('录音文件缺失、损坏或时长与所选片段不符。');
+                      }
+                      if (context.mounted) {
+                        await playSingingRecord(context, title, job.outputPath);
+                      }
+                    }),
                   ),
-                if (job.active || job.status == 'awaiting_confirmation')
+                if (job.status == 'awaiting_segment') ...[
+                  TextButton(
+                    onPressed: () async {
+                      final range = await chooseSingingTimes(context);
+                      if (range != null && context.mounted) {
+                        await _perform(
+                          context,
+                          () => service.chooseSegment(
+                            job.id,
+                            startMs: range.startMs,
+                            endMs: range.endMs,
+                          ),
+                        );
+                      }
+                    },
+                    child: const Text('填写起止时间'),
+                  ),
+                  TextButton(
+                    onPressed: () => _perform(
+                      context,
+                      () => service.chooseSegment(job.id, fullSong: true),
+                    ),
+                    child: const Text('改唱整首'),
+                  ),
+                ],
+                if (job.active ||
+                    job.status == 'awaiting_confirmation' ||
+                    job.status == 'awaiting_segment')
                   TextButton(
                     onPressed: () =>
                         _perform(context, () => service.cancel(job.id)),

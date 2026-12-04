@@ -1,5 +1,7 @@
 import 'package:uuid/uuid.dart';
 
+import 'singing_request.dart';
+
 class SingingJob {
   const SingingJob({
     required this.id,
@@ -32,6 +34,10 @@ class SingingJob {
     this.provider = '',
     this.pageUrl = '',
     this.isPreview = false,
+    this.segmentMode = 'full',
+    this.segmentStartMs = 0,
+    this.segmentEndMs = 0,
+    this.pitchMode = 'original',
     this.durationMs = 0,
   });
 
@@ -56,7 +62,26 @@ class SingingJob {
       pageUrl;
   final bool aCappella, isPreview;
   final double progress;
-  final int createdAt, durationMs;
+  final int createdAt, durationMs, segmentStartMs, segmentEndMs;
+  final String segmentMode, pitchMode;
+  String get segmentLabel {
+    final times = segmentEndMs > segmentStartMs
+        ? '${formatSingingTime(segmentStartMs)}–${formatSingingTime(segmentEndMs)}'
+        : '';
+    if (isPreview && segmentMode == 'full') return '试听片段';
+    return switch (segmentMode) {
+      'chorus' => times.isEmpty ? '副歌' : '副歌 $times',
+      'custom' => '自选 $times',
+      _ => '整首',
+    };
+  }
+
+  String get pitchLabel => pitchMode == 'octave' ? '人声升八度' : '原调';
+  // A chorus request refers to the chorus as located by the renderer. Its
+  // actual bounds are saved after detection, while custom bounds are exact.
+  bool matchesSegment(String mode, int start, int end) =>
+      segmentMode == mode &&
+      (mode != 'custom' || segmentStartMs == start && segmentEndMs == end);
   String get displayTitle => sourceTitle.isEmpty ? title : sourceTitle;
   bool get active => status == 'running' || status == 'queued';
   bool get canRetry =>
@@ -91,8 +116,22 @@ class SingingJob {
           'failed',
           'interrupted',
           'awaiting_confirmation',
+          'awaiting_segment',
           'unavailable',
         }.contains(m['status'])) {
+      return null;
+    }
+    final segment = m['segmentMode'] ?? 'full',
+        pitch = m['pitchMode'] ?? 'original';
+    final start = m['segmentStartMs'] ?? 0, end = m['segmentEndMs'] ?? 0;
+    if (!const {'full', 'chorus', 'custom'}.contains(segment) ||
+        !const {'original', 'octave'}.contains(pitch) ||
+        start is! int ||
+        end is! int ||
+        start < 0 ||
+        end < 0 ||
+        (segment == 'full' && (start != 0 || end != 0)) ||
+        ((segment == 'custom' || end != 0 || start != 0) && end <= start)) {
       return null;
     }
     final done = m['status'] == 'completed';
@@ -129,6 +168,10 @@ class SingingJob {
       artist: m['artist'] as String? ?? '',
       provider: m['provider'] as String? ?? '',
       pageUrl: m['pageUrl'] as String? ?? '',
+      segmentMode: segment,
+      segmentStartMs: start,
+      segmentEndMs: end,
+      pitchMode: pitch,
       isPreview: m['isPreview'] == true,
       durationMs: m['durationMs'] as int? ?? 0,
       outputPath: done && songsPath.isNotEmpty
@@ -166,6 +209,10 @@ class SingingJob {
     'artist': artist,
     'provider': provider,
     'pageUrl': pageUrl,
+    'segmentMode': segmentMode,
+    'segmentStartMs': segmentStartMs,
+    'segmentEndMs': segmentEndMs,
+    'pitchMode': pitchMode,
     'isPreview': isPreview,
     'durationMs': durationMs,
   };
@@ -191,6 +238,10 @@ class SingingJob {
     String? artist,
     String? provider,
     String? pageUrl,
+    String? segmentMode,
+    int? segmentStartMs,
+    int? segmentEndMs,
+    String? pitchMode,
     bool? isPreview,
     int? durationMs,
   }) => SingingJob(
@@ -223,6 +274,10 @@ class SingingJob {
     artist: artist ?? this.artist,
     provider: provider ?? this.provider,
     pageUrl: pageUrl ?? this.pageUrl,
+    segmentMode: segmentMode ?? this.segmentMode,
+    segmentStartMs: segmentStartMs ?? this.segmentStartMs,
+    segmentEndMs: segmentEndMs ?? this.segmentEndMs,
+    pitchMode: pitchMode ?? this.pitchMode,
     isPreview: isPreview ?? this.isPreview,
     durationMs: durationMs ?? this.durationMs,
   );

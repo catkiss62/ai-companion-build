@@ -127,6 +127,12 @@ extension SingingConfirmation on SingingService {
         for (final song in jobs) {
           if (song.modelIdentity == _pack!.identity &&
               song.aCappella == pending.aCappella &&
+              song.pitchMode == pending.pitchMode &&
+              song.matchesSegment(
+                pending.segmentMode,
+                pending.segmentStartMs,
+                pending.segmentEndMs,
+              ) &&
               !song.isPreview &&
               [
                 song.pageUrl,
@@ -170,7 +176,11 @@ extension _SingingCatalog on SingingService {
   Future<bool> _validRecording(SingingJob job) async {
     if (!job.playable) return false;
     try {
-      return await SingingService.waveDuration(File(job.outputPath)) != null;
+      return await SingingService.recordingDuration(
+            File(job.outputPath),
+            job,
+          ) !=
+          null;
     } on FileSystemException {
       return false;
     }
@@ -181,8 +191,16 @@ extension _SingingCatalog on SingingService {
     SingingJob incoming,
   ) async {
     final exact = <SingingJob>[], near = <SingingJob>[];
+    final segmentRequested =
+        !request.replayOnly ||
+        request.segmentSpecified ||
+        request.segmentMode != 'full';
+    final pitchRequested =
+        !request.replayOnly ||
+        request.pitchSpecified ||
+        request.pitchMode != 'original';
     for (final song in jobs) {
-      if (!song.playable || song.isPreview && !request.replayOnly) continue;
+      if (!song.playable) continue;
       if (!request.replayOnly &&
           (_pack == null || song.modelIdentity != _pack!.identity)) {
         continue;
@@ -193,6 +211,16 @@ extension _SingingCatalog on SingingService {
           song.aCappella != request.aCappella) {
         continue;
       }
+      if (segmentRequested &&
+          (song.isPreview ||
+              !song.matchesSegment(
+                request.segmentMode,
+                request.segmentStartMs,
+                request.segmentEndMs,
+              ))) {
+        continue;
+      }
+      if (pitchRequested && song.pitchMode != request.pitchMode) continue;
       if (incoming.requestedArtist.isNotEmpty &&
           ![song.artist, song.requestedArtist].any(
             (a) =>
@@ -235,7 +263,11 @@ extension _SingingCatalog on SingingService {
                 other.pageUrl == song.pageUrl &&
                 other.modelIdentity == song.modelIdentity &&
                 other.aCappella == song.aCappella &&
-                other.isPreview == song.isPreview,
+                other.isPreview == song.isPreview &&
+                other.pitchMode == song.pitchMode &&
+                other.segmentMode == song.segmentMode &&
+                other.segmentStartMs == song.segmentStartMs &&
+                other.segmentEndMs == song.segmentEndMs,
           )) {
         continue;
       }
@@ -252,7 +284,8 @@ extension _SingingCatalog on SingingService {
           '《$title》',
           if (song.artist.isNotEmpty) song.artist,
           song.aCappella ? '清唱' : '带伴奏',
-          if (song.isPreview) '试听片段',
+          song.segmentLabel,
+          song.pitchLabel,
           if (song.modelName.isNotEmpty) song.modelName,
         ].join(' · ');
       }).toList();

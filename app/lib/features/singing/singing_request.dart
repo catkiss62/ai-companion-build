@@ -1,3 +1,12 @@
+int? parseSingingTime(String input) {
+  final match = RegExp(r'^(\d{1,4})[:：]([0-5]\d)$').firstMatch(input.trim());
+  if (match == null) return null;
+  return (int.parse(match[1]!) * 60 + int.parse(match[2]!)) * 1000;
+}
+
+String formatSingingTime(int ms) =>
+    '${ms ~/ 60000}:${(ms ~/ 1000 % 60).toString().padLeft(2, '0')}';
+
 /// A direct, named-song request from the ordinary App chat composer.
 class SingingRequest {
   const SingingRequest(
@@ -8,13 +17,66 @@ class SingingRequest {
     this.forceNew = false,
     this.replayOnly = false,
     this.styleSpecified = false,
+    this.segmentMode = 'full',
+    this.segmentStartMs = 0,
+    this.segmentEndMs = 0,
+    this.pitchMode = 'original',
+    this.segmentSpecified = false,
+    this.pitchSpecified = false,
   });
   final String title, artist, sourceLink;
   final bool aCappella, forceNew, replayOnly, styleSpecified;
 
+  final String segmentMode, pitchMode;
+  final int segmentStartMs, segmentEndMs;
+  final bool segmentSpecified, pitchSpecified;
+
+  static const _range =
+      r'(\d{1,4}[:：][0-5]\d)\s*(?:唱到|唱至|到|至|[-–—~～])\s*(\d{1,4}[:：][0-5]\d)';
+  static final _rangeReply = RegExp(
+    r'^(?:那就|请|改为|改成)?\s*(?:只唱|选|唱)?\s*(?:从)?\s*' +
+        _range +
+        r'(?:这[一段]*|就好|就行)?[吧。！!]?$',
+  );
+  static final _fullReply = RegExp(
+    r'^(?:(?:那就|还是|就|请|直接|继续|改为|改成|改|唱)\s*)*(?:整首(?:歌|唱)?|全曲|完整(?:版|曲目))(?:吧|好了|就好|就行)?[。！!]?$',
+  );
+  static ({bool fullSong, int startMs, int endMs})? parseSegmentReply(
+    String raw,
+  ) {
+    final text = raw.trim();
+    if (_fullReply.hasMatch(text)) {
+      return (fullSong: true, startMs: 0, endMs: 0);
+    }
+    final match = _rangeReply.firstMatch(text);
+    if (match == null) return null;
+    final start = parseSingingTime(match[1]!)!,
+        end = parseSingingTime(match[2]!)!;
+    return end > start ? (fullSong: false, startMs: start, endMs: end) : null;
+  }
+
+  // Options must be outside the quoted title. For bare titles require a
+  // separator or an explicit modifier such as “的副歌”.
+  static const _optionStart = r'(?:[，,、；;\s]+|(?<=[》」”])|(?=的副歌))';
+  static final _segmentSuffix = RegExp(
+    _optionStart +
+        r'(?:的|只唱|只要|唱|只听|要)?\s*(副歌(?:部分|段落|段|版)?|整首(?:歌)?|全曲)(?:就好|就行|即可)?[吧哦呀啦]?$',
+  );
+  static final _timeSuffix = RegExp(
+    _optionStart +
+        r'(?:只唱|唱|选)?\s*(?:从)?\s*' +
+        _range +
+        r'(?:这[一段]*|就好|就行)?[吧哦呀啦]?$',
+  );
+  static final _pitchSuffix = RegExp(
+    _optionStart +
+        r'(?:用|以)?\s*(?:人声)?\s*(升高?(?:[一1]个?)?八度|高八度|原调)(?:就好|就行|即可)?[吧哦呀啦]?$',
+  );
+  static final _prefixChorus = RegExp(r'^副歌(?:部分|段)?[：:\s]*(?=[《「“])');
+
   static final _command = RegExp(
     r'^(?:(?:小鲸鱼|小豆丁|大肥鱼)[，,：:\s]*)?'
-    r'(?:(?:拜托|麻烦|请|可以|能不能|能否|可不可以|想请|我想请|能|那就|那|要不|帮忙|帮我|给我|替我|你来|你|让我听你|我想听你|想听你|我想听你来|给我来)[，,\s]*)*'
+    r'(?:(?:拜托|麻烦|请|可以|能不能|能否|可不可以|想请|我想请|能|那就|那|要不|帮忙|帮我|给我|替我|只|你来|你|让我听你|我想听你|想听你|我想听你来|给我来)[，,\s]*)*'
     r'(重新清唱|重新翻唱|重新唱|重唱|清唱|翻唱|唱|点歌|来一首)\s*'
     r'(?:(一首|一曲|一段|一版|首|一遍|一下|个|下)\s*)?[：:\s]*',
   );
@@ -42,9 +104,10 @@ class SingingRequest {
       r'(?:你)?(?:(?:刚才|之前|上次|以前|刚刚)?(?:唱过|唱好|唱|录好|录过)的)?'
       r'(?:那首|一首)?(?:([^《「“，,。！？]{1,32})的)?[《「“]([^》」”]{1,72})[》」”]'
       r'(?:的?(清唱|伴奏)版)?';
-  static final _replay = RegExp(
-    '^(?:请)?(?:把|将)?$_recordedTitle'
-    r'(?:再|重新)?(?:发给我|发我|放给我|播给我|放一下|播一下)(?:听听|听|一遍|一次|一下)?[吧呗。！!？?]*$',
+  // Normalize “把《红豆》的副歌再发我” to the leading-verb form before
+  // interpreting trailing options, keeping the quoted title intact.
+  static final _quotedReplayTail = RegExp(
+    r'^(?:请)?(?:把|将)?(.+?[》」”].*?)(?:再|重新)?(?:发给我|发我|放给我|播给我|放一下|播一下)(?:听听|听|一遍|一次|一下)?[吧呗。！!？?]*$',
   );
   static final _replayLeadingVerb = RegExp(
     r'^(?:请|给我|帮我)?(?:再)?(?:播放|重播|再放|发一下|发给我|发我)(?:一下|一遍)?' +
@@ -61,23 +124,75 @@ class SingingRequest {
   );
 
   static SingingRequest? parse(String raw) {
-    final text = raw.trim();
+    var text = raw.trim();
     if (text.isEmpty || text.length > 160 || text.contains('\n')) return null;
-    final replay =
-        _replay.firstMatch(text) ?? _replayLeadingVerb.firstMatch(text);
+    text = text.replaceFirst(RegExp(r'[。！!？?～~]+$'), '').trim();
+    final trailingReplay = _quotedReplayTail.firstMatch(text);
+    if (trailingReplay != null) text = '播放${trailingReplay[1]}';
+    var mode = 'full', pitch = 'original', startMs = 0, endMs = 0;
+    bool? style;
+    var hasSegment = false, hasPitch = false;
+    // Consume independent trailing options in either order; an option inside
+    // a quoted title ends in its closing quote and therefore cannot match.
+    while (true) {
+      final segment = _segmentSuffix.firstMatch(text);
+      final time = _timeSuffix.firstMatch(text);
+      final key = _pitchSuffix.firstMatch(text);
+      final dry = _styleSuffix.firstMatch(text);
+      final match = segment ?? time ?? key ?? dry;
+      if (match == null) break;
+      if (segment != null || time != null) {
+        if (hasSegment) return null;
+        hasSegment = true;
+        if (segment != null) {
+          mode = segment[1]!.startsWith('副歌') ? 'chorus' : 'full';
+        } else {
+          mode = 'custom';
+          startMs = parseSingingTime(time![1]!)!;
+          endMs = parseSingingTime(time[2]!)!;
+          if (endMs <= startMs) return null;
+        }
+      } else if (key != null) {
+        if (hasPitch) return null;
+        hasPitch = true;
+        pitch = key[1] == '原调' ? 'original' : 'octave';
+      } else {
+        if (style != null) return null;
+        style = !{'带伴奏', '带伴奏版', '加伴奏'}.contains(dry![1]);
+      }
+      text = text.substring(0, match.start).trim();
+    }
+    final replay = _replayLeadingVerb.firstMatch(text);
     if (replay != null) {
-      final style = replay.group(3);
+      final replayStyle = replay.group(3);
       return SingingRequest(
         replay.group(2)!.trim(),
-        aCappella: style == '清唱',
+        aCappella: style ?? replayStyle == '清唱',
         artist: replay.group(1)?.trim() ?? '',
         replayOnly: true,
-        styleSpecified: style != null,
+        styleSpecified: style != null || replayStyle != null,
+        segmentMode: mode,
+        segmentStartMs: startMs,
+        segmentEndMs: endMs,
+        pitchMode: pitch,
+        segmentSpecified: hasSegment,
+        pitchSpecified: hasPitch,
       );
     }
     final plainReplay = _unquotedReplay.firstMatch(text)?.group(1)?.trim();
     if (plainReplay != null && plainReplay.isNotEmpty) {
-      return SingingRequest(plainReplay, aCappella: false, replayOnly: true);
+      return SingingRequest(
+        plainReplay,
+        aCappella: style ?? false,
+        replayOnly: true,
+        styleSpecified: style != null,
+        segmentMode: mode,
+        segmentStartMs: startMs,
+        segmentEndMs: endMs,
+        pitchMode: pitch,
+        segmentSpecified: hasSegment,
+        pitchSpecified: hasPitch,
+      );
     }
     final command = _command.firstMatch(text);
     if (command == null) return null;
@@ -88,12 +203,13 @@ class SingingRequest {
             _singingTopic.hasMatch(title)) {
       return null;
     }
-    var aCappella = command.group(1)!.endsWith('清唱');
-    title = title.replaceFirst(RegExp(r'[。！!？?～~]+$'), '').trim();
-    final style = _styleSuffix.firstMatch(title);
-    if (style != null) {
-      aCappella = !{'带伴奏', '带伴奏版', '加伴奏'}.contains(style.group(1));
-      title = title.substring(0, style.start).trim();
+    final aCappella = style ?? command.group(1)!.endsWith('清唱');
+    final prefix = _prefixChorus.firstMatch(title);
+    if (prefix != null) {
+      if (hasSegment) return null;
+      mode = 'chorus';
+      hasSegment = true;
+      title = title.substring(prefix.end);
     }
     final artist = RegExp(
       r'^([^《「“，,。！!？?]{1,32})的(?=[《「“])',
@@ -112,7 +228,9 @@ class SingingRequest {
       title = title.substring(1, end).trim();
     } else {
       title = title.replaceFirst(_tail, '').trim();
-      if (_unquotedQuestion.hasMatch(title) ||
+      if (const {'副歌', '整首', '全曲'}.contains(title) ||
+          RegExp(r'\d[:：]\d').hasMatch(title) ||
+          _unquotedQuestion.hasMatch(title) ||
           RegExp(r'[，,。？！!?；;《》]').hasMatch(title)) {
         return null;
       }
@@ -139,6 +257,12 @@ class SingingRequest {
       title,
       aCappella: aCappella,
       artist: artist?.group(1)?.trim() ?? '',
+      segmentMode: mode,
+      segmentStartMs: startMs,
+      segmentEndMs: endMs,
+      pitchMode: pitch,
+      segmentSpecified: hasSegment,
+      pitchSpecified: hasPitch,
       forceNew: command.group(1)!.startsWith('重'),
       styleSpecified: style != null || command.group(1)!.endsWith('清唱'),
     );

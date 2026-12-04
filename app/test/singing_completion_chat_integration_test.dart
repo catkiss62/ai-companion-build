@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/features/chat/chat_controller.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_request.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_service.dart';
@@ -31,7 +32,7 @@ void main() {
   sqfliteFfiInit();
 
   test(
-    'ordinary feedback reads the finished recording after the earlier acknowledgement',
+    'ordinary chat resolves segment replies on their original job and reads the real finished recording',
     () async {
       final dir = await Directory.systemTemp.createTemp('singing-chat-test-');
       databaseFactory = databaseFactoryFfi;
@@ -65,7 +66,12 @@ void main() {
           final delta = jsonEncode({
             'choices': [
               {
-                'delta': {'content': '「好呀。」'},
+                'delta': {
+                  'content':
+                      facts.any((fact) => fact.contains('awaiting_segment'))
+                      ? '「想唱哪一段？告诉我起止时间，也可以选整首。」'
+                      : '「好呀。」',
+                },
                 'finish_reason': 'stop',
               },
             ],
@@ -96,6 +102,32 @@ void main() {
       }
 
       try {
+        // Restore a paused job before the singleton starts, as on an App restart.
+        // No model pack is installed, so this test can verify the choice without
+        // making a live music request or invoking the Android renderer.
+        final original = ChatMessage(
+          id: 'segment-original',
+          role: 'user',
+          content: '只唱《晴窗》的副歌',
+          createdAt: DateTime.now().subtract(const Duration(minutes: 1)),
+        );
+        final pending = SingingJob(
+          id: SingingJob.idForRequest(original.id),
+          requestId: original.id,
+          attempt: '00000000-0000-0000-0000-000000000001',
+          scope: '',
+          title: '晴窗',
+          createdAt: original.createdAt.millisecondsSinceEpoch,
+          aCappella: false,
+          status: 'awaiting_segment',
+          segmentMode: 'chorus',
+          pitchMode: 'octave',
+        );
+        await db.insertMessage(original);
+        await db.setSetting(
+          'singing_record_v1:${pending.id}',
+          jsonEncode(pending.toMap()),
+        );
         await service.initialize();
         await db.setSettingsAtomically({
           for (final key in [
@@ -109,10 +141,29 @@ void main() {
           ])
             key: '0',
         });
+        await send('《晴窗》的副歌唱好了吗？', 'ask-segment');
+        expect(facts.any((s) => s.contains('awaiting_segment')), isTrue);
+        await send('可以', 'unsure-segment');
+        expect(service.byId(pending.id)?.attempt, pending.attempt);
+        expect(service.forRequest('unsure-segment'), isNull);
+        expect(facts.any((s) => s.contains('awaiting_segment')), isTrue);
+        await send('0:45 到 1:10', 'choose-segment');
+        final chosen = service.forRequest('choose-segment')!;
+        expect(chosen.id, pending.id);
+        expect(chosen.segmentMode, 'custom');
+        expect(chosen.segmentStartMs, 45000);
+        expect(chosen.segmentEndMs, 70000);
+        expect(chosen.pitchMode, 'octave');
+        expect(chosen.attempt, isNot(pending.attempt));
+        expect(
+          facts.any((s) => s.contains('晴窗') && s.contains('[45000,70000]')),
+          isTrue,
+        );
+
         await send('唱一首《晨雾》', 'request');
         // Model submission is independent of the worker. Publish the final WAV
         // and row between two normal chat turns, as the native worker can do.
-        final song = service.jobs.single;
+        final song = service.forRequest('request')!;
         final file = File(
           '${dir.path}/singing/songs/${song.id}.${song.attempt}.wav',
         );

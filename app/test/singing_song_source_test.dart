@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ai_companion_localfirst/features/singing/song_source.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -183,9 +184,120 @@ void main() {
       clientFactory: () => client,
     ).download(title: song, directory: work, isCancelled: () => false);
     expect(result.provider, 'Internet Archive');
-    expect(result.pageUrl, 'https://archive.org/details/set');
+    expect(
+      result.pageUrl,
+      'https://archive.org/download/set/recording.mp3#sha256=${sha256.convert(sample)}',
+    );
     expect(visited, contains('/C400abc.m4a'));
     expect(await File('${work.path}/song-source.part').exists(), isFalse);
+  });
+
+  test('档案缓存丢失只重取最初的文件，内容被替换、限制公开或移除时不换歌', () async {
+    const name = '2025/02 作品.mp3';
+    final locator = Uri(
+      scheme: 'https',
+      host: 'archive.org',
+      pathSegments: ['download', 'collection', ...name.split('/')],
+      fragment: 'sha256=${sha256.convert(sample)}',
+    );
+    final paths = <String>[];
+    var restricted = false, changed = false, missing = false;
+    final source = SongSource(
+      clientFactory: () => MockClient((r) async {
+        expect(r.url.host, 'archive.org');
+        paths.add(r.url.path);
+        if (r.url.path == '/metadata/collection') {
+          return json({
+            'metadata': {'identifier': 'collection', 'mediatype': 'audio'},
+            'files': [
+              {'name': '同名.mp3', 'title': '歌名', 'size': sample.length},
+              if (!missing)
+                {
+                  'name': name,
+                  'title': '歌名',
+                  'size': sample.length,
+                  'private': restricted,
+                },
+            ],
+          });
+        }
+        expect(r.url.pathSegments, [
+          'download',
+          'collection',
+          '2025',
+          '02 作品.mp3',
+        ]);
+        expect(r.url.hasFragment, isFalse);
+        final bytes = List<int>.of(sample);
+        if (changed) bytes[bytes.length - 1] ^= 1;
+        return http.Response.bytes(bytes, 200);
+      }),
+    );
+    Future<SongRecording> resume() => source.downloadSelection(
+      title: '歌名',
+      sourceLink: locator.toString(),
+      directory: work,
+      isCancelled: () => false,
+    );
+    expect((await resume()).pageUrl, locator.toString());
+    expect(paths.length, 2);
+    changed = true;
+    await expectLater(
+      resume(),
+      throwsA(
+        isA<SongSourceException>().having(
+          (e) => e.message,
+          '文件变动',
+          contains('内容已更换'),
+        ),
+      ),
+    );
+    changed = false;
+    expect(await File('${work.path}/song-source.part').exists(), isFalse);
+    for (var n = 0; n < 2; n++) {
+      paths.clear();
+      restricted = n == 0;
+      missing = n == 1;
+      await expectLater(
+        resume(),
+        throwsA(
+          isA<SongSourceException>().having(
+            (e) => e.message,
+            '明确选歌',
+            contains('重新点歌'),
+          ),
+        ),
+      );
+      expect(paths, ['/metadata/collection']);
+    }
+  });
+
+  test('旧档案合集及没有有效指纹的直链需重新点歌，不自动搜索同名歌曲', () async {
+    final source = SongSource(
+      clientFactory: () => MockClient((r) async => fail('不应联网 ${r.url}')),
+    );
+    for (final link in [
+      'https://archive.org/details/collection',
+      'https://archive.org/download/collection/file.mp3',
+      'https://archive.org/download/collection/file.mp3#sha256=123',
+    ]) {
+      expect(() => SongSource.normalizeShare(link), throwsFormatException);
+      await expectLater(
+        source.downloadSelection(
+          title: '歌名',
+          sourceLink: link,
+          directory: work,
+          isCancelled: () => false,
+        ),
+        throwsA(
+          isA<SongSourceException>().having(
+            (e) => e.message,
+            '无法确定原录音',
+            contains('重新点歌'),
+          ),
+        ),
+      );
+    }
   });
 
   test('B站数据缺少主 CDN 时按该录音的备用音轨重试，文件名不参与解码判断', () async {
@@ -498,6 +610,7 @@ void main() {
               {
                 'name': '指定的歌',
                 'id': 37,
+                'duration': 176543,
                 'artists': [
                   {'name': '歌手'},
                 ],
@@ -545,6 +658,7 @@ void main() {
     final result = await run();
     expect(result.artist, '歌手');
     expect(result.pageUrl, 'https://music.163.com/song?id=37');
+    expect(result.durationMs, 176543);
     expect(downloads, ['/selected.mp3']);
   });
 

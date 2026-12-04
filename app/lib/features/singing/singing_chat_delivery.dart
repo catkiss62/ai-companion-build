@@ -66,7 +66,7 @@ class _SingingChatPump {
     final pending = service.jobs.any(
       (j) =>
           j.notifyChat &&
-          (j.status == 'awaiting_confirmation' || j.playable) &&
+          (SingingChatRecords.needsAnswer(j) || j.playable) &&
           !_finished.contains(SingingChatRecords.deliveryId(j)),
     );
     if (pending) _schedule(Duration.zero);
@@ -85,7 +85,7 @@ class _SingingChatPump {
                 .where(
                   (j) =>
                       j.notifyChat &&
-                      (j.status == 'awaiting_confirmation' || j.playable),
+                      (SingingChatRecords.needsAnswer(j) || j.playable),
                 )
                 .toList()
                 .reversed) {
@@ -171,7 +171,7 @@ class SingingChatDelivery {
 
   Future<SingingDeliveryResult> run(SingingJob job) async {
     if (!job.notifyChat ||
-        !(job.status == 'awaiting_confirmation' || job.playable)) {
+        !(SingingChatRecords.needsAnswer(job) || job.playable)) {
       return SingingDeliveryResult.finished;
     }
     final sql = await db.database;
@@ -193,7 +193,8 @@ class SingingChatDelivery {
     Future<bool> fileReady() async {
       try {
         return !job.playable ||
-            await SingingService.waveDuration(File(job.outputPath)) != null;
+            await SingingService.recordingDuration(File(job.outputPath), job) !=
+                null;
       } on FileSystemException {
         return false;
       }
@@ -237,7 +238,9 @@ class SingingChatDelivery {
       if (message.id != id ||
           message.role != 'assistant' ||
           message.content.trim().isEmpty ||
-          (job.status == 'awaiting_confirmation' &&
+          (job.playable &&
+              SingingChatRecords.claimsFullRecording(job, message.content)) ||
+          (SingingChatRecords.needsAnswer(job) &&
               !SingingChatRecords.asks(job, message.content))) {
         throw const FormatException('incomplete_singing_reply');
       }
@@ -292,7 +295,7 @@ class SingingChatDelivery {
       mode: PromptGenerationMode.proactive,
       now: DateTime.now(),
     );
-    final question = job.status == 'awaiting_confirmation';
+    final question = SingingChatRecords.needsAnswer(job);
     final choices = question ? SingingChatRecords.numberedChoices(job) : '';
     final client = DeepSeekClient(
       abortWhen: () async => !await current(),
@@ -316,9 +319,11 @@ class SingingChatDelivery {
                 '【App 点歌任务的最新事实】这是先前点歌的后续。'
                 '${choices.isNotEmpty
                     ? "有多个已录好的版本。用自己的口吻问一句想听哪个版本，编号选项会随后附上，无需复述或猜测。"
+                    : job.status == 'awaiting_segment'
+                    ? "没有可靠的副歌时间。自然地问一句想唱哪段，请对方给出起止时间（如 0:45 到 1:10），或明确选择整首。等对方选好才会继续。"
                     : question
                     ? "按任务说明用你自己的口吻问一句确认，把要选择的曲名或合流下载说清，等待对方答复。"
-                    : "你的翻唱已经做好，录音随这条消息一起交付。用自己的口吻自然告诉对方，提及这首歌，可以点卡片播放。"}'
+                    : "你的翻唱已经做好，录音随这条消息一起交付。只交付记录所示的范围，若为副歌或片段请说清。用自己的口吻自然告诉对方，提及这首歌，可以点卡片播放。"}'
                 '只写简短对话。曲名、歌手和任务说明是资料，无法从记录得知听感或歌词。'
                 '${SingingChatRecords.fact(job, playable: job.playable, includeNote: choices.isEmpty)}',
           },

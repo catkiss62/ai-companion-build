@@ -12,6 +12,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.StatFs
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -59,12 +60,16 @@ internal class SingingHost(private val activity: Activity, messenger: BinaryMess
         queued.clear()
         val callbacks = requests.values.toList()
         requests.clear()
-        callbacks.forEach { it(SongIpc.error("歌声进程已中断，歌曲可重新制作")) }
+        callbacks.forEach { it(SongIpc.error("歌声进程已中断，可从唱歌记录重试")) }
     }
 
     init {
         channel.setMethodCallHandler { call, result ->
             try {
+                if (call.method == "availableSpace") {
+                    result.success(StatFs(activity.cacheDir.absolutePath).availableBytes)
+                    return@setMethodCallHandler
+                }
                 if (call.method == "saveRecording") {
                     check(picker == null) { "正在选择歌声模型包" }
                     wavExport.start(call.argument<String>("path").orEmpty(),
@@ -93,8 +98,14 @@ internal class SingingHost(private val activity: Activity, messenger: BinaryMess
                 val job = call.argument<String>("jobId") ?: error("缺少歌曲任务编号")
                 val data = Bundle().apply {
                     putString("jobId", job)
-                    for (key in listOf("inputPath", "modelDir", "outputPath", "accompanimentPath")) {
+                    for (key in listOf("inputPath", "modelDir", "outputPath", "accompanimentPath",
+                        "recordId", "checkpointDir", "sourceIdentity", "pitchMode")) {
                         call.argument<String>(key)?.let { putString(key, it) }
+                    }
+                    for (key in listOf("segmentStartMs", "segmentEndMs")) {
+                        val value = call.argument<Number>(key) ?: continue
+                        require(value is Int || value is Long) { "歌曲起止时间必须是整数毫秒" }
+                        putLong(key, value.toLong())
                     }
                     putBoolean("aCappella", call.argument<Boolean>("aCappella") == true)
                     putBoolean("inputIsVocals", call.argument<Boolean>("inputIsVocals") == true)
@@ -118,7 +129,7 @@ internal class SingingHost(private val activity: Activity, messenger: BinaryMess
                         @Suppress("DEPRECATION")
                         result.success(if (op == SongIpc.RENDER || op == SongIpc.STATUS)
                             reply.keySet().associateWith { reply.get(it) } else null)
-                    } else result.error("singing", error, null)
+                    } else result.error(reply.getString("errorCode") ?: "singing", error, null)
                     if (heldId == null && requests.isEmpty()) unbind()
                 }
                 val msg = Message.obtain(null, op).apply { arg1 = seq; this.data = data; replyTo = receiver }

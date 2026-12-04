@@ -108,7 +108,7 @@ class AgentSelfReader {
   // Historical validator token: v0.42.6+250
   // Historical validator token: buildLabel = 'v0.42.13+257'
   // Historical validator token: v0.42.291+535
-  static const buildLabel = 'v0.42.303+547';
+  static const buildLabel = 'v0.42.304+548';
 
   static const systemFacts = <AgentSystemFact>[
     AgentSystemFact(
@@ -148,7 +148,7 @@ class AgentSelfReader {
       id: 'singing',
       title: '点歌与翻唱',
       status: 'implemented_bounded',
-      detail: '普通聊天可按歌名和歌手点歌，也可从加号里的「工具 → 唱歌」指定网易云或 B 站音源。导入本地歌声模型后可生成带伴奏或清唱的录音。唱歌记录可回听、保存 WAV 和重发本机成品，也可明确要求重唱。以本轮实际唱歌回执判断进度、是否完成和交付。现阶段仅 App 普通聊天可点歌。',
+      detail: '普通聊天可按歌名和歌手点歌，也可从加号里的「工具 → 唱歌」指定网易云或 B 站音源。可点整首、副歌或自选时间片段，默认原调带伴奏；可选清唱或仅人声升八度。缺少副歌时间时可在原卡选段。意外中断可从仍有效的本机缓存继续。唱歌记录可回听、保存 WAV 和重发本机成品，也可明确要求重唱。以本轮实际唱歌回执判断进度、是否完成和交付。现阶段仅 App 普通聊天可点歌。',
     ),
     AgentSystemFact(
       id: 'proactive_web',

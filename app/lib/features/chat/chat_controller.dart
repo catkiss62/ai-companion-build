@@ -1510,7 +1510,8 @@ class ChatController extends ChangeNotifier {
       _safeNotify();
 
       final linkedReplay = !hasSticker && workContext == null && SingingChatRecords.asksForLinkedRecording(text);
-      if (singingRequest != null && !linkedReplay) {
+      final segmentReply = !hasSticker && workContext == null && SingingRequest.parseSegmentReply(text) != null;
+      if (singingRequest != null && !linkedReplay && !segmentReply) {
         // Persist one song receipt per accepted user turn. Rendering continues
         // in its own worker and never holds the chat generation lease.
         try {
@@ -1524,6 +1525,9 @@ class ChatController extends ChangeNotifier {
           final previous = await SingingChatRecords.previousTurn(await db.database, user.id);
           if (previous != null && linkedReplay) {
             await SingingService.instance.replayRecording(previous.jobId, requestId: user.id);
+          } else if (previous != null && previous.status == 'awaiting_segment' && segmentReply) {
+            await SingingService.instance.respondToSegment(text, requestId: user.id,
+                jobId: previous.jobId, questionMessageId: previous.messageId);
           } else if (previous != null && previous.status == 'awaiting_confirmation') {
             await SingingService.instance.respondToConfirmation(text, requestId: user.id,
                 jobId: previous.jobId, questionMessageId: previous.messageId);

@@ -1,8 +1,12 @@
+import 'dart:io';
+
 import 'package:ai_companion_localfirst/features/singing/singing_records_page.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_service.dart';
 import 'package:ai_companion_localfirst/features/video/shared_video_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/singing_wave.dart';
 
 const job = SingingJob(
   id: 'song',
@@ -19,6 +23,17 @@ const job = SingingJob(
 
 class _Songs extends SingingService {
   SingingJob? row;
+  ({String id, int startMs, int endMs, bool fullSong})? selection;
+  @override
+  Future<void> chooseSegment(
+    String id, {
+    int startMs = 0,
+    int endMs = 0,
+    bool fullSong = false,
+  }) async {
+    selection = (id: id, startMs: startMs, endMs: endMs, fullSong: fullSong);
+  }
+
   @override
   bool get hasModel => true;
   @override
@@ -109,6 +124,81 @@ void main() {
     songs.update(null);
     await tester.pump();
     expect(find.text('播放'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    songs.dispose();
+  });
+
+  testWidgets('点击旧卡也会拦住时长错误的区间成品', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('singing-play-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/sample.wav')
+      ..writeAsBytesSync(testSingingWave());
+    final songs = _Songs()
+      ..update(
+        job.update(
+          status: 'completed',
+          segmentMode: 'custom',
+          segmentStartMs: 40000,
+          segmentEndMs: 70000,
+          outputPath: file.path,
+        ),
+      );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingingChatCard(service: songs, messageId: 'original'),
+        ),
+      ),
+    );
+    await tester.runAsync(() => tester.tap(find.text('播放')));
+    final notice = find.textContaining('时长与所选片段不符');
+    for (var i = 0; i < 100 && notice.evaluate().isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump();
+    }
+    expect(notice, findsOneWidget);
+    expect(find.text('下载'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    songs.dispose();
+  });
+
+  testWidgets('待选副歌由原卡选择区间或明确改整首', (tester) async {
+    final songs = _Songs()
+      ..update(job.update(status: 'awaiting_segment', segmentMode: 'chorus'));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingingChatCard(service: songs, messageId: 'original'),
+        ),
+      ),
+    );
+    expect(find.text('取消'), findsOneWidget);
+    await tester.tap(find.text('填写起止时间'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('继续演唱'));
+    await tester.pumpAndSettle();
+    expect(songs.selection, isNull);
+    await tester.enterText(
+      find.widgetWithText(TextFormField, '开始（分:秒）'),
+      '0:40',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, '结束（分:秒）'),
+      '1:10',
+    );
+    await tester.tap(find.text('继续演唱'));
+    await tester.pumpAndSettle();
+    expect(songs.selection, (
+      id: 'song',
+      startMs: 40000,
+      endMs: 70000,
+      fullSong: false,
+    ));
+    await tester.tap(find.text('改唱整首'));
+    await tester.pump();
+    expect(songs.selection, (id: 'song', startMs: 0, endMs: 0, fullSong: true));
     await tester.pumpWidget(const SizedBox.shrink());
     songs.dispose();
   });

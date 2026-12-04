@@ -8,11 +8,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
-import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor, DatabaseException;
 
 import '../../core/database/app_database.dart';
 import '../../core/database/brain_work_fence.dart';
 import 'singing_model_store.dart';
+import 'singing_checkpoint_store.dart';
+import 'song_chorus.dart';
 import 'singing_request.dart';
 import 'singing_chat_delivery.dart';
 import 'singing_chat_records.dart';
@@ -30,10 +32,12 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     Future<Directory> Function()? supportDirectory,
     Future<Directory> Function()? cacheDirectory,
     SongSource? source,
+    SongChorusSource? chorus,
   }) : _db = database ?? AppDatabase.instance,
        _support = supportDirectory ?? getApplicationSupportDirectory,
        _temp = cacheDirectory ?? getTemporaryDirectory,
-       _source = source ?? SongSource();
+       _source = source ?? SongSource(),
+       _chorus = chorus ?? SongChorusSource();
 
   static final instance = SingingService();
   static const _channel = MethodChannel('com.aicompanion.localfirst/singing');
@@ -44,6 +48,9 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   final AppDatabase _db;
   final Future<Directory> Function() _support, _temp;
   final SongSource _source;
+  final SongChorusSource _chorus;
+  late SingingCheckpointStore _checkpoints;
+  Timer? _expireCache;
   final _jobs = <String, SingingJob>{};
   final _links = <String, String>{};
   late Directory _songs, _cache;
@@ -144,9 +151,11 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     final root = (await _support()).path;
     _models = SingingModelStore(Directory('$root/singing/models'));
     _songs = await Directory('$root/singing/songs').create(recursive: true);
-    _cache = await Directory(
-      '${(await _temp()).path}/singing',
-    ).create(recursive: true);
+    final temp = await _temp();
+    _cache = await Directory('${temp.path}/singing').create(recursive: true);
+    _checkpoints = SingingCheckpointStore(
+      Directory('${temp.path}/singing-resume'),
+    );
     _workerMarker = File('$root/singing/native-attempt');
     _pack = await _models.recover();
     // A fresh restore scope is committed by restoreBackup in the same SQLite
@@ -277,12 +286,16 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         if (job.status == 'running' &&
             job.scope == scope &&
             _canRecoverOutput(job, fence)) {
-          duration = await waveDuration(out);
+          duration = await recordingDuration(out, job);
           if (duration == null) {
             // Android publishes a closed complete mix to this exact attempt
             // by rename. Flutter may die before it moves it to its final name.
             final part = _partial(job);
-            duration = await waveDuration(part);
+            // An octave render must acknowledge its applied pitch before Flutter
+            // publishes the final path. An orphan native .part has no such receipt.
+            if (job.pitchMode != 'octave') {
+              duration = await recordingDuration(part, job);
+            }
             if (epoch != _epoch || _closed) return;
             if (duration != null) await part.rename(out.path);
           }
@@ -303,10 +316,14 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
             error: '上次生成中断，可以在这张卡片上重试。',
           );
         }
-      } else if (job.status == 'awaiting_confirmation' && job.scope != scope) {
+      } else if ({
+            'awaiting_confirmation',
+            'awaiting_segment',
+          }.contains(job.status) &&
+          job.scope != scope) {
         job = job.update(status: 'cancelled', stage: '原存档中的确认已结束', error: '');
       } else if (job.playable &&
-          await waveDuration(File(job.outputPath)) == null) {
+          await recordingDuration(File(job.outputPath), job) == null) {
         job = job.update(
           status: 'failed',
           stage: '音频不在本机',
@@ -337,7 +354,68 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       if (epoch != _epoch || _closed) return;
       if (entry is Directory) await _discard(entry);
     }
+    if (epoch == _epoch && !_closed) await _cleanCheckpoints();
     if (epoch == _epoch && !_closed) notifyListeners();
+  }
+
+  Future<void> _cleanCheckpoints({bool protectRunning = false}) async {
+    try {
+      await _sweepCache(protectRunning: protectRunning);
+    } on FileSystemException {
+      // Android may remove cache entries between stat and list.
+    } on DatabaseException {
+      // A failed maintenance pass must never strand the running-job slot.
+    }
+  }
+
+  Future<void> _sweepCache({required bool protectRunning}) async {
+    _expireCache?.cancel();
+    if (_closed || !await _checkpoints.root.exists()) return;
+    // A timed-out 'end' keeps this marker. Android may still hold an input or
+    // a stage open; idle maintenance must wait until recovery drains it.
+    if (!protectRunning && await _workerMarker.exists()) return;
+    final fence = await _captureOwner();
+    final live = <String>{};
+    String? active;
+    for (final job in _jobs.values) {
+      final key = SingingCheckpointStore.key(job);
+      if (protectRunning && _running == job.attempt) active = key;
+      if (job.scope == _scope &&
+          _pack != null &&
+          job.modelIdentity == _pack!.identity &&
+          _canRecoverOutput(job, fence) &&
+          (job.active ||
+              job.status == 'failed' ||
+              job.status == 'interrupted' ||
+              job.status == 'awaiting_segment')) {
+        live.add(key);
+      }
+    }
+    int? free;
+    try {
+      final space = await _channel.invokeMethod<Object?>('availableSpace');
+      if (space is int && space >= 0) free = space;
+    } on PlatformException {
+      // Reconciliation also works with just the application cache-size budget.
+    } on MissingPluginException {
+      // Older hosts do not report free space.
+    }
+    final next = await _checkpoints.sweep(
+      live,
+      active: active,
+      availableBytes: free,
+    );
+    if (next != null && !_closed) {
+      _expireCache = Timer(
+        next <= Duration.zero ? const Duration(seconds: 1) : next,
+        () {
+          // A native worker can still hold files while it finishes/cancels.
+          if (!_closed && _running == null) {
+            unawaited(_serial(_cleanCheckpoints));
+          }
+        },
+      );
+    }
   }
 
   Future<bool> _save(
@@ -383,6 +461,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     await initialize();
     await _serial(() async {
       if (busy || _modelBusy) throw StateError('请等当前任务结束后再管理模型');
+      await _drainWorker();
       _modelBusy = true;
       notifyListeners();
     });
@@ -403,6 +482,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         await _discard(zip);
       }
     } finally {
+      await _serial(_cleanCheckpoints);
       _modelBusy = false;
       notifyListeners();
       _kick();
@@ -419,6 +499,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       _pack = await _models.describe();
       rethrow;
     } finally {
+      await _serial(_cleanCheckpoints);
       _modelBusy = false;
       notifyListeners();
     }
@@ -442,6 +523,14 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         ? ''
         : SongSource.normalizeShare(request.sourceLink);
     final title = request.title.trim();
+    if (!const {'full', 'chorus', 'custom'}.contains(request.segmentMode) ||
+        !const {'original', 'octave'}.contains(request.pitchMode) ||
+        (request.segmentMode == 'custom'
+            ? request.segmentStartMs < 0 ||
+                  request.segmentEndMs <= request.segmentStartMs
+            : request.segmentStartMs != 0 || request.segmentEndMs != 0)) {
+      throw const FormatException('演唱范围或音高设置无效。');
+    }
     if ((title.isEmpty && link.isEmpty) ||
         title.length > 200 ||
         request.artist.length > 120 ||
@@ -459,6 +548,10 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         requestId: requestId,
         title: title.isEmpty ? '分享的歌曲' : title,
         aCappella: request.aCappella,
+        segmentMode: request.segmentMode,
+        segmentStartMs: request.segmentStartMs,
+        segmentEndMs: request.segmentEndMs,
+        pitchMode: request.pitchMode,
         requestedArtist: request.artist.trim(),
         sourceLink: link,
         notifyChat: true,
@@ -527,6 +620,13 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     await _serial(() async {
       final job = byId(id);
       if (job == null || !job.canRetry) return;
+      if (job.status == 'cancelled') await _checkpoints.invalidate(job);
+      final fence = await _captureOwner();
+      final sameSource =
+          job.status != 'cancelled' &&
+          job.scope == _scope &&
+          _pack?.identity == job.modelIdentity &&
+          _canRecoverOutput(job, fence);
       final next = job.update(
         notifyChat: true,
         scope: _scope,
@@ -540,24 +640,137 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         sourceTitle: '',
         artist: '',
         provider: '',
-        pageUrl: '',
+        pageUrl: sameSource ? job.pageUrl : '',
         isPreview: false,
         // A declined or interrupted question must be asked again before downloading.
-        selectedTitle: '',
-        selectedArtist: '',
-        selectedLink: '',
-        allowMuxed: false,
+        selectedTitle: sameSource ? job.selectedTitle : '',
+        selectedArtist: sameSource ? job.selectedArtist : '',
+        selectedLink: sameSource ? job.selectedLink : '',
+        allowMuxed: sameSource && job.allowMuxed,
+        segmentStartMs: !sameSource && job.segmentMode == 'chorus'
+            ? 0
+            : job.segmentStartMs,
+        segmentEndMs: !sameSource && job.segmentMode == 'chorus'
+            ? 0
+            : job.segmentEndMs,
         localChoices: [],
       );
       await _queue(next);
     });
   }
 
+  Future<void> chooseSegment(
+    String id, {
+    int startMs = 0,
+    int endMs = 0,
+    bool fullSong = false,
+  }) async {
+    await initialize();
+    await _serial(() async {
+      final pending = byId(id);
+      if (pending == null ||
+          pending.status != 'awaiting_segment' ||
+          pending.scope != _scope) {
+        throw StateError('这张点歌卡已更新，请查看当前记录。');
+      }
+      await _chooseSegment(pending, startMs, endMs, fullSong);
+    });
+  }
+
+  Future<SingingJob?> respondToSegment(
+    String text, {
+    required String requestId,
+    required String jobId,
+    required String questionMessageId,
+  }) async {
+    final choice = SingingRequest.parseSegmentReply(text);
+    if (choice == null) return null;
+    await initialize();
+    return _serial(() async {
+      final pending = byId(jobId), prior = forRequest(requestId);
+      if (prior != null) return prior.id == jobId ? prior : null;
+      if (pending == null ||
+          pending.status != 'awaiting_segment' ||
+          pending.scope != _scope) {
+        return null;
+      }
+      return _chooseSegment(
+        pending,
+        choice.startMs,
+        choice.endMs,
+        choice.fullSong,
+        requestId: requestId,
+        questionMessageId: questionMessageId,
+      );
+    });
+  }
+
+  Future<SingingJob> _chooseSegment(
+    SingingJob pending,
+    int startMs,
+    int endMs,
+    bool fullSong, {
+    String? requestId,
+    String? questionMessageId,
+  }) {
+    if (!fullSong && (startMs < 0 || endMs <= startMs)) {
+      throw const FormatException('请指定有效的起止时间。');
+    }
+    final next = pending.update(
+      segmentMode: fullSong ? 'full' : 'custom',
+      segmentStartMs: fullSong ? 0 : startMs,
+      segmentEndMs: fullSong ? 0 : endMs,
+      attempt: const Uuid().v4(),
+      status: 'queued',
+      stage: '等待开始',
+      progress: 0,
+      error: '',
+    );
+    return _queue(
+      next,
+      aliases: {
+        if (requestId != null) SingingJob.idForRequest(requestId): pending.id,
+      },
+      guard: (txn) async {
+        if (!await SingingChatRecords.stillSame(txn, pending)) return false;
+        if (requestId == null) return true;
+        final prior = await SingingChatRecords.previousTurn(txn, requestId);
+        return prior != null &&
+            prior.jobId == pending.id &&
+            prior.messageId == questionMessageId &&
+            prior.attempt == pending.attempt &&
+            prior.scope == pending.scope &&
+            prior.status == pending.status;
+      },
+    );
+  }
+
+  Future<void> _askSegment(
+    SingingJob job,
+    BrainWorkFence fence,
+    String explanation,
+  ) async {
+    await _change(
+      job,
+      fence,
+      (j) => j.update(
+        status: 'awaiting_segment',
+        stage: '请选择演唱时间',
+        error: '$explanation 请告诉我起止时间（例如 0:30 到 1:05），或明确选择唱整首。',
+      ),
+    );
+  }
+
   Future<void> cancel(String id) async {
     await initialize();
     await _serial(() async {
       final job = byId(id);
-      if (job == null || !job.active && job.status != 'awaiting_confirmation') {
+      if (job == null ||
+          !job.active &&
+              !{
+                'awaiting_confirmation',
+                'awaiting_segment',
+              }.contains(job.status)) {
         return;
       }
       final fence = BrainWorkFence(identity: job.executionIdentity);
@@ -569,7 +782,14 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         _retire(job);
       }
       notifyListeners();
-      if (_running == job.attempt) await _hostStop(job.attempt);
+      // A caller may immediately queue a fresh attempt while native is still
+      // unwinding. Invalidate the receipt now; reclaim open files after drain.
+      await _checkpoints.invalidate(job);
+      if (_running == job.attempt) {
+        await _hostStop(job.attempt);
+      } else {
+        await _checkpoints.forget(job);
+      }
     });
   }
 
@@ -581,6 +801,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       if (job.active || _running == job.attempt) {
         throw StateError('请先取消并等待当前任务结束');
       }
+      if (_running == null) await _drainWorker();
       final fence = await _captureOwner();
       if (fence == null) throw StateError(_devicePaused);
       if (!await _db.setSettingsAtomically(
@@ -608,6 +829,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       _links.removeWhere((_, target) => target == id);
       notifyListeners();
       await _discard(_output(job));
+      await _checkpoints.forget(job);
     });
   }
 
@@ -707,6 +929,18 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
 
   // Mirrors the native renderer's fixed canonical PCM16 WAV header. Check the
   // physical length, format and complete frames before publishing any artifact.
+  static Future<int?> recordingDuration(File file, SingingJob job) async {
+    final int? ms;
+    try {
+      ms = await waveDuration(file);
+    } on FileSystemException {
+      return null;
+    }
+    if (ms == null || job.segmentMode == 'full') return ms;
+    final expected = job.segmentEndMs - job.segmentStartMs;
+    return expected > 0 && (expected - ms).abs() <= 1 ? ms : null;
+  }
+
   static Future<int?> waveDuration(File file) async {
     if (!await file.exists()) return null;
     final stream = await file.open();
@@ -828,18 +1062,35 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       });
       await work.create(recursive: true);
       if (!await _canRun(job, fence)) return;
-      final track = await _source.downloadSelection(
-        title: job.selectedTitle.isEmpty ? job.title : job.selectedTitle,
-        artist: job.selectedTitle.isEmpty
-            ? job.requestedArtist
-            : job.selectedArtist,
-        sourceLink: job.selectedLink.isEmpty
-            ? job.sourceLink
-            : job.selectedLink,
-        allowMuxed: job.allowMuxed,
-        directory: work,
-        isCancelled: () => !_owned(job),
-      );
+      var cached = await _serial(() async {
+        if (!await _canRun(job, fence)) return null;
+        await _cleanCheckpoints(protectRunning: true);
+        return _checkpoints.read(job);
+      });
+      final resumed = cached != null;
+      if (cached == null) {
+        if (!await _canRun(job, fence)) return;
+        final downloaded = await _source.downloadSelection(
+          title: job.selectedTitle.isEmpty ? job.title : job.selectedTitle,
+          artist: job.selectedTitle.isEmpty
+              ? job.requestedArtist
+              : job.selectedArtist,
+          sourceLink: job.pageUrl.isNotEmpty
+              ? job.pageUrl
+              : job.selectedLink.isNotEmpty
+              ? job.selectedLink
+              : job.sourceLink,
+          allowMuxed: job.allowMuxed,
+          directory: work,
+          isCancelled: () => !_owned(job),
+        );
+        cached = await _serial(() async {
+          if (!await _canRun(job, fence)) return null;
+          return _checkpoints.publish(job, downloaded);
+        });
+      }
+      if (cached == null || !await _canRun(job, fence)) return;
+      final track = cached.track;
       if (!await _change(
         job,
         fence,
@@ -849,7 +1100,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
           provider: track.provider,
           pageUrl: track.pageUrl,
           isPreview: track.isPreview,
-          stage: '正在准备音轨',
+          stage: resumed ? '从已下载的音源继续' : '正在准备音轨',
           progress: .14,
         ),
       )) {
@@ -861,6 +1112,47 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       if (installed == null || installed.identity != job.modelIdentity) {
         throw const FormatException('本机歌声音色已更换，请用当前音色重试。');
       }
+      var effective = byId(job.id)!;
+      if (effective.segmentMode == 'chorus' &&
+          (!resumed || effective.segmentEndMs == 0)) {
+        final range = await _chorus.resolveChorus(
+          track,
+          isCancelled: () => !_owned(job),
+        );
+        if (!await _canRun(job, fence)) return;
+        if (range == null ||
+            range.startMs < 0 ||
+            range.endMs <= range.startMs ||
+            (track.durationMs != null && range.endMs > track.durationMs!)) {
+          await _askSegment(job, fence, '这版录音没有可核对的副歌时间。');
+          return;
+        }
+        if (!await _change(
+          job,
+          fence,
+          (j) => j.update(
+            segmentStartMs: range.startMs,
+            segmentEndMs: range.endMs,
+          ),
+        )) {
+          return;
+        }
+        effective = byId(job.id)!;
+      }
+      if (effective.segmentMode != 'full' &&
+          (effective.segmentEndMs <= effective.segmentStartMs ||
+              effective.segmentStartMs < 0 ||
+              (track.durationMs != null &&
+                  effective.segmentEndMs > track.durationMs!))) {
+        await _askSegment(job, fence, '选择的时间超出了这版录音的范围。');
+        return;
+      }
+      final nativeDir = await _serial(() async {
+        if (!await _canRun(job, fence)) return null;
+        await _cleanCheckpoints(protectRunning: true);
+        return _checkpoints.nativeDirectory(effective, cached!.hash);
+      });
+      if (nativeDir == null || !await _canRun(job, fence)) return;
       rendering = true;
       final rendered = await _channel
           .invokeMapMethod<String, dynamic>('render', {
@@ -869,12 +1161,27 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
             'inputPath': track.file.path,
             'outputPath': part.path,
             'aCappella': job.aCappella,
+            'recordId': job.id,
+            'checkpointDir': nativeDir.path,
+            'sourceIdentity': cached.hash,
+            'segmentStartMs': effective.segmentStartMs,
+            'segmentEndMs': effective.segmentEndMs,
+            'pitchMode': effective.pitchMode,
           });
       poll.cancel();
       if (!await _canRun(job, fence)) return;
-      final duration = await waveDuration(part);
+      final appliedPitch = rendered?['pitchSemitones'];
+      if ((effective.pitchMode == 'octave' && appliedPitch != 12) ||
+          (effective.pitchMode == 'original' &&
+              appliedPitch != null &&
+              appliedPitch != 0)) {
+        await _discard(nativeDir);
+        throw const FormatException('歌声引擎返回的音高与本次选择不一致。');
+      }
+      final duration = await recordingDuration(part, effective);
       if (rendered?['path'] != part.path || duration == null) {
-        throw const FormatException('生成未返回可播放的 WAV 文件');
+        await _discard(nativeDir);
+        throw const FormatException('生成未返回符合本次演唱范围的 WAV 文件');
       }
       await part.rename(out.path);
       final kept = await _change(
@@ -891,6 +1198,12 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       if (!kept) await _discard(out);
     } catch (e) {
       try {
+        if (e is PlatformException &&
+            e.code == 'segment_range' &&
+            job.segmentMode != 'full') {
+          await _askSegment(job, fence, '解码后发现选定的时间超出了实际录音的范围。');
+          return;
+        }
         await _change(
           job,
           fence,
@@ -936,6 +1249,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
           }
           await _discard(part);
           await _discard(work);
+          if (!_closed) await _cleanCheckpoints();
         }
       });
       _running = null;
@@ -958,6 +1272,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     _closed = true;
+    _expireCache?.cancel();
     if (_restores != null) WidgetsBinding.instance.removeObserver(this);
     _restores?.cancel();
     final attempt = _running;

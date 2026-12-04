@@ -56,6 +56,47 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('自选起止、清唱与人声升八度独立提交，范围无效留在面板', (tester) async {
+    SingingRequest? song;
+    String? message;
+    await openPanel(tester, (text, request, _) async {
+      song = request;
+      message = text;
+      return true;
+    });
+    await tester.enterText(find.widgetWithText(TextField, '歌名'), '红豆');
+    await tester.tap(find.text('自选片段'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextFormField, '开始（分:秒）'),
+      '0:50',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, '结束（分:秒）'),
+      '0:20',
+    );
+    await tester.ensureVisible(find.text('发送点歌'));
+    await tester.tap(find.text('发送点歌'));
+    await tester.pumpAndSettle();
+    expect(song, isNull);
+    expect(find.textContaining('结束时间要晚于'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextFormField, '结束（分:秒）'),
+      '1:20',
+    );
+    await tester.tap(find.text('人声升八度'));
+    await tester.tap(find.text('清唱'));
+    await tester.ensureVisible(find.text('发送点歌'));
+    await tester.tap(find.text('发送点歌'));
+    await tester.pumpAndSettle();
+    expect(song?.segmentMode, 'custom');
+    expect(song?.segmentStartMs, 50000);
+    expect(song?.segmentEndMs, 80000);
+    expect(song?.aCappella, true);
+    expect(song?.pitchMode, 'octave');
+    expect(message, '清唱《红豆》，只唱0:50到1:20，人声升八度');
+  });
+
   testWidgets('分享链接页仅发送规范链接，失败可保留输入重发', (tester) async {
     final requests = <SingingRequest>[];
     final texts = <String>[];

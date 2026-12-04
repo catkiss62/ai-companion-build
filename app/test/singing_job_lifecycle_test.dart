@@ -303,6 +303,146 @@ void main() {
   );
 
   test(
+    'catalog separates full, chorus, custom bounds, preview and vocal octave across restarts',
+    () async {
+      await service.importModel();
+      await commitTurn('original-song');
+      final original = await service.enqueueFromChat(
+        '红豆',
+        requestId: 'original-song',
+      );
+      await _wait(() => !service.busy);
+      final full = service.byId(original.id)!;
+      final base = full.toMap();
+      // Existing files, including legacy trial recordings, can predate the fields.
+      final preSegment = Map<String, Object?>.from(base)
+        ..remove('segmentMode')
+        ..remove('pitchMode')
+        ..remove('segmentStartMs')
+        ..remove('segmentEndMs');
+      await db.setSetting(
+        'singing_record_v1:${full.id}',
+        jsonEncode(preSegment),
+      );
+      Future<String> seed(String key, Map<String, Object?> options) async {
+        await commitTurn(key);
+        final id = SingingJob.idForRequest(key);
+        final raw = {...preSegment, ...options, 'id': id, 'requestId': key};
+        final clipLength =
+            (raw['segmentEndMs'] as int? ?? 0) -
+            (raw['segmentStartMs'] as int? ?? 0);
+        final directory = File(full.outputPath).parent;
+        final target = File('${directory.path}/$id.${full.attempt}.wav');
+        if (clipLength > 0) raw['durationMs'] = clipLength;
+        await target.writeAsBytes(
+          testSingingWave(
+            channels: 2,
+            durationMs: clipLength > 0 ? clipLength : 100,
+          ),
+        );
+        await db.setSetting('singing_record_v1:$id', jsonEncode(raw));
+        return id;
+      }
+
+      final chorus = await seed('excerpt-c', {
+        'segmentMode': 'chorus',
+        'segmentStartMs': 40000,
+        'segmentEndMs': 70000,
+      });
+      final window = await seed('excerpt-w', {
+        'segmentMode': 'custom',
+        'segmentStartMs': 40000,
+        'segmentEndMs': 70000,
+      });
+      final anotherWindow = await seed('excerpt-w2', {
+        'segmentMode': 'custom',
+        'segmentStartMs': 41000,
+        'segmentEndMs': 70000,
+      });
+      final octave = await seed('octave', {'pitchMode': 'octave'});
+      final trial = await seed('preview', {'isPreview': true});
+      service.dispose();
+      service = open();
+      await service.initialize();
+      expect(service.byId(trial)?.segmentLabel, '试听片段');
+      expect(service.byId(full.id)?.pitchLabel, '原调');
+      expect(service.byId(chorus)?.segmentLabel, '副歌 0:40–1:10');
+      var turn = 0;
+      Future<SingingJob> request(SingingRequest input) async {
+        final key = 'variant-turn-${turn++}';
+        await commitTurn(key);
+        return service.enqueueRequest(input, requestId: key);
+      }
+
+      for (final (id, spec) in [
+        (full.id, const SingingRequest('红豆', aCappella: false)),
+        (
+          chorus,
+          const SingingRequest('红豆', aCappella: false, segmentMode: 'chorus'),
+        ),
+        (
+          window,
+          const SingingRequest(
+            '红豆',
+            aCappella: false,
+            segmentMode: 'custom',
+            segmentStartMs: 40000,
+            segmentEndMs: 70000,
+          ),
+        ),
+        (
+          anotherWindow,
+          const SingingRequest(
+            '红豆',
+            aCappella: false,
+            segmentMode: 'custom',
+            segmentStartMs: 41000,
+            segmentEndMs: 70000,
+          ),
+        ),
+        (
+          octave,
+          const SingingRequest('红豆', aCappella: false, pitchMode: 'octave'),
+        ),
+      ]) {
+        expect((await request(spec)).id, id);
+      }
+      await service.removeModel();
+      expect(
+        (await request(
+          const SingingRequest(
+            '红豆',
+            aCappella: false,
+            replayOnly: true,
+            segmentMode: 'chorus',
+          ),
+        )).id,
+        chorus,
+      );
+      await File(
+        service.byId(window)!.outputPath,
+      ).writeAsBytes(testSingingWave(channels: 2));
+      final incomplete = await request(
+        const SingingRequest(
+          '红豆',
+          aCappella: false,
+          replayOnly: true,
+          segmentMode: 'custom',
+          segmentStartMs: 40000,
+          segmentEndMs: 70000,
+        ),
+      );
+      expect(incomplete.status, 'unavailable');
+      final ambiguous = await request(
+        const SingingRequest('红豆', aCappella: false, replayOnly: true),
+      );
+      expect(ambiguous.status, 'awaiting_confirmation');
+      expect(ambiguous.localChoices.length, 4);
+      expect(source.requests, 1);
+    },
+  );
+
+  test(
     'unavailable and legacy files are never silently reused for new performances; explicit replay and re-record respect intent',
     () async {
       await service.importModel();

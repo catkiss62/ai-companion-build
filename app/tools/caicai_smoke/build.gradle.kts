@@ -12,6 +12,7 @@ val syncImportSources = tasks.register<Sync>("syncImportSources") {
         include("CalendarReminderSchedule.kt", "CalendarReminderRuntime.kt", "CalendarReminderCard.kt", "CalendarReminderCardHost.kt")
         include("CreativeWebSandbox.kt", "PlaybackSessionRegistry.kt")
         include("OverlayHistoryRefreshState.kt", "DownloadWorkspace.kt", "WorkQuizBrowser.kt", "WorkPublicPage.kt")
+        include("singing/SingingDecode.kt", "singing/SingingPcm.kt", "singing/SingingCheckpoints.kt")
     }
     into(layout.buildDirectory.dir("generated/import-sources"))
 }
@@ -19,6 +20,11 @@ val syncImportSources = tasks.register<Sync>("syncImportSources") {
 val syncGalaxyAssets = tasks.register<Sync>("syncGalaxyAssets") {
     from("../../assets/memory_galaxy")
     into(layout.buildDirectory.dir("generated/galaxy-assets/flutter_assets/assets/memory_galaxy"))
+}
+
+val syncSingingTestAudio = tasks.register<Sync>("syncSingingTestAudio") {
+    from("../../android/app/src/main/res/raw/companion_soft.ogg")
+    into(layout.buildDirectory.dir("generated/singing-test-assets"))
 }
 
 android {
@@ -47,8 +53,9 @@ android {
         assets.srcDir(layout.buildDirectory.dir("generated/galaxy-assets"))
         assets.include("work_page.js", "com/live2d/**", "sen-default-profile-v1.json", "maid-parameter-semantics-v1.json", "flutter_assets/assets/memory_galaxy/**")
     }
+    sourceSets.getByName("androidTest").assets.srcDir(layout.buildDirectory.dir("generated/singing-test-assets"))
 }
-tasks.named("preBuild").configure { dependsOn(syncImportSources, syncGalaxyAssets) }
+tasks.named("preBuild").configure { dependsOn(syncImportSources, syncGalaxyAssets, syncSingingTestAudio) }
 
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

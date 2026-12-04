@@ -235,6 +235,137 @@ void main() {
     },
   );
 
+  test(
+    'segment question shares the job but a title question cannot consume its receipt',
+    () async {
+      final titleQuestion = song.update(
+        status: 'awaiting_confirmation',
+        selectedTitle: '西风颂',
+        outputPath: '',
+      );
+      final pending = song.update(
+        status: 'awaiting_segment',
+        segmentMode: 'chorus',
+        outputPath: '',
+      );
+      await save(titleQuestion);
+      await SingingChatDelivery(
+        db,
+        writer: (_, id, _) async => msg(id, 'assistant', '歌名是西风颂吗？'),
+      ).run(titleQuestion);
+      await save(pending);
+      final deliver = SingingChatDelivery(
+        db,
+        writer: (_, id, _) async =>
+            msg(id, 'assistant', '想唱哪段？给我起止时间，或者告诉我唱整首。'),
+      );
+      await deliver.run(pending);
+      await deliver.run(pending);
+      final id = SingingChatRecords.deliveryId(pending);
+      expect(id, isNot(SingingChatRecords.deliveryId(titleQuestion)));
+      expect(await db.getSetting(SingingChatRecords.deliveredKey(pending)), id);
+      final question = await db.messageById(id);
+      final unsure = msg('unsure', 'user', '可以');
+      await db.insertMessage(unsure);
+      expect(
+        (await SingingChatRecords.previousTurn(
+          await db.database,
+          unsure.id,
+        ))?.status,
+        'awaiting_segment',
+      );
+      final facts = await records.context(unsure, question);
+      expect(
+        facts.prompt,
+        allOf(contains('awaiting_segment'), contains('起止时间')),
+      );
+      expect(SingingChatRecords.asks(pending, '就是西风颂吗？'), isFalse);
+      expect(
+        (await records.context(
+          msg('unrelated', 'user', '可以'),
+          msg('new-turn', 'assistant', '现在休息一下？'),
+        )).prompt,
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'a clip records its actual source interval and vocal pitch, with one honest delivery',
+    () async {
+      final clip = song.update(
+        segmentMode: 'chorus',
+        segmentStartMs: 31250,
+        segmentEndMs: 31350,
+        pitchMode: 'octave',
+        durationMs: 100,
+      );
+      await save(clip);
+      final turn = await records.context(
+        (await db.messageById(song.requestId))!,
+        null,
+      );
+      expect(
+        turn.prompt,
+        allOf(
+          contains('副歌'),
+          contains('[31250,31350]'),
+          contains('人声升八度'),
+          contains('只对应所标片段'),
+        ),
+      );
+      final wrongLength = clip.update(segmentEndMs: 31500);
+      await save(wrongLength);
+      final invalid = await records.context(
+        (await db.messageById(song.requestId))!,
+        null,
+      );
+      expect(invalid.prompt, contains('本机没有可播放的成品文件'));
+      await SingingChatDelivery(
+        db,
+        writer: (_, _, _) => throw StateError('invalid clip'),
+      ).run(wrongLength);
+      expect(
+        await db.messageById(SingingChatRecords.deliveryId(wrongLength)),
+        isNull,
+      );
+      await save(clip);
+      expect(
+        SingingChatRecords.claimsFullRecording(clip, '还想让我把整首唱完吗？'),
+        isFalse,
+      );
+      final wrong = SingingChatDelivery(
+        db,
+        writer: (_, id, _) async => msg(id, 'assistant', '整首歌都唱好了。'),
+      );
+      await expectLater(wrong.run(clip), throwsFormatException);
+      expect(await db.messageById(SingingChatRecords.deliveryId(clip)), isNull);
+      await SingingChatDelivery(
+        db,
+        writer: (_, id, _) async => msg(id, 'assistant', '这段副歌唱好啦，想听整首吗？'),
+      ).run(clip);
+      final reply = await db.messageById(SingingChatRecords.deliveryId(clip));
+      expect(reply?.content, contains('副歌'));
+      expect(
+        (await records.context(msg('follow', 'user', '这是原调吗？'), reply)).prompt,
+        contains('人声升八度'),
+      );
+      final historic = jsonDecode(
+        SingingChatRecords.fact(song, playable: true),
+      );
+      expect(historic['范围'], '整首');
+      expect(historic['人声音高'], '原调');
+      expect(historic['时长秒'], .1);
+      expect(historic.containsKey('原录音区间毫秒'), isFalse);
+      expect(
+        jsonDecode(
+          SingingChatRecords.fact(song.update(isPreview: true), playable: true),
+        )['范围'],
+        '试听片段',
+      );
+    },
+  );
+
   for (final restore in [false, true]) {
     test(
       'new user or changed restore scope invalidates the late model reply (restore=$restore)',

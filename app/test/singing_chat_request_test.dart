@@ -46,6 +46,51 @@ void main() {
       expect(SingingRequest.parse('上次唱的《西风颂》特别好听'), isNull);
     },
   );
+  test('song options keep chorus, timestamps and vocal pitch independent', () {
+    final chorus = SingingRequest.parse('清唱王菲的《红豆》的副歌，人声升八度');
+    expect(chorus?.title, '红豆');
+    expect(chorus?.artist, '王菲');
+    expect(chorus?.segmentMode, 'chorus');
+    expect(chorus?.aCappella, true);
+    expect(chorus?.pitchMode, 'octave');
+    expect(SingingRequest.parse('唱红豆的副歌')?.segmentMode, 'chorus');
+    expect(SingingRequest.parse('只唱副歌《红豆》')?.segmentMode, 'chorus');
+    final custom = SingingRequest.parse('唱《红豆》，原调，只唱0:49到1:26，清唱');
+    expect(custom?.segmentMode, 'custom');
+    expect(custom?.segmentStartMs, 49000);
+    expect(custom?.segmentEndMs, 86000);
+    expect(custom?.aCappella, true);
+    expect(custom?.pitchSpecified, true);
+    expect(SingingRequest.parse('唱《红豆的副歌》')?.title, '红豆的副歌');
+    expect(SingingRequest.parse('唱《副歌》')?.segmentMode, 'full');
+    expect(SingingRequest.parse('唱《红豆》，1:30到0:20'), isNull);
+    expect(SingingRequest.parse('只唱副歌'), isNull);
+    final replay = SingingRequest.parse('播放《红豆》的副歌，人声升八度');
+    expect(replay?.replayOnly, true);
+    expect(replay?.segmentSpecified, true);
+    final trailingReplay = SingingRequest.parse('把上次唱的《红豆》的副歌再发我');
+    expect(trailingReplay?.replayOnly, true);
+    expect(trailingReplay?.segmentMode, 'chorus');
+    expect(replay?.pitchSpecified, true);
+  });
+  test('segment replies are explicit and validate minutes and seconds', () {
+    expect(SingingRequest.parseSegmentReply('那就改唱整首吧')?.fullSong, true);
+    expect(SingingRequest.parseSegmentReply('只唱从0：49到1:26'), (
+      fullSong: false,
+      startMs: 49000,
+      endMs: 86000,
+    ));
+    for (final answer in [
+      '好',
+      '是',
+      '整首很好听',
+      '从1:30到0:30',
+      '0:60到1:20',
+      '0:00到0:00',
+    ]) {
+      expect(SingingRequest.parseSegmentReply(answer), isNull, reason: answer);
+    }
+  });
   test('ordinary discussion, negatives and unnamed requests stay in chat', () {
     for (final text in [
       '别唱月亮代表我的心',

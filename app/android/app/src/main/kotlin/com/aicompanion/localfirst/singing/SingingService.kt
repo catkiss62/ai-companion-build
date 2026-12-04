@@ -29,7 +29,10 @@ internal object SongIpc {
     fun reply(target: Messenger?, request: Int, data: Bundle = Bundle()) {
         runCatching { target?.send(Message.obtain(null, request).apply { this.data = data }) }
     }
-    fun error(message: String) = Bundle().apply { putString("error", message) }
+    fun error(message: String, code: String = "singing") = Bundle().apply {
+        putString("error", message)
+        putString("errorCode", code)
+    }
 }
 
 /** The ONNX allocator and codec live outside the chat/Live2D process. */
@@ -126,7 +129,8 @@ class SingingService : Service() {
                                 outcome = runJob(data)
                             } catch (t: Throwable) {
                                 outcome = SongIpc.error(if (stopWork) "歌曲任务已取消" else
-                                    t.localizedMessage?.take(360) ?: "歌声引擎出错，请重新尝试")
+                                    t.localizedMessage?.take(360) ?: "歌声引擎出错，请重新尝试",
+                                    if (!stopWork && t is SongSegmentException) "segment_range" else "singing")
                             }
                             finally { releaseCpu() }
                             val result = outcome
@@ -190,11 +194,30 @@ class SingingService : Service() {
         require(output.parentFile == File(songRoot, "songs") && legalPart.matches(output.name) && !output.exists()) {
             "歌曲输出位置无效"
         }
-        require(source.path.startsWith(inputRoot.path + File.separator) && source.isFile) { "歌曲音源位置无效" }
         require(model == File(songRoot, "models/current") && model.isDirectory) { "请先导入歌声模型包" }
+        val segment = SongSegment(data.getLong("segmentStartMs"), data.getLong("segmentEndMs"))
+        val semitones = when (data.getString("pitchMode") ?: "original") {
+            "original" -> 0
+            "octave" -> 12
+            else -> throw IllegalArgumentException("歌声音高档位无效")
+        }
+        val resumeRoot = File(cacheDir, "singing-resume").canonicalFile
+        val checkpointDir = if (data.containsKey("checkpointDir")) local("checkpointDir") else null
+        val outer = checkpointDir?.let { SingingCachePaths.outer(resumeRoot, it) }
+        val recordId = data.getString("recordId").orEmpty()
         val accompaniment = if (data.containsKey("accompanimentPath")) local("accompanimentPath") else null
-        require(accompaniment == null || (accompaniment.path.startsWith(inputRoot.path + File.separator) && accompaniment.isFile)) {
-            "歌曲伴奏位置无效"
+        if (outer != null) {
+            require(recordId.matches(Regex("[0-9a-f-]{36}")) && output.name.substringBefore('.') == recordId &&
+                output.name.substringAfter('.').substringBefore('.') == data.getString("jobId")) { "歌曲任务身份不匹配" }
+            require(source == File(outer, "source.audio") && source.isFile &&
+                (accompaniment == null || accompaniment == File(outer, "accompaniment.audio") && accompaniment.isFile)) {
+                "歌曲音源位置无效"
+            }
+        } else {
+            require(source.path.startsWith(inputRoot.path + File.separator) && source.isFile &&
+                (accompaniment == null || accompaniment.path.startsWith(inputRoot.path + File.separator) && accompaniment.isFile)) {
+                "歌曲音源位置无效"
+            }
         }
         val aCappella = data.getBoolean("aCappella")
         val preSeparated = data.getBoolean("inputIsVocals") || accompaniment != null
@@ -216,23 +239,42 @@ class SingingService : Service() {
         }
         try {
             output.parentFile!!.mkdirs()
-            SongPcm(File(work,"source.raw"), 2).use { stream ->
-                SingingDecode.extract(source, stream) { update("decode", it * if (accompaniment != null) .5f else 1f) }
-                val length = stream.frames
-                SongPcm(File(work,"stems.raw"), 2).use { band ->
-                    if (accompaniment != null && !aCappella) {
-                        SingingDecode.extract(accompaniment, band) { update("decode", .5f + .5f * it) }
-                    }
+            val cache = checkpointDir?.let { dir ->
+                val sourceId = SingingCheckpoints.sha(source) { update("decode", 0f) }
+                require(sourceId == data.getString("sourceIdentity")) { "下载音源与任务不符，请重新下载" }
+                val manifest = File(model, "manifest.json")
+                require(manifest.canonicalFile == manifest && manifest.length() in 1..65536) { "歌声模型清单无效" }
+                val identity = listOf(recordId, sourceId, accompaniment?.let { SingingCheckpoints.sha(it) { update("decode", 0f) } },
+                    SingingCheckpoints.sha(manifest), preSeparated, aCappella, segment.startMs, segment.endMs, semitones)
+                SingingCheckpoints(dir, identity.joinToString("\n"))
+            }
+            val hasBand = accompaniment != null && !aCappella
+            val names = if (hasBand) listOf("source.raw", "stems.raw") else listOf("source.raw")
+            fun decode(paths: List<File>) {
+                SongPcm(paths[0], 2).use { stream ->
+                    SingingDecode.extract(source, stream, segment) { update("decode", it * if (hasBand) .5f else 1f) }
+                }
+                if (hasBand) SongPcm(paths[1], 2).use { stream ->
+                    SingingDecode.extract(accompaniment!!, stream, segment) { update("decode", .5f + .5f * it) }
+                }
+            }
+            val tracks = cache?.stage("decoded", names, { update("decode", 0f) }, ::decode)
+                ?: names.map { File(work, it) }.also(::decode)
+            update("decode", 1f)
+            SongPcm(tracks.first(), 2).use { stream ->
+                val band = tracks.getOrNull(1)?.let { SongPcm(it, 2) }
+                try {
                     val mix = File(work, "mix.wav")
-                    SingingPipeline.render(model, stream, if (accompaniment == null) null else band,
-                        preSeparated, aCappella, work, mix, ::update)
+                    SingingPipeline.render(model, stream, band, preSeparated, aCappella, work, mix, cache, semitones, ::update)
                     update("mix", 1f)
                     check(mix.renameTo(output)) { "歌曲制作完成，但无法保存到记录目录" }
-                }
+                } finally { band?.close() }
                 update("mix", 1f)
                 keep = true
                 return Bundle().apply {
-                    putString("path", data.getString("outputPath")); putLong("durationMs", length * 1000L / SONG_RATE)
+                    putString("path", data.getString("outputPath"))
+                    putLong("durationMs", stream.frames * 1000L / SONG_RATE)
+                    putInt("pitchSemitones", semitones)
                 }
             }
         } finally {

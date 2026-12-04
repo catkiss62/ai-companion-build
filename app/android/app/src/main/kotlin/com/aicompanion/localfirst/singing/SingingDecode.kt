@@ -8,7 +8,7 @@ import java.io.File
 import java.nio.ByteOrder
 
 internal object SingingDecode {
-    fun extract(input: File, destination: SongPcm, progress: (Float) -> Unit) {
+    fun extract(input: File, destination: SongPcm, segment: SongSegment = SongSegment(), progress: (Float) -> Unit) {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         try {
@@ -27,7 +27,10 @@ internal object SingingDecode {
             val left = FloatArray(8192)
             val right = FloatArray(8192)
             var pos = 0
+            var decoded = 0L
             fun append(l: Float, r: Float) {
+                val frame = decoded++
+                if (!segment.containsFrame(frame)) return
                 left[pos] = l
                 right[pos++] = r
                 if (pos == left.size) {
@@ -42,7 +45,8 @@ internal object SingingDecode {
             var idle = 0
             var lastUs = 0L
             while (true) {
-                progress(if (duration > 0L) (lastUs.toFloat() / duration).coerceIn(0f, 1f) else 0f)
+                progress(if (!segment.full) (decoded.toFloat() / segment.endFrame).coerceAtMost(1f)
+                    else if (duration > 0L) (lastUs.toFloat() / duration).coerceIn(0f, 1f) else 0f)
                 var moved = false
                 if (!eos) {
                     val slot = codec.dequeueInputBuffer(10_000)
@@ -89,13 +93,14 @@ internal object SingingDecode {
                             lastUs = info.presentationTimeUs
                         }
                     } finally { codec.releaseOutputBuffer(slot, false) }
-                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 || segment.completed(decoded)) break
                     moved = true
                 }
                 idle = if (moved) 0 else idle + 1
                 check(idle < 500) { "音轨解码超时" }
             }
             resampler?.finish()
+            segment.verify(decoded)
             if (pos > 0) destination.append(left, right, pos)
             require(destination.frames > 0) { "音源没有可解码的声音" }
         } finally {

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'singing_request.dart';
+import 'singing_time_fields.dart';
 import 'song_source.dart';
 
 typedef SubmitSongRequest =
@@ -38,6 +39,8 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
   final _artist = TextEditingController();
   final _share = TextEditingController();
   bool _linkTab = false, _aCappella = false, _sending = false;
+  String _segment = 'full', _start = '', _end = '';
+  bool _octave = false;
   String? _error;
 
   @override
@@ -64,15 +67,32 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
       setState(() => _error = '请输入歌名。');
       return;
     }
+    final range = _segment == 'custom'
+        ? SingingTimeFields.range(_start, _end)
+        : null;
+    if (_segment == 'custom' && range == null) {
+      setState(() => _error = SingingTimeFields.invalidRange);
+      return;
+    }
     final singer = artist.isEmpty ? '' : '$artist的';
     final target = _linkTab ? '这条链接里的歌：$link' : '$singer《$title》';
-    final text = '${_aCappella ? '清唱' : '唱'}$target';
+    final text = [
+      '${_aCappella ? '清唱' : '唱'}$target',
+      if (_segment == 'chorus') '只唱副歌',
+      if (range != null)
+        '只唱${formatSingingTime(range.startMs)}到${formatSingingTime(range.endMs)}',
+      if (_octave) '人声升八度',
+    ].join('，');
     final request = SingingRequest(
       title,
       artist: artist,
       sourceLink: link,
       aCappella: _aCappella,
       styleSpecified: true,
+      segmentMode: _segment,
+      segmentStartMs: range?.startMs ?? 0,
+      segmentEndMs: range?.endMs ?? 0,
+      pitchMode: _octave ? 'octave' : 'original',
     );
     setState(() {
       _sending = true;
@@ -181,14 +201,46 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
                 ),
               ],
               const SizedBox(height: 16),
-              SegmentedButton<bool>(
+              SegmentedButton<String>(
                 segments: const [
-                  ButtonSegment(value: false, label: Text('带伴奏')),
-                  ButtonSegment(value: true, label: Text('清唱')),
+                  ButtonSegment(value: 'full', label: Text('整首')),
+                  ButtonSegment(value: 'chorus', label: Text('副歌')),
+                  ButtonSegment(value: 'custom', label: Text('自选片段')),
                 ],
-                selected: {_aCappella},
-                onSelectionChanged: (v) =>
-                    setState(() => _aCappella = v.single),
+                selected: {_segment},
+                onSelectionChanged: (v) => setState(() {
+                  _segment = v.single;
+                  _error = null;
+                }),
+              ),
+              if (_segment == 'custom')
+                SingingTimeFields(
+                  start: _start,
+                  end: _end,
+                  onStart: (v) => _start = v,
+                  onEnd: (v) => _end = v,
+                ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('带伴奏')),
+                      ButtonSegment(value: true, label: Text('清唱')),
+                    ],
+                    selected: {_aCappella},
+                    onSelectionChanged: (v) =>
+                        setState(() => _aCappella = v.single),
+                  ),
+                  FilterChip(
+                    label: const Text('人声升八度'),
+                    tooltip: '仅提高人声音高，伴奏保留原调',
+                    selected: _octave,
+                    onSelected: (v) => setState(() => _octave = v),
+                  ),
+                ],
               ),
               if (_error case final message?)
                 Padding(
