@@ -7,6 +7,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/desire/daily_wake_store.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_play_session_policy.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_timed_play_task.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_toy_activity.dart';
@@ -50,6 +51,12 @@ void main() {
         mode: CedarParticipationMode.solo, nextActor: 'companion', shareLevel: 'quiet',
         invitationApproved: false);
       final now = DateTime.now();
+      // Dispatch uses the real clock. Keep this commit-order fixture outside
+      // the wake transition so fatigue cannot defer the simulated action.
+      await db.setSetting(DailyWakeStore.keyFor(now), jsonEncode({
+        'minute': now.hour < 9 ? 9 * 60 : 8 * 60,
+        'sampledAt': now.millisecondsSinceEpoch,
+      }));
       await store.save(session.copyWith(nextActionAt: now.subtract(const Duration(seconds: 1))));
       // An explicit active timed task keeps this test meaningful at night too.
       await db.setSetting(CedarTimedPlayTaskStore.activeKey, jsonEncode({
@@ -87,7 +94,7 @@ void main() {
         tokenReader: () async => 'ctai_v1_fixture', apiKeyReader: () async => 'fixture',
         endpointReader: () async => DeepSeekClient.defaultEndpoint, clientFactory: (_) => game);
       final result = await engine.continueDue(now: now);
-      expect(reviews, 1);
+      expect(reviews, 1, reason: 'Continuation: ${result.state}, remote actions: ${game.calls}');
       final after = (await store.load())!;
       if (scenario == 'preempt_during_verification') {
         expect(after.lastAction, 'start');
