@@ -326,6 +326,9 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       final zip = File(path);
       try {
         _pack = await _models.install(zip);
+      } on FileSystemException {
+        _pack = await _models.describe();
+        rethrow;
       } finally {
         await _discard(zip);
       }
@@ -341,6 +344,10 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await _models.remove();
       _pack = null;
+    } on FileSystemException {
+      // The active directory may already have been detached before cleanup failed.
+      _pack = await _models.describe();
+      rethrow;
     } finally {
       _modelBusy = false;
       notifyListeners();

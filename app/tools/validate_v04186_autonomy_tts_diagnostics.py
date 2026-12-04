@@ -85,7 +85,13 @@ require(
 require(
     "android/app/src/test/kotlin/com/aicompanion/localfirst/TtsDiagnosticEvidenceTest.kt",
     "characterClassesAreCountsOnlyAndCoverMixedInput",
-    "echoSuspicionRequiresAllDegenerateInferenceSignals",
+    "firstStageStopRejectsTheDurationsOfBothRecordedReferenceReplays",
+    "shortSuccessfulGenerationAndThePcmDurationBoundary",
+    "assertTrue(TtsDiagnosticEvidence.referenceEchoSuspected(1, 4880))",
+    "assertTrue(TtsDiagnosticEvidence.referenceEchoSuspected(1, 3480))",
+    "assertFalse(TtsDiagnosticEvidence.referenceEchoSuspected(2, 500))",
+    "assertFalse(TtsDiagnosticEvidence.referenceEchoSuspected(1, 249))",
+    "assertTrue(TtsDiagnosticEvidence.referenceEchoSuspected(1, 250))",
 )
 require(
     "AI_Companion_当前总账.md",

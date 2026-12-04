@@ -64,11 +64,12 @@ object TtsDiagnosticEvidence {
         return if (dataBytes <= 0 || bytesPerSecond <= 0L) 0L else dataBytes * 1000L / bytesPerSecond
     }
 
+    // A stop on the first decoder call emits no new tokens. Older engines
+    // counted the whole reference prompt (e.g. 122 or 87) in that case.
     fun referenceEchoSuspected(
         decoderIterations: Int,
-        semanticCount: Int,
         pcmDurationMs: Long,
-    ): Boolean = decoderIterations <= 1 && semanticCount <= 1 && pcmDurationMs >= 250L
+    ): Boolean = decoderIterations <= 1 && pcmDurationMs >= 250L
 
     private fun wavDataRange(wav: ByteArray): IntRange? {
         if (wav.size < 44 || ascii(wav, 0) != "RIFF" || ascii(wav, 8) != "WAVE") return null

@@ -181,6 +181,7 @@ class _ReplyClient extends DeepSeekClient {
     Duration requestTimeout = const Duration(seconds: 120),
     String usageLane = 'unclassified',
     String usageExecutionId = '',
+    bool useLatestUsageReport = false,
     FinalReplyRoute? finalReplyRoute,
     SecureConfig? thirdChannelSecure,
     GenerationCancellationToken? thirdCancellationToken,

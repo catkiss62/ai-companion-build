@@ -150,6 +150,7 @@ void main() {
       final frames = [Completer<void>(), Completer<void>()];
       final started = [Completer<void>(), Completer<void>()];
       saved['checkpoint'] = {};
+      saved['note'] = '不是24秒，我指的是第26秒';
       host.setMockMethodCallHandler(WifiVideoClient.channel, (c) async {
         switch (c.method) {
           case 'loadJob':
@@ -184,6 +185,7 @@ void main() {
           case 'frames':
             final minute = (c.arguments['start'] as int) ~/ 60000;
             windows.add(minute);
+            expect(c.arguments['focus'], minute == 0 ? 26000 : isNull);
             started[minute].complete();
             await frames[minute].future;
             return {

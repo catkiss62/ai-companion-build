@@ -68,7 +68,7 @@ class QqStore {
   Future<bool> mentioned(QqBatch b)=>write(b.fence,(sql) async {
     final ids=b.rows.map((r)=>r['seq']).toList();final slots=List.filled(ids.length,'?').join(',');
     final rows=await sql.query('qq_archive',columns:['seq'],where:'seq IN ($slots) AND mentioned=1',whereArgs:ids,limit:1);
-    if(rows.isNotEmpty)await sql.update('qq_attention_events',{'consumed':1},where:'archive_seq IN ($slots)',whereArgs:ids);
+    if(rows.isNotEmpty)await sql.update('qq_attention_events',{'consumed':1},where:'conversation_id=? AND consumed=0 AND archive_seq IN ($slots)',whereArgs:[b.cid,...ids]);
     return rows.isNotEmpty;
   });
   static const groupWakeCooldown = Duration(minutes: 30);
@@ -157,19 +157,36 @@ class QqStore {
       for(var i=0;i<images.clamp(0,8);i++) { await txn.insert('qq_images',{'id':'$id:$i','archive_seq':seq,'ordinal':i}); }
       return seq;
     });
-  Future<List<Map<String,Object?>>> pending(String cid) async=>(await db.database).rawQuery(
-    'SELECT a.* FROM qq_archive a JOIN qq_conversations c ON c.id=a.conversation_id '
-    "WHERE c.id=? AND (a.seq>c.checked_seq OR EXISTS(SELECT 1 FROM qq_attention_events e WHERE e.archive_seq=a.seq AND e.consumed=0)) AND a.role='user' ORDER BY a.seq LIMIT 40",[cid]);
+  // Merge the two indexed sequences before reading message bodies. Late mention
+  // upgrades can point behind the cursor or overlap the ordinary unread range.
+  static const _pendingRowsSql = """
+    SELECT a.* FROM qq_archive a WHERE a.seq IN (
+      SELECT n.seq AS seq FROM qq_archive n
+        WHERE n.conversation_id=?1 AND n.role='user'
+          AND n.seq>(SELECT checked_seq FROM qq_conversations WHERE id=?1) AND n.seq<=?2
+      UNION
+      SELECT e.archive_seq AS seq FROM qq_attention_events e
+        CROSS JOIN qq_archive m ON m.seq=e.archive_seq
+        WHERE e.conversation_id=?1 AND e.consumed=0 AND e.archive_seq<=?2
+          AND m.conversation_id=?1 AND m.role='user'
+      ORDER BY seq LIMIT 40
+    ) ORDER BY a.seq
+  """;
+  Future<List<Map<String,Object?>>> pending(String cid) async =>
+      (await db.database).rawQuery(_pendingRowsSql, [cid, 0x7fffffffffffffff]);
   Future<List<Map<String,Object?>>> conversations(String scope) async=>(await db.database).query('qq_conversations',where:'scope = ?',whereArgs:[scope],orderBy:'rowid DESC',limit:200);
   Future<List<Map<String,Object?>>> images(int seq) async=>(await db.database).query('qq_images',where:'archive_seq = ?',whereArgs:[seq],orderBy:'ordinal');
   Future<QqBatch?> claim(BrainWorkFence fence,String cid,int through,int now,{String policy='',String authorityKey='',String authority=''})=>write(fence,(txn) async {
     if(authorityKey.isNotEmpty) {final stored=await BrainWorkFence.value(txn,authorityKey);if(stored.isNotEmpty && stored!=authority)return null;}
     final c=(await txn.query('qq_conversations',where:'id = ?',whereArgs:[cid],limit:1)).single;
     final checked=c['checked_seq'] as int;
-    final rows=await txn.query('qq_archive',where:"conversation_id=? AND seq<=? AND role='user' AND (seq>? OR EXISTS(SELECT 1 FROM qq_attention_events e WHERE e.archive_seq=qq_archive.seq AND e.consumed=0))",whereArgs:[cid,through,checked],orderBy:'seq');
+    final rows=await txn.rawQuery(_pendingRowsSql,[cid,through]);
+    // A late @ may arrive between pending() and claim(). Keep an unread row
+    // displaced by the batch limit eligible for the next poll.
+    if (rows.length == 40) through = rows.last['seq'] as int;
     final admitted=<Map<String,Object?>>[];
     for(final r in rows) {
-      await txn.update('qq_attention_events',{'consumed':1},where:'archive_seq=?',whereArgs:[r['seq']]);
+      await txn.update('qq_attention_events',{'consumed':1},where:'conversation_id=? AND consumed=0 AND archive_seq=?',whereArgs:[cid,r['seq']]);
       if(now-QqBatch.eventTime(r)<240000 && acceptsIngress(r['accepted_identity'] as String,fence) && r['accepted_policy']==policy &&
         ((r['seq'] as int)>checked || !await _responded(txn,cid,r['seq'] as int)))admitted.add(r);
     }

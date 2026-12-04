@@ -1,5 +1,4 @@
 import 'derived_source_store.dart';
-import 'qq_context_evidence.dart';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -178,10 +177,15 @@ class ConversationSourceStore {
     final row = rows.single;
     final attachments = await db.query('message_attachments',
       where: 'message_id = ?', whereArgs: [id], orderBy: 'id ASC');
+    return _stamp(row, attachments);
+  }
+
+  static ConversationSourceStamp _stamp(Map<String, Object?> row,
+      List<Map<String, Object?>> attachments) {
     // Paths, retry counters and analysis timestamps are not semantic identity.
     // Legacy blobs without a stored content id remain unknown, never guessed.
     final material = attachments.map(_attachmentSemantics).toList();
-    return ConversationSourceStamp(id: id, role: row['role'] as String,
+    return ConversationSourceStamp(id: row['id'] as String, role: row['role'] as String,
       contentHash: _hash([1, _messageSemantics(row), material]),
       observedAt: DateTime.fromMillisecondsSinceEpoch((row['created_at'] as num).toInt()),
       revision: (row['source_revision'] as num?)?.toInt() ?? 0,
@@ -190,118 +194,163 @@ class ConversationSourceStore {
 
   static Future<ConversationSourceMaterial?> captureMaterial(
       DatabaseExecutor txn, String id) async {
-    final source = await qualifyMessage(txn, id);
-    if (source == null) return null;
-    final rows = await txn.query('messages', where: 'id = ?', whereArgs: [id], limit: 1);
-    if (rows.isEmpty) return null;
-    final attachments = await txn.query('message_attachments',
-      where: 'message_id = ?', whereArgs: [id], orderBy: 'id ASC');
-    return ConversationSourceMaterial(message: ChatMessage.fromDb(rows.single,
-      attachments: attachments.map(MessageAttachment.fromDb).toList()), source: source);
+    return (await materialsById(txn, [id])).firstOrNull;
   }
 
   static Future<List<ConversationSourceMaterial>> recentMaterials(
       DatabaseExecutor txn, {int limit = 64, DateTime? notBefore, DateTime? notAfter}) async {
-    final rows = await txn.query('messages', columns: ['id'],
-      where: 'role IN (\'user\',\'assistant\')'
-        '${notBefore == null ? '' : ' AND created_at >= ?'}'
-        '${notAfter == null ? '' : ' AND created_at <= ?'}',
+    final rows = await txn.query('messages',
+      where: "role IN ('user','assistant')"
+        "${notBefore == null ? '' : ' AND created_at >= ?'}"
+        "${notAfter == null ? '' : ' AND created_at <= ?'}",
       whereArgs: [if (notBefore != null) notBefore.millisecondsSinceEpoch,
         if (notAfter != null) notAfter.millisecondsSinceEpoch],
       orderBy: 'created_at DESC, id DESC', limit: limit.clamp(1, 256).toInt());
+    return _materials(txn, rows.reversed.toList());
+  }
+
+  static Future<List<ConversationSourceMaterial>> materialsById(
+      DatabaseExecutor txn, Iterable<String> ids) async {
+    final keys = ids.toSet().toList();
     final result = <ConversationSourceMaterial>[];
-    for (final row in rows.reversed) {
-      final material = await captureMaterial(txn, row['id'] as String);
-      if (material != null) result.add(material);
+    for (var start = 0; start < keys.length; start += 256) {
+      final chunk = keys.skip(start).take(256).toList();
+      final rows = await txn.query('messages',
+        where: "role IN ('user','assistant') AND id IN (${_slots(chunk.length)})",
+        whereArgs: chunk);
+      final byId = {for (final row in rows) row['id']: row};
+      result.addAll(await _materials(txn, [
+        for (final id in chunk) if (byId[id] case final row?) row,
+      ]));
     }
     return result;
+  }
+
+  static String _slots(int count) => List.filled(count, '?').join(',');
+
+  static Future<Map<String, List<Map<String, Object?>>>> _attachments(
+      DatabaseExecutor txn, List<String> ids) async {
+    final rows = await txn.query('message_attachments',
+      where: 'message_id IN (${_slots(ids.length)})', whereArgs: ids, orderBy: 'id ASC');
+    final byMessage = <String,List<Map<String,Object?>>>{};
+    for (final row in rows) {
+      (byMessage[row['message_id'] as String] ??= []).add(row);
+    }
+    return byMessage;
+  }
+
+  static Future<List<ConversationSourceMaterial>> _materials(
+      DatabaseExecutor txn, List<Map<String, Object?>> rows) async {
+    if (rows.isEmpty) return [];
+    final ids = [for (final row in rows) row['id'] as String];
+    final attachments = await _attachments(txn, ids);
+    final relations = await _relations(txn, ids);
+    return [
+      for (final row in rows)
+        if (relations[row['id']] case final relation?)
+          ConversationSourceMaterial(message: ChatMessage.fromDb(row,
+              attachments: (attachments[row['id']] ?? const []).map(MessageAttachment.fromDb).toList()),
+            source: _qualified(row, attachments[row['id']] ?? const [], relation,
+              includeSequenceInToken: true)),
+    ];
   }
 
   static bool _roleplay(Map<String, Object?> row) =>
       WorldBookTurnContext.decode(row['worldbook_context_json'] as String? ?? '').hasRoleplay;
 
+  // Resolve peers against the whole history even when only a bounded set of
+  // messages is requested. Durable jobs win over legacy adjacency. For legacy
+  // turns an opposite role in the same millisecond makes ordering unknowable.
+  static Future<Map<String,Map<String,Object?>>> _relations(
+      DatabaseExecutor db, List<String> ids) async {
+    final hasQq = (await db.rawQuery(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='qq_receipts' LIMIT 1")).isNotEmpty;
+    final qq = hasQq ? '''EXISTS (SELECT 1 FROM qq_receipts q
+      WHERE q.message_id=m.id AND q.message_revision=coalesce(m.source_revision,0))''' : '0';
+    String adjacent(String sign, String order) => '''(SELECT n.id FROM messages n
+      WHERE n.is_proactive=0 AND n.role IN ('user','assistant')
+        AND n.created_at $sign= m.created_at
+        AND (n.created_at $sign m.created_at OR n.id $sign m.id)
+      ORDER BY n.created_at $order,n.id $order LIMIT 1)''';
+    final rows = await db.rawQuery('''
+      SELECT m.id, COALESCE(u.id,a.id) AS job_id, COALESCE(u.status,a.status) AS job_status,
+        p.id AS peer_id,p.role,p.is_proactive,p.worldbook_context_json,p.source_revision,p.source_ingest_seq,
+        EXISTS (SELECT 1 FROM messages n WHERE n.created_at=m.created_at AND n.is_proactive=0
+          AND n.role=CASE m.role WHEN 'user' THEN 'assistant' ELSE 'user' END) AS ambiguous,
+        $qq AS qq_used
+      FROM messages m
+      LEFT JOIN generation_jobs u ON m.role='user' AND u.user_message_id=m.id
+      LEFT JOIN generation_jobs a ON m.role='assistant' AND a.assistant_message_id=m.id
+      LEFT JOIN messages p ON p.id=CASE
+        WHEN m.is_proactive=1 THEN NULL
+        WHEN u.id IS NOT NULL THEN u.assistant_message_id
+        WHEN a.id IS NOT NULL THEN a.user_message_id
+        WHEN m.role='user' THEN ${adjacent('>', 'ASC')}
+        ELSE ${adjacent('<', 'DESC')} END
+      WHERE m.id IN (${_slots(ids.length)})
+    ''', ids);
+    return {for (final row in rows) row['id'] as String: row};
+  }
+
   static Future<QualifiedConversationSource?> qualifyMessage(
       DatabaseExecutor db, String id, {bool includeSequenceInToken = true}) async {
-    final stamp = await captureMessage(db, id);
-    if (stamp == null) return null;
-    final current = await db.query('messages', columns: messageColumns, where: 'id = ?',
-      whereArgs: [id], limit: 1);
-    if (current.isEmpty) return null;
-    final row = current.single;
-    Map<String, Object?>? user, assistant;
-    Map<String, Object?>? job;
+    final rows = await db.query('messages', columns: messageColumns, where: 'id = ?', whereArgs: [id], limit: 1);
+    if (rows.isEmpty || !const {'user','assistant'}.contains(rows.single['role'])) return null;
+    final attachments = await _attachments(db, [id]);
+    final relation = (await _relations(db, [id]))[id];
+    if (relation == null) return null;
+    return _qualified(rows.single, attachments[id] ?? const [], relation,
+      includeSequenceInToken: includeSequenceInToken);
+  }
+
+  static QualifiedConversationSource _qualified(Map<String,Object?> row,
+      List<Map<String,Object?>> attachments, Map<String,Object?> relation,
+      {required bool includeSequenceInToken}) {
+    final stamp = _stamp(row, attachments);
+    final fromUser = stamp.role == 'user';
+    Map<String, Object?>? user = fromUser ? row : null;
+    Map<String, Object?>? assistant = fromUser ? null : row;
+    String? jobId, jobStatus;
     var reason = 'legacy_unmarked';
     var eligibility = ConversationSourceEligibility.ordinary;
-    if (row['role'] == 'user') { user = row; } else { assistant = row; }
     if (_roleplay(row)) {
       eligibility = ConversationSourceEligibility.roleplay;
       reason = 'own_roleplay';
     } else if (row['is_proactive'] == 1) {
       reason = 'standalone_proactive';
     } else {
-      final jobs = await db.query('generation_jobs',
-        columns: ['id', 'status', 'user_message_id', 'assistant_message_id'],
-        where: stamp.role == 'user' ? 'user_message_id = ?' : 'assistant_message_id = ?',
-        whereArgs: [id], limit: 1);
-      if (jobs.isNotEmpty) {
-        job = jobs.single;
-        final peerId = stamp.role == 'user' ? job['assistant_message_id'] : job['user_message_id'];
-        final peers = await db.query('messages', columns: messageColumns,
-          where: 'id = ?', whereArgs: [peerId], limit: 1);
-        final peer = peers.isEmpty ? null : peers.single;
-        if (stamp.role == 'user') { assistant = peer; } else { user = peer; }
+      jobId = relation['job_id'] as String?;
+      jobStatus = relation['job_status'] as String?;
+      final peer = relation['peer_id'] == null ? null : {...relation,'id':relation['peer_id']};
+      if (jobId != null) {
+        if (fromUser) { assistant = peer; } else { user = peer; }
         if (peer != null && _roleplay(peer)) {
           eligibility = ConversationSourceEligibility.roleplay;
           reason = 'paired_roleplay';
-        } else if (job['status'] != 'completed' || user?['role'] != 'user' ||
+        } else if (jobStatus != 'completed' || user?['role'] != 'user' ||
             assistant?['role'] != 'assistant' || assistant?['is_proactive'] == 1) {
           eligibility = ConversationSourceEligibility.unresolved;
           reason = 'incomplete_durable_turn';
         } else { reason = 'durable_pair'; }
-      } else {
-        final next = stamp.role == 'user';
-        // Legacy timestamps do not encode order within a millisecond. Check
-        // the whole opposite-role bucket before directional UUID adjacency.
-        final ambiguous = await db.query('messages', columns: ['id'],
-          where: 'created_at = ? AND is_proactive = 0 AND role = ?',
-          whereArgs: [row['created_at'], next ? 'assistant' : 'user'], limit: 1);
-        if (ambiguous.isNotEmpty) {
-          eligibility = ConversationSourceEligibility.unresolved;
-          reason = 'legacy_pair_order_unknown';
-        } else {
-        final peers = await db.rawQuery('''SELECT ${messageColumns.join(',')} FROM messages
-          WHERE is_proactive = 0 AND role IN ('user','assistant')
-          AND (created_at ${next ? '>' : '<'} ? OR
-            (created_at = ? AND id ${next ? '>' : '<'} ?))
-          ORDER BY created_at ${next ? 'ASC' : 'DESC'}, id ${next ? 'ASC' : 'DESC'} LIMIT 1''',
-          [row['created_at'], row['created_at'], id]);
-        if (peers.isNotEmpty && peers.single['role'] == (next ? 'assistant' : 'user')) {
-          final peer = peers.single;
-          if (peer['created_at'] == row['created_at']) {
-            eligibility = ConversationSourceEligibility.unresolved;
-            reason = 'legacy_pair_order_unknown';
-          } else {
-            if (next) { assistant = peer; } else { user = peer; }
-            if (_roleplay(peer)) {
-              eligibility = ConversationSourceEligibility.roleplay;
-              reason = 'legacy_paired_roleplay';
-            } else { reason = 'legacy_pair'; }
-          }
-        }
-        }
-      }
-    }
-    if (eligibility == ConversationSourceEligibility.ordinary && stamp.role == 'user') {
-      final pending = await db.query('message_attachments', columns: ['id'],
-        where: "message_id = ? AND vision_status IN ('pending','analyzing')",
-        whereArgs: [id], limit: 1);
-      if (pending.isNotEmpty) {
+      } else if (relation['ambiguous'] == 1) {
         eligibility = ConversationSourceEligibility.unresolved;
-        reason = 'vision_pending';
+        reason = 'legacy_pair_order_unknown';
+      } else if (peer != null && peer['role'] == (fromUser ? 'assistant' : 'user')) {
+        if (fromUser) { assistant = peer; } else { user = peer; }
+        if (_roleplay(peer)) {
+          eligibility = ConversationSourceEligibility.roleplay;
+          reason = 'legacy_paired_roleplay';
+        } else { reason = 'legacy_pair'; }
       }
     }
-    if(eligibility==ConversationSourceEligibility.ordinary && stamp.role=='assistant' &&
-        await QqContextEvidence.usedBy(db,stamp.id,stamp.revision)) reason='qq_reference_assistant';
+    if (eligibility == ConversationSourceEligibility.ordinary && fromUser &&
+        attachments.any((a) => const {'pending','analyzing'}.contains(a['vision_status']))) {
+      eligibility = ConversationSourceEligibility.unresolved;
+      reason = 'vision_pending';
+    }
+    if (eligibility == ConversationSourceEligibility.ordinary && !fromUser && relation['qq_used'] == 1) {
+      reason = 'qq_reference_assistant';
+    }
     Object? provenance(Map<String, Object?>? m) => m == null ? null : [
       m['id'], m['role'], m['is_proactive'], _json(m['worldbook_context_json']),
       m['source_revision'] ?? 0,
@@ -311,7 +360,7 @@ class ConversationSourceStore {
       reason: reason, userMessageId: user?['id'] as String?,
       assistantMessageId: assistant?['id'] as String?,
       eligibilityToken: _hash([1, eligibility.name, reason,
-        job?['id'], job?['status'], provenance(user), provenance(assistant)]));
+        jobId, jobStatus, provenance(user), provenance(assistant)]));
   }
 
   static Future<QualifiedConversationBatch> scanAfter(DatabaseExecutor db,

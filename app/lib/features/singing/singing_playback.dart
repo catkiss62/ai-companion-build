@@ -25,6 +25,7 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
   Timer? _timer;
   int _duration = 0, _position = 0;
   bool _playing = false, _ready = false, _reading = false;
+  bool _closed = false;
   double? _drag;
   String? _error;
 
@@ -55,7 +56,7 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
         'session': _session,
         ...args,
       });
-      if (!mounted) return;
+      if (_closed || !mounted) return;
       if (data == null) throw StateError('录音播放器已关闭');
       setState(() {
         _ready = true;
@@ -65,7 +66,7 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
       });
     } catch (error) {
       _timer?.cancel();
-      if (mounted) {
+      if (!_closed && mounted) {
         setState(
           () => _error = error is PlatformException
               ? error.message ?? '无法读取录音'
@@ -75,14 +76,20 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
     }
   }
 
-  @override
-  void dispose() {
+  void _close() {
+    if (_closed) return;
+    _closed = true;
     _timer?.cancel();
     unawaited(
       _audio
           .invokeMethod<void>('close', {'session': _session})
           .catchError((Object _) {}),
     );
+  }
+
+  @override
+  void dispose() {
+    _close();
     super.dispose();
   }
 
@@ -90,7 +97,14 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
       '${ms ~/ 60000}:${((ms ~/ 1000) % 60).toString().padLeft(2, '0')}';
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => PopScope<void>(
+    onPopInvokedWithResult: (didPop, _) {
+      if (didPop) _close();
+    },
+    child: _dialog(context),
+  );
+
+  Widget _dialog(BuildContext context) => AlertDialog(
     title: Text(widget.title),
     content: _error != null
         ? Text(_error!)

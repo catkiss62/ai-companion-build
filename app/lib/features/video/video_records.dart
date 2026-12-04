@@ -707,9 +707,9 @@ class VideoRecords {
     final reference = RegExp(
       r'(?:上次|刚才|之前|刚刚|看过|分享|发给|发你|这[个条部]|那[个条部]).{0,12}视频|视频.{0,6}(?:里|中|看|讲|说|结尾|内容|怎么样)|分\s*[Pp]',
     );
-    final requestedMs = videoPositionMs(q);
-    final timed = requestedMs != null;
-    final reviewAt = timed && requestsVideoReview(q) ? requestedMs : null;
+    final times = videoReviewTimes(q);
+    final timed = times.positionMs != null;
+    final reviewAt = times.reviewAt;
     final detail = reviewAt != null || RegExp(
       r'结尾|片尾|开头|片头|画面|对白|字幕|讲了什么|\d{1,3}[:：]\d{2}',
     ).hasMatch(q);

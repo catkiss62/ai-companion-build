@@ -226,7 +226,6 @@ class GenieTtsRuntime(private val context: Context) : AutoCloseable {
         val referenceEchoSuspected = acousticEcho.suspected ||
             TtsDiagnosticEvidence.referenceEchoSuspected(
                 decoderIterations = result.decoderIterations,
-                semanticCount = result.semanticTokens,
                 pcmDurationMs = durationMs,
             )
         onStage(

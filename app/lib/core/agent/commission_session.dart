@@ -638,7 +638,11 @@ class CommissionSession {
         'at': DateTime.now().millisecondsSinceEpoch,
       });
       activity.finish();
-      if (!recentContext) await save();
+      if (recentContext) {
+        onRecord?.call(Map.of(record));
+      } else {
+        await save();
+      }
       return answer;
     } on WorkQuestion catch (question) {
       cancel.throwIfCancelled();

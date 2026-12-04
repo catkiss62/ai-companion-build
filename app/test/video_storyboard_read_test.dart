@@ -24,7 +24,7 @@ void main() {
       });
       final host =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      final frames = <int>[];
+      final frames = <int?>[];
       final requests = <List<String>>[];
       final captions = <String>[];
       Uint8List image(int value) => Uint8List.fromList([value]);
@@ -41,11 +41,11 @@ void main() {
           case 'subtitleStrip':
             return {'image': image(4)};
           case 'frames':
-            frames.add(call.arguments['focus'] as int);
+            frames.add(call.arguments['focus'] as int?);
             return {
               'times': [330, 26000, 31830],
               'images': [image(1), image(2)],
-              'detail': image(3),
+              if (frames.last != null) 'detail': image(3),
               'pageTimes': [
                 [330, 26000],
                 [31830],
@@ -102,14 +102,15 @@ void main() {
       const video = VideoListing('local', '短片', [part], 1);
       Future<VideoReading> read(
         Map<String, dynamic> from,
-        Future<void> Function(Map<String, dynamic>)? save,
-      ) async {
+        Future<void> Function(Map<String, dynamic>)? save, {
+        String note = '读一下第26秒的字幕',
+      }) async {
         final reader = await VideoReader.begin(localUri: 'content://test/1');
         try {
           return await reader.read(
             video,
             part,
-            '读一下第26秒的字幕',
+            note,
             false,
             (_) {},
             local: true,
@@ -142,6 +143,12 @@ void main() {
       expect(requests, hasLength(3));
       expect(resumed.evidence, result.evidence);
       expect(resumed.metrics, contains('分镜 2 页'));
+      await read({}, null, note: '那只鲸鱼在26秒停了一下');
+      await read({}, null, note: '第26秒后面的画面里有只鲸鱼');
+      await read({}, null, note: '看一下结尾');
+      await read({}, null, note: '倒计时26秒后提醒我');
+      await read({}, null, note: '分别对比两个视频第26秒的结尾');
+      expect(frames, [26000, 26000, 26000, 29700, null, null]);
     },
   );
 }

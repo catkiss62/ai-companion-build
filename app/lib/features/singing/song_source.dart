@@ -30,10 +30,18 @@ class SongSourceException implements Exception {
 }
 
 class _Track {
-  const _Track(this.title, this.artist, this.url, this.page, [this.bytes]);
+  const _Track(
+    this.title,
+    this.artist,
+    this.url,
+    this.page, [
+    this.bytes,
+    this.muxed = false,
+  ]);
   final String title, artist;
   final Uri url, page;
   final int? bytes;
+  final bool muxed;
 }
 
 class SongSource {
@@ -76,42 +84,43 @@ class SongSource {
       final partial = File('${directory.path}/song-source.part');
       final file = File('${directory.path}/song-source.audio');
       try {
-        final loaders = <String, Future<List<_Track>> Function()>{
-          'QQ 音乐': () => _qq(client, query),
-          '网易云音乐': () => _netease(client, query),
-          '哔哩哔哩': () => _bili(client, query),
-          'Internet Archive': () => _archive(client, query),
+        Stream<_Track> catalog(Future<List<_Track>> tracks) =>
+            tracks.asStream().expand((list) => list);
+        final loaders = <String, Stream<_Track> Function()>{
+          'QQ 音乐': () => catalog(_qq(client, query)),
+          '网易云音乐': () => catalog(_netease(client, query)),
+          '哔哩哔哩': () => _bili(client, query, check),
+          'Internet Archive': () => catalog(_archive(client, query)),
         };
         var successfulSearch = false;
         for (final provider in loaders.entries) {
           check();
-          List<_Track> tracks;
           try {
-            tracks = await provider.value();
+            await for (final track in provider.value().take(4)) {
+              check();
+              try {
+                await _downloadAudio(client, track, partial, check);
+              } on FileSystemException {
+                rethrow;
+              } on Exception {
+                check();
+                continue;
+              }
+              check();
+              await partial.rename(file.path);
+              return SongRecording(
+                file: file,
+                title: track.title,
+                artist: track.artist,
+                provider: provider.key,
+                pageUrl: track.page.toString(),
+              );
+            }
             successfulSearch = true;
+          } on FileSystemException {
+            rethrow;
           } on Exception {
             check();
-            continue;
-          }
-          for (final track in tracks.take(4)) {
-            check();
-            try {
-              await _downloadAudio(client, track, partial, check);
-            } on FileSystemException {
-              rethrow;
-            } on Exception {
-              check();
-              continue;
-            }
-            check();
-            await partial.rename(file.path);
-            return SongRecording(
-              file: file,
-              title: track.title,
-              artist: track.artist,
-              provider: provider.key,
-              pageUrl: track.page.toString(),
-            );
           }
         }
         throw SongSourceException(
@@ -422,7 +431,11 @@ class SongSource {
     return results.whereType<_Track>().toList();
   }
 
-  static Future<List<_Track>> _bili(http.Client client, String query) async {
+  static Stream<_Track> _bili(
+    http.Client client,
+    String query,
+    void Function() check,
+  ) async* {
     final data = await _json(
       client,
       Uri.https('api.bilibili.com', '/x/web-interface/search/type', {
@@ -431,14 +444,13 @@ class SongSource {
       }),
       BiliSource.headers,
     );
-    if (data['code'] != 0 || data['data'] is! Map) return [];
+    if (data['code'] != 0 || data['data'] is! Map) return;
     final api = BiliSource(client);
-    final tracks = <_Track>[];
     final badVideo = RegExp(
       r'解说|解說|反应|反應|教学|教學|混剪|翻跳|串烧|合集|舞蹈|跳舞|reaction|cover dance',
       caseSensitive: false,
     );
-    var probed = 0;
+    final probed = <String>{};
     for (final entry in _rows(data['data']['result'])) {
       final id = '${entry['bvid'] ?? ''}';
       final name = '${entry['title'] ?? ''}'
@@ -462,31 +474,49 @@ class SongSource {
               tokens.any((token) => _matches(query, token.trim(), [])))) {
         continue;
       }
+      if (probed.contains(id)) continue;
+      if (probed.length == 3) break;
+      probed.add(id);
+      check();
       try {
-        if (probed++ >= 3) break;
         final listing = await api.resolve(id).timeout(_timeout);
         if (listing.parts.length != 1) continue;
-        final media = await api
-            .tracks(id, listing.parts.single)
-            .timeout(_timeout);
-        final urls = media.audio
+        check();
+        final part = listing.parts.single;
+        BiliTracks? media;
+        try {
+          media = await api.tracks(id, part).timeout(_timeout);
+        } on BiliFormatUnavailable {
+          // Some videos only expose a combined file via the HTML5 format.
+        }
+        if (media == null || !media.muxed && media.audio.isEmpty) {
+          check();
+          media = await api.tracks(id, part, html5: true).timeout(_timeout);
+        }
+        final size = media.muxed && !media.estimated ? media.videoBytes : null;
+        if (size != null && size > _maxSize) continue;
+        final urls = (media.muxed ? media.video : media.audio)
             .map(Uri.tryParse)
             .whereType<Uri>()
             .where((url) => url.scheme == 'https');
-        if (urls.isNotEmpty) {
-          final page = Uri.https('www.bilibili.com', '/video/$id');
-          for (final url in urls.toSet().take(3)) {
-            tracks.add(_Track(name, '', url, page));
-          }
-          break;
+        final page = Uri.https('www.bilibili.com', '/video/$id');
+        for (final url in urls.toSet().take(3)) {
+          check();
+          yield _Track(
+            name,
+            '',
+            url,
+            page,
+            (size ?? 0) > 0 ? size : null,
+            media.muxed,
+          );
         }
       } on StateError {
-        continue;
+        check();
       } on Exception {
-        continue;
+        check();
       }
     }
-    return tracks;
   }
 
   static Future<void> _downloadAudio(
@@ -524,8 +554,60 @@ class SongSource {
     if (bytes < 1024 ||
         (track.bytes != null && track.bytes != bytes) ||
         (response.contentLength != null && bytes != response.contentLength) ||
-        !_audioHeader(prefix)) {
+        !_audioHeader(prefix) ||
+        track.muxed && !await _hasMp4AudioTrack(part, bytes, check)) {
       throw const FormatException('下载不完整或该地址并非音频');
+    }
+  }
+
+  // A combined Bilibili URL can also contain video alone. Read only MP4 box
+  // headers, seeking past media payloads even when the track table is at EOF.
+  static Future<bool> _hasMp4AudioTrack(
+    File file,
+    int bytes,
+    void Function() check,
+  ) async {
+    final input = await file.open();
+    const path = ['moov', 'trak', 'mdia', 'hdlr'];
+    var visited = 0;
+    Future<bool> find(int start, int end, int depth) async {
+      for (var at = start; at + 8 <= end;) {
+        check();
+        if (++visited > 4096) return false;
+        await input.setPosition(at);
+        final head = await input.read(8);
+        if (head.length != 8) return false;
+        var size = ByteData.sublistView(head).getUint32(0);
+        var header = 8;
+        if (size == 1) {
+          final extended = await input.read(8);
+          if (extended.length != 8) return false;
+          size = ByteData.sublistView(extended).getUint64(0);
+          header = 16;
+        } else if (size == 0) {
+          size = end - at;
+        }
+        if (size < header || size > end - at) return false;
+        if (String.fromCharCodes(head, 4) == path[depth]) {
+          if (depth + 1 < path.length) {
+            if (await find(at + header, at + size, depth + 1)) return true;
+          } else if (size >= header + 12) {
+            // FullBox flags and pre_defined precede the handler type.
+            await input.setPosition(at + header + 8);
+            if (String.fromCharCodes(await input.read(4)) == 'soun') {
+              return true;
+            }
+          }
+        }
+        at += size;
+      }
+      return false;
+    }
+
+    try {
+      return await find(0, bytes, 0);
+    } finally {
+      await input.close();
     }
   }
 

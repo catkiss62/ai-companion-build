@@ -62,6 +62,8 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   Timer? subtitleTimer, voiceTimeout;
   final clock = Stopwatch()..start();
   int? view;
+  // A confirmation interrupts dialogue but keeps the native camera running.
+  int cameraGeneration = 0;
   int epoch = 0, frames = 0, batches = 0, calls = 0, elapsed = 0;
   bool foreground = true, manual = false, granted = false, started = false;
   bool reading = false, userBusy = false, listening = false;
@@ -106,7 +108,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   }
 
   Future<void> start() async {
-    final token = epoch;
+    final token = cameraGeneration;
     if (!mounted ||
         !foreground ||
         manual ||
@@ -116,9 +118,9 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       return;
     try {
       final ok = await native<bool>('start') == true;
-      if (!mounted || token != epoch || !ok) return;
+      if (!mounted || token != cameraGeneration || !ok) return;
       final info = await native<Map<Object?, Object?>>('zoomInfo');
-      if (!mounted || token != epoch) return;
+      if (!mounted || token != cameraGeneration) return;
       setState(() {
         started = true;
         cameraError = cameraDetail = null;
@@ -145,7 +147,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
         }
       });
     } on PlatformException catch (e) {
-      if (mounted && token == epoch) setState(() => status = e.message);
+      if (mounted && token == cameraGeneration) setState(() => status = e.message);
     }
   }
 
@@ -180,6 +182,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   }
 
   void pause() {
+    cameraGeneration++;
     invalidateRecording();
     switching = false;
     interrupt();
@@ -298,7 +301,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   Future<void> changeZoom(double level) async {
     if (confirming || !active || level == zoom) return;
     interrupt();
-    final token = epoch;
+    final token = cameraGeneration;
     setState(() {
       switching = true;
       status = null;
@@ -306,12 +309,12 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     });
     try {
       final actual = await native<double>('zoom', {'level': level});
-      if (mounted && token == epoch && actual != null)
+      if (mounted && token == cameraGeneration && actual != null)
         setState(() => zoom = actual);
     } on PlatformException catch (e) {
-      if (mounted && token == epoch) setState(() => status = e.message);
+      if (mounted && token == cameraGeneration) setState(() => status = e.message);
     } finally {
-      if (mounted && token == epoch) setState(() => switching = false);
+      if (mounted && token == cameraGeneration) setState(() => switching = false);
     }
   }
 

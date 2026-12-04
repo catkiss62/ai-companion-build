@@ -84,6 +84,7 @@ abstract final class QqArchiveSchema {
       id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES qq_conversations(id),
       archive_seq INTEGER NOT NULL REFERENCES qq_archive(seq),consumed INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL)""");
+    await ensurePendingAttentionIndex(sql);
     await sql.execute("""CREATE TABLE IF NOT EXISTS qq_reply_tasks(
       id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES qq_conversations(id),
       through_seq INTEGER NOT NULL,sources TEXT NOT NULL,source_stamp TEXT NOT NULL,
@@ -94,6 +95,9 @@ abstract final class QqArchiveSchema {
     await sql.execute('CREATE INDEX IF NOT EXISTS qq_reply_task_pending ON qq_reply_tasks(conversation_id,expires_at)');
 
   }
+
+  static Future<void> ensurePendingAttentionIndex(DatabaseExecutor sql) =>
+      sql.execute('CREATE INDEX IF NOT EXISTS qq_pending_attention ON qq_attention_events(conversation_id,archive_seq) WHERE consumed=0');
 
   static Future<void> upgradeMaterial(DatabaseExecutor sql) async {
     final fields=await sql.rawQuery('PRAGMA table_info(qq_archive)');

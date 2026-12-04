@@ -294,13 +294,66 @@ class CommissionWorkspace {
     return threads.map((k,v)=>MapEntry(k,v.values.toList()..sort((a,b)=>(a['id'] as String).compareTo(b['id'] as String))));
   }
 
-  Future<List<Map<String,dynamic>>> conversation(String name) async {
-    validate(name);
-    final threads=await conversations();
-    for(final e in threads.entries){
-      if('会话-${e.key}.json'==name || e.value.any((r)=>"任务-${r['id']}.json"==name))return e.value;
+  // An optional sibling may be malformed, or removed after the directory listing.
+  // Propagate genuine read/permission failures; the selected file is read strictly.
+  Future<List<Map<String, dynamic>>> _siblingRecords(String name) async {
+    try {
+      return decodeRecords(name, await read(name));
+    } on FormatException {
+      return [];
+    } on Exception catch (error) {
+      if ((error is FileSystemException || error is PlatformException) &&
+          !(await list()).contains(name)) return [];
+      rethrow;
     }
-    throw const FormatException('工作记录已删除或无法读取');
+  }
+
+  Future<List<Map<String, dynamic>>> conversation(String name) async {
+    validate(name);
+    const missing = FormatException('工作记录已删除或无法读取');
+    final isTask = name.startsWith('任务-');
+    if (!isTask && !name.startsWith('会话-')) throw missing;
+    final files = (await list()).toSet();
+    final id = name.substring(3, name.length - 5);
+    var thread = id;
+    List<Map<String, dynamic>>? bundleRows;
+    final turns = <String, Map<String, dynamic>>{};
+
+    if (isTask && files.contains(name)) {
+      final row = decodeRecords(name, await read(name)).single;
+      thread = CommissionThread.key(row);
+      turns[id] = row;
+    } else if (isTask && !files.contains('会话-$id.json')) {
+      // An old saved task link can refer to a turn now stored only in a bundle.
+      for (final bundle in files.where((file) => file.startsWith('会话-'))) {
+        final rows = await _siblingRecords(bundle);
+        if (rows.any((row) => row['id'] == id)) {
+          thread = CommissionThread.key(rows.first);
+          bundleRows = rows;
+          break;
+        }
+      }
+      if (bundleRows == null) throw missing;
+    }
+
+    final bundle = '会话-$thread.json';
+    if (files.contains(bundle)) {
+      final rows = bundleRows ?? decodeRecords(bundle, await read(bundle));
+      for (final row in rows) {
+        turns[row['id'] as String] = row;
+      }
+    }
+    // Pre-bundle imports can add older turns. Their filenames identify their
+    // turn, while only their contents identify which thread they belong to.
+    for (final legacy in files.where((file) => file.startsWith('任务-'))) {
+      final legacyId = legacy.substring(3, legacy.length - 5);
+      if (turns.containsKey(legacyId)) continue;
+      for (final row in await _siblingRecords(legacy)) {
+        if (CommissionThread.key(row) == thread) turns[legacyId] = row;
+      }
+    }
+    if (turns.isEmpty || (isTask && !turns.containsKey(id))) throw missing;
+    return turns.values.toList()..sort((a, b) => (a['id'] as String).compareTo(b['id'] as String));
   }
 
   Future<List<Map<String, dynamic>>> recent({DateTime? now}) async {

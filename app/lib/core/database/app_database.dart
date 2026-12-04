@@ -1991,6 +1991,10 @@ class AppDatabase {
         for (final row in legacy) await _recomputePersonalityLearningCandidate(txn, row['id'] as String, DateTime.now().millisecondsSinceEpoch);
       }
     });
+    // Older schema-67 databases already have the table but not the polling index.
+    if ((await db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='qq_attention_events'")).isNotEmpty) {
+      await QqArchiveSchema.ensurePendingAttentionIndex(db);
+    }
     // Local execution ownership is additive and deliberately absent from backups.
     if ((await db.rawQuery('PRAGMA table_info(media_blobs)')).isNotEmpty) {
       await db.execute('CREATE TABLE IF NOT EXISTS pending_media_owners ('

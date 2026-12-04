@@ -27,7 +27,16 @@ void main() {
     expect(requestsVideoReview('24秒的时候，你能看到吗'), isTrue);
     expect(requestsVideoReview('看第24秒'), isTrue);
     expect(requestsVideoReview('看 00:24'), isTrue);
-    expect(videoPositionMs('不是第24秒，而是第26秒'), 26000);
+    for (final correction in [
+      '不是第24秒，而是第26秒', '不是24秒，我说的是26秒',
+      '不是24秒，我指的是26秒', '不是24秒，应该是26秒',
+      '不是00:24，是二十六秒', '24秒，更正为00:26',
+    ]) {
+      expect(videoPositionMs(correction), 26000, reason: correction);
+      expect(videoReviewTimes(correction).reviewAt, 26000, reason: correction);
+    }
+    expect(videoReviewTimes('倒计时不是24秒，我说的是26秒').reviewAt, isNull);
+    expect(videoReviewTimes('分别看两个视频，不是24秒，我指的是26秒').reviewAt, isNull);
     expect(VideoVisualReview.window(0, 600), [0]);
     expect(VideoVisualReview.window(2500, 2800), [1850, 2500]);
   });
@@ -114,7 +123,7 @@ void main() {
           DateTime.now().millisecondsSinceEpoch,
         ),
       );
-      await read('准确地说应该是26秒', message: 'answer');
+      await read('不是24秒，我说的是26秒', message: 'answer');
       expect(selections, [('share-one', 24000), ('share-one', 26000)]);
       await records.pending('', {
         ...h,

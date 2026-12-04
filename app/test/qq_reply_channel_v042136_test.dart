@@ -23,6 +23,22 @@ class _Config extends SecureConfig {
   @override Future<String> readAiWangYouModel()async=>'configurable-second-model';
   @override Future<ChatApiProvider> readChatProvider()async=>ChatApiProvider.aiWangYouGemini;
 }
+class _ReplyTransport extends http.BaseClient {
+  final bytes = StreamController<List<int>>();
+  final closed = Completer<void>();
+
+  void event(Object data) => bytes.add(utf8.encode('data: ${jsonEncode(data)}\n\n'));
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async =>
+      http.StreamedResponse(bytes.stream, 200);
+  @override
+  void close() {
+    if (closed.isCompleted) return;
+    closed.complete();
+    unawaited(bytes.close());
+  }
+}
+
 http.Response sse(String text,{String finish='stop'})=>http.Response.bytes(utf8.encode(
   'data: ${jsonEncode({'choices':[{'delta':{'content':text},'finish_reason':finish}]})}\n\ndata: [DONE]\n\n'),200,
   headers:{'content-type':'text/event-stream; charset=utf-8'});
@@ -127,6 +143,68 @@ void main(){
       expect(output,'第二通道已经完成');expect(secondaryCalls,1);expect(firstCalls,0);
     }finally{client.close();}
   });
+  for (final scenario in ['inline', 'separate', 'inline_and_tail', 'duplicate_tail', 'cumulative', 'no_usage', 'open_connection', 'open_with_usage', 'failed_tail']) {
+    test('completed QQ reply and usage: $scenario', () async {
+      final transport = _ReplyTransport();
+      final usage = <DeepSeekUsageEvent>[];
+      final billed = <Object?>[];
+      final recorded = Completer<void>();
+      var requests = 0;
+      final client = DeepSeekClient(
+        relayTailGrace: const Duration(milliseconds: 250),
+        streamClientFactory: () { requests++; return transport; },
+        runCostRecorder: (attempt) async {
+          if (attempt['usage'] == null) return;
+          billed.add(attempt['usage']);
+          if (!recorded.isCompleted) recorded.complete();
+        },
+        onUsage: (event) async { usage.add(event); },
+      );
+      addTearDown(client.close);
+      const counts = {'prompt_tokens': 11, 'completion_tokens': 7};
+      if (scenario == 'cumulative') {
+        transport.event({'usage': {'prompt_tokens': 11, 'completion_tokens': 1},
+          'choices': [{'delta': {'reasoning_content': '早期累积计数'}}]});
+      }
+      transport.event({
+        'choices': [{'delta': {'content': '已完成'}, 'finish_reason': 'stop'}],
+        if ({'inline','inline_and_tail','open_with_usage'}.contains(scenario)) 'usage': counts,
+        if (scenario == 'cumulative') 'usage': {'prompt_tokens': 11, 'completion_tokens': 4},
+      });
+      final body = await QqReplyGenerator(client: client, secure: _Config(),
+        current: () async => true).generate(
+          channel: 'first', firstModel: DeepSeekModelProfile.flash,
+          firstEffort: ReasoningEffort.high, secondEffort: ReasoningEffort.low,
+          messages: const [{'role':'user', 'content':'合成输入'}]);
+      expect(body, '已完成');
+      // The complete text is ready even though our transport hasn't closed or
+      // supplied a separate usage block. Late content/errors cannot reopen it.
+      final inline = {'inline', 'inline_and_tail', 'open_with_usage'}.contains(scenario);
+      final separate = {'separate', 'inline_and_tail', 'duplicate_tail', 'cumulative'}.contains(scenario);
+      expect(transport.closed.isCompleted, isFalse);
+      if (separate) {
+        transport.event({'choices': [], 'usage': counts});
+        if (scenario == 'duplicate_tail') transport.event({'choices': [], 'usage': counts});
+        transport.event({'choices': [{'delta': {'content': '迟到内容'}}]});
+      }
+      if (scenario == 'failed_tail') transport.bytes.addError(StateError('late error'));
+      if (!{'open_connection', 'open_with_usage', 'failed_tail'}.contains(scenario)) {
+        transport.bytes.add(utf8.encode('data: [DONE]\n\n'));
+      }
+      await transport.closed.future.timeout(const Duration(seconds: 4));
+      expect(requests, 1);
+      if (inline || separate) {
+        await recorded.future.timeout(const Duration(seconds: 4));
+        expect(billed, [counts]);
+        expect(usage.single.inputTokens, 11);
+        expect(usage.single.outputTokens, 7);
+        expect(usage.single.lane, 'qq_private_reply');
+      } else {
+        expect(usage, isEmpty);
+        expect(billed, isEmpty);
+      }
+    });
+  }
   test('QQ channel persists independently and does not change App reply provider',()async{
     FlutterSecureStorage.setMockInitialValues({'chat_api_provider':'aiwangyou_gemini'});
     final config=const QqPrivateConfig(appId:'123',secret:'device-only',namespace:'binding',replyChannel:'first');

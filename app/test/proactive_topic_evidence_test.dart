@@ -125,6 +125,39 @@ void main() {
     expect(result.prompt, contains('"event_day":"2026-11-12"'));
   });
 
+  test('unfinished modifiers, reported speech and explicit corrections preserve progress', () async {
+    TopicProgress? progress(String words) =>
+        ProactiveTopicEvidence.progressIn(words, viewing: true);
+    for (final words in ['我没时间看完', '我没有完全看完', '我还没来得及完整追完',
+      '我未能看完', '我没空刷完', '室友说自己还没看完', '她说自己已经看完']) {
+      expect(progress(words), isNot(TopicProgress.completed), reason: words);
+    }
+    expect(progress('室友说自己已经看完'), isNull);
+    expect(progress('我没把《三体》看完'), TopicProgress.unfinished);
+    expect(progress('我没时间把这部电影看完'), TopicProgress.unfinished);
+    expect(progress('我还没彻底地看完'), TopicProgress.ongoing);
+    expect(progress('室友没把《三体》看完'), isNull);
+    expect(progress('室友把《三体》看完了'), isNull);
+    expect(progress('我没把三体看完'), TopicProgress.unfinished);
+    expect(progress('我把《三体》看完了'), TopicProgress.completed);
+    expect(progress('我没看过电影，但《三体》我看完了'), TopicProgress.completed);
+    expect(progress('我没把《三体》看完，不过今天终于看完了'), TopicProgress.completed);
+    expect(progress('没想到我看完了'), TopicProgress.completed);
+    expect(progress('我还没完全看完'), TopicProgress.ongoing);
+    expect(progress('我原来没时间看完，不过今天终于看完了'), TopicProgress.completed);
+    await say('progress', '《潮汐邮局》看到第十集', 0);
+    await say('not-finished', '《潮汐邮局》我还没完全看完', 10);
+    final result = await recall();
+    expect(result.completed, isFalse);
+    expect(result.prompt, contains('"status":"ongoing"'));
+    expect(result.prompt, contains('我还没完全看完'));
+    await say('incorrect', '《潮汐邮局》全剧看完了', 12);
+    await say('correction', '《潮汐邮局》其实我没时间看完', 13);
+    final corrected = await recall();
+    expect(corrected.completed, isFalse);
+    expect(corrected.prompt, contains('"status":"unfinished"'));
+  });
+
   test('episode completion is independent of word order', () {
     for (final text in ['第十集看完了', '看完第十集了']) {
       expect(ProactiveTopicEvidence.progressIn(text, viewing: true), TopicProgress.ongoing);

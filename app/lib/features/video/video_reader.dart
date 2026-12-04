@@ -419,8 +419,7 @@ class VideoReader {
     final evidence = List<String>.from(
       checkpoint['evidence'] ?? List.filled(segments.length, ''),
     );
-    final focusMs = videoPositionMs(note) ??
-        (RegExp('片尾|结尾|最后').hasMatch(note) ? math.max(0, duration - 2500) : null);
+    final focusMs = videoShareFocusMs(note, duration);
     final fixed = <int>{
       duration ~/ 6,
       duration ~/ 2,

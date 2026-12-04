@@ -14,6 +14,7 @@ internal class SingingPlayback(context: Context, messenger: BinaryMessenger) {
     private var player: MediaPlayer? = null
     private var owner: String? = null
     private var ready = false
+    private var playWhenReady = false
     private var pendingOpen: MethodChannel.Result? = null
 
     init {
@@ -28,6 +29,7 @@ internal class SingingPlayback(context: Context, messenger: BinaryMessenger) {
                     }
                     close()
                     owner = token
+                    playWhenReady = CompanionRuntimeState.isAppVisible()
                     val next = MediaPlayer()
                     player = next
                     next.setAudioAttributes(AudioAttributes.Builder()
@@ -44,7 +46,7 @@ internal class SingingPlayback(context: Context, messenger: BinaryMessenger) {
                     next.setOnPreparedListener {
                         if (player === next) {
                             ready = true
-                            next.start()
+                            if (playWhenReady && CompanionRuntimeState.isAppVisible()) next.start()
                             pendingOpen?.success(snapshot())
                             pendingOpen = null
                         }
@@ -57,7 +59,10 @@ internal class SingingPlayback(context: Context, messenger: BinaryMessenger) {
                 } else {
                     val current = player
                     when (call.method) {
-                        "play" -> if (ready && current != null) current.start()
+                        "play" -> {
+                            playWhenReady = CompanionRuntimeState.isAppVisible()
+                            if (ready && playWhenReady) current?.start()
+                        }
                         "pause" -> pause()
                         "seek" -> if (ready && current != null) {
                             val millis = call.argument<Number>("position")?.toInt() ?: 0
@@ -85,6 +90,7 @@ internal class SingingPlayback(context: Context, messenger: BinaryMessenger) {
     }
 
     fun pause() {
+        playWhenReady = false
         val current = player
         if (ready && current != null && current.isPlaying) current.pause()
     }
@@ -94,6 +100,7 @@ internal class SingingPlayback(context: Context, messenger: BinaryMessenger) {
         player = null
         owner = null
         ready = false
+        playWhenReady = false
         pendingOpen?.success(null)
         pendingOpen = null
         current?.release()

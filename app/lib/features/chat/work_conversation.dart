@@ -7,6 +7,7 @@ import '../../core/agent/work_error.dart';
 import '../../core/agent/work_text_reference.dart';
 
 import '../../core/agent/commission_session.dart';
+import '../../core/agent/commission_thread.dart';
 import '../../core/agent/commission_history_search.dart';
 import '../../core/agent/work_turn_details.dart';
 import '../../core/agent/commission_workspace.dart';
@@ -300,7 +301,7 @@ class WorkConversation extends ChangeNotifier {
         draftBase = snapshot;
         draft = proposal;
       }
-      status = _record['state'] == 'waiting_for_user' ? '等你决定' : _details.researchEnd == 'evidence_incomplete' ? '已交付 · 部分依据待核实' : '已完成';
+      status = CommissionThread.status({..._record, 'researchEnd': _details.researchEnd});
     } catch (e) {
       _failure = token.isCancelled ? null : workErrorReason(e);
       status = token.isCancelled ? '已停止' : '工作未完成 · $_failure';

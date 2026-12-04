@@ -11,7 +11,7 @@ import '../memory/memory_grounding_policy.dart';
 import '../models/chat_message.dart';
 import '../models/memory_item.dart';
 
-enum TopicProgress { ongoing, completed, cancelled }
+enum TopicProgress { ongoing, unfinished, completed, cancelled }
 
 class ProactiveTopicEvidence {
   const ProactiveTopicEvidence(this.db);
@@ -35,10 +35,21 @@ class ProactiveTopicEvidence {
   static final _workDone = RegExp(r'做完|做好|弄完|搞定|完成');
   static final _cancelled = RegExp(r'不(?:看|追|做|弄)了|弃剧|放弃了|取消了');
   static final _uncertain = RegExp(
-    r'[?？]|(?:吗|么)$|是不是|是否|要不要|(?:还|都|也)?没(?:有)?(?:看完|追完|刷完|做完|做好|弄完|搞定|完成)|(?:等|就|得|想|准备|打算|快|能|能否|希望|如果|还差).{0,4}(?:看完|追完|刷完|做完|完成)|看了没',
+    r'[?？]|(?:吗|么)$|是不是|是否|要不要|(?:等|就|得|想(?!到)|准备|打算|快|能|能否|希望|如果|还差).{0,4}(?:看完|追完|刷完|做完|完成)|看了没',
+  );
+  // Only modifiers of the completion verb belong here. “没想到我看完了”
+  // negates the expectation, while “没时间完整看完” negates the completion.
+  static const _baObject =
+      r'把(?:《[^《》\r\n]{1,32}》|(?:(?!但是?|不过|可是|后来|然而|却)[\u3400-\u9fffA-Za-z0-9· ]){1,32}?)';
+  static const _completionModifiers =
+      r'(?:能够?|来得及|办法|时间|工夫|空|完全|完整|全部|全|彻底|真正|从头到尾|顺利|地)*';
+  static final _unfinished = RegExp(
+    '(?:没(?:有)?|未(?:曾)?|无法|不能|来不及)$_completionModifiers'
+    '(?:$_baObject$_completionModifiers)?(?:看完|追完|刷完|做完|做好|弄完|搞定|完成)',
   );
   static final _otherActor = RegExp(
-    r'(?:朋友|室友|同事|家人|家里人|我爸|我妈|我哥|我姐|他|她|他们|她们|主角)(?:也|都|刚|才|已经|正在|还|昨天|今天|说)?(?:看|追|刷|做|弄|完成|不看|不做)|(?:听说|据说|转述)',
+    r'(?:朋友|室友|同事|家人|家里人|我爸|我妈|我哥|我姐|他|她|他们|她们|主角)(?:说(?:自己)?|也|都|刚|才|已经|正在|还|昨天|今天)*'
+    '(?:(?:$_baObject)?(?:看|追|刷|做|弄|完成|不看|不做)|${_unfinished.pattern})|(?:听说|据说|转述)',
   );
   static final _switchWork = RegExp(
     r'(?:看|追|刷)(?:了|起了)?(?:另一[部季]|别的|其他)|(?:换|切)了?[一另]部|(?:在|准备|接着|继续)看.{2,}',
@@ -90,6 +101,16 @@ class ProactiveTopicEvidence {
               _ongoing.hasMatch(text)
           ? TopicProgress.ongoing
           : null;
+    }
+    final denial = _unfinished.allMatches(text).lastOrNull;
+    if (denial != null) {
+      final later = text.substring(denial.end);
+      // A later explicit correction can supersede the denial.
+      final corrected = RegExp(r'^\s*[，,。；;]\s*(?:但(?:是)?|不过|后来|今天|现在|刚刚)').hasMatch(later);
+      if (corrected && (viewing ? _viewingDone : _workDone).hasMatch(later)) {
+        return progressIn(later, viewing: viewing);
+      }
+      return _ongoing.hasMatch(text) ? TopicProgress.ongoing : TopicProgress.unfinished;
     }
     if (_cancelled.hasMatch(text)) return TopicProgress.cancelled;
     if ((viewing ? _viewingDone : _workDone).hasMatch(text)) {

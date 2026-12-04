@@ -60,28 +60,51 @@ class QqReplyGenerator {
       var expired=false;
       final deadline = Timer(timeout, (){expired=true;cancellation.cancel();});
       final text = StringBuffer();
-      String? finish;
-      Future<String> collect() async {
-        await for (final delta in client.streamChat(apiKey: key, model: firstModel,
+      final reply = Completer<String>();
+      Future<void> collect() async {
+        Timer? tailDeadline;
+        final deltas = StreamIterator(client.streamChat(apiKey: key, model: firstModel,
           effort: second ? secondEffort : firstEffort, endpoint: endpoint,
           requestProvider: second ? ChatApiProvider.aiWangYouGemini : ChatApiProvider.deepSeek,
           modelName: modelName, messages: messages, maxTokens: 6000,
           cancellationToken: cancellation,
-          requestTimeout: timeout, usageLane: usageLane)) {
-          text.write(delta.content);
-          if (delta.finishReason != null) finish = delta.finishReason;
-          if (text.length > 14000) throw StateError('reply_too_long');
-          // An explicit finish ends the reply even if a relay keeps its SSE
-          // connection open. Do not discard/retry already completed text.
-          if (finish != null) break;
+          requestTimeout: timeout, usageLane: usageLane, useLatestUsageReport: true));
+        unawaited(cancellation.whenCancelled.then((_) async {
+          try { await deltas.cancel(); } catch (_) { /* The provider is already closed. */ }
+        }));
+        try {
+          while (await deltas.moveNext()) {
+            final delta = deltas.current;
+            if (reply.isCompleted) {
+              if (delta.done) break;
+              continue;
+            }
+            text.write(delta.content);
+            if (text.length > 14000) throw StateError('reply_too_long');
+            if (delta.finishReason == null) continue;
+            final body = text.toString().trim();
+            if (delta.finishReason != 'stop' || body.isEmpty) throw StateError('reply_incomplete');
+            if (!await current()) throw StateError('context_invalidated');
+            cancellation.throwIfCancelled();
+            deadline.cancel();
+            // The caller can deliver immediately. Keep this same request open
+            // briefly for usage-only frames; late content cannot alter the draft.
+            reply.complete(body);
+            if (delta.done) break;
+            tailDeadline = Timer(client.relayTailGrace, cancellation.cancel);
+          }
+          if (!reply.isCompleted) throw StateError('reply_incomplete');
+        } catch (error, stack) {
+          if (!reply.isCompleted) reply.completeError(error, stack);
+        } finally {
+          tailDeadline?.cancel();
+          deadline.cancel();
+          cancellation.cancel();
         }
-        if (finish != 'stop' || text.toString().trim().isEmpty) throw StateError('reply_incomplete');
-        if (!await current()) throw StateError('context_invalidated');
-        return text.toString().trim();
       }
-      try { return await cancelWithToken(collect(), cancellation); }
-      catch(error) {if(expired)throw const QqOperationFailure('reply_timeout');rethrow;}
-      finally { deadline.cancel(); cancellation.cancel(); }
+      unawaited(collect());
+      try { return await cancelWithToken(reply.future, cancellation); }
+      catch (error) {if (expired) throw const QqOperationFailure('reply_timeout'); rethrow;}
     }
 
     if (channel == 'second') {

@@ -258,6 +258,156 @@ void main() {
     expect(await result.file.readAsBytes(), trackBytes);
   });
 
+  // Place the track table after the media data, as progressive MP4 can do.
+  List<int> container(String handler) {
+    List<int> box(String name, List<int> data) {
+      final size = 8 + data.length;
+      return [
+        size >> 24,
+        (size >> 16) & 255,
+        (size >> 8) & 255,
+        size & 255,
+        ...ascii.encode(name),
+        ...data,
+      ];
+    }
+
+    return [
+      ...box('ftyp', ascii.encode('isom0000')),
+      ...box('mdat', [...List.filled(1500, 0), ...ascii.encode('soun')]),
+      ...box(
+        'moov',
+        box(
+          'trak',
+          box(
+            'mdia',
+            box('hdlr', [...List.filled(8, 0), ...ascii.encode(handler)]),
+          ),
+        ),
+      ),
+    ];
+  }
+
+  for (final scenario in [
+    'bad CDN',
+    'video only',
+    'valid combined',
+    'HTML5 combined',
+    'oversized',
+    'none',
+    'cancel',
+  ]) {
+    test('B站找到实际可用录音才结束：$scenario', () async {
+      const title = '测试歌曲';
+      const ids = [
+        'BV1000000001',
+        'BV1000000002',
+        'BV1000000003',
+        'BV1000000004',
+      ];
+      final resolved = <String>[], downloads = <String>[];
+      final audio = container('soun');
+      var cancelled = false;
+      final client = MockClient((r) async {
+        if (r.url.host != 'api.bilibili.com' && r.url.host != 'media.test') {
+          return json({});
+        }
+        final path = r.url.path, id = r.url.queryParameters['bvid'];
+        if (path.endsWith('/search/type')) {
+          return json({
+            'code': 0,
+            'data': {
+              'result': [
+                for (final id in ids) {'bvid': id, 'title': title},
+              ],
+            },
+          });
+        }
+        if (path.endsWith('/view')) {
+          resolved.add(id!);
+          return json({
+            'code': 0,
+            'data': {
+              'bvid': id,
+              'videos': 1,
+              'pages': [
+                {'page': 1, 'cid': 2, 'duration': 32, 'part': title},
+              ],
+            },
+          });
+        }
+        if (path.endsWith('/playurl')) {
+          if (scenario == 'HTML5 combined' &&
+              r.url.queryParameters['platform'] != 'html5') {
+            return json({
+              'code': 0,
+              'data': {
+                'cid': 2,
+                'dash': {
+                  'video': [
+                    {'baseUrl': 'https://media.test/never-fetch-silent-dash'},
+                  ],
+                },
+              },
+            });
+          }
+          final size = scenario == 'oversized' && id == ids.first
+              ? 150000000
+              : audio.length;
+          return json({
+            'code': 0,
+            'data': {
+              'cid': 2,
+              'durl': [
+                {'url': 'https://media.test/$id', 'size': size},
+              ],
+            },
+          });
+        }
+        final bv = path.substring(1);
+        downloads.add(bv);
+        if (scenario == 'cancel') cancelled = true;
+        if (scenario == 'none' || scenario == 'bad CDN' && bv == ids.first) {
+          return http.Response('gone', 403);
+        }
+        return http.Response.bytes(
+          scenario == 'video only' && bv == ids.first
+              ? container('vide')
+              : audio,
+          200,
+        );
+      });
+      final request = SongSource(
+        clientFactory: () => client,
+      ).download(title: title, directory: work, isCancelled: () => cancelled);
+      if (scenario == 'none' || scenario == 'cancel') {
+        await expectLater(
+          request,
+          throwsA(
+            isA<SongSourceException>().having(
+              (e) => e.message,
+              'reason',
+              scenario == 'cancel' ? equals('已取消找歌') : contains('没有找到'),
+            ),
+          ),
+        );
+        expect(await work.list().toList(), isEmpty);
+        expect(resolved, scenario == 'cancel' ? ids.take(1) : ids.take(3));
+        expect(downloads, resolved);
+      } else {
+        final got = await request;
+        final count =
+            scenario == 'valid combined' || scenario == 'HTML5 combined'
+            ? 1
+            : 2;
+        expect(resolved, ids.take(count));
+        expect(downloads, scenario == 'oversized' ? [ids[1]] : ids.take(count));
+        expect(got.pageUrl, endsWith(ids[count - 1]));
+        expect(await got.file.readAsBytes(), audio);
+      }
+    });
+  }
+
   test('取消时清除半个音频且没有可播放成品', () async {
     var cancelled = false;
     final client = MockClient((r) async {

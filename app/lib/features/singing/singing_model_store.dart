@@ -8,6 +8,8 @@ import 'package:archive/archive.dart'
     show InputFileStream, ZipDirectory, ZipFileHeader;
 import 'package:crypto/crypto.dart';
 
+import 'singing_model_lock.dart';
+
 class SingingPack {
   const SingingPack(this.name, this.bytes);
   final String name;
@@ -20,18 +22,32 @@ class SingingModelStore {
   Directory get current => Directory('${root.path}/current');
   Directory get _previous => Directory('${root.path}/previous');
   Directory get _staging => Directory('${root.path}/incoming');
+  Directory get _removing => Directory('${root.path}/removing');
 
-  Future<SingingPack?> recover() async {
+  Future<SingingPack?> recover() => withSingingModelLock(root, _recover);
+
+  Future<SingingPack?> _recover() async {
     await root.create(recursive: true);
-    if (!await current.exists() && await _previous.exists()) {
-      await _previous.rename(current.path);
-    }
+    if (await _removing.exists()) await _removing.delete(recursive: true);
     if (await _staging.exists()) await _staging.delete(recursive: true);
-    if (await _previous.exists()) await _previous.delete(recursive: true);
-    return describe();
+    final installed = await _describe();
+    if (installed != null) {
+      if (await _previous.exists()) await _previous.delete(recursive: true);
+      return installed;
+    }
+    // Older versions removed files directly from current. A partial tree can
+    // neither serve inference nor take precedence over a complete previous pack.
+    await _retireCurrent();
+    if (!await _previous.exists()) return null;
+    await _previous.rename(current.path);
+    final restored = await _describe();
+    if (restored == null) await _retireCurrent();
+    return restored;
   }
 
-  Future<SingingPack?> describe() async {
+  Future<SingingPack?> describe() => withSingingModelLock(root, _describe);
+
+  Future<SingingPack?> _describe() async {
     final file = File('${current.path}/manifest.json');
     if (!await file.exists()) return null;
     if (await file.length() > _manifestLimit) return null;
@@ -50,12 +66,26 @@ class SingingModelStore {
     return SingingPack(manifest.name, manifest.bytes + await file.length());
   }
 
-  Future<SingingPack> install(File zip) async {
-    await recover();
+  Future<SingingPack> install(File zip) {
+    final directory = root.path, zipPath = zip.path;
+    // The extraction worker owns the lock until the directory swap finishes,
+    // even if the caller's Flutter engine disappears while it is inflating.
+    return Isolate.run(() => _installInWorker(directory, zipPath));
+  }
+
+  static Future<SingingPack> _installInWorker(
+    String directory,
+    String zipPath,
+  ) {
+    final store = SingingModelStore(Directory(directory));
+    return withSingingModelLock(store.root, () => store._install(zipPath));
+  }
+
+  Future<SingingPack> _install(String path) async {
+    await _recover();
     await _staging.create();
-    final stage = _staging.path, path = zip.path;
     try {
-      final pack = await Isolate.run(() => _extractPack(path, stage));
+      final pack = await _extractPack(path, _staging.path);
       if (await current.exists()) await current.rename(_previous.path);
       try {
         await _staging.rename(current.path);
@@ -72,11 +102,21 @@ class SingingModelStore {
     }
   }
 
-  Future<void> remove() async {
-    // An interrupted deletion must never be treated as an interrupted install.
+  Future<void> remove() => withSingingModelLock(root, _remove);
+
+  Future<void> _remove() async {
+    // Before the rename a crash may leave the old pack usable. After it, only
+    // the disposable directory remains and recovery cannot resurrect the pack.
     if (await _previous.exists()) await _previous.delete(recursive: true);
-    if (await current.exists()) await current.delete(recursive: true);
     if (await _staging.exists()) await _staging.delete(recursive: true);
+    if (await _removing.exists()) await _removing.delete(recursive: true);
+    await _retireCurrent();
+  }
+
+  Future<void> _retireCurrent() async {
+    if (!await current.exists()) return;
+    await current.rename(_removing.path);
+    await _removing.delete(recursive: true);
   }
 }
 

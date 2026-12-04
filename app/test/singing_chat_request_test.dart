@@ -22,6 +22,14 @@ void main() {
     expect(SingingRequest.parse('给我唱《不要说话》')?.title, '不要说话');
     expect(SingingRequest.parse('能帮我唱王菲的《红豆》吗？')?.title, '王菲的红豆');
     expect(SingingRequest.parse('唱《月亮代表我的心》（清唱版）')?.aCappella, true);
+    final unspaced = SingingRequest.parse('唱首《红豆》不要伴奏');
+    expect(unspaced?.title, '红豆');
+    expect(unspaced?.aCappella, true);
+    expect(SingingRequest.parse('清唱王菲的《红豆》带伴奏')?.aCappella, false);
+    expect(SingingRequest.parse('唱首歌声与微笑')?.title, '歌声与微笑');
+    expect(SingingRequest.parse('点歌：歌会长大')?.title, '歌会长大');
+    expect(SingingRequest.parse('唱一首歌会长大')?.title, '歌会长大');
+    expect(SingingRequest.parse('唱首《怎么唱》')?.title, '怎么唱');
   });
   test('ordinary discussion, negatives and unnamed requests stay in chat', () {
     for (final text in [
@@ -32,6 +40,11 @@ void main() {
       '能唱歌吗？',
       '你唱的是什么歌',
       '你会唱《月亮代表我的心》吗',
+      '你唱歌需要多长时间？',
+      '唱歌需要联网吗？',
+      '你唱歌会累吗？',
+      '唱歌要用哪个模型？',
+      '唱歌功能支持哪些格式？',
       '唱《月亮代表我的心》的人是谁',
       '唱歌的时候心情好',
       '你唱歌真好听',

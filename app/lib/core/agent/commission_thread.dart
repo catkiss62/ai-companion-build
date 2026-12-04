@@ -5,6 +5,18 @@ class CommissionThread {
     return root is String && root.isNotEmpty ? root : row['id'] as String;
   }
 
+  static String status(Map row) =>
+      row['status']?.toString() ??
+      (row['failureReason'] != null ? '工作未完成 · ${row['failureReason']}' : null) ??
+      switch (row['state']) {
+        'completed' when row['researchEnd'] == 'evidence_incomplete' => '已交付 · 部分依据待核实',
+        'completed' => '已完成',
+        'stopped' => '已停止',
+        'waiting_for_user' => '等你决定',
+        'interrupted' => '工作已中断',
+        _ => '本轮尚未交付',
+      };
+
   static String display(Map row) {
     final answer = row['answer'];
     final status = switch (row['state']) {

@@ -1,3 +1,4 @@
+import '../../core/agent/commission_thread.dart';
 import '../../core/agent/work_error.dart';
 import 'dart:typed_data';
 import 'dart:ui' show ImageFilter;
@@ -319,8 +320,8 @@ class _WorkPanelState extends State<WorkPanel>
                                     child: TextButton(
                                       onPressed: () => tabs.animateTo(1),
                                       child: live
-                                          ? WorkActivity(_status(row))
-                                          : Text(_status(row), style: _failureStyle(row)),
+                                          ? WorkActivity(CommissionThread.status(row))
+                                          : Text(CommissionThread.status(row), style: _failureStyle(row)),
                                     ),
                                   ),
                                 for (final (index, item) in _receipts(row).indexed)
@@ -531,18 +532,6 @@ const _workErrorColor = Color(0xffffa8a4);
 TextStyle? _failureStyle(Map row) => row['failureReason'] != null || row['state'] == 'interrupted'
     ? const TextStyle(color: _workErrorColor) : null;
 
-String _status(Map row) =>
-    row['status']?.toString() ??
-    (row['failureReason'] != null ? '工作未完成 · ${row['failureReason']}' : null) ??
-    switch (row['state']) {
-      'completed' when row['researchEnd'] == 'evidence_incomplete' => '已交付 · 部分依据待核实',
-      'completed' => '已完成',
-      'stopped' => '已停止',
-      'waiting_for_user' => '等你决定',
-      'interrupted' => '工作已中断',
-      _ => '本轮尚未交付',
-    };
-
 List<Map> _receipts(Map row) =>
     (row['receipts'] as List? ?? row['evidence'] as List? ?? const [])
         .whereType<Map>()
@@ -580,7 +569,7 @@ class _TurnTrace extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             [
-              if (!live) _status(row),
+              if (!live) CommissionThread.status(row),
               if (row['image_reference'] case {'name': final String imageName}) '图片 · $imageName',
               if (row['text_reference'] case {'name': final String name}) '引用 · $name',
               if (row['researchEnd'] == 'budget') '已到调研上限',
@@ -591,9 +580,9 @@ class _TurnTrace extends StatelessWidget {
             ].join('  ·  '),
             style: TextStyle(color: _failureStyle(row)?.color ?? workMuted, fontSize: 12),
           ),
-          if (live) WorkActivity(_status(row)),
+          if (live) WorkActivity(CommissionThread.status(row)),
           if (receipts.isEmpty)
-            for (final step in steps.where((s) => !live || s != _status(row)))
+            for (final step in steps.where((s) => !live || s != CommissionThread.status(row)))
               Padding(
                 padding: const EdgeInsets.only(top: 5),
                 child: Text(

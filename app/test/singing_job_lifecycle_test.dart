@@ -189,6 +189,47 @@ void main() {
   );
 
   test(
+    'restart removes detached and legacy partial model files without touching recordings or other model roots',
+    () async {
+      final store = SingingModelStore(Directory('${dir.path}/singing/models'));
+      final song = File('${dir.path}/singing/songs/old.wav');
+      final voice = File('${dir.path}/tts/model.onnx');
+      for (final file in [song, voice]) {
+        await file.parent.create(recursive: true);
+        await file.writeAsString('keep');
+      }
+      for (final legacy in [true, false]) {
+        await store.install(await _pack(dir));
+        final partial = legacy
+            ? store.current
+            : await store.current.rename('${store.root.path}/removing');
+        await File('${partial.path}/pitch.onnx').delete();
+        expect(await store.describe(), isNull);
+        final restarted = SingingModelStore(store.root);
+        expect(await restarted.recover(), isNull);
+        expect(await restarted.recover(), isNull);
+        expect(await store.root.list().isEmpty, isTrue);
+        expect(await song.readAsString(), 'keep');
+        expect(await voice.readAsString(), 'keep');
+      }
+    },
+  );
+
+  test(
+    'partial current never displaces a complete interrupted install backup',
+    () async {
+      final store = SingingModelStore(Directory('${dir.path}/models'));
+      final pack = await store.install(await _pack(dir));
+      await store.current.rename('${store.root.path}/previous');
+      await store.current.create();
+      await File('${store.current.path}/content.onnx').writeAsString('partial');
+      expect((await store.recover())?.bytes, pack.bytes);
+      expect(await store.root.list().length, 1);
+      expect((await store.describe())?.name, '测试音色');
+    },
+  );
+
+  test(
     'uninstalled request creates retryable record; retry, replay, restart and model deletion preserve single playable song',
     () async {
       await commitTurn('m1');

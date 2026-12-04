@@ -30,11 +30,18 @@ class TtsDiagnosticEvidenceTest {
     }
 
     @Test
-    fun echoSuspicionRequiresAllDegenerateInferenceSignals() {
-        assertTrue(TtsDiagnosticEvidence.referenceEchoSuspected(1, 1, 500))
-        assertFalse(TtsDiagnosticEvidence.referenceEchoSuspected(2, 1, 500))
-        assertTrue(TtsDiagnosticEvidence.referenceEchoSuspected(1, 122, 500))
-        assertFalse(TtsDiagnosticEvidence.referenceEchoSuspected(1, 1, 100))
+    fun firstStageStopRejectsTheDurationsOfBothRecordedReferenceReplays() {
+        // The device reported 122 and 87 "generated" tokens respectively:
+        // those counts included the conditioning prompt.
+        assertTrue(TtsDiagnosticEvidence.referenceEchoSuspected(1, 4880))
+        assertTrue(TtsDiagnosticEvidence.referenceEchoSuspected(1, 3480))
+    }
+
+    @Test
+    fun shortSuccessfulGenerationAndThePcmDurationBoundary() {
+        assertFalse(TtsDiagnosticEvidence.referenceEchoSuspected(2, 500))
+        assertFalse(TtsDiagnosticEvidence.referenceEchoSuspected(1, 249))
+        assertTrue(TtsDiagnosticEvidence.referenceEchoSuspected(1, 250))
     }
 
     private fun wav(sampleRate: Int, samples: ShortArray): ByteArray {

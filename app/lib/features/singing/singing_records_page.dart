@@ -130,7 +130,7 @@ class _SingingRecordsPageState extends State<SingingRecordsPage> {
                                   ? '正在处理本地模型包…'
                                   : service.hasModel
                                   ? '本机占用 ${(service.modelBytes / 1048576).toStringAsFixed(1)} MiB'
-                                  : '先导入包含大肥鱼音色的 ZIP 包。',
+                                  : '先导入要使用的歌声模型 ZIP 包。',
                             ),
                             const SizedBox(height: 8),
                             Wrap(

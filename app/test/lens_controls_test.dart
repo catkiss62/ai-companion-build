@@ -59,8 +59,21 @@ void main() {
       await tester.tap(find.text('2'));
       await tester.pump();
       expect(find.text('1×'), findsOneWidget);
-      zoomResult.complete(2.0);
+      await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
+      expect(find.text('结束本场镜头？'), findsOneWidget);
+      if (travel) {
+        zoomResult.complete(2.0);
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('继续'));
+      await tester.pumpAndSettle();
+      if (!travel) {
+        zoomResult.complete(2.0);
+        await tester.pumpAndSettle();
+      }
+      final glance = find.ancestor(of: find.text('看一眼'), matching: find.byWidgetPredicate((w) => w is FilledButton));
+      expect(tester.widget<FilledButton>(glance).onPressed, isNotNull);
       expect(find.text('2×'), findsOneWidget);
       expect(tester.testTextInput.isVisible, isFalse);
       expect(tester.testTextInput.log.skip(closedAt).where((e) =>
@@ -160,6 +173,9 @@ void main() {
       await tester.tap(find.byTooltip('继续取景'));
       await tester.pump();
       expect(count('start'), 2);
+      final staleZoom = zoomResult = Completer<double>();
+      await tester.tap(find.text('2'));
+      await tester.pump();
       for (final state in [
         AppLifecycleState.inactive,
         AppLifecycleState.hidden,
@@ -177,6 +193,17 @@ void main() {
         await tester.pump();
       }
       expect(count('start'), 3);
+      zoomResult = Completer<double>();
+      await tester.tap(find.text('0.6'));
+      await tester.pump();
+      staleZoom.complete(2.0);
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(glance).onPressed, isNull);
+      expect(find.text('2×'), findsNothing);
+      zoomResult.complete(0.6);
+      await tester.pumpAndSettle();
+      expect(find.text('0.6×'), findsOneWidget);
+      expect(tester.widget<FilledButton>(glance).onPressed, isNotNull);
       await tester.pumpWidget(const SizedBox());
       await tester.pump();
       final atExit = events.length;

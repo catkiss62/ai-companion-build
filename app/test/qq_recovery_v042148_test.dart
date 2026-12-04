@@ -7,6 +7,7 @@ import 'package:ai_companion_localfirst/core/storage/message_attachment_storage.
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:sqflite_common/sqflite_logger.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/database/qq_archive_schema.dart';
 import 'package:ai_companion_localfirst/core/qq/qq_message_material.dart';
@@ -116,6 +117,55 @@ void main() {
     expect(await tasks.pending(next,now+QqReplyTasks.ttl.inMilliseconds,'policy'),isNull);
     await (await db.database).delete('qq_archive',where:'seq=?',whereArgs:[first.through]);
     expect(await tasks.pending(next,now,'policy'),isNull);
+  });
+  test('late attention can displace the last unread row without skipping or duplicating it',() async {
+    final late=(await add('late'))!;
+    await store.mark(await claim(late),'watching');
+    final unread = <int>[];
+    for (var i = 0; i < 40; i++) {
+      unread.add((await add('unread_$i'))!);
+    }
+    final before = await store.pending(cid);
+    expect(before.map((row) => row['seq']), unread);
+    expect(await add('late',mention:true),late);
+    final sql=await db.database;
+    // A repeated attention row can also overlap the ordinary unread path.
+    await sql.insert('qq_attention_events',{'id':'overlap','conversation_id':cid,
+      'archive_seq':unread.first,'consumed':0,'created_at':now});
+    final expected = [late,...unread.take(39)];
+    expect((await store.pending(cid)).map((row)=>row['seq']),expected);
+    final batch=await claim(before.last['seq'] as int);
+    expect(batch.rows.map((row)=>row['seq']),expected);
+    expect((await store.pending(cid)).map((row)=>row['seq']),[unread.last]);
+    await claim(unread.last);
+    expect(await store.pending(cid),isEmpty);
+  });
+  test('opening an existing schema67 database adds the pending attention index',() async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive:true));
+    final path='${dir.path}/before-index.sqlite';
+    final old=await AppDatabase.createForTesting(databaseFactoryFfi,path:path);
+    await (await old.database).execute('DROP INDEX qq_pending_attention');
+    await old.closeForTesting();
+    final queries = <SqfliteLoggerSqlEvent<dynamic>>[];
+    // Trace the production statement rather than copying it into the test.
+    // ignore: experimental_member_use
+    final tracing = SqfliteDatabaseFactoryLogger(databaseFactoryFfi,
+      options: SqfliteLoggerOptions(log: (event) {
+        if (event is SqfliteLoggerSqlEvent) queries.add(event);
+      }));
+    final reopened=await AppDatabase.createForTesting(tracing,path:path,reopenExisting:true);
+    addTearDown(reopened.closeForTesting);
+    final sql = await reopened.database;
+    final indexes=await sql.rawQuery('PRAGMA index_list(qq_attention_events)');
+    expect(indexes.any((row)=>row['name']=='qq_pending_attention' && row['partial']==1),isTrue);
+    queries.clear();
+    expect(await QqStore(reopened).pending(cid),isEmpty);
+    final poll=queries.single;
+    final plan=await sql.rawQuery('EXPLAIN QUERY PLAN ${poll.sql}',poll.arguments as List<Object?>?);
+    final detail=plan.map((row)=>row['detail']).join('\n');
+    expect(detail,contains('qq_archive_conversation (conversation_id=? AND seq>?'));
+    expect(detail,contains('qq_pending_attention (conversation_id=?'));
   });
   test('restore invalidates drafts and mention triggers without restoring permission',() async {
     final first=await claim((await add('first',mention:true))!);await store.mark(first,'failed');

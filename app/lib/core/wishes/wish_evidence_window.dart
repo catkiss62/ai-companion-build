@@ -18,6 +18,26 @@ class WishEvidenceWindow {
     return words.take(48).toList();
   }
 
+  /// SQLite versions bundled with older Android releases lack tuple comparisons.
+  /// Keep the time bound indexable while resolving same-millisecond ties by sequence and id.
+  static Future<List<Map<String,Object?>>> neighbors(DatabaseExecutor txn, {
+    required String id, required int at, required int sequence,
+    required bool forward, required int limit, DateTime? after, DateTime? through,
+  }) {
+    final sign = forward ? '>' : '<';
+    final order = forward ? 'ASC' : 'DESC';
+    return txn.rawQuery(
+      "SELECT id,role FROM messages WHERE role IN ('user','assistant') "
+      'AND created_at $sign= ? AND (created_at $sign ? OR source_ingest_seq $sign ? '
+      'OR (source_ingest_seq = ? AND id $sign ?)) '
+      "${after == null ? '' : 'AND created_at > ? '}"
+      "${through == null ? '' : 'AND created_at <= ? '}"
+      'ORDER BY created_at $order,source_ingest_seq $order,id $order LIMIT ?',
+      [at, at, sequence, sequence, id, if (after != null) after.millisecondsSinceEpoch,
+        if (through != null) through.millisecondsSinceEpoch, limit],
+    );
+  }
+
   /// Fetch candidate message IDs. The caller rehydrates their provenance and
   /// rechecks revisions before committing a decision.
   static Future<Map<String,Set<String>>> photoWishMessages(DatabaseExecutor txn,
@@ -87,20 +107,13 @@ class WishEvidenceWindow {
         if (rows.isEmpty) continue;
         final row = rows.single;
         final forward = row['role'] == 'user';
-        final sign = forward ? '>' : '<';
-        final order = forward ? 'ASC' : 'DESC';
-        final adjacent = await txn.rawQuery(
-          "SELECT id,role FROM messages WHERE role IN ('user','assistant') AND created_at > ? AND created_at <= ? "
-          'AND (created_at,source_ingest_seq,id) $sign (?,?,?) ORDER BY created_at $order,source_ingest_seq $order,id $order LIMIT 5',
-          [w.createdAt.millisecondsSinceEpoch,end.millisecondsSinceEpoch,row['created_at'],row['source_ingest_seq'],id]);
+        final at = row['created_at'] as int, sequence = row['source_ingest_seq'] as int;
+        final adjacent = await neighbors(txn, id:id, at:at, sequence:sequence,
+          forward:forward, limit:5, after:w.createdAt, through:end);
         // A user can accept the companion's preceding offer too. Load the
         // opposite neighbour for an older pinned turn outside recent chat.
-        final otherOrder = forward ? 'DESC' : 'ASC';
-        final otherSign = forward ? '<' : '>';
-        final other = await txn.rawQuery(
-          "SELECT id,role FROM messages WHERE role IN ('user','assistant') AND created_at > ? AND created_at <= ? "
-          'AND (created_at,source_ingest_seq,id) $otherSign (?,?,?) ORDER BY created_at $otherOrder,source_ingest_seq $otherOrder,id $otherOrder LIMIT 1',
-          [w.createdAt.millisecondsSinceEpoch,end.millisecondsSinceEpoch,row['created_at'],row['source_ingest_seq'],id]);
+        final other = await neighbors(txn, id:id, at:at, sequence:sequence,
+          forward:!forward, limit:1, after:w.createdAt, through:end);
         if (other.isNotEmpty && other.single['role'] != row['role']) {
           final otherId = other.single['id'] as String;
           ids.add(otherId);

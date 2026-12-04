@@ -1,9 +1,53 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_playback.dart';
 
 void main() {
+  testWidgets(
+    'dismissing a preparing recording closes it before the dialog fade completes',
+    (tester) async {
+      const channel = MethodChannel('ai_companion/singing_playback');
+      final preparing = Completer<Map<String, dynamic>?>();
+      final commands = <MethodCall>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        commands.add(call);
+        if (call.method == 'open') return preparing.future;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () =>
+                  playSingingRecord(context, '正在准备的录音', '/test.wav'),
+              child: const Text('听歌'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('听歌'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(commands.map((c) => c.method), ['open']);
+      await tester.tap(find.text('关闭'));
+      await tester.pump();
+      expect(commands.map((c) => c.method), ['open', 'close']);
+      expect(
+        commands.first.arguments['session'],
+        commands.last.arguments['session'],
+      );
+      preparing.complete(null);
+      await tester.pumpAndSettle();
+      expect(commands, hasLength(2));
+      expect(find.text('无法播放录音'), findsNothing);
+    },
+  );
+
   testWidgets('a saved song plays inside the app and releases its own player', (
     tester,
   ) async {

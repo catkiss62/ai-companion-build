@@ -509,11 +509,30 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
     final exchangeSources = {for (final w in wishes.where((w) => w.conversationExchange))
       ...?targetMessages[w.id]};
     final sourceIdsByMessage = <String,List<String>>{};
-    for (final id in targets.difference(materials.keys.toSet())) {
-      final item = await ConversationSourceStore.captureMaterial(txn, id);
-      if (item != null) materials[id] = item;
+    for (final item in await ConversationSourceStore.materialsById(txn, targets.where((id) => !materials.containsKey(id)))) {
+      materials[item.message.id] = item;
     }
     final interactive = wishes.any((w) => w.route == 'user' && WishReviewMaterial.reviewable(w));
+    // Inside the recent window we already have every dialogue row. Reuse
+    // their exact SQLite order; at the lower timestamp the LIMIT may have
+    // cut through a tie, so look up predecessors there (and for older pins).
+    final predecessors = <String,List<String>>{};
+    if (interactive && recent.isNotEmpty) {
+      final sqlOrder = {for (var i = 0; i < recent.length; i++) recent[i].message.id: i};
+      final ordered = recent.map((item) => item.source.stamp).toList()
+        ..sort((a,b) {
+          final time = a.observedAt.compareTo(b.observedAt);
+          if (time != 0) return time;
+          final seq = a.ingestSeq.compareTo(b.ingestSeq);
+          return seq != 0 ? seq : sqlOrder[a.id]!.compareTo(sqlOrder[b.id]!);
+        });
+      for (var i = 1; i < ordered.length; i++) {
+        final count = ordered[i].role == 'user' ? 1 : 5;
+        if (i >= count && ordered[i-count].observedAt.isAfter(ordered.first.observedAt)) {
+          predecessors[ordered[i].id] = [for (var j=1; j<=count; j++) ordered[i-j].id];
+        }
+      }
+    }
     final targetEvidence = <String>{};
     for (final material in materials.values) {
       final m = material.message, source = material.source;
@@ -526,16 +545,14 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
         }
         final preceding = <String>[];
         if ((m.isUser || m.isAssistant && !m.isProactive) && interactive) {
-          final rows = await txn.rawQuery(
-            "SELECT id,role FROM messages WHERE role IN ('user','assistant') AND "
-            "(created_at,source_ingest_seq,id) < (?,?,?) "
-            "ORDER BY created_at DESC,source_ingest_seq DESC,id DESC LIMIT ?",
-            [m.createdAt.millisecondsSinceEpoch,source.stamp.ingestSeq,m.id,m.isUser ? 1 : 5]);
-          for (final row in rows) {
-            final earlier = materials[row['id']]?.source;
-            if (row['role'] != (m.isUser ? 'assistant' : 'user') ||
-                earlier == null || !WishStore.mayReadDialogue(earlier)) break;
-            preceding.add('chat:${row['id']}');
+          final ids = predecessors[m.id] ?? (await WishEvidenceWindow.neighbors(txn,
+            id:m.id, at:m.createdAt.millisecondsSinceEpoch, sequence:source.stamp.ingestSeq,
+            forward:false, limit:m.isUser ? 1 : 5)).map((row) => row['id'] as String);
+          for (final id in ids) {
+            final earlier = materials[id]?.source;
+            if (earlier == null || earlier.stamp.role != (m.isUser ? 'assistant' : 'user') ||
+                !WishStore.mayReadDialogue(earlier)) break;
+            preceding.add('chat:$id');
           }
         }
         final targeted = negotiationIds.contains(m.id);

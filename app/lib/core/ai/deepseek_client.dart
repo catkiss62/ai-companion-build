@@ -242,6 +242,7 @@ class DeepSeekClient {
     Duration requestTimeout = const Duration(seconds: 120),
     String usageLane = 'unclassified',
     String usageExecutionId = '',
+    bool useLatestUsageReport = false,
     FinalReplyRoute? finalReplyRoute,
     SecureConfig? thirdChannelSecure,
     GenerationCancellationToken? thirdCancellationToken,
@@ -320,11 +321,34 @@ class DeepSeekClient {
       'at': DateTime.now().millisecondsSinceEpoch, 'model': effectiveModel,
       'endpoint': endpoint, 'lane': usageLane};
     final billable = !provider.isGeminiRelay;
+    DeepSeekUsageEvent? latestUsage;
+    Map? latestRawUsage;
+    Future<void> recordUsage(DeepSeekUsageEvent? event, Object? raw) async {
+      if (event != null) {
+        try {
+          await _onUsage?.call(event);
+        } catch (_) {
+          // Accounting is diagnostic-only and must never fail a reply.
+        }
+      }
+      if ((billable || runCostRecorder != null) && raw is Map) {
+        await _cost({...costAttempt, 'usage': raw});
+      }
+    }
+    Future<void> flushLatestUsage() async {
+      final raw = latestRawUsage;
+      if (raw == null) return;
+      final event = latestUsage;
+      latestUsage = null;
+      latestRawUsage = null;
+      await recordUsage(event, raw);
+    }
     var runtimeGateAborted = false;
     var gateCheckRunning = false;
     Timer? runtimeGateTimer;
     if (cancellationToken != null) {
       unawaited(cancellationToken.whenCancelled.then((_) {
+        if (useLatestUsageReport) unawaited(flushLatestUsage());
         streamClient.close();
       }));
     }
@@ -371,7 +395,8 @@ class DeepSeekClient {
           yield* streamChat(apiKey:apiKey,model:model,effort:effort,messages:messages,
             endpoint:endpoint,requestProvider:requestProvider,modelName:modelName,
             thinking:thinking,maxTokens:maxTokens,cancellationToken:cancellationToken,
-            requestTimeout:requestTimeout,usageLane:usageLane,usageExecutionId:usageExecutionId);
+            requestTimeout:requestTimeout,usageLane:usageLane,usageExecutionId:usageExecutionId,
+            useLatestUsageReport:useLatestUsageReport);
           return;
         }
         throw DeepSeekException(response.statusCode, _extractError(body));
@@ -415,14 +440,17 @@ class DeepSeekClient {
             endpointHash: _endpointHash(endpoint),
             usageLatencyMs: usageClock.elapsedMilliseconds,
           );
-          if (usage != null) {
-            try {
-              await _onUsage?.call(usage);
-            } catch (_) {
-              // Accounting is diagnostic-only and must never fail a reply.
+          final rawUsage = json['usage'];
+          if (useLatestUsageReport) {
+            // Some relays send cumulative counts during generation or repeat the
+            // finish frame's receipt in their tail. Keep the last real snapshot.
+            if (rawUsage is Map && (usage != null || latestUsage == null)) {
+              latestUsage = usage;
+              latestRawUsage = rawUsage;
             }
+          } else if (rawUsage is Map) {
+            await recordUsage(usage, rawUsage);
           }
-          if ((billable || runCostRecorder != null) && json['usage'] is Map) await _cost({...costAttempt, 'usage': json['usage']});
           final choices = json['choices'] as List?;
           if (choices == null || choices.isEmpty) return null;
           final first = choices.first as Map<String, dynamic>;
@@ -477,6 +505,7 @@ class DeepSeekClient {
       runtimeGateTimer?.cancel();
       _streamClients.remove(streamClient);
       streamClient.close();
+      if (useLatestUsageReport) await flushLatestUsage();
     }
   }
 
