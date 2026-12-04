@@ -6,6 +6,7 @@ import '../../core/diagnostics/third_channel_test_status.dart';
 import '../../core/ai/third_channel_event.dart';
 import '../../core/ai/third_channel_client.dart';
 import '../../core/ai/third_channel_config.dart';
+import '../../core/ai/third_channel_models.dart';
 import '../../core/ai/routed_vision_client.dart';
 import '../../core/creative/creative_store.dart';
 import '../../core/creative/creative_illustration.dart';
@@ -64,6 +65,7 @@ class _ModelNetworkSettingsPageState
   final _thirdKey = TextEditingController();
   final _thirdBase = TextEditingController();
   bool _thirdEnabled = false, _testingThird = false, _revealThird = false;
+  http.Client? _thirdModelListClient;
   String _thirdEffort = 'high';
   bool _qwenEnabled = true;
   final _visionKey = TextEditingController();
@@ -332,6 +334,53 @@ class _ModelNetworkSettingsPageState
       }
     } catch (error) {
       if (mounted) setState(() => feedback.persistent = '聊天提供商保存失败：$error');
+    }
+  }
+
+  Future<void> _pickThirdModel(InlineFeedback feedback) async {
+    if (_thirdModelListClient != null) return;
+    final config = ThirdChannelConfig(baseUrl: _thirdBase.text, apiKey: _thirdKey.text);
+    final initialModel = _thirdModel.text;
+    final client = http.Client();
+    setState(() => _thirdModelListClient = client);
+    bool inputsMatch() => mounted && _thirdBase.text == config.baseUrl &&
+        _thirdKey.text == config.apiKey && _thirdModel.text == initialModel;
+    try {
+      final models = await fetchThirdChannelModels(config, client);
+      if (!inputsMatch()) return;
+      final picked = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => SimpleDialog(
+          title: const Text('选择第三通道模型'),
+          children: [
+            SizedBox(
+              width: 360,
+              height: (models.length * 52.0).clamp(52.0, 360.0).toDouble(),
+              child: ListView.builder(
+                itemCount: models.length,
+                itemBuilder: (_, i) => ListTile(
+                  title: Text(models[i]),
+                  selected: models[i] == initialModel.trim(),
+                  onTap: () => Navigator.pop(dialogContext, models[i]),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (picked != null && inputsMatch()) {
+        _thirdModel.text = picked;
+        setState(() => feedback.brief = '已选模型，保存后生效。');
+      }
+    } on FormatException catch (e) {
+      if (inputsMatch()) setState(() => feedback.persistent = e.message.toString());
+    } on TimeoutException {
+      if (inputsMatch()) setState(() => feedback.persistent = '获取模型列表超时，可重试或继续手填。');
+    } catch (_) {
+      if (inputsMatch()) setState(() => feedback.persistent = '无法连接模型列表，可重试或继续手填。');
+    } finally {
+      client.close();
+      if (mounted) setState(() => _thirdModelListClient = null);
     }
   }
 
@@ -772,6 +821,7 @@ class _ModelNetworkSettingsPageState
     _aiWangYouEndpoint.dispose();
     _aiWangYouModel.dispose();
     _visionKey.dispose();
+    _thirdModelListClient?.close();
     _thirdModel.dispose(); _thirdKey.dispose(); _thirdBase.dispose();
     _visionEndpoint.dispose();
     _visionModel.dispose();
@@ -960,8 +1010,8 @@ class _ModelNetworkSettingsPageState
                     ],
                   ),
                   _SettingsSectionCard(
-                    title: '第三通道（本地网关）',
-                    subtitle: '开启后优先用于 App、QQ 正文；不可用时按各自设置回退。图片识别按千问和第一通道设置处理。电脑网关需运行，手机需能访问所填地址。',
+                    title: '第三通道（兼容网关）',
+                    subtitle: '开启后优先用于 App、QQ 正文；不可用时按各自设置回退。图片识别按千问和第一通道设置处理。支持本地网关和 OpenAI 兼容站点。',
                     children: [
                       SwitchListTile(contentPadding: EdgeInsets.zero,
                         title: const Text('启用第三通道'), value: _thirdEnabled,
@@ -971,11 +1021,16 @@ class _ModelNetworkSettingsPageState
                       const SizedBox(height: 12),
                       TextField(controller: _thirdBase, keyboardType: TextInputType.url,
                         decoration: const InputDecoration(labelText: '网关 Base URL',
-                          hintText: 'http://电脑局域网地址:8045/v1', border: OutlineInputBorder())),
+                          hintText: 'https://网关地址/v1', border: OutlineInputBorder())),
                       const SizedBox(height: 12),
                       TextField(controller: _thirdModel, autocorrect: false, enableSuggestions: false,
                         decoration: const InputDecoration(labelText: '模型名称', hintText: ThirdChannelConfig.defaultModel,
                           helperText: '填写网关支持的模型名，留空使用默认模型。', border: OutlineInputBorder())),
+                      Align(alignment: Alignment.centerLeft, child: TextButton.icon(
+                        onPressed: _thirdModelListClient == null ? () => _sectionAction('third', _pickThirdModel) : null,
+                        icon: const Icon(Icons.list_alt),
+                        label: Text(_thirdModelListClient == null ? '获取模型' : '正在获取模型…'),
+                      )),
                       const SizedBox(height:12),
                       DropdownButtonFormField<String>(value:_thirdEffort,
                         decoration:const InputDecoration(labelText:'第三通道思考强度',border:OutlineInputBorder()),

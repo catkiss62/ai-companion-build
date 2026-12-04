@@ -19,7 +19,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(()=>HttpOverrides.global=_RealHttp());
   test('health and SSE reuse one actual TCP connection across disposable wrappers',() async {
-    final server=await HttpServer.bind(InternetAddress.loopbackIPv4,0),pool=ThirdChannelTransportPool();
+    final server=await HttpServer.bind(InternetAddress.loopbackIPv4,0),pool=ThirdChannelTransportPool(
+        networkIdentity: () async => 'stable-loopback-test');
     final ports=<int>{},ids=<String>[],events=<ThirdChannelEvent>[];
     final usageA=<int>[],usageB=<int>[]; var health=0,posts=0;
     server.listen((r) async {

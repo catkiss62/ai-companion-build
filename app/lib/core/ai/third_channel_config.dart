@@ -24,6 +24,7 @@ class ThirdChannelConfig {
     }
     return uri.replace(path: path);
   }
+  Uri get modelsEndpoint => endpoint.resolve('../models');
   Uri get health => endpoint.replace(path: '/health');
   String encode() => jsonEncode({'enabled': enabled, 'model': requestedModel, 'base_url': baseUrl.trim(), 'api_key': apiKey.trim(),'reasoning_effort':reasoningEffort});
   static ThirdChannelConfig decode(String? raw) {

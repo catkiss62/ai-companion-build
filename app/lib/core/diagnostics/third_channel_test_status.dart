@@ -13,7 +13,10 @@ class ThirdChannelTestStatus {
   static String timing(ThirdChannelEvent? event) {
     if (event == null) return '';
     String seconds(int ms) => '${(ms / 1000).toStringAsFixed(1)}秒';
-    final health = event.healthCached ? '探活沿用60秒内成功记录' : '探活${seconds(event.healthElapsedMs)}';
+    final health = event.healthCached ? '探活沿用60秒内成功记录'
+        : event.healthHttpStatus == 404 || event.healthHttpStatus == 405
+            ? '网关未提供探活接口，已直接请求模型'
+            : '探活${seconds(event.healthElapsedMs)}';
     return '$health，模型${seconds(event.modelElapsedMs)}，'
         '${event.headersElapsedMs > 0 ? '首响应距开始${seconds(event.headersElapsedMs)}，' : ''}'
         '${event.firstContentElapsedMs > 0 ? '首正文距开始${seconds(event.firstContentElapsedMs)}，' : ''}'

@@ -137,13 +137,20 @@ class ThirdChannelClient {
           }
           final health = await probe().timeout(healthTimeout);
           healthHttpStatus = health.statusCode;
-          if (health.statusCode != 200) throw ThirdChannelFailure('health_http_${health.statusCode}');
-          Object? body;
-          try { body = jsonDecode(health.body); }
-          catch (_) { throw const ThirdChannelFailure('health_response'); }
-          if (body is! Map || body['status'] != 'ok') throw const ThirdChannelFailure('health_response');
-          await check();
-          lease!.markHealthy();
+          // /health belongs to the companion gateway. Standard API relays can
+          // omit it. Only the chat response can establish health in that case.
+          if (health.statusCode == 404 || health.statusCode == 405) {
+            lease!.healthRouteMissing = true;
+          } else {
+            if (health.statusCode != 200) throw ThirdChannelFailure('health_http_${health.statusCode}');
+            Object? body;
+            try { body = jsonDecode(health.body); }
+            catch (_) { throw const ThirdChannelFailure('health_response'); }
+            if (body is! Map || body['status'] != 'ok') throw const ThirdChannelFailure('health_response');
+            await check();
+            lease!.healthRouteMissing = false;
+            lease!.markHealthy();
+          }
         } on ThirdChannelFailure { rethrow; }
         catch (error) {
           await check();
@@ -169,6 +176,8 @@ class ThirdChannelClient {
               'X-Request-ID': '$requestId-$attempt',
               'Authorization': 'Bearer ${config.apiKey.trim()}'})
             ..body = jsonEncode({'model': config.requestedModel, 'messages': messages,
+              if (stream && lease!.healthRouteMissing)
+                'stream_options': const {'include_usage': true},
               'stream': stream, 'max_tokens': maxTokens.clamp(1, 65536),
               'reasoning_effort': config.reasoningEffort,
               if (responseFormat != null) 'response_format': responseFormat,

@@ -89,6 +89,10 @@ class ThirdChannelTransportLease {
   final void Function() _invalidate;
   final void Function() _release;
   bool _released = false;
+  bool get healthRouteMissing => _entry.healthRouteMissing;
+  set healthRouteMissing(bool value) {
+    if (!_released && !_entry.retired) _entry.healthRouteMissing = value;
+  }
   bool get recentHealth {
     final at = _entry.healthyAt;
     if (_released || _entry.retired || at == null) return false;
@@ -110,5 +114,6 @@ class _TransportEntry {
   final http.Client client;
   int uses = 0, references = 0;
   bool retired = false;
+  bool healthRouteMissing = false;
   Duration? healthyAt;
 }
