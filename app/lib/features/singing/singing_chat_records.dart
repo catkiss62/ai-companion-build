@@ -354,7 +354,7 @@ class SingingChatRecords {
         ? null
         : SingingService.rejection(request, user.id);
     if (reason != null) {
-      return SingingChatTurn('本轮没有登记点歌。$reason', directRequest: true);
+      return SingingChatTurn('【App 唱歌记录】本轮没有登记点歌。$reason', directRequest: true);
     }
     if ((await db.getSetting('${AppDatabase.pendingSongPrefix}${user.id}')) != null) {
       return const SingingChatTurn('本轮点歌请求已保存，等待本机唱歌任务接手，可如实说明当前进度。', directRequest: true);
@@ -519,6 +519,13 @@ class SingingChatRecords {
       song = await SingingService.readForRequest(userId, database: db);
     }
     if (song == null) {
+      // A rejected link has no job by design. Preserve the reason at the
+      // final-provider refresh, including retries and recovered chat turns.
+      final user = await db.messageById(userId);
+      if (user != null && user.role == 'user') {
+        final receipt = await submitted(user);
+        if (receipt != null) return receipt;
+      }
       return const SingingChatTurn(
         '本轮点歌当前没有可核实的任务，请重新提交点歌卡。',
         directRequest: true,

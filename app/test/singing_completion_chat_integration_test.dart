@@ -5,6 +5,7 @@ import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/features/chat/chat_controller.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_chat_records.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_request.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_service.dart';
 import 'package:flutter/services.dart';
@@ -211,6 +212,18 @@ void main() {
         expect(facts, isEmpty);
         expect(singingCapability, isTrue);
         expect(submittedToolNames, isNotEmpty);
+
+        // Re-check the actual final model input. A rejection deliberately
+        // has no job, but must keep its reason through the final refresh.
+        await send('唱这条链接里的歌：https://music.163.com/playlist?id=123', 'bad-list');
+        expect(facts.last, contains('请发单曲链接'));
+        final refreshed = await SingingChatRecords(db).acknowledgement('bad-list');
+        expect(refreshed.prompt, contains('请发单曲链接'));
+        expect(submittedToolNames, isEmpty);
+        expect(await db.getSetting('${AppDatabase.pendingSongPrefix}bad-list'), isNull);
+        await send('唱 BV1234567890?p=1 P2', 'part-conflict');
+        expect(facts.last, contains('你想选哪一 P'));
+        expect(await db.getSetting('${AppDatabase.pendingSongPrefix}part-conflict'), isNull);
 
         // Submit the same Bilibili link text and structured request as the panel.
         // A missing installed pack is a real singing failure, never a web task.
