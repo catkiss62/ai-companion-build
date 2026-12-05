@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../../core/ai/deepseek_new_motions.dart';
 import '../../core/ai/deepseek_motion_planner.dart';
 import '../../core/emotion/emotion_contract.dart';
 import 'package:flutter/material.dart';
@@ -109,6 +110,20 @@ class _DeepseekCalibrationControlsState extends State<DeepseekCalibrationControl
   Widget build(BuildContext context) => Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
     const Text('DeepSeek独立表情与手势：临时预览不会保存成装扮。手势自动完成抬臂、保持和放下。'),
     const Text('原分辨率 · 目标60FPS · 高精度蒙版512px'),
+    ExpansionTile(
+      title: const Text('新动作'),
+      children: [
+        for (final group in <String,Iterable<String>>{
+          '待机':DeepseekNewMotions.idle,'JEV':DeepseekNewMotions.reactions.keys,'唱歌':DeepseekNewMotions.dance,
+        }.entries) ...[
+          Text(group.key),
+          Wrap(spacing:6,children:[
+            for(final name in group.value) ActionChip(label:Text(name),onPressed:widget.busy?null:
+              ()=>widget.preview('previewDeepseekPerformance',{'newMotion':name,'strongAccent':(widget.status['deepseek_motion'] as Map?)?['strongExpression'] != false})),
+          ]),
+        ],
+      ],
+    ),
     const Text('本机待机含呼吸、眨眼和随机头身动作，偶尔拿起狗尾草；触摸或鼠标可引导眼睛、头部和身体。'),
     Wrap(spacing:8,children:[
       ActionChip(label:const Text('前倾贴近预览'),onPressed:widget.busy?null:()=>widget.preview('previewDeepseekPerformance',

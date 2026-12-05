@@ -339,6 +339,7 @@ internal class CaicaiPlatformView(
                 stageScale = 1f; stageX = 0f; stageY = 0f
                 applyStage(); result.success(null)
             }
+            "idleContext" -> { companion.setIdleContext((call.arguments as? Number)?.toInt() ?: 0); result.success(true) }
             "setForm" -> { smallForm = call.arguments == true; companion.setSmallForm(smallForm); result.success(true) }
             "setSceneSize" -> {
                 val a=call.arguments as? Map<*, *>

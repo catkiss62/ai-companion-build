@@ -188,6 +188,11 @@ final class SenRenderer implements GLSurfaceView.Renderer {
     void beginDeepseekPat(boolean held,boolean rare) {if(deepseek!=null) deepseek.beginPat(held,rare);}
     void releaseDeepseekPat() {if(deepseek!=null) deepseek.releasePat();}
     void suspendDeepseek() {if(deepseek!=null) deepseek.suspend();}
+    private int idleContext;
+    void setIdleContext(int flags) {
+        idleContext=flags;
+        if(deepseek!=null) deepseek.idleContext=flags;
+    }
     void previewDeepseekIdle(boolean grass) {if(deepseek!=null) deepseek.previewIdle(grass);}
 
     // END AI_COMPANION_HOST_EXTENSION
@@ -793,6 +798,7 @@ final class SenRenderer implements GLSurfaceView.Renderer {
             try {
                 releaseCurrentModel(); lastFrameNanos=0;
                 deepseek=new DeepseekAvatarModel(context);
+                deepseek.idleContext=idleContext;
                 deepseek.load(file,surfaceWidth,surfaceHeight,maxTextureSize,textures,listener);
                 deepseek.tune(motionGain,motionSpeed);deepseek.staticMode(staticMode);
                 deepseekIdentity=identity;

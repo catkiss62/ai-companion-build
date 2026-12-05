@@ -25,6 +25,7 @@ import '../../widgets/caicai_stage_viewport.dart';
 import '../../widgets/room_depth_background.dart';
 import '../../widgets/caicai_stage_editor.dart';
 import 'dart:async';
+import '../../core/models/desire_state.dart' show DriveKey;
 import '../lens/lens_page.dart';
 import '../video/shared_video_panel.dart';
 
@@ -240,6 +241,19 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     },
   );
   bool _programmaticScroll = false;
+  bool _avatarTired = false;
+  int _fatigueRead = 0;
+  Future<void> _refreshAvatarFatigue() async {
+    final request = ++_fatigueRead;
+    try {
+      final state = await controller.db.loadDesire();
+      final tired = (state.drives[DriveKey.fatigue] ?? 0) >= .66;
+      if (mounted && request == _fatigueRead && tired != _avatarTired) {
+        setState(() => _avatarTired = tired);
+      }
+    } catch (_) { /* A missing snapshot does not imply fatigue. */ }
+  }
+
   bool _lastGenerationActive = false;
   String _lastStreamingReasoning = '';
   String _lastStreamingContent = '';
@@ -268,6 +282,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   @override
   void initState() {
     super.initState();
+    unawaited(_refreshAvatarFatigue());
     if (defaultTargetPlatform == TargetPlatform.android) {
       unawaited(SingingService.instance.initialize().catchError((Object _) {}));
     }
@@ -473,6 +488,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
         _lastGenerationActive && !controller.generationActive;
     final generationStarted = !_lastGenerationActive && controller.generationActive;
     _lastGenerationActive = controller.generationActive;
+    if (generationEnded && _caicaiEnabled) unawaited(_refreshAvatarFatigue());
     final streamChanged =
         _lastStreamingReasoning != controller.streamingReasoning ||
             _lastStreamingContent != controller.streamingContent;
@@ -1664,6 +1680,8 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                       height: _caicaiEnabled ? _caicaiStableHeight : constraints.maxHeight,
                       child: _caicaiEnabled
                           ? CaicaiLive2DStage(qForm: visualQForm, emotion: _currentEmotion.key,
+                              idleContext: (controller.generationActive && controller.streamingContent.isEmpty ? 1 : 0)
+                                  | (_avatarTired ? 2 : 0) | (_currentEmotion.key == 'happy' ? 4 : 0),
                               // Android pauses GL in hostPause. Focus changes alone must
                               // not make the visible platform view transparent.
                               active: widget.active && TickerMode.of(context),

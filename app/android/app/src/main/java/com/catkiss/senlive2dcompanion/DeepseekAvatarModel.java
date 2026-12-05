@@ -40,6 +40,11 @@ final class DeepseekAvatarModel extends CubismUserModel {
     private long avertUntil;
     private final DeepseekGaze gaze=new DeepseekGaze();
     private final DeepseekFootProbe footProbe=new DeepseekFootProbe();
+    private final DeepseekNewIdle newIdle=new DeepseekNewIdle();
+    private final DeepseekNewReaction reaction=new DeepseekNewReaction();
+    private final DeepseekNewDance dance=new DeepseekNewDance();
+    int idleContext;
+    private boolean alternateGrass;
     private final DeepseekBlink blink=new DeepseekBlink();
     private final DeepseekHeadPat pat=new DeepseekHeadPat();
     private volatile DeepseekHitTransform hit=DeepseekHitTransform.INVALID;
@@ -258,6 +263,18 @@ final class DeepseekAvatarModel extends CubismUserModel {
     void performance(JSONObject args,boolean speech) throws org.json.JSONException {
         if(args.optBoolean("_preview")) {staticMode(false);pat.cancel();}
         else if(staticMode || manualPreview || pat.active()) return;
+        if(args.optBoolean("_preview") && args.has("newMotion")) {
+            stopPerformance();plan.clear();gestures.clear();expressions.clearTransient();
+            preview.clear();manualPreview=false;previewRootX=previewRootTilt=0;idle.resetGrass();
+            String name=args.optString("newMotion");
+            if(newIdle.start(name,true)) {
+                if(name.equals("把玩狗尾草")) gestures.requestAmbient();
+            } else {
+                reaction.start(name,args.optBoolean("strongAccent",true),0);
+                dance.preview(name);
+            }
+            return;
+        }
         long now=System.nanoTime();
         String emotion=args.optString("emotion");if(emotion.isEmpty()) emotion=emotionWeight(now)>0?baseEmotion:"normal";
         if(!speech) {
@@ -276,6 +293,9 @@ final class DeepseekAvatarModel extends CubismUserModel {
         preview.clear();manualPreview=false;previewRootX=previewRootTilt=0;
         idle.resetGrass();
         boolean animate=!speech || args.optBoolean("animate");
+        newIdle.cancel();dance.cancel();
+        if(!speech || (animate && !args.optString("accent").isEmpty()))
+            reaction.start(args.optString("accent"),args.optBoolean("strongAccent",true),speech?.12f:.58f);
         java.util.List<String> effects=new java.util.ArrayList<>();
         org.json.JSONArray extras=args.optJSONArray("effects");
         if(extras!=null) for(int i=0;i<Math.min(7,extras.length());i++) effects.add(extras.optString(i));
@@ -295,11 +315,13 @@ final class DeepseekAvatarModel extends CubismUserModel {
     }
     void releaseSpeech(long now) {
         if(speechDeadline==0) return;
+        reaction.cancel();
         speechDeadline=0;speechFaceFade=now+350_000_000L;previewEmotionDeadline=0;speechCue="";
         plan.release();expressions.release();gestures.stop();
         // Natural audio completion does not truncate the independent bounded posture.
     }
     void stopPerformance() {
+        newIdle.cancel();reaction.cancel();dance.cancel();
         posture.clear();
         speechDeadline=speechFaceFade=0;previewEmotionDeadline=0;speechCue="";expressions.emotion(baseEmotion);
         plan.release();expressions.release();gestures.stop();
@@ -368,7 +390,15 @@ final class DeepseekAvatarModel extends CubismUserModel {
         if(breath!=null) set("ParamBreath",model.getParameterMinimumValue(breath)
             +(model.getParameterMaximumValue(breath)-model.getParameterMinimumValue(breath))*idle.breath());
         applyEmotion(delta,small || form>.05f,pose,System.nanoTime());
+        dance.tick(delta,manualPreview || pat.active() || speaking);
+        if(dance.active() && gestures.ambientActive()) gestures.stop();
+        newIdle.update(delta,pose,manualPreview || pat.active() || plan.active() || speaking ||
+            expressions.active() || previewEmotionDeadline!=0 || posture.active() || reaction.active() ||
+            dance.active() || (gestures.busy()&&!gestures.ambientActive()),gestures.ambientActive(),
+            (idleContext&4)!=0,(idleContext&1)!=0,(idleContext&2)!=0);
         plan.apply(delta,pose);
+        if(!manualPreview && !pat.active()) reaction.update(delta,pose);
+        dance.apply(pose);
         posture.apply(delta,pose);
         if(small || form>.05f) expressions.smallReaction(pose);
         if(!manualPreview) idle.applyAttention(pose,pat.active()?.25f:1);
@@ -388,7 +418,11 @@ final class DeepseekAvatarModel extends CubismUserModel {
         }
         if(speaking && gestures.ambientActive()) gestures.stop();
         if(idle.grassDue(delta,manualPreview || pat.active() || plan.active() || expressions.active()
-            || previewEmotionDeadline!=0 || speaking || gestures.busy())) gestures.requestAmbient();
+            || previewEmotionDeadline!=0 || speaking || gestures.busy() || newIdle.active()
+            || dance.active() || reaction.active() || (idleContext&1)!=0)) {
+            if(gestures.requestAmbient() && (alternateGrass=!alternateGrass))
+                newIdle.start("把玩狗尾草",false);
+        }
         Map<String,Float> arm=gestures.update(delta);arm.forEach(this::set);
         pat.apply(delta,small || form>.05f,pose);
         if(speaking) speechMouth.capture(pose);
@@ -397,7 +431,10 @@ final class DeepseekAvatarModel extends CubismUserModel {
         if(speaking) speechMouth.restore(pose);
         // Preserve expressive shape while PCM reasserts opening after the single physics tick.
         if(speaking) ownMouth();
-        viewerFocus.apply(delta,pose,(speaking || plan.active() || posture.active()) && System.nanoTime()>=avertUntil,
+        if(!speaking && dance.opening()>=0) {
+            set("key6",0);set("MouthX",0);set("ParamMouthOpenY",dance.opening());
+        }
+        viewerFocus.apply(delta,pose,(speaking || plan.active() || posture.active() || dance.active() || reaction.active() || newIdle.active()) && System.nanoTime()>=avertUntil,
             manualPreview || pat.active() || previewEmotionDeadline!=0);
         leanFocus.apply(delta,pose,manualPreview || pat.active());
         if(form>.0001f || anchorDirty) stabilizeMorph(); else model.update();

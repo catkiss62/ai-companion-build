@@ -306,6 +306,7 @@ public final class CaicaiCompanionView extends GLSurfaceView implements SenCompa
         queueRenderer(()->{if(valid.getAsBoolean()) renderer.setCaicaiLook(active,x,y);});
     }
     public void suspendDeepseek() {queueRenderer(renderer::suspendDeepseek);}
+    public void setIdleContext(int flags) {queueRenderer(()->renderer.setIdleContext(flags));}
     public void previewDeepseekIdle(boolean grass,java.util.function.BooleanSupplier valid) {
         queueRenderer(()->{if(valid.getAsBoolean()) renderer.previewDeepseekIdle(grass);});
     }

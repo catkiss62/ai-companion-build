@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'generation_cancellation.dart';
+import 'deepseek_new_motions.dart';
 import 'jev_decision_gateway.dart';
 import 'speech_performance_plan.dart' show SpeechPerformancePlan;
 import '../emotion/emotion_contract.dart';
@@ -153,6 +154,12 @@ class DeepseekMotionPlanner {
       {'normal': '自然', ...EmotionCatalog.labelsByKey});
     _presets(q, '', '本轮回复', strongExpression: strongExpression);
     final spans = SpeechPerformancePlan.candidates(spokenText);
+    q['accent'] = const JevChoiceQuestion('整轮最多一次短促的眉、头身反应。有明确语气转折才选，普通叙述选无。',
+        {'无':'无需特别强调', ...DeepseekNewMotions.reactions}, optional: true);
+    if (spans.isNotEmpty) {
+      q['accentMoment'] = JevChoiceQuestion('新动作最贴合哪一句？',
+          {'开场':'四拍开场',for (var i=0;i<spans.length;i++) 'speech$i':'朗读第${i+1}段'}, optional: true);
+    }
     if (parameters.containsKey('LeanInput')) {
       q['lean_use'] = const JevChoiceQuestion(
         '这轮是否适合用短暂前倾拉近与对方的距离？明确要求靠近、贴近看清、耳语，或带亲近意味的逗弄、'
@@ -190,12 +197,16 @@ class DeepseekMotionPlanner {
       'contract': 'One independent four-beat plan plus optional real-audio spans. Only authored mouth profiles off audio; PCM owns audio opening. No persistent clothes, morph, physics outputs or arbitrary parameter IDs. Head/body inputs within authored -30..30; full front lean -30, return to 0 at the end. Root <=10deg/15%. Eye L/R are anatomical. No V-sign or Caicai props.',
     }, questions: q, usageLane: 'deepseek_avatar_speaking_motion', cancellationToken: cancellationToken);
     if (answers == null) return null;
-    return {...buildPlan(answers, parameters), 'speech': [
+    final accent = DeepseekNewMotions.reactions.containsKey(answers['accent']) ? answers['accent'] : '';
+    final moment = answers['accentMoment'] ?? '开场';
+    return {...buildPlan(answers, parameters),
+      'accent': moment == '开场' ? accent : '', 'strongAccent': strongExpression, 'speech': [
       for (var i = 0; i < spans.length; i++)
         if (deliveries.containsKey(answers['speech${i}_delivery']) &&
             (answers['speech${i}_emotion'] == 'keep' || validEmotion(answers['speech${i}_emotion'])))
           {'start': spans[i].start, 'end': spans[i].end,
             'emotion': answers['speech${i}_emotion'] == 'keep' ? '' : answers['speech${i}_emotion'],
+            'accent': moment == 'speech$i' ? accent : '', 'strongAccent': strongExpression,
             'delivery': speechDelivery(answers, i, supportsLean: parameters.containsKey('LeanInput')),
             'lean': parameters.containsKey('LeanInput') && answers['lean_use'] == 'yes' && answers['lean_moment'] == 'speech$i',
             ...preset(answers, 'speech${i}_')},
