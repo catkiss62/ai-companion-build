@@ -2,6 +2,8 @@
 
 ## 当前接班快照
 
+- **+554 正在开发**。任务及验收见文末「+554 立绘、歌曲与互动愿望」。
+
 - **v0.42.309+553 聊天显示优化和 17 项数值说明已通过 CI。** 分支 `agent/v042107-review-recovery`，源码 `dd764b0d`，schema 67。[下载原签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47535404840/artifacts/15940263320)。Redmi 卡顿体感与前台采样待验，见文末「+553 聊天显示与帮助」。
 
 - **v0.42.308+552 点歌恢复、视频追问与分 P 已通过 CI。** 开发分支 `agent/v042107-review-recovery`，源码 `7716a23f`，schema 67。[下载原签名测试 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47515616887/artifacts/15932417350)。Redmi 和真实 QQ 待验。下一步验收及遗留项见文末「+552 点歌恢复、视频追问与分 P」。
@@ -3387,3 +3389,11 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 - 交付源码 `dd764b0d6648d2a6c61d64906014ff9e55ca7827`。[签名构建](https://github.com/catkiss62/ai-companion-build/actions/runs/47535404840) 的源码检查、静态分析、正式素材下的全量 Flutter 测试、Android 15 模拟器、原生语音与作品存档恢复通过。[独立系统回归](https://github.com/catkiss62/ai-companion-build/actions/runs/47535404849) 通过。先前缺素材的表情测试随全量通过。
 - 已核对 CI、发布附件、监控记录和构建提交。APK 版本 `0.42.309+553`，包名 `com.aicompanion.localfirst`，原签名 SHA-256 `305eb3d80983b963c64818ddf1ad561f279de6d47b3ed2c781ada448c7c25148`。APK 824079917 字节，SHA-256 `3c81fa346178688725f8395462130e13c82fe1d771cbba3df3c4f3d4218863b7`。[压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47535404840/artifacts/15940263320) 806679583 字节，SHA-256 `3991fdb1d339c91dd677b630d070c9ec6918e77de837d765c747dec1f1f6ec77`。
 - 下一步在 Redmi 上比较长回复、思考、手动翻阅、自动跟随与挂件同时运动，观察悬浮窗回到聊天页的同步。若仍卡顿，在同次运行内及时导出完整诊断，按时间对照 chatDisplay。帮助与真实能力的两个展开项可与「她现在的状态」逐项核对。未做真机性能对比，不宣称消除了停顿。其他遗留项见上一节 +552。
+
+## +554 立绘、歌曲与互动愿望
+
+### 开始前 · 已定方案（2026-12-06）
+- 基线 agent/v042107-review-recovery / 94ea9371，+553，schema 67。分批提交，合并构建一个 APK。尚无本版 CI 或真机结论。
+- 只参考 Rockau/DeepFish-desktop-pet 普通版、Ssssshaiiko/WHALEL2D。只扩展 DeepSeek 头身、眉与非语音嘴部。保留原镜头校正、眼皮、眨眼、三种 wink、扶胸、四拍、轻重、触摸、菜菜和语音口型优先。不用 FULASKA 或额外模型请求。新动作分文件、中文说明，设置逐个预览，手动和对话不可被待机覆盖。
+- 成歌下半屏窄播放器，无暗幕，记录页播放露出原聊天立绘，退出保留列表位置。实际播放时间驱动舞步，新歌用本地换声后独立人声开合，旧歌仅舞步。数据跟成品走，验静音、暂停、拖动、结束、换歌、删除、备份恢复及 WAV 兼容，不影响清唱或带伴奏。
+- 愿望可以多步，按原本愿望核对各步，只在明确互换或真正共玩时核对双方。随口追问不升级条件。对齐同视频的真实读取记录，约束生成与主动提醒，旧条目可纠错，不改真实约定、不代答或默认完成。保护证据、图片、时间、分 P 和实际游戏回执。
