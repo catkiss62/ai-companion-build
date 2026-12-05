@@ -12,7 +12,7 @@ val syncImportSources = tasks.register<Sync>("syncImportSources") {
         include("CalendarReminderSchedule.kt", "CalendarReminderRuntime.kt", "CalendarReminderCard.kt", "CalendarReminderCardHost.kt")
         include("CreativeWebSandbox.kt", "PlaybackSessionRegistry.kt")
         include("OverlayHistoryRefreshState.kt", "DownloadWorkspace.kt", "WorkQuizBrowser.kt", "WorkPublicPage.kt")
-        include("singing/SingingDecode.kt", "singing/SingingPcm.kt", "singing/SingingCheckpoints.kt")
+        include("singing/SingingDecode.kt", "singing/SingingPcm.kt", "singing/SingingPerformance.kt", "singing/SingingCheckpoints.kt")
     }
     into(layout.buildDirectory.dir("generated/import-sources"))
 }

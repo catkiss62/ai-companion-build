@@ -14,6 +14,29 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class SingingDecodeRangeTest {
+    @Test fun androidPlayerRecognizesWavWithPerformanceChunk() {
+        val root = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,
+            "song-player-" + UUID.randomUUID())
+        assertTrue(root.mkdir())
+        val player = android.media.MediaPlayer()
+        try {
+            val output = File(root, "mix.wav")
+            val voice = FloatArray(44100) { (kotlin.math.sin(it*.08)*.1).toFloat() }
+            val levels = com.aicompanion.localfirst.singing.SongLevels().apply { voice.forEach(::add) }
+            SongPcm(File(root,"v.raw"),1).use { pcm ->
+                pcm.append(voice)
+                com.aicompanion.localfirst.singing.writeSongMix(output,pcm,null,levels,levels) {}
+            }
+            assertEquals(50,com.aicompanion.localfirst.singing.SingingPerformance.read(output)!!.vocal.size)
+            player.setDataSource(output.absolutePath)
+            player.prepare()
+            assertTrue(player.duration in 990..1010)
+        } finally {
+            player.release()
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun androidCodecResamplesTheSamePcmFramesForAClipAndRejectsPastEnd() {
         val device = InstrumentationRegistry.getInstrumentation()
         val root = File(device.targetContext.cacheDir, "song-codec-" + UUID.randomUUID())
