@@ -2,6 +2,10 @@ package com.aicompanion.localfirst
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.os.Handler
+import android.os.Looper
+import com.aicompanion.localfirst.singing.SingingPerformance
+import com.catkiss.senlive2dcompanion.DeepseekNewDance
 import android.media.MediaPlayer
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
@@ -16,6 +20,26 @@ internal class SingingPlayback(context: Context, messenger: BinaryMessenger) {
     private var ready = false
     private var playWhenReady = false
     private var pendingOpen: MethodChannel.Result? = null
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var track: SingingPerformance? = null
+    private var seeking = false
+    private val pulse = Runnable { syncDance() }
+
+    // MediaPlayer only on its owner thread. The renderer interpolates between anchors.
+    private fun syncDance() {
+        handler.removeCallbacks(pulse)
+        val current = player ?: return
+        try {
+            if (!ready || seeking || !current.isPlaying || !CompanionRuntimeState.isAppVisible()) {
+                DeepseekNewDance.release(current)
+                return
+            }
+            DeepseekNewDance.sync(current, current.currentPosition, current.duration,
+                track?.period ?: 0, track?.phase ?: 0, track?.vocal)
+            handler.postDelayed(pulse, 80L)
+        } catch (_: IllegalStateException) { DeepseekNewDance.release(current) }
+    }
 
     init {
         channel.setMethodCallHandler { call, result ->
@@ -32,6 +56,16 @@ internal class SingingPlayback(context: Context, messenger: BinaryMessenger) {
                     playWhenReady = CompanionRuntimeState.isAppVisible()
                     val next = MediaPlayer()
                     player = next
+                    Thread {
+                        val parsed = SingingPerformance.read(file)
+                        handler.post { if (player === next) track = parsed }
+                    }.start()
+                    next.setOnSeekCompleteListener {
+                        if (player === next) { seeking = false; syncDance() }
+                    }
+                    next.setOnCompletionListener {
+                        if (player === next) { handler.removeCallbacks(pulse); DeepseekNewDance.release(next) }
+                    }
                     next.setAudioAttributes(AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
@@ -47,6 +81,7 @@ internal class SingingPlayback(context: Context, messenger: BinaryMessenger) {
                         if (player === next) {
                             ready = true
                             if (playWhenReady && CompanionRuntimeState.isAppVisible()) next.start()
+                            syncDance()
                             pendingOpen?.success(snapshot())
                             pendingOpen = null
                         }
@@ -62,10 +97,13 @@ internal class SingingPlayback(context: Context, messenger: BinaryMessenger) {
                         "play" -> {
                             playWhenReady = CompanionRuntimeState.isAppVisible()
                             if (ready && playWhenReady) current?.start()
+                            syncDance()
                         }
                         "pause" -> pause()
                         "seek" -> if (ready && current != null) {
                             val millis = call.argument<Number>("position")?.toInt() ?: 0
+                            seeking = true
+                            syncDance()
                             current.seekTo(millis.coerceIn(0, current.duration.coerceAtLeast(0)))
                         }
                         "close" -> close()
@@ -93,10 +131,15 @@ internal class SingingPlayback(context: Context, messenger: BinaryMessenger) {
         playWhenReady = false
         val current = player
         if (ready && current != null && current.isPlaying) current.pause()
+        syncDance()
     }
 
     private fun close() {
         val current = player
+        handler.removeCallbacks(pulse)
+        if (current != null) DeepseekNewDance.release(current)
+        track = null
+        seeking = false
         player = null
         owner = null
         ready = false

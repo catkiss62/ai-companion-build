@@ -1082,10 +1082,12 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     if (!await file.exists()) return null;
     final stream = await file.open();
     try {
-      final wave = SingingWave.parse(
-        await stream.read(44),
-        await stream.length(),
-      );
+      final header = await stream.read(44);
+      final size = await stream.length();
+      final end = SingingWave.pcmEnd(header);
+      if (end < size) await stream.setPosition(end);
+      final wave = SingingWave.parse(header, size,
+          tail: end < size ? await stream.read(8) : null);
       return wave?.durationMs;
     } finally {
       await stream.close();

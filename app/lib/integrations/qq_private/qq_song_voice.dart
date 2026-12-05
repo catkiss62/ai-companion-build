@@ -68,13 +68,19 @@ abstract final class QqSongWave {
     try {
       input = file.openSync();
       final header = input.readSync(44);
-      final size = input.lengthSync();
-      final wave = SingingWave.parse(header, size);
+      final length = input.lengthSync();
+      final size = SingingWave.pcmEnd(header);
+      if (size < length) input.setPositionSync(size);
+      final wave = SingingWave.parse(header, length,
+          tail: size < length ? input.readSync(8) : null);
       if (wave == null) throw QqApiException('song_audio_invalid');
+      input.setPositionSync(44);
       if (size <= budget) {
         input.setPositionSync(0);
         final bytes = input.readSync(size);
         if (bytes.length != size) throw QqApiException('song_audio_invalid');
+        // QQ receives ordinary PCM WAV only, without local animation data.
+        ByteData.sublistView(bytes).setUint32(4, size - 8, Endian.little);
         return bytes;
       }
       for (final divisor in [1, 2, 4]) {

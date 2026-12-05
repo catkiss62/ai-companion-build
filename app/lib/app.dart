@@ -3,6 +3,7 @@ import 'core/database/app_database.dart';
 import 'core/desire/daily_wake_store.dart';
 import 'dart:async';
 
+import 'features/singing/singing_backdrop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -40,6 +41,10 @@ class AiCompanionApp extends StatelessWidget {
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       themeMode: ThemeMode.dark,
       darkTheme: CompanionAppTheme.dark(),
+      onGenerateRoute: (settings) => settings.name == '/capabilities'
+          ? SingingBackdropRoute(settings: settings, builder: (_) => const _SecondaryScaffold(
+              title: '能力', child: CapabilitiesDomainPage()))
+          : null,
       routes: {
         '/transfer': (_) => const _SecondaryScaffold(
               title: '手机 / 平板接管',
@@ -69,10 +74,6 @@ class AiCompanionApp extends StatelessWidget {
               title: '你们',
               child: RelationshipDomainPage(),
             ),
-        '/capabilities': (_) => const _SecondaryScaffold(
-              title: '能力',
-              child: CapabilitiesDomainPage(),
-            ),
         '/perception': (_) => const _SecondaryScaffold(
               title: '手机感知',
               child: PerceptionDomainPage(),
@@ -101,6 +102,7 @@ class AppShell extends StatefulWidget {
 }
 
 class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
+  void _updateBackdrop() { if (mounted) setState(() {}); }
   int index = 0;
   final _chatKey = GlobalKey<ChatPageState>();
   StreamSubscription<void>? _openChatSubscription;
@@ -108,6 +110,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    singingBackdrop.addListener(_updateBackdrop);
     WidgetsBinding.instance.addObserver(this);
     _openChatSubscription = AndroidBridge.instance.openChatLaunches.listen((_) {
       _openChat();
@@ -138,6 +141,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    singingBackdrop.removeListener(_updateBackdrop);
     WidgetsBinding.instance.removeObserver(this);
     _openChatSubscription?.cancel();
     super.dispose();
@@ -165,6 +169,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final visibleIndex = singingBackdrop.value ? 1 : index;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
@@ -185,15 +190,15 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       body: SafeArea(
         bottom: false,
         child: IndexedStack(
-          index: index,
+          index: visibleIndex,
           children: [
             TickerMode(
-              enabled: index == 0,
+              enabled: visibleIndex == 0,
               child: CompanionHomePage(onOpenChat: _openChat),
             ),
             ChatPage(
               key: _chatKey,
-              active: index == 1,
+              active: visibleIndex == 1,
               onOpenMore: _openMore,
               onSelectMainTab: (value) => setState(() => index = value),
             ),
@@ -202,7 +207,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         ),
       ),
       bottomNavigationBar: CompanionBottomNavigation(
-        selectedIndex: index,
+        selectedIndex: visibleIndex,
         onDestinationSelected: (value) => setState(() => index = value),
       ),
     ));

@@ -1,3 +1,4 @@
+import 'singing_backdrop.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,10 +9,20 @@ Future<void> playSingingRecord(
   BuildContext context,
   String title,
   String path,
-) => showDialog<void>(
-  context: context,
-  builder: (_) => _RecordingPlayer(title: title, path: path),
-);
+) async {
+  if (singingBackdrop.value) return;
+  FocusManager.instance.primaryFocus?.unfocus();
+  singingBackdrop.value = true;
+  try {
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.transparent,
+      builder: (_) => _RecordingPlayer(title: title, path: path),
+    );
+  } finally {
+    singingBackdrop.value = false;
+  }
+}
 
 class _RecordingPlayer extends StatefulWidget {
   const _RecordingPlayer({required this.title, required this.path});
@@ -145,51 +156,96 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
     child: _dialog(context),
   );
 
-  Widget _dialog(BuildContext context) => AlertDialog(
-    title: Text(widget.title),
-    content: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (_error != null)
-          Text(_error!)
-        else if (!_ready)
-          const LinearProgressIndicator()
-        else ...[
-          Slider(
-            semanticFormatterCallback: (v) => _clock(v.round()),
-            value: (_drag ?? _position.toDouble())
-                .clamp(0.0, _duration.toDouble().clamp(1.0, double.infinity))
-                .toDouble(),
-            max: _duration.toDouble().clamp(1.0, double.infinity),
-            onChanged: _duration <= 0 ? null : (v) => setState(() => _drag = v),
-            onChangeEnd: (v) async {
-              await _command('seek', {'position': v.round()});
-              if (mounted) setState(() => _drag = null);
-            },
-          ),
-          Text('${_clock(_drag?.round() ?? _position)} / ${_clock(_duration)}'),
-          IconButton.filledTonal(
-            tooltip: _playing ? '暂停' : '播放',
-            icon: Icon(
-              _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+  Widget _dialog(BuildContext context) => Align(
+    alignment: Alignment.bottomCenter,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
+        child: Material(
+          color: Theme.of(context).colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(20),
+          elevation: 8,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    if (_ready && _error == null)
+                      IconButton.filledTonal(
+                        tooltip: _playing ? '暂停' : '播放',
+                        icon: Icon(
+                          _playing
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                        ),
+                        onPressed: () => _command(_playing ? 'pause' : 'play'),
+                      ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            widget.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleSmall,
+                          ),
+                          if (_ready)
+                            Text(
+                              '${_clock(_drag?.round() ?? _position)} / ${_clock(_duration)}',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                if (_error != null)
+                  Text(_error!)
+                else if (!_ready)
+                  const LinearProgressIndicator()
+                else
+                  Slider(
+                    semanticFormatterCallback: (v) => _clock(v.round()),
+                    value: (_drag ?? _position.toDouble())
+                        .clamp(
+                          0.0,
+                          _duration.toDouble().clamp(1.0, double.infinity),
+                        )
+                        .toDouble(),
+                    max: _duration.toDouble().clamp(1.0, double.infinity),
+                    onChanged: _duration <= 0
+                        ? null
+                        : (v) => setState(() => _drag = v),
+                    onChangeEnd: (v) async {
+                      await _command('seek', {'position': v.round()});
+                      if (mounted) setState(() => _drag = null);
+                    },
+                  ),
+                if (_saveNotice != null) Text(_saveNotice!),
+                OverflowBar(
+                  alignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    TextButton.icon(
+                      onPressed: _saving ? null : _save,
+                      icon: const Icon(Icons.file_download_outlined),
+                      label: Text(_saving ? '保存中…' : '保存 WAV'),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('关闭'),
+                    ),
+                  ],
+                ),
+              ],
             ),
-            onPressed: () => _command(_playing ? 'pause' : 'play'),
           ),
-        ],
-        if (_saveNotice != null) Text(_saveNotice!),
-      ],
+        ),
+      ),
     ),
-    actionsAlignment: MainAxisAlignment.spaceBetween,
-    actions: [
-      TextButton.icon(
-        onPressed: _saving ? null : _save,
-        icon: const Icon(Icons.file_download_outlined),
-        label: Text(_saving ? '保存中…' : '保存 WAV'),
-      ),
-      TextButton(
-        onPressed: () => Navigator.of(context).pop(),
-        child: const Text('关闭'),
-      ),
-    ],
   );
 }

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../widgets/microphone_icon.dart';
 import '../../widgets/media_task_progress.dart';
 import 'package:flutter/services.dart';
+import 'singing_backdrop.dart';
 import 'singing_playback.dart';
 import 'qq_singing_inbox.dart';
 import 'singing_service.dart';
@@ -223,7 +224,7 @@ class SingingProgress extends StatelessWidget {
         label: '唱歌 ${job.displayTitle}，${job.stage}，$percent%，点开查看',
         onTap: () => Navigator.push(
           context,
-          MaterialPageRoute<void>(builder: (_) => const SingingRecordsPage()),
+          SingingBackdropRoute(builder: (_) => const SingingRecordsPage()),
         ),
       );
     },
@@ -455,7 +456,7 @@ class _SongTile extends StatelessWidget {
                   TextButton(
                     onPressed: () => Navigator.push(
                       context,
-                      MaterialPageRoute<void>(
+                      SingingBackdropRoute(
                         builder: (_) => const SingingRecordsPage(),
                       ),
                     ),

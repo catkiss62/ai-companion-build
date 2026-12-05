@@ -24,6 +24,7 @@ import 'chat_image_send_dialog.dart';
 import '../../widgets/caicai_stage_viewport.dart';
 import '../../widgets/room_depth_background.dart';
 import '../../widgets/caicai_stage_editor.dart';
+import '../singing/singing_backdrop.dart';
 import 'dart:async';
 import '../../core/models/desire_state.dart' show DriveKey;
 import '../lens/lens_page.dart';
@@ -1655,7 +1656,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
               return ValueListenableBuilder<Map<String, Object?>?>(
                 valueListenable: CaicaiLive2DService.editor,
                 builder: (context, edit, _) {
-                  _wordSlice.schedule(enabled: _chatVisible && _visualStageEnabled &&
+                  _wordSlice.schedule(enabled: !singingBackdrop.value && _chatVisible && _visualStageEnabled &&
                       (_observedRoute?.secondaryAnimation?.isDismissed ?? true) &&
                       keyboardInset == 0 && !_showCedarActivityWindow &&
                       !_showWork && _composerToolsOverlay == null && edit == null,
@@ -1732,7 +1733,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                     right: 0,
                     bottom: 0,
                     height: panelHeight,
-                    child: DecoratedBox(
+                    child: Offstage(offstage: singingBackdrop.value && _visualStageEnabled, child: DecoratedBox(
                       decoration: BoxDecoration(
                         color: Theme.of(context)
                             .colorScheme
@@ -1788,9 +1789,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                           _composer(context),
                         ],
                       ),
-                    ),
+                    )),
                   ),
-                  if (_visualStageEnabled && !_showWork)
+                  if (_visualStageEnabled && !_showWork && !singingBackdrop.value)
                     Positioned(
                       left: 0,
                       right: 0,

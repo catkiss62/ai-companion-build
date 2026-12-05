@@ -1,3 +1,4 @@
+import '../singing/singing_backdrop.dart';
 import '../singing/singing_records_page.dart';
 import '../video/video_records_page.dart';
 import 'package:flutter/material.dart';
@@ -94,7 +95,7 @@ class CapabilitiesDomainPage extends StatelessWidget {
             icon: Icons.library_music_outlined,
             title: '唱歌记录',
             subtitle: '管理本地歌声模型，查看和播放点过的歌',
-            onTap: () => _push(context, const SingingRecordsPage()),
+            onTap: () => Navigator.of(context).push(SingingBackdropRoute(builder: (_) => const SingingRecordsPage())),
           ),
           _DomainEntry(
             icon: Icons.emoji_emotions_outlined,

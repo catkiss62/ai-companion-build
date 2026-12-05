@@ -109,10 +109,12 @@ internal fun writeSongMix(
     val frames = voice.frames
     val channels = if (backing == null) 1 else 2
     val bytes = frames.toLong() * channels * 2
-    require(bytes + 36 <= 0xffffffffL) { "歌曲超出 WAV 容量" }
+    val performance = SingingPerformance.Builder(frames, outputLevels.rms)
+    val riffSize = bytes + 36 + SingingPerformance.extra(frames)
+    require(riffSize <= 0xffffffffL) { "歌曲超出 WAV 容量" }
     val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
     fun tag(text: String) { header.put(text.toByteArray(Charsets.US_ASCII)) }
-    tag("RIFF"); header.putInt((bytes + 36).toInt()); tag("WAVE")
+    tag("RIFF"); header.putInt(riffSize.toInt()); tag("WAVE")
     tag("fmt "); header.putInt(16); header.putShort(1); header.putShort(channels.toShort())
     header.putInt(SONG_RATE); header.putInt(SONG_RATE * channels * 2)
     header.putShort((channels * 2).toShort()); header.putShort(16)
@@ -148,11 +150,13 @@ internal fun writeSongMix(
             load(offset, n)
             pcm.clear()
             for (i in 0 until n) {
+                performance.add(v[i], left[i], right[i])
                 pcm.putShort((sample(v[i], left[i]) * scale).roundToInt().toShort())
                 if (channels == 2) pcm.putShort((sample(v[i], right[i]) * scale).roundToInt().toShort())
             }
             out.write(pcm.array(), 0, pcm.position())
             progress(.5f + .5f * (offset + n) / frames)
         }
+        out.write(performance.finish())
     }
 }

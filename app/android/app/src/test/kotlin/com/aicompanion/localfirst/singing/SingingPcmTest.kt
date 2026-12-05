@@ -44,7 +44,8 @@ class SingingPcmTest {
                     writeSongMix(target, v, if (withBand) band else null, levels, levels) {}
                     val bytes = target.readBytes()
                     val channels = if (withBand) 2 else 1
-                    assertEquals(44 + voice.size * channels * 2, bytes.size)
+                    assertEquals(44 + voice.size * channels * 2 + SingingPerformance.extra(voice.size), bytes.size)
+                    assertEquals(SingingPerformance.count(voice.size), SingingPerformance.read(target)!!.vocal.size)
                     assertArrayEquals("RIFF".toByteArray(), bytes.copyOfRange(0,4))
                     val pcm = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
                     assertEquals(channels, pcm.getShort(22).toInt())
