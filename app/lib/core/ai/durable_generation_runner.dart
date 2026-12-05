@@ -397,13 +397,16 @@ class DurableGenerationRunner {
           ((await secureConfig.readCedarToyToken())?.trim().isNotEmpty ?? false);
       final historicalWebCandidates = songOnly ? null : await db.activePublicWebKnowledgeContext(
         query: user.promptContent);
-      final creativeTargetSnapshot = await CreativeStore(db).conversationTargets(recent);
+      // A proactive card can precede the first user turn. recentWindow drops
+      // such leading replies, so use the reset-scoped messages for receipts.
+      final creativeTargetSnapshot = await CreativeStore(db).conversationTargets([...previous, user]);
       final nsfwRoute = await nsfwRouter.decide(
         apiKey: apiKey,
         endpoint: endpoint,
         turnId: user.id,
         latestUserText: user.promptContent,
         recent: recent,
+        creativeTargets: creativeTargetSnapshot,
         cedarConfigured: cedarConfigured,
         historicalWebCandidates: historicalWebCandidates ?? const [],
         songReceipt: singingTurn.directRequest ? singingTurn.prompt : null,

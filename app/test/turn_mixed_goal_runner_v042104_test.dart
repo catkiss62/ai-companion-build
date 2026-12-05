@@ -7,6 +7,7 @@ import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/durable_generation_runner.dart';
 import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_store.dart';
+import 'package:ai_companion_localfirst/core/creative/creative_contract.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/database/conversation_source_store.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_timed_play_task.dart';
@@ -62,6 +63,9 @@ void main() {
           planningCalls++;
           final name = 'creative_work_$creativeAction';
           expect(jsonEncode(body['tools']), contains(name));
+          if (creativeAction == 'commission') {
+            expect(jsonEncode(body['messages']), contains('送你一盏小灯'));
+          }
           expect(planningCalls, 1, reason: 'one remaining creative goal needs one proposal');
           return _response({'tool_calls': [{'index': 0, 'id': 'creative-call', 'type': 'function',
             'function': {'name': name, 'arguments': jsonEncode({
@@ -87,7 +91,16 @@ void main() {
         final originalWork = await works.commission(deepThinking: true, requestId: 'old-request',
           messageId: 'old-card', brief: '小灯', requestQuote: '小灯', latestText: '做一盏小灯');
         workId = originalWork['id'] as String;
-        if (creativeAction == 'commission') await works.stop(workId);
+        if (creativeAction == 'commission') {
+          // A proactive delivery can be the very first message in the window.
+          await works.write(originalWork, {...originalWork, 'title': '星光',
+            'current': 'v1', 'status': 'ready', 'completion_message_id': 'delivery'});
+          await db.insertMessage(ChatMessage(id: 'delivery', role: 'assistant',
+            content: '送你一盏小灯', createdAt: DateTime.now().subtract(const Duration(seconds: 1))));
+          await db.setSetting('${CreativeContract.receiptPrefix}delivery', jsonEncode({
+            'kind': 'delivered', 'message_id': 'delivery', 'work_id': workId, 'version': 'v1',
+          }));
+        }
         await db.tryAcquireLocalLease('chat_turn_lease');
         final job = await db.createGenerationTurn(user: ChatMessage(id: 'user', role: 'user',
           content: userText, createdAt: DateTime.now()), assistantMessageId: 'reply',
