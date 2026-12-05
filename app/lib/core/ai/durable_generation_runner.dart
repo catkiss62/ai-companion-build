@@ -397,7 +397,7 @@ class DurableGenerationRunner {
           ((await secureConfig.readCedarToyToken())?.trim().isNotEmpty ?? false);
       final historicalWebCandidates = songOnly ? null : await db.activePublicWebKnowledgeContext(
         query: user.promptContent);
-      final creativeTargetSnapshot = await CreativeStore(db).list();
+      final creativeTargetSnapshot = await CreativeStore(db).conversationTargets(recent);
       final nsfwRoute = await nsfwRouter.decide(
         apiKey: apiKey,
         endpoint: endpoint,
@@ -443,6 +443,8 @@ class DurableGenerationRunner {
         }
       }
       final jointReview=taskIntent.actionResolution=='joint_agent_review';
+      final commissionGuidance = taskIntent.commissionGuidance(
+        creativeTargetSnapshot, deepThinking: job.deepThinking);
       final effectiveCedarIntent=jointReview
           ? (const {'play','resume'}.contains(taskIntent.gameAction) ? 'act_now' : 'chat')
           : nsfwRoute.cedarIntent;
@@ -601,6 +603,9 @@ class DurableGenerationRunner {
             deepThinking:job.deepThinking,callIndexOffset: agentToolCalls,maxCalls:1);
           agentToolCalls+=actual.length;
           agentToolResults.addAll(actual);
+          if (actual.any((r) => r.errorCode == 'creative_target_mismatch')) {
+            deferredToolIds.add('creative_work.commission');
+          }
           results.addAll(actual);
           if(readOnly && actual.length==1 && key!=null) {
             final after=await AgentProgressTracker.readState(db,call);
@@ -897,6 +902,7 @@ class DurableGenerationRunner {
           '只可据这些真实记录回答；旧结果不冒充刚刚发生，是否有开始新游戏是另一项权限。'},
         if (!songOnly && singingTurn.prompt.isNotEmpty) {'role':'system', 'content':singingTurn.prompt},
         if (creativeContext.isNotEmpty) {'role': 'system', 'content': creativeContext},
+        if (commissionGuidance.isNotEmpty) {'role': 'system', 'content': commissionGuidance},
         if (receivedVideoFact.isNotEmpty) {'role':'system','content':receivedVideoFact},
         if (sharedVideoContext.isNotEmpty) {'role':'system','content': sharedVideoContext},
         if (videoReview != null) {'role':'system','content':videoReview.prompt},
@@ -1454,8 +1460,13 @@ class DurableGenerationRunner {
         while(true) {
           final offer=!songOnly && !agentProgress.stalled && agentPlanningRounds<planningRoundLimit() &&
               agentToolCalls<toolCallLimit();
+          final commissionOutcome = agentToolResults
+              .where((r) => r.toolId == 'creative_work.commission').lastOrNull;
           final result=await generateFinalAttempt([
             ...history, if(offer) {'role':'system','content':OnDemandAgentEntry.prompt},
+            if (commissionOutcome != null && !commissionOutcome.succeeded)
+              {'role':'system','content': '本次作品操作的实际结果：${commissionOutcome.promptData}'
+                  '以已登记的回执为准。用自己的话说明原因，不推测用户只是闲聊。'},
             {'role':'system','content':
               '【本轮回答对象】以最后一条真实用户消息为当前问题。'
               '旧问题、旧回复、摘要和工具资料只帮助理解本轮。'
@@ -2002,8 +2013,10 @@ $finalGenerationReminder
         final pendingGoals = TurnGoalVerification.missing(turnGoals, agentToolResults, localReceipts);
         final canCompleteMissingGoal = pendingGoals.isNotEmpty && !loopLimitReached &&
             !AgentTaskLoopPolicy.hasCommitPendingMedia(roundResults) &&
-            pendingGoals.any((g) => g.slot != TurnEffectSlot.cedarForegroundWrite ||
-                !roundResults.any(TurnGoalVerification.foregroundWrite));
+            pendingGoals.any((g) =>
+                !(g.slot == TurnEffectSlot.creativeCommission && deferredToolIds.contains('creative_work.commission')) &&
+                (g.slot != TurnEffectSlot.cedarForegroundWrite ||
+                    !roundResults.any(TurnGoalVerification.foregroundWrite)));
         if (shouldFinalize && !canCompleteMissingGoal) {
           if (loopLimitReached && !proposalExecuted) {
             agentLoopBudgetExhausted = true;

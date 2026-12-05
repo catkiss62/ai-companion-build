@@ -344,12 +344,15 @@ class AgentToolRunner {
         submittedArguments: {'work_id': id, 'request_id': requestId, 'operation': 'stop'});
     }
     if (call.toolId == AgentToolRegistry.creativeCommission.id) {
-      if (attempt == null) return AgentToolResult(toolId: call.toolId, status: AgentToolStatus.blocked,
-        displayText: '制作请求已失效', promptData: '没有有效的原始运行身份；没有登记作品。');
+      AgentToolResult blocked(String code, String reason, [String guidance = '']) =>
+          AgentToolResult(toolId: call.toolId, status: AgentToolStatus.blocked,
+            displayText: reason, errorCode: 'creative_$code',
+            promptData: '本次没有登记制作。$reason。$guidance'
+                '只说明这个实际原因，不要归因于说话随意或要求正式措辞。');
+      if (attempt == null) return blocked('stale_attempt', '本轮制作请求已失效');
       final goals = await TurnExecutionStore(db).goals(attempt);
       final goal = goals.where((g) => g.slot == TurnEffectSlot.creativeCommission && g.authorized).firstOrNull;
-      if (goal == null) return AgentToolResult(toolId: call.toolId, status: AgentToolStatus.blocked,
-        displayText: '本轮尚未授权制作', promptData: '本轮没有明确制作目标；没有登记作品。');
+      if (goal == null) return blocked('goal_missing', '本轮未确认可执行的制作目标');
       final targetWork = goal.target['work_id'] ?? '';
       final targetKind = goal.target['target_kind'];
       if ((targetKind != 'new_work' && targetKind != 'existing') ||
@@ -357,8 +360,16 @@ class AgentToolRunner {
           (targetKind == 'existing' && (targetWork.isEmpty || (goal.target['request_id'] ?? '').isEmpty)) ||
           (targetKind == 'new_work' && targetWork.isNotEmpty) ||
           (call.arguments['work_id'] ?? '') != targetWork) {
-        return AgentToolResult(toolId: call.toolId, status: AgentToolStatus.blocked,
-          displayText: '作品目标不一致', promptData: '工具请求与本轮明确作品目标不一致；没有登记或修改作品。');
+        return blocked('target_mismatch', '作品目标不一致',
+            '已识别制作要求，但准备操作的作品或新建/修改方式与本轮目标不一致。'
+            '保留已说清的要求，用作品名或刚才的叫法问一句确认目标；不要换目标重试。');
+      }
+      final quote = call.arguments['request_quote'] ?? '';
+      if (quote.trim().isEmpty || !latestUserText.contains(quote)) {
+        return blocked('quote_mismatch', '提交的引文与本轮用户原话不符', '可核对原文后更正引文。');
+      }
+      if ((call.arguments['brief'] ?? '').trim().isEmpty) {
+        return blocked('brief_missing', '提交时缺少制作说明', '可依照已明确的要求补全说明。');
       }
       final result = await CreativeStore(db).commissionResult(
         deepThinking: deepThinking, requestId: turnEffectId(attempt.userMessageId, TurnEffectSlot.creativeCommission),
@@ -366,19 +377,31 @@ class AgentToolRunner {
         messageId: assistantMessageId.isEmpty ? userMessageId : assistantMessageId,
         userMessageId: userMessageId,
         interaction: call.arguments['interaction'] ?? 'unspecified',
-        brief: call.arguments['brief'] ?? '', requestQuote: call.arguments['request_quote'] ?? '',
+        brief: call.arguments['brief'] ?? '', requestQuote: quote,
         latestText: latestUserText, workId: targetWork,
         expectedRequestId: goal.target['request_id'],
       );
-      if (result.accepted) { try { await android.wakeBackgroundBrain(reason: 'creative_commission'); } catch (_) {} }
+      switch (result.status) {
+        case CreativeCommissionStatus.conflict:
+          return blocked('conflict', '制作记录已变更或与本轮已登记内容冲突', '先核对当前作品和已有回执。');
+        case CreativeCommissionStatus.staleAttempt:
+          return blocked('stale_attempt', '本轮制作请求已失效');
+        case CreativeCommissionStatus.targetBusy:
+          return blocked('target_busy', '这件作品还在制作中');
+        case CreativeCommissionStatus.targetMissing:
+          return blocked('target_missing', '找不到要修改的作品', '问一句要改哪件，不另建作品。');
+        case CreativeCommissionStatus.accepted:
+          try { await android.wakeBackgroundBrain(reason: 'creative_commission'); } catch (_) {}
+        case CreativeCommissionStatus.replayed:
+          break;
+      }
       return AgentToolResult(toolId: call.toolId,
-        status: result.isSuccess ? AgentToolStatus.succeeded : AgentToolStatus.blocked,
-        displayText: result.accepted ? '作品已交给后台制作' : result.replayed ? '此前制作委托已登记' : '本次制作委托未登记',
-        resultCount: result.isSuccess ? 1 : 0,
-        promptData: result.isSuccess ? '制作委托${result.replayed ? '此前已经' : '已经'}登记，'
+        status: AgentToolStatus.succeeded,
+        displayText: result.accepted ? '作品已交给后台制作' : '此前制作委托已登记',
+        resultCount: 1,
+        promptData: '制作委托${result.replayed ? '此前已经' : '已经'}登记，'
           '并非作品已经完成。作品 ID：${result.work['id']}；真实当前状态：${result.work['status']}。'
-          '同一轮只接受一个制作委托；若用户提出多件作品，如实说明尚未登记的部分。'
-          : '没有登记新的制作委托：${result.status.name}。已有事实未更改，不得声称新作品已开始。');
+          '同一轮只接受一个制作委托；若用户提出多件作品，如实说明尚未登记的部分。');
     }
     if (call.toolId == AgentToolRegistry.publicWebSearch.id) {
       return _searchWeb(

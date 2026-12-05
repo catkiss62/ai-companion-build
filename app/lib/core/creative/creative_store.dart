@@ -5,6 +5,7 @@ import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../database/generation_attempt_fence.dart';
 import '../agent/turn_execution_store.dart';
+import '../models/chat_message.dart';
 import 'creative_control.dart';
 import 'creative_contract.dart';
 import 'creative_workspace.dart';
@@ -36,6 +37,34 @@ class CreativeStore {
           (!pendingOnly || CreativeContract.active.contains(work['status']))) works.add(work);
     }
     works.sort((a, b) => (b['updated'] as int).compareTo(a['updated'] as int));
+    return works;
+  }
+
+  /// Bind the companion's actual words (often a nickname) to a published
+  /// card. Neither opening a work nor its update time establishes a reference.
+  Future<List<Map<String, dynamic>>> conversationTargets(List<ChatMessage> recent) async {
+    final works = await list();
+    final captions = <String, ChatMessage>{
+      for (final message in recent.reversed.take(12))
+        if (message.isAssistant) message.id: message,
+    };
+    for (final work in works) {
+      work.remove('recent_card');
+      final message = captions[work['completion_message_id']];
+      if (message == null || (work['current'] ?? '').toString().isEmpty) continue;
+      final receipt = CreativeContract.decode(
+        await db.getSetting('${CreativeContract.receiptPrefix}${message.id}'));
+      // Older commissioned deliveries have a version but no request_id.
+      if (receipt['kind'] != 'delivered' || receipt['message_id'] != message.id ||
+          receipt['work_id'] != work['id'] || receipt['version'] != work['current'] ||
+          (receipt.containsKey('request_id') && receipt['request_id'] != work['request_id'])) {
+        continue;
+      }
+      work['recent_card'] = {
+        'assistant_messages_back': captions.keys.toList().indexOf(message.id),
+        'caption': CreativeContract.clip(message.content, 320),
+      };
+    }
     return works;
   }
 

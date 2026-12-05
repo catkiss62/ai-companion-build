@@ -136,7 +136,7 @@ class NsfwContextRouter {
     final causeMessage = pendingCause == null ? null
         : await db.messageById(pendingCause.id.replaceFirst('user:', ''));
     final taskQuestions = TurnTaskQuestionSet(userText: latestUserText,
-      state: await CedarToyActivityStore(db).loadState(), works: await CreativeStore(db).list(),
+      state: await CedarToyActivityStore(db).loadState(), works: await CreativeStore(db).conversationTargets(recent),
       catalog: await CedarToyActivityStore(db).loadCatalog());
     final toolQuestions = await SemanticToolQuestions.load(db);
     final details = <String, JevChoiceDecision>{};

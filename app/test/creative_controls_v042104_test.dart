@@ -6,6 +6,9 @@ import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_tool_registry.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_tool_runner.dart';
 import 'package:ai_companion_localfirst/core/agent/turn_execution_store.dart';
+import 'package:ai_companion_localfirst/core/agent/turn_task_intent.dart';
+import 'package:ai_companion_localfirst/core/ai/jev_decision_gateway.dart';
+import 'package:ai_companion_localfirst/core/mcp/cedar_toy_activity.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_contract.dart';
@@ -51,9 +54,9 @@ void main() {
   Future<Map<String, dynamic>> seeded([String request = 'old-work']) => store.commission(
     deepThinking: true, requestId: request, messageId: 'card-$request',
     brief: '一盏灯', requestQuote: '灯', latestText: '做一盏灯');
-  Future<GenerationJob> start() async {
+  Future<GenerationJob> start({String latest = text}) async {
     final job = await db.createGenerationTurn(user: ChatMessage(id: 'user', role: 'user',
-      content: text, createdAt: DateTime.now()), assistantMessageId: 'reply',
+      content: latest, createdAt: DateTime.now()), assistantMessageId: 'reply',
       model: 'deepseek-flash', reasoningEffort: 'high', deepThinking: true);
     return (await db.claimGenerationJob(job.id))!;
   }
@@ -74,16 +77,16 @@ void main() {
   }
   Future<List<AgentToolResult>> run(GenerationAttemptFence attempt,
       {bool commission = true, String workId = '', String brief = '一盏互动的灯',
-      String? targetKind,
+      String? targetKind, String latest = text,
       GenerationCancellationToken? cancellation, AgentToolActivityCallback? onActivity,
       bool includeOwner = true}) => AgentToolRunner(db: db, android: AndroidBridge.instance).runPlan(
         AgentToolPlan(calls: [AgentToolCall(
           toolId: commission ? AgentToolRegistry.creativeCommission.id : AgentToolRegistry.creativeStop.id,
-          reasonTag: 'explicit_request', arguments: {'brief': brief, 'request_quote': text, 'work_id': workId,
+          reasonTag: 'explicit_request', arguments: {'brief': brief, 'request_quote': latest, 'work_id': workId,
             if (commission) 'target_kind': targetKind ?? (workId.isEmpty ? 'new_work' : 'existing')})]),
         deepThinking: commission, eventScopeId: attempt.jobId,
         userMessageId: attempt.userMessageId, assistantMessageId: attempt.assistantMessageId,
-        latestUserText: text, pendingMediaOwner: includeOwner ? PendingMediaOwner.generation(attempt) : null,
+        latestUserText: latest, pendingMediaOwner: includeOwner ? PendingMediaOwner.generation(attempt) : null,
         cancellationToken: cancellation, onActivity: onActivity);
 
   Future<T> bounded<T>(Future<T> operation, String phase) => operation.timeout(
@@ -411,11 +414,82 @@ void main() {
     final job = await start(); final attempt = (await db.captureGenerationAttemptFence(job))!;
     await goal(attempt, TurnEffectSlot.creativeCommission, target: {
       'work_id': a['id'] as String, 'request_id': a['request_id'] as String, 'target_kind': 'existing'});
-    expect((await run(attempt, workId: b['id'] as String)).single.status, AgentToolStatus.blocked);
+    final blocked = (await run(attempt, workId: b['id'] as String)).single;
+    expect(blocked.status, AgentToolStatus.blocked);
+    expect(blocked.errorCode, 'creative_target_mismatch');
+    expect(blocked.promptData, contains('问一句确认目标'));
     expect((await store.get(a['id'] as String))['request_id'], 'A');
     expect((await store.get(b['id'] as String))['request_id'], 'B');
     expect(await TurnExecutionStore(db).readEffect(attempt.userMessageId, TurnEffectSlot.creativeCommission), isNull);
   });
+
+  test('a split target vote asks which work even with a clear commission', () async {
+    final q = TurnTaskQuestionSet(userText: '要不改成会发光的吧',
+      state: await CedarToyActivityStore(db).loadState(), works: [await seeded()]);
+    final intent = q.interpret({'task_game': 'none', 'task_creative': 'commission',
+      'task_work_target': 'new_work'}, details: {
+      'task_work_target': const JevChoiceDecision(choice: 'new_work',
+        probabilities: {'new_work': .45, 'w0': .29, 'unresolved': .26}, ambiguous: false),
+    });
+    expect(intent.creativeAction, 'commission');
+    expect(intent.goals('u').single.authorized, isFalse);
+    expect(intent.deferredToolIds, contains('creative_work.commission'));
+    expect(intent.commissionGuidance(q.works, deepThinking: true), contains('问一句改哪件'));
+    final feedback = q.interpret({'task_game': 'none', 'task_creative': 'none', 'task_work_target': 'w0'});
+    expect(feedback.goals('u'), isEmpty);
+    expect(feedback.commissionGuidance(q.works, deepThinking: true), isEmpty);
+    final missing = q.interpret({'task_game': 'none', 'task_creative': 'commission',
+      'task_work_target': 'unresolved'});
+    expect(missing.goals('u').single.authorized, isFalse);
+    final fresh = q.interpret({'task_game': 'none', 'task_creative': 'commission',
+      'task_work_target': 'new_work'});
+    expect(fresh.goals('u').single.target['target_kind'], 'new_work');
+    expect(fresh.commissionGuidance(q.works, deepThinking: false), contains('未开启深度思考'));
+  });
+
+  for (final confirmed in [false, true]) {
+    test('shared caption selects the published work after clarification=$confirmed', () async {
+      final before = await seeded();
+      final id = before['id'] as String;
+      await store.write(before, {...before, 'title': '涟漪', 'status': 'ready',
+        'current': 'v1', 'completion_message_id': 'shared'});
+      final receipt = {'message_id': 'shared', 'kind': 'delivered', 'work_id': id,
+        'version': 'v1', 'request_id': before['request_id']};
+      Future<void> bind(Map data) => db.setSetting('${CreativeContract.receiptPrefix}shared', jsonEncode(data));
+      final now = DateTime.now();
+      const edit = '要不改成碰一下会亮吧';
+      final recent = [
+        ChatMessage(id: 'shared', role: 'assistant', content: '送你一颗小水珠', createdAt: now),
+        if (confirmed) ...[
+          ChatMessage(id: 'edit', role: 'user', content: edit, createdAt: now),
+          ChatMessage(id: 'ask', role: 'assistant', content: '是改刚才的小水珠吗？', createdAt: now),
+        ],
+      ];
+      await bind({...receipt, 'version': 'old'});
+      expect((await store.conversationTargets(recent)).single['recent_card'], isNull);
+      await bind(receipt);
+      final latest = confirmed ? '对' : edit;
+      final works = await store.conversationTargets(recent);
+      final q = TurnTaskQuestionSet(userText: latest, state: await CedarToyActivityStore(db).loadState(),
+        works: [for (var i = 1; i <= 9; i++) {'id': 'other-$i', 'title': '其他作品$i'}, ...works]);
+      final card = q.workTargets['w0']!;
+      expect(card['id'], id);
+      expect(card['recent_card']['assistant_messages_back'], confirmed ? 1 : 0);
+      expect(jsonEncode(q.context), contains('送你一颗小水珠'));
+      final named = TurnTaskQuestionSet(userText: '修改《其他作品9》', state: q.state, works: q.works);
+      expect(named.workTargets['w0']!['id'], 'other-9');
+      final intent = q.interpret({'task_game': 'none', 'task_creative': 'commission', 'task_work_target': 'w0'});
+      expect(intent.commissionGuidance(works, deepThinking: true), contains(id));
+      final attempt = (await db.captureGenerationAttemptFence(await start(latest: latest)))!;
+      expect(await TurnExecutionStore(db).saveGoals(attempt, intent.goals(attempt.userMessageId)), isTrue);
+      expect((await run(attempt, workId: id, latest: latest, brief: edit)).single.succeeded, isTrue);
+      final queued = (await store.list()).single;
+      expect(queued['id'], id);
+      expect(queued['brief'], edit);
+      expect(queued['request_quote'], latest);
+      expect(queued['status'], 'queued');
+    });
+  }
 
   test('real Agent new-work goal cannot become a revision of an existing work', () async {
     final work = await seeded(); final id = work['id'] as String;

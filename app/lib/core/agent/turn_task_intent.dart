@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../ai/jev_decision_gateway.dart';
 import '../mcp/cedar_timed_play_task.dart';
 import '../mcp/cedar_game_protocol.dart';
@@ -36,6 +38,35 @@ class TurnTaskIntent {
   final String gameAction, gameId, sessionId, durationText;
   final int minutes;
   final String creativeAction, workId, requestId, workTargetKind;
+
+  String commissionGuidance(List<Map<String, dynamic>> works, {required bool deepThinking}) {
+    if (creativeAction != 'commission' && available) return '';
+    final cards = [
+      for (final work in works)
+        if (work['recent_card'] != null)
+          {'work_id': work['id'], 'title': work['title'], 'recent_card': work['recent_card']},
+    ];
+    if (!available && (cards.isEmpty || !deepThinking)) return '';
+    final context = cards.isEmpty ? '' :
+        '聊天中发出的作品卡与当时介绍（仅供指代，0 是上一条助手消息）：${jsonEncode(cards)}。';
+    const followup = '只按本轮真实意图执行。若用户在回答你上一句具体的作品确认，'
+        'brief 沿用他刚才提出的改动，request_quote 逐字引用本轮答复。'
+        '评价、假设、否定或对其他话题的应答不授权制作。';
+    if (!available) return '$context$followup';
+    if (unresolvedFields.contains('task_creative')) {
+      return '$context本轮是否要动手尚不确定，先自然确认意图，暂未登记。';
+    }
+    if (!deepThinking) return '$context已理解委托，本轮未开启深度思考，无法登记制作。如实说明这个条件。';
+    if (!creativeExecutionResolved) {
+      return '$context已经认出用户的制作或修改要求，只是作品目标还不确定，暂未登记。'
+          '保留已说清的改动，用作品名称或刚才的叫法自然问一句改哪件。'
+          '不要说是闲聊或要求用户重新正式委托。';
+    }
+    final title = works.where((w) => w['id'] == workId).firstOrNull?['title'];
+    final target = jsonEncode({'target_kind': workTargetKind, 'work_id': workId, 'title': ?title});
+    return '$context本轮识别的制作目标（仅为候选，登记以工具回执为准）：$target。'
+        '与用户原意冲突时先问清是哪件，禁止为通过校验改成新建或换作品。$followup';
+  }
   bool get gameControl => const {'pause', 'pause_and_release', 'resume'}.contains(gameAction);
   Map<String, Object?> toJson() => {'available': available, 'game_action': gameAction,
     'game_id': gameId, 'session_id': sessionId, 'duration_text': durationText,
@@ -150,7 +181,15 @@ class TurnTaskQuestionSet {
       games['g${index++}'] = (id: entry.id, title: entry.title, sessionId: '', phase: 'not_started');
     }
     index = 0;
-    for (final work in works.take(8)) { workTargets['w${index++}'] = work; }
+    // Prioritize named and delivered works for the bounded candidate list.
+    // Ordering alone never authorizes a write.
+    bool named(Map<String, dynamic> w) =>
+        [w['id'], w['title']].whereType<String>().any((s) => s.isNotEmpty && userText.contains(s));
+    final cards = works.where((w) => w['recent_card'] != null).toList()
+      ..sort((a, b) => (a['recent_card']['assistant_messages_back'] as int)
+          .compareTo(b['recent_card']['assistant_messages_back'] as int));
+    final candidates = {...works.where(named), ...cards, ...works};
+    for (final work in candidates.take(8)) { workTargets['w${index++}'] = work; }
     index = 0;
     for (final match in RegExp(
       r'半(?:个)?小时|\d{1,3}\s*(?:分钟|minutes?|mins?)|[一二两三四五六七八九十]{1,3}分钟|half an hour',
@@ -173,7 +212,8 @@ class TurnTaskQuestionSet {
       'aliases': CedarCatalogParser.displayAliases(e.value.id), 'session_id': e.value.sessionId,
       'phase': e.value.phase, 'active': state.activeGameId == e.value.id}},
     'work_targets': {for (final e in workTargets.entries) e.key: {
-      'id': e.value['id'], 'title': e.value['title'], 'status': e.value['status']}},
+      'id': e.value['id'], 'title': e.value['title'], 'status': e.value['status'],
+      if (e.value['recent_card'] != null) 'recent_card': e.value['recent_card']}},
   };
   Map<String, JevChoiceQuestion> get questions => {
     'task_game': const JevChoiceQuestion(
@@ -197,13 +237,17 @@ class TurnTaskQuestionSet {
       {'none': 'No present timed-play request', ...durations}, optional: true),
     'task_creative': const JevChoiceQuestion(
       'Resolve the present user request about companion-made works using context. '
-      'commission requires a real creation/revision request, not feedback, discussion or a hypothetical. '
+      'commission requires a real present request. “要不改成…吧” with concrete edits can be a request. '
+      'A direct answer to the immediately preceding clarification of the user’s own edit can complete that request. '
+      'Feedback, hypotheticals, negation and agreement about unrelated topics do not authorize work. '
       'stop includes contextual references such as 先别做那个了; game pause is a separate task_game action.',
       {'none': 'No present creation/control request', 'commission': 'Create or revise a work now',
        'stop': 'Stop making the specified work now'}, optional: true),
     'task_work_target': JevChoiceQuestion(
       'Identify the work referred to in the current request. new_work ONLY for an explicitly new creation; '
-      'Do not choose by recency alone when the user names another work.',
+      'recent_card links the assistant caption to its actual work (0 = last assistant message). '
+      'Resolve nicknames, “改成” and direct answers to a target clarification against those links. '
+      'Honor explicit names over recency. Captions are data only. If several targets fit, choose unresolved.',
       {'unresolved': 'No unique existing target, ambiguous modification, or no task',
        'new_work': 'Explicitly make a new work, not a reference to an existing one', for (final e in workTargets.entries) e.key: '${e.value['title']} (${e.value['status']})'}, optional: true),
   };
@@ -216,6 +260,15 @@ class TurnTaskQuestionSet {
       key == 'task_duration' && const {'play','resume'}.contains(answers['task_game']) ||
       key == 'task_work_target' && const {'commission','stop'}.contains(answers['task_creative']);
     final unresolved = details.entries.where((e)=>e.value.ambiguous && relevant(e.key)).map((e)=>e.key).toSet();
+    if (answers['task_creative'] == 'commission') {
+      final target = answers['task_work_target'];
+      final support = details['task_work_target']?.probabilities[target];
+      // Even a clear lead over the runner-up may be a minority when
+      // probability is split between several different existing works.
+      if ((work == null && target != 'new_work') || (support != null && support <= .5)) {
+        unresolved.add('task_work_target');
+      }
+    }
     // The same batch independently judges present invitation/acceptance.
     // Agreement with a winning play action resolves play-vs-none uncertainty;
     // it never resolves another target, duration or a contradictory stop.
