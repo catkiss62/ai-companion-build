@@ -234,7 +234,10 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   late final _tailFollower = ChatTailFollower(
     controller: scroll,
     canFollow: () => _mayFollowTimeline,
-    onProgrammaticChange: (value) => _programmaticScroll = value,
+    onProgrammaticChange: (value) {
+      _programmaticScroll = value;
+      controller.displayTrace.scroll(value);
+    },
   );
   bool _programmaticScroll = false;
   bool _lastGenerationActive = false;
@@ -279,6 +282,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     WidgetsBinding.instance.addObserver(this);
     inputFocus.addListener(_onComposerFocusChanged);
     controller.addListener(_onChanged);
+    controller.draftProgress.addListener(_onDraftProgress);
     _initializeController();
   }
 
@@ -335,6 +339,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   @override
   void didPushNext() {
     _routeVisible = false;
+    controller.displayTrace.close();
     _wordSlice.hide();
     _chatOpenEpoch++;
     unawaited(_caicaiMotion.stop());
@@ -343,6 +348,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   @override
   void didPop() {
     _routeVisible = false;
+    controller.displayTrace.close();
     _wordSlice.hide();
     _chatOpenEpoch++;
     unawaited(_caicaiMotion.stop());
@@ -423,6 +429,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   void didUpdateWidget(covariant ChatPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.active && !widget.active) {
+      controller.displayTrace.close();
       _wordSlice.hide();
       _chatOpenEpoch++;
       unawaited(_caicaiMotion.stop());
@@ -439,10 +446,32 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     }
   }
 
+  // A text delta changes only the draft. Committed messages, tools, TTS,
+  // form changes and generation boundaries still use _onChanged.
+  void _onDraftProgress() {
+    if (!mounted || _initializingMessages) return;
+    _lastStreamingReasoning = controller.streamingReasoning;
+    final content = controller.streamingContent;
+    if (_lastStreamingContent != content && content.trim().isNotEmpty) {
+      final emotion = ChatVisualResolver.resolve(content);
+      if (emotion.key != _currentEmotion.key) {
+        setState(() => _currentEmotion = emotion);
+      }
+    }
+    _lastStreamingContent = content;
+    if (!_chatVisible || !_mayFollowTimeline || !controller.generationActive) return;
+    if (content.trim().isNotEmpty) {
+      _anchorStreamingBody();
+    } else {
+      _scrollToLatest();
+    }
+  }
+
   void _onChanged() {
     if (!mounted || _initializingMessages) return;
     final generationEnded =
         _lastGenerationActive && !controller.generationActive;
+    final generationStarted = !_lastGenerationActive && controller.generationActive;
     _lastGenerationActive = controller.generationActive;
     final streamChanged =
         _lastStreamingReasoning != controller.streamingReasoning ||
@@ -459,6 +488,14 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
         _animatedMessageId = message.id;
         discoveredAssistant = true;
       }
+    }
+    if (_chatVisible) {
+      if (generationStarted || (discoveredAssistant &&
+          !controller.generationActive && !generationEnded)) controller.displayTrace.begin();
+      if (discoveredAssistant) controller.displayTrace.reply();
+      if ((generationEnded || discoveredAssistant) &&
+          !controller.generationActive &&
+          (!_typewriterEnabled || _animatedMessageId == null)) controller.displayTrace.settle();
     }
     if (discoveredAssistant &&
         GenerationPresentationPolicy.markPresentedOnDiscovery(
@@ -851,6 +888,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _appResumed = state == AppLifecycleState.resumed;
+    if (!_appResumed) controller.displayTrace.close();
     if (!_appResumed) _wordSlice.hide();
     if (mounted) setState(() {});
     if (!_appResumed) {
@@ -886,6 +924,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     _externalSyncTimer?.cancel();
     _composerToolsOverlay?.remove();
     _composerToolsOverlay = null;
+    controller.draftProgress.removeListener(_onDraftProgress);
     controller.removeListener(_onChanged);
     controller.dispose();
     unawaited(_caicaiMotion.stop());
@@ -1476,7 +1515,10 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                           generationActive: controller.generationActive,
                         ),
                         typewriterMs: _typewriterMs,
-                        onAnimationProgress: () {
+                        onAnimationProgress: (divider) {
+                          if (_animatedMessageId == item.message!.id) {
+                            controller.displayTrace.tick(_typewriterMs, divider: divider);
+                          }
                           if (_followLatest) {
                             _scrollToLatest();
                           }
@@ -1484,6 +1526,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                         onAnimationFinished: () {
                           if (_animatedMessageId == item.message!.id) {
                             _animatedMessageId = null;
+                            if (!controller.generationActive) controller.displayTrace.settle();
                             controller.smallFormTextPresented(item.message!.id);
                             unawaited(_markLatestAssistantPresented());
                           }
@@ -1559,10 +1602,13 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                     child: Text(_preparingReply),
                   );
                 }
-                return _StreamingBubble(
+                return ListenableBuilder(
                   key: _streamingBubbleKey,
-                  controller: controller,
-                  bodyTailKey: _streamingBodyTailKey,
+                  listenable: controller.draftProgress,
+                  builder: (_, _) => _StreamingBubble(
+                    controller: controller,
+                    bodyTailKey: _streamingBodyTailKey,
+                  ),
                 );
               }
               return SizedBox(key: _timelineTailKey, height: 1);
@@ -3065,7 +3111,7 @@ class _MessageBubble extends StatelessWidget {
   final bool typewriterPlaybackReady;
   final int typewriterMs;
   final ValueChanged<ChatEmotionVisual> onEmotionChanged;
-  final VoidCallback onAnimationProgress;
+  final ValueChanged<bool> onAnimationProgress;
   final VoidCallback onAnimationFinished;
   final VoidCallback? onSpeechAction;
   final VoidCallback? onRegenerate;
@@ -3379,7 +3425,7 @@ class _SingleBubbleTypewriterText extends StatefulWidget {
   final String text;
   final bool playbackReady;
   final int millisecondsPerCharacter;
-  final VoidCallback onProgress;
+  final ValueChanged<bool> onProgress;
   final VoidCallback onFinished;
 
   @override
@@ -3425,7 +3471,7 @@ class _SingleBubbleTypewriterTextState
           return;
         }
         setState(() => _visibleCharacters++);
-        widget.onProgress();
+        widget.onProgress(false);
         if (_visibleCharacters >= length) {
           timer.cancel();
           widget.onFinished();
@@ -3469,7 +3515,7 @@ class _AssistantSegmentSequence extends StatefulWidget {
   final bool playbackReady;
   final int millisecondsPerCharacter;
   final ValueChanged<ChatEmotionVisual> onEmotionChanged;
-  final VoidCallback onProgress;
+  final ValueChanged<bool> onProgress;
   final VoidCallback onFinished;
   final Widget footer;
 
@@ -3533,7 +3579,7 @@ class _AssistantSegmentSequenceState
           return;
         }
         setState(() => _currentCharacters++);
-        widget.onProgress();
+        widget.onProgress(false);
         if (_currentCharacters >= length) {
           timer.cancel();
           _finishChunk(index);
@@ -3548,7 +3594,7 @@ class _AssistantSegmentSequenceState
       _completedChunks = index + 1;
       _currentCharacters = 0;
     });
-    widget.onProgress();
+    widget.onProgress(true);
     if (_completedChunks >= widget.chunks.length) {
       widget.onFinished();
       return;

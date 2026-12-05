@@ -1,3 +1,4 @@
+import 'chat_display_trace.dart';
 import 'third_channel_diagnostics.dart';
 import '../ai/third_channel_event.dart';
 import '../../integrations/qq_private/qq_failure_history.dart';
@@ -186,6 +187,7 @@ class PreflightDiagnosticsService {
     final checks = <PreflightCheck>[];
     final report = <String, Object?>{
       'format': 'ai-companion-redacted-preflight-v1',
+      'chatDisplay': ChatDisplayTrace.snapshot(),
       'createdAt': now.toUtc().toIso8601String(),
       'deep': deep,
       'privacy': {

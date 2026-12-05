@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../core/models/desire_state.dart';
+import '../../core/moe/domain/moe_models.dart';
 import '../../core/agent/agent_tool.dart';
 import '../../core/agent/agent_tool_registry.dart';
 
@@ -52,6 +54,35 @@ class CapabilityHelpPage extends StatelessWidget {
                 '这里不是当前设备的可用性检测：还需开启对应功能、配置服务并授予必要权限；执行结果以实际回执为准。',
               ),
             ),
+          ),
+          _HelpSection(
+            icon: Icons.favorite_border_rounded,
+            title: '欲望系统',
+            children: [
+              const _HelpParagraph(
+                '在「她现在的状态」里，每项显示“当前值 / 长期基线”，范围是 0～1。'
+                '左边是此刻的强度，右边是她平时的水平。比如 0.70 / 0.40，意思是这份需要眼下比平常强。'
+                '事情过去后，当前值通常会向基线靠近。打开状态页只会读取数值。'),
+              const _HelpParagraph(
+                '数值越高，相应的需要通常越容易被她优先考虑。它们可以同时升高。'
+                '会不会开口还要看具体话题、冷却、作息和主动消息额度。疲劳另算，用来调节精力。'),
+              for (final drive in DriveKey.values)
+                _StateMeaning(drive.zhLabel, _driveMeaning(drive)),
+            ],
+          ),
+          _HelpSection(
+            icon: Icons.forum_outlined,
+            title: '动态表达倾向',
+            children: [
+              const _HelpParagraph(
+                '这里的“当前值 / 长期基线”范围是 0～100。当前值随互动起伏，基线随长期经历缓慢变化。'
+                '数值高时，这种表达方式更容易出现，低时就淡一些。几项会组合起来，具体语气还看当时聊的事。'),
+              const _HelpParagraph(
+                '欲望影响她想做什么，这九项影响她怎么说。关闭「让动态表达倾向影响对话表达」后，'
+                '数值仍会更新，聊天不再使用这组语气提示。它们不会直接触发工具、改变权限或决定变身。'),
+              for (final axis in MoeAxis.values)
+                _StateMeaning(axis.label, _axisMeaning(axis)),
+            ],
           ),
           const _HelpSection(
             icon: Icons.sports_esports_rounded,
@@ -251,6 +282,9 @@ class CapabilityHelpPage extends StatelessWidget {
                 '涉及存档状态、记忆、游戏连续性或媒体引用时，再附同一时刻的完整备份。',
               ),
               _HelpParagraph(
+                '如果聊天记录区顿了一下，尽量在退出 App 前导出诊断，并记下大致时间。'
+                '聊天显示统计只保留本次运行中最近六段前台采样，记录慢帧、同步、出字和自动滚动耗时，不保存聊天内容。'),
+              _HelpParagraph(
                 '诊断报告用于定位权限、工具阶段和失败分类；备份用于核对持久状态。当前完整预检报告按既有授权包含 JEV 判断问题、输入上下文和判定记录，可能带有对话片段，不能把“脱敏”理解为绝无正文。'
                 '两者不会自动证明没有记录到的屏幕现象，所以偶发 UI 问题最好同时附截图。',
               ),
@@ -346,4 +380,46 @@ class _HelpParagraph extends StatelessWidget {
           child: SelectableText(text),
         ),
       );
+}
+
+// Exhaustive switches keep the guide in step with the read-only status page.
+String _driveMeaning(DriveKey drive) => switch (drive) {
+  DriveKey.attachment => '更想和你保持联系。分开一阵后，可能更想来找你、问问你在做什么。',
+  DriveKey.curiosity => '更想知道新鲜事，追问你提过的细节，或探索感兴趣的话题。',
+  DriveKey.reflection => '更容易回想经历、整理感受，把自己琢磨出来的想法讲给你听。',
+  DriveKey.duty => '更想接着聊没说完的事、跟进约定。要有具体记挂的事，光靠数值不会编出一项承诺。',
+  DriveKey.social => '更想和你有来有回，分享见闻、接话或一起做点事。',
+  DriveKey.libido => '更想调情或表达亲密。能否进入沉浸房间、是否采取行动，仍按原有规则判断。',
+  DriveKey.stress => '更需要安慰、确认或缓和紧张。积累的压力也可能加重疲劳。',
+  DriveKey.fatigue => '越高越容易困倦，主动找你和参与活动的意愿可能减弱。作息和休息会影响它，数值高也不等于立刻睡着。',
+};
+
+String _axisMeaning(MoeAxis axis) => switch (axis) {
+  MoeAxis.defensiveMask => '明明在意，却更容易先逞强、嘴硬，或绕一下才承认。',
+  MoeAxis.verbalSpice => '措辞更锋利，容易带一句吐槽、反问或揶揄。',
+  MoeAxis.closenessBid => '更容易把想靠近你的心情说出来，比如撒娇、讨关注或想让你陪一会儿。',
+  MoeAxis.playfulImpulse => '更爱接梗、逗你、开个小玩笑，让对话轻快些。',
+  MoeAxis.cuteDisplay => '更愿意用软一点、俏皮一点的语气或小动作卖萌。',
+  MoeAxis.bashfulInhibition => '害羞时更容易收住话、犹豫或说得含蓄，不会直接决定小豆丁形态。',
+  MoeAxis.unfilteredDirectness => '更容易把第一反应坦白说出来，少绕弯，有时直白得自己都没察觉。',
+  MoeAxis.strategicSubtext => '更容易用暗示、试探或故意留半句话，引你接话。',
+  MoeAxis.flusteredBumble => '慌张时更容易说岔、改口或显得手忙脚乱，语气里带一点笨拙。',
+};
+
+class _StateMeaning extends StatelessWidget {
+  const _StateMeaning(this.label, this.meaning);
+  final String label, meaning;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 14),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 4),
+        Text(meaning),
+      ],
+    ),
+  );
 }

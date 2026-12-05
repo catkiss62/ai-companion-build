@@ -1,3 +1,5 @@
+import 'chat_timeline_revision.dart';
+import '../../core/diagnostics/chat_display_trace.dart';
 import '../singing/singing_chat_records.dart';
 import '../singing/singing_request.dart';
 import '../singing/singing_service.dart';
@@ -634,20 +636,41 @@ class ChatController extends ChangeNotifier {
     return true;
   }
 
+  final _timelineRevision = ChatTimelineRevision();
+  Object? _lastTimelineRevision;
+  List<ChatMessage>? _checkedMessages;
+  bool _checkedWhileSending = false;
+  int _timelineReads = 0;
+  @visibleForTesting
+  int get timelineReads => _timelineReads;
+
+  final _draftProgress = ValueNotifier<int>(0);
+  Listenable get draftProgress => _draftProgress;
+  final displayTrace = ChatDisplayTrace();
+
+  void _notifyDraft() {
+    if (_disposed) return;
+    _publishPetConversationState();
+    _draftProgress.value++;
+  }
+
   Future<bool>? _externalSync;
 
   Future<bool> syncExternalMessages() {
     if (_disposed) return Future.value(false);
     // Refresh-on-open and the polling timer can overlap on a busy database.
-    return _externalSync ??= _readExternalMessages().whenComplete(() {
+    if (_externalSync != null) return _externalSync!;
+    final reads = _timelineReads;
+    final clock = Stopwatch()..start();
+    return _externalSync = _readExternalMessages().whenComplete(() {
+      displayTrace.sync(clock.elapsedMilliseconds, full: reads != _timelineReads);
       _externalSync = null;
     });
   }
 
   Future<bool> _readExternalMessages() async {
-    final job = await db.blockingGenerationJob() ??
-        await db.failedGenerationNeedingAttention();
     var runtimeChanged = false;
+    var draftChanged = false;
     final persistedNotice =
         (await db.getSetting(_persistentFallbackNoticeKey))?.trim() ?? '';
     if (persistedNotice.isNotEmpty && persistedNotice != notice) {
@@ -655,6 +678,9 @@ class ChatController extends ChangeNotifier {
       runtimeChanged = true;
     }
     if (!sending) {
+      final job = await db.blockingGenerationJob() ??
+          await db.failedGenerationNeedingAttention();
+      if (_disposed || sending) return false;
       _secondChannelEnabled = (await secureConfig.readChatProvider()).isGeminiRelay;
       _thirdChannelEnabled = await _readThirdEnabled();
       final selected = job != null &&
@@ -678,9 +704,8 @@ class ChatController extends ChangeNotifier {
           ? (job!.waitingStatusText.isNotEmpty ? job.waitingStatusText :
               await db.getSetting('agent_tool_runtime_status_text') ?? '')
           : '';
+      draftChanged = streamingReasoning != nextReasoning || streamingContent != nextContent;
       runtimeChanged = runtimeChanged || externalGenerationActive != nextActive ||
-          streamingReasoning != nextReasoning ||
-          streamingContent != nextContent ||
           _externalGenerationAssistantMessageId != nextAssistantId ||
           (agentActivity?.text ?? '') != statusText;
       externalGenerationActive = nextActive;
@@ -698,19 +723,40 @@ class ChatController extends ChangeNotifier {
           ? <AgentToolActivity>[]
           : <AgentToolActivity>[agentActivity!];
     }
-    final latest = await db.recentMessages(limit: 120);
-    final interruptions = await db.recentGenerationInterruptions(limit: 20);
+    // Read the stamp BEFORE the rows. A concurrent writer is then seen
+    // by this read or the next poll. Always refresh the job/notice above.
+    final revision = await _timelineRevision.read(await db.database);
     if (_disposed) return false;
-    final sameMessages = sameExternalMessages(messages, latest);
-    final sameInterruptions = interruptions.length == generationInterruptions.length &&
-        (interruptions.isEmpty ||
-            (generationInterruptions.isNotEmpty &&
-                interruptions.last.jobId == generationInterruptions.last.jobId &&
-                interruptions.last.createdAt == generationInterruptions.last.createdAt));
-    if (sameMessages && sameInterruptions && !runtimeChanged) return false;
-    if (!sending) messages = latest;
-    generationInterruptions = interruptions;
-    await _loadToolOutcomes();
+    final wasSending = sending;
+    final unchanged = revision != null && revision == _lastTimelineRevision &&
+        identical(_checkedMessages, messages) && _checkedWhileSending == wasSending;
+    var historyChanged = false;
+    if (!unchanged) {
+      _timelineReads++;
+      final before = messages;
+      final latest = await db.recentMessages(limit: 120);
+      final interruptions = await db.recentGenerationInterruptions(limit: 20);
+      if (_disposed) return false;
+      if (identical(before, messages) && wasSending == sending) {
+        // A revision change includes edits to attachments, language variants
+        // and interruptions with identical IDs and timestamps.
+        historyChanged = revision == null || revision != _lastTimelineRevision ||
+            wasSending != _checkedWhileSending || !sameExternalMessages(messages, latest);
+        if (historyChanged) {
+          if (!sending) messages = latest;
+          generationInterruptions = interruptions;
+        }
+        final checked = messages;
+        if (historyChanged) await _loadToolOutcomes();
+        _lastTimelineRevision = revision;
+        _checkedMessages = checked;
+        _checkedWhileSending = wasSending;
+      }
+    }
+    if (!historyChanged && !runtimeChanged) {
+      if (draftChanged) _notifyDraft();
+      return draftChanged;
+    }
     _safeNotify();
     return true;
   }
@@ -1705,7 +1751,7 @@ class ChatController extends ChangeNotifier {
         if (delta.content.isNotEmpty) {
           streamingContent += delta.content;
         }
-        _safeNotify();
+        if (delta.reasoning.isNotEmpty || delta.content.isNotEmpty) _notifyDraft();
       },
     );
 
@@ -2425,6 +2471,8 @@ class ChatController extends ChangeNotifier {
 
   @override
   void dispose() {
+    displayTrace.close();
+    _draftProgress.dispose();
     _hint.dispose();
     _disposed = true;
     _petSpeechHeartbeat?.cancel();
