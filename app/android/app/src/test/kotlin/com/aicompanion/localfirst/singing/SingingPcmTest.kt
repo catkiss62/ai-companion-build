@@ -10,6 +10,20 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class SingingPcmTest {
+    @Test fun accompanimentDoesNotOpenMouthDuringInterlude() {
+        val window = SingingPerformance.WINDOW
+        val builder = SingingPerformance.Builder(2 * window + 1, .08f)
+        repeat(window) { builder.add(.16f, .1f, .2f) }
+        repeat(window) { builder.add(0f, .85f, .9f) }
+        builder.add(.16f, 0f, 0f)
+        val chunk = builder.finish()
+        assertEquals(20, chunk.size)
+        org.junit.Assert.assertTrue((chunk[16].toInt() and 255)>100)
+        assertEquals(0, chunk[17].toInt())
+        assertEquals(chunk[16], chunk[18])
+        assertEquals(0, chunk[19].toInt())
+    }
+
     @get:Rule val directory = TemporaryFolder()
 
     @Test fun resampleStereoSurvivesBufferEdges() {

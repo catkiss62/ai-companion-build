@@ -1857,7 +1857,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
               );
             },
           ),
-        if (_showWork) Positioned.fill(child:ListenableBuilder(listenable:_work,builder:(_,_) =>
+        if (_showWork) Positioned.fill(child:Offstage(offstage: singingBackdrop.value,child:ListenableBuilder(listenable:_work,builder:(_,_) =>
           WorkPanel(key: ObjectKey(_work),work:_work,input:_workInput,focus:_workFocus,onSend:(){
               final text=_workInput.text.trim();
               if (_work.running) {
@@ -1870,7 +1870,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
               if(text.isEmpty && _work.imageName == null || _work.busy)return;
               _workInput.clear();
               unawaited(_work.send(text));
-            }))),
+            })))),
         if (widget.active && _appResumed && _orbEnabled)
           Positioned.fill(child:ListenableBuilder(listenable:_work,builder:(_,_) =>
             Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: WorkOrb(phase:_work.phase,open:_showWork,toggle:(){if(!closeWorkPanel())_openWork();})))),
