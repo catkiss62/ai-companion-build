@@ -2,7 +2,7 @@
 
 ## 当前接班快照
 
-- **v0.42.307+551 作品卡与普通聊天修改委托接续已实现，待 CI 和真机。** 从 +550 的 `d61dc25e` 开发，保留冲突拦截，补齐目标关联、澄清和真实失败原因。见文末「+551 作品卡与修改委托」。
+- **v0.42.307+551 作品卡与口语修改委托已通过 CI，原签名 APK 已交付。** 分支 `agent/v042107-review-recovery`，源码 `86a60619`，schema 67。4,109 项 Flutter、167 项源码检查、78 项 Android 15 模拟器测试和独立系统回归通过。Redmi 与实际模型的确认话术待验，见文末「+551 作品卡与修改委托」。[下载 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47479158436/artifacts/15916094145)
 
 - **v0.42.306+550 唱歌与视频复查修复已通过 CI，已交付原签名 APK。** 开发分支 `agent/v042107-review-recovery`，源码 `7fd5ff6b`，schema 67。全量 Flutter 4,106 项、源码检查 167 项、Android 15 模拟器 78 项及独立系统回归通过。Redmi 与真实 QQ 原群仍待验，验收场景见文末「唱歌与视频复查修复」。[下载签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47432626555/artifacts/15895604716)
 
@@ -3330,3 +3330,7 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 - 本地 282 项相关 Flutter 测试通过，包括模拟 JEV 选择和真实 SQLite 工具登记。覆盖直接修改、答复确认后沿用改法、普通评价、目标票数分散、指定其他作品、版本已变与 A/B 冲突。首跑本地 SQLite 动态库名称不匹配，修正独立验证目录的库路径后通过。关闭测试资源时三项界面测试缺少 Flutter 自带的水波纹着色器，恢复资源编译后整组通过。仓库内静态检查 163 项本地通过，另四项依赖桌宠素材、聊天美术或 Kotlin 编译器，交由 CI 准备依赖再验证。
 
 - 在首稿 f06c967b 后补测普通聊天全流程。原样例缺聊天租约，正确取得租约后验证了完整的两轮接续。还发现新会话中助手先送作品时，没有上一条用户消息的助手发言会被通用历史裁剪排除。现从聊天重置边界之内、裁剪前的最近消息核对作品卡，JEV 与执行规划共用一次读取的同一份清单。混合目标测试覆盖对话首条主动卡和旧版交付回执。本地复跑 282 项及 6 个额外模拟流程，合计 288 项通过，包含两种开场下的直接改、目标冲突及分散后确认。模型输出由测试提供，核对了实际发送的材料、两轮聊天落库、真实工具回执及唯一作品 ID。Flutter analyze 按 CI 选项通过。以补交源码的签名构建为准。
+
+- 正式交付源码 `86a60619e698d69d56798542ad2927938f6add19`。[签名 CI](https://github.com/catkiss62/ai-companion-build/actions/runs/47479158436) 4,109 项 Flutter 全量、167 项源码检查、78 项 Android 15 模拟器测试、原生语音和作品归档恢复全部通过。[独立系统回归](https://github.com/catkiss62/ai-companion-build/actions/runs/47479158420)与[文档检查](https://github.com/catkiss62/ai-companion-build/actions/runs/47479158435)均通过。
+- CI 核验 arm64 安装包 `com.aicompanion.localfirst`、版本 `0.42.307+551`、既有证书 SHA-256 `305eb3d80983b963c64818ddf1ad561f279de6d47b3ed2c781ada448c7c25148`。APK 824,062,217 字节，SHA-256 `fc5fda7eef3837b371bc4ad8f47a47354e70104cada9347ec88fc6cca2066d9f`。[压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47479158436/artifacts/15916094145) 806,660,966 字节，GitHub SHA-256 `877d6fc713e919275cfc7b5f2ef73b3cac6485815a9083966983f2e3d9523fc4`。
+- Redmi 与实际模型待验。开深度思考，在作品卡之后用自然说法提改动，检查同一作品下的版本。多目标歧义时观察是否只问目标，答复后能否沿用上轮的具体改动。旧拦截记录不自动重做。原 +550 媒体验收入口见「唱歌与视频复查修复」。
