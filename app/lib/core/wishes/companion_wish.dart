@@ -35,9 +35,16 @@ class CompanionWish {
     this.protectSoloArchive = false,
     this.legacy = false,
     this.completionKind = '',
+    this.participation = '',
+    this.videoId = '',
+    this.needsStory = false,
+    this.previousCriterion = '',
   });
   final List<WishNote> notes;
   final String completionKind;
+  // 空值来自旧存档，仍按原文和约定复查。新愿望区分分享、明确互换、共玩。
+  final String participation, videoId, previousCriterion;
+  final bool needsStory;
   final String id,
       goal,
       reason,
@@ -68,7 +75,8 @@ class CompanionWish {
       RegExp(r'(?:各自|分别|各挑|各选|每人|你我各|一人一部|各看|我自己|我独自|我也要|我会自己|我单独)[^。！？；\n]{0,26}(?:电影|影片|片子|长片|科幻片|纪录片|一部片)|(?:各自|分别)[^。！？；\n]{0,10}(?:看完|观看)[^。！？；\n]{0,8}一部').hasMatch(text);
   bool get needsParticipationAgreement => route == 'user' &&
       needsIndependentViewing('$goal。$criterion');
-  bool get conversationExchange => route == 'user' && completionKind == 'user_text';
+  bool get conversationExchange => route == 'user' && completionKind == 'user_text' &&
+      (participation != 'user' || needsParticipationAgreement || acceptsSharedPlay);
 
   bool containsClause(Object? clause) => clause is String && clause.trim().length >= 2 &&
       (criterion.contains(clause.trim()) || goal.contains(clause.trim()));
@@ -123,7 +131,7 @@ class CompanionWish {
     return source;
   }
 
-  bool mayContinue(DateTime now) => active && !legacy && !manualHold &&
+  bool mayContinue(DateTime now) => active && !legacy && !manualHold && participation != 'user' &&
       route == 'user' && completionKind == 'user_text' && expressedAt != null &&
       outstandingDelivery != null && (deadline == null || now.isBefore(deadline!)) &&
       (replyAttemptAt == null || now.difference(replyAttemptAt!) >= const Duration(minutes: 30)) &&
@@ -204,6 +212,7 @@ class CompanionWish {
     protectSoloArchive: protectSoloArchive ?? this.protectSoloArchive,
     legacy: legacy,
     completionKind: completionKind,
+    participation: participation, videoId: videoId, needsStory: needsStory, previousCriterion: previousCriterion,
   );
   Map<String, Object?> toJson() => {
     'id': id,
@@ -222,6 +231,10 @@ class CompanionWish {
     if (notes.isNotEmpty) 'private_notes': notes.map((n) => n.toJson()).toList(),
     'baseline': baseline,
     'completion_kind': completionKind,
+    if (participation.isNotEmpty) 'participation': participation,
+    if (videoId.isNotEmpty) 'video_id': videoId,
+    if (needsStory) 'needs_story': true,
+    if (previousCriterion.isNotEmpty) 'previous_criterion': previousCriterion,
     'evidence_ids': evidenceIds,
     'evidence_quote': evidenceQuote,
     'expressed_at': expressedAt?.millisecondsSinceEpoch,
@@ -278,6 +291,8 @@ class CompanionWish {
           (text('state') == 'active' && text('last_intention_source') == 'local_user'),
       legacy: m['legacy'] == true,
       completionKind: text('completion_kind'),
+      participation: text('participation'), videoId: text('video_id'),
+      needsStory: m['needs_story'] == true, previousCriterion: text('previous_criterion'),
     );
   }
   Map<String, Object?> publicEntry() {

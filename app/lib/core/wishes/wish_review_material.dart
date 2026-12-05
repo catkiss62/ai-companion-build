@@ -128,6 +128,7 @@ class WishReviewMaterial {
         for (final entry in const {
           'agreement':['proposal_id','evidence_id'],
           'supporting_photo':['evidence_id'],
+          'supporting_text':['evidence_id'],
           'closing_continuation':['id'],
           'closing_followup':['id'],
         }.entries) {

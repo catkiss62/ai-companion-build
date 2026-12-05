@@ -22,6 +22,7 @@ import 'proactive_delivery_budget.dart';
 import 'proactive_final_reply_retry.dart';
 import '../reflection/deep_reflection_engine.dart';
 import '../reflection/deep_reflection_store.dart';
+import '../wishes/wish_video_facts.dart';
 import '../wishes/wish_engine.dart';
 import '../wishes/wish_store.dart';
 import '../wishes/wish_continuation.dart';
@@ -1851,6 +1852,14 @@ class ProactiveEngine {
           messages: [{'role':'system','content':instruction}, {'role':'user','content':input}]);
       } catch (_) { return {}; }
     }
+    if (claimedWish != null || topicCue.contains('视频')) {
+      final index = await WishVideoFacts.load(await db.database);
+      final read = index.match(claimedWish?.goal ?? topicCue, claimedWish?.createdAt ?? evaluationStartedAt,
+          id:claimedWish?.videoId ?? '');
+      context.add({'role':'system','content':'${WishVideoFacts.rule} '
+          '她想听用户分享不等于双方互换答案，只有实际约定才提醒对方。'
+          '${read == null ? '' : '这条已读完：${jsonEncode(read)}'}'});
+    }
     var wishMaterial = '';
     if (continuation != null) {
       wishMaterial = '${continuation.material}\n本次念头：$topicCue';
@@ -2627,6 +2636,14 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
     }
 
     final text = candidate.content;
+    if (WishVideoFacts.unfinished(text)) {
+      final index = await WishVideoFacts.load(await db.database);
+      if (index.contradicts(text,claimedWish?.createdAt ?? evaluationStartedAt,
+          id:claimedWish?.videoId ?? '',context:claimedWish?.goal ?? topicCue)) {
+        return const ProactiveDecision(sent:false,reason:'已读完这条视频，跳过错误续看提醒');
+      }
+    }
+
     if (continuation != null) {
       final verdict = await assessWish(WishContinuation.verifyInstruction,
           '$wishMaterial\n待发正文：${jsonEncode(text)}');
