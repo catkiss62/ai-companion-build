@@ -90,6 +90,25 @@ class SongSource {
 
   static String normalizeShare(String pasted) => _normalizeShare(pasted);
 
+  /// An old source alias is not proof of which Bilibili part was recorded.
+  static bool agreesWithRecording(String requested, String recorded) {
+    final uri = Uri.tryParse(requested);
+    if (uri == null ||
+        (!_biliHosts.contains(uri.host) && uri.host != 'b23.tv')) {
+      return true;
+    }
+    try {
+      final wanted = VideoInput.parse(requested);
+      if (wanted.shortUrl != null && BiliParts.query(uri) == null) return true;
+      final actual = VideoInput.parse(recorded);
+      return actual.bvid.isNotEmpty &&
+          (wanted.bvid.isEmpty || actual.bvid == wanted.bvid) &&
+          actual.page == wanted.page;
+    } on FormatException {
+      return false;
+    }
+  }
+
   static bool isShortLink(String link) =>
       {'163cn.tv', 'b23.tv'}.contains(Uri.tryParse(link)?.host);
 

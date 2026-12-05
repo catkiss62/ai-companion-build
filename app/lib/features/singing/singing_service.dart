@@ -537,57 +537,9 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     if (raw != null) await _finishIntent(key, raw);
   }
 
-  Future<void> _restoreAccepted() async {
-    final rows = await (await _db.database).query(
-      'settings',
-      where: 'key GLOB ?',
-      whereArgs: ['${AppDatabase.pendingSongPrefix}*'],
-    );
-    for (final row in rows) {
-      await _finishIntent(row['key'] as String, row['value'] as String);
-    }
-  }
-
-  Future<void> _finishIntent(String key, String raw) async {
-    final sql = await _db.database;
-    final id = key.substring(AppDatabase.pendingSongPrefix.length);
-    final data = jsonDecode(raw) as Map;
-    final owner = BrainWorkFence(
-      identity: Map<String, String>.from(data['owner']),
-    );
-    Future<bool> current(DatabaseExecutor txn) async =>
-        await BrainWorkFence.value(txn, key) == raw &&
-        await owner.matches(txn) &&
-        (await txn.query(
-          'messages',
-          columns: ['id'],
-          where: "id=? AND role='user'",
-          whereArgs: [id],
-          limit: 1,
-        )).isNotEmpty;
-    if (await current(sql)) {
-      try {
-        await _enqueuePrepared(
-          SingingRequest.fromMap(data['request']),
-          requestId: id,
-          approvalGuard: current,
-        );
-      } catch (_) {
-        if (await current(sql)) rethrow;
-      }
-    }
-    await sql.delete(
-      'settings',
-      where: 'key=? AND value=?',
-      whereArgs: [key, raw],
-    );
-  }
-
-  Future<SingingJob> _enqueuePrepared(
-    SingingRequest request, {
-    required String requestId,
-    Future<bool> Function(DatabaseExecutor)? approvalGuard,
-  }) async {
+  // Pure validation shared by chat submission and old, already committed
+  // requests. Network and storage exceptions must never discard a receipt.
+  static String validatedLink(SingingRequest request, String requestId) {
     final link = request.sourceLink.trim().isEmpty
         ? ''
         : SongSource.normalizeShare(request.sourceLink);
@@ -607,6 +559,106 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         requestId.length > 512) {
       throw const FormatException('歌名或点歌消息无效');
     }
+    return link;
+  }
+
+  static String? rejection(SingingRequest request, String requestId) {
+    try {
+      validatedLink(request, requestId);
+      return null;
+    } on FormatException catch (error) {
+      return error.message;
+    }
+  }
+
+  Future<void> _restoreAccepted() async {
+    final rows = await (await _db.database).query(
+      'settings',
+      where: 'key GLOB ?',
+      whereArgs: ['${AppDatabase.pendingSongPrefix}*'],
+    );
+    for (final row in rows) {
+      try {
+        await _finishIntent(row['key'] as String, row['value'] as String);
+      } on Exception {
+        // Leave this receipt pending for finishAccepted or the next restart.
+        // A temporary fault for one request cannot block the others.
+        debugPrint('Singing: one pending request could not be restored.');
+      }
+    }
+  }
+
+  Future<void> _finishIntent(String key, String raw) async {
+    final sql = await _db.database;
+    final id = key.substring(AppDatabase.pendingSongPrefix.length);
+    Future<void> retire() async {
+      await sql.delete(
+        'settings',
+        where: 'key=? AND value=?',
+        whereArgs: [key, raw],
+      );
+    }
+
+    late final BrainWorkFence owner;
+    late final SingingRequest request;
+    try {
+      final data = jsonDecode(raw) as Map;
+      owner = BrainWorkFence(identity: Map<String, String>.from(data['owner']));
+      request = SingingRequest.fromMap(data['request']);
+      validatedLink(request, id);
+    } on FormatException {
+      await retire();
+      return;
+    } on TypeError {
+      // Malformed legacy JSON. Never touch the source message or a job.
+      await retire();
+      return;
+    }
+    Future<bool> current(DatabaseExecutor txn) async =>
+        await BrainWorkFence.value(txn, key) == raw &&
+        await owner.matches(txn) &&
+        (await txn.query(
+          'messages',
+          columns: ['id'],
+          where: "id=? AND role='user'",
+          whereArgs: [id],
+          limit: 1,
+        )).isNotEmpty;
+    if (await current(sql)) {
+      // Older clients could also persist an answer to a segment card as a
+      // new song. Check the actual message so 《整首歌》 remains a valid title.
+      if (request.sourceLink.isEmpty) {
+        final row = (await sql.query(
+          'messages',
+          columns: ['content'],
+          where: 'id=?',
+          whereArgs: [id],
+          limit: 1,
+        )).firstOrNull;
+        if (SingingRequest.parseSegmentReply(
+              row?['content'] as String? ?? '',
+            ) !=
+            null) {
+          await retire();
+          return;
+        }
+      }
+      try {
+        await _enqueuePrepared(request, requestId: id, approvalGuard: current);
+      } catch (_) {
+        if (await current(sql)) rethrow;
+      }
+    }
+    await retire();
+  }
+
+  Future<SingingJob> _enqueuePrepared(
+    SingingRequest request, {
+    required String requestId,
+    Future<bool> Function(DatabaseExecutor)? approvalGuard,
+  }) async {
+    final link = validatedLink(request, requestId);
+    final title = request.title.trim();
     final epoch = _epoch;
     var canonical = link;
     if (!request.forceNew &&
@@ -614,7 +666,11 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         _jobs.values.any((j) => j.playable)) {
       final known = _jobs.values
           .where(
-            (j) => j.playable && j.sourceLink == link && j.pageUrl.isNotEmpty,
+            (j) =>
+                j.playable &&
+                j.sourceLink == link &&
+                j.pageUrl.isNotEmpty &&
+                SongSource.agreesWithRecording(link, j.pageUrl),
           )
           .firstOrNull;
       canonical = known?.pageUrl ?? await _source.catalogLink(link);

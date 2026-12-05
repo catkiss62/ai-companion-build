@@ -79,7 +79,7 @@ class SingingRequest {
   }
 
   static final _panelLink = RegExp(
-    r'^(清?唱)这条链接里的歌：(https?://[A-Za-z0-9./:?&#=_%-]+)$',
+    r'^(清?唱)(?:这条链接里的歌：|\s*[:：]?\s*)((?:https?://[A-Za-z0-9./:?&#=_%-]+|BV[0-9A-Za-z]{10}(?:\?p=[\w-]*)?)(?:[，,\s]+(?:[Pp]\s*-?\d+|第\s*\d+\s*[Pp]))*)$',
   );
   static const _range =
       r'(\d{1,4}[:：][0-5]\d)\s*(?:唱到|唱至|到|至|[-–—~～])\s*(\d{1,4}[:：][0-5]\d)';
@@ -184,6 +184,7 @@ class SingingRequest {
             : text.length > 6060))
       return null;
     text = text.replaceFirst(RegExp(r'[。！!？?～~]+$'), '').trim();
+    if (parseSegmentReply(text) != null) return null;
     final trailingReplay = _quotedReplayTail.firstMatch(text);
     if (trailingReplay != null) text = '播放${trailingReplay[1]}';
     var mode = 'full', pitch = 'original', startMs = 0, endMs = 0;

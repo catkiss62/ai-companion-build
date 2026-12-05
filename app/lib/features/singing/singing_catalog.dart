@@ -260,6 +260,15 @@ extension _SingingCatalog on SingingService {
       }
       final List<SingingJob> target;
       if (incoming.sourceLink.isNotEmpty) {
+        if (!SongSource.agreesWithRecording(
+              incoming.sourceLink,
+              song.pageUrl,
+            ) ||
+            !SongSource.agreesWithRecording(
+              incoming.selectedLink,
+              song.pageUrl,
+            ))
+          continue;
         if (![song.sourceLink, song.selectedLink, song.pageUrl].any(
           (link) =>
               link == incoming.sourceLink ||

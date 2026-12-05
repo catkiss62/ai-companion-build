@@ -1452,6 +1452,10 @@ class ChatController extends ChangeNotifier {
             ? stableMessageId
             : _uuid.v4();
       final deviceId = await db.ensureDeviceId();
+      final linkedReplay = !hasSticker && workContext == null && SingingChatRecords.asksForLinkedRecording(text);
+      final segmentReply = !hasSticker && workContext == null && SingingRequest.parseSegmentReply(text) != null;
+      final newSong = linkedReplay || segmentReply ? null : singingRequest;
+      final songError = newSong == null ? null : SingingService.rejection(newSong, userId);
       Future<({ChatMessage user, GenerationJob job})> commitUserTurn() async {
         if (hasSticker) {
           final selectedPack = userStickerPack!;
@@ -1485,7 +1489,7 @@ class ChatController extends ChangeNotifier {
           reasoningEffort: effort.apiName,
           thinking: true,
           deepThinking: turnDeepThinking,
-          singingIntent: singingRequest?.toMap(),
+          singingIntent: songError == null ? newSong?.toMap() : null,
           creativeContext: workContext?.data,
           creativeFence: workContext?.fence,
           isCancelled: () => cancellation.isCancelled || submissionCancelled?.call() == true,
@@ -1510,9 +1514,9 @@ class ChatController extends ChangeNotifier {
       messages = [...messages, user];
       _safeNotify();
 
-      final linkedReplay = !hasSticker && workContext == null && SingingChatRecords.asksForLinkedRecording(text);
-      final segmentReply = !hasSticker && workContext == null && SingingRequest.parseSegmentReply(text) != null;
-      if (singingRequest != null && !linkedReplay && !segmentReply) {
+      if (songError != null) {
+        _showTemporaryHint('点歌未登记 · $songError');
+      } else if (newSong != null) {
         // Persist one song receipt per accepted user turn. Rendering continues
         // in its own worker and never holds the chat generation lease.
         try {

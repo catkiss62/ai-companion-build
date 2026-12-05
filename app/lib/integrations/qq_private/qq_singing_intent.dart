@@ -1,12 +1,14 @@
 import '../../core/qq/qq_mention_targets.dart';
 import '../../features/singing/singing_request.dart';
 import '../../features/singing/song_source.dart';
+import '../../features/video/bili_source.dart' show BiliPartConflict;
 
 /// Only the current speaker's outer comment can request work. Embedded cards,
 /// quotations and other users' mentions never become singing commands.
 class QqSingingIntent {
-  const QqSingingIntent(this.request);
+  const QqSingingIntent(this.request, {this.clarification = ''});
   final SingingRequest? request;
+  final String clarification;
 
   // Official QQ Bot group passive replies expire five minutes after the event.
   static const replyWindowMs = 5 * 60 * 1000;
@@ -38,6 +40,8 @@ class QqSingingIntent {
           normalizeLink: SongSource.normalizeShare,
         );
         return request == null ? null : QqSingingIntent(request);
+      } on BiliPartConflict catch (error) {
+        return QqSingingIntent(null, clarification: error.message);
       } on FormatException {
         return null;
       }

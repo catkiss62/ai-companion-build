@@ -349,12 +349,19 @@ class SingingChatRecords {
   Future<SingingChatTurn?> submitted(ChatMessage user) async {
     final direct = await SingingService.readForRequest(user.id, database: db);
     if (direct != null) return _one(direct, direct: true, userId: user.id);
+    final request = SingingRequest.parse(user.content);
+    final reason = request == null
+        ? null
+        : SingingService.rejection(request, user.id);
+    if (reason != null) {
+      return SingingChatTurn('本轮没有登记点歌。$reason', directRequest: true);
+    }
     if ((await db.getSetting('${AppDatabase.pendingSongPrefix}${user.id}')) != null) {
       return const SingingChatTurn('本轮点歌请求已保存，等待本机唱歌任务接手，可如实说明当前进度。', directRequest: true);
     }
     final segmentReply = SingingRequest.parseSegmentReply(user.content) != null;
     if (isShareCard(user.content) ||
-        (!segmentReply && SingingRequest.parse(user.content) != null)) {
+        (!segmentReply && request != null)) {
       return const SingingChatTurn(
         '本轮点歌还没有登记成功，请重新提交点歌卡。',
         directRequest: true,

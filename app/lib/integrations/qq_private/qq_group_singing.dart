@@ -9,6 +9,9 @@ extension QqGroupSingingRuntime on QqRuntime {
     Map<String, Object?> row,
     Future<bool> Function() current,
   ) async {
+    if (intent.clarification.isNotEmpty) {
+      return (state: '', fact: '这次没有登记点歌，请向点歌人确认。' + intent.clarification);
+    }
     final requester = row['sender'] as String;
     var request = intent.request;
     if (request == null) {

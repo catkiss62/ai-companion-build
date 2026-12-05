@@ -103,10 +103,14 @@ class QqSingingRequests {
       final song = _decodeSong(r['value'] as String, root);
       if (song == null || !song.playable) continue;
       if (request.sourceLink.isNotEmpty) {
+        if (!SongSource.agreesWithRecording(request.sourceLink, song.pageUrl))
+          continue;
         final urls = [song.pageUrl, song.sourceLink, song.selectedLink];
         if (!urls.contains(request.sourceLink)) {
           canonical ??= await _source.catalogLink(request.sourceLink);
-          if (!urls.contains(canonical)) continue;
+          if (!urls.contains(canonical) ||
+              !SongSource.agreesWithRecording(canonical, song.pageUrl))
+            continue;
         }
       } else {
         final titles = [

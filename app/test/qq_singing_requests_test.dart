@@ -415,6 +415,34 @@ void main() {
       }
     },
   );
+  test('BV parts match the recording, not an old source alias', () async {
+    const bv = 'BV1000000000';
+    const page = 'https://www.bilibili.com/video/$bv';
+    final p1 = await record('第一首', id: 'one');
+    final p2 = await record('第二首', id: 'two');
+    await db.setSetting(
+      'singing_record_v1:${p1.id}',
+      jsonEncode({...p1.toMap(), 'pageUrl': page, 'sourceLink': '$page?p=2'}),
+    );
+    await db.setSetting(
+      'singing_record_v1:${p2.id}',
+      jsonEncode({...p2.toMap(), 'pageUrl': '$page?p=2'}),
+    );
+    QqSingingIntent parse(String s) => QqSingingIntent.fromRow({
+      'role': 'user',
+      'mentioned': 1,
+      'content': '唱 $s',
+    })!;
+    for (final input in ['$bv P2', '$bv?p=2', '$page?p=2']) {
+      final t = await submit(input, song: parse(input).request!);
+      expect(t.state, 'ready');
+      expect(t.jobId, p2.id);
+    }
+    final conflict = parse('$page?p=2 P1');
+    expect(conflict.request, isNull);
+    expect(conflict.clarification, contains('哪一 P'));
+  });
+
   test('same member requests two NetEase links with different IDs', () async {
     SingingRequest parse(int id) => QqSingingIntent.fromRow({
       'role': 'user',

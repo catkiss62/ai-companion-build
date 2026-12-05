@@ -55,24 +55,32 @@ Uri? _songShareUri(Uri input) {
 String _normalizeShare(String pasted) {
   const invalid = FormatException('请粘贴网易云单曲、B 站投稿链接或 BV 号');
   if (pasted.length > 6000) throw invalid;
-  final urls = RegExp(
-    r'''https?://[^\s<>"'【】「」《》，。；！）]+''',
-    caseSensitive: false,
-  ).allMatches(pasted).toList();
+  final urls = BiliParts.urls.allMatches(pasted).toList();
   if (urls.isEmpty) {
-    final ids = RegExp(
-      r'(?<![a-zA-Z0-9_])BV[0-9A-Za-z]{10}(?![a-zA-Z0-9_])',
-    ).allMatches(pasted).map((m) => m.group(0)!).toSet();
-    if (ids.length == 1) return _biliPage(ids.single, 1).toString();
-    throw invalid;
+    if (!BiliParts.bv.hasMatch(pasted)) throw invalid;
+    final input = VideoInput.parse(pasted);
+    return _biliPage(input.bvid, input.page).toString();
   }
   final found = <String>{};
+  int? hint;
   for (final m in urls) {
-    final uri = Uri.tryParse(
+    var uri = Uri.tryParse(
       m.group(0)!.replaceFirst(RegExp(r'[)\].,!;]+$'), ''),
     );
+    if (uri != null &&
+        (uri.host == 'b23.tv' || _biliHosts.contains(uri.host))) {
+      hint ??= BiliParts.inText(pasted);
+      final part = BiliParts.merge(BiliParts.query(uri), hint);
+      if (part != null) uri = uri.replace(queryParameters: {'p': '$part'});
+    }
     final page = uri == null ? null : _songShareUri(uri);
     if (page != null) found.add(page.toString());
+    if (uri != null &&
+        _neteaseHosts.contains(uri.host) &&
+        (uri.path.contains('playlist') ||
+            uri.fragment.startsWith('/playlist'))) {
+      throw const FormatException('网易云歌单不能直接点唱，请发单曲链接。');
+    }
   }
   if (found.length != 1) throw invalid;
   return found.single;
@@ -85,7 +93,7 @@ Future<Uri> _resolveSongLink(
 ) async {
   var cursor = start;
   final isBili = cursor.host == 'b23.tv';
-  final explicitPart = cursor.queryParameters['p'];
+  int? explicitPart = isBili ? BiliParts.query(cursor) : null;
   for (
     var hop = 0;
     cursor.host == '163cn.tv' || cursor.host == 'b23.tv';
@@ -103,18 +111,30 @@ Future<Uri> _resolveSongLink(
         location == null) {
       throw const SongSourceException('未能展开分享短链，请粘贴完整单曲或投稿链接。');
     }
-    final resolved = _songShareUri(cursor.resolve(location));
+    final destination = cursor.resolve(location);
+    final resolved = _songShareUri(destination);
     if (resolved == null ||
         isBili !=
             (resolved.host == 'b23.tv' || _biliHosts.contains(resolved.host))) {
       throw const SongSourceException('短链没有指向同平台的单曲或投稿，请检查分享链接。');
     }
+    if (isBili) {
+      try {
+        explicitPart = BiliParts.merge(
+          explicitPart,
+          BiliParts.query(destination),
+        );
+      } on FormatException catch (error) {
+        throw SongSourceException(error.message);
+      }
+    }
     cursor = resolved;
   }
   if (isBili &&
       explicitPart != null &&
+      explicitPart != 1 &&
       !cursor.queryParameters.containsKey('p')) {
-    cursor = cursor.replace(queryParameters: {'p': explicitPart});
+    cursor = cursor.replace(queryParameters: {'p': '$explicitPart'});
   }
   return cursor;
 }

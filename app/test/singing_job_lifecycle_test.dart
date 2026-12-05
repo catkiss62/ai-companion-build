@@ -233,6 +233,126 @@ void main() {
     },
   );
 
+  test('old invalid links cannot block other receipts or erase chat', () async {
+    const bad = '唱这条链接里的歌：https://music.163.com/playlist?id=123';
+    final user = ChatMessage(
+      id: 'bad',
+      role: 'user',
+      content: bad,
+      createdAt: DateTime.now(),
+    );
+    final request = SingingRequest.parse(bad)!;
+    expect(SingingService.rejection(request, user.id), contains('单曲'));
+    final p2 = SingingRequest.parse('唱 BV1234567890 P2')!;
+    expect(SingingService.validatedLink(p2, 'p2'), endsWith('?p=2'));
+    final turn = await db.createGenerationTurn(
+      user: user,
+      assistantMessageId: 'answer',
+      model: 'test',
+      reasoningEffort: 'high',
+      singingIntent: request.toMap(),
+    );
+    await db.setSetting('${AppDatabase.pendingSongPrefix}broken', '{');
+    await (await db.database).update(
+      'generation_jobs',
+      {'status': 'completed'},
+      where: 'id=?',
+      whereArgs: [turn.id],
+    );
+    const good = SingingRequest('晴窗', aCappella: false);
+    await db.createGenerationTurn(
+      user: ChatMessage(
+        id: 'next',
+        role: 'user',
+        content: good.panelText,
+        createdAt: DateTime.now(),
+      ),
+      assistantMessageId: 'next-a',
+      model: 'test',
+      reasoningEffort: 'high',
+      singingIntent: good.toMap(),
+    );
+    await service.initialize();
+    expect(service.forRequest('next')?.title, '晴窗');
+    for (final id in ['bad', 'broken', 'next']) {
+      expect(
+        await db.getSetting('${AppDatabase.pendingSongPrefix}$id'),
+        isNull,
+      );
+    }
+    final row = (await (await db.database).query(
+      'messages',
+      where: 'id=?',
+      whereArgs: ['bad'],
+    )).single;
+    expect(row['content'], bad);
+    expect(
+      (await SingingChatRecords(db).submitted(user))?.prompt,
+      contains('单曲'),
+    );
+    service.dispose();
+    service = open();
+    await service.initialize();
+    expect(service.forRequest('bad'), isNull);
+    expect(service.forRequest('next'), isNotNull);
+  });
+
+  test('a transient write failure leaves a valid request retryable', () async {
+    const song = SingingRequest('晴窗', aCappella: false);
+    await db.createGenerationTurn(
+      user: ChatMessage(
+        id: 'hold',
+        role: 'user',
+        content: song.panelText,
+        createdAt: DateTime.now(),
+      ),
+      assistantMessageId: 'hold-a',
+      model: 'test',
+      reasoningEffort: 'high',
+      singingIntent: song.toMap(),
+    );
+    final sql = await db.database;
+    await sql.execute(
+      "CREATE TRIGGER hold_song BEFORE INSERT ON settings "
+      "WHEN NEW.key GLOB 'singing_record_v1:*' "
+      "BEGIN SELECT RAISE(ABORT, 'temporary write failure'); END",
+    );
+    await service.initialize();
+    expect(
+      await db.getSetting('${AppDatabase.pendingSongPrefix}hold'),
+      isNotNull,
+    );
+    await sql.execute('DROP TRIGGER hold_song');
+    await service.finishAccepted('hold');
+    expect(service.forRequest('hold')?.title, '晴窗');
+    expect(await db.getSetting('${AppDatabase.pendingSongPrefix}hold'), isNull);
+  });
+
+  test('a segment answer cannot reappear as a named song on restart', () async {
+    const input = '唱整首歌吧';
+    expect(SingingRequest.parseSegmentReply(input), isNotNull);
+    expect(SingingRequest.parse(input), isNull);
+    expect(SingingRequest.parse('唱《整首歌》')?.title, '整首歌');
+    await db.createGenerationTurn(
+      user: ChatMessage(
+        id: 'segment',
+        role: 'user',
+        content: input,
+        createdAt: DateTime.now(),
+      ),
+      assistantMessageId: 'segment-a',
+      model: 'test',
+      reasoningEffort: 'high',
+      singingIntent: const SingingRequest('整首歌', aCappella: false).toMap(),
+    );
+    await service.initialize();
+    expect(service.forRequest('segment'), isNull);
+    expect(
+      await db.getSetting('${AppDatabase.pendingSongPrefix}segment'),
+      isNull,
+    );
+  });
+
   test(
     'an accepted song survives a stop before the foreground dispatched it',
     () async {

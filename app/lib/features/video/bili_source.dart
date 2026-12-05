@@ -3,26 +3,90 @@ import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 
+class BiliPartConflict extends FormatException {
+  const BiliPartConflict() : super('指定的分 P 不一致，你想选哪一 P？');
+}
+
+/// Only explicit selectors count. Keep "unspecified" distinct from P1
+/// until all selectors (including short-link redirects) have been checked.
+class BiliParts {
+  static final bv = RegExp(
+    r'(?<![A-Za-z0-9_])BV[A-Za-z0-9]{10}(?![A-Za-z0-9_])',
+  );
+  static final urls = RegExp(
+    r'''https?://[^\s<>"'【】「」《》，。；！）]+''',
+    caseSensitive: false,
+  );
+  static final marker = RegExp(
+    r'(?<![A-Za-z0-9._])[Pp]\s*(-?\d+)(?![A-Za-z0-9_])|第\s*(-?\d+)\s*[Pp]',
+  );
+  static int? merge(int? a, int? b) {
+    if (a != null && b != null && a != b) throw const BiliPartConflict();
+    return a ?? b;
+  }
+
+  static int _number(String raw) {
+    final n = int.tryParse(raw);
+    if (n == null || n <= 0 || !RegExp(r'^\d+$').hasMatch(raw)) {
+      throw const FormatException('分 P 编号无效');
+    }
+    return n;
+  }
+
+  static int? query(Uri uri) {
+    int? part;
+    for (final raw in uri.queryParametersAll['p'] ?? const <String>[]) {
+      part = merge(part, _number(raw));
+    }
+    return part;
+  }
+
+  static int? inText(String text) {
+    var rest = text
+        .replaceAll(urls, ' ')
+        .replaceAll(RegExp(r'【[^】]*】|《[^》]*》'), ' ');
+    int? part;
+    rest = rest
+        .replaceAllMapped(
+          RegExp(r'BV[A-Za-z0-9]{10}(\?[A-Za-z0-9_?%=&.+-]+)'),
+          (m) {
+            part = merge(part, query(Uri.parse(m[1]!)));
+            return ' ';
+          },
+        )
+        .replaceAll(bv, ' ');
+    for (final m in marker.allMatches(rest)) {
+      part = merge(part, _number((m[1] ?? m[2])!));
+    }
+    return part;
+  }
+}
+
 class VideoInput {
   const VideoInput(this.bvid, this.page, [this.shortUrl]);
   final String bvid;
   final int page;
   final Uri? shortUrl;
   static VideoInput parse(String input) {
-    final raw = RegExp(
-      r'https?://[^\s<>【】「」]+',
-      caseSensitive: false,
-    ).firstMatch(input)?.group(0);
+    final raw = BiliParts.urls.firstMatch(input)?.group(0);
+    final hint = BiliParts.inText(input);
     if (raw != null) {
       final uri = Uri.tryParse(raw.replaceFirst(RegExp(r'[)，。；！）]+$'), ''));
       if (uri == null || uri.userInfo.isNotEmpty || uri.hasPort) {
         throw const FormatException('无效的视频链接');
       }
-      final p = uri.queryParameters['p'];
-      final page = p == null ? 1 : int.tryParse(p) ?? 0;
-      if (page < 1) throw const FormatException('分 P 编号无效');
+      final page = BiliParts.merge(BiliParts.query(uri), hint) ?? 1;
       if (uri.host == 'b23.tv' && uri.path.length > 1) {
-        return VideoInput('', page, uri.replace(scheme: 'https'));
+        return VideoInput(
+          '',
+          page,
+          uri.replace(
+            scheme: 'https',
+            queryParameters: hint == null
+                ? null
+                : {...uri.queryParameters, 'p': '$page'},
+          ),
+        );
       }
       if (![
         'www.bilibili.com',
@@ -37,9 +101,10 @@ class VideoInput {
       if (m != null) return VideoInput(m[1]!, page);
       throw const FormatException('当前入口支持带 BV 号的 B 站投稿视频');
     }
-    final m = RegExp(r'\b(BV[0-9A-Za-z]{10})\b').firstMatch(input);
-    if (m == null) throw const FormatException('没有找到视频链接或 BV 号');
-    return VideoInput(m[1]!, 1);
+    final ids = BiliParts.bv.allMatches(input).map((m) => m[0]!).toSet();
+    if (ids.length > 1) throw const FormatException('请指定一个 BV 号');
+    if (ids.isEmpty) throw const FormatException('没有找到视频链接或 BV 号');
+    return VideoInput(ids.single, hint ?? 1);
   }
 }
 
@@ -169,6 +234,9 @@ class BiliSource {
 
   Future<VideoListing> resolve(String text) async {
     var input = VideoInput.parse(text);
+    int? explicit = input.shortUrl == null
+        ? null
+        : BiliParts.query(input.shortUrl!);
     for (var i = 0; input.shortUrl != null && i < 4; i++) {
       final source = input.shortUrl!;
       final r = await client.get(source);
@@ -181,11 +249,8 @@ class BiliSource {
       }
       final target = source.resolve(location);
       final next = VideoInput.parse(target.toString());
-      input =
-          source.queryParameters.containsKey('p') &&
-              !target.queryParameters.containsKey('p')
-          ? VideoInput(next.bvid, input.page, next.shortUrl)
-          : next;
+      explicit = BiliParts.merge(explicit, BiliParts.query(target));
+      input = VideoInput(next.bvid, explicit ?? next.page, next.shortUrl);
     }
     if (input.bvid.isEmpty) throw StateError('视频短链跳转次数过多');
     final query = {'bvid': input.bvid};
