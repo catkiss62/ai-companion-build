@@ -9,6 +9,22 @@ import static org.junit.Assert.*;
 /** Actual production interaction state on Android; no private model is bundled. */
 @RunWith(AndroidJUnit4.class)
 public class DeepseekStage3SmokeTest {
+    @Test public void voiceLayerKeepsExplicitEyeAndPlaybackMouthOnAndroid() {
+        DeepseekSpeechMotion m=new DeepseekSpeechMotion(new Random(3));
+        Pose p=new Pose(); float peak=0;
+        for(int i=0;i<180;i++) {
+            p.values.clear(); p.write("ParamEyeROpen",0); p.write("ParamMouthOpenY",.48f);
+            m.advance(1f/60,i%45<12?.76f:.18f,true,true,"happy");
+            m.apply(p,2);
+            peak=Math.max(peak,Math.abs(p.current("AngleY")));
+            assertEquals(0,p.current("ParamEyeROpen"),0);
+            assertEquals(.48f,p.current("ParamMouthOpenY"),0);
+            assertFalse(p.values.containsKey("ParamEyeBallX"));
+            assertFalse(p.values.containsKey("ParamEyeBallY"));
+        }
+        assertTrue(peak>2);
+        m.reset();assertEquals(1,m.idleScale(),0);
+    }
     @Test public void acousticMouthUsesActualPcmAndReleasesWithoutChangingTheSmileOnAndroid() {
         java.nio.ByteBuffer b=java.nio.ByteBuffer.allocate(1920).order(java.nio.ByteOrder.LITTLE_ENDIAN);
         for(int i=0;i<960;i++) b.putShort((short)(6000*(Math.sin(2*Math.PI*350*i/24000)+.65*Math.sin(2*Math.PI*2500*i/24000))));

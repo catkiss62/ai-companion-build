@@ -336,6 +336,9 @@ public final class CaicaiCompanionView extends GLSurfaceView implements SenCompa
         queueRenderer(() -> renderer.playAction(actionId));
     }
 
+    public void setSpeechPlayback(boolean playing, int audition) {
+        queueRenderer(() -> renderer.setSpeechPlayback(playing, audition));
+    }
     public void setSpeechPlayback(boolean playing) {
         queueRenderer(() -> renderer.setSpeechPlayback(playing));
     }

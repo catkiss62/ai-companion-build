@@ -9,12 +9,12 @@ public class DeepseekNewMotionTest {
         public boolean accepts(String id){return true;}
         public float current(String id){return 0;}
         public void write(String id,float v){
-            assertTrue(id,id.matches("Angle[XYZ]|Position[XYZ]|ParamBrow[LR]Y|BrowInnerUp|ParamMouthForm|ParamMouthOpenY"));
+            assertTrue(id,id.matches("Angle[XYZ]|Position[XYZ]|ParamBrow[LR]Y|ParamEye[LR]Open|EyeSmile|[LR]EyeSquint|BrowInnerUp|ParamMouthForm|ParamMouthOpenY"));
             assertTrue(Math.abs(v)<=30);
             peak=Math.max(peak,Math.abs(v));
         }
     }
-    @Test public void everyPreviewMovesAndEndsWithoutEyeWrites(){
+    @Test public void everyPreviewMovesAndEndsWithoutGazeWrites(){
         DeepseekNewIdle idle=new DeepseekNewIdle();
         for(String name:DeepseekNewIdle.NAMES) {
             Pose p=new Pose();assertTrue(idle.start(name,true));

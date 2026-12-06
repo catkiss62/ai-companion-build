@@ -43,7 +43,9 @@ final class DeepseekIdleMotion {
         return .6f*(float)Math.sin(t*.7f+phase)+.27f*(float)Math.sin(t*1.7f+phase*2.3f)
             +.13f*(float)Math.sin(t*2.9f+phase*4.1f);
     }
-    void update(float dt,DeepseekParameterPlan.Target target) {
+    void update(float dt,DeepseekParameterPlan.Target target) {update(dt,target,1);}
+    void update(float dt,DeepseekParameterPlan.Target target,float idleScale) {
+        float gain=this.gain*idleScale;
         dt=Math.max(0,Math.min(.1f,dt));clock+=dt*speed;age+=dt*speed;
         attention=Math.max(0,attention-dt);
         float follow=Math.min(1,attention/.55f),ease=1-(float)Math.exp(-dt/.14f);

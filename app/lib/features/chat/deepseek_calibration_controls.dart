@@ -113,6 +113,18 @@ class _DeepseekCalibrationControlsState extends State<DeepseekCalibrationControl
     ExpansionTile(
       title: const Text('新动作'),
       children: [
+        SwitchListTile(
+          title: const Text('连续说话'),
+          subtitle: const Text('头、身体、眉眼随语音变化。幅度跟随下方的轻／重设置。'),
+          value: (widget.status['deepseek_motion'] as Map?)?['continuousSpeech'] != false,
+          onChanged: widget.busy ? null : (value) => widget.run(() async {
+            if (await CaicaiLive2DService.command('setContinuousSpeech', value) != true) {
+              throw StateError('无法保存连续说话设置');
+            }
+          }),
+        ),
+        ActionChip(label: const Text('同一句语音对比'),
+          onPressed: widget.busy ? null : () => widget.preview('previewDeepseekSpeech')),
         for (final group in <String,Iterable<String>>{
           '待机':DeepseekNewMotions.idle,'JEV':DeepseekNewMotions.reactions.keys,'唱歌':DeepseekNewMotions.dance,
         }.entries) ...[

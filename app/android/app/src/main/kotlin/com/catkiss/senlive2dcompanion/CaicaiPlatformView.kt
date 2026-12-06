@@ -255,6 +255,19 @@ internal class CaicaiPlatformView(
                 if(!deepseek || !interactionCurrent(loadIdentity,interactionSequence,true)) return result.success(false)
                 pat(false,call.method=="deepseekHeadPatRare",true);result.success(true)
             }
+            "previewDeepseekSpeech" -> result.success(deepseek && renderStatus=="ready" && hostActive && editSnapshot==null)
+            "prepareDeepseekAudition" -> {
+                val lease=(call.arguments as? Number)?.toLong() ?: return result.success(false)
+                if(!deepseek || renderStatus!="ready" || !hostActive || !stageVisible || editSnapshot!=null ||
+                    com.aicompanion.localfirst.PlaybackSessionRegistry.motionAudition(lease)==0)
+                    return result.success(false)
+                motionEpoch++;speechLease=-1;deepseekSpeechSequence++
+                cancelDeepseekInteractions();companion.setStaticMode(false)
+                val sequence=interactionSequence;val asset=loadIdentity
+                companion.previewDeepseekIdle(false) {interactionCurrent(asset,sequence) &&
+                    com.aicompanion.localfirst.PlaybackSessionRegistry.current(lease)}
+                result.success(true)
+            }
             "previewDeepseekIdle" -> {
                 if(!deepseek || renderStatus!="ready" || !hostActive || editSnapshot!=null) return result.success(false)
                 motionEpoch++;speechLease=-1;deepseekSpeechSequence++
@@ -679,7 +692,7 @@ internal class CaicaiPlatformView(
         CaicaiDiagnostics.record(app, "stage_preferences_restored", "execution_id=$executionId changed=$changed")
     }
 
-    fun speechPlayback(playing: Boolean) { if (!disposed) companion.setSpeechPlayback(playing) }
+    fun speechPlayback(playing: Boolean, audition: Int = 0) { if (!disposed) companion.setSpeechPlayback(playing, audition) }
     fun speechAmplitude(value: Float) { if (!disposed) companion.setSpeechAmplitude(value) }
     fun speechMouth(value: Float, width: Float, opening: Float) {
         if (!disposed) companion.setSpeechMouth(value, width, opening)
@@ -782,7 +795,7 @@ object CaicaiRuntime {
     fun observeWindowTouch(x:Float,y:Float,width:Int,height:Int) = active.get()?.observeWindowTouch(x,y,width,height)
     fun hasActiveView(): Boolean = active.get() != null
     fun backgroundMotion(x: Float, y: Float, reset: Boolean = false) = active.get()?.backgroundMotion(x, y, reset)
-    fun speechPlayback(playing: Boolean) = active.get()?.speechPlayback(playing)
+    fun speechPlayback(playing: Boolean, audition: Int = 0) = active.get()?.speechPlayback(playing, audition)
     fun speechAmplitude(value: Float) = active.get()?.speechAmplitude(value)
     fun speechAmplitude(value: Float, width: Float, opening: Float) = active.get()?.speechMouth(value,width,opening)
     fun control(method: String, arguments: Any?, result: MethodChannel.Result) {

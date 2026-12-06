@@ -47,7 +47,12 @@ class NativeTtsBridge(
             val lease = call.argument<Number>("lease")?.toLong()
             try {
             when (call.method) {
-                "claimPlayback" -> result.success(engine.claimPlayback(hostId, call.argument<String>("message_id").orEmpty()))
+                "claimPlayback" -> {
+                    val message = call.argument<String>("message_id").orEmpty()
+                    if (message.startsWith("deepseek-motion:") && PlaybackSessionRegistry.snapshot()["phase"] != "idle") {
+                        result.error("preview_busy", "请先结束当前语音", null)
+                    } else result.success(engine.claimPlayback(hostId, message))
+                }
                 "playbackSnapshot" -> result.success(engine.playbackSnapshot())
                 "claimVoiceExport" -> result.success(engine.claimVoiceExport(hostId))
                 "generateVoiceExport" -> {

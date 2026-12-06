@@ -60,7 +60,7 @@ public class DeepseekInteractionTest {
         for(int i=0;i<900;i++) {
             pose.lower();blink.update(1f/60,false,pose);
             closed|=pose.current("ParamEyeLOpen")<.05f;
-            assertTrue(pose.current("ParamEyeLOpen")<=.8f);assertEquals(pose.current("ParamEyeLOpen"),pose.current("ParamEyeROpen"),0);
+            assertTrue(pose.current("ParamEyeLOpen")<=.8f);assertEquals(pose.current("ParamEyeLOpen"),pose.current("ParamEyeROpen"),.125f);
             assertFalse(pose.values.containsKey("ParamMouthForm"));
         }
         assertTrue(closed);

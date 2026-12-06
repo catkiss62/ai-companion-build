@@ -129,6 +129,10 @@ class _Live2DSettingsPageState extends State<Live2DSettingsPage> {
   Future<void> _control(String method, [Object? value]) => _run(() async {
     final result = await CaicaiLive2DService.command(method, value);
     if (result == false) throw StateError('请先在聊天画面加载 Live2D 模型，再使用动作控制');
+    if (mounted && method == 'previewDeepseekSpeech' && result == true) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      CaicaiLive2DService.editor.value = {'mode': 'speechPreview'};
+    }
     if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
   });
   Future<void> _edit(String mode) => _run(() async {

@@ -24,6 +24,7 @@ import 'chat_image_send_dialog.dart';
 import '../../widgets/caicai_stage_viewport.dart';
 import '../../widgets/room_depth_background.dart';
 import '../../widgets/caicai_stage_editor.dart';
+import '../../widgets/deepseek_speech_preview.dart';
 import '../singing/singing_backdrop.dart';
 import 'dart:async';
 import '../../core/models/desire_state.dart' show DriveKey;
@@ -355,6 +356,14 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   @override
   void didPushNext() {
     _routeVisible = false;
+    final preview = CaicaiLive2DService.editor.value;
+    if (preview?['mode'] == 'speechPreview') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (identical(preview, CaicaiLive2DService.editor.value)) {
+          CaicaiLive2DService.editor.value = null;
+        }
+      });
+    }
     controller.displayTrace.close();
     _wordSlice.hide();
     _chatOpenEpoch++;
@@ -1656,6 +1665,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
               return ValueListenableBuilder<Map<String, Object?>?>(
                 valueListenable: CaicaiLive2DService.editor,
                 builder: (context, edit, _) {
+                  final audition = edit?['mode'] == 'speechPreview' && _caicaiEnabled;
                   _wordSlice.schedule(enabled: !singingBackdrop.value && _chatVisible && _visualStageEnabled &&
                       (_observedRoute?.secondaryAnimation?.isDismissed ?? true) &&
                       keyboardInset == 0 && !_showCedarActivityWindow &&
@@ -1733,7 +1743,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                     right: 0,
                     bottom: 0,
                     height: panelHeight,
-                    child: Offstage(offstage: singingBackdrop.value && _visualStageEnabled, child: DecoratedBox(
+                    child: Offstage(offstage: audition || (singingBackdrop.value && _visualStageEnabled), child: DecoratedBox(
                       decoration: BoxDecoration(
                         color: Theme.of(context)
                             .colorScheme
@@ -1791,7 +1801,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                       ),
                     )),
                   ),
-                  if (_visualStageEnabled && !_showWork && !singingBackdrop.value)
+                  if (_visualStageEnabled && !_showWork && !singingBackdrop.value && !audition)
                     Positioned(
                       left: 0,
                       right: 0,
@@ -1847,7 +1857,10 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                       onClose: () =>
                           setState(() => _showCedarActivityWindow = false),
                     ),
-                  if (edit != null && _caicaiEnabled)
+                  if (audition)
+                    Positioned.fill(child: DeepseekSpeechPreview(key: ObjectKey(edit),
+                      visible: _chatVisible && !singingBackdrop.value && !_showWork))
+                  else if (edit != null && _caicaiEnabled)
                     Positioned.fill(child: CaicaiStageEditor(
                       key: ValueKey(edit), mode: edit['mode']! as String,
                       initial: edit['state']! as Map<Object?, Object?>)),

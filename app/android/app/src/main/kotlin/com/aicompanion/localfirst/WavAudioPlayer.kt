@@ -132,7 +132,7 @@ class WavAudioPlayer {
         @Volatile private var currentPitch = initialPitch
         private var firstEnqueued = false
         private val presentation = SpeechPlaybackTimeline()
-        private val lipSync = CaicaiPcmLipSync { owner == null || PlaybackSessionRegistry.validForTail(owner) }
+        private val lipSync = CaicaiPcmLipSync(PlaybackSessionRegistry.motionAudition(owner)) { owner == null || PlaybackSessionRegistry.validForTail(owner) }
 
         fun start() = thread.start()
 

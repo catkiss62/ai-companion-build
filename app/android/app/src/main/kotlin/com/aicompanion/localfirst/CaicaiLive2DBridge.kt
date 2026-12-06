@@ -104,12 +104,15 @@ class CaicaiLive2DBridge(
                         } catch (e: Exception) { result.error("avatar_defaults_failed", e.message, null) }
                         return@setMethodCallHandler
                     }
-                    if(method in setOf("getDeepseekJev","setDeepseekJev","getStrongExpression","setStrongExpression")) {
+                    if(method in setOf("getDeepseekJev","setDeepseekJev","getStrongExpression","setStrongExpression","setContinuousSpeech")) {
                         if(profile!=Live2DProfiles.DEEPSEEK) return@setMethodCallHandler result.success(false)
                         val prefs=activity.getSharedPreferences("deepseek_motion",android.content.Context.MODE_PRIVATE)
                         if(method=="getDeepseekJev") return@setMethodCallHandler result.success(prefs.getBoolean("jevEnabled",true))
                         if(method=="getStrongExpression") return@setMethodCallHandler result.success(prefs.getBoolean("strongExpression",true))
                         val enabled=args?.get("arguments") as? Boolean ?: return@setMethodCallHandler result.success(false)
+                        if(method=="setContinuousSpeech") {
+                            return@setMethodCallHandler result.success(prefs.edit().putBoolean("continuousSpeech",enabled).commit())
+                        }
                         if(method=="setStrongExpression") {
                             return@setMethodCallHandler result.success(prefs.edit().putBoolean("strongExpression", enabled).commit())
                         }

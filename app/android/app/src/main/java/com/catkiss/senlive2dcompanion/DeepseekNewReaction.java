@@ -1,7 +1,7 @@
 package com.catkiss.senlive2dcompanion;
 
 /** 新动作 · JEV。参考 WHALEL2D 短促的语气动作与 DeepFish 的组合神态。
- * 整轮最多一次，作用于旧四拍或对应语音段。只叠加头身与眉，不动眼睛、口型和手势。 */
+ * 整轮最多一次，作用于旧四拍或对应语音段。+555 加入眼睑和静默嘴形，保留眼球、播放口型和手势。 */
 final class DeepseekNewReaction {
     static final String[] NAMES={"挑一下眉","轻摇头","连点两下","缩一下","叹气","害羞低头","得意扬头","偷笑","无语","吓一跳"};
     private int selected=-1;
@@ -15,6 +15,9 @@ final class DeepseekNewReaction {
         }
     }
     void update(float dt,DeepseekParameterPlan.Target p) {
+        update(dt,p,0,false);
+    }
+    void update(float dt,DeepseekParameterPlan.Target p,int reserved,boolean audio) {
         if(!active()||(age+=dt)<0) return;
         float t=age/(selected==0||selected==3||selected==9?.82f:selected==4?1.9f:1.38f);
         if(t>=1) {cancel();return;}
@@ -28,10 +31,28 @@ final class DeepseekNewReaction {
             case 4:y=6*s-4;b=4*s-4;break;
             case 5:y=-10;z=6;b=-3;break;
             case 6:y=9;z=-5;b=5;brow=.3f;break;
-            case 7:y=-4;z=5;b=5*DeepseekNewIdle.wave(t*2.5f);break;
+            case 7:y=-5;z=6;b=7*DeepseekNewIdle.wave(t*2.5f)*Math.min(1,t*2.7f);break;
             case 8:z=-9;y=-3;brow=-.38f;break;
             case 9:y=10*(1-t);b=-11*(1-t);brow=.75f;break;
             default:return;
+        }
+        float lid=0,smile=0,mouth=0,opening=0;
+        switch(selected) {
+            case 0:lid=.16f;break;
+            case 1:lid=-.10f;break;
+            case 2:lid=y*.018f;break;
+            case 3:lid=-.51f;mouth=-.32f;break;
+            case 4:lid=-.45f;opening=.26f*(1-t);break;
+            case 5:lid=-.26f;mouth=.20f;break;
+            case 6:lid=-.23f;smile=.46f;mouth=.66f;break;
+            case 7:lid=-.49f;smile=.83f;mouth=.87f;break;
+            case 8:lid=-.43f;mouth=-.47f;break;
+            case 9:lid=.44f;opening=.43f;break;
+        }
+        DeepseekSpeechMotion.lids(p,reserved,1+lid*w,smile*w);
+        if(!audio) {
+            if(mouth!=0) DeepseekNewIdle.mix(p,"ParamMouthForm",mouth,w);
+            if(opening>0) DeepseekNewIdle.mix(p,"ParamMouthOpenY",opening,w);
         }
         offset(p,"AngleX",x*w);offset(p,"AngleY",y*w);offset(p,"AngleZ",z*w);
         offset(p,"PositionY",b*w);offset(p,"ParamBrowLY",brow*w);

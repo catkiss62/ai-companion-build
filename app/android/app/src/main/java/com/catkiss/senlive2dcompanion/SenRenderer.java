@@ -639,7 +639,8 @@ final class SenRenderer implements GLSurfaceView.Renderer {
         try { model.speechPerformance(key, emotion, frames, face, action, wink, animate); }
         catch (JSONException ignored) { model.releaseSpeechPerformance(); }
     }
-    void setSpeechPlayback(boolean playing) { if(deepseek!=null) deepseek.playback(playing); if (model != null) model.setSpeechPlayback(playing); }
+    void setSpeechPlayback(boolean playing) {setSpeechPlayback(playing,0);}
+    void setSpeechPlayback(boolean playing,int audition) { if(deepseek!=null) deepseek.playback(playing,audition); if (model != null) model.setSpeechPlayback(playing); }
     void releaseSpeechPerformance() { if(model!=null) model.releaseSpeechPerformance(); }
     void clearParameterPlan() { if (model != null) model.clearParameterPlan(); }
 

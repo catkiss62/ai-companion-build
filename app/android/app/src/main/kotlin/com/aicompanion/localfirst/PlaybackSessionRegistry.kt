@@ -32,6 +32,13 @@ object PlaybackSessionRegistry {
         lease = -1L; phase = "idle"; version++
         if (cueParent == value) { cue++; cancelCue?.invoke(); cancelCue = null }
     }
+    // Compare the same local waveform without changing the saved motion setting.
+    @Synchronized fun motionAudition(owner: Long?): Int =
+        if (owner == null || owner != lease || lease < 0) 0 else when (message) {
+            "deepseek-motion:on" -> 1
+            "deepseek-motion:off" -> -1
+            else -> 0
+        }
     @Synchronized fun validForTail(value: Long): Boolean = lease == value || lease == -1L
     @Synchronized fun matches(value: Long): Boolean = value == lease
     @Synchronized fun current(value: Long): Boolean = value == lease && phase != "idle"

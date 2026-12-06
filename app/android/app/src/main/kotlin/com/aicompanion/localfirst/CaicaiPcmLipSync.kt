@@ -11,7 +11,7 @@ import kotlin.math.sqrt
 
 /** Envelope indexed by the actual AudioTrack playback head, including speed changes.
  * No second player, resampling, or changes to the PCM sent to the speaker. */
-internal class CaicaiPcmLipSync(private val valid: () -> Boolean = { true }) {
+internal class CaicaiPcmLipSync(private val audition: Int = 0, private val valid: () -> Boolean = { true }) {
     private data class Block(val start: Long, val end: Long, val value: Float,
         val shape: DeepseekAudioMouth.Shape)
     private val mouthAnalysis = DeepseekAudioMouth()
@@ -29,7 +29,7 @@ internal class CaicaiPcmLipSync(private val valid: () -> Boolean = { true }) {
                 while (blocks.isNotEmpty() && blocks.first().end <= head) blocks.removeFirst()
                 blocks.firstOrNull()?.takeIf { head >= it.start && playing }
             }
-            CaicaiRuntime.speechPlayback(playing)
+            CaicaiRuntime.speechPlayback(playing, audition)
             val shape = block?.shape ?: DeepseekAudioMouth.NEUTRAL
             CaicaiRuntime.speechAmplitude(block?.value ?: 0f, shape.width, shape.opening)
             handler.postDelayed(this, 40L)

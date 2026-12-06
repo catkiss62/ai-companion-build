@@ -68,21 +68,27 @@ class DeepseekAppearanceRestoreTest {
         val profile = Live2DProfiles.DEEPSEEK
         val oldState = portable.captureAvatar(profile)
         prefs.edit().putBoolean("strongExpression", false).commit()
+        prefs.edit().putBoolean("continuousSpeech", false).commit()
         val light = portable.captureAvatar(profile)
         val archive = portable.begin()
         portable.finish(archive["token"] as String, true)
         prefs.edit().putBoolean("strongExpression", true).commit()
+        prefs.edit().putBoolean("continuousSpeech", true).commit()
         val heavy = portable.captureAvatar(profile)
         portable.applyAvatar(profile, light)
         assertFalse(prefs.getBoolean("strongExpression", true))
+        assertFalse(prefs.getBoolean("continuousSpeech", true))
         portable.applyAvatar(profile, heavy)
         assertTrue(prefs.getBoolean("strongExpression", false))
+        assertTrue(prefs.getBoolean("continuousSpeech", false))
         val token = portable.begin()["token"] as String
         portable.apply(token, archive["preferences"] as Map<*, *>, restoreModels=false)
         portable.finish(token, true)
         assertFalse(prefs.getBoolean("strongExpression", true))
+        assertFalse(prefs.getBoolean("continuousSpeech", true))
         portable.applyAvatar(profile, oldState)
         assertTrue(prefs.getBoolean("strongExpression", true))
+        assertTrue(prefs.getBoolean("continuousSpeech", true))
     }
 
     @Test fun mouthDefaultsToCatAndLegacyZeroArchivesDoNotReplaceASavedArc() {
