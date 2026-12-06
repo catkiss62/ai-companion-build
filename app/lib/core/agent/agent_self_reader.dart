@@ -108,7 +108,7 @@ class AgentSelfReader {
   // Historical validator token: v0.42.6+250
   // Historical validator token: buildLabel = 'v0.42.13+257'
   // Historical validator token: v0.42.291+535
-  static const buildLabel = 'v0.42.311+555';
+  static const buildLabel = 'v0.42.312+556';
 
   static const systemFacts = <AgentSystemFact>[
     AgentSystemFact(

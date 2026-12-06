@@ -62,14 +62,13 @@ String _normalizeShare(String pasted) {
     return _biliPage(input.bvid, input.page).toString();
   }
   final found = <String>{};
-  int? hint;
+  final hint = BiliParts.sharePart(pasted);
   for (final m in urls) {
     var uri = Uri.tryParse(
       m.group(0)!.replaceFirst(RegExp(r'[)\].,!;]+$'), ''),
     );
     if (uri != null &&
         (uri.host == 'b23.tv' || _biliHosts.contains(uri.host))) {
-      hint ??= BiliParts.inText(pasted);
       final part = BiliParts.merge(BiliParts.query(uri), hint);
       if (part != null) uri = uri.replace(queryParameters: {'p': '$part'});
     }
@@ -82,7 +81,8 @@ String _normalizeShare(String pasted) {
       throw const FormatException('网易云歌单不能直接点唱，请发单曲链接。');
     }
   }
-  if (found.length != 1) throw invalid;
+  if (found.length > 1) throw const ShareTargetConflict();
+  if (found.isEmpty) throw invalid;
   return found.single;
 }
 

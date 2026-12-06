@@ -743,6 +743,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     _stage(onlySize ? '正在查询所选分 P 体积' : '正在读取分 P 目录');
     VideoReader? reader;
     try {
+      if (!onlySize) VideoInput.parse(link.text);
       reader = await VideoReader.begin(mobile: mobile);
       if (g != _generation) return;
       _reader = reader;

@@ -51,31 +51,37 @@ void main() {
   Widget preview(bool visible) => MaterialApp(
     home: Scaffold(body: DeepseekSpeechPreview(visible: visible)),
   );
-  testWidgets('both modes reuse one waveform and never edit the saved switch', (
-    tester,
-  ) async {
-    await tester.pumpWidget(preview(true));
-    for (final mode in ['关', '开']) {
-      await tester.tap(find.text('$mode · 试听'));
+  testWidgets(
+    'all three modes reuse one waveform and never edit the saved switch',
+    (tester) async {
+      await tester.pumpWidget(preview(true));
+      for (final mode in ['关', '开']) {
+        await tester.tap(find.text('$mode · 试听'));
+        await tester.pumpAndSettle();
+        expect(find.text('可以对比另一种效果'), findsOneWidget);
+      }
+      await tester.tap(find.text('上版 31%'));
       await tester.pumpAndSettle();
-      expect(find.text('可以对比另一种效果'), findsOneWidget);
-    }
-    expect(events('claimPlayback').map((e) => e.arguments['message_id']), [
-      'deepseek-motion:off',
-      'deepseek-motion:on',
-    ]);
-    expect(events('generate'), hasLength(1));
-    expect(events('enqueueAudio').map((e) => e.arguments['audioData']), [
-      wav,
-      wav,
-    ]);
-    expect(events('control').map((e) => e.arguments['method']), [
-      'prepareDeepseekAudition',
-      'prepareDeepseekAudition',
-    ]);
-    expect(events('control').map((e) => e.arguments['arguments']), [1, 2]);
-    expect(events('stop').map((e) => e.arguments['lease']), [1, 2]);
-  });
+      expect(events('claimPlayback').map((e) => e.arguments['message_id']), [
+        'deepseek-motion:off',
+        'deepseek-motion:on',
+        'deepseek-motion:original',
+      ]);
+      expect(events('generate'), hasLength(1));
+      expect(events('enqueueAudio').map((e) => e.arguments['audioData']), [
+        wav,
+        wav,
+        wav,
+      ]);
+      expect(events('control').map((e) => e.arguments['method']), [
+        'prepareDeepseekAudition',
+        'prepareDeepseekAudition',
+        'prepareDeepseekAudition',
+      ]);
+      expect(events('control').map((e) => e.arguments['arguments']), [1, 2, 3]);
+      expect(events('stop').map((e) => e.arguments['lease']), [1, 2, 3]);
+    },
+  );
   testWidgets(
     'leaving during synthesis stops only that lease and discards late audio',
     (tester) async {

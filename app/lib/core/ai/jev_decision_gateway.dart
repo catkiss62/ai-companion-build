@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../database/app_database.dart';
+import '../diagnostics/jev_usage_log.dart';
 import '../storage/secure_config.dart';
 import 'generation_cancellation.dart';
 
@@ -303,16 +304,8 @@ class JevDecisionGateway {
       {Object? usage, Object? request, Object? answers}) async {
     try {
       final db = AppDatabase.instance;
-      final raw = await db.getSetting('jev_short_usage_v1') ?? '';
-      final events = <Object?>[];
-      if (raw.isNotEmpty) {
-        try {
-          final previous = jsonDecode(raw);
-          if (previous is List) events.addAll(previous.whereType<Map>());
-        } catch (_) {}
-      }
       final counts = usage is Map ? usage : const <String, Object?>{};
-      events.add(<String, Object?>{
+      await JevUsageLog.append(await db.database, <String, Object?>{
         'lane': lane,
         'status': status,
         'input_tokens': (counts['input_tokens'] as num?)?.toInt() ?? 0,
@@ -323,8 +316,6 @@ class JevDecisionGateway {
         if (request != null) 'request': request,
         if (answers != null) 'answers': answers,
       });
-      await db.setSetting('jev_short_usage_v1', jsonEncode(
-          events.length > 120 ? events.sublist(events.length - 120) : events));
     } catch (_) {
       // Accounting must not affect the decision or its DeepSeek fallback.
     }

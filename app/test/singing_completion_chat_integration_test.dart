@@ -222,7 +222,7 @@ void main() {
         expect(submittedToolNames, isEmpty);
         expect(await db.getSetting('${AppDatabase.pendingSongPrefix}bad-list'), isNull);
         await send('唱 BV1234567890?p=1 P2', 'part-conflict');
-        expect(facts.last, contains('你想选哪一 P'));
+        expect(facts.last, contains('只保留一个分 P'));
         expect(await db.getSetting('${AppDatabase.pendingSongPrefix}part-conflict'), isNull);
 
         // Submit the same Bilibili link text and structured request as the panel.

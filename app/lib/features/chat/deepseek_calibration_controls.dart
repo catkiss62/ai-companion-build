@@ -123,6 +123,22 @@ class _DeepseekCalibrationControlsState extends State<DeepseekCalibrationControl
             }
           }),
         ),
+        const Text('说话时的待机摆幅'),
+        const Text('连续说话开启时，重音处最低保留这个比例。停顿后恢复，语音微动作不变。'),
+        Wrap(spacing: 6, children: [
+          for (final percent in const [15, 31, 60, 100])
+            ChoiceChip(
+              label: Text(percent == 31 ? '31% · 上版' : '$percent%'),
+              selected: ((widget.status['deepseek_motion'] as Map?)?['speechIdlePercent'] ?? 15) == percent,
+              onSelected: widget.busy ? null : (selected) {
+                if (selected) widget.run(() async {
+                  if (await CaicaiLive2DService.command('setSpeechIdlePercent', percent) != true) {
+                    throw StateError('无法保存说话时的待机摆幅');
+                  }
+                });
+              },
+            ),
+        ]),
         ActionChip(label: const Text('同一句语音对比'),
           onPressed: widget.busy ? null : () => widget.preview('previewDeepseekSpeech')),
         for (final group in <String,Iterable<String>>{

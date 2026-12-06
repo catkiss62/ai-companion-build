@@ -517,8 +517,10 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     }
     if (_chatVisible) {
       if (generationStarted || (discoveredAssistant &&
-          !controller.generationActive && !generationEnded)) controller.displayTrace.begin();
+          !controller.generationActive && !generationEnded)) controller.displayTrace.generation();
       if (discoveredAssistant) controller.displayTrace.reply();
+      controller.displayTrace.speech(controller.ttsState.running,
+        playing: controller.ttsState.phase == TtsPlaybackPhase.playing);
       if ((generationEnded || discoveredAssistant) &&
           !controller.generationActive &&
           (!_typewriterEnabled || _animatedMessageId == null)) controller.displayTrace.settle();
@@ -986,6 +988,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     _followLatest = true;
     input.clear();
     if (mounted) setState(() => _selectedUserSticker = null);
+    if (_chatVisible && !controller.generationActive) controller.displayTrace.submit();
     final accepted = await controller.sendText(
       text,
       userStickerPack: sticker?.pack,
@@ -994,6 +997,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
           ? SingingRequest.parse(text) : null,
     );
     if (!accepted && mounted) {
+      controller.displayTrace.rejected();
       if (input.text.isEmpty) input.text = text;
       setState(() => _selectedUserSticker ??= sticker);
     }
@@ -1977,13 +1981,27 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     );
   }
 
+  bool _panelOpen = false;
   Future<void> _openQuickPanel() async {
-    inputFocus.unfocus(disposition: UnfocusDisposition.scope);
-    if (Theme.of(context).useMaterial3) {
-      await _openQuickPanelV2();
-      return;
+    if (_panelOpen || !mounted) return;
+    _panelOpen = true;
+    try {
+      inputFocus.unfocus(disposition: UnfocusDisposition.scope);
+      controller.displayTrace.panelOpening();
+      // Use the values already displayed on the stage. Never put the chain
+      // of database reads between the tap and the modal barrier.
+      if (Theme.of(context).useMaterial3) {
+        await _openQuickPanelV2();
+      } else {
+        await _openQuickPanelClassic();
+      }
+    } finally {
+      _panelOpen = false;
+      if (mounted) unawaited(_loadVisualSettings());
     }
-    await _loadVisualSettings();
+  }
+
+  Future<void> _openQuickPanelClassic() async {
     final balance = DeepSeekBalance.display();
     if (!mounted) return;
     final pageContext = context;
@@ -2493,11 +2511,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
 
   Future<void> _openLive2DSettings() async {
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const Live2DSettingsPage()));
-    await _loadVisualSettings();
   }
 
   Future<void> _openQuickPanelV2() async {
-    await _loadVisualSettings();
     final balance = DeepSeekBalance.display();
     if (!mounted) return;
     final pageContext = context;

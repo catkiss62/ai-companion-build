@@ -1,3 +1,5 @@
+import 'package:ai_companion_localfirst/features/singing/singing_request.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_service.dart';
 import 'package:ai_companion_localfirst/features/singing/song_source.dart';
 import 'package:ai_companion_localfirst/features/video/bili_source.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -41,6 +43,45 @@ void main() {
       endsWith('?p=3'),
     );
   });
+  test(
+    'combine duplicate selectors only after checking all submission IDs',
+    () {
+      const a = 'BV1ab411c7DE', b = 'BV9999999999';
+      const link = 'https://www.bilibili.com/video/$a';
+      for (final bad in [
+        '$link $b P2',
+      '$link＋$b P2',
+        '$link https://m.bilibili.com/video/$b?p=2',
+        '$a $b',
+        '$link BV1AB411c7DE',
+        'https://b23.tv/abc $a',
+        'https://music.163.com/song?id=123 $a',
+      ]) {
+        expect(
+          () => VideoInput.parse(bad),
+          throwsA(isA<ShareTargetConflict>()),
+        );
+        expect(
+          () => SongSource.normalizeShare(bad),
+          throwsA(isA<ShareTargetConflict>()),
+        );
+      }
+      for (final good in ['$link $a P2', '$link $link?p=2', '$a?p=2 $a']) {
+        expect(VideoInput.parse(good).page, 2);
+        expect(SongSource.normalizeShare(good), '$link?p=2');
+      }
+      final request = SingingRequest.parse('唱 $link $b P2')!;
+      expect(SingingService.rejection(request, 'user'), contains('一次只能处理一个投稿'));
+      expect(
+        () => VideoInput.parse('$link?p=1 $link?p=2'),
+        throwsA(isA<BiliPartConflict>()),
+      );
+      expect(
+        () => SongSource.normalizeShare('$link?p=1 $link?p=2'),
+        throwsA(isA<BiliPartConflict>()),
+      );
+    },
+  );
   test('check two registered titles whose part numbers differ', () async {
     final db = await AppDatabase.createForTesting(databaseFactoryFfi);
     final r = VideoRecords(db);
@@ -112,11 +153,23 @@ void main() {
     expect(await ask('这条视频第26秒画面是什么？', follow: true), 'a1');
     expect(await ask('《空中花园》的结尾讲了什么？', follow: true), isNull);
     expect(await ask('刚发的那条视频讲了什么？', follow: true), 'b2');
+    for (final q in [
+      '回看上次那个海边的视频第10秒',
+      '之前那条海边视频的结尾',
+      '回看海边第10秒',
+      '回看 B站那条视频 https://b23.tv/abc 第10秒',
+    ]) {
+      expect(await ask(q, follow: true), isNull);
+    }
+    expect(await ask('这条视频里的猫呢？', follow: true), 'a1');
     await add('a2', '海边散步', 'BV1234567890', 2, 45);
     expect(await ask('那它 P2 呢？', follow: true), 'a2');
     expect(await ask('视频《海边散步》P2讲了什么？'), 'a2');
     expect(await ask('BV1234567890?p=2 的结尾'), 'a2');
     expect(await ask('视频《海边散步》讲了什么？'), isNull);
+    await add('cam', '运动相机', 'BV1ab411c7DE', 1, 25);
+    expect(await ask('回看 BV1AB411c7DE 视频第10秒'), isNull);
+    expect(await ask('回看 BV1ab411c7DE 视频第10秒'), 'cam');
     await db.closeForTesting();
   });
 }

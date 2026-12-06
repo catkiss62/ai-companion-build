@@ -440,7 +440,7 @@ void main() {
     }
     final conflict = parse('$page?p=2 P1');
     expect(conflict.request, isNull);
-    expect(conflict.clarification, contains('哪一 P'));
+    expect(conflict.clarification, contains('只保留一个分 P'));
   });
 
   test('same member requests two NetEase links with different IDs', () async {

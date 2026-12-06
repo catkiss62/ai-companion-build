@@ -86,10 +86,14 @@ class _PreviewState extends State<DeepseekSpeechPreview>
     super.dispose();
   }
 
-  Future<void> _play(bool enabled) async {
+  Future<void> _play(bool enabled, {bool original = false}) async {
     if (_busy || !_current(_attempt)) return;
     final attempt = ++_attempt;
-    final mode = enabled ? 'on' : 'off';
+    final mode = original
+        ? 'original'
+        : enabled
+        ? 'on'
+        : 'off';
     setState(() {
       _busy = true;
       _status = _sample == null ? '正在本机准备语音…' : '准备播放…';
@@ -117,7 +121,13 @@ class _PreviewState extends State<DeepseekSpeechPreview>
       if (ready != true) throw StateError('立绘未就绪');
       await owner.beginAudioStream();
       if (!_current(attempt)) return;
-      setState(() => _status = enabled ? '连续说话 · 开' : '连续说话 · 关');
+      setState(
+        () => _status = original
+            ? '连续说话 · 上版摆幅 31%'
+            : enabled
+            ? '连续说话 · 当前摆幅'
+            : '连续说话 · 关',
+      );
       await owner.enqueueAudio(wav);
       if (!_current(attempt)) return;
       await owner.finishAudioStream();
@@ -173,6 +183,12 @@ class _PreviewState extends State<DeepseekSpeechPreview>
                                 : () => _play(enabled),
                             child: Text(enabled ? '开 · 试听' : '关 · 试听'),
                           ),
+                        TextButton(
+                          onPressed: _busy || !widget.visible
+                              ? null
+                              : () => _play(true, original: true),
+                          child: const Text('上版 31%'),
+                        ),
                         if (_busy)
                           IconButton(
                             tooltip: '停止',

@@ -29,7 +29,11 @@ final class DeepseekSpeechMotion {
     }
 
     // 只压低原待机的摆动，不改变 JEV、前倾或注意力的幅度；短暂换气不中断。
-    float idleScale() {return 1-.69f*weight;}
+    // +556 只改变语势最强时保留的基础摆幅；weight 平滑回零时恢复原待机。
+    float idleScale() {return idleScale(15);}
+    float idleScale(int retainedPercent) {
+        return 1-(1-.01f*Math.max(0,Math.min(100,retainedPercent)))*weight;
+    }
     void advance(float dt,float amplitude,boolean playing,boolean strong,String emotion) {
         float level=playing && Float.isFinite(amplitude) ?
             (float)Math.sqrt(Math.max(0,Math.min(1,amplitude)-.012f)):0;

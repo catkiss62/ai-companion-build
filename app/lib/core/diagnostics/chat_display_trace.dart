@@ -3,14 +3,90 @@ import 'dart:math' as math;
 import 'dart:ui' show FramePhase, FrameTiming;
 
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 
 /// Foreground-only, bounded, process-local. No message ids, text, per-frame
-/// writes, or polling. Wall time aligns delayed Flutter timing batches with
+/// writes, or continuous idle polling. Wall time aligns delayed Flutter timing batches with
 /// the sample; monotonic time measures timer gaps and scroll durations.
 class ChatDisplayTrace {
   static final _recent = <_Sample>[];
   _Sample? _active;
-  Timer? _timeout;
+  Timer? _timeout, _pulse, _finish;
+  static const _native = MethodChannel('ai_companion/chat_window_trace');
+  static int _sequence = 0;
+  static _Sample? _visible;
+  bool _settled = false, _speaking = false, _submitted = false;
+  int _lastPulse = 0;
+
+  static void jev(int encodeUs, int queueUs, int transactionUs) {
+    final sample = _visible;
+    if (sample == null) return;
+    if (sample.jev.length == 16) sample.jev.removeAt(0);
+    sample.jev.add({
+      'endMs': DateTime.now().millisecondsSinceEpoch - sample.at,
+      'encodeUs': encodeUs,
+      'transactionQueueUs': queueUs,
+      'transactionUs': transactionUs,
+    });
+  }
+
+  Future<void> _android(_Sample sample, bool begin) async {
+    try {
+      if (begin) {
+        sample.nativeStart = await _native.invokeMethod<int>(
+          'begin',
+          sample.sequence,
+        );
+      } else {
+        sample.native = await _native.invokeMapMethod<String, int>(
+          'end',
+          sample.sequence,
+        );
+      }
+    } catch (_) {
+      /* Optional when no activity is attached. */
+    }
+  }
+
+  void submit() {
+    begin();
+    _submitted = true;
+  }
+
+  void generation() {
+    if (!_submitted) begin();
+    _submitted = false;
+  }
+
+  void rejected() {
+    if (_submitted) close();
+  }
+
+  void panelOpening() {
+    final sample = _active;
+    if (sample == null) return;
+    final watch = Stopwatch()..start();
+    sample.panelAt = _clock.elapsedMilliseconds;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      sample.panelFrame = watch.elapsedMilliseconds;
+    });
+  }
+
+  void _measurePulse() {
+    final sample = _active;
+    if (sample == null) return;
+    final now = _clock.elapsedMilliseconds;
+    final lag = now - _lastPulse - 120;
+    _lastPulse = now;
+    if (lag > sample.loopLag) {
+      sample.loopLag = lag;
+      sample.loopAt = now;
+    }
+    if (lag >= 80 && sample.stalls.length < 12) {
+      sample.stalls.add({'atMs': now, 'extraMs': lag});
+    }
+  }
+
   final _clock = Stopwatch();
   int? _lastTick;
   int? _scrollStart;
@@ -27,7 +103,14 @@ class ChatDisplayTrace {
   void begin() {
     close();
     final sample = _Sample();
-    _active = sample;
+    _visible = _active = sample;
+    _lastPulse = 0;
+    _settled = _speaking = _submitted = false;
+    _pulse = Timer.periodic(
+      const Duration(milliseconds: 120),
+      (_) => _measurePulse(),
+    );
+    unawaited(_android(sample, true));
     _recent.add(sample);
     if (_recent.length > 6) _recent.removeAt(0);
     _clock
@@ -44,14 +127,44 @@ class ChatDisplayTrace {
 
   void settle() {
     if (_active == null) return;
-    _timeout?.cancel();
-    // Release builds deliver timings in batches. Keep the listener briefly
-    // after presentation to include the last rasterized frames.
-    _timeout = Timer(const Duration(seconds: 2), close);
+    _settled = true;
+    _active!.settledAt ??= _clock.elapsedMilliseconds;
+    _scheduleFinish();
+  }
+
+  void speech(bool running, {bool playing = false}) {
+    if (running && _active == null) {
+      begin();
+      _settled = true; // A replay or a delayed start.
+    }
+    if (_active == null) return;
+    if (playing) _active!.playingAt ??= _clock.elapsedMilliseconds;
+    if (_speaking == running) return;
+    _speaking = running;
+    if (running) {
+      _active!.ttsStart ??= _clock.elapsedMilliseconds;
+      _active!.ttsEnd = null;
+    } else {
+      _active!.ttsEnd = _clock.elapsedMilliseconds;
+    }
+    _scheduleFinish();
+  }
+
+  void _scheduleFinish() {
+    _finish?.cancel();
+    if (_settled && !_speaking) {
+      _finish = Timer(const Duration(seconds: 8), close);
+    }
   }
 
   void close() {
     if (_active == null) return;
+    _measurePulse();
+    _pulse?.cancel();
+    _finish?.cancel();
+    _submitted = false;
+    if (identical(_visible, _active)) _visible = null;
+    unawaited(_android(_active!, false));
     SchedulerBinding.instance.removeTimingsCallback(_frames);
     _timeout?.cancel();
     _clock.stop();
@@ -133,6 +246,19 @@ class ChatDisplayTrace {
 }
 
 class _Sample {
+  final sequence = ++ChatDisplayTrace._sequence;
+  int? nativeStart,
+      loopAt,
+      panelAt,
+      panelFrame,
+      settledAt,
+      ttsStart,
+      playingAt,
+      ttsEnd;
+  int loopLag = 0;
+  Map<String, int>? native;
+  final jev = <Map<String, int>>[];
+  final stalls = <Map<String, int>>[];
   final int at = DateTime.now().millisecondsSinceEpoch;
   final slowAt = <int>[];
   int? duration, replyAt, tickAt, syncEnd;
@@ -148,6 +274,18 @@ class _Sample {
   Map<String, Object?> export() => {
     'at': at,
     'durationMs': duration,
+    'nativeAt': nativeStart,
+    'android': native,
+    'dartLoopLagMs': loopLag,
+    'dartLoopLagAtMs': loopAt,
+    'dartStalls': [...stalls],
+    'panelTapAtMs': panelAt,
+    'panelFirstFrameMs': panelFrame,
+    'textSettledAtMs': settledAt,
+    'ttsStartMs': ttsStart,
+    'ttsPlayingMs': playingAt,
+    'ttsEndMs': ttsEnd,
+    'jevWrites': [...jev],
     'replyAtMs': replyAt,
     'frames': frames,
     'slowFrames': slow,

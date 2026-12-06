@@ -19,6 +19,24 @@ class VideoRecords {
   static const titles = 'bili_video_title_v1:';
   static String sourceLabel(Map h) =>
       h['source'] == 'local' ? '手机相册' : 'B站 · P${h['number']} · ${h['part']}';
+  // Only examine a noun modifying 视频/那条/那段. "这条视频里的猫"
+  // asks about the contents, whereas "上次那个猫的视频" names a target.
+  static bool _hasUnmatchedSubject(String text) {
+    final clause = RegExp(r'([^，。！？,!?\n]{1,60}?)视频').firstMatch(text) ??
+        RegExp(r'([^，。！？,!?\n]{1,60}?)(?:那条|那段)').firstMatch(text) ??
+        RegExp(r'(?:回看|再看)([^，。！？,!?\n]{1,50}?)(?:第\d+秒|\d+[:：]\d+)').firstMatch(text);
+    if (clause == null) return false;
+    var subject = clause[1]!.trim();
+    // Keep conversational openers and explicit recency/source selectors.
+    subject = subject.replaceFirst(RegExp(
+      r'^.*?(?:上次|刚才|刚刚|之前|最近|最新|回看|再看|分享过|发给你|发你的)'), '');
+    subject = subject.replaceAll(BiliParts.marker,'').replaceAll(RegExp(
+      r'^(?:(?:一下|它|你觉得|说说|讲讲|聊一下|你怎么看|喜欢|问一下|记不记得|还记得|记得|还想|帮我|麻烦|可以|能不能|能看到|看到|看到过|看一下|看过|再看|回看|看看|看完|看|聊聊|我们|我|你|请|能|发给你|发你的|发过|新发|刚发|发|上传|保存|手机|[bB]站|相册|本地|里面|里|分享|上次|刚才|刚刚|之前|最近|最新|这|那|一|个|条|部|段|份|的|\s)+)'), '');
+    // Generic status/recency questions contain no remaining subject.
+    return subject.isNotEmpty &&
+        (subject.endsWith('的') || RegExp(r'上次|之前|回看|再看|那[个条段部]|这[个条段部]').hasMatch(text));
+  }
+
   static String _titleKey(Map h) =>
       '$titles${h['at'].toString().padLeft(16, '0')}:${(h['bv'] ?? 'local').toString().toUpperCase()}:${h['number'] ?? '-'}:${h['id']}';
   static const followups = 'video_response_v1:';
@@ -703,7 +721,7 @@ class VideoRecords {
     if (q.isEmpty) return '';
     final now = turnAt.millisecondsSinceEpoch;
     final since = now - const Duration(hours: 2).inMilliseconds;
-    final bvPattern = RegExp(r'BV[0-9A-Za-z]{10}', caseSensitive: false);
+    final bvPattern = RegExp(r'(?<![A-Za-z0-9_])BV[0-9A-Za-z]{10}(?![A-Za-z0-9_])', caseSensitive: false);
     final partPattern = BiliParts.marker;
     final reference = RegExp(
       r'(?:上次|刚才|之前|刚刚|看过|分享|发给|发你|这[个条部]|那[个条部]).{0,12}视频|视频.{0,6}(?:里|中|看|讲|说|结尾|内容|怎么样)|分\s*[Pp]',
@@ -772,9 +790,10 @@ class VideoRecords {
 
     final bvs = bvPattern
         .allMatches(selector)
-        .map((m) => m[0]!.toUpperCase())
+        .map((m) => 'BV${m[0]!.substring(2)}')
         .toSet();
     var bv = bvs.firstOrNull;
+    var foldedIndexOnly = false;
     int? num;
     if (handle.isEmpty) {
       try {
@@ -819,6 +838,9 @@ class VideoRecords {
         !(linked && followupWording) &&
         quoted.isEmpty)
       return '';
+    if (handle.isEmpty && RegExp(r'(?<![\w.])b23\.tv/',caseSensitive:false).hasMatch(selector)) {
+      return unresolved('短链还没有对应到视频记录，请问对方是哪条分享，或请他提供完整 BV 号。不要改用最近一条。');
+    }
     final active = _map(await db.getSetting(current));
     final scope = await _setting(sql, AppDatabase.videoRestoreScopeKey) ?? '';
     final activeEligible =
@@ -861,6 +883,9 @@ class VideoRecords {
         if (mentioned.length > 1) return unresolved('这轮提到了不同的视频标题，请确认要看哪一条。');
         targetTitle = mentioned.firstOrNull;
       }
+      if (targetTitle == null && bv == null && _hasUnmatchedSubject(selector)) {
+        return unresolved('这轮给出的简称或描述没有对上视频记录，请问对方指哪条视频。不要改用最近一条。');
+      }
       final deictic = followupWording || reference.hasMatch(q) || num != null;
       if (!latest &&
           targetTitle == null &&
@@ -884,7 +909,7 @@ class VideoRecords {
             specific = id;
           } else {
             // Another part can only belong to the SAME submission.
-            bv = prior['bv']?.toString().toUpperCase();
+            bv = prior['bv']?.toString();
             if (bv == null || !bvPattern.hasMatch(bv)) return unresolved();
           }
         }
@@ -911,16 +936,17 @@ class VideoRecords {
           return unresolved('只有分 P 编号，还不能确定是哪部视频，请对方指定投稿或分享卡。');
         }
         bv = ids.single;
+        foldedIndexOnly = true;
       }
     }
     final named = targetTitle != null;
     final sourcePattern = localOnly
         ? 'LOCAL'
-        : (bv ?? (biliOnly ? 'BV*' : '*'));
+        : (bv?.toUpperCase() ?? (biliOnly ? 'BV*' : '*'));
     bool matches(Map h) =>
         (!localOnly || h['source'] == 'local') &&
         (!biliOnly || h['source'] != 'local') &&
-        (bv == null || h['bv']?.toString().toUpperCase() == bv) &&
+        (bv == null || (foldedIndexOnly ? h['bv']?.toString().toUpperCase() : h['bv']) == bv) &&
         (num == null || h['number'] == num) &&
         (!named || plain(h['title'] as String) == targetTitle);
     Future<List<Map<String, Object?>>> lookup([String? id]) => sql.query(

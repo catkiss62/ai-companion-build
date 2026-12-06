@@ -78,8 +78,12 @@ class SingingRequest {
     ].join('，');
   }
 
+  static const _linkToken =
+      r'(?:https?://[A-Za-z0-9./:?&#=_%-]+|BV[0-9A-Za-z]{10}(?:\?p=[\w-]*)?)';
+  // Pass the complete list to validation; never accept just the first item.
   static final _panelLink = RegExp(
-    r'^(清?唱)(?:这条链接里的歌：|\s*[:：]?\s*)((?:https?://[A-Za-z0-9./:?&#=_%-]+|BV[0-9A-Za-z]{10}(?:\?p=[\w-]*)?)(?:[，,\s]+(?:[Pp]\s*-?\d+|第\s*\d+\s*[Pp]))*)$',
+    r'^(清?唱)(?:这条链接里的歌：|\s*[:：]?\s*)(' + _linkToken +
+    r'(?:[，,、＋+\s]+(?:' + _linkToken + r'|[Pp]\s*-?\d+|第\s*\d+\s*[Pp]))*)$',
   );
   static const _range =
       r'(\d{1,4}[:：][0-5]\d)\s*(?:唱到|唱至|到|至|[-–—~～])\s*(\d{1,4}[:：][0-5]\d)';
@@ -180,7 +184,8 @@ class SingingRequest {
     var text = raw.trim();
     if (text.isEmpty ||
         (normalizeLink == null
-            ? text.length > 160 || text.contains('\n')
+            ? (text.length > 160 || text.contains('\n')) &&
+                (text.length > 6060 || !_panelLink.hasMatch(text))
             : text.length > 6060))
       return null;
     text = text.replaceFirst(RegExp(r'[。！!？?～~]+$'), '').trim();

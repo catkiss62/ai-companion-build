@@ -1,7 +1,7 @@
 import '../../core/qq/qq_mention_targets.dart';
 import '../../features/singing/singing_request.dart';
 import '../../features/singing/song_source.dart';
-import '../../features/video/bili_source.dart' show BiliPartConflict;
+import '../../features/video/bili_source.dart' show BiliPartConflict, ShareTargetConflict;
 
 /// Only the current speaker's outer comment can request work. Embedded cards,
 /// quotations and other users' mentions never become singing commands.
@@ -40,6 +40,8 @@ class QqSingingIntent {
           normalizeLink: SongSource.normalizeShare,
         );
         return request == null ? null : QqSingingIntent(request);
+      } on ShareTargetConflict catch (error) {
+        return QqSingingIntent(null, clarification: error.message);
       } on BiliPartConflict catch (error) {
         return QqSingingIntent(null, clarification: error.message);
       } on FormatException {

@@ -35,6 +35,7 @@ object PlaybackSessionRegistry {
     // Compare the same local waveform without changing the saved motion setting.
     @Synchronized fun motionAudition(owner: Long?): Int =
         if (owner == null || owner != lease || lease < 0) 0 else when (message) {
+            "deepseek-motion:original" -> 2
             "deepseek-motion:on" -> 1
             "deepseek-motion:off" -> -1
             else -> 0

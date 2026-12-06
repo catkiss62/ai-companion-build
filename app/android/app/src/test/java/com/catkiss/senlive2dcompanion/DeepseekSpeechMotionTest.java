@@ -62,6 +62,16 @@ public class DeepseekSpeechMotionTest {
         m.advance(DT,Float.NaN,true,true,"happy");m.apply(p,0);
         assertTrue(p.values.isEmpty());
     }
+    @Test public void speakingIdleFloorIsIndependentOfVoiceAndReturnsToFull() {
+        DeepseekSpeechMotion m=new DeepseekSpeechMotion(new Random(32));
+        for(int i=0;i<300;i++) m.advance(DT,.75f,true,true,"normal");
+        assertEquals(.15f,m.idleScale(),.001f);
+        assertEquals(.31f,m.idleScale(31),.001f);
+        assertEquals(.60f,m.idleScale(60),.001f);
+        assertEquals(1,m.idleScale(100),0f);
+        for(int i=0;i<250;i++) m.advance(DT,1,false,true,"normal");
+        assertEquals(1,m.idleScale(),0f);
+    }
     @Test public void strengthChangesMovementAndResetLeavesNoResidue() {
         DeepseekSpeechMotion a=new DeepseekSpeechMotion(new Random(23)),b=new DeepseekSpeechMotion(new Random(23));
         Pose p=new Pose(),q=new Pose();

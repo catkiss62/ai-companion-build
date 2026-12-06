@@ -32,10 +32,12 @@ class MainActivity : FlutterActivity() {
         volumeControlStream = AudioManager.STREAM_MUSIC
     }
 
+    private var windowProbe: ChatWindowProbe? = null
     private var lastCaicaiTouch = 0L
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
         // Observe without consuming: Flutter text selection, buttons and scrolling retain ownership.
         val now = android.os.SystemClock.uptimeMillis()
+        windowProbe?.touch(event, now)
         if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN ||
             event.actionMasked == android.view.MotionEvent.ACTION_MOVE && now-lastCaicaiTouch >= 33) {
             lastCaicaiTouch = now
@@ -48,6 +50,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        windowProbe = ChatWindowProbe(flutterEngine.dartExecutor.binaryMessenger)
         singingHost = com.aicompanion.localfirst.singing.SingingHost(this, flutterEngine.dartExecutor.binaryMessenger)
         sharedVideoHost = SharedVideoHost(this, flutterEngine.dartExecutor.binaryMessenger)
         lensHost = LensHost(this, flutterEngine)
@@ -189,6 +192,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onPause() {
+        windowProbe?.pause()
         lensHost?.onPause()
         CalendarReminderAlarm.removeListener(reminderChanged)
         reminderCardHost?.stop()
@@ -215,6 +219,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        windowProbe?.dispose()
+        windowProbe = null
         singingHost?.dispose()
         singingHost = null
         sharedVideoHost?.dispose()

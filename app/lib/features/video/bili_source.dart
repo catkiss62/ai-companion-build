@@ -4,7 +4,11 @@ import 'dart:math' as math;
 import 'package:http/http.dart' as http;
 
 class BiliPartConflict extends FormatException {
-  const BiliPartConflict() : super('指定的分 P 不一致，你想选哪一 P？');
+  const BiliPartConflict() : super('分 P 冲突，请只保留一个分 P。');
+}
+
+class ShareTargetConflict extends FormatException {
+  const ShareTargetConflict() : super('一次只能处理一个投稿，请只保留一个链接或 BV 号。');
 }
 
 /// Only explicit selectors count. Keep "unspecified" distinct from P1
@@ -14,7 +18,7 @@ class BiliParts {
     r'(?<![A-Za-z0-9_])BV[A-Za-z0-9]{10}(?![A-Za-z0-9_])',
   );
   static final urls = RegExp(
-    r'''https?://[^\s<>"'【】「」《》，。；！）]+''',
+    r'''https?://(?:(?!https?://|[,+]BV[A-Za-z0-9]{10})[^\s<>"'【】「」《》，、＋。；！）])+''',
     caseSensitive: false,
   );
   static final marker = RegExp(
@@ -39,6 +43,47 @@ class BiliParts {
       part = merge(part, _number(raw));
     }
     return part;
+  }
+
+  static String cleanLink(String link) =>
+      link.replaceFirst(RegExp(r'[)\].,!;，。；！）]+$'), '');
+
+  /// Check identities before combining selectors. A missing selector is
+  /// distinct from an explicit P1. Unresolved short links are opaque.
+  static int? sharePart(String text) {
+    final outside = text.replaceAll(urls, ' ');
+    final ids = bv.allMatches(outside).map((m) => m[0]!).toSet();
+    final links = <Uri>[];
+    var other = false;
+    for (final m in urls.allMatches(text)) {
+      final u = Uri.tryParse(cleanLink(m[0]!));
+      if (u == null || u.userInfo.isNotEmpty || u.hasPort) {
+        throw const FormatException('无效的分享链接');
+      }
+      if (u.host == 'b23.tv') {
+        if (!RegExp(r'^/[A-Za-z0-9_-]+/?$').hasMatch(u.path)) {
+          throw const FormatException('无效的 B 站短链');
+        }
+        ids.add('short:${u.pathSegments.first}');
+      } else if (const {'www.bilibili.com','bilibili.com','m.bilibili.com'}.contains(u.host)) {
+        final match = RegExp(r'^/video/(BV[0-9A-Za-z]{10})/?$').firstMatch(u.path);
+        if (match == null) throw const FormatException('请粘贴带 BV 号的投稿链接');
+        ids.add(match[1]!);
+      } else {
+        other = true;
+        continue;
+      }
+      links.add(u);
+    }
+    if (ids.length > 1 || (ids.isNotEmpty && other)) {
+      throw const ShareTargetConflict();
+    }
+    if (ids.isEmpty) return null;
+    int? page = inText(text);
+    for (final link in links) {
+      page = merge(page, query(link));
+    }
+    return page;
   }
 
   static int? inText(String text) {
@@ -69,9 +114,9 @@ class VideoInput {
   final Uri? shortUrl;
   static VideoInput parse(String input) {
     final raw = BiliParts.urls.firstMatch(input)?.group(0);
-    final hint = BiliParts.inText(input);
+    final hint = BiliParts.sharePart(input);
     if (raw != null) {
-      final uri = Uri.tryParse(raw.replaceFirst(RegExp(r'[)，。；！）]+$'), ''));
+      final uri = Uri.tryParse(BiliParts.cleanLink(raw));
       if (uri == null || uri.userInfo.isNotEmpty || uri.hasPort) {
         throw const FormatException('无效的视频链接');
       }

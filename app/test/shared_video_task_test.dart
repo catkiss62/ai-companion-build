@@ -378,6 +378,7 @@ void main() {
       addTearDown(task.dispose);
       saved['phase'] = 'canceled';
       await task.initialize();
+      task.link.text = 'BV1234567890';
       final catalog = task.resolve();
       await task.pause();
       expect(task.pauseRequested, true);

@@ -1,4 +1,5 @@
 import 'chat_display_trace.dart';
+import 'jev_usage_log.dart';
 import 'third_channel_diagnostics.dart';
 import '../ai/third_channel_event.dart';
 import '../../integrations/qq_private/qq_failure_history.dart';
@@ -634,8 +635,7 @@ class PreflightDiagnosticsService {
       // The owner explicitly requested full Jev questions, input context,
       // probabilities, chosen/applied answers and cost to audit accuracy.
       try {
-        final jevUsage = jsonDecode(await db.getSetting('jev_short_usage_v1') ?? '[]');
-        report['jevShortUsage'] = jevUsage is List ? jevUsage : const <Object>[];
+        report['jevShortUsage'] = await JevUsageLog.recent(await db.database);
       } catch (_) {
         report['jevShortUsage'] = const <Object>[];
       }
