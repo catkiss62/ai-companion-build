@@ -2,7 +2,7 @@
 
 ## 当前接班快照
 
-- **v0.42.311+555 DeepSeek 连续说话与眼睑实施中。** 分支 agent/v042107-review-recovery，schema 67。进度与验收入口见文末「+555 DeepSeek 连续说话与眼睑」。
+- **v0.42.311+555 DeepSeek 连续说话与眼睑已通过 CI。** 分支 agent/v042107-review-recovery，源码 fb62cd0a，schema 67。[原签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47631135516/artifacts/15981053038)。真机观感待验。下一步见文末「+555 DeepSeek 连续说话与眼睑」。
 
 - **v0.42.310+554 立绘、播放器与互动愿望已通过 CI。** 分支 agent/v042107-review-recovery，源码 ac5a2418，schema 67。[下载原签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47582620823/artifacts/15960691378)。待 Redmi 实测，任务及验收见文末「+554 立绘、歌曲与互动愿望」。
 
@@ -3427,3 +3427,9 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 - 稀疏检出缺少部分校验输入，补齐工作流、模拟器源码和缓存章节后重跑通过。JVM 首轮缺 Android/Cubism，补官方 Core 并剔除临时 Android 类库与 JDK 重复的 java 包后通过。纯 Java 编译视图时缺 Kotlin 诊断类，完整 Java/Kotlin 编译以 Gradle 为准。保留菜菜原版摘要和数量校验。已增加 Android 模拟器参数测试及偏好往返测试。
 
 - 首轮 829d2c5 的 Android 模拟器和语音导出通过，但构建 47629638007 在打包前被 v04280 存档核心摘要拦下。逐字节核验 PortableCompanionState.kt 去掉新增的 continuousSpeech 默认 true 后与 +554 完全相同，并逐项排查本轮变动源码旧摘要。只登记这个文件的新摘要，不移除保护。v04280 本地重跑通过；以后修改可移植偏好白名单须同步检查该校验。
+
+### +555 最终构建与接班入口
+
+- [构建 47631135516](https://github.com/catkiss62/ai-companion-build/actions/runs/47631135516) 源码 fb62cd0a1a8a2f9dd1e9b1cb907f32f307c87c57。Android 模拟器立绘参数与生命周期、原生测试（含偏好备份）、语音导出、源码检查、Flutter 分析和全量测试、发布包版本和原签名校验全部通过。系统逻辑 47631135492 与文档 47631135491 通过。创作私有画面探针 47629638019 在相同应用代码上通过；首轮系统检查由新构建替代取消。
+- [签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47631135516/artifacts/15981053038) 共 806713720 字节。内含 AI-Companion-v0.42.311-555-Companion-APK.apk，APK SHA-256 为 c793667228d254609bf3be1682138afa7e7da5bd17d48509ed61675bf6fd6573。签名证书 SHA-256 为 305eb3d80983b963c64818ddf1ad561f279de6d47b3ed2c781ada448c7c25148，与 +554 相同。
+- 下一步只待 Redmi K80 Ultra 真机反馈。Live2D 设置 → 新动作 → 同一句语音对比。建议先重档听关／开，检查节奏、目光、退页停声和重启后开关保留，再看偷笑、打盹、发呆，实际对话中的 wink、语音停顿和歌曲。模拟器不含私人立绘，不证明模型实际幅度、帧率或耗电。若需要调参，优先核对诊断中的 continuous、voiceIdleScale 与 audition。未增加逐帧模型调用、按时长扩展 JEV 帧数、自由手势或新舞步。
