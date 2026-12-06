@@ -2,7 +2,7 @@
 
 ## 当前接班快照
 
-- **v0.42.314+558 实施中。** 分支 agent/v042107-review-recovery，schema 67。见文末「+558 DeepSeek 说话速度、眼皮和 80% 摆幅」。
+- **v0.42.314+558 一轮通过 CI，待 Redmi 真机反馈。** 分支 agent/v042107-review-recovery，源码 14538a46，schema 67。[原签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47691734767/artifacts/16006419989)。接班先看文末「+558 交付与待验证」。
 
 - **v0.42.313+557 一轮通过 CI，头部与眼皮真机反馈见 +558。** 分支 agent/v042107-review-recovery，源码 50b31055，schema 67。[原签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47680876388/artifacts/16002791088)。接班先看文末「+557 交付与待验证」。
 
@@ -3515,3 +3515,9 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 - 初稿短重音恢复，但 0.4 秒内典型头部位移只有 2.12。逐步放大停留期间的小调整，最终达到 3.00，第 90 百分位 9.53，参考 +556 为 2.99 / 5.72。100ms 重音孤立的纵向幅度 3.88，峰值 100ms，+556 为 2.91 / 100ms，+557 为 1.64 / 167ms。大幅度切换仍需看真机，尤其叠加高待机档。
 - 旧回归要求眼皮开度超过 1.1 并且大幅平滑抬低头，与此次目标冲突。新回归改查重音峰值、时序、换姿态间隔和眼皮完整起伏，继续验证双眼、身体、保留视线和贴近极限时的保护。90 项 DeepSeek JVM 测试与 11 项源码校验通过。
 - 复用 +557 重档普通表情模拟响度，30 个种子各取 100 秒，眼皮 92.83% 时间在 0.5～1，7.17% 低于 0.5，中位 0.78。将下降和回升均达到 0.08 定义为一次起伏，每秒约 1.98 次，对照 +556 为 0.31 次。阈值换成 0.06 或 0.10 时仍超过对照 30%。该口径只比较局部输出，非屏幕亮度或人体视觉阈值，未计普通眨眼、JEV 和实际音量差异。
+
+### +558 交付与待验证
+
+- 源码 `14538a46a6f917094d08758e9b6e80e357c3d2a4`。核对上传文件与完整 Git 树，再拉回开发分支确认无差异。[签名构建](https://github.com/catkiss62/ai-companion-build/actions/runs/47691734767)、[系统逻辑](https://github.com/catkiss62/ai-companion-build/actions/runs/47691734791)、[文档](https://github.com/catkiss62/ai-companion-build/actions/runs/47691734765)一次通过，含 Android 模拟器、原生测试、Flutter 静态检查及全量测试。
+- [Actions 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47691734767/artifacts/16006419989) 806722624 字节，保留 14 天。另见[草稿发布](https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-b88e8253ad2ef0b8369c)。APK SHA-256 为 `587fc9432d5c3b0dd892c368b040e9b13843cf7f24768e56181c2d41fed17ccc`，证书 SHA-256 为 `305EB3D80983B963C64818DDF1AD561F279DE6D47B3ED2C781ADA448C7C25148`，与 +557 一致。
+- 下一步等 Redmi K80 Ultra 真机。DeepSeek「新动作 → 同一句语音对比」用重档与原摆幅试听新版和 +556，再测 80% 叠加。观察重音时点头的速度、侧倾后的稳定感、眼皮深浅和停声恢复，日常对话核对 JEV / wink 与镜头感。此前 +557 反馈仅限头部与眼皮。菜菜本地说话驱动仍暂缓。若聊天整窗停顿复现，沿 +556 交付与真机验收调查。
