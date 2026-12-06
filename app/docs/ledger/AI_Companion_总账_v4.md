@@ -2,9 +2,9 @@
 
 ## 当前接班快照
 
-- **v0.42.312+556 实施中。** 分支 agent/v042107-review-recovery，schema 67。接班入口见文末「+556 聊天整窗响应、媒体目标与语音待机」。
+- **v0.42.312+556 已一次构建成功，待 Redmi 真机验证。** 分支 agent/v042107-review-recovery，源码 b559f992，schema 67。[原签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47645508719/artifacts/15988020681)。下一步见文末「+556 交付与真机验收」。
 
-- **+555 后只读复查完成，应用版本未变。** 正文停顿与 JEV 大记录写入重合，侧栏可重入，视频追问仍有错配。修复与摆幅试调均未实施。下一步入口见文末「+555 后视频、唱歌与聊天显示复查」。
+- **+555 后只读复查完成，应用版本未变。** 正文停顿与 JEV 大记录写入重合，侧栏可重入，视频追问仍有错配。当时尚未修改。排查依据见「+555 后视频、唱歌与聊天显示复查」，本轮改动见 +556。
 
 - **v0.42.311+555 DeepSeek 连续说话与眼睑已通过 CI。** 分支 agent/v042107-review-recovery，源码 fb62cd0a，schema 67。[原签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47631135516/artifacts/15981053038)。真机观感待验。下一步见文末「+555 DeepSeek 连续说话与眼睑」。
 
@@ -3463,3 +3463,9 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 - B 站投稿先核对身份再合并分 P，不同来源拒绝并提示。重复完整链接与裸 BV 可合并，未解析短链和裸 BV 无法证明相同时也拒绝。旧索引格式不变，在记录原文核对 BV 大小写。未解析短链或明确但不匹配的描述不再直接选最新片，返回澄清原因。自然语言判定仍有边界，未增加外部判定调用。
 - 原待机摆幅最低保留 15%（本轮试调）、31%（上版）、60%、100% 可选。试听中的上版 31% 使用相同缓存语音、临时播放租约，不改变设置。逐字节核验可移植偏好只增加 speechIdlePercent 的整型范围，再登记 v04280 的摘要。
 - 桌面 AOT SQLite 内存库以相同规模的 JEV 历史对照 3 次，旧流程 114–179ms、追加约 1ms，10ms 定时器最大间隔由 65–98ms 降到 10ms。仅为本地复测。临时测试清单下相关 Flutter 290 项、DeepSeek JVM 82 项、相关源码校验 14 项通过，Dart 分析无错误。视频提前校验暴露原暂停用例空输入，改为有效 BV 继续验证原暂停断言。首帧测试在没有实际页面的环境需要显式调度一帧。整窗两秒是否改善、真实语音和摆幅仍待 Redmi。
+
+### +556 交付与真机验收
+
+- 源码 b559f9923bcef87b39031646f346dceb2f74a388。上传时校验每份文件和完整 Git 树，拉回分支核对无差异。单轮 [APK 构建](https://github.com/catkiss62/ai-companion-build/actions/runs/47645508719)、[系统逻辑](https://github.com/catkiss62/ai-companion-build/actions/runs/47645508621)、[文档](https://github.com/catkiss62/ai-companion-build/actions/runs/47645508609)均通过，含 Android 模拟器、原生测试、Flutter 分析和全量测试。
+- [Actions 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47645508719/artifacts/15988020681) 共 806719542 字节，保留 14 天。[仓库草稿](https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-edc5f14e83b6a4fa7888)保留相同 APK，草稿简介沿用早期说明，本轮范围以本节为准。核对监控记录的源码、运行编号和签名。APK 本体 SHA-256 为 `134273c163104fcad1a5603f3f311c8c5460f0595c9e5e95af16faed2c34b79f`，签名证书与 +555 相同，SHA-256 为 `305EB3D80983B963C64818DDF1AD561F279DE6D47B3ED2C781ADA448C7C25148`。
+- 尚未在 Redmi K80 Ultra 验证。优先检查正文前后挂件、滚动和连点头像。若再次停顿，重启前导出完整诊断，仅定点查 chatDisplay 和相邻 JEV、语音时刻。仍不能把两秒冻结归因于单个环节。然后试听 15% 和上版 31%，核对停声回落、目光和口型。媒体实测一条 P2、两条不同投稿、同投稿两分 P、旧片标题与指代回看。收到反馈后从本节和上节的已知边界继续。
