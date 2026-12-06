@@ -68,6 +68,7 @@ public class DeepseekSpeechMotionTest {
         assertEquals(.15f,m.idleScale(),.001f);
         assertEquals(.31f,m.idleScale(31),.001f);
         assertEquals(.60f,m.idleScale(60),.001f);
+        assertEquals(.80f,m.idleScale(80),.001f);
         assertEquals(1,m.idleScale(100),0f);
         for(int i=0;i<250;i++) m.advance(DT,1,false,true,"normal");
         assertEquals(1,m.idleScale(),0f);
@@ -122,36 +123,99 @@ public class DeepseekSpeechMotionTest {
             } else super.write(id,value);
         }
     }
-    @Test public void expressiveFaceHasFastDetailOverSlowerHeadMotion() {
-        // Identical syllable train in both styles, no blink or JEV. Compare
-        // changes in velocity of the vertical head motion and range of lids.
-        double[] rough=new double[2],lidTravel=new double[2],tiltEnergy=new double[2];
+    @Test public void expressiveLidsVaryInDepthAndCompleteAboutTwoVisibleWavesPerSecond() {
+        // Measure down AND up by at least 0.08, excluding ordinary blinks and JEV.
+        int seconds=60;
+        int[] waves=new int[2];
+        double[] tiltEnergy=new double[2];
         for(int mode=0;mode<=1;mode++) {
             Face p=new Face();
-            DeepseekSpeechMotion m=new DeepseekSpeechMotion(new Random(17));
-            m.setExpressive(mode==1);
-            float y=0,dy=0,lid=0,low=1,high=1,lower=0;
-            for(int i=0;i<3600;i++) {
+            DeepseekSpeechMotion motion=new DeepseekSpeechMotion(new Random(17));
+            motion.setExpressive(mode==1);
+            float extreme=1,low=1,high=0,lower=0;
+            boolean falling=false;
+            int deepFrames=0;
+            for(int i=0;i<seconds*60+90;i++) {
                 p.values.clear();
-                m.advance(DT,.27f+.19f*(float)Math.sin(25*DT*i),true,true,"normal");
-                m.apply(p,0);
-                float nextY=p.current("AngleY"),nextLid=p.current("ParamEyeLOpen");
-                if(i>90) {
-                    low=Math.min(low,nextLid);high=Math.max(high,nextLid);
-                    lower=Math.max(lower,p.current("LEyeSquint"));
-                    lidTravel[mode]+=Math.abs(nextLid-lid);
-                    rough[mode]+=Math.abs(nextY-y-dy);
-                    tiltEnergy[mode]+=Math.pow(p.current("AngleZ"),2);
-                }
-                dy=nextY-y;y=nextY;lid=nextLid;
-                assertEquals(nextLid,p.current("ParamEyeROpen"),0f);
+                double t=Math.floor(i/2.4)/25;
+                motion.advance(DT,(float)(.27+.19*Math.sin(25*t)),true,true,"normal");
+                motion.apply(p,0);
+                if(i<90) continue;
+                float open=p.current("ParamEyeLOpen");
+                assertEquals(open,p.current("ParamEyeROpen"),0f);
                 assertFalse(p.values.containsKey("ParamEyeBallX"));
+                low=Math.min(low,open);
+                high=Math.max(high,open);
+                lower=Math.max(lower,p.current("LEyeSquint"));
+                if(open<.5f) deepFrames++;
+                tiltEnergy[mode]+=Math.pow(p.current("AngleZ"),2);
+                extreme=falling?Math.min(extreme,open):Math.max(extreme,open);
+                if(Math.abs(open-extreme)>=.08f) {
+                    if(falling) waves[mode]++;
+                    falling=!falling;
+                    extreme=open;
+                }
             }
-            if(mode==1) assertTrue(low<.84 && high>1.1 && lower>.1);
+            if(mode==1) {
+                assertTrue(low>.04f && low<.35f && high>.94f && high<=1 && lower>.1f);
+                float deepFraction=deepFrames/(seconds*60f);
+                assertTrue(deepFraction>.02f && deepFraction<.15f);
+            }
         }
-        assertTrue(rough[1]<rough[0]*.60);
-        assertTrue(lidTravel[1]>lidTravel[0]*1.6);
+        assertTrue(waves[1]>=waves[0]*1.3);
+        assertTrue(waves[1]>seconds*1.7 && waves[1]<seconds*2.3);
         assertTrue(tiltEnergy[1]>tiltEnergy[0]*1.3);
+    }
+
+    @Test public void shortAccentIsStrongerThanReferenceAndArrivesOnTime() {
+        float[] peak=new float[2];
+        int[] at=new int[2];
+        for(int mode=0;mode<=1;mode++) {
+            Face p=new Face(),q=new Face();
+            DeepseekSpeechMotion accent=new DeepseekSpeechMotion(new Random(17));
+            DeepseekSpeechMotion steady=new DeepseekSpeechMotion(new Random(17));
+            accent.setExpressive(mode==1);
+            steady.setExpressive(mode==1);
+            for(int i=-120;i<60;i++) {
+                p.values.clear();q.values.clear();
+                accent.advance(DT,i>=0&&i<6?.75f:.14f,true,true,"normal");
+                steady.advance(DT,.14f,true,true,"normal");
+                accent.apply(p,0);steady.apply(q,0);
+                float delta=q.current("AngleY")-p.current("AngleY");
+                if(delta>peak[mode]) {peak[mode]=delta;at[mode]=i;}
+            }
+        }
+        assertTrue(peak[1]>1.2f*peak[0]);
+        assertTrue(at[1]<=at[0]+1 && at[1]<=8);
+    }
+
+    @Test public void quickTurnsHaveRealHoldsAndNoNewTurnDuringSilence() {
+        DeepseekSpeechMotion.HeadPose pose=new DeepseekSpeechMotion.HeadPose();
+        Random random=new Random(3);
+        int moving=0,held=0,turns=0;
+        for(int i=0;i<3600;i++) {
+            float x=pose.side,z=pose.roll;
+            pose.advance(DT,random,true);
+            if(x!=pose.side || z!=pose.roll) {
+                if(held>0) {
+                    assertTrue(held>=24);
+                    held=0;
+                }
+                moving++;
+            } else {
+                if(moving>0) {
+                    assertTrue(moving<=22);
+                    turns++;
+                    moving=0;
+                }
+                held++;
+            }
+        }
+        assertTrue(turns>25 && turns<80);
+        pose.reset();
+        for(int i=0;i<120;i++) pose.advance(DT,random,false);
+        assertEquals(0,pose.side,0);
+        assertEquals(0,pose.roll,0);
     }
     @Test public void gazeIsBoundedAroundCameraAndYieldsToReservedEyes() {
         Face p=new Face();

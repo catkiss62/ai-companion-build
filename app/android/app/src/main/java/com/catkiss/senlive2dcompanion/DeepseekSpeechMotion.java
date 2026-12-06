@@ -5,7 +5,7 @@ import java.util.Random;
 /** +555 新动作 · 连续说话。借鉴 AHHOZP/DeepSidekick 的快慢语势分离思路。
  * 输入与口型共用实际播放位置。+557 将语句、眉眼和注视分开。保留 +556 对比，始终不写嘴和手势。 */
 final class DeepseekSpeechMotion {
-    // 目标值、持续时间均变化，目标之间速度连续。头、身体和眼睑共用同一条语势。
+    // 随机目标之间连续过渡，供 +556、眉眼和小幅头部调整使用。
     static final class Drift {
         private float t, span, from, to;
         float advance(float dt, Random random, float seconds) {
@@ -18,6 +18,65 @@ final class DeepseekSpeechMotion {
             return from+(to-from)*u*u*(3-2*u);
         }
     }
+    // +558 转头与侧倾共享一次换姿势的时间。到位后维持方向，音频仍能带动点头。
+    static final class HeadPose {
+        private float elapsed, move, hold;
+        private float fromSide,fromRoll,toSide,toRoll;
+        float side,roll;
+        void reset() {
+            elapsed=move=hold=side=roll=0;
+        }
+        void advance(float dt,Random random,boolean voiced) {
+            if(elapsed>=move+hold && voiced) {
+                fromSide=side;
+                fromRoll=roll;
+                toSide=2*random.nextFloat()-1;
+                toRoll=2*random.nextFloat()-1;
+                float distance=Math.max(Math.abs(toSide-side),Math.abs(toRoll-roll));
+                move=.14f+.075f*distance+.05f*random.nextFloat();
+                hold=.44f+1.06f*random.nextFloat();
+                elapsed=0;
+            }
+            if(move==0) return;
+            elapsed+=dt;
+            float u=clamp(elapsed/move,0,1);
+            float progress=u*u*(3-2*u);
+            side=fromSide+(toSide-fromSide)*progress;
+            roll=fromRoll+(toRoll-fromRoll)*progress;
+        }
+    }
+
+    // Continuous aperture through independently timed high/low points.
+    // A down/up pair averages 0.5 s. Vary both endpoints so this is not
+    // a repeated blink or a forced return to fully open on every syllable.
+    static final class LidMotion {
+        private float elapsed,span,from,depth;
+        private boolean lowering,deep;
+        void reset() {
+            elapsed=span=from=depth=0;
+            lowering=deep=false;
+        }
+        float advance(float dt,Random random) {
+            elapsed+=dt;
+            if(elapsed>=span) {
+                elapsed-=span;
+                from=depth;
+                lowering=!lowering;
+                if(lowering) {
+                    deep=!deep && random.nextFloat()<.21f;
+                    depth=deep ? .62f+.29f*random.nextFloat() : .21f+.32f*random.nextFloat();
+                    span=.13f+.20f*random.nextFloat();
+                } else {
+                    depth=.14f*random.nextFloat();
+                    span=.16f+.22f*random.nextFloat();
+                }
+            }
+            float u=clamp(elapsed/span,0,1);
+            return from+(depth-from)*u*u*(3-2*u);
+        }
+    }
+    private final HeadPose head=new HeadPose();
+    private final LidMotion lids=new LidMotion();
     private final Random random;
     private final Drift turn=new Drift(),tilt=new Drift();
     private final Drift face=new Drift(),glanceX=new Drift(),glanceY=new Drift();
@@ -29,6 +88,8 @@ final class DeepseekSpeechMotion {
     void reset() {
         fast=mean=phrase=weight=x=y=z=bx=by=bz=brow=lid=smile=0;
         baseline=squint=lookX=lookY=asymmetry=0;
+        head.reset();
+        lids.reset();
     }
     // Positive preview modes bypass preferences only for the audition lease.
     static boolean expressiveMode(int audition,boolean saved) {
@@ -79,24 +140,26 @@ final class DeepseekSpeechMotion {
         smile=follow(smile,warm?motion*.21f*phrase:0,dt,.14f);
     }
 
-    // +557 语句带动头身，短重音主要交给脸。连续插值，不逐字触发或定时左右摆。
+    // +558 头部迅速响应短重音。换姿势有停留，肩部稍晚跟随。
     private void advanceExpressive(float dt,float level,float accent,float motion,boolean warm) {
         baseline=follow(baseline,level,dt,.86f);
         float stress=clamp(3.6f*(mean-baseline),-.65f,.90f);
-        float side=turn.advance(dt,random,1.47f),roll=tilt.advance(dt,random,1.28f);
-        x=follow(x,motion*(8.8f*side+1.9f*roll),dt,.18f);
-        y=follow(y,motion*(3.8f*roll-7.8f*stress-.85f*accent),dt,.17f);
-        z=follow(z,motion*(7.2f*roll-2.4f*side),dt,.20f);
-        bx=follow(bx,x*.48f,dt,.20f);
-        by=follow(by,y*.49f-1.2f*motion*phrase,dt,.18f);
-        bz=follow(bz,z*.51f,dt,.20f);
+        head.advance(dt,random,level>0);
+        float side=head.side,roll=head.roll;
+        float detail=turn.advance(dt,random,.52f);
+        x=follow(x,motion*(8.4f*side+1.6f*roll+3.4f*detail),dt,.046f);
+        y=follow(y,motion*(2.7f*roll-1.8f*stress-7.5f*accent),dt,.072f);
+        z=follow(z,motion*(7.1f*roll-2.1f*side-2.6f*detail),dt,.051f);
+        bx=follow(bx,x*.48f,dt,.14f);
+        by=follow(by,y*.48f-1.2f*motion*phrase,dt,.13f);
+        bz=follow(bz,z*.49f,dt,.15f);
 
-        // Common lid motion keeps the two eyes in sync. Positive accents open
-        // them; easing off brings up the lower lids even between blinks.
+        // 上下眼皮同步舒展。小幅重音修饰开度，避免短音节驱动眼皮快速抖动。
         float flutter=face.advance(dt,random,.30f);
-        float openness=clamp(.29f*accent+.19f*flutter-.033f,-.32f,.24f);
-        lid=follow(lid,motion*openness,dt,.046f);
-        squint=follow(squint,motion*Math.max(0,-openness)*.82f,dt,.074f);
+        float dip=lids.advance(dt,random);
+        float depth=clamp(dip-.075f*accent-.038f*stress,0,.94f);
+        lid=follow(lid,-motion*depth,dt,.036f);
+        squint=follow(squint,motion*depth*.32f,dt,.065f);
         smile=follow(smile,warm?motion*phrase*(.22f-.085f*flutter):0,dt,.10f);
         brow=follow(brow,motion*(.32f*accent+.12f*flutter+.045f*side),dt,.071f);
         asymmetry=follow(asymmetry,.041f*motion*roll,dt,.11f);

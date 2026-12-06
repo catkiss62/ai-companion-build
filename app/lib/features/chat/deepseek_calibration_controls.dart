@@ -138,11 +138,11 @@ class _DeepseekCalibrationControlsState extends State<DeepseekCalibrationControl
               },
             ),
         ]),
-        const Text('新版头身起伏更舒展，眉眼变化更细密，目光在镜头附近轻移。试听使用同一句语音和相同待机摆幅，不改变日常选择。'),
+        const Text('新版随重音抬头或低头，转头后会稍作停留，眼皮也会有深浅变化。试听使用同一句语音和相同待机摆幅，不改变日常选择。'),
         const Text('说话时的待机摆幅'),
         const Text('连续说话开启时，重音处最低保留这个比例。停顿后恢复，语音微动作不变。'),
         Wrap(spacing: 6, children: [
-          for (final percent in const [15, 31, 60, 100])
+          for (final percent in const [15, 31, 60, 80, 100])
             ChoiceChip(
               label: Text('$percent%'),
               selected: ((widget.status['deepseek_motion'] as Map?)?['speechIdlePercent'] ?? 15) == percent,
