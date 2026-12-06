@@ -2,7 +2,7 @@
 
 ## 当前接班快照
 
-- **v0.42.313+557 实施中。** 分支 agent/v042107-review-recovery，schema 67。见文末「+557 DeepSeek 新待机分层与说话动作复查」。
+- **v0.42.313+557 一轮通过 CI，待 Redmi 真机反馈。** 分支 agent/v042107-review-recovery，源码 50b31055，schema 67。[原签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47680876388/artifacts/16002791088)。接班先看文末「+557 交付与待验证」。
 
 - **v0.42.312+556 已一次构建成功，待 Redmi 真机验证。** 分支 agent/v042107-review-recovery，源码 b559f992，schema 67。[原签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47645508719/artifacts/15988020681)。下一步见文末「+556 交付与真机验收」。
 
@@ -3494,3 +3494,9 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 - 日常说话默认新版，原连续说话总开关和摆幅均保留。上版 +556 仅还原本地驱动，普通侧头修复通用。试听沿用一个 WAV、当前摆幅和轻重档，随机轨迹不锁定，不改偏好。原 31% 对照改为单独选择 31% 摆幅。字节比较确认 PortableCompanionState 仅登记默认真的 expressiveSpeech 布尔值后更新旧源码摘要，新增存档与旧配置还原测试。
 - 以讨论阶段同样输入复测，正向 48.6%，侧倾中间九成 −6.01 到 +5.71，眼睑倍率 0.809 到 1.125。合成音量和隔离参数只供趋势比较，不能代替模型画面。新增头部短促变化、眼睑活跃度、极值、停声、保护和换侧测试。
 - 本地首次全组编译缺 Cubism 与 Android API 类，补入固定 AAR 和 API 库后 88 项 DeepSeek JVM 测试通过。定点源码检查初次缺稀疏检出资源和版本标记，补取文件并对齐自述版本后 11 项通过。Flutter 与 Android 整包验证交 CI。待 Redmi 真机核对新旧观感，暂无 +556 整窗停顿的新结论。
+
+### +557 交付与待验证
+
+- 源码 `50b31055656ced52685691b7db00869a62c8b6d4`。逐文件与 Git 树校验并拉回分支确认无差异。[签名构建](https://github.com/catkiss62/ai-companion-build/actions/runs/47680876388)、[系统逻辑](https://github.com/catkiss62/ai-companion-build/actions/runs/47680876415)、[文档](https://github.com/catkiss62/ai-companion-build/actions/runs/47680876390)均一次通过，含模拟器、原生测试、Flutter 静态分析和全量测试。
+- [Actions 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47680876388/artifacts/16002791088) 806721029 字节，保留 14 天。另见[草稿发布](https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-95d61ed3e4bddb158c62)。APK SHA-256 为 `9a23b07de03b5980ef0eca0fd573ad1ced8a265bc3a21123ed5f94a76bb55314`，证书 SHA-256 为 `305EB3D80983B963C64818DDF1AD561F279DE6D47B3ED2C781ADA448C7C25148`，与 +556 相同。
+- 下一步等 Redmi K80 Ultra 真机。DeepSeek 的「新动作 → 同一句语音对比」先用重档与相同摆幅检查镜头感、微眯、眉眼活跃度和头身节奏，再在日常聊天观察侧头、wink、停声、触摸、前倾和小豆丁。逐个预览五种头部待机和原版狗尾草。头部方向还受情绪影响，不能据普通侧头换边保证整体无偏向。菜菜本地说话驱动暂缓。聊天停顿遇到复现仍从 +556 交付与真机验收入口调查。
