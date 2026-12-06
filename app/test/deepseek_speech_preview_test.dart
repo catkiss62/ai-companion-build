@@ -55,12 +55,12 @@ void main() {
     'all three modes reuse one waveform and never edit the saved switch',
     (tester) async {
       await tester.pumpWidget(preview(true));
-      for (final mode in ['关', '开']) {
+      for (final mode in ['关', '新版']) {
         await tester.tap(find.text('$mode · 试听'));
         await tester.pumpAndSettle();
         expect(find.text('可以对比另一种效果'), findsOneWidget);
       }
-      await tester.tap(find.text('上版 31%'));
+      await tester.tap(find.text('上版 +556'));
       await tester.pumpAndSettle();
       expect(events('claimPlayback').map((e) => e.arguments['message_id']), [
         'deepseek-motion:off',
@@ -87,7 +87,7 @@ void main() {
     (tester) async {
       waiting = Completer<Uint8List>();
       await tester.pumpWidget(preview(true));
-      await tester.tap(find.text('开 · 试听'));
+      await tester.tap(find.text('新版 · 试听'));
       await tester.pumpAndSettle();
       expect(events('generate'), hasLength(1));
       await tester.pumpWidget(preview(false));

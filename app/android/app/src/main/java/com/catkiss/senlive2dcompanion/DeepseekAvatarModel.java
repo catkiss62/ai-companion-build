@@ -36,9 +36,11 @@ final class DeepseekAvatarModel extends CubismUserModel {
     // +555 本地连续说话。设置变动时更新缓存，GL 逐帧不读磁盘。
     private final DeepseekSpeechMotion voiceMotion=new DeepseekSpeechMotion();
     private final android.content.SharedPreferences motionSettings;
+    private volatile boolean expressiveSpeech=true;
     private volatile int speechIdlePercent=15;
     private volatile boolean continuous=true,strongMotion=true;
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener motionChanged=(prefs,key)->{
+        expressiveSpeech=prefs.getBoolean("expressiveSpeech",true);
         speechIdlePercent=prefs.getInt("speechIdlePercent",15);
         continuous=prefs.getBoolean("continuousSpeech",true);
         strongMotion=prefs.getBoolean("strongExpression",true);
@@ -56,7 +58,6 @@ final class DeepseekAvatarModel extends CubismUserModel {
     private final DeepseekNewReaction reaction=new DeepseekNewReaction();
     private final DeepseekNewDance dance=new DeepseekNewDance();
     int idleContext;
-    private boolean alternateGrass;
     private final DeepseekBlink blink=new DeepseekBlink();
     private final DeepseekHeadPat pat=new DeepseekHeadPat();
     private volatile DeepseekHitTransform hit=DeepseekHitTransform.INVALID;
@@ -285,9 +286,7 @@ final class DeepseekAvatarModel extends CubismUserModel {
             stopPerformance();plan.clear();gestures.clear();expressions.clearTransient();
             preview.clear();manualPreview=false;previewRootX=previewRootTilt=0;idle.resetGrass();
             String name=args.optString("newMotion");
-            if(newIdle.start(name,true)) {
-                if(name.equals("把玩狗尾草")) gestures.requestAmbient();
-            } else {
+            if(!newIdle.start(name,true)) {
                 reaction.start(name,args.optBoolean("strongAccent",true),0);
                 dance.preview(name);
             }
@@ -326,6 +325,8 @@ final class DeepseekAvatarModel extends CubismUserModel {
             String action=args.optString("action");
             if(action.isEmpty() || !gestures.request(action,2.4f)) gestures.stop();
             plan.replace(args.optJSONArray("frames")==null?"[]":args.getJSONArray("frames").toString(),pose);
+            if(speech && "tilt".equals(args.optString("delivery")))
+                plan.balanceSpeechTilt(pose);
         } else {plan.release();gestures.stop();}
     }
     void releaseSpeech() {
@@ -408,8 +409,11 @@ final class DeepseekAvatarModel extends CubismUserModel {
         if(!speaking) audition=0;
         if(manualPreview || pat.active() || (!speaking && dance.active()) ||
             audition<0 || (audition==0 && !continuous)) voiceMotion.reset();
-        else voiceMotion.advance(delta,amplitude,speaking,strongMotion,motionEmotion);
-        if(!manualPreview) idle.update(delta,pose,voiceMotion.idleScale(audition==2?31:speechIdlePercent));
+        else {
+            if(speaking) voiceMotion.setExpressive(DeepseekSpeechMotion.expressiveMode(audition,expressiveSpeech));
+            voiceMotion.advance(delta,amplitude,speaking,strongMotion,motionEmotion);
+        }
+        if(!manualPreview) idle.update(delta,pose,voiceMotion.idleScale(speechIdlePercent));
         Integer breath=indices.get("ParamBreath");
         if(breath!=null) set("ParamBreath",model.getParameterMinimumValue(breath)
             +(model.getParameterMaximumValue(breath)-model.getParameterMinimumValue(breath))*idle.breath());
@@ -426,7 +430,7 @@ final class DeepseekAvatarModel extends CubismUserModel {
         dance.apply(pose);
         posture.apply(delta,pose);
         if(small || form>.05f) expressions.smallReaction(pose);
-        if(!dance.active()) voiceMotion.apply(pose,protectedEyes);
+        if(!dance.active()) voiceMotion.apply(pose,protectedEyes | newIdle.reservedEyeMask());
         if(!manualPreview) idle.applyAttention(pose,pat.active()?.25f:1);
         blink.update(delta,manualPreview || pat.active()?3:protectedEyes | newIdle.reservedEyeMask(),pose);
         for(Map.Entry<String,Float> e:preview.entrySet()) if(!speaking || !MOUTH.contains(e.getKey())) set(e.getKey(),e.getValue());
@@ -446,8 +450,7 @@ final class DeepseekAvatarModel extends CubismUserModel {
         if(idle.grassDue(delta,manualPreview || pat.active() || plan.active() || expressions.active()
             || previewEmotionDeadline!=0 || speaking || gestures.busy() || newIdle.active()
             || dance.active() || reaction.active() || (idleContext&1)!=0)) {
-            if(gestures.requestAmbient() && (alternateGrass=!alternateGrass))
-                newIdle.start("把玩狗尾草",false);
+            gestures.requestAmbient();
         }
         Map<String,Float> arm=gestures.update(delta);arm.forEach(this::set);
         pat.apply(delta,small || form>.05f,pose);
@@ -462,6 +465,10 @@ final class DeepseekAvatarModel extends CubismUserModel {
         }
         viewerFocus.apply(delta,pose,(speaking || plan.active() || posture.active() || dance.active() || reaction.active() || newIdle.active()) && System.nanoTime()>=avertUntil,
             manualPreview || pat.active() || previewEmotionDeadline!=0);
+        // Add detail around camera contact AFTER physics. Lean correction stays last.
+        voiceMotion.applyGaze(pose,viewerFocus.weight(),manualPreview || pat.active()
+            || previewEmotionDeadline!=0 || idle.attentive() || dance.active() || newIdle.active()
+            || protectedEyes!=0 || plan.reservesGaze() || System.nanoTime()<avertUntil);
         leanFocus.apply(delta,pose,manualPreview || pat.active());
         if(form>.0001f || anchorDirty) stabilizeMorph(); else model.update();
     }
@@ -567,7 +574,7 @@ final class DeepseekAvatarModel extends CubismUserModel {
         " eye="+pose.current("ParamEyeBallX")+","+pose.current("ParamEyeBallY")+
         " eyeOpen="+pose.current("ParamEyeLOpen")+","+pose.current("ParamEyeROpen")+
         " head="+pose.current("AngleX")+","+pose.current("AngleY")+","+pose.current("AngleZ")+
-        " body="+pose.current("PositionX")+","+pose.current("PositionY")+","+pose.current("PositionZ")+" mapped="+mappedLegPivot+" legMeshes="+legMeshCount+" leanFocus="+leanFocus.weight()+" posture="+posture.trace()+" face="+expressions.trace()+" gesture="+gestures.trace()+clipStatus+" speech="+(speechDeadline!=0)+" continuous="+continuous+" voiceIdleScale="+voiceMotion.idleScale(audition==2?31:speechIdlePercent)+" audition="+audition+" pat="+pat.state()+" idle="+idle.trace()+" static="+staticMode+" preview="+manualPreview; }
+        " body="+pose.current("PositionX")+","+pose.current("PositionY")+","+pose.current("PositionZ")+" mapped="+mappedLegPivot+" legMeshes="+legMeshCount+" leanFocus="+leanFocus.weight()+" posture="+posture.trace()+" face="+expressions.trace()+" gesture="+gestures.trace()+clipStatus+" speech="+(speechDeadline!=0)+" continuous="+continuous+" expressive="+expressiveSpeech+" voiceIdleScale="+voiceMotion.idleScale(speechIdlePercent)+" audition="+audition+" pat="+pat.state()+" idle="+idle.trace()+" static="+staticMode+" preview="+manualPreview; }
     void resizeRenderTarget(int width,int height) { if(getRenderer()!=null) getRenderer().setRenderTargetSize(width,height); }
     void closeModel() {motionSettings.unregisterOnSharedPreferenceChangeListener(motionChanged);hit=DeepseekHitTransform.INVALID;suspend();delete();}
 }

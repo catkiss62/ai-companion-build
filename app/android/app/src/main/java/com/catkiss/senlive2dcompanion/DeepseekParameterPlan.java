@@ -31,9 +31,13 @@ final class DeepseekParameterPlan {
     private final Map<String, Float> previous = new HashMap<>();
     private float elapsed, gain=1f, speed=1f;
     private int eyeMask;
+    private boolean gaze;
+    boolean reservesGaze() {return active() && gaze;}
+    // +557 Neutral side-tilt only. Keep this history across short speech plans.
+    private int lastTilt,tiltRun;
     void setSpeed(float value) { speed=value; }
     void setGain(float value) { gain=value; }
-    void clear() { frames.clear(); previous.clear(); elapsed = 0f;eyeMask=0; }
+    void clear() { frames.clear(); previous.clear(); elapsed = 0f;eyeMask=0;gaze=false; }
     boolean active() {return !frames.isEmpty();}
     boolean reservesEyes() {return reservedEyeMask()!=0;}
     int reservedEyeMask() {return active()?eyeMask:0;}
@@ -46,6 +50,20 @@ final class DeepseekParameterPlan {
         start(json);
         captureInitial(target);
         for (String id : oldChannels) if (target.accepts(id)) previous.put(id, target.current(id));
+    }
+    // Called once when a new, non-directional speech cue is accepted.
+    // Prefer the nearer side if already leaning far, at most twice in a row.
+    void balanceSpeechTilt(Target target) {
+        if(frames.isEmpty()) return;
+        Frame first=frames.get(0);
+        Float head=first.values.get("AngleZ"),body=first.values.get("PositionZ");
+        if(head==null || head<=0) return;
+        float current=target.current("AngleZ");
+        int near=current<0?-1:1;
+        int side=lastTilt==0 || (Math.abs(current)>=8 && tiltRun<2)?near:-lastTilt;
+        tiltRun=side==lastTilt?tiltRun+1:1;lastTilt=side;
+        first.values.put("AngleZ",head*side);
+        if(body!=null) first.values.put("PositionZ",body*side);
     }
     void release() {
         if (frames.isEmpty()) return;
@@ -97,6 +115,7 @@ final class DeepseekParameterPlan {
         }
         boolean finishing = elapsed > end;
         if (current == null) return;
+        gaze=!finishing && (current.values.containsKey("ParamEyeBallX") || current.values.containsKey("ParamEyeBallY"));
         eyeMask=finishing?0:(current.values.containsKey("ParamEyeLOpen")?1:0)
             |(current.values.containsKey("ParamEyeROpen")?2:0);
         Set<String> keys = new HashSet<>(previous.keySet());

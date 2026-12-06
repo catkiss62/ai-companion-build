@@ -3,7 +3,7 @@ package com.catkiss.senlive2dcompanion;
 import java.util.Random;
 
 /** +555 新动作 · 连续说话。借鉴 AHHOZP/DeepSidekick 的快慢语势分离思路。
- * 输入与口型共用实际播放位置。这里只合成小幅偏移，不编排关键帧，不输出眼球、嘴或手势。 */
+ * 输入与口型共用实际播放位置。+557 将语句、眉眼和注视分开。保留 +556 对比，始终不写嘴和手势。 */
 final class DeepseekSpeechMotion {
     // 目标值、持续时间均变化，目标之间速度连续。头、身体和眼睑共用同一条语势。
     static final class Drift {
@@ -20,10 +20,24 @@ final class DeepseekSpeechMotion {
     }
     private final Random random;
     private final Drift turn=new Drift(),tilt=new Drift();
+    private final Drift face=new Drift(),glanceX=new Drift(),glanceY=new Drift();
+    private boolean expressive;
+    private float baseline,squint,lookX,lookY,asymmetry;
     private float fast,mean,phrase,weight,x,y,z,bx,by,bz,brow,lid,smile;
     DeepseekSpeechMotion() {this(new Random());}
     DeepseekSpeechMotion(Random random) {this.random=random;}
-    void reset() {fast=mean=phrase=weight=x=y=z=bx=by=bz=brow=lid=smile=0;}
+    void reset() {
+        fast=mean=phrase=weight=x=y=z=bx=by=bz=brow=lid=smile=0;
+        baseline=squint=lookX=lookY=asymmetry=0;
+    }
+    // Positive preview modes bypass preferences only for the audition lease.
+    static boolean expressiveMode(int audition,boolean saved) {
+        return audition==1 || (audition==0 && saved);
+    }
+    void setExpressive(boolean enabled) {
+        if(expressive==enabled) return;
+        reset();expressive=enabled;
+    }
     private static float follow(float old,float goal,float dt,float seconds) {
         return old+(goal-old)*(1-(float)Math.exp(-dt/seconds));
     }
@@ -44,11 +58,16 @@ final class DeepseekSpeechMotion {
         float accent=Math.max(-.7f,Math.min(1,2.8f*(fast-mean)));
         float drive=Math.min(1,phrase*3);
         weight=follow(weight,drive,dt,drive>weight?.21f:.31f);
-        float side=turn.advance(dt,random,.79f), roll=tilt.advance(dt,random,.54f);
         boolean warm="happy".equals(emotion)||"excited".equals(emotion)||
             "affection".equals(emotion)||"playful".equals(emotion);
         float strength=(strong?1:.59f)*("sad".equals(emotion)?.72f:1);
         float motion=drive*strength;
+        if(expressive) {
+            advanceExpressive(dt,level,accent,motion,warm);
+            return;
+        }
+        // +556 reference, independent of the selected retained idle percentage.
+        float side=turn.advance(dt,random,.79f), roll=tilt.advance(dt,random,.54f);
         x=follow(x,motion*(6*side+1.6f*roll),dt,.105f);
         y=follow(y,motion*(2.3f*roll-6.4f*accent-1.5f*phrase),dt,.087f);
         z=follow(z,motion*(4.8f*roll-2.1f*side),dt,.12f);
@@ -60,11 +79,57 @@ final class DeepseekSpeechMotion {
         smile=follow(smile,warm?motion*.21f*phrase:0,dt,.14f);
     }
 
+    // +557 语句带动头身，短重音主要交给脸。连续插值，不逐字触发或定时左右摆。
+    private void advanceExpressive(float dt,float level,float accent,float motion,boolean warm) {
+        baseline=follow(baseline,level,dt,.86f);
+        float stress=clamp(3.6f*(mean-baseline),-.65f,.90f);
+        float side=turn.advance(dt,random,1.47f),roll=tilt.advance(dt,random,1.28f);
+        x=follow(x,motion*(8.8f*side+1.9f*roll),dt,.18f);
+        y=follow(y,motion*(3.8f*roll-7.8f*stress-.85f*accent),dt,.17f);
+        z=follow(z,motion*(7.2f*roll-2.4f*side),dt,.20f);
+        bx=follow(bx,x*.48f,dt,.20f);
+        by=follow(by,y*.49f-1.2f*motion*phrase,dt,.18f);
+        bz=follow(bz,z*.51f,dt,.20f);
+
+        // Common lid motion keeps the two eyes in sync. Positive accents open
+        // them; easing off brings up the lower lids even between blinks.
+        float flutter=face.advance(dt,random,.30f);
+        float openness=clamp(.29f*accent+.19f*flutter-.033f,-.32f,.24f);
+        lid=follow(lid,motion*openness,dt,.046f);
+        squint=follow(squint,motion*Math.max(0,-openness)*.82f,dt,.074f);
+        smile=follow(smile,warm?motion*phrase*(.22f-.085f*flutter):0,dt,.10f);
+        brow=follow(brow,motion*(.32f*accent+.12f*flutter+.045f*side),dt,.071f);
+        asymmetry=follow(asymmetry,.041f*motion*roll,dt,.11f);
+
+        // Tiny binocular shifts relative to the final viewer compensation.
+        lookX=follow(lookX,.064f*motion*glanceX.advance(dt,random,.46f),dt,.073f);
+        lookY=follow(lookY,motion*(.034f*glanceY.advance(dt,random,.51f)+.009f*accent),dt,.08f);
+    }
+    private static float clamp(float v,float low,float high) {
+        return Math.max(low,Math.min(high,v));
+    }
+    void applyGaze(DeepseekParameterPlan.Target p,float focus,boolean blocked) {
+        if(!expressive || blocked || weight==0 || focus<=0) return;
+        // Do not introduce a visible jump on the frame a closed eye opens.
+        float shown=clamp(Math.min(p.current("ParamEyeLOpen"),p.current("ParamEyeROpen"))*2,0,1);
+        if(shown==0) return;
+        add(p,"ParamEyeBallX",lookX*focus*shown,1);
+        add(p,"ParamEyeBallY",lookY*focus*shown,1);
+    }
+
     void apply(DeepseekParameterPlan.Target p,int reserved) {
         if(weight==0) return;
         add(p,"AngleX",x,30);add(p,"AngleY",y,30);add(p,"AngleZ",z,30);
         add(p,"PositionX",bx,30);add(p,"PositionY",by,30);add(p,"PositionZ",bz,30);
-        add(p,"ParamBrowLY",brow,1);add(p,"ParamBrowRY",brow*.93f,1);
+        if(!expressive || (reserved&1)==0) add(p,"ParamBrowLY",brow+asymmetry,1);
+        if(!expressive || (reserved&2)==0) add(p,"ParamBrowRY",brow*.93f-asymmetry,1);
+        if(expressive) {
+            if((reserved&1)==0 && p.current("ParamEyeLOpen")>0)
+                DeepseekNewIdle.mix(p,"LEyeSquint",1,squint);
+            if((reserved&2)==0 && p.current("ParamEyeROpen")>0)
+                DeepseekNewIdle.mix(p,"REyeSquint",1,squint);
+            if(reserved==0) DeepseekNewIdle.mix(p,"BrowInnerUp",1,Math.max(0,brow)*.36f);
+        }
         lids(p,reserved,1+lid,smile);
     }
     private static void add(DeepseekParameterPlan.Target p,String id,float delta,float cap) {

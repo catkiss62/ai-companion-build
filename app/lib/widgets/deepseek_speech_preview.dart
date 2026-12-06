@@ -123,9 +123,9 @@ class _PreviewState extends State<DeepseekSpeechPreview>
       if (!_current(attempt)) return;
       setState(
         () => _status = original
-            ? '连续说话 · 上版摆幅 31%'
+            ? '上版 +556 · 当前待机摆幅'
             : enabled
-            ? '连续说话 · 当前摆幅'
+            ? '新版 · 当前待机摆幅'
             : '连续说话 · 关',
       );
       await owner.enqueueAudio(wav);
@@ -181,13 +181,13 @@ class _PreviewState extends State<DeepseekSpeechPreview>
                             onPressed: _busy || !widget.visible
                                 ? null
                                 : () => _play(enabled),
-                            child: Text(enabled ? '开 · 试听' : '关 · 试听'),
+                            child: Text(enabled ? '新版 · 试听' : '关 · 试听'),
                           ),
                         TextButton(
                           onPressed: _busy || !widget.visible
                               ? null
                               : () => _play(true, original: true),
-                          child: const Text('上版 31%'),
+                          child: const Text('上版 +556'),
                         ),
                         if (_busy)
                           IconButton(

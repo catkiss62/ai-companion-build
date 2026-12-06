@@ -59,7 +59,7 @@ public final class DeepseekNewDance {
     }
     void apply(DeepseekParameterPlan.Target p){
         if(!active()) return;
-        DeepseekNewIdle.head(p,x,y,z,b,weight);
+        DeepseekNewIdle.dancePose(p,x,y,z,b,weight);
         DeepseekNewIdle.mix(p,"PositionX",-x*.6f,weight);
     }
     float opening(){return opening;}

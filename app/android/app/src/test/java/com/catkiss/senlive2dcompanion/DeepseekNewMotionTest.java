@@ -14,6 +14,43 @@ public class DeepseekNewMotionTest {
             peak=Math.max(peak,Math.abs(v));
         }
     }
+    private static final class Body implements DeepseekParameterPlan.Target {
+        final float[] axes=new float[3];
+        int writes;
+        public boolean accepts(String id) {return id.startsWith("Position");}
+        public float current(String id) {return axes[id.charAt(8)-'X'];}
+        public void write(String id,float v) {axes[id.charAt(8)-'X']=v;writes++;}
+    }
+    @Test public void allSevenIdlesPreserveBodyInputThroughoutTheClip() {
+        assertEquals(7,DeepseekNewIdle.NAMES.length);
+        DeepseekNewIdle idle=new DeepseekNewIdle();
+        assertFalse(idle.start("把玩狗尾草",true));
+        for(String name:DeepseekNewIdle.NAMES) {
+            Body a=new Body(), b=new Body();
+            assertTrue(idle.start(name,true));
+            for(int frame=0;frame<340 && idle.active();frame++) {
+                java.util.Arrays.fill(a.axes,-10);
+                java.util.Arrays.fill(b.axes,10);
+                idle.update(1f/60,a,false,false,false,false,false);
+                idle.update(0,b,false,false,false,false,false);
+                for(int axis=0;axis<3;axis++)
+                    assertTrue(name,b.axes[axis]-a.axes[axis]>=14.999f);
+            }
+            assertFalse(idle.active());
+            if(name.equals("侧头张望") || name.equals("无声哼歌"))
+                assertTrue(name,a.writes>0);
+            else assertEquals(name,0,a.writes);
+        }
+    }
+    @Test public void grassAndDrowsyIdlesNeverOverlapOrKeepEyesReserved() {
+        DeepseekNewIdle idle=new DeepseekNewIdle();
+        Pose p=new Pose();idle.start("打盹",false);
+        for(int i=0;i<600;i++) idle.update(.1f,p,false,true,false,true,true);
+        assertFalse(idle.active());assertEquals(0,idle.reservedEyeMask());
+        assertEquals(0,p.peak,0);
+        for(int i=0;i<24;i++) idle.update(.1f,p,false,false,false,true,false);
+        assertTrue(idle.active());
+    }
     @Test public void everyPreviewMovesAndEndsWithoutGazeWrites(){
         DeepseekNewIdle idle=new DeepseekNewIdle();
         for(String name:DeepseekNewIdle.NAMES) {
