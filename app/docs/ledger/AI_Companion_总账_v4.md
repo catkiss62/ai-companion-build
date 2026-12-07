@@ -2,7 +2,7 @@
 
 ## 当前接班快照
 
-- **+559 开工。** 基于 +558 的 Redmi 反馈，只降低新版说话眼皮频率；摆幅与歌名、QQ群申请和播放框改动见文末「+559 唱歌与说话设置」。
+- **v0.42.315+559 已通过 CI，已交付原签名 APK。** 源码 607ec5d4，分支 agent/v042107-review-recovery，schema 67。[APK 下载](https://github.com/catkiss62/ai-companion-build/actions/runs/47747190732/artifacts/16030453844)。下一步验收见文末「+559 交付与待验证」。
 
 - **v0.42.314+558 一轮通过 CI，待 Redmi 真机反馈。** 分支 agent/v042107-review-recovery，源码 14538a46，schema 67。[原签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47691734767/artifacts/16006419989)。接班先看文末「+558 交付与待验证」。
 
@@ -3538,3 +3538,10 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 - +558 真机线索：普通聊天已能说出《烂奇迹》，群里“唱一首烂奇迹”则对长视频标题做整名匹配；正文识别与成品命中属于两条路径。12 项本地原生 JVM 测试通过，同一音频 60 秒新版眼皮有 38 次可见起伏。Flutter、CI 与本版 Redmi 验收分别登记。
 
 - 补核：相同输入在 +558 为 121 次可见眼皮起伏/分钟，+559 为 38 次。55 项定向 Flutter 回归通过，含《烂奇迹》真实用词、原录音重启重发；播放器测试还验证自定义底栏高度时留白为 16dp。首提交流程发现总账机器可读版本仍指向 +558，本次补正并增加新链接歌名和视频标题分离的端到端回归。本地扩展测试首次缺少 dart 子进程的 PATH，补齐后重跑。
+
+### +559 交付与待验证
+
+- 源码与本地工作树核对一致，提交 607ec5d40619a740e470e15315d4ba7dba16fc14。本地扩大到 122 项 Flutter 定向测试及 12 项 JVM 测试，通过。验证链接指定名优先于音源标题、成品更名重启后 App 与 QQ 命中、原文件与分 P 约束，以及播放器按实际底栏高度留出 16dp。
+- 最终[构建 47747190732](https://github.com/catkiss62/ai-companion-build/actions/runs/47747190732)、[独立系统回归](https://github.com/catkiss62/ai-companion-build/actions/runs/47747190718)、[交接验证](https://github.com/catkiss62/ai-companion-build/actions/runs/47747190706)通过。构建完成模拟器测试、源码/原生/Flutter 全量检查，已验 APK 包名、版本和原签名。首次提交的任务被新版推送取代；仅最终 APK 用于交付。
+- [APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47747190732/artifacts/16030453844) 共 806725107 字节，压缩包 SHA-256 为 307c56d9cc0f6e310f09cdb462130d3e32a6a3b4841a879398bff2c153a146a2。
+- +559 待 Redmi 与真实 QQ 验证：眼皮三分之一节奏，60/80/100 切换及旧档升级；将历史 B 站成品改为「烂奇迹」后分别从聊天和群里重发；同意/拒绝后卡片消失，已批准任务完成后仍发回原群；底栏与播放框间距。此前上传的旧申请无须补处理。
