@@ -27,6 +27,34 @@ class CreativeInspirationEngine {
   final CreativeReviewer? reviewer;
   static const reviewGap = Duration(hours: 6);
   // Keep the same optional nudge when the same materials are retried.
+  // Imported workspaces can include several MB of source, pictures and tool history.
+  // Project only the fields used by the comparison, inside SQLite.
+  static Future<Map<String, Object?>?> _olderPreview(AppDatabase db, String id, Object? hash) async {
+    if (hash is! String || hash.isEmpty) return null;
+    try {
+      final rows = await (await db.database).rawQuery(
+        "SELECT json_extract(value,'\$.verification.checks') AS checks, "
+        "json_extract(value,'\$.visual_review.hash') AS reviewed, "
+        "json_extract(value,'\$.visual_review.status') AS status, "
+        "substr(json_extract(value,'\$.visual_review.advice'),1,180) AS advice "
+        "FROM settings WHERE key=? AND json_valid(value) "
+        "AND json_extract(value,'\$.verification.hash')=? AND json_extract(value,'\$.verification.ok')=1",
+        [CreativeWorkspace.key(id),hash],
+      );
+      if (rows.isEmpty) return null;
+      final row = rows.single, checks = row['checks'];
+      return CreativePreviewProof.experience({
+        'verification': {'hash':hash,'ok':true,'checks':checks is String ? jsonDecode(checks) : const []},
+        'visual_review': {'hash':row['reviewed'],'status':row['status'],'advice':row['advice']},
+      }, hash);
+    } on DatabaseException {
+      // Devices with older SQLite builds may lack JSON projection.
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
   static String? variationHint(String fingerprint, int recentCount) {
     if (recentCount < 3 || int.parse(fingerprint.substring(0, 2), radix: 16) % 3 != 0) return null;
     const examples = [
@@ -127,14 +155,11 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
       for (final work in completed.take(3)) {
         var evidence = work['preview_experience'];
         if (evidence == null && work['id'] is String) {
-          final rawAgent = await db.getSetting(CreativeWorkspace.key(work['id'] as String));
-          if (rawAgent != null) {
-            final agent = CreativeContract.decode(rawAgent);
-            evidence = CreativePreviewProof.experience(agent, work['current']);
-          }
+          evidence = await _olderPreview(db, work['id'] as String, work['current']);
         }
         recentWorks.add({
-          'experience': CreativeContract.clip(work['experience'] ?? work['intro'] ?? work['brief'], 120),
+          'experience': CreativeContract.clip([work['experience'], work['intro'], work['brief']]
+              .whereType<String>().where((v) => v.trim().isNotEmpty).firstOrNull, 120),
           'preview': evidence ?? '这版没有可核对的试玩记录', 'visibility': work['visibility'],
         });
       }

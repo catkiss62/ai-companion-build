@@ -333,7 +333,9 @@ class _QqSongMenu {
     final text = QqMentionTargets.withoutLeadingMentions(outer).trim();
     if (hasMore && text == '下一页') return const QqSingingIntent(null, menu: true, menuAnswer: true);
     final bare = text.startsWith('《') && text.endsWith('》') ? text.substring(1,text.length-1) : text;
-    final direct = shown[text];
+    // Both 《歌名》 and a displayed label such as 《歌名》+4半音 are valid replies.
+    final label = text.replaceFirstMapped(RegExp(r'([+-][1-8])\s*半音$'), (m) => '${m[1]} 半音');
+    final direct = shown[text] ?? shown[bare] ?? shown[label];
     final match = direct ?? shown.values.where((s) => s.title == bare).firstOrNull;
     if (match == null) return null;
     final specified = direct != null || shown.values.where((s) => s.title == bare).length == 1;

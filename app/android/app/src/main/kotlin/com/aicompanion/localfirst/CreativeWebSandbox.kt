@@ -402,7 +402,7 @@ class CreativePreview(private val context: Context) {
                         target.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
                         // The Flutter review budget is 180 kB. Detailed drawings and grain often
                         // exceed it, though the full phone frame passed the functional checks.
-                        var scaled = bitmap
+                        var scaled: Bitmap = bitmap
                         try {
                             while (target.length() >= 180000 && scaled.width > 1 && scaled.height > 1) {
                                 val next = Bitmap.createScaledBitmap(scaled, maxOf(1, scaled.width*3/4),

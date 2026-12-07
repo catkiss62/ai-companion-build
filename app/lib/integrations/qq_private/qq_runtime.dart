@@ -537,12 +537,12 @@ class QqRuntime {
             offeredMenu = await _makeSongMenu(songIntent.menuAnswer ? _songMenus[menuKey(replyRow)] : null);
             songFact = '按当前歌单选择。';
           } else {
-          final disposition = await _groupSongRequest(b,c,o,songIntent,replyRow,current);
-          if (disposition.state.isNotEmpty) {
-            await store.mark(b,disposition.state);
-            return;
-          }
-          songFact = disposition.fact;
+            final disposition = await _groupSongRequest(b,c,o,songIntent,replyRow,current);
+            if (disposition.state.isNotEmpty) {
+              await store.mark(b,disposition.state);
+              return;
+            }
+            songFact = disposition.fact;
           }
           if (songFact.isNotEmpty) reusedDraft=null;
         }
@@ -1198,6 +1198,7 @@ class QqRuntime {
     } finally {client.close();_clients.remove(client);}
   }
   Future<void> stop() async {
+    _songMenus.clear();
     _stopped=true;_presenceTimer?.cancel();_replyRecoveryTimer?.cancel();for(final t in [..._timers.values,..._summaryTimers.values,..._maintenanceTimers.values]) {t.cancel();}
     _timers.clear();_summaryTimers.clear();_maintenanceTimers.clear();_imageUrls.clear();_imageExpires.clear();_visionReview.clear();_activeDecision?.cancel();
     for(final client in _clients.toList()) {client.close();}vision.close();voice.close();echoes.clear();publicWeb.clear();

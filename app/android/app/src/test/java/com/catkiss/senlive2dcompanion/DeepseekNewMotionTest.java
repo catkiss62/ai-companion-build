@@ -84,4 +84,35 @@ public class DeepseekNewMotionTest {
         DeepseekNewDance.release(now);
         d.tick(.5f,false);assertFalse(d.active());
     }
+
+    @Test public void singingEyesRespectReservationsSilenceSeekAndOldTracks() {
+        java.util.Map<String, Float> writes = new java.util.HashMap<>();
+        DeepseekParameterPlan.Target face = new DeepseekParameterPlan.Target() {
+            public boolean accepts(String id) { return true; }
+            public float current(String id) { return id.endsWith("Open") ? 1f : 0f; }
+            public void write(String id, float value) { writes.put(id, value); }
+        };
+        DeepseekNewDance dance = new DeepseekNewDance();
+        byte[] vocal = new byte[150];
+        java.util.Arrays.fill(vocal, 40, 100, (byte)245);
+        try {
+            DeepseekNewDance.sync(dance, 1300, 3000, 420, 0, vocal);
+            dance.tick(.4f, false);
+            dance.singingFace(face, 1);
+            assertEquals(2, writes.size());
+            assertTrue(writes.get("ParamBrowRY") > 0);
+            assertTrue(writes.get("ParamEyeROpen") > 1);
+            writes.clear();
+            DeepseekNewDance.sync(dance, 80, 3000, 420, 0, vocal);
+            dance.tick(.02f, false);
+            dance.singingFace(face, 0);
+            assertTrue(writes.isEmpty());
+            DeepseekNewDance.sync(dance, 1300, 3000, 420, 0, null);
+            dance.tick(.02f, false);
+            dance.singingFace(face, 0);
+            assertTrue(writes.isEmpty());
+        } finally {
+            DeepseekNewDance.release(dance);
+        }
+    }
 }

@@ -54,7 +54,8 @@ class CreativePreviewProof {
     final verified = agent['verification'];
     if (hash is! String || hash.isEmpty || verified is! Map ||
         verified['ok'] != true || verified['hash'] != hash) return null;
-    final checks = (verified['checks'] as List? ?? const []).whereType<Map>();
+    final rawChecks = verified['checks'];
+    final checks = rawChecks is List ? rawChecks.whereType<Map>() : const <Map>[];
     String clip(Object? value, int n) {
       final text = value?.toString() ?? '';
       return text.length > n ? text.substring(0,n) : text;

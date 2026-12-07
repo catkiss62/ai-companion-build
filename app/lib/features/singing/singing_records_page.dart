@@ -1,11 +1,12 @@
-import 'package:flutter/cupertino.dart' show CupertinoPicker;
 import 'dart:io';
 
+import 'package:flutter/cupertino.dart' show CupertinoPicker;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../widgets/microphone_icon.dart';
 import '../../widgets/media_task_progress.dart';
-import 'package:flutter/services.dart';
 import 'singing_backdrop.dart';
 import 'singing_playback.dart';
 import 'qq_singing_inbox.dart';
@@ -81,13 +82,22 @@ class _RecordingEditorState extends State<_RecordingEditor> {
   @override
   Widget build(BuildContext context) {
     final job = widget.job;
+    final source = job.sourceLink.trim().isEmpty ? job.pageUrl : job.sourceLink;
     return AlertDialog(title: const Text('修改歌曲'), content: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             TextFormField(initialValue: name, maxLength: 200, decoration: const InputDecoration(labelText: '歌名'),
                 onChanged: (v) => setState(() => name = v)),
             TextFormField(initialValue: artist, maxLength: 120, decoration: const InputDecoration(labelText: '歌手'),
                 onChanged: (v) => artist = v),
-            if (job.pageUrl.isNotEmpty) SelectableText(job.pageUrl, maxLines: 3),
+            if (source.isNotEmpty) Row(children: [
+              Expanded(child: SelectableText(source, maxLines: 3)),
+              IconButton(tooltip: '复制原链接', icon: const Icon(Icons.copy),
+                onPressed: () => _perform(context, () async {
+                  await Clipboard.setData(ClipboardData(text: source));
+                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('已复制原链接')));
+                })),
+            ]),
             const SizedBox(height: 12), const Text('相对原音源的音高'),
             SizedBox(height: 110, child: CupertinoPicker(scrollController: wheel, itemExtent: 36,
               onSelectedItemChanged: (i) => setState(() => pitch = options[i]),
