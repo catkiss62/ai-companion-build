@@ -110,8 +110,10 @@ void main() {
             facts,
             allOf(
               contains('西风颂'),
-              contains('可爱'),
+              contains('"音源歌手":"演唱者"'),
+              contains('"翻唱者":"你本人，用自己的声线演唱"'),
               contains('completed'),
+              isNot(contains(song.modelName)),
               isNot(contains(song.outputPath)),
             ),
           );
@@ -325,7 +327,11 @@ void main() {
       final feedback = msg('later', 'user', '不错不错，豪汀');
       expect(
         (await records.context(feedback, ack)).prompt,
-        allOf(contains('completed'), contains('可爱')),
+        allOf(
+          contains('completed'),
+          contains('"翻唱者":"你本人，用自己的声线演唱"'),
+          isNot(contains(song.modelName)),
+        ),
       );
       expect(
         (await records.context(msg('other', 'user', '那首诗叫什么？'), ack)).prompt,
