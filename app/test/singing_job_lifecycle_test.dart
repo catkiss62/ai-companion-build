@@ -22,6 +22,7 @@ class _RecordingSource extends SongSource {
   SongSourceConfirmation? question;
   String selectedLink = '';
   String? redirected;
+  String? providerTitle;
   @override
   Future<String> catalogLink(String link) async => redirected ?? link;
   bool acceptedMuxed = false;
@@ -60,7 +61,7 @@ class _RecordingSource extends SongSource {
     if (isCancelled()) throw const SongSourceException('已取消找歌');
     return SongRecording(
       file: await File('${directory.path}/source').writeAsString('fixture'),
-      title: title,
+      title: providerTitle ?? title,
       artist: '演唱者',
       provider: '音源',
       pageUrl: 'https://example.test/track/1',
@@ -217,6 +218,34 @@ void main() {
       expect(source.requests, count);
     },
   );
+
+  test('新链接手填歌名优先于视频标题，并传给聊天和重发', () async {
+    await service.importModel();
+    await commitTurn('named-link');
+    source.providerTitle = '这段视频的标题和歌名不同';
+    const request = SingingRequest(
+      '烂奇迹',
+      aCappella: false,
+      sourceLink: 'https://www.bilibili.com/video/BV17x411w7KC?p=2',
+    );
+    await service.enqueueRequest(request, requestId: 'named-link');
+    await _wait(() => !service.busy);
+    final job = service.forRequest('named-link')!;
+    expect(job.playable, isTrue);
+    expect(job.displayTitle, '烂奇迹');
+    expect(job.sourceTitle, source.providerTitle);
+    expect(
+      jsonDecode(SingingChatRecords.fact(job, playable: true))['歌名'],
+      '烂奇迹',
+    );
+    await commitTurn('by-name');
+    final replay = await service.enqueueRequest(
+      const SingingRequest('烂奇迹', aCappella: false, replayOnly: true),
+      requestId: 'by-name',
+    );
+    expect(replay.id, job.id);
+    expect(source.requests, 1);
+  });
 
   test(
     'a submitted song from an old authority is not dispatched on restart',
