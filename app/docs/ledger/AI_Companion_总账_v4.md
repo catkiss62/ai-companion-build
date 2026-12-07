@@ -3521,3 +3521,9 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 - 源码 `14538a46a6f917094d08758e9b6e80e357c3d2a4`。核对上传文件与完整 Git 树，再拉回开发分支确认无差异。[签名构建](https://github.com/catkiss62/ai-companion-build/actions/runs/47691734767)、[系统逻辑](https://github.com/catkiss62/ai-companion-build/actions/runs/47691734791)、[文档](https://github.com/catkiss62/ai-companion-build/actions/runs/47691734765)一次通过，含 Android 模拟器、原生测试、Flutter 静态检查及全量测试。
 - [Actions 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47691734767/artifacts/16006419989) 806722624 字节，保留 14 天。另见[草稿发布](https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-b88e8253ad2ef0b8369c)。APK SHA-256 为 `587fc9432d5c3b0dd892c368b040e9b13843cf7f24768e56181c2d41fed17ccc`，证书 SHA-256 为 `305EB3D80983B963C64818DDF1AD561F279DE6D47B3ED2C781ADA448C7C25148`，与 +557 一致。
 - 下一步等 Redmi K80 Ultra 真机。DeepSeek「新动作 → 同一句语音对比」用重档与原摆幅试听新版和 +556，再测 80% 叠加。观察重音时点头的速度、侧倾后的稳定感、眼皮深浅和停声恢复，日常对话核对 JEV / wink 与镜头感。此前 +557 反馈仅限头部与眼皮。菜菜本地说话驱动仍暂缓。若聊天整窗停顿复现，沿 +556 交付与真机验收调查。
+
+### +558 后独立音色交付（2026-12-07）
+
+- 任务为封装第 20000 步的新版「小酒狐」唱歌模型，使用同版导入格式。按训练配置导出声线相关的 condition / flow，重用经校验的四个公共推理图，保留各组件声明。只在本地处理用户模型。
+- 原权重安全读取并严格匹配全部 126 个状态张量。首次准备导出依赖时误取了 GPU 包，改用 CPU 环境并补齐训练源码的依赖，重新导出两张图并压缩权重。两个声线图与前一包摘要不同。
+- 交付为可独立导入的 ZIP，461653151 字节。使用 +558 正式安装器在桌面安装后重新打开，显示名和模型身份通过校验。ONNX Runtime CPU 以合成测试音运行内容、音高、声线条件、20 步流模型与声码器，输出 131072 个有限且非静音的音频样本。真机听感由用户试听。App 版本仍为 +558。
