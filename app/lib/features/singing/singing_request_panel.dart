@@ -37,6 +37,7 @@ class _SongRequestPanel extends StatefulWidget {
 
 class _SongRequestPanelState extends State<_SongRequestPanel> {
   final _title = TextEditingController();
+  final _linkTitle = TextEditingController();
   final _artist = TextEditingController();
   final _share = TextEditingController();
   bool _linkTab = false, _aCappella = false, _sending = false;
@@ -47,6 +48,7 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
   @override
   void dispose() {
     _title.dispose();
+    _linkTitle.dispose();
     _artist.dispose();
     _share.dispose();
     super.dispose();
@@ -54,7 +56,7 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
 
   Future<void> _send() async {
     if (_sending) return;
-    final title = _linkTab ? '' : _title.text.trim();
+    final title = (_linkTab ? _linkTitle : _title).text.trim();
     final artist = _linkTab ? '' : _artist.text.trim();
     String link = '';
     if (_linkTab) {
@@ -164,7 +166,7 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
                 },
               ),
               const SizedBox(height: 16),
-              if (_linkTab)
+              if (_linkTab) ...[
                 TextField(
                   controller: _share,
                   minLines: 2,
@@ -175,8 +177,18 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
                     hintText: '可直接粘贴网易云或 B 站的分享文字',
                     counterText: '',
                   ),
-                )
-              else ...[
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _linkTitle,
+                  maxLength: 72,
+                  decoration: const InputDecoration(
+                    labelText: '歌名（选填）',
+                    hintText: '填写后，用这个歌名保存和点播',
+                    counterText: '',
+                  ),
+                ),
+              ] else ...[
                 TextField(
                   controller: _title,
                   maxLength: 72,

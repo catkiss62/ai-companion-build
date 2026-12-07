@@ -1,3 +1,4 @@
+import '../../widgets/companion_bottom_navigation.dart';
 import 'singing_backdrop.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -159,7 +160,12 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
   Widget _dialog(BuildContext context) => Align(
     alignment: Alignment.bottomCenter,
     child: Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        8,
+        16,
+        CompanionBottomNavigation.heightOf(context) + 16,
+      ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 360),
         child: Material(

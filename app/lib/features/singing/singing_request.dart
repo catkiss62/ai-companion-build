@@ -70,7 +70,7 @@ class SingingRequest {
         ? '这条链接里的歌：$sourceLink'
         : '$singer《$title》';
     return [
-      '${aCappella ? '清唱' : '唱'}$target',
+      '${sourceLink.isNotEmpty && title.isNotEmpty ? '点播《$title》，' : ''}${aCappella ? '清唱' : '唱'}$target',
       if (segmentMode == 'chorus') '只唱副歌',
       if (segmentMode == 'custom')
         '只唱${formatSingingTime(segmentStartMs)}到${formatSingingTime(segmentEndMs)}',
@@ -82,8 +82,11 @@ class SingingRequest {
       r'(?:https?://[A-Za-z0-9./:?&#=_%-]+|BV[0-9A-Za-z]{10}(?:\?p=[\w-]*)?)';
   // Pass the complete list to validation; never accept just the first item.
   static final _panelLink = RegExp(
-    r'^(清?唱)(?:这条链接里的歌：|\s*[:：]?\s*)(' + _linkToken +
-    r'(?:[，,、＋+\s]+(?:' + _linkToken + r'|[Pp]\s*-?\d+|第\s*\d+\s*[Pp]))*)$',
+    r'^(清?唱)(?:这条链接里的歌：|\s*[:：]?\s*)(' +
+        _linkToken +
+        r'(?:[，,、＋+\s]+(?:' +
+        _linkToken +
+        r'|[Pp]\s*-?\d+|第\s*\d+\s*[Pp]))*)$',
   );
   static const _range =
       r'(\d{1,4}[:：][0-5]\d)\s*(?:唱到|唱至|到|至|[-–—~～])\s*(\d{1,4}[:：][0-5]\d)';
@@ -182,10 +185,18 @@ class SingingRequest {
     String Function(String)? normalizeLink,
   }) {
     var text = raw.trim();
+    String linkTitle = '';
+    final namedLink = RegExp(
+      r'^点播《(.{1,200})》，(?=清?唱这条链接里的歌：)',
+    ).firstMatch(text);
+    if (namedLink != null) {
+      linkTitle = namedLink[1]!.trim();
+      text = text.substring(namedLink.end);
+    }
     if (text.isEmpty ||
         (normalizeLink == null
             ? (text.length > 160 || text.contains('\n')) &&
-                (text.length > 6060 || !_panelLink.hasMatch(text))
+                  (text.length > 6060 || !_panelLink.hasMatch(text))
             : text.length > 6060))
       return null;
     text = text.replaceFirst(RegExp(r'[。！!？?～~]+$'), '').trim();
@@ -237,7 +248,7 @@ class SingingRequest {
           ? command[2]!
           : normalizeLink(command[2]!);
       return SingingRequest(
-        '',
+        linkTitle,
         aCappella: style ?? command[1] == '清唱',
         sourceLink: url,
         styleSpecified: true,

@@ -9,12 +9,16 @@ class CompanionBottomNavigation extends StatelessWidget {
     this.immersive = false,
   });
 
+  static double heightOf(BuildContext context) =>
+      NavigationBarTheme.of(context).height ?? 80;
+
   final int selectedIndex;
   final ValueChanged<int> onDestinationSelected;
   final bool immersive;
 
   @override
   Widget build(BuildContext context) => NavigationBar(
+        height: heightOf(context),
         selectedIndex: selectedIndex,
         onDestinationSelected: onDestinationSelected,
         destinations: [

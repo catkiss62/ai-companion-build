@@ -288,7 +288,7 @@ class SingingChatDelivery {
   ) async {
     final built = await PromptBuilder(db).buildChatPrompt(
       latestUserText: '',
-      retrievalQuery: job.sourceTitle.isEmpty ? job.title : job.sourceTitle,
+      retrievalQuery: job.displayTitle,
       recent: await db.recentMessagesForPrompt(limit: 12),
       desire: await db.loadDesire(),
       thoughts: await db.currentThoughtsForPresentation(limit: 6),

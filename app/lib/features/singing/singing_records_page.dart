@@ -56,6 +56,43 @@ Future<bool> _confirm(BuildContext context, String title, String body) async =>
     ) ??
     false;
 
+Future<String?> _recordingName(BuildContext context, String current) {
+  final form = GlobalKey<FormState>();
+  var name = current;
+  return showDialog<String>(
+    context: context,
+    builder: (dialog) {
+      void save() {
+        if (form.currentState!.validate()) Navigator.pop(dialog, name.trim());
+      }
+
+      return AlertDialog(
+        title: const Text('修改歌名'),
+        content: Form(
+          key: form,
+          child: TextFormField(
+            initialValue: current,
+            autofocus: true,
+            maxLength: 72,
+            decoration: const InputDecoration(labelText: '歌名'),
+            onChanged: (value) => name = value,
+            validator: (value) =>
+                value == null || value.trim().isEmpty ? '请输入歌名' : null,
+            onFieldSubmitted: (_) => save(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('取消'),
+          ),
+          FilledButton(onPressed: save, child: const Text('保存')),
+        ],
+      );
+    },
+  );
+}
+
 class SingingRecordsPage extends StatefulWidget {
   const SingingRecordsPage({super.key});
   @override
@@ -314,6 +351,20 @@ class _SongTile extends StatelessWidget {
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ),
+                if (!inChat && canPlay)
+                  IconButton(
+                    tooltip: '修改歌名',
+                    icon: const Icon(Icons.edit_outlined),
+                    onPressed: () async {
+                      final name = await _recordingName(context, title);
+                      if (name != null && name != title && context.mounted) {
+                        await _perform(
+                          context,
+                          () => service.renameRecording(job, name),
+                        );
+                      }
+                    },
+                  ),
                 if (!inChat && !job.active)
                   IconButton(
                     icon: const Icon(Icons.delete_outline),

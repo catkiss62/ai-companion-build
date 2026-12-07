@@ -37,11 +37,11 @@ final class DeepseekAvatarModel extends CubismUserModel {
     private final DeepseekSpeechMotion voiceMotion=new DeepseekSpeechMotion();
     private final android.content.SharedPreferences motionSettings;
     private volatile boolean expressiveSpeech=true;
-    private volatile int speechIdlePercent=15;
+    private volatile int speechIdlePercent=DeepseekSpeechMotion.DEFAULT_IDLE_PERCENT;
     private volatile boolean continuous=true,strongMotion=true;
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener motionChanged=(prefs,key)->{
         expressiveSpeech=prefs.getBoolean("expressiveSpeech",true);
-        speechIdlePercent=prefs.getInt("speechIdlePercent",15);
+        speechIdlePercent=prefs.getInt("speechIdlePercent",DeepseekSpeechMotion.DEFAULT_IDLE_PERCENT);
         continuous=prefs.getBoolean("continuousSpeech",true);
         strongMotion=prefs.getBoolean("strongExpression",true);
     };

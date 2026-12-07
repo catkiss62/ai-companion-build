@@ -415,6 +415,26 @@ void main() {
       }
     },
   );
+  test('群友按修改后的歌名点到原来的 B 站录音', () async {
+    final song = await record('烂奇迹🌿上帝看完我的回忆，都忍不住落泪');
+    await db.setSetting(
+      'singing_record_v1:${song.id}',
+      jsonEncode({
+        ...song.toMap(),
+        'sourceLink': 'https://www.bilibili.com/video/BV17x411w7KC',
+        'recordingTitle': '烂奇迹',
+      }),
+    );
+    final intent = QqSingingIntent.fromRow({
+      'role': 'user',
+      'mentioned': 1,
+      'content': '唱一首烂奇迹',
+    })!;
+    final ticket = await submit('after-rename', song: intent.request!);
+    expect(ticket.state, 'ready');
+    expect(ticket.jobId, song.id);
+    expect((await store.claim(ticket))?.job.displayTitle, '烂奇迹');
+  });
   test('BV parts match the recording, not an old source alias', () async {
     const bv = 'BV1000000000';
     const page = 'https://www.bilibili.com/video/$bv';

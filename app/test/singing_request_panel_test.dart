@@ -110,12 +110,15 @@ void main() {
     await tester.enterText(find.widgetWithText(TextField, '歌名'), '另一首歌');
     await tester.tap(find.text('分享链接'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), '没有分享链接');
+    await tester.enterText(
+      find.widgetWithText(TextField, '歌曲链接或 BV 号'),
+      '没有分享链接',
+    );
     await tester.tap(find.text('发送点歌'));
     await tester.pumpAndSettle();
     expect(requests, isEmpty);
     const share = '复制打开哔哩哔哩 https://www.bilibili.com/video/BV17x411w7KC/?p=2';
-    await tester.enterText(find.byType(TextField), share);
+    await tester.enterText(find.widgetWithText(TextField, '歌曲链接或 BV 号'), share);
     await tester.tap(find.text('发送点歌'));
     await tester.pumpAndSettle();
     expect(find.text('点歌未送达，请稍后重试。'), findsOneWidget);
@@ -124,9 +127,14 @@ void main() {
     expect(requests.single.title, isEmpty);
     expect(requests.single.aCappella, false);
     expect(texts.single, isNot(contains('复制打开哔哩哔哩')));
+    await tester.enterText(find.widgetWithText(TextField, '歌名（选填）'), '烂奇迹');
     await tester.tap(find.text('发送点歌'));
     await tester.pumpAndSettle();
     expect(requests, hasLength(2));
+    expect(requests.last.title, '烂奇迹');
+    final copied = SingingRequest.parse(texts.last)!;
+    expect(copied.title, '烂奇迹');
+    expect(copied.sourceLink, requests.last.sourceLink);
     expect(find.text('发送点歌'), findsNothing);
   });
 }

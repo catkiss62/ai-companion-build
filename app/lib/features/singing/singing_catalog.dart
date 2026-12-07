@@ -113,12 +113,7 @@ extension SingingConfirmation on SingingService {
                 .where(
                   (song) =>
                       answer == song.artist.toLowerCase() ||
-                      SongTitleMatch.exact(
-                        answer,
-                        song.sourceTitle.isEmpty
-                            ? song.title
-                            : song.sourceTitle,
-                      ),
+                      SongTitleMatch.exact(answer, song.displayTitle),
                 )
                 .toList();
             if (named.length == 1) selection = named.single;
@@ -178,6 +173,7 @@ extension SingingConfirmation on SingingService {
           selection,
           requestId,
           waiting: pending,
+          recordingTitle: pending.recordingTitle,
           guard: questionCurrent,
         );
       }
@@ -278,11 +274,7 @@ extension _SingingCatalog on SingingService {
         }
         target = exact;
       } else {
-        final names = [
-          if (song.sourceTitle.isNotEmpty) song.sourceTitle,
-          if (song.selectedTitle.isNotEmpty) song.selectedTitle,
-          if (song.selectedTitle.isEmpty && song.sourceLink.isEmpty) song.title,
-        ];
+        final names = song.catalogTitles;
         if (names.any((name) => SongTitleMatch.exact(incoming.title, name))) {
           target = exact;
         } else if (request.replayOnly &&
@@ -315,13 +307,14 @@ extension _SingingCatalog on SingingService {
       return _linkRecording(
         exact.single,
         incoming.requestId,
+        recordingTitle: incoming.recordingTitle,
         guard: approvalGuard,
       );
     }
     final options = (exact.isNotEmpty ? exact : near).take(4).toList();
     if (options.isNotEmpty) {
       final labels = options.map((song) {
-        final title = song.sourceTitle.isEmpty ? song.title : song.sourceTitle;
+        final title = song.displayTitle;
         return [
           '《$title》',
           if (song.artist.isNotEmpty) song.artist,
@@ -363,17 +356,23 @@ extension _SingingCatalog on SingingService {
     SingingJob target,
     String requestId, {
     SingingJob? waiting,
+    String recordingTitle = '',
     Future<bool> Function(DatabaseExecutor)? guard,
   }) async {
     final scope = _scope, epoch = _epoch;
     final fence = await _captureOwner();
     if (fence == null) throw StateError(SingingService._devicePaused);
+    if (recordingTitle.isNotEmpty) {
+      target = target.update(recordingTitle: recordingTitle);
+    }
     final links = {
       SingingJob.idForRequest(requestId): target.id,
       if (waiting != null) waiting.id: target.id,
     };
     final ok = await _db.setSettingsAtomically(
       {
+        if (recordingTitle.isNotEmpty)
+          '${SingingService._prefix}${target.id}': jsonEncode(target.toMap()),
         for (final e in links.entries)
           '${SingingService._linkPrefix}${e.key}': e.value,
       },
@@ -415,6 +414,7 @@ extension _SingingCatalog on SingingService {
     if (!ok || _closed || epoch != _epoch || scope != _scope) {
       throw StateError('录音或原会话已经改变');
     }
+    if (recordingTitle.isNotEmpty) _jobs[target.id] = target;
     _adoptRecordingLinks(links, waiting, target);
     return target;
   }

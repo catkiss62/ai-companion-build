@@ -113,11 +113,7 @@ class QqSingingRequests {
             continue;
         }
       } else {
-        final titles = [
-          song.sourceTitle,
-          song.selectedTitle,
-          if (song.sourceLink.isEmpty && song.selectedTitle.isEmpty) song.title,
-        ];
+        final titles = song.catalogTitles;
         if (!titles.any((x) => SongTitleMatch.exact(request.title, x))) {
           continue;
         }

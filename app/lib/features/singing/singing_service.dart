@@ -683,6 +683,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         id: SingingJob.idForRequest(requestId),
         requestId: requestId,
         title: title.isEmpty ? '分享的歌曲' : title,
+        recordingTitle: link.isEmpty ? '' : title,
         aCappella: request.aCappella,
         segmentMode: request.segmentMode,
         segmentStartMs: request.segmentStartMs,
@@ -930,6 +931,34 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     });
   }
 
+  Future<void> renameRecording(SingingJob card, String value) async {
+    final name = value.trim();
+    if (name.isEmpty || name.length > 200) {
+      throw const FormatException('请输入有效歌名');
+    }
+    await initialize();
+    await _serial(() async {
+      final job = byId(card.id);
+      if (job == null ||
+          !job.playable ||
+          job.scope != card.scope ||
+          job.attempt != card.attempt) {
+        throw StateError('录音已变动，请刷新后重试');
+      }
+      final fence = await _captureOwner();
+      if (fence == null) throw StateError(_devicePaused);
+      if (!await _save(
+        job.update(recordingTitle: name),
+        _scope,
+        workFence: fence,
+        guard: (txn) => SingingChatRecords.stillSame(txn, job),
+      )) {
+        throw StateError('录音或存档已变动，请刷新后重试');
+      }
+      notifyListeners();
+    });
+  }
+
   Future<void> deleteRecord(String id) async {
     await initialize();
     await _serial(() async {
@@ -1086,8 +1115,11 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       final size = await stream.length();
       final end = SingingWave.pcmEnd(header);
       if (end < size) await stream.setPosition(end);
-      final wave = SingingWave.parse(header, size,
-          tail: end < size ? await stream.read(8) : null);
+      final wave = SingingWave.parse(
+        header,
+        size,
+        tail: end < size ? await stream.read(8) : null,
+      );
       return wave?.durationMs;
     } finally {
       await stream.close();

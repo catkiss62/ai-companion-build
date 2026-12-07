@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:ai_companion_localfirst/widgets/companion_bottom_navigation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_playback.dart';
@@ -80,7 +81,14 @@ void main() {
       });
       await tester.pumpWidget(
         MaterialApp(
+          theme: ThemeData(
+            navigationBarTheme: const NavigationBarThemeData(height: 72),
+          ),
           home: Scaffold(
+            bottomNavigationBar: CompanionBottomNavigation(
+              selectedIndex: 1,
+              onDestinationSelected: (_) {},
+            ),
             body: Builder(
               builder: (context) => TextButton(
                 onPressed: () =>
@@ -93,6 +101,11 @@ void main() {
       );
       await tester.tap(find.text('听歌'));
       await tester.pumpAndSettle();
+      final playerBounds = tester.getRect(find.byType(SingleChildScrollView));
+      final bar = tester.getRect(
+        find.byType(NavigationBar, skipOffstage: false),
+      );
+      expect(bar.top - playerBounds.bottom, 16);
       final save = find.text('保存 WAV');
       expect(
         tester.getCenter(save).dx,

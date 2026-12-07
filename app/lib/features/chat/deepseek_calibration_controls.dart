@@ -127,7 +127,7 @@ class _DeepseekCalibrationControlsState extends State<DeepseekCalibrationControl
         Wrap(spacing: 6, children: [
           for (final expressive in const [true, false])
             ChoiceChip(
-              label: Text(expressive ? '新版' : '上版 +556'),
+              label: Text(expressive ? '新版' : '旧版'),
               selected: ((widget.status['deepseek_motion'] as Map?)?['expressiveSpeech'] != false) == expressive,
               onSelected: widget.busy ? null : (selected) {
                 if (selected) widget.run(() async {
@@ -142,10 +142,10 @@ class _DeepseekCalibrationControlsState extends State<DeepseekCalibrationControl
         const Text('说话时的待机摆幅'),
         const Text('连续说话开启时，重音处最低保留这个比例。停顿后恢复，语音微动作不变。'),
         Wrap(spacing: 6, children: [
-          for (final percent in const [15, 31, 60, 80, 100])
+          for (final percent in const [60, 80, 100])
             ChoiceChip(
               label: Text('$percent%'),
-              selected: ((widget.status['deepseek_motion'] as Map?)?['speechIdlePercent'] ?? 15) == percent,
+              selected: ((widget.status['deepseek_motion'] as Map?)?['speechIdlePercent'] ?? 80) == percent,
               onSelected: widget.busy ? null : (selected) {
                 if (selected) widget.run(() async {
                   if (await CaicaiLive2DService.command('setSpeechIdlePercent', percent) != true) {

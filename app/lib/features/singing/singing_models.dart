@@ -30,6 +30,7 @@ class SingingJob {
     this.error = '',
     this.outputPath = '',
     this.sourceTitle = '',
+    this.recordingTitle = '',
     this.artist = '',
     this.provider = '',
     this.pageUrl = '',
@@ -57,6 +58,7 @@ class SingingJob {
       error,
       outputPath,
       sourceTitle,
+      recordingTitle,
       artist,
       provider,
       pageUrl;
@@ -82,7 +84,19 @@ class SingingJob {
   bool matchesSegment(String mode, int start, int end) =>
       segmentMode == mode &&
       (mode != 'custom' || segmentStartMs == start && segmentEndMs == end);
-  String get displayTitle => sourceTitle.isEmpty ? title : sourceTitle;
+  String get displayTitle => recordingTitle.isNotEmpty
+      ? recordingTitle
+      : sourceTitle.isEmpty
+      ? title
+      : sourceTitle;
+
+  Iterable<String> get catalogTitles sync* {
+    if (recordingTitle.isNotEmpty) yield recordingTitle;
+    if (sourceTitle.isNotEmpty) yield sourceTitle;
+    if (selectedTitle.isNotEmpty) yield selectedTitle;
+    if (selectedTitle.isEmpty && sourceLink.isEmpty) yield title;
+  }
+
   bool get active => status == 'running' || status == 'queued';
   bool get canRetry =>
       !replayOnly &&
@@ -164,6 +178,7 @@ class SingingJob {
       progress: (m['progress'] as num?)?.toDouble() ?? 0,
       error: m['error'] as String? ?? '',
       aCappella: m['aCappella'] == true,
+      recordingTitle: m['recordingTitle'] as String? ?? '',
       sourceTitle: m['sourceTitle'] as String? ?? '',
       artist: m['artist'] as String? ?? '',
       provider: m['provider'] as String? ?? '',
@@ -205,6 +220,7 @@ class SingingJob {
     'stage': stage,
     'progress': progress,
     'error': error,
+    if (recordingTitle.isNotEmpty) 'recordingTitle': recordingTitle,
     'sourceTitle': sourceTitle,
     'artist': artist,
     'provider': provider,
@@ -235,6 +251,7 @@ class SingingJob {
     String? error,
     String? outputPath,
     String? sourceTitle,
+    String? recordingTitle,
     String? artist,
     String? provider,
     String? pageUrl,
@@ -270,6 +287,7 @@ class SingingJob {
     progress: progress ?? this.progress,
     error: error ?? this.error,
     outputPath: outputPath ?? this.outputPath,
+    recordingTitle: recordingTitle ?? this.recordingTitle,
     sourceTitle: sourceTitle ?? this.sourceTitle,
     artist: artist ?? this.artist,
     provider: provider ?? this.provider,

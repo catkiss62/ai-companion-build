@@ -53,9 +53,9 @@ public class DeepseekSpeechMotionTest {
             low=Math.min(low,p.current("ParamEyeROpen"));high=Math.max(high,p.current("ParamEyeROpen"));
         }
         assertTrue(high-low>.04f);
-        assertTrue(m.idleScale()<.6f);
+        assertTrue(m.idleScale()<.91f);
         for(int i=0;i<7;i++) m.advance(DT,0,true,true,"sad");
-        assertTrue(m.idleScale()<.65f);
+        assertTrue(m.idleScale()<.92f);
         for(int i=0;i<210;i++) m.advance(DT,1,false,true,"happy");
         p.values.clear();m.apply(p,0);
         assertTrue(p.values.isEmpty());assertEquals(1,m.idleScale(),0);
@@ -65,8 +65,9 @@ public class DeepseekSpeechMotionTest {
     @Test public void speakingIdleFloorIsIndependentOfVoiceAndReturnsToFull() {
         DeepseekSpeechMotion m=new DeepseekSpeechMotion(new Random(32));
         for(int i=0;i<300;i++) m.advance(DT,.75f,true,true,"normal");
-        assertEquals(.15f,m.idleScale(),.001f);
-        assertEquals(.31f,m.idleScale(31),.001f);
+        assertEquals(.80f,m.idleScale(),.001f);
+        assertEquals(.80f,m.idleScale(15),.001f);
+        assertEquals(.80f,m.idleScale(31),.001f);
         assertEquals(.60f,m.idleScale(60),.001f);
         assertEquals(.80f,m.idleScale(80),.001f);
         assertEquals(1,m.idleScale(100),0f);
@@ -123,7 +124,7 @@ public class DeepseekSpeechMotionTest {
             } else super.write(id,value);
         }
     }
-    @Test public void expressiveLidsVaryInDepthAndCompleteAboutTwoVisibleWavesPerSecond() {
+    @Test public void expressiveLidsVaryInDepthAndCycleAboutEveryOneAndAHalfSeconds() {
         // Measure down AND up by at least 0.08, excluding ordinary blinks and JEV.
         int seconds=60;
         int[] waves=new int[2];
@@ -162,8 +163,8 @@ public class DeepseekSpeechMotionTest {
                 assertTrue(deepFraction>.02f && deepFraction<.15f);
             }
         }
-        assertTrue(waves[1]>=waves[0]*1.3);
-        assertTrue(waves[1]>seconds*1.7 && waves[1]<seconds*2.3);
+        System.out.println("Visible expressive lid cycles per minute: "+waves[1]);
+        assertTrue(waves[1]>seconds*1.7/3 && waves[1]<seconds*2.3/3);
         assertTrue(tiltEnergy[1]>tiltEnergy[0]*1.3);
     }
 

@@ -4,7 +4,11 @@ import java.util.Random;
 
 /** +555 新动作 · 连续说话。借鉴 AHHOZP/DeepSidekick 的快慢语势分离思路。
  * 输入与口型共用实际播放位置。+557 将语句、眉眼和注视分开。保留 +556 对比，始终不写嘴和手势。 */
-final class DeepseekSpeechMotion {
+public final class DeepseekSpeechMotion {
+    public static final int DEFAULT_IDLE_PERCENT=80;
+    public static int idlePercent(int stored) {
+        return stored==60 || stored==100 ? stored : DEFAULT_IDLE_PERCENT;
+    }
     // 随机目标之间连续过渡，供 +556、眉眼和小幅头部调整使用。
     static final class Drift {
         private float t, span, from, to;
@@ -47,7 +51,7 @@ final class DeepseekSpeechMotion {
     }
 
     // Continuous aperture through independently timed high/low points.
-    // A down/up pair averages 0.5 s. Vary both endpoints so this is not
+    // A down/up pair averages 1.5 s. Vary both endpoints so this is not
     // a repeated blink or a forced return to fully open on every syllable.
     static final class LidMotion {
         private float elapsed,span,from,depth;
@@ -105,9 +109,9 @@ final class DeepseekSpeechMotion {
 
     // 只压低原待机的摆动，不改变 JEV、前倾或注意力的幅度；短暂换气不中断。
     // +556 只改变语势最强时保留的基础摆幅；weight 平滑回零时恢复原待机。
-    float idleScale() {return idleScale(15);}
+    float idleScale() {return idleScale(DEFAULT_IDLE_PERCENT);}
     float idleScale(int retainedPercent) {
-        return 1-(1-.01f*Math.max(0,Math.min(100,retainedPercent)))*weight;
+        return 1-(1-.01f*idlePercent(retainedPercent))*weight;
     }
     void advance(float dt,float amplitude,boolean playing,boolean strong,String emotion) {
         float level=playing && Float.isFinite(amplitude) ?
@@ -156,7 +160,7 @@ final class DeepseekSpeechMotion {
 
         // 上下眼皮同步舒展。小幅重音修饰开度，避免短音节驱动眼皮快速抖动。
         float flutter=face.advance(dt,random,.30f);
-        float dip=lids.advance(dt,random);
+        float dip=lids.advance(dt/3f,random);
         float depth=clamp(dip-.075f*accent-.038f*stress,0,.94f);
         lid=follow(lid,-motion*depth,dt,.036f);
         squint=follow(squint,motion*depth*.32f,dt,.065f);

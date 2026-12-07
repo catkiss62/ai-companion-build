@@ -2,6 +2,7 @@ package com.aicompanion.localfirst
 
 import android.app.Activity
 import android.content.Intent
+import com.catkiss.senlive2dcompanion.DeepseekSpeechMotion
 import com.catkiss.senlive2dcompanion.Live2DProfiles
 import com.catkiss.senlive2dcompanion.CaicaiModelRepository
 import com.catkiss.senlive2dcompanion.CaicaiDiagnostics
@@ -60,6 +61,8 @@ class CaicaiLive2DBridge(
                     val selected=CaicaiModelRepository(activity,profile)
                     val models = selected.currentModels()
                     val appearance=activity.getSharedPreferences("deepseek_appearance",android.content.Context.MODE_PRIVATE).all
+                    val motion=activity.getSharedPreferences("deepseek_motion",android.content.Context.MODE_PRIVATE)
+                    val idle=DeepseekSpeechMotion.idlePercent(motion.getInt("speechIdlePercent",DeepseekSpeechMotion.DEFAULT_IDLE_PERCENT))
                     val stage=activity.getSharedPreferences("deepseek_stage",android.content.Context.MODE_PRIVATE).all
                     result.success(mapOf(
                         "available" to models.available,
@@ -70,7 +73,7 @@ class CaicaiLive2DBridge(
                         "profiles" to mapOf(Live2DProfiles.CAICAI to repository.currentModels().available,
                             Live2DProfiles.DEEPSEEK to CaicaiModelRepository(activity,Live2DProfiles.DEEPSEEK).currentModels().available),
                         "deepseek_appearance" to appearance, "deepseek_stage" to stage,
-                        "deepseek_motion" to activity.getSharedPreferences("deepseek_motion",android.content.Context.MODE_PRIVATE).all,
+                        "deepseek_motion" to (motion.all + ("speechIdlePercent" to idle)),
                         "render" to CaicaiRuntime.state(),
                         "events" to CaicaiDiagnostics.events(activity),
                     ))
@@ -111,7 +114,7 @@ class CaicaiLive2DBridge(
                         if(method=="getStrongExpression") return@setMethodCallHandler result.success(prefs.getBoolean("strongExpression",true))
                         if(method=="setSpeechIdlePercent") {
                             val value=args?.get("arguments") as? Int
-                            if(value==null || value !in 0..100) return@setMethodCallHandler result.success(false)
+                            if(value==null || DeepseekSpeechMotion.idlePercent(value)!=value) return@setMethodCallHandler result.success(false)
                             return@setMethodCallHandler result.success(prefs.edit().putInt("speechIdlePercent",value).commit())
                         }
                         val enabled=args?.get("arguments") as? Boolean ?: return@setMethodCallHandler result.success(false)

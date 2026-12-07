@@ -123,7 +123,7 @@ class _PreviewState extends State<DeepseekSpeechPreview>
       if (!_current(attempt)) return;
       setState(
         () => _status = original
-            ? '上版 +556 · 当前待机摆幅'
+            ? '旧版 · 当前待机摆幅'
             : enabled
             ? '新版 · 当前待机摆幅'
             : '连续说话 · 关',
@@ -187,7 +187,7 @@ class _PreviewState extends State<DeepseekSpeechPreview>
                           onPressed: _busy || !widget.visible
                               ? null
                               : () => _play(true, original: true),
-                          child: const Text('上版 +556'),
+                          child: const Text('旧版'),
                         ),
                         if (_busy)
                           IconButton(

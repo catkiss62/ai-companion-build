@@ -60,7 +60,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('可以对比另一种效果'), findsOneWidget);
       }
-      await tester.tap(find.text('上版 +556'));
+      await tester.tap(find.text('旧版'));
       await tester.pumpAndSettle();
       expect(events('claimPlayback').map((e) => e.arguments['message_id']), [
         'deepseek-motion:off',

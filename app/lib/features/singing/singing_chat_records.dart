@@ -248,6 +248,7 @@ class SingingChatRecords {
       return true;
     }
     return [
+          job.displayTitle,
           job.title,
           job.sourceTitle,
         ].any((s) => s.isNotEmpty && visible.contains(s)) &&
@@ -323,8 +324,8 @@ class SingingChatRecords {
     bool includeNote = true,
   }) {
     return jsonEncode({
-      if (song.sourceTitle.isNotEmpty)
-        '歌名': song.sourceTitle
+      if (song.recordingTitle.isNotEmpty || song.sourceTitle.isNotEmpty)
+        '歌名': song.displayTitle
       else if (song.sourceLink.isEmpty)
         '点播名': song.title,
       if (song.sourceTitle.isEmpty && song.requestedArtist.isNotEmpty)
@@ -432,7 +433,7 @@ class SingingChatRecords {
       r'(?:唱[好完了]|录[好完]|进度|唱到哪|状态)[了没吗呢么呀啊了嘛如何怎样怎么样？?！!。]*$',
     ).hasMatch(text.trim());
     bool titleMatches(SingingJob song) =>
-        [song.title, song.sourceTitle, song.selectedTitle]
+        [song.title, ...song.catalogTitles]
             .where((s) => s.isNotEmpty)
             .any(
               (s) => title == null
@@ -495,7 +496,7 @@ class SingingChatRecords {
       return _one(choices.first);
     }
     return SingingChatTurn(
-      '有多条相关点歌记录，按需要分清用户所指版本：${jsonEncode(choices.take(4).map((j) => {'歌名': j.sourceTitle.isEmpty ? j.title : j.sourceTitle, '歌手': j.artist, '唱法': j.aCappella ? '清唱' : '带伴奏', '范围': j.segmentLabel, '人声音高': j.pitchLabel}).toList())}。',
+      '有多条相关点歌记录，按需要分清用户所指版本：${jsonEncode(choices.take(4).map((j) => {'歌名': j.displayTitle, '歌手': j.artist, '唱法': j.aCappella ? '清唱' : '带伴奏', '范围': j.segmentLabel, '人声音高': j.pitchLabel}).toList())}。',
     );
   }
 

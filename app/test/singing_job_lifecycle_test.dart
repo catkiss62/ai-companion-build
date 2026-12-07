@@ -193,13 +193,27 @@ void main() {
       await commitTurn('short-share');
       final replay = await service.enqueueRequest(
         const SingingRequest(
-          '',
+          '自定义歌名',
           sourceLink: 'https://163cn.tv/sample',
           aCappella: false,
         ),
         requestId: 'short-share',
       );
       expect(replay.id, old.id);
+      expect(replay.displayTitle, '自定义歌名');
+      expect(replay.sourceTitle, old.sourceTitle);
+      await service.renameRecording(replay, '烂奇迹');
+      service.dispose();
+      service = open();
+      await service.initialize();
+      await commitTurn('replay-by-name');
+      final renamed = await service.enqueueRequest(
+        const SingingRequest('烂奇迹', aCappella: false, replayOnly: true),
+        requestId: 'replay-by-name',
+      );
+      expect(renamed.outputPath, old.outputPath);
+      expect(renamed.displayTitle, '烂奇迹');
+      expect(service.jobs, hasLength(1));
       expect(source.requests, count);
     },
   );
