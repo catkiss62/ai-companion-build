@@ -196,10 +196,14 @@ class SingingService : Service() {
         }
         require(model == File(songRoot, "models/current") && model.isDirectory) { "请先导入歌声模型包" }
         val segment = SongSegment(data.getLong("segmentStartMs"), data.getLong("segmentEndMs"))
-        val semitones = when (data.getString("pitchMode") ?: "original") {
+        val pitchMode = data.getString("pitchMode") ?: "original"
+        val semitones = when (pitchMode) {
             "original" -> 0
             "octave" -> 12
-            else -> throw IllegalArgumentException("歌声音高档位无效")
+            else -> {
+                require(Regex("shift:-?[1-8]").matches(pitchMode)) { "歌声音高档位无效" }
+                pitchMode.substringAfter(':').toInt()
+            }
         }
         val resumeRoot = File(cacheDir, "singing-resume").canonicalFile
         val checkpointDir = if (data.containsKey("checkpointDir")) local("checkpointDir") else null

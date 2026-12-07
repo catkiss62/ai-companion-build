@@ -62,5 +62,19 @@ public final class DeepseekNewDance {
         DeepseekNewIdle.dancePose(p,x,y,z,b,weight);
         DeepseekNewIdle.mix(p,"PositionX",-x*.6f,weight);
     }
+    // Read a short phrase from the recording by playback time, including after a seek.
+    void singingFace(DeepseekParameterPlan.Target p, int reserved) {
+        Anchor a = audio;
+        if (!active() || opening < 0 || a == null || a.vocal == null) return;
+        int ms = a.position + (int)Math.min(150, (System.nanoTime()-a.at)*1e-6);
+        float level = 0;
+        for (int i=0; i<10; i++) level += mouth(a.vocal, Math.max(0, ms-i*50)) / 10f;
+        if (level < .025f) return;
+        float brow = level * .25f * weight;
+        if ((reserved & 1) == 0 && p.accepts("ParamBrowLY")) p.write("ParamBrowLY", Math.min(1,p.current("ParamBrowLY")+brow));
+        if ((reserved & 2) == 0 && p.accepts("ParamBrowRY")) p.write("ParamBrowRY", Math.min(1,p.current("ParamBrowRY")+brow));
+        float strength = Math.min(1f, level * 6f) * weight;
+        DeepseekSpeechMotion.lids(p, reserved, 1f + (level-.36f)*.32f*strength, 0f);
+    }
     float opening(){return opening;}
 }

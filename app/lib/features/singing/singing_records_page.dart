@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart' show CupertinoPicker;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -56,41 +57,49 @@ Future<bool> _confirm(BuildContext context, String title, String body) async =>
     ) ??
     false;
 
-Future<String?> _recordingName(BuildContext context, String current) {
-  final form = GlobalKey<FormState>();
-  var name = current;
-  return showDialog<String>(
-    context: context,
-    builder: (dialog) {
-      void save() {
-        if (form.currentState!.validate()) Navigator.pop(dialog, name.trim());
-      }
+typedef _RecordingEdit = ({String title, String artist, int pitch});
 
-      return AlertDialog(
-        title: const Text('修改歌名'),
-        content: Form(
-          key: form,
-          child: TextFormField(
-            initialValue: current,
-            autofocus: true,
-            maxLength: 72,
-            decoration: const InputDecoration(labelText: '歌名'),
-            onChanged: (value) => name = value,
-            validator: (value) =>
-                value == null || value.trim().isEmpty ? '请输入歌名' : null,
-            onFieldSubmitted: (_) => save(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialog),
-            child: const Text('取消'),
-          ),
-          FilledButton(onPressed: save, child: const Text('保存')),
-        ],
-      );
-    },
-  );
+Future<_RecordingEdit?> _recordingEdit(BuildContext context, SingingJob job) async {
+  return showDialog<_RecordingEdit>(context: context, builder: (_) => _RecordingEditor(job));
+}
+
+class _RecordingEditor extends StatefulWidget {
+  const _RecordingEditor(this.job);
+  final SingingJob job;
+  @override
+  State<_RecordingEditor> createState() => _RecordingEditorState();
+}
+
+class _RecordingEditorState extends State<_RecordingEditor> {
+  late String name = widget.job.displayTitle;
+  late String artist = widget.job.artist;
+  late int pitch = widget.job.semitones;
+  late final options = [for (var i = -8; i <= 8; i++) i, if (widget.job.semitones == 12) 12];
+  late final wheel = FixedExtentScrollController(initialItem: options.indexOf(pitch));
+  @override
+  void dispose() { wheel.dispose(); super.dispose(); }
+  @override
+  Widget build(BuildContext context) {
+    final job = widget.job;
+    return AlertDialog(title: const Text('修改歌曲'), content: SingleChildScrollView(child: Column(
+          mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            TextFormField(initialValue: name, maxLength: 200, decoration: const InputDecoration(labelText: '歌名'),
+                onChanged: (v) => setState(() => name = v)),
+            TextFormField(initialValue: artist, maxLength: 120, decoration: const InputDecoration(labelText: '歌手'),
+                onChanged: (v) => artist = v),
+            if (job.pageUrl.isNotEmpty) SelectableText(job.pageUrl, maxLines: 3),
+            const SizedBox(height: 12), const Text('相对原音源的音高'),
+            SizedBox(height: 110, child: CupertinoPicker(scrollController: wheel, itemExtent: 36,
+              onSelectedItemChanged: (i) => setState(() => pitch = options[i]),
+              children: [for (final n in options) Center(child: Text(n == 12 ? '原记录 · 人声升八度'
+                  : n == 0 ? '原调' : '${n > 0 ? "+" : ""}$n 半音'))])),
+          ])), actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+            FilledButton(onPressed: name.trim().isEmpty ? null : () => Navigator.pop(context,
+                (title: name.trim(), artist: artist.trim(), pitch: pitch)),
+              child: Text(pitch == job.semitones ? '保存' : '生成新版本')),
+          ]);
+  }
 }
 
 class SingingRecordsPage extends StatefulWidget {
@@ -329,7 +338,7 @@ class _SongTile extends StatelessWidget {
       job.artist,
     ].where((s) => s.isNotEmpty).join(' · ');
     final canPlay = job.playable;
-    final title = job.displayTitle;
+    final title = job.versionTitle;
     return Card(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 12, 8, 10),
@@ -353,14 +362,14 @@ class _SongTile extends StatelessWidget {
                 ),
                 if (!inChat && canPlay)
                   IconButton(
-                    tooltip: '修改歌名',
+                    tooltip: '修改歌曲',
                     icon: const Icon(Icons.edit_outlined),
                     onPressed: () async {
-                      final name = await _recordingName(context, title);
-                      if (name != null && name != title && context.mounted) {
+                      final edit = await _recordingEdit(context, job);
+                      if (edit != null && context.mounted) {
                         await _perform(
                           context,
-                          () => service.renameRecording(job, name),
+                          () => service.editRecording(job, edit.title, edit.artist, edit.pitch),
                         );
                       }
                     },

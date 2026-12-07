@@ -415,6 +415,20 @@ void main() {
       }
     },
   );
+  test('群歌单和调号与歌名分开，原调优先，删掉后可以单点变调', () async {
+    final original = await record('烂奇迹', id: 'base');
+    final copy = await record('烂奇迹', id: 'copy');
+    await db.setSetting('singing_record_v1:${copy.id}', jsonEncode(copy.update(pitchMode: 'shift:4').toMap()));
+    final songs = await store.playableMenu();
+    expect(songs.map((s) => s.versionTitle), containsAll(['烂奇迹','《烂奇迹》+4 半音']));
+    final command = QqSingingIntent.fromRow({'role':'user','content':'唱首烂奇迹'})!.request!;
+    expect((await submit('both',song:command)).jobId, original.id);
+    await File('${root.path}/singing/songs/${original.id}.${original.attempt}.wav').delete();
+    expect((await submit('only',requester:'another',song:command)).jobId, copy.id);
+    expect((await store.playableMenu()).single.catalogTitles, contains('烂奇迹'));
+    expect(QqSingingIntent.fromRow({'role':'user','content':'你唱首歌吧'})!.menu, isTrue);
+    expect(QqSingingIntent.fromRow({'role':'user','content':'如果让你唱首歌，你会选哪一首？'}), isNull);
+  });
   test('群友按修改后的歌名点到原来的 B 站录音', () async {
     final song = await record('烂奇迹🌿上帝看完我的回忆，都忍不住落泪');
     await db.setSetting(

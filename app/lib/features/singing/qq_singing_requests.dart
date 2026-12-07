@@ -89,6 +89,19 @@ class QqSingingRequests {
     }
   }
 
+  Future<List<SingingJob>> playableMenu() async {
+    final root = '${(await _support()).path}/singing/songs';
+    final rows = await (await db.database).query('settings', columns: ['value'],
+        where: 'key >= ? AND key < ?', whereArgs: ['singing_record_v1:', 'singing_record_v1;']);
+    final recordings = <SingingJob>[];
+    for (final row in rows) {
+      final job = _decodeSong(row['value'] as String, root);
+      if (job != null && await _valid(job)) recordings.add(job);
+    }
+    recordings.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return recordings;
+  }
+
   Future<List<SingingJob>> _catalog(SingingRequest request, String root) async {
     if (request.forceNew) return const [];
     final rows = await (await db.database).query(
@@ -134,7 +147,8 @@ class QqSingingRequests {
       if ((!request.replayOnly ||
               request.pitchSpecified ||
               request.pitchMode != 'original') &&
-          song.pitchMode != request.pitchMode) {
+          song.pitchMode != request.pitchMode &&
+          !(song.pitchMode.startsWith('shift:') && !request.pitchSpecified && request.pitchMode == 'original')) {
         continue;
       }
       if ((!request.replayOnly ||
@@ -149,6 +163,10 @@ class QqSingingRequests {
         continue;
       }
       if (await _valid(song)) matches.add(song);
+    }
+    if (!request.replayOnly && !request.pitchSpecified &&
+        matches.any((song) => song.pitchMode == 'original')) {
+      matches.removeWhere((song) => song.pitchMode.startsWith('shift:'));
     }
     String currentModel = '';
     if (matches.length > 1 &&

@@ -50,6 +50,27 @@ class CreativePreviewProof {
     return result;
   }
 
+  static Map<String,Object?>? experience(Map agent, Object? hash) {
+    final verified = agent['verification'];
+    if (hash is! String || hash.isEmpty || verified is! Map ||
+        verified['ok'] != true || verified['hash'] != hash) return null;
+    final checks = (verified['checks'] as List? ?? const []).whereType<Map>();
+    String clip(Object? value, int n) {
+      final text = value?.toString() ?? '';
+      return text.length > n ? text.substring(0,n) : text;
+    }
+    final review = agent['visual_review'];
+    return {
+      '通过的画面检查': [for (final step in checks.take(4)) {
+        for (final key in ['click','selector','text','wait_ms','repeat'])
+          if (step[key] != null && step[key].toString().isNotEmpty) key: clip(step[key],56),
+      }],
+      if (review is Map && review['hash'] == hash && review['status'] == 'done')
+        '截图意见': clip(review['advice'],180)
+      else '截图复审': '没有当前版本的视觉结论',
+    };
+  }
+
   static Map<String, Object?> project(Map? result) => {
     for (final field in fields) if (result?.containsKey(field) == true) field: result![field],
   };

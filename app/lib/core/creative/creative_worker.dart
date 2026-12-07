@@ -482,6 +482,7 @@ class CreativeWorker {
                 final autonomous = CreativeAutonomyPolicy.autonomous(work);
                 patch.addAll({'completed_request': work['request_id'], 'completed_at': now().millisecondsSinceEpoch,
                   'current': hash, 'draft': '', 'versions': versions,
+                  'preview_experience': CreativePreviewProof.experience(agent, hash),
                   'interaction': plan['interaction'],
                   'title': plan['title'] ?? work['title'], 'intro': plan['intro'] ?? work['intro'],
                   if (!autonomous) 'completion_message_id': CreativeContract.completionMessageId(id, work['request_id'] as String, hash),

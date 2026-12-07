@@ -246,7 +246,8 @@ extension _SingingCatalog on SingingService {
               ))) {
         continue;
       }
-      if (pitchRequested && song.pitchMode != request.pitchMode) continue;
+      if (pitchRequested && song.pitchMode != request.pitchMode &&
+          !(song.pitchMode.startsWith('shift:') && !request.pitchSpecified && request.pitchMode == 'original')) continue;
       if (!SongTitleMatch.artistMatches(
         incoming.requestedArtist,
         song.artist,
@@ -302,6 +303,9 @@ extension _SingingCatalog on SingingService {
         continue;
       }
       target.add(song);
+    }
+    if (!request.replayOnly && !request.pitchSpecified && exact.any((song) => song.pitchMode == 'original')) {
+      exact.removeWhere((song) => song.pitchMode.startsWith('shift:'));
     }
     if (exact.length == 1) {
       return _linkRecording(

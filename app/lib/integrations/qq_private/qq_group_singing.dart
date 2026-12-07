@@ -1,6 +1,27 @@
 part of 'qq_runtime.dart';
 
 extension QqGroupSingingRuntime on QqRuntime {
+  Future<_QqSongMenu> _makeSongMenu(_QqSongMenu? previous) async {
+    final songs = await singingRequests.playableMenu();
+    final entries = <String, ({String title, String pitch})>{};
+    for (final song in songs) {
+      final name = song.displayTitle.replaceAll(RegExp(r'[\r\n]+'), ' ').replaceAll('<','＜').trim();
+      if (name.isEmpty) continue;
+      final label = song.pitchMode == 'original' ? name : '《$name》${song.pitchLabel}';
+      entries.putIfAbsent(label, () => (title: song.displayTitle, pitch: song.pitchMode));
+    }
+    final labels = entries.keys.toList();
+    final start = previous != null && previous.next < labels.length ? previous.next : 0;
+    final shown = <String, ({String title, String pitch})>{};
+    var end = start, length = 0;
+    while (end < labels.length && length + labels[end].length < 1650) {
+      final label = labels[end++];
+      shown[label] = entries[label]!;
+      length += label.length + 1;
+    }
+    return _QqSongMenu(shown, end, end < labels.length, now().millisecondsSinceEpoch + QqSingingIntent.replyWindowMs);
+  }
+
   Future<({String state, String fact})> _groupSongRequest(
     QqBatch b,
     QqPrivateConfig c,
@@ -9,6 +30,7 @@ extension QqGroupSingingRuntime on QqRuntime {
     Map<String, Object?> row,
     Future<bool> Function() current,
   ) async {
+    if (intent.menu) return (state: '', fact: '当前 QQ 语音发送开关关闭，暂时没法在群里发歌。');
     if (intent.clarification.isNotEmpty) {
       return (state: '', fact: '这次没有登记点歌，请向点歌人确认。' + intent.clarification);
     }
@@ -293,5 +315,29 @@ extension QqGroupSingingRuntime on QqRuntime {
         return 'uncertain';
       }
     }
+  }
+}
+
+class _QqSongMenu {
+  const _QqSongMenu(this.shown, this.next, this.hasMore, this.expires);
+  final Map<String, ({String title, String pitch})> shown;
+  final int next, expires;
+  final bool hasMore;
+  String get text => shown.isEmpty ? '我这儿还没有录好的歌。'
+      : [...shown.keys, if (hasMore) '还有一页，可以说“下一页”。', '想听哪首？'].join('\n');
+
+  QqSingingIntent? answer(Map<String,Object?> row) {
+    if (row['role'] != 'user') return null;
+    final outer = row['content'] as String? ?? '';
+    if (QqMentionTargets.inText(outer).isNotEmpty && row['mentioned'] != 1) return null;
+    final text = QqMentionTargets.withoutLeadingMentions(outer).trim();
+    if (hasMore && text == '下一页') return const QqSingingIntent(null, menu: true, menuAnswer: true);
+    final bare = text.startsWith('《') && text.endsWith('》') ? text.substring(1,text.length-1) : text;
+    final direct = shown[text];
+    final match = direct ?? shown.values.where((s) => s.title == bare).firstOrNull;
+    if (match == null) return null;
+    final specified = direct != null || shown.values.where((s) => s.title == bare).length == 1;
+    return QqSingingIntent(SingingRequest(match.title, aCappella: false, replayOnly: true,
+        pitchMode: specified ? match.pitch : 'original', pitchSpecified: specified), menuAnswer: true);
   }
 }

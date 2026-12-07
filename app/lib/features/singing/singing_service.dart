@@ -765,8 +765,12 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
           job.scope == _scope &&
           _pack?.identity == job.modelIdentity &&
           _canRecoverOutput(job, fence);
+      if (job.isPitchEdit && _pack?.identity != job.modelIdentity) {
+        throw StateError('请先恢复这条录音的原音色');
+      }
+      final pinned = sameSource || job.isPitchEdit;
       final next = job.update(
-        notifyChat: true,
+        notifyChat: !job.isPitchEdit,
         scope: _scope,
         attempt: const Uuid().v4(),
         status: 'queued',
@@ -776,19 +780,19 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         progress: 0,
         durationMs: 0,
         sourceTitle: '',
-        artist: '',
+        artist: job.isPitchEdit ? job.artist : '',
         provider: '',
-        pageUrl: sameSource ? job.pageUrl : '',
+        pageUrl: pinned ? job.pageUrl : '',
         isPreview: false,
         // A declined or interrupted question must be asked again before downloading.
-        selectedTitle: sameSource ? job.selectedTitle : '',
-        selectedArtist: sameSource ? job.selectedArtist : '',
-        selectedLink: sameSource ? job.selectedLink : '',
-        allowMuxed: sameSource && job.allowMuxed,
-        segmentStartMs: !sameSource && job.segmentMode == 'chorus'
+        selectedTitle: pinned ? job.selectedTitle : '',
+        selectedArtist: pinned ? job.selectedArtist : '',
+        selectedLink: pinned ? job.selectedLink : '',
+        allowMuxed: pinned && job.allowMuxed,
+        segmentStartMs: !pinned && job.segmentMode == 'chorus'
             ? 0
             : job.segmentStartMs,
-        segmentEndMs: !sameSource && job.segmentMode == 'chorus'
+        segmentEndMs: !pinned && job.segmentMode == 'chorus'
             ? 0
             : job.segmentEndMs,
         localChoices: [],
@@ -931,28 +935,46 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     });
   }
 
-  Future<void> renameRecording(SingingJob card, String value) async {
-    final name = value.trim();
-    if (name.isEmpty || name.length > 200) {
-      throw const FormatException('请输入有效歌名');
+  Future<void> renameRecording(SingingJob card, String value) =>
+      editRecording(card, value, card.artist, card.semitones);
+
+  Future<void> editRecording(SingingJob card, String value, String singer, int pitch) async {
+    final name = value.trim(), artist = singer.trim();
+    if (name.isEmpty || name.length > 200 || artist.length > 120 ||
+        (pitch != card.semitones && (pitch < -8 || pitch > 8))) {
+      throw const FormatException('歌名、歌手或音高设置无效');
     }
     await initialize();
     await _serial(() async {
       final job = byId(card.id);
-      if (job == null ||
-          !job.playable ||
-          job.scope != card.scope ||
-          job.attempt != card.attempt) {
+      if (job == null || !job.playable || job.scope != card.scope || job.attempt != card.attempt) {
         throw StateError('录音已变动，请刷新后重试');
+      }
+      if (pitch != job.semitones) {
+        if (job.pageUrl.isEmpty) throw StateError('这份旧录音没有保存原音源，无法重新调音');
+        if (job.modelIdentity.isEmpty || _pack?.identity != job.modelIdentity) {
+          throw StateError('请先导入这条录音使用的歌声音色 ${job.modelName}');
+        }
+        final requestId = 'retune:${const Uuid().v4()}';
+        final version = SingingJob(
+          id: SingingJob.idForRequest(requestId), requestId: requestId,
+          scope: _scope, attempt: const Uuid().v4(), createdAt: DateTime.now().millisecondsSinceEpoch,
+          title: job.title, recordingTitle: name, artist: artist,
+          requestedArtist: job.requestedArtist, selectedArtist: job.selectedArtist,
+          selectedTitle: job.sourceTitle.isEmpty ? job.selectedTitle : job.sourceTitle,
+          sourceTitle: job.sourceTitle, sourceLink: job.sourceLink, selectedLink: job.pageUrl,
+          pageUrl: job.pageUrl, allowMuxed: job.allowMuxed, forceNew: true,
+          aCappella: job.aCappella, segmentMode: job.segmentMode,
+          segmentStartMs: job.segmentStartMs, segmentEndMs: job.segmentEndMs,
+          pitchMode: pitch == 0 ? 'original' : 'shift:$pitch',
+        );
+        await _queue(version, guard: (txn) => SingingChatRecords.stillSame(txn, job));
+        return;
       }
       final fence = await _captureOwner();
       if (fence == null) throw StateError(_devicePaused);
-      if (!await _save(
-        job.update(recordingTitle: name),
-        _scope,
-        workFence: fence,
-        guard: (txn) => SingingChatRecords.stillSame(txn, job),
-      )) {
+      if (!await _save(job.update(recordingTitle: name, artist: artist), _scope,
+          workFence: fence, guard: (txn) => SingingChatRecords.stillSame(txn, job))) {
         throw StateError('录音或存档已变动，请刷新后重试');
       }
       notifyListeners();
@@ -1272,7 +1294,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         fence,
         (j) => j.update(
           sourceTitle: track.title,
-          artist: track.artist,
+          artist: job.isPitchEdit ? job.artist : track.artist,
           provider: track.provider,
           pageUrl: track.pageUrl,
           isPreview: track.isPreview,
@@ -1289,7 +1311,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         throw const FormatException('本机歌声音色已更换，请用当前音色重试。');
       }
       var effective = byId(job.id)!;
-      if (effective.segmentMode == 'chorus' &&
+      if (!effective.isPitchEdit && effective.segmentMode == 'chorus' &&
           (!resumed || effective.segmentEndMs == 0)) {
         final range = await _chorus.resolveChorus(
           track,
@@ -1347,10 +1369,8 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       poll.cancel();
       if (!await _canRun(job, fence)) return;
       final appliedPitch = rendered?['pitchSemitones'];
-      if ((effective.pitchMode == 'octave' && appliedPitch != 12) ||
-          (effective.pitchMode == 'original' &&
-              appliedPitch != null &&
-              appliedPitch != 0)) {
+      if (appliedPitch != effective.semitones &&
+          !(appliedPitch == null && effective.semitones == 0)) {
         await _discard(nativeDir);
         throw const FormatException('歌声引擎返回的音高与本次选择不一致。');
       }

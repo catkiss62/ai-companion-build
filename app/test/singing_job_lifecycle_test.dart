@@ -167,7 +167,8 @@ void main() {
             channels: call.arguments['aCappella'] == true ? 1 : 2,
           ),
         );
-        return {'path': part.path, 'durationMs': 100};
+        return {'path': part.path, 'durationMs': 100,
+          if (call.arguments['pitchMode'] == 'shift:4') 'pitchSemitones': 4};
       }
       return <String, Object?>{};
     });
@@ -218,6 +219,25 @@ void main() {
       expect(source.requests, count);
     },
   );
+
+  test('变调按原音源另存一张卡，两版可独立播放和删除，不发送聊天回执', () async {
+    await service.importModel();
+    await commitTurn('original-voice');
+    await service.enqueueFromChat('烂奇迹',requestId:'original-voice');
+    await _wait(() => !service.busy);
+    final original = service.forRequest('original-voice')!;
+    await service.editRecording(original, '烂奇迹', '原唱署名', 4);
+    await _wait(() => !service.busy);
+    final other = service.jobs.singleWhere((song) => song.id != original.id);
+    expect(other.playable,isTrue,reason:other.error);
+    expect(other.notifyChat,isFalse);
+    expect(other.artist,'原唱署名');
+    expect(other.pageUrl,original.pageUrl);
+    expect(other.semitones,4);
+    expect(other.outputPath,isNot(original.outputPath));
+    await service.deleteRecord(original.id);
+    expect(await File(other.outputPath).exists(),isTrue);
+  });
 
   test('新链接手填歌名优先于视频标题，并传给聊天和重发', () async {
     await service.importModel();

@@ -463,6 +463,7 @@ final class SenLive2DModel extends CubismUserModel {
         speechParameterPlan.release();
         speechKey = "";
     }
+    private final CaicaiTalkingMotion talkingMotion = new CaicaiTalkingMotion();
     private final CaicaiHeadPose headIntent = new CaicaiHeadPose();
     private boolean collectingHead;
     void presentCaicaiEmotion(String id,String emotion) {
@@ -590,6 +591,8 @@ final class SenLive2DModel extends CubismUserModel {
         headIntent.begin(); collectingHead=delta>0;
         caicaiIdle.update(delta, caicaiTarget());
         long now = System.nanoTime();
+        talkingMotion.update(delta, lipSyncValue, speechMouthOwner.active(now),
+            staticMode || manualPlan || caicaiPat.active(), caicaiTarget());
         float speechWeight = speechEmotion.isEmpty() ? 0 : Math.max(0f,
             Math.min(1f, (speechDeadlineNanos + 350_000_000L - now) / 350_000_000f));
         if (now > speechDeadlineNanos) {

@@ -78,7 +78,18 @@ class SingingJob {
     };
   }
 
-  String get pitchLabel => pitchMode == 'octave' ? '人声升八度' : '原调';
+  static int? semitonesFor(Object? mode) {
+    if (mode == 'original') return 0;
+    if (mode == 'octave') return 12;
+    if (mode is! String || !RegExp(r'^shift:-?[1-8]$').hasMatch(mode)) return null;
+    return int.parse(mode.substring(6));
+  }
+
+  bool get isPitchEdit => requestId.startsWith('retune:');
+  int get semitones => semitonesFor(pitchMode)!;
+  String get pitchLabel => pitchMode == 'octave' ? '人声升八度'
+      : semitones == 0 ? '原调' : '${semitones > 0 ? "+" : ""}$semitones 半音';
+  String get versionTitle => pitchMode.startsWith('shift:') ? '《$displayTitle》$pitchLabel' : displayTitle;
   // A chorus request refers to the chorus as located by the renderer. Its
   // actual bounds are saved after detection, while custom bounds are exact.
   bool matchesSegment(String mode, int start, int end) =>
@@ -139,7 +150,7 @@ class SingingJob {
         pitch = m['pitchMode'] ?? 'original';
     final start = m['segmentStartMs'] ?? 0, end = m['segmentEndMs'] ?? 0;
     if (!const {'full', 'chorus', 'custom'}.contains(segment) ||
-        !const {'original', 'octave'}.contains(pitch) ||
+        pitch is! String || semitonesFor(pitch) == null ||
         start is! int ||
         end is! int ||
         start < 0 ||

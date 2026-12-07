@@ -2,6 +2,8 @@
 
 ## 当前接班快照
 
+- **v0.42.316+560 开工，基线 +559。** 开发分支 agent/v042107-review-recovery。方案、验证和待验事项见文末「+560 唱歌版本、群歌单、菜菜与作品」。
+
 - **v0.42.315+559 已通过 CI，已交付原签名 APK。** 源码 607ec5d4，分支 agent/v042107-review-recovery，schema 67。[APK 下载](https://github.com/catkiss62/ai-companion-build/actions/runs/47747190732/artifacts/16030453844)。下一步验收见文末「+559 交付与待验证」。
 
 - **v0.42.314+558 一轮通过 CI，待 Redmi 真机反馈。** 分支 agent/v042107-review-recovery，源码 14538a46，schema 67。[原签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47691734767/artifacts/16006419989)。接班先看文末「+558 交付与待验证」。
@@ -519,7 +521,7 @@
 
 <!-- CURRENT_SOURCE_IDENTITY -->
 ```json
-{"app_version": "0.42.315+559", "schema": 67}
+{"app_version": "0.42.316+560", "schema": 67}
 ```
 <!-- END_CURRENT_SOURCE_IDENTITY -->
 
@@ -3545,3 +3547,10 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 - 最终[构建 47747190732](https://github.com/catkiss62/ai-companion-build/actions/runs/47747190732)、[独立系统回归](https://github.com/catkiss62/ai-companion-build/actions/runs/47747190718)、[交接验证](https://github.com/catkiss62/ai-companion-build/actions/runs/47747190706)通过。构建完成模拟器测试、源码/原生/Flutter 全量检查，已验 APK 包名、版本和原签名。首次提交的任务被新版推送取代；仅最终 APK 用于交付。
 - [APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47747190732/artifacts/16030453844) 共 806725107 字节，压缩包 SHA-256 为 307c56d9cc0f6e310f09cdb462130d3e32a6a3b4841a879398bff2c153a146a2。
 - +559 待 Redmi 与真实 QQ 验证：眼皮三分之一节奏，60/80/100 切换及旧档升级；将历史 B 站成品改为「烂奇迹」后分别从聊天和群里重发；同意/拒绝后卡片消失，已批准任务完成后仍发回原群；底栏与播放框间距。此前上传的旧申请无须补处理。
+
+## +560 唱歌版本、群歌单、菜菜与作品
+
+- 2026-12-07 开工。+559 源码和签名包已交付，基线 HEAD a79a1968。QQ群泛点歌列出可发成品，接同群同人的短期选歌；指定歌名沿用现有匹配。卡片修改歌名、歌手或相对原音源的 −8 到 +8 半音；变调新建独立记录，保留原曲，使用原音色、音源与时段；新 WAV 自带口型。取消点歌面板的高八度选项，保留旧卡兼容。变调消息仅记录页展示。菜菜以语音驱动头身，尊重已有动作优先级。新歌用乐句强弱轻调眉眼。自主作品从实际手机画面、试玩和视觉复核提炼近期体验，允许静态作品和诚实记录未知。存档原件作为案例。
+- 已讨论。实现、CI 与 Redmi 真机分开登记。
+
+- +560 已实现，等待 CI。App 记录页生成新录音，复制原版已解析的音源与时间段；原调和移调卡分别持有 WAV 和口型。QQ 歌单按本机可播放文件列出，保留泛问与假设性讨论之间的区别。菜菜头身对语音起伏作出反应，DeepSeek 跟唱眉眼读取当前乐句。自主作品记录当前源码下验到的选择器、触摸和时间变化，过大截图缩小后可供原有视觉复核。新增调号、选歌、独立删除和立体声伴奏音高的回归。

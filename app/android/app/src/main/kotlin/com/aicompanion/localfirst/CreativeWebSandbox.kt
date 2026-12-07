@@ -400,7 +400,21 @@ class CreativePreview(private val context: Context) {
                         root.listFiles()?.filter { System.currentTimeMillis()-it.lastModified()>86_400_000 }?.forEach { it.delete() }
                         val target = File(root,"${UUID.randomUUID()}.png")
                         target.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
-                        screenshot = target.path
+                        // The Flutter review budget is 180 kB. Detailed drawings and grain often
+                        // exceed it, though the full phone frame passed the functional checks.
+                        var scaled = bitmap
+                        try {
+                            while (target.length() >= 180000 && scaled.width > 1 && scaled.height > 1) {
+                                val next = Bitmap.createScaledBitmap(scaled, maxOf(1, scaled.width*3/4),
+                                    maxOf(1, scaled.height*3/4), true)
+                                if (scaled !== bitmap) scaled.recycle()
+                                scaled = next
+                                target.outputStream().use { check(scaled.compress(Bitmap.CompressFormat.PNG,100,it)) }
+                            }
+                            screenshot = target.path
+                        } finally {
+                            if (scaled !== bitmap) scaled.recycle()
+                        }
                     }.onFailure { errors.add("预览截图保存失败") }
                 } else errors.add("没有收到实际渲染帧")
                 page?.let { (it.parent as? ViewGroup)?.removeView(it); it.stopLoading(); it.destroy() }

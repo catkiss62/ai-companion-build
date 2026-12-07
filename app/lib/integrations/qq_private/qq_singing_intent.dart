@@ -6,8 +6,9 @@ import '../../features/video/bili_source.dart' show BiliPartConflict, ShareTarge
 /// Only the current speaker's outer comment can request work. Embedded cards,
 /// quotations and other users' mentions never become singing commands.
 class QqSingingIntent {
-  const QqSingingIntent(this.request, {this.clarification = ''});
+  const QqSingingIntent(this.request, {this.clarification = '', this.menu = false, this.menuAnswer = false});
   final SingingRequest? request;
+  final bool menu, menuAnswer;
   final String clarification;
 
   // Official QQ Bot group passive replies expire five minutes after the event.
@@ -27,6 +28,9 @@ class QqSingingIntent {
       return null;
     }
     final text = QqMentionTargets.withoutLeadingMentions(outer).trim();
+    if (RegExp(r'^(?:(?:小鲸鱼|小豆丁|大肥鱼)[，,\s]*)?(?:(?:你|请|帮我|给我|能不能)\s*)*(?:点歌|歌单|唱(?:一)?首歌(?:给我听)?|你?会唱(?:什么|哪些)歌?)[吧呀吗呗嘛。！!？?～~]*$').hasMatch(text)) {
+      return const QqSingingIntent(null, menu: true);
+    }
     if (_followup.hasMatch(text)) return const QqSingingIntent(null);
     final link = _linkCommand.firstMatch(text);
     if (link != null &&

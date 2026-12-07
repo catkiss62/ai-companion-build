@@ -428,6 +428,8 @@ final class DeepseekAvatarModel extends CubismUserModel {
         int protectedEyes=expressions.reservedEyeMask() | plan.reservedEyeMask();
         if(!manualPreview && !pat.active()) reaction.update(delta,pose,protectedEyes,speaking || dance.active());
         dance.apply(pose);
+        if(!manualPreview && !pat.active() && !speaking && !expressions.active() && !plan.active() && !reaction.active())
+            dance.singingFace(pose, protectedEyes | newIdle.reservedEyeMask());
         posture.apply(delta,pose);
         if(small || form>.05f) expressions.smallReaction(pose);
         if(!dance.active()) voiceMotion.apply(pose,protectedEyes | newIdle.reservedEyeMask());

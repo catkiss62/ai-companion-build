@@ -8,10 +8,12 @@ import java.io.Closeable
 import java.io.File
 import java.nio.FloatBuffer
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.cos
 
 private class SingingGraphs(modelDir: File, private val semitones: Int) : Closeable {
-    init { require(semitones == 0 || semitones == 12) { "人声支持原调或升八度" } }
+    private val pitchRatio = 2.0.pow(semitones / 12.0).toFloat()
+    init { require(semitones in -8..8 || semitones == 12) }
 
     private val env = OrtEnvironment.getEnvironment()
     private val sessions = mutableListOf<OrtSession>()
@@ -77,7 +79,7 @@ private class SingingGraphs(modelDir: File, private val semitones: Int) : Closea
             val buffer = detected.floatBuffer
             val lifted = FloatArray(buffer.remaining()) {
                 val hz = buffer.get()
-                if (hz > 0f) hz * 2f else hz
+                if (hz > 0f) hz * pitchRatio else hz
             }
             return OnnxTensor.createTensor(env, FloatBuffer.wrap(lifted), detected.info.shape).use { octave ->
                 synthesizeAtPitch(wave, units, octave, check)
@@ -126,7 +128,7 @@ internal object SingingPipeline {
         progress: (String, Float) -> Unit,
     ) {
         val length = source.frames
-        require(length > 0 && semitones in setOf(0, 12))
+        require(length > 0 && (semitones in -8..8 || semitones == 12))
         if (preSeparated && !aCappella) require(stems != null) { "这条音源缺少同步伴奏" }
         val names = if (!aCappella && !preSeparated) listOf("guide.raw", "backing.raw") else listOf("guide.raw")
         fun prepare(paths: List<File>) {
@@ -195,7 +197,14 @@ internal object SingingPipeline {
                 val backing = files.getOrNull(1)?.let { SongPcm(it, 2) }
                 try {
                     val band = if (aCappella) null else if (preSeparated) stems else backing
-                    writeSongMix(output, converted, band, guideLevels, levels) { progress("mix", it) }
+                    if (band != null && semitones != 0 && semitones != 12) {
+                        SongPcm(File(work, "tuned-backing.raw"), 2).use { tuned ->
+                            shiftSongBacking(band, tuned, semitones) { progress("mix", it * .4f) }
+                            writeSongMix(output, converted, tuned, guideLevels, levels) { progress("mix", .4f + it * .6f) }
+                        }
+                    } else {
+                        writeSongMix(output, converted, band, guideLevels, levels) { progress("mix", it) }
+                    }
                 } finally { backing?.close() }
             }
         }

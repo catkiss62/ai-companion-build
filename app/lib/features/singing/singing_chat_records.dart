@@ -343,6 +343,7 @@ class SingingChatRecords {
       if (song.segmentMode != 'full' && song.segmentEndMs > song.segmentStartMs)
         '原录音区间毫秒': [song.segmentStartMs, song.segmentEndMs],
       '人声音高': song.pitchLabel,
+      if (song.pitchMode.startsWith('shift:')) '伴奏音高': song.pitchLabel,
       if (song.isPreview && song.segmentMode != 'full') '音源': '试听片段',
     });
   }

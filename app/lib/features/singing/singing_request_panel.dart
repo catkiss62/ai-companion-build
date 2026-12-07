@@ -42,7 +42,6 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
   final _share = TextEditingController();
   bool _linkTab = false, _aCappella = false, _sending = false;
   String _segment = 'full', _start = '', _end = '';
-  bool _octave = false;
   String? _error;
 
   @override
@@ -86,7 +85,6 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
       segmentMode: _segment,
       segmentStartMs: range?.startMs ?? 0,
       segmentEndMs: range?.endMs ?? 0,
-      pitchMode: _octave ? 'octave' : 'original',
     );
     setState(() {
       _sending = true;
@@ -241,12 +239,6 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
                     selected: {_aCappella},
                     onSelectionChanged: (v) =>
                         setState(() => _aCappella = v.single),
-                  ),
-                  FilterChip(
-                    label: const Text('人声升八度'),
-                    tooltip: '仅提高人声音高，伴奏保留原调',
-                    selected: _octave,
-                    onSelected: (v) => setState(() => _octave = v),
                   ),
                 ],
               ),
