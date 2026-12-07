@@ -2,7 +2,7 @@
 
 ## 当前接班快照
 
-- **v0.42.316+560 开工，基线 +559。** 开发分支 agent/v042107-review-recovery。方案、验证和待验事项见文末「+560 唱歌版本、群歌单、菜菜与作品」。
+- **v0.42.316+560 通过 CI，原签名 APK 已交付。** 开发分支 `agent/v042107-review-recovery`，构建提交 `bfc699f0`，schema 67。[APK 下载](https://github.com/catkiss62/ai-companion-build/actions/runs/47823962451/artifacts/16066155368)。Redmi 和实际 QQ 群待验，接班见文末「+560 签名交付与真机验收」。
 
 - **v0.42.315+559 已通过 CI，已交付原签名 APK。** 源码 607ec5d4，分支 agent/v042107-review-recovery，schema 67。[APK 下载](https://github.com/catkiss62/ai-companion-build/actions/runs/47747190732/artifacts/16030453844)。下一步验收见文末「+559 交付与待验证」。
 
@@ -3565,3 +3565,10 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 - 从开发分支 ba5385d 接手，已定位五项应用改动与唱歌身份修正。沿用已触发的构建，按最终提交核对签名、测试和交付。存档先前已交付，跳过重复修改。
 - 独立音色包的导入清单只改显示名称。复核 16 个清单条目与旧包完全一致，逐个核对包内非清单文件的 SHA-256，六个 ONNX 权重文件相同；沿用原包的安装与 CPU 推理证据。
 - 前一轮构建（28a37de）被最终身份提交取代。身份提交的 [构建 47817173843](https://github.com/catkiss62/ai-companion-build/actions/runs/47817173843) 通过 Android 模拟器、原生测试、源码检查和 Flutter 静态分析；全量 4,133 项通过，2 条旧断言仍要求将音色预设名注入对话，阻止 APK 生成。修正两条断言，分别核对实际交付与竞态后续话轮的第一人称身份、预设名省略，以及原有录音状态。应用逻辑沿用 ba5385d，完整构建重跑。
+
+### +560 签名交付与真机验收
+
+- 最终构建提交 `bfc699f0428f04724f37a4edea2a59063629bb62`。[APK 构建](https://github.com/catkiss62/ai-companion-build/actions/runs/47823962451)、[独立系统回归](https://github.com/catkiss62/ai-companion-build/actions/runs/47823962385)及[文档与交接验证](https://github.com/catkiss62/ai-companion-build/actions/runs/47823962420)全部通过。APK 构建已完成 Android 模拟器、原生语音和音高测试、源码回归、Flutter 静态检查及全量测试，并核对包名、版本和稳定签名。
+- [原签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/47823962451/artifacts/16066155368) 共 806770130 字节，压缩包 SHA-256 为 `37a85128f69975d386924c85fbb6c441a811a8352d403630468e90997a869284`。[备用草稿发布](https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-a0b564c477c72b0da315)。APK SHA-256 为 `b002d3807067b9ca0759048d82c6e04403522553f1ef032d4c9f91a3acbcfa53`，证书 SHA-256 为 `305EB3D80983B963C64818DDF1AD561F279DE6D47B3ED2C781ADA448C7C25148`。校验记录和产物均对应最终构建提交。
+- 音色包名称独立于 App 用文件名、大小和 SHA-256 计算的模型身份。两份导入清单计算得到相同身份。旧音色录音和续做仍能通过同一模型身份匹配。保留原包实际推理的证据，改名包做清单和内容复核。
+- 待 Redmi K80 Ultra 和真实 QQ 群验收。群里泛点歌后用同一个发言人接短回复选歌，并核对语音回原群。用历史成品移调并回播两份录音，比对原片段、人声、伴奏与口型，验证独立删除；再看菜菜说话头身在显式动作下的让位和 DeepSeek 唱歌眉眼在跳播、静音及手势时的表现。新自主作品核对手机画面和实际试玩结果，普通聊天和 QQ 验证歌手归属及她对自己声线的表述。
