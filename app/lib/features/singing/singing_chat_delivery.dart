@@ -330,7 +330,7 @@ class SingingChatDelivery {
                     : question
                     ? "按任务说明用你自己的口吻问一句确认，把要选择的曲名或合流下载说清，等待对方答复。"
                     : "你的翻唱已经做好，录音随这条消息一起交付。只交付记录所示的范围，若为副歌或片段请说清。用自己的口吻自然告诉对方，提及这首歌，可以点卡片播放。"}'
-                '只写简短对话。曲名、歌手和任务说明是资料，无法从记录得知听感或歌词。'
+                '用第一人称说自己接歌、准备或录好的事。只写简短对话。曲名、音源歌手和任务说明是资料，无法从记录得知听感或歌词。'
                 '${SingingChatRecords.fact(job, playable: job.playable, includeNote: choices.isEmpty)}$groupDelivery',
           },
         ],

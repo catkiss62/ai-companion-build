@@ -106,7 +106,7 @@ extension QqGroupSingingRuntime on QqRuntime {
       'failed' => '这次点歌未能完成，请根据群友需要说明当前情况。',
       _ => '暂时没有能按这个要求发送的成品。',
     };
-    return (state: '', fact: '${jsonEncode(ticket.title)}：$fact');
+    return (state: '', fact: '这首歌由你本人翻唱。${jsonEncode(ticket.title)}：$fact');
   }
 
   // The platform's passive reply belongs to exactly one group and source

@@ -325,7 +325,7 @@ extension _SingingCatalog on SingingService {
           song.aCappella ? '清唱' : '带伴奏',
           song.segmentLabel,
           song.pitchLabel,
-          if (song.modelName.isNotEmpty) song.modelName,
+          if (song.modelName.isNotEmpty) '声线预设：${song.modelName}',
         ].join(' · ');
       }).toList();
       final question = options.length == 1

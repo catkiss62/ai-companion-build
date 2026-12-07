@@ -502,8 +502,10 @@ void main() {
         contains('人声升八度'),
       );
       final historic = jsonDecode(
-        SingingChatRecords.fact(song, playable: true),
+        SingingChatRecords.fact(song.update(modelName: '示例声线'), playable: true),
       );
+      expect(historic['翻唱者'], contains('你本人'));
+      expect(historic.values, isNot(contains('示例声线')));
       expect(historic['范围'], '整首');
       expect(historic['人声音高'], '原调');
       expect(historic['时长秒'], .1);
