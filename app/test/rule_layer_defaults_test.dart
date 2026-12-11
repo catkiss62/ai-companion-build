@@ -1,3 +1,6 @@
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/rules/rule_layer_content_v04125.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ai_companion_localfirst/core/models/rule_layer.dart';
 import 'package:ai_companion_localfirst/core/rules/rule_layer_content_immersive.dart';
@@ -7,6 +10,25 @@ import 'package:ai_companion_localfirst/core/rules/rule_layer_service.dart';
 import 'package:ai_companion_localfirst/core/reference/world_book_presets.dart';
 
 void main() {
+  test('illustration identity migrates the exact previous default and preserves custom text', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    sqfliteFfiInit();
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    const key = '03_appearance_identity';
+    Future<String> current() async =>
+        (await db.listRuleLayers()).singleWhere((layer) => layer.key == key).content;
+
+    expect(await current(), whaleAppearanceRule);
+    await db.updateRuleLayer(key, content: ruleContentV04125_03_appearance);
+    expect(await current(), whaleAppearanceRule);
+    expect(await current(), whaleAppearanceRule);
+
+    const custom = '$ruleContentV04125_03_appearance\n我自己保存的外观';
+    await db.updateRuleLayer(key, content: custom);
+    expect(await current(), custom);
+  });
+
   // Historical v0.34.2 test name: ships nine independently persisted sections.
   // The workbench persists historical 07_* templates under personality while
   // presenting the separate immersive protocol as the seventh visible group.

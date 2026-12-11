@@ -30,8 +30,11 @@ assert 'setImmersiveChatPageVisible(true)' in page and 'setImmersiveChatPageVisi
 assert "'assets/model_dialogue/background.jpg'" in page
 assert sha256((root/'assets/model_dialogue/background.jpg').read_bytes()).hexdigest()=='2108cb1b63383f26dd5414a805c1bace8fd72d37790cbbb885d55f194da75e63'
 chat=read('lib/features/chat/chat_page.dart')
-assert chat.count("title: const Text('模型对谈')")==1
-assert chat.count("title: '模型对谈'")==1
+# Both drawer layouts use the same pocket and open the original lobby.
+pocket = chat.split('Widget _whalePocket(', 1)[1].split('  Future<void> ', 1)[0]
+assert chat.count("_whalePocket(dialogContext, pageContext)") == 2
+assert chat.count("title: const Text('模型对谈')") == 1
+assert "title: const Text('模型对谈')" in pocket and "const ModelDialogueLobbyPage()" in pocket
 workflow=(root.parent/'.github/workflows/system-logic-validation.yml').read_text()
 for test in ('model_dialogue_v042113_test.dart','model_dialogue_page_v042113_test.dart'):
     assert test in workflow
