@@ -32,9 +32,9 @@ require(
     "AgentToolRegistry.all",
     "tool.executable && tool.userTurnAvailable",
     "tool.executable && tool.autonomousAvailable",
-    "!tool.executable",
     "【检查系统】看看你有哪些真实功能",
-    "通用 MCP Registry 尚未开放",
+    "Cedar Toy 游戏厅",
+    "工作模式",
     "停止、刷新与卡住时怎么办",
     "权限与隐私边界",
 )
@@ -63,6 +63,8 @@ require(
     "AI-Companion-v0.41.87-231-Help-Cedar-Activity-UI-APK",
     "v0.41.87-help-cedar-activity-ui-test",
 )
+# +564 removed the obsolete unavailable-tools section from the help page.
+assert "title: '尚未开放'" not in read("lib/features/settings/capability_help_page.dart")
 require("tools/validation_suite.txt", "validate_v04187_help_cedar_activity_ui.py")
 
 print("v0.41.87+231 help and Cedar activity UI validation passed.")
