@@ -2,7 +2,7 @@
 
 ## 当前接班快照
 
-- **v0.42.317+561 已实现，CI 验证中。** 基线 a5f8bd6f，分支 agent/v042107-review-recovery。现有签名包仍为 +560。接班见文末「+560 复查与唱歌改进」。
+- **v0.42.317+561 已通过 CI，原签名 APK 已交付。** 分支 agent/v042107-review-recovery，源码 e5c3a4e4，schema 67。[APK 下载](https://github.com/catkiss62/ai-companion-build/actions/runs/48778504576/artifacts/16523125107)。下一步见文末「+561 交付与真机回归」，电音成因与后台播放仍属评估。
 
 - **v0.42.316+560 通过 CI，原签名 APK 已交付。** 开发分支 `agent/v042107-review-recovery`，构建提交 `bfc699f0`，schema 67。[APK 下载](https://github.com/catkiss62/ai-companion-build/actions/runs/47823962451/artifacts/16066155368)。Redmi 和实际 QQ 群待验，接班见文末「+560 签名交付与真机验收」。
 
@@ -3584,3 +3584,10 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 - 检查作品提交、体验摘要和旧版回读，仍要求当前源码验收，未动作品逻辑。歌声身份与包不变。未改分离和换声权重。原调卡再次保存原调不重做，移调卡回到原调另起任务。后台播放与合成服务独立，暂保留退后台暂停。
 
 - 首次 +561 提交 335db890 的文档检查 48778131550 提示源码身份不一致。pubspec 和构建配置已升版，遗漏总账 CURRENT_SOURCE_IDENTITY 与 agent_self_reader.buildLabel，均已同步到 0.42.317+561。帮助与能力事实同步选源、静默、同调与旧歌说明，未放宽门禁。首轮原生音频测试通过。
+
+### +561 交付与真机回归
+
+- 2026-12-11。源码 e5c3a4e47f948f8485c82ac93aabc1d08780f559。[APK 构建](https://github.com/catkiss62/ai-companion-build/actions/runs/48778504576)、[系统回归](https://github.com/catkiss62/ai-companion-build/actions/runs/48778504749)、[交接检查](https://github.com/catkiss62/ai-companion-build/actions/runs/48778504567) 全通过。包含原生语音导出、菜菜 Android 模拟器、Kotlin/Java 测试、Flutter 分析和完整测试、作品存取、原签名、版本与资源验证。此前 335db890 的主构建与独立系统检查由本次取代，不能当成两次完整通过。
+- [原签名 APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/48778504576/artifacts/16523125107)。压缩包 806766827 字节，SHA-256 为 db9619c66ce48fec42e7e6dc8f366fbd78af7f395e4c66695933cba470a725a9。不改训练包、存档或 schema。测试对照为相同中等人声包络 128/255、120 BPM、60 秒，基础开度设 1，禁用其他叠加。测得 +560 的眼睛开度倍率恒为 1.018，+561 范围 0.495 至 1.075，静音保持 1。自然眨眼仍以 2.8 至 6.5 秒等待与原有二连眨为准。以上为代码输出，不代表 Redmi 上的实机画面。
+- 待 Redmi 与真实 QQ 群验收。在群中用不同账号点同歌，在 App 检查仅有卡片，取消后可重选，分别确认不同歌手或翻唱链接，核对原群及回执。切换两模型，检查有口型、无口型、间奏、拖动、暂停、停止、摸头、说话接管。原调直接保存与移调回原调结果不同。作品和身份复核未发现新的确定回归。日记原有失败留素材、每轮两次和六小时后再试，缺少已结算素材且未入队的漏日不保证补齐，按已有机制不改。
+- 仅讨论音质。普通混音源经 UVR-MDX-NET-Voc_FT、RMVPE、ContentVec 与 DDSP-SVC Reflow，已分轨源走旁路。旧桌面测试 209.84 秒歌曲共 440.3 秒，分离约 236.6 秒。下一步用同段问题素材比较分离人声、伴奏、换声干声和混音，记录手机分阶段耗时与峰值内存。优先查和声泄漏、基音跳变、无声帧插值与跨窗拼接，再比较 MDX 正反双推理或独立主唱分离。禁止据桌面数字断言手机速度。后台播放涉及播放服务、音频焦点和锁屏控制，按低优先级暂缓。
