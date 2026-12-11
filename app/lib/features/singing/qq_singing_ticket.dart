@@ -30,6 +30,12 @@ class QqSingingTicket {
   String get token => _s('token');
   String get receipt => _s('receipt');
   String get signature => _s('signature');
+  // Repeated group requests keep their original identity. Only the confirmed
+  // source determines whether two approvals may share a render.
+  String get renditionSignature => _data['renditionSignature'] as String? ?? signature;
+  SingingRequest get rendition => _data['rendition'] is Map
+      ? SingingRequest.fromMap(_data['rendition'] as Map)
+      : request;
   String get restore => _s('restore');
   String get device => _s('device');
   String get approvalId => 'qq-song-approval-$id';

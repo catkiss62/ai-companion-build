@@ -31,4 +31,40 @@ public class CaicaiTalkingMotionTest {
         motion.update(.016f, 0f, false, false, pose);
         assertTrue(writes.isEmpty());
     }
+
+    @Test public void songFollowsPlaybackAndYieldsToSpeechAndManualActions() {
+        Map<String, Float> writes = new HashMap<>();
+        CaicaiParameterPlan.Target pose = new CaicaiParameterPlan.Target() {
+            public boolean accepts(String id) { return true; }
+            public float current(String id) { return 0; }
+            public void write(String id, float value) { writes.put(id, value); }
+        };
+        DeepseekNewDance song = new DeepseekNewDance();
+        byte[] vocal = new byte[200];
+        java.util.Arrays.fill(vocal, 20, 50, (byte)220);
+        try {
+            DeepseekNewDance.sync(song, 510, 4000, 500, 0, vocal);
+            song.tick(.5f, false);
+            song.applyCaicai(pose);
+            assertTrue(writes.get("ParamAngleX3") > 8);
+            assertTrue(writes.get("ParamBodyAngleX") < -10);
+            assertTrue(song.opening() > .6f);
+            DeepseekNewDance.sync(song, 1510, 4000, 500, 0, vocal);
+            song.tick(.016f, false);
+            song.applyCaicai(pose);
+            assertTrue(writes.get("ParamAngleX3") < -8);
+            assertEquals(0f, song.opening(), 0f);
+            song.tick(.016f, true);
+            assertFalse(song.active());
+            assertTrue(song.opening() < 0);
+            DeepseekNewDance.sync(song, 510, 4000, 0, 0, null);
+            song.tick(.5f, false);
+            assertTrue(song.active());
+            assertTrue(song.opening() < 0);
+        } finally {
+            DeepseekNewDance.release(song);
+        }
+        song.tick(.5f, false);
+        assertFalse(song.active());
+    }
 }

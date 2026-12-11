@@ -6,14 +6,15 @@ import 'package:ai_companion_localfirst/widgets/microphone_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-Future<void> openPanel(WidgetTester tester, SubmitSongRequest onSubmit) async {
+Future<void> openPanel(WidgetTester tester, SubmitSongRequest onSubmit,
+    {SingingRequest? groupRequest}) async {
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
         body: Builder(
           builder: (context) => TextButton(
             onPressed: () =>
-                showSingingRequestPanel(context, onSubmit: onSubmit),
+                showSingingRequestPanel(context, onSubmit: onSubmit, groupRequest: groupRequest),
             child: const Text('打开'),
           ),
         ),
@@ -25,6 +26,32 @@ Future<void> openPanel(WidgetTester tester, SubmitSongRequest onSubmit) async {
 }
 
 void main() {
+  testWidgets('群申请可退出不发送，切换到翻唱链接后确认才提交', (tester) async {
+    final sent = <SingingRequest>[];
+    await openPanel(tester, (text, request, committed) async {
+      sent.add(request);
+      return true;
+    }, groupRequest: const SingingRequest('晴窗', artist: '原唱', aCappella: true));
+    expect(find.text('晴窗'), findsOneWidget);
+    expect(find.text('原唱'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pumpAndSettle();
+    expect(sent, isEmpty);
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('分享链接'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, '歌曲链接或 BV 号'), 'BV17x411w7KC');
+    expect(sent, isEmpty);
+    await tester.ensureVisible(find.text('确认制作'));
+    await tester.tap(find.text('确认制作'));
+    await tester.pumpAndSettle();
+    expect(sent.single.sourceLink, contains('BV17x411w7KC'));
+    expect(sent.single.title, '晴窗');
+    expect(sent.single.artist, isEmpty);
+    expect(sent.single.aCappella, isTrue);
+  });
+
   testWidgets('按歌名保留独立歌手、清唱，正文提交后立即收起', (tester) async {
     String? message;
     SingingRequest? song;

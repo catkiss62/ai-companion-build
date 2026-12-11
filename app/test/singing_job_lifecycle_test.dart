@@ -226,6 +226,9 @@ void main() {
     await service.enqueueFromChat('烂奇迹',requestId:'original-voice');
     await _wait(() => !service.busy);
     final original = service.forRequest('original-voice')!;
+    await service.editRecording(original, '烂奇迹', '只改署名', 0);
+    expect(service.jobs.single.outputPath, original.outputPath);
+    expect(service.jobs.single.attempt, original.attempt);
     await service.editRecording(original, '烂奇迹', '原唱署名', 4);
     await _wait(() => !service.busy);
     final other = service.jobs.singleWhere((song) => song.id != original.id);
@@ -235,6 +238,13 @@ void main() {
     expect(other.pageUrl,original.pageUrl);
     expect(other.semitones,4);
     expect(other.outputPath,isNot(original.outputPath));
+    await service.editRecording(other, '烂奇迹', '原唱署名', 0);
+    await _wait(() => !service.busy);
+    final restored = service.jobs.singleWhere((j) => j.id != original.id && j.id != other.id);
+    expect(restored.playable, isTrue, reason: restored.error);
+    expect(restored.semitones, 0);
+    expect(restored.outputPath, isNot(original.outputPath));
+    expect(restored.pageUrl, original.pageUrl);
     await service.deleteRecord(original.id);
     expect(await File(other.outputPath).exists(),isTrue);
   });

@@ -1,7 +1,7 @@
 package com.catkiss.senlive2dcompanion;
 
 /** 新动作 · 唱歌。参考 DeepFish 普通版的反向摇摆、歪头律动和慢摇。
- * 播放器只发布只读时间锚，GL 不触碰 MediaPlayer 或磁盘。只用头身输入带动肩，不写物理输出或眼部。 */
+ * 播放器只发布只读时间锚，GL 不触碰 MediaPlayer 或磁盘。按两套模型分别写头身输入，表情让出被占用的眼睛。 */
 public final class DeepseekNewDance {
     static final String[] NAMES={"反向摇摆","歪头律动","慢摇"};
     private static final class Anchor {
@@ -62,19 +62,43 @@ public final class DeepseekNewDance {
         DeepseekNewIdle.dancePose(p,x,y,z,b,weight);
         DeepseekNewIdle.mix(p,"PositionX",-x*.6f,weight);
     }
+    // 菜菜与 DeepSeek 共用只读播放时钟，每个模型独立淡入、淡出。
+    void applyCaicai(CaicaiParameterPlan.Target p) {
+        if (!active()) return;
+        mixCaicai(p, "ParamAngleX3", x);
+        mixCaicai(p, "ParamAngleY2", y);
+        mixCaicai(p, "ParamAngleZ", z);
+        mixCaicai(p, "ParamAngleZ2", z);
+        mixCaicai(p, "ParamBodyAngleX", b);
+        mixCaicai(p, "ParamBodyAngleZ", -.58f * z);
+    }
+    private void mixCaicai(CaicaiParameterPlan.Target p, String id, float value) {
+        if (p.accepts(id)) p.write(id, p.current(id) * (1 - .82f * weight) + value * weight);
+    }
     // Read a short phrase from the recording by playback time, including after a seek.
     void singingFace(DeepseekParameterPlan.Target p, int reserved) {
         Anchor a = audio;
         if (!active() || opening < 0 || a == null || a.vocal == null) return;
         int ms = a.position + (int)Math.min(150, (System.nanoTime()-a.at)*1e-6);
-        float level = 0;
-        for (int i=0; i<10; i++) level += mouth(a.vocal, Math.max(0, ms-i*50)) / 10f;
+        // 直接从播放位置采样，拖动后不残留前一句。短平均跟随重音，长平均让收眼持续。
+        float level = 0, attack = 0;
+        for (int i = 0; i < 20; i++) {
+            float sample = ms < i * 20 ? 0 : mouth(a.vocal, ms - i * 20);
+            level += sample / 20f;
+            if (i < 5) attack += sample / 5f;
+        }
         if (level < .025f) return;
-        float brow = level * .25f * weight;
+        float strength = Math.min(1f, (level - .025f) * 3.6f) * weight;
+        float beats = (ms - a.phase) / (a.period > 0 ? a.period : 620f);
+        float phrase = .5f + .5f * DeepseekNewIdle.wave(beats * .25f);
+        float accent = Math.max(0, Math.min(1, (attack - level) * 3f));
+        float soften = phrase * phrase * (1f - .65f * accent);
+        float brow = (.12f + .27f * level + .19f * accent - .22f * soften) * strength;
         if ((reserved & 1) == 0 && p.accepts("ParamBrowLY")) p.write("ParamBrowLY", Math.min(1,p.current("ParamBrowLY")+brow));
         if ((reserved & 2) == 0 && p.accepts("ParamBrowRY")) p.write("ParamBrowRY", Math.min(1,p.current("ParamBrowRY")+brow));
-        float strength = Math.min(1f, level * 6f) * weight;
-        DeepseekSpeechMotion.lids(p, reserved, 1f + (level-.36f)*.32f*strength, 0f);
+        float openness = 1f + (.18f * level + .12f * accent - .58f * soften) * strength;
+        float smile = reserved == 0 ? .36f * soften * strength : 0;
+        DeepseekSpeechMotion.lids(p, reserved, openness, smile);
     }
     float opening(){return opening;}
 }

@@ -85,7 +85,7 @@ extension _QqTicketIndex on QqSingingRequests {
     if (_open.contains(t.state))
       _openKey(t.scope, t.group, t.requester, t.signature),
     if (t.state == 'approved')
-      '${_renditionPrefix(t.scope, t.signature)}${t.id}',
+      '${_renditionPrefix(t.scope, t.renditionSignature)}${t.id}',
   };
   Future<void> _put(DatabaseExecutor sql, QqSingingTicket t) async {
     final old = await _get(sql, t.scope, t.id);

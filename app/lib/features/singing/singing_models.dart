@@ -85,6 +85,7 @@ class SingingJob {
     return int.parse(mode.substring(6));
   }
 
+  static bool isGroupApproval(String id) => id.startsWith('qq-song-approval-');
   bool get isPitchEdit => requestId.startsWith('retune:');
   int get semitones => semitonesFor(pitchMode)!;
   String get pitchLabel => pitchMode == 'octave' ? '人声升八度'

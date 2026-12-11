@@ -116,7 +116,6 @@ void main() {
       db,
       supportDirectory: () async => root,
       currentScope: () async => 'bot',
-      publishNotices: false,
     );
     time = DateTime.now().millisecondsSinceEpoch;
   });
@@ -125,7 +124,7 @@ void main() {
     await root.delete(recursive: true);
   });
   test(
-    'new request needs App consent and one proactive message; same name in another group stays independent',
+    'pending card stays quiet by default, independent of the group',
     () async {
       final t = await submit('m1'),
           duplicate = await submit('m1'),
@@ -137,6 +136,9 @@ void main() {
       final other = await submit('m3', group: 'other');
       expect(other.id, isNot(t.id));
       expect(await store.readyForScope('bot'), isEmpty);
+      expect(store.publishNotices, isFalse);
+      expect(await (await db.database).query('messages', where: "id LIKE 'qq-song-%'"), isEmpty);
+      // Explicitly exercise the legacy deduplication path, never scheduled by default.
       int calls = 0;
       final delivery = QqSingingNotice(
         store,
@@ -249,12 +251,13 @@ void main() {
         final dbh = await db.database;
         expect(
           await dbh.query('messages', where: 'id=?', whereArgs: [r.approvalId]),
-          hasLength(1),
+          isEmpty,
         );
         expect(
           singer.forRequest(r.approvalId)?.status,
           'failed',
         ); // No local pack.
+        expect(singer.forRequest(r.approvalId)?.notifyChat, isFalse);
         final j = await record('晴窗', id: r.approvalId);
         final rr = (await store.readyForScope('bot')).single;
         expect(rr.jobId, j.id);
@@ -272,6 +275,26 @@ void main() {
       }
     },
   );
+  test('同名群申请另选翻唱不串单，重复点歌保留已确认音源', () async {
+    final first = await submit('select-one');
+    final second = await submit('select-two', group: 'other');
+    final singer = _SharedSinger(db);
+    const cover = SingingRequest('晴窗', aCappella: false,
+        sourceLink: 'https://www.bilibili.com/video/BV17x411w7KC');
+    try {
+      await store.approve(first, singer, selected: cover);
+      await store.approve(second, singer, selected: request);
+      expect(singer.dispatchCount, 2);
+      final repeated = await submit('select-again');
+      expect(repeated.id, first.id);
+      expect(repeated.request.sourceLink, isEmpty);
+      expect(repeated.rendition.sourceLink, cover.sourceLink);
+      expect(repeated.renderRequest, isNot(second.approvalId));
+      expect(await (await db.database).query('messages', where: "id LIKE 'qq-song-%'"), isEmpty);
+    } finally {
+      singer.dispose();
+    }
+  });
   test(
     'two independent approvals for the same active rendition share one render and keep separate destinations',
     () async {

@@ -15,6 +15,7 @@ typedef SubmitSongRequest =
 Future<void> showSingingRequestPanel(
   BuildContext context, {
   required SubmitSongRequest onSubmit,
+  SingingRequest? groupRequest,
 }) async {
   FocusManager.instance.primaryFocus?.unfocus(
     disposition: UnfocusDisposition.scope,
@@ -23,12 +24,13 @@ Future<void> showSingingRequestPanel(
     context: context,
     useSafeArea: true,
     isScrollControlled: true,
-    builder: (_) => _SongRequestPanel(onSubmit: onSubmit),
+    builder: (_) => _SongRequestPanel(onSubmit: onSubmit, groupRequest: groupRequest),
   );
 }
 
 class _SongRequestPanel extends StatefulWidget {
-  const _SongRequestPanel({required this.onSubmit});
+  const _SongRequestPanel({required this.onSubmit, this.groupRequest});
+  final SingingRequest? groupRequest;
   final SubmitSongRequest onSubmit;
 
   @override
@@ -43,6 +45,23 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
   bool _linkTab = false, _aCappella = false, _sending = false;
   String _segment = 'full', _start = '', _end = '';
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final song = widget.groupRequest;
+    if (song == null) return;
+    _title.text = _linkTitle.text = song.title;
+    _artist.text = song.artist;
+    _share.text = song.sourceLink;
+    _linkTab = song.sourceLink.isNotEmpty;
+    _aCappella = song.aCappella;
+    _segment = song.segmentMode;
+    if (_segment == 'custom') {
+      _start = formatSingingTime(song.segmentStartMs);
+      _end = formatSingingTime(song.segmentEndMs);
+    }
+  }
 
   @override
   void dispose() {
@@ -82,6 +101,9 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
       sourceLink: link,
       aCappella: _aCappella,
       styleSpecified: true,
+      forceNew: widget.groupRequest?.forceNew ?? false,
+      pitchMode: widget.groupRequest?.pitchMode ?? 'original',
+      pitchSpecified: widget.groupRequest?.pitchSpecified ?? false,
       segmentMode: _segment,
       segmentStartMs: range?.startMs ?? 0,
       segmentEndMs: range?.endMs ?? 0,
@@ -131,6 +153,7 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
         child: DefaultTabController(
           length: 2,
+          initialIndex: _linkTab ? 1 : 0,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -139,17 +162,22 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
                 children: [
                   Expanded(
                     child: Text(
-                      '点歌',
+                      widget.groupRequest == null ? '点歌' : '确认群点歌音源',
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                   ),
                   IconButton(
-                    tooltip: '返回聊天',
+                    tooltip: widget.groupRequest == null ? '返回聊天' : '保留申请并返回',
                     onPressed: () => Navigator.pop(context),
                     icon: const Icon(Icons.close),
                   ),
                 ],
               ),
+              if (widget.groupRequest != null)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: Text('可以换歌手或粘贴翻唱链接。确认后才会制作并发回原群。'),
+                ),
               TabBar(
                 tabs: const [
                   Tab(text: '按歌名'),
@@ -255,7 +283,7 @@ class _SongRequestPanelState extends State<_SongRequestPanel> {
               const SizedBox(height: 14),
               FilledButton.icon(
                 icon: const MicrophoneIcon(),
-                label: Text(_sending ? '正在发送…' : '发送点歌'),
+                label: Text(_sending ? '正在发送…' : widget.groupRequest == null ? '发送点歌' : '确认制作'),
                 onPressed: _sending ? null : _send,
               ),
             ],

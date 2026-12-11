@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../../core/database/app_database.dart';
 import 'qq_singing_requests.dart';
+import 'singing_request.dart';
+import 'singing_request_panel.dart';
 import 'singing_service.dart';
 
 class QqSingingInbox extends StatefulWidget {
@@ -69,7 +71,20 @@ class _QqSingingInboxState extends State<QqSingingInbox> {
     setState(() {});
     try {
       if (approve) {
-        await requests.approve(t, widget.singer);
+        SingingRequest? selected;
+        if (t.state == 'pending') {
+          await showSingingRequestPanel(
+            context,
+            groupRequest: t.request,
+            onSubmit: (_, request, _) async {
+              SingingService.validatedLink(request, t.approvalId);
+              selected = request;
+              return true;
+            },
+          );
+          if (selected == null || !mounted) return;
+        }
+        await requests.approve(t, widget.singer, selected: selected);
       } else {
         await requests.decline(t);
       }
@@ -127,7 +142,7 @@ class _QqSingingInboxState extends State<QqSingingInbox> {
                           onPressed: _busy.contains(t.id)
                               ? null
                               : () => _act(t, true),
-                          child: const Text('同意制作'),
+                          child: const Text('同意并选音源'),
                         ),
                         TextButton(
                           onPressed: _busy.contains(t.id)

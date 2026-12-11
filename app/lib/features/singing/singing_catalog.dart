@@ -173,7 +173,7 @@ extension SingingConfirmation on SingingService {
           selection,
           requestId,
           waiting: pending,
-          recordingTitle: pending.recordingTitle,
+          recordingTitle: SingingJob.isGroupApproval(requestId) ? '' : pending.recordingTitle,
           guard: questionCurrent,
         );
       }
@@ -311,7 +311,7 @@ extension _SingingCatalog on SingingService {
       return _linkRecording(
         exact.single,
         incoming.requestId,
-        recordingTitle: incoming.recordingTitle,
+        recordingTitle: SingingJob.isGroupApproval(incoming.requestId) ? '' : incoming.recordingTitle,
         guard: approvalGuard,
       );
     }
@@ -385,11 +385,13 @@ extension _SingingCatalog on SingingService {
       workFence: fence,
       sourceGuard: (txn) async {
         if (guard != null && !await guard(txn)) return false;
-        final source = await txn.rawQuery(
-          "SELECT 1 FROM messages WHERE id=? AND role='user' LIMIT 1",
-          [requestId],
-        );
-        if (source.isEmpty) return false;
+        if (guard == null || !SingingJob.isGroupApproval(requestId)) {
+          final source = await txn.rawQuery(
+            "SELECT 1 FROM messages WHERE id=? AND role='user' LIMIT 1",
+            [requestId],
+          );
+          if (source.isEmpty) return false;
+        }
         final raw = await BrainWorkFence.value(
           txn,
           '${SingingService._prefix}${target.id}',

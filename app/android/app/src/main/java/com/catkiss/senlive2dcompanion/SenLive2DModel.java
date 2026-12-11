@@ -463,6 +463,7 @@ final class SenLive2DModel extends CubismUserModel {
         speechParameterPlan.release();
         speechKey = "";
     }
+    private final DeepseekNewDance songMotion = new DeepseekNewDance();
     private final CaicaiTalkingMotion talkingMotion = new CaicaiTalkingMotion();
     private final CaicaiHeadPose headIntent = new CaicaiHeadPose();
     private boolean collectingHead;
@@ -591,8 +592,11 @@ final class SenLive2DModel extends CubismUserModel {
         headIntent.begin(); collectingHead=delta>0;
         caicaiIdle.update(delta, caicaiTarget());
         long now = System.nanoTime();
-        talkingMotion.update(delta, lipSyncValue, speechMouthOwner.active(now),
-            staticMode || manualPlan || caicaiPat.active(), caicaiTarget());
+        boolean speaking = speechMouthOwner.active(now);
+        boolean blocked = staticMode || manualPlan || caicaiPat.active();
+        songMotion.tick(delta, blocked || speaking);
+        talkingMotion.update(delta, lipSyncValue, speaking, blocked || songMotion.active(), caicaiTarget());
+        songMotion.applyCaicai(caicaiTarget());
         float speechWeight = speechEmotion.isEmpty() ? 0 : Math.max(0f,
             Math.min(1f, (speechDeadlineNanos + 350_000_000L - now) / 350_000_000f));
         if (now > speechDeadlineNanos) {
@@ -637,12 +641,14 @@ final class SenLive2DModel extends CubismUserModel {
         // Final source-independent ownership also covers existing manual faces
         // and the angry transition guard. Before PCM starts, opening poses keep
         // their four beats; silent phonemes during playback remain audio-owned.
-        if (compositeRole != CompositeModelRole.MAID_PRIMARY || !speechMouthOwner.active(System.nanoTime())) return;
+        if (compositeRole != CompositeModelRole.MAID_PRIMARY) return;
+        boolean speaking = speechMouthOwner.active(System.nanoTime());
+        if (!speaking && (staticMode || manualPlan || caicaiPat.active() || songMotion.opening() < 0)) return;
         setParameter("ParamMouthForm", 0f);
         setParameter("MOUTHX", 0f);
         setParameter("SHRUG", 0f);
         setParameter("PUCKER", 0f);
-        setParameter("ParamMouthOpenY", lipSyncValue);
+        setParameter("ParamMouthOpenY", speaking ? lipSyncValue : songMotion.opening());
     }
 
     void setSmallForm(boolean small) {

@@ -31,7 +31,7 @@ class QqSingingRequests {
     this.db, {
     Future<Directory> Function()? supportDirectory,
     Future<String> Function()? currentScope,
-    this.publishNotices = true,
+    this.publishNotices = false,
     SongSource? source,
   }) : _source = source ?? SongSource(),
        _support = supportDirectory ?? getApplicationSupportDirectory,
@@ -663,7 +663,11 @@ class QqSingingRequests {
     });
   }
 
-  Future<void> approve(QqSingingTicket t, SingingService service) async {
+  Future<void> approve(
+    QqSingingTicket t,
+    SingingService service, {
+    SingingRequest? selected,
+  }) async {
     if (await _currentScope() != t.scope) throw const BrainWorkInvalidated();
     final device = await db.ensureDeviceId();
     await service.initialize();
@@ -675,26 +679,17 @@ class QqSingingRequests {
         throw const BrainWorkInvalidated();
       }
       if (r.state == 'pending') {
-        final msg = ChatMessage(
-          id: r.approvalId,
-          role: 'user',
-          createdAt: DateTime.now(),
-          deviceId: device,
-          content: '我同意这次QQ群点歌申请，请唱${r.description}，做好后发回原群。',
-        );
-        await ConversationSourceStore.insertMessage(
-          txn,
-          msg.toDb(),
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
+        final rendition = selected ?? r.request;
+        SingingService.validatedLink(rendition, r.approvalId);
+        final signature = QqSingingTicket.signatureFor(rendition);
         String render = r.approvalId;
-        if (!r.request.forceNew && service.modelIdentity.isNotEmpty) {
+        if (!rendition.forceNew && service.modelIdentity.isNotEmpty) {
           for (final other in await _rows(
             txn,
             t.scope,
-            index: _renditionPrefix(t.scope, r.signature),
+            index: _renditionPrefix(t.scope, signature),
           )) {
-            if (other.id == r.id ||
+            if (other.id == r.id || other.renditionSignature != signature ||
                 other.model != service.modelIdentity ||
                 !await _authority(txn, other, device)) {
               continue;
@@ -709,6 +704,8 @@ class QqSingingRequests {
         }
         final approved = r.withFields({
           'state': 'approved',
+          'rendition': QqSingingTicket.encodeRequest(rendition),
+          'renditionSignature': signature,
           'renderRequest': render,
           'model': service.modelIdentity,
         });
@@ -718,20 +715,22 @@ class QqSingingRequests {
       return r;
     });
     await service.enqueueRequest(
-      approved.request,
+      approved.rendition,
       requestId: approved.renderRequest,
       approvalGuard: (txn) async {
         final row = await _get(txn, t.scope, t.id);
         return row != null &&
             row.state == 'approved' &&
             row.renderRequest == approved.renderRequest &&
+            row.renditionSignature == approved.renditionSignature &&
             await _currentScope() == row.scope &&
             await _authority(txn, row, device);
       },
     );
     await (await db.database).transaction((txn) async {
       final r = await _get(txn, t.scope, t.id);
-      if (r?.state == 'approved' && await _authority(txn, r!, device)) {
+      if (r != null && r.state == 'approved' && r.renderRequest == approved.renderRequest &&
+          await _authority(txn, r, device)) {
         await _put(txn, r.withFields({'dispatched': true}));
       }
     });

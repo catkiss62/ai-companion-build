@@ -103,6 +103,12 @@ public class DeepseekNewMotionTest {
             assertTrue(writes.get("ParamBrowRY") > 0);
             assertTrue(writes.get("ParamEyeROpen") > 1);
             writes.clear();
+            DeepseekNewDance.sync(dance, 1300, 3000, 420, 880, vocal);
+            dance.tick(.02f, false);
+            dance.singingFace(face, 0);
+            assertTrue(writes.get("ParamEyeLOpen") < .75f);
+            assertTrue(writes.get("EyeSmile") > .2f);
+            writes.clear();
             DeepseekNewDance.sync(dance, 80, 3000, 420, 0, vocal);
             dance.tick(.02f, false);
             dance.singingFace(face, 0);

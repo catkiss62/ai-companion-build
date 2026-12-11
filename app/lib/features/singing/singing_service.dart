@@ -442,7 +442,12 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       sourceGuard: requireUserTurn || guard != null
           ? (txn) async {
               if (guard != null && !await guard(txn)) return false;
-              if (!requireUserTurn) return true;
+              // A group approval is authorized by the live ticket in this
+              // transaction. Ordinary App requests still require their message.
+              if (!requireUserTurn ||
+                  (guard != null && SingingJob.isGroupApproval(job.requestId))) {
+                return true;
+              }
               final rows = await txn.rawQuery(
                 "SELECT 1 FROM messages WHERE id = ? AND role = 'user' LIMIT 1",
                 [job.requestId],
@@ -692,7 +697,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         requestedArtist: request.artist.trim(),
         sourceLink: link,
         selectedLink: canonical == link ? '' : canonical,
-        notifyChat: true,
+        notifyChat: !SingingJob.isGroupApproval(requestId),
         replayOnly: request.replayOnly,
         forceNew: request.forceNew,
         scope: _scope,
@@ -770,7 +775,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       }
       final pinned = sameSource || job.isPitchEdit;
       final next = job.update(
-        notifyChat: !job.isPitchEdit,
+        notifyChat: !job.isPitchEdit && !SingingJob.isGroupApproval(job.requestId),
         scope: _scope,
         attempt: const Uuid().v4(),
         status: 'queued',

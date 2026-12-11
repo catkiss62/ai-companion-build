@@ -38,3 +38,5 @@
 回归：[OverlayServiceRecoveryTest.kt](../../android/app/src/test/kotlin/com/aicompanion/localfirst/OverlayServiceRecoveryTest.kt)。此修复证明异常与无回调可恢复，不能单凭源码归因某次真机闪退。日常使用仍观察服务退出/窗口关闭/进程崩溃的区别。
 
 +560 菜菜语音播放时，在待机姿态上按音量和重音驱动头身，随后应用显式动作。DeepSeek 唱歌按当前播放时间读取人声包络来控制眉眼。
+
++561 两套模型独立跟随播放器时间、拍点与 20 ms 人声轨。菜菜说话、静态、手动动作、摸头优先。旧歌缺轨只摇摆。DeepSeek 以短长两段平均和乐拍驱动收眼、笑眼与眉毛，保留原眨眼时钟。回归见 CaicaiTalkingMotionTest、DeepseekNewMotionTest。
