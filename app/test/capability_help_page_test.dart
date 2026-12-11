@@ -23,7 +23,7 @@ void main() {
       expect(tester.getTopLeft(selfCheck).dy, lessThan(tester.getTopLeft(overview).dy));
       // Exercise real expandable sections, including registry-generated lists.
       for (final title in [
-        '欲望系统', '动态表达倾向', '普通聊天可调用', '她可自主使用', '模型通道与深度思考',
+        '欲望系统', '动态表达倾向', '普通聊天可调用', '她可自主使用', '模型通道与深度思考', '工作模式',
         '小作品、委托与自主创作', '分享视频', 'QQ 私聊与群聊', '记忆、原文与房间',
         '停止、刷新与卡住时怎么办', '网页、图片与查手机', 'Cedar Toy 游戏厅',
         '本地语音与呈现', '备份、恢复与设备接管', '权限与隐私边界',

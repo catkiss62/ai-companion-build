@@ -117,11 +117,33 @@ class CapabilityHelpPage extends StatelessWidget {
             ],
           ),
           const _HelpSection(
+            icon: Icons.work_outline_rounded,
+            title: '工作模式',
+            children: [
+              _HelpParagraph(
+                '在聊天侧栏打开「工作模式」，开启后点聊天页的鲸尾悬浮球，进入单独的工作会话。'
+                '这里使用第一通道，可以在工作模式设置里选择工作模型和思考力度。',
+              ),
+              _HelpParagraph(
+                '可以让她查公开网页、找 GitHub 项目并读 README，或按日期和关键词翻 App 内的日记、记忆和聊天原文。'
+                '例如「对照这两个项目的说明，写一份比较报告」。报告会保存在工作区。',
+              ),
+              _HelpParagraph(
+                '可以附图让她看，也可以选一份文本让她拟修改稿，由你确认后写回。'
+                '她还能制作可预览的 HTML 文件，或按你指定的题数操作网页测验、保存结果截图。网页要求登录或验证码时会停下。',
+              ),
+              _HelpParagraph(
+                '点工作会话里的「工作区」可查看报告、截图和任务记录。中断后打开原会话，继续同一项任务。'
+                '如果先前用到的临时附件已失效，她会提示你重新选择原文件。',
+              ),
+            ],
+          ),
+          const _HelpSection(
             icon: Icons.palette_outlined,
             title: '小作品、委托与自主创作',
             children: [
               _HelpParagraph(
-                '开启深度思考并明确委托后，可后台制作和预览本地 HTML 小作品。制作使用独立工作模型与思考设置；'
+                '新做一件作品，或给已完成的作品派一项修改，都要在聊天里开启深度思考并明确委托。普通聊天可以讨论改法。制作和预览本地 HTML 小作品时使用独立工作模型与思考设置。'
                 '已有任务可继续或暂停，关闭深度思考不会自动停止已登记的工作。',
               ),
               _HelpParagraph(
