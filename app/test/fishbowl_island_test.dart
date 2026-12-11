@@ -6,6 +6,8 @@ import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_model.dart';
 import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
+import 'package:ai_companion_localfirst/features/fishbowl/fishbowl_page.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -278,6 +280,76 @@ void main() {
         'fishbowltown.com',
         'api.fishbowltown.com',
       ]);
+    },
+  );
+
+  test(
+    'platform ghostwriting is never recounted as her own and foreign receipts are omitted',
+    () {
+      final row = {
+        'receipt_id': 7,
+        'fish_id': 'self',
+        'state': 'done',
+        'ok': true,
+        'ts': 1794012345.2,
+        'action': 'ghost:activity',
+        'fee_line': '岛服代写 ¥0.01',
+      };
+      expect(islandReceipt(row, 'self')?['label'], '平台代写');
+      expect(islandReceipt(row, 'self')?['detail'], '岛服代写 ¥0.01');
+      expect(islandReceipt(row, 'another'), isNull);
+      expect(
+        islandReceipt({
+          ...row,
+          'state': 'knocking',
+          'action': 'visit',
+        }, 'self')?['label'],
+        '进行中',
+      );
+    },
+  );
+
+  testWidgets(
+    'unbound activity opens the shared settings and masks credentials',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(splashFactory: NoSplash.splashFactory),
+          home: FishbowlPage(service: service),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('鱼缸岛活动窗'), findsOneWidget);
+      await tester.tap(find.text('前往设置'));
+      await tester.pumpAndSettle();
+      expect(find.text('鱼缸岛设置'), findsOneWidget);
+      await tester.tap(find.text('绑定'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).obscureText,
+        isTrue,
+      );
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+    },
+  );
+
+  test(
+    'island nickname appears on relevant private turns only while enabled',
+    () async {
+      await service.bind('fbo_test1');
+      final nonce = (await service.current())!['binding'] as String;
+      expect(await service.chatIdentity('浅浅'), isEmpty);
+      await service.enable(nonce, true);
+      expect(await service.chatIdentity('今天吃什么？'), isEmpty);
+      final fact = await service.chatIdentity('浅浅在岛上叫什么？');
+      expect(fact, contains('丶浅浅'));
+      expect(fact, contains('"简称":"浅浅"'));
+      expect(fact, isNot(contains('本鲸')));
+      expect(calls, ['status']);
+      await service.enable(nonce, false);
+      expect(await service.chatIdentity('鱼缸岛'), isEmpty);
     },
   );
 

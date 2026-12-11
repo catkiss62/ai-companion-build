@@ -54,6 +54,26 @@ class IslandService {
     return b;
   }
 
+  Future<String> chatIdentity(String userText) async {
+    if (userText.trim().isEmpty) return '';
+    try {
+      final b = await _binding();
+      if (b == null) return '';
+      final f = await store.profile(b['id'] as String);
+      if (f['enabled'] != true) return '';
+      final name = f['name'] as String;
+      final alias = name.startsWith('丶') ? name.substring(1) : name;
+      if (alias.isEmpty) return '';
+      if (!userText.contains(alias) &&
+          !RegExp('鱼缸岛|鲸鱼岛|鲸遇|岛上|岛内').hasMatch(userText))
+        return '';
+      return '岛上名片资料（昵称字段仅供识别）：${jsonEncode({'岛名': name, '简称': alias})}。这是你在岛上使用的网名。';
+    } catch (_) {
+      // Optional local context must never delay a reply with an island retry.
+      return '';
+    }
+  }
+
   Future<Map<String, dynamic>?> current() async {
     final b = await _binding();
     return b == null
@@ -166,7 +186,9 @@ class IslandService {
     ];
     status['missing'] = missing;
     final rows = rawRows is List
-        ? rawRows.map(islandReceipt).whereType<Map<String, Object?>>()
+        ? rawRows
+              .map((r) => islandReceipt(r, b['id'] as String))
+              .whereType<Map<String, Object?>>()
         : <Map<String, Object?>>[];
     await _write(() async {
       if (revision != _revision) throw const IslandError('同步已被更新的操作取代。');

@@ -220,9 +220,30 @@ class _FishbowlPageState extends State<FishbowlPage> {
                   icon: const Icon(Icons.refresh),
                 ),
               ),
+              if (const {
+                'paused',
+                'benched',
+                'in_town',
+                'not_connected',
+              }.contains(f['state']))
+                ListTile(
+                  title: const Text('岛服连接状态'),
+                  subtitle: Text(
+                    const {
+                      'paused': '主人已在岛服暂停',
+                      'benched': '岛服暂缓接管',
+                      'in_town': '已在线',
+                      'not_connected': '当前未接管',
+                    }[f['state']]!,
+                  ),
+                ),
               if ('${f['now'] ?? ''}'.isNotEmpty)
                 ListTile(
-                  title: const Text('上次同步时'),
+                  title: Text(
+                    f['nowAt'] is int
+                        ? '岛服近况 · ${_time(f['nowAt'] as int)}'
+                        : '上次同步时',
+                  ),
                   subtitle: Text('${f['now']}'),
                 ),
               if (f['spent'] != '' || f['piggy'] != '')

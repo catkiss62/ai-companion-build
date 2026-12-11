@@ -1,4 +1,5 @@
 import '../memory/turn_recall_trace.dart';
+import '../fishbowl/island_service.dart';
 import '../rules/user_address_policy.dart';
 import '../database/qq_context_evidence.dart';
 import 'dart:convert';
@@ -631,7 +632,10 @@ ANSWERED_HISTORY_ONLY = true
         'content': PromptHistoryPolicy.utteranceTimes(promptRecent)});
       final lifecycleTurnContract =
           _memoryLifecycleTurnContract(latestUserText);
+      final islandIdentity = worldBookContext.hasRoleplay || freshTopicSourceOnly ? '' :
+          await IslandService.instance.chatIdentity(latestUserText);
       if (history.isEmpty) {
+        if (islandIdentity.isNotEmpty) messages.add({'role': 'system', 'content': islandIdentity});
         if (layerBundle.personalityExecutionAnchor.isNotEmpty) {
           messages.add({
             'role': 'system',
@@ -663,6 +667,7 @@ ANSWERED_HISTORY_ONLY = true
         // equivalent of a harness pre-step reminder; no fake user message or
         // provider-specific wrapper markup is introduced.
         messages.addAll(history.take(history.length - 1));
+        if (islandIdentity.isNotEmpty) messages.add({'role': 'system', 'content': islandIdentity});
         if (layerBundle.personalityExecutionAnchor.isNotEmpty) {
           messages.add({
             'role': 'system',

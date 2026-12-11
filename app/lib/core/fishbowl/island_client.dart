@@ -178,13 +178,14 @@ Map<String, dynamic> islandStatus(Map<String, dynamic> raw) {
     'now': islandText(raw['now_line']),
     'nowAt': islandEpoch(raw['now_at']),
     'piggy': islandAmount(raw['piggy_yuan']),
-    'stale': raw['piggy_stale'] == true,
+    'stale': raw['piggy_stale'] == true || raw['piggy_known'] == false,
     'spent': islandAmount(raw['today_town_spend_yuan']),
   };
 }
 
-Map<String, Object?>? islandReceipt(Object? raw) {
-  if (raw is! Map) return null;
+Map<String, Object?>? islandReceipt(Object? raw, String fish) {
+  if (raw is! Map || (raw['fish_id'] != null && raw['fish_id'] != fish))
+    return null;
   final id = raw['receipt_id'];
   final at = islandEpoch(raw['ts']);
   if ((id is! String && id is! int) ||
@@ -194,19 +195,27 @@ Map<String, Object?>? islandReceipt(Object? raw) {
     return null;
   final state = islandText(raw['state'], 40).toLowerCase();
   final code = islandText(raw['code'], 64).toLowerCase();
-  final label = state == 'queued' || code == 'queued' || state == 'pending'
-      ? '已受理'
-      : raw['ok'] == false || state == 'refused'
-      ? '没办成'
-      : raw['ok'] == true && state == 'done'
-      ? '已完成'
-      : '待核对';
+  final action = islandText(raw['action'], 60);
+  final ghost = action.startsWith('ghost:');
+  final label = switch (state) {
+    _ when ghost => '平台代写',
+    _ when raw['ok'] == false => '没办成',
+    'refused' || 'not_home' || 'declined' => '没办成',
+    'queued' || 'waiting' || 'pending' => '已受理',
+    'started' || 'seated' || 'knocking' || 'entered' => '进行中',
+    'done' when raw['ok'] == true => '已完成',
+    _ when code == 'queued' => '已受理',
+    _ => '待核对',
+  };
   return {
     'rid': '$id',
     'at': at,
     'label': label,
-    'action': islandText(raw['action'], 60),
-    'detail': islandText(raw['reason'], 320),
+    'action': action,
+    'detail': islandText(
+      ghost ? raw['fee_line'] ?? raw['reason'] : raw['reason'],
+      320,
+    ),
     'spent': islandAmount(raw['spent_yuan']),
   };
 }
