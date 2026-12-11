@@ -18,6 +18,7 @@ void main() {
         ),
         home: const CapabilityHelpPage(),
       ));
+      expect(find.text('尚未开放',skipOffstage:false),findsNothing);
       final selfCheck = find.text('让她检查自己的系统');
       final overview = find.textContaining('这里按当前程序实际能力整理');
       expect(tester.getTopLeft(selfCheck).dy, lessThan(tester.getTopLeft(overview).dy));
@@ -27,7 +28,7 @@ void main() {
         '小作品、委托与自主创作', '分享视频', 'QQ 私聊与群聊', '记忆、原文与房间',
         '停止、刷新与卡住时怎么办', '网页、图片与查手机', 'Cedar Toy 游戏厅',
         '本地语音与呈现', '备份、恢复与设备接管', '权限与隐私边界',
-        '尚未开放', '排查问题时提供什么',
+        '排查问题时提供什么',
       ]) {
         final heading = find.text(title);
         await tester.scrollUntilVisible(heading, 200,

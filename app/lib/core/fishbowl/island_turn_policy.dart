@@ -94,12 +94,18 @@ class IslandTurnPolicy {
     if (model['phone'] is List)
       for (final cmd in (model['phone'] as List).take(2).whereType<Map>()) {
         final to = word(cmd['to'], 64), text = word(cmd['text'], 80);
-        final incoming = scene['私信'];
+        final incoming = scene['小手机'] ?? scene['私信'];
         if (to.isEmpty || !containsValue(incoming, to)) continue;
         final answer = cmd['answer'];
         if (answer is Map && answer['yes'] is bool) {
           final id = word(answer['meet_id'], 80);
-          if (id.startsWith('m_') && _sameInvite(incoming, to, id))
+          if (id.startsWith('m_') &&
+              _sameInvite(
+                incoming is Map ? incoming['约你见面'] : incoming,
+                to,
+                id,
+                accept: answer['yes'] == true,
+              ))
             phone.add({
               'to': to,
               'answer': {'meet_id': id, 'yes': answer['yes']},
@@ -115,14 +121,38 @@ class IslandTurnPolicy {
     };
   }
 
-  static bool _sameInvite(Object? value, String who, String id) {
-    if (value is List) return value.any((v) => _sameInvite(v, who, id));
-    if (value is! Map) return false;
-    if (value.values.contains(id) &&
-        value.values.contains(who) &&
-        !_private.hasMatch(jsonEncode(value)))
-      return true;
-    return value.values.any((v) => _sameInvite(v, who, id));
+  static bool _sameInvite(
+    Object? value,
+    String who,
+    String id, {
+    required bool accept,
+  }) {
+    if (value is List)
+      return value.any((v) => _sameInvite(v, who, id, accept: accept));
+    if (value is! Map || value['meet_id'] != id) return false;
+    final from = value['from'] ?? value['fish_id'] ?? value['鱼号'] ?? value['谁'];
+    if ((from is Map ? from['fish_id'] : from) != who) return false;
+    if (value['state'] != null && value['state'] != 'proposed') return false;
+    if (!accept) return true;
+    final terms = [
+      value['what'],
+      value['place_name'],
+      value['place'],
+      value['地点'],
+      value['做什么'],
+      value['事由'],
+    ].whereType<String>().join(' ');
+    return !_private.hasMatch(terms) &&
+        !RegExp('门票|付费|收费|饭票|请客|送礼|借款|投资').hasMatch(terms) &&
+        [
+          'cost',
+          'fee',
+          'price',
+          'fee_coin',
+          'amount',
+          'cost_yuan',
+          'price_yuan',
+        ].every((k) => !value.containsKey(k) || islandMicros(value[k]) == 0);
   }
 
   static int? giftPrice(Map packet, String item) {
@@ -139,6 +169,21 @@ class IslandTurnPolicy {
         ? isle['ask'] as Map
         : const {};
     if (turn['kind'] == 'agency') {
+      final phone = model['phone'] is List
+          ? social(packet, {'phone': model['phone']})
+          : const <String, Object?>{};
+      if (phone.isNotEmpty) {
+        if (ask['type'] == 'wake')
+          return {
+            'wake': {'choice': 'keep'},
+            ...phone,
+          };
+        if (ask['type'] == 'plan') {
+          final stops = plan(model['plan'], ask);
+          return {'action': 'none', if (stops != null) 'plan': stops, ...phone};
+        }
+        return {'action': 'none', ...phone};
+      }
       if (ask['type'] == 'plan') {
         final p = plan(model['plan'], ask);
         return p == null ? null : {'action': 'none', 'plan': p};

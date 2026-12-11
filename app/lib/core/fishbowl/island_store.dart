@@ -31,7 +31,7 @@ class IslandStore {
     final dir = await getApplicationSupportDirectory();
     return openDatabase(
       p.join(dir.path, 'fishbowl_device_v1.db'),
-      version: 3,
+      version: 4,
       onCreate: (db, _) => create(db),
       onUpgrade: upgrade,
     );
@@ -40,6 +40,7 @@ class IslandStore {
   static Future<void> upgrade(Database db, int old, int next) async {
     if (old < 2) await _createOrders(db);
     if (old < 3) await _createIslandRuntime(db);
+    if (old < 4) await _createStream(db);
   }
 
   static Future<void> create(Database db) async {
@@ -56,6 +57,48 @@ class IslandStore {
     );
     await _createOrders(db);
     await _createIslandRuntime(db);
+    await _createStream(db);
+  }
+
+  static Future<void> _createStream(Database db) async {
+    await db.execute(
+      "CREATE TABLE island_stream(fish TEXT PRIMARY KEY,cursor TEXT NOT NULL DEFAULT '',owner TEXT NOT NULL DEFAULT '',until_ms INTEGER NOT NULL DEFAULT 0,synced INTEGER NOT NULL DEFAULT 0)",
+    );
+    await db.execute(
+      "CREATE TABLE island_stories(fish TEXT NOT NULL,rid TEXT NOT NULL,at INTEGER NOT NULL,kind TEXT NOT NULL,detail TEXT NOT NULL,memory INTEGER NOT NULL DEFAULT 0,shared INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(fish,rid))",
+    );
+  }
+
+  Future<void> notice(
+    String fish,
+    Object? version,
+    Object? operation,
+    DateTime now, {
+    required bool blocked,
+    required int epoch,
+  }) async {
+    if (operation is! String ||
+        !RegExp(r'^[a-zA-Z0-9_-]{1,64}$').hasMatch(operation))
+      return;
+    final v =
+        version is String && RegExp(r'^[0-9a-fA-F]{6,64}$').hasMatch(version)
+        ? version
+        : 'unknown';
+    await (await db).rawInsert(
+      "INSERT OR IGNORE INTO receipts(fish,rid,at,label,action,detail,spent) SELECT ?,?,?,?,?,?,'' FROM fish WHERE id=? AND enabled=1 AND epoch=?",
+      [
+        fish,
+        'compat:$v:$operation',
+        now.millisecondsSinceEpoch,
+        blocked ? '按设置关闭' : '当前版本未支持',
+        '岛上玩法',
+        blocked
+            ? '本机设置未开放这项操作（$operation）。'
+            : '岛上出现新的操作（$operation），可以先在指南里查看。',
+        fish,
+        epoch,
+      ],
+    );
   }
 
   static Future<void> _createIslandRuntime(Database db) async {
@@ -209,10 +252,17 @@ class IslandStore {
     int? spentMicros,
     int? serverCapCents,
   }) async {
+    if (expires <= now.millisecondsSinceEpoch) return false;
     return (await db).transaction((txn) async {
+      await txn.rawDelete(
+        'DELETE FROM island_spend_holds WHERE confirmed=0 AND EXISTS '
+        '(SELECT 1 FROM island_turns t WHERE t.fish=island_spend_holds.fish AND t.turn=island_spend_holds.turn AND t.sent=0 AND t.expires<?)',
+        [now.millisecondsSinceEpoch],
+      );
       await txn.delete(
         'island_turns',
-        where: 'expires < ?',
+        where:
+            'expires < ? AND NOT EXISTS (SELECT 1 FROM island_spend_holds h WHERE h.fish=island_turns.fish AND h.turn=island_turns.turn AND h.confirmed=0)',
         whereArgs: [
           now.subtract(const Duration(days: 2)).millisecondsSinceEpoch,
         ],
@@ -273,8 +323,17 @@ class IslandStore {
     });
   }
 
-  Future<void> settleHold(String fish, String turn, Map receipt) async {
-    if (receipt['fish_id'] != fish ||
+  Future<void> settleHold(String fish, String turn, Map receipt) async =>
+      settleReceipt(await db, fish, turn, receipt);
+
+  static Future<void> settleReceipt(
+    DatabaseExecutor db,
+    String fish,
+    String turn,
+    Map receipt,
+  ) async {
+    if ((receipt['fish_id'] != null && receipt['fish_id'] != fish) ||
+        (receipt['turn_id'] != null && receipt['turn_id'] != turn) ||
         !{'gift', 'social', 'social:gift'}.contains(receipt['action']))
       return;
     final amount = islandMicros(receipt['spent_yuan']);
@@ -282,10 +341,10 @@ class IslandStore {
     final done = receipt['state'] == 'done' && receipt['ok'] == true;
     final released = receipt['ok'] == false && amount == 0;
     if (done || released)
-      await (await db).update(
+      await db.update(
         'island_spend_holds',
         {'confirmed': 1, 'micros': amount},
-        where: 'fish=? AND turn=?',
+        where: 'fish=? AND turn=? AND confirmed=0',
         whereArgs: [fish, turn],
       );
   }
@@ -413,6 +472,17 @@ class IslandStore {
       if (resetSwitch) await _cancelPending(txn, id);
       if (album != null) await _mergeOrders(txn, id, album);
       for (final receipt in receipts) {
+        if (!{'已完成', '没办成', '已取消'}.contains(receipt['label'])) {
+          final known = await txn.query(
+            'receipts',
+            columns: ['label'],
+            where: 'fish=? AND rid=?',
+            whereArgs: [id, receipt['rid']],
+          );
+          if (known.isNotEmpty &&
+              {'已完成', '没办成', '已取消'}.contains(known.first['label']))
+            continue;
+        }
         await txn.insert('receipts', {
           'fish': id,
           ...receipt,
@@ -474,14 +544,17 @@ class IslandStore {
         )) {
       throw const IslandError('请核对金额和每周次数。');
     }
-    await (await db).rawUpdate(
-      'UPDATE fish SET cents=?,quotas=?,epoch=epoch+1 WHERE id=?',
-      [
-        cents,
-        jsonEncode({for (final key in islandQuotas.keys) key: limits[key]}),
-        id,
-      ],
-    );
+    await (await db).transaction((txn) async {
+      await _cancelPending(txn, id);
+      await txn.rawUpdate(
+        'UPDATE fish SET cents=?,quotas=?,epoch=epoch+1 WHERE id=?',
+        [
+          cents,
+          jsonEncode({for (final key in islandQuotas.keys) key: limits[key]}),
+          id,
+        ],
+      );
+    });
   }
 
   Future<List<Map<String, Object?>>> day(

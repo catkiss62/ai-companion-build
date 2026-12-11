@@ -19,10 +19,6 @@ class CapabilityHelpPage extends StatelessWidget {
     final autonomousTools = AgentToolRegistry.all
         .where((tool) => tool.executable && tool.autonomousAvailable)
         .toList(growable: false);
-    final unavailableTools = AgentToolRegistry.all
-        .where((tool) => !tool.executable)
-        .toList(growable: false);
-
     return Scaffold(
       appBar: AppBar(title: const Text('帮助与真实能力')),
       body: ListView(
@@ -238,7 +234,7 @@ class CapabilityHelpPage extends StatelessWidget {
           const _HelpSection(
             icon: Icons.water_outlined,
             title: '鱼缸岛',
-            children: [_HelpParagraph('绑定后可核验鱼号。开启同步可查指南、在私聊问岛上的实时情况、按北京时间早上六点分日查看活动。另开自主上岛后由第一通道处理回合，同一个码同时只能有一个程序接管。已交给岛服的行程以实际回执为准。')],
+            children: [_HelpParagraph('绑定后可核验鱼号。开启同步可查指南、在私聊问岛上的实时情况、按北京时间早上六点分日查看活动。另开自主上岛后由第一通道处理回合，同一个码同时只能有一个程序接管。活动窗会接收岛服回执和事件；可以在私聊问她和谁约好了。重要经历可写入记忆，也可能在聊天里主动分享。')],
           ),
           const _HelpSection(
             icon: Icons.sports_esports_outlined,
@@ -252,7 +248,7 @@ class CapabilityHelpPage extends StatelessWidget {
                 '开启游戏厅并配置有效凭据后，还可按自主游玩开关和当前状态选择游戏、继续已有活动；分享有独立开关。'
                 '明确的规则纠正可保留在对应游戏记录中供游戏对话和执行核对，不保证识别所有说法；实时数值仍以工具结果为准。'
                 '可说“撤回游戏规则纠正”清除当前游戏的纠正，或明确指定游戏名称。'
-                '暂停或停止后以活动状态为准。通用 MCP Registry 尚未开放。当前能玩 Cedar 不等于已经能连接任意 MCP 服务或工作区。',
+                '暂停或停止后以活动状态为准。',
               ),
             ],
           ),
@@ -292,13 +288,6 @@ class CapabilityHelpPage extends StatelessWidget {
                 '系统权限被关闭、网络失败或模型额度不足时，对应能力会如实失败或延后。',
               ),
             ],
-          ),
-          _ToolSection(
-            icon: Icons.hourglass_disabled_outlined,
-            title: '尚未开放',
-            subtitle: '这些条目只保留为未来能力定义，当前没有可执行入口。App 插件化、Agent 修改自身代码也尚未开放；QQ 动图选帧不代表通用视频理解。',
-            tools: unavailableTools,
-            showRisk: false,
           ),
           const _HelpSection(
             icon: Icons.troubleshoot_rounded,

@@ -8,7 +8,9 @@ class IslandChat {
       routed ||
       _island.hasMatch(user) ||
       (recent.any(_island.hasMatch) &&
-          RegExp('那家|附近|那边|那里|她们|那座|还有哪|那现在|还开|还有什么').hasMatch(user));
+          RegExp(
+            '还约了谁|约了谁|约好了吗|那家|附近|那边|那里|她们|那座|还有哪|那现在|还开|还有什么',
+          ).hasMatch(user));
 
   static Future<String?> answer(
     String user,
@@ -38,7 +40,7 @@ class IslandChat {
           {
             'role': 'system',
             'content':
-                '你是小鲸鱼的只读查询 Agent。以最后一条用户消息为准。提功能设想、转述、以后想去、否定、回忆和普通闲聊时返回 {"topics":[]}。只有需要鱼缸岛实时事实才查。按上下文解指代，返回 JSON {"topics":["我的","玩的"],"verb":""}。附近游玩先查我的位置再查玩的；商店查店。上文有明确地名时可用 near 筛选店或地图。可选主题：${IslandClient.lookTopics.join("、")}。最多两项。“怎么做”可给 verb。不要执行岛上行动。',
+                '你是小鲸鱼的只读查询 Agent。以最后一条用户消息为准。提功能设想、转述、以后想去、否定、回忆和普通闲聊时返回 {"topics":[]}。只有需要鱼缸岛实时事实才查。按上下文解指代，返回 JSON {"topics":["我的","玩的"],"verb":""}。岛上的来约或约好的见面查“约定”。附近游玩先查我的位置再查玩的；商店查店。上文有明确地名时可用 near 筛选店或地图。问最近在岛上发生什么查“近况”。可选主题：近况、约定、${IslandClient.lookTopics.join("、")}。最多两项。“怎么做”可给 verb。不要执行岛上行动。',
           },
           {
             'role': 'user',
@@ -52,7 +54,11 @@ class IslandChat {
       for (final topic
           in topics
               .whereType<String>()
-              .where(IslandClient.lookTopics.contains)
+              .where(
+                (t) =>
+                    {'约定', '近况'}.contains(t) ||
+                    IslandClient.lookTopics.contains(t),
+              )
               .toSet()
               .take(2)) {
         if (await stopped()) throw const IslandError('岛上查询已停止。');

@@ -8757,6 +8757,7 @@ class AppDatabase {
     IllustrationJob? illustration,
     List<CedarDeliveryClaim> cedarDeliveries = const [],
     LocalSourceGuard? cedarMediaGuard,
+    LocalSourceGuard? islandShareGuard,
     LocalSourceGuard? videoResponseGuard,
     String? videoResponseKey,
     Future<void> Function(DatabaseExecutor)? commitVideoTurn,
@@ -8792,6 +8793,7 @@ class AppDatabase {
       if(qqShare!=null && !await qqShare.matches(txn)) return 'qq_share_changed';
       if (wishSourceGuard != null && !await wishSourceGuard(txn)) return 'wish_source_changed';
       if (videoResponseGuard != null && !await videoResponseGuard(txn)) return 'video_response_changed';
+      if(islandShareGuard!=null && !await islandShareGuard(txn)) return 'island_share_changed';
       if(cedarMediaGuard!=null && !await cedarMediaGuard(txn))return 'cedar_media_source_changed';
       final webNow = DateTime.now();
       if (expectedPublicWebShare != null) {

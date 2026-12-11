@@ -1,3 +1,5 @@
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_stories.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
@@ -11,6 +13,7 @@ import 'package:http/testing.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
   late Database db;
   late IslandService service;
@@ -129,6 +132,140 @@ void main() {
     nonce = (await service.current())!['binding'] as String;
   });
   tearDown(() => db.close());
+  test(
+    'a confirmed island event is recalled and shared once across a restart, independent of ordinary contact quota',
+    () async {
+      await service.enable(nonce, true);
+      final main = await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(main.closeForTesting);
+      final stories = IslandStories(main, service: service);
+      await db.insert('island_stories', {
+        'fish': 'f1',
+        'rid': 'event:visit:1',
+        'at': now.millisecondsSinceEpoch,
+        'kind': 'visit',
+        'detail': '在岛上的书店讨论了推理小说',
+      });
+      await stories.remember();
+      await stories.remember();
+      final sql = await main.database;
+      expect(
+        await sql.query(
+          'memory_items',
+          where: 'source=?',
+          whereArgs: ['fishbowl:f1:event:visit:1'],
+        ),
+        hasLength(1),
+      );
+      final story = (await stories.offer(now))!;
+      final fence = (await main.captureBrainWorkFence())!;
+      responses.add({'share': true, 'rich': true, 'text': '岛上那家书店居然也有推理小说。'});
+      expect(await stories.share(story, now, fence), isNotNull);
+      await db.update('island_stories', {'shared': 0});
+      expect(await stories.share(story, now, fence), isNull);
+      expect(
+        await sql.query('messages', where: 'id=?', whereArgs: [story.id]),
+        hasLength(1),
+      );
+      expect(
+        await sql.query(
+          'proactive_history',
+          where: 'decision=?',
+          whereArgs: ['sent'],
+        ),
+        isEmpty,
+      );
+      expect(await stories.offer(now), isNull);
+    },
+  );
+  test(
+    'incoming phone appointment in a decision or wake uses the real sender and invitation',
+    () {
+      final packet = {
+        'isle': {
+          'ask': {'type': 'business'},
+        },
+        'messages': [
+          {
+            'role': 'user',
+            'content': jsonEncode({
+              '小手机': {
+                '约你见面': [
+                  {
+                    'from': {'fish_id': 'f1'},
+                    'meet_id': 'm_one',
+                    'due': 1797130800,
+                    'what': '去书店',
+                  },
+                ],
+              },
+            }),
+          },
+        ],
+      };
+      final cmd = {
+        'phone': [
+          {
+            'to': 'f1',
+            'answer': {'meet_id': 'm_one', 'yes': true},
+          },
+        ],
+      };
+      expect(
+        IslandTurnPolicy.bounded({
+          'kind': 'agency',
+          'packet': packet,
+        }, cmd)?['phone'],
+        cmd['phone'],
+      );
+      packet['isle'] = {
+        'ask': {'type': 'wake'},
+      };
+      expect(
+        IslandTurnPolicy.bounded({
+          'kind': 'agency',
+          'packet': packet,
+        }, cmd)?['phone'],
+        cmd['phone'],
+      );
+      final bad = {
+        'phone': [
+          {
+            'to': 'f2',
+            'answer': {'meet_id': 'm_one', 'yes': true},
+          },
+        ],
+      };
+      expect(
+        IslandTurnPolicy.bounded({
+          'kind': 'agency',
+          'packet': packet,
+        }, bad)?.containsKey('phone'),
+        false,
+      );
+    },
+  );
+  test(
+    'unknown actions are displayed once per ruleset without approving the operation',
+    () async {
+      await service.enable(nonce, true);
+      final epoch = (await store.profile('f1'))['epoch'] as int;
+      for (var n = 0; n < 2; n++)
+        await store.notice(
+          'f1',
+          'abcdef',
+          'new_feature',
+          now,
+          blocked: false,
+          epoch: epoch,
+        );
+      expect(
+        await db.query('receipts', where: 'label=?', whereArgs: ['当前版本未支持']),
+        hasLength(1),
+      );
+      expect(await db.query('island_spend_holds'), isEmpty);
+    },
+  );
   test(
     'existing binding remains offline even with guide open; explicit autonomy starts and uses a versioned guide',
     () async {

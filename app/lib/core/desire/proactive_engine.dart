@@ -1,3 +1,4 @@
+import '../fishbowl/island_stories.dart';
 import '../../features/video/video_records.dart';
 import '../illustration/illustration_cue.dart';
 import '../illustration/illustration_job.dart';
@@ -644,6 +645,7 @@ class ProactiveEngine {
       late final PublicWebShareCandidate? pendingWebShare;
       ProactiveSelectionResult? selection;
       DesireIntent? intent;
+      IslandStory? islandOffer;
       var nightContact = false;
       var nightRestScore = 0.0;
       late final String? Function(DesireIntent) nightBlock;
@@ -758,6 +760,13 @@ class ProactiveEngine {
         );
         thoughtsById.addEntries(thoughts.map((thought) => MapEntry(thought.id, thought)));
         final unifiedCandidates = previewCandidates.toList(growable: true);
+        if(!forceForDebug && !nightContact && !userBusy && !dailyWake.beforeWake(evaluationStartedAt) && fatigue<DesireCorePolicy.fatigueRestGate){
+          try {
+            islandOffer=await IslandStories(db).offer(evaluationStartedAt);
+            if(islandOffer!=null) unifiedCandidates.add(DesireIntent(drive:DriveKey.social,score:.71,
+              reason:'鱼缸岛有一段刚确认的经历可以聊',wantAction:'share_thought',reasonSource:'fishbowl_share'));
+          } catch(_){ /* An unbound island must not interrupt ordinary chat. */ }
+        }
         if (videoIntent != null) unifiedCandidates.add(videoIntent);
         final reflection = await DeepReflectionStore(db).context(now: evaluationStartedAt, invite: true);
         if (reflection != null) {
@@ -1169,6 +1178,17 @@ class ProactiveEngine {
           sent: false,
           reason: '候选仍在分来源、分行为或主题冷却中',
         );
+      }
+      if(intent.reasonSource=='fishbowl_share' && islandOffer!=null){
+        final message=await IslandStories(db).share(islandOffer,evaluationStartedAt,evaluationFence);
+        if(message==null) return const ProactiveDecision(sent:false,reason:'岛上经历留在活动窗');
+        try {
+          final popup=ProactivePopupMode.fromSetting(await db.getSetting('proactive_popup_mode'));
+          final sound=ProactiveNotificationSound.fromSetting(await db.getSetting('proactive_notification_sound'));
+          await android.incrementOverlayUnread();
+          await android.postCompanionNotification(title:'小鲸鱼',body:'她和你分享了一段岛上经历',messageId:message.id,intentKind:'social_share',deliveryStyle:popup.effectiveDeliveryStyle('quiet'),soundKey:sound.key);
+        } catch(_){ /* The chat message is already committed. */ }
+        return ProactiveDecision(sent:true,reason:'鱼缸岛经历',message:message);
       }
       final selectedThought = intent.thoughtId == null
           ? null

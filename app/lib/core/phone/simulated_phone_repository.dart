@@ -1,3 +1,4 @@
+import '../fishbowl/island_service.dart';
 import '../ai/first_channel_model.dart';
 import '../illustration/illustration_job.dart';
 import '../illustration/illustration_worker.dart';
@@ -565,13 +566,34 @@ class SimulatedPhoneRepository {
     await _writeRefreshSetting(_diaryPendingKey, jsonEncode(pending));
     await _writeRefreshSetting(_diaryAttemptAtKey, now.millisecondsSinceEpoch.toString());
     if (existing != null) await _writeRefreshSetting(_diaryRepairAtKey, now.millisecondsSinceEpoch.toString());
+    // Use only verified events from the day being written. Keep the normal
+    // retry payload portable; the optional island data stays on this phone.
+    var draftMaterial=material;
+    String? islandBinding;
+    try {
+      final island=IslandService.instance;
+      final profile=await island.current();
+      if(profile!=null && profile['enabled']==true){
+        final start=DateTime.parse(day).millisecondsSinceEpoch;
+        final end=DateTime.parse(day).add(const Duration(days:1)).millisecondsSinceEpoch;
+        final rows=await (await island.store.db).query('island_stories',columns:['detail'],where:'fish=? AND at>=? AND at<?',whereArgs:[profile['id'],start,end],orderBy:'at DESC',limit:2);
+        final nonce=profile['binding'] as String;
+        if(rows.isNotEmpty && await island.activeBinding(nonce)){
+          islandBinding=nonce;
+          draftMaterial=SimulatedDiaryMaterial(localDay:day,sharedMoments:material.sharedMoments,cares:material.cares,carriedThreads:material.carriedThreads,
+            awareness:[...material.awareness,for(final row in rows) '我在鱼缸岛的经历（岛服确认）：${row['detail']}'],
+            messageCount:material.messageCount,relationshipEventCount:material.relationshipEventCount,quietDay:material.quietDay);
+        }
+      }
+    } catch(_){ /* Diary writing also works offline and without an island. */ }
     final result = await SimulatedDiaryAttempt.run(_diaryGenerator,
-      material: material, recentBodies: recentBodies);
+      material: draftMaterial, recentBodies: recentBodies);
     await _writeRefreshSetting(_diaryDiagnosticKey, jsonEncode({
       'day': day, 'at': now.millisecondsSinceEpoch, 'attempts': result.attempts,
       'result': result.draft == null ? result.failureKind : 'generated',
       'repair': existing != null, 'pending_count': pending.length - (result.draft == null ? 0 : 1),
     }));
+    if(islandBinding!=null && !await IslandService.instance.activeBinding(islandBinding)) return;
     final generated = result.draft;
     if (generated == null) return; // Other phone columns still refresh.
     final next = SimulatedPhoneEntry(

@@ -337,7 +337,7 @@ class _FishbowlPageState extends State<FishbowlPage> {
                     [
                       if (f['spent'] != '') '同步当日已用 ¥${f['spent']}',
                       if (f['piggy'] != '')
-                        '饭票余额 ¥${f['piggy']}${f['stale'] == true ? '（上次估值）' : ''}',
+                        '饭票余额 ¥${f['piggy']}${f['stale'] == true ? '（岛服旧数据）' : ''}',
                     ].join('　'),
                   ),
                 ),
@@ -370,19 +370,31 @@ class _FishbowlPageState extends State<FishbowlPage> {
                     ListTile(title: SelectableText(f['isleInfo'] as String)),
                   ],
                 ),
+              if(f['stale']==true && f['balanceAt'] is int) Text('余额上次核实：${_time(f['balanceAt'] as int)}'),
               if (f['missing'] is List && (f['missing'] as List).isNotEmpty)
                 Text('本次未取得${(f['missing'] as List).join('、')}，已保存回执仍可查看。'),
-              for (final p
-                  in (f['promises'] as List? ?? []).whereType<Map>().where(
-                    (p) =>
-                        p['due'] is int &&
-                        (p['due'] as int) >=
-                            DateTime.now().millisecondsSinceEpoch,
-                  ))
+              if (f['missing'] is List &&
+                  (f['missing'] as List).contains('约定') &&
+                  f['bondsAt'] is int)
+                Text('关系约定上次核实：${_time(f['bondsAt'] as int)}'),
+              if (f['missing'] is List &&
+                  (f['missing'] as List).contains('小手机约见') &&
+                  f['phoneAt'] is int)
+                Text('小手机约见上次核实：${_time(f['phoneAt'] as int)}'),
+              for (final p in [
+                ...(f['promises'] as List? ?? []),
+                ...(f['meets'] as List? ?? []),
+              ].whereType<Map>())
                 ListTile(
                   leading: const Icon(Icons.event_available),
-                  title: Text('和${p['who']}的约定'),
-                  subtitle: Text('${_time(p['due'] as int)}　${p['what']}'),
+                  title: Text('${p['state'] ?? "约定"} · ${p['who']}'),
+                  subtitle: Text(
+                    '${p['when']?.toString().isNotEmpty == true
+                        ? p['when']
+                        : p['due'] is int
+                        ? _time(p['due'] as int)
+                        : "时间待定"}　${p['what']}',
+                  ),
                 ),
               const Divider(),
               Row(

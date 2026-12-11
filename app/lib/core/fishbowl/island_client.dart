@@ -17,6 +17,7 @@ enum IslandRead {
   receipts('receipts'),
   spending('spending'),
   bonds('bonds'),
+  phone('phone'),
   social('social'),
   settings('settings'),
   album('album'),
@@ -116,6 +117,11 @@ class IslandClient {
 
   Future<Map<String, dynamic>> rules(String token, String have) =>
       _send(token, 'isle/static', query: {if (have.isNotEmpty) 'v': have});
+  Future<Map<String, dynamic>> events(String token, String after) => _send(
+    token,
+    'events',
+    query: {'limit': '50', if (after.isNotEmpty) 'after': after},
+  );
   Future<Map<String, dynamic>> turns(String token) => _send(
     token,
     'turns',
@@ -216,7 +222,13 @@ class IslandClient {
         if (data is! Map<String, dynamic> || data['ok'] == false) {
           throw const IslandError('岛服未确认此次读取。');
         }
-        return data;
+        return {
+          ...data,
+          '_staleRead': response.headers.entries.any(
+            (h) =>
+                h.key.toLowerCase() == 'x-town-stale' && h.value.trim() == '1',
+          ),
+        };
       }
 
       return await fetch().timeout(timeout);
@@ -312,7 +324,10 @@ Map<String, dynamic> islandStatus(Map<String, dynamic> raw) {
     'now': islandText(raw['now_line']),
     'nowAt': islandEpoch(raw['now_at']),
     'piggy': islandAmount(raw['piggy_yuan']),
-    'stale': raw['piggy_stale'] == true || raw['piggy_known'] == false,
+    'stale':
+        raw['_staleRead'] == true ||
+        raw['piggy_stale'] == true ||
+        raw['piggy_known'] == false,
     'spent': islandAmount(raw['today_town_spend_yuan']),
   };
 }
@@ -335,6 +350,7 @@ Map<String, Object?>? islandReceipt(Object? raw, String fish) {
     _ when ghost => '平台代写',
     _ when raw['ok'] == false => '没办成',
     'refused' || 'not_home' || 'declined' => '没办成',
+    'cancelled' || 'canceled' => '已取消',
     'queued' || 'waiting' || 'pending' => '已受理',
     'started' || 'seated' || 'knocking' || 'entered' => '进行中',
     'done' when raw['ok'] == true => '已完成',

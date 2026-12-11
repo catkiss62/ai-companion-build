@@ -5,6 +5,7 @@ import '../desire/desire_core_policy.dart';
 import '../models/desire_state.dart';
 import 'island_client.dart';
 import 'island_service.dart';
+import 'island_stories.dart';
 
 /// The Android companion background engine owns the poll. Opening settings,
 /// chat or the activity window never claims a second subscription.
@@ -63,23 +64,45 @@ class IslandBackground {
       return '$preference 最近他提到${avoid ? '少考虑' : '可以考虑'} $items。';
     }
 
-    while (true) {
-      Duration delay;
-      try {
-        delay = await IslandService.instance.pollOnce(
-          awake: awake,
-          suggestion: suggestion,
-        );
-        backoff = const Duration(seconds: 3);
-      } catch (e) {
-        delay = e is IslandError && e.retryAfter != null
-            ? e.retryAfter!
-            : backoff;
-        backoff = Duration(
-          seconds: (delay.inSeconds * 2).clamp(3, 120).toInt(),
-        );
+    Future<void> readEvents() async {
+      final stories = IslandStories(db);
+      while (true) {
+        var wait = const Duration(minutes: 1);
+        try {
+          if (await db.brainWorkAllowed()) {
+            wait = await IslandService.instance.syncEventsOnce();
+            await stories.remember();
+          }
+        } on IslandError catch (e) {
+          wait = e.retryAfter ?? wait;
+        } catch (_) {
+          /* Retry this independent reader on the next tick. */
+        }
+        await Future<void>.delayed(wait);
       }
-      await Future<void>.delayed(delay);
     }
+
+    Future<void> handleTurns() async {
+      while (true) {
+        Duration delay;
+        try {
+          delay = await IslandService.instance.pollOnce(
+            awake: awake,
+            suggestion: suggestion,
+          );
+          backoff = const Duration(seconds: 3);
+        } catch (e) {
+          delay = e is IslandError && e.retryAfter != null
+              ? e.retryAfter!
+              : backoff;
+          backoff = Duration(
+            seconds: (delay.inSeconds * 2).clamp(3, 120).toInt(),
+          );
+        }
+        await Future<void>.delayed(delay);
+      }
+    }
+
+    await Future.wait([readEvents(), handleTurns()]);
   }
 }

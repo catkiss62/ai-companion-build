@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:uuid/uuid.dart';
+import 'package:sqflite/sqflite.dart';
 
 import '../storage/secure_config.dart';
 import 'island_client.dart';
@@ -9,6 +10,7 @@ import 'island_model.dart';
 import 'island_guide.dart';
 import 'island_turn_policy.dart';
 part 'island_autonomy.dart';
+part 'island_events.dart';
 
 typedef IslandRecap =
     Future<String> Function(
@@ -206,6 +208,26 @@ class IslandService {
     int page = 1,
   }) async {
     final b = await _require(nonce, enabled: true);
+    if (topic == '近况') {
+      final records = await store.day(b['id'] as String, clock(), 0);
+      await _require(nonce, enabled: true);
+      return jsonEncode([
+        for (final row in records.take(10))
+          {'结果': row['label'], '内容': row['detail'], '时间': row['at']},
+      ]);
+    }
+    if (topic == '约定') {
+      await refresh(nonce);
+      final current = await store.profile(b['id'] as String);
+      await _require(nonce, enabled: true);
+      return jsonEncode({
+        '关系约定': current['promises'],
+        '小手机见面': current['meets'],
+        '本次未更新': current['missing'],
+        '关系上次核实': current['bondsAt'],
+        '小手机上次核实': current['phoneAt'],
+      });
+    }
     final data = await client.look(
       b['token'] as String,
       topic,
@@ -234,12 +256,18 @@ class IslandService {
     final token = b['token'] as String;
     final status = islandStatus(await client.read(IslandRead.status, token));
     if (status['id'] != b['id']) throw const IslandError('岛服鱼号和当前绑定不一致，请重新验证。');
+    final previous = await store.profile(b['id'] as String);
     final missing = <String>[];
+    final stamp = clock().millisecondsSinceEpoch;
+    status['balanceAt'] = status['stale'] == true
+        ? previous['balanceAt']
+        : stamp;
     Future<Map<String, dynamic>?> section(IslandRead read, String label) async {
       try {
         final data = await client.read(read, token);
         if (data['fish_id'] != null && data['fish_id'] != b['id'])
           throw const IslandError('鱼号不一致');
+        if (data['_staleRead'] == true) throw const IslandError('岛服返回旧缓存');
         return data;
       } on IslandError {
         missing.add(label);
@@ -255,6 +283,7 @@ class IslandService {
       section(IslandRead.myIsland, '岛上资料'),
       section(IslandRead.album, '媒体订单'),
       section(IslandRead.settings, '官网设置'),
+      section(IslandRead.phone, '小手机约见'),
     ]);
     final website = sections[6]?['settings'];
     if (website is Map) {
@@ -274,20 +303,79 @@ class IslandService {
     if (rawRows is! List && !missing.contains('回执')) missing.add('回执');
     final amount = islandAmount(spending?['today']);
     if (amount.isNotEmpty) status['spent'] = amount;
-    status['promises'] = [
-      if (ties is List)
-        for (final t
-            in ties
-                .whereType<Map>()
-                .where((t) => t['kind'] == 'promise')
-                .take(12))
-          {
-            'who': islandText(t['who_name'], 60),
-            'what': islandText(t['what'], 100),
-            'due': islandEpoch(t['due']),
-            'when': islandText(t['when_zh'], 40),
-          },
-    ];
+    for (final key in [
+      'websitePaused',
+      'websiteDayCents',
+      'socialCap',
+      'socialLeft',
+      'isleInfo',
+    ]) {
+      if ((status[key] == null && !status.containsKey(key) ||
+              status[key] == '') &&
+          previous.containsKey(key))
+        status[key] = previous[key];
+    }
+    if (ties is! List && !missing.contains('约定')) missing.add('约定');
+    status['bondsAt'] = ties is List ? stamp : previous['bondsAt'];
+    status['promises'] = ties is List
+        ? [
+            for (final t
+                in ties
+                    .whereType<Map>()
+                    .where(
+                      (t) => t['kind'] == 'promise' || t['kind'] == 'rematch',
+                    )
+                    .take(100))
+              {
+                'who': islandText(t['who_name'], 60),
+                'fish_id': islandText(t['who'], 128),
+                'what': islandText(t['what'], 100),
+                'due': islandEpoch(t['due']),
+                'when': islandText(t['when_zh'], 50),
+                'state': '约定',
+              },
+          ]
+        : previous['promises'] ?? [];
+    final meets = sections[7]?['meets'];
+    if (meets is! List && !missing.contains('小手机约见')) missing.add('小手机约见');
+    status['phoneAt'] = meets is List ? stamp : previous['phoneAt'];
+    status['meets'] = meets is List
+        ? [
+            for (final m
+                in meets
+                    .whereType<Map>()
+                    .where(
+                      (m) => {
+                        'proposed',
+                        'accepted',
+                        'started',
+                      }.contains(m['state']),
+                    )
+                    .take(100))
+              {
+                'id': islandText(m['meet_id'] ?? m['id'], 100),
+                'who': islandText(
+                  m['with'] is Map ? m['with']['name'] : m['with'],
+                  60,
+                ),
+                'fish_id': islandText(
+                  m['with'] is Map ? m['with']['fish_id'] : m['with_id'],
+                  100,
+                ),
+                'what': islandText(
+                  m['what'] ?? m['place_name'] ?? m['place'],
+                  100,
+                ),
+                'due': islandEpoch(m['due'] ?? m['at']),
+                'when': islandText(m['when_zh'], 50),
+                'state': {
+                  'accepted': '约好见面',
+                  'started': '已开始见面',
+                  'proposed': '等回话',
+                }[m['state']],
+              },
+          ]
+        : previous['meets'] ?? [];
     status['missing'] = missing;
     final rows = rawRows is List
         ? rawRows

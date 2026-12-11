@@ -26,6 +26,9 @@ void main() {
   var mismatched = false;
   var hidden = false;
   var billingMissing = false;
+  var bondsDown=false,emptyBonds=false,oldData=false;
+  var eventPage=<String,dynamic>{'items':[], 'next':null};
+  final after=<String?>[];
   Completer<void>? receiptsGate;
   Completer<void>? entered;
   Future<http.Response> mock(http.Request req) async {
@@ -45,6 +48,7 @@ void main() {
     final ts = now.millisecondsSinceEpoch / 1000;
     Object data;
     switch (kind) {
+      case 'events': after.add(req.url.queryParameters['after']);data=eventPage;break;
       case 'settings':
         expect(jsonDecode(req.body), isEmpty);
         data={'settings':{'paused':true,'day_cap_cents':150}};
@@ -94,7 +98,11 @@ void main() {
         if (billingMissing) return http.Response('{}', 404);
         data = {'fish_id': id, 'today': '0.0040'};
         break;
+      case 'phone':
+        data={'meets':[]}; break;
       case 'bonds':
+        if(bondsDown) return http.Response('{}',503);
+        if(emptyBonds){data={'ties':[]};break;}
         data = {
           'ties': [
             {
@@ -110,7 +118,7 @@ void main() {
       default:
         fail('unexpected endpoint $kind');
     }
-    return http.Response.bytes(utf8.encode(jsonEncode(data)), 200);
+    return http.Response.bytes(utf8.encode(jsonEncode(data)), 200,headers:{if(oldData) 'X-Town-Stale':'1'});
   }
 
   setUp(() async {
@@ -118,6 +126,7 @@ void main() {
     mismatched = false;
     hidden = false;
     billingMissing = false;
+    after.clear();eventPage={'items':[], 'next':null};bondsDown=false;emptyBonds=false;oldData=false;
     receiptsGate = null;
     entered = null;
     calls.clear();
@@ -152,6 +161,34 @@ void main() {
   });
   tearDown(() => db.close());
 
+  test('stale transport and an unavailable relation source preserve confirmed appointments until a real cancellation',()async{
+    await service.bind('fbo_test');final nonce=(await service.current())!['binding'] as String;
+    await service.enable(nonce,true);await service.refresh(nonce);
+    final first=(await service.current())!;
+    expect(first['promises'],isNotEmpty);
+    bondsDown=true;await service.refresh(nonce);final missing=(await service.current())!;
+    expect(missing['promises'],first['promises']);expect(missing['bondsAt'],first['bondsAt']);
+    bondsDown=false;oldData=true;emptyBonds=true;
+    await service.refresh(nonce);expect((await service.current())!['stale'],true);
+    expect((await service.current())!['promises'],first['promises']);
+    oldData=false;await service.refresh(nonce);expect((await service.current())!['promises'],isEmpty);
+  });
+  test('event cursor and confirmed facts survive restart with sync alone; a repeated visit becomes one story',()async{
+    await service.bind('fbo_test');
+    final nonce=(await service.current())!['binding'] as String;
+    await service.syncEventsOnce(); expect(after,isEmpty);
+    await service.enable(nonce,true);
+    final ts=now.millisecondsSinceEpoch~/1000;
+    final visit={'id':1,'kind':'visit','ts':ts,'data':{'visit_id':'visit88','with_name':'阿雨','summary':'在书店聊到了推理小说'}};
+    eventPage={'items':[visit,{'id':2,'kind':'decided','ts':ts,'data':{'source':'auto','facts':'补兑了鲸币'}}],'next':2};
+    await service.syncEventsOnce();
+    expect(after,[null]);expect((await service.current())!['autonomous'],false);
+    expect((await db.query('island_stories')).length,1);
+    expect(await db.query('receipts',where:'label=?',whereArgs:['自动兑换']),hasLength(1));
+    now=now.add(const Duration(minutes:2));eventPage={'items':[{...visit,'id':3}],'next':3};
+    await service.syncEventsOnce();expect(after,[null,'2']);expect(await db.query('island_stories'),hasLength(1));
+    await service.enable(nonce,false);now=now.add(const Duration(minutes:2));await service.syncEventsOnce();expect(after,hasLength(2));
+  });
   test('server deadline and monotonic time bound first-channel thinking', () {
     var elapsed = Duration.zero;
     final start = now.millisecondsSinceEpoch ~/ 1000;

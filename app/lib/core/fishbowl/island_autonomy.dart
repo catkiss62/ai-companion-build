@@ -103,13 +103,37 @@ extension IslandAutonomy on IslandService {
         'visit',
         'activity',
         'jingyu',
-      }.contains(turn['kind']))
+      }.contains(turn['kind'])) {
+        await store.notice(
+          fish,
+          ver,
+          turn['kind'],
+          clock(),
+          blocked: false,
+          epoch: profile['epoch'] as int,
+        );
         return;
+      }
       if (turn['kind'] == 'agency' &&
           s == null &&
-          IslandTurnPolicy.socialScene(packet)['社交'] is! Map)
+          IslandTurnPolicy.socialScene(packet)['社交'] is! Map &&
+          IslandTurnPolicy.socialScene(packet)['小手机'] == null &&
+          IslandTurnPolicy.socialScene(packet)['私信'] == null)
         return;
       if (s is Map && ver is! String) return;
+      final unknownAsk = s is Map && s['ask'] is Map ? s['ask']['type'] : null;
+      if (unknownAsk is String &&
+          !{'plan', 'wake', 'business'}.contains(unknownAsk)) {
+        await store.notice(
+          fish,
+          ver,
+          unknownAsk,
+          clock(),
+          blocked: false,
+          epoch: profile['epoch'] as int,
+        );
+        return;
+      }
       final rules = await guide(nonce, wanted: ver is String ? ver : '');
       if (await stopped()) return;
       final scene = islandPacketData(packet);
@@ -123,7 +147,7 @@ extension IslandAutonomy on IslandService {
         {
           'role': 'system',
           'content':
-              '只使用本回合给你的座位信息和动作。只交朋友。不要公开私聊内容。按岛服 reply.hint 返回 JSON；可以先写 {"world":{"do":"look","topic":"玩的"}} 查看。散步、休息、赴约去见朋友可以排进行程。计划只排 look/rest/sleep，要消费先核对报价。岛服本轮明确报价的小礼物可送给列出的朋友；其余收费、主动换汇或经营不在本批授权范围。鲸遇可按本轮名单自由聊天和约朋友。本机当天预算 ${islandYuan(profile['cents'] as int)} 元。游戏仅做本局的合法出牌和选择。只有真实确认才算办成。',
+              '只使用本回合给你的座位信息和动作。只交朋友。不要公开私聊内容。按岛服 reply.hint 返回 JSON；可以先写 {"world":{"do":"look","topic":"玩的"}} 查看。散步、休息、赴约去见朋友可以排进行程。计划只排 look/rest/sleep，要消费先核对报价。岛服本轮明确报价的小礼物可送给列出的朋友；其余收费、主动换汇或经营不在本批授权范围。收到小手机来约，可按本轮邀请用 phone 的 to 与 answer:{meet_id,yes} 接受或拒绝。鲸遇可按本轮名单自由聊天和约朋友。本机当天预算 ${islandYuan(profile['cents'] as int)} 元。游戏仅做本局的合法出牌和选择。只有真实确认才算办成。',
         },
         if (hint.isNotEmpty)
           {
@@ -162,6 +186,29 @@ extension IslandAutonomy on IslandService {
           continue;
         }
         answer = IslandTurnPolicy.bounded(turn, model);
+        final op = w is Map ? w['do'] : null;
+        if (op is String &&
+            !{'walk', 'look'}.contains(op) &&
+            (rules.contains(op) || askMentions(s, op))) {
+          const closed = {
+            'build',
+            'shop',
+            'borrow',
+            'loan',
+            'buy_car',
+            'buy_land',
+            'trade',
+            'romance',
+          };
+          await store.notice(
+            fish,
+            ver,
+            op,
+            clock(),
+            blocked: closed.contains(op),
+            epoch: profile['epoch'] as int,
+          );
+        }
         break;
       }
       if (answer == null ||
@@ -200,14 +247,19 @@ extension IslandAutonomy on IslandService {
           stopped,
         ))
       return;
+    if (old != null &&
+        payload['phone'] is List &&
+        jsonEncode(IslandTurnPolicy.bounded(turn, payload)?['phone']) !=
+            jsonEncode(payload['phone']))
+      return;
     final reply = packet['reply'];
     final wire = reply is Map && reply['format'] == 'text'
         ? payload['text']
         : payload;
     if (wire == null ||
-        !await store.dispatch(fish, id, profile['epoch'] as int) ||
         await stopped() ||
-        window.modelTime == Duration.zero)
+        window.modelTime == Duration.zero ||
+        !await store.dispatch(fish, id, profile['epoch'] as int))
       return;
     final ack = await client.answer(
       token,
@@ -242,6 +294,11 @@ extension IslandAutonomy on IslandService {
     await store.markAnswered(fish, id, activity, clock());
   }
 
+  bool askMentions(Object? isle, String name) =>
+      isle is Map &&
+      isle['ask'] is Map &&
+      jsonEncode(isle['ask']).contains('"$name"');
+
   Future<bool> _prepareSubmission(
     String fish,
     String token,
@@ -269,6 +326,7 @@ extension IslandAutonomy on IslandService {
       final cap = (await store.profile(fish))['cents'] as int;
       if (cents * 2 >= cap || cents >= 50) return false;
       final social = await client.read(IslandRead.social, token);
+      if (social['_staleRead'] == true) return false;
       if (social['fish_id'] != null && social['fish_id'] != fish) return false;
       final left = islandMicros(social['今天还能花']);
       if (left == null || quote > left) return false;
@@ -276,7 +334,13 @@ extension IslandAutonomy on IslandService {
       if (settings['fish_id'] != null && settings['fish_id'] != fish)
         return false;
       final prefs = settings['settings'];
-      if (prefs is! Map || prefs['paused'] == true) return false;
+      if (settings['_staleRead'] == true ||
+          prefs is! Map ||
+          prefs['paused'] != false ||
+          !prefs.containsKey('day_cap_cents') ||
+          (prefs['day_cap_cents'] != null &&
+              (prefs['day_cap_cents'] is! int || prefs['day_cap_cents'] < 0)))
+        return false;
       if (prefs['day_cap_cents'] is int)
         serverCap = prefs['day_cap_cents'] as int;
     }
