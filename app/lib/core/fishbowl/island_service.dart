@@ -6,6 +6,9 @@ import '../storage/secure_config.dart';
 import 'island_client.dart';
 import 'island_store.dart';
 import 'island_model.dart';
+import 'island_guide.dart';
+import 'island_turn_policy.dart';
+part 'island_autonomy.dart';
 
 typedef IslandRecap =
     Future<String> Function(
@@ -21,6 +24,7 @@ class IslandService {
     required this.writeCredential,
     required this.eraseCredential,
     this.recap = IslandModel.recap,
+    this.decide = IslandModel.complete,
     DateTime Function()? clock,
   }) : clock = clock ?? DateTime.now;
   static final instance = IslandService(
@@ -37,6 +41,14 @@ class IslandService {
   final Future<void> Function(String) writeCredential;
   final Future<void> Function() eraseCredential;
   final IslandRecap recap;
+  final Future<Map<String, dynamic>> Function({
+    required List<Map<String, Object?>> messages,
+    required String lane,
+    required Future<bool> Function() cancelled,
+    IslandModelWindow? window,
+    bool fixedHigh,
+  })
+  decide;
   final DateTime Function() clock;
   Future<void> _tail = Future.value();
   int _revision = 0;
@@ -81,6 +93,7 @@ class IslandService {
         : {
             ...await store.profile(b['id'] as String),
             'binding': b['nonce'],
+            'heldMicros': await store.heldMicros(b['id'] as String),
             'orders': await store.orderCounts(b['id'] as String, clock()),
           };
   }
@@ -128,6 +141,87 @@ class IslandService {
     await store.setEnabled(b['id'] as String, on);
   });
 
+  Future<String> guide(
+    String nonce, {
+    String wanted = '',
+    bool refresh = false,
+  }) async {
+    final b = await _require(nonce, enabled: true);
+    final id = b['id'] as String;
+    final cached = await store.guide(id);
+    if (!refresh &&
+        cached != null &&
+        (wanted.isEmpty || wanted == cached['version']))
+      return cached['body'] as String;
+    final response = await client.rules(
+      b['token'] as String,
+      cached?['version'] as String? ?? '',
+    );
+    await _require(nonce, enabled: true);
+    final version = response['version'];
+    if (version is! String ||
+        !RegExp(r'^[0-9a-fA-F]{6,64}$').hasMatch(version) ||
+        (wanted.isNotEmpty && version != wanted))
+      throw const IslandError('岛规版本尚未核对成功。');
+    if (response['same'] == true && version == cached?['version'])
+      return cached!['body'] as String;
+    final body = islandGuideText(response['blocks']);
+    if (body.isEmpty) throw const IslandError('岛服尚未返回可用指南。');
+    await store.saveGuide(
+      id,
+      version,
+      body,
+      previous: cached?['version'] as String?,
+    );
+    return body;
+  }
+
+  Future<bool> activeBinding(String nonce) async {
+    try {
+      await _require(nonce, enabled: true);
+      return true;
+    } on IslandError {
+      return false;
+    }
+  }
+
+  Future<void> setHigh(String nonce, bool on) => _write(() async {
+    final b = await _require(nonce);
+    await store.setHigh(b['id'] as String, on);
+  });
+
+  Future<void> setAutonomous(String nonce, bool on) async {
+    if (on) await guide(nonce, refresh: true);
+    await _write(() async {
+      final b = await _require(nonce, enabled: true);
+      await store.autonomy(b['id'] as String, on);
+    });
+  }
+
+  Future<String> readPage(
+    String nonce,
+    String topic, {
+    String verb = '',
+    String near = '',
+    int page = 1,
+  }) async {
+    final b = await _require(nonce, enabled: true);
+    final data = await client.look(
+      b['token'] as String,
+      topic,
+      verb: verb,
+      near: near,
+      page: page,
+    );
+    await _require(nonce, enabled: true);
+    if (data['fish_id'] != null && data['fish_id'] != b['id'])
+      throw const IslandError('岛服鱼号已变化。');
+    final text = islandText(data['text'], 4500);
+    return text.isNotEmpty
+        ? text
+        : islandText(jsonEncode(data['items'] ?? []), 4500);
+  }
+
   Future<void> configure(String nonce, int cents, Map<String, int> quotas) =>
       _write(() async {
         final b = await _require(nonce);
@@ -160,7 +254,17 @@ class IslandService {
       section(IslandRead.social, '社交限额'),
       section(IslandRead.myIsland, '岛上资料'),
       section(IslandRead.album, '媒体订单'),
+      section(IslandRead.settings, '官网设置'),
     ]);
+    final website = sections[6]?['settings'];
+    if (website is Map) {
+      status['websitePaused'] = website['paused'] == true;
+      if (website.containsKey('day_cap_cents')) {
+        final cap = website['day_cap_cents'];
+        if (cap == null || cap is int && cap >= 0)
+          status['websiteDayCents'] = cap;
+      }
+    }
     status['socialCap'] = islandAmount(sections[3]?['今天的社交预算']);
     status['socialLeft'] = islandAmount(sections[3]?['今天还能花']);
     status['isleInfo'] = islandText(sections[4]?['text'], 1600);
@@ -200,6 +304,13 @@ class IslandService {
         receipts: rows,
         album: sections[5],
       );
+      if (rawRows is List) {
+        for (final r in rawRows.whereType<Map>()) {
+          final turn = r['turn_id'];
+          if (turn is String)
+            await store.settleHold(b['id'] as String, turn, r);
+        }
+      }
     });
   }
 

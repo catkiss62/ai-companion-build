@@ -2002,6 +2002,47 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     }
   }
 
+  Widget _whalePocket(BuildContext dialogContext, BuildContext pageContext) {
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      leading: const Icon(Icons.work_outline_rounded),
+      title: const Text('鲸鱼口袋'),
+      children: [
+        ListTile(leading: const Icon(Icons.forum_outlined), title: const Text('模型对谈'),
+          onTap: () async {
+            FocusManager.instance.primaryFocus?.unfocus();
+            Navigator.pop(dialogContext);
+            await Navigator.of(pageContext).push(MaterialPageRoute(builder: (_) => const ModelDialogueLobbyPage()));
+          }),
+        ListTile(leading: const Icon(Icons.view_in_ar_rounded), title: const Text('小鲸鱼 AR'),
+          onTap: () async {
+                      final theme = Theme.of(pageContext);
+                      final colors = theme.colorScheme;
+                      Navigator.pop(dialogContext);
+                      try {
+                        await const MethodChannel('ai_companion/whale_ar').invokeMethod<void>('open', {
+                          'surface': theme.scaffoldBackgroundColor.toARGB32(),
+                          'text': colors.onSurface.toARGB32(),
+                          'secondaryText': theme.textTheme.bodyMedium!.color!.toARGB32(),
+                          'primary': colors.primary.toARGB32(), 'onPrimary': colors.onPrimary.toARGB32(),
+                          'tonal': colors.secondaryContainer.toARGB32(), 'onTonal': colors.onSecondaryContainer.toARGB32(),
+                        });
+                      } on PlatformException catch (e) {
+                        if (pageContext.mounted) ScaffoldMessenger.of(pageContext).showSnackBar(
+                          SnackBar(content: Text(e.message ?? '暂时无法打开小鲸鱼 AR')),
+                        );
+                      }
+          }),
+        ListTile(leading: const Icon(Icons.mic_none_rounded), title: const Text('唱歌'),
+          subtitle: const Text('打开唱歌记录'),
+          onTap: () {
+            Navigator.pop(dialogContext);
+            Navigator.of(pageContext).push(SingingBackdropRoute(builder: (_) => const SingingRecordsPage()));
+          }),
+      ],
+    );
+  }
+
   Future<void> _openQuickPanelClassic() async {
     final balance = DeepSeekBalance.display();
     if (!mounted) return;
@@ -2105,19 +2146,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                           );
                         },
                       ),
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.forum_outlined),
-                        title: const Text('模型对谈'),
-                        subtitle: const Text('两种模型交换想法，可旁观或插话。'),
-                        trailing: const Icon(Icons.chevron_right_rounded),
-                        onTap: () async {
-                          FocusManager.instance.primaryFocus?.unfocus();
-                          Navigator.pop(dialogContext);
-                          await Navigator.of(pageContext).push(MaterialPageRoute(
-                            builder: (_) => const ModelDialogueLobbyPage()));
-                        },
-                      ),
+                      _whalePocket(dialogContext, pageContext),
                       ListTile(
                         leading: const Icon(Icons.water_outlined),
                         title: const Text('鱼缸岛活动窗'),
@@ -2615,17 +2644,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                       );
                     },
                   ),
-                  _QuickPanelTile(
-                    icon: Icons.forum_outlined,
-                    title: '模型对谈',
-                    subtitle: '两种模型交换想法，可旁观或插话。',
-                    onTap: () async {
-                      FocusManager.instance.primaryFocus?.unfocus();
-                      Navigator.pop(dialogContext);
-                      await Navigator.of(pageContext).push(MaterialPageRoute(
-                        builder: (_) => const ModelDialogueLobbyPage()));
-                    },
-                  ),
+                  _whalePocket(dialogContext, pageContext),
                   _QuickPanelTile(
                     icon: Icons.water_outlined,
                     title: '鱼缸岛活动窗',
@@ -2649,27 +2668,6 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                   _QuickPanelTile(
                     icon: Icons.auto_awesome_outlined, title: '作品集', subtitle: '打开小作品，继续一起玩。',
                     onTap: () async { Navigator.pop(dialogContext); await Navigator.of(pageContext).push(MaterialPageRoute(builder: (_) => CreativePortfolioPage(chat: controller))); },
-                  ),
-                  _QuickPanelTile(
-                    icon: Icons.view_in_ar_rounded, title: '小鲸鱼 AR', subtitle: '把小鲸鱼放在身边，或托在手心。',
-                    onTap: () async {
-                      final theme = Theme.of(pageContext);
-                      final colors = theme.colorScheme;
-                      Navigator.pop(dialogContext);
-                      try {
-                        await const MethodChannel('ai_companion/whale_ar').invokeMethod<void>('open', {
-                          'surface': theme.scaffoldBackgroundColor.toARGB32(),
-                          'text': colors.onSurface.toARGB32(),
-                          'secondaryText': theme.textTheme.bodyMedium!.color!.toARGB32(),
-                          'primary': colors.primary.toARGB32(), 'onPrimary': colors.onPrimary.toARGB32(),
-                          'tonal': colors.secondaryContainer.toARGB32(), 'onTonal': colors.onSecondaryContainer.toARGB32(),
-                        });
-                      } on PlatformException catch (e) {
-                        if (pageContext.mounted) ScaffoldMessenger.of(pageContext).showSnackBar(
-                          SnackBar(content: Text(e.message ?? '暂时无法打开小鲸鱼 AR')),
-                        );
-                      }
-                    },
                   ),
                   _QuickPanelTile(
                     icon: Icons.camera_alt_outlined,

@@ -4059,6 +4059,8 @@ class AppDatabase {
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
     }
+    await db.update('rule_layers', {'content': whaleAppearanceRule, 'updated_at': now},
+      where: 'key = ? AND content = ?', whereArgs: ['03_appearance_identity', ruleContentV04125_03_appearance]);
     final currentPersonality = defaultRuleLayers
         .firstWhere((layer) => layer.key == '03_personality_seed');
     await db.update(

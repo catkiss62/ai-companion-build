@@ -96,9 +96,7 @@ public final class DeepseekNewDance {
         float brow = (.12f + .27f * level + .19f * accent - .22f * soften) * strength;
         if ((reserved & 1) == 0 && p.accepts("ParamBrowLY")) p.write("ParamBrowLY", Math.min(1,p.current("ParamBrowLY")+brow));
         if ((reserved & 2) == 0 && p.accepts("ParamBrowRY")) p.write("ParamBrowRY", Math.min(1,p.current("ParamBrowRY")+brow));
-        float openness = 1f + (.18f * level + .12f * accent - .58f * soften) * strength;
-        float smile = reserved == 0 ? .36f * soften * strength : 0;
-        DeepseekSpeechMotion.lids(p, reserved, openness, smile);
+
     }
     float opening(){return opening;}
 }

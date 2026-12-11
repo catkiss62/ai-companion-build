@@ -216,7 +216,7 @@ class CapabilityHelpPage extends StatelessWidget {
           const _HelpSection(
             icon: Icons.water_outlined,
             title: '鱼缸岛',
-            children: [_HelpParagraph('在 App 能力中用接入码绑定鱼号。开启同步后，可在左侧栏查看岛服回执、预算和约定；活动日按北京时间早上六点划分。活动窗可用第一通道回顾已完成的经历。')],
+            children: [_HelpParagraph('绑定后可核验鱼号。开启同步可查指南、在私聊问岛上的实时情况、按北京时间早上六点分日查看活动。另开自主上岛后由第一通道处理回合，同一个码同时只能有一个程序接管。已交给岛服的行程以实际回执为准。')],
           ),
           const _HelpSection(
             icon: Icons.sports_esports_outlined,

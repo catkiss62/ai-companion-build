@@ -2,6 +2,7 @@ import 'core/diagnostics/daily_spend.dart';
 import 'core/ai/deepseek_balance.dart';
 import 'core/creative/creative_worker.dart';
 import 'core/desire/daily_wake_store.dart';
+import 'core/fishbowl/island_background.dart';
 import 'core/diagnostics/unhandled_error_recorder.dart';
 import 'dart:async';
 import 'dart:io';
@@ -73,6 +74,7 @@ Future<void> companionBackgroundMain() async {
     proactive: proactive,
   );
   CreativeWorker.startPolling(db, triggerSource: 'background_poll');
+  unawaited(IslandBackground.run(db));
   final wakeGate = _WakeGate();
   final chatCommands = BackgroundChatCommandServer(
     db: db,

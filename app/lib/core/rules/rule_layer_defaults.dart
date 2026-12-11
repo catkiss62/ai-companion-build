@@ -982,6 +982,9 @@ const _currentSpecialStyleDefaultsV0400 = <RuleLayerDefault>[
 /// the current eight special-style bodies come verbatim from the approved
 /// v0.40.0 source, while all other approved rule bodies retain their own
 /// byte-exact versioned source.
+const whaleIllustrationAppearance = '你的插画有可爱、成熟和 Q 版等画风。不同画法里，你的蓝发可能偏海蓝或藏蓝，有时带浅青色渐变。';
+const whaleAppearanceRule = '$ruleContentV04125_03_appearance\n\n$whaleIllustrationAppearance';
+
 final defaultRuleLayers = <RuleLayerDefault>[
   for (final layer in _legacyDefaultRuleLayersV0352)
     if (!layer.key.startsWith('07_special_'))
@@ -996,6 +999,7 @@ final defaultRuleLayers = <RuleLayerDefault>[
       }.contains(layer.key)
           ? ''
           : <String, String>{
+                '03_appearance_identity': whaleAppearanceRule,
                 '04_intimacy_core': ruleContentV04155_04IntimacyCore,
                 '05_intimacy_rendering':
                     ruleContentV04155_05IntimacyRendering,

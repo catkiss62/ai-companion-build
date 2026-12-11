@@ -16,7 +16,7 @@ class SemanticToolRoute {
   final String kind, roomId, roomKind, view, phoneSection, dateFrom, dateTo;
   final bool available, uncertain, targetUncertain, singleRead, multiStep;
   final Set<String> candidateKinds;
-  static const kinds = {'none','workspace','qq','room','phone','web','memory','system','rules','album','device','mixed'};
+  static const kinds = {'none','workspace','qq','room','phone','web','island','memory','system','rules','album','device','mixed'};
   static const readKinds = {'qq','room','phone','web','memory','system','rules','album','device','video'};
   Map<String, Object?> toJson() => {'kind':kind, 'room_id':roomId,
     'room_kind':roomKind, 'view':view, 'phone_section':phoneSection,
@@ -128,7 +128,7 @@ class SemanticToolQuestions {
       'mixed means multiple capability families are requested, e.g. read a room THEN verify it on the web. '
       'Never choose external web for local room records alone.',
       {'none':'No present tool need','workspace':'Read a specifically requested work record or its established file','qq':'Read archived QQ private/group messages, including named groups','room':'Read actual room records','phone':'Read own saved phone records',
-       'web':'External lookup now','memory':'Stored memories or ordinary chat originals; search directory and read details only when needed','system':'Abilities or past tool outcomes',
+       'island':'Read actual current Fishbowl Island facts, places near the fish, shop, guides or balance, including follow-ups. Ordinary memories, suggestions and hypothetical island talk are none','web':'External lookup now','memory':'Stored memories or ordinary chat originals; search directory and read details only when needed','system':'Abilities or past tool outcomes',
        'rules':'Configured rules','album':'Saved album images','device':'Actual device state','mixed':'Multiple capability families now'},optional:true),
     if(rooms.isNotEmpty) 'tool_room_target':JevChoiceQuestion(
       'Select a supplied room only for a real room-reading request and only when uniquely identifiable. '

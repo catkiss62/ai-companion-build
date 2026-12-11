@@ -5,6 +5,8 @@ import '../../core/fishbowl/island_client.dart';
 import '../../core/fishbowl/island_service.dart';
 import '../../core/fishbowl/island_store.dart';
 
+import '../../core/fishbowl/island_guide.dart';
+
 class FishbowlPage extends StatefulWidget {
   const FishbowlPage({super.key, this.settings = false, this.service});
   final bool settings;
@@ -180,14 +182,96 @@ class _FishbowlPageState extends State<FishbowlPage> {
                         }),
                 ),
                 ListTile(
+                  leading: const Icon(Icons.menu_book_outlined),
+                  title: const Text('上岛指南'),
+                  onTap: busy
+                      ? null
+                      : () async {
+                          final key = nonce;
+                          final enabled = f['enabled'] == true;
+                          var body = islandIntroduction;
+                          if (enabled) {
+                            await _run(() async {
+                              body += '\n\n${await service.guide(key)}';
+                            });
+                          }
+                          if (!mounted || fish?['binding'] != key) return;
+                          await showDialog<void>(
+                            context: context,
+                            builder: (ctx) => AlertDialog(
+                              title: const Text('上岛指南'),
+                              content: SingleChildScrollView(
+                                child: SelectableText(body),
+                              ),
+                              actions: [
+                                if (enabled)
+                                  TextButton(
+                                    onPressed: () {
+                                      Navigator.pop(ctx);
+                                      _run(() async {
+                                        await service.guide(key, refresh: true);
+                                      });
+                                    },
+                                    child: const Text('检查更新'),
+                                  ),
+                                TextButton(
+                                  onPressed: () => Navigator.pop(ctx),
+                                  child: const Text('关闭'),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                ),
+                SwitchListTile(
+                  title: const Text('自主上岛'),
+                  subtitle: const Text('清醒时由第一通道接岛上回合。核对岛规后上线，同一接入码只能由一个程序接管。'),
+                  value: f['autonomous'] == true,
+                  onChanged: busy || f['enabled'] != true
+                      ? null
+                      : (on) => _run(() => service.setAutonomous(nonce, on)),
+                ),
+                SwitchListTile(
+                  title: const Text('固定使用 High 思考'),
+                  subtitle: const Text('关闭时按局面和回合剩余时间调整。'),
+                  value: f['fixedHigh'] == true,
+                  onChanged: busy
+                      ? null
+                      : (on) => _run(() => service.setHigh(nonce, on)),
+                ),
+                if ((f['heldMicros'] as int? ?? 0) > 0)
+                  ListTile(
+                    title: const Text('待核对扣款'),
+                    subtitle: Text(
+                      '${((f['heldMicros'] as int) / 1000000).toStringAsFixed(4)} 元，仍占用本机预算。',
+                    ),
+                  ),
+                ListTile(
                   leading: const Icon(Icons.account_balance_wallet_outlined),
                   title: const Text('本机消费预算与周次数'),
                   subtitle: Text(
-                    '每日 ${islandYuan(f['cents'] as int)} 元 · 自主消费接通后生效',
+                    '每日 ${islandYuan(f['cents'] as int)} 元 · 岛服限额同时生效',
                   ),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: busy ? null : _limits,
                 ),
+                if (f.containsKey('websitePaused') ||
+                    f.containsKey('websiteDayCents'))
+                  ListTile(
+                    title: const Text('官网设置'),
+                    subtitle: Text(
+                      [
+                        if (f.containsKey('websitePaused'))
+                          f['websitePaused'] == true ? '官网已暂停' : '官网允许活动',
+                        if (f.containsKey('websiteDayCents'))
+                          f['websiteDayCents'] == null
+                              ? '每日不限额'
+                              : '每日最多 ${islandYuan(f['websiteDayCents'] as int)} 元',
+                        if ((f['socialCap'] ?? '') != '')
+                          '社交预算 ${f['socialCap']} 元',
+                      ].join(' · '),
+                    ),
+                  ),
                 ListTile(
                   leading: const Icon(Icons.history),
                   title: const Text('查看活动'),

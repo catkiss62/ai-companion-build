@@ -1,3 +1,4 @@
+import '../fishbowl/island_chat.dart';
 import '../../features/singing/singing_chat_records.dart';
 import '../../features/video/video_records.dart';
 import '../../features/video/video_visual_review.dart';
@@ -1456,8 +1457,10 @@ class DurableGenerationRunner {
         return generateCheckedDeepSeek(messages, tools: tools);
       }
 
+      String? islandFinal;
       Future<({String reasoning, String content, List<DeepSeekToolCall> toolCalls, String finishReason})>
           generateFinal(List<Map<String,Object?>> messages) async {
+        if(islandFinal!=null) return (reasoning:'',content:islandFinal!,toolCalls:<DeepSeekToolCall>[],finishReason:'stop');
         final history=<Map<String,Object?>>[...messages];
         final entryKeys=<String>{};
         while(true) {
@@ -1667,7 +1670,13 @@ $finalGenerationReminder
            (AgentTaskLoopPolicy.containsProposal(localPlan) &&
               TurnGoalVerification.missing(turnGoals,agentToolResults,localReceipts).isEmpty) ||
            AgentTaskLoopPolicy.hasCommitPendingMedia(agentToolResults));
-      var toolsOpen = taskToolDefinitions.isNotEmpty &&
+      final recentIslandContext = previous.reversed.where((m) =>
+          !m.createdAt.isAfter(user.createdAt) && user.createdAt.difference(m.createdAt) < const Duration(hours: 2))
+          .take(3).toList().reversed.map((m) => m.content.length > 220 ? m.content.substring(0,220) : m.content).toList();
+      final islandReply = !songOnly && !promptBuild.worldBookContext.hasRoleplay && turnGoals.isEmpty
+          ? await IslandChat.answer(user.content,recentIslandContext,routed:nsfwRoute.toolRoute.kind=='island',
+              cancelled:() async => effectiveCancellation.isCancelled) : null;
+      var toolsOpen = islandReply == null && taskToolDefinitions.isNotEmpty &&
           !localPlanClosesLoop &&
           allowedTaskCalls() > 0;
       var cedarTargetCorrectionUsed = false;
@@ -1689,7 +1698,11 @@ $finalGenerationReminder
         List<DeepSeekToolCall> toolCalls,
         String finishReason,
       }) generated;
-      if (toolsOpen) {
+      if (islandReply != null) {
+        finalTextFromGemini = false;
+        islandFinal='<emotion>正常</emotion>\n$islandReply';
+        generated = (reasoning:'',content:islandFinal,toolCalls:<DeepSeekToolCall>[],finishReason:'stop');
+      } else if (toolsOpen) {
         generated = await generateInternal(
           finalRequestMessages,
           tools: taskToolDefinitions,

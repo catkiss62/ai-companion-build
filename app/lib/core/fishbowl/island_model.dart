@@ -14,8 +14,9 @@ import 'island_client.dart';
 /// after receipt cannot extend the original window.
 class IslandModelWindow {
   final Duration _limit;
+  final bool complexGame;
   final Duration Function() elapsed;
-  IslandModelWindow._(this._limit, this.elapsed);
+  IslandModelWindow._(this._limit, this.elapsed, this.complexGame);
   factory IslandModelWindow.fromPacket(
     Map turn,
     DateTime received, {
@@ -31,6 +32,8 @@ class IslandModelWindow {
         : null;
     final seconds = within is int && within > 0
         ? within.clamp(1, 120).toInt()
+        : turn['kind'] == 'jingyu'
+        ? 120
         : 25;
     final deadline = islandEpoch(turn['deadline']);
     final remaining = deadline == null
@@ -41,6 +44,18 @@ class IslandModelWindow {
     return IslandModelWindow._(
       Duration(milliseconds: allowed),
       elapsed ?? (() => stopwatch.elapsed),
+      turn['kind'] == 'game' &&
+          packet is Map &&
+          packet['messages'] is List &&
+          (packet['messages'] as List)
+              .whereType<Map>()
+              .where((m) => m['role'] == 'user')
+              .any((m) {
+                final content = m['content'];
+                return content is String &&
+                    content.length > 500 &&
+                    RegExp('线索|证据|矛盾|投票|嫌疑').allMatches(content).length >= 3;
+              }),
     );
   }
 
@@ -50,7 +65,9 @@ class IslandModelWindow {
   }
 
   ReasoningEffort effort({bool fixedHigh = false}) =>
-      !fixedHigh && modelTime < const Duration(seconds: 14)
+      !fixedHigh && complexGame && modelTime >= const Duration(seconds: 65)
+      ? ReasoningEffort.max
+      : !fixedHigh && modelTime < const Duration(seconds: 14)
       ? ReasoningEffort.low
       : ReasoningEffort.high;
 }

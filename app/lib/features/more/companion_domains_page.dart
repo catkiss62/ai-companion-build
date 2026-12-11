@@ -113,7 +113,7 @@ class CapabilitiesDomainPage extends StatelessWidget {
           _DomainEntry(
             icon: Icons.water_outlined,
             title: '鱼缸岛',
-            subtitle: '绑定岛上身份，查看活动与消费预算',
+            subtitle: '上岛指南、自主活动和消费设置',
             onTap: () => _push(context, const FishbowlPage(settings: true)),
           ),
           _DomainEntry(

@@ -6,7 +6,8 @@ import 'package:http/http.dart' as http;
 
 class IslandError implements Exception {
   final String message;
-  const IslandError(this.message);
+  final Duration? retryAfter;
+  const IslandError(this.message, {this.retryAfter});
   @override
   String toString() => message;
 }
@@ -17,6 +18,7 @@ enum IslandRead {
   spending('spending'),
   bonds('bonds'),
   social('social'),
+  settings('settings'),
   album('album'),
   myIsland('isle/look');
 
@@ -24,7 +26,7 @@ enum IslandRead {
   const IslandRead(this.path);
 }
 
-/// This interface deliberately exposes only endpoints with no island-side effects.
+/// Fixed island endpoints; autonomous submissions are validated before calling answer.
 class IslandClient {
   final http.Client Function() open;
   final DateTime Function() clock;
@@ -35,29 +37,129 @@ class IslandClient {
     : open = open ?? http.Client.new,
       clock = clock ?? DateTime.now;
 
-  Future<Map<String, dynamic>> read(IslandRead kind, String token) async {
+  Future<Map<String, dynamic>> read(IslandRead kind, String token) =>
+      kind == IslandRead.myIsland
+      ? look(token, '我的')
+      : kind == IslandRead.settings
+      ? _send(token, 'settings', body: const {})
+      : _send(
+          token,
+          kind.path,
+          query: kind == IslandRead.receipts ? {'limit': '50'} : null,
+        );
+
+  static const lookTopics = {
+    '我的',
+    '玩的',
+    '店',
+    '地图',
+    '镇规',
+    '怎么做',
+    '价',
+    '镇民',
+    '统计',
+    '地',
+    '楼',
+    '铺位',
+    '订单',
+    '缺的',
+    '我的店',
+    '田',
+    '样子',
+  };
+  Future<Map<String, dynamic>> look(
+    String token,
+    String topic, {
+    String verb = '',
+    String near = '',
+    int page = 1,
+  }) {
+    if (!lookTopics.contains(topic) || page < 1 || page > 30) {
+      throw const IslandError('不支持这项岛上查询。');
+    }
+    return _send(
+      token,
+      'isle/look',
+      body: {
+        'read': {
+          'topic': topic,
+          if (near.isNotEmpty && const {'店', '地图', '地'}.contains(topic))
+            'near': islandText(near, 60),
+          if (verb.isNotEmpty && topic == '怎么做') 'verb': islandText(verb, 60),
+          if (page > 1) 'page': page,
+        },
+      },
+    );
+  }
+
+  Future<Map<String, dynamic>> turnLook(
+    String token,
+    String turn,
+    String topic, {
+    String verb = '',
+  }) {
+    if (!lookTopics.contains(topic) ||
+        !RegExp(r'^[a-zA-Z0-9_-]{1,100}$').hasMatch(turn))
+      throw const IslandError('无效回合查询。');
+    return _send(
+      token,
+      'isle/read',
+      body: {
+        'turn': turn,
+        'read': {
+          'topic': topic,
+          if (topic == '怎么做' && verb.isNotEmpty) 'verb': islandText(verb, 60),
+        },
+      },
+    );
+  }
+
+  Future<Map<String, dynamic>> rules(String token, String have) =>
+      _send(token, 'isle/static', query: {if (have.isNotEmpty) 'v': have});
+  Future<Map<String, dynamic>> turns(String token) => _send(
+    token,
+    'turns',
+    query: {'wait': '25', 'kinds': 'activity,jingyu:10'},
+    timeout: const Duration(seconds: 35),
+  );
+  Future<Map<String, dynamic>> answer(
+    String token,
+    String id,
+    Object answer,
+    Duration timeout,
+  ) {
+    if (!RegExp(r'^[a-zA-Z0-9_-]{1,100}$').hasMatch(id))
+      throw const IslandError('无效回合号。');
+    return _send(
+      token,
+      'turns/$id',
+      body: {'answer': answer},
+      timeout: timeout,
+    );
+  }
+
+  Future<Map<String, dynamic>> _send(
+    String token,
+    String path, {
+    Map<String, String>? query,
+    Map<String, Object?>? body,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
     final fallback = _fallbackUntil?.isAfter(clock()) ?? false;
     final uri = Uri.https(
       fallback ? 'fishbowltown.com' : 'api.fishbowltown.com',
-      '/town/api/outside/${kind.path}',
-      kind == IslandRead.receipts ? {'limit': '50'} : null,
+      '/town/api/outside/$path',
+      query,
     );
     final client = open();
     bool reached = false;
     try {
       Future<Map<String, dynamic>> fetch() async {
-        final req = http.Request(
-          kind == IslandRead.myIsland ? 'POST' : 'GET',
-          uri,
-        )..followRedirects = false;
-        if (kind == IslandRead.myIsland) {
-          // Official read-only look. Never pass a model-supplied verb or body here.
+        final req = http.Request(body == null ? 'GET' : 'POST', uri)
+          ..followRedirects = false;
+        if (body != null) {
           req.headers['Content-Type'] = 'application/json; charset=utf-8';
-          req.bodyBytes = utf8.encode(
-            jsonEncode({
-              'read': {'topic': '我的'},
-            }),
-          );
+          req.bodyBytes = utf8.encode(jsonEncode(body));
         }
         req.headers.addAll({
           'Authorization': 'Bearer $token',
@@ -71,10 +173,23 @@ class IslandClient {
           case 401:
           case 403:
             throw const IslandError('接入码无效或已失去权限，请核对绑定。');
+          case 409:
+            if (path.startsWith('turns/')) return {'closed': true};
+            throw const IslandError('岛服状态已变化。');
           case 404:
             throw const IslandError('岛服暂未提供这项记录。');
           case 429:
-            throw const IslandError('岛服请求较多，请稍后刷新。');
+          case 503:
+            throw IslandError(
+              '岛服忙，请稍后再试。',
+              retryAfter: Duration(
+                seconds:
+                    int.tryParse(
+                      response.headers['retry-after'] ?? '',
+                    )?.clamp(1, 86400).toInt() ??
+                    (response.statusCode == 429 ? 60 : 3),
+              ),
+            );
         }
         if (response.statusCode != 200) {
           throw IslandError('岛服暂未返回数据（HTTP ${response.statusCode}）。');
@@ -86,14 +201,25 @@ class IslandClient {
           }
           bytes.addAll(chunk);
         }
-        final body = jsonDecode(utf8.decode(bytes));
-        if (body is! Map<String, dynamic> || body['ok'] == false) {
+        final data = jsonDecode(utf8.decode(bytes));
+        if (data is Map && data['code'] == 'rate_limited')
+          throw IslandError(
+            '岛服请求较多，请稍后刷新。',
+            retryAfter: Duration(
+              seconds:
+                  int.tryParse(
+                    '${data['retry_after']}',
+                  )?.clamp(1, 86400).toInt() ??
+                  60,
+            ),
+          );
+        if (data is! Map<String, dynamic> || data['ok'] == false) {
           throw const IslandError('岛服未确认此次读取。');
         }
-        return body;
+        return data;
       }
 
-      return await fetch().timeout(const Duration(seconds: 15));
+      return await fetch().timeout(timeout);
     } on IslandError {
       rethrow;
     } on FormatException {
@@ -128,6 +254,14 @@ String islandText(Object? value, [int limit = 160]) {
 String islandAmount(Object? value) {
   final s = '$value';
   return RegExp(r'^\d{1,12}(?:\.\d{1,6})?$').hasMatch(s) ? s : '';
+}
+
+int? islandMicros(Object? amount) {
+  final value = islandAmount(amount);
+  if (value.isEmpty) return null;
+  final parts = value.split('.');
+  return int.parse(parts.first) * 1000000 +
+      (parts.length > 1 ? int.parse(parts.last.padRight(6, '0')) : 0);
 }
 
 int? islandBudgetCents(String input) {

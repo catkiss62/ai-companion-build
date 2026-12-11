@@ -29,7 +29,7 @@ void main() {
   Completer<void>? receiptsGate;
   Completer<void>? entered;
   Future<http.Response> mock(http.Request req) async {
-    expect(req.method, req.url.path.endsWith('/isle/look') ? 'POST' : 'GET');
+    expect(req.method, {'look','settings'}.contains(req.url.pathSegments.last) ? 'POST' : 'GET');
     expect(req.followRedirects, isFalse);
     expect(req.url.host, anyOf('api.fishbowltown.com', 'fishbowltown.com'));
     final kind = req.url.pathSegments.last;
@@ -45,6 +45,10 @@ void main() {
     final ts = now.millisecondsSinceEpoch / 1000;
     Object data;
     switch (kind) {
+      case 'settings':
+        expect(jsonDecode(req.body), isEmpty);
+        data={'settings':{'paused':true,'day_cap_cents':150}};
+        break;
       case 'status':
         data = {
           'fish_id': id,
