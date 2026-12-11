@@ -1,4 +1,5 @@
 import '../fishbowl/island_chat.dart';
+import '../fishbowl/island_service.dart';
 import '../../features/singing/singing_chat_records.dart';
 import '../../features/video/video_records.dart';
 import '../../features/video/video_visual_review.dart';
@@ -392,8 +393,10 @@ class DurableGenerationRunner {
         singingTurn = await singingRecords.submitted(user) ?? singingTurn;
       } catch (_) { /* An unavailable local recording must not block the conversation. */ }
       final songOnly = singingTurn.ownsToolRoute(user);
+      final islandSpriteIntent = IslandSprites.intent(user.content);
+      final islandSpriteTurn = !songOnly && islandSpriteIntent != null;
       var mayWaitForSongSource = songOnly;
-      final cedarConfigured = !songOnly &&
+      final cedarConfigured = !songOnly && !islandSpriteTurn &&
           (await db.getSetting('cedar_toy_enabled')) != '0' &&
           ((await secureConfig.readCedarToyToken())?.trim().isNotEmpty ?? false);
       final historicalWebCandidates = songOnly ? null : await db.activePublicWebKnowledgeContext(
@@ -415,7 +418,7 @@ class DurableGenerationRunner {
       );
       onNsfwRoute?.call(nsfwRoute);
       final executionStore = TurnExecutionStore(db);
-      var taskIntent = songOnly ? const TurnTaskIntent(available: true) : nsfwRoute.taskIntent.resolvePresentInvitation(
+      var taskIntent = (songOnly || islandSpriteTurn) ? const TurnTaskIntent(available: true) : nsfwRoute.taskIntent.resolvePresentInvitation(
         cedarIntent:nsfwRoute.cedarIntent,certain:nsfwRoute.cedarCertain);
       if (cedarConfigured && TurnTaskQuestionSet.needsReview(taskIntent,
           nsfwRoute.cedarIntent, certain:nsfwRoute.cedarCertain)) {
@@ -635,7 +638,7 @@ class DurableGenerationRunner {
         return results;
       }
 
-      var localPlan = songOnly ? null : AgentToolPlanner.routeForTurn(user.content, nsfwRoute.toolRoute);
+      var localPlan = (songOnly || islandSpriteTurn) ? null : AgentToolPlanner.routeForTurn(user.content, nsfwRoute.toolRoute);
       if (job.deepThinking) localPlan = null;
       if (blindPlayRequested &&
           (localPlan?.calls.any((call) => const <String>{
@@ -880,8 +883,8 @@ class DurableGenerationRunner {
                 'result_count': r['result_count']}).toList()
           : const <Map<String, Object?>>[];
       final drawingConnection = await secureConfig.readIllustration();
-      final drawingRequested = !songOnly && IllustrationCue.explicitRequest(user.content);
-      final canOfferDrawing = !songOnly && drawingConnection.active && !IllustrationCue.vetoed(user.content) &&
+      final drawingRequested = !songOnly && !islandSpriteTurn && IllustrationCue.explicitRequest(user.content);
+      final canOfferDrawing = !songOnly && !islandSpriteTurn && drawingConnection.active && !IllustrationCue.vetoed(user.content) &&
           (drawingRequested || (drawingConnection.autonomous && !nsfwRoute.active));
       final baseRequestMessages = <Map<String, Object?>>[
         if (canOfferDrawing) {
@@ -1675,7 +1678,10 @@ $finalGenerationReminder
           .take(3).toList().reversed.map((m) => m.content.length > 220 ? m.content.substring(0,220) : m.content).toList();
       final islandReply = !songOnly && !promptBuild.worldBookContext.hasRoleplay && turnGoals.isEmpty
           ? await IslandChat.answer(user.content,recentIslandContext,routed:nsfwRoute.toolRoute.kind=='island',
-              cancelled:() async => effectiveCancellation.isCancelled) : null;
+              userMessageId:user.id, userAt:user.createdAt, spriteIntent:islandSpriteIntent,
+              restoreEpoch:originalAttempt.brainFence.identity['runtime_state_epoch_v1']??'',
+              previousAssistant:previous.reversed.where((m)=>m.isAssistant && user.createdAt.difference(m.createdAt)<const Duration(minutes:10) && IslandSprites.shownRef(m.content)!=null).firstOrNull?.content??'',
+              cancelled:() async => effectiveCancellation.isCancelled || (islandSpriteTurn && !await db.brainWorkFenceCurrent(originalAttempt.brainFence))) : null;
       var toolsOpen = islandReply == null && taskToolDefinitions.isNotEmpty &&
           !localPlanClosesLoop &&
           allowedTaskCalls() > 0;

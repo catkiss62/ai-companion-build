@@ -108,7 +108,7 @@ class AgentSelfReader {
   // Historical validator token: v0.42.6+250
   // Historical validator token: buildLabel = 'v0.42.13+257'
   // Historical validator token: v0.42.291+535
-  static const buildLabel = 'v0.42.320+564';
+  static const buildLabel = 'v0.42.321+565';
 
   static const systemFacts = <AgentSystemFact>[
     AgentSystemFact(
@@ -190,7 +190,7 @@ class AgentSelfReader {
       id: 'fishbowl_read_only_v042318',
       title: '鱼缸岛活动窗',
       status: 'implemented_bounded',
-      detail: '用户可以绑定鱼号，在活动窗按日查看已同步的回执和约定，主动要求后可以用第一通道回顾已完成的经历。私聊实时查询由第一通道按需读取。主人另外开启自主上岛后，可按岛规探索、和朋友互动；送小礼物要核对报价和预算。',
+      detail: '用户可以绑定鱼号，在活动窗按日查看已同步的回执和约定，主动要求后可以用第一通道回顾已完成的经历。私聊可查岛情、立绘进度，也可按主人明确确认制作岛上地图立绘。主人另外开启自主上岛后，可按岛规探索、和朋友互动；送小礼物要核对报价和预算。',
     ),
     AgentSystemFact(
       id: 'cedar_toy_mcp_v04167',

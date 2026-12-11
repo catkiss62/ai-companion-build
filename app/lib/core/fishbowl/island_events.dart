@@ -124,6 +124,7 @@ Future<void> _recordIslandReceipt(Transaction txn, String fish, Map r) async {
     'fish': fish,
     ...row,
   }, conflictAlgorithm: ConflictAlgorithm.replace);
+  await IslandStore.spriteReceipt(txn,fish,r);
   final turn = r['turn_id'];
   if (turn is String) await IslandStore.settleReceipt(txn, fish, turn, r);
 }

@@ -31,7 +31,7 @@ class IslandStore {
     final dir = await getApplicationSupportDirectory();
     return openDatabase(
       p.join(dir.path, 'fishbowl_device_v1.db'),
-      version: 4,
+      version: 5,
       onCreate: (db, _) => create(db),
       onUpgrade: upgrade,
     );
@@ -41,6 +41,7 @@ class IslandStore {
     if (old < 2) await _createOrders(db);
     if (old < 3) await _createIslandRuntime(db);
     if (old < 4) await _createStream(db);
+    if (old < 5) await _createSpriteOrders(db);
   }
 
   static Future<void> create(Database db) async {
@@ -58,7 +59,76 @@ class IslandStore {
     await _createOrders(db);
     await _createIslandRuntime(db);
     await _createStream(db);
+    await _createSpriteOrders(db);
   }
+
+  static Future<void> _createSpriteOrders(Database db) async {
+    await db.execute(
+      "CREATE TABLE island_sprite_orders(fish TEXT NOT NULL, ref TEXT PRIMARY KEY, nonce TEXT NOT NULL, epoch INTEGER NOT NULL, cents INTEGER NOT NULL, height REAL NOT NULL, expires INTEGER NOT NULL, phase TEXT NOT NULL DEFAULT 'offered', result TEXT NOT NULL DEFAULT '', receipt TEXT NOT NULL DEFAULT '', touched INTEGER NOT NULL DEFAULT 0)",
+    );
+    await db.execute(
+      'CREATE INDEX island_sprite_fish ON island_sprite_orders(fish,phase)',
+    );
+  }
+
+  Future<Map<String, Object?>?> spriteOrder(String fish, String ref) async {
+    final rows = await (await db).query(
+      'island_sprite_orders',
+      where: 'fish=? AND ref=?',
+      whereArgs: [fish, ref],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first;
+  }
+
+  Future<Map<String, Object?>> offerSprite(
+    String fish,
+    String ref,
+    String nonce,
+    int epoch,
+    int cents,
+    double height,
+    DateTime now,
+  ) async => (await db).transaction((txn) async {
+    final at = now.millisecondsSinceEpoch;
+    final rows = await txn.rawQuery(
+      "SELECT * FROM island_sprite_orders WHERE fish=? AND (ref=? OR phase IN ('sending','unknown') OR (phase='offered' AND nonce=? AND epoch=? AND expires>?)) ORDER BY CASE WHEN ref=? THEN 0 ELSE 1 END LIMIT 1",
+      [fish, ref, nonce, epoch, at, ref],
+    );
+    if (rows.isNotEmpty) {
+      final old = rows.first;
+      if (old['ref'] != ref &&
+          {'sending', 'unknown'}.contains(old['phase']) &&
+          old['cents'] == cents) {
+        final authorization = {
+          'nonce': nonce,
+          'epoch': epoch,
+          'expires': at + const Duration(minutes: 10).inMilliseconds,
+        };
+        await txn.update(
+          'island_sprite_orders',
+          authorization,
+          where: 'fish=? AND ref=?',
+          whereArgs: [fish, old['ref']],
+        );
+        return {...old, ...authorization};
+      }
+      return old;
+    }
+    final row = <String, Object?>{
+      'fish': fish,
+      'ref': ref,
+      'nonce': nonce,
+      'epoch': epoch,
+      'cents': cents,
+      'height': height,
+      'expires': at + const Duration(minutes: 10).inMilliseconds,
+      'phase': 'offered',
+      'result': '',
+    };
+    await txn.insert('island_sprite_orders', row);
+    return row;
+  });
 
   static Future<void> _createStream(Database db) async {
     await db.execute(
@@ -251,9 +321,24 @@ class IslandStore {
     int reserveCents = 0,
     int? spentMicros,
     int? serverCapCents,
+    String? spriteBinding,
   }) async {
     if (expires <= now.millisecondsSinceEpoch) return false;
     return (await db).transaction((txn) async {
+      if (spriteBinding != null) {
+        final rows = await txn.rawQuery(
+          "SELECT s.phase,s.touched,s.cents FROM island_sprite_orders s JOIN fish f ON f.id=s.fish WHERE s.fish=? AND s.ref=? AND s.nonce=? AND s.epoch=f.epoch AND f.enabled=1 AND s.expires>?",
+          [fish, id, spriteBinding, now.millisecondsSinceEpoch],
+        );
+        if (rows.isEmpty || rows.first['cents'] != reserveCents) return false;
+        final row = rows.first;
+        // A crashed or ambiguous send can only replay the same island reference.
+        if (row['phase'] == 'sending' || row['phase'] == 'unknown') {
+          if (now.millisecondsSinceEpoch - (row['touched'] as int) < 30000)
+            return false;
+        } else if (row['phase'] != 'offered')
+          return false;
+      }
       await txn.rawDelete(
         'DELETE FROM island_spend_holds WHERE confirmed=0 AND EXISTS '
         '(SELECT 1 FROM island_turns t WHERE t.fish=island_spend_holds.fish AND t.turn=island_spend_holds.turn AND t.sent=0 AND t.expires<?)',
@@ -290,7 +375,7 @@ class IslandStore {
           limit: 1,
         );
         if (pending.isNotEmpty &&
-            (pending.first['day'] != day ||
+            ((pending.first['day'] != day && spriteBinding == null) ||
                 pending.first['confirmed'] != 0 ||
                 pending.first['micros'] != reserveCents * 10000))
           return false;
@@ -304,6 +389,14 @@ class IslandStore {
         final observed = spentMicros > floor ? spentMicros : floor;
         if (observed + held + reserveCents * 10000 > limit * 10000)
           return false;
+        if (pending.isNotEmpty && pending.first['day'] != day) {
+          await txn.update(
+            'island_spend_holds',
+            {'day': day, 'base': observed + held},
+            where: 'fish=? AND turn=? AND confirmed=0',
+            whereArgs: [fish, id],
+          );
+        }
         if (pending.isEmpty)
           await txn.insert('island_spend_holds', {
             'fish': fish,
@@ -318,9 +411,87 @@ class IslandStore {
         'turn': id,
         'answer': jsonEncode(answer),
         'expires': expires,
+        if (spriteBinding != null) 'sent': 1,
       }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      if (spriteBinding != null) {
+        await txn.update(
+          'island_sprite_orders',
+          {'phase': 'sending', 'touched': now.millisecondsSinceEpoch},
+          where: 'fish=? AND ref=?',
+          whereArgs: [fish, id],
+        );
+      }
       return true;
     });
+  }
+
+  Future<void> spriteResult(
+    String fish,
+    String ref,
+    String phase,
+    String result, {
+    String receipt = '',
+    int? chargedMicros,
+  }) async => (await db).transaction((txn) async {
+    final n = await txn.update(
+      'island_sprite_orders',
+      {
+        'phase': phase,
+        'result': result,
+        if (receipt.isNotEmpty) 'receipt': receipt,
+      },
+      where: "fish=? AND ref=? AND phase IN ('sending','unknown')",
+      whereArgs: [fish, ref],
+    );
+    if (n == 1 && chargedMicros != null && phase != 'unknown') {
+      await txn.update(
+        'island_spend_holds',
+        {'confirmed': 1, 'micros': chargedMicros},
+        where: 'fish=? AND turn=? AND confirmed=0',
+        whereArgs: [fish, ref],
+      );
+    }
+  });
+
+  static Future<void> spriteReceipt(
+    DatabaseExecutor db,
+    String fish,
+    Map r,
+  ) async {
+    if (r['action'] != 'isle:sprite_set' ||
+        (r['fish_id'] != null && r['fish_id'] != fish))
+      return;
+    final ref = r['ref'], rid = r['receipt_id'];
+    if (ref is! String && rid == null) return;
+    final rows = await db.rawQuery(
+      "SELECT ref FROM island_sprite_orders WHERE fish=? AND (ref=? OR (receipt<>'' AND receipt=?)) AND phase IN ('sending','unknown','accepted')",
+      [fish, ref is String ? ref : '', rid?.toString() ?? ''],
+    );
+    if (rows.length != 1) return;
+    final ok = r['ok'], amount = islandMicros(r['spent_yuan']);
+    final accepted = ok == true && r['state'] == 'done';
+    final failed =
+        ok == false &&
+        amount == 0 &&
+        {'failed', 'declined', 'refused', 'cancelled'}.contains(r['state']);
+    if (!accepted && !failed) return;
+    final id = rows.single['ref'];
+    await db.update(
+      'island_sprite_orders',
+      {
+        'phase': accepted ? 'accepted' : 'refused',
+        'result': islandText(r['reason'], 300),
+      },
+      where: 'fish=? AND ref=?',
+      whereArgs: [fish, id],
+    );
+    if (amount != null)
+      await db.update(
+        'island_spend_holds',
+        {'confirmed': 1, 'micros': amount},
+        where: 'fish=? AND turn=? AND confirmed=0',
+        whereArgs: [fish, id],
+      );
   }
 
   Future<void> settleHold(String fish, String turn, Map receipt) async =>

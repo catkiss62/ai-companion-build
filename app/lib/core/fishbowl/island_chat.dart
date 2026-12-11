@@ -18,21 +18,38 @@ class IslandChat {
     required bool routed,
     required Future<bool> Function() cancelled,
     IslandService? service,
+    String userMessageId = '',
+    DateTime? userAt,
+    String previousAssistant = '',
+    String restoreEpoch = '',
+    IslandSpriteIntent? spriteIntent,
   }) async {
-    if (!relevant(user, recent, routed)) return null;
+    final sprite = spriteIntent ?? IslandSprites.intent(user);
+    if (sprite == null && !relevant(user, recent, routed)) return null;
     final island = service ?? IslandService.instance;
     Map<String, dynamic>? binding;
     try {
       binding = await island.current();
     } catch (_) {
-      return routed ? '本机暂时读不到鱼缸岛绑定。' : null;
+      return (routed || sprite != null) ? '本机暂时读不到鱼缸岛绑定。' : null;
     }
     if (binding == null || binding['enabled'] != true)
-      return routed ? '我的鱼缸岛还没开启同步，暂时查不到岛上的实时情况。' : null;
+      return (routed || sprite != null) ? '我的鱼缸岛还没开启同步，暂时查不到岛上的实时情况。' : null;
     final nonce = binding['binding'] as String;
     Future<bool> stopped() async =>
         await cancelled() || !await island.activeBinding(nonce);
     try {
+      if (sprite != null) {
+        return await island.spriteChat(
+          nonce,
+          sprite,
+          messageId: userMessageId,
+          messageAt: userAt ?? island.clock(),
+          previousAssistant: previousAssistant,
+          restoreEpoch: restoreEpoch,
+          cancelled: stopped,
+        );
+      }
       final plan = await island.decide(
         lane: 'fishbowl_chat_plan',
         cancelled: stopped,

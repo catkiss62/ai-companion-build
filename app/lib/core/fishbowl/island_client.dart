@@ -128,6 +128,34 @@ class IslandClient {
     query: {'wait': '25', 'kinds': 'activity,jingyu:10'},
     timeout: const Duration(seconds: 35),
   );
+  Future<double?> spriteHeight(String token, String fish) async {
+    final own = await _send(token, 'look');
+    if (own['_staleRead'] == true ||
+        own['kind'] != 'fish' ||
+        (own['id'] != fish && own['id'] != 'f:$fish'))
+      return null;
+    final value = double.tryParse('${own['tall']}');
+    return value != null && value.isFinite && value > 0 ? value : null;
+  }
+
+  Future<Map<String, dynamic>> makeMapSprites(
+    String token,
+    String ref,
+    double height,
+  ) {
+    if (!RegExp(r'^[A-Za-z0-9_-]{1,40}$').hasMatch(ref)) {
+      throw const IslandError('立绘单号无效。');
+    }
+    return _send(
+      token,
+      'isle/act',
+      body: {
+        'ref': ref,
+        'world': {'do': 'sprite_set', 'tall': height},
+      },
+    );
+  }
+
   Future<Map<String, dynamic>> answer(
     String token,
     String id,
@@ -219,7 +247,8 @@ class IslandClient {
                   60,
             ),
           );
-        if (data is! Map<String, dynamic> || data['ok'] == false) {
+        if (data is! Map<String, dynamic> ||
+            (data['ok'] == false && path != 'isle/act')) {
           throw const IslandError('岛服未确认此次读取。');
         }
         return {

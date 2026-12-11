@@ -234,7 +234,7 @@ class CapabilityHelpPage extends StatelessWidget {
           const _HelpSection(
             icon: Icons.water_outlined,
             title: '鱼缸岛',
-            children: [_HelpParagraph('绑定后可核验鱼号。开启同步可查指南、在私聊问岛上的实时情况、按北京时间早上六点分日查看活动。另开自主上岛后由第一通道处理回合，同一个码同时只能有一个程序接管。活动窗会接收岛服回执和事件；可以在私聊问她和谁约好了。重要经历可写入记忆，也可能在聊天里主动分享。')],
+            children: [_HelpParagraph('绑定后可核验鱼号。开启同步可查指南、在私聊问岛上的实时情况、按北京时间早上六点分日查看活动。另开自主上岛后由第一通道处理回合，同一个码同时只能有一个程序接管。活动窗会接收岛服回执和事件；可以在私聊问她和谁约好了。重要经历可写入记忆，也可能在聊天里主动分享。想做走路等地图立绘，先在官网设好小鱼的形象图，私聊说“帮我做一套鱼缸岛走路立绘”。她会核对费用，等你确认。可随时问“鱼缸岛立绘做到哪一步了”。')],
           ),
           const _HelpSection(
             icon: Icons.sports_esports_outlined,

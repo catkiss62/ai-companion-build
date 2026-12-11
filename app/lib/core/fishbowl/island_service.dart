@@ -11,6 +11,7 @@ import 'island_guide.dart';
 import 'island_turn_policy.dart';
 part 'island_autonomy.dart';
 part 'island_events.dart';
+part 'island_sprite.dart';
 
 typedef IslandRecap =
     Future<String> Function(
@@ -394,6 +395,9 @@ class IslandService {
       );
       if (rawRows is List) {
         for (final r in rawRows.whereType<Map>()) {
+          if(r['action']=='isle:sprite_set') {
+            await (await store.db).transaction((txn)=>IslandStore.spriteReceipt(txn,b['id'] as String,r));
+          }
           final turn = r['turn_id'];
           if (turn is String)
             await store.settleHold(b['id'] as String, turn, r);
