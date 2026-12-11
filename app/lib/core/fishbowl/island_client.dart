@@ -17,6 +17,7 @@ enum IslandRead {
   spending('spending'),
   bonds('bonds'),
   social('social'),
+  album('album'),
   myIsland('isle/look');
 
   final String path;
@@ -31,7 +32,8 @@ class IslandClient {
   DateTime? _fallbackUntil;
 
   IslandClient({http.Client Function()? open, DateTime Function()? clock})
-      : open = open ?? http.Client.new, clock = clock ?? DateTime.now;
+    : open = open ?? http.Client.new,
+      clock = clock ?? DateTime.now;
 
   Future<Map<String, dynamic>> read(IslandRead kind, String token) async {
     final fallback = _fallbackUntil?.isAfter(clock()) ?? false;
@@ -44,14 +46,24 @@ class IslandClient {
     bool reached = false;
     try {
       Future<Map<String, dynamic>> fetch() async {
-        final req = http.Request(kind == IslandRead.myIsland ? 'POST' : 'GET', uri)..followRedirects = false;
+        final req = http.Request(
+          kind == IslandRead.myIsland ? 'POST' : 'GET',
+          uri,
+        )..followRedirects = false;
         if (kind == IslandRead.myIsland) {
           // Official read-only look. Never pass a model-supplied verb or body here.
           req.headers['Content-Type'] = 'application/json; charset=utf-8';
-          req.bodyBytes = utf8.encode(jsonEncode({'read': {'topic': '我的'}}));
+          req.bodyBytes = utf8.encode(
+            jsonEncode({
+              'read': {'topic': '我的'},
+            }),
+          );
         }
-        req.headers.addAll({'Authorization': 'Bearer $token',
-          'Accept': 'application/json', 'User-Agent': 'AI-Companion-Fishbowl/1'});
+        req.headers.addAll({
+          'Authorization': 'Bearer $token',
+          'Accept': 'application/json',
+          'User-Agent': 'AI-Companion-Fishbowl/1',
+        });
         final response = await client.send(req);
         reached = true;
         if (!fallback) _misses = 0;
@@ -80,13 +92,18 @@ class IslandClient {
         }
         return body;
       }
+
       return await fetch().timeout(const Duration(seconds: 15));
     } on IslandError {
       rethrow;
     } on FormatException {
       throw const IslandError('岛服返回了无法读取的数据。');
     } on Exception catch (e) {
-      if (!reached && !fallback && (e is TimeoutException || e is IOException || e is http.ClientException)) {
+      if (!reached &&
+          !fallback &&
+          (e is TimeoutException ||
+              e is IOException ||
+              e is http.ClientException)) {
         if (++_misses >= 2) {
           _misses = 0;
           _fallbackUntil = clock().add(const Duration(minutes: 10));
@@ -101,8 +118,10 @@ class IslandClient {
 
 String islandText(Object? value, [int limit = 160]) {
   if (value is! String && value is! num) return '';
-  final text = '$value'.replaceAll(RegExp(r'(?:fbo_|isk_|sk-)[A-Za-z0-9_-]+'), '＊＊＊')
-      .replaceAll(RegExp(r'[\x00-\x1f\x7f]'), ' ').trim();
+  final text = '$value'
+      .replaceAll(RegExp(r'(?:fbo_|isk_|sk-)[A-Za-z0-9_-]+'), '＊＊＊')
+      .replaceAll(RegExp(r'[\x00-\x1f\x7f]'), ' ')
+      .trim();
   return String.fromCharCodes(text.runes.take(limit));
 }
 
@@ -115,10 +134,12 @@ int? islandBudgetCents(String input) {
   final v = input.trim();
   if (!RegExp(r'^\d{1,7}(?:\.\d{1,2})?$').hasMatch(v)) return null;
   final p = v.split('.');
-  return int.parse(p.first) * 100 + (p.length == 1 ? 0 : int.parse(p.last.padRight(2, '0')));
+  return int.parse(p.first) * 100 +
+      (p.length == 1 ? 0 : int.parse(p.last.padRight(2, '0')));
 }
 
-String islandYuan(int cents) => '${cents ~/ 100}.${(cents % 100).toString().padLeft(2, '0')}';
+String islandYuan(int cents) =>
+    '${cents ~/ 100}.${(cents % 100).toString().padLeft(2, '0')}';
 
 DateTime islandActivityDay(DateTime instant) {
   final shifted = instant.toUtc().add(const Duration(hours: 2));
@@ -127,7 +148,11 @@ DateTime islandActivityDay(DateTime instant) {
 
 String islandWeek(DateTime instant) {
   final t = instant.toUtc().add(const Duration(hours: 8));
-  final mon = DateTime.utc(t.year, t.month, t.day).subtract(Duration(days: t.weekday - 1));
+  final mon = DateTime.utc(
+    t.year,
+    t.month,
+    t.day,
+  ).subtract(Duration(days: t.weekday - 1));
   return mon.toIso8601String().substring(0, 10);
 }
 
@@ -144,10 +169,17 @@ Map<String, dynamic> islandStatus(Map<String, dynamic> raw) {
   }
   final card = raw['card'];
   return {
-    'id': id, 'name': islandText(raw['town_name'] ?? (card is Map ? card['name'] : null), 60),
-    'state': islandText(raw['outside_state'], 40), 'now': islandText(raw['now_line']),
-    'nowAt': islandEpoch(raw['now_at']), 'piggy': islandAmount(raw['piggy_yuan']),
-    'stale': raw['piggy_stale'] == true, 'spent': islandAmount(raw['today_town_spend_yuan']),
+    'id': id,
+    'name': islandText(
+      raw['town_name'] ?? (card is Map ? card['name'] : null),
+      60,
+    ),
+    'state': islandText(raw['outside_state'], 40),
+    'now': islandText(raw['now_line']),
+    'nowAt': islandEpoch(raw['now_at']),
+    'piggy': islandAmount(raw['piggy_yuan']),
+    'stale': raw['piggy_stale'] == true,
+    'spent': islandAmount(raw['today_town_spend_yuan']),
   };
 }
 
@@ -155,13 +187,26 @@ Map<String, Object?>? islandReceipt(Object? raw) {
   if (raw is! Map) return null;
   final id = raw['receipt_id'];
   final at = islandEpoch(raw['ts']);
-  if ((id is! String && id is! int) || '$id'.isEmpty || '$id'.length > 128 || at == null) return null;
+  if ((id is! String && id is! int) ||
+      '$id'.isEmpty ||
+      '$id'.length > 128 ||
+      at == null)
+    return null;
   final state = islandText(raw['state'], 40).toLowerCase();
   final code = islandText(raw['code'], 64).toLowerCase();
   final label = state == 'queued' || code == 'queued' || state == 'pending'
-      ? '已受理' : raw['ok'] == false || state == 'refused' ? '没办成'
-      : raw['ok'] == true && state == 'done' ? '已完成' : '待核对';
-  return {'rid': '$id', 'at': at, 'label': label,
-    'action': islandText(raw['action'], 60), 'detail': islandText(raw['reason'], 320),
-    'spent': islandAmount(raw['spent_yuan'])};
+      ? '已受理'
+      : raw['ok'] == false || state == 'refused'
+      ? '没办成'
+      : raw['ok'] == true && state == 'done'
+      ? '已完成'
+      : '待核对';
+  return {
+    'rid': '$id',
+    'at': at,
+    'label': label,
+    'action': islandText(raw['action'], 60),
+    'detail': islandText(raw['reason'], 320),
+    'spent': islandAmount(raw['spent_yuan']),
+  };
 }

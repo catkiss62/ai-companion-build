@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_model.dart';
+import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -33,27 +35,53 @@ void main() {
     if (offline) throw http.ClientException('offline');
     final token = req.headers['Authorization'];
     if (token == 'Bearer fbo_bad') return http.Response('fbo_bad', 401);
-    final id = mismatched ? 'other' : token == 'Bearer fbo_test2' ? 'f2' : 'f1';
+    final id = mismatched
+        ? 'other'
+        : token == 'Bearer fbo_test2'
+        ? 'f2'
+        : 'f1';
     final ts = now.millisecondsSinceEpoch / 1000;
     Object data;
     switch (kind) {
       case 'status':
-        data = {'fish_id': id, 'town_name': '丶浅浅', 'outside_state': 'paused', 'piggy_yuan': '1.00',
-          'today_town_spend_yuan': '0.0004'};
+        data = {
+          'fish_id': id,
+          'town_name': '丶浅浅',
+          'outside_state': 'paused',
+          'piggy_yuan': '1.00',
+          'today_town_spend_yuan': '0.0004',
+        };
         break;
       case 'receipts':
         entered?.complete();
         await receiptsGate?.future;
-        data = {'receipts': hidden ? [] : [
-          for (final state in ['done', 'refused', 'queued'])
-            {'receipt_id': state, 'ts': ts, 'state': state, 'ok': state != 'refused', 'action': 'goto',
-              'reason': '岛服 $state fbo_private', 'spent_yuan': '0.0040'}]};
+        data = {
+          'receipts': hidden
+              ? []
+              : [
+                  for (final state in ['done', 'refused', 'queued'])
+                    {
+                      'receipt_id': state,
+                      'ts': ts,
+                      'state': state,
+                      'ok': state != 'refused',
+                      'action': 'goto',
+                      'reason': '岛服 $state fbo_private',
+                      'spent_yuan': '0.0040',
+                    },
+                ],
+        };
+        break;
+      case 'album':
+        data = {'fish_id': id, 'items': [], 'making': [], 'given_back': []};
         break;
       case 'social':
         data = {'今天的社交预算': '0.50', '今天还能花': '0.38'};
         break;
       case 'look':
-        expect(jsonDecode(req.body), {'read': {'topic': '我的'}});
+        expect(jsonDecode(req.body), {
+          'read': {'topic': '我的'},
+        });
         data = {'ok': true, 'text': '鲸币 37，住在民宿'};
         break;
       case 'spending':
@@ -61,8 +89,17 @@ void main() {
         data = {'fish_id': id, 'today': '0.0040'};
         break;
       case 'bonds':
-        data = {'ties': [{'kind': 'promise', 'who_name': '阿鱼', 'what': '吃饭', 'due': ts + 3600},
-          {'kind': 'crush', 'who_name': '其他'}]};
+        data = {
+          'ties': [
+            {
+              'kind': 'promise',
+              'who_name': '阿鱼',
+              'what': '吃饭',
+              'due': ts + 3600,
+            },
+            {'kind': 'crush', 'who_name': '其他'},
+          ],
+        };
         break;
       default:
         fail('unexpected endpoint $kind');
@@ -71,18 +108,178 @@ void main() {
   }
 
   setUp(() async {
-    offline = false; mismatched = false; hidden = false; billingMissing = false;
-    receiptsGate = null; entered = null; calls.clear(); facts.clear(); credential = null;
+    offline = false;
+    mismatched = false;
+    hidden = false;
+    billingMissing = false;
+    receiptsGate = null;
+    entered = null;
+    calls.clear();
+    facts.clear();
+    credential = null;
     now = DateTime.utc(2026, 12, 13, 16, 1);
-    db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath, options: OpenDatabaseOptions(
-      singleInstance: false, version: 1, onCreate: (db, _) => IslandStore.create(db)));
+    db = await databaseFactoryFfi.openDatabase(
+      inMemoryDatabasePath,
+      options: OpenDatabaseOptions(
+        singleInstance: false,
+        version: 1,
+        onCreate: (db, _) => IslandStore.create(db),
+      ),
+    );
     store = IslandStore(open: () async => db);
-    service = IslandService(client: IslandClient(open: () => MockClient(mock)), store: store, clock: () => now,
-      readCredential: () async => credential, writeCredential: (v) async { credential = v; },
-      eraseCredential: () async { credential = null; },
-      recap: (rows, stop) async { facts.addAll(rows); return '在岛上散步。'; });
+    service = IslandService(
+      client: IslandClient(open: () => MockClient(mock)),
+      store: store,
+      clock: () => now,
+      readCredential: () async => credential,
+      writeCredential: (v) async {
+        credential = v;
+      },
+      eraseCredential: () async {
+        credential = null;
+      },
+      recap: (rows, stop) async {
+        facts.addAll(rows);
+        return '在岛上散步。';
+      },
+    );
   });
   tearDown(() => db.close());
+
+  test('server deadline and monotonic time bound first-channel thinking', () {
+    var elapsed = Duration.zero;
+    final start = now.millisecondsSinceEpoch ~/ 1000;
+    final quick = IslandModelWindow.fromPacket(
+      {'deadline': start + 25},
+      now,
+      elapsed: () => elapsed,
+    );
+    final long = IslandModelWindow.fromPacket(
+      {
+        'deadline': start + 180,
+        'packet': {
+          'isle': {'within_s': 120},
+        },
+      },
+      now,
+      elapsed: () => elapsed,
+    );
+    expect(quick.modelTime.inSeconds, 23);
+    expect(long.modelTime.inSeconds, 118);
+    elapsed = const Duration(seconds: 12);
+    expect(quick.effort(), ReasoningEffort.low);
+    expect(quick.effort(fixedHigh: true), ReasoningEffort.high);
+    expect(long.effort(), ReasoningEffort.high);
+    elapsed = const Duration(seconds: 24);
+    expect(quick.modelTime, Duration.zero);
+    expect(
+      IslandModelWindow.fromPacket({'deadline': start - 2}, now).modelTime,
+      Duration.zero,
+    );
+  });
+
+  test(
+    'cross-week pending orders keep the original week; multiple images and gifts do not consume extra slots',
+    () async {
+      now = DateTime.utc(2026, 12, 13, 15, 59);
+      final fish = <String, dynamic>{'id': 'f1'};
+      final item = {
+        'order_id': 'sm_1',
+        'kind': 'photo',
+        'what': '艺术照',
+        'paid_by': {'fish_id': 'f1'},
+        'created': now.millisecondsSinceEpoch ~/ 1000,
+      };
+      await store.save(
+        'f1',
+        fish,
+        now,
+        album: {
+          'making': [
+            {...item, 'state': 'making'},
+          ],
+        },
+      );
+      now = now.add(const Duration(minutes: 4));
+      expect((await store.orderCounts('f1', now)).single['week'], '2026-12-07');
+      final done = {
+        ...item,
+        'state': 'done',
+        'created': now.millisecondsSinceEpoch ~/ 1000,
+      };
+      await store.save(
+        'f1',
+        fish,
+        now,
+        album: {
+          'items': [
+            done,
+            {...done, 'n': 1},
+            {
+              ...done,
+              'order_id': 'sm_2',
+              'paid_by': {'fish_id': 'friend'},
+            },
+          ],
+        },
+      );
+      expect(await store.orderCounts('f1', now), isEmpty);
+      final lastWeek = await store.orderCounts(
+        'f1',
+        now.subtract(const Duration(days: 1)),
+      );
+      expect(lastWeek.single['n'], 1);
+      expect(lastWeek.single['category'], 'art');
+      await store.save(
+        'f1',
+        fish,
+        now,
+        album: {
+          'making': [
+            {...item, 'state': 'making'},
+          ],
+        },
+      );
+      expect(await store.orderCounts('f1', now), isEmpty);
+    },
+  );
+
+  test(
+    'two network failures use official fallback temporarily; redirects never disclose code',
+    () async {
+      final hosts = <String>[];
+      final client = IslandClient(
+        clock: () => now,
+        open: () => MockClient((r) async {
+          expect(r.followRedirects, false);
+          hosts.add(r.url.host);
+          if (hosts.length <= 2) throw http.ClientException('offline');
+          return http.Response(
+            '',
+            302,
+            headers: {'location': 'https://example.invalid/'},
+          );
+        }),
+      );
+      for (var i = 0; i < 3; i++) {
+        await expectLater(
+          client.read(IslandRead.status, 'fbo_mock'),
+          throwsA(isA<IslandError>()),
+        );
+      }
+      now = now.add(const Duration(minutes: 11));
+      await expectLater(
+        client.read(IslandRead.status, 'fbo_mock'),
+        throwsA(isA<IslandError>()),
+      );
+      expect(hosts, [
+        'api.fishbowltown.com',
+        'api.fishbowltown.com',
+        'fishbowltown.com',
+        'api.fishbowltown.com',
+      ]);
+    },
+  );
 
   Future<String> active() async {
     await service.bind('fbo_test1');
@@ -91,77 +288,118 @@ void main() {
     return nonce;
   }
 
-  test('binding reads only identity and starts disabled; failed rebind preserves current fish', () async {
-    await service.bind('fbo_test1');
-    final original = (await service.current())!;
-    expect(original['name'], '丶浅浅'); expect(original['enabled'], false);
-    expect(original['cents'], 100); expect(original['quotas'], islandQuotas);
-    expect(calls, ['status']);
-    await expectLater(service.bind('fbo_bad'), throwsA(isA<IslandError>()));
-    expect((await service.current())!['binding'], original['binding']);
-    expect(jsonEncode(original), isNot(contains('fbo_')));
-    await expectLater(service.refresh(original['binding'] as String), throwsA(isA<IslandError>()));
-    expect(calls, ['status', 'status']);
-  });
+  test(
+    'binding reads only identity and starts disabled; failed rebind preserves current fish',
+    () async {
+      await service.bind('fbo_test1');
+      final original = (await service.current())!;
+      expect(original['name'], '丶浅浅');
+      expect(original['enabled'], false);
+      expect(original['cents'], 100);
+      expect(original['quotas'], islandQuotas);
+      expect(calls, ['status']);
+      await expectLater(service.bind('fbo_bad'), throwsA(isA<IslandError>()));
+      expect((await service.current())!['binding'], original['binding']);
+      expect(jsonEncode(original), isNot(contains('fbo_')));
+      await expectLater(
+        service.refresh(original['binding'] as String),
+        throwsA(isA<IslandError>()),
+      );
+      expect(calls, ['status', 'status']);
+    },
+  );
 
-  test('refresh merges receipts, preserves fractional settlement and filters model inputs', () async {
-    final nonce = await active();
-    await service.refresh(nonce);
-    final f = (await service.current())!;
-    expect(f['spent'], '0.0040'); expect((f['promises'] as List).length, 1);
-    expect(f['state'], 'paused');
-    expect(f['socialCap'], '0.50'); expect(f['isleInfo'], contains('鲸币 37'));
-    final rows = await service.day(nonce, 0);
-    expect(rows.map((r) => r['label']), unorderedEquals(['已完成', '没办成', '已受理']));
-    expect(await service.reviewDay(nonce, 0), '在岛上散步。');
-    expect(facts.length, 1); expect(jsonEncode(facts), isNot(contains('fbo_')));
-    hidden = true; billingMissing = true;
-    await service.refresh(nonce);
-    expect((await service.day(nonce, 0)).length, 3);
-    expect((await service.current())!['missing'], ['账单']);
-    offline = true;
-    await expectLater(service.refresh(nonce), throwsA(isA<IslandError>()));
-    expect((await service.day(nonce, 0)).length, 3);
-  });
+  test(
+    'refresh merges receipts, preserves fractional settlement and filters model inputs',
+    () async {
+      final nonce = await active();
+      await service.refresh(nonce);
+      final f = (await service.current())!;
+      expect(f['spent'], '0.0040');
+      expect((f['promises'] as List).length, 1);
+      expect(f['state'], 'paused');
+      expect(f['socialCap'], '0.50');
+      expect(f['isleInfo'], contains('鲸币 37'));
+      final rows = await service.day(nonce, 0);
+      expect(
+        rows.map((r) => r['label']),
+        unorderedEquals(['已完成', '没办成', '已受理']),
+      );
+      expect(await service.reviewDay(nonce, 0), '在岛上散步。');
+      expect(facts.length, 1);
+      expect(jsonEncode(facts), isNot(contains('fbo_')));
+      hidden = true;
+      billingMissing = true;
+      await service.refresh(nonce);
+      expect((await service.day(nonce, 0)).length, 3);
+      expect((await service.current())!['missing'], ['账单']);
+      offline = true;
+      await expectLater(service.refresh(nonce), throwsA(isA<IslandError>()));
+      expect((await service.day(nonce, 0)).length, 3);
+    },
+  );
 
-  test('rotated identity cannot poll or display another fish’s account', () async {
-    final nonce = await active();
-    await service.refresh(nonce);
-    mismatched = true;
-    await expectLater(service.refresh(nonce), throwsA(isA<IslandError>()));
-    mismatched = false;
-    await service.configure(nonce, 150, {...islandQuotas, 'paint': 0});
-    await service.unbind(nonce);
-    await service.bind('fbo_test2');
-    final fresh = (await service.current())!;
-    expect(fresh['cents'], 100);
-    expect(await service.day(fresh['binding'] as String, 0), isEmpty);
-    await expectLater(service.configure(nonce, 0, islandQuotas), throwsA(isA<IslandError>()));
-    await service.bind('fbo_test1');
-    expect((await service.current())!['cents'], 150);
-    expect((await service.current())!['quotas']['paint'], 0);
-  });
+  test(
+    'rotated identity cannot poll or display another fish’s account',
+    () async {
+      final nonce = await active();
+      await service.refresh(nonce);
+      mismatched = true;
+      await expectLater(service.refresh(nonce), throwsA(isA<IslandError>()));
+      mismatched = false;
+      await service.configure(nonce, 150, {...islandQuotas, 'paint': 0});
+      await service.unbind(nonce);
+      await service.bind('fbo_test2');
+      final fresh = (await service.current())!;
+      expect(fresh['cents'], 100);
+      expect(await service.day(fresh['binding'] as String, 0), isEmpty);
+      await expectLater(
+        service.configure(nonce, 0, islandQuotas),
+        throwsA(isA<IslandError>()),
+      );
+      await service.bind('fbo_test1');
+      expect((await service.current())!['cents'], 150);
+      expect((await service.current())!['quotas']['paint'], 0);
+    },
+  );
 
-  test('pausing while receipts are in flight discards the late response', () async {
-    final nonce = await active();
-    receiptsGate = Completer<void>(); entered = Completer<void>();
-    final refresh = service.refresh(nonce);
-    await entered!.future;
-    await service.enable(nonce, false);
-    receiptsGate!.complete();
-    await expectLater(refresh, throwsA(isA<IslandError>()));
-    expect(await service.day(nonce, 0), isEmpty);
-  });
+  test(
+    'pausing while receipts are in flight discards the late response',
+    () async {
+      final nonce = await active();
+      receiptsGate = Completer<void>();
+      entered = Completer<void>();
+      final refresh = service.refresh(nonce);
+      await entered!.future;
+      await service.enable(nonce, false);
+      receiptsGate!.complete();
+      await expectLater(refresh, throwsA(isA<IslandError>()));
+      expect(await service.day(nonce, 0), isEmpty);
+    },
+  );
 
-  test('decimal budget validation, Monday accounting and six am activity turnover are distinct', () async {
-    expect([for (final s in ['0', '1', '1.5', '1.50', '0.01']) islandBudgetCents(s)], [0,100,150,150,1]);
-    for (final s in ['-1','1.001','1e2','NaN','']) { expect(islandBudgetCents(s), isNull); }
-    final before = DateTime.utc(2026, 12, 13, 15, 59);
-    expect(islandWeek(before), '2026-12-07'); expect(islandWeek(now), '2026-12-14');
-    expect(islandActivityDay(before), islandActivityDay(now));
-    final nonce = await active();
-    await service.refresh(nonce);
-    now = DateTime.utc(2026, 12, 13, 22);
-    expect(await service.day(nonce, 0), isEmpty); expect((await service.day(nonce, 1)).length, 3);
-  });
+  test(
+    'decimal budget validation, Monday accounting and six am activity turnover are distinct',
+    () async {
+      expect(
+        [
+          for (final s in ['0', '1', '1.5', '1.50', '0.01'])
+            islandBudgetCents(s),
+        ],
+        [0, 100, 150, 150, 1],
+      );
+      for (final s in ['-1', '1.001', '1e2', 'NaN', '']) {
+        expect(islandBudgetCents(s), isNull);
+      }
+      final before = DateTime.utc(2026, 12, 13, 15, 59);
+      expect(islandWeek(before), '2026-12-07');
+      expect(islandWeek(now), '2026-12-14');
+      expect(islandActivityDay(before), islandActivityDay(now));
+      final nonce = await active();
+      await service.refresh(nonce);
+      now = DateTime.utc(2026, 12, 13, 22);
+      expect(await service.day(nonce, 0), isEmpty);
+      expect((await service.day(nonce, 1)).length, 3);
+    },
+  );
 }
