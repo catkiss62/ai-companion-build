@@ -137,7 +137,11 @@ class IslandService {
       }
     }
     final sections = await Future.wait([section(IslandRead.receipts, '回执'),
-        section(IslandRead.spending, '账单'), section(IslandRead.bonds, '约定')]);
+        section(IslandRead.spending, '账单'), section(IslandRead.bonds, '约定'),
+        section(IslandRead.social, '社交限额'), section(IslandRead.myIsland, '岛上资料')]);
+    status['socialCap'] = islandAmount(sections[3]?['今天的社交预算']);
+    status['socialLeft'] = islandAmount(sections[3]?['今天还能花']);
+    status['isleInfo'] = islandText(sections[4]?['text'], 1600);
     final rawRows = sections[0]?['receipts'];
     final spending = sections[1];
     final ties = sections[2]?['ties'];

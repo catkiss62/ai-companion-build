@@ -133,6 +133,10 @@ class _FishbowlPageState extends State<FishbowlPage> {
           if (f['spent'] != '' || f['piggy'] != '') ListTile(title: const Text('岛服账目'),
             subtitle: Text([if (f['spent'] != '') '同步当日已用 ¥${f['spent']}',
               if (f['piggy'] != '') '饭票余额 ¥${f['piggy']}${f['stale'] == true ? '（上次估值）' : ''}'].join('　'))),
+          if ((f['socialCap'] ?? '') != '') ListTile(title: const Text('岛服社交额度'),
+            subtitle: Text('每日 ¥${f['socialCap']}${(f['socialLeft'] ?? '') == '' ? '' : '　当日可用 ¥${f['socialLeft']}'}')),
+          if ((f['isleInfo'] ?? '') != '') ExpansionTile(title: const Text('岛上资产与住处'),
+              children: [ListTile(title: SelectableText(f['isleInfo'] as String))]),
           if (f['missing'] is List && (f['missing'] as List).isNotEmpty)
             Text('本次未取得${(f['missing'] as List).join('、')}，已保存回执仍可查看。'),
           for (final p in (f['promises'] as List? ?? []).whereType<Map>().where((p) =>

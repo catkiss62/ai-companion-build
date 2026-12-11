@@ -15,7 +15,9 @@ enum IslandRead {
   status('status'),
   receipts('receipts'),
   spending('spending'),
-  bonds('bonds');
+  bonds('bonds'),
+  social('social'),
+  myIsland('isle/look');
 
   final String path;
   const IslandRead(this.path);
@@ -42,7 +44,12 @@ class IslandClient {
     bool reached = false;
     try {
       Future<Map<String, dynamic>> fetch() async {
-        final req = http.Request('GET', uri)..followRedirects = false;
+        final req = http.Request(kind == IslandRead.myIsland ? 'POST' : 'GET', uri)..followRedirects = false;
+        if (kind == IslandRead.myIsland) {
+          // Official read-only look. Never pass a model-supplied verb or body here.
+          req.headers['Content-Type'] = 'application/json; charset=utf-8';
+          req.bodyBytes = utf8.encode(jsonEncode({'read': {'topic': '我的'}}));
+        }
         req.headers.addAll({'Authorization': 'Bearer $token',
           'Accept': 'application/json', 'User-Agent': 'AI-Companion-Fishbowl/1'});
         final response = await client.send(req);

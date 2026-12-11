@@ -25,7 +25,7 @@ void main() {
   Completer<void>? receiptsGate;
   Completer<void>? entered;
   Future<http.Response> mock(http.Request req) async {
-    expect(req.method, 'GET');
+    expect(req.method, req.url.path.endsWith('/isle/look') ? 'POST' : 'GET');
     expect(req.followRedirects, isFalse);
     expect(req.url.host, anyOf('api.fishbowltown.com', 'fishbowltown.com'));
     final kind = req.url.pathSegments.last;
@@ -48,6 +48,13 @@ void main() {
           for (final state in ['done', 'refused', 'queued'])
             {'receipt_id': state, 'ts': ts, 'state': state, 'ok': state != 'refused', 'action': 'goto',
               'reason': '岛服 $state fbo_private', 'spent_yuan': '0.0040'}]};
+        break;
+      case 'social':
+        data = {'今天的社交预算': '0.50', '今天还能花': '0.38'};
+        break;
+      case 'look':
+        expect(jsonDecode(req.body), {'read': {'topic': '我的'}});
+        data = {'ok': true, 'text': '鲸币 37，住在民宿'};
         break;
       case 'spending':
         if (billingMissing) return http.Response('{}', 404);
@@ -103,6 +110,7 @@ void main() {
     final f = (await service.current())!;
     expect(f['spent'], '0.0040'); expect((f['promises'] as List).length, 1);
     expect(f['state'], 'paused');
+    expect(f['socialCap'], '0.50'); expect(f['isleInfo'], contains('鲸币 37'));
     final rows = await service.day(nonce, 0);
     expect(rows.map((r) => r['label']), unorderedEquals(['已完成', '没办成', '已受理']));
     expect(await service.reviewDay(nonce, 0), '在岛上散步。');
