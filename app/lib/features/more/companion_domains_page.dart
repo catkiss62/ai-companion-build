@@ -12,6 +12,7 @@ import '../self/personality_appearance_page.dart';
 import '../settings/sticker_settings_page.dart';
 import '../settings/rule_layers_page.dart';
 import '../settings/cedar_toy_settings_page.dart';
+import '../fishbowl/fishbowl_page.dart';
 import '../settings/qq_private_settings_page.dart';
 
 class CompanionDomainPage extends StatelessWidget {
@@ -108,6 +109,12 @@ class CapabilitiesDomainPage extends StatelessWidget {
             title: '生图',
             subtitle: '出图服务、主动附图和日记配图',
             onTap: () => _push(context, const IllustrationSettingsPage()),
+          ),
+          _DomainEntry(
+            icon: Icons.water_outlined,
+            title: '鱼缸岛',
+            subtitle: '绑定岛上身份，查看活动与消费预算',
+            onTap: () => _push(context, const FishbowlPage(settings: true)),
           ),
           _DomainEntry(
             icon: Icons.sports_esports_outlined,

@@ -227,6 +227,11 @@ class SecureConfig {
     return (apiKey:key, endpoint:endpoint, id:id);
   }
 
+  // Island authority belongs to this device and is excluded from portableKeys.
+  Future<String?> readIslandBinding() => _storage.read(key: 'fishbowl_binding_v1');
+  Future<void> writeIslandBinding(String value) => _storage.write(key: 'fishbowl_binding_v1', value: value);
+  Future<void> clearIslandBinding() => _storage.delete(key: 'fishbowl_binding_v1');
+
   Future<String?> readApiKey() => readDeepSeekApiKey();
 
   Future<String?> readDeepSeekApiKey() => _storage.read(key: _apiKeyName);

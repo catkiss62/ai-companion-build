@@ -6,6 +6,7 @@
 
 | 功能领域 | 维护卡 |
 | --- | --- |
+| 鱼缸岛身份、活动与消费 | [协议、边界与验证入口](../FISHBOWL_TOWN_PLAN.md) |
 | 聊天、模型路由与上下文 | [CHAT](CHAT.md) |
 | Agent 工具与联网 | [AGENT](AGENT.md) |
 | 主动消息、欲望与感知 | [AUTONOMY](AUTONOMY.md) |

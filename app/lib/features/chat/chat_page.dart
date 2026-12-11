@@ -83,6 +83,7 @@ import '../immersive/immersive_room_page.dart';
 import '../model_dialogue/model_dialogue_page.dart';
 import 'chat_quick_settings_pages.dart';
 import 'cedar_toy_activity_window.dart';
+import '../fishbowl/fishbowl_page.dart';
 
 class ChatPage extends StatefulWidget {
   const ChatPage({super.key, this.active = false, this.onOpenMore,
@@ -2118,6 +2119,17 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                         },
                       ),
                       ListTile(
+                        leading: const Icon(Icons.water_outlined),
+                        title: const Text('鱼缸岛活动窗'),
+                        subtitle: const Text('查看岛上行程和约定'),
+                        onTap: () async {
+                          Navigator.pop(dialogContext);
+                          setState(() => _showCedarActivityWindow = false);
+                          await Navigator.of(pageContext).push(MaterialPageRoute(
+                            builder: (_) => const FishbowlPage()));
+                        },
+                      ),
+                      ListTile(
                         contentPadding: EdgeInsets.zero,
                         leading: const Icon(Icons.sports_esports_rounded),
                         title: const Text('游戏厅活动窗'),
@@ -2612,6 +2624,17 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                       Navigator.pop(dialogContext);
                       await Navigator.of(pageContext).push(MaterialPageRoute(
                         builder: (_) => const ModelDialogueLobbyPage()));
+                    },
+                  ),
+                  _QuickPanelTile(
+                    icon: Icons.water_outlined,
+                    title: '鱼缸岛活动窗',
+                    subtitle: '查看岛上行程和约定',
+                    onTap: () async {
+                      Navigator.pop(dialogContext);
+                      setState(() => _showCedarActivityWindow = false);
+                      await Navigator.of(pageContext).push(MaterialPageRoute(
+                        builder: (_) => const FishbowlPage()));
                     },
                   ),
                   _QuickPanelTile(

@@ -108,7 +108,7 @@ class AgentSelfReader {
   // Historical validator token: v0.42.6+250
   // Historical validator token: buildLabel = 'v0.42.13+257'
   // Historical validator token: v0.42.291+535
-  static const buildLabel = 'v0.42.317+561';
+  static const buildLabel = 'v0.42.318+562';
 
   static const systemFacts = <AgentSystemFact>[
     AgentSystemFact(
@@ -185,6 +185,12 @@ class AgentSelfReader {
       title: 'Agent v2 有界任务循环',
       status: 'implemented_bounded',
       detail: '相关任务可根据真实工具结果继续核对下一步，普通任务最多20个规划回合、40次工具调用，深度思考30回合、60次调用；以目标和新证据决定继续，连续三轮无进展结束当前路径；同一调用不会原样循环，结束时按成功、无结果、失败或阻止分别核验。写入和媒体发送仍要求用户本轮明确意图。',
+    ),
+    AgentSystemFact(
+      id: 'fishbowl_read_only_v042318',
+      title: '鱼缸岛活动窗',
+      status: 'implemented_bounded',
+      detail: '用户可以绑定鱼号，在活动窗按日查看已同步的回执和约定，主动要求后可以用第一通道回顾已完成的经历。当前版本提供只读同步，不能代用户上岛行动或消费。',
     ),
     AgentSystemFact(
       id: 'cedar_toy_mcp_v04167',
