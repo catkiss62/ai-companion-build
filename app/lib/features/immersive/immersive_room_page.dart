@@ -1059,6 +1059,7 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
             ? '已手动${active ? '开启' : '关闭'}；下一轮使用后恢复自动判定'
             : '自动判定当前${active ? '已开启' : '未开启'}；点击后下一轮强制${active ? '关闭' : '开启'}';
     return ChatHeaderToggle(
+      roomAccent: immersiveRailPink,
       message: tooltip,
       active: active,
       onPressed: controller.sending ||
@@ -1397,7 +1398,10 @@ class _ImmersiveLanguageButton extends SpeechLanguageOption {
     required super.language,
     required super.selected,
     required super.onPressed,
-  }) : super(description: (languageName) => '选择$languageName作为沉浸房间朗读语言');
+  }) : super(
+          roomAccent: immersiveRailPink,
+          description: (languageName) => '选择$languageName作为沉浸房间朗读语言',
+        );
 }
 
 class _ImmersiveMessageView extends StatelessWidget {

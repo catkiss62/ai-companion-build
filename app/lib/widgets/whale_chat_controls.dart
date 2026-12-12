@@ -40,12 +40,14 @@ class SpeechLanguageOption extends StatelessWidget {
     required this.selected,
     required this.onPressed,
     required this.description,
+    this.roomAccent,
   });
 
   final ChatLanguage language;
   final bool selected;
   final VoidCallback onPressed;
   final String Function(String) description;
+  final Color? roomAccent;
 
   @override
   Widget build(BuildContext context) {
@@ -78,7 +80,8 @@ class SpeechLanguageOption extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 3),
                 decoration: BoxDecoration(
                   color: selected
-                      ? const Color(0xff493959)
+                      ? roomAccent?.withValues(alpha: .20) ??
+                            const Color(0xff493959)
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(9),
                 ),
@@ -90,7 +93,7 @@ class SpeechLanguageOption extends StatelessWidget {
                       fontSize: 12,
                       letterSpacing: 0,
                       color: selected
-                          ? const Color(0xffebdcff)
+                          ? roomAccent ?? const Color(0xffebdcff)
                           : const Color(0xffbdb6ce),
                       fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                     ),
@@ -111,19 +114,22 @@ class ChatHeaderToggle extends StatelessWidget {
   const ChatHeaderToggle({
     super.key,
     required this.active,
+    this.roomAccent,
     required this.message,
     required this.onPressed,
     required this.child,
   });
 
   final bool active;
+  final Color? roomAccent;
   final String message;
   final VoidCallback? onPressed;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final accent = Theme.of(context).colorScheme.primary;
+    final room = roomAccent != null;
+    final accent = roomAccent ?? Theme.of(context).colorScheme.primary;
     return Tooltip(
       message: message,
       child: Semantics(
@@ -142,17 +148,19 @@ class ChatHeaderToggle extends StatelessWidget {
                 child: OutlinedButton(
                   onPressed: onPressed,
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: active ? accent : const Color(0xffcfc5df),
+                    foregroundColor: active
+                        ? accent
+                        : (room ? Colors.white : const Color(0xffcfc5df)),
                     backgroundColor: active
-                        ? accent.withValues(alpha: .12)
+                        ? accent.withValues(alpha: room ? .10 : .12)
                         : Colors.transparent,
                     disabledForegroundColor: active
                         ? accent.withValues(alpha: .6)
-                        : Colors.white60,
+                        : (room ? Colors.white70 : Colors.white60),
                     side: BorderSide(
                       color: active
-                          ? accent.withValues(alpha: .72)
-                          : const Color(0x45d1bfdc),
+                          ? accent.withValues(alpha: room ? .58 : .72)
+                          : (room ? Colors.white24 : const Color(0x45d1bfdc)),
                     ),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(9),

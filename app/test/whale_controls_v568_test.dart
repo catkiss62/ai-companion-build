@@ -4,6 +4,8 @@ import 'package:ai_companion_localfirst/core/presentation/whale_motion.dart';
 import 'package:ai_companion_localfirst/features/chat/relationship_horizon.dart';
 import 'package:ai_companion_localfirst/features/home/memory_galaxy_button.dart';
 import 'package:ai_companion_localfirst/widgets/create_room_button.dart';
+import 'package:ai_companion_localfirst/features/immersive/immersive_room_page.dart'
+    show immersiveRailPink;
 import 'package:ai_companion_localfirst/widgets/immersive_room_app_bar.dart';
 import 'package:ai_companion_localfirst/widgets/whale_chat_controls.dart';
 import 'package:flutter/foundation.dart';
@@ -12,6 +14,84 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'room pink is scoped to its language and toggle, with identical metrics',
+    (tester) async {
+      Future<void> show(Color? accent) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: CompanionAppTheme.dark(),
+            home: Scaffold(
+              body: Row(
+                children: [
+                  SpeechLanguageRail(
+                    children: [
+                      for (final lang in ChatLanguage.values)
+                        SpeechLanguageOption(
+                          language: lang,
+                          selected: lang == ChatLanguage.english,
+                          onPressed: () {},
+                          description: (s) => s,
+                          roomAccent: accent,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(width: SpeechLanguageRail.toggleSpacing),
+                  ChatHeaderToggle(
+                    active: true,
+                    message: '切换',
+                    onPressed: () {},
+                    roomAccent: accent,
+                    child: const Text('NSFW'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Color? selected() => tester.widget<Text>(find.text('EN')).style?.color;
+      ButtonStyle toggle() =>
+          tester.widget<OutlinedButton>(find.byType(OutlinedButton)).style!;
+      Rect face() => tester.getRect(find.byType(OutlinedButton));
+      Rect rail() => tester.getRect(find.byType(SpeechLanguageRail));
+      await show(null);
+      final a = rail(), b = face();
+      expect(selected(), const Color(0xffebdcff));
+      expect(toggle().foregroundColor!.resolve({}), isNot(immersiveRailPink));
+      await show(immersiveRailPink);
+      expect(immersiveRailPink, const Color(0xfff472b6));
+      expect(selected(), immersiveRailPink);
+      expect(toggle().foregroundColor!.resolve({}), immersiveRailPink);
+      expect(
+        toggle().backgroundColor!.resolve({}),
+        immersiveRailPink.withValues(alpha: .10),
+      );
+      expect(
+        toggle().side!.resolve({})!.color,
+        immersiveRailPink.withValues(alpha: .58),
+      );
+      final highlight = tester.widget<AnimatedContainer>(
+        find
+            .ancestor(
+              of: find.text('EN'),
+              matching: find.byType(AnimatedContainer),
+            )
+            .first,
+      );
+      expect(
+        (highlight.decoration as BoxDecoration).color,
+        immersiveRailPink.withValues(alpha: .20),
+      );
+      expect(rail(), a);
+      expect(face(), b);
+      await show(null);
+      expect(selected(), const Color(0xffebdcff));
+    },
+  );
+
   for (final width in [320.0, 412.0]) {
     testWidgets('room rail keeps the chat gap and larger tap area at $width', (
       tester,
