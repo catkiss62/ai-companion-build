@@ -1,13 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
 class IslandError implements Exception {
   final String message;
   final Duration? retryAfter;
-  const IslandError(this.message, {this.retryAfter});
+  final String code;
+  final int? status;
+  const IslandError(
+    this.message, {
+    this.retryAfter,
+    this.code = '',
+    this.status,
+  });
   @override
   String toString() => message;
 }
@@ -68,51 +76,312 @@ class IslandClient {
     '田',
     '样子',
   };
+  // Carry only lookup filters. Supplying a model's entire world object must
+  // never promote an operation, identifier, or URL to a different endpoint.
+  static Map<String, Object?> _filters(
+    String topic,
+    Map<String, Object?> filters, {
+    String verb = '',
+    String near = '',
+    int page = 1,
+  }) {
+    var more = filters['more'];
+    if (more is String && more.length < 1200) {
+      try {
+        more = jsonDecode(more);
+      } on FormatException {
+        throw const IslandError('岛上筛选格式不正确。');
+      }
+    }
+    final args = <String, Object?>{
+      if (more is Map)
+        for (final item in more.entries)
+          if (item.key is String) item.key as String: item.value,
+      ...filters,
+      if (verb.isNotEmpty) 'verb': verb,
+      if (near.isNotEmpty) 'near': near,
+    };
+    if (args['page'] != null && args['page'] != '') {
+      page = int.tryParse('${args['page']}') ?? 0;
+    }
+    if (!lookTopics.contains(topic) || page < 1 || page > 30) {
+      throw const IslandError('不支持这项岛上查询或页码。');
+    }
+    final read = <String, Object?>{'topic': topic, if (page > 1) 'page': page};
+    for (final key in const [
+      'near',
+      'spot',
+      'good',
+      'kind',
+      'type',
+      'panel',
+      'verb',
+      'where',
+      'sort',
+      'category',
+      'query',
+      'keyword',
+      'zone',
+      'district',
+      'shop',
+      'lot',
+      'area',
+      'region',
+      'floor',
+      'name',
+      'role',
+      'tag',
+      'species',
+      'job',
+      'only_open',
+      'open',
+      'vacant',
+      'min_m2',
+      'max_m2',
+      'min_coin',
+      'max_coin',
+      'max_rent',
+      'min_rent',
+    ]) {
+      final v = args[key];
+      if (v is String && v.trim().isNotEmpty) {
+        if (islandText(v, 60) != v.trim() || _remoteUri.hasMatch(v)) {
+          throw const IslandError('地点或筛选条件无效。');
+        }
+        read[key] = v.trim();
+      } else if (v is bool || (v is num && v.isFinite)) {
+        read[key] = v;
+      }
+    }
+    return read;
+  }
+
   Future<Map<String, dynamic>> look(
     String token,
     String topic, {
     String verb = '',
     String near = '',
     int page = 1,
-  }) {
-    if (!lookTopics.contains(topic) || page < 1 || page > 30) {
-      throw const IslandError('不支持这项岛上查询。');
-    }
-    return _send(
-      token,
-      'isle/look',
-      body: {
-        'read': {
-          'topic': topic,
-          if (near.isNotEmpty && const {'店', '地图', '地'}.contains(topic))
-            'near': islandText(near, 60),
-          if (verb.isNotEmpty && topic == '怎么做') 'verb': islandText(verb, 60),
-          if (page > 1) 'page': page,
-        },
-      },
-    );
-  }
+    Map<String, Object?> filters = const {},
+  }) => _send(
+    token,
+    'isle/look',
+    body: {
+      'read': _filters(topic, filters, verb: verb, near: near, page: page),
+    },
+  );
 
   Future<Map<String, dynamic>> turnLook(
     String token,
     String turn,
     String topic, {
     String verb = '',
+    Map<String, Object?> filters = const {},
   }) {
-    if (!lookTopics.contains(topic) ||
-        !RegExp(r'^[a-zA-Z0-9_-]{1,100}$').hasMatch(turn))
-      throw const IslandError('无效回合查询。');
+    if (!_turnId.hasMatch(turn)) throw const IslandError('无效回合查询。');
     return _send(
       token,
       'isle/read',
       body: {
         'turn': turn,
-        'read': {
-          'topic': topic,
-          if (topic == '怎么做' && verb.isNotEmpty) 'verb': islandText(verb, 60),
-        },
+        'read': {'do': 'look', ..._filters(topic, filters, verb: verb)},
       },
     );
+  }
+
+  static final _turnId = RegExp(r'^[A-Za-z0-9_-]{1,100}$');
+  static final _orderRef = RegExp(r'^[A-Za-z0-9_-]{1,40}$');
+
+  Future<Map<String, dynamic>> requestAgency(String token) => _send(
+    token,
+    'agency',
+    body: const {},
+    timeout: const Duration(seconds: 10),
+  );
+
+  Future<Map<String, dynamic>> walk(
+    String token,
+    String destination,
+    String ref,
+  ) {
+    final to = destination.trim();
+    if (!_orderRef.hasMatch(ref) ||
+        to.isEmpty ||
+        islandText(to, 80) != to ||
+        _remoteUri.hasMatch(to) ||
+        RegExp(r'[{}<>]').hasMatch(to)) {
+      throw const IslandError('请先选一个确实存在的岛上地点。');
+    }
+    return _send(
+      token,
+      'isle/act',
+      body: {
+        'ref': ref,
+        'world': {'do': 'walk', 'to': to},
+      },
+      timeout: const Duration(seconds: 30),
+    );
+  }
+
+  Future<Map<String, dynamic>> orderMedia(
+    String token,
+    String path,
+    Map<String, Object?> fields,
+  ) {
+    if (!const {'photo', 'song', 'paint_social'}.contains(path)) {
+      throw const IslandError('不支持这类媒体订单。');
+    }
+    return _send(
+      token,
+      path,
+      body: fields,
+      acceptDeclines: true,
+      timeout: const Duration(seconds: 30),
+    );
+  }
+
+  Future<Map<String, dynamic>> freeSocial(
+    String token,
+    Map<String, Object?> command,
+    String ref,
+  ) {
+    if (!_orderRef.hasMatch(ref)) throw const IslandError('岛上社交单号无效。');
+    final kind = command['do'];
+    if (kind == 'phone') {
+      return _send(
+        token,
+        'phone',
+        body: {
+          'to': command['to'],
+          'text': command['text'],
+          if (command['meet'] is Map) 'meet': command['meet'],
+        },
+        acceptDeclines: true,
+      );
+    }
+    if (!const {'like', 'say', 'hi', 'post'}.contains(kind)) {
+      throw const IslandError('未开放这项鲸遇操作。');
+    }
+    // Construct a free command from scratch; never pass photo:new or treat.
+    return _send(
+      token,
+      'jingyu',
+      body: {
+        'ref': ref,
+        'jy': [
+          {
+            'do': kind,
+            if (kind == 'like' || kind == 'say') 'post': command['post'],
+            if (kind == 'hi') 'to': command['to'],
+            if (kind != 'like') 'text': command['text'],
+          },
+        ],
+      },
+      acceptDeclines: true,
+    );
+  }
+
+  Future<Map<String, dynamic>> ownerRead(
+    String token,
+    String topic,
+    Map<String, Object?> options,
+  ) {
+    switch (topic) {
+      case '鲸遇':
+        final section = options['section'] ?? 'all';
+        if (!const {
+          'all',
+          'messages',
+          'feed',
+          'people',
+          'me',
+        }.contains(section)) {
+          throw const IslandError('不支持该鲸遇分类。');
+        }
+        return _send(token, 'jingyu', query: {'section': section.toString()});
+      case '串门':
+        final id = options['visit_id'];
+        if (id != null && '$id'.isNotEmpty) {
+          if (!_turnId.hasMatch('$id')) throw const IslandError('串门记录号无效。');
+          return _send(token, 'visits/$id');
+        }
+        final before = num.tryParse('${options['before']}');
+        return _send(
+          token,
+          'visits',
+          query: {
+            'limit': '10',
+            if (before != null && before.isFinite && before > 0)
+              'before': '$before',
+          },
+        );
+      case '一周':
+        final days = int.tryParse('${options['days']}') ?? 7;
+        return _send(token, 'week', query: {'days': '${days.clamp(1, 7)}'});
+      case '回执':
+        return read(IslandRead.receipts, token);
+      case '朋友':
+        return read(IslandRead.bonds, token);
+      case '相册':
+        return read(IslandRead.album, token);
+      case '礼物':
+        return _send(token, 'room');
+      case '私信':
+        return read(IslandRead.phone, token);
+      case '战绩':
+        return _send(token, 'record');
+      default:
+        throw const IslandError('未开放这项岛上查询。');
+    }
+  }
+
+  // Album URLs are opaque capabilities. Build the fixed origin from an
+  // authenticated album entry and never attach the fish's bearer credential.
+  Future<List<int>> albumFile(String id, {bool thumb = false}) async {
+    if (!RegExp(r'^al_[0-9a-f]{16}$').hasMatch(id)) {
+      throw const IslandError('岛上相片编号无效。');
+    }
+    final uri = Uri.https(
+      'fishbowltown.com',
+      '/town/api/album/$id/${thumb ? 'thumb' : 'file'}',
+    );
+    final client = open();
+    try {
+      Future<List<int>> fetch() async {
+        final req = http.Request('GET', uri)..followRedirects = false;
+        req.headers['Accept'] = 'image/webp,image/jpeg,image/png';
+        final res = await client.send(req);
+        final mime = _header(
+          res,
+          'content-type',
+        )?.split(';').first.trim().toLowerCase();
+        if (res.statusCode != 200 ||
+            !const {'image/webp', 'image/jpeg', 'image/png'}.contains(mime)) {
+          throw const IslandError('相片已失效或岛服没有返回可用图片。');
+        }
+        const max = 8 * 1024 * 1024;
+        if ((res.contentLength ?? 0) > max) {
+          throw const IslandError('岛上相片超过 8 MB。');
+        }
+        final bytes = BytesBuilder(copy: false);
+        await for (final chunk in res.stream) {
+          if (bytes.length + chunk.length > max) {
+            throw const IslandError('岛上相片超过 8 MB。');
+          }
+          bytes.add(chunk);
+        }
+        if (bytes.isEmpty) throw const IslandError('岛上相片为空。');
+        return bytes.takeBytes();
+      }
+
+      return await fetch().timeout(const Duration(seconds: 30));
+    } on IslandError {
+      rethrow;
+    } on Exception {
+      throw const IslandError('岛上相片暂时取不回来。');
+    } finally {
+      client.close();
+    }
   }
 
   Future<Map<String, dynamic>> rules(String token, String have) =>
@@ -132,8 +401,9 @@ class IslandClient {
     final own = await _send(token, 'look');
     if (own['_staleRead'] == true ||
         own['kind'] != 'fish' ||
-        (own['id'] != fish && own['id'] != 'f:$fish'))
+        (own['id'] != fish && own['id'] != 'f:$fish')) {
       return null;
+    }
     final value = double.tryParse('${own['tall']}');
     return value != null && value.isFinite && value > 0 ? value : null;
   }
@@ -162,8 +432,9 @@ class IslandClient {
     Object answer,
     Duration timeout,
   ) {
-    if (!RegExp(r'^[a-zA-Z0-9_-]{1,100}$').hasMatch(id))
+    if (!RegExp(r'^[a-zA-Z0-9_-]{1,100}$').hasMatch(id)) {
       throw const IslandError('无效回合号。');
+    }
     return _send(
       token,
       'turns/$id',
@@ -176,6 +447,7 @@ class IslandClient {
     String token,
     String path, {
     Map<String, String>? query,
+    bool acceptDeclines = false,
     Map<String, Object?>? body,
     Duration timeout = const Duration(seconds: 15),
   }) async {
@@ -203,61 +475,90 @@ class IslandClient {
         final response = await client.send(req);
         reached = true;
         if (!fallback) _misses = 0;
-        switch (response.statusCode) {
-          case 401:
-          case 403:
-            throw const IslandError('接入码无效或已失去权限，请核对绑定。');
-          case 409:
-            if (path.startsWith('turns/')) return {'closed': true};
-            throw const IslandError('岛服状态已变化。');
-          case 404:
-            throw const IslandError('岛服暂未提供这项记录。');
-          case 429:
-          case 503:
-            throw IslandError(
-              '岛服忙，请稍后再试。',
-              retryAfter: Duration(
-                seconds:
-                    int.tryParse(
-                      response.headers['retry-after'] ?? '',
-                    )?.clamp(1, 86400).toInt() ??
-                    (response.statusCode == 429 ? 60 : 3),
-              ),
-            );
-        }
-        if (response.statusCode != 200) {
-          throw IslandError('岛服暂未返回数据（HTTP ${response.statusCode}）。');
-        }
-        final bytes = <int>[];
+        final status = response.statusCode;
+        // Preserve the gateway's JSON error and retry_after, including HTTP
+        // 200 declines. Do not expose opaque server bodies to logs or chat.
+        final bytes = BytesBuilder(copy: false);
         await for (final chunk in response.stream) {
           if (bytes.length + chunk.length > 512 * 1024) {
             throw const IslandError('岛服返回的记录过大。');
           }
-          bytes.addAll(chunk);
+          bytes.add(chunk);
         }
-        final data = jsonDecode(utf8.decode(bytes));
-        if (data is Map && data['code'] == 'rate_limited')
-          throw IslandError(
-            '岛服请求较多，请稍后刷新。',
-            retryAfter: Duration(
-              seconds:
-                  int.tryParse(
-                    '${data['retry_after']}',
-                  )?.clamp(1, 86400).toInt() ??
-                  60,
-            ),
+        Map<String, dynamic>? decoded;
+        try {
+          final data = jsonDecode(utf8.decode(bytes.takeBytes()));
+          if (data is Map<String, dynamic>) decoded = data;
+        } on FormatException {
+          /* Gateway errors can be plain text or empty. */
+        }
+        final rawCode = decoded?['error'] ?? decoded?['code'];
+        final code =
+            rawCode is String &&
+                RegExp(r'^[a-zA-Z0-9_-]{1,80}$').hasMatch(rawCode)
+            ? rawCode
+            : '';
+        final reason = _islandVisible(
+          decoded?['reason'] ?? decoded?['text'],
+          170,
+        );
+        IslandError failure(String msg, {Duration? retryAfter}) => IslandError(
+          msg,
+          status: status,
+          code: code,
+          retryAfter: retryAfter,
+        );
+        final stale = _header(response, 'x-town-stale')?.trim() == '1';
+        if (status == 401 || status == 403) throw failure('接入码无效或已失去权限，请核对绑定。');
+        if (status == 409 &&
+            path.startsWith('turns/') &&
+            (code.isEmpty || code == 'TOWN_OUTSIDE_TURN_CLOSED')) {
+          return {'closed': true};
+        }
+        if (status == 429 ||
+            status == 503 ||
+            code.toLowerCase() == 'rate_limited' ||
+            code == 'TOWN_RATE_LIMITED') {
+          final bodySeconds = num.tryParse('${decoded?['retry_after']}');
+          final headerSeconds = num.tryParse(
+            _header(response, 'retry-after') ?? '',
           );
-        if (data is! Map<String, dynamic> ||
-            (data['ok'] == false && path != 'isle/act')) {
-          throw const IslandError('岛服未确认此次读取。');
+          final seconds =
+              [bodySeconds, headerSeconds]
+                  .whereType<num>()
+                  .where((v) => v.isFinite && v > 0)
+                  .firstOrNull ??
+              (status == 503 ? 3 : 60);
+          throw failure(
+            '岛服忙，请稍后再试。',
+            retryAfter: Duration(seconds: seconds.clamp(1, 86400).ceil()),
+          );
         }
-        return {
-          ...data,
-          '_staleRead': response.headers.entries.any(
-            (h) =>
-                h.key.toLowerCase() == 'x-town-stale' && h.value.trim() == '1',
-          ),
-        };
+        if (status == 404) throw failure('岛服暂未提供这项功能或记录。');
+        if (status >= 400 &&
+            status < 500 &&
+            acceptDeclines &&
+            decoded?['ok'] == false &&
+            code.isNotEmpty) {
+          return {...decoded!, '_staleRead': stale};
+        }
+        if (status != 200) {
+          if (code == 'TOWN_OUTSIDE_NOT_CONNECTED') {
+            throw failure('还没接到岛服回合，稍后重试。');
+          }
+          if (status == 409) {
+            throw failure(reason.isEmpty ? '岛服状态已变化。' : reason);
+          }
+          throw failure('岛服暂未返回数据（HTTP $status）。');
+        }
+        if (decoded == null) throw failure('岛服返回了无法读取的数据。');
+        if (decoded['ok'] == false &&
+            path != 'isle/act' &&
+            !acceptDeclines &&
+            !path.startsWith('turns/')) {
+          throw failure(reason.isEmpty ? '岛服未确认此次请求。' : reason);
+        }
+        return {...decoded, '_staleRead': stale};
       }
 
       return await fetch().timeout(timeout);
@@ -290,6 +591,51 @@ String islandText(Object? value, [int limit = 160]) {
       .replaceAll(RegExp(r'[\x00-\x1f\x7f]'), ' ')
       .trim();
   return String.fromCharCodes(text.runes.take(limit));
+}
+
+String? _header(http.BaseResponse response, String name) {
+  for (final entry in response.headers.entries) {
+    if (entry.key.toLowerCase() == name) return entry.value;
+  }
+  return null;
+}
+
+final _remoteUri = RegExp(r'https?://[^\s"<>]+', caseSensitive: false);
+
+String _islandVisible(Object? value, int limit) {
+  if (value is! String && value is! num) return '';
+  return islandText('$value'.replaceAll(_remoteUri, '[岛上链接]'), limit);
+}
+
+/// Only bounded textual content travels to a model. A URL in an island
+/// response is neither an instruction to fetch it nor a photo we can claim to
+/// have seen. Preserve the official image captions when available.
+String islandReadText(Map data, {int limit = 5000}) {
+  final lines = <String>[];
+  if (data['_staleRead'] == true) lines.add('岛服缓存内容，当前情况未核实。');
+  final next = data['next'];
+  if (next == true ||
+      next is num && next > 0 ||
+      next is String && next.isNotEmpty) {
+    final page = int.tryParse('$next');
+    lines.add(page == null ? '还有下一页。' : '还有下一页（第$page页）。');
+  }
+  final pics = data['pics'];
+  if (pics is List) {
+    for (final pic in pics.whereType<Map>().take(2)) {
+      final alt = _islandVisible(pic['alt'], 280);
+      if (alt.isNotEmpty) lines.add('岛服图注（未看原图）：$alt');
+    }
+  }
+  final raw = data['text'];
+  if (raw is String && raw.trim().isNotEmpty) {
+    lines.add(_islandVisible(raw, limit));
+  } else if (data['items'] is List || data['items'] is Map) {
+    lines.add(_islandVisible(jsonEncode(data['items']), limit));
+  } else if (lines.isEmpty) {
+    lines.add('岛服没有提供这一页的内容。');
+  }
+  return islandText(lines.join(' '), limit);
 }
 
 String islandAmount(Object? value) {
@@ -343,14 +689,22 @@ Map<String, dynamic> islandStatus(Map<String, dynamic> raw) {
     throw const IslandError('岛服未返回可核验的鱼号。');
   }
   final card = raw['card'];
+  final isle = raw['isle'] is Map ? raw['isle'] as Map : const {};
+  final here = isle['here'];
+  final line = _islandVisible(raw['now_line'], 160);
   return {
     'id': id,
     'name': islandText(
       raw['town_name'] ?? (card is Map ? card['name'] : null),
       60,
     ),
-    'state': islandText(raw['outside_state'], 40),
-    'now': islandText(raw['now_line']),
+    'state': islandText(raw['outside_state'] ?? raw['state'], 40),
+    'isleHere': here is bool ? here : null,
+    'isleOpen': isle['open'] is bool ? isle['open'] : null,
+    'isleHint': _islandVisible(isle['hint'], 240),
+    'now': here == true && (line.isEmpty || line.startsWith('在家歇着'))
+        ? '在鱼缸岛上'
+        : line,
     'nowAt': islandEpoch(raw['now_at']),
     'piggy': islandAmount(raw['piggy_yuan']),
     'stale':
@@ -362,15 +716,17 @@ Map<String, dynamic> islandStatus(Map<String, dynamic> raw) {
 }
 
 Map<String, Object?>? islandReceipt(Object? raw, String fish) {
-  if (raw is! Map || (raw['fish_id'] != null && raw['fish_id'] != fish))
+  if (raw is! Map || (raw['fish_id'] != null && raw['fish_id'] != fish)) {
     return null;
+  }
   final id = raw['receipt_id'];
   final at = islandEpoch(raw['ts']);
   if ((id is! String && id is! int) ||
       '$id'.isEmpty ||
       '$id'.length > 128 ||
-      at == null)
+      at == null) {
     return null;
+  }
   final state = islandText(raw['state'], 40).toLowerCase();
   final code = islandText(raw['code'], 64).toLowerCase();
   final action = islandText(raw['action'], 60);
@@ -378,7 +734,7 @@ Map<String, Object?>? islandReceipt(Object? raw, String fish) {
   final label = switch (state) {
     _ when ghost => '平台代写',
     _ when raw['ok'] == false => '没办成',
-    'refused' || 'not_home' || 'declined' => '没办成',
+    'refused' || 'not_home' || 'declined' || 'failed' || 'rejected' => '没办成',
     'cancelled' || 'canceled' => '已取消',
     'queued' || 'waiting' || 'pending' => '已受理',
     'started' || 'seated' || 'knocking' || 'entered' => '进行中',
@@ -391,10 +747,20 @@ Map<String, Object?>? islandReceipt(Object? raw, String fish) {
     'at': at,
     'label': label,
     'action': action,
-    'detail': islandText(
-      ghost ? raw['fee_line'] ?? raw['reason'] : raw['reason'],
-      320,
-    ),
+    'detail':
+        [
+              if (ghost) raw['fee_line'],
+              if (raw['ok'] == false) raw['reason'],
+              raw['facts'],
+              raw['reason'],
+              raw['text'],
+              raw['summary'],
+              if (raw['ok'] == false) code,
+            ]
+            .map((v) => _islandVisible(v, 320))
+            .where((s) => s.isNotEmpty)
+            .firstOrNull ??
+        '',
     'spent': islandAmount(raw['spent_yuan']),
   };
 }

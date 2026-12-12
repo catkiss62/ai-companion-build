@@ -5,6 +5,13 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'island_client.dart';
+import 'island_service.dart'
+    show
+        createIslandWishes,
+        createIslandSocial,
+        createIslandMedia,
+        createIslandAlbum,
+        settleIslandMedia;
 
 const islandQuotas = {'photo': 5, 'art': 2, 'paint': 2, 'song': 2};
 const islandQuotaLabels = {
@@ -31,7 +38,7 @@ class IslandStore {
     final dir = await getApplicationSupportDirectory();
     return openDatabase(
       p.join(dir.path, 'fishbowl_device_v1.db'),
-      version: 5,
+      version: 6,
       onCreate: (db, _) => create(db),
       onUpgrade: upgrade,
     );
@@ -42,6 +49,7 @@ class IslandStore {
     if (old < 3) await _createIslandRuntime(db);
     if (old < 4) await _createStream(db);
     if (old < 5) await _createSpriteOrders(db);
+    if (old < 6 && next >= 6) await _createContinuity(db);
   }
 
   static Future<void> create(Database db) async {
@@ -60,7 +68,99 @@ class IslandStore {
     await _createIslandRuntime(db);
     await _createStream(db);
     await _createSpriteOrders(db);
+    await _createContinuity(db);
   }
+
+  static Future<void> _createContinuity(Database db) async {
+    await db.execute(
+      'CREATE TABLE island_decisions (fish TEXT NOT NULL, key TEXT NOT NULL, '
+      'at INTEGER NOT NULL, state TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, '
+      'PRIMARY KEY(fish,key))',
+    );
+    await db.execute(
+      'CREATE INDEX island_decision_time ON island_decisions(fish,at DESC)',
+    );
+    await db.execute(
+      'CREATE TABLE island_runtime (fish TEXT PRIMARY KEY, lineage TEXT NOT NULL)',
+    );
+    await createIslandWishes(db);
+    await createIslandSocial(db);
+    await createIslandMedia(db);
+    await createIslandAlbum(db);
+  }
+
+  // The island belongs to this device. Invalidate unfinished app intents when
+  // ordinary data is restored, without rewinding server receipts or expenses.
+  Future<bool> observeLineage(String fish, String lineage) async =>
+      (await db).transaction((txn) async {
+        final previous = await txn.query(
+          'island_runtime',
+          columns: ['lineage'],
+          where: 'fish=?',
+          whereArgs: [fish],
+        );
+        if (previous.isNotEmpty && previous.single['lineage'] == lineage) {
+          return false;
+        }
+        await txn.insert('island_runtime', {
+          'fish': fish,
+          'lineage': lineage,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        if (previous.isEmpty) return false;
+        await txn.rawUpdate('UPDATE fish SET epoch=epoch+1 WHERE id=?', [fish]);
+        await _cancelPending(txn, fish);
+        await _suppressPendingShares(txn, fish);
+        return true;
+      });
+
+  static final _secret = RegExp(
+    r'(?:fbo_|isk_|sk-)[A-Za-z0-9_-]+|https?://\S+|\bBearer\s+\S+',
+    caseSensitive: false,
+  );
+
+  static String _display(String text, int max) => islandText(
+    text.replaceAll(_secret, '＊＊＊').replaceAll(RegExp(r'[\x00-\x1F]+'), ' '),
+    max,
+  );
+
+  Future<void> decision(
+    String fish,
+    String key,
+    DateTime now,
+    String title,
+    String detail, {
+    String state = '处理中',
+  }) async {
+    if (key.isEmpty || fish.isEmpty) return;
+    final sql = await db;
+    await sql.transaction((txn) async {
+      await txn.insert('island_decisions', {
+        'fish': fish,
+        'key': key,
+        'at': now.millisecondsSinceEpoch,
+        'title': _display(title, 80),
+        'detail': _display(detail, 240),
+        'state': _display(state, 28),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await txn.rawDelete(
+        'DELETE FROM island_decisions WHERE rowid IN '
+        '(SELECT rowid FROM island_decisions WHERE fish=? ORDER BY at DESC,rowid DESC LIMIT -1 OFFSET 30)',
+        [fish],
+      );
+    });
+  }
+
+  Future<List<Map<String, Object?>>> decisions(
+    String fish, {
+    int limit = 30,
+  }) async => (await db).query(
+    'island_decisions',
+    columns: ['at', 'title', 'state', 'detail'],
+    where: 'fish=?',
+    whereArgs: [fish],
+    orderBy: 'at DESC, rowid DESC',
+    limit: limit.clamp(1, 30).toInt(),
+  );
 
   static Future<void> _createSpriteOrders(Database db) async {
     await db.execute(
@@ -148,8 +248,9 @@ class IslandStore {
     required int epoch,
   }) async {
     if (operation is! String ||
-        !RegExp(r'^[a-zA-Z0-9_-]{1,64}$').hasMatch(operation))
+        !RegExp(r'^[a-zA-Z0-9_-]{1,64}$').hasMatch(operation)) {
       return;
+    }
     final v =
         version is String && RegExp(r'^[0-9a-fA-F]{6,64}$').hasMatch(version)
         ? version
@@ -201,8 +302,9 @@ class IslandStore {
       final r = await txn.query('island_poll_lease', where: 'slot=1', limit: 1);
       if (r.isNotEmpty &&
           r.first['owner'] != owner &&
-          (r.first['until_ms'] as int) > ms)
+          (r.first['until_ms'] as int) > ms) {
         return false;
+      }
       await txn.insert('island_poll_lease', {
         'slot': 1,
         'owner': owner,
@@ -237,7 +339,22 @@ class IslandStore {
     return rows.single['n'] as int;
   }
 
+  static Future<void> _suppressPendingShares(
+    Transaction txn,
+    String fish,
+  ) async {
+    await txn.rawUpdate(
+      'UPDATE island_stories SET shared=-1 WHERE fish=? AND shared=0',
+      [fish],
+    );
+  }
+
   static Future<void> _cancelPending(Transaction txn, String id) async {
+    await txn.rawUpdate(
+      "UPDATE island_wishes SET phase='closed',aim='',destination='',"
+      "result='原有行程已停止跟进。实际结果以岛服回执为准。' WHERE fish=? AND phase<>'closed'",
+      [id],
+    );
     await txn.rawDelete(
       'DELETE FROM island_spend_holds WHERE fish=? AND confirmed=0 AND turn IN (SELECT turn FROM island_turns WHERE fish=? AND sent=0)',
       [id, id],
@@ -334,10 +451,12 @@ class IslandStore {
         final row = rows.first;
         // A crashed or ambiguous send can only replay the same island reference.
         if (row['phase'] == 'sending' || row['phase'] == 'unknown') {
-          if (now.millisecondsSinceEpoch - (row['touched'] as int) < 30000)
+          if (now.millisecondsSinceEpoch - (row['touched'] as int) < 30000) {
             return false;
-        } else if (row['phase'] != 'offered')
+          }
+        } else if (row['phase'] != 'offered') {
           return false;
+        }
       }
       await txn.rawDelete(
         'DELETE FROM island_spend_holds WHERE confirmed=0 AND EXISTS '
@@ -361,8 +480,9 @@ class IslandStore {
           limit: 1,
         )).single;
         int limit = profile['cents'] as int;
-        if (serverCapCents != null && serverCapCents < limit)
+        if (serverCapCents != null && serverCapCents < limit) {
           limit = serverCapCents;
+        }
         final day = now
             .toUtc()
             .add(const Duration(hours: 8))
@@ -377,8 +497,9 @@ class IslandStore {
         if (pending.isNotEmpty &&
             ((pending.first['day'] != day && spriteBinding == null) ||
                 pending.first['confirmed'] != 0 ||
-                pending.first['micros'] != reserveCents * 10000))
+                pending.first['micros'] != reserveCents * 10000)) {
           return false;
+        }
         final rows = await txn.rawQuery(
           'SELECT COALESCE(SUM(CASE WHEN confirmed=0 THEN micros ELSE 0 END),0) AS held, '
           'COALESCE(MAX(CASE WHEN confirmed=1 AND day=? THEN base+micros ELSE 0 END),0) AS floor FROM island_spend_holds WHERE fish=? AND turn<>?',
@@ -387,8 +508,9 @@ class IslandStore {
         final held = rows.single['held'] as int;
         final floor = rows.single['floor'] as int;
         final observed = spentMicros > floor ? spentMicros : floor;
-        if (observed + held + reserveCents * 10000 > limit * 10000)
+        if (observed + held + reserveCents * 10000 > limit * 10000) {
           return false;
+        }
         if (pending.isNotEmpty && pending.first['day'] != day) {
           await txn.update(
             'island_spend_holds',
@@ -397,7 +519,7 @@ class IslandStore {
             whereArgs: [fish, id],
           );
         }
-        if (pending.isEmpty)
+        if (pending.isEmpty) {
           await txn.insert('island_spend_holds', {
             'fish': fish,
             'turn': id,
@@ -405,6 +527,7 @@ class IslandStore {
             'base': observed + held,
             'micros': reserveCents * 10000,
           });
+        }
       }
       await txn.insert('island_turns', {
         'fish': fish,
@@ -459,8 +582,9 @@ class IslandStore {
     Map r,
   ) async {
     if (r['action'] != 'isle:sprite_set' ||
-        (r['fish_id'] != null && r['fish_id'] != fish))
+        (r['fish_id'] != null && r['fish_id'] != fish)) {
       return;
+    }
     final ref = r['ref'], rid = r['receipt_id'];
     if (ref is! String && rid == null) return;
     final rows = await db.rawQuery(
@@ -485,13 +609,14 @@ class IslandStore {
       where: 'fish=? AND ref=?',
       whereArgs: [fish, id],
     );
-    if (amount != null)
+    if (amount != null) {
       await db.update(
         'island_spend_holds',
         {'confirmed': 1, 'micros': amount},
         where: 'fish=? AND turn=? AND confirmed=0',
         whereArgs: [fish, id],
       );
+    }
   }
 
   Future<void> settleHold(String fish, String turn, Map receipt) async =>
@@ -505,19 +630,21 @@ class IslandStore {
   ) async {
     if ((receipt['fish_id'] != null && receipt['fish_id'] != fish) ||
         (receipt['turn_id'] != null && receipt['turn_id'] != turn) ||
-        !{'gift', 'social', 'social:gift'}.contains(receipt['action']))
+        !{'gift', 'social', 'social:gift'}.contains(receipt['action'])) {
       return;
+    }
     final amount = islandMicros(receipt['spent_yuan']);
     if (amount == null) return;
     final done = receipt['state'] == 'done' && receipt['ok'] == true;
     final released = receipt['ok'] == false && amount == 0;
-    if (done || released)
+    if (done || released) {
       await db.update(
         'island_spend_holds',
         {'confirmed': 1, 'micros': amount},
         where: 'fish=? AND turn=? AND confirmed=0',
         whereArgs: [fish, turn],
       );
+    }
   }
 
   Future<void> markClosed(String fish, String id) async {
@@ -570,8 +697,9 @@ class IslandStore {
       if (list is! List) continue;
       for (final row in list.whereType<Map>()) {
         final id = row['order_id'];
-        if (id is! String || !RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(id))
+        if (id is! String || !RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(id)) {
           continue;
+        }
         final payer = row['paid_by'];
         if (payer is Map && payer['fish_id'] != fish) continue;
         final old = await txn.query(
@@ -580,15 +708,17 @@ class IslandStore {
           whereArgs: [fish, id],
           limit: 1,
         );
-        if (old.isEmpty && (payer is! Map || payer['fish_id'] != fish))
+        if (old.isEmpty && (payer is! Map || payer['fish_id'] != fish)) {
           continue;
+        }
         final previous = old.isEmpty ? null : old.first;
         final what = islandText(row['what']);
         final category = switch (row['kind']) {
           'paint' => 'paint',
           'song' => 'song',
-          'photo' when what.contains('艺术照') => 'art',
-          'photo' when what.contains('普通照') => 'photo',
+          'photo' when row['style'] == 'art' || what.contains('艺术照') => 'art',
+          'photo' when row['style'] == 'plain' || what.contains('普通照') =>
+            'photo',
           _ => previous?['category'] ?? 'unknown',
         };
         final stamp = islandEpoch(row['created']);
@@ -599,11 +729,12 @@ class IslandStore {
                 : islandWeek(
                     DateTime.fromMillisecondsSinceEpoch(stamp, isUtc: true),
                   ));
-        final state = row['state'];
+        final state = row['state'] == 'finding' ? 'making' : row['state'];
         if (!['making', 'done', 'refunded'].contains(state)) continue;
-        if (previous?['state'] == 'done' && state != 'done' ||
-            previous?['state'] == 'refunded' && state == 'making')
+        if (previous?['state'] == 'done' && state == 'making' ||
+            previous?['state'] == 'refunded' && state != 'refunded') {
           continue;
+        }
         await txn.insert('media_orders', {
           'fish': fish,
           'oid': id,
@@ -613,7 +744,14 @@ class IslandStore {
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     }
+    await settleIslandMedia(txn, fish, album);
   }
+
+  static Future<void> mergeMediaOrders(
+    Transaction txn,
+    String fish,
+    Map album,
+  ) => _mergeOrders(txn, fish, album);
 
   Future<void> save(
     String id,
@@ -640,7 +778,11 @@ class IslandStore {
         where: 'id=?',
         whereArgs: [id],
       );
-      if (resetSwitch) await _cancelPending(txn, id);
+      if (resetSwitch) {
+        await txn.rawUpdate('UPDATE fish SET epoch=epoch+1 WHERE id=?', [id]);
+        await _cancelPending(txn, id);
+        await _suppressPendingShares(txn, id);
+      }
       if (album != null) await _mergeOrders(txn, id, album);
       for (final receipt in receipts) {
         if (!{'已完成', '没办成', '已取消'}.contains(receipt['label'])) {
@@ -651,8 +793,9 @@ class IslandStore {
             whereArgs: [id, receipt['rid']],
           );
           if (known.isNotEmpty &&
-              {'已完成', '没办成', '已取消'}.contains(known.first['label']))
+              {'已完成', '没办成', '已取消'}.contains(known.first['label'])) {
             continue;
+          }
         }
         await txn.insert('receipts', {
           'fish': id,
@@ -703,7 +846,10 @@ class IslandStore {
         'UPDATE fish SET enabled=?, autonomous=CASE WHEN ?=0 THEN 0 ELSE autonomous END, epoch=epoch+1 WHERE id=?',
         [enabled ? 1 : 0, enabled ? 1 : 0, id],
       );
-      if (!enabled) await _cancelPending(txn, id);
+      if (!enabled) {
+        await _cancelPending(txn, id);
+        await _suppressPendingShares(txn, id);
+      }
     });
   }
 
@@ -731,14 +877,19 @@ class IslandStore {
   Future<List<Map<String, Object?>>> day(
     String id,
     DateTime now,
-    int daysAgo,
-  ) async {
+    int daysAgo, {
+    bool confirmedOnly = false,
+    int? limit,
+  }) async {
     final start = islandActivityDay(
       now,
     ).subtract(Duration(days: daysAgo, hours: 2));
     return (await db).query(
       'receipts',
-      where: 'fish=? AND at>=? AND at<?',
+      where: confirmedOnly
+          ? "fish=? AND at>=? AND at<? AND label='已完成' AND detail<>''"
+          : 'fish=? AND at>=? AND at<?',
+      limit: limit,
       whereArgs: [
         id,
         start.millisecondsSinceEpoch,

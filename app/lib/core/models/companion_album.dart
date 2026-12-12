@@ -145,6 +145,7 @@ class CompanionAlbumItem {
 
 const Set<String> companionAlbumTagKeys = <String>{
   'memory',
+  'fishbowl',
   'self_image',
   'anime',
   'landscape',

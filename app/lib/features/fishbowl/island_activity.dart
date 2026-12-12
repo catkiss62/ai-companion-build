@@ -13,16 +13,33 @@ class _HarborCard extends StatelessWidget {
     final f = fish;
     final enabled = f['enabled'] == true;
     final stamp = f['synced'] as int;
-    final current = enabled && !refreshingOrFailed && stamp > 0 &&
-        f['state'] == 'in_town' && f['stale'] != true;
+    final fresh = enabled && !refreshingOrFailed && stamp > 0 && f['stale'] != true;
+    final online = fresh && f['state'] == 'in_town' && f['websitePaused'] != true;
     final connection = {
       'paused': '主人已在岛服暂停',
       'benched': '岛服暂缓接管',
-      'in_town': current ? '已在线' : (stamp > 0 ? '上次同步时在线' : '在线状态待核实'),
+      'in_town': online ? '已在线' : (stamp > 0 ? '上次同步时在线' : '在线状态待核实'),
       'not_connected': '当前未接管',
-    }[f['state']];
-    final now = (f['now'] ?? '').toString();
+      'disabled': '岛服已停用',
+      'reported': '岛服审核中',
+    }[f['websitePaused'] == true ? 'paused' : f['state']];
+    final open = f['isleOpen'], here = f['isleHere'];
+    final location = open == false
+        ? '岛上暂未开放'
+        : here == true
+        ? '在鱼缸岛上'
+        : here == false
+        ? '暂不在岛上'
+        : '位置待确认';
+    final line = (f['now'] ?? '').toString().trim();
+    // The legacy town can report idle at home while the island flag is true.
+    final now =
+        open == false || here == false || line.isEmpty || (here == true && line.startsWith('在家歇着'))
+        ? location
+        : line;
+    final hint = (f['isleHint'] ?? '').toString().trim();
     final sync = enabled ? '已开启同步' : '同步已关闭';
+    final active = online && f['autonomous'] == true && here == true && open != false;
     const muted = TextStyle(fontSize: 12, height: 1.45, color: Color(0xffe0d7ef));
     return ClipRRect(
       borderRadius: BorderRadius.circular(19),
@@ -53,7 +70,7 @@ class _HarborCard extends StatelessWidget {
                         height: 7,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: current ? const Color(0xff92ded1) : const Color(0xffeac39a),
+                          color: active ? const Color(0xff92ded1) : const Color(0xffeac39a),
                         ),
                       ),
                       const SizedBox(width: 7),
@@ -67,7 +84,7 @@ class _HarborCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 7),
                   Text(
-                    now.isNotEmpty ? now : connection ?? '暂无近况',
+                    fresh || stamp == 0 ? now : '上次记录 · $now',
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 19,
@@ -77,14 +94,20 @@ class _HarborCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 6),
-                  if (now.isNotEmpty)
+                  if (hint.isNotEmpty && hint != now && (open == false || here != true))
+                    Text(hint, style: muted),
+                  if (connection != null || now != location || enabled)
                     Text(
                       [
                         ?connection,
-                        f['nowAt'] is int ? '${time(f['nowAt'] as int)} 近况' : '上次同步时',
+                        if (now != location) location,
+                        if (enabled && f['autonomous'] != null)
+                          f['autonomous'] == true ? '自主上岛已开' : '自主上岛已关',
                       ].join(' · '),
                       style: muted,
                     ),
+                  if (line == now && f['nowAt'] is int && time(f['nowAt'] as int) != time(stamp))
+                    Text('${time(f['nowAt'] as int)} 近况', style: muted),
                   Text(stamp > 0 ? '${time(stamp)} 同步（北京时间）' : '尚未同步', style: muted),
                 ],
               ),

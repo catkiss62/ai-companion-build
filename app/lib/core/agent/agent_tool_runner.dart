@@ -2448,6 +2448,7 @@ ${lines.join('\n')}
   }
 
   static String _albumCategoryLabel(String value) => switch (value) {
+        'fishbowl' => '鱼缸岛',
         'self_image' => '她自己的形象',
         'memory' => '共同回忆',
         'anime' => '二次元作品',

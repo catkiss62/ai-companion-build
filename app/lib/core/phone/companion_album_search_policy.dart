@@ -32,6 +32,7 @@ class CompanionAlbumSearchPolicy {
       r'(你自己|自己的|自拍|自画像|形象|鲸鱼娘)',
     ).hasMatch(normalized);
     final wantsMemory = RegExp(r'(回忆|纪念|我们俩|我们一起)').hasMatch(normalized);
+    final wantsIsland = RegExp(r'(鱼缸岛|鲸鱼岛|岛上相册)').hasMatch(normalized);
     final wantsAnime = RegExp(r'(二次元|动漫|动画|漫画)').hasMatch(normalized);
     final wantsLandscape = RegExp(r'(风景|景色|自然|城市景观)').hasMatch(normalized);
     final wantsSticker = RegExp(r'(表情包|反应图|梗图)').hasMatch(normalized);
@@ -39,6 +40,7 @@ class CompanionAlbumSearchPolicy {
     final semantic = _semanticQuery(normalized);
     final terms = _terms(semantic);
     final hasCategoryIntent = wantsSelfImage ||
+        wantsIsland ||
         wantsMemory ||
         wantsAnime ||
         wantsLandscape ||
@@ -50,6 +52,7 @@ class CompanionAlbumSearchPolicy {
       if (item.nsfw || item.lifecycle != CompanionAlbumItem.saved) continue;
 
       var score = 0.0;
+      if (wantsIsland && item.tags.contains('fishbowl')) score += 12;
       if (wantsSelfImage && item.tags.contains('self_image')) score += 7;
       if (wantsMemory && item.tags.contains('memory')) score += 7;
       if (wantsAnime && item.tags.contains('anime')) score += 7;

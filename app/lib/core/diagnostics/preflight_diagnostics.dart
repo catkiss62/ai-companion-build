@@ -1,3 +1,4 @@
+import '../fishbowl/island_service.dart';
 import 'chat_display_trace.dart';
 import 'jev_usage_log.dart';
 import 'third_channel_diagnostics.dart';
@@ -681,6 +682,12 @@ class PreflightDiagnosticsService {
               {for(final key in ['at','before','after','reason'])key:row[key]}] : [],
         };
       } catch (_) { report['qqConnectionPreference'] = {'status':'unavailable'}; }
+      try {
+        report['fishbowl'] = await IslandService.instance.diagnostics()
+            .timeout(const Duration(seconds: 2));
+      } catch (_) {
+        report['fishbowl'] = {'status': 'unavailable'};
+      }
       report['creativeAgent'] = await CreativeStore(db).diagnostics();
       report['finalReplyRouting'] = {
         'configuredProvider': (await SecureConfig.instance.readChatProvider()).storageValue,

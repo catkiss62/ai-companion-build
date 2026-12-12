@@ -128,7 +128,7 @@ class SemanticToolQuestions {
       'mixed means multiple capability families are requested, e.g. read a room THEN verify it on the web. '
       'Never choose external web for local room records alone.',
       {'none':'No present tool need','workspace':'Read a specifically requested work record or its established file','qq':'Read archived QQ private/group messages, including named groups','room':'Read actual room records','phone':'Read own saved phone records',
-       'island':'Read actual current Fishbowl Island facts, places near the fish, shop, guides or balance, including follow-ups. Ordinary memories, suggestions and hypothetical island talk are none','web':'External lookup now','memory':'Stored memories or ordinary chat originals; search directory and read details only when needed','system':'Abilities or past tool outcomes',
+       'island':'Fishbowl Island lookup, live position, outing or other island action, follow-up or correction. In an island conversation 出门逛逛、你操作一下、你并没有出门 are island, not real life or the separate game hall. Hypotheticals remain none','web':'External lookup now','memory':'Stored memories or ordinary chat originals; search directory and read details only when needed','system':'Abilities or past tool outcomes',
        'rules':'Configured rules','album':'Saved album images','device':'Actual device state','mixed':'Multiple capability families now'},optional:true),
     if(rooms.isNotEmpty) 'tool_room_target':JevChoiceQuestion(
       'Select a supplied room only for a real room-reading request and only when uniquely identifiable. '

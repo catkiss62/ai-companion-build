@@ -633,7 +633,11 @@ ANSWERED_HISTORY_ONLY = true
       final lifecycleTurnContract =
           _memoryLifecycleTurnContract(latestUserText);
       final islandIdentity = worldBookContext.hasRoleplay || freshTopicSourceOnly ? '' :
-          await IslandService.instance.chatIdentity(latestUserText);
+          await IslandService.instance.chatIdentity(latestUserText,
+            followUp: RegExp('出门|到哪|走到|没动|到了吗|你在哪|还在家|哪家店|在路上|刚才那家').hasMatch(latestUserText)
+              && promptRecent.reversed.take(8).any((m) =>
+                instant.difference(m.createdAt).abs() < const Duration(hours:2)
+                && RegExp('鱼缸岛|鲸鱼岛|鲸遇|岛上|岛内|小镇民宿|鲸币|饭票').hasMatch(m.content)));
       if (history.isEmpty) {
         if (islandIdentity.isNotEmpty) messages.add({'role': 'system', 'content': islandIdentity});
         if (layerBundle.personalityExecutionAnchor.isNotEmpty) {

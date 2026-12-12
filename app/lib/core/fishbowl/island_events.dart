@@ -53,8 +53,9 @@ extension IslandEvents on IslandService {
           (page['fish_id'] != null && page['fish_id'] != fish) ||
           items is! List ||
           (items.isNotEmpty && next == null) ||
-          (page['next'] != null && next == null))
+          (page['next'] != null && next == null)) {
         throw const IslandError('事件页暂未核实。');
+      }
       // An old installation or an interrupted reader can be missing receipts.
       // Reconcile facts only; never re-submit the previous action.
       List recovered = [];
@@ -63,8 +64,9 @@ extension IslandEvents on IslandService {
           final res = await client.read(IslandRead.receipts, token);
           if (res['_staleRead'] != true &&
               (res['fish_id'] == null || res['fish_id'] == fish) &&
-              res['receipts'] is List)
+              res['receipts'] is List) {
             recovered = res['receipts'] as List;
+          }
         } on IslandError {
           /* Event progress has its own checkpoint. */
         }
@@ -82,8 +84,9 @@ extension IslandEvents on IslandService {
         for (final raw in recovered.whereType<Map>()) {
           await _recordIslandReceipt(txn, fish, raw);
         }
-        if (items.length >= 50 && next != cursor)
+        if (items.length >= 50 && next != cursor) {
           wait = const Duration(seconds: 1);
+        }
         await txn.update(
           'island_stream',
           {'cursor': next ?? cursor, 'synced': now},
@@ -118,13 +121,43 @@ Future<void> _recordIslandReceipt(Transaction txn, String fish, Map r) async {
   );
   if (older.isNotEmpty &&
       {'已完成', '没办成', '已取消'}.contains(older.first['label']) &&
-      !{'已完成', '没办成', '已取消'}.contains(row['label']))
+      !{'已完成', '没办成', '已取消'}.contains(row['label'])) {
     return;
+  }
   await txn.insert('receipts', {
     'fish': fish,
     ...row,
   }, conflictAlgorithm: ConflictAlgorithm.replace);
-  await IslandStore.spriteReceipt(txn,fish,r);
+  await IslandStore.spriteReceipt(txn, fish, r);
+  await reconcileIslandWish(txn, fish, r);
+  await reconcileIslandTurn(txn, fish, r);
+  await recordIslandMediaReceipt(txn, fish, r);
+  // The service's decision acknowledgment is not proof of having arrived.
+  // Only grounded, completed experiences belong in memories or story offers.
+  final action = row['action']?.toString() ?? '';
+  final fact = IslandPhotoLibrary.safeText(
+    r['facts'] ?? r['summary'] ?? row['detail'],
+    240,
+  );
+  if (row['label'] == '已完成' &&
+      fact.isNotEmpty &&
+      const {
+        'isle:walk',
+        'isle:door',
+        'isle:treat_self',
+        'isle:arcade',
+        'isle:sign_up',
+        'isle:craft',
+        'isle:harvest',
+      }.contains(action)) {
+    await txn.insert('island_stories', {
+      'fish': fish,
+      'rid': 'confirmed:${row['rid']}',
+      'at': row['at'],
+      'kind': 'outside_receipt',
+      'detail': fact,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
   final turn = r['turn_id'];
   if (turn is String) await IslandStore.settleReceipt(txn, fish, turn, r);
 }
@@ -139,9 +172,38 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
       data is! Map ||
       kind is! String ||
       (event['fish_id'] != null && event['fish_id'] != fish) ||
-      (data['fish_id'] != null && data['fish_id'] != fish))
+      (data['fish_id'] != null && data['fish_id'] != fish)) {
     return;
-  final entity = kind == 'visit'
+  }
+  final order = data['order'] is Map ? data['order'] as Map : const {};
+  if (kind == 'media' || kind == 'paint_commission') {
+    if (order['fish_id'] != null && order['fish_id'] != fish) return;
+    await recordIslandMediaEvent(txn, fish, data);
+  }
+  // DSH's board notices are not personal experiences. Keep non-public
+  // account notices on the timeline without attributing them to her.
+  String code(String key) => islandText(data[key], 48).trim().toLowerCase();
+  final tell = code('tell_kind');
+  if (const {
+        'notice',
+        'board',
+        'announce',
+        'announcement',
+        'bulletin',
+        'promo',
+      }.contains(tell) ||
+      code('scope') == 'board' ||
+      code('what') == 'world_board') {
+    return;
+  }
+  final personalNotice =
+      kind == 'service' &&
+      (const {'asset', 'money', 'penalty', 'social'}.contains(tell) ||
+          code('what') == 'world' ||
+          code('svc') == 'world');
+  final entity = kind == 'media'
+      ? _islandId(data['order_id'] ?? order['order_id'])
+      : kind == 'visit'
       ? _islandId(data['visit_id'] ?? data['ref'])
       : kind == 'digest'
       ? _islandId(data['game_id'] ?? data['ref'])
@@ -149,13 +211,22 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
   final rid = entity == null ? 'event:$id' : 'event:$kind:$entity';
   if (kind == 'outside_receipt') {
     final receipt = data['receipt'] is Map ? data['receipt'] as Map : data;
-    final raw = {'ts': event['ts'], ...receipt};
+    final raw = {
+      'ts': event['ts'],
+      if (data['facts'] != null) 'facts': data['facts'],
+      ...receipt,
+    };
     if (islandReceipt(raw, fish) != null) {
       await _recordIslandReceipt(txn, fish, raw);
       return;
     }
   }
   const actions = {
+    'media': '岛上相册',
+    'service': '小店经历',
+    'friend_made': '交到朋友',
+    'highlight': '游戏高光',
+    'paper': '小镇日报',
     'visit': '朋友见面',
     'digest': '游戏结算',
     'buddy': '伙伴消息',
@@ -171,10 +242,22 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     'outside_paused': '岛端暂停',
     'town_news': '岛上近况',
   };
-  final action = actions[kind];
+  final action = personalNotice
+      ? '岛服通知'
+      : kind == 'visit' && data['place'] == 'isle'
+      ? '岛上偶遇'
+      : actions[kind];
   if (action == null) return;
-  String clean(Object? v) => v is String ? islandText(v, 240) : '';
-  final who = clean(data['with_name'] ?? data['other'] ?? data['target_name']);
+  String clean(Object? v) =>
+      v is String ? IslandPhotoLibrary.safeText(v, 240) : '';
+  final named = data['with'] ?? data['friend'] ?? data['from'];
+  final who = clean(
+    data['with_name'] ??
+        data['other'] ??
+        data['target_name'] ??
+        data['friend_name'] ??
+        (named is Map ? named['name'] : null),
+  );
   final game = clean(data['game_zh'] ?? data['game']),
       outcome = clean(data['outcome_zh'] ?? data['result'] ?? data['outcome']);
   String detail = clean(
@@ -182,10 +265,97 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
   );
   String label = '岛服通知';
   bool important = false;
-  if (kind == 'visit') {
+  final what = clean(data['what']);
+  final state = clean(data['state'] ?? order['state']);
+  final refused =
+      data['ok'] == false ||
+      {
+        'refused',
+        'failed',
+        'declined',
+        'cancelled',
+        'not_home',
+        'refunded',
+      }.contains(state) ||
+      what == 'refused' ||
+      what.endsWith('_failed') ||
+      what.endsWith('_refunded');
+  final pending = const {
+    'pending',
+    'queued',
+    'started',
+    'making',
+    'waiting',
+    'accepted',
+  }.contains(state);
+  if (kind == 'media') {
+    final done =
+        (!refused && !pending) &&
+        (const {'done', 'completed'}.contains(state) ||
+            const {
+              'photo_done',
+              'paint_done',
+              'song_done',
+              'song_for_you',
+              'paint_for_you',
+              'gallery_received',
+              'photo_for_you',
+            }.contains(what));
+    final image =
+        done &&
+        (what.startsWith('photo_') ||
+            what.startsWith('paint_') ||
+            what == 'gallery_received' ||
+            const {'photo', 'paint'}.contains(order['kind'] ?? data['kind']));
+    if (image) await _enqueueIslandImage(txn, fish, rid, at, data);
+    label = refused
+        ? '没办成'
+        : done
+        ? '已完成'
+        : '制作中';
+    if (detail.isEmpty) detail = clean(order['what']);
+    if (done && detail.isEmpty) detail = image ? '鱼缸岛相册里有了新图片。' : '岛上的作品已完成。';
+    important = done && detail.isNotEmpty;
+  } else if (personalNotice) {
+    if (detail.isEmpty) detail = clean(data['text'] ?? data['body']);
+  } else if (kind == 'friend_made' ||
+      kind == 'service' ||
+      kind == 'highlight' ||
+      kind == 'social' ||
+      kind == 'paper') {
+    if (detail.isEmpty && kind == 'friend_made' && who.isNotEmpty) {
+      detail = '我和$who成了朋友。';
+    }
+    if (detail.isEmpty && kind == 'highlight') detail = clean(data['line']);
+    if (detail.isEmpty && kind == 'service') detail = clean(data['text']);
+    final complete =
+        !refused &&
+        (state.isEmpty ||
+            const {
+              'done',
+              'completed',
+              'finished',
+              'success',
+              'paid',
+              'delivered',
+              'received',
+            }.contains(state));
+    label = refused
+        ? '没办成'
+        : complete
+        ? '已完成'
+        : '进行中';
+    important = complete && detail.isNotEmpty;
+  } else if (kind == 'visit' &&
+      (refused ||
+          (state.isNotEmpty &&
+              !const {'done', 'ended', 'finished'}.contains(state)))) {
+    label = refused ? '没办成' : '进行中';
+    if (detail.isEmpty) detail = refused ? '这次没能见面。' : '还在等见面结果。';
+  } else if (kind == 'visit') {
     label = '已完成';
     final hasSummary = detail.isNotEmpty;
-    if (detail.isEmpty && who.isNotEmpty) detail = '和${who}见了面。';
+    if (detail.isEmpty && who.isNotEmpty) detail = '和$who见了面。';
     important =
         detail.isNotEmpty &&
         (hasSummary ||
@@ -198,8 +368,9 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
             )).isEmpty);
   } else if (kind == 'digest') {
     label = '已完成';
-    if (detail.isEmpty)
+    if (detail.isEmpty) {
       detail = [game, outcome].where((s) => s.isNotEmpty).join(' · ');
+    }
     important =
         detail.isNotEmpty &&
         (data['highlights'] is List && (data['highlights'] as List).isNotEmpty);
@@ -227,6 +398,20 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
   } else if (kind == 'outside_receipt') {
     label = data['ok'] == false ? '没办成' : '待核对';
   }
+  if ((kind == 'media' || kind == 'visit') && entity != null) {
+    // Keep a final result over a delayed 'making' or 'knocking' event.
+    final previous = await txn.query(
+      'receipts',
+      columns: ['label'],
+      where: 'fish=? AND rid=?',
+      whereArgs: [fish, rid],
+      limit: 1,
+    );
+    if (previous.isNotEmpty &&
+        const {'没办成', '已完成'}.contains(previous.first['label'])) {
+      return;
+    }
+  }
   await txn.insert('receipts', {
     'fish': fish,
     'rid': rid,
@@ -235,8 +420,8 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     'action': action,
     'detail': detail.isEmpty ? action : detail,
     'spent': islandAmount(data['amount_yuan'] ?? data['spent_yuan']),
-  }, conflictAlgorithm: ConflictAlgorithm.ignore);
-  if (important)
+  }, conflictAlgorithm: ConflictAlgorithm.replace);
+  if (important) {
     await txn.insert('island_stories', {
       'fish': fish,
       'rid': rid,
@@ -244,4 +429,5 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
       'kind': kind,
       'detail': detail,
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
 }

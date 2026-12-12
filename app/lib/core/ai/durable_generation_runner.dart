@@ -1,3 +1,5 @@
+import '../reference/world_book_history_policy.dart';
+import '../fishbowl/island_stories.dart';
 import '../fishbowl/island_chat.dart';
 import '../fishbowl/island_service.dart';
 import '../../features/singing/singing_chat_records.dart';
@@ -395,8 +397,18 @@ class DurableGenerationRunner {
       final songOnly = singingTurn.ownsToolRoute(user);
       final islandSpriteIntent = IslandSprites.intent(user.content);
       final islandSpriteTurn = !songOnly && islandSpriteIntent != null;
+      final recentIslandContext = WorldBookHistoryPolicy.withoutRoleplayTurns(previous)
+          .reversed.where((m) => (m.isUser || m.isAssistant) && !m.createdAt.isAfter(user.createdAt)
+              && user.createdAt.difference(m.createdAt) < const Duration(hours: 2))
+          .take(8).toList().reversed.map((m) =>
+            '${m.isAssistant ? "小鲸鱼" : "用户"}：${String.fromCharCodes(m.content.runes.take(220))}').toList();
+      final islandCandidate = !songOnly && (islandSpriteTurn ||
+          IslandChat.direct(user.content, recentIslandContext, false));
+      var allowIslandWrite = job.assistantSourceRevision == 0 &&
+          !user.createdAt.isBefore(DateTime.now().subtract(const Duration(minutes:15))) &&
+          !user.createdAt.isAfter(DateTime.now().add(const Duration(minutes:1)));
       var mayWaitForSongSource = songOnly;
-      final cedarConfigured = !songOnly && !islandSpriteTurn &&
+      final canUseCedar = !songOnly && !islandCandidate &&
           (await db.getSetting('cedar_toy_enabled')) != '0' &&
           ((await secureConfig.readCedarToyToken())?.trim().isNotEmpty ?? false);
       final historicalWebCandidates = songOnly ? null : await db.activePublicWebKnowledgeContext(
@@ -411,14 +423,18 @@ class DurableGenerationRunner {
         latestUserText: user.promptContent,
         recent: recent,
         creativeTargets: creativeTargetSnapshot,
-        cedarConfigured: cedarConfigured,
+        cedarConfigured: canUseCedar,
         historicalWebCandidates: historicalWebCandidates ?? const [],
         songReceipt: singingTurn.directRequest ? singingTurn.prompt : null,
         cancellationToken: effectiveCancellation,
       );
+      final islandRouted = nsfwRoute.toolRoute.kind == 'island';
+      final islandDirect = islandCandidate || (!songOnly && islandRouted &&
+          IslandChat.direct(user.content,recentIslandContext,true));
+      final cedarConfigured = canUseCedar && !islandDirect;
       onNsfwRoute?.call(nsfwRoute);
       final executionStore = TurnExecutionStore(db);
-      var taskIntent = (songOnly || islandSpriteTurn) ? const TurnTaskIntent(available: true) : nsfwRoute.taskIntent.resolvePresentInvitation(
+      var taskIntent = (songOnly || islandDirect) ? const TurnTaskIntent(available: true) : nsfwRoute.taskIntent.resolvePresentInvitation(
         cedarIntent:nsfwRoute.cedarIntent,certain:nsfwRoute.cedarCertain);
       if (cedarConfigured && TurnTaskQuestionSet.needsReview(taskIntent,
           nsfwRoute.cedarIntent, certain:nsfwRoute.cedarCertain)) {
@@ -638,7 +654,7 @@ class DurableGenerationRunner {
         return results;
       }
 
-      var localPlan = (songOnly || islandSpriteTurn) ? null : AgentToolPlanner.routeForTurn(user.content, nsfwRoute.toolRoute);
+      var localPlan = (songOnly || islandDirect) ? null : AgentToolPlanner.routeForTurn(user.content, nsfwRoute.toolRoute);
       if (job.deepThinking) localPlan = null;
       if (blindPlayRequested &&
           (localPlan?.calls.any((call) => const <String>{
@@ -883,8 +899,8 @@ class DurableGenerationRunner {
                 'result_count': r['result_count']}).toList()
           : const <Map<String, Object?>>[];
       final drawingConnection = await secureConfig.readIllustration();
-      final drawingRequested = !songOnly && !islandSpriteTurn && IllustrationCue.explicitRequest(user.content);
-      final canOfferDrawing = !songOnly && !islandSpriteTurn && drawingConnection.active && !IllustrationCue.vetoed(user.content) &&
+      final drawingRequested = !songOnly && !islandDirect && IllustrationCue.explicitRequest(user.content);
+      final canOfferDrawing = !songOnly && !islandDirect && drawingConnection.active && !IllustrationCue.vetoed(user.content) &&
           (drawingRequested || (drawingConnection.autonomous && !nsfwRoute.active));
       final baseRequestMessages = <Map<String, Object?>>[
         if (canOfferDrawing) {
@@ -1673,15 +1689,29 @@ $finalGenerationReminder
            (AgentTaskLoopPolicy.containsProposal(localPlan) &&
               TurnGoalVerification.missing(turnGoals,agentToolResults,localReceipts).isEmpty) ||
            AgentTaskLoopPolicy.hasCommitPendingMedia(agentToolResults));
-      final recentIslandContext = previous.reversed.where((m) =>
-          !m.createdAt.isAfter(user.createdAt) && user.createdAt.difference(m.createdAt) < const Duration(hours: 2))
-          .take(3).toList().reversed.map((m) => m.content.length > 220 ? m.content.substring(0,220) : m.content).toList();
-      final islandReply = !songOnly && !promptBuild.worldBookContext.hasRoleplay && turnGoals.isEmpty
-          ? await IslandChat.answer(user.content,recentIslandContext,routed:nsfwRoute.toolRoute.kind=='island',
+      final allowIsland = !songOnly && !promptBuild.worldBookContext.hasRoleplay &&
+          turnGoals.isEmpty && (islandDirect || IslandChat.relevant(user.content,recentIslandContext,islandRouted));
+      if (allowIsland && !effectiveCancellation.isCancelled &&
+          await db.brainWorkFenceCurrent(originalAttempt.brainFence)) {
+        try {
+          await IslandService.instance.synchronizeLineage(originalAttempt.brainFence.identity['runtime_state_epoch_v1'] ?? '');
+        } catch (_) {
+          // Without an island restore fence only reading is permitted.
+          allowIslandWrite = false;
+        }
+      }
+      final islandReply = allowIsland
+          ? await IslandChat.answer(user.content,recentIslandContext,routed:islandRouted,
               userMessageId:user.id, userAt:user.createdAt, spriteIntent:islandSpriteIntent,
+              allowWrites:allowIslandWrite,
+              attachIslandPhoto:(albumId) async {
+                preparedAgentAttachments.add(await IslandStories(db).prepareIslandPhoto(
+                  albumId,job.assistantMessageId,pendingMediaOwner));
+              },
               restoreEpoch:originalAttempt.brainFence.identity['runtime_state_epoch_v1']??'',
               previousAssistant:previous.reversed.where((m)=>m.isAssistant && user.createdAt.difference(m.createdAt)<const Duration(minutes:10) && IslandSprites.shownRef(m.content)!=null).firstOrNull?.content??'',
-              cancelled:() async => effectiveCancellation.isCancelled || (islandSpriteTurn && !await db.brainWorkFenceCurrent(originalAttempt.brainFence))) : null;
+              cancelled:() async => effectiveCancellation.isCancelled ||
+                  !await db.brainWorkFenceCurrent(originalAttempt.brainFence)) : null;
       var toolsOpen = islandReply == null && taskToolDefinitions.isNotEmpty &&
           !localPlanClosesLoop &&
           allowedTaskCalls() > 0;

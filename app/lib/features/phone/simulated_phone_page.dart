@@ -3241,6 +3241,7 @@ String phoneDateTime(DateTime value) =>
 
 String albumCategoryLabel(String value) => switch (value) {
       'memory' => '回忆',
+      'fishbowl' => '鱼缸岛',
       'self_image' => '形象插画',
       'anime' => '二次元',
       'landscape' => '风景',

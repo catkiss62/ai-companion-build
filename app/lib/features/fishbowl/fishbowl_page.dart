@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -9,6 +12,7 @@ import '../../core/fishbowl/island_guide.dart';
 import '../../core/presentation/twilight_harbor.dart';
 
 part 'island_activity.dart';
+part 'island_decisions.dart';
 
 class FishbowlPage extends StatefulWidget {
   const FishbowlPage({super.key, this.settings = false, this.service});
@@ -18,24 +22,128 @@ class FishbowlPage extends StatefulWidget {
   State<FishbowlPage> createState() => _FishbowlPageState();
 }
 
-class _FishbowlPageState extends State<FishbowlPage> {
+class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver {
   IslandService get service => widget.service ?? IslandService.instance;
   late bool settings = widget.settings;
   Map<String, dynamic>? fish;
   List<Map<String, Object?>> rows = [];
   String? message;
+  String? _confirmedBinding;
   String? summary;
   bool busy = false;
+  bool showingDecisions = false;
+  int _localRevision = 0;
+  int? _readingRevision;
+  Timer? _watch;
+  List<Map<String, Object?>>? decisions;
+  String? decisionError;
   int daysAgo = 0;
   String get nonce => fish!['binding'] as String;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _run(() async {
       await _load();
-      if (!settings && fish?['enabled'] == true) await service.refresh(nonce);
+      if (mounted && !settings && fish?['enabled'] == true) await _refresh();
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _watch?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _watchDecisions();
+    } else {
+      _stopWatching();
+    }
+  }
+
+  void _stopWatching() {
+    _watch?.cancel();
+    _watch = null;
+    _localRevision++;
+  }
+
+  void _watchDecisions() {
+    _stopWatching();
+    if (!showingDecisions || settings || fish == null) return;
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state != null && state != AppLifecycleState.resumed) return;
+    unawaited(_readDecisions());
+    if (fish?['enabled'] == true) {
+      _watch = Timer.periodic(const Duration(seconds: 5), (_) => _readDecisions());
+    }
+  }
+
+  // Local SQLite only. The island can finish a decision while this tab is open.
+  // Refreshing this list must never call the model or consume a server turn.
+  Future<void> _readDecisions() async {
+    if (!mounted ||
+        !showingDecisions ||
+        settings ||
+        fish == null ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
+    final revision = _localRevision;
+    if (_readingRevision == revision) return;
+    _readingRevision = revision;
+    final binding = nonce;
+    bool active() => mounted && revision == _localRevision && binding == fish?['binding'];
+    try {
+      final next = (await service.decisions(binding)).take(30).toList();
+      if (!active()) return;
+      final old = decisions;
+      if (decisionError == null &&
+          old != null &&
+          old.length == next.length &&
+          next.indexed.every((v) => mapEquals(v.$2, old[v.$1]))) {
+        return;
+      }
+      setState(() {
+        decisions = next;
+        decisionError = null;
+      });
+    } on IslandError catch (e) {
+      if (active()) {
+        setState(() {
+          decisions = null;
+          decisionError = e.message;
+        });
+      }
+    } catch (_) {
+      if (active()) setState(() => decisionError = '暂时无法更新本机决定记录。');
+    } finally {
+      if (_readingRevision == revision) _readingRevision = null;
+    }
+  }
+
+  void _selectTab(bool show) {
+    if (show == showingDecisions) return;
+    setState(() => showingDecisions = show);
+    _watchDecisions();
+    if (!show) _reloadReceipts();
+  }
+
+  Future<void> _refresh() async {
+    final binding = nonce;
+    _confirmedBinding = null;
+    await service.refresh(binding);
+    if (mounted) _confirmedBinding = binding;
+  }
+
+  void _reloadReceipts() {
+    // Re-read local events that came in while the user was reading decisions.
+    // This must not clear a previous server failure or imply a fresh position.
+    _run(() async {}, localOnly: true);
   }
 
   Future<void> _load() async {
@@ -45,17 +153,23 @@ class _FishbowlPageState extends State<FishbowlPage> {
         : await service.day(next['binding'] as String, daysAgo);
     if (!mounted) return;
     setState(() {
-      if (fish?['binding'] != next?['binding']) summary = null;
+      if (fish?['binding'] != next?['binding']) {
+        summary = null;
+        decisions = null;
+        decisionError = null;
+        showingDecisions = false;
+      }
       fish = next;
       rows = history;
     });
+    _watchDecisions();
   }
 
-  Future<void> _run(Future<void> Function() task) async {
+  Future<void> _run(Future<void> Function() task, {bool localOnly = false}) async {
     if (busy) return;
     setState(() {
       busy = true;
-      message = null;
+      if (!localOnly) message = null;
     });
     String? error;
     try {
@@ -70,11 +184,12 @@ class _FishbowlPageState extends State<FishbowlPage> {
     } catch (_) {
       error ??= '暂时无法读取本机记录。';
     }
-    if (mounted)
+    if (mounted) {
       setState(() {
         busy = false;
-        message = error;
+        if (!localOnly || error != null) message = error;
       });
+    }
   }
 
   Future<void> _bind() async {
@@ -121,7 +236,8 @@ class _FishbowlPageState extends State<FishbowlPage> {
       settings = !settings;
       summary = null;
     });
-    if (!settings && fish?['enabled'] == true) _run(() => service.refresh(nonce));
+    _watchDecisions();
+    if (!settings && fish?['enabled'] == true) _run(_refresh);
   }
 
   @override
@@ -134,9 +250,7 @@ class _FishbowlPageState extends State<FishbowlPage> {
           if (!settings && f != null)
             IconButton(
               tooltip: '刷新',
-              onPressed: busy || f['enabled'] != true
-                  ? null
-                  : () => _run(() => service.refresh(nonce)),
+              onPressed: busy || f['enabled'] != true ? null : () => _run(_refresh),
               icon: const Icon(Icons.refresh_rounded),
             ),
           IconButton(
@@ -177,13 +291,13 @@ class _FishbowlPageState extends State<FishbowlPage> {
                     children: [
                       SwitchListTile(
                         title: const Text('同步岛上活动'),
-                        subtitle: const Text('打开活动窗时读取岛服的状态和回执。'),
+                        subtitle: const Text('同步近况和回执。关闭后，自主上岛也会关闭。'),
                         value: f['enabled'] == true,
                         onChanged: busy
                             ? null
                             : (on) => _run(() async {
                                 await service.enable(nonce, on);
-                                if (on) await service.refresh(nonce);
+                                if (on) await _refresh();
                               }),
                       ),
                       ListTile(
@@ -305,7 +419,11 @@ class _FishbowlPageState extends State<FishbowlPage> {
               ),
               FilledButton(onPressed: _switchPage, child: const Text('前往设置')),
             ] else if (f != null) ...[
-              _HarborCard(f, _time, refreshingOrFailed: busy || message != null),
+              _HarborCard(
+                f,
+                _time,
+                refreshingOrFailed: _confirmedBinding != nonce || message != null,
+              ),
               const SizedBox(height: 5),
               if (f['stale'] == true && f['balanceAt'] is int)
                 Text('余额上次核实：${_time(f['balanceAt'] as int)}'),
@@ -319,76 +437,111 @@ class _FishbowlPageState extends State<FishbowlPage> {
                   (f['missing'] as List).contains('小手机约见') &&
                   f['phoneAt'] is int)
                 Text('小手机约见上次核实：${_time(f['phoneAt'] as int)}'),
-              for (final p in [
-                ...(f['promises'] as List? ?? []),
-                ...(f['meets'] as List? ?? []),
-              ].whereType<Map>())
-                _Appointment(p, _time),
-              _BalanceCard(f),
-              const SizedBox(height: 9),
-              Row(
-                children: [
-                  Expanded(child: Text('岛上行程', style: Theme.of(context).textTheme.titleMedium)),
-                  DropdownButton<int>(
-                    value: daysAgo,
-                    items: List.generate(
-                      7,
-                      (i) => DropdownMenuItem(
-                        value: i,
-                        child: Text(
-                          i == 0
-                              ? '今天'
-                              : i == 1
-                              ? '昨天'
-                              : '$i 天前',
+              _ActivityTabs(showingDecisions, _selectTab),
+              if (showingDecisions) ...[
+                Text('最近 30 条 · 北京时间', style: Theme.of(context).textTheme.labelLarge),
+                Padding(
+                  padding: const EdgeInsets.only(top: 4, bottom: 12),
+                  child: Text(
+                    '已交回合表示岛服已收到选择。实际到达和消费以岛上行程的回执为准。',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+                if (decisionError != null)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(decisionError!),
+                    trailing: TextButton(onPressed: _readDecisions, child: const Text('重试')),
+                  )
+                else if (decisions == null)
+                  const LinearProgressIndicator()
+                else if (decisions!.isEmpty)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.lightbulb_outline_rounded),
+                    title: const Text('还没有决定记录'),
+                    subtitle: Text(
+                      f['enabled'] != true
+                          ? '同步已关闭，当前只显示本机记录。'
+                          : f['autonomous'] != true
+                          ? '在设置中打开「自主上岛」，她就可以接收岛上回合。'
+                          : '收到新回合后，这里会显示她的选择和处理结果。',
+                    ),
+                  ),
+                for (final row in decisions ?? const <Map<String, Object?>>[])
+                  _DecisionCard(row, _time(row['at'] as int)),
+              ] else ...[
+                for (final p in [
+                  ...(f['promises'] as List? ?? []),
+                  ...(f['meets'] as List? ?? []),
+                ].whereType<Map>())
+                  _Appointment(p, _time),
+                _BalanceCard(f),
+                const SizedBox(height: 9),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text('北京时间早上 6 点换日', style: Theme.of(context).textTheme.bodySmall),
+                    ),
+                    DropdownButton<int>(
+                      value: daysAgo,
+                      items: List.generate(
+                        7,
+                        (i) => DropdownMenuItem(
+                          value: i,
+                          child: Text(
+                            i == 0
+                                ? '今天'
+                                : i == 1
+                                ? '昨天'
+                                : '$i 天前',
+                          ),
                         ),
                       ),
+                      onChanged: busy
+                          ? null
+                          : (i) {
+                              if (i != null) {
+                                setState(() {
+                                  daysAgo = i;
+                                  summary = null;
+                                  rows = [];
+                                });
+                                _reloadReceipts();
+                              }
+                            },
                     ),
-                    onChanged: busy
+                  ],
+                ),
+                const SizedBox(height: 12),
+                if (rows.isEmpty && !busy) const ListTile(title: Text('本机还没有这一天的活动回执。')),
+                for (final (i, r) in rows.indexed)
+                  _Receipt(r, _time(r['at'] as int), first: i == 0, last: i == rows.length - 1),
+                if (f['enabled'] == true && rows.any((r) => r['label'] == '已完成'))
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.auto_awesome_outlined, size: 17),
+                    onPressed: busy
                         ? null
-                        : (i) {
-                            if (i != null) {
-                              setState(() {
-                                daysAgo = i;
-                                summary = null;
-                              });
-                              _run(() async {});
-                            }
-                          },
+                        : () => _run(() async {
+                            final result = await service.reviewDay(nonce, daysAgo);
+                            if (mounted) setState(() => summary = result);
+                          }),
+                    label: const Text('让小鲸鱼回顾这一天 · 第一通道'),
                   ),
-                ],
-              ),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 16),
-                child: Text('北京时间早上 6 点换日', style: Theme.of(context).textTheme.bodySmall),
-              ),
-              if (rows.isEmpty && !busy) const ListTile(title: Text('本机还没有这一天的活动回执。')),
-              for (final (i, r) in rows.indexed)
-                _Receipt(r, _time(r['at'] as int), first: i == 0, last: i == rows.length - 1),
-              if (f['enabled'] == true && rows.any((r) => r['label'] == '已完成'))
-                FilledButton.tonalIcon(
-                  icon: const Icon(Icons.auto_awesome_outlined, size: 17),
-                  onPressed: busy
-                      ? null
-                      : () => _run(() async {
-                          final result = await service.reviewDay(nonce, daysAgo);
-                          if (mounted) setState(() => summary = result);
-                        }),
-                  label: const Text('让小鲸鱼回顾这一天 · 第一通道'),
-                ),
-              if (summary != null)
-                Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text(summary!)),
-              if ((f['isleInfo'] ?? '') != '')
-                Card(
-                  margin: const EdgeInsets.only(top: 12),
-                  child: ExpansionTile(
-                    key: PageStorageKey('home-${f['id']}'),
-                    shape: const Border(),
-                    collapsedShape: const Border(),
-                    title: const Text('岛上资产与住处'),
-                    children: [ListTile(title: SelectableText(f['isleInfo'] as String))],
+                if (summary != null)
+                  Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text(summary!)),
+                if ((f['isleInfo'] ?? '') != '')
+                  Card(
+                    margin: const EdgeInsets.only(top: 12),
+                    child: ExpansionTile(
+                      key: PageStorageKey('home-${f['id']}'),
+                      shape: const Border(),
+                      collapsedShape: const Border(),
+                      title: const Text('岛上资产与住处'),
+                      children: [ListTile(title: SelectableText(f['isleInfo'] as String))],
+                    ),
                   ),
-                ),
+              ],
             ],
           ],
         ),
@@ -477,6 +630,11 @@ class _LimitsDialogState extends State<_LimitsDialog> {
               helperMaxLines: 2,
             ),
           ),
+          const SizedBox(height: 12),
+          Text(
+            '媒体订单每周一北京时间零点换周。填 0 停用该类。已受理和待核实的订单也占次数，确认退款后释放。',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
           for (final e in counts.entries)
             Padding(
               padding: const EdgeInsets.only(top: 12),
@@ -490,6 +648,8 @@ class _LimitsDialogState extends State<_LimitsDialog> {
                 decoration: InputDecoration(labelText: '${islandQuotaLabels[e.key]} · 每周次数'),
               ),
             ),
+          const SizedBox(height: 12),
+          Text('下单前核对余额、当日预算和岛服报价。缺少报价时不会自主下单。', style: Theme.of(context).textTheme.bodySmall),
           if (error != null)
             Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
         ],

@@ -1,0 +1,260 @@
+import 'dart:async';
+
+import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
+import 'package:ai_companion_localfirst/core/presentation/app_theme.dart';
+import 'package:ai_companion_localfirst/core/presentation/whale_motion.dart';
+import 'package:ai_companion_localfirst/features/fishbowl/fishbowl_page.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+typedef _Rows = List<Map<String, Object?>>;
+
+class _Trip extends Fake implements IslandService {
+  final at = DateTime.utc(2026, 12, 12, 10, 41).millisecondsSinceEpoch;
+  String binding = 'slot-a';
+  bool enabled = true;
+  bool? here = true;
+  bool? open = true;
+  bool failed = false;
+  int refreshes = 0;
+  int reads = 0;
+  int? savedCents;
+  Map<String, int>? savedLimits;
+  String? error;
+  String detail = '已请岛服安排新的决定回合。';
+  String receipt = '在店里喝茶';
+  Completer<_Rows>? delayed;
+  int count = 1;
+  String line = '在家歇着，没在镇上哪个地方';
+  @override
+  Future<Map<String, dynamic>> current() async => {
+    'binding': binding,
+    'id': binding,
+    'name': '丶浅浅',
+    'enabled': enabled,
+    'autonomous': enabled,
+    'synced': at,
+    'nowAt': at,
+    'now': line,
+    'isleHere': here,
+    'isleOpen': open,
+    'isleHint': '仍可查看最近的回执',
+    'state': 'in_town',
+    'cents': 100,
+    'quotas': {'photo': 5, 'art': 2, 'paint': 2, 'song': 2},
+  };
+
+  @override
+  Future<void> configure(String nonce, int cents, Map<String, int> quotas) async {
+    savedCents = cents;
+    savedLimits = quotas;
+  }
+
+  @override
+  Future<void> refresh(String nonce) async {
+    refreshes++;
+    if (failed) throw const IslandError('这次没有连上岛服');
+  }
+
+  @override
+  Future<_Rows> day(String nonce, int daysAgo) async => [
+    {'at': at, 'detail': receipt, 'label': '已完成', 'spent': '0.20'},
+  ];
+
+  @override
+  Future<_Rows> decisions(String nonce) async {
+    reads++;
+    if (error != null) throw IslandError(error!);
+    if (delayed != null) return delayed!.future;
+    return [
+      for (var i = 0; i < count; i++)
+        {
+          'at': at - i * 60000,
+          'title': '第${i + 1}条 · 去镜湖',
+          'state': i == 0 ? '已交回合' : '未办成',
+          'detail': i == 0 ? detail : '原来的店已经打烊了。',
+        },
+    ];
+  }
+}
+
+Widget _page(_Trip service, {double scale = 1}) => MaterialApp(
+  theme: CompanionAppTheme.dark(),
+  builder: (context, view) => MediaQuery(
+    data: MediaQuery.of(
+      context,
+    ).copyWith(textScaler: TextScaler.linear(scale), disableAnimations: true),
+    child: WhaleMotionHost(child: view!),
+  ),
+  home: FishbowlPage(service: service),
+);
+
+Future<void> _show(WidgetTester tester, _Trip trip, {double scale = 1}) async {
+  await tester.pumpWidget(_page(trip, scale: scale));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _tap(WidgetTester tester, String label) async {
+  await tester.ensureVisible(find.text(label));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(label));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('decisions show the latest 30 and preserve the separate receipt timeline', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 645));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final trip = _Trip()..count = 32;
+    await _show(tester, trip, scale: 1.5);
+    expect(find.text('在鱼缸岛上'), findsOneWidget);
+    expect(find.textContaining('在家歇着'), findsNothing);
+    expect(trip.reads, 0);
+    await _tap(tester, '她的决定');
+    expect(find.text('已交回合'), findsOneWidget);
+    expect(find.text('12/12 18:41'), findsOneWidget);
+    expect(find.textContaining('实际到达'), findsOneWidget);
+    expect(find.text('在店里喝茶'), findsNothing);
+    await tester.scrollUntilVisible(find.text('第30条 · 去镜湖'), 260, maxScrolls: 60);
+    await tester.pumpAndSettle();
+    expect(find.text('第31条 · 去镜湖'), findsNothing);
+    await tester.scrollUntilVisible(find.text('岛上行程'), -320, maxScrolls: 60);
+    await _tap(tester, '岛上行程');
+    expect(find.text('在店里喝茶'), findsOneWidget);
+    expect(find.text('已交回合'), findsNothing);
+    expect(trip.refreshes, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'local decisions update on screen only, pause and survive resume without server reads',
+    (tester) async {
+      final trip = _Trip();
+      await _show(tester, trip);
+      await _tap(tester, '她的决定');
+      expect(trip.reads, 1);
+      trip.detail = '服务端已接受行程';
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+      expect(find.text(trip.detail), findsOneWidget);
+      expect(trip.reads, 2);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump(const Duration(seconds: 11));
+      expect(trip.reads, 2);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(trip.reads, 3);
+      await _tap(tester, '岛上行程');
+      await tester.pump(const Duration(seconds: 11));
+      expect(trip.reads, 3);
+      expect(trip.refreshes, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('old binding cannot reappear from a slow local decision query', (tester) async {
+    final trip = _Trip()..delayed = Completer<_Rows>();
+    await _show(tester, trip);
+    await tester.tap(find.text('她的决定'));
+    await tester.pump();
+    expect(trip.reads, 1);
+    await tester.pump(const Duration(seconds: 7));
+    expect(trip.reads, 1);
+    final old = trip.delayed!;
+    trip.binding = 'slot-b';
+    trip.delayed = null;
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pumpAndSettle();
+    old.complete([
+      {'at': trip.at, 'title': '旧鱼号记录', 'detail': '', 'state': '已完成'},
+    ]);
+    await tester.pumpAndSettle();
+    await _tap(tester, '她的决定');
+    expect(find.text('旧鱼号记录'), findsNothing);
+    expect(find.text('第1条 · 去镜湖'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'online connection is distinct from island location and paused sync remains historical',
+    (tester) async {
+      final trip = _Trip()..here = false;
+      await _show(tester, trip);
+      expect(find.text('暂不在岛上'), findsOneWidget);
+      expect(find.textContaining('已在线'), findsOneWidget);
+      expect(find.text('仍可查看最近的回执'), findsOneWidget);
+      trip.open = false;
+      await tester.tap(find.byTooltip('刷新'));
+      await tester.pumpAndSettle();
+      expect(find.text('岛上暂未开放'), findsOneWidget);
+      trip.open = true;
+      trip.here = true;
+      trip.failed = true;
+      await tester.tap(find.byTooltip('刷新'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('上次同步时在线'), findsOneWidget);
+      expect(find.textContaining('已在线'), findsNothing);
+      await _tap(tester, '她的决定');
+      expect(find.text(trip.detail), findsOneWidget);
+      expect(find.text('这次没有连上岛服'), findsOneWidget);
+    },
+  );
+
+  testWidgets('disabled sync allows read-only retry without a subscription', (tester) async {
+    final trip = _Trip()
+      ..enabled = false
+      ..error = '无法打开本机记录';
+    await _show(tester, trip);
+    await _tap(tester, '她的决定');
+    expect(find.text('无法打开本机记录'), findsOneWidget);
+    trip.error = null;
+    trip.count = 0;
+    await _tap(tester, '重试');
+    expect(find.text('还没有决定记录'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 11));
+    expect(trip.reads, 2);
+    expect(trip.refreshes, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('narrow budget editor keeps prices in cents and a disabled photo quota', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 660));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final trip = _Trip();
+    await _show(tester, trip, scale: 1.5);
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('本机消费预算与周次数'), 140);
+    await _tap(tester, '本机消费预算与周次数');
+    expect(find.textContaining('确认退款后释放'), findsOneWidget);
+    final inputs = find.byType(TextField);
+    await tester.enterText(inputs.at(0), '1.50');
+    await tester.ensureVisible(inputs.at(1));
+    await tester.enterText(inputs.at(1), '0');
+    await _tap(tester, '保存');
+    expect(trip.savedCents, 150);
+    expect(trip.savedLimits, {'photo': 0, 'art': 2, 'paint': 2, 'song': 2});
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('returning to receipts reflects local events without promoting cached status', (
+    tester,
+  ) async {
+    final trip = _Trip()..failed = true;
+    await _show(tester, trip);
+    await _tap(tester, '她的决定');
+    trip.receipt = '已经走到了镜湖';
+    await _tap(tester, '岛上行程');
+    expect(find.text(trip.receipt), findsOneWidget);
+    expect(find.text('这次没有连上岛服'), findsOneWidget);
+    expect(find.textContaining('上次同步时在线'), findsOneWidget);
+    expect(find.textContaining('已在线'), findsNothing);
+    expect(trip.refreshes, 1);
+    expect(tester.takeException(), isNull);
+  });
+}
