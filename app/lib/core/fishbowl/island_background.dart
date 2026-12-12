@@ -87,6 +87,23 @@ class IslandBackground {
       }
     }
 
+    // Separate from the poll and outing loops. An unavailable model or a
+    // slow social lookup must not delay a live game or an invitation.
+    Future<void> errands() async {
+      Future<bool> stopped() async =>
+          !service.receiver.canAsk || !await awake();
+      while (true) {
+        await Future<void>.delayed(const Duration(seconds: 30));
+        try {
+          if (!await stopped()) {
+            await service.followIslandErrands(cancelled: stopped);
+          }
+        } catch (e) {
+          await service.backgroundIssue('岛上委托', e);
+        }
+      }
+    }
+
     Future<void> handleTurns() async {
       while (true) {
         var delay = const Duration(seconds: 3);
@@ -113,6 +130,7 @@ class IslandBackground {
       readEvents(),
       handleTurns(),
       followWishes(),
+      errands(),
       runIslandReports(db),
     ]);
   }

@@ -6,12 +6,14 @@ import 'package:sqflite/sqflite.dart';
 
 import '../storage/secure_config.dart';
 import 'island_client.dart';
+import 'island_contacts.dart';
 import 'island_store.dart';
 import 'island_model.dart';
 import 'island_guide.dart';
 import 'island_turn_policy.dart';
 import 'island_photo_library.dart';
 part 'island_queries.dart';
+part 'island_errands.dart';
 part 'island_wish.dart';
 part 'island_media.dart';
 part 'island_album.dart';

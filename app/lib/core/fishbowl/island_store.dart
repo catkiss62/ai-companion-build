@@ -8,6 +8,7 @@ import 'island_client.dart';
 import 'island_service.dart'
     show
         createIslandWishes,
+        createIslandErrands,
         createIslandSocial,
         createIslandMedia,
         createIslandAlbum,
@@ -39,7 +40,7 @@ class IslandStore {
     final dir = await getApplicationSupportDirectory();
     return openDatabase(
       p.join(dir.path, 'fishbowl_device_v1.db'),
-      version: 7,
+      version: 8,
       onCreate: (db, _) => create(db),
       onUpgrade: upgrade,
     );
@@ -55,6 +56,7 @@ class IslandStore {
       if (old >= 6) await createIslandWishes(db);
       await _createReceiver(db);
     }
+    if (old < 8 && next >= 8) await createIslandErrands(db);
   }
 
   static Future<void> create(Database db) async {
@@ -75,6 +77,7 @@ class IslandStore {
     await _createSpriteOrders(db);
     await _createContinuity(db);
     await _createReceiver(db);
+    await createIslandErrands(db);
   }
 
   static Future<void> _createReceiver(Database db) async {
@@ -368,6 +371,10 @@ class IslandStore {
   }
 
   static Future<void> _cancelPending(Transaction txn, String id) async {
+    await txn.rawUpdate(
+      "UPDATE island_errands SET phase='cancelled',report='' WHERE fish=? AND (phase='open' OR report='pending')",
+      [id],
+    );
     await txn.rawUpdate(
       "UPDATE island_wishes SET phase='closed',aim='',destination='',"
       "result='原有行程已停止跟进。实际结果以岛服回执为准。' WHERE fish=? AND phase<>'closed'",

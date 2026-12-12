@@ -735,6 +735,91 @@ extension IslandWishes on IslandService {
     }
   }
 
+  // Outside §3k: a lost response (including HTTP 200 / unavailable)
+  // does not mean that the walk failed. Only the *same* job can be replayed,
+  // at most once, after checking the fish's own page and live permissions.
+  // This is deliberately scoped to walking, never purchases or social sends.
+  Future<Map> _checkedWalk(
+    String token,
+    String fish,
+    String to,
+    String ref,
+    Future<bool> Function() stale,
+  ) async {
+    const unknown = IslandError('行程还没有确切回执。', code: 'WALK_UNVERIFIED');
+    const stopped = IslandError('已停止核对行程。', code: 'LOCAL_STOP');
+    var delay = const Duration(seconds: 2);
+    for (var pass = 0; pass < 2; pass++) {
+      try {
+        final result = await client.walk(token, to, ref);
+        final rc = result['receipt'];
+        if ((result['ref'] != null && result['ref'] != ref) ||
+            (result['fish_id'] != null && result['fish_id'] != fish) ||
+            (result['do'] != null && result['do'] != 'walk') ||
+            result['_staleRead'] == true ||
+            (rc is Map &&
+                ((rc['fish_id'] != null && rc['fish_id'] != fish) ||
+                    (rc['ref'] != null && rc['ref'] != ref) ||
+                    (rc['action'] != null &&
+                        !{'isle:walk', 'walk'}.contains(rc['action']))))) {
+          throw unknown;
+        }
+        if (result['code'] != 'unavailable') {
+          if (result['ok'] is! bool) throw unknown;
+          return result;
+        }
+        if (result['ok'] != false || pass == 1) throw unknown;
+      } on IslandError catch (e) {
+        if (e.code == unknown.code) rethrow;
+        if (e.code == 'MALFORMED') throw unknown;
+        if (pass == 1) {
+          // A later error, including a limit, cannot disprove the first send.
+          throw IslandError(e.message, code: unknown.code);
+        }
+        if (e.status == 429 ||
+            e.code.toUpperCase().contains('RATE_LIMITED') ||
+            e.code == 'TOWN_OFF' ||
+            (!{'TIMEOUT', 'NETWORK', 'TOWN_RESTARTING'}.contains(e.code) &&
+                !const {502, 503, 504}.contains(e.status))) {
+          rethrow;
+        }
+        delay = e.retryAfter ?? delay;
+        if (delay > const Duration(seconds: 5)) throw unknown;
+      }
+      if (await stale()) throw stopped;
+      await Future<void>.delayed(delay);
+      if (await stale()) throw stopped;
+      try {
+        final own = await client.look(token, '我的');
+        _checkQueryBinding(own, fish, fresh: true);
+        if (own['ok'] != true ||
+            (own['topic'] != null && own['topic'] != '我的')) {
+          throw unknown;
+        }
+        if (await stale()) throw stopped;
+        final raw = await client.read(IslandRead.status, token);
+        final status = islandStatus(raw);
+        if (status['id'] != fish ||
+            raw['_staleRead'] == true ||
+            !{'ready', 'in_town'}.contains(status['state']) ||
+            status['isleOpen'] == false ||
+            status['isleHere'] == false) {
+          throw unknown;
+        }
+        if (await stale()) throw stopped;
+        final settings = await client.read(IslandRead.settings, token);
+        _checkQueryBinding(settings, fish, fresh: true);
+        final prefs = settings['settings'];
+        if (prefs is! Map || prefs['paused'] != false) throw unknown;
+      } on IslandError catch (e) {
+        if (e.code == stopped.code) rethrow;
+        throw IslandError(e.message, code: unknown.code);
+      }
+      if (await stale()) throw stopped;
+    }
+    throw unknown;
+  }
+
   Future<String> _sendWish(
     Map b,
     String ref,
@@ -838,6 +923,14 @@ extension IslandWishes on IslandService {
     }
 
     Future<String> failed(IslandError e) async {
+      if (walk && e.code == 'WALK_UNVERIFIED') {
+        return update(
+          'uncertain',
+          '待核对',
+          '去$to的行程还没确认，我会核对回执，不再重复出发。${islandText(e.message, 110)}',
+          retry: const Duration(minutes: 1),
+        );
+      }
       final retryable =
           e.retryAfter != null ||
           e.status == 429 ||
@@ -921,37 +1014,11 @@ extension IslandWishes on IslandService {
           retry: const Duration(minutes: 1),
         );
       }
-      Map result;
-      try {
-        result = await client.walk(token, to, ref);
-      } on IslandError catch (e) {
-        if (e.retryAfter != null ||
-            (e.status != null && e.status! < 500) ||
-            await stale()) {
-          rethrow;
-        }
-        // Same ref only, after a fresh check. Repeating a charge or using
-        // a different action is never an error recovery strategy.
-        await client.look(token, '我的');
-        if (await stale()) rethrow;
-        result = await client.walk(token, to, ref);
-      }
-      if ((result['ref'] != null && result['ref'] != ref) ||
-          (result['fish_id'] != null && result['fish_id'] != fish) ||
-          (result['do'] != null && result['do'] != 'walk') ||
-          result['_staleRead'] == true) {
-        return update('uncertain', '待核对', '这条回执没法核实，我先确认自己在哪儿。');
-      }
+      final result = await _checkedWalk(token, fish, to, ref, stale);
+      if (await stale()) return stopped();
       final rc = result['receipt'];
       final detail = islandText(result['text'] ?? result['reason'], 190);
       final state = rc is Map ? rc['state'] : null;
-      if (rc is Map &&
-          ((rc['fish_id'] != null && rc['fish_id'] != fish) ||
-              (rc['ref'] != null && rc['ref'] != ref) ||
-              (rc['action'] != null &&
-                  !{'isle:walk', 'walk'}.contains(rc['action'])))) {
-        return update('uncertain', '待核对', '这次步行回执与申请不一致，需要先核对位置。');
-      }
       if (result['ok'] != true ||
           islandMovementRefused(result) ||
           (rc is Map && islandMovementRefused(rc)) ||

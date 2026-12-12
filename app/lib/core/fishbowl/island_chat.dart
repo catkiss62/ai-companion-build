@@ -29,7 +29,9 @@ class IslandChat {
   static final _verify = RegExp(
     '你.{0,7}(?:没|没有|根本没|一直|还在|怎么还|又在).{0,9}(?:出门|出发|去|离开|在家|动|民宿|家里|原地)|没动|没挪|没走|没出门|没出去|还不动|(?:你|现在|这会儿|走|又|^)到哪|到没|到了吗|到了没|没到吗|走了没|现在在哪|你在哪|^在哪|你的位置|当前位置|^位置|还在那|你真的去|去了吗|去没去|走到没|在路上|查下进度|这次真的|怎么没去|你在编|编的吧',
   );
-  static final _later = RegExp('下次|以后|将来|建议|有空|改天|明天|晚点|回头|有机会|可以考虑|以后再');
+  static final _later = RegExp(
+    '下次|以后|将来|建议|有空|改天|明天|明早|明晚|后天|晚点|回头|有机会|可以考虑|以后再',
+  );
   static final _veto = RegExp(
     '假如|如果|假设|设想|打个比方|我说的是|只是问|只是说|不是让|不是叫|没让|没有让|先别|不必|不要|不用|不想|别(?:再)?在(?:鱼缸岛|鲸鱼岛|岛)|别去|不去|不让|不出|取消|停下|我在问|我自己去|(?:^|[，。])我去|我出门|他叫|她叫|他说|她说|转述|原话|复述|翻译|举例|回忆|上次去|是不是去|去没去|写(?:一|个|段|个)?故事|能不能(?:做到|支持)|支持.*吗|怎么做|教程|什么功能|可不可以做到|费用|多少钱|什么价格',
   );
@@ -73,6 +75,62 @@ class IslandChat {
     caseSensitive: false,
   );
 
+  // Only a fresh social context may resolve “那两个回了吗 / 算了不用回了”.
+  // A generic old island mention is not authority to schedule a private message.
+  static final _errandSubject = RegExp(
+    '招呼|搭话|问(?:声|个|一下)?好|回应|私信|回复|回信|回.{0,6}(?:那两|他们|她们|消息)|(?:两|2)(?:条|个)鱼|社交委托',
+  );
+  static final _errandProgress = RegExp(
+    '进度|怎么样|(?:撤回|取消|回|回过|回好|回完|回复|回应|发|发出|发出去|问好|招呼|回过去|回那两条鱼|办|办好|处理|完成|做完|说)(?:了|过|完|好)?(?:吗|没|了么)|还有.{0,6}没回|有.{0,5}待回|委托.{0,6}(?:情况|结果)|(?:查|看看).{0,8}委托',
+  );
+  static final _differentThread = RegExp(
+    '微信|QQ|群友|群里|群消息|朋友圈|微博|工作群|电话短信',
+    caseSensitive: false,
+  );
+
+  /// Social errands are distinct from ordinary inbox and movement queries.
+  static bool _errandStatus(String user, List<String> recent) {
+    if (!_errandProgress.hasMatch(user) ||
+        RegExp(
+          '立绘|画铺|定制|约稿|绘画|照片|拍照|出发|出门|回(?:复|应)?你|(?:^|[，,。 ])(?:他们|她们|对方)(?:给你)?回|收到',
+        ).hasMatch(user)) {
+      return false;
+    }
+    if (_errandSubject.hasMatch(user) || user.contains('委托')) return true;
+    return !_departing(user) &&
+        RegExp('那两|那件事|之前的|回了|办好|进度|发了|怎么样了').hasMatch(user) &&
+        recent.reversed.take(2).any(_errandSubject.hasMatch);
+  }
+
+  static bool _errandContext(String user, List<String> recent) {
+    if (_external.hasMatch(user) || _differentThread.hasMatch(user)) {
+      return false;
+    }
+    if (_island.hasMatch(user)) return true;
+    final nearby = recent.reversed
+        .take(3)
+        .takeWhile(
+          (s) => !_differentThread.hasMatch(s) && !_external.hasMatch(s),
+        );
+    return nearby.any(_island.hasMatch) && nearby.any(_errandSubject.hasMatch);
+  }
+
+  static String? errandOperation(String user, List<String> recent) {
+    if (!_errandContext(user, recent)) return null;
+    if (RegExp('转发|转述|引用|复述|朋友说|别人说|扮演|假装|翻译').hasMatch(user)) {
+      return null;
+    }
+    if (_errandStatus(user, recent)) return '委托';
+    if (RegExp(
+      r'我在问|不是让|我自己|(?:^|[，,。 ]|还是)我(?:明天|后天)|要不要|会不会|是不是|怎么办|[?？]|[么吗呢][。！ ]*$',
+    ).hasMatch(user)) {
+      return null;
+    }
+    if (islandErrandCancel(user)) return 'withdraw';
+    if (islandErrandRequest(user)) return 'defer';
+    return null;
+  }
+
   static bool relevant(String user, List<String> recent, bool routed) {
     if (_external.hasMatch(user) && !_island.hasMatch(user)) return false;
     if (routed || _island.hasMatch(user)) return true;
@@ -84,7 +142,8 @@ class IslandChat {
     ).hasMatch(user)) {
       return false;
     }
-    return _follow.hasMatch(user) ||
+    return errandOperation(user, recent) != null ||
+        _follow.hasMatch(user) ||
         _verify.hasMatch(user) ||
         _cancel.hasMatch(user) ||
         _departing(user) ||
@@ -97,6 +156,7 @@ class IslandChat {
     if (_external.hasMatch(user) || !relevant(user, recent, routed)) {
       return false;
     }
+    if (errandOperation(user, recent) != null) return true;
     if (_island.hasMatch(user) || routed) {
       return wantsToolList(user) ||
           _verify.hasMatch(user) ||

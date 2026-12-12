@@ -327,9 +327,12 @@ extension IslandQueries on IslandService {
     if (stored != null) return stored;
     if (await cancelled()) return '社交请求已取消。';
 
-    final status = islandStatus(await client.read(IslandRead.status, token));
+    final rawStatus = await client.read(IslandRead.status, token);
+    final status = islandStatus(rawStatus);
     if (status['id'] != fish ||
-        status['stale'] == true ||
+        rawStatus['ok'] == false ||
+        rawStatus['paused'] == true ||
+        rawStatus['_staleRead'] == true ||
         status['isleOpen'] == false ||
         !{'ready', 'in_town'}.contains(status['state'])) {
       return '岛服当前不可用或已暂停，本次操作未发送。';
@@ -337,7 +340,8 @@ extension IslandQueries on IslandService {
     final settings = await client.read(IslandRead.settings, token);
     _checkQueryBinding(settings, fish, fresh: true);
     final prefs = settings['settings'];
-    if (prefs is! Map || prefs['paused'] != false) return '未核实岛服当前允许操作，本次没有发送。';
+    if (settings['ok'] == false || prefs is! Map || prefs['paused'] != false)
+      return '未核实岛服当前允许操作，本次没有发送。';
     final text = _islandPublicText(
       args['text'],
       kind == 'post'
@@ -420,7 +424,17 @@ extension IslandQueries on IslandService {
           post && !RegExp(r'^[A-Za-z0-9_-]{1,64}$').hasMatch(key)) {
         return '没有拿到明确的鲸遇对象，本次未发送。';
       }
-      if (!_hasJingyuTarget(feed, key, post: post)) {
+      final verified = post
+          ? _hasJingyuTarget(feed, key, post: true)
+          : islandContacts(
+                  feed: feed,
+                  phone: const {},
+                  friends: const {},
+                  selfId: fish,
+                  selfName: status['name'] as String,
+                ).where((c) => c.kind == 'hi' && c.name == key).length ==
+                1;
+      if (!verified) {
         return '没在最新的鲸遇里找到对应${post ? '动态' : '鱼'}，本次未发送。';
       }
       command[field] = key;
@@ -468,7 +482,18 @@ extension IslandQueries on IslandService {
             ? receipts.whereType<Map>().firstOrNull
             : null;
         final ack = individual ?? data;
-        if (data['ok'] == false || ack['ok'] == false) {
+        if (data['code'] == 'unavailable' ||
+            ack['code'] == 'unavailable' ||
+            (ack['to'] != null &&
+                command['to'] != null &&
+                ack['to'] != command['to']) ||
+            (kind == 'phone' &&
+                data['ok'] == true &&
+                data['outcome'] != null &&
+                data['outcome'] != 'sent') ||
+            (data['ref'] != null && data['ref'] != ref)) {
+          result = unknown;
+        } else if (data['ok'] == false || ack['ok'] == false) {
           final why = islandText(
             _queryFields(
               ack['reason'] ??
@@ -500,8 +525,10 @@ extension IslandQueries on IslandService {
         }
       }
     } on IslandError catch (e) {
-      if (e.retryAfter != null ||
-          e.status != null && e.status! >= 400 && e.status! < 500) {
+      if (e.status != null &&
+          e.status! >= 400 &&
+          e.status! < 500 &&
+          e.status != 408) {
         state = '未办成';
         result = '本次$title未办成，${e.message}';
       }

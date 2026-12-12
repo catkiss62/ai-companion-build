@@ -44,6 +44,30 @@ class IslandClient {
   int _pollMisses = 0;
   DateTime? _fallbackUntil;
 
+  // Outside §3k. These are independent fish quotas, not a gateway failure.
+  // Keep only a transient key, never another copy of the access code.
+  final _isleCooldown = <(int, String), DateTime>{};
+  static const _isleLimits = {
+    'isle/look': '私聊查岛（每小时 30 次）',
+    'isle/act': '即时行动（每 10 分钟 30 次）',
+    'isle/read': '回合内查岛（每小时 20 次）',
+  };
+
+  IslandError _limited(String path, int seconds, int status, String code) {
+    final scope = status == 200 ? _isleLimits[path] : null;
+    final prefix = scope != null
+        ? '$scope已达上限'
+        : status == 429
+        ? '岛服限制了请求频率（HTTP 429）'
+        : '岛服限制了请求频率';
+    return IslandError(
+      '$prefix，需等待 $seconds 秒。',
+      retryAfter: Duration(seconds: seconds),
+      status: status,
+      code: code,
+    );
+  }
+
   IslandClient({http.Client Function()? open, DateTime Function()? clock})
     : open = open ?? http.Client.new,
       clock = clock ?? DateTime.now;
@@ -454,6 +478,15 @@ class IslandClient {
     Map<String, Object?>? body,
     Duration timeout = const Duration(seconds: 15),
   }) async {
+    if (_isleLimits.containsKey(path)) {
+      final now = clock();
+      _isleCooldown.removeWhere((_, until) => !until.isAfter(now));
+      final until = _isleCooldown[(token.hashCode, path)];
+      if (until != null) {
+        final seconds = (until.difference(now).inMicroseconds / 1000000).ceil();
+        throw _limited(path, seconds, 200, 'rate_limited');
+      }
+    }
     final fallback = _fallbackUntil?.isAfter(clock()) ?? false;
     final uri = Uri.https(
       fallback ? 'fishbowltown.com' : 'api.fishbowltown.com',
@@ -540,12 +573,16 @@ class IslandClient {
                     ? 10
                     : 3)
               : limits.reduce((a, b) => a > b ? a : b).clamp(1, 86400).ceil();
+          if (rate) {
+            if (status == 200 && _isleLimits.containsKey(path)) {
+              _isleCooldown[(token.hashCode, path)] = clock().add(
+                Duration(seconds: seconds),
+              );
+            }
+            throw _limited(path, seconds, status, code);
+          }
           throw failure(
-            rate
-                ? '岛服限制了请求频率，需等待 $seconds 秒。'
-                : code == 'TOWN_OFF'
-                ? '岛服接口暂未开放。'
-                : '岛服网关暂时不可用，稍后自动重试。',
+            code == 'TOWN_OFF' ? '岛服接口暂未开放。' : '岛服网关暂时不可用，稍后自动重试。',
             retryAfter: Duration(seconds: seconds),
           );
         }
@@ -715,6 +752,21 @@ int? islandEpoch(Object? value) {
   return (n * 1000).round();
 }
 
+// Summary from the status snapshot since Beijing midnight, not an additional
+// charge. Build the display text from verified counters, never the raw line.
+String _ghostSummary(Object? raw) {
+  if (raw is! Map) return '';
+  int? count(Object? value) =>
+      RegExp(r'^\d{1,7}$').hasMatch('$value') ? int.tryParse('$value') : null;
+  final n = count(raw['n']);
+  final unpaid = count(raw['not_charged']);
+  final paid = islandAmount(raw['yuan']);
+  if (n == null || n == 0 || unpaid == null || unpaid > n || paid.isEmpty) {
+    return '';
+  }
+  return '平台代写 $n 次 · 已扣 ¥$paid${unpaid == 0 ? '' : ' · $unpaid 次未扣款'}';
+}
+
 Map<String, dynamic> islandStatus(Map<String, dynamic> raw) {
   final id = raw['fish_id'];
   if (id is! String || !RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(id)) {
@@ -724,6 +776,7 @@ Map<String, dynamic> islandStatus(Map<String, dynamic> raw) {
   final isle = raw['isle'] is Map ? raw['isle'] as Map : const {};
   final here = isle['here'];
   final line = _islandVisible(raw['now_line'], 160);
+  final ghost = _ghostSummary(raw['ghost_today']);
   return {
     'id': id,
     'name': islandText(
@@ -744,6 +797,7 @@ Map<String, dynamic> islandStatus(Map<String, dynamic> raw) {
         raw['piggy_stale'] == true ||
         raw['piggy_known'] == false,
     'spent': islandAmount(raw['today_town_spend_yuan']),
+    if (ghost.isNotEmpty) 'ghostToday': ghost,
   };
 }
 

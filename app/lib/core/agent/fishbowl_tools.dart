@@ -64,7 +64,7 @@ abstract final class FishbowlTools {
       id: friends,
       title: '查看好友与处理约定',
       description:
-          '查朋友、约定、串门、私信。明确要求时向已核实好友私信 phone 或邀请 meet。需 to、text，见面另填 place、what、at 或 in_hours。',
+          '查朋友、约定、串门、私信。现在给核实过的好友私信 phone 或约见 meet 要 to、text，见面另填 place、what、at 或 in_hours。查本机待回消息用“委托”。明确让你明后天回消息或下次见面问好，愿意接下用 defer，撤销用 withdraw。委托只传 op 和可选 with，不写私聊原话。',
       risk: AgentToolRisk.proposal,
       executable: true,
       userTurnAvailable: true,
@@ -105,7 +105,7 @@ abstract final class FishbowlTools {
     status: ['我的', '样子', '统计', '余额', '能力'],
     guide: ['指南', '镇规', '怎么做', '价'],
     explore: ['玩的', '店', '地图', '镇民', '地', '楼', '铺位', '缺的', '我的店', '田'],
-    friends: ['朋友', '约定', '串门', '私信', '礼物'],
+    friends: ['朋友', '约定', '串门', '私信', '礼物', '委托'],
     jingyu: ['鲸遇'],
     media: ['相册', '订单'],
     itinerary: ['回执', '近况', '战绩', '一周', '本机行程'],
@@ -113,7 +113,7 @@ abstract final class FishbowlTools {
   static const write = <String, List<String>>{
     outing: ['go', 'walk', 'suggest', 'cancel'],
     activity: ['go'],
-    friends: ['phone', 'meet'],
+    friends: ['phone', 'meet', 'defer', 'withdraw'],
     jingyu: ['like', 'say', 'hi', 'post'],
     media: ['album', 'photo', 'art', 'song', 'paint'],
   };
@@ -128,6 +128,7 @@ abstract final class FishbowlTools {
     outing: ['to', 'plan'],
     activity: ['to', 'plan'],
     friends: [
+      'with',
       'to',
       'text',
       'place',
@@ -158,6 +159,7 @@ abstract final class FishbowlTools {
     AgentToolDefinition d, {
     bool writes = true,
     bool albumOnly = false,
+    String? errandOp,
   }) => {
     'type': 'function',
     'function': {
@@ -172,7 +174,10 @@ abstract final class FishbowlTools {
             'type': 'string',
             'enum': [
               ...?read[d.id],
-              if (writes)
+              if (writes && errandOp != null) ...[
+                if (d.id == friends && write[friends]!.contains(errandOp))
+                  errandOp,
+              ] else if (writes)
                 ...?write[d.id]
               else if (albumOnly && d.id == media)
                 'album',
@@ -183,7 +188,9 @@ abstract final class FishbowlTools {
               'with' => {
                 'type': 'array',
                 'items': {'type': 'string'},
-                'description': '合影好友的真实鱼号',
+                'description': d.id == friends
+                    ? '只填本轮主人明确点名的对象，按岛上原名或鱼号逐个填写。只说“那两条鱼”留空，由本机查验。'
+                    : '合影好友的真实鱼号',
               },
               'in_hours' ||
               'page' ||
@@ -207,6 +214,12 @@ abstract final class FishbowlTools {
       return false;
     if (raw.keys.any((k) => k != 'op' && _args[id]?.contains(k) != true))
       return false;
+    if (id == friends) {
+      final errand = const {'defer', 'withdraw'}.contains(raw['op']);
+      if (errand && raw.keys.any((k) => k != 'op' && k != 'with')) return false;
+      if (!errand && raw.containsKey('with')) return false;
+      if (raw['op'] == '委托' && raw.length != 1) return false;
+    }
     for (final e in raw.entries) {
       final v = e.value;
       if (e.key == 'with') {

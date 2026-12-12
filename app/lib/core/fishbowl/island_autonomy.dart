@@ -370,6 +370,14 @@ extension IslandAutonomy on IslandService {
           if (await obsolete()) await log('未提交', cancelledReason());
           return;
         }
+        if (answer.containsKey('phone') || answer.containsKey('jy')) {
+          answer = await withoutQueuedReplies(
+            fish,
+            nonce,
+            profile['epoch'] as int,
+            answer,
+          );
+        }
         if (rulesUnavailable && answer.containsKey('gift')) {
           await log('未提交', '岛规暂未核实，本轮不提交礼物。');
           return;

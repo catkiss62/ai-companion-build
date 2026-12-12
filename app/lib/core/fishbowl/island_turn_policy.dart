@@ -415,11 +415,52 @@ class IslandTurnPolicy {
     return null;
   }
 
-  static Map<String, Object?> social(Map packet, Map model) {
+  // The DSH fixture puts fish_id under from. AstrBot also accepts a row
+  // containing a display name in from and a sibling fish_id. Never use the
+  // name, quoted message, recipient or arbitrary nested text as a contact.
+  static bool _messageSender(Object? messages, String to) {
+    if (messages is! List) return false;
+    for (final row in messages.whereType<Map>()) {
+      final from = row['from'];
+      final ids = {
+        row['fish_id'],
+        row['鱼号'],
+        if (from is Map) ...[from['fish_id'], from['鱼号']],
+      }..remove(null);
+      if (ids.length == 1 && ids.single == to) return true;
+    }
+    return false;
+  }
+
+  static bool _feedPost(Object? posts, String post) {
+    if (posts is! List) return false;
+    return posts.any(
+      (row) =>
+          row == post ||
+          row is Map &&
+              (row['post'] ?? row['post_id'] ?? row['动态号'] ?? row['id']) ==
+                  post,
+    );
+  }
+
+  static Map<String, Object?> social(
+    Map packet,
+    Map model, {
+    bool jingyu = false,
+  }) {
     final scene = socialScene(packet);
-    final feed = scene['鲸遇'] is Map ? scene['鲸遇'] as Map : const {};
+    // Both official plugins exercise a flat jingyu packet in addition to the
+    // documented nested form. Do not promote ordinary agency chat to a feed.
+    final feed = scene['鲸遇'] is Map
+        ? scene['鲸遇'] as Map
+        : jingyu && !scene.containsKey('鲸遇')
+        ? scene
+        : const {};
     final result = <Map<String, String>>[];
-    final jy = model['jy'];
+    // Like both plugins, accept a single proposed action while retaining
+    // the same per-item checks and submitting only a list to the server.
+    final proposed = model['jy'];
+    final jy = proposed is Map ? [proposed] : proposed;
     if (jy is List) {
       for (final cmd in jy.take(3).whereType<Map>()) {
         final action = cmd['do'],
@@ -439,7 +480,7 @@ class IslandTurnPolicy {
         }
         if ({'like', 'say'}.contains(action) &&
             post.isNotEmpty &&
-            containsValue(feed['动态'], post) &&
+            _feedPost(feed['动态'], post) &&
             (action == 'like' || text.isNotEmpty)) {
           result.add({
             'do': action,
@@ -470,7 +511,10 @@ class IslandTurnPolicy {
       final friends = scene['社交'] is Map ? scene['社交']['朋友那边'] : null;
       for (final cmd in items.take(2).whereType<Map>()) {
         final to = word(cmd['to'], 64), text = word(cmd['text'], 60);
-        if (to.isEmpty || !(_contact(incoming, to) || _contact(friends, to))) {
+        if (to.isEmpty ||
+            !(_contact(incoming, to) ||
+                _contact(friends, to) ||
+                (jingyu && _messageSender(feed['消息'] ?? scene['消息'], to)))) {
           continue;
         }
         final answer = cmd['answer'];
@@ -1009,7 +1053,7 @@ class IslandTurnPolicy {
       }
       return {'action': 'none', ...extras, ...schedule};
     }
-    if (turn['kind'] == 'jingyu') return social(packet, model);
+    if (turn['kind'] == 'jingyu') return social(packet, model, jingyu: true);
     final reply = packet['reply'];
     if (turn['kind'] == 'visit' ||
         turn['kind'] == 'activity' ||

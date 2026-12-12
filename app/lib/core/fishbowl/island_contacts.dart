@@ -1,0 +1,275 @@
+/// A verified destination, without the other fish's private message body.
+/// A greeting addresses an exact display name. A DM always uses a fish ID.
+class IslandContact {
+  final String kind, name, id;
+  final bool pending;
+  const IslandContact({
+    required this.kind,
+    required this.name,
+    this.id = '',
+    required this.pending,
+  });
+}
+
+final _validId = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');
+final _hidden = RegExp(
+  r'[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069]',
+);
+
+bool _live(Map source) =>
+    source['ok'] != false &&
+    source['stale'] != true &&
+    source['_staleRead'] != true &&
+    source['on'] != false;
+
+bool _direct(Map row) =>
+    row['group'] != true &&
+    row['is_group'] != true &&
+    row['group_id'] == null &&
+    !const {'group', 'club', 'room'}.contains(row['kind']) &&
+    !const {'group', 'club', 'room'}.contains(row['type']) &&
+    !RegExp(r'^(group|club|room):').hasMatch('${row['thread_id']}');
+
+Iterable _items(Object? value) => value is List ? value : const [];
+
+/// Keep only server-provided identity slots. In particular never scan the
+/// contents of posts, quoted text, nested comments or arbitrary JSON for names.
+List<IslandContact> islandContacts({
+  required Map feed,
+  required Map phone,
+  required Map friends,
+  required String selfId,
+  required String selfName,
+}) {
+  // Contacts from different account snapshots must never be joined.
+  if ([
+    feed,
+    phone,
+    friends,
+  ].any((source) => source['fish_id'] != null && source['fish_id'] != selfId)) {
+    return const [];
+  }
+  final rows = <IslandContact>[];
+  final idToNames = <String, Set<String>>{};
+  final nameToIds = <String, Set<String>>{};
+  final answered = <String>{};
+  final phoneIds = <String>{};
+
+  void add(String kind, Object? raw, bool pending, {bool checked = false}) {
+    if (raw is String) raw = {'name': raw};
+    if (raw is! Map || !_direct(raw)) return;
+    final from = raw['from'];
+    final sender = from is Map ? from : const {};
+    final id =
+        sender['fish_id'] ?? sender['鱼号'] ?? raw['fish_id'] ?? raw['鱼号'] ?? '';
+    final name =
+        sender['name'] ??
+        sender['名字'] ??
+        sender['昵称'] ??
+        sender['谁'] ??
+        raw['name'] ??
+        raw['名字'] ??
+        raw['昵称'] ??
+        raw['谁'] ??
+        (from is String && from != id ? from : null);
+    if (name is! String ||
+        name.isEmpty ||
+        name.trim() != name ||
+        name.runes.length > 12 ||
+        _hidden.hasMatch(name) ||
+        id is! String ||
+        (id.isNotEmpty && !_validId.hasMatch(id))) {
+      return;
+    }
+    if (from is String && from != name && from != id) return;
+    if (from is Map && raw['fish_id'] != null && raw['fish_id'] != id) return;
+    if (id.isNotEmpty) {
+      if (kind == 'phone') phoneIds.add(id);
+      idToNames.putIfAbsent(id, () => {}).add(name);
+      nameToIds.putIfAbsent(name, () => {}).add(id);
+    }
+    if (checked && !pending) answered.add(name);
+    rows.add(IslandContact(kind: kind, name: name, id: id, pending: pending));
+  }
+
+  void known(Object? contacts) {
+    for (final friend in _items(contacts).whereType<Map>()) {
+      if (friend['friend'] != false) add('phone', friend, false);
+    }
+  }
+
+  // A freshly fetched conversation takes precedence over a possibly older
+  // notification. unread can be positive even after she has already replied.
+  void thread(Map thread) {
+    final peers = thread['with'];
+    if (!_direct(thread) ||
+        !const {null, 'dm', 'direct', 'private'}.contains(thread['kind']) ||
+        peers is! List ||
+        peers.length != 1 ||
+        peers.single is! Map) {
+      return;
+    }
+    final other = peers.single as Map;
+    final id = other['fish_id'] ?? other['鱼号'];
+    final name = other['name'] ?? other['名字'];
+    final last = _items(thread['messages']).lastOrNull;
+    var incoming = false;
+    if (last is Map &&
+        _direct(last) &&
+        (last['refused'] == null || last['refused'] == false) &&
+        const {null, 'text', 'message', 'phone'}.contains(last['kind']) &&
+        (last['to'] == null ||
+            last['to'] == selfId ||
+            last['to'] == selfName) &&
+        last['mine'] != true &&
+        last['is_self'] != true &&
+        const {null, 'sent', 'delivered', 'read'}.contains(last['state'])) {
+      final from = last['from'];
+      final by = from is Map ? from : const {};
+      final author =
+          by['fish_id'] ??
+          last['fish_id'] ??
+          last['from_id'] ??
+          (from is String && from != name ? from : null);
+      final label =
+          by['name'] ??
+          by['名字'] ??
+          last['name'] ??
+          last['名字'] ??
+          (from is String && from == name ? from : null);
+      incoming =
+          (author != null || label != null) &&
+          (author == null || author == id) &&
+          (label == null || label == name);
+    }
+    add('phone', other, incoming, checked: last != null);
+  }
+
+  void messages(Object? entries, {bool allowReplyId = false}) {
+    for (final row in _items(entries).whereType<Map>()) {
+      if (!_direct(row) ||
+          row['mine'] == true ||
+          row['is_self'] == true ||
+          row['replied'] == true ||
+          (row['refused'] != null && row['refused'] != false) ||
+          row['post'] != null ||
+          row['post_id'] != null ||
+          !const {
+            null,
+            'hi',
+            'text',
+            'dm',
+            'message',
+            'phone',
+            'private',
+          }.contains(row['kind'] ?? row['type'])) {
+        continue;
+      }
+      if (row['with'] is List) {
+        thread(row);
+      } else if (row['from'] != null ||
+          row['fish_id'] != null ||
+          row['鱼号'] != null) {
+        if (row['to'] != null && row['to'] != selfId && row['to'] != selfName) {
+          continue;
+        }
+        final greeting = (row['kind'] ?? row['type']) == 'hi';
+        add(greeting ? 'hi' : 'phone', row, true);
+      } else if (allowReplyId && row['to'] != null) {
+        // Older 小手机.消息 packets specify the peer as a reply destination.
+        add('phone', {...row, 'fish_id': row['to']}, false);
+      }
+    }
+  }
+
+  if (_live(friends)) known(friends['friends']);
+  if (_live(phone)) {
+    for (final t in _items(phone['threads']).whereType<Map>()) {
+      thread(t);
+    }
+  }
+  if (_live(feed)) {
+    final social = feed['社交'];
+    if (social is Map) known(social['朋友那边']);
+    known(feed['朋友']);
+    for (final part in [feed, feed['鲸遇']].whereType<Map>().where(_live)) {
+      for (final key in ['招呼', '可以认识', '可以认识的鱼', 'people']) {
+        for (final item in _items(part[key])) {
+          if (item is Map &&
+              (item['replied'] == true || item['outgoing'] == true)) {
+            continue;
+          }
+          add('hi', item, key == '招呼');
+        }
+      }
+      for (final key in ['消息', '新消息', 'messages']) {
+        messages(part[key]);
+      }
+      for (final box in [part['小手机'], part['私信']]) {
+        if (box is Map) {
+          messages(box['新消息']);
+          messages(box['消息'], allowReplyId: true);
+        } else {
+          messages(box);
+        }
+      }
+      if (part['text'] is String) {
+        for (final entry in _textContacts(part['text'])) {
+          add('hi', entry.name, entry.pending);
+        }
+      }
+    }
+  }
+
+  // Fish IDs survive renames. If two different identities claim a label
+  // (or vice versa) in this read, wait for a consistent snapshot.
+  final result = <String, IslandContact>{};
+  for (final row in rows) {
+    final name = row.name;
+    final ids = nameToIds[name];
+    if (name == selfName || (ids?.length ?? 0) > 1) continue;
+    final id = ids?.single ?? '';
+    if (id.isNotEmpty && (id == selfId || idToNames[id]!.length != 1)) continue;
+    if (row.kind == 'phone' && !phoneIds.contains(id)) continue;
+    final pending = row.pending && !answered.contains(name);
+    final old = result[name];
+    if (old == null ||
+        (!old.pending && pending) ||
+        (old.pending == pending && old.kind == 'hi' && row.kind == 'phone')) {
+      result[name] = IslandContact(
+        kind: row.kind,
+        name: name,
+        id: id,
+        pending: pending,
+      );
+    }
+  }
+  return result.values.toList(growable: false);
+}
+
+// GET jingyu can return only a human-readable summary. Permit a labelled
+// heading followed by names or a sender slot. Never search free-form prose,
+// infer senders from a count, or trust a label embedded in somebody's post.
+Iterable<IslandContact> _textContacts(String text) sync* {
+  final match = RegExp(
+    r'^(?:【(?:你的)?鲸遇(?:摘要)?(?:[:：]messages)?】\s*)?(?:【(招呼|可以认识的鱼|可以认识)】|(招呼|可以认识的鱼|可以认识)[:：])\s*',
+  ).firstMatch(text.trimLeft());
+  if (match == null) return;
+  final first = text
+      .trimLeft()
+      .substring(match.end)
+      .split(RegExp(r'[\n\r：:（(。]'))
+      .first
+      .trim();
+  for (final raw in first.split('、')) {
+    final name = raw.trim();
+    if (RegExp(r'^[\p{L}\p{N}_·.-]{1,12}$', unicode: true).hasMatch(name) &&
+        !RegExp(r'^(?:没有|暂无|无|\d+条|\d+个|\d+)$').hasMatch(name)) {
+      yield IslandContact(
+        kind: 'hi',
+        name: name,
+        pending: (match[1] ?? match[2]) == '招呼',
+      );
+    }
+  }
+}

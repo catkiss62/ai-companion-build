@@ -102,6 +102,9 @@ void main() {
                 'verbs': '散步',
               },
             },
+            'settings' => {
+              'settings': {'paused': false},
+            },
             'agency' => {'ok': true},
             'act' => {
               'ok': true,

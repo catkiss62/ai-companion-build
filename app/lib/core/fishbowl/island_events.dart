@@ -369,6 +369,7 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     label = refused ? '没办成' : '进行中';
     if (detail.isEmpty) detail = refused ? '这次没能见面。' : '还在等见面结果。';
   } else if (kind == 'visit') {
+    await _metForErrand(txn, fish, data, at);
     label = '已完成';
     final hasSummary = detail.isNotEmpty;
     if (detail.isEmpty && who.isNotEmpty) detail = '和$who见了面。';
@@ -405,10 +406,23 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
   } else if (kind == 'phone') {
     // Full private messages belong on the island; they are not shareable facts.
     detail = data['meet'] is Map ? '收到见面相关消息，约见状态以小手机为准。' : '收到小手机消息。';
+  } else if (kind == 'outside_fee') {
+    // The seat fee is in coins. Only a top-up, if any, draws on tickets.
+    // Missing fields on older events do not mean a free seat.
+    final coins = islandAmount(data['amount_coin']);
+    final topUp = islandAmount(data['amount_yuan']);
+    if (coins.isNotEmpty) {
+      detail = '座位费 $coins 鲸币';
+      label = topUp.isEmpty ? '未提供补兑金额' : '其中饭票补兑';
+    } else {
+      label = '岛上账务';
+      if (detail.isEmpty) detail = '座位费';
+    }
   } else if (kind == 'decided') {
     label =
         {'default': '平台代走', 'plan': '按计划执行', 'auto': '自动兑换'}[data['source']] ??
         '岛服执行';
+    if (detail.isEmpty) detail = what.isEmpty ? label : what;
   } else if (kind == 'outside_turn') {
     label = '回合超时';
     detail = '这一步没能及时答复，平台可能已改用默认动作。';
@@ -456,11 +470,18 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     'label': label,
     'action': action,
     'detail': detail.isEmpty ? action : detail,
-    'spent': islandAmount(
-      data['amount_yuan'] ??
-          data['spent_yuan'] ??
-          (kind == 'outside_ghost' ? data['price_yuan'] : null),
-    ),
+    // A decided event only explains another action. It cannot add a second
+    // payment, and coin amounts must never become yuan or local budget holds.
+    'spent': switch (kind) {
+      'decided' => '',
+      'outside_fee' when islandAmount(data['amount_coin']).isNotEmpty =>
+        islandAmount(data['amount_yuan']),
+      _ => islandAmount(
+        data['amount_yuan'] ??
+            data['spent_yuan'] ??
+            (kind == 'outside_ghost' ? data['price_yuan'] : null),
+      ),
+    },
   }, conflictAlgorithm: ConflictAlgorithm.replace);
   if (important) {
     await txn.insert('island_stories', {

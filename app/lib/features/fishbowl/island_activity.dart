@@ -182,7 +182,11 @@ class _BalanceCard extends StatelessWidget {
     final pending = orders.where((item) => item['state'] != 'done').isNotEmpty;
     final hasCap = (f['socialCap'] ?? '') != '';
     final paid = (f['spent'] ?? '') != '', balance = (f['piggy'] ?? '') != '';
-    if (!paid && !balance && !hasCap && orders.isEmpty) return const SizedBox.shrink();
+    final ghost = f['ghostToday'];
+    final showGhost = ghost is String && ghost.isNotEmpty;
+    if (!paid && !balance && !hasCap && orders.isEmpty && !showGhost) {
+      return const SizedBox.shrink();
+    }
     Widget money(String label, Object? value) => Expanded(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -210,6 +214,14 @@ class _BalanceCard extends StatelessWidget {
           )
         else
           const Text('岛服账目'),
+        if (showGhost)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              '同步当日 · $ghost',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: c.onSurfaceVariant),
+            ),
+          ),
         if (pending || f['stale'] == true)
           Text(
             [if (f['stale'] == true) '岛服旧数据', if (pending) '有在途订单'].join(' · '),
