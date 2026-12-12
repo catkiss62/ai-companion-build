@@ -3,7 +3,8 @@ part of 'fishbowl_page.dart';
 /// The same observation can remain on the device after syncing is disabled.
 /// Keep both timestamps and the sync indicator on the artwork itself.
 class _HarborCard extends StatelessWidget {
-  const _HarborCard(this.fish, this.time);
+  const _HarborCard(this.fish, this.time, {required this.refreshingOrFailed});
+  final bool refreshingOrFailed;
   final Map<String, dynamic> fish;
   final String Function(int) time;
 
@@ -11,16 +12,17 @@ class _HarborCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final f = fish;
     final enabled = f['enabled'] == true;
-    final connection = const {
+    final stamp = f['synced'] as int;
+    final current = enabled && !refreshingOrFailed && stamp > 0 &&
+        f['state'] == 'in_town' && f['stale'] != true;
+    final connection = {
       'paused': '主人已在岛服暂停',
       'benched': '岛服暂缓接管',
-      'in_town': '已在线',
+      'in_town': current ? '已在线' : (stamp > 0 ? '上次同步时在线' : '在线状态待核实'),
       'not_connected': '当前未接管',
     }[f['state']];
     final now = (f['now'] ?? '').toString();
-    final stamp = f['synced'] as int;
     final sync = enabled ? '已开启同步' : '同步已关闭';
-    final current = enabled && f['state'] == 'in_town' && f['stale'] != true;
     const muted = TextStyle(fontSize: 12, height: 1.45, color: Color(0xffe0d7ef));
     return ClipRRect(
       borderRadius: BorderRadius.circular(19),

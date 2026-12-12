@@ -11,20 +11,23 @@ import 'package:flutter_test/flutter_test.dart';
 class _CachedTrip extends Fake implements IslandService {
   final now = DateTime.utc(2026, 12, 12, 6).millisecondsSinceEpoch;
   int refreshes = 0;
+  String state = 'paused';
+  bool enabled = true;
+  bool stale = true;
 
   @override
   Future<Map<String, dynamic>> current() async => {
     'id': 'island-test',
     'name': '浅浅',
     'binding': 'offline',
-    'enabled': true,
-    'state': 'paused',
+    'enabled': enabled,
+    'state': state,
     'now': '在书店',
     'synced': now,
     'nowAt': now,
     'spent': '0.09',
     'piggy': '1.03',
-    'stale': true,
+    'stale': stale,
     'balanceAt': now,
     'missing': ['约定'],
     'bondsAt': now,
@@ -150,4 +153,19 @@ void main() {
       expect(service.refreshes, 1);
     },
   );
+
+  testWidgets('cached island activity never claims a live connection after refresh failure or opt-out', (tester) async {
+    WhaleMotion.preference.value = false;
+    for (final enabled in [true, false]) {
+      final service = _CachedTrip()
+        ..state = 'in_town'
+        ..enabled = enabled
+        ..stale = false;
+      await tester.pumpWidget(_narrow(FishbowlPage(key: ValueKey(enabled), service: service)));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('上次同步时在线'), findsOneWidget);
+      expect(find.textContaining('已在线'), findsNothing);
+      expect(service.refreshes, enabled ? 1 : 0);
+    }
+  });
 }

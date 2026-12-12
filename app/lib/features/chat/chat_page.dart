@@ -1768,12 +1768,11 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                         ),
                         border: Border.all(color: const Color(0x22e3d9ff), width: .75),
                       ),
-                      child: Column(
-                        children: [
-                          if (_visualStageEnabled && panelHeight > 170)
-                            const SizedBox(height: 16),
-                          Expanded(
-                            child: NotificationListener<ScrollNotification>(
+                      child: ChatPanelBody(
+                        panelHeight: panelHeight,
+                        showGrip: _visualStageEnabled,
+                        composer: _composer,
+                        timeline: NotificationListener<ScrollNotification>(
                               onNotification: _onTimelineScroll,
                               child: NotificationListener<UserScrollNotification>(
                                 onNotification: _onUserScroll,
@@ -1784,7 +1783,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                                 ),
                               ),
                             ),
-                          ),
+                        notices: [
                           if (controller.error case final error?)
                             _chatNotice(context, error, onDismiss: controller.dismissError, error: true),
                           if (controller.temporaryHint case final hint?)
@@ -1804,7 +1803,6 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                               notice,
                               onDismiss: controller.dismissNotice,
                             ),
-                          _composer(context, panelHeight),
                         ],
                       ),
                     )),
@@ -2878,15 +2876,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     );
   }
 
-  Widget _composer(BuildContext context, double panelHeight) {
-    // Use the actual post-keyboard space. Short panels can scroll the draft
-    // internally without changing its value or the saved panel fraction.
-    final lineHeight = MediaQuery.textScalerOf(context).scale(16) * 1.5;
-    final reserved = 72 + MediaQuery.paddingOf(context).bottom;
-    final lines = ((panelHeight - reserved) / lineHeight)
-        .floor()
-        .clamp(1, 5)
-        .toInt();
+  Widget _composer(BuildContext context, int lines) {
     return DecoratedBox(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -3054,6 +3044,73 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
           ),
         ),
       ),
+    );
+  }
+}
+
+/// The IME and drag handle can leave less height than a long error banner.
+/// Lay out the editor first, then bound the notices by the actual remainder.
+/// Keep the timeline in a stable slot when a notice appears or disappears.
+class ChatPanelBody extends StatelessWidget {
+  const ChatPanelBody({
+    super.key,
+    required this.panelHeight,
+    required this.showGrip,
+    required this.timeline,
+    required this.notices,
+    required this.composer,
+  });
+
+  final double panelHeight;
+  final bool showGrip;
+  final Widget timeline;
+  final List<Widget> notices;
+  final Widget Function(BuildContext, int) composer;
+
+  @override
+  Widget build(BuildContext context) {
+    final top = showGrip && panelHeight > 170 ? 16.0 : 0.0;
+    final available = panelHeight - top;
+    final lineHeight = MediaQuery.textScalerOf(context).scale(16) * 1.5;
+    final reserved = 56 + MediaQuery.paddingOf(context).bottom +
+        (notices.isEmpty ? 0 : 64);
+    final lines = ((available - reserved) / lineHeight)
+        .floor()
+        .clamp(1, 5)
+        .toInt();
+    return Column(
+      children: [
+        SizedBox(height: top),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, bounds) {
+              final limit = bounds.maxHeight;
+              return Column(
+                children: [
+                  Expanded(child: timeline),
+                  if (notices.isNotEmpty)
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: limit < 84 ? limit : limit * .62,
+                      ),
+                      child: SingleChildScrollView(
+                        primary: false,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: notices,
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+        ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: available),
+          child: composer(context, lines),
+        ),
+      ],
     );
   }
 }

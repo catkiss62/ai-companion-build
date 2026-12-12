@@ -1081,7 +1081,7 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
     return Tooltip(
       message: tooltip,
       child: SizedBox(
-        height: 32,
+        height: 24,
         child: OutlinedButton(
           onPressed: controller.sending ||
                   controller.ending ||

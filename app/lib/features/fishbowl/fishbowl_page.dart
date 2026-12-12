@@ -305,7 +305,7 @@ class _FishbowlPageState extends State<FishbowlPage> {
               ),
               FilledButton(onPressed: _switchPage, child: const Text('前往设置')),
             ] else if (f != null) ...[
-              _HarborCard(f, _time),
+              _HarborCard(f, _time, refreshingOrFailed: busy || message != null),
               const SizedBox(height: 5),
               if (f['stale'] == true && f['balanceAt'] is int)
                 Text('余额上次核实：${_time(f['balanceAt'] as int)}'),
