@@ -7,6 +7,7 @@ import 'package:sqflite/sqflite.dart';
 import 'island_client.dart';
 import 'island_service.dart'
     show
+        createIslandSessions,
         createIslandWishes,
         createIslandErrands,
         createIslandSocial,
@@ -40,7 +41,7 @@ class IslandStore {
     final dir = await getApplicationSupportDirectory();
     return openDatabase(
       p.join(dir.path, 'fishbowl_device_v1.db'),
-      version: 8,
+      version: 9,
       onCreate: (db, _) => create(db),
       onUpgrade: upgrade,
     );
@@ -57,6 +58,22 @@ class IslandStore {
       await _createReceiver(db);
     }
     if (old < 8 && next >= 8) await createIslandErrands(db);
+    if (old < 9 && next >= 9) await _createActivity(db);
+  }
+
+  static Future<void> _createActivity(Database db) async {
+    await createIslandSessions(db);
+    await initSpendV9(db);
+    final names = (await db.rawQuery(
+      'PRAGMA table_info(island_stories)',
+    )).map((r) => r['name']).toSet();
+    for (final name in ['memory_nonce', 'memory_restore']) {
+      if (!names.contains(name)) {
+        await db.execute(
+          "ALTER TABLE island_stories ADD COLUMN $name TEXT NOT NULL DEFAULT ''",
+        );
+      }
+    }
   }
 
   static Future<void> create(Database db) async {
@@ -78,6 +95,7 @@ class IslandStore {
     await _createContinuity(db);
     await _createReceiver(db);
     await createIslandErrands(db);
+    await _createActivity(db);
   }
 
   static Future<void> _createReceiver(Database db) async {
@@ -371,6 +389,11 @@ class IslandStore {
   }
 
   static Future<void> _cancelPending(Transaction txn, String id) async {
+    await expireMediaReservations(txn, id, null);
+    await txn.rawUpdate(
+      "UPDATE island_sessions SET state='ended', reason='已停止',heartbeat=0,aim='',destination='' WHERE fish=? AND state!='ended'",
+      [id],
+    );
     await txn.rawUpdate(
       "UPDATE island_errands SET phase='cancelled',report='' WHERE fish=? AND (phase='open' OR report='pending')",
       [id],
@@ -454,6 +477,88 @@ class IslandStore {
     return rows.isEmpty ? null : rows.first;
   }
 
+  // NULL excess denotes an older row whose base included all pending orders.
+  // Its historical floor remains conservative until the next Beijing day.
+  static Future<void> initSpendV9(DatabaseExecutor db) async {
+    for (final (table, column) in const [
+      ('island_spend_holds', 'excess'),
+      ('island_media_requests', 'reserved_until'),
+    ]) {
+      final columns = await db.rawQuery('PRAGMA table_info($table)');
+      if (!columns.any((row) => row['name'] == column)) {
+        await db.execute('ALTER TABLE $table ADD COLUMN $column INTEGER');
+      }
+    }
+  }
+
+  // Only the PRE-dispatch lease can expire. Never expire old sending rows,
+  // unknown outcomes or a paid order merely because a day/week rolled over.
+  static Future<void> expireMediaReservations(
+    Transaction txn,
+    String fish,
+    DateTime? now,
+  ) async {
+    final rows = await txn.query(
+      'island_media_requests',
+      columns: ['ref'],
+      where: now == null
+          ? "fish=? AND phase='reserved' AND oid IS NULL"
+          : "fish=? AND phase='reserved' AND oid IS NULL AND reserved_until<=?",
+      whereArgs: [fish, if (now != null) now.millisecondsSinceEpoch],
+    );
+    for (final row in rows) {
+      final args = [fish, row['ref']];
+      await txn.update(
+        'island_media_requests',
+        {'phase': 'cancelled'},
+        where: 'fish=? AND ref=?',
+        whereArgs: args,
+      );
+      await txn.delete(
+        'media_orders',
+        where: "fish=? AND oid=? AND state='making'",
+        whereArgs: args,
+      );
+      await txn.delete(
+        'island_spend_holds',
+        where: 'fish=? AND turn=? AND confirmed=0',
+        whereArgs: args,
+      );
+    }
+  }
+
+  // Persist only the observed spend that isn't accounted for by confirmed
+  // local rows. An earlier pending order must not become part of a later
+  // order's permanent base. Unknown charges remain reserved across days.
+  static Future<({int held, int floor, int base, int excess})> spendLedger(
+    DatabaseExecutor db,
+    String fish,
+    String day,
+    int spent, {
+    String? except,
+  }) async {
+    final ledger = (await db.rawQuery(
+      'SELECT COALESCE(SUM(CASE WHEN confirmed=0 THEN micros ELSE 0 END),0) AS held, '
+      'COALESCE(SUM(CASE WHEN confirmed=1 THEN micros ELSE 0 END),0) AS paid, '
+      'COALESCE(MAX(CASE WHEN day=? THEN excess ELSE 0 END),0) AS extra, '
+      'COALESCE(MAX(CASE WHEN excess IS NULL AND confirmed=1 THEN base+micros ELSE 0 END),0) AS old_floor, '
+      'COALESCE(SUM(CASE WHEN excess IS NULL AND confirmed=1 THEN micros ELSE 0 END),0) AS old_paid '
+      'FROM island_spend_holds WHERE fish=? AND (day=? OR confirmed=0) '
+      '${except == null ? '' : 'AND turn<>?'}',
+      [day, fish, day, if (except != null) except],
+    )).single;
+    final held = ledger['held'] as int, paid = ledger['paid'] as int;
+    final legacy = (ledger['old_floor'] as int) - (ledger['old_paid'] as int);
+    final extra = ledger['extra'] as int;
+    final floor = paid + (extra > legacy ? extra : legacy);
+    return (
+      held: held,
+      floor: floor,
+      base: (spent > floor ? spent : floor) + held,
+      excess: spent > paid ? spent - paid : 0,
+    );
+  }
+
   Future<bool> stageTurn(
     String fish,
     String id,
@@ -463,6 +568,7 @@ class IslandStore {
     int reserveCents = 0,
     int? spentMicros,
     int? serverCapCents,
+    int? availableMicros,
     String? spriteBinding,
   }) async {
     if (expires <= now.millisecondsSinceEpoch) return false;
@@ -498,6 +604,7 @@ class IslandStore {
       );
       if (reserveCents > 0) {
         if (spentMicros == null) return false;
+        await expireMediaReservations(txn, fish, now);
         final profile = (await txn.query(
           'fish',
           where: 'id=?',
@@ -525,21 +632,22 @@ class IslandStore {
                 pending.first['micros'] != reserveCents * 10000)) {
           return false;
         }
-        final rows = await txn.rawQuery(
-          'SELECT COALESCE(SUM(CASE WHEN confirmed=0 THEN micros ELSE 0 END),0) AS held, '
-          'COALESCE(MAX(CASE WHEN confirmed=1 AND day=? THEN base+micros ELSE 0 END),0) AS floor FROM island_spend_holds WHERE fish=? AND turn<>?',
-          [day, fish, id],
+        final ledger = await spendLedger(
+          txn,
+          fish,
+          day,
+          spentMicros,
+          except: id,
         );
-        final held = rows.single['held'] as int;
-        final floor = rows.single['floor'] as int;
-        final observed = spentMicros > floor ? spentMicros : floor;
-        if (observed + held + reserveCents * 10000 > limit * 10000) {
+        if (ledger.base + reserveCents * 10000 > limit * 10000 ||
+            availableMicros != null &&
+                ledger.held + reserveCents * 10000 > availableMicros) {
           return false;
         }
         if (pending.isNotEmpty && pending.first['day'] != day) {
           await txn.update(
             'island_spend_holds',
-            {'day': day, 'base': observed + held},
+            {'day': day, 'base': ledger.base, 'excess': ledger.excess},
             where: 'fish=? AND turn=? AND confirmed=0',
             whereArgs: [fish, id],
           );
@@ -549,7 +657,8 @@ class IslandStore {
             'fish': fish,
             'turn': id,
             'day': day,
-            'base': observed + held,
+            'base': ledger.base,
+            'excess': ledger.excess,
             'micros': reserveCents * 10000,
           });
         }
@@ -804,6 +913,10 @@ class IslandStore {
         whereArgs: [id],
       );
       if (resetSwitch) {
+        await txn.rawUpdate(
+          'UPDATE island_stories SET memory=-1 WHERE fish=? AND memory=0',
+          [id],
+        );
         await txn.rawUpdate('UPDATE fish SET epoch=epoch+1 WHERE id=?', [id]);
         await _cancelPending(txn, id);
         await _suppressPendingShares(txn, id);
@@ -887,7 +1000,40 @@ class IslandStore {
       throw const IslandError('请核对金额和每周次数。');
     }
     await (await db).transaction((txn) async {
-      await _cancelPending(txn, id);
+      final before = (await txn.query(
+        'fish',
+        columns: ['cents', 'quotas'],
+        where: 'id=?',
+        whereArgs: [id],
+      )).single;
+      final old = {
+        ...islandQuotas,
+        ...jsonDecode(before['quotas'] as String) as Map,
+      };
+      if (before['cents'] == cents &&
+          islandQuotas.keys.every((k) => old[k] == limits[k]))
+        return;
+      await expireMediaReservations(txn, id, null);
+      // Invalidate in-flight priced decisions, but preserve outstanding
+      // free requests. Revalidate the new limits when their turns arrive.
+      for (final table in [
+        'island_sessions',
+        'island_errands',
+        'island_wishes',
+      ]) {
+        await txn.rawUpdate(
+          'UPDATE $table SET epoch=epoch+1 WHERE fish=? AND epoch=(SELECT epoch FROM fish WHERE id=?)',
+          [id, id],
+        );
+      }
+      await txn.rawDelete(
+        'DELETE FROM island_spend_holds WHERE fish=? AND confirmed=0 AND turn IN (SELECT turn FROM island_turns WHERE fish=? AND sent=0)',
+        [id, id],
+      );
+      await txn.rawUpdate(
+        'UPDATE island_turns SET done=2 WHERE fish=? AND done=0 AND sent=0',
+        [id],
+      );
       await txn.rawUpdate(
         'UPDATE fish SET cents=?,quotas=?,epoch=epoch+1 WHERE id=?',
         [

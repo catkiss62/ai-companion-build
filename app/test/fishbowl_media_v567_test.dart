@@ -128,6 +128,152 @@ void main() {
     cancelled: () async => false,
   );
 
+  test('v9 migration retains old charges and old sending orders', () async {
+    await db.execute(
+      'ALTER TABLE island_media_requests DROP COLUMN reserved_until',
+    );
+    await db.execute('ALTER TABLE island_spend_holds DROP COLUMN excess');
+    await db.insert('island_media_requests', {
+      'fish': 'me',
+      'ref': 'legacy',
+      'phase': 'sending',
+      'category': 'photo',
+      'week': islandWeek(now),
+    });
+    await db.insert('island_spend_holds', {
+      'fish': 'me',
+      'turn': 'legacy',
+      'day': '2026-12-12',
+      'micros': 250000,
+    });
+    await db.insert('island_spend_holds', {
+      'fish': 'me',
+      'turn': 'alreadyPaid',
+      'day': '2026-12-12',
+      'micros': 100000,
+      'base': 300000,
+      'confirmed': 1,
+    });
+    await IslandStore.upgrade(db, 8, 9);
+    await IslandStore.initSpendV9(db);
+    final today = await IslandStore.spendLedger(db, 'me', '2026-12-12', 0);
+    expect(today.base, 650000);
+    now = now.add(const Duration(days: 1));
+    await order('new');
+    expect(posts, isEmpty);
+    final tomorrow = await IslandStore.spendLedger(db, 'me', '2026-12-13', 0);
+    expect(tomorrow.base, 250000);
+  });
+  test(
+    'higher outside charges remain accounted for while an older order refunds',
+    () async {
+      billed = 20;
+      await order('a');
+      outcome = 'done';
+      await order('b');
+      billed = 0;
+      album['given_back'] = [
+        {'order_id': 'sm_1', 'kind': 'photo', 'state': 'refunded'},
+      ];
+      await order('c');
+      await order('d');
+      await order('e');
+      expect(posts, hasLength(4));
+      final ledger = await IslandStore.spendLedger(db, 'me', '2026-12-12', 0);
+      expect(ledger.floor, 950000);
+      expect(ledger.held, 0);
+    },
+  );
+  test(
+    'confirming B before A does not double-count A or keep it after refund',
+    () async {
+      await store.configure('me', 75, islandQuotas);
+      await order('m1');
+      outcome = 'done';
+      await order('m2');
+      billed = 25;
+      cents = 25;
+      await order('m3');
+      expect(posts, hasLength(3));
+      await order('blocked');
+      expect(posts, hasLength(3));
+      album['given_back'] = [
+        {'order_id': 'sm_1', 'kind': 'photo', 'state': 'refunded'},
+      ];
+      billed = 50;
+      cents = 50;
+      await order('m4');
+      expect(posts, hasLength(4));
+      await order('blockedAgain');
+      expect(posts, hasLength(4));
+      expect(await store.heldMicros('me'), 0);
+    },
+  );
+  Future<void> pending(String id, String phase) async {
+    await db.insert('island_media_requests', {
+      'fish': 'me',
+      'ref': id,
+      'category': 'photo',
+      'phase': phase,
+      'week': islandWeek(now),
+      'reserved_until': now
+          .add(const Duration(minutes: 1))
+          .millisecondsSinceEpoch,
+    });
+    await db.insert('media_orders', {
+      'fish': 'me',
+      'oid': id,
+      'category': 'photo',
+      'state': 'making',
+      'week': islandWeek(now),
+    });
+    await db.insert('island_spend_holds', {
+      'fish': 'me',
+      'turn': id,
+      'micros': 250000,
+      'day': '2026-12-12',
+    });
+  }
+
+  test('only a pre-dispatch media lease can expire after a crash', () async {
+    await pending('crashed', 'reserved');
+    await order('m1');
+    expect(posts, isEmpty);
+    now = now.add(const Duration(minutes: 2));
+    await order('m2');
+    expect(posts, hasLength(1));
+    expect(await store.heldMicros('me'), 250000);
+    expect(await db.query('media_orders'), hasLength(1));
+    await pending('maybeSent', 'sending');
+    now = now.add(const Duration(days: 8));
+    await order('m3', kind: 'art', user: '拍艺术照');
+    expect(posts, hasLength(1));
+    expect(await store.heldMicros('me'), 500000);
+  });
+  test(
+    'budget changes release reserved media only, never uncertain charges',
+    () async {
+      await pending('notSent', 'reserved');
+      await pending('maybeSent', 'unknown');
+      await store.configure('me', 45, islandQuotas);
+      expect(await store.heldMicros('me'), 250000);
+      expect((await db.query('media_orders')).single['oid'], 'maybeSent');
+      await store.setEnabled('me', false);
+      expect(await store.heldMicros('me'), 250000);
+    },
+  );
+  test(
+    'media quote collected across Beijing midnight cannot dispatch',
+    () async {
+      now = DateTime.utc(2026, 12, 31, 15, 59, 59);
+      whenReading = () async {
+        now = now.add(const Duration(seconds: 2));
+      };
+      await order('midnight');
+      expect(posts, isEmpty);
+      expect(await store.heldMicros('me'), 0);
+    },
+  );
   test(
     'same command never sends twice, weekly slots count outstanding orders, refund releases both holds',
     () async {

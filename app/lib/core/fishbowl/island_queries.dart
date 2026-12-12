@@ -46,6 +46,33 @@ Object? _queryFields(Object? value, [int level = 0]) {
   return null;
 }
 
+// Missing-you messages belong to the island's own inbox. Only summarize
+// who appeared, never pass another fish's words into the private agent.
+Map _absenceSummary(Object? lines, {Object? days}) {
+  final names = <String>{};
+  if (lines is List) {
+    for (final row in lines.whereType<Map>()) {
+      final name = row['name'];
+      if (name is String &&
+          name.trim().isNotEmpty &&
+          name.runes.length <= 12 &&
+          !RegExp(r'[\x00-\x1f\x7f]').hasMatch(name)) {
+        names.add(name);
+      }
+    }
+  }
+  return {
+    'count': names.length,
+    'names': names.toList(),
+    if (days is String &&
+        days.length <= 24 &&
+        RegExp(
+          r'^[0-9一二两三四五六七八九十百千万几多半余个星期周月年天日时小时分钟约近差不超过了共来左右零 .]+$',
+        ).hasMatch(days))
+      'days_zh': days,
+  };
+}
+
 String _islandQueryDetails(String topic, Map raw) {
   const important = {
     '私信': ['threads', 'meets', 'not_sent', 'limits'],
@@ -53,6 +80,7 @@ String _islandQueryDetails(String topic, Map raw) {
       'friends',
       'ties',
       'buddy',
+      'missed',
       'away',
       'known_as',
       'rivals',
@@ -87,10 +115,23 @@ String _islandQueryDetails(String topic, Map raw) {
     for (final k in allowed)
       if (raw.containsKey(k)) k: raw[k],
   };
+  if (topic == '朋友') {
+    final away = raw['away'];
+    if (raw.containsKey('away')) {
+      selected['away'] = away is Map
+          ? _absenceSummary(away['lines'], days: away['days_zh'])
+          : null;
+    }
+    if (raw.containsKey('missed')) {
+      selected['missed'] = _absenceSummary(raw['missed']);
+    }
+  }
   final data = topic == '鲸遇' && raw['text'] is String
       ? islandReadText(raw)
       : islandText(
-          jsonEncode(_queryFields(selected.isEmpty ? raw : selected)),
+          jsonEncode(
+            _queryFields(selected.isEmpty && topic != '朋友' ? raw : selected),
+          ),
           5000,
         );
   return '${raw['_staleRead'] == true ? '岛服缓存资料，当前情况未核实。' : ''}$data';
@@ -126,7 +167,7 @@ bool islandOwnerReadOnly(String text) {
 bool _authorizedSocial(String kind, String request) {
   if (islandOwnerReadOnly(request)) return false;
   if (RegExp(
-    '不要|请勿|别(?:再|给|去|发|点|回|约|评论|邀请|帮)|不(?:用|许|想|需要|要|能|准|发|点)|取消|禁止|假如|假设|举例|如果|怎么做|如何操作|为什么|上次|有没有|谁.{0,5}(?:赞|评|发|留)|能不能看到|你发了没|看看.{0,6}(?:私信|动态|评论|留言|赞)|恋爱|约会|表白|告白|转账|投资|充值|借钱|贷款',
+    '不要|请勿|别(?:再|给|去|发|点|回|约|评论|邀请|帮)|不(?:用|许|想|需要|要|能|准|发|点|回|约|打招呼|评论|私信)|取消|禁止|假如|假设|举例|如果|怎么做|如何操作|为什么|上次|有没有|谁.{0,5}(?:赞|评|发|留)|能不能看到|你发了没|看看.{0,6}(?:私信|动态|评论|留言|赞)|恋爱|约会|表白|告白|转账|投资|充值|借钱|贷款',
   ).hasMatch(request)) {
     return false;
   }
@@ -156,107 +197,122 @@ String _islandPublicText(Object? raw, int max) {
   return text;
 }
 
-// Exact matches only. Two similar names are separate fish; do not strip
-// punctuation from the nickname or reinterpret a feed's body as an ID.
-String? _uniqueFish(Map raw, String target, String self) {
-  final candidates = <String>{};
-  void check(Object? source) {
-    if (source is! List) return;
-    for (final row in source.whereType<Map>()) {
-      final id = row['fish_id'];
-      if (id is! String ||
-          id == self ||
-          !RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(id)) {
-        continue;
-      }
-      if (id == target || row['name'] == target) candidates.add(id);
-    }
+// A model proposal must agree with the owner's words and a unique live
+// record. A display name is never a substitute for an ambiguous fish ID.
+IslandContact? _socialRecipient(
+  List<IslandContact> people,
+  String target,
+  String request,
+) {
+  final named = _namedRecipients(request, people.expand((p) => [p.name, p.id]));
+  if (named.isEmpty) return null;
+  final mentioned = people.where(
+    (p) => named.contains(p.id) || named.contains(p.name),
+  );
+  final proposed = people.where((p) => p.name == target || p.id == target);
+  if (mentioned.length != 1 ||
+      proposed.length != 1 ||
+      mentioned.single != proposed.single) {
+    return null;
   }
-
-  check(raw['friends']);
-  if (raw['threads'] is List) {
-    for (final thread in (raw['threads'] as List).whereType<Map>()) {
-      check(thread['with']);
-    }
-  }
-  return candidates.length == 1 ? candidates.single : null;
+  return proposed.single;
 }
 
-bool _hasJingyuTarget(Map raw, String key, {required bool post}) {
-  final text = raw['text'];
-  if (text is String) {
-    final escaped = RegExp.escape(key);
-    // Official /jingyu feed uses a trailing bracketed post ID. Restrict
-    // free-form matching to the ID slot, never arbitrary text in a post.
-    if (post &&
-        RegExp(
-          '[（(]$escaped[）)]'
-          r'\s*$',
-          multiLine: true,
-        ).hasMatch(text)) {
-      return true;
-    }
-    final valid = post
-        ? RegExp(
-            '(?:动态号|动态编号|帖子号|动态|post(?:_id)?|^|【|\\[)[\\s:#：=、"「]*$escaped(?![0-9a-zA-Z_-])',
-            multiLine: true,
-          )
-        : RegExp(
-            '(?:^|[\\s【「“、，：:,\\[（(])$escaped(?=\$|[\\s】」”、，：:,。；;！!?？\\]）)])',
-            multiLine: true,
-          );
-    if (valid.hasMatch(text)) return true;
-  }
-  final data = raw['鲸遇'] is Map ? raw['鲸遇'] as Map : raw;
-  for (final field
-      in post ? ['动态', 'feed'] : ['招呼', '可以认识', 'people', 'messages']) {
-    if (data[field] is! List) continue;
-    for (final item in data[field] as List) {
-      if (!post && item == key) return true;
-      if (item is! Map) continue;
-      if ((post
-              ? ['post', 'post_id', 'id', '动态号']
-              : ['fish_id', 'name', '名字', '鱼号'])
-          .any((k) => item[k] != null && '${item[k]}' == key)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
+typedef _IslandPost = ({String key, String author, String id});
+final _postKey = RegExp(r'^[a-zA-Z0-9_-]{1,64}$');
+final _postHeading = RegExp(
+  r'^(?:动态号|动态编号|帖子号|post_id|post)\s*[:：=]\s*([a-zA-Z0-9_-]{1,64})$',
+);
+final _postLine = RegExp(
+  r'^动态[：:]\s*([^\s：:]{1,24})[ ：:]([^\r\n]+)[（(]([a-zA-Z0-9_-]{1,64})[）)]$',
+);
 
-/// A request for a named friend's latest post is resolvable even when the
-/// conversation doesn't include a post ID. Use a real author boundary. Do
-/// not guess from a partial name, a quote in a post, or a request about 'it'.
-String _latestPost(Map feed, String author, String userText) {
-  if (author.isEmpty ||
-      !userText.contains(author) ||
-      !RegExp('最新|第一条|刚发').hasMatch(userText)) {
-    return '';
-  }
-  final dynamicText = feed['text'];
-  if (dynamicText is String) {
-    final entries = RegExp(
-      r'^(?:动态[：:]\s*)?([^\s：:]+)[\s：:][^\n]*[（(]([a-zA-Z0-9_-]{1,64})[）)]\s*$',
-      multiLine: true,
-    );
-    for (final match in entries.allMatches(dynamicText)) {
-      if (match[1] == author) return match[2]!;
-    }
-  }
+List<_IslandPost> _livePosts(Map feed) {
   final root = feed['鲸遇'] is Map ? feed['鲸遇'] as Map : feed;
+  if (root['ok'] == false || root['on'] == false || root['stale'] == true) {
+    return [];
+  }
   final posts = root['动态'] ?? root['feed'];
   if (posts is List) {
-    for (final item in posts.whereType<Map>()) {
-      if (item['name'] == author || item['fish_id'] == author) {
-        return islandText(
-          item['post'] ?? item['post_id'] ?? item['id'] ?? item['动态号'],
-          64,
-        );
+    final rows = <_IslandPost>[];
+    for (final entry in posts.whereType<Map>()) {
+      final key =
+          entry['post'] ?? entry['post_id'] ?? entry['id'] ?? entry['动态号'];
+      final person = entry['谁'] ?? entry['author'];
+      final author =
+          entry['name'] ?? (person is Map ? person['name'] : person) ?? '';
+      final id =
+          entry['fish_id'] ?? (person is Map ? person['fish_id'] : null) ?? '';
+      if (key is String &&
+          _postKey.hasMatch(key) &&
+          author is String &&
+          id is String) {
+        rows.add((key: key, author: author, id: id));
       }
     }
+    return rows;
   }
-  return '';
+  // DSH uses one complete line per post, ending in its ID. A bracketed
+  // word inside somebody's private message is not a feed identifier.
+  final body = root['text'];
+  if (body is! String || body.trim().isEmpty) return [];
+  final lines = const LineSplitter().convert(body.trim());
+  final heading = _postHeading.firstMatch(lines.first.trim());
+  if (heading != null) return [(key: heading[1]!, author: '', id: '')];
+  final rows = <_IslandPost>[];
+  for (final line in lines) {
+    final match = _postLine.firstMatch(line.trim());
+    if (match == null) return [];
+    rows.add((key: match[3]!, author: match[1]!, id: ''));
+  }
+  return rows;
+}
+
+String? _socialPost(Map feed, Map args, String request) {
+  final posts = _livePosts(feed);
+  final key = args['post'] ?? '', target = args['to'] ?? '';
+  if (posts.isEmpty || key is! String || target is! String) return null;
+  final named = _namedRecipients(
+    request,
+    posts.expand((p) => [p.author, p.id, p.key]),
+  );
+  final keys = posts.where((p) => named.contains(p.key)).toList();
+  final byAuthor = posts
+      .where((p) => named.contains(p.author) || named.contains(p.id))
+      .toList();
+  if (keys.length > 1 ||
+      (keys.isNotEmpty && key.isNotEmpty && keys.single.key != key)) {
+    return null;
+  }
+  final latest = RegExp('最新|第一条|刚发').hasMatch(request);
+  if (byAuthor.isNotEmpty) {
+    if (byAuthor.map((p) => p.author).toSet().length != 1 ||
+        byAuthor.map((p) => p.id).toSet().length != 1) {
+      return null;
+    }
+  } else if (keys.isEmpty &&
+      !(posts.length == 1 &&
+          RegExp(
+            r'^(?:(?:麻烦|请|帮我|帮忙|你|在|到|去|鱼缸岛|岛上|鲸遇|给|对|为|把|评论|点赞|一下|点个赞|[\s，,]){0,18})(?:这|那|此|该)(?:条|个)(?:鲸遇|动态|帖子)',
+          ).hasMatch(request))) {
+    return null;
+  }
+  final actual = key.isNotEmpty
+      ? key
+      : keys.isNotEmpty
+      ? keys.single.key
+      : latest && byAuthor.isNotEmpty
+      ? byAuthor.first.key
+      : '';
+  final matches = posts.where((p) => p.key == actual);
+  if (matches.length != 1) return null;
+  final post = matches.single;
+  if (target.isNotEmpty && post.author != target && post.id != target ||
+      byAuthor.isNotEmpty &&
+          (!byAuthor.contains(post) || latest && post != byAuthor.first)) {
+    return null;
+  }
+  return actual;
 }
 
 extension IslandQueries on IslandService {
@@ -376,15 +432,27 @@ extension IslandQueries on IslandService {
       if (target.isEmpty) return '需要一个明确的岛上朋友名字。';
       final friends = await client.read(IslandRead.bonds, token);
       _checkQueryBinding(friends, fish, fresh: true);
-      String? id = _uniqueFish(friends, target, fish);
-      if (id == null) {
+      List<IslandContact> peers(Map phone) => islandContacts(
+        feed: const {},
+        phone: phone,
+        friends: friends,
+        selfId: fish,
+        selfName: status['name'] as String,
+      );
+      var people = peers(const {});
+      if (!people.any((p) => p.name == target || p.id == target)) {
         final phone = await client.read(IslandRead.phone, token);
         _checkQueryBinding(phone, fish, fresh: true);
-        id = _uniqueFish(phone, target, fish);
+        // Keep the original bonds too: a duplicate must not become unique
+        // merely because only one of the two friends has a DM thread.
+        people = peers(phone);
       }
-      if (id == null) return '我还没核实是哪一位朋友，没有发送。';
+      final peer = _socialRecipient(people, target, userText);
+      if (peer == null || peer.kind != 'phone' || peer.id.isEmpty) {
+        return '我还没核实是哪一位朋友，没有发送。请说完整的岛上名字或鱼号。';
+      }
       command['do'] = 'phone';
-      command['to'] = id;
+      command['to'] = peer.id;
       if (kind == 'meet') {
         final meeting = args['meet'] is Map ? args['meet'] as Map : args;
         final place = _islandPublicText(meeting['place'], 40),
@@ -409,35 +477,39 @@ extension IslandQueries on IslandService {
         };
       }
     } else if (kind != 'post') {
-      final post = kind != 'hi';
-      final field = post ? 'post' : 'to';
-      final feed = await client.ownerRead(token, '鲸遇', {
-        'section': post ? 'feed' : 'all',
-      });
-      _checkQueryBinding(feed, fish, fresh: true);
-      final value = args[field] ?? '';
-      final key = post && value == ''
-          ? _latestPost(feed, islandText(args['to'], 80), userText)
-          : islandText(value, 100);
-      if (key.isEmpty ||
-          (value != '' && key != '$value') ||
-          post && !RegExp(r'^[A-Za-z0-9_-]{1,64}$').hasMatch(key)) {
-        return '没有拿到明确的鲸遇对象，本次未发送。';
+      Future<Map> section(String key) async {
+        final raw = await client.ownerRead(token, '鲸遇', {'section': key});
+        _checkQueryBinding(raw, fish, fresh: true);
+        return islandSocialSection(raw, key);
       }
-      final verified = post
-          ? _hasJingyuTarget(feed, key, post: true)
-          : islandContacts(
-                  feed: feed,
-                  phone: const {},
-                  friends: const {},
-                  selfId: fish,
-                  selfName: status['name'] as String,
-                ).where((c) => c.kind == 'hi' && c.name == key).length ==
-                1;
-      if (!verified) {
-        return '没在最新的鲸遇里找到对应${post ? '动态' : '鱼'}，本次未发送。';
+
+      if (kind == 'hi') {
+        final target = args['to'];
+        if (target is! String || target.isEmpty) return '请告诉我完整的岛上名字，本次未发送。';
+        final feed = await section('messages');
+        if (await cancelled()) return '社交请求已取消。';
+        final people = await section('people');
+        if (people['ok'] == false || feed['ok'] == false) {
+          return '鲸遇分栏暂时无法核实，本次未发送。';
+        }
+        final contacts = islandContacts(
+          feed: feed,
+          extraFeeds: [people],
+          phone: const {},
+          friends: const {},
+          selfId: fish,
+          selfName: status['name'] as String,
+        );
+        final contact = _socialRecipient(contacts, target, userText);
+        if (contact == null || contact.kind != 'hi') {
+          return '没在最新的鲸遇里找到对应鱼，本次未发送。请核对完整名字。';
+        }
+        command['to'] = contact.name;
+      } else {
+        final key = _socialPost(await section('feed'), args, userText);
+        if (key == null) return '没在最新的鲸遇里核实对应动态，本次未发送。';
+        command['post'] = key;
       }
-      command[field] = key;
     }
 
     final ref = 'j${const Uuid().v4().replaceAll('-', '').substring(0, 20)}';
@@ -487,9 +559,12 @@ extension IslandQueries on IslandService {
             (ack['to'] != null &&
                 command['to'] != null &&
                 ack['to'] != command['to']) ||
+            (command['post'] != null &&
+                ack['post'] != null &&
+                ack['post'] != command['post']) ||
+            (command['do'] == 'phone' && receipts != null) ||
             (kind == 'phone' &&
                 data['ok'] == true &&
-                data['outcome'] != null &&
                 data['outcome'] != 'sent') ||
             (data['ref'] != null && data['ref'] != ref)) {
           result = unknown;
@@ -514,11 +589,13 @@ extension IslandQueries on IslandService {
                     receipts.length == 1 &&
                     (ack['do'] == null || ack['do'] == kind)))) {
           final outcome = islandText(data['outcome']);
-          if (kind == 'meet' && outcome.startsWith('sent:')) {
+          if (kind == 'meet' && outcome == 'sent') {
+            result = '岛服确认已发出私信，见面邀请尚未确认。先查看约定，不重复发送。';
+          } else if (kind == 'meet' && outcome.startsWith('sent:')) {
             state = '未办成';
             result =
                 '私信发出去了，但没有约成。${islandText(_queryFields(data['meet_reason']), 60)}';
-          } else {
+          } else if (kind != 'meet' || outcome == 'meet') {
             state = '已提交';
             result = kind == 'meet' ? '已发出见面邀请，要等朋友答应后才算约好。' : '岛服确认已提交$title。';
           }

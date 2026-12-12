@@ -1,7 +1,6 @@
 import 'dart:async';
 import '../database/app_database.dart';
-import '../desire/daily_wake_store.dart';
-import '../desire/desire_core_policy.dart';
+import 'island_rest.dart';
 import '../models/desire_state.dart';
 import 'island_client.dart';
 import 'island_service.dart';
@@ -32,12 +31,43 @@ class IslandBackground {
 
     Future<bool> awake() async {
       if (!await currentDevice()) return false;
-      final now = DateTime.now();
-      final wake = await DailyWakeStore.read(await db.database, now);
-      if (wake.beforeWake(now)) return false;
-      final desire = await db.loadDesire();
-      return (desire.drives[DriveKey.fatigue] ?? 0) <
-          DesireCorePolicy.fatigueRestGate;
+      return !await islandNeedsRest(db, DateTime.now());
+    }
+
+    // Only the turn receiver may borrow a scheduled window. In particular
+    // next-morning errands keep their ordinary wake/fatigue checks.
+    Future<bool> receiverAwake() async {
+      if (!await currentDevice()) return false;
+      final b = await service.readActiveSession();
+      if (b != null) return !b.paused;
+      return !await islandNeedsRest(db, DateTime.now());
+    }
+
+    Future<void> checkSchedulePause() async {
+      while (true) {
+        var delay = const Duration(seconds: 60);
+        try {
+          if (await currentDevice()) await service.checkActivityPause();
+        } on IslandError catch (e) {
+          if (e.retryAfter != null && e.retryAfter! > delay) {
+            delay = e.retryAfter!;
+          }
+        } catch (_) {}
+        await Future<void>.delayed(delay);
+      }
+    }
+
+    Future<void> schedule() async {
+      while (true) {
+        try {
+          if (await currentDevice()) {
+            await service.tickIslandSession(online: service.receiver.online);
+          }
+        } catch (e) {
+          await service.backgroundIssue('限时活动', e);
+        }
+        await Future<void>.delayed(const Duration(seconds: 5));
+      }
     }
 
     Future<String> suggestion() async {
@@ -73,13 +103,22 @@ class IslandBackground {
     // A wish check is local and never waits for /turns to return. In turn,
     // an agency request must not keep an urgent visit or game from arriving.
     Future<void> followWishes() async {
-      Future<bool> stopped() async =>
-          !service.receiver.canAsk || !await awake();
       while (true) {
-        await Future<void>.delayed(const Duration(seconds: 15));
+        await Future<void>.delayed(const Duration(seconds: 5));
         try {
+          if (!service.receiver.canAsk || !await currentDevice()) continue;
+          final session = await service.tickIslandSession(online: true);
+          Future<bool> stopped() async =>
+              !service.receiver.canAsk ||
+              !await currentDevice() ||
+              (session != null
+                  ? !await service.sessionActive(ref: session.ref)
+                  : !await awake() || await service.sessionActive());
           if (!await stopped()) {
-            await service.retryIslandWish(cancelled: stopped);
+            await service.retryIslandWish(
+              cancelled: stopped,
+              sessionRef: session?.ref,
+            );
           }
         } catch (e) {
           await service.backgroundIssue('申请出发', e);
@@ -113,7 +152,8 @@ class IslandBackground {
             delay = const Duration(seconds: 15);
           } else {
             delay = await service.pollOnce(
-              awake: awake,
+              awake: receiverAwake,
+              allowStartup: () async => !await service.sessionActive(),
               suggestion: suggestion,
               continuous: true,
             );
@@ -127,6 +167,8 @@ class IslandBackground {
     }
 
     await Future.wait([
+      checkSchedulePause(),
+      schedule(),
       readEvents(),
       handleTurns(),
       followWishes(),

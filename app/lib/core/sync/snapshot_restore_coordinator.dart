@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../database/app_database.dart';
+import '../fishbowl/island_stories.dart';
 import '../phone/calendar_reminder_store.dart';
 import '../storage/portable_companion_storage.dart';
 import '../storage/snapshot_directory_swap.dart';
@@ -206,6 +207,7 @@ class SnapshotRestoreCoordinator {
         try {await const MethodChannel('ai_companion/qq_private_control').invokeMethod<void>('stop', {'reason':'snapshot_restore'});} on MissingPluginException { /* Native-less tests. */ } on PlatformException { /* DB master flag and restore epoch independently fence QQ. */ }
         await onStage?.call('activate');
         await plan.activate(onStage: onStage);
+        await IslandStories(db).prepareRestore(id);
         await commitDatabase({
           commitKey: id, pendingKey: id,
           'runtime_state_epoch_v1': id,

@@ -6,8 +6,12 @@ part of 'island_service.dart';
 class IslandReceiver {
   final _owner = const Uuid().v4();
   bool _polling = false, _connected = false, _needStartup = true;
-  String _scope = '';
-  DateTime? _failedSince, _retryAt;
+  String _scope = '', _waitingForLease = '';
+  DateTime? _failedSince, _retryAt, _startupAt;
+  int _startupGeneration = 0, _connectionGeneration = 0;
+  bool _retriedStartup = false;
+  late DateTime _leaseUntil;
+  late DateTime Function() _clock;
   String _problem = '';
   int _failures = 0;
   final _ids = <String>{};
@@ -17,12 +21,24 @@ class IslandReceiver {
 
   bool get agencyBusy =>
       _active.contains(0) || _pending.any((v) => v.lane == 0);
-  bool get canAsk => _connected && _startup == null && !agencyBusy;
+  // Only the isolate holding the live poll may count activity time. An
+  // in-flight decision keeps the receiver online, but prevents a second pull.
+  bool get online => _connected && _clock().isBefore(_leaseUntil);
+  bool get canAsk => online && _startup == null && !agencyBusy;
 
-  void pause() {
-    _scope = '';
-    _needStartup = true;
+  void _resetStartup({required bool needed}) {
+    _startupGeneration++;
+    _needStartup = needed;
+    _startupAt = null;
+    _retriedStartup = false;
+  }
+
+  void pause({bool keepBackoff = false}) {
+    _connectionGeneration++;
+    _resetStartup(needed: true);
     _connected = false;
+    if (keepBackoff) return;
+    _scope = '';
     _retryAt = _failedSince = null;
     _failures = 0;
     _problem = '';
@@ -184,6 +200,7 @@ extension IslandReceiverLoop on IslandService {
     Map<String, Object?> update, {
     Map<String, int> add = const {},
     bool recover = false,
+    bool receivedAgency = false,
   }) async {
     try {
       await (await store.db).transaction((txn) async {
@@ -194,11 +211,17 @@ extension IslandReceiverLoop on IslandService {
             stats['reconnects'] = ((stats['reconnects'] as int?) ?? 0) + 1;
           }
           await txn.rawUpdate(
-            "UPDATE island_decisions SET state='已恢复', detail='已重新收到岛服的回合通道回应。' WHERE fish=? AND key='background:岛上回合' AND state='等待重试'",
+            "UPDATE island_decisions SET state='已恢复', detail='已重新收到岛服的回合通道回应。' WHERE fish=? AND key='background:岛上回合' AND state IN ('等待重试', '等待接管')",
             [fish],
           );
           stats['problem'] = '';
           stats['retryAt'] = stats['retrySeconds'] = 0;
+        }
+        if (receivedAgency) {
+          await txn.rawUpdate(
+            "UPDATE island_decisions SET state='已收到', detail='已收到岛服发来的决策回合，停止补申请。' WHERE fish=? AND key='background:岛上首轮' AND state IN ('首轮暂缓', '未确认')",
+            [fish],
+          );
         }
         stats.addAll(update);
         for (final c in add.entries) {
@@ -264,6 +287,79 @@ extension IslandReceiverLoop on IslandService {
     } catch (_) {}
   }
 
+  // Only schedule on a later successful poll. Never create a timer that can
+  // outlive the lease, bypass a pause or wake a replaced binding.
+  Future<void> _pullStartup(
+    String fish,
+    String nonce,
+    Future<bool> Function() stopped,
+    Future<bool> Function()? allowStartup,
+  ) async {
+    final r = receiver, generation = r._startupGeneration;
+    r._needStartup = false;
+    r._startupAt = null;
+    bool current() => r._startupGeneration == generation && !r.agencyBusy;
+    void defer(Duration wait) {
+      if (!current()) return;
+      r._needStartup = true;
+      r._startupAt = clock().add(wait);
+    }
+
+    try {
+      await requestIslandStartup(
+        nonce,
+        onCooldown: defer,
+        cancelled: () async {
+          if (!current() ||
+              (allowStartup != null && !await allowStartup()) ||
+              await stopped() ||
+              !current()) {
+            return true;
+          }
+          // A concurrent GET can fail between the first probe and the POST.
+          // Keep this unsent request for the next successful probe.
+          if (r.online) return false;
+          defer(Duration.zero);
+          return true;
+        },
+      );
+    } catch (error) {
+      if (!current()) return;
+      final reason = _receiverReason(error);
+      final transient =
+          const {'network', 'timeout', 'gateway', 'limit'}.contains(reason) ||
+          (error is IslandError &&
+              (error.code == 'TOWN_OUTSIDE_NOT_CONNECTED' ||
+                  error.status == 500));
+      final retry = transient && !r._retriedStartup;
+      if (retry) {
+        r._retriedStartup = true;
+        var wait = const Duration(minutes: 1);
+        if (error is IslandError && error.retryAfter != null) {
+          final advised =
+              error.retryAfter! +
+              (reason == 'limit' ? const Duration(seconds: 2) : Duration.zero);
+          if (advised > wait) wait = advised;
+        }
+        defer(wait);
+      }
+      await _receiverError(fish, 'agency', error);
+      if (!current()) return;
+      try {
+        await store.decision(
+          fish,
+          'background:岛上首轮',
+          clock(),
+          '申请岛上首轮',
+          retry
+              ? '未收到首轮确认。冷却后若仍在线、没有新回合且允许自主行动，会再试一次。'
+              : '未收到首轮确认。停止补申请，继续接收岛服发来的回合。',
+          state: retry ? '首轮暂缓' : '未确认',
+        );
+      } catch (_) {}
+    }
+  }
+
   // In-memory deduplication handles the normal ten-second redelivery. This
   // durable claim also covers two engines crossing during process recovery.
   Future<bool> _claimTurn(
@@ -314,6 +410,7 @@ extension IslandReceiverLoop on IslandService {
   Future<Duration> pollOnce({
     required Future<bool> Function() awake,
     required Future<String> Function() suggestion,
+    Future<bool> Function()? allowStartup,
     bool continuous = false,
   }) async {
     final r = receiver;
@@ -340,12 +437,17 @@ extension IslandReceiverLoop on IslandService {
         r.pause();
         r._scope = scope;
       }
+      final connection = r._connectionGeneration;
+      var sleeping = false;
       Future<bool> stopped() async {
-        if (r._scope != scope ||
-            !await awake() ||
-            !await activeBinding(nonce)) {
+        if (r._scope != scope || connection != r._connectionGeneration) {
           return true;
         }
+        if (!await awake()) {
+          sleeping = true;
+          return true;
+        }
+        if (!await activeBinding(nonce)) return true;
         if (hold) {
           final lease = await (await store.db).query(
             'island_poll_lease',
@@ -359,13 +461,45 @@ extension IslandReceiverLoop on IslandService {
       }
 
       if (await stopped()) {
-        r.pause();
+        r.pause(keepBackoff: sleeping);
+        // A scheduled outing can open while the companion is asleep. This
+        // checks only local eligibility, never shortens HTTP backoff.
+        if (sleeping && continuous && allowStartup != null) {
+          return const Duration(seconds: 5);
+        }
         return const Duration(seconds: 30);
       }
-      if (!await store.pollLease(r._owner, clock())) {
+      final acquiredAt = clock();
+      if (!await store.pollLease(r._owner, acquiredAt)) {
         r.pause();
+        if (r._waitingForLease != scope) {
+          r._waitingForLease = scope;
+          try {
+            await store.decision(
+              fish,
+              'background:岛上回合',
+              clock(),
+              '岛上回合',
+              '本机已有接收器或上次连接尚未释放。每 5 秒检查一次，避免重复接收回合。',
+              state: '等待接管',
+            );
+          } catch (_) {}
+        }
         return const Duration(seconds: 5);
       }
+      r._waitingForLease = '';
+      if (r._connected && !r.online) {
+        // A suspended Android engine must re-probe. Keep the retry budget
+        // and server delay even if Android slept through the entire lease.
+        r._connected = false;
+        if (!r._needStartup &&
+            !r._retriedStartup &&
+            acquiredAt.difference(r._leaseUntil) > const Duration(minutes: 2)) {
+          r._resetStartup(needed: true);
+        }
+      }
+      r._clock = clock;
+      r._leaseUntil = acquiredAt.add(const Duration(seconds: 47));
       // The same owner renews the 47 s lease on each iteration, including
       // cooldowns. A 35 s network timeout is shorter than the lease.
       hold = continuous;
@@ -404,8 +538,9 @@ extension IslandReceiverLoop on IslandService {
         return const Duration(seconds: 15);
       }
       if (r._failedSince != null &&
-          received.difference(r._failedSince!).inSeconds >= 60) {
-        r._needStartup = true;
+          received.difference(r._failedSince!).inSeconds >= 60 &&
+          !r._needStartup) {
+        r._resetStartup(needed: true);
       }
       if (probe) invalidateIslandExtras();
       r._connected = true;
@@ -437,6 +572,10 @@ extension IslandReceiverLoop on IslandService {
             islandEpoch(a['deadline'])!.compareTo(islandEpoch(b['deadline'])!),
       );
       final jobs = <_IslandDelivery>[];
+      final receivedAgency = work.any((t) => t['kind'] == 'agency');
+      if (continuous && receivedAgency) {
+        r._resetStartup(needed: false);
+      }
       for (final turn in work) {
         final id = turn['turn_id'] as String;
         final deadline = islandEpoch(turn['deadline'])!;
@@ -494,30 +633,20 @@ extension IslandReceiverLoop on IslandService {
           'skipped': skipped,
         },
         recover: true,
+        receivedAgency: receivedAgency,
       );
       if (continuous) {
-        final startup = r._needStartup;
-        if (malformed == 0 || work.any((t) => t['kind'] == 'agency')) {
-          r._needStartup = false;
-        }
-        if (startup &&
+        if (r._needStartup &&
+            (r._startupAt == null || !r._startupAt!.isAfter(clock())) &&
             !r.agencyBusy &&
             r._startup == null &&
-            malformed == 0 &&
-            !work.any((t) => t['kind'] == 'agency')) {
-          Future<void> ask() async {
-            try {
-              await requestIslandStartup(
-                nonce,
-                cancelled: () async =>
-                    !r._connected || r.agencyBusy || await stopped(),
-              );
-            } catch (error) {
-              await _receiverError(fish, 'agency', error);
-            }
-          }
-
-          r._startup = ask().whenComplete(() => r._startup = null);
+            malformed == 0) {
+          r._startup = _pullStartup(
+            fish,
+            nonce,
+            stopped,
+            allowStartup,
+          ).whenComplete(() => r._startup = null);
         }
         // Empty, near-instant responses can also mean that another client
         // displaced our poll. Avoid a tight request loop on the same IP.
@@ -534,7 +663,10 @@ extension IslandReceiverLoop on IslandService {
       return Duration(seconds: failures.isEmpty ? 1 : 3);
     } finally {
       r._polling = false;
-      if (!hold) await store.releasePoll(r._owner);
+      if (!hold) {
+        r._connected = false;
+        await store.releasePoll(r._owner);
+      }
     }
   }
 }

@@ -10,8 +10,16 @@ import 'island_photo_library.dart';
 import 'island_service.dart';
 
 class IslandStory {
-  IslandStory(this.fish, this.nonce, this.row, this.count, this.epoch);
+  IslandStory(
+    this.fish,
+    this.nonce,
+    this.row,
+    this.count,
+    this.epoch,
+    this.lineage,
+  );
   final String fish, nonce;
+  final String lineage;
   final Map<String, Object?> row;
   final int count, epoch;
   String get id => 'fishbowl:$fish:${row['rid']}';
@@ -30,21 +38,78 @@ class IslandStories {
     PendingMediaOwner owner,
   ) => IslandPhotoLibrary(database: db).prepare(albumId, messageId, owner);
 
+  static String _date(int ms) => DateTime.fromMillisecondsSinceEpoch(
+    ms,
+    isUtc: true,
+  ).add(const Duration(hours: 8)).toIso8601String().substring(0, 10);
+
+  static String _content(Map<String, Object?> row) =>
+      '${_date(row['at'] as int)}，我在鱼缸岛的经历：${row['detail']}';
+
+  /// Called under the restore freeze, before the main database is replaced.
+  /// Never infer consent from a missing row after restore. Only stage facts
+  /// which are still active, unedited and known to belong to this binding.
+  /// An interrupted installation cannot activate its uncommitted epoch.
+  Future<void> prepareRestore(String restoredEpoch) async {
+    if (restoredEpoch.isEmpty) return;
+    try {
+      final profile = await island.current();
+      if (profile == null || profile['enabled'] != true) return;
+      final fish = profile['id'] as String,
+          nonce = profile['binding'] as String;
+      if (nonce.isEmpty) return;
+      final local = await island.store.db;
+      final rows = await local.query(
+        'island_stories',
+        columns: ['rid', 'at', 'detail'],
+        where: 'fish=? AND memory=1 AND memory_nonce=?',
+        whereArgs: [fish, nonce],
+      );
+      if (rows.isEmpty) return;
+      final prefix = 'fishbowl:$fish:';
+      final active = await (await db.database).query(
+        'memory_items',
+        columns: ['source', 'content'],
+        where: "status='active' AND source GLOB ?",
+        whereArgs: ['$prefix*'],
+      );
+      final content = {for (final m in active) m['source']: m['content']};
+      if (!await island.activeBinding(nonce)) return;
+      final batch = local.batch();
+      for (final row in rows) {
+        if (content['$prefix${row['rid']}'] != _content(row)) continue;
+        batch.update(
+          'island_stories',
+          {'memory_restore': restoredEpoch},
+          where: 'fish=? AND rid=? AND memory_nonce=? AND memory=1',
+          whereArgs: [fish, row['rid'], nonce],
+        );
+      }
+      await batch.commit(noResult: true);
+    } catch (_) {
+      // Optional device data, e.g. locked keystore, must never block restore.
+      // Without a matching staged epoch there is no fallback bulk replay.
+    }
+  }
+
   Future<void> remember() async {
     final profile = await island.current();
     if (profile == null || profile['enabled'] != true) return;
     final fish = profile['id'] as String, nonce = profile['binding'] as String;
     final local = await island.store.db;
+    final fence = await db.captureBrainWorkFence();
+    if (fence == null) return;
+    final restoredEpoch = fence.identity['runtime_state_epoch_v1'] ?? '';
     final rows = await local.query(
       'island_stories',
-      where: 'fish=? AND memory=0',
-      whereArgs: [fish],
-      orderBy: 'at DESC',
+      where:
+          "fish=? AND (memory=0 OR (memory=1 AND memory_nonce=? "
+          "AND memory_restore!='' AND memory_restore=?))",
+      whereArgs: [fish, nonce, restoredEpoch],
+      orderBy: 'memory, at DESC',
       limit: 4,
     );
     if (rows.isEmpty) return;
-    final fence = await db.captureBrainWorkFence();
-    if (fence == null) return;
     for (final row in rows) {
       final source = 'fishbowl:$fish:${row['rid']}';
       final at = DateTime.fromMillisecondsSinceEpoch(row['at'] as int);
@@ -61,15 +126,11 @@ class IslandStories {
           limit: 1,
         );
         if (existing.isNotEmpty) return true;
-        final when = at
-            .toUtc()
-            .add(const Duration(hours: 8))
-            .toIso8601String()
-            .substring(0, 10);
+        final when = _date(row['at'] as int);
         return db.insertMemory(
           transaction: txn,
           kind: 'event',
-          content: '$when，我在鱼缸岛的经历：${row['detail']}',
+          content: _content(row),
           importance: .66,
           source: source,
           subjectKey: 'self',
@@ -87,11 +148,20 @@ class IslandStories {
         );
       });
       if (done) {
-        await local.update(
-          'island_stories',
-          {'memory': 1},
-          where: 'fish=? AND rid=?',
-          whereArgs: [fish, row['rid']],
+        await local.rawUpdate(
+          "UPDATE island_stories SET memory=1,memory_nonce=?,memory_restore='',"
+          "shared=CASE WHEN memory=1 AND shared=0 THEN -1 ELSE shared END "
+          "WHERE fish=? AND rid=? AND memory=? AND memory_restore=? "
+          "AND EXISTS (SELECT 1 FROM fish WHERE id=? AND enabled=1 AND epoch=?)",
+          [
+            nonce,
+            fish,
+            row['rid'],
+            row['memory'],
+            row['memory_restore'],
+            fish,
+            profile['epoch'],
+          ],
         );
       }
     }
@@ -124,8 +194,13 @@ class IslandStories {
         2) {
       return null;
     }
+    // The proactive worker can restart before the island worker has noticed
+    // a restore. Never offer a pre-restore story in that gap.
+    final lineage = await db.getSetting('runtime_state_epoch_v1') ?? '';
     final rows = await local.rawQuery(
       'SELECT * FROM island_stories s WHERE fish=? AND shared=0 AND at BETWEEN ? AND ? '
+      "AND (s.memory_restore='' OR s.memory_restore!=?) "
+      'AND NOT EXISTS(SELECT 1 FROM island_runtime i WHERE i.fish=s.fish AND i.lineage!=?) '
       "AND NOT EXISTS(SELECT 1 FROM island_album_inbox a WHERE a.fish=s.fish AND a.rid=s.rid AND a.album='' AND a.attempts<6) "
       "AND NOT EXISTS(SELECT 1 FROM island_media_reports r JOIN island_media_requests m ON r.fish=m.fish AND r.ref=m.ref "
       "WHERE s.fish=r.fish AND s.rid='event:media:'||m.oid) "
@@ -134,6 +209,8 @@ class IslandStories {
         fish,
         now.subtract(const Duration(hours: 6)).millisecondsSinceEpoch,
         now.millisecondsSinceEpoch,
+        lineage,
+        lineage,
       ],
     );
     return rows.isEmpty
@@ -144,6 +221,7 @@ class IslandStories {
             rows.single,
             count,
             profile['epoch'] as int,
+            lineage,
           );
   }
 
@@ -152,6 +230,9 @@ class IslandStories {
     DateTime start,
     BrainWorkFence fence,
   ) async {
+    if ((fence.identity['runtime_state_epoch_v1'] ?? '') != story.lineage) {
+      return null;
+    }
     final local = await island.store.db;
     Future<void> finish(int time) => local.update(
       'island_stories',

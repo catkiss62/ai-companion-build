@@ -238,7 +238,8 @@ class CapabilityHelpPage extends StatelessWidget {
             children: [
               _HelpParagraph('绑定后可核验鱼号。开启同步后，私聊可以问“岛上附近有什么好玩的”“和谁约好了”，也可以查看指南、好友和相册。活动窗按北京时间早上六点分日，“她的决定”显示最近 30 条处理记录，还能看上次连接、收回合和答复的时间。'),
               _HelpParagraph('另开自主上岛后，由第一通道处理回合。同一个码同时只能有一个程序接管。可以说“出门随便找个地方看看”，也可以提议“下次想去书店”。还没出发的打算可以撤回。已申请和在路上都不代表已经到达。明确委托的出行有结果后，她会在私聊里告诉你。也可以看活动窗里的岛服回执。'),
-              _HelpParagraph('想晚点回招呼或私信，可以说“明天记得回应鱼缸岛上跟你搭话的两条鱼”或“下次在岛上见到阿鲸，替我问声好”。她接下后会核对收件人，明天或后天按北京时间 8 点起、清醒在线时办理。见面委托等七天，以岛服确认的见面记录为准。可以问“鱼缸岛回复委托进度”或说“取消鱼缸岛回复委托”。只支持免费问好和回应。读档、换绑、修改预算或关闭自主上岛后，旧委托不再执行。'),
+              _HelpParagraph('限时上岛可以说“去鱼缸岛玩两小时”或“12月31日23:30去鱼缸岛广场跨年到1月1日01:00”。按北京时间预约，到点结束。按时长则累计在线时间，断线最多预留 30 分钟，单次总窗口不超过 6 小时。她休息时明确叫她去逛逛，默认只为这次活动开放 15 分钟。预约期间需要保持悬浮后台服务可用。活动窗可查看倒计时、延长或提前结束。官网暂停和消费限额仍生效。'),
+              _HelpParagraph('想晚点回招呼或私信，可以说“明天记得回应鱼缸岛上跟你搭话的两条鱼”或“下次在岛上见到阿鲸，替我问声好”。她接下后会核对收件人，明天或后天按北京时间 8 点起、清醒在线时办理。见面委托等七天，以岛服确认的见面记录为准。可以问“鱼缸岛回复委托进度”或说“取消鱼缸岛回复委托”。只支持免费问好和回应。修改预算保留免费委托。读档、换绑或关闭自主上岛会停止未完成的安排。'),
               _HelpParagraph('重要经历可写入记忆，也可能在聊天里主动分享。可以问她要岛上拍的照片。消费需核对预算和限额。想做走路等地图立绘，先在官网设好小鱼的形象图，私聊说“帮我做一套鱼缸岛走路立绘”。她会核对费用，等你确认。可随时问“鱼缸岛立绘做到哪一步了”。'),
             ],
           ),
@@ -324,14 +325,12 @@ class _ToolSection extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.tools,
-    this.showRisk = true,
   });
 
   final IconData icon;
   final String title;
   final String subtitle;
   final List<AgentToolDefinition> tools;
-  final bool showRisk;
 
   @override
   Widget build(BuildContext context) => _HelpSection(
@@ -351,12 +350,10 @@ class _ToolSection extends StatelessWidget {
               ),
               title: Text(tool.title),
               subtitle: Text(tool.description),
-              trailing: showRisk
-                  ? Text(
-                      tool.risk == AgentToolRisk.readOnly ? '只读' : '会执行',
-                      style: Theme.of(context).textTheme.labelSmall,
-                    )
-                  : null,
+              trailing: Text(
+                tool.risk == AgentToolRisk.readOnly ? '只读' : '会执行',
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
             ),
         ],
       );

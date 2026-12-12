@@ -83,6 +83,18 @@ class IslandClient {
           query: kind == IslandRead.receipts ? {'limit': '50'} : null,
         );
 
+  // Optional identity hints must never consume a live turn's time budget
+  // or affect the poller's failover counters.
+  Future<Map<String, dynamic>> residentDirectory(String token) {
+    final optional = IslandClient(open: open, clock: clock)
+      .._fallbackUntil = _fallbackUntil;
+    return optional._send(
+      token,
+      'look/residents',
+      timeout: const Duration(seconds: 3),
+    );
+  }
+
   static const lookTopics = {
     '我的',
     '玩的',

@@ -376,7 +376,8 @@ void main() {
       ];
       await service.syncEventsOnce();
       final rows = await local.query('island_stories');
-      expect(rows, hasLength(4));
+      expect(rows, hasLength(3));
+      expect(rows.where((r) => r['kind'] == 'friend_made'), isEmpty);
       expect(jsonEncode(rows), isNot(contains('private text')));
       expect(jsonEncode(rows), isNot(contains('余额不足')));
       expect(jsonEncode(rows), isNot(contains('系统结算')));

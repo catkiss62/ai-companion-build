@@ -18,7 +18,9 @@ void main() {
   late Database db;
   late IslandService service;
   late IslandStore store;
-  final now = DateTime.utc(2026, 12, 12, 7);
+  var now = DateTime.utc(2026, 12, 12, 7);
+  var giftBill = '0.10';
+  bool giftMidnight = false;
   final calls = <http.Request>[], lanes = <String>[];
   final responses = <Map<String, dynamic>>[];
   String? secret;
@@ -29,6 +31,9 @@ void main() {
   Future<Duration> poll() =>
       service.pollOnce(awake: () async => true, suggestion: () async => '');
   setUp(() async {
+    now = DateTime.utc(2026, 12, 12, 7);
+    giftBill = '0.10';
+    giftMidnight = false;
     calls.clear();
     lanes.clear();
     responses.clear();
@@ -69,12 +74,22 @@ void main() {
         open: () => MockClient((r) async {
           calls.add(r);
           final path = r.url.pathSegments.last;
+          if (giftMidnight && path == 'spending') {
+            now = now.add(const Duration(seconds: 2));
+          }
           final body = switch (path) {
+            'spending' => {
+              'fish_id': 'f1',
+              'currency': 'CNY',
+              'today': giftBill,
+            },
+            'social' => {'fish_id': 'f1', '今天还能花': '0.60'},
             'status' => {
               'fish_id': 'f1',
               'outside_state': 'ready',
               'town_name': '丶浅浅',
               'piggy_known': true,
+              'piggy_yuan': '1.00',
               'today_town_spend_yuan': '0.0040',
             },
             'static' =>
@@ -132,6 +147,53 @@ void main() {
     nonce = (await service.current())!['binding'] as String;
   });
   tearDown(() => db.close());
+  for (final mode in ['permitted', 'over budget', 'midnight']) {
+    test(
+      'a gift checks the individual bill and day before dispatch: $mode',
+      () async {
+        await service.enable(nonce, true);
+        await service.setAutonomous(nonce, true);
+        if (mode == 'over budget') giftBill = '0.90';
+        if (mode == 'midnight') {
+          giftMidnight = true;
+          now = DateTime.utc(2026, 12, 31, 15, 59, 59);
+          packet['deadline'] = now.millisecondsSinceEpoch / 1000 + 118;
+        }
+        (packet['packet']['isle'] as Map).remove('ask');
+        packet['packet']['messages'] = [
+          {
+            'role': 'user',
+            'content': jsonEncode({
+              '社交': {
+                '朋友那边': [
+                  {'fish_id': 'f2', '名字': '蓝蓝'},
+                ],
+                '送礼': {'小蛋糕': '0.12'},
+              },
+            }),
+          },
+        ];
+        responses.add({
+          'action': 'none',
+          'gift': {'item': '小蛋糕', 'to': 'f2'},
+        });
+        await poll();
+        expect(
+          calls.where((r) => r.url.path.endsWith('/spending')),
+          hasLength(1),
+        );
+        final sent = calls.where((r) => r.url.path.endsWith('/ot_abc'));
+        if (mode == 'permitted') {
+          expect(jsonDecode(sent.single.body)['answer']['gift']['to'], 'f2');
+          expect(await store.heldMicros('f1'), 120000);
+        } else {
+          expect(sent, isEmpty);
+          expect(await store.heldMicros('f1'), 0);
+        }
+      },
+    );
+  }
+
   test(
     'a confirmed island event is recalled and shared once across a restart, independent of ordinary contact quota',
     () async {

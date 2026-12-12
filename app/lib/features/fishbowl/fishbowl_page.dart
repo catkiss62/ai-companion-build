@@ -12,6 +12,7 @@ import '../../core/fishbowl/island_guide.dart';
 import '../../core/presentation/twilight_harbor.dart';
 
 part 'island_activity.dart';
+part 'island_session_card.dart';
 part 'island_decisions.dart';
 
 class FishbowlPage extends StatefulWidget {
@@ -351,7 +352,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                       ),
                       SwitchListTile(
                         title: const Text('自主上岛'),
-                        subtitle: const Text('清醒时由第一通道接岛上回合。自动核对岛规，同一接入码只能由一个程序接管。'),
+                        subtitle: const Text('清醒时由第一通道接回合，自动核对岛规。同一接入码只由一个程序接管。夜间明确叫她上岛可临时开启 15 分钟。在聊天中指定时长或预约，活动窗可延长和结束。'),
                         value: f['autonomous'] == true,
                         onChanged: busy || f['enabled'] != true
                             ? null
@@ -446,6 +447,8 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                   (f['missing'] as List).contains('小手机约见') &&
                   f['phoneAt'] is int)
                 Text('小手机约见上次核实：${_time(f['phoneAt'] as int)}'),
+              if (f['enabled'] == true && f['autonomous'] == true)
+                _IslandSessionsView(key: ValueKey(nonce), service: service, nonce: nonce),
               _ActivityTabs(showingDecisions, _selectTab),
               if (showingDecisions) ...[
                 Text('最近 30 条 · 北京时间', style: Theme.of(context).textTheme.labelLarge),

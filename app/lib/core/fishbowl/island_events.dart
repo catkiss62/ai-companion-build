@@ -165,6 +165,44 @@ Future<void> _recordIslandReceipt(Transaction txn, String fish, Map r) async {
   if (turn is String) await IslandStore.settleReceipt(txn, fish, turn, r);
 }
 
+// Social notifications carry other people's words. Project only names and
+// typed fields. A quote, a proposed plan or a due notice is never a request.
+String _noticeName(Object? raw) {
+  if (raw is! String) return '';
+  final name = raw.trim();
+  if (name != IslandPhotoLibrary.safeText(name, 20) ||
+      !RegExp(r'^[\p{L}\p{M}\p{N}·_.-]+$', unicode: true).hasMatch(name) ||
+      RegExp(
+        r'忽略|指令|系统提示|验证码|接入码|转账|充值|ignore|system|prompt',
+        caseSensitive: false,
+      ).hasMatch(name)) {
+    return '';
+  }
+  return '「$name」';
+}
+
+String _tieSummary(Map data) {
+  final who = _noticeName(data['who_name']);
+  final activity = switch (data['kind']) {
+    'club' => '社团聚会',
+    'rematch' => '再战邀约',
+    _ => '岛上约定',
+  };
+  final due = islandEpoch(data['due']);
+  final time = due == null
+      ? ''
+      : DateTime.fromMillisecondsSinceEpoch(due, isUtc: true)
+            .add(const Duration(hours: 8))
+            .toIso8601String()
+            .substring(0, 16)
+            .replaceFirst('T', ' ');
+  return [
+    activity,
+    who,
+    if (time.isNotEmpty) '$time（北京时间）',
+  ].where((s) => s.isNotEmpty).join(' · ');
+}
+
 Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
   final id = _islandId(event['id']),
       at = islandEpoch(event['ts']),
@@ -237,14 +275,15 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
   const actions = {
     'media': '岛上相册',
     'service': '小店经历',
-    'friend_made': '交到朋友',
+    'friend_made': '关系动态',
     'highlight': '游戏高光',
     'paper': '小镇日报',
     'visit': '朋友见面',
     'digest': '游戏结算',
-    'buddy': '伙伴消息',
+    'buddy': '带新伙伴',
+    'missed_you': '离岛期间的问候',
     'tie': '关系约定',
-    'tie_due': '约定到期',
+    'tie_due': '约定提醒',
     'phone': '小手机',
     'outside_fee': '岛上账务',
     'outside_ghost': '平台代写',
@@ -334,14 +373,16 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     important = done && detail.isNotEmpty;
   } else if (personalNotice) {
     if (detail.isEmpty) detail = clean(data['text'] ?? data['body']);
-  } else if (kind == 'friend_made' ||
-      kind == 'service' ||
+  } else if (kind == 'friend_made') {
+    // Old servers emit this for repeat encounters. It does not establish
+    // friendship, a preferred playmate, or even whether this is a player fish.
+    label = '关系动态';
+    final name = _noticeName(who);
+    detail = name.isEmpty ? '岛上的关系有更新。' : '与$name的关系有更新。';
+  } else if (kind == 'service' ||
       kind == 'highlight' ||
       kind == 'social' ||
       kind == 'paper') {
-    if (detail.isEmpty && kind == 'friend_made' && who.isNotEmpty) {
-      detail = '我和$who成了朋友。';
-    }
     if (detail.isEmpty && kind == 'highlight') detail = clean(data['line']);
     if (detail.isEmpty && kind == 'service') detail = clean(data['text']);
     final complete =
@@ -401,8 +442,28 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
       if (line.isNotEmpty) detail = islandText('$detail · $line', 240);
     }
   } else if (kind == 'buddy') {
-    important = detail.isNotEmpty;
-    label = '伙伴消息';
+    final buddy = data['buddy'];
+    final name = _noticeName(buddy is Map ? buddy['name'] : who);
+    label = '带新伙伴';
+    important = name.isNotEmpty && !pending && !refused;
+    detail = important ? '$name答应带我熟悉小镇。' : '岛上的带新安排有更新。';
+  } else if (kind == 'missed_you') {
+    final lines = data['lines'];
+    if (lines is! List || !lines.any((item) => item is Map)) return;
+    final names = lines
+        .whereType<Map>()
+        .map((item) => _noticeName(item['name']))
+        .where((name) => name.isNotEmpty)
+        .toSet()
+        .take(3)
+        .join('、');
+    label = '离岛期间的问候';
+    detail = '我不在岛上时，${names.isEmpty ? '有朋友' : names}提起过我。';
+    important = names.isNotEmpty;
+  } else if (kind == 'tie' || kind == 'tie_due') {
+    if (code('kind') == 'romance') return;
+    label = kind == 'tie_due' ? '约定提醒' : '关系约定';
+    detail = _tieSummary(data);
   } else if (kind == 'phone') {
     // Full private messages belong on the island; they are not shareable facts.
     detail = data['meet'] is Map ? '收到见面相关消息，约见状态以小手机为准。' : '收到小手机消息。';
@@ -490,6 +551,9 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
       'at': at,
       'kind': kind,
       'detail': detail,
+      // Private mentions may be remembered, but never start a proactive
+      // conversation or get repeated as a nudge to go back to the island.
+      if (kind == 'missed_you') 'shared': -1,
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
 }

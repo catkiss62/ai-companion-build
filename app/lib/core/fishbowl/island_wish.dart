@@ -119,7 +119,21 @@ Map groundIslandPlan(Map model, String hint, Map turn) {
   final ask = isle is Map ? isle['ask'] : null;
   if (ask is! Map || !{'plan', 'wake'}.contains(ask['type'])) return model;
   final reasons = packet is Map ? packet['reasons'] : null;
-  if (reasons is List && reasons.any((r) => r == 'door' || r == 'guest')) {
+  if (reasons is List &&
+      reasons.any(
+        (r) =>
+            r == 'door' ||
+            r == 'guest' ||
+            intent['活动号'] != null &&
+                const {
+                  'friend_call',
+                  'invited',
+                  'promise_due',
+                  'meet_ask',
+                  'challenged',
+                  'treat_ask',
+                }.contains(r),
+      )) {
     return model;
   }
   if (model['phone'] != null ||
@@ -269,8 +283,16 @@ extension IslandWishes on IslandService {
   }
 
   Future<String> islandIntention(String nonce) async {
-    final rows = await _liveWishes(nonce);
-    if (rows.isEmpty) return '';
+    var session = await islandSession(nonce, activeOnly: true);
+    if (session?.scheduled == true) {
+      session = await tickIslandSession(online: receiver.online);
+    }
+    final rows = (await _liveWishes(nonce)).where(
+      (r) => session == null
+          ? !(r['ref'] as String).startsWith('time_')
+          : r['ref'] == session.ref,
+    );
+    if (rows.isEmpty && session == null) return '';
     final wish = rows.where((r) => r['kind'] == 'suggest').firstOrNull;
     final firm = rows.where((r) => r['kind'] != 'suggest').firstOrNull;
     final pending =
@@ -278,6 +300,16 @@ extension IslandWishes on IslandService {
         firm['kind'] == 'go' &&
         const {'pending', 'calling', 'asked', 'retry'}.contains(firm['phase']);
     return jsonEncode({
+      if (session != null) ...{
+        '活动号': session.ref,
+        '活动已抵达': session.arrived,
+        '活动': session.aim,
+        '时限': session.fixed
+            ? '北京时间 ${islandSessionTime(session.end)} 前'
+            : '剩余约 ${(session.remaining(clock().millisecondsSinceEpoch) + 59999) ~/ 60000} 分钟',
+        '活动说明':
+            '优先参加这次活动。已在场按实际情况继续参与，不重复赶路。朋友来找或游戏需要作答时先回应，再继续本次活动。未确认到达不要声称在场。',
+      },
       if (firm != null) ...{
         '任务号': firm['ref'],
         '自己决定': firm['aim'],
@@ -302,7 +334,8 @@ extension IslandWishes on IslandService {
     if (live == hint) return true;
     if (live.isEmpty || hint.isEmpty) return false;
     final now = jsonDecode(live), before = jsonDecode(hint);
-    return now['任务号'] == before['任务号'] &&
+    return now['活动号'] == before['活动号'] &&
+        now['任务号'] == before['任务号'] &&
         now['建议号'] == before['建议号'] &&
         now['待执行'] == before['待执行'];
   }
@@ -524,6 +557,32 @@ extension IslandWishes on IslandService {
         (intent.isEmpty || (kind == 'walk' && to.isEmpty))) {
       return '这次没弄清去哪里，我还没发起行程。';
     }
+    if (kind == 'go' || kind == 'walk' || kind == 'cancel') {
+      final ongoing = await islandSession(nonce, activeOnly: true);
+      if (ongoing != null) {
+        if (kind == 'cancel') {
+          return changeIslandSession(
+            nonce,
+            'stop',
+            messageId: messageId,
+            cancelled: cancelled,
+            expectedRef: ongoing.ref,
+          );
+        }
+        return '限时活动还在进行。要换行程，请先结束当前活动。';
+      }
+      if (kind != 'cancel' && resting != null && await resting!()) {
+        return changeIslandSession(
+          nonce,
+          'start',
+          messageId: messageId,
+          cancelled: cancelled,
+          minutes: 15,
+          aim: intent,
+          destination: to,
+        );
+      }
+    }
     final ref =
         'go_${const Uuid().v5(Namespace.url.value, 'island/$fish/$messageId').replaceAll('-', '').substring(0, 24)}';
     final now = clock();
@@ -633,11 +692,12 @@ extension IslandWishes on IslandService {
       );
       if (guard.isNotEmpty) {
         final g = guard.single;
+        if (startup && g['epoch'] == epoch && (g['wake_ms'] as int) > now) {
+          // The town schedules this wake. It is not a failed startup pull.
+          throw const IslandError('等待岛服约定的下次唤醒。', code: 'LOCAL_WAKE');
+        }
         final until = g['until_ms'] as int;
         if (until > now) return until - now;
-        if (startup && g['epoch'] == epoch && (g['wake_ms'] as int) > now) {
-          return (g['wake_ms'] as int) - now;
-        }
       }
       await txn.insert('island_agency_guard', {
         'fish': fish,
@@ -703,19 +763,19 @@ extension IslandWishes on IslandService {
 
   /// DSH runner + AstrBot: request a first decision only after the receiver
   /// went online. Startup is optional; a live explicit goal always wins.
+  /// Only the shared pull cooldown causes deferral. A scheduled wake, an
+  /// owner request or an intentional pause never starts a local retry loop.
   Future<void> requestIslandStartup(
     String nonce, {
     Future<bool> Function()? cancelled,
+    void Function(Duration)? onCooldown,
   }) async {
     final b = await _binding();
     if (b == null || b['nonce'] != nonce) return;
     final fish = b['id'] as String;
     final initial = await store.profile(fish);
     Future<bool> stale() async {
-      if ((cancelled != null && await cancelled()) ||
-          !await activeBinding(nonce)) {
-        return true;
-      }
+      if (!await activeBinding(nonce)) return true;
       final p = await store.profile(fish);
       if (p['epoch'] != initial['epoch'] ||
           p['enabled'] != true ||
@@ -724,14 +784,19 @@ extension IslandWishes on IslandService {
           p['state'] == 'paused') {
         return true;
       }
-      return (await _liveWishes(nonce)).any((w) => w['kind'] != 'suggest');
+      return (await _liveWishes(nonce)).any((w) => w['kind'] != 'suggest') ||
+          (cancelled != null && await cancelled());
     }
 
     if (await stale()) return;
     try {
       await _askAgency(b, initial['epoch'] as int, stale, startup: true);
     } on IslandError catch (e) {
-      if (!const {'LOCAL_PENDING', 'LOCAL_STOP'}.contains(e.code)) rethrow;
+      if (e.code == 'LOCAL_PENDING') {
+        onCooldown?.call(e.retryAfter ?? const Duration(minutes: 1));
+      } else if (!const {'LOCAL_WAKE', 'LOCAL_STOP'}.contains(e.code)) {
+        rethrow;
+      }
     }
   }
 
@@ -1070,6 +1135,7 @@ extension IslandWishes on IslandService {
   Future<void> retryIslandWish({
     Future<bool> Function()? cancelled,
     bool mayPull = true,
+    String? sessionRef,
   }) async {
     final b = await _binding();
     if (b == null || !mayPull) return;
@@ -1085,9 +1151,9 @@ extension IslandWishes on IslandService {
       LEFT JOIN island_agency_guard g ON w.fish=g.fish AND w.epoch=g.epoch
       WHERE w.fish=? AND w.binding=? AND w.epoch=f.epoch AND f.enabled=1 AND f.autonomous=1
       AND w.kind IN ('go','walk') AND w.phase<>'closed'
-      AND (w.expires<=? OR w.retry_at<=?) ORDER BY w.born DESC LIMIT 1
+      AND (w.expires<=? OR w.retry_at<=?) AND (? IS NULL OR w.ref=?) ORDER BY w.born DESC LIMIT 1
     ''',
-      [fish, nonce, now, now],
+      [fish, nonce, now, now, sessionRef, sessionRef],
     );
     if (due.isEmpty) return;
     final row = due.single, ref = row['ref'] as String, phase = row['phase'];
@@ -1295,6 +1361,12 @@ Future<bool> reconcileIslandWish(Transaction txn, String fish, Map raw) async {
       (walk
           ? (direct || exact || named)
           : (islandArrivalStated(raw) && (exact || named)));
+  if (arrived && (row['ref'] as String).startsWith('time_')) {
+    await txn.rawUpdate(
+      "UPDATE island_sessions SET arrived=1 WHERE ref=? AND state='running'",
+      [row['ref']],
+    );
+  }
   final confirmed = failed || arrived;
   final reason = failed
       ? '岛服回执：$label。$details'

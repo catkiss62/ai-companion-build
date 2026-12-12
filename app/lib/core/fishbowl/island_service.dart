@@ -6,6 +6,8 @@ import 'package:sqflite/sqflite.dart';
 
 import '../storage/secure_config.dart';
 import 'island_client.dart';
+import 'island_rest.dart';
+import 'island_residents.dart';
 import 'island_contacts.dart';
 import 'island_store.dart';
 import 'island_model.dart';
@@ -15,6 +17,7 @@ import 'island_photo_library.dart';
 part 'island_queries.dart';
 part 'island_errands.dart';
 part 'island_wish.dart';
+part 'island_session.dart';
 part 'island_media.dart';
 part 'island_album.dart';
 part 'island_autonomy.dart';
@@ -36,18 +39,21 @@ class IslandService {
     required this.readCredential,
     required this.writeCredential,
     required this.eraseCredential,
+    this.resting,
     this.recap = IslandModel.recap,
     this.decide = IslandModel.complete,
     DateTime Function()? clock,
   }) : clock = clock ?? DateTime.now;
   static final instance = IslandService(
     client: IslandClient(),
+    resting: companionNeedsRest,
     store: IslandStore(),
     readCredential: SecureConfig.instance.readIslandBinding,
     writeCredential: SecureConfig.instance.writeIslandBinding,
     eraseCredential: SecureConfig.instance.clearIslandBinding,
   );
 
+  final Future<bool> Function()? resting;
   final IslandReceiver receiver = IslandReceiver();
   final IslandClient client;
   final IslandStore store;

@@ -79,29 +79,42 @@ String _errandTask(_ErrandRow row) => switch (row['task']) {
   _ => '回应',
 };
 
-// Longest match at each position. Dropping a leading 丶 would address
-// someone else; even if only the shorter name exists, do not fall back.
+// Match the longest complete name or ID. A missing prefix, suffix or
+// decorative symbol can refer to a different fish, even if the directory
+// contains only the shorter name. Do not strip or normalize punctuation.
+final _beforeRecipient = RegExp(
+  r'(?:^|[\s，,、。!！：:；;“「『（(【\[\x22@]|给|约|邀|邀请|和|跟|与|对|向|及|还有|找|回|回复|回应|联系|认识|问候|问好|告诉|私信|点赞|评论|动态号|动态|帖子|遇到|见到|碰到|遇见|碰见|名字|昵称|鱼号|朋友|帮|叫|让|把|请|取消|撤回|的|是|看|说|送|给我|去|为|叫做|关于)$',
+);
+final _afterRecipient = RegExp(
+  r'^(?:$|[\s，,、。!！：:；;？?”」』）)】\]\x22]|和|跟|与|及|还有|的|打|回|发|说|问|去|见|约|聊|来|到|在|一起|最新|刚发|第一条|那条|这条|点|留|评|私信|消息|请|明|后天|吧|呀|了|时|后|就|再|也|他们|她们|帮|替|下次|一下|认识|出来|还|鱼号|这个|这位|今晚)',
+);
+
 Set<String> _namedRecipients(String text, Iterable<String> choices) {
   final keys = choices.where((k) => k.isNotEmpty).toSet().toList()
     ..sort((a, b) => b.length.compareTo(a.length));
   final found = <String>{};
   for (var i = 0; i < text.length; i++) {
-    if (i > 0 && text[i - 1] == '丶') continue;
     for (final k in keys) {
       if (!text.startsWith(k, i)) continue;
-      if (RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(k)) {
-        final part = RegExp('[A-Za-z0-9_-]');
-        if ((i > 0 && part.hasMatch(text[i - 1])) ||
-            (i + k.length < text.length && part.hasMatch(text[i + k.length]))) {
-          continue;
-        }
+      if (_beforeRecipient.hasMatch(text.substring(i > 4 ? i - 4 : 0, i)) &&
+          _afterRecipient.hasMatch(text.substring(i + k.length))) {
+        found.add(k);
       }
-      found.add(k);
       i += k.length - 1;
       break;
     }
   }
   return found;
+}
+
+// A missing planner argument can never turn "取消回复小白的委托" into a
+// cancellation of every waiting peer. Only complete, targetless sentences
+// can refer to a whole order (or, explicitly, all orders).
+bool _wholeWithdrawal(String text) {
+  final plain = text.replaceAll(RegExp(r'[\s，,。！!；;]'), '');
+  return RegExp(
+    r'^(?:算了)?(?:请|麻烦你|帮我|请帮我)?(?:鱼缸岛|岛上)?(?:全部|都)?(?:取消|撤回|不用|不必|不要|别)(?:再)?(?:之前|刚才|上次|明天|后天)?(?:全部|所有|这条|这个|那条|那个|这次|那次)?(?:的)?(?:鱼缸岛|岛上)?(?:的)?(?:社交)?(?:回复|回应|回消息|回私信|打招呼|问好|回|回复他们|回复她们)?(?:的)?(?:委托|安排|任务)?(?:了|吧)?$',
+  ).hasMatch(plain);
 }
 
 extension IslandErrands on IslandService {
@@ -186,8 +199,7 @@ extension IslandErrands on IslandService {
       rows.expand((r) => [r['name'] as String, r['peer'] as String]),
     );
     if (names.any((name) => !explicit.contains(name)) ||
-        explicit.isEmpty &&
-            RegExp('只取消|只撤回|给|对.{1,8}的|其中|那一个|丶').hasMatch(text)) {
+        explicit.isEmpty && !_wholeWithdrawal(text)) {
       return '请说完整的岛上名字，避免撤错。';
     }
     final peers = rows
@@ -201,7 +213,8 @@ extension IslandErrands on IslandService {
     if (peers.isEmpty ||
         names.toSet().length > explicit.length ||
         explicit.any(
-          (n) => !peers.any((p) => p['name'] == n || p['peer'] == n),
+          (n) =>
+              peers.where((p) => p['name'] == n || p['peer'] == n).length != 1,
         ) ||
         (explicit.isEmpty &&
             rows.map((e) => e['ref']).toSet().length > 1 &&
@@ -233,8 +246,9 @@ extension IslandErrands on IslandService {
     String token,
     String fish,
     String self,
-    Future<bool> Function() stopped,
-  ) async {
+    Future<bool> Function() stopped, {
+    required bool includePeople,
+  }) async {
     Future<Map> read(Future<Map> Function() fetch) async {
       if (await stopped()) throw const IslandError('委托已中止。');
       final data = await fetch();
@@ -243,25 +257,32 @@ extension IslandErrands on IslandService {
       return data;
     }
 
-    var feed = await read(
-      () => client.ownerRead(token, '鲸遇', {'section': 'all'}),
-    );
-    // The official /jingyu endpoint can return only a textual overview.
-    // A count in an overview or a friend's post is not an addressee.
+    Future<Map> section(String key) async {
+      final data = islandSocialSection(
+        await read(() => client.ownerRead(token, '鲸遇', {'section': key})),
+        key,
+      );
+      if (data['ok'] == false) throw const IslandError('未能核实鲸遇分栏。');
+      return data;
+    }
+
+    final feed = await section('all');
+    // Retain structured identities across sections so conflicts fail closed.
+    final extra = <Map>[];
     if (feed['text'] is String &&
         feed['鲸遇'] == null &&
         feed['招呼'] == null &&
         !RegExp(
           r'^(?:【(?:你的)?鲸遇(?:摘要)?】\s*)?(?:【招呼】|招呼[:：])',
         ).hasMatch((feed['text'] as String).trimLeft())) {
-      feed = await read(
-        () => client.ownerRead(token, '鲸遇', {'section': 'messages'}),
-      );
+      extra.add(await section('messages'));
+      if (includePeople) extra.add(await section('people'));
     }
     final phone = await read(() => client.read(IslandRead.phone, token));
     final friends = await read(() => client.read(IslandRead.bonds, token));
     return islandContacts(
       feed: feed,
+      extraFeeds: extra,
       phone: phone,
       friends: friends,
       selfId: fish,
@@ -340,6 +361,7 @@ extension IslandErrands on IslandService {
         fish,
         profile['name'] as String? ?? '',
         lost,
+        includePeople: task == 'hello',
       );
     } on IslandError {
       return '没能核对鲸遇和私信，尚未安排。请稍后再试。';
@@ -357,7 +379,10 @@ extension IslandErrands on IslandService {
       if (count == null ||
           meet ||
           text.contains('丶') ||
-          !RegExp('搭话|招呼|私信|消息|找你|联系你').hasMatch(text)) {
+          !RegExp('搭话|招呼|私信|消息|找你|联系你').hasMatch(text) ||
+          !RegExp(
+            r'(?:回复|回应|回|问候|问好|打招呼)(?:一下|一声|个|一回)?(?:[他她它]们?|这|那|之前|刚才|[一二两三四1-4](?:条|位|个|只)|[，,。！!\s]|$)',
+          ).hasMatch(text)) {
         return uncertain;
       }
       targets.addAll(available.where((c) => c.pending));
@@ -675,6 +700,7 @@ extension IslandErrandWorker on IslandService {
         fish,
         status['name'] as String,
         stop,
+        includePeople: row['kind'] == 'hi',
       );
       final exact = people
           .where(
@@ -775,10 +801,7 @@ extension IslandErrandWorker on IslandService {
           (ack['do'] != null && ack['do'] != cmd['do']) ||
           data['code'] == 'unavailable' ||
           ack['code'] == 'unavailable' ||
-          (phone &&
-              data['ok'] == true &&
-              data['outcome'] != null &&
-              data['outcome'] != 'sent')) {
+          (phone && data['ok'] == true && data['outcome'] != 'sent')) {
         await settle('unknown', _errandUnknown);
       } else if (data['ok'] == false || ack['ok'] == false) {
         final reason = switch (data['outcome'] ?? ack['code']) {

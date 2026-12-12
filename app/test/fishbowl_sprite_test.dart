@@ -16,6 +16,8 @@ void main() {
   late String guide, ack, nonce;
   bool paused = false, stale = false;
   String? secret;
+  String billed = '0.02';
+  bool rollDay = false;
   final writes = <String>[];
   late IslandStore store;
   Future<http.Response> respond(http.Request r) async {
@@ -37,6 +39,10 @@ void main() {
           'piggy_yuan': '8.20',
           'today_town_spend_yuan': '0.02',
         };
+        break;
+      case 'spending':
+        if (rollDay) now = now.add(const Duration(minutes: 1));
+        data = {'fish_id': 'f1', 'today': billed, 'currency': 'CNY'};
         break;
       case 'settings':
         data = {
@@ -109,6 +115,8 @@ void main() {
     store = IslandStore(open: () async => db);
     guide = '整套地图立绘：固定总价 0.78 元';
     ack = 'ok';
+    billed = '0.02';
+    rollDay = false;
     paused = false;
     stale = false;
     secret = null;
@@ -120,6 +128,24 @@ void main() {
     await service.enable(nonce, true);
   });
   tearDown(() => db.close());
+  test('sprite checks individual bill again on confirmation', () async {
+    final offer = await chat(ask);
+    billed = '0.30';
+    await chat(IslandSprites.confirmWords, before: offer);
+    expect(writes, isEmpty);
+    expect(await store.heldMicros('f1'), 0);
+  });
+  test(
+    'sprite cannot use a pre-midnight quote during a Beijing day change',
+    () async {
+      now = DateTime.utc(2026, 12, 31, 15, 59, 30);
+      final offer = await chat(ask);
+      rollDay = true;
+      await chat(IslandSprites.confirmWords, before: offer);
+      expect(writes, isEmpty);
+      expect(await store.heldMicros('f1'), 0);
+    },
+  );
   test(
     'restored chats cannot approve a pre-restore quote; local drawing stays independent',
     () async {

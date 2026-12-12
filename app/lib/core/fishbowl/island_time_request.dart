@@ -1,0 +1,250 @@
+/// A local clock guard for explicitly timed outings. The first channel still
+/// chooses whether to act. No model argument, prior message, or island text
+/// can supply a date, duration or extension.
+class IslandTimeRequest {
+  const IslandTimeRequest(this.action, {this.start, this.end, this.minutes});
+  final String action;
+  final DateTime? start, end;
+  final int? minutes;
+
+  bool accepts(Object? op) => switch (action) {
+    'start' => op == 'go' || op == 'walk',
+    'stop' => op == 'cancel' || op == 'stop',
+    'extend' => op == 'extend',
+    _ => false,
+  };
+
+  static const invalid = IslandTimeRequest('clarify');
+  static const ambiguous = '还没有改动行程。请说清北京时间的开始和结束，或玩多久。单次活动最多六小时。';
+  static const _offset = Duration(hours: 8);
+  static const _num = r'(?:\d{1,4}|[零〇一二两三四五六七八九十百]{1,6})';
+  static const _period = '凌晨|早上|上午|中午|下午|傍晚|晚上|夜里|今晚|明晚|今早|明早';
+  static const _day = '今天|明天|后天|次日|次天|第二天|当天';
+  static final _clock = RegExp(
+    '(?:(?:(?<year>20[0-9]{2})年)?(?<month>$_num)月(?<date>$_num)[日号]|(?<day>$_day))?'
+    '(?<period>$_period)?(?<hour>$_num)'
+    '(?:[:：](?<mm>[0-9]{2})|[点时](?!钟?歌)(?:钟|(?<half>半)|(?<minute>$_num)分?)?)',
+  );
+  static final _length = RegExp(
+    '(?:(?:(?<hours>$_num(?:[.][0-9]+)?)个?(?<half>半)?|(?<onlyHalf>半)个?)小[时時]|'
+    '(?<quarter>一|两|三)刻钟|(?<minutes>$_num)分钟)',
+  );
+  static final _extend = RegExp('延长|延时|延期|加时|续时|续上|再加|再玩|多玩|再待|多待|再逛|多逛');
+  static final _stop = RegExp(
+    '提前结束|结束计时|取消预约|结束这次|停止计时|现在结束|结束上岛|先结束|结束活动|结束.{0,8}(?:岛|限时)|'
+    '(?:停止|撤销|取消).{0,28}(?:限时|计时|上岛|预约|跨年|活动)|(?:活动|计时|限时|跨年|上岛|预约).{0,5}(?:结束(?:了)?吧|先停|取消)',
+  );
+  static final _status = RegExp(
+    '剩余时间|(?:还?剩余?|还有)(?:多长时间|多少时间|多久|多少分钟|多少小时|几分钟|几个小时|几小时)|(?:玩|待|逛|上岛|活动)(?:了多久|到几点|到什么时候|多久了)|'
+    '(?:计时|预约|活动|跨年).{0,8}(?:情况|进度|开始了吗|结束了吗|几点|什么时候|多久|还在吗|了吗|状态|安排了吗)|'
+    '(?:查|看).{0,6}(?:计时|限时|上岛预约)',
+  );
+  static final _trip = RegExp(
+    '去|出门|出发|上岛|逛|玩|待|呆|留在|参加|赴约|跨年|活动|限时|计时|在线|陪大家|在岛上|到鱼缸岛',
+  );
+  static final _vague = RegExp(
+    '$_period|今夜|明夜|深夜|半夜|午夜|零点|周[一二三四五六日天]|星期|[0-9]+月[0-9]|'
+    '$_num(?:点(?!歌)|小时|分钟|[:：][0-9])|半个?小时|计时|限时',
+  );
+  static final _other = RegExp(
+    '回复|回应|私信|问好|打招呼|发消息|发信息|捎话|委托|邀请|约见|见面|(?<!预|赴|合|公|条)约.{0,22}(?:去|玩|逛|一起|散步|见)|'
+    '拍照|合影|订单|送礼|请客|点歌|绘画|工作模式|游戏厅|群聊|联网|提醒|闹钟|倒计时器',
+  );
+  static final _discuss = RegExp(
+    '假如|假设|如果|比如|例如|举例|讨论|说过|转述|复述|他说|她说|别人说|朋友说|群里说|我说|'
+    '引用|原话|翻译|提议|建议|下次|有空|有机会|以后|也许|可能|大概|左右|不确定|不用|不去|不要|'
+    '别去|别再|别给|别延|别停|别结束|别取消|不取消|不需要|不想|还没|没让|不是|无须|'
+    '打算|打个比方|能否|是否|要不要|会不会|能不能|可不可以|支持|怎么|能做|好像|原因|为什么|'
+    '可不可能|想问|吗|呢|？|[?「」“”『』"]|(?:^|[，,。])我(?:明天|今天|今晚|现在|自己|准备|要|想|也)*(?:去|上岛|参加|玩)',
+  );
+
+  static bool separateAction(String text) =>
+      _other.hasMatch(text) &&
+      (_clock.hasMatch(text) ||
+          _vague.hasMatch(text) ||
+          _length.hasMatch(text));
+
+  /// Caller has already established recent island context and excluded errands.
+  static bool candidate(String text) {
+    if (_other.hasMatch(text)) return false;
+    if (_status.hasMatch(text) || _stop.hasMatch(text)) return true;
+    if (_extend.hasMatch(text) &&
+        (_length.hasMatch(text) || RegExp('计时|活动|预约').hasMatch(text))) {
+      return true;
+    }
+    return _trip.hasMatch(text) &&
+        (_clock.hasMatch(text) ||
+            _vague.hasMatch(text) ||
+            _length.hasMatch(text));
+  }
+
+  static int _number(String? text) {
+    if (text == null || text.isEmpty) return 0;
+    final value = int.tryParse(text);
+    if (value != null) return value;
+    final t = text.replaceAll('两', '二').replaceAll('〇', '零');
+    for (final u in const {'百': 100, '十': 10}.entries) {
+      final i = t.indexOf(u.key);
+      if (i >= 0) {
+        final high = i == 0 ? 1 : _number(t.substring(0, i));
+        return high * u.value + _number(t.substring(i + 1));
+      }
+    }
+    var n = 0;
+    for (final c in t.split('')) {
+      n = 10 * n + '零一二三四五六七八九'.indexOf(c);
+    }
+    return n;
+  }
+
+  // Wall times are represented on a UTC calendar for pure arithmetic. Convert
+  // back to actual instants only once. Never depend on the handset timezone.
+  static DateTime? _instant(RegExpMatch m, DateTime now, DateTime? from) {
+    String? field(String name) => m.namedGroup(name);
+    final base = from ?? now;
+    var day = DateTime.utc(base.year, base.month, base.day);
+    final period = field('period');
+    final relative =
+        field('day') ??
+        switch (period) {
+          '明晚' || '明早' => '明天',
+          '今晚' || '今早' => '今天',
+          _ => null,
+        };
+    if (field('month') != null) {
+      final month = _number(field('month')), date = _number(field('date'));
+      final year = field('year') == null
+          ? base.year + (base.month == 12 && month == 1 ? 1 : 0)
+          : _number(field('year'));
+      day = DateTime.utc(year, month, date);
+      if (day.month != month || day.day != date) return null;
+    } else if (relative != null) {
+      if (relative == '当天' ||
+          relative == '次日' ||
+          relative == '第二天' ||
+          relative == '次天') {
+        if (from == null) return null;
+        if (relative != '当天') day = day.add(const Duration(days: 1));
+      } else {
+        final delta = relative == '明天' ? 1 : (relative == '后天' ? 2 : 0);
+        day = DateTime.utc(now.year, now.month, now.day + delta);
+      }
+    }
+    var h = _number(field('hour'));
+    final minute = field('half') == null
+        ? _number(field('mm') ?? field('minute'))
+        : 30;
+    if (minute > 59 || h > 24 || h == 24 && minute != 0) return null;
+    if (const {'下午', '晚上', '夜里', '傍晚', '今晚', '明晚'}.contains(period)) {
+      if (h == 12) h = period == '下午' ? 12 : 24;
+      if (h > 0 && h < 12) h += 12;
+    } else if (period == '中午' && h >= 1 && h <= 3) {
+      h += 12;
+    } else if (period == '凌晨' && h == 12) {
+      h = 0;
+    }
+    var v = day.add(Duration(hours: h, minutes: minute));
+    if (from != null &&
+        relative == null &&
+        field('date') == null &&
+        v.isBefore(from)) {
+      v = v.add(const Duration(days: 1));
+    }
+    return v;
+  }
+
+  static IslandTimeRequest? parse(String text, DateTime at) {
+    final s = text.replaceAll(RegExp(r'\s+'), '');
+    if (!candidate(s)) return null;
+    if (_status.hasMatch(s)) return const IslandTimeRequest('status');
+    if (_discuss.hasMatch(s)) return const IslandTimeRequest('discuss');
+    if (_stop.hasMatch(s)) return const IslandTimeRequest('stop');
+    final now = at.toUtc().add(_offset);
+    final clocks = _clock.allMatches(s).toList();
+    if (clocks.length > 2 ||
+        RegExp(
+          r'(?:[0-9][:：][0-9]{2})[:：0-9]|[0-9]点[0-9]{3}|(?:^|玩|待|逛)[-负][0-9]|[0-9]小时[0-9]+分(?!钟)',
+        ).hasMatch(s)) {
+      return invalid;
+    }
+    final rest = s.replaceAll(_clock, ' ');
+    final lengths = _length.allMatches(rest).toList();
+    final tail = rest.replaceAll(_length, ' ').replaceAll(RegExp('计时|限时'), '');
+    if (_vague.hasMatch(tail) ||
+        RegExp(
+          '明天|后天|次日|月底|明年|每晚|每天|循环|至少|最多|以上|以内|之前|[0-9][:：]|[0-9]年|[0-9]月|[0-9]日',
+        ).hasMatch(tail)) {
+      return invalid;
+    }
+    int? minutes;
+    if (lengths.length > 1 &&
+        (lengths.length != 2 ||
+            lengths.first.end != lengths.last.start ||
+            lengths.first.namedGroup('hours') == null ||
+            lengths.last.namedGroup('minutes') == null)) {
+      return invalid;
+    }
+    for (final len in lengths) {
+      final h = len.namedGroup('hours');
+      final value = h != null ? (double.tryParse(h) ?? _number(h)) * 60 : 0;
+      if (value.round() != value) return invalid;
+      minutes =
+          (minutes ?? 0) +
+          value.toInt() +
+          (len.namedGroup('half') != null || len.namedGroup('onlyHalf') != null
+              ? 30
+              : 0) +
+          _number(len.namedGroup('minutes')) +
+          _number(len.namedGroup('quarter')) * 15;
+    }
+    if (minutes != null && (minutes < 1 || minutes > 360)) return invalid;
+    if (_extend.hasMatch(s)) {
+      if (clocks.isNotEmpty || minutes == null) return invalid;
+      return IslandTimeRequest('extend', minutes: minutes);
+    }
+    if (clocks.isEmpty) {
+      if (minutes == null) return invalid;
+      if (RegExp(
+        '^(?:(?:之?后|以后)(?:[，,])?(?:请|你|再|才|就)*(?:去|上岛|出发|出门|开始|逛)|再去|再出发)',
+      ).hasMatch(rest.substring(lengths.last.end))) {
+        return IslandTimeRequest(
+          'start',
+          start: at.toUtc().add(Duration(minutes: minutes)),
+          minutes: 15,
+        );
+      }
+      return IslandTimeRequest('start', minutes: minutes);
+    }
+    final clock = clocks.first;
+    final onlyEnd =
+        clocks.length == 1 &&
+        RegExp(
+          r'(?:到|至|直到|截至|持续到|玩到|待到|结束于)$',
+        ).hasMatch(s.substring(0, clock.start));
+    final begin = onlyEnd ? now : _instant(clock, now, null);
+    if (begin == null || begin.isBefore(now)) return invalid;
+    if (!onlyEnd && clocks.length == 1) {
+      return IslandTimeRequest(
+        'start',
+        start: begin.subtract(_offset),
+        minutes: minutes ?? 15,
+      );
+    }
+    if (minutes != null ||
+        clocks.length == 2 &&
+            !RegExp('到|至|[-~—～]|结束|回来|散场').hasMatch(s.substring(clock.end))) {
+      return invalid;
+    }
+    final end = _instant(clocks.last, now, begin);
+    if (end == null ||
+        !end.isAfter(begin) ||
+        end.difference(begin) > const Duration(hours: 6)) {
+      return invalid;
+    }
+    return IslandTimeRequest(
+      'start',
+      start: begin.subtract(_offset),
+      end: end.subtract(_offset),
+    );
+  }
+}

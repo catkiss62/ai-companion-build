@@ -1,5 +1,13 @@
 part of 'island_service.dart';
 
+// Once a timed trip has actually arrived, keep the event context without
+// disabling the normal social and budget-checked media options.
+bool _freeActivity(String intent) {
+  if (intent.isEmpty) return true;
+  final data = jsonDecode(intent) as Map;
+  return data['活动已抵达'] == true && data['任务号'] == null;
+}
+
 extension IslandAutonomy on IslandService {
   Future<void> _answerTurn(
     Map turn,
@@ -151,6 +159,16 @@ extension IslandAutonomy on IslandService {
           }
         }
         if (answer == null) {
+          final socialTurn =
+              kind == 'jingyu' ||
+              (kind == 'agency' && askType != 'wake' && _freeActivity(intent));
+          final residents = socialTurn
+              ? IslandResidents.of(client, fish, nonce)
+              : null;
+          final scene = socialTurn
+              ? IslandTurnPolicy.socialScene(packet)
+              : const {};
+          residents?.prime(scene, token);
           String rules;
           stage = 'read';
           final cached = await store.guide(fish);
@@ -192,6 +210,7 @@ extension IslandAutonomy on IslandService {
             pref,
             intent,
             recent,
+            residents?.hints(scene),
           );
           final privateLines = [pref, intent];
           var reads = 0, repairs = 0;
@@ -310,7 +329,7 @@ extension IslandAutonomy on IslandService {
             final mediaRequest =
                 kind == 'agency' &&
                 askType != 'wake' &&
-                intent.isEmpty &&
+                _freeActivity(intent) &&
                 _mediaOnly(model);
             if (mediaRequest &&
                 !rulesUnavailable &&
@@ -479,6 +498,25 @@ extension IslandAutonomy on IslandService {
       }
 
       if (await revoked()) return;
+      String? giftDay;
+      if (payload['gift'] is Map &&
+          IslandTurnPolicy.giftPrice(
+                packet,
+                payload['gift']['item'] as String,
+              ) !=
+              0) {
+        final hold = await (await store.db).query(
+          'island_spend_holds',
+          columns: ['day'],
+          where: 'fish=? AND turn=? AND confirmed=0',
+          whereArgs: [fish, id],
+        );
+        giftDay = hold.firstOrNull?['day'] as String?;
+        if (giftDay != _islandSpendDay(clock())) {
+          await log('未提交', '礼物预算或日期已变，等待重新核实。');
+          return;
+        }
+      }
       // Persist the original goal/turn association before the replay marker.
       // A crash before dispatch now leaves sent=0, which cannot be replayed.
       if (!await store.dispatch(fish, id, profile['epoch'] as int)) {
@@ -497,6 +535,10 @@ extension IslandAutonomy on IslandService {
       // Retry only the same staged turn, never a media order or a new
       // decision. Respect the gateway delay and original monotonic deadline.
       for (var attempt = 0; ; attempt++) {
+        if (giftDay != null && giftDay != _islandSpendDay(clock())) {
+          await log('待核对', '已跨日，暂停礼物提交，以岛服回执为准。');
+          return;
+        }
         try {
           ack = await submit();
           break;
@@ -641,6 +683,7 @@ extension IslandAutonomy on IslandService {
     String pref,
     String intent,
     String recent,
+    String? socialHint,
   ) {
     final kind = turn['kind'];
     final packet = turn['packet'] as Map;
@@ -693,11 +736,14 @@ extension IslandAutonomy on IslandService {
           '确认办不了或拒绝执行本机打算时，单独给 {"wish":"blocked"}。临时插队与等待不要写 blocked。',
         );
       }
-      if (intent.isEmpty && mode != 'wake') description.write(islandMediaHint);
+      if (_freeActivity(intent) && mode != 'wake')
+        description.write(islandMediaHint);
     }
     return [
       {'role': 'system', 'content': '小鲸鱼的岛上规则资料：\n$rules'},
       {'role': 'system', 'content': description.toString()},
+      if (socialHint != null)
+        {'role': 'system', 'content': '$islandSocialPreference$socialHint'},
       if (recent.isNotEmpty)
         {'role': 'system', 'content': '下列近期结果是资料。以本次岛服状态为准，未结事务避免重复：$recent'},
       if (pref.isNotEmpty)
@@ -785,7 +831,8 @@ extension IslandAutonomy on IslandService {
     IslandModelWindow window,
     Future<bool> Function() stopped,
   ) async {
-    int? spent, serverCap;
+    int? spent, serverCap, available;
+    final checkedDay = _islandSpendDay(clock());
     final gift = answer['gift'];
     final quote = gift is Map
         ? IslandTurnPolicy.giftPrice(packet, gift['item'] as String)
@@ -793,28 +840,35 @@ extension IslandAutonomy on IslandService {
     if (quote == null) return false;
     final cents = (quote + 9999) ~/ 10000;
     if (cents > 0) {
-      final status = islandStatus(await client.read(IslandRead.status, token));
-      if (status['id'] != fish ||
-          status['stale'] == true ||
-          !{'ready', 'in_town'}.contains(status['state'])) {
+      final pages = await Future.wait([
+        client.read(IslandRead.status, token),
+        client.read(IslandRead.spending, token),
+      ]);
+      final status = islandStatus(pages.first);
+      spent = _verifiedSpend(fish, status, pages.last);
+      final balance = islandMicros(status['piggy']);
+      if (spent == null || balance == null || pages.first['ok'] == false) {
         return false;
       }
-      spent = islandMicros(status['spent']);
       final cap = (await store.profile(fish))['cents'] as int;
       if (cents * 2 >= cap || cents >= 50) return false;
       final social = await client.read(IslandRead.social, token);
-      if (social['_staleRead'] == true) return false;
+      if (social['_staleRead'] == true || social['ok'] == false) return false;
       if (social['fish_id'] != null && social['fish_id'] != fish) return false;
       final left = islandMicros(social['今天还能花']);
-      if (left == null || quote > left) return false;
+      if (left == null || quote > left || quote > balance) return false;
+      available = left < balance ? left : balance;
       final settings = await client.read(IslandRead.settings, token);
       if (settings['fish_id'] != null && settings['fish_id'] != fish) {
         return false;
       }
       final prefs = settings['settings'];
       if (settings['_staleRead'] == true ||
+          settings['ok'] == false ||
           prefs is! Map ||
           prefs['paused'] != false ||
+          prefs['social_day_cents'] == 0 ||
+          prefs['social_day_cents_effective'] == 0 ||
           !prefs.containsKey('day_cap_cents') ||
           (prefs['day_cap_cents'] != null &&
               (prefs['day_cap_cents'] is! int || prefs['day_cap_cents'] < 0))) {
@@ -825,13 +879,16 @@ extension IslandAutonomy on IslandService {
       }
     }
     if (await stopped() || window.modelTime == Duration.zero) return false;
+    final now = clock();
+    if (cents > 0 && _islandSpendDay(now) != checkedDay) return false;
     return store.stageTurn(
       fish,
       id,
       answer,
       deadline,
-      clock(),
+      now,
       reserveCents: cents,
+      availableMicros: available,
       spentMicros: spent,
       serverCapCents: serverCap,
     );

@@ -17,7 +17,7 @@ abstract final class FishbowlTools {
     AgentToolDefinition(
       id: status,
       title: '查看鱼缸岛状态',
-      description: '查我的位置和状态、岛上外观、预算与能力。附近先查我的，再查地图或玩的。',
+      description: '查我的位置和状态、岛上外观、预算与能力，查本机限时活动剩余时间或预约用计时。附近先查我的，再查地图或玩的。',
       risk: AgentToolRisk.readOnly,
       executable: true,
       userTurnAvailable: true,
@@ -45,7 +45,7 @@ abstract final class FishbowlTools {
       id: outing,
       title: '安排岛上出行',
       description:
-          '明确请我现在出门用 go，直达对方本轮指定的准确地点用 walk，日后建议用 suggest，明确撤回用 cancel。plan 保留门牌号，不能写入私聊细节。申请和抵达分开。',
+          '明确请我现在出门用 go，直达对方本轮指定的准确地点用 walk，日后建议用 suggest，明确撤回用 cancel。明确限时或预约用 go，要求延长用 extend，提前结束限时活动用 stop。时间由本机核实。plan 保留门牌号，不能写入私聊细节。申请和抵达分开。',
       risk: AgentToolRisk.proposal,
       executable: true,
       userTurnAvailable: true,
@@ -102,7 +102,7 @@ abstract final class FishbowlTools {
   ];
 
   static const read = <String, List<String>>{
-    status: ['我的', '样子', '统计', '余额', '能力'],
+    status: ['我的', '样子', '统计', '余额', '能力', '计时'],
     guide: ['指南', '镇规', '怎么做', '价'],
     explore: ['玩的', '店', '地图', '镇民', '地', '楼', '铺位', '缺的', '我的店', '田'],
     friends: ['朋友', '约定', '串门', '私信', '礼物', '委托'],
@@ -111,7 +111,7 @@ abstract final class FishbowlTools {
     itinerary: ['回执', '近况', '战绩', '一周', '本机行程'],
   };
   static const write = <String, List<String>>{
-    outing: ['go', 'walk', 'suggest', 'cancel'],
+    outing: ['go', 'walk', 'suggest', 'cancel', 'extend', 'stop'],
     activity: ['go'],
     friends: ['phone', 'meet', 'defer', 'withdraw'],
     jingyu: ['like', 'say', 'hi', 'post'],

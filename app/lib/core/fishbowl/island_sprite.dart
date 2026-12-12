@@ -142,16 +142,22 @@ extension IslandSpriteChat on IslandService {
     final guide = await page('怎么做');
     final cents = IslandSprites.quotedCents(guide);
     if (cents == null) return '岛服这次没有列出整套立绘的封顶价。官网公示 ¥0.78 起，按实际生成成本扣费；我还没有提交。';
-    final status = islandStatus(await client.read(IslandRead.status, token));
-    final settings = await client.read(IslandRead.settings, token);
+    final pages = await Future.wait([
+      client.read(IslandRead.status, token),
+      client.read(IslandRead.settings, token),
+      client.read(IslandRead.spending, token),
+    ]);
+    final status = islandStatus(pages[0]);
+    final settings = pages[1];
     final prefs = settings['settings'];
-    final spent = islandMicros(status['spent']),
-        balance = islandMicros(status['piggy']);
-    if (status['id'] != fish ||
-        status['stale'] == true ||
+    final spent = _verifiedSpend(fish, status, pages[2]);
+    final balance = islandMicros(status['piggy']);
+    if (pages[0]['ok'] == false ||
         spent == null ||
         balance == null ||
+        _islandSpendDay(now) != _islandSpendDay(clock()) ||
         settings['_staleRead'] == true ||
+        settings['ok'] == false ||
         (settings['fish_id'] != null && settings['fish_id'] != fish) ||
         prefs is! Map ||
         prefs['paused'] != false ||
@@ -204,6 +210,10 @@ extension IslandSpriteChat on IslandService {
       return IslandSprites.presentation(row, now);
     }
     if (cents != order['cents']) return '岛服的立绘报价变了，原确认已失效。请等这张十分钟询价单过期后重新询价。';
+    final checkedAt = clock();
+    if (_islandSpendDay(checkedAt) != _islandSpendDay(now)) {
+      return '已跨日，请重新核对立绘预算。还没有提交。';
+    }
     final sent = await store.stageTurn(
       fish,
       ref,
@@ -211,8 +221,9 @@ extension IslandSpriteChat on IslandService {
         'world': {'do': 'sprite_set', 'tall': order['height']},
       },
       order['expires'] as int,
-      clock(),
+      checkedAt,
       reserveCents: cents,
+      availableMicros: balance,
       spentMicros: spent,
       serverCapCents: cap,
       spriteBinding: approvalScope,
@@ -223,6 +234,18 @@ extension IslandSpriteChat on IslandService {
             clock(),
           ) +
           '\n本次没有再次发送，请核对当前预算和设置。';
+    if (_islandSpendDay(clock()) != _islandSpendDay(now)) {
+      if (!retry) {
+        await store.spriteResult(
+          fish,
+          ref,
+          'refused',
+          '已跨日，未提交。',
+          chargedMicros: 0,
+        );
+      }
+      return '已经跨日，这次没有发送。请重新核对立绘预算。';
+    }
     try {
       final ack = await client.makeMapSprites(
         token,

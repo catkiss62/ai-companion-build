@@ -108,7 +108,7 @@ class AgentSelfReader {
   // Historical validator token: v0.42.6+250
   // Historical validator token: buildLabel = 'v0.42.13+257'
   // Historical validator token: v0.42.291+535
-  static const buildLabel = 'v0.42.325+569';
+  static const buildLabel = 'v0.42.326+570';
 
   static const systemFacts = <AgentSystemFact>[
     AgentSystemFact(
@@ -190,7 +190,7 @@ class AgentSelfReader {
       id: 'fishbowl_private_tools_v042324',
       title: '鱼缸岛活动窗',
       status: 'implemented_bounded',
-      detail: '鱼缸岛工具只给开启同步的普通私聊，岛上行动由第一通道处理。可按需查指南、周边、分日行程、岛情、朋友、约定、相册和立绘进度，活动窗按日查看回执与最近决定。另开自主上岛后，可按岛规和私聊中的明确请求出门探索、和朋友互动，提议可以留到以后。已申请、在路上和已到达要按真实回执区分。可分享真实照片，付费活动受报价、预算及次数限制，制作地图立绘需主人确认。',
+      detail: '鱼缸岛工具只给开启同步的普通私聊，岛上行动由第一通道处理。可按需查指南、周边、分日行程、岛情、朋友、约定、相册和立绘进度，活动窗按日查看回执与最近决定。另开自主上岛后，可按岛规和私聊中的明确请求出门探索、和朋友互动，提议可以留到以后。可按北京时间预约一次活动或限时上岛，休息时明确叫她去逛默认为 15 分钟，只限本次，单次最多 6 小时。活动窗可延长或提前结束。已申请、在路上和已到达要按真实回执区分。可分享真实照片，付费活动受报价、预算及次数限制，制作地图立绘需主人确认。',
     ),
     AgentSystemFact(
       id: 'cedar_toy_mcp_v04167',

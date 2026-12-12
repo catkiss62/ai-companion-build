@@ -40,10 +40,12 @@ List<IslandContact> islandContacts({
   required Map friends,
   required String selfId,
   required String selfName,
+  Iterable<Map> extraFeeds = const [],
 }) {
   // Contacts from different account snapshots must never be joined.
   if ([
     feed,
+    ...extraFeeds,
     phone,
     friends,
   ].any((source) => source['fish_id'] != null && source['fish_id'] != selfId)) {
@@ -188,11 +190,11 @@ List<IslandContact> islandContacts({
       thread(t);
     }
   }
-  if (_live(feed)) {
-    final social = feed['社交'];
+  for (final source in [feed, ...extraFeeds].where(_live)) {
+    final social = source['社交'];
     if (social is Map) known(social['朋友那边']);
-    known(feed['朋友']);
-    for (final part in [feed, feed['鲸遇']].whereType<Map>().where(_live)) {
+    known(source['朋友']);
+    for (final part in [source, source['鲸遇']].whereType<Map>().where(_live)) {
       for (final key in ['招呼', '可以认识', '可以认识的鱼', 'people']) {
         for (final item in _items(part[key])) {
           if (item is Map &&
@@ -251,12 +253,17 @@ List<IslandContact> islandContacts({
 // heading followed by names or a sender slot. Never search free-form prose,
 // infer senders from a count, or trust a label embedded in somebody's post.
 Iterable<IslandContact> _textContacts(String text) sync* {
+  // A standalone post identifier can precede a contacts heading. No
+  // arbitrary post body or second line from that body is accepted here.
+  final summary = text.trimLeft().replaceFirst(
+    RegExp(r'^(?:动态号|动态编号|帖子号)[：:] *[A-Za-z0-9_-]{1,64}\r?\n'),
+    '',
+  );
   final match = RegExp(
-    r'^(?:【(?:你的)?鲸遇(?:摘要)?(?:[:：]messages)?】\s*)?(?:【(招呼|可以认识的鱼|可以认识)】|(招呼|可以认识的鱼|可以认识)[:：])\s*',
-  ).firstMatch(text.trimLeft());
+    r'^(?:【(?:你的)?鲸遇(?:摘要)?(?:[:：](?:messages|people|all))?】\s*)?(?:【(招呼|可以认识的鱼|可以认识)】|(招呼|可以认识的鱼|可以认识)[:：])\s*',
+  ).firstMatch(summary);
   if (match == null) return;
-  final first = text
-      .trimLeft()
+  final first = summary
       .substring(match.end)
       .split(RegExp(r'[\n\r：:（(。]'))
       .first
@@ -272,4 +279,44 @@ Iterable<IslandContact> _textContacts(String text) sync* {
       );
     }
   }
+}
+
+// AstrBot's integration fixture has a full compact summary even when the
+// caller requested a single section. Match exactly one complete envelope,
+// never a heading embedded in a post or DM. The prefix is not a DM address.
+final _compactSummary = RegExp(
+  r'^消息：[\p{L}\p{N}_·.-]{1,12}：[^。\r\n：]{1,60}。'
+  r'动态：([\p{L}\p{N}_·.-]{1,12}) ([a-zA-Z0-9_-]{1,64})：[^。\r\n：]{1,80}。'
+  r'可以认识的鱼：([\p{L}\p{N}_·.-]{1,12})(?:（[^（）\r\n：。]{1,80}）)?。$',
+  unicode: true,
+);
+
+/// Only a fresh, section-specific response may provide these compact slots.
+/// The general overview alone is never a source of suggested recipients.
+Map islandSocialSection(Map raw, String section) {
+  if (!_live(raw) || (raw['section'] != null && raw['section'] != section)) {
+    return const {'ok': false};
+  }
+  if (raw['ok'] != true ||
+      raw['on'] != true ||
+      raw['section'] != section ||
+      raw['text'] is! String ||
+      raw['鲸遇'] != null ||
+      raw['动态'] != null ||
+      raw['feed'] != null ||
+      raw['people'] != null ||
+      raw['可以认识'] != null ||
+      raw['可以认识的鱼'] != null) {
+    return raw;
+  }
+  final match = _compactSummary.firstMatch((raw['text'] as String).trim());
+  if (match == null) return raw;
+  return {
+    ...raw,
+    if (section == 'feed')
+      'feed': [
+        {'name': match[1], 'post': match[2]},
+      ],
+    if (section == 'people') 'people': [match[3]],
+  };
 }

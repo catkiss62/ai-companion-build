@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'island_client.dart';
 import 'island_service.dart';
+import 'island_time_request.dart';
 
 /// Entry point for the owner's ordinary private chat. The classifier decides
 /// meaning. Independent checks below limit stale, quoted, or ambiguous writes.
@@ -131,6 +132,23 @@ class IslandChat {
     return null;
   }
 
+  static bool _timerContext(String user, List<String> recent) =>
+      !_external.hasMatch(user) &&
+      (_island.hasMatch(user) ||
+          recent.reversed.take(2).any(_island.hasMatch)) &&
+      IslandTimeRequest.candidate(user.replaceAll(RegExp(r'\s+'), ''));
+
+  static IslandTimeRequest? timer(
+    String user,
+    List<String> recent,
+    DateTime at,
+  ) {
+    if (!_timerContext(user, recent) || errandOperation(user, recent) != null) {
+      return null;
+    }
+    return IslandTimeRequest.parse(user, at);
+  }
+
   static bool relevant(String user, List<String> recent, bool routed) {
     if (_external.hasMatch(user) && !_island.hasMatch(user)) return false;
     if (routed || _island.hasMatch(user)) return true;
@@ -142,7 +160,8 @@ class IslandChat {
     ).hasMatch(user)) {
       return false;
     }
-    return errandOperation(user, recent) != null ||
+    return _timerContext(user, recent) ||
+        errandOperation(user, recent) != null ||
         _follow.hasMatch(user) ||
         _verify.hasMatch(user) ||
         _cancel.hasMatch(user) ||
@@ -156,7 +175,8 @@ class IslandChat {
     if (_external.hasMatch(user) || !relevant(user, recent, routed)) {
       return false;
     }
-    if (errandOperation(user, recent) != null) return true;
+    if (errandOperation(user, recent) != null || _timerContext(user, recent))
+      return true;
     if (_island.hasMatch(user) || routed) {
       return wantsToolList(user) ||
           _verify.hasMatch(user) ||
@@ -211,6 +231,7 @@ class IslandChat {
       'filters 可用 page/spot/good/type/kind/visit_id/before/days/section。'
       '②“下次可以去书店”是轻度建议 {"action":"suggest","wish":"有空逛书店"}。明确取消旧打算 {"action":"cancel"}。'
       '③用户当下叫你出门、去某处逛逛、进店坐坐、玩门后游戏等，你愿意现在去时 {"action":"go","plan":"出门选个有趣的地方转转","to":""}，交给岛上回合安排。'
+      '本轮明确限时玩或预约出门用 go，延长用 extend，结束活动用 stop，问还剩多久用 status。时段由本机按原话核实，不能自行决定延期。'
       '只想现在直接前往确定地点，且上文有真实名称或编号，才用 {"action":"walk","to":"目的地"}。'
       'plan/wish 只概述本人短期打算或建议，保留地点和编号。不要带私聊原话、私密信息、网址或消费要求。'
       '给出 go、walk、suggest 时多写一句短的 voice，说你自己现在想做什么或为什么有兴趣，第一人称自然聊天。只能表达打算、期待，不能声称已出发、看见、到达或办成。'
@@ -337,10 +358,41 @@ class IslandChat {
           !quotedCommand &&
           !external &&
           userMessageId.isNotEmpty;
+      if (IslandTimeRequest.separateAction(user) &&
+          const {'go', 'walk', 'suggest'}.contains(action)) {
+        return '暂未安排出门，请把上岛时段和其他请求分开说。';
+      }
+      final session = timer(user, recent, userAt ?? now);
+      if (session != null) {
+        if (session.action == 'status') {
+          return await island.changeIslandSession(
+            nonce,
+            'status',
+            messageId: userMessageId,
+            cancelled: stopped,
+          );
+        }
+        if (session.action == 'clarify') return IslandTimeRequest.ambiguous;
+        if (session.action == 'discuss' ||
+            !writable ||
+            !session.accepts(action) ||
+            binding['autonomous'] != true) {
+          return '这次没有变更鱼缸岛活动。';
+        }
+        if (session.action != 'start') {
+          return await island.changeIslandSession(
+            nonce,
+            session.action,
+            messageId: userMessageId,
+            cancelled: stopped,
+            minutes: session.minutes,
+          );
+        }
+      }
       final execute =
           writable &&
           !_veto.hasMatch(user) &&
-          !_later.hasMatch(user) &&
+          (session?.action == 'start' || !_later.hasMatch(user)) &&
           !_cancel.hasMatch(user);
       if (writable &&
           action == 'cancel' &&
@@ -357,7 +409,8 @@ class IslandChat {
           cancelled: stopped,
         );
       }
-      if (writable &&
+      if (session == null &&
+          writable &&
           (action == 'suggest' ||
               _later.hasMatch(user) && {'go', 'walk'}.contains(action)) &&
           (_departing(user) || _later.hasMatch(user))) {
@@ -383,7 +436,7 @@ class IslandChat {
       }
       if (execute &&
           {'go', 'walk'}.contains(action) &&
-          _departing(user) &&
+          (session?.action == 'start' || _departing(user)) &&
           !RegExp(
             '只是查|看一下位置|你要去哪|怎么去|去哪了|去过|在哪儿|怎么才能去|想不想去|能去吗|能不能去|在哪个|你在干嘛',
           ).hasMatch(user)) {
@@ -410,6 +463,19 @@ class IslandChat {
           '买地|买车|买楼|买房|建房|盖楼|借贷|借款|投资|炒股|经营|开店|充值|发红包|求婚|约会|恋爱|告白|贷款',
         ).hasMatch('$user $aim $to')) {
           return '这项操作没有开放，我没有提交。';
+        }
+        if (session?.action == 'start') {
+          return await island.changeIslandSession(
+            nonce,
+            'start',
+            startAt: session!.start,
+            endAt: session.end,
+            minutes: session.minutes,
+            aim: aim,
+            destination: to,
+            messageId: userMessageId,
+            cancelled: stopped,
+          );
         }
         // A contextual place name from a prior reply may have been invented.
         // Route vague destinations through a fact-finding agency turn.

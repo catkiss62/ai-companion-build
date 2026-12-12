@@ -20,11 +20,29 @@ Future<void> createIslandMedia(Database db) => db.execute(
 bool _mediaId(Object? id) =>
     id is String && RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(id);
 
-String _mediaDay(DateTime now) => now
+String _islandSpendDay(DateTime now) => now
     .toUtc()
     .add(const Duration(hours: 8))
     .toIso8601String()
     .substring(0, 10);
+
+// Bills and status can briefly disagree after a purchase. Never use the
+// lower number or a stale/error payload to make a second spending decision.
+int? _verifiedSpend(String fish, Map status, Map bill) {
+  if (status['id'] != fish ||
+      status['stale'] == true ||
+      !const {'ready', 'in_town'}.contains(status['state']) ||
+      bill['_staleRead'] == true ||
+      bill['ok'] == false ||
+      bill['fish_id'] != null && bill['fish_id'] != fish ||
+      bill['currency'] != null && bill['currency'] != 'CNY') {
+    return null;
+  }
+  final today = islandMicros(bill['today']);
+  final current = islandMicros(status['spent']);
+  if (today == null || current == null) return null;
+  return today > current ? today : current;
+}
 
 /// Quotes only come from the service, never from the model, a friend's
 /// message, a previous order, a spot surcharge or a starting price.
@@ -504,7 +522,7 @@ Future<bool> _reserveMedia(
     ...jsonDecode(row['quotas'] as String) as Map,
   };
   await IslandStore.mergeMediaOrders(txn, fish, album);
-  final week = islandWeek(now), day = _mediaDay(now);
+  final week = islandWeek(now), day = _islandSpendDay(now);
   final count = Sqflite.firstIntValue(
     await txn.rawQuery(
       "SELECT count(*) FROM media_orders WHERE fish=? AND (category=? OR category='unknown') AND (week=? OR state='making' OR week IS NULL) AND state!='refunded'",
@@ -517,18 +535,13 @@ Future<bool> _reserveMedia(
   final pending = await txn.query(
     'island_media_requests',
     columns: ['ref'],
-    where: "fish=? AND phase IN ('unknown','sending')",
+    where: "fish=? AND phase IN ('reserved','unknown','sending')",
     whereArgs: [fish],
     limit: 1,
   );
   if (pending.isNotEmpty) throw const IslandError('还有一笔媒体订单待核实，我没重复提交。');
-  final ledger = (await txn.rawQuery(
-    'SELECT COALESCE(SUM(CASE WHEN confirmed=0 THEN micros ELSE 0 END),0) AS held, '
-    'COALESCE(MAX(CASE WHEN confirmed=1 AND day=? THEN base+micros ELSE 0 END),0) AS floor FROM island_spend_holds WHERE fish=?',
-    [day, fish],
-  )).single;
-  final held = ledger['held'] as int, floor = ledger['floor'] as int;
-  final base = (spent > floor ? spent : floor) + held;
+  final ledger = await IslandStore.spendLedger(txn, fish, day, spent);
+  final held = ledger.held, floor = ledger.floor, base = ledger.base;
   // An explicit private order may use the *server's own* hard limit as an
   // upper bound if it cannot exceed the whole app budget. Never infer a cost,
   // rewrite host limits, or opt an autonomous order into this path.
@@ -562,7 +575,8 @@ Future<bool> _reserveMedia(
     'ref': ref,
     'category': kind,
     'week': week,
-    'phase': 'sending',
+    'phase': 'reserved',
+    'reserved_until': now.add(const Duration(minutes: 1)).millisecondsSinceEpoch,
   });
   await txn.insert('media_orders', {
     'fish': fish,
@@ -576,6 +590,7 @@ Future<bool> _reserveMedia(
     'turn': ref,
     'day': day,
     'base': base,
+    'excess': ledger.excess,
     'micros': reserve,
   });
   return true;
@@ -662,12 +677,15 @@ extension IslandMedia on IslandService {
         await cancelled() ||
         !await activeBinding(nonce) ||
         (await store.profile(fish))['epoch'] != epoch ||
-        _mediaDay(clock()) != _mediaDay(start) ||
+        _islandSpendDay(clock()) != _islandSpendDay(start) ||
         clock().difference(start) > const Duration(minutes: 1);
     bool sent = false, reserved = false;
     Future<void> settle(String phase, [Map data = const {}]) =>
         db.transaction((txn) => _mediaSettle(txn, fish, data, phase, ref: ref));
     try {
+      await db.transaction(
+        (txn) => IslandStore.expireMediaReservations(txn, fish, start),
+      );
       final known = await existing();
       if (known != null) return known;
       if (autonomous && profile['autonomous'] != true || await stopped()) {
@@ -703,19 +721,11 @@ extension IslandMedia on IslandService {
           social = responses[2],
           album = responses[3];
       final bill = responses[4];
-      final paidToday = islandMicros(bill['today']);
-      final statusSpend = islandMicros(status['spent']);
-      final spent = paidToday == null || statusSpend == null
-          ? null
-          : (paidToday > statusSpend ? paidToday : statusSpend);
+      final spent = _verifiedSpend(fish, status, bill);
       final balance = islandMicros(status['piggy']),
           socialLeft = islandMicros(social['今天还能花']);
-      if (status['id'] != fish ||
-          status['stale'] == true ||
-          status['isleOpen'] == false ||
+      if (status['isleOpen'] == false ||
           status['isleHere'] == false ||
-          bill['currency'] != null && bill['currency'] != 'CNY' ||
-          !const {'ready', 'in_town'}.contains(status['state']) ||
           prefs is! Map ||
           prefs['paused'] != false ||
           !prefs.containsKey('day_cap_cents') ||
@@ -735,6 +745,26 @@ extension IslandMedia on IslandService {
         ref,
         responses.length == 6 ? responses[5] : const {},
       );
+      final companions = fields['with'];
+      if (packet != null && companions is List && companions.isNotEmpty) {
+        final directory = IslandResidents.of(client, fish, nonce);
+        // Only after the island accepted the turn. A missing directory never
+        // vetoes a photo or delays an answer; explicit owner orders bypass it.
+        await directory.refresh(token).timeout(
+          const Duration(milliseconds: 650),
+          onTimeout: () {},
+        );
+        if (await stopped()) return '已停止下单。';
+        if (directory.repeatsPhoto(
+          companions,
+          IslandTurnPolicy.socialScene(packet),
+          responses[5],
+          album,
+          clock(),
+        )) {
+          return report('未提交', '最近刚请同一组镇民合过影，这次保留合照次数，没有下单。');
+        }
+      }
       final venue = fields['venue_id'] as String? ?? '';
       final pages = <Map>[social];
       if (packet != null) {
@@ -786,6 +816,19 @@ extension IslandMedia on IslandService {
           : kind == 'song'
           ? 'song'
           : 'photo';
+      // Claim once, after all asynchronous cancellation checks. A recovered
+      // expired lease is no longer dispatchable, even by the original worker.
+      final claimed = await db.rawUpdate(
+        "UPDATE island_media_requests SET phase='sending' "
+        "WHERE fish=? AND ref=? AND phase='reserved' AND reserved_until>? "
+        'AND EXISTS (SELECT 1 FROM fish WHERE id=? AND enabled=1 AND epoch=? '
+        'AND (?=0 OR autonomous=1))',
+        [fish, ref, clock().millisecondsSinceEpoch, fish, epoch, autonomous ? 1 : 0],
+      );
+      if (claimed != 1 || _islandSpendDay(clock()) != _islandSpendDay(start)) {
+        await settle('cancelled');
+        return report('已取消', _mediaSummary(kind, 'cancelled'));
+      }
       sent = true;
       final ack = await client.orderMedia(token, path, fields);
       checkAck:

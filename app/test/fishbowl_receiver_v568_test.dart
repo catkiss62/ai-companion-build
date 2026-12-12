@@ -25,6 +25,7 @@ void main() {
   late List<http.Request> calls;
   late List<String> models;
   late Future<http.Response> Function() page;
+  late Future<http.Response> Function() agency;
   late Future<http.Response> Function(http.Request) answer;
   Completer<void>? started, unblock, visited;
   late bool awake;
@@ -36,12 +37,16 @@ void main() {
     now = now.add(Duration(seconds: seconds));
   }
 
-  Future<Duration> poll({bool continuous = true, IslandService? target}) =>
-      (target ?? island).pollOnce(
-        awake: () async => awake,
-        suggestion: () async => '',
-        continuous: continuous,
-      );
+  Future<Duration> poll({
+    bool continuous = true,
+    IslandService? target,
+    Future<bool> Function()? allowStartup,
+  }) => (target ?? island).pollOnce(
+    awake: () async => awake,
+    allowStartup: allowStartup,
+    suggestion: () async => '',
+    continuous: continuous,
+  );
   Future<Map> stats() => island.receiverDiagnostics('fishA');
   Map turn({
     String id = 'route_1',
@@ -89,7 +94,7 @@ void main() {
           case 'turns':
             return page();
           case 'agency':
-            return json({'ok': true});
+            return agency();
           case 'static':
             if (failRules) return http.Response('', 404);
             return json({
@@ -144,6 +149,7 @@ void main() {
     models = [];
     calls = [];
     page = () async => json({'turns': []});
+    agency = () async => json({'ok': true});
     answer = (_) async => json({'ok': true});
     db = await databaseFactoryFfi.openDatabase(
       inMemoryDatabasePath,
@@ -163,6 +169,237 @@ void main() {
     if (unblock != null && !unblock!.isCompleted) unblock!.complete();
     await island.receiver.drain().timeout(const Duration(seconds: 3));
     await db.close();
+  });
+
+  group('v570 startup recovery', () {
+    Future<void> tick(int seconds) async {
+      advance(seconds);
+      await poll();
+      await island.receiver.drain();
+    }
+
+    test(
+      'sleep checks stay local and keep the server retry deadline',
+      () async {
+        Future<bool> scheduled() async => false;
+        awake = false;
+        expect(await poll(), const Duration(seconds: 30));
+        expect(
+          await poll(continuous: false, allowStartup: scheduled),
+          const Duration(seconds: 30),
+        );
+        expect(await poll(allowStartup: scheduled), const Duration(seconds: 5));
+        expect(sent('turns'), isEmpty);
+        awake = true;
+        page = () async => json({
+          'error': 'TOWN_RATE_LIMITED',
+          'retry_after': 40,
+        }, status: 429);
+        await poll(allowStartup: scheduled);
+        awake = false;
+        advance(5);
+        expect(await poll(allowStartup: scheduled), const Duration(seconds: 5));
+        awake = true;
+        advance(5);
+        await poll(allowStartup: scheduled);
+        expect(island.receiver.online, isFalse);
+        expect(sent('turns'), hasLength(1));
+        advance(30);
+        page = () async => json({'turns': []});
+        await poll(allowStartup: scheduled);
+        await island.receiver.drain();
+        expect(sent('turns'), hasLength(2));
+        expect(island.receiver.online, isTrue);
+      },
+    );
+
+    test(
+      'activity owns startup, lease expires offline and waits visibly',
+      () async {
+        expect(island.receiver.online, isFalse);
+        await poll(allowStartup: () async => false);
+        await island.receiver.drain();
+        expect(island.receiver.canAsk, isTrue);
+        expect(sent('agency'), isEmpty);
+        final resumed = engine();
+        expect(await poll(target: resumed), const Duration(seconds: 5));
+        expect(resumed.receiver.online, isFalse);
+        expect((await island.decisions(nonce)).single['state'], '等待接管');
+        advance(46);
+        await poll(target: resumed);
+        expect(sent('turns'), hasLength(1));
+        advance(1);
+        expect(island.receiver.online, isFalse);
+        await poll(target: resumed, allowStartup: () async => false);
+        await resumed.receiver.drain();
+        expect(resumed.receiver.online, isTrue);
+        expect(sent('turns').last.url.queryParameters['wait'], '1');
+        expect((await island.decisions(nonce)).single['state'], '已恢复');
+        expect(sent('agency'), isEmpty);
+      },
+    );
+
+    test(
+      'local cooldown ends on a valid poll, not an expired or busy lease',
+      () async {
+        await db.insert('island_agency_guard', {
+          'fish': 'fishA',
+          'until_ms': now.millisecondsSinceEpoch + 15000,
+        });
+        await tick(0);
+        await tick(14);
+        expect(sent('agency'), isEmpty);
+        page = () async => http.Response('', 503);
+        await tick(1);
+        expect(island.receiver.online, isFalse);
+        page = () async => json({'turns': []});
+        await tick(3);
+        expect(island.receiver.online, isTrue);
+        expect(sent('agency'), hasLength(1));
+        await tick(65);
+        expect(sent('agency'), hasLength(1));
+      },
+    );
+
+    test(
+      'one bounded recovery respects the longer server delay even after sleep',
+      () async {
+        agency = () async => json({
+          'error': 'TOWN_RATE_LIMITED',
+          'retry_after': 91,
+        }, status: 429);
+        await tick(0);
+        expect((await island.decisions(nonce)).single['state'], '首轮暂缓');
+        await tick(92);
+        expect(sent('agency'), hasLength(1));
+        await tick(1);
+        expect(sent('agency'), hasLength(2));
+        expect((await island.decisions(nonce)).single['state'], '未确认');
+        await tick(95);
+        expect(sent('agency'), hasLength(2));
+        expect(island.receiver.online, isTrue);
+      },
+    );
+
+    test(
+      'a decision arriving before deferred startup cancels the extra pull',
+      () async {
+        agency = () async => http.Response('', 503);
+        await tick(0);
+        page = () async => json({
+          'turns': [turn()],
+        });
+        await tick(12);
+        expect(sent('route_1'), hasLength(1));
+        expect(
+          (await island.decisions(
+            nonce,
+          )).singleWhere((r) => r['title'] == '申请岛上首轮')['state'],
+          '已收到',
+        );
+        page = () async => json({'turns': []});
+        await tick(48);
+        await tick(20);
+        expect(sent('agency'), hasLength(1));
+      },
+    );
+
+    test(
+      'a server wake takes priority over local cooldown and normal startup',
+      () async {
+        await island.islandDecision(
+          nonce,
+          {'next_wake': 5},
+          {'ok': true},
+          hint: '',
+        );
+        await db.update('island_agency_guard', {
+          'until_ms': now.millisecondsSinceEpoch + 15000,
+        });
+        await tick(0);
+        await tick(15);
+        for (var i = 0; i < 10; i++) {
+          await tick(30);
+        }
+        expect(sent('agency'), isEmpty);
+        expect(island.receiver.online, isTrue);
+      },
+    );
+
+    test(
+      'a transient startup failure cannot override a new activity',
+      () async {
+        agency = () async => http.Response('', 503);
+        await tick(0);
+        advance(60);
+        await poll(allowStartup: () async => false);
+        await island.receiver.drain();
+        expect(island.receiver.canAsk, isTrue);
+        await tick(20);
+        expect(sent('agency'), hasLength(1));
+      },
+    );
+
+    test(
+      'short poll failure during launch defers an unsent pull until reconnected',
+      () async {
+        final entered = Completer<void>(), release = Completer<void>();
+        await poll(
+          allowStartup: () async {
+            if (!entered.isCompleted) entered.complete();
+            await release.future;
+            return true;
+          },
+        );
+        await entered.future.timeout(const Duration(seconds: 2));
+        page = () async => http.Response('', 503);
+        await poll();
+        release.complete();
+        await island.receiver.drain();
+        expect(island.receiver.online, isFalse);
+        expect(sent('agency'), isEmpty);
+        page = () async => json({'turns': []});
+        await tick(3);
+        expect(island.receiver.canAsk, isTrue);
+        expect(sent('agency'), hasLength(1));
+      },
+    );
+
+    test(
+      'HTTP 200 refusal is visible, with no retry for a non-transient error',
+      () async {
+        agency = () async => json({'ok': false, 'reason': 'paused'});
+        await tick(0);
+        expect((await island.decisions(nonce)).single['state'], '未确认');
+        await tick(30);
+        await tick(30);
+        expect(island.receiver.online, isTrue);
+        expect(sent('agency'), hasLength(1));
+      },
+    );
+
+    test(
+      'new turn arriving inside startup permission check wins the race',
+      () async {
+        final entered = Completer<void>(), release = Completer<void>();
+        await poll(
+          allowStartup: () async {
+            if (!entered.isCompleted) entered.complete();
+            await release.future;
+            return true;
+          },
+        );
+        await entered.future.timeout(const Duration(seconds: 2));
+        page = () async => json({
+          'turns': [turn()],
+        });
+        await poll();
+        release.complete();
+        await island.receiver.drain();
+        expect(sent('agency'), isEmpty);
+        expect(sent('route_1'), hasLength(1));
+      },
+    );
   });
 
   test(
