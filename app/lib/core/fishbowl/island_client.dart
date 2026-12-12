@@ -389,6 +389,34 @@ class IslandClient {
         final req = http.Request('GET', uri)..followRedirects = false;
         req.headers['Accept'] = 'image/webp,image/jpeg,image/png';
         final res = await client.send(req);
+        if (const {429, 502, 503, 504}.contains(res.statusCode)) {
+          // The binary endpoint can also return a gateway JSON error.
+          // Bound that body separately and retain the larger server delay.
+          final body = BytesBuilder(copy: false);
+          await for (final chunk in res.stream) {
+            if (body.length + chunk.length > 8192) break;
+            body.add(chunk);
+          }
+          num? retry;
+          try {
+            final data = jsonDecode(utf8.decode(body.takeBytes()));
+            if (data is Map) retry = num.tryParse('${data['retry_after']}');
+          } on FormatException {
+            // A proxy may return an empty body or HTML with Retry-After.
+          }
+          final limits = [
+            retry,
+            num.tryParse(_header(res, 'retry-after') ?? ''),
+          ].whereType<num>().where((n) => n.isFinite && n > 0);
+          final seconds = limits.isEmpty
+              ? (res.statusCode == 429 ? 60 : 3)
+              : limits.reduce((a, b) => a > b ? a : b).clamp(1, 86400).ceil();
+          throw IslandError(
+            '岛上相片暂时取不回来。',
+            status: res.statusCode,
+            retryAfter: Duration(seconds: seconds),
+          );
+        }
         final mime = _header(
           res,
           'content-type',

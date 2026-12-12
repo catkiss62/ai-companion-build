@@ -552,7 +552,15 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                       shape: const Border(),
                       collapsedShape: const Border(),
                       title: const Text('岛上资产与住处'),
-                      children: [ListTile(title: SelectableText(f['isleInfo'] as String))],
+                      children: [
+                        ListTile(
+                          title: SelectableText(
+                            f['isleInfo'] as String,
+                            // Keep the text scroll offset separate from the tile's expanded flag.
+                            key: const PageStorageKey<String>('asset-body'),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
               ],

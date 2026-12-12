@@ -10,7 +10,7 @@ class IslandReceiver {
   DateTime? _failedSince, _retryAt, _startupAt;
   int _startupGeneration = 0, _connectionGeneration = 0;
   bool _retriedStartup = false;
-  late DateTime _leaseUntil;
+  DateTime? _leaseUntil, _onlineSince;
   late DateTime Function() _clock;
   String _problem = '';
   int _failures = 0;
@@ -23,7 +23,7 @@ class IslandReceiver {
       _active.contains(0) || _pending.any((v) => v.lane == 0);
   // Only the isolate holding the live poll may count activity time. An
   // in-flight decision keeps the receiver online, but prevents a second pull.
-  bool get online => _connected && _clock().isBefore(_leaseUntil);
+  bool get online => _connected && _clock().isBefore(_leaseUntil!);
   bool get canAsk => online && _startup == null && !agencyBusy;
 
   void _resetStartup({required bool needed}) {
@@ -142,10 +142,32 @@ String _receiverReason(Object e) {
 }
 
 extension IslandReceiverLoop on IslandService {
+  Future<bool> _ownsPoll(DatabaseExecutor db) async => (await db.rawQuery(
+    'SELECT 1 FROM island_poll_lease WHERE slot=1 AND owner=? AND until_ms>?',
+    [receiver._owner, clock().millisecondsSinceEpoch],
+  )).isNotEmpty;
+
+  // A local socket can outlive a rebind in another isolate. Always verify
+  // the credential, permission epoch and current lease before a fresh pull.
+  Future<bool> receiverCanAsk() async {
+    final r = receiver;
+    if (!r.canAsk) return false;
+    final b = await _binding();
+    if (b == null) return false;
+    final p = await store.profile(b['id'] as String);
+    return p['enabled'] == true &&
+        p['autonomous'] == true &&
+        p['websitePaused'] != true &&
+        p['state'] != 'paused' &&
+        await _ownsPoll(await store.db) &&
+        r.canAsk &&
+        r._scope == "${b['nonce']}:${p['epoch']}";
+  }
+
   Future<Map<String, Object?>> receiverDiagnostics(String fish) async {
     try {
       final db = await store.db;
-      final stats = await _stats(db, fish);
+      final stats = _publicStats(await _receiverState(db, fish));
       final rows = await db.rawQuery(
         "SELECT COUNT(*) AS n FROM island_claims c JOIN fish f ON f.id=c.fish AND c.epoch=f.epoch "
         "WHERE c.fish=? AND c.owner<>'' AND c.expires>?",
@@ -157,7 +179,10 @@ extension IslandReceiverLoop on IslandService {
     }
   }
 
-  Future<Map<String, Object?>> _stats(DatabaseExecutor db, String fish) async {
+  Future<Map<String, dynamic>> _receiverState(
+    DatabaseExecutor db,
+    String fish,
+  ) async {
     final rows = await db.query(
       'island_receiver_state',
       columns: ['stats'],
@@ -165,7 +190,12 @@ extension IslandReceiverLoop on IslandService {
       whereArgs: [fish],
     );
     if (rows.isEmpty) return {};
-    final raw = jsonDecode(rows.first['stats'] as String) as Map;
+    return jsonDecode(rows.first['stats'] as String) as Map<String, dynamic>;
+  }
+
+  // Only this allowlist reaches diagnostics. Turn ownership and retry times
+  // stay local, separate from the answer sent to the town.
+  Map<String, Object?> _publicStats(Map raw) {
     return {
       for (final k in const [
         'lastPollAt',
@@ -195,6 +225,29 @@ extension IslandReceiverLoop on IslandService {
     };
   }
 
+  Future<void> _guardTurn(
+    String fish,
+    String turn,
+    int deadline, {
+    String? session,
+    Duration? wait,
+  }) async {
+    await (await store.db).transaction((tx) async {
+      final now = clock().millisecondsSinceEpoch;
+      final state = await _receiverState(tx, fish);
+      final guards = (state['turnGuards'] ??= <String, dynamic>{}) as Map;
+      guards.removeWhere((_, g) => (g['expires'] as int) <= now);
+      final guard = (guards[turn] ??= <String, dynamic>{}) as Map;
+      guard['expires'] ??= deadline.clamp(now, now + 180000);
+      if (session != null) guard['session'] = session;
+      if (wait != null) guard['retryAt'] = now + wait.inMilliseconds;
+      await tx.insert('island_receiver_state', {
+        'fish': fish,
+        'stats': jsonEncode(state),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+  }
+
   Future<void> _metrics(
     String fish,
     Map<String, Object?> update, {
@@ -204,8 +257,12 @@ extension IslandReceiverLoop on IslandService {
   }) async {
     try {
       await (await store.db).transaction((txn) async {
-        final stats = await _stats(txn, fish);
+        final stats = await _receiverState(txn, fish);
         if (recover) {
+          final now = clock().millisecondsSinceEpoch;
+          (stats['turnGuards'] as Map?)?.removeWhere(
+            (_, guard) => (guard['expires'] as int) <= now,
+          );
           if (stats['problem'] != null && stats['problem'] != '') {
             stats['recoveredAt'] = clock().millisecondsSinceEpoch;
             stats['reconnects'] = ((stats['reconnects'] as int?) ?? 0) + 1;
@@ -365,22 +422,23 @@ extension IslandReceiverLoop on IslandService {
   Future<bool> _claimTurn(
     String fish,
     String turn,
+    String nonce,
     int epoch,
     int expiry,
   ) async {
-    final now = clock().millisecondsSinceEpoch;
     return (await store.db).transaction((txn) async {
+      final now = clock().millisecondsSinceEpoch;
       await txn.delete(
         'island_claims',
         where: 'expires<?',
         whereArgs: [now - 86400000],
       );
       final rows = await txn.rawQuery(
-        "SELECT c.owner,c.attempts,c.epoch,t.done,l.owner AS listener FROM fish f JOIN island_poll_lease l ON l.slot=1 "
+        "SELECT c.owner,c.attempts,c.epoch,c.expires,t.done,l.owner AS listener FROM fish f JOIN island_poll_lease l ON l.slot=1 "
         "LEFT JOIN island_claims c ON c.fish=f.id AND c.turn=? "
         "LEFT JOIN island_turns t ON t.fish=f.id AND t.turn=? "
-        "WHERE f.id=? AND f.enabled=1 AND f.autonomous=1 AND f.epoch=?",
-        [turn, turn, fish, epoch],
+        "WHERE f.id=? AND f.enabled=1 AND f.autonomous=1 AND f.epoch=? AND l.until_ms>?",
+        [turn, turn, fish, epoch, now],
       );
       if (rows.isEmpty) return false;
       final r = rows.first;
@@ -390,6 +448,22 @@ extension IslandReceiverLoop on IslandService {
       // worker observes lease loss through stopped() before any dispatch.
       if (r['listener'] != receiver._owner || r['owner'] == receiver._owner) {
         return false;
+      }
+      if (r['expires'] != null) {
+        if ((r['expires'] as int) <= now) return false;
+        final guards = (await _receiverState(txn, fish))['turnGuards'] as Map?;
+        final guard = guards?[turn] as Map?;
+        if ((guard?['retryAt'] as int? ?? 0) > now) return false;
+        final ref = guard?['session'];
+        if (ref != null) {
+          final active = await txn.rawQuery(
+            '$_currentSession AND a.ref=? AND a.begin_ms<=?',
+            [fish, nonce, ref, now],
+          );
+          if (active.isEmpty) return false;
+          final session = IslandSession(active.single);
+          if (session.paused || session.done(now)) return false;
+        }
       }
       final attempts = (r['attempts'] as int?) ?? 0;
       // Permit one correction after a failed inference, and a bounded number
@@ -401,7 +475,7 @@ extension IslandReceiverLoop on IslandService {
         'epoch': epoch,
         'owner': receiver._owner,
         'attempts': attempts + 1,
-        'expires': expiry.clamp(now, now + 180000),
+        'expires': r['expires'] ?? expiry.clamp(now, now + 180000),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
       return true;
     });
@@ -416,7 +490,7 @@ extension IslandReceiverLoop on IslandService {
     final r = receiver;
     if (r._polling) return const Duration(seconds: 1);
     r._polling = true;
-    var hold = false;
+    var hold = false, leased = false;
     try {
       final binding = await _binding();
       if (binding == null) {
@@ -437,7 +511,7 @@ extension IslandReceiverLoop on IslandService {
         r.pause();
         r._scope = scope;
       }
-      final connection = r._connectionGeneration;
+      var connection = r._connectionGeneration;
       var sleeping = false;
       Future<bool> stopped() async {
         if (r._scope != scope || connection != r._connectionGeneration) {
@@ -448,16 +522,15 @@ extension IslandReceiverLoop on IslandService {
           return true;
         }
         if (!await activeBinding(nonce)) return true;
-        if (hold) {
-          final lease = await (await store.db).query(
-            'island_poll_lease',
-            where: 'slot=1 AND owner=?',
-            whereArgs: [r._owner],
-          );
-          if (lease.isEmpty) return true;
-        }
         final current = await store.profile(fish);
-        return current['autonomous'] != true || current['epoch'] != epoch;
+        if (current['websitePaused'] == true || current['state'] == 'paused') {
+          sleeping = true;
+          return true;
+        }
+        return current['autonomous'] != true ||
+            current['epoch'] != epoch ||
+            (leased && !await _ownsPoll(await store.db)) ||
+            connection != r._connectionGeneration;
       }
 
       if (await stopped()) {
@@ -488,13 +561,20 @@ extension IslandReceiverLoop on IslandService {
         return const Duration(seconds: 5);
       }
       r._waitingForLease = '';
+      leased = true;
+      final lastLease = r._leaseUntil;
+      if (lastLease != null && !acquiredAt.isBefore(lastLease)) {
+        // A lapsed lease cannot revive an old worker, even if a failed GET
+        // already marked this receiver disconnected before Android slept.
+        connection = ++r._connectionGeneration;
+      }
       if (r._connected && !r.online) {
         // A suspended Android engine must re-probe. Keep the retry budget
         // and server delay even if Android slept through the entire lease.
         r._connected = false;
         if (!r._needStartup &&
             !r._retriedStartup &&
-            acquiredAt.difference(r._leaseUntil) > const Duration(minutes: 2)) {
+            acquiredAt.difference(lastLease!) > const Duration(minutes: 2)) {
           r._resetStartup(needed: true);
         }
       }
@@ -503,7 +583,16 @@ extension IslandReceiverLoop on IslandService {
       // The same owner renews the 47 s lease on each iteration, including
       // cooldowns. A 35 s network timeout is shorter than the lease.
       hold = continuous;
-      if (continuous && r._retryAt != null && r._retryAt!.isAfter(clock())) {
+      if (!r._connected && r._retryAt == null) {
+        final previous = await _receiverState(await store.db, fish);
+        if (previous['problem'] == 'limit' && previous['retryAt'] is int) {
+          r._retryAt = DateTime.fromMillisecondsSinceEpoch(previous['retryAt']);
+          r._problem = 'limit';
+        }
+      }
+      if ((continuous || r._problem == 'limit') &&
+          r._retryAt != null &&
+          r._retryAt!.isAfter(clock())) {
         return _boundedPause(r._retryAt!.difference(clock()));
       }
       final probe = !r._connected;
@@ -520,7 +609,13 @@ extension IslandReceiverLoop on IslandService {
         turns = page['turns'] as List;
       } catch (error) {
         if (await stopped()) {
-          r.pause();
+          // Even if a scheduled window closed during the GET, the gateway's
+          // cooldown still applies to the next wake and receiver takeover.
+          if (_receiverReason(error) == 'limit') {
+            final wait = r._backoff(error, clock());
+            await _receiverError(fish, 'poll', error, wait: wait);
+          }
+          r.pause(keepBackoff: sleeping);
           hold = false;
           return const Duration(seconds: 15);
         }
@@ -542,7 +637,10 @@ extension IslandReceiverLoop on IslandService {
           !r._needStartup) {
         r._resetStartup(needed: true);
       }
-      if (probe) invalidateIslandExtras();
+      if (probe) {
+        r._onlineSince = received;
+        invalidateIslandExtras();
+      }
       r._connected = true;
       r._failedSince = r._retryAt = null;
       r._problem = '';
@@ -586,7 +684,8 @@ extension IslandReceiverLoop on IslandService {
           _ => 2,
         };
         final job = _IslandDelivery('$fish:$id', lane, deadline, () async {
-          if (await stopped() || !await _claimTurn(fish, id, epoch, deadline)) {
+          if (await stopped() ||
+              !await _claimTurn(fish, id, nonce, epoch, deadline)) {
             await _metrics(fish, {}, add: {'skipped': 1});
             return;
           }
@@ -662,10 +761,13 @@ extension IslandReceiverLoop on IslandService {
       }
       return Duration(seconds: failures.isEmpty ? 1 : 3);
     } finally {
-      r._polling = false;
-      if (!hold) {
-        r._connected = false;
-        await store.releasePoll(r._owner);
+      try {
+        if (!hold) {
+          r._connected = false;
+          await store.releasePoll(r._owner);
+        }
+      } finally {
+        r._polling = false;
       }
     }
   }

@@ -28,7 +28,7 @@ void main() {
   late Future<http.Response> Function() agency;
   late Future<http.Response> Function(http.Request) answer;
   Completer<void>? started, unblock, visited;
-  late bool awake;
+  late bool awake, paused;
   bool failRules = false, failModel = false;
   String? credential;
   Iterable<http.Request> sent(String path) =>
@@ -85,6 +85,11 @@ void main() {
       open: () => MockClient((r) async {
         calls.add(r);
         switch (r.url.pathSegments.last) {
+          case 'settings':
+            return json({
+              'fish_id': 'fishA',
+              'settings': {'paused': paused},
+            });
           case 'status':
             return json({
               'fish_id': 'fishA',
@@ -142,6 +147,7 @@ void main() {
     sqfliteFfiInit();
     now = DateTime.utc(2026, 12, 12, 10);
     awake = true;
+    paused = false;
     failRules = false;
     failModel = false;
     credential = null;
@@ -169,6 +175,278 @@ void main() {
     if (unblock != null && !unblock!.isCompleted) unblock!.complete();
     await island.receiver.drain().timeout(const Duration(seconds: 3));
     await db.close();
+  });
+
+  group('v571 receiver and activity boundaries', () {
+    Future<IslandSession> openSession() async {
+      await island.changeIslandSession(
+        nonce,
+        'start',
+        messageId: 'start',
+        aim: '去书店',
+        destination: 'B-0421',
+        minutes: 15,
+        cancelled: () async => false,
+      );
+      return (await island.tickIslandSession(online: true))!;
+    }
+
+    Future<void> stopSession(IslandSession event) async {
+      await island.changeIslandSession(
+        nonce,
+        'stop',
+        expectedRef: event.ref,
+        messageId: 'stop',
+        cancelled: () async => false,
+      );
+    }
+
+    test(
+      'paused session cannot be picked up as a normal background wish during long poll',
+      () async {
+        await poll(allowStartup: () async => false);
+        await island.receiver.drain();
+        expect(sent('agency'), isEmpty);
+        await openSession();
+        paused = true;
+        await island.checkActivityPause();
+        expect((await island.readActiveSession())!.paused, isTrue);
+        // The local socket is still open. Neither a plain follow-up nor
+        // one with the correct activity ID may bypass the website pause.
+        expect(island.receiver.canAsk, isTrue);
+        expect(await island.receiverCanAsk(), isFalse);
+        expect(await island.tickIslandSession(online: true), isNull);
+        await island.retryIslandWish();
+        await island.retryIslandWish(
+          sessionRef: (await island.readActiveSession())!.ref,
+        );
+        expect(sent('agency'), isEmpty);
+        expect((await db.query('island_wishes')).single['phase'], 'pending');
+      },
+    );
+    test(
+      'old decision after arrival must not be replayed after session was stopped',
+      () async {
+        final event = await openSession();
+        // The trip is already complete. Later decisions have no open wish.
+        await db.rawUpdate(
+          "UPDATE island_wishes SET phase='closed',receipt='receipt-1',result='已完成'",
+        );
+        await db.rawUpdate('UPDATE island_sessions SET arrived=1');
+        expect(await island.islandIntention(nonce), contains(event.ref));
+        final route = turn();
+        page = () async => json({
+          'turns': [route],
+        });
+        answer = (_) async => throw http.ClientException('disconnected');
+        await expectLater(poll(continuous: false), throwsA(isA<IslandError>()));
+        expect(sent('route_1'), hasLength(1));
+        expect(sent('route_1').single.body, isNot(contains(event.ref)));
+        expect(jsonEncode(await stats()), isNot(contains(event.ref)));
+        await stopSession(event);
+        expect(await island.sessionActive(), isFalse);
+        answer = (_) async => json({'ok': true});
+        advance(10);
+        await poll(continuous: false, target: engine());
+        expect(sent('route_1'), hasLength(1));
+        page = () async => json({
+          'turns': [turn(id: 'route_free')],
+        });
+        await poll(continuous: false);
+        expect(sent('route_free'), hasLength(1));
+      },
+    );
+    test(
+      'long decision must not be submitted under an expired receiver lease',
+      () async {
+        final route = turn();
+        page = () async => json({
+          'turns': [route],
+        });
+        started = Completer<void>();
+        unblock = Completer<void>();
+        await poll();
+        await started!.future.timeout(const Duration(seconds: 2));
+        expect(island.receiver.online, isTrue);
+        advance(48); // e.g., Android suspended before lease could be renewed
+        expect(island.receiver.online, isFalse);
+        expect(
+          (await db.query('island_poll_lease')).single['until_ms'] as int,
+          lessThan(now.millisecondsSinceEpoch),
+        );
+        unblock!.complete();
+        await island.receiver.drain();
+        expect(sent('route_1'), isEmpty);
+      },
+    );
+    test(
+      'replacement binding cannot pull a decision on an old polling connection',
+      () async {
+        await poll(allowStartup: () async => false);
+        await island.receiver.drain();
+        expect(island.receiver.online, isTrue);
+        await island.bind('fbo_replace');
+        final fresh = (await island.current())!['binding'] as String;
+        expect(fresh, isNot(nonce));
+        await island.enable(fresh, true);
+        await island.setAutonomous(fresh, true);
+        await island.changeIslandSession(
+          fresh,
+          'start',
+          messageId: 'new-event',
+          aim: '去书店',
+          minutes: 15,
+          cancelled: () async => false,
+        );
+        expect(await island.receiverCanAsk(), isFalse);
+        final session = await island.tickIslandSession(online: true);
+        expect(session!.connected, isFalse);
+        await island.retryIslandWish(sessionRef: session.ref);
+        expect(
+          sent('turns').where(
+            (req) => req.headers['Authorization'] == 'Bearer fbo_replace',
+          ),
+          isEmpty,
+        );
+        expect(sent('agency'), isEmpty);
+        await poll(allowStartup: () async => false);
+        await island.receiver.drain();
+        expect(await island.receiverCanAsk(), isTrue);
+        await island.retryIslandWish(sessionRef: session.ref);
+        expect(
+          sent('agency').single.headers['Authorization'],
+          'Bearer fbo_replace',
+        );
+      },
+    );
+    test(
+      '429 received as an activity ends must survive the next wake',
+      () async {
+        page = () async {
+          awake = false; // scheduled window ended while the GET was in flight
+          return json({
+            'error': 'rate_limited',
+            'retry_after': 40,
+          }, status: 429);
+        };
+        await poll(allowStartup: () async => false);
+        awake = true; // next scheduled window opens
+        page = () async => json({'turns': []});
+        final resumed = engine();
+        advance(15);
+        await poll(target: resumed, allowStartup: () async => false);
+        expect(sent('turns'), hasLength(1));
+        advance(25);
+        await poll(target: resumed, allowStartup: () async => false);
+        await resumed.receiver.drain();
+        expect(sent('turns'), hasLength(2));
+      },
+    );
+    test(
+      'a redelivery after 10s must respect the answer Retry-After',
+      () async {
+        final route = turn();
+        page = () async => json({
+          'turns': [route],
+        });
+        answer = (_) async =>
+            json({'error': 'rate_limited', 'retry_after': 40}, status: 429);
+        await poll();
+        await island.receiver.drain();
+        expect(sent('route_1'), hasLength(1));
+        answer = (_) async => json({'ok': true});
+        advance(10);
+        await poll();
+        await island.receiver.drain();
+        expect(sent('route_1'), hasLength(1));
+        advance(30);
+        await poll();
+        await island.receiver.drain();
+        expect(sent('route_1'), hasLength(2));
+        expect(models, hasLength(1));
+      },
+    );
+    test(
+      'the first two ticks after autonomy restart must not charge new session using the old receiver',
+      () async {
+        await poll(allowStartup: () async => false);
+        await island.receiver.drain();
+        expect(island.receiver.online, isTrue);
+        await island.setAutonomous(nonce, false);
+        await island.setAutonomous(nonce, true);
+        await island.changeIslandSession(
+          nonce,
+          'start',
+          messageId: 'opening',
+          aim: '去书店',
+          minutes: 1,
+          cancelled: () async => false,
+        );
+        await island.tickIslandSession(online: island.receiver.online);
+        advance(5);
+        final session = await island.tickIslandSession(
+          online: island.receiver.online,
+        );
+        expect(session, isNotNull);
+        expect(session!.elapsed, 0);
+        await poll(allowStartup: () async => false);
+        await island.receiver.drain();
+        await island.tickIslandSession(online: true);
+        advance(5);
+        expect((await island.tickIslandSession(online: true))!.elapsed, 5000);
+      },
+    );
+    test(
+      'a pause outliving the activity can resume ordinary awake hours',
+      () async {
+        final event = await openSession();
+        paused = true;
+        await island.checkActivityPause();
+        await stopSession(event);
+        await poll();
+        expect(sent('turns'), isEmpty);
+        paused = false;
+        await island.checkActivityPause();
+        await poll();
+        await island.receiver.drain();
+        expect(sent('turns'), hasLength(1));
+        expect(sent('agency'), hasLength(1));
+      },
+    );
+    test('a renewed lease cannot revive a suspended model result', () async {
+      page = () async => json({
+        'turns': [turn()],
+      });
+      started = Completer<void>();
+      unblock = Completer<void>();
+      await poll();
+      await started!.future.timeout(const Duration(seconds: 2));
+      advance(48);
+      page = () async => json({'turns': []});
+      await poll();
+      expect(island.receiver.online, isTrue);
+      unblock!.complete();
+      await island.receiver.drain();
+      expect(sent('route_1'), isEmpty);
+    });
+    test(
+      'a short reconnect gap is excluded even between heartbeat checks',
+      () async {
+        await poll(allowStartup: () async => false);
+        await island.receiver.drain();
+        await openSession();
+        advance(1);
+        page = () async => http.Response('', 503);
+        await poll();
+        advance(3);
+        page = () async => json({'turns': []});
+        await poll(allowStartup: () async => false);
+        await island.receiver.drain();
+        expect((await island.tickIslandSession(online: true))!.elapsed, 0);
+        advance(5);
+        expect((await island.tickIslandSession(online: true))!.elapsed, 5000);
+      },
+    );
   });
 
   group('v570 startup recovery', () {

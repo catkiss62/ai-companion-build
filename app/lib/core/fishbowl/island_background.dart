@@ -19,9 +19,19 @@ class IslandBackground {
   static Future<void> _run(AppDatabase db) async {
     final service = IslandService.instance;
     String? acceptedEpoch;
-    Future<bool> currentDevice({bool start = false}) async {
+    Future<bool> currentDevice({
+      bool start = false,
+      bool syncOnly = false,
+    }) async {
       if (!await db.brainWorkAllowed()) return false;
       final epoch = await db.getSetting('runtime_state_epoch_v1') ?? '';
+      // Local memory repair also runs for sync-only accounts. Establish the
+      // restore boundary without enabling any autonomous receiver work.
+      if (syncOnly && acceptedEpoch != epoch) {
+        await service.synchronizeLineage(epoch);
+        return await db.brainWorkAllowed() &&
+            (await db.getSetting('runtime_state_epoch_v1') ?? '') == epoch;
+      }
       if (start) {
         if (!await service.synchronizeLineage(epoch)) return false;
         acceptedEpoch = epoch;
@@ -80,15 +90,43 @@ class IslandBackground {
           : '现在比较想探索。';
     }
 
-    Future<void> readEvents() async {
+    Future<void> rememberEvents() async {
       final stories = IslandStories(db);
+      while (true) {
+        try {
+          if (await currentDevice(syncOnly: true)) await stories.remember();
+        } catch (e) {
+          await service.backgroundIssue('岛上记忆', e);
+        }
+        await Future<void>.delayed(const Duration(seconds: 15));
+      }
+    }
+
+    // A committed restore can leave pending originals even while /events
+    // is unavailable. The album has its own durable queue and cooldown.
+    Future<void> syncPhotos() async {
+      while (true) {
+        var wait = const Duration(minutes: 1);
+        try {
+          if (await db.brainWorkAllowed()) await service.syncIslandPhotos();
+        } on IslandError catch (e) {
+          if (e.retryAfter != null && e.retryAfter! > wait) {
+            wait = e.retryAfter!;
+          }
+          await service.backgroundIssue('照片同步', e);
+        } catch (e) {
+          await service.backgroundIssue('照片同步', e);
+        }
+        await Future<void>.delayed(wait);
+      }
+    }
+
+    Future<void> readEvents() async {
       while (true) {
         var wait = const Duration(minutes: 1);
         try {
           if (await db.brainWorkAllowed()) {
-            wait = await IslandService.instance.syncEventsOnce();
-            await stories.remember();
-            await service.syncIslandPhotos();
+            wait = await service.syncEventsOnce();
           }
         } on IslandError catch (e) {
           wait = e.retryAfter ?? wait;
@@ -106,20 +144,20 @@ class IslandBackground {
       while (true) {
         await Future<void>.delayed(const Duration(seconds: 5));
         try {
-          if (!service.receiver.canAsk || !await currentDevice()) continue;
-          final session = await service.tickIslandSession(online: true);
-          Future<bool> stopped() async =>
-              !service.receiver.canAsk ||
-              !await currentDevice() ||
-              (session != null
-                  ? !await service.sessionActive(ref: session.ref)
-                  : !await awake() || await service.sessionActive());
-          if (!await stopped()) {
-            await service.retryIslandWish(
-              cancelled: stopped,
-              sessionRef: session?.ref,
-            );
+          if (!await service.receiverCanAsk() || !await currentDevice()) {
+            continue;
           }
+          final session = await service.tickIslandSession(
+            online: service.receiver.online,
+          );
+          // retryIslandWish rechecks the exact session, pause and receiver
+          // lease at each step. Only a live timed window may borrow sleep.
+          await service.retryIslandWish(
+            cancelled: () async =>
+                !service.receiver.canAsk ||
+                !(session == null ? await awake() : await currentDevice()),
+            sessionRef: session?.ref,
+          );
         } catch (e) {
           await service.backgroundIssue('申请出发', e);
         }
@@ -130,7 +168,7 @@ class IslandBackground {
     // slow social lookup must not delay a live game or an invitation.
     Future<void> errands() async {
       Future<bool> stopped() async =>
-          !service.receiver.canAsk || !await awake();
+          !await service.receiverCanAsk() || !await awake();
       while (true) {
         await Future<void>.delayed(const Duration(seconds: 30));
         try {
@@ -153,7 +191,8 @@ class IslandBackground {
           } else {
             delay = await service.pollOnce(
               awake: receiverAwake,
-              allowStartup: () async => !await service.sessionActive(),
+              allowStartup: () async =>
+                  await service.readActiveSession() == null,
               suggestion: suggestion,
               continuous: true,
             );
@@ -170,6 +209,8 @@ class IslandBackground {
       checkSchedulePause(),
       schedule(),
       readEvents(),
+      rememberEvents(),
+      syncPhotos(),
       handleTurns(),
       followWishes(),
       errands(),

@@ -153,6 +153,76 @@ class IslandTimeRequest {
     return v;
   }
 
+  // /phone resolves at to the next Beijing wall time at least 30 minutes
+  // away. Never silently roll an owner's specified date into another day.
+  static bool matchesMeeting(String text, Map meeting, DateTime now) {
+    if (meeting.containsKey('at') == meeting.containsKey('in_hours')) {
+      return false;
+    }
+    final words = text.replaceAll(RegExp(r'\s+'), '');
+    final clocks = _clock.allMatches(words).toList();
+    final lengths = _length.allMatches(words).toList();
+    final extra = words.replaceAll(_clock, ' ').replaceAll(_length, ' ');
+    if (_vague.hasMatch(extra) ||
+        RegExp(
+          r'今天|明天|后天|次日|周末|明日|明儿|下周|月底|每天|左右|之前|至少|最多|以内|[0-9]月|下个月|后日|过会|稍晚',
+        ).hasMatch(extra) ||
+        RegExp(
+          r'[0-9][:：][0-9]{2}[:：0-9]|[-负][0-9.]+(?:个?小时|分钟)',
+        ).hasMatch(words)) {
+      return false;
+    }
+    final hours = meeting['in_hours'];
+    if (meeting.containsKey('in_hours')) {
+      if (hours is! num ||
+          !hours.isFinite ||
+          hours < 0.5 ||
+          hours > 48 ||
+          clocks.isNotEmpty ||
+          lengths.length > 1) {
+        return false;
+      }
+      // An open invitation can still leave the choice of time to the fish.
+      if (lengths.isEmpty) return true;
+      final length = lengths.single;
+      if (!RegExp('^(?:之|以)?后').hasMatch(words.substring(length.end))) {
+        return false;
+      }
+      final h = length.namedGroup('hours') ?? '';
+      final requested =
+          (num.tryParse(h) ?? _number(h)) * 60 +
+          (length.namedGroup('half') != null ||
+                  length.namedGroup('onlyHalf') != null
+              ? 30
+              : 0) +
+          _number(length.namedGroup('minutes')) +
+          _number(length.namedGroup('quarter')) * 15;
+      return requested == hours * 60;
+    }
+    final at = meeting['at'];
+    if (at is! String ||
+        !RegExp(r'^(?:[01]\d|2[0-3]):[0-5]\d$').hasMatch(at) ||
+        lengths.isNotEmpty ||
+        clocks.length > 1) {
+      return false;
+    }
+    final local = now.toUtc().add(_offset);
+    final today = DateTime.utc(
+      local.year,
+      local.month,
+      local.day,
+      int.parse(at.substring(0, 2)),
+      int.parse(at.substring(3)),
+    );
+    final next = today.isBefore(local.add(const Duration(minutes: 30)))
+        ? today.add(const Duration(days: 1))
+        : today;
+    final requested = clocks.isEmpty
+        ? today
+        : _instant(clocks.single, local, null);
+    return requested == next;
+  }
+
   static IslandTimeRequest? parse(String text, DateTime at) {
     final s = text.replaceAll(RegExp(r'\s+'), '');
     if (!candidate(s)) return null;

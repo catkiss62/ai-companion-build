@@ -72,6 +72,7 @@ class PromptBuildResult {
   const PromptBuildResult({
     required this.messages,
     required this.worldBookContext,
+    this.stablePrefixLength = 0,
     this.deepReflection,
     this.formContext = const FormContextSnapshot(),
     this.creativePlayEvidence = const CreativePlayEvidence(),
@@ -84,6 +85,13 @@ class PromptBuildResult {
 
   final List<Map<String, Object?>> messages;
   final WorldBookTurnContext worldBookContext;
+  final int stablePrefixLength;
+
+  // Only the island's private final reply uses this ordering. Never move a
+  // variable notice across dialogue history or omit per-turn evidence.
+  List<Map<String, Object?>> islandAnswerWith(List<Map<String,Object?>> notices) => [
+    ...messages.take(stablePrefixLength), ...notices, ...messages.skip(stablePrefixLength),
+  ];
   final DeepReflectionContext? deepReflection;
   final FormContextSnapshot formContext;
   final CreativePlayEvidence creativePlayEvidence;
@@ -529,7 +537,7 @@ class PromptBuilder {
     if (backgroundRecall != null) recallTrace?.section('background_recall', backgroundRecall.prompt(instant));
     if (userFacts.items.isNotEmpty) recallTrace?.section('remembered_user_facts', userFacts.prompt);
     if (restDays != null) recallTrace?.section('monthly_rest_days', restDays);
-    final messages = <Map<String, Object?>>[
+    final prefix = <Map<String, Object?>>[
       {
         'role': 'system',
         'content': (layerBundle.templates['08_runtime_identity'] ?? identityPrompt)
@@ -541,6 +549,9 @@ class PromptBuilder {
         {'role': 'system', 'content': behaviorWorldBook.prompt},
       if (roleplayWorldBook.prompt.isNotEmpty)
         {'role': 'system', 'content': roleplayWorldBook.prompt},
+    ];
+    final messages = <Map<String, Object?>>[
+      ...prefix,
       if (roleplayContinuity.isNotEmpty)
         {
           'role': 'system',
@@ -727,6 +738,7 @@ ANSWERED_HISTORY_ONLY = true
       await recallTrace.resolveSourceTimes(await db.database);
     }
     return PromptBuildResult(
+      stablePrefixLength: prefix.length,
       messages: List<Map<String, Object?>>.unmodifiable(messages),
       recallTrace: worldBookContext.hasRoleplay ? null : recallTrace,
       worldBookContext: worldBookContext,

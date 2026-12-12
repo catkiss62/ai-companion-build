@@ -32,6 +32,8 @@ void main() {
   late bool paused, awake;
   late int loseAck;
   late List<Map> posts;
+  late Map<String, Object?> ackExtra;
+  late List<Map<String, Object?>> meets;
   late List<String> prompts;
   late Future<void> Function() beforeAnswer;
   late String answer;
@@ -57,6 +59,7 @@ void main() {
           'receipts': [
             {'ok': true, 'do': 'hi'},
           ],
+        ...ackExtra,
       });
     }
     return reply(switch (path) {
@@ -92,6 +95,7 @@ void main() {
                 '鲸遇': {'招呼': greetings},
               },
       'phone' => {
+        'meets': meets,
         'ok': true,
         'threads': [
           for (final f in friends)
@@ -113,7 +117,8 @@ void main() {
             },
         ],
       },
-      'bonds' => {'ok': true, 'friends': friends},
+      'bonds' => {'ok': true, 'friends': friends, 'ties': []},
+      'spending' || 'social' || 'look' || 'album' => {'ok': true},
       _ => throw StateError('Unexpected island request: $path'),
     });
   }
@@ -147,6 +152,7 @@ void main() {
             window,
             fixedHigh = false,
           }) async {
+            expect(messages.first['content'], contains('JSON'));
             prompts.add(jsonEncode(messages));
             await beforeAnswer();
             return {'text': answer};
@@ -190,6 +196,8 @@ void main() {
     friends = [_whale, _ray];
     greetings = [];
     replied = {};
+    meets = [];
+    ackExtra = {};
     answer = _reply;
     prompts = [];
     posts = [];
@@ -570,4 +578,186 @@ void main() {
       expect(islandErrandCancel(phrase), isFalse, reason: phrase);
     }
   });
+  test('reply completed externally while writer was composing', () async {
+    expect(await ask('鱼缸岛明天回复阿鲸', ['阿鲸']), startsWith('已记下'));
+    now = tomorrow;
+    beforeAnswer = () async {
+      replied.add('f_a');
+    };
+    await tick();
+    expect(prompts, isNotEmpty);
+    expect(posts, isEmpty);
+  });
+  test('outgoing last message at acceptance is not a pending DM', () async {
+    replied.add('f_a');
+    await ask('鱼缸岛明天回复阿鲸的私信', ['阿鲸']);
+    now = tomorrow;
+    await tick();
+    expect(posts, isEmpty);
+  });
+  test('stranger disappears while writer was composing', () async {
+    friends = [_ray];
+    greetings = ['阿鲸'];
+    expect(await ask('鱼缸岛明天回复阿鲸', ['阿鲸']), startsWith('已记下'));
+    now = tomorrow;
+    beforeAnswer = () async {
+      greetings.clear();
+    };
+    await tick();
+    expect(prompts, isNotEmpty);
+    expect(posts, isEmpty);
+  });
+  test(
+    'contradictory phone envelope cannot confirm delegated sender',
+    () async {
+      expect(await ask('鱼缸岛明天回复阿鲸', ['阿鲸']), startsWith('已记下'));
+      ackExtra = {
+        'receipts': [
+          {'do': 'hi', 'ok': false, 'to': 'f_b'},
+        ],
+      };
+      now = tomorrow;
+      await tick();
+      expect(posts, hasLength(1));
+      expect(
+        (await db.query('island_errand_people')).single['stage'],
+        'unknown',
+      );
+    },
+  );
+  test('inner receipt cannot describe another request', () async {
+    friends = [_ray];
+    greetings = ['阿鲸'];
+    expect(await ask('鱼缸岛明天回复阿鲸', ['阿鲸']), startsWith('已记下'));
+    ackExtra = {
+      'receipts': [
+        {'do': 'hi', 'ok': true, 'to': '阿鲸', 'ref': 'j_other'},
+      ],
+    };
+    now = tomorrow;
+    await tick();
+    expect(posts, hasLength(1));
+    expect((await db.query('island_errand_people')).single['stage'], 'unknown');
+  });
+  test(
+    'a cancel after one completed target does not erase feedback of the completed target',
+    () async {
+      expect(await ask(), startsWith('已记下'));
+      now = tomorrow;
+      await tick();
+      expect(posts.single['to'], 'f_a');
+      expect(
+        await ask('取消鱼缸岛回复小鳐的委托', ['小鳐'], 'withdraw', 'undo'),
+        startsWith('已撤回'),
+      );
+      final row = (await db.query('island_errands')).single;
+      expect(row['result'], contains('阿鲸：岛服确认'));
+      expect(row['report'], 'pending');
+    },
+  );
+  test('named errand query should not silently switch from 阿鲸 to 小鳐', () async {
+    expect(await ask('鱼缸岛明天回复阿鲸', ['阿鲸']), startsWith('已记下'));
+    expect(await ask('鱼缸岛后天回复小鳐', ['小鳐'], 'defer', 'b'), startsWith('已记下'));
+    now = tomorrow;
+    await tick();
+    expect(posts.single['to'], 'f_a');
+    const user = '鱼缸岛回复阿鲸的委托进度怎么样了？';
+
+    final status = await ask(user, [], '委托', 'q');
+    expect(status, contains('阿鲸'), reason: status);
+    expect(status, contains('岛服确认'));
+  });
+  test('named errand record retained if a later order was cancelled', () async {
+    expect(await ask('鱼缸岛明天回复阿鲸', ['阿鲸']), startsWith('已记下'));
+    now = tomorrow;
+    await tick();
+    expect(posts.single['to'], 'f_a');
+    expect(await ask('鱼缸岛明天回复小鳐', ['小鳐'], 'defer', 'b'), startsWith('已记下'));
+    expect(
+      await ask('取消鱼缸岛回复小鳐的委托', ['小鳐'], 'withdraw', 'c'),
+      startsWith('已撤回'),
+    );
+    const user = '鱼缸岛回复阿鲸的委托进度怎么样了？';
+
+    final status = await ask(user, [], '委托', 'q');
+    expect(status, contains('阿鲸'), reason: status);
+  });
+
+  test(
+    'pending recipients do not confer authority when mentioned in a message body',
+    () async {
+      for (final user in [
+        '鱼缸岛明天回复小白，告诉她我和阿鲸在码头。',
+        '鱼缸岛明天给小白打招呼，阿鲸在码头。',
+        '鱼缸岛明天回复小白和阿鲸。',
+        '鱼缸岛明天回复阿鲸和小白。',
+      ]) {
+        expect(await ask(user, ['阿鲸']), isNot(startsWith('已记下')), reason: user);
+      }
+      expect(await db.query('island_errand_people'), isEmpty);
+      expect(posts, isEmpty);
+    },
+  );
+  test(
+    'keep the explicitly retained recipient even when names overlap',
+    () async {
+      friends = [
+        {'name': '小鲸', 'fish_id': 'f_a'},
+        {'name': '丶小鲸', 'fish_id': 'f_b'},
+      ];
+      expect(await ask('鱼缸岛明天回复小鲸和丶小鲸', ['小鲸', '丶小鲸']), startsWith('已记下'));
+      const request = '鱼缸岛取消回复小鲸的委托，丶小鲸的保留。';
+      expect(
+        await ask(request, ['小鲸', '丶小鲸'], 'withdraw', 'wrong'),
+        isNot(startsWith('已撤回')),
+      );
+      expect(
+        await ask(request, ['小鲸'], 'withdraw', 'right'),
+        startsWith('已撤回 1'),
+      );
+      final open = await db.query(
+        'island_errand_people',
+        where: "stage='waiting'",
+      );
+      expect(open.map((r) => r['name']), ['丶小鲸']);
+    },
+  );
+  test(
+    'a lookup for a missing recipient never describes an unrelated order',
+    () async {
+      expect(await ask('鱼缸岛明天回复阿鲸', ['阿鲸']), startsWith('已记下'));
+      expect(await ask('鱼缸岛回复小白的委托进度怎么样了？', [], '委托'), isNot(contains('阿鲸')));
+      expect(await ask('鱼缸岛小白的委托怎么样了？', [], '委托'), isNot(contains('阿鲸')));
+    },
+  );
+  test(
+    'DSH and AstrBot phone appointments retain both subject and place, and identify the other fish',
+    () async {
+      meets = [
+        for (final (from, to) in [('f_a', 'self'), ('self', 'f_a')])
+          {
+            'meet_id': 'm_${from}_$to',
+            'from': from,
+            'to': to,
+            'with': '阿鲸',
+            'place': 'pier',
+            'place_name': '码头',
+            'at':
+                now.add(const Duration(hours: 1)).millisecondsSinceEpoch ~/
+                1000,
+            'when_zh': '明天00:59',
+            'what': '看日落',
+            'state': 'accepted',
+          },
+      ];
+      final page = jsonDecode(await service.queryIsland(nonce, '约定')) as Map;
+      final appointments = page['小手机见面'] as List;
+      expect(appointments, hasLength(2));
+      for (final details in appointments.cast<Map>()) {
+        expect(details['who'], '阿鲸');
+        expect(details['what'], allOf(contains('码头'), contains('看日落')));
+        expect(details['fish_id'], 'f_a');
+      }
+    },
+  );
 }

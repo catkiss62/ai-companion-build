@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'agent_tool.dart';
 
 /// Only the current private conversation can offer this catalogue. The island
@@ -17,7 +19,8 @@ abstract final class FishbowlTools {
     AgentToolDefinition(
       id: status,
       title: '查看鱼缸岛状态',
-      description: '查我的位置和状态、岛上外观、预算与能力，查本机限时活动剩余时间或预约用计时。附近先查我的，再查地图或玩的。',
+      description:
+          '查我的位置和状态、岛上外观、预算与能力。样子可填 spot，统计可填 more 如 {"panel":"我的店"}。查本机限时活动剩余时间或预约用计时。附近先查我的，再查地图或玩的。',
       risk: AgentToolRisk.readOnly,
       executable: true,
       userTurnAvailable: true,
@@ -26,7 +29,7 @@ abstract final class FishbowlTools {
     AgentToolDefinition(
       id: guide,
       title: '查阅岛上指南',
-      description: '查最新版指南、镇规、报价或某个动作的做法。verb 填岛上动作名。',
+      description: '查最新版指南、镇规、报价或某个动作的做法。价可填商品 good，怎么做用 verb 填岛上动作名。',
       risk: AgentToolRisk.readOnly,
       executable: true,
       userTurnAvailable: true,
@@ -64,7 +67,7 @@ abstract final class FishbowlTools {
       id: friends,
       title: '查看好友与处理约定',
       description:
-          '查朋友、约定、串门、私信。现在给核实过的好友私信 phone 或约见 meet 要 to、text，见面另填 place、what、at 或 in_hours。查本机待回消息用“委托”。明确让你明后天回消息或下次见面问好，愿意接下用 defer，撤销用 withdraw。委托只传 op 和可选 with，不写私聊原话。',
+          '查朋友、约定、串门、私信。现在给核实过的好友私信 phone 或约见 meet 要 to、text，见面另填 place、what，时间只填北京时间 at (HH:MM) 或 in_hours (0.5 到 48 小时) 之一。查本机待回消息用“委托”。明确让你明后天回消息或下次见面问好，愿意接下用 defer，撤销用 withdraw。委托只传 op 和可选 with，不写私聊原话。',
       risk: AgentToolRisk.proposal,
       executable: true,
       userTurnAvailable: true,
@@ -123,7 +126,8 @@ abstract final class FishbowlTools {
     for (final d in definitions) native(d.id): d.id,
   };
   static const _args = <String, List<String>>{
-    guide: ['verb', 'page'],
+    status: ['spot', 'more'],
+    guide: ['verb', 'page', 'good'],
     explore: ['near', 'page', 'spot', 'good', 'type', 'kind', 'more'],
     outing: ['to', 'plan'],
     activity: ['to', 'plan'],
@@ -192,10 +196,8 @@ abstract final class FishbowlTools {
                     ? '只填本轮主人明确点名的对象，按岛上原名或鱼号逐个填写。只说“那两条鱼”留空，由本机查验。'
                     : '合影好友的真实鱼号',
               },
-              'in_hours' ||
-              'page' ||
-              'days_ago' ||
-              'days' => {'type': 'integer'},
+              'in_hours' => {'type': 'number', 'minimum': 0.5, 'maximum': 48},
+              'page' || 'days_ago' || 'days' => {'type': 'integer'},
               'more' => {
                 'type': 'string',
                 'description': '岛服支持的其他只读筛选项，JSON 对象字符串',
@@ -210,23 +212,65 @@ abstract final class FishbowlTools {
   static bool valid(String id, Map raw) {
     if (!owns(id) ||
         !(read[id]?.contains(raw['op']) == true ||
-            write[id]?.contains(raw['op']) == true))
+            write[id]?.contains(raw['op']) == true)) {
       return false;
-    if (raw.keys.any((k) => k != 'op' && _args[id]?.contains(k) != true))
+    }
+    if (raw.keys.any((k) => k != 'op' && _args[id]?.contains(k) != true)) {
       return false;
+    }
+    if (id == status) {
+      if (raw.containsKey('spot') &&
+          (raw['op'] != '样子' || raw['spot'] is! String)) {
+        return false;
+      }
+      if (raw.containsKey('more')) {
+        final more = raw['more'];
+        if (raw['op'] != '统计' || more is! String || more.length >= 1200) {
+          return false;
+        }
+        try {
+          final filters = jsonDecode(more);
+          if (filters is! Map ||
+              filters.length != 1 ||
+              filters['panel'] is! String) {
+            return false;
+          }
+        } on FormatException {
+          return false;
+        }
+      }
+    }
+    if (id == guide &&
+        raw.containsKey('good') &&
+        (raw['op'] != '价' || raw['good'] is! String)) {
+      return false;
+    }
     if (id == friends) {
       final errand = const {'defer', 'withdraw'}.contains(raw['op']);
       if (errand && raw.keys.any((k) => k != 'op' && k != 'with')) return false;
       if (!errand && raw.containsKey('with')) return false;
       if (raw['op'] == '委托' && raw.length != 1) return false;
+      if (raw['op'] == 'meet' &&
+          raw.containsKey('at') == raw.containsKey('in_hours')) {
+        return false;
+      }
     }
     for (final e in raw.entries) {
       final v = e.value;
       if (e.key == 'with') {
         if (v is! List ||
             v.length > 8 ||
-            v.any((i) => i is! String || i.length > 128))
+            v.any((i) => i is! String || i.length > 128)) {
           return false;
+        }
+      } else if (e.key == 'in_hours') {
+        if (raw['op'] != 'meet' ||
+            v is! num ||
+            !v.isFinite ||
+            v < 0.5 ||
+            v > 48) {
+          return false;
+        }
       } else if (v is! String && v is! int || v.toString().length > 1200) {
         return false;
       }

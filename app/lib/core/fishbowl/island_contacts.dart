@@ -3,11 +3,15 @@
 class IslandContact {
   final String kind, name, id;
   final bool pending;
+  // A known conversation ending without a verified incoming message differs
+  // from a friend in the directory who has no local thread at all.
+  final bool answered;
   const IslandContact({
     required this.kind,
     required this.name,
     this.id = '',
     required this.pending,
+    this.answered = false,
   });
 }
 
@@ -243,6 +247,7 @@ List<IslandContact> islandContacts({
         name: name,
         id: id,
         pending: pending,
+        answered: answered.contains(name),
       );
     }
   }

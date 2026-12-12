@@ -180,7 +180,15 @@ extension IslandSessions on IslandService {
     if (b == null) return;
     final nonce = b['nonce'] as String;
     final s = await islandSession(nonce, activeOnly: true);
-    if (s == null) return;
+    final account = await store.profile(b['id'] as String);
+    // If the activity ended during a website pause, keep checking for a
+    // verified resume. Otherwise ordinary awake hours would stay blocked.
+    if (account['enabled'] != true ||
+        account['autonomous'] != true ||
+        s == null &&
+            account['websitePaused'] != true &&
+            account['state'] != 'paused')
+      return;
     final res = await client.read(IslandRead.settings, b['token'] as String);
     final settings = res['settings'];
     if (res['ok'] == false ||
@@ -193,9 +201,7 @@ extension IslandSessions on IslandService {
     }
     final paused = settings['paused'] as bool;
     String? resumed;
-    if (!paused &&
-        s.paused &&
-        (await store.profile(b['id'] as String))['state'] == 'paused') {
+    if (!paused && account['state'] == 'paused') {
       final fresh = await client.read(IslandRead.status, b['token'] as String);
       final status = islandStatus(fresh);
       if (status['id'] != b['id'] ||
@@ -212,8 +218,8 @@ extension IslandSessions on IslandService {
     final db = await store.db;
     await db.transaction((tx) async {
       final rows = await tx.rawQuery(
-        "$_currentSession AND a.ref=? AND a.state!='ended'",
-        [b['id'], nonce, s.ref],
+        'SELECT status AS profile FROM fish WHERE id=? AND epoch=? AND enabled=1 AND autonomous=1',
+        [b['id'], account['epoch']],
       );
       if (rows.isEmpty) return;
       final profile = jsonDecode(rows.single['profile'] as String) as Map;
@@ -231,8 +237,8 @@ extension IslandSessions on IslandService {
       );
       if (paused) {
         await tx.rawUpdate(
-          'UPDATE island_sessions SET heartbeat=0 WHERE ref=?',
-          [s.ref],
+          'UPDATE island_sessions SET heartbeat=0 WHERE fish=? AND binding=? AND epoch=? AND heartbeat<>0',
+          [b['id'], nonce, account['epoch']],
         );
       }
     });
@@ -392,8 +398,18 @@ extension IslandSessions on IslandService {
       );
       for (final row in rows) {
         final s = IslandSession(row);
-        final elapsed = s.elapsed + (online || s.done(now) ? s._delta(now) : 0);
-        if (s.done(now) || !s.fixed && elapsed >= s.duration) {
+        // A retained online flag may come from the previous binding or epoch.
+        // Verify the same lease inside the heartbeat transaction.
+        final live =
+            online &&
+            (receiver._leaseUntil == null ||
+                receiver.online &&
+                    receiver._scope == '$nonce:${row['epoch']}' &&
+                    await _ownsPoll(tx));
+        final since = receiver._onlineSince?.millisecondsSinceEpoch ?? 0;
+        final elapsed =
+            s.elapsed + (live && s.heartbeat >= since ? s._delta(now) : 0);
+        if (now >= s.end || !s.fixed && elapsed >= s.duration) {
           await tx.rawUpdate(
             'UPDATE island_sessions SET elapsed_ms=? WHERE ref=?',
             [elapsed.clamp(0, s.fixed ? s.end - s.start : s.duration), s.ref],
@@ -410,7 +426,7 @@ extension IslandSessions on IslandService {
           }
           return null;
         }
-        final stamp = online ? now : 0;
+        final stamp = live ? now : 0;
         if (row['state'] == 'scheduled') {
           // A single ordinary go, even if the engine restarts. Its receipt can
           // close the trip while the event continues for the authorized window.

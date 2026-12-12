@@ -20,7 +20,7 @@ extension IslandEvents on IslandService {
     final state = await db.transaction((txn) async {
       final fishRows = await txn.query(
         'fish',
-        columns: ['epoch'],
+        columns: ['epoch', 'autonomous'],
         where: 'id=? AND enabled=1',
         whereArgs: [fish],
       );
@@ -40,7 +40,7 @@ extension IslandEvents on IslandService {
         where: 'fish=?',
         whereArgs: [fish],
       );
-      return {...rows.single, 'epoch': fishRows.single['epoch']};
+      return {...rows.single, ...fishRows.single};
     });
     if (state == null) return const Duration(seconds: 20);
     var wait = const Duration(minutes: 1);
@@ -56,44 +56,98 @@ extension IslandEvents on IslandService {
           (page['next'] != null && next == null)) {
         throw const IslandError('事件页暂未核实。');
       }
-      // An old installation or an interrupted reader can be missing receipts.
-      // Reconcile facts only; never re-submit the previous action.
-      List recovered = [];
-      if (now - (state['synced'] as int) > 300000) {
-        try {
-          final res = await client.read(IslandRead.receipts, token);
-          if (res['_staleRead'] != true &&
-              (res['fish_id'] == null || res['fish_id'] == fish) &&
-              res['receipts'] is List) {
-            recovered = res['receipts'] as List;
-          }
-        } on IslandError {
-          /* Event progress has its own checkpoint. */
-        }
-      }
+      // Reading the first page acknowledges it remotely. Commit the events
+      // together with their cursor before doing any other network work.
       if (!await activeBinding(nonce)) return wait;
-      await db.transaction((txn) async {
-        final same = await txn.rawQuery(
-          'SELECT 1 FROM island_stream s JOIN fish f ON f.id=s.fish WHERE s.fish=? AND s.owner=? AND s.cursor=? AND f.enabled=1 AND f.epoch=?',
-          [fish, owner, cursor, state['epoch']],
+      Future<bool> ownsPage(
+        Transaction txn,
+        String after, {
+        bool firstRead = false,
+      }) async {
+        final rows = await txn.rawQuery(
+          'SELECT f.epoch,f.autonomous FROM island_stream s JOIN fish f '
+          'ON f.id=s.fish WHERE s.fish=? AND s.owner=? AND s.cursor=? AND f.enabled=1',
+          [fish, owner, after],
         );
-        if (same.isEmpty) return;
+        if (rows.isEmpty) return false;
+        final f = rows.single;
+        // One autonomy switch leaves passive sync enabled. Never relax the
+        // fence for a rebind, restore, sync off/on cycle or a receipt lookup.
+        return f['epoch'] == state['epoch'] ||
+            (firstRead &&
+                f['epoch'] == (state['epoch'] as int) + 1 &&
+                f['autonomous'] != state['autonomous']);
+      }
+
+      final after = next ?? cursor;
+      final saved = await db.transaction((txn) async {
+        if (!await ownsPage(txn, cursor, firstRead: cursor.isEmpty)) {
+          return false;
+        }
         for (final item in items.whereType<Map>()) {
           await _recordIslandEvent(txn, fish, item);
         }
-        for (final raw in recovered.whereType<Map>()) {
-          await _recordIslandReceipt(txn, fish, raw);
-        }
-        if (items.length >= 50 && next != cursor) {
-          wait = const Duration(seconds: 1);
-        }
         await txn.update(
           'island_stream',
-          {'cursor': next ?? cursor, 'synced': now},
+          {'cursor': after},
           where: 'fish=? AND owner=?',
           whereArgs: [fish, owner],
         );
+        return true;
       });
+      if (!saved) return wait;
+      if (items.length >= 50 && after != cursor) {
+        wait = const Duration(seconds: 10);
+      }
+
+      // Only a verified receipts page advances this independent checkpoint.
+      // Reconcile facts only, never re-submit the previous action.
+      final synced = state['synced'] as int;
+      // Negative values represent a receipts-only Retry-After deadline.
+      final due = synced <= 0 ? -synced : synced + 300000;
+      if (now >= due) {
+        try {
+          final res = await client.read(IslandRead.receipts, token);
+          final recovered = res['receipts'];
+          if (res['_staleRead'] == true ||
+              (res['fish_id'] != null && res['fish_id'] != fish) ||
+              recovered is! List ||
+              !await activeBinding(nonce)) {
+            return wait;
+          }
+          await db.transaction((txn) async {
+            if (!await ownsPage(txn, after)) return;
+            for (final raw in recovered.whereType<Map>()) {
+              await _recordIslandReceipt(txn, fish, raw);
+            }
+            await txn.update(
+              'island_stream',
+              {'synced': now},
+              where: 'fish=? AND owner=?',
+              whereArgs: [fish, owner],
+            );
+          });
+        } on IslandError catch (e) {
+          final retry = e.retryAfter;
+          if (retry != null && retry > wait && await activeBinding(nonce)) {
+            await db.transaction((txn) async {
+              if (!await ownsPage(txn, after)) return;
+              await txn.update(
+                'island_stream',
+                {'synced': -clock().add(retry).millisecondsSinceEpoch},
+                where: 'fish=? AND owner=?',
+                whereArgs: [fish, owner],
+              );
+            });
+          }
+        }
+      }
+    } on IslandError catch (e) {
+      // The next poller may be a different engine. Persist the server's
+      // deadline before releasing this event lease, even on an HTTP error.
+      final retry = e.retryAfter;
+      if (retry != null && retry > wait) wait = retry;
+      rethrow;
     } finally {
       await db.update(
         'island_stream',
@@ -242,7 +296,7 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
       (const {'asset', 'money', 'penalty', 'social'}.contains(tell) ||
           code('what') == 'world' ||
           code('svc') == 'world');
-  final entity = kind == 'media'
+  final entity = kind == 'media' || kind == 'paint_commission'
       ? _islandId(data['order_id'] ?? order['order_id'])
       : kind == 'visit'
       ? _islandId(data['visit_id'] ?? data['ref'])
@@ -371,6 +425,23 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     if (detail.isEmpty) detail = clean(order['what']);
     if (done && detail.isEmpty) detail = image ? '鱼缸岛相册里有了新图片。' : '岛上的作品已完成。';
     important = done && detail.isNotEmpty;
+  } else if (kind == 'paint_commission') {
+    // A completed commission exposes paint_file parts, not an album item.
+    // Never claim an original is saved or surface its retrieval instructions.
+    final shop = _noticeName(data['shop']);
+    final subject = shop.isEmpty ? '定制的画' : '在「$shop」定制的画';
+    if (refused) {
+      label = '没办成';
+      detail = state == 'refunded' ? '$subject没画成，已全额退款。' : '$subject没画成。';
+    } else if (state == 'done' || state == 'completed') {
+      label = '已完成';
+      detail = '$subject已经画好了。';
+    } else if (pending) {
+      label = '制作中';
+      detail = '$subject正在制作。';
+    } else {
+      detail = '$subject有了新消息。';
+    }
   } else if (personalNotice) {
     if (detail.isEmpty) detail = clean(data['text'] ?? data['body']);
   } else if (kind == 'friend_made') {
@@ -510,7 +581,8 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
   } else if (kind == 'outside_receipt') {
     label = data['ok'] == false ? '没办成' : '待核对';
   }
-  if ((kind == 'media' || kind == 'visit') && entity != null) {
+  if ((kind == 'media' || kind == 'paint_commission' || kind == 'visit') &&
+      entity != null) {
     // Keep a final result over a delayed 'making' or 'knocking' event.
     final previous = await txn.query(
       'receipts',
@@ -535,6 +607,7 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     // payment, and coin amounts must never become yuan or local budget holds.
     'spent': switch (kind) {
       'decided' => '',
+      'paint_commission' when refused => '',
       'outside_fee' when islandAmount(data['amount_coin']).isNotEmpty =>
         islandAmount(data['amount_yuan']),
       _ => islandAmount(

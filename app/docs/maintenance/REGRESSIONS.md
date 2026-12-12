@@ -4,6 +4,10 @@
 
 | 领域 | 已有问题/容易回归的边界 | 修改时核对 | 证据 |
 | --- | --- | --- | --- |
+| 鱼缸岛外发 | 问询、拟稿、代回、相近昵称与延迟约见可能被当成立即操作 | 相同意图同时测合法命令、询问和错误工具参数，按真实请求计数，完成后查对方及回报依据 | [聊天](../../test/fishbowl_chat_v571_test.dart) · [直发](../../test/fishbowl_direct_v571_test.dart) · [延期](../../test/fishbowl_errands_v569_test.dart) |
+| 鱼缸岛重启与读档 | 首读即确认、旧回合重投、连续读档及费用迟到 | 暂停和重启后不交旧答案，分别测试长退避、已删原图、拒绝后重播、未知实价 | [事件](../../test/fishbowl_event_recovery_v571_test.dart) · [接收器](../../test/fishbowl_receiver_v568_test.dart) · [订单](../../test/fishbowl_media_v567_test.dart) |
+| 鱼缸岛主动分享与用量 | 格式拒绝造成同一经历多次尝试，未计价记录不能当作免费 | 退避时其他事件可选，普通对话顺序不变，汇总只列固定类别 | [分享](../../test/fishbowl_autonomy_test.dart) · [用量](../../test/fishbowl_usage_v571_test.dart) |
+| 鱼缸岛活动窗 | 资产卡首次展开时，正文将展开标记当成滚动偏移读取 | 为内层可滚动文本设置独立 PageStorageKey，短文和百行长文都应能反复展开和收起 | [资产卡组件测试](../../test/fishbowl_ui_v567_test.dart) · [复现与验证](../ledger/AI_Companion_总账_v4.md#570-活动窗资产卡) |
 | 读档准备中断 | 写日志前关闭进程会遗留媒体暂存目录 | 无待恢复事务、持有媒体锁、名称及类型匹配，并保护已配对的 previous | [正式备份回归](../../test/portable_snapshot_v04256_test.dart) |
 | 聊天与主动召回 | 多剧回顾曾覆盖完结，助手转题后用户简答曾归入旧剧；子集索引淘汰大集并与另一引擎争用临时文件 | 用原始说话人定话题边界，小集合不清大集，按文件哈希原子发布 | proactive_topic_evidence、local_semantic_index、turn_recall_trace 测试 |
 | 普通聊天换档和重生成 | 同一消息 ID 可对应新正文；旧识图、配图或译文曾写入新数据 | 同 ID 迟到、同文换档、相册保留、旧草稿与正常回包 | [第一组修复记录](../ledger/AI_Companion_总账_v4.md)、[回归测试](../../test/reply_revision_ownership_test.dart) |

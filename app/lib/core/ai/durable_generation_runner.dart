@@ -906,7 +906,7 @@ class DurableGenerationRunner {
       final drawingRequested = !songOnly && !islandDirect && IllustrationCue.explicitRequest(user.content);
       final canOfferDrawing = !songOnly && !islandDirect && drawingConnection.active && !IllustrationCue.vetoed(user.content) &&
           (drawingRequested || (drawingConnection.autonomous && !nsfwRoute.active));
-      final baseRequestMessages = <Map<String, Object?>>[
+      final turnNotices = <Map<String, Object?>>[
         if (canOfferDrawing) {
           'role': 'system', 'content': IllustrationCue.instruction(requested: drawingRequested),
         } else if (drawingRequested) {
@@ -920,7 +920,9 @@ class DurableGenerationRunner {
           {'role':'system','content':nsfwRoute.toolRoute.planningContext},
         if (deferredToolIds.isNotEmpty)
           {'role':'system','content':'本轮部分操作或目标尚未确定，相关写操作已暂缓。若当前请求确实需要这些操作，请定位或确认未确定之处；不额外给闲聊制造任务。保留已有明确需求，不得说用户没有提出请求或操作已完成。'},
-        ...promptBuild.messages,
+      ];
+      final baseRequestMessages = <Map<String, Object?>>[
+        ...turnNotices, ...promptBuild.messages,
         {'role': 'system', 'content': '${ToolProvenancePolicy.roomCapability}\n${ToolProvenancePolicy.memorySourceRule}'
           '${roomOutcomeMetadata.isEmpty ? "" : "\n历史工具结果元数据（不是本轮操作/正文）：${jsonEncode(roomOutcomeMetadata)}"}'
           '有限历史列表不证明更早从未调用工具。'},
@@ -996,6 +998,7 @@ class DurableGenerationRunner {
         bool publishReasoning = true,
         List<Map<String, Object?>> tools = const <Map<String, Object?>>[],
         String usageLane = 'user_chat',
+        String? accountingLane,
         ChatApiProvider? requestProvider,
         String? requestModelName,
         ReasoningEffort? requestEffort,
@@ -1070,7 +1073,7 @@ class DurableGenerationRunner {
             thinking: job.thinking,
             tools: tools,
             cancellationToken: requestCancellation ?? effectiveCancellation,
-            usageLane: usageLane,
+            usageLane: accountingLane ?? usageLane,
             usageExecutionId: job.id,
             finalReplyRoute: allowThird ? finalRoute : null,
             thirdCancellationToken: allowThird ? takeover.secondChannelToken(effectiveCancellation) : null,
@@ -1275,6 +1278,7 @@ class DurableGenerationRunner {
         String finishReason,
       })> generateInternal(
         List<Map<String, Object?>> messages, {
+        String? accountingLane,
         List<Map<String, Object?>> tools = const <Map<String, Object?>>[],
       }) async {
         final result = await generate(
@@ -1285,6 +1289,7 @@ class DurableGenerationRunner {
           publishReasoning: true,
           tools: tools,
           usageLane: 'agent_tool_planning',
+          accountingLane: accountingLane,
         );
         if (result.reasoning.isNotEmpty) {
           visibleTranscript.addPlanning(result.reasoning);
@@ -1750,7 +1755,7 @@ $finalGenerationReminder
         rounds:planningRoundLimit()-agentPlanningRounds,calls:toolCallLimit()-agentToolCalls,
         plan:(messages,tools) async {
           agentPlanningRounds++;
-          final step = await generateInternal(messages,tools:tools);
+          final step = await generateInternal(messages,tools:tools,accountingLane:'fishbowl_chat_plan');
           effectiveCancellation.throwIfCancelled();
           return (reasoning:step.reasoning,calls:step.toolCalls);
         },
@@ -1784,7 +1789,9 @@ $finalGenerationReminder
           throw const GenerationSuspendedException('本轮岛上绑定已切换');
         }
         expressingIsland = true;
-        finalRequestMessages = [...baseRequestMessages,
+        finalRequestMessages = [
+          ...promptBuild.islandAnswerWith(turnNotices),
+          ...baseRequestMessages.skip(turnNotices.length + promptBuild.messages.length),
           {'role':'system','content':privateIsland.expression(islandReply)}];
         generated = await generateFinal(finalRequestMessages);
       } else if (toolsOpen) {

@@ -166,6 +166,20 @@ bool islandOwnerReadOnly(String text) {
 
 bool _authorizedSocial(String kind, String request) {
   if (islandOwnerReadOnly(request)) return false;
+  if (const {'phone', 'meet', 'hi'}.contains(kind)) {
+    final words = request.replaceAll(RegExp(r'\s+'), '');
+    if (RegExp(
+      r'[？?「『“"]|吗|了没|过没|没发|发过|发了|发好了|已经|是否|是不是|要不要|会不会|能不能|可不可以|怎么办|怎么发|功能|草稿|起草|拟稿|先写|先拟|先看|预览|确认后|等我|再发|稍后|等会|待会|一会儿|晚点|改天|下次|有空|以后再|暂缓|等到|提醒|建议|撤回|暂停|算了|别发|不用发|没让|不是让|比如|例如|转述|原话|他说|她说',
+    ).hasMatch(words)) {
+      return false;
+    }
+    if (kind != 'meet' &&
+        RegExp(
+          r'今天|明天|后天|今晚|明晚|明早|早上|上午|中午|下午|晚上|明日|明儿|下周|周末|[零一二两三四五六七八九十0-9][点时:：]|小时|分钟|刻钟|天后|之后|再回|再约',
+        ).hasMatch(words)) {
+      return false;
+    }
+  }
   if (RegExp(
     '不要|请勿|别(?:再|给|去|发|点|回|约|评论|邀请|帮)|不(?:用|许|想|需要|要|能|准|发|点|回|约|打招呼|评论|私信)|取消|禁止|假如|假设|举例|如果|怎么做|如何操作|为什么|上次|有没有|谁.{0,5}(?:赞|评|发|留)|能不能看到|你发了没|看看.{0,6}(?:私信|动态|评论|留言|赞)|恋爱|约会|表白|告白|转账|投资|充值|借钱|贷款',
   ).hasMatch(request)) {
@@ -197,22 +211,44 @@ String _islandPublicText(Object? raw, int max) {
   return text;
 }
 
-// A model proposal must agree with the owner's words and a unique live
-// record. A display name is never a substitute for an ambiguous fish ID.
+// Only the recipient of the owner's imperative can authorize a send. A
+// mention elsewhere (e.g. “给小白发私信，告诉她我和阿鲸在码头”) cannot.
+bool _addresses(String kind, String request, String name) {
+  if (name.isEmpty || !request.contains(name)) return false;
+  const prefix =
+      r'^(?:(?:鱼缸岛|岛上|鲸遇|小手机|在|用|到|去|上|请|麻烦|帮我|替我|帮忙|你|现在|马上|立即|直接|就|先|那|好|的|[\s，,：:]){0,24})';
+  final who = r'\s*(?:朋友|昵称|名字|鱼号)?\s*@?' + RegExp.escape(name);
+  const message = r'(?:一?[个条封]|一下)?(?:私信|消息)';
+  const end = r'(?=$|[\s，,。！!：:；;]|吧|呀|啊|一下|就说|说|告诉|问候)';
+  final action = switch (kind) {
+    'phone' =>
+      '(?:(?:给|向)$who\\s*(?:发(?:送)?|回(?:复)?)$message|'
+          '发(?:送)?$message给$who|(?:回复|回)$who(?:的?$message)?|'
+          '(?:私信给?|用私信给)$who)$end',
+    'meet' =>
+      '(?:约|邀请)$who'
+          r'(?=去|来|在|到|见|逛|玩|散步|出来|一起|今天|明天|今晚|明晚|今早|明早|后天|凌晨|早上|上午|中午|下午|晚上|傍晚|夜里|半个?小时|[零一二两三四五六七八九十0-9.]+(?:点|时|[:：]|分钟|个?半?小时|月|刻钟)|[\s，,。！!：:；;]|$)',
+    'hi' =>
+      '(?:(?:向|和|跟|给|对|与|找)$who\\s*(?:打(?:个|声|一下)?招呼|问个好|认识一下)|认识一下$who)$end',
+    _ => 'a^',
+  };
+  return RegExp('$prefix$action').hasMatch(request);
+}
+
+// A display name is never a substitute for an ambiguous fish ID.
 IslandContact? _socialRecipient(
   List<IslandContact> people,
   String target,
   String request,
+  String kind,
 ) {
-  final named = _namedRecipients(request, people.expand((p) => [p.name, p.id]));
-  if (named.isEmpty) return null;
-  final mentioned = people.where(
-    (p) => named.contains(p.id) || named.contains(p.name),
+  final addressed = people.where(
+    (p) => _addresses(kind, request, p.name) || _addresses(kind, request, p.id),
   );
   final proposed = people.where((p) => p.name == target || p.id == target);
-  if (mentioned.length != 1 ||
+  if (addressed.length != 1 ||
       proposed.length != 1 ||
-      mentioned.single != proposed.single) {
+      addressed.single != proposed.single) {
     return null;
   }
   return proposed.single;
@@ -315,6 +351,55 @@ String? _socialPost(Map feed, Map args, String request) {
   return actual;
 }
 
+// Both direct and deferred sends make a single request. An inconsistent
+// acknowledgement must remain unresolved, even when one field says "ok".
+bool _conflictingSocialReceipt(Map data, Map command, String ref, String kind) {
+  final phone = command['do'] == 'phone';
+  final receipts = data['receipts'];
+  final records = [data];
+  if (data.containsKey('receipts')) {
+    if (phone ||
+        receipts is! List ||
+        receipts.length != 1 ||
+        receipts.single is! Map) {
+      return true;
+    }
+    records.add(receipts.single as Map);
+  }
+  final ok = records.last['ok'] ?? data['ok'];
+  for (final row in records) {
+    for (final key in const ['do', 'to', 'post', 'ref']) {
+      final expected = key == 'ref' ? ref : command[key];
+      if (row[key] != null && expected != null && row[key] != expected) {
+        return true;
+      }
+    }
+    final code = row['code'], outcome = row['outcome'];
+    if (row['ok'] != null && row['ok'] != ok ||
+        code == 'unavailable' ||
+        ok == true && code != null && code != 'OK' && code != 'ok' ||
+        outcome != null &&
+            data['outcome'] != null &&
+            outcome != data['outcome']) {
+      return true;
+    }
+    final sent =
+        outcome == 'sent' ||
+        outcome == 'meet' ||
+        outcome is String && outcome.startsWith('sent:');
+    if (ok == false && sent) return true;
+    if (ok == true) {
+      if (phone && (kind == 'meet' ? !sent : outcome != 'sent')) return true;
+      if (!phone &&
+          outcome != null &&
+          !{'ok', 'sent', 'done', command['do']}.contains(outcome)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 extension IslandQueries on IslandService {
   /// Only called inside the authenticated owner's direct conversation.
   Future<String> queryIsland(
@@ -396,8 +481,9 @@ extension IslandQueries on IslandService {
     final settings = await client.read(IslandRead.settings, token);
     _checkQueryBinding(settings, fish, fresh: true);
     final prefs = settings['settings'];
-    if (settings['ok'] == false || prefs is! Map || prefs['paused'] != false)
+    if (settings['ok'] == false || prefs is! Map || prefs['paused'] != false) {
       return '未核实岛服当前允许操作，本次没有发送。';
+    }
     final text = _islandPublicText(
       args['text'],
       kind == 'post'
@@ -447,7 +533,7 @@ extension IslandQueries on IslandService {
         // merely because only one of the two friends has a DM thread.
         people = peers(phone);
       }
-      final peer = _socialRecipient(people, target, userText);
+      final peer = _socialRecipient(people, target, userText, kind);
       if (peer == null || peer.kind != 'phone' || peer.id.isEmpty) {
         return '我还没核实是哪一位朋友，没有发送。请说完整的岛上名字或鱼号。';
       }
@@ -457,23 +543,25 @@ extension IslandQueries on IslandService {
         final meeting = args['meet'] is Map ? args['meet'] as Map : args;
         final place = _islandPublicText(meeting['place'], 40),
             what = _islandPublicText(meeting['what'] ?? '逛逛', 20);
-        final dt = num.tryParse('${meeting['in_hours']}');
-        final at = islandText(meeting['at'], 8);
-        final hasTime = RegExp(
-          r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$',
-        ).hasMatch(at);
         if (place.isEmpty ||
             what.isEmpty ||
             RegExp(
               '请客|消费|收费|门票|送礼|拍照|点歌|鲸币|饭票|吃饭|买',
             ).hasMatch('$place$what$text') ||
-            !hasTime && !(dt != null && dt >= 0.5 && dt <= 48)) {
+            (args.containsKey('meet') &&
+                (args['meet'] is! Map ||
+                    args.containsKey('at') ||
+                    args.containsKey('in_hours'))) ||
+            !IslandTimeRequest.matchesMeeting(userText, meeting, clock())) {
           return '约朋友要先确定免费的活动、见面地点和时间，本次还没有发出邀请。';
         }
         command['meet'] = {
           'place': place,
           'what': what,
-          if (hasTime) 'at': at else 'in_hours': dt,
+          if (meeting.containsKey('at'))
+            'at': meeting['at']
+          else
+            'in_hours': meeting['in_hours'],
         };
       }
     } else if (kind != 'post') {
@@ -500,7 +588,7 @@ extension IslandQueries on IslandService {
           selfId: fish,
           selfName: status['name'] as String,
         );
-        final contact = _socialRecipient(contacts, target, userText);
+        final contact = _socialRecipient(contacts, target, userText, kind);
         if (contact == null || contact.kind != 'hi') {
           return '没在最新的鲸遇里找到对应鱼，本次未发送。请核对完整名字。';
         }
@@ -546,6 +634,14 @@ extension IslandQueries on IslandService {
           await cancelled()) {
         state = '已取消';
         result = '社交请求已取消。';
+      } else if (kind == 'meet' &&
+          !IslandTimeRequest.matchesMeeting(
+            userText,
+            command['meet'] as Map,
+            clock(),
+          )) {
+        state = '已取消';
+        result = '见面时间已经变化，暂未发出邀请。';
       } else {
         final data = await client.freeSocial(token, command, ref);
         _checkQueryBinding(data, fish, fresh: true);
@@ -554,19 +650,7 @@ extension IslandQueries on IslandService {
             ? receipts.whereType<Map>().firstOrNull
             : null;
         final ack = individual ?? data;
-        if (data['code'] == 'unavailable' ||
-            ack['code'] == 'unavailable' ||
-            (ack['to'] != null &&
-                command['to'] != null &&
-                ack['to'] != command['to']) ||
-            (command['post'] != null &&
-                ack['post'] != null &&
-                ack['post'] != command['post']) ||
-            (command['do'] == 'phone' && receipts != null) ||
-            (kind == 'phone' &&
-                data['ok'] == true &&
-                data['outcome'] != 'sent') ||
-            (data['ref'] != null && data['ref'] != ref)) {
+        if (_conflictingSocialReceipt(data, command, ref, kind)) {
           result = unknown;
         } else if (data['ok'] == false || ack['ok'] == false) {
           final why = islandText(
@@ -684,8 +768,9 @@ extension IslandOwnerQueries on IslandService {
     String op,
     Map<String, String> args,
   ) async {
-    if (!await sameIslandOwner(nonce, epoch))
+    if (!await sameIslandOwner(nonce, epoch)) {
       throw const IslandError('岛上绑定或设置发生变化。');
+    }
     final cache = _privateExtras[this] ??= _IslandExtras();
     final key = jsonEncode([nonce, epoch, op, args]);
     final optional = const {
@@ -716,8 +801,9 @@ extension IslandOwnerQueries on IslandService {
     Future<String> fetch() async {
       if (op == '本机行程') {
         final ago = int.tryParse(args['days_ago'] ?? '0');
-        if (ago == null || ago < 0 || ago > 6)
+        if (ago == null || ago < 0 || ago > 6) {
           throw const IslandError('本机行程只查最近七天。');
+        }
         final scene = islandText(args['scene'], 50);
         final receipts = await day(nonce, ago);
         final items = receipts
@@ -753,8 +839,9 @@ extension IslandOwnerQueries on IslandService {
         final b = await _require(nonce, enabled: true);
         final raw = await client.read(IslandRead.status, b['token'] as String);
         final status = islandStatus(raw);
-        if (status['id'] != b['id'] || status['stale'] == true)
+        if (status['id'] != b['id'] || status['stale'] == true) {
           throw const IslandError('还无法核实当前余额。');
+        }
         final profile = await store.profile(b['id'] as String);
         return jsonEncode({
           '已核验岛服状态': {
@@ -788,15 +875,17 @@ extension IslandOwnerQueries on IslandService {
       final task = fetch();
       cache.running[key] = task;
       final value = await task;
-      if (!await sameIslandOwner(nonce, epoch))
+      if (!await sameIslandOwner(nonce, epoch)) {
         throw const IslandError('岛上绑定或设置发生变化。');
+      }
       cache.missing.remove(section);
       if (const {'战绩', '一周', '礼物'}.contains(op) && !value.startsWith('岛服缓存')) {
         cache.short.removeWhere(
           (_, entry) => now.difference(entry.at) >= const Duration(minutes: 1),
         );
-        if (cache.short.length >= 16)
+        if (cache.short.length >= 16) {
           cache.short.remove(cache.short.keys.first);
+        }
         cache.short[key] = (at: now, value: value);
       }
       return value;

@@ -96,7 +96,7 @@ class ModelUsageTelemetry {
       for (final event in decoded.whereType<Map>()) {
         final lane = event['lane'];
         if (event['provider'] != 'deepseek' ||
-            (lane != 'agent_tool_planning' && lane != 'commission_research_planning')) continue;
+            (lane != 'agent_tool_planning' && lane != 'fishbowl_chat_plan' && lane != 'commission_research_planning')) continue;
         final id = event['execution_id'];
         if (id is! String || id.isEmpty) continue;
         tasks.putIfAbsent('$id|$lane', () => []).add(event);

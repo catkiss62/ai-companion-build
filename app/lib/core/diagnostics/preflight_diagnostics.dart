@@ -1,3 +1,4 @@
+import 'island_usage.dart';
 import '../fishbowl/island_service.dart';
 import 'chat_display_trace.dart';
 import 'jev_usage_log.dart';
@@ -687,6 +688,11 @@ class PreflightDiagnosticsService {
             .timeout(const Duration(seconds: 2));
       } catch (_) {
         report['fishbowl'] = {'status': 'unavailable'};
+      }
+      try {
+        report['fishbowlUsage'] = await IslandUsage.today(db).timeout(const Duration(seconds: 2));
+      } catch (_) {
+        report['fishbowlUsage'] = {'status': 'unavailable'};
       }
       report['creativeAgent'] = await CreativeStore(db).diagnostics();
       report['finalReplyRouting'] = {

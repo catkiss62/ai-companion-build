@@ -381,7 +381,11 @@ extension IslandWishes on IslandService {
   Future<bool> islandTurnStillWanted(String nonce, String turnId) async {
     final b = await _binding();
     if (b == null || b['nonce'] != nonce) return false;
-    final rows = await (await store.db).rawQuery(
+    final db = await store.db;
+    final state = await _receiverState(db, b['id'] as String);
+    final ref = state['turnGuards']?[turnId]?['session'];
+    if (ref != null && !await sessionActive(ref: ref as String)) return false;
+    final rows = await db.rawQuery(
       '''
       SELECT 1 FROM island_wishes w JOIN fish f ON w.fish=f.id
       WHERE w.fish=? AND w.turn_id=? AND w.turn_id<>'' AND
@@ -1142,8 +1146,18 @@ extension IslandWishes on IslandService {
     final now = clock().millisecondsSinceEpoch;
     final fish = b['id'] as String, nonce = b['nonce'] as String;
     final db = await store.db;
-    Future<bool> stop() async =>
-        (cancelled != null && await cancelled()) || !await activeBinding(nonce);
+    Future<bool> stop() async {
+      if ((cancelled != null && await cancelled()) ||
+          !await activeBinding(nonce) ||
+          (receiver._leaseUntil != null && !await receiverCanAsk())) {
+        return true;
+      }
+      final session = await islandSession(nonce, activeOnly: true);
+      // A paused activity still occupies its window. It must not fall
+      // through to an ordinary wish, even while /turns is still pending.
+      return session?.paused == true || session?.ref != sessionRef;
+    }
+
     if (await stop()) return;
     final due = await db.rawQuery(
       '''
@@ -1151,7 +1165,9 @@ extension IslandWishes on IslandService {
       LEFT JOIN island_agency_guard g ON w.fish=g.fish AND w.epoch=g.epoch
       WHERE w.fish=? AND w.binding=? AND w.epoch=f.epoch AND f.enabled=1 AND f.autonomous=1
       AND w.kind IN ('go','walk') AND w.phase<>'closed'
-      AND (w.expires<=? OR w.retry_at<=?) AND (? IS NULL OR w.ref=?) ORDER BY w.born DESC LIMIT 1
+      AND (w.expires<=? OR w.retry_at<=?)
+      AND ((? IS NULL AND w.ref NOT GLOB 'time_*') OR w.ref=?)
+      ORDER BY w.born DESC LIMIT 1
     ''',
       [fish, nonce, now, now, sessionRef, sessionRef],
     );

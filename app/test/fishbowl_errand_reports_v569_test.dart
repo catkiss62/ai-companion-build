@@ -97,6 +97,7 @@ void main() {
             bool fixedHigh = false,
           }) async {
             expect(lane, 'fishbowl_task_result');
+            expect(messages.first['content'], contains('JSON'));
             expect(jsonEncode(messages), isNot(contains('fbo_demo')));
             prompts.addAll(messages.map((m) => Map<String, dynamic>.from(m)));
             calls++;
@@ -258,4 +259,38 @@ void main() {
       expect(calls, 3);
     },
   );
+  test('unsubstantiated alreadyTold cannot consume an unsent report', () async {
+    await errand();
+    answer = {'alreadyTold': true};
+    final delivered = await reports.deliverOne();
+    final row = (await local.query('island_errands')).single;
+    expect(delivered?.content, contains('阿鲸：岛服确认已发出私信。'));
+    expect(row['report'], 'sent');
+    expect(await reports.deliverOne(), isNull);
+  });
+  for (final draft in [
+    '刚才给小米发了条私信。',
+    '阿鲸说收到了我的消息。',
+    '阿鲸答应了，明天一起逛店。',
+    '没能给阿鲸发私信。',
+    '阿鲸和小米那边，我都回过啦。',
+    '阿鲸那边我回过啦，她说明天见。',
+    '阿鲸那边，我打过招呼啦。',
+    '阿鲸发了条私信。',
+    '阿鲸已经回复了。',
+  ]) {
+    test('a confirmed send to 阿鲸 cannot become $draft', () async {
+      await errand();
+      answer = {'text': draft};
+      final delivered = await reports.deliverOne();
+      expect(delivered!.content, isNot(draft));
+      expect(delivered.content, contains('阿鲸'));
+    });
+  }
+  test('a refusal cannot be paraphrased as an unacknowledged send', () async {
+    await errand(result: '回应委托。\n小米：岛服未接受这条消息。');
+    answer = {'text': '私信送过去了，小米还没回。'};
+    final delivered = await reports.deliverOne();
+    expect(delivered!.content, contains('未接受'));
+  });
 }

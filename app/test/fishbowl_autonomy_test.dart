@@ -135,6 +135,11 @@ void main() {
             fixedHigh = false,
           }) async {
             lanes.add(lane);
+            if (lane == 'fishbowl_event_share') {
+              expect(messages.first['content'], contains('JSON'));
+              if (responses.isEmpty)
+                throw const IslandError('model unavailable');
+            }
             expect(jsonEncode(messages), isNot(contains('fbo_test')));
             if (entered != null) {
               entered!.complete();
@@ -194,6 +199,48 @@ void main() {
     );
   }
 
+  test(
+    'one failing story cannot block another, spin or lose the original event',
+    () async {
+      await service.enable(nonce, true);
+      final main = await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(main.closeForTesting);
+      final stories = IslandStories(main, service: service);
+      for (var n = 1; n <= 2; n++) {
+        await db.insert('island_stories', {
+          'fish': 'f1',
+          'rid': 'event:visit:$n',
+          'at': now.millisecondsSinceEpoch - n,
+          'kind': 'visit',
+          'detail': '书店见闻$n',
+        });
+      }
+      final fence = (await main.captureBrainWorkFence())!;
+      final first = (await stories.offer(now))!;
+      expect(await stories.share(first, now, fence), isNull);
+      expect(await stories.share(first, now, fence), isNull);
+      expect(lanes.where((l) => l == 'fishbowl_event_share'), hasLength(1));
+      final second = (await stories.offer(now))!;
+      expect(first.id, isNot(second.id));
+      responses.add({'share': false});
+      expect(await stories.share(second, now, fence), isNull);
+      for (final mins in [2, 10, 30]) {
+        expect(await stories.offer(now), isNull);
+        now = now.add(Duration(minutes: mins));
+        final retry = (await stories.offer(now))!;
+        expect(retry.id, first.id);
+        if (mins == 2) responses.add({'bad': true});
+        expect(await stories.share(retry, now, fence), isNull);
+      }
+      now = now.add(const Duration(hours: 1));
+      expect(await stories.offer(now), isNull);
+      expect(
+        await db.query('island_stories', where: 'shared=-1 AND memory=0'),
+        hasLength(2),
+      );
+      expect(await db.query('island_report_attempts'), isEmpty);
+    },
+  );
   test(
     'a confirmed island event is recalled and shared once across a restart, independent of ordinary contact quota',
     () async {

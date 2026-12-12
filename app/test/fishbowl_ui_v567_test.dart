@@ -24,6 +24,7 @@ class _Trip extends Fake implements IslandService {
   String? error;
   String detail = '已请岛服安排新的决定回合。';
   String receipt = '在店里喝茶';
+  String assets = '';
   Completer<_Rows>? delayed;
   int count = 1;
   String line = '在家歇着，没在镇上哪个地方';
@@ -40,6 +41,7 @@ class _Trip extends Fake implements IslandService {
     'isleHere': here,
     'isleOpen': open,
     'isleHint': '仍可查看最近的回执',
+    if (assets.isNotEmpty) 'isleInfo': assets,
     'state': 'in_town',
     'cents': 100,
     'quotas': {'photo': 5, 'art': 2, 'paint': 2, 'song': 2},
@@ -103,6 +105,33 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  for (final lines in [1, 100]) {
+    testWidgets('asset card stays selectable across repeated expansion ($lines lines)', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(360, 710));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final trip = _Trip()..assets = List.filled(lines, '住处：湖边的民宿').join('\n');
+      await _show(tester, trip);
+      const title = '岛上资产与住处';
+      await tester.scrollUntilVisible(find.text(title), 180, maxScrolls: 35);
+      await tester.pumpAndSettle();
+      final before = trip.refreshes;
+      for (var i = 0; i < 2; i++) {
+        await _tap(tester, title);
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byWidgetPredicate((w) => w is SelectableText && w.data == trip.assets),
+          findsOneWidget,
+        );
+        await _tap(tester, title);
+        expect(tester.takeException(), isNull);
+        expect(find.text(trip.assets), findsNothing);
+      }
+      expect(trip.refreshes, before);
+    });
+  }
+
   testWidgets('decisions show the latest 30 and preserve the separate receipt timeline', (
     tester,
   ) async {

@@ -7,6 +7,7 @@ import '../ai/first_channel_model.dart';
 import '../ai/model_profile.dart';
 import '../database/app_database.dart';
 import '../diagnostics/model_usage_telemetry.dart';
+import '../diagnostics/island_usage.dart';
 import '../storage/secure_config.dart';
 import 'island_client.dart';
 
@@ -73,6 +74,22 @@ class IslandModelWindow {
 }
 
 class IslandModel {
+  /// Enforce the response format through trusted instructions, even when
+  /// untrusted packet text happens to contain the word JSON.
+  static List<Map<String, Object?>> jsonMessages(
+    List<Map<String, Object?>> input,
+  ) {
+    if (input.isNotEmpty &&
+        input.first['role'] == 'system' &&
+        input.first['content'] is String &&
+        (input.first['content'] as String).contains('JSON'))
+      return input;
+    return [
+      const {'role': 'system', 'content': '仅返回一个符合本轮要求的 JSON 对象。'},
+      ...input,
+    ];
+  }
+
   static Future<Map<String, dynamic>> complete({
     required List<Map<String, Object?>> messages,
     required String lane,
@@ -109,14 +126,17 @@ class IslandModel {
         maxTokens: 2400,
         usageLane: lane,
         usageExecutionId: const Uuid().v4(),
-        messages: messages,
+        messages: jsonMessages(messages),
       );
       if (await stop()) throw const IslandError('当前任务已暂停或回合已截止。');
       return result;
     } on IslandError {
       rethrow;
-    } catch (_) {
-      throw const IslandError('第一通道暂未完成这次请求。');
+    } catch (error) {
+      final code = IslandUsage.category(error);
+      if (!await stop()) await IslandUsage.failure(db, lane, code);
+      // Never let a model HTTP status masquerade as an island rate limit.
+      throw IslandError('第一通道暂未完成这次请求。', code: 'model_$code');
     } finally {
       client.close();
     }

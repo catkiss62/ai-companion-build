@@ -54,8 +54,8 @@ bool islandErrandRequest(String user) =>
     _futureReply.hasMatch(user);
 
 typedef _ErrandRow = Map<String, Object?>;
-const _errandScope =
-    "e.fish=? AND e.binding=? AND e.epoch=? AND e.phase='open'";
+const _errandOwner = 'e.fish=? AND e.binding=? AND e.epoch=?';
+const _errandScope = "$_errandOwner AND e.phase='open'";
 const _errandPeople = '''
   SELECT e.*,p.peer,p.name,p.kind,p.incoming,p.met,p.stage,p.retry,p.tries,p.note
   FROM island_errands e JOIN island_errand_people p ON p.ref=e.ref
@@ -107,6 +107,40 @@ Set<String> _namedRecipients(String text, Iterable<String> choices) {
   return found;
 }
 
+// Only the addressees of the requested action can grant authority. In
+// particular a known name in the message body cannot replace an unknown
+// addressee. Keep the exact spelling, including any decorative prefix.
+Set<String> _errandAddressees(String text, Iterable<String> choices) {
+  final clause = text.split(RegExp(r'告诉|转告|解释|说一声|内容是|[：:]')).first;
+  final before = RegExp(
+    r'(?:给|向|跟|对)([^，,。！!；;]{1,64}?)(?:打(?:个|声|一下)?招呼|问(?:个|声|一下)?好|回(?:消息|私信|招呼))',
+  ).firstMatch(clause);
+  if (before != null) return _namedRecipients(before[1]!, choices);
+  final action = RegExp(
+    r'(?:遇到|见到|碰到|遇见|碰见|回复|回应|(?<!撤)回(?!来|去|头)|问候)(?:一下|一回|个)?\s*(?:鱼缸岛(?:上)?的?)?',
+  ).firstMatch(clause);
+  if (action != null) {
+    final after = clause
+        .substring(action.end)
+        .split(RegExp('[，,。！!；;]'))
+        .first
+        .trim();
+    if (after.isNotEmpty &&
+        !RegExp(r'^(?:消息|私信|招呼|他们|她们|他|她|这|那|委托|了|吧)').hasMatch(after)) {
+      final found = _namedRecipients(after, choices);
+      if (found.isEmpty) return found;
+      final listed = found.map(RegExp.escape).join(r'\s*(?:和|还有|及|与|跟|、)\s*');
+      // No orphaned name before or after the verified list.
+      if (!RegExp('^@?$listed(?!和|还有|及|与|跟|、)').hasMatch(after)) return {};
+      return found;
+    }
+  }
+  return _namedRecipients(clause, choices);
+}
+
+String _errandProgress(_ErrandRow p) =>
+    '${_errandPerson(p)} · ${_errandTask(p)} · ${_errandWhen(p)}。${p['stage'] == 'waiting' ? '还没发送，${p['note']}' : p['note']}';
+
 // A missing planner argument can never turn "取消回复小白的委托" into a
 // cancellation of every waiting peer. Only complete, targetless sentences
 // can refer to a whole order (or, explicitly, all orders).
@@ -137,7 +171,7 @@ extension IslandErrands on IslandService {
     Future<bool> lost() async =>
         await cancelled() || !await sameIslandOwner(nonce, epoch);
     if (await lost()) return '鱼缸岛状态已变，本次未处理委托。';
-    if (op == '委托') return _errandStatus(local, scope);
+    if (op == '委托') return _errandStatus(local, scope, userText);
     if (profile['autonomous'] != true ||
         messageId.isEmpty ||
         now.isBefore(messageAt) ||
@@ -162,7 +196,45 @@ extension IslandErrands on IslandService {
     );
   }
 
-  Future<String> _errandStatus(Database db, List<Object> scope) async {
+  Future<String> _errandStatus(
+    Database db,
+    List<Object> scope,
+    String user,
+  ) async {
+    // A newer order for someone else must never hide a named result. Restrict
+    // the local history read to the names/IDs actually present in this turn.
+    final text = user.replaceFirst('鱼缸岛', ' ');
+    final mentions = await db.rawQuery(
+      '''$_errandPeople WHERE $_errandOwner AND
+         (instr(?,p.name)>0 OR (p.peer<>'' AND instr(?,p.peer)>0))
+         ORDER BY e.born DESC,e.rowid DESC,p.rowid''',
+      [...scope, text, text],
+    );
+    final named = _namedRecipients(
+      text,
+      mentions.expand((p) => [p['name'] as String, p['peer'] as String]),
+    );
+    if (named.isNotEmpty) {
+      final latest = <_ErrandRow>{};
+      for (final name in named) {
+        final rows = mentions.where(
+          (p) => p['name'] == name || p['peer'] == name,
+        );
+        if (rows.map((p) => p['peer']).toSet().length > 1) {
+          return '有同名的岛上朋友，请用鱼号查询委托。';
+        }
+        latest.add(rows.first);
+      }
+      return latest.map(_errandProgress).join('\n');
+    }
+    if (RegExp(
+          r'(?:回复|回应|问候|给|向)(?:一下)?(?!委托|招呼|消息|私信|了|过|他|她|那|这|进度|情况|结果)[^\s，,。！？?]{1,60}?(?:的委托|的私信|的招呼|回复|回应|了吗)',
+        ).hasMatch(text) ||
+        RegExp(
+          r'^(?:请问|查查|看看|查一下|帮我看看)?\s*(?!我|你|他|她|之前|刚才|上次|那|这|回复|回应|今天|昨天|明天)[^\s，,。！？?]{1,60}的委托',
+        ).hasMatch(text.trim())) {
+      return '没有查到这位朋友的岛上委托，请核对完整名字或鱼号。';
+    }
     final open = await db.rawQuery(
       '$_errandPeople WHERE $_errandScope ORDER BY e.born,p.rowid',
       scope,
@@ -176,12 +248,7 @@ extension IslandErrands on IslandService {
           ? '当前没有待办的岛上社交委托。'
           : '最近一次委托：${recent.first['result']}';
     }
-    return open
-        .map(
-          (p) =>
-              '${_errandPerson(p)} · ${_errandTask(p)} · ${_errandWhen(p)}。${p['stage'] == 'waiting' ? '还没发送，${p['note']}' : p['note']}',
-        )
-        .join('\n');
+    return open.map(_errandProgress).join('\n');
   }
 
   Future<String> _withdrawErrand(
@@ -194,11 +261,18 @@ extension IslandErrands on IslandService {
     if (await lost()) return '这次没有变更委托。';
     final rows = await db.rawQuery('$_errandPeople WHERE $_errandScope', scope);
     if (rows.isEmpty) return '当前没有待办的岛上社交委托。';
-    final explicit = _namedRecipients(
-      text,
+    final clauses = text.split(RegExp('[，,。！!；;]'));
+    final withdrawals = clauses.where(RegExp('取消|撤回|不用|不必|不要|别').hasMatch);
+    if (withdrawals.length != 1 ||
+        RegExp('保留|照旧|继续|照常').hasMatch(withdrawals.single)) {
+      return '请单独说明要撤回哪一项岛上委托。';
+    }
+    final explicit = _errandAddressees(
+      withdrawals.single,
       rows.expand((r) => [r['name'] as String, r['peer'] as String]),
     );
     if (names.any((name) => !explicit.contains(name)) ||
+        names.isNotEmpty && !names.toSet().containsAll(explicit) ||
         explicit.isEmpty && !_wholeWithdrawal(text)) {
       return '请说完整的岛上名字，避免撤错。';
     }
@@ -369,7 +443,7 @@ extension IslandErrands on IslandService {
     if (await lost()) return '本次委托已停止。';
     final targets = <IslandContact>[];
     final explicit = names.where((n) => n.isNotEmpty).toSet();
-    final known = _namedRecipients(
+    final known = _errandAddressees(
       text,
       available.expand((c) => [c.name, c.id]),
     );
@@ -410,6 +484,11 @@ extension IslandErrands on IslandService {
     }
     if (meet && targets.any((c) => c.id.isEmpty)) {
       return '还没核实这位朋友的鱼号，没法确认以后见到的是本人。暂未安排。';
+    }
+    final requiresInbox = RegExp('私信|消息|搭话|招呼').hasMatch(text);
+    if (task != 'hello' &&
+        targets.any((c) => c.answered || requiresInbox && !c.pending)) {
+      return '没找到这位朋友待回复的消息，这次没有安排发送。';
     }
     if (targets.isEmpty ||
         count != null && targets.length != count ||
@@ -498,13 +577,15 @@ Future<void> _finishErrand(
     '回应委托。',
     for (final p in people) '${_errandPerson(p)}：${p['note']}',
   ].join('\n');
+  final fullyWithdrawn =
+      cancelling && people.every((p) => p['stage'] == 'cancelled');
   await tx.update(
     'island_errands',
     {
-      'phase': cancelling ? 'cancelled' : 'closed',
+      'phase': fullyWithdrawn ? 'cancelled' : 'closed',
       'result': report,
       'result_at': ms,
-      'report': cancelling ? '' : 'pending',
+      'report': fullyWithdrawn ? '' : 'pending',
     },
     where: "ref=? AND phase='open'",
     whereArgs: [ref],
@@ -695,31 +776,34 @@ extension IslandErrandWorker on IslandService {
         return;
       }
       if (await stop()) return;
-      final people = await _contacts(
-        token,
-        fish,
-        status['name'] as String,
-        stop,
-        includePeople: row['kind'] == 'hi',
-      );
-      final exact = people
-          .where(
-            (c) =>
-                c.kind == row['kind'] &&
-                c.name == row['name'] &&
-                (row['peer'] == '' || row['peer'] == c.id),
-          )
-          .toList();
-      if (exact.length != 1) {
-        await settle('failed', '未能重新确认原收件人，没有发送。');
-        return;
-      }
-      if (row['incoming'] == 1 && !exact.single.pending) {
-        await settle('failed', '已看不到原来的待回复消息，未重复发送。');
-        return;
-      }
-      if (await stop()) return;
       final task = row['task'];
+      Future<bool> stillPending() async {
+        final people = await _contacts(
+          token,
+          fish,
+          status['name'] as String,
+          stop,
+          includePeople: row['kind'] == 'hi',
+        );
+        final exact = people.where(
+          (c) =>
+              c.kind == row['kind'] &&
+              c.name == row['name'] &&
+              (row['peer'] == '' || row['peer'] == c.id),
+        );
+        if (exact.length != 1) {
+          await settle('failed', '未能重新确认原收件人，没有发送。');
+          return false;
+        }
+        if (row['incoming'] == 1 && !exact.single.pending ||
+            task != 'hello' && exact.single.answered) {
+          await settle('failed', '已看不到原来的待回复消息，未重复发送。');
+          return false;
+        }
+        return !await stop();
+      }
+
+      if (!await stillPending()) return;
       final limit = phone ? 60 : 40;
       final cue = task == 'explain'
           ? '回应此前的搭话，解释之前通讯没有接通，刚能回话。'
@@ -734,7 +818,7 @@ extension IslandErrandWorker on IslandService {
           {
             'role': 'system',
             'content':
-                '你是小鲸鱼，正给鱼缸岛上一位朋友回话。只交朋友。用自然的第一人称，简短、友善。只写能公开的内容，别提伴侣、私聊、软件实现、联系方式、消费或约定，不替别人传话。不写收件人或操作。只输出 {"text":"你的话"}，最多$limit字。',
+                '你是小鲸鱼，正给鱼缸岛上一位朋友回话。只交朋友。用自然的第一人称，简短、友善。只写能公开的内容，别提伴侣、私聊、软件实现、联系方式、消费或约定，不替别人传话。不写收件人或操作。只返回一个 JSON 对象，例如 {"text":"嗨，见到你真开心！"}。正文最多$limit字，按本次任务自己写。',
           },
           {'role': 'user', 'content': cue},
         ],
@@ -764,7 +848,9 @@ extension IslandErrandWorker on IslandService {
         await wait('岛服设置发生变化，等待恢复。');
         return;
       }
-      if (await stop()) return;
+      // The model call may span an outside reply, a withdrawn greeting or
+      // a change of identity. A fresh inbox is required before dispatch.
+      if (await stop() || !await stillPending()) return;
       final claimed = await db.rawUpdate(
         "UPDATE island_errand_people SET stage='sending',retry=?,note=? WHERE $where AND stage='preparing' AND EXISTS (SELECT 1 FROM fish WHERE id=? AND epoch=? AND enabled=1 AND autonomous=1)",
         [
@@ -796,12 +882,7 @@ extension IslandErrandWorker on IslandService {
           : list is List && list.length == 1 && list.first is Map
           ? list.first as Map
           : const {};
-      if ((data['ref'] != null && data['ref'] != order) ||
-          (ack['to'] != null && ack['to'] != cmd['to']) ||
-          (ack['do'] != null && ack['do'] != cmd['do']) ||
-          data['code'] == 'unavailable' ||
-          ack['code'] == 'unavailable' ||
-          (phone && data['ok'] == true && data['outcome'] != 'sent')) {
+      if (_conflictingSocialReceipt(data, cmd, order, row['kind'] as String)) {
         await settle('unknown', _errandUnknown);
       } else if (data['ok'] == false || ack['ok'] == false) {
         final reason = switch (data['outcome'] ?? ack['code']) {

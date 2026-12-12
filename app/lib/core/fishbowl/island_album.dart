@@ -10,6 +10,7 @@ Future<void> createIslandAlbum(Database db) => db.execute(
   "PRIMARY KEY(fish,rid))",
 );
 
+const _albumReadLimit = 'album:read-limit';
 final _islandImageId = RegExp(r'^al_[0-9a-f]{16}$');
 
 Future<void> _enqueueIslandImage(
@@ -147,6 +148,62 @@ extension IslandAlbum on IslandService {
     return '给你看，${IslandPhotoLibrary.caption(item)}。';
   }
 
+  // Completed inbox rows need no download capability. Temporarily scope
+  // their content identity to a single binding and target snapshot. Only a
+  // committed snapshot can reopen the task, even after a process restart.
+  String _photoScope(String nonce, String epoch) =>
+      'restore:${IslandPhotoLibrary.key(nonce, epoch)}:';
+
+  Future<void> preparePhotoRestore(
+    String fish,
+    String nonce,
+    String current,
+    String target,
+    IslandPhotoLibrary photos,
+  ) async {
+    final db = await store.db;
+    final from = _photoScope(nonce, current);
+    final to = _photoScope(nonce, target);
+    final rows = await db.query(
+      'island_album_inbox',
+      where: "fish=? AND (album LIKE 'island-%' OR identity_hash LIKE ?)",
+      whereArgs: [fish, '$from%'],
+    );
+    final batch = db.batch();
+    for (final row in rows) {
+      final hash = row['identity_hash'] as String;
+      final album = row['album'] as String;
+      final pending = current.isNotEmpty && hash.startsWith(from);
+      final id = album.isEmpty && pending
+          ? hash.substring(from.length)
+          : album.replaceFirst('island-', '');
+      if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(id)) continue;
+      final saved = await photos.db.companionAlbumItemForSource(
+        IslandPhotoLibrary.source, id,
+      );
+      final eligible = saved == null
+          ? pending
+          : saved.id == 'island-$id' &&
+              saved.lifecycle == 'saved' &&
+              !saved.nsfw &&
+              saved.hasOriginal &&
+              saved.blobId.isNotEmpty;
+      // Retain the deduplication key after deletion, without advertising
+      // a saved photo or letting a replay automatically download it again.
+      batch.update(
+        'island_album_inbox',
+        eligible
+            ? {'identity_hash': '$to$id'}
+            : {'identity_hash': id, 'album': '', 'attempts': 6},
+        where: 'fish=? AND rid=? AND album=? AND identity_hash=?',
+        whereArgs: [fish, row['rid'], album, hash],
+      );
+    }
+    if (rows.isNotEmpty && await activeBinding(nonce)) {
+      await batch.commit(noResult: true);
+    }
+  }
+
   /// On a newly completed image order, import actual matching originals only.
   /// Partial exports and missing events are recoverable via an explicit query.
   /// No network requests for fish without pending image orders.
@@ -163,37 +220,85 @@ extension IslandAlbum on IslandService {
       where: 'fish=? AND at<?',
       whereArgs: [fish, now - 7 * 86400000],
     );
+    final photos = library ?? IslandPhotoLibrary();
+    final staged = await db.query(
+      'island_album_inbox',
+      where: "fish=? AND identity_hash LIKE 'restore:%'",
+      whereArgs: [fish],
+    );
+    final epoch = staged.isEmpty
+        ? ''
+        : await photos.db.getSetting('runtime_state_epoch_v1') ?? '';
+    final scope = _photoScope(nonce, epoch);
+    for (final task in staged) {
+      final hash = task['identity_hash'] as String;
+      if (epoch.isEmpty || !hash.startsWith(scope) || task['album'] == '') {
+        continue;
+      }
+      final id = hash.substring(scope.length);
+      final saved = await photos.db.companionAlbumItemForSource(
+        IslandPhotoLibrary.source, id,
+      );
+      // Missing after a verified restore is recoverable. A tombstone or
+      // other user decision in the restored album must not be overwritten.
+      final usable = saved != null &&
+          saved.id == task['album'] &&
+          saved.lifecycle == 'saved' &&
+          !saved.nsfw && saved.hasOriginal && saved.blobId.isNotEmpty;
+      if (!await activeBinding(nonce)) return;
+      await db.update(
+        'island_album_inbox',
+        {
+          if (saved != null) 'identity_hash': id,
+          if (!usable) ...{
+            'album': '', 'attempts': saved == null ? 0 : 6, 'retry_at': 0,
+          },
+        },
+        where: 'fish=? AND rid=? AND album=? AND identity_hash=?',
+        whereArgs: [fish, task['rid'], task['album'], hash],
+      );
+    }
     final row = await db.query(
       'island_album_inbox',
-      where: "fish=? AND album='' AND attempts<6 AND retry_at<=?",
-      whereArgs: [fish, now],
+      where: "fish=? AND album='' AND attempts<6 AND retry_at<=? "
+          "AND (identity_hash NOT LIKE 'restore:%' OR identity_hash LIKE ?)",
+      whereArgs: [fish, now, '$scope%'],
       orderBy: 'at ASC',
       limit: 1,
     );
     if (row.isEmpty) return;
     final task = row.single;
     final tries = task['attempts'] as int;
+    final hash = task['identity_hash'] as String;
+    final repair = hash.startsWith(scope);
+    final identity = repair ? hash.substring(scope.length) : hash;
     final claimed = await db.rawUpdate(
-      "UPDATE island_album_inbox SET retry_at=?,attempts=attempts+1 WHERE fish=? AND rid=? AND retry_at<=? AND attempts=? AND album=''",
-      [now + (60000 << tries), fish, task['rid'], now, tries],
+      "UPDATE island_album_inbox SET retry_at=?,attempts=attempts+1 "
+      "WHERE fish=? AND rid=? AND retry_at<=? AND attempts=? AND album='' AND identity_hash=? "
+      "AND NOT EXISTS(SELECT 1 FROM island_report_attempts "
+      "WHERE fish=? AND ref=? AND retry_at>?)",
+      [
+        now + (60000 << tries), fish, task['rid'], now, tries, hash,
+        fish, _albumReadLimit, now,
+      ],
     );
     if (claimed != 1) return;
     Future<bool> current() async =>
         await activeBinding(nonce) &&
-        (await store.profile(fish))['epoch'] == profile['epoch'];
+        (await store.profile(fish))['epoch'] == profile['epoch'] &&
+        (!repair || await photos.db.getSetting('runtime_state_epoch_v1') == epoch);
     try {
       if (!await current()) return;
       final result = await client.read(IslandRead.album, b['token'] as String);
       final items = _islandImages(result, fish)
           .where((item) {
-            if (task['identity_hash'] != '') {
+            if (identity.isNotEmpty) {
               return IslandPhotoLibrary.key(fish, item['item_id'] as String) ==
-                  task['identity_hash'];
+                  identity;
             }
             return task['oid'] != '' && item['order_id'] == task['oid'];
           })
           .take(8);
-      final photos = library ?? IslandPhotoLibrary();
       if (items.isEmpty) throw const IslandError('岛上相册尚未更新。');
       String? first;
       for (final item in items) {
@@ -209,12 +314,36 @@ extension IslandAlbum on IslandService {
       if (first != null && await current()) {
         await db.update(
           'island_album_inbox',
-          {'album': first},
-          where: 'fish=? AND rid=?',
-          whereArgs: [fish, task['rid']],
+          {'album': first, if (repair) 'identity_hash': identity},
+          where: "fish=? AND rid=? AND album='' AND identity_hash=?",
+          whereArgs: [fish, task['rid'], hash],
         );
       }
-    } catch (_) {
+    } catch (e) {
+      final retry = e is IslandError ? e.retryAfter : null;
+      if (retry != null) {
+        // The endpoint's cooldown also covers jobs arriving after this
+        // response. It must never shorten a task's own exponential backoff.
+        final deadline = clock().add(retry).millisecondsSinceEpoch;
+        await db.transaction((txn) async {
+          await txn.insert('island_report_attempts', {
+            'fish': fish,
+            'ref': _albumReadLimit,
+            'n': 0,
+            'retry_at': deadline,
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+          await txn.rawUpdate(
+            'UPDATE island_report_attempts SET retry_at=MAX(retry_at,?) '
+            'WHERE fish=? AND ref=?',
+            [deadline, fish, _albumReadLimit],
+          );
+          await txn.rawUpdate(
+            "UPDATE island_album_inbox SET retry_at=MAX(retry_at,?) "
+            "WHERE fish=? AND album='' AND attempts<6",
+            [deadline, fish],
+          );
+        });
+      }
       if (tries == 5 && await current()) {
         await store.decision(
           fish,

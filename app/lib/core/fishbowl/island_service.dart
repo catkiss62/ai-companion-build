@@ -12,6 +12,7 @@ import 'island_contacts.dart';
 import 'island_store.dart';
 import 'island_model.dart';
 import 'island_guide.dart';
+import 'island_time_request.dart';
 import 'island_turn_policy.dart';
 import 'island_photo_library.dart';
 part 'island_queries.dart';
@@ -560,6 +561,28 @@ class IslandService {
           ]
         : previous['promises'] ?? [];
     final meets = sections[7]?['meets'];
+    String otherFish(Map m) {
+      final withPeer = m['with'];
+      final ids = <Object?>{
+        if (withPeer is Map) withPeer['fish_id'],
+        m['with_id'],
+      }..remove(null);
+      // GET phone may provide only a display name in "with". Resolve the
+      // counterparty in either direction, never adopting our own fish ID.
+      if (m['from'] != null && m['to'] != null) {
+        if (m['from'] == b['id']) {
+          ids.add(m['to']);
+        } else if (m['to'] == b['id']) {
+          ids.add(m['from']);
+        } else {
+          return '';
+        }
+      }
+      return ids.length == 1 && ids.single is String && ids.single != b['id']
+          ? islandText(ids.single, 100)
+          : '';
+    }
+
     if (meets is! List && !missing.contains('小手机约见')) missing.add('小手机约见');
     status['phoneAt'] = meets is List ? stamp : previous['phoneAt'];
     status['meets'] = meets is List
@@ -581,14 +604,11 @@ class IslandService {
                   m['with'] is Map ? m['with']['name'] : m['with'],
                   60,
                 ),
-                'fish_id': islandText(
-                  m['with'] is Map ? m['with']['fish_id'] : m['with_id'],
-                  100,
-                ),
-                'what': islandText(
-                  m['what'] ?? m['place_name'] ?? m['place'],
-                  100,
-                ),
+                'fish_id': otherFish(m),
+                'what': {
+                  islandText(m['place_name'] ?? m['place'], 60),
+                  islandText(m['what'], 100),
+                }.where((s) => s.isNotEmpty).join(' · '),
                 'due': islandEpoch(m['due'] ?? m['at']),
                 'when': islandText(m['when_zh'], 50),
                 'state': {

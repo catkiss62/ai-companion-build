@@ -135,6 +135,14 @@ extension IslandAutonomy on IslandService {
         var rulesUnavailable = false;
         if (kind == 'agency') {
           intent = await islandIntention(nonce);
+          if (intent.isNotEmpty) {
+            final session = jsonDecode(intent)['活动号'];
+            // A post-arrival decision has no pending movement wish to link
+            // it to. Keep its session through redelivery and process restart.
+            if (session is String) {
+              await _guardTurn(fish, id, deadline, session: session);
+            }
+          }
           // When the seat is still in the old town, the status endpoint
           // confirms whether the island is actually available to this fish.
           if (isle == null) {
@@ -539,6 +547,11 @@ extension IslandAutonomy on IslandService {
           await log('待核对', '已跨日，暂停礼物提交，以岛服回执为准。');
           return;
         }
+        if (await obsolete()) {
+          await log(attempt == 0 ? '未提交' : '待核对', cancelledReason());
+          return;
+        }
+        if (await revoked()) return;
         try {
           ack = await submit();
           break;
@@ -548,6 +561,9 @@ extension IslandAutonomy on IslandService {
               e.code == 'TOWN_RESTARTING' ||
               (continuous && e.code == 'NETWORK');
           final wait = e.retryAfter ?? const Duration(seconds: 1);
+          if (e.retryAfter != null) {
+            await _guardTurn(fish, id, deadline, wait: wait);
+          }
           if (!transient ||
               e.code == 'TOWN_OFF' ||
               _receiverReason(e) == 'limit' ||
@@ -558,7 +574,6 @@ extension IslandAutonomy on IslandService {
           }
           await Future<void>.delayed(wait);
           if (await obsolete()) rethrow;
-          if (await revoked()) return;
           await _metrics(fish, {}, add: {'replays': 1});
         }
       }

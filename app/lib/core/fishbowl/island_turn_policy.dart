@@ -371,29 +371,60 @@ class IslandTurnPolicy {
     return value is String && value == target;
   }
 
-  static bool _contact(Object? value, String id, {bool name = false}) {
-    if (value is List) return value.any((v) => _contact(v, id, name: name));
-    if (value is! Map) return value == id;
-    for (final entry in value.entries) {
-      if (const {
-            'fish_id',
-            '鱼号',
-            'from',
-            'to',
-            '谁',
-            '对方',
-            'friend',
-            'with',
-          }.contains(entry.key) ||
-          (name && const {'name', '名字', '昵称'}.contains(entry.key))) {
-        if (entry.value == id) return true;
+  // A conversation may include quotes, other recipients and failed messages.
+  // Only inspect the peer slot of a contact row, never its message history.
+  static bool _contact(
+    Object? value,
+    String id, {
+    bool name = false,
+    bool replySlot = false,
+  }) {
+    for (final row in value is List ? value : [value]) {
+      if (name && row == id) return true;
+      if (row is! Map || row['friend'] == false || row['group'] == true) {
+        continue;
       }
-      if ((entry.value is List || entry.value is Map) &&
-          _contact(entry.value, id, name: name)) {
+      final peers = <Map>[row];
+      for (final key in const ['from', '谁', '对方', 'friend', 'with']) {
+        final peer = row[key];
+        if (peer is Map) peers.add(peer);
+      }
+      final participants = row['with'];
+      if (participants is List) {
+        if (participants.length != 1 || participants.single is! Map) continue;
+        peers.add(participants.single as Map);
+      }
+      final ids = {
+        for (final peer in peers) ...[peer['fish_id'], peer['鱼号']],
+        if (replySlot && row['from'] == null) row['to'],
+      }..remove(null);
+      if (ids.length > 1) continue;
+      if (ids.contains(id)) return true;
+      if (name &&
+          peers.any(
+            (peer) => [
+              peer['name'],
+              peer['名字'],
+              peer['昵称'],
+              peer['谁'],
+              peer['from'],
+            ].contains(id),
+          )) {
         return true;
       }
     }
     return false;
+  }
+
+  static bool _phoneContact(Object? inbox, String id) {
+    if (inbox is! Map) return _contact(inbox, id);
+    return _contact(inbox['消息'], id, replySlot: true) ||
+        const [
+          '新消息',
+          '约你见面',
+          '约好的见面',
+          '你发了还没回',
+        ].any((key) => _contact(inbox[key], id));
   }
 
   static Map<String, Object?>? _meet(Map raw) {
@@ -406,6 +437,7 @@ class IslandTurnPolicy {
     }
     final hours = raw['in_hours'];
     final at = raw['at'];
+    if (raw.containsKey('at') == raw.containsKey('in_hours')) return null;
     if (hours is num && hours >= 0.5 && hours <= 48) {
       return {'place': place, 'what': what, 'in_hours': hours};
     }
@@ -512,7 +544,7 @@ class IslandTurnPolicy {
       for (final cmd in items.take(2).whereType<Map>()) {
         final to = word(cmd['to'], 64), text = word(cmd['text'], 60);
         if (to.isEmpty ||
-            !(_contact(incoming, to) ||
+            !(_phoneContact(incoming, to) ||
                 _contact(friends, to) ||
                 (jingyu && _messageSender(feed['消息'] ?? scene['消息'], to)))) {
           continue;

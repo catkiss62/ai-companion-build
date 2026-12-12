@@ -820,72 +820,11 @@ class IslandStore {
     'week TEXT, state TEXT NOT NULL, PRIMARY KEY(fish,oid))',
   );
 
-  // Album pages can contain multiple images from one order, and gifts from another fish.
-  static Future<void> _mergeOrders(
-    Transaction txn,
-    String fish,
-    Map album,
-  ) async {
-    for (final section in ['making', 'items', 'given_back']) {
-      final list = album[section];
-      if (list is! List) continue;
-      for (final row in list.whereType<Map>()) {
-        final id = row['order_id'];
-        if (id is! String || !RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(id)) {
-          continue;
-        }
-        final payer = row['paid_by'];
-        if (payer is Map && payer['fish_id'] != fish) continue;
-        final old = await txn.query(
-          'media_orders',
-          where: 'fish=? AND oid=?',
-          whereArgs: [fish, id],
-          limit: 1,
-        );
-        if (old.isEmpty && (payer is! Map || payer['fish_id'] != fish)) {
-          continue;
-        }
-        final previous = old.isEmpty ? null : old.first;
-        final what = islandText(row['what']);
-        final category = switch (row['kind']) {
-          'paint' => 'paint',
-          'song' => 'song',
-          'photo' when row['style'] == 'art' || what.contains('艺术照') => 'art',
-          'photo' when row['style'] == 'plain' || what.contains('普通照') =>
-            'photo',
-          _ => previous?['category'] ?? 'unknown',
-        };
-        final stamp = islandEpoch(row['created']);
-        final week =
-            previous?['week'] ??
-            (stamp == null
-                ? null
-                : islandWeek(
-                    DateTime.fromMillisecondsSinceEpoch(stamp, isUtc: true),
-                  ));
-        final state = row['state'] == 'finding' ? 'making' : row['state'];
-        if (!['making', 'done', 'refunded'].contains(state)) continue;
-        if (previous?['state'] == 'done' && state == 'making' ||
-            previous?['state'] == 'refunded' && state != 'refunded') {
-          continue;
-        }
-        await txn.insert('media_orders', {
-          'fish': fish,
-          'oid': id,
-          'category': category,
-          'week': week,
-          'state': state,
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
-      }
-    }
-    await settleIslandMedia(txn, fish, album);
-  }
-
   static Future<void> mergeMediaOrders(
     Transaction txn,
     String fish,
     Map album,
-  ) => _mergeOrders(txn, fish, album);
+  ) => settleIslandMedia(txn, fish, album);
 
   Future<void> save(
     String id,
@@ -921,7 +860,7 @@ class IslandStore {
         await _cancelPending(txn, id);
         await _suppressPendingShares(txn, id);
       }
-      if (album != null) await _mergeOrders(txn, id, album);
+      if (album != null) await mergeMediaOrders(txn, id, album);
       for (final receipt in receipts) {
         if (!{'已完成', '没办成', '已取消'}.contains(receipt['label'])) {
           final known = await txn.query(
@@ -973,8 +912,8 @@ class IslandStore {
   ) async {
     return (await db).rawQuery(
       'SELECT category, state, week, count(*) AS n FROM media_orders '
-      'WHERE fish=? AND (week=? OR state=? OR week IS NULL) AND state!=? GROUP BY category,state,week',
-      [id, islandWeek(now), 'making', 'refunded'],
+      "WHERE fish=? AND (week=? OR state=? OR week IS NULL) AND state NOT IN ('refunded','refused') GROUP BY category,state,week",
+      [id, islandWeek(now), 'making'],
     );
   }
 
