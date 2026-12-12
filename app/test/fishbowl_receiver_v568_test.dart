@@ -29,6 +29,10 @@ void main() {
   late Future<http.Response> Function(http.Request) answer;
   Completer<void>? started, unblock, visited;
   late bool awake, paused;
+  late String seat;
+  late bool staleStatus;
+  late int statusCooldown;
+  final prompts = <String, String>{};
   bool failRules = false, failModel = false;
   String? credential;
   Iterable<http.Request> sent(String path) =>
@@ -91,9 +95,17 @@ void main() {
               'settings': {'paused': paused},
             });
           case 'status':
+            if (statusCooldown > 0) {
+              return json(
+                {'error': 'TOWN_RESTARTING'},
+                status: 503,
+                headers: {'Retry-After': '$statusCooldown'},
+              );
+            }
             return json({
               'fish_id': 'fishA',
-              'outside_state': 'in_town',
+              'outside_state': seat,
+              if (staleStatus) 'piggy_stale': true,
               'isle': {'here': true, 'open': true},
             });
           case 'turns':
@@ -127,6 +139,7 @@ void main() {
           fixedHigh = false,
         }) async {
           models.add(lane);
+          prompts[lane] = jsonEncode(messages);
           if (failModel) throw const IslandError('fbo_test');
           if (lane == 'fishbowl_game') return {'text': '跟'};
           if (lane == 'fishbowl_visit') return {'text': '你好'};
@@ -148,6 +161,10 @@ void main() {
     now = DateTime.utc(2026, 12, 12, 10);
     awake = true;
     paused = false;
+    seat = 'in_town';
+    staleStatus = false;
+    statusCooldown = 0;
+    prompts.clear();
     failRules = false;
     failModel = false;
     credential = null;
@@ -175,6 +192,249 @@ void main() {
     if (unblock != null && !unblock!.isCompleted) unblock!.complete();
     await island.receiver.drain().timeout(const Duration(seconds: 3));
     await db.close();
+  });
+
+  group('v572 receiver recovery', () {
+    test('an expired decision cannot consume the one startup pull', () async {
+      page = () async => json({
+        'turns': [turn(duration: 2)],
+      });
+      await poll();
+      await island.receiver.drain();
+      page = () async => json({'turns': []});
+      for (var n = 0; n < 4; n++) {
+        advance(25);
+        await poll();
+        await island.receiver.drain();
+      }
+      expect(sent('route_1'), isEmpty);
+      expect(models, isEmpty);
+      expect((await stats())['expired'], 1);
+      expect(sent('agency'), hasLength(1));
+    });
+
+    test('valid agency in an expired batch wins over startup', () async {
+      page = () async => json({
+        'turns': [turn(duration: 1), turn(id: 'route_live')],
+      });
+      await poll();
+      await island.receiver.drain();
+      page = () async => json({'turns': []});
+      advance(1);
+      await poll();
+      await island.receiver.drain();
+      expect(sent('route_1'), isEmpty);
+      expect(sent('route_live'), hasLength(1));
+      expect(sent('agency'), isEmpty);
+    });
+
+    for (final interrupted in [false, true]) {
+      test(
+        '503 server wait outlives poll owner, interrupted=$interrupted',
+        () async {
+          page = () async {
+            if (interrupted) awake = false;
+            return json(
+              {'error': 'TOWN_RESTARTING'},
+              status: 503,
+              headers: {'Retry-After': '120'},
+            );
+          };
+          await poll();
+          await island.receiver.drain();
+          final next = engine();
+          awake = true;
+          page = () async => json({'turns': []});
+          advance(49);
+          await poll(target: next, allowStartup: () async => false);
+          expect(sent('turns'), hasLength(1));
+          advance(70);
+          await poll(target: next, allowStartup: () async => false);
+          expect(sent('turns'), hasLength(1));
+          advance(1);
+          await poll(target: next, allowStartup: () async => false);
+          await next.receiver.drain();
+          expect(sent('turns'), hasLength(2));
+          expect(sent('agency'), isEmpty);
+        },
+      );
+    }
+
+    test(
+      'unpause with no connection permits only a read probe until verified',
+      () async {
+        await island.store.save('fishA', {
+          'id': 'fishA',
+          'websitePaused': true,
+          'state': 'paused',
+        }, now);
+        seat = 'not_connected';
+        staleStatus = true;
+        await island.checkActivityPause();
+        await poll();
+        expect(sent('turns'), isEmpty);
+        staleStatus = false;
+        await island.checkActivityPause();
+        page = () async => json({
+          'turns': [turn()],
+        });
+        await poll();
+        await island.receiver.drain();
+        expect(sent('turns').single.url.queryParameters['wait'], '1');
+        expect(island.receiver.online, isFalse);
+        expect(await island.receiverCanAsk(), isFalse);
+        expect(models, isEmpty);
+        // The settings read is POST /settings with an empty object.
+        for (final request in calls.where((r) => r.method == 'POST')) {
+          expect(request.url.pathSegments.last, 'settings');
+          expect(jsonDecode(request.body), isEmpty);
+        }
+        advance(15);
+        seat = 'ready';
+        page = () async => json({'turns': []});
+        await poll();
+        await island.receiver.drain();
+        expect(sent('turns'), hasLength(2));
+        expect(sent('agency'), hasLength(1));
+        expect(await island.receiverCanAsk(), isTrue);
+      },
+    );
+    test(
+      'first binding without website settings follows the ordinary handshake',
+      () async {
+        await island.store.save('fishA', {
+          'id': 'fishA',
+          'state': 'not_connected',
+        }, now);
+        calls.clear();
+        await poll();
+        await island.receiver.drain();
+        expect(sent('turns'), hasLength(1));
+        expect(sent('settings'), isEmpty);
+        expect(sent('agency'), hasLength(1));
+        expect(await island.receiverCanAsk(), isTrue);
+      },
+    );
+
+    test(
+      'a reloaded not_connected status still verifies the probe and honors 503',
+      () async {
+        // A regular full refresh replaces the whole status map.
+        await island.store.save('fishA', {
+          'id': 'fishA',
+          'state': 'not_connected',
+          'websitePaused': false,
+        }, now);
+        page = () async => json({
+          'turns': [turn()],
+        });
+        statusCooldown = 61;
+        await poll();
+        await island.receiver.drain();
+        expect(sent('turns'), hasLength(1));
+        expect(models, isEmpty);
+        expect(island.receiver.online, isFalse);
+        advance(60);
+        statusCooldown = 0;
+        await poll();
+        expect(sent('turns'), hasLength(1));
+        advance(1);
+        await poll();
+        await island.receiver.drain();
+        expect(sent('turns'), hasLength(2));
+        expect(models, hasLength(1));
+        expect(sent('route_1'), hasLength(1));
+        expect(sent('agency'), isEmpty);
+      },
+    );
+
+    test(
+      'website paused during the reconnect probe cannot start work',
+      () async {
+        await island.store.save('fishA', {
+          'id': 'fishA',
+          'state': 'paused',
+          'websitePaused': true,
+        }, now);
+        seat = 'not_connected';
+        await island.checkActivityPause();
+        page = () async {
+          paused = true;
+          seat = 'ready';
+          return json({
+            'turns': [turn()],
+          });
+        };
+        await poll();
+        await island.receiver.drain();
+        expect(sent('turns'), hasLength(1));
+        // The settings read is POST /settings with an empty object.
+        for (final request in calls.where((r) => r.method == 'POST')) {
+          expect(request.url.pathSegments.last, 'settings');
+          expect(jsonDecode(request.body), isEmpty);
+        }
+        expect(models, isEmpty);
+        expect(await island.receiverCanAsk(), isFalse);
+      },
+    );
+
+    test(
+      'retry same answer through three short 503s without extra decisions',
+      () async {
+        page = () async => json({
+          'turns': [turn(duration: 25)],
+        });
+        var n = 0;
+        answer = (r) async => ++n <= 3
+            ? json({'error': 'TOWN_RESTARTING', 'retry_after': 1}, status: 503)
+            : json({'ok': true});
+        await poll();
+        await island.receiver.drain().timeout(const Duration(seconds: 10));
+        expect(models, hasLength(1));
+        expect(sent('route_1'), hasLength(4));
+        expect(sent('route_1').map((r) => r.body).toSet(), hasLength(1));
+        expect((await stats())['answered'], 1);
+        expect(sent('agency'), isEmpty);
+      },
+    );
+    test(
+      'a late retry or revoked receiver does not submit after gateway failure',
+      () async {
+        page = () async => json({
+          'turns': [turn(duration: 25)],
+        });
+        answer = (r) async {
+          awake = false;
+          return json({
+            'error': 'TOWN_RESTARTING',
+            'retry_after': 1,
+          }, status: 503);
+        };
+        await poll();
+        await island.receiver.drain();
+        expect(sent('route_1'), hasLength(1));
+        expect(models, hasLength(1));
+      },
+    );
+    test(
+      'cached town reference applies to agency but not to non-agency turns',
+      () async {
+        await db.update('island_guide', {'body': '静态规则不属于座位题'});
+        final visit = turn(id: 'visit_1', kind: 'visit');
+        page = () async => json({
+          'turns': [turn(), visit],
+        });
+        await poll();
+        await island.receiver.drain();
+        expect(prompts['fishbowl_agency'], contains('静态规则不属于座位题'));
+        expect(prompts['fishbowl_visit'], isNot(contains('静态规则不属于座位题')));
+        for (final text in prompts.values) {
+          expect(text, contains('只交朋友'));
+          expect(text, contains('勿透露'));
+          expect(text, contains('今天可以去'));
+        }
+      },
+    );
   });
 
   group('v571 receiver and activity boundaries', () {

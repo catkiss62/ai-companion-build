@@ -10,6 +10,8 @@ import 'island_service.dart'
         createIslandSessions,
         createIslandWishes,
         createIslandErrands,
+        upgradeIslandErrandSources,
+        createIslandRestoreFallbacks,
         createIslandSocial,
         createIslandMedia,
         createIslandAlbum,
@@ -41,7 +43,7 @@ class IslandStore {
     final dir = await getApplicationSupportDirectory();
     return openDatabase(
       p.join(dir.path, 'fishbowl_device_v1.db'),
-      version: 9,
+      version: 10,
       onCreate: (db, _) => create(db),
       onUpgrade: upgrade,
     );
@@ -59,6 +61,15 @@ class IslandStore {
     }
     if (old < 8 && next >= 8) await createIslandErrands(db);
     if (old < 9 && next >= 9) await _createActivity(db);
+    if (old < 10 && next >= 10) await _createV10(db);
+  }
+
+  static Future<void> _createV10(Database db) async {
+    await upgradeIslandErrandSources(db);
+    await createIslandRestoreFallbacks(db);
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS island_private_message ON island_private_effects(message)',
+    );
   }
 
   static Future<void> _createActivity(Database db) async {
@@ -96,6 +107,7 @@ class IslandStore {
     await _createReceiver(db);
     await createIslandErrands(db);
     await _createActivity(db);
+    await _createV10(db);
   }
 
   static Future<void> _createReceiver(Database db) async {
@@ -540,22 +552,33 @@ class IslandStore {
     final ledger = (await db.rawQuery(
       'SELECT COALESCE(SUM(CASE WHEN confirmed=0 THEN micros ELSE 0 END),0) AS held, '
       'COALESCE(SUM(CASE WHEN confirmed=1 THEN micros ELSE 0 END),0) AS paid, '
+      'COALESCE(SUM(CASE WHEN confirmed=0 AND day=? AND EXISTS('
+      'SELECT 1 FROM island_media_requests m WHERE m.fish=h.fish AND m.ref=h.turn '
+      "AND m.oid IS NOT NULL AND m.phase IN ('making','done')) "
+      'THEN micros ELSE 0 END),0) AS awaiting_price, '
       'COALESCE(MAX(CASE WHEN day=? THEN excess ELSE 0 END),0) AS extra, '
       'COALESCE(MAX(CASE WHEN excess IS NULL AND confirmed=1 THEN base+micros ELSE 0 END),0) AS old_floor, '
       'COALESCE(SUM(CASE WHEN excess IS NULL AND confirmed=1 THEN micros ELSE 0 END),0) AS old_paid '
-      'FROM island_spend_holds WHERE fish=? AND (day=? OR confirmed=0) '
+      'FROM island_spend_holds h WHERE fish=? AND (day=? OR confirmed=0) '
       '${except == null ? '' : 'AND turn<>?'}',
-      [day, fish, day, if (except != null) except],
+      [day, day, fish, day, if (except != null) except],
     )).single;
     final held = ledger['held'] as int, paid = ledger['paid'] as int;
     final legacy = (ledger['old_floor'] as int) - (ledger['old_paid'] as int);
     final extra = ledger['extra'] as int;
     final floor = paid + (extra > legacy ? extra : legacy);
+    // A server bill can already include an accepted order while the order
+    // is still making. Keep the complete bill and the entire hold for this
+    // decision. Only carry forward the minimum demonstrable *other* spend,
+    // so final pricing or a refund doesn't leave a second permanent charge.
+    // Never erase an earlier floor, nor offset a bill with an unsubmitted
+    // request or a previous day's pending charge.
+    final accounted = paid + (ledger['awaiting_price'] as int);
     return (
       held: held,
       floor: floor,
       base: (spent > floor ? spent : floor) + held,
-      excess: spent > paid ? spent - paid : 0,
+      excess: spent > accounted ? spent - accounted : 0,
     );
   }
 
@@ -716,16 +739,30 @@ class IslandStore {
     Map r,
   ) async {
     if (r['action'] != 'isle:sprite_set' ||
-        (r['fish_id'] != null && r['fish_id'] != fish)) {
+        r['_staleRead'] == true ||
+        (r['fish_id'] != null && r['fish_id'] != fish) ||
+        (r['currency'] != null &&
+            !const {'CNY', '元', '人民币'}.contains(r['currency'])) ||
+        r['unit'] == '鲸币') {
       return;
     }
     final ref = r['ref'], rid = r['receipt_id'];
     if (ref is! String && rid == null) return;
     final rows = await db.rawQuery(
-      "SELECT ref FROM island_sprite_orders WHERE fish=? AND (ref=? OR (receipt<>'' AND receipt=?)) AND phase IN ('sending','unknown','accepted')",
+      "SELECT ref,receipt FROM island_sprite_orders WHERE fish=? AND (ref=? OR (receipt<>'' AND receipt=?)) AND phase IN ('sending','unknown','accepted')",
       [fish, ref is String ? ref : '', rid?.toString() ?? ''],
     );
     if (rows.length != 1) return;
+    // Either identifier can find the order, but contradictory evidence
+    // cannot settle or release funds.
+    final previous = rows.single['receipt'];
+    if (ref != null && ref != rows.single['ref'] ||
+        rid != null &&
+            (islandText(rid, 128).isEmpty ||
+                islandText(rid, 128) != rid.toString() ||
+                previous != '' && previous != rid.toString())) {
+      return;
+    }
     final ok = r['ok'], amount = islandMicros(r['spent_yuan']);
     final accepted = ok == true && r['state'] == 'done';
     final failed =
@@ -739,6 +776,7 @@ class IslandStore {
       {
         'phase': accepted ? 'accepted' : 'refused',
         'result': islandText(r['reason'], 300),
+        if (rid != null && previous == '') 'receipt': rid.toString(),
       },
       where: 'fish=? AND ref=?',
       whereArgs: [fish, id],
@@ -862,17 +900,17 @@ class IslandStore {
       }
       if (album != null) await mergeMediaOrders(txn, id, album);
       for (final receipt in receipts) {
-        if (!{'已完成', '没办成', '已取消'}.contains(receipt['label'])) {
-          final known = await txn.query(
-            'receipts',
-            columns: ['label'],
-            where: 'fish=? AND rid=?',
-            whereArgs: [id, receipt['rid']],
-          );
-          if (known.isNotEmpty &&
-              {'已完成', '没办成', '已取消'}.contains(known.first['label'])) {
-            continue;
-          }
+        final known = await txn.query(
+          'receipts',
+          columns: ['label'],
+          where: 'fish=? AND rid=?',
+          whereArgs: [id, receipt['rid']],
+        );
+        if (known.isNotEmpty &&
+            (known.first['label'] == '已退款' ||
+                {'已完成', '没办成', '已取消'}.contains(known.first['label']) &&
+                    !{'已完成', '没办成', '已取消', '已退款'}.contains(receipt['label']))) {
+          continue;
         }
         await txn.insert('receipts', {
           'fish': id,

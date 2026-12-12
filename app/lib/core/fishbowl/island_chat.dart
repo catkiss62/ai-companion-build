@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'island_client.dart';
 import 'island_service.dart';
 import 'island_time_request.dart';
+import 'island_owner_request.dart';
 
 /// Entry point for the owner's ordinary private chat. The classifier decides
 /// meaning. Independent checks below limit stale, quoted, or ambiguous writes.
@@ -55,11 +56,13 @@ class IslandChat {
     r'(?:[0-9零〇一二三四五六七八九十两半.]+个?半?(?:小时|分钟|刻钟|天|秒钟?)(?:之|以)?后|过一会|等会|等下|稍后|晚些|今晚|今早|下午|中午|上午|晚上|早上|傍晚|周[一二三四五六日天]|星期|[0-9一二三四五六七八九十两]+(?:点(?!歌)|[:：][0-9]{2}))',
   );
 
-  static bool readOnly(String user) =>
-      islandOwnerReadOnly(user) ||
-      _discussion.hasMatch(user) ||
-      _queryEnding.hasMatch(user) ||
-      verifyOnly(user);
+  static bool readOnly(String user) {
+    user = IslandOwnerRequest.directive(user);
+    return islandOwnerReadOnly(user) ||
+        _discussion.hasMatch(user) ||
+        _queryEnding.hasMatch(user) ||
+        verifyOnly(user);
+  }
 
   // Clock-bound trips and reply errands have their own parsers. Meeting
   // time after “约某人” specifies the rendezvous, not a delayed send.
@@ -69,6 +72,14 @@ class IslandChat {
     IslandTimeRequest? session,
   ) {
     if (session != null) return session.accepts(op);
+    final message = IslandOwnerRequest.message(user);
+    if (message != null) {
+      if (op != 'phone') return false;
+      user = message.directive;
+    }
+    if (IslandOwnerRequest.cancelTarget(user) != null)
+      return op == 'cancel_meet';
+    if (op == 'cancel_meet') return false;
     if (op == 'defer' || op == 'withdraw') return true;
     if (op == 'meet') {
       final invite = RegExp('邀请|约(?!稿)').firstMatch(user);
@@ -111,7 +122,7 @@ class IslandChat {
   }
 
   static final _lookup = RegExp(
-    '可用工具|有什么能力|能做什么|能干什么|会做什么|怎么做|指南|岛规|有哪些工具|查|能看到|看得到|看看附近|看一下附近|有什么|有啥|有哪些|好玩|哪[里儿家]|近况|位置|余额|行程|回执|约定|朋友|好友|相册|地图|附近|打工|点歌|拍照|画一张|画幅|照片|合照|合影|唱片|鲸遇|私信|回复|打招呼|评论|点赞|发动态|串门|立绘|店开|艺术照|谁来了|哪里玩|逛店|花了|门后',
+    '见面|约见|邀约|问好|点一首|点首|可用工具|有什么能力|能做什么|能干什么|会做什么|怎么做|指南|岛规|有哪些工具|查|能看到|看得到|看看附近|看一下附近|有什么|有啥|有哪些|好玩|哪[里儿家]|近况|位置|余额|行程|回执|约定|朋友|好友|相册|地图|附近|打工|点歌|拍照|画一张|画幅|照片|合照|合影|唱片|鲸遇|私信|回复|打招呼|评论|点赞|发动态|串门|立绘|店开|艺术照|谁来了|哪里玩|逛店|花了|门后',
   );
   static final _external = RegExp(
     r'(?:https?://|QQ\s*群|群聊|B站|哔哩|上网搜|网页搜|游戏厅|模型对谈|工作模式|角色扮演|假装|剧情|模拟一下|沉浸房间|联网搜索|生图模型|点歌卡|网易云)',
@@ -165,7 +176,10 @@ class IslandChat {
   }
 
   static String? errandOperation(String user, List<String> recent) {
-    if (!_errandContext(user, recent)) return null;
+    if (!_errandContext(user, recent) ||
+        IslandOwnerRequest.message(user) != null ||
+        IslandOwnerRequest.cancelTarget(user) != null)
+      return null;
     if (_discussion.hasMatch(user) || user.contains('转发')) {
       return null;
     }
@@ -176,7 +190,9 @@ class IslandChat {
       return null;
     }
     if (islandErrandCancel(user)) return 'withdraw';
-    if (islandErrandRequest(user)) return 'defer';
+    if (!RegExp('不需要回复|暂缓回复|我会回复|不可以回复|不应该回复').hasMatch(user) &&
+        islandErrandRequest(user))
+      return 'defer';
     return null;
   }
 
@@ -191,7 +207,10 @@ class IslandChat {
     List<String> recent,
     DateTime at,
   ) {
-    if (!_timerContext(user, recent) || errandOperation(user, recent) != null) {
+    if (!_timerContext(user, recent) ||
+        IslandOwnerRequest.cancelTarget(user) != null ||
+        IslandOwnerRequest.message(user) != null ||
+        errandOperation(user, recent) != null) {
       return null;
     }
     return IslandTimeRequest.parse(user, at);
@@ -223,7 +242,10 @@ class IslandChat {
     if (_external.hasMatch(user) || !relevant(user, recent, routed)) {
       return false;
     }
-    if (errandOperation(user, recent) != null || _timerContext(user, recent)) {
+    if (errandOperation(user, recent) != null ||
+        _timerContext(user, recent) ||
+        IslandOwnerRequest.cancelTarget(user) != null ||
+        IslandOwnerRequest.message(user) != null) {
       return true;
     }
     if (_island.hasMatch(user) || routed) {
@@ -243,6 +265,7 @@ class IslandChat {
   }
 
   static bool verifyOnly(String user) =>
+      IslandOwnerRequest.message(user) == null &&
       _verify.hasMatch(user) &&
       _verifyOnly(user, 'go') &&
       _verifyOnly(user, 'cancel');
@@ -338,7 +361,7 @@ class IslandChat {
       'plan/wish 只概述本人短期打算或建议，保留地点和编号。不要带私聊原话、私密信息、网址或消费要求。'
       '给出 go、walk、suggest 时多写一句短的 voice，说你自己现在想做什么或为什么有兴趣，第一人称自然聊天。只能表达打算、期待，不能声称已出发、看见、到达或办成。'
       '④让你发已有岛上照片或绘画给他，保留他指定的绘画、合照、人物名字或第几张，没有指定默认最新 {"action":"album","query":"最新"}。'
-      '⑤明确让你现在对具体对象免费互动，用 {"social":{"kind":"like/say/hi/post/phone/meet","to":"鱼号或名字","post":"动态号","text":"公开文字"}}，kind 选一种；约见还需 place/in_hours/what，具体钟点给 at 如 14:30。不凭空编造对象/编号，不公开伴侣私聊。'
+      '⑤明确让你现在对具体对象免费互动，用 {"social":{"kind":"like/say/hi/post/phone/meet/cancel_meet","to":"鱼号或名字","post":"动态号","text":"公开文字"}}，kind 选一种；约见还需 place/in_hours/what，具体钟点给 at 如 14:30。不凭空编造对象/编号，不公开伴侣私聊。'
       '⑥只有主人明确要求付费新建才选媒体。$islandMediaHint';
 
   // Preserve her first-channel voice without turning a thought into a fact.
@@ -421,6 +444,11 @@ class IslandChat {
         );
       }
       final privateData = {'近期话题': recent, '当前消息': user};
+      // The planner may propose text for other fish. Previous private lines
+      // are only available for read-only reasoning and the owner's answer.
+      final planningData = allowWrites && !readOnly(user)
+          ? {'当前消息': user}
+          : privateData;
       final plan =
           requestedPlan ??
           await island.decide(
@@ -428,12 +456,13 @@ class IslandChat {
             cancelled: stopped,
             messages: [
               {'role': 'system', 'content': _prompt()},
-              {'role': 'user', 'content': jsonEncode(privateData)},
+              {'role': 'user', 'content': jsonEncode(planningData)},
             ],
           );
       if (await stopped()) return '刚才已经停下来了。';
       final action = plan['action'];
-      final verify = _verifyOnly(user, action);
+      final directive = IslandOwnerRequest.directive(user);
+      final verify = _verifyOnly(directive, action);
       final social = plan['social'];
       final media = plan['media'];
       final external = _changedTopic(user);
@@ -486,13 +515,16 @@ class IslandChat {
           );
         }
       }
+      final cancelMeeting =
+          op == 'cancel_meet' && IslandOwnerRequest.cancelTarget(user) != null;
       final execute =
           writable &&
-          !_veto.hasMatch(user) &&
+          (IslandOwnerRequest.message(user) == null || op == 'phone') &&
+          (cancelMeeting || !_veto.hasMatch(directive)) &&
           (session?.action == 'start' ||
               op == 'meet' ||
-              !_later.hasMatch(user)) &&
-          !_cancel.hasMatch(user);
+              !_later.hasMatch(directive)) &&
+          (cancelMeeting || !_cancel.hasMatch(directive));
       if (writable &&
           action == 'cancel' &&
           _cancel.hasMatch(user) &&
@@ -508,8 +540,13 @@ class IslandChat {
           cancelled: stopped,
         );
       }
+      final movement = IslandOwnerRequest.movement(user);
       if (session == null &&
           writable &&
+          (movement != null ||
+              _later.hasMatch(user) ||
+              RegExp('别去|少去|不要去|不用去|不想去|不去').hasMatch(user)) &&
+          !RegExp(r'记录|查查|查一下|查询|出门的时间|出门时|是否|[？?]').hasMatch(user) &&
           (action == 'suggest' ||
               _later.hasMatch(user) && {'go', 'walk'}.contains(action)) &&
           (_departing(user) || _later.hasMatch(user))) {
@@ -535,6 +572,7 @@ class IslandChat {
       }
       if (execute &&
           {'go', 'walk'}.contains(action) &&
+          (session?.action == 'start' || movement != null) &&
           (session?.action == 'start' || _departing(user)) &&
           !RegExp(
             '只是查|看一下位置|你要去哪|怎么去|去哪了|去过|在哪儿|怎么才能去|想不想去|能去吗|能不能去|在哪个|你在干嘛',
@@ -551,7 +589,16 @@ class IslandChat {
           caseSensitive: false,
         );
         final candidates = ids.allMatches(user).map((m) => m[0]!).toSet();
-        if (candidates.length == 1) to = candidates.single;
+        if (candidates.length == 1 &&
+            (session != null || movement!.contains(candidates.single)))
+          to = candidates.single;
+        if (session == null &&
+            to.isNotEmpty &&
+            user.contains(to) &&
+            (!movement!.contains(to) ||
+                !IslandOwnerRequest.placeMatches(to, movement))) {
+          return '我还没核实这次要去的地点，未提交行程。';
+        }
         if (ids
             .allMatches(aim)
             .any((m) => !user.contains(m[0]!) && m[0] != to)) {
@@ -610,7 +657,7 @@ class IslandChat {
       if (execute &&
           social is Map &&
           RegExp(
-            '点赞|赞一下|点个赞|打招呼|打个招呼|回[一复]|评论|留言|发|约|邀请|问好|说一声|私信',
+            '点赞|赞一下|点个赞|打招呼|打个招呼|回[一复]|评论|留言|发|约|邀请|问好|问个好|说一声|私信|见面|会面',
           ).hasMatch(user)) {
         return await island.islandSocial(
           nonce,
@@ -623,7 +670,9 @@ class IslandChat {
       }
       if (execute &&
           media is Map &&
-          RegExp('拍|普通照|艺术照|合照|合影|画铺|点.{0,8}歌|画一|画个|定制|约稿|委托').hasMatch(user)) {
+          RegExp(
+            '拍|普通照|艺术照|合照|合影|画铺|点.{0,8}歌|点一首|点首|画一|画个|定制|约稿|委托',
+          ).hasMatch(user)) {
         return await island.requestIslandMedia(
           nonce,
           islandText(media['kind'], 15),

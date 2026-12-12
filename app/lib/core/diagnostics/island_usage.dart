@@ -15,6 +15,7 @@ class IslandUsage {
     'fishbowl_chat_plan',
     'fishbowl_chat_answer',
     'fishbowl_agency',
+    'fishbowl_activity',
     'fishbowl_game',
     'fishbowl_visit',
     'fishbowl_jingyu',

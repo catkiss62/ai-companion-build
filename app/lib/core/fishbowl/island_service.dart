@@ -13,6 +13,7 @@ import 'island_store.dart';
 import 'island_model.dart';
 import 'island_guide.dart';
 import 'island_time_request.dart';
+import 'island_owner_request.dart';
 import 'island_turn_policy.dart';
 import 'island_photo_library.dart';
 part 'island_queries.dart';
@@ -20,6 +21,8 @@ part 'island_errands.dart';
 part 'island_wish.dart';
 part 'island_session.dart';
 part 'island_media.dart';
+part 'island_media_review.dart';
+part 'island_media_intent.dart';
 part 'island_album.dart';
 part 'island_autonomy.dart';
 part 'island_receiver.dart';
@@ -282,6 +285,15 @@ class IslandService {
     }
   }
 
+  /// Local read only. Never surface one fish's history as another's.
+  Future<String?> recallFish({required bool allowHistory}) async {
+    final binding = await _binding();
+    final id = binding?['id'];
+    if (id is! String || id.isEmpty || id.contains(':')) return null;
+    if (!allowHistory && (await store.profile(id))['enabled'] != true) return null;
+    return id;
+  }
+
   Future<Map<String, dynamic>?> current() async {
     final b = await _binding();
     return b == null
@@ -485,7 +497,9 @@ class IslandService {
         : stamp;
     Future<Map<String, dynamic>?> section(IslandRead read, String label) async {
       try {
-        final data = await client.read(read, token);
+        final data = read == IslandRead.album
+            ? await _readIslandAlbum(b['id'] as String, token)
+            : await client.read(read, token);
         if (data['fish_id'] != null && data['fish_id'] != b['id']) {
           throw const IslandError('鱼号不一致');
         }

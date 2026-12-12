@@ -253,14 +253,39 @@ extension IslandSpriteChat on IslandService {
         (order['height'] as num).toDouble(),
       );
       final rec = ack['receipt'];
+      bool validId(Object? id) =>
+          id == null ||
+          islandText(id, 128).isNotEmpty &&
+              islandText(id, 128) == id.toString();
       final matches =
           ack['_staleRead'] != true &&
+          _mediaCny(ack) &&
+          validId(ack['receipt_id']) &&
           ack['ref'] == ref &&
+          (ack['fish_id'] == null || ack['fish_id'] == fish) &&
           ack['do'] == 'sprite_set' &&
-          (rec is! Map ||
-              ((rec['fish_id'] == null || rec['fish_id'] == fish) &&
-                  (rec['action'] == null ||
-                      rec['action'] == 'isle:sprite_set')));
+          (rec == null ||
+              rec is Map &&
+                  (validId(rec['receipt_id']) &&
+                      (rec['fish_id'] == null || rec['fish_id'] == fish) &&
+                      rec['_staleRead'] != true &&
+                      _mediaCny(rec) &&
+                      (rec['ref'] == null || rec['ref'] == ref) &&
+                      (rec['ok'] == null || rec['ok'] == ack['ok']) &&
+                      (rec['receipt_id'] == null ||
+                          ack['receipt_id'] == null ||
+                          rec['receipt_id'].toString() ==
+                              ack['receipt_id'].toString()) &&
+                      !(ack['ok'] == true &&
+                          const {
+                            'refused',
+                            'failed',
+                            'cancelled',
+                            'declined',
+                          }.contains(rec['state'])) &&
+                      !(ack['ok'] == false && rec['state'] == 'done') &&
+                      (rec['action'] == null ||
+                          rec['action'] == 'isle:sprite_set')));
       final explicitRefusal =
           ack['ok'] == false &&
           {
@@ -289,7 +314,10 @@ extension IslandSpriteChat on IslandService {
         ref,
         accepted ? 'accepted' : 'refused',
         reason,
-        receipt: rec is Map ? islandText(rec['receipt_id'], 128) : '',
+        receipt: islandText(
+          (rec is Map ? rec['receipt_id'] : null) ?? ack['receipt_id'],
+          128,
+        ),
         chargedMicros: refused
             ? 0
             : (rec is Map && rec['state'] == 'done' ? amount : null),

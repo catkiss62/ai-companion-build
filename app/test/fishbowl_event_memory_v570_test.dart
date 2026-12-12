@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:ai_companion_localfirst/core/memory/memory_brain.dart';
+
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
@@ -97,6 +99,96 @@ void main() {
     );
     stories = IslandStories(main, service: service);
   });
+
+  test(
+    'ordinary recall isolates disabled and other fish before ranking',
+    () async {
+      events = [
+        event(1, 'visit', {
+          'visit_id': 'v_123',
+          'with_name': '阿鲸',
+          'state': 'done',
+          'facts': '和阿鲸讨论了在图书馆挑蓝色贝壳书签的趣事。',
+        }),
+      ];
+      await service.syncEventsOnce();
+      await stories.remember();
+      final brain = MemoryBrain(main, island: service);
+      Future<bool> recalled({String? text, String mode = 'userTurn'}) async {
+        final context = await brain.buildContext(
+          '蓝色贝壳书签好看吗？',
+          ownerText: text,
+          retrievalMode: mode,
+        );
+        return brain.formatForPrompt(context).contains('阿鲸');
+      }
+
+      expect(await recalled(), isTrue);
+      await service.enable(binding, false);
+      final prior = (await memories()).single['recall_count'];
+      expect(await recalled(), isFalse);
+      expect(await recalled(text: '别提以前的鱼缸岛'), isFalse);
+      expect(await recalled(text: '还记得以前在鱼缸岛的书签吗', mode: 'proactive'), isFalse);
+      expect((await memories()).single['recall_count'], prior);
+      expect(await recalled(text: '还记得以前在鱼缸岛的书签吗'), isTrue);
+      await service.store.save('f2', {'id': 'f2'}, now);
+      await service.store.setEnabled('f2', true);
+      final other = IslandService(
+        store: service.store,
+        client: service.client,
+        clock: () => now,
+        readCredential: () async =>
+            jsonEncode({'nonce': 'second', 'id': 'f2', 'token': 'demo'}),
+        writeCredential: (_) async {},
+        eraseCredential: () async {},
+      );
+      final another = MemoryBrain(main, island: other);
+      final ctx = await another.buildContext('鱼缸岛以前的蓝色贝壳书签好看吗？');
+      expect(another.formatForPrompt(ctx), isNot(contains('阿鲸')));
+      expect(await memories(), hasLength(1));
+    },
+  );
+
+  test(
+    'upgrading a v9 island preserves old rows and matches new schema',
+    () async {
+      await addFact('old1');
+      await local.execute('DROP TABLE island_phone_limits');
+      await local.execute('DROP INDEX island_private_message');
+      for (final (table, column) in const [
+        ('island_stories', 'memory_fallback'),
+        ('island_album_inbox', 'restore_fallback'),
+        ('island_errand_people', 'source_stamp'),
+      ]) {
+        await local.execute('ALTER TABLE $table DROP COLUMN $column');
+      }
+      await IslandStore.upgrade(local, 9, 10);
+      await IslandStore.upgrade(local, 9, 10);
+      expect(
+        (await local.query('island_stories')).single['memory_fallback'],
+        '',
+      );
+      expect(await local.query('island_phone_limits'), isEmpty);
+      expect(
+        await local.query('island_album_inbox', columns: ['restore_fallback']),
+        isEmpty,
+      );
+      expect(
+        await local.query('island_errand_people', columns: ['source_stamp']),
+        isEmpty,
+      );
+      final epoch = (await service.current())!['epoch'] as int;
+      expect(
+        await service.claimIslandEffect(binding, epoch, 'shared', 'photo'),
+        isTrue,
+      );
+      await local.update('island_private_effects', {'fish': 'another'});
+      expect(
+        await service.claimIslandEffect(binding, epoch, 'shared', 'photo'),
+        isFalse,
+      );
+    },
+  );
 
   test(
     'typed notices retain who and when without private lines or imagined friendship',

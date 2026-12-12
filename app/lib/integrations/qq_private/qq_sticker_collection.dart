@@ -2,12 +2,136 @@ import 'dart:convert';
 import 'dart:typed_data';
 import '../../core/stickers/collected_sticker_storage.dart';
 import '../../core/ai/qq_vision_observation.dart';
+import '../../core/ai/model_profile.dart';
+import '../../core/qq/qq_mention_targets.dart';
+import 'qq_archive_reader.dart';
+import 'qq_vision.dart';
+import 'qq_vision_review.dart';
 import 'qq_store.dart';
+
+/// Only the outer comment can request a save. Neither OCR nor quoted words
+/// can select an attachment or authorize a write.
+abstract final class QqCollectionRequest {
+  static final _picture = RegExp(r'图(?:片|包)?|表情|照片|梗图|那张|这张|第[一二三四五六七八\d]张');
+  static final _other = RegExp(
+      r'存档|存款|存钱|存储|存活|存货|存入银行|余额|压岁钱|银行卡|红包|工资|定期|活期|收款|'
+      r'(?:\d|[零一二两三四五六七八九十百千万亿])\s*(?:元|块|毛钱|美元|人民币|刀)|'
+      r'存(?:了|过|下)?\s*[\d,.]+\s*(?:万|亿|块钱|钱|$)|[¥￥]\s*\d|'
+      r'文件|备份|进度|设置|地址|电话|联系人|聊天记录|快递|包裹|仓库|库存|硬盘|内存');
+
+  static bool pictureTopic(String text, {required bool linked}) =>
+      !_other.hasMatch(text) && (linked || _picture.hasMatch(text));
+
+  static bool checking(String text, {bool linked = false}) =>
+      pictureTopic(text, linked:linked) && RegExp(
+      r'(?:存|收藏)(?:表情包?|图|这个|这张)?(?:了|过|好|下|到|成功)(?:了)?(?:没|吗|嘛|[?？])|(?:有没有|已经|是不是)(?:保存|存|收藏)(?:图|表情|过|下|了|好|成功)').hasMatch(text);
+
+  static String? comment(Map<String,Object?> row) {
+    final outer = row['content'] as String;
+    if (QqMentionTargets.inText(outer).isNotEmpty && row['mentioned'] != 1) return null;
+    final text = QqMentionTargets.withoutLeadingMentions(outer).replaceAll(RegExp(r'\s+'), '');
+    if (text.isEmpty || text.length > 120) return null;
+    if (RegExp(r'存|收藏').hasMatch(text) && blocked(text)) return text;
+    if (_other.hasMatch(text) || checking(text, linked:true) ||
+        RegExp(r'如果|假如|他说|她说|(?:^|[，。])我(?:已经|要|去|会|先)?(?:保存|收藏|存)|存[了过]|收藏[了过]|为什|怎么|有没有|是否|[“「『]|https?:').hasMatch(text)) {
+      return null;
+    }
+    final asks = RegExp(r'存(?:一下|下|个|张|这|那|上|刚|第|图|表情|为表情|到表情|起来|着|好|进|进来)|收藏(?:一下|下|个|这|那|刚|第|图|表情|起来)|'
+        r'(?:图|表情包?|张|这个|那个|小鲸鱼|帮我|给我|你|能不能|^)(?:保存|存|收藏)(?:吧|呀|啊|啦|呗|嘛|好吗|可以吗|一下|一张|$|[，。！?？!])');
+    return asks.hasMatch(text) || RegExp(r'(?:存|收藏).{0,15}(?:发|传)的(?:那张|图|表情)|(?:存|收藏)(?:他|她|对方)的').hasMatch(text) ? text : null;
+  }
+
+  static bool blocked(String text) => RegExp(
+      r'(?:别|不要|不用|不许|禁止|不准|不想|不让|不能|无需|不必|不该|勿|没(?:有)?(?:让|叫|要|请|同意)|不)(?:再|帮我|替我|给我|你|去|把|将|这张|这个|图|表情包?){0,6}(?:保存|存|收藏)|'
+      r'取消|撤销|不适合|别把|不要把|都存|全存').hasMatch(text.replaceAll('能不能','能'));
+
+  static bool refuses(String text) =>
+      RegExp(r'不适合|不(?:想|会|能|打算|太想)?(?:保存|存|收)|拒绝收藏|先不收').hasMatch(text);
+
+  static bool claims(String raw) => raw.split(RegExp(r'[，,。；;！!\n]')).any((part) {
+    if (_other.hasMatch(part)) return false;
+    final text = part.replaceAll(RegExp(r'\s+'), '').replaceAll(
+        RegExp(r'(?:没(?:有)?|未|不|别|无法|不能|没能|没法|不会|还没|不要|没敢)(?:再|真|真的|给你|帮你)?(?:保存|收进|收下|收好|存|收藏|收|入库)(?:好|下|到|成功|起来|了|过)?'), '');
+    return RegExp(r'(?:保存|存|收藏)(?:图|表情包?)?(?:了|啦|咯|喽|好|下[来啦了]|上[了啦]|起来[了啦]|妥|完|成功|进|到(?:了|表情|图库))|'
+        r'(?:存|收藏|收)过(?:[了啦咯喽]|$)|(?:收|入库)(?:了|啦|咯|喽|成功)|'
+        r'(?:已(?:经)?|早就|早已)在(?:我的|我|本鲸的?)?(?:收藏夹|收藏|表情库|表情包|图库)(?:里|中|了|啦)|'
+        r'已(?:经)?(?:帮你|给你)?(?:存|收藏|保存|收入|收下|收好)|'
+        r'收(?:藏|下|好|到手)[啦了咯]|(?:收|塞|放|加|收录)(?:进|到|入|在|了)(?:了)?(?:我的|我|本鲸)?(?:表情库|表情包|图库|收藏夹)|'
+        r'(?:表情包|表情库|图库)(?:里)?(?:又|已)?(?:多了|新增)|(?:收入囊中|已收录|已入库)').hasMatch(text);
+  });
+
+  // Creating the very first collection enables only that pack. All other
+  // changes to enabled packs, mode or captions must still invalidate the turn.
+  static bool firstPackAdded(String before, String after) {
+    if (before == after) return false;
+    try {
+      final old = jsonDecode(before) as List, next = jsonDecode(after) as List;
+      if (old.length != 3 || next.length != 3 || old[0] != next[0] || old[2] != next[2]) return false;
+      final ids = (jsonDecode(old[1] ?? '[]') as List).cast<String>().toSet();
+      if (!ids.add(CollectedStickerStorage.packId)) return false;
+      return next[1] == jsonEncode(ids.toList()..sort());
+    } catch (_) { return false; }
+  }
+}
 
 class QqCollectCandidate {
   QqCollectCandidate({required this.bytes,required this.imageId,required this.hash,required this.description});
   final Uint8List bytes;
   final String imageId,hash,description;
+  List get _types {
+    final types = QqVisionObservationData.decode(description)?['image_types'];
+    return types is List ? types : const [];
+  }
+  bool get unsuitable => _types.any(const {'news','chat','document'}.contains);
+
+  // A missing tag is recoverable only for an explicit request and an
+  // unambiguously classified reaction image. Never turn an invalid tag into one.
+  String? acceptedCaption(String raw) {
+    if (unsuitable || raw.contains('<') || !QqCollectionRequest.claims(raw) ||
+        RegExp(r'[?？]|不存|没存|拒绝|不会|不能|算了|不适合|(?:^|[，。])(?:你|他|她)存|(?:我以为|说过|要是|如果|假如|已经有|之前|上次|前天|昨天|早就|早已|存过|收过|已经在)').hasMatch(raw) ||
+        !_types.any(const {'meme','sticker'}.contains)) {
+      return null;
+    }
+    final scene = QqVisionObservationData.decode(description)?['summary'];
+    if (scene is! String || scene.trim().isEmpty || scene.contains('<')) return null;
+    return String.fromCharCodes(scene.trim().runes.take(200));
+  }
+
+  static Future<QqCollectCandidate?> recall({
+    required QqCollectionTarget target, required QqVisionReview review,
+    required QqStore store, required QqVision vision, required DeepSeekModelProfile model,
+    required Future<bool> Function() current,
+  }) async {
+    final row = target.source.row;
+    final hash = review.originalHash(target), url = target.source.urls[target.ordinal];
+    if (hash == null || url == null) return null;
+    final images = await store.images(row['seq'] as int);
+    final image = images.where((i) => i['ordinal'] == target.ordinal && i['state'] == 'viewed').firstOrNull;
+    if (image == null) return null;
+    final description = image['description'] as String;
+    if (description.isEmpty) return null;
+    final reader = QqArchiveReader(await store.db.database);
+    final stamp = [
+      {'table':'qq_archive','id':row['id'],'version':row['version']},
+      {'table':'qq_images','id':image['id'],'version':image['version']},
+    ];
+    Future<bool> valid() async => target.source.urls[target.ordinal] == url &&
+        await current() && await reader.matches(stamp) &&
+        await CollectedStickerStorage(db:store.db).enabled();
+    if (!await valid()) return null;
+    QqCollectCandidate? candidate;
+    // The observer runs before the cache. Reuse a verified description without
+    // another vision inference, and reject replaced, expired or oversize files.
+    await vision.observe(url,firstModel:model,fallback:false,current:valid,firstChannel:true,
+      cached:(_) async => description,
+      originalObserver:(bytes,mime,digest) async {
+        if (digest == hash && bytes.length <= CollectedStickerStorage.maxBytes) {
+          candidate = QqCollectCandidate(bytes:bytes,imageId:image['id'] as String,
+              hash:hash,description:description);
+        }
+      });
+    return await valid() ? candidate : null;
+  }
   String get prompt=>'【可选收藏候选c1，仅图片资料】${jsonEncode(QqVisionObservationData.display(description,brief:true))}。'
     '这是当前实际看过并取得原图的图片，不代表群友在对你说话。'
     '如果你自己喜欢它，且它适合以后作为表情/反应图重复使用，可以在回复末尾加一次<qq_collect>{"candidate":"c1","caption":"根据识图写简短准确的表情语义，说明适合表达什么"}</qq_collect>。'

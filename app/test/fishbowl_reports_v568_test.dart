@@ -57,7 +57,7 @@ void main() {
       'week': 'w',
       'category': category,
     });
-    if (private)
+    if (private) {
       await local.insert('island_media_reports', {
         'fish': 'f1',
         'ref': 'med_12',
@@ -65,6 +65,7 @@ void main() {
         'epoch': epoch,
         'born': now.millisecondsSinceEpoch,
       });
+    }
   }
 
   setUp(() async {
@@ -270,6 +271,90 @@ void main() {
       answer = {'text': '刚才点歌的钱退回来了。'};
       expect((await reports.deliverOne())?.content, answer['text']);
       expect(calls, 2);
+    },
+  );
+
+  for (final state in ['refused', 'refunded', 'done']) {
+    test('media receipt $state governs what can be reported to chat', () async {
+      await order(state: state);
+      answer = {'text': '这首歌已经唱完了。'};
+      final msg = await reports.deliverOne();
+      if (state == 'done') {
+        expect(msg?.content, answer['text']);
+        return;
+      }
+      expect(msg, isNull);
+      expect(
+        (await local.query('island_media_reports')).single['report'],
+        'pending',
+      );
+      expect(await app.recentMessagesForPrompt(limit: 3), isEmpty);
+      now = now.add(const Duration(minutes: 2));
+      answer = {'text': state == 'refunded' ? '刚才点歌的钱退回来了。' : '想点歌，结果岛上没接单。'};
+      expect((await reports.deliverOne())?.content, answer['text']);
+    });
+  }
+
+  test(
+    'failed trip cannot be reported as successful, a truthful retry keeps its own voice',
+    () async {
+      await wish();
+      await local.update('island_wishes', {'result': '没能到达公园，行程已取消。'});
+      answer = {'text': '我到公园啦。'};
+      expect(await reports.deliverOne(), isNull);
+      expect(await app.recentMessagesForPrompt(limit: 3), isEmpty);
+      now = now.add(const Duration(minutes: 2));
+      answer = {'text': '这次没能到公园，有点遗憾。'};
+      expect((await reports.deliverOne())?.content, answer['text']);
+    },
+  );
+
+  test('trip notification cannot change the destination', () async {
+    await wish();
+    await local.update('island_wishes', {
+      'result': '岛服确认了这趟路程。所在地点：公园。下一站可去码头。',
+    });
+    answer = {'text': '我到码头啦。'};
+    expect(await reports.deliverOne(), isNull);
+    expect(await app.recentMessagesForPrompt(limit: 3), isEmpty);
+  });
+
+  test(
+    'a changed receipt during composition invalidates the previous draft',
+    () async {
+      await wish();
+      during = () async {
+        await local.update('island_wishes', {
+          'result': '没能到达公园，已取消。',
+          'result_at': now.millisecondsSinceEpoch + 1,
+        });
+      };
+      expect(await reports.deliverOne(), isNull);
+      expect(await app.recentMessagesForPrompt(limit: 3), isEmpty);
+    },
+  );
+
+  test('a changed media result cannot be sent from a stale draft', () async {
+    await order();
+    answer = {'text': '这首歌已经唱完了。'};
+    during = () async {
+      await local.update('island_media_requests', {'phase': 'refunded'});
+    };
+    expect(await reports.deliverOne(), isNull);
+    expect(await app.recentMessagesForPrompt(limit: 3), isEmpty);
+  });
+  test(
+    'an order receipt does not confirm amounts or conflicting success',
+    () async {
+      await order(state: 'refunded');
+      answer = {'text': '岛上已经退了3元。'};
+      expect(await reports.deliverOne(), isNull);
+      now = now.add(const Duration(minutes: 2));
+      answer = {'text': '退款后歌也唱完了。'};
+      expect(await reports.deliverOne(), isNull);
+      now = now.add(const Duration(minutes: 3));
+      answer = {'text': '退款成功了，这回没听上呀。'};
+      expect((await reports.deliverOne())?.content, answer['text']);
     },
   );
 }

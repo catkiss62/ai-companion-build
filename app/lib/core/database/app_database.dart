@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show Directory;
+import '../fishbowl/island_recall.dart';
 import '../memory/turn_recall_trace.dart';
 import '../phone/phone_history_store.dart';
 import '../memory/local_semantic_index.dart';
@@ -9936,6 +9937,7 @@ class AppDatabase {
     String retrievalMode = 'userTurn',
     bool recordRecall = true,
     bool promptAdmission = false,
+    IslandRecallScope? islandScope,
     void Function(List<MemoryItem>)? onRanked,
     DateTime? now,
   }) async {
@@ -9962,9 +9964,14 @@ class AppDatabase {
     var blockedNoDirect = 0;
     var blockedCooldown = 0;
     final scored = <({MemoryItem item, double score})>[];
+    // Apply the same source boundary before ranking, recording an access or
+    // expanding associations. Hidden memories cannot take a visible slot.
+    final scope = islandScope ?? IslandRecallScope(mode: retrievalMode);
     final directlyConsideredIds = <String>{};
     for (final row in rows) {
       final item = MemoryItem.fromDb(row);
+      if (scope.pending && item.source.startsWith('fishbowl:')) await scope.resolve();
+      if (!scope.allows(item.source)) continue;
       if (promptAdmission && !MemoryAdmissionPolicy.forPrompt(item)) continue;
       final decision = MemoryRetrievalPolicy.evaluate(
         query: query,
@@ -9985,10 +9992,15 @@ class AppDatabase {
       scored.add((item: item, score: decision.score));
     }
     scored.sort((left, right) => right.score.compareTo(left.score));
-    final successors=proactive?<MemoryItem>[]:await MemorySuccessorRecall.find(db,query);
-    final semanticItems = proactive ? <MemoryItem>[] : (await db.query('memory_items',
+    final possibleSuccessors = proactive ? <MemoryItem>[] : await MemorySuccessorRecall.find(db,query);
+    final candidates = proactive ? <MemoryItem>[] : (await db.query('memory_items',
       where: "source_valid = 1 AND status = 'active' AND semantic_type IN ('current_fact','shared_experience')"))
       .map(MemoryItem.fromDb).where((item) => !promptAdmission || MemoryAdmissionPolicy.forPrompt(item)).toList();
+    if (scope.pending && possibleSuccessors.followedBy(candidates).any((m) => m.source.startsWith('fishbowl:'))) {
+      await scope.resolve();
+    }
+    final successors = possibleSuccessors.where((m) => scope.allows(m.source));
+    final semanticItems = scope.pending ? candidates : candidates.where((m) => scope.allows(m.source)).toList(growable: false);
     SemanticQueryTiming semanticTiming = (mode: 'skipped', embeddingMs: null, inferenceMs: null);
     final semanticScores = proactive ? <String,double>{} : await semanticMemoryIndex.search(
       query, semanticItems, onTiming: (sample) => semanticTiming = sample,
@@ -10012,6 +10024,7 @@ class AppDatabase {
             orderBy: 'importance DESC, updated_at DESC', limit: 60)
         : rows;
     final associationPool = associationRows.where((row) => row['source_valid'] != 0).map(MemoryItem.fromDb)
+        .where((item) => scope.allows(item.source))
         .where((item) => (!promptAdmission || MemoryAdmissionPolicy.forPrompt(item)) && !directlyConsideredIds.contains(item.id)).toList(growable: false);
     final associatedSelected = TopicAssociationPolicy.selectAssociated(
       directSeeds: directSelected,

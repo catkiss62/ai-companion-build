@@ -14,6 +14,7 @@ import '../../core/presentation/twilight_harbor.dart';
 part 'island_activity.dart';
 part 'island_session_card.dart';
 part 'island_decisions.dart';
+part 'island_order_review.dart';
 
 class FishbowlPage extends StatefulWidget {
   const FishbowlPage({super.key, this.settings = false, this.service});
@@ -227,6 +228,34 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
     if (ok == true && mounted) await _run(() => service.unbind(id));
   }
 
+  Future<void> _reviewOrders() async {
+    if (busy || fish?['enabled'] != true) return;
+    final binding = nonce;
+    final api = service;
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => IslandOrderReviewSheet(
+        readOrders: () => api.pendingMediaOrders(binding),
+        recheck: (ref) => api.recheckMediaOrder(binding, ref),
+      ),
+    );
+    if (mounted && fish?['binding'] == binding) _reloadReceipts();
+  }
+
+  Widget _heldTile(Map<String, dynamic> f) {
+    final enabled = f['enabled'] == true;
+    return ListTile(
+      leading: const Icon(Icons.receipt_long_outlined),
+      title: const Text('待核对扣款'),
+      subtitle: Text('已预留 ¥${_heldAmount(f['heldMicros'] as int)} · ${enabled ? '查看订单' : '开启同步后可核对'}'),
+      trailing: enabled ? const Icon(Icons.chevron_right) : null,
+      onTap: busy || !enabled ? null : _reviewOrders,
+    );
+  }
+
   Future<void> _limits() async {
     final id = nonce;
     final result = await showDialog<(int, Map<String, int>)>(
@@ -371,13 +400,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                   margin: const EdgeInsets.only(bottom: 10),
                   child: Column(
                     children: [
-                      if ((f['heldMicros'] as int? ?? 0) > 0)
-                        ListTile(
-                          title: const Text('待核对扣款'),
-                          subtitle: Text(
-                            '${((f['heldMicros'] as int) / 1000000).toStringAsFixed(4)} 元，仍占用本机预算。',
-                          ),
-                        ),
+                      if ((f['heldMicros'] as int? ?? 0) > 0) _heldTile(f),
                       ListTile(
                         leading: const Icon(Icons.account_balance_wallet_outlined),
                         title: const Text('本机消费预算与周次数'),
@@ -449,6 +472,8 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                 Text('小手机约见上次核实：${_time(f['phoneAt'] as int)}'),
               if (f['enabled'] == true && f['autonomous'] == true)
                 _IslandSessionsView(key: ValueKey(nonce), service: service, nonce: nonce),
+              if ((f['heldMicros'] as int? ?? 0) > 0)
+                Card(child: _heldTile(f)),
               _ActivityTabs(showingDecisions, _selectTab),
               if (showingDecisions) ...[
                 Text('最近 30 条 · 北京时间', style: Theme.of(context).textTheme.labelLarge),

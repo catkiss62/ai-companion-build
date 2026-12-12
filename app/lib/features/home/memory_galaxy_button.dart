@@ -23,11 +23,10 @@ class _MemoryGalaxyButtonState extends State<MemoryGalaxyButton>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _motion = AnimationController(
     vsync: this,
-    duration: const Duration(seconds: 72),
+    duration: const Duration(seconds: 48),
   );
   late final _GalaxyButtonPainter _painter = _GalaxyButtonPainter(_motion);
   bool _tickerEnabled = false;
-  bool _reduceMotion = true;
   bool _resumed = false;
 
   @override
@@ -43,10 +42,8 @@ class _MemoryGalaxyButtonState extends State<MemoryGalaxyButton>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _tickerEnabled = WhaleMotion.enabled(context);
-    final media = MediaQuery.maybeOf(context);
-    _reduceMotion =
-        (media?.disableAnimations ?? false) ||
-        (media?.accessibleNavigation ?? false);
+    // Accessible navigation alone does not request reduced motion. Use the
+    // same system, route and preference gates as the camera illustration.
     _syncMotion();
   }
 
@@ -57,7 +54,7 @@ class _MemoryGalaxyButtonState extends State<MemoryGalaxyButton>
   }
 
   void _syncMotion() {
-    if (_tickerEnabled && _resumed && !_reduceMotion) {
+    if (_tickerEnabled && _resumed) {
       if (!_motion.isAnimating) _motion.repeat();
     } else {
       _motion.stop();
@@ -263,15 +260,24 @@ class _GalaxyButtonPainter extends CustomPainter {
 
   final Animation<double> motion;
 
-  static final List<_ButtonStar> _stars = List.generate(17, (index) {
+  static final List<_ButtonStar> _stars = List.generate(29, (index) {
     return _ButtonStar(
       x: ((index * 137 + 41) % 997) / 997,
       y: ((index * 83 + 29) % 101) / 101,
-      radius: index % 7 == 0 ? 1.5 : 0.65 + (index % 3) * 0.2,
+      radius: index % 4 == 0 ? 1.6 : 0.68 + (index % 3) * 0.22,
       phase: index * 2.399963,
     );
   });
 
+  // The bright core travels with the orbital dust. Reuse this little
+  // four-point shape instead of allocating a path for every star and frame.
+  static final _spark = Path()
+    ..moveTo(0, -1)
+    ..quadraticBezierTo(.09, -.12, .75, 0)
+    ..quadraticBezierTo(.09, .12, 0, 1)
+    ..quadraticBezierTo(-.09, .12, -.75, 0)
+    ..quadraticBezierTo(-.09, -.12, 0, -1)
+    ..close();
   final _halo = Paint()
     ..shader = const RadialGradient(
       colors: [Color(0xbfffe7fa), Color(0x39c7d4ff), Color(0x00e3e7ff)],
@@ -285,24 +291,20 @@ class _GalaxyButtonPainter extends CustomPainter {
     final phase = motion.value * 2 * math.pi;
     final dust = Paint();
     for (int i = 0; i < 42; i++) {
-      final angle = phase * (1 + i % 2) + 2.399963 * i;
+      final angle = phase * (2 + i % 2) + 2.399963 * i;
       final r = span * (.23 + ((i * 81) % 71) / 87);
       final y =
           r * .265 * math.sin(angle) + 2.8 * math.cos(i * 1.2 + phase * 3);
       final shine = .5 + .5 * math.cos(i * 1.38 + phase * 11);
-      dust.color = const Color(0xfffff6ef).withValues(alpha: .16 + .53 * shine);
-      canvas.drawCircle(
-        Offset(r * math.cos(angle), y),
-        .36 + .42 * shine,
-        dust,
-      );
+      dust.color = const Color(0xfffff6ef).withValues(alpha: .12 + .76 * shine);
+      canvas.drawCircle(Offset(r * math.cos(angle), y), .39 + .5 * shine, dust);
     }
     final trail = Paint()
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
     for (int i = 0; i < 4; i++) {
       final r = span * (.35 + i * .25);
-      final angle = .8 + i * 2.35 + phase * (4 - i);
+      final angle = .8 + i * 2.35 + phase * (5 - i);
       final depth = .5 + .5 * math.sin(angle);
       final center = Offset(r * math.cos(angle), r * .265 * math.sin(angle));
       final orbit = Rect.fromCenter(
@@ -312,16 +314,23 @@ class _GalaxyButtonPainter extends CustomPainter {
       );
       for (int j = 0; j < 4; j++) {
         trail
-          ..strokeWidth = 1.2 - .14 * j
+          ..strokeWidth = 1.55 - .18 * j
           ..color = const Color(
             0xfff9e5ff,
-          ).withValues(alpha: (.65 - .17 * j) * (.6 + .4 * depth));
+          ).withValues(alpha: (.8 - .2 * j) * (.6 + .4 * depth));
         canvas.drawArc(orbit, angle - (j + 1) * .071, .074, false, trail);
       }
       canvas.save();
       canvas.translate(center.dx, center.dy);
-      final factor = .74 + .33 * depth;
+      final factor = .85 + .4 * depth;
+      canvas.rotate(.34);
       canvas.scale(factor);
+      if (i.isOdd) {
+        canvas.save();
+        canvas.scale(4.9 + 1.4 * math.sin(phase * 9 + i));
+        canvas.drawPath(_spark, dust..color = const Color(0xeaffe9ef));
+        canvas.restore();
+      }
       canvas.drawCircle(Offset.zero, 8, _halo);
       canvas.drawCircle(
         Offset.zero,
@@ -350,21 +359,27 @@ class _GalaxyButtonPainter extends CustomPainter {
           (star.y * 0.86 + 0.07) * size.height +
           math.sin(t * math.pi * 2 + star.phase) * 1.8;
       if (x < 154 && (y - size.height * .5).abs() < 17) continue;
-      final shimmer = (math.sin(t * math.pi * 12 + star.phase) + 1) / 2;
-      starPaint.color = Color.lerp(
-        const Color(0x459FC6FF),
-        const Color(0xCFF5E9FF),
-        shimmer,
-      )!;
-      canvas.drawCircle(Offset(x, y), star.radius, starPaint);
+      // Long, offset fades with a short dark period, never a whole
+      // field blinking in sync. Integer frequencies loop seamlessly.
+      final pulse = math.sin(
+        t * math.pi * (9 + (star.phase.round() % 6)) + star.phase,
+      );
+      final value = ((pulse + .58) / 1.58).clamp(0.0, 1.0);
+      final shimmer = value * value * (3 - 2 * value);
+      if (shimmer < .01) continue;
+      final center = Offset(x, y);
+      starPaint.color = const Color(
+        0xfff8f1ff,
+      ).withValues(alpha: .96 * shimmer);
+      canvas.drawCircle(center, star.radius * (.65 + .35 * shimmer), starPaint);
       if (star.radius > 1.4) {
-        starPaint.color = const Color(0x226FCEFF);
-        canvas.drawCircle(Offset(x, y), star.radius * 3, starPaint);
-        starPaint
-          ..strokeWidth = .7
-          ..color = Color.fromARGB((180 * shimmer).round(), 255, 244, 254);
-        canvas.drawLine(Offset(x - 3, y), Offset(x + 3, y), starPaint);
-        canvas.drawLine(Offset(x, y - 4), Offset(x, y + 4), starPaint);
+        canvas.save();
+        canvas.translate(x, y);
+        canvas.scale(shimmer);
+        canvas.drawCircle(Offset.zero, 8, _halo);
+        canvas.scale(4.6);
+        canvas.drawPath(_spark, starPaint);
+        canvas.restore();
       }
     }
   }

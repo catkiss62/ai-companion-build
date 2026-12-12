@@ -177,32 +177,35 @@ extension IslandAutonomy on IslandService {
               ? IslandTurnPolicy.socialScene(packet)
               : const {};
           residents?.prime(scene, token);
-          String rules;
-          stage = 'read';
-          final cached = await store.guide(fish);
-          if (ver == null) {
-            rules = cached?['body'] as String? ?? islandIntroduction;
-          } else {
-            try {
-              rules = await guide(nonce, wanted: ver as String);
-            } on IslandError catch (e) {
-              // Failed fetches may not hold up a time-limited visit. Never
-              // downgrade an invalid version, revoked credential or identity.
-              if (!const {404, 429, 502, 503, 504}.contains(e.status) &&
-                  !const {
-                    'TIMEOUT',
-                    'NETWORK',
-                    'rate_limited',
-                    'TOWN_RATE_LIMITED',
-                  }.contains(e.code)) {
-                rethrow;
+          // Only agency uses the static island reference. Game, visit,
+          // activity and Jingyu already contain their own seat instructions.
+          String rules = '';
+          if (kind == 'agency') {
+            stage = 'read';
+            final cached = await store.guide(fish);
+            if (ver == null) {
+              rules = cached?['body'] as String? ?? '';
+            } else {
+              try {
+                rules = await guide(nonce, wanted: ver as String);
+              } on IslandError catch (e) {
+                // Failed fetches may not hold up a time-limited visit. Never
+                // downgrade an invalid version, revoked credential or identity.
+                if (!const {404, 429, 502, 503, 504}.contains(e.status) &&
+                    !const {
+                      'TIMEOUT',
+                      'NETWORK',
+                      'rate_limited',
+                      'TOWN_RATE_LIMITED',
+                    }.contains(e.code)) {
+                  rethrow;
+                }
+                if (await obsolete()) return;
+                await _receiverError(fish, stage, e);
+                rulesUnavailable = true;
+                rules = '${cached?['body'] ?? ''}\n当前岛规暂未核实，仅按本回合提示做免费决定。';
+                explanation = '本轮未获取新版岛规。';
               }
-              if (await obsolete()) return;
-              await _receiverError(fish, stage, e);
-              rulesUnavailable = true;
-              rules =
-                  '${cached?['body'] ?? islandIntroduction}\n当前岛规暂未核实，仅按本回合提示做免费决定。';
-              explanation = '本轮未获取新版岛规。';
             }
           }
           if (await obsolete()) {
@@ -560,20 +563,29 @@ extension IslandAutonomy on IslandService {
               const {500, 502, 503, 504}.contains(e.status) ||
               e.code == 'TOWN_RESTARTING' ||
               (continuous && e.code == 'NETWORK');
-          final wait = e.retryAfter ?? const Duration(seconds: 1);
+          // Keep only this exact staged answer alive through a brief
+          // restart. No new decisions, walks, orders or fallback actions.
+          final floor = Duration(
+            seconds: const [1, 1, 2, 4, 8][attempt.clamp(0, 4)],
+          );
+          final wait = e.retryAfter != null && e.retryAfter! > floor
+              ? e.retryAfter!
+              : floor;
           if (e.retryAfter != null) {
             await _guardTurn(fish, id, deadline, wait: wait);
           }
           if (!transient ||
               e.code == 'TOWN_OFF' ||
               _receiverReason(e) == 'limit' ||
-              attempt >= 2 ||
+              (attempt >= 2 && (!continuous || e.status == 500)) ||
               window.modelTime < wait + const Duration(seconds: 2) ||
               await obsolete()) {
             rethrow;
           }
           await Future<void>.delayed(wait);
-          if (await obsolete()) rethrow;
+          if (clock().millisecondsSinceEpoch >= deadline || await obsolete()) {
+            rethrow;
+          }
           await _metrics(fish, {}, add: {'replays': 1});
         }
       }
@@ -719,7 +731,7 @@ extension IslandAutonomy on IslandService {
       'jingyu' => '按本轮鲸遇规则返回顶层 jy 和 phone。可发动态、评论、打招呼、邀友逛店，配图仅用可用的已有照片。',
       'game' => '本局只按本轮可选规则出牌、投票、发言。',
       'visit' when !isText =>
-        '按 reply.hint 用 say 等字段说自己的话。允许约定时可附 act，kind 为 promise，写 text 和 due_days。量力而行，避免冲突。仅可邀请有免费报价的游戏，不替人付费。',
+        '按 reply.hint 用 say 等字段说自己的话。要求 next 时从 go_on、change_topic、wrap_up 选择，按需填写 topic 和 how。允许约定时可附 act，kind 为 promise，写 text 和 due_days。量力而行，避免冲突。仅可邀请有免费报价的游戏，不替人付费。',
       'activity' when !isText => '按 reply.hint 写你自己的活动发言，有 feeling 字段时附上心情。',
       _ => '只用当前角色说自己的话，勿复述其他人的发言。',
     };
@@ -751,11 +763,13 @@ extension IslandAutonomy on IslandService {
           '确认办不了或拒绝执行本机打算时，单独给 {"wish":"blocked"}。临时插队与等待不要写 blocked。',
         );
       }
-      if (_freeActivity(intent) && mode != 'wake')
+      if (_freeActivity(intent) && mode != 'wake') {
         description.write(islandMediaHint);
+      }
     }
     return [
-      {'role': 'system', 'content': '小鲸鱼的岛上规则资料：\n$rules'},
+      if (rules.isNotEmpty && rules != islandIntroduction)
+        {'role': 'system', 'content': '小鲸鱼的岛上规则资料：\n$rules'},
       {'role': 'system', 'content': description.toString()},
       if (socialHint != null)
         {'role': 'system', 'content': '$islandSocialPreference$socialHint'},
@@ -988,8 +1002,9 @@ String _decisionState(Map ack, Map receipt, {bool moving = false}) {
   }
   if (const {'cancelled', 'canceled'}.contains(state)) return '已取消';
   if (receipt['ok'] == true && state == 'done') {
-    if (islandMovementUnverified(receipt) || islandMovementUnverified(ack))
+    if (islandMovementUnverified(receipt) || islandMovementUnverified(ack)) {
       return '待核对';
+    }
     if (const {'isle:plan', 'plan'}.contains(receipt['action']) &&
         !islandArrivalStated(receipt)) {
       return '已受理';

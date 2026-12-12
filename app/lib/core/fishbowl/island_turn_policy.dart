@@ -967,8 +967,22 @@ class IslandTurnPolicy {
       final feeling = word(model['feeling'], 40);
       if (feeling.isNotEmpty) out['feeling'] = feeling;
     }
+    if (kind != 'visit') return out;
+    // Neither free text nor the model's private "why" can grant a visit
+    // action. Only copy the conversation controls requested by this seat.
+    final next = model['next'];
+    if (asksFor('next') &&
+        const {'go_on', 'change_topic', 'wrap_up'}.contains(next)) {
+      out['next'] = next;
+      for (final (name, max) in const [('topic', 12), ('how', 20)]) {
+        if (!asksFor(name)) continue;
+        final value = model[name];
+        final clean = word(value, max);
+        if (clean.isNotEmpty || value == '') out[name] = clean;
+      }
+    }
     final act = model['act'];
-    if (kind != 'visit' || act == null) return out;
+    if (act == null) return out;
     if (act is! Map ||
         (hint is String &&
             hint.isNotEmpty &&
@@ -1094,9 +1108,24 @@ class IslandTurnPolicy {
     }
     if (turn['kind'] == 'game') {
       final hint = packet['reply'] is Map ? packet['reply']['hint'] : null;
-      if (hint is! String || model.isEmpty || !_gameValue(model, hint)) {
-        return null;
-      }
+      if (hint is! String || model.isEmpty) return null;
+      // The official RPS and pick packets allow a move without a remark.
+      // Exempt only explicitly requested top-level blank speech from string
+      // validation. Nested properties and non-game actions keep the old rules.
+      final hasMove = const {'play', 'pick', 'move', 'vote', 'choice'}.any(
+        (key) =>
+            model[key] is String && (model[key] as String).isNotEmpty ||
+            model[key] is int,
+      );
+      final checked = hasMove
+          ? (Map.of(model)..removeWhere(
+              (k, v) =>
+                  v == '' &&
+                  const {'say', 'text'}.contains(k) &&
+                  hint.contains('"$k"'),
+            ))
+          : model;
+      if (!_gameValue(checked, hint)) return null;
       return Map<String, Object?>.from(model);
     }
     return null;

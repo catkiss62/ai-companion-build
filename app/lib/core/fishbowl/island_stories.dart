@@ -74,7 +74,7 @@ class IslandStories {
       }
       final rows = await local.query(
         'island_stories',
-        columns: ['rid', 'at', 'detail', 'memory_restore'],
+        columns: ['rid', 'at', 'detail', 'memory_restore', 'memory_fallback'],
         where: 'fish=? AND memory=1 AND memory_nonce=?',
         whereArgs: [fish, nonce],
       );
@@ -94,14 +94,21 @@ class IslandStories {
         // A second restore may race the repair worker. Carry forward only a
         // repair staged for the version we actually installed. An existing
         // edited or archived fact always wins over an earlier authorization.
+        final committed =
+            current.isNotEmpty &&
+            (row['memory_restore'] == current ||
+                row['memory_fallback'] == current);
         if (fact == null
-            ? current.isEmpty || row['memory_restore'] != current
+            ? !committed
             : fact['status'] != 'active' || fact['content'] != _content(row)) {
           continue;
         }
         batch.update(
           'island_stories',
-          {'memory_restore': restoredEpoch},
+          {
+            'memory_restore': restoredEpoch,
+            'memory_fallback': committed ? current : '',
+          },
           where:
               'fish=? AND rid=? AND memory_nonce=? AND memory=1 '
               'AND memory_restore=?',
@@ -127,8 +134,8 @@ class IslandStories {
       'island_stories',
       where:
           "fish=? AND (memory=0 OR (memory=1 AND memory_nonce=? "
-          "AND memory_restore!='' AND memory_restore=?))",
-      whereArgs: [fish, nonce, restoredEpoch],
+          "AND ?!='' AND (memory_restore=? OR memory_fallback=?)))",
+      whereArgs: [fish, nonce, restoredEpoch, restoredEpoch, restoredEpoch],
       orderBy: 'memory, at DESC',
       limit: 4,
     );
@@ -172,7 +179,7 @@ class IslandStories {
       });
       if (done) {
         await local.rawUpdate(
-          "UPDATE island_stories SET memory=1,memory_nonce=?,memory_restore='',"
+          "UPDATE island_stories SET memory=1,memory_nonce=?,memory_restore='',memory_fallback='',"
           "shared=CASE WHEN memory=1 AND shared=0 THEN -1 ELSE shared END "
           "WHERE fish=? AND rid=? AND memory=? AND memory_restore=? "
           "AND EXISTS (SELECT 1 FROM fish WHERE id=? AND enabled=1 AND epoch=?)",
@@ -221,18 +228,28 @@ class IslandStories {
     // a restore. Never offer a pre-restore story in that gap.
     final lineage = await db.getSetting('runtime_state_epoch_v1') ?? '';
     final rows = await local.rawQuery(
-      'SELECT * FROM island_stories s WHERE fish=? AND shared=0 AND at BETWEEN ? AND ? '
+      'SELECT s.* FROM island_stories s LEFT JOIN island_album_inbox p '
+      'ON p.fish=s.fish AND p.rid=s.rid '
+      'WHERE s.fish=? AND s.shared=0 AND s.at BETWEEN ? AND ? '
       "AND (s.memory_restore='' OR s.memory_restore!=?) "
+      "AND (s.memory_fallback='' OR s.memory_fallback!=?) "
       "AND NOT EXISTS(SELECT 1 FROM island_report_attempts t WHERE t.fish=s.fish AND t.ref='share:'||s.rid AND t.retry_at>?) "
       'AND NOT EXISTS(SELECT 1 FROM island_runtime i WHERE i.fish=s.fish AND i.lineage!=?) '
-      "AND NOT EXISTS(SELECT 1 FROM island_album_inbox a WHERE a.fish=s.fish AND a.rid=s.rid AND a.album='' AND a.attempts<6) "
+      "AND (p.rid IS NULL OR p.album!='' OR p.attempts>=6) "
       "AND NOT EXISTS(SELECT 1 FROM island_media_reports r JOIN island_media_requests m ON r.fish=m.fish AND r.ref=m.ref "
       "WHERE s.fish=r.fish AND s.rid='event:media:'||m.oid) "
-      'AND NOT EXISTS(SELECT 1 FROM island_stories old WHERE old.fish=s.fish AND old.detail=s.detail AND old.shared!=0) ORDER BY at DESC LIMIT 1',
+      // Stable media receipts and delivered album IDs deduplicate images.
+      // Similar captions must never hide a newer, distinct order forever.
+      'AND NOT EXISTS(SELECT 1 FROM island_stories old LEFT JOIN island_album_inbox a '
+      'ON a.fish=old.fish AND a.rid=old.rid WHERE old.fish=s.fish AND old.shared!=0 '
+      "AND ((p.album!='' AND a.album=p.album) OR "
+      "(COALESCE(p.album,'')='' AND old.detail=s.detail AND old.at>=s.at-21600000))) "
+      'ORDER BY s.at DESC LIMIT 1',
       [
         fish,
         now.subtract(const Duration(hours: 6)).millisecondsSinceEpoch,
         now.millisecondsSinceEpoch,
+        lineage,
         lineage,
         now.millisecondsSinceEpoch,
         lineage,

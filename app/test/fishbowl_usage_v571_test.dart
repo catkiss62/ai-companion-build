@@ -92,6 +92,8 @@ void main() {
       await add(4, 'agent_tool_planning', true);
       await add(5, 'fishbowl_sensitive', true);
       await add(6, 'fishbowl_chat_answer', true);
+      await add(7, 'fishbowl_activity', true);
+      await IslandUsage.failure(db, 'fishbowl_activity', 'timeout', at: now);
       for (var i = 0; i < 2; i++) {
         await IslandUsage.failure(db, lane, 'http_400', at: now);
       }
@@ -99,7 +101,13 @@ void main() {
       final summary = await IslandUsage.today(db, now: now);
       expect(jsonEncode(summary), isNot(contains('sensitive')));
       final byLane = summary['byLane'] as Map;
-      expect(byLane.keys, unorderedEquals([lane, 'fishbowl_chat_answer']));
+      expect(
+        byLane.keys,
+        unorderedEquals([lane, 'fishbowl_chat_answer', 'fishbowl_activity']),
+      );
+      expect(byLane['fishbowl_activity']['attempts'], 1);
+      expect(byLane['fishbowl_activity']['modelFailures'], {'timeout': 1});
+      expect(byLane['fishbowl_activity']['knownEstimateCny'], 0.25);
       expect(byLane[lane], {
         'attempts': 2,
         'unpriced': 1,

@@ -89,8 +89,7 @@ class _TideState extends State<_Tide> with SingleTickerProviderStateMixin {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (!WhaleMotion.enabled(context) ||
-        MediaQuery.accessibleNavigationOf(context)) {
+    if (!WhaleMotion.enabled(context)) {
       _clock.stop();
     } else if (!_clock.isAnimating) {
       _clock.repeat();
@@ -169,8 +168,8 @@ class _TidePainter extends CustomPainter {
     void wave(int i) {
       final (y, rise, high, _, _) = _waves[i];
       final a = (4 + i) * t + 1.9 * i;
-      final drift = .028 * math.cos(a);
-      final lift = scale * (1.45 + .2 * i);
+      final drift = .057 * math.cos(a);
+      final lift = scale * (3.1 + .29 * i);
       final line = Path()
         ..moveTo(0, h * y + math.sin(a) * lift)
         ..cubicTo(
@@ -197,13 +196,16 @@ class _TidePainter extends CustomPainter {
     wave(0);
     wave(1);
     // The pivot stays in the water; the tips follow the trunk with a delay.
-    final sway = 6 * t;
-    final left = 1.8 * math.sin(sway - .78);
-    final right = 1.6 * math.sin(sway - 1.32);
+    final sway = 5 * t;
+    final left = 2.7 * math.sin(sway - .78);
+    final right = 2.3 * math.sin(sway - 1.32);
     canvas.save();
-    canvas.translate(.8 * w, .72 * h + 1.3 * scale * math.sin(5 * t));
+    canvas.translate(
+      .8 * w + 1.6 * scale * math.sin(sway - .6),
+      .72 * h + 2.75 * scale * math.sin(6 * t - .45),
+    );
     canvas.scale(scale);
-    canvas.rotate(-.27 + .088 * math.sin(sway));
+    canvas.rotate(-.23 + .205 * math.sin(sway));
     canvas.translate(-2, -19);
     final tail = Path()
       ..moveTo(-6, 25)
@@ -255,8 +257,8 @@ class _TidePainter extends CustomPainter {
       final a = (6 + i % 3) * t + 2.1 * i;
       final bright = .5 + .5 * math.sin(a);
       final at = Offset(
-        w * x + scale * 3 * math.sin(a),
-        h * y + scale * 1.2 * math.cos(a),
+        w * x + scale * 5.6 * math.sin(a),
+        h * y + scale * 2.3 * math.cos(a),
       );
       paint.color = const Color(
         0xffffdcf2,

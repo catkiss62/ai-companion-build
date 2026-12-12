@@ -286,6 +286,22 @@ class IslandClient {
     if (!_orderRef.hasMatch(ref)) throw const IslandError('岛上社交单号无效。');
     final kind = command['do'];
     if (kind == 'phone') {
+      if (command.containsKey('cancel_meet')) {
+        final meeting = command['cancel_meet'], peer = command['to'];
+        if (meeting is! String ||
+            !RegExp(r'^m_[a-zA-Z0-9_-]{1,78}$').hasMatch(meeting) ||
+            peer is! String ||
+            peer.isEmpty ||
+            command.length != 3) {
+          throw const IslandError('约见尚未核实，未取消。');
+        }
+        return _send(
+          token,
+          'phone',
+          body: {'to': peer, 'cancel_meet': meeting},
+          acceptDeclines: true,
+        );
+      }
       return _send(
         token,
         'phone',
@@ -893,7 +909,9 @@ bool islandMovementRefused(Map raw) => RegExp(
 ).hasMatch(islandText(raw['reason'], 240));
 
 Map<String, Object?>? islandReceipt(Object? raw, String fish) {
-  if (raw is! Map || (raw['fish_id'] != null && raw['fish_id'] != fish)) {
+  if (raw is! Map ||
+      raw['_staleRead'] == true ||
+      (raw['fish_id'] != null && raw['fish_id'] != fish)) {
     return null;
   }
   final id = raw['receipt_id'];
@@ -919,6 +937,9 @@ Map<String, Object?>? islandReceipt(Object? raw, String fish) {
   final label = switch (state) {
     _ when ghost => '平台代写',
     _ when automated => '平台代走',
+    // A final refund may arrive for an already completed receipt. Never infer
+    // this transition from a free-text reason, a zero price or a refusal.
+    _ when raw['state'] == 'refunded' => '已退款',
     _ when raw['ok'] == false || refusal => '没办成',
     'refused' || 'not_home' || 'declined' || 'failed' || 'rejected' => '没办成',
     'cancelled' || 'canceled' => '已取消',
@@ -963,7 +984,7 @@ Map<String, Object?>? islandReceipt(Object? raw, String fish) {
     'at': at,
     'label': label,
     'action': action,
-    'detail': islandText(detail, 320),
-    'spent': islandAmount(raw['spent_yuan']),
+    'detail': label == '已退款' ? '这笔岛上订单已退款。' : islandText(detail, 320),
+    'spent': label == '已退款' ? '' : islandAmount(raw['spent_yuan']),
   };
 }

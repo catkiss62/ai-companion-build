@@ -54,3 +54,9 @@ QQ专用结构化观察入口：[qq_vision_observation.dart](../../lib/core/ai/q
 +560 泛点歌列出有效成品。同群同人的临时歌单可接短歌名。按歌名点播沿用版本判定，原调已删时可命中保留的移调版。
 
 +561 群友申请默认只写点歌卡，App 不再自动提醒或写代发的同意对白。本人选曲或换链接并确认后入队。原请求签名用于群内追问，确认音源签名用于合并同版本，原群、点歌者、回复时限与送达回执仍独立。回归见 qq_singing_requests_test。
+
+## +572 群聊收藏
+
+群友明确说存图时仍受自动收集开关、可收藏内容和原图核实约束。qq_vision_review.dart 负责同群近期图片、引用及发送者定位。qq_sticker_collection.dart 核原图摘要、识图结果和授权，qq_runtime.dart 核实收藏结果后检查待发文案。未获得原图、明确拒绝、重复或关开关的状态不能当作本次新增成功。草稿与事实冲突时限定一次自然改写。普通备份不会覆盖本机独立收藏包，升级不改开关。
+
+回归见 [群聊执行](../../test/qq_group_runtime_v042137_test.dart)、[上下文追问](../../test/qq_context_repair_v042144_test.dart) 与 [收藏存储](../../test/collected_stickers_v042203_test.dart)。

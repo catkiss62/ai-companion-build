@@ -153,6 +153,7 @@ const _socialTitles = {
   'post': '发动态',
   'phone': '私信',
   'meet': '邀请见面',
+  'cancel_meet': '取消约见',
 };
 
 /// A capability question is not consent, even if a model picks a write.
@@ -165,11 +166,17 @@ bool islandOwnerReadOnly(String text) {
 }
 
 bool _authorizedSocial(String kind, String request) {
+  if (kind == 'phone') request = IslandOwnerRequest.directive(request);
   if (islandOwnerReadOnly(request)) return false;
+  if (kind == 'cancel_meet')
+    return IslandOwnerRequest.cancelTarget(request) != null;
+  if (const {'post', 'like', 'say'}.contains(kind) &&
+      !IslandOwnerRequest.publicWrite(kind, request))
+    return false;
   if (const {'phone', 'meet', 'hi'}.contains(kind)) {
     final words = request.replaceAll(RegExp(r'\s+'), '');
     if (RegExp(
-      r'[？?「『“"]|吗|了没|过没|没发|发过|发了|发好了|已经|是否|是不是|要不要|会不会|能不能|可不可以|怎么办|怎么发|功能|草稿|起草|拟稿|先写|先拟|先看|预览|确认后|等我|再发|稍后|等会|待会|一会儿|晚点|改天|下次|有空|以后再|暂缓|等到|提醒|建议|撤回|暂停|算了|别发|不用发|没让|不是让|比如|例如|转述|原话|他说|她说',
+      r'[？?「『“"]|吗|了没|过没|没发|发过|发了|发好了|已经|是否|是不是|要不要|会不会|能不能|可不可以|怎么办|怎么发|功能|草稿|起草|拟稿|先写|先拟|先看|预览|确认后|等我|再发|稍后|等会|待会|一会儿|晚点|改天|下次|有空|以后再|暂缓|等到|提醒|建议|撤回|暂停|算了|先告诉我|先确认|每次|通知我|别发|不用发|没让|不是让|比如|例如|转述|原话|他说|她说',
     ).hasMatch(words)) {
       return false;
     }
@@ -188,10 +195,10 @@ bool _authorizedSocial(String kind, String request) {
   final trigger = switch (kind) {
     'like' => '点赞|点.{0,4}赞|赞一下|赞一个',
     'say' => '评论|留个言|留言|回.{0,4}动态',
-    'hi' => '打.{0,4}招呼|问个好|认识一下|打声招呼',
+    'hi' => '打.{0,4}招呼|问个好|认识一下|打声招呼|问好',
     'post' => '发.{0,9}(?:鲸遇|动态|朋友圈)|鲸遇.{0,3}发一',
     'phone' =>
-      '发.{0,7}私信|给.{1,16}发.{0,4}消息|回.{0,10}(?:私信|消息)|发.{0,4}消息给|回复.{1,10}|私信给|用私信|帮我私信',
+      '发.{0,7}私信|给.{1,16}发.{0,4}消息|回.{0,10}(?:私信|消息)|发.{0,4}消息给|回复.{1,10}|私信给|用私信|帮我私信|向.{1,24}问好',
     'meet' => '约.{1,24}(?:逛|见|一起|散步|玩)|邀请.{1,15}(?:见面|逛|玩|散步)|约.{1,10}出来',
     _ => 'a^',
   };
@@ -214,6 +221,7 @@ String _islandPublicText(Object? raw, int max) {
 // Only the recipient of the owner's imperative can authorize a send. A
 // mention elsewhere (e.g. “给小白发私信，告诉她我和阿鲸在码头”) cannot.
 bool _addresses(String kind, String request, String name) {
+  if (kind == 'phone') request = IslandOwnerRequest.directive(request);
   if (name.isEmpty || !request.contains(name)) return false;
   const prefix =
       r'^(?:(?:鱼缸岛|岛上|鲸遇|小手机|在|用|到|去|上|请|麻烦|帮我|替我|帮忙|你|现在|马上|立即|直接|就|先|那|好|的|[\s，,：:]){0,24})';
@@ -224,12 +232,12 @@ bool _addresses(String kind, String request, String name) {
     'phone' =>
       '(?:(?:给|向)$who\\s*(?:发(?:送)?|回(?:复)?)$message|'
           '发(?:送)?$message给$who|(?:回复|回)$who(?:的?$message)?|'
-          '(?:私信给?|用私信给)$who)$end',
+          '(?:私信给?|用私信给)$who|向${who}问好)$end',
     'meet' =>
       '(?:约|邀请)$who'
           r'(?=去|来|在|到|见|逛|玩|散步|出来|一起|今天|明天|今晚|明晚|今早|明早|后天|凌晨|早上|上午|中午|下午|晚上|傍晚|夜里|半个?小时|[零一二两三四五六七八九十0-9.]+(?:点|时|[:：]|分钟|个?半?小时|月|刻钟)|[\s，,。！!：:；;]|$)',
     'hi' =>
-      '(?:(?:向|和|跟|给|对|与|找)$who\\s*(?:打(?:个|声|一下)?招呼|问个好|认识一下)|认识一下$who)$end',
+      '(?:(?:向|和|跟|给|对|与|找)$who\\s*(?:打(?:个|声|一下)?招呼|问个好|问好|认识一下)|认识一下$who)$end',
     _ => 'a^',
   };
   return RegExp('$prefix$action').hasMatch(request);
@@ -368,6 +376,11 @@ bool _conflictingSocialReceipt(Map data, Map command, String ref, String kind) {
   }
   final ok = records.last['ok'] ?? data['ok'];
   for (final row in records) {
+    if (kind == 'cancel_meet' &&
+        (row['meet_id'] != null && row['meet_id'] != command['cancel_meet'] ||
+            row['cancel_meet'] != null &&
+                row['cancel_meet'] != command['cancel_meet']))
+      return true;
     for (final key in const ['do', 'to', 'post', 'ref']) {
       final expected = key == 'ref' ? ref : command[key];
       if (row[key] != null && expected != null && row[key] != expected) {
@@ -387,9 +400,15 @@ bool _conflictingSocialReceipt(Map data, Map command, String ref, String kind) {
         outcome == 'sent' ||
         outcome == 'meet' ||
         outcome is String && outcome.startsWith('sent:');
-    if (ok == false && sent) return true;
+    if (ok == false && (sent || outcome == 'cancelled')) return true;
     if (ok == true) {
-      if (phone && (kind == 'meet' ? !sent : outcome != 'sent')) return true;
+      if (phone &&
+          (kind == 'cancel_meet'
+              ? outcome != 'cancelled'
+              : kind == 'meet'
+              ? !sent
+              : outcome != 'sent'))
+        return true;
       if (!phone &&
           outcome != null &&
           !{'ok', 'sent', 'done', command['do']}.contains(outcome)) {
@@ -421,6 +440,8 @@ extension IslandQueries on IslandService {
             verb: verb,
             filters: filters,
           )
+        : topic == '相册'
+        ? await _readIslandAlbum(fish, token)
         : await client.ownerRead(token, topic, filters);
     await _require(nonce, enabled: true);
     _checkQueryBinding(data, fish);
@@ -484,15 +505,20 @@ extension IslandQueries on IslandService {
     if (settings['ok'] == false || prefs is! Map || prefs['paused'] != false) {
       return '未核实岛服当前允许操作，本次没有发送。';
     }
+    final quoted = kind == 'phone'
+        ? IslandOwnerRequest.message(userText)?.quote ?? ''
+        : '';
+    if (quoted.runes.length > 60) return '私信原文超过了岛上长度限制，这次没有发送。';
     final text = _islandPublicText(
-      args['text'],
+      quoted.isNotEmpty ? quoted : args['text'],
       kind == 'post'
           ? 80
           : kind == 'phone' || kind == 'meet'
           ? 60
           : 40,
     );
-    if (kind != 'like' && text.isEmpty) return '要发送的文字还需确认，本次未发送。';
+    if (kind != 'like' && kind != 'cancel_meet' && text.isEmpty)
+      return '要发送的文字还需确认，本次未发送。';
     if ([
       'photo',
       'item',
@@ -512,7 +538,69 @@ extension IslandQueries on IslandService {
       'do': kind,
       if (text.isNotEmpty) 'text': text,
     };
-    if (kind == 'phone' || kind == 'meet') {
+    int? meetingTime;
+    if (kind == 'cancel_meet') {
+      if (prefs['phone'] == false) return '岛上小手机已经关闭，本次没有取消。';
+      final target = IslandOwnerRequest.cancelTarget(userText);
+      final page = await client.read(IslandRead.phone, token);
+      _checkQueryBinding(page, fish, fresh: true);
+      final meetings = page['meets'];
+      if (target == null ||
+          meetings is! List ||
+          page['on'] == false ||
+          page['ok'] == false ||
+          args.keys.any((k) => k != 'kind' && k != 'to') ||
+          args['to'] is! String) {
+        return '未核实要取消的见面，本次没有取消。';
+      }
+      // The model never supplies a meeting ID. Match only active meetings
+      // involving this fish, never arbitrary IDs mentioned in a DM.
+      final matches = <({String peer, String id, int at, String name})>[];
+      for (final m in meetings.whereType<Map>()) {
+        final id = m['meet_id'],
+            from = m['from'],
+            to = m['to'],
+            who = m['with'];
+        final at = islandEpoch(m['due'] ?? m['at']);
+        final name = who is Map ? who['name'] : who;
+        final peer = from == fish
+            ? to
+            : to == fish
+            ? from
+            : null;
+        if (m['state'] != 'accepted' ||
+            id is! String ||
+            peer is! String ||
+            peer.isEmpty ||
+            peer == fish ||
+            at == null ||
+            at <= clock().millisecondsSinceEpoch ||
+            who is Map && who['fish_id'] != null && who['fish_id'] != peer)
+          continue;
+        if (name == target || peer == target)
+          matches.add((
+            peer: peer,
+            id: id,
+            at: at,
+            name: name is String ? name : '',
+          ));
+      }
+      if (matches.length != 1 ||
+          matches.single.id.isEmpty ||
+          !{matches.single.peer, matches.single.name}.contains(args['to']) ||
+          (args['to'] as String).isEmpty ||
+          meetings
+                  .whereType<Map>()
+                  .where((m) => m['meet_id'] == matches.single.id)
+                  .length !=
+              1) {
+        return '找不到唯一、还没开始的已约见面。请核实对方和约定，本次没有取消。';
+      }
+      meetingTime = matches.single.at;
+      command['do'] = 'phone';
+      command['to'] = matches.single.peer;
+      command['cancel_meet'] = matches.single.id;
+    } else if (kind == 'phone' || kind == 'meet') {
       if (prefs['phone'] == false) return '岛上私信已经关闭。';
       final target = IslandTurnPolicy.word(args['to'], 128);
       if (target.isEmpty) return '需要一个明确的岛上朋友名字。';
@@ -537,6 +625,8 @@ extension IslandQueries on IslandService {
       if (peer == null || peer.kind != 'phone' || peer.id.isEmpty) {
         return '我还没核实是哪一位朋友，没有发送。请说完整的岛上名字或鱼号。';
       }
+      if (await islandPhoneCooling(fish, peer.id))
+        return '对方尚未回应，岛服要求稍后再发。本轮没有发送。';
       command['do'] = 'phone';
       command['to'] = peer.id;
       if (kind == 'meet') {
@@ -544,6 +634,11 @@ extension IslandQueries on IslandService {
         final place = _islandPublicText(meeting['place'], 40),
             what = _islandPublicText(meeting['what'] ?? '逛逛', 20);
         if (place.isEmpty ||
+            !IslandOwnerRequest.placeMatches(
+              place,
+              userText,
+              invitation: true,
+            ) ||
             what.isEmpty ||
             RegExp(
               '请客|消费|收费|门票|送礼|拍照|点歌|鲸币|饭票|吃饭|买',
@@ -642,9 +737,22 @@ extension IslandQueries on IslandService {
           )) {
         state = '已取消';
         result = '见面时间已经变化，暂未发出邀请。';
+      } else if (meetingTime != null &&
+          meetingTime <= clock().millisecondsSinceEpoch) {
+        state = '已取消';
+        result = '约见时间已到，未发出取消请求。';
       } else {
+        final sentAt = clock().millisecondsSinceEpoch;
         final data = await client.freeSocial(token, command, ref);
         _checkQueryBinding(data, fish, fresh: true);
+        if ((kind == 'phone' || kind == 'meet') && await activeBinding(nonce)) {
+          await rememberIslandPhoneCooldown(
+            fish,
+            command['to'] as String,
+            data,
+            sentAt: sentAt,
+          );
+        }
         final receipts = data['receipts'];
         final individual = receipts is List
             ? receipts.whereType<Map>().firstOrNull
@@ -673,7 +781,11 @@ extension IslandQueries on IslandService {
                     receipts.length == 1 &&
                     (ack['do'] == null || ack['do'] == kind)))) {
           final outcome = islandText(data['outcome']);
-          if (kind == 'meet' && outcome == 'sent') {
+          if (kind == 'cancel_meet' && outcome == 'cancelled') {
+            state = '已取消';
+            result =
+                '岛服确认已取消与${IslandOwnerRequest.cancelTarget(userText)}的这次约见。';
+          } else if (kind == 'meet' && outcome == 'sent') {
             result = '岛服确认已发出私信，见面邀请尚未确认。先查看约定，不重复发送。';
           } else if (kind == 'meet' && outcome.startsWith('sent:')) {
             state = '未办成';
@@ -746,6 +858,8 @@ extension IslandOwnerQueries on IslandService {
     final b = await _require(nonce, enabled: true);
     final now = clock().millisecondsSinceEpoch;
     return (await store.db).transaction((tx) async {
+      // A chat message belongs to one owner action even after switching fish.
+      // Keep old rows intact; pre-v10 databases can already contain duplicates.
       await tx.delete(
         'island_private_effects',
         where: 'at<?',
@@ -755,8 +869,9 @@ extension IslandOwnerQueries on IslandService {
         '''
         INSERT OR IGNORE INTO island_private_effects(fish,message,family,at)
         SELECT ?,?,?,? FROM fish WHERE id=? AND epoch=? AND enabled=1
+        AND NOT EXISTS (SELECT 1 FROM island_private_effects WHERE message=?)
         ''',
-        [b['id'], message, family, now, b['id'], epoch],
+        [b['id'], message, family, now, b['id'], epoch, message],
       );
       return n == 1;
     });

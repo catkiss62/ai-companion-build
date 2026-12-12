@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../ai/deepseek_client.dart';
 import '../fishbowl/island_chat.dart';
+import '../fishbowl/island_owner_request.dart';
 import '../fishbowl/island_client.dart';
 import '../fishbowl/island_service.dart';
 import '../fishbowl/island_time_request.dart';
@@ -100,6 +101,7 @@ class IslandPrivateAgent {
 询问什么时候或能不能做某事只查资料，不提交。明确叫你出门并愿意去时，选 outing 的 go（可先查地点，保留门牌号）。只去确定地点用 walk，改天建议用 suggest，要求取消用 cancel。打工、串门、赴约、参加娱乐可用 activity。只在本轮明确要求时执行一次，不重复申请，不开通恋爱、借贷、投资、买地买车、盖楼或经营。
 明确叫你限时游玩或指定时间参加活动，愿意去时用 outing 的 go，plan 只写活动和地点。暂时不出发也可以预约。要求延长用 extend，提前结束或撤销预约用 stop，查询活动剩余时间用 status 的“计时”。时刻和时长由本机从本轮原话核对，按北京时间执行，不自行加时。只凭预约不能说已经出门。
 问当前位置查“我的”，附近还要查“玩的”或地图。质疑没动只核实位置和回执。约定读朋友相关栏目。资料里说过的事不代表发生了。未确认不得当成成功。
+明确取消与指定朋友已约好的见面用 friends 的 cancel_meet，to 写对方原名或鱼号，不能用 stop 或 withdraw。当前让你带话时，正文的时间、问句和引号只属于要发的消息。
 明确让你明后天回应或下次遇到时问好，可先看鲸遇、私信。如果愿意接下，用 friends 的 defer，没明确点名就省略 with，交给本机核实待回的人。只查回复进度用“委托”，明确撤回未办部分用 withdraw。委托不用 suggest 或即时消息。随口提议不是委托。
 公开互动只使用岛上可公开的资料。要求发已有作品用 album。新付费订单先核对好友、商店等真实资料，合影 with 填鱼号数组，艺术照 art，画铺 paint 须有 venue_id，点歌 song 须有 to 和 title。查资料、纠错、提建议都不下单。
 ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片。'}
@@ -152,7 +154,10 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
       {
         'role': 'user',
         'content': jsonEncode({
-          '用于指代的对话': recent.map((s) => islandText(s, 240)).toList(),
+          // Avoid mixing unrelated private history into an outward-facing
+          // planner. The final private reply still has normal chat context.
+          if (!_canWrite || !_auto)
+            '用于指代的对话': recent.map((s) => islandText(s, 240)).toList(),
           '本轮用户': islandText(user, 2000),
         }),
       },
@@ -452,15 +457,19 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
           !album &&
           _echo({
             for (final e in values.entries)
-              if (!const {
-                'plan',
-                'to',
-                'post',
-                'with',
-                'venue_id',
-                'in_hours',
-                'at',
-              }.contains(e.key))
+              if (!(op == 'phone' &&
+                      e.key == 'text' &&
+                      (IslandOwnerRequest.message(user)?.quote.isNotEmpty ??
+                          false)) &&
+                  !const {
+                    'plan',
+                    'to',
+                    'post',
+                    'with',
+                    'venue_id',
+                    'in_hours',
+                    'at',
+                  }.contains(e.key))
                 e.key: e.value,
           })) {
         return denied('为避免转述私聊，这次没有发送。请只使用岛上的公开资料。');
@@ -694,9 +703,43 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
       }
     }
     if (denied &&
+        _errandOp == null &&
+        _facts.any(
+          (f) => const {
+            'phone',
+            'meet',
+            'hi',
+            'post',
+            'say',
+            'like',
+            'cancel_meet',
+            'photo',
+            'art',
+            'paint',
+            'song',
+            'album',
+          }.contains(f['op']),
+        )) {
+      final claims = RegExp(
+        r'(?<!出)(?:发|发出|发好|提交|传达|送达|私信|私信发|回复|留言|评论|点过赞|点赞|取消|撤销|下单|拍好|约好|约上)(?:出去|过去|出|完|给[一-龥]{1,12})?(?:了|啦|咯|好啦|好了|完毕)|'
+        r'(?:已|已经|刚才|刚刚|刚)(?:给.{1,12})?(?:发给|发过|发出|发好|传达|发送|回复|留言|私信|点赞|取消|撤销|拍好|下单|提交|申请|约好|约上)',
+      );
+      for (final part in text.split(RegExp(r'[，,。！!？?；;\n]'))) {
+        if (claims.hasMatch(part) &&
+            !RegExp(
+              '没有发|没发|没能发|还没发|不能发|并未发|发送失败|没取消|没有取消|取消失败|没下单|没有下单|还没下单',
+            ).hasMatch(part))
+          return true;
+      }
+    }
+    if (denied &&
         RegExp(
           '(?:我|刚|已经|这边)(?:已|刚|已经|给你|帮你|都|成功|向岛上|跟岛上){0,4}(?:申请了|提交了|发了|约好了|拍好了|下单了|办好了|发出去|发出邀请|点了赞)|(?:已|已经)(?:提交|申请|下单|发出|点过赞)',
         ).hasMatch(text))
+      return true;
+    if (_facts.any((f) => f['tool'] == FishbowlTools.media) &&
+        _albums.isEmpty &&
+        RegExp('照片发你了|原图发你了|发给你了|图发过去了|已经发图|把图发了|图片发给你|原图发给你').hasMatch(text))
       return true;
     if (_facts.any(
           (f) =>
@@ -735,7 +778,12 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
             (f) =>
                 f['tool'] == FishbowlTools.outing ||
                 f['tool'] == FishbowlTools.activity ||
-                const {'meet', 'phone', 'hi'}.contains(f['op']) ||
+                const {
+                  'meet',
+                  'phone',
+                  'hi',
+                  'cancel_meet',
+                }.contains(f['op']) ||
                 f['status'] == 'blocked',
           )
           .lastOrNull?['result'];

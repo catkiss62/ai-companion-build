@@ -203,6 +203,7 @@ class PromptBuilder {
         : await memoryBrain.buildContext(
             memoryQuery,
             relevantLimit: memoryLimit,
+            ownerText: latestUserText,
             summaryBefore: recent.isEmpty ? null : recent.first.createdAt,
             retrievalMode: mode.name,
             trace: recallTrace,

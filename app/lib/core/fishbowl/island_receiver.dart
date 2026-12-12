@@ -1,5 +1,11 @@
 part of 'island_service.dart';
 
+// The initial binding has no website settings. As in both official mocks,
+// its first GET /turns establishes the connection even on servers without
+// a settings payload. A previously verified unpause must be rechecked.
+bool _needsResumeProbe(Map account) =>
+    account['state'] == 'not_connected' && account['websitePaused'] == false;
+
 // Port of the receiver behaviour in dsh-fishbowl-town/lib/runner.js (MIT).
 // Android owns one long-poll lease. It does not hold up the next GET while
 // model requests are running, and never parallelizes the fish's own route.
@@ -158,6 +164,7 @@ extension IslandReceiverLoop on IslandService {
     return p['enabled'] == true &&
         p['autonomous'] == true &&
         p['websitePaused'] != true &&
+        !_needsResumeProbe(p) &&
         p['state'] != 'paused' &&
         await _ownsPoll(await store.db) &&
         r.canAsk &&
@@ -511,6 +518,8 @@ extension IslandReceiverLoop on IslandService {
         r.pause();
         r._scope = scope;
       }
+      var resumeProbe = _needsResumeProbe(profile);
+      if (resumeProbe && r._connected) r.pause(keepBackoff: true);
       var connection = r._connectionGeneration;
       var sleeping = false;
       Future<bool> stopped() async {
@@ -528,6 +537,7 @@ extension IslandReceiverLoop on IslandService {
           return true;
         }
         return current['autonomous'] != true ||
+            (!resumeProbe && _needsResumeProbe(current)) ||
             current['epoch'] != epoch ||
             (leased && !await _ownsPoll(await store.db)) ||
             connection != r._connectionGeneration;
@@ -585,18 +595,22 @@ extension IslandReceiverLoop on IslandService {
       hold = continuous;
       if (!r._connected && r._retryAt == null) {
         final previous = await _receiverState(await store.db, fish);
-        if (previous['problem'] == 'limit' && previous['retryAt'] is int) {
+        final reason = previous['problem'];
+        if (const {'limit', 'gateway'}.contains(reason) &&
+            previous['retryAt'] is int) {
           r._retryAt = DateTime.fromMillisecondsSinceEpoch(previous['retryAt']);
-          r._problem = 'limit';
+          r._problem = reason as String;
         }
       }
-      if ((continuous || r._problem == 'limit') &&
+      if ((continuous || const {'limit', 'gateway'}.contains(r._problem)) &&
           r._retryAt != null &&
           r._retryAt!.isAfter(clock())) {
         return _boundedPause(r._retryAt!.difference(clock()));
       }
       final probe = !r._connected;
       late final List turns;
+      late final DateTime received;
+      late final Stopwatch timer;
       try {
         final page = await client.turns(token, probe: probe);
         if (page['_staleRead'] == true ||
@@ -607,11 +621,26 @@ extension IslandReceiverLoop on IslandService {
           throw const IslandError('岛服回合返回格式无法识别。', code: 'MALFORMED');
         }
         turns = page['turns'] as List;
+        received = clock();
+        timer = Stopwatch()..start();
+        if (resumeProbe && !await stopped()) {
+          // A successful GET can establish a connection. It cannot establish
+          // consent or seat readiness by itself. Count verification against
+          // the same deadline and honor backoff on either read.
+          await checkActivityPause(afterProbe: true);
+          final verified = await store.profile(fish);
+          if (!const {'ready', 'in_town'}.contains(verified['state'])) {
+            r.pause(keepBackoff: true);
+            hold = false;
+            return const Duration(seconds: 15);
+          }
+          resumeProbe = false;
+        }
       } catch (error) {
         if (await stopped()) {
           // Even if a scheduled window closed during the GET, the gateway's
           // cooldown still applies to the next wake and receiver takeover.
-          if (_receiverReason(error) == 'limit') {
+          if (const {'limit', 'gateway'}.contains(_receiverReason(error))) {
             final wait = r._backoff(error, clock());
             await _receiverError(fish, 'poll', error, wait: wait);
           }
@@ -625,9 +654,7 @@ extension IslandReceiverLoop on IslandService {
         return _boundedPause(wait);
       }
 
-      final received = clock();
-      final timer = Stopwatch()..start();
-      if (await stopped()) {
+      if (resumeProbe || await stopped()) {
         r.pause();
         hold = false;
         return const Duration(seconds: 15);
@@ -670,7 +697,19 @@ extension IslandReceiverLoop on IslandService {
             islandEpoch(a['deadline'])!.compareTo(islandEpoch(b['deadline'])!),
       );
       final jobs = <_IslandDelivery>[];
-      final receivedAgency = work.any((t) => t['kind'] == 'agency');
+      // Preserve the one startup pull if the only decision on the first
+      // page is already too late to enter _answerTurn. In-flight turns
+      // still hold the lane until they have finished.
+      final receivedAgency = work.any(
+        (t) =>
+            t['kind'] == 'agency' &&
+            IslandModelWindow.fromPacket(
+                  t,
+                  received,
+                  elapsed: () => timer.elapsed,
+                ).modelTime >=
+                const Duration(seconds: 1),
+      );
       if (continuous && receivedAgency) {
         r._resetStartup(needed: false);
       }

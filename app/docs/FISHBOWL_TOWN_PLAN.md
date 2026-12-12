@@ -282,3 +282,13 @@
 - 点歌按至少一元预留，仍检查具体报价、每日预算与每周次数。完成但实价未知时继续预留。匹配同鱼同单同类的可信实价后再结算，明确退款释放，过时回执不能复活已拒绝或已退的订单。预留影响 App 可用额度，本身不会扣岛上的钱。
 - 分享、代回、结果回报明确 JSON 契约。分享失败按单条间隔 2、10、30 分钟，第四次失败只停止该条主动分享。保持第一通道和思考强度，仅在岛上私聊最终表达时把本轮可变通知放到固定人设与规则后。诊断 fishbowlUsage 按手机本地日汇总已观测请求。按规划、正文、自主等分别统计已知估算、缺价次数、命中和未命中 token、输出 token 与结构化请求的脱敏失败类别。旧版共用规划记录不追溯拆分。
 - 验证入口为 test/fishbowl_*_v571_test.dart，以及现有 autonomy、receiver、media、errands、errand_reports、ui 回归。官方 DSH 模拟镇用 DSH_TOWN_ROOT 指定插件根目录后运行 flutter test tools/fishbowl_dsh_mock_test.dart。AstrBot 模拟镇的普通回合和鲸遇需按自身控制接口设置。实际验证进度见唯一总账。
+
+## +572 的实际接入边界
+
+- 手机私聊先区分本轮要查、讨论、立即办还是以后办。对外发送时不向行动规划器提供最近几轮私聊原文。私信单独识别正文与时间。订单核对本人指定的鱼、合照成员、歌名和本次金额上限，仍受官网与本机预算约束。不同鱼号不能重用同一私聊消息授权。此规则不改变她自己上岛时的游玩偏好。
+- 取消见面仅限明示的对象，向当前小手机核实唯一、已接受、未开始的约见。按接入文档小手机协议提交 cancel_meet，收到 cancelled 才确认。不能凭普通 sent、陈旧页面或模型给的约见编号取消。与撤回本机延期委托独立。
+- 个别邀约与复杂转述不能只凭一句“记下了”就交给延期队列。以本机可表达的明确内容、来源摘要与鱼号为准。发前重查原信，旧来信被答复后不借新来信续发。遵守对方未回时的限制。回报按真实结果和附件核对。
+- 活动窗和设置的“待核对扣款”可按单读取回执与相册。未知订单保留原额度与同类限制，不能凭相似描述或时间自动合并或重买。单笔核对不会直接请求消费。制作中费用不应永久计入另一笔订单的外部消费，可信退款优先于过时的完成事件。
+- 设备岛库从 9 升到 10，主库仍为 67。新增延期原信摘要、按对方保存的等待记录及恢复中断保护。读档期间岛服状态不会回退。按原图逐张补缺并尊重手动删除，按订单组织反馈。只对本机有可靠依据的订单补漏，不扫回全部历史。关同步后普通召回不带入岛上经历，保留当前鱼明确问历史的能力，旧聊天和手动相册不删。
+- 旧回合的答案重交受截止、当前绑定、暂停和冷却共同约束。串门保留提示允许的结束意图，游戏允许有效出招带可选空发言。非决策回合移除冗余静态岛规，活动发言纳入第一通道岛上分项用量。保持第一通道、独立预算及社交边界。
+- 验证入口。test/fishbowl_chat_v571_test.dart、test/fishbowl_errands_v569_test.dart、test/fishbowl_reports_v568_test.dart、test/fishbowl_receiver_v568_test.dart、test/fishbowl_policy_v568_test.dart、test/fishbowl_review_v572_test.dart、test/fishbowl_media_v567_test.dart、test/fishbowl_sprite_test.dart、test/fishbowl_event_recovery_v571_test.dart、test/fishbowl_event_memory_v570_test.dart、test/fishbowl_snapshot_v570_test.dart、test/fishbowl_usage_v571_test.dart。

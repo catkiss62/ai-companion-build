@@ -1,3 +1,5 @@
+import '../fishbowl/island_recall.dart';
+import '../fishbowl/island_service.dart';
 import 'turn_recall_trace.dart';
 import '../database/qq_context_evidence.dart';
 import '../models/chat_message.dart';
@@ -13,13 +15,15 @@ import 'memory_retrieval_policy.dart';
 /// Importance and pinning rank relevant items; source admission and revision
 /// rules remain authoritative across both retrieval paths.
 class MemoryBrain {
-  MemoryBrain(this.db);
+  MemoryBrain(this.db, {this.island});
+  final IslandService? island;
 
   final AppDatabase db;
 
   Future<MemoryContext> buildContext(
     String query, {
     int relevantLimit = 8,
+    String? ownerText,
     DateTime? summaryBefore,
     String retrievalMode = 'userTurn',
     TurnRecallTrace? trace,
@@ -31,6 +35,8 @@ class MemoryBrain {
       limit: relevantLimit,
       retrievalMode: retrievalMode,
       promptAdmission: true,
+      islandScope: IslandRecallScope(mode: retrievalMode,
+          ownerText: ownerText ?? query, service: island),
       now: now,
       onRanked: trace?.ranked,
     ))

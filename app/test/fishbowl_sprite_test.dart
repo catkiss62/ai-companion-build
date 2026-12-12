@@ -18,6 +18,8 @@ void main() {
   String? secret;
   String billed = '0.02';
   bool rollDay = false;
+  final receipts = <Map>[];
+  final directFields = <String, dynamic>{};
   final writes = <String>[];
   late IslandStore store;
   Future<http.Response> respond(http.Request r) async {
@@ -49,6 +51,10 @@ void main() {
           'settings': {'paused': paused, 'day_cap_cents': 150},
         };
         break;
+      case 'receipts':
+        expect(r.method, 'GET');
+        data = {'fish_id': 'f1', 'receipts': receipts};
+        break;
       case 'act':
         final body = jsonDecode(r.body);
         expect(body['world'], {'do': 'sprite_set', 'tall': 1.58});
@@ -61,6 +67,7 @@ void main() {
           'ref': body['ref'],
           'do': 'sprite_set',
           'text': '来自岛服的回执',
+          ...directFields,
           'receipt': {
             'fish_id': 'f1',
             'receipt_id': 'a1',
@@ -121,6 +128,8 @@ void main() {
     stale = false;
     secret = null;
     writes.clear();
+    directFields.clear();
+    receipts.clear();
     now = DateTime.utc(2026, 12, 12, 3);
     service = makeService();
     await service.bind('fbo_test');
@@ -335,4 +344,75 @@ void main() {
       expect(await db.query('island_sprite_orders'), isEmpty);
     },
   );
+
+  test(
+    'both provided sprite identities must agree before settlement',
+    () async {
+      final offer = await chat(ask);
+      final ref = IslandSprites.shownRef(offer)!;
+      await db.update(
+        'island_sprite_orders',
+        {'phase': 'accepted', 'receipt': '41'},
+        where: 'ref=?',
+        whereArgs: [ref],
+      );
+      await db.insert('island_spend_holds', {
+        'fish': 'f1',
+        'turn': ref,
+        'micros': 780000,
+        'day': '2026-12-12',
+      });
+      Future<void> verify(String id, int receipt) =>
+          IslandStore.spriteReceipt(db, 'f1', {
+            'ref': id,
+            'receipt_id': receipt,
+            'action': 'isle:sprite_set',
+            'spent_yuan': '0.63',
+            'state': 'done',
+            'ok': true,
+          });
+      await verify('spr_other', 41);
+      await verify(ref, 42);
+      expect(await store.heldMicros('f1'), 780000);
+      await verify(ref, 41);
+      expect(await store.heldMicros('f1'), 0);
+    },
+  );
+  for (final bad in [
+    {'currency': 'USD'},
+    {'receipt_id': 'other'},
+  ]) {
+    test(
+      'conflicting sprite acknowledgement keeps the hold until a single GET can settle it ($bad)',
+      () async {
+        final offer = await chat(ask);
+        directFields.addAll(bad);
+        await chat(IslandSprites.confirmWords, before: offer);
+        final item = (await service.pendingMediaOrders(nonce)).single;
+        expect(item.isSprite, isTrue);
+        expect(item.heldMicros, 780000);
+        expect(item.ref, writes.single);
+        receipts.add({
+          'action': 'isle:sprite_set',
+          'receipt_id': 'a1',
+          'ref': 'spr_other',
+          'state': 'done',
+          'spent_yuan': '0.63',
+          'ok': true,
+        });
+        expect(
+          await service.recheckMediaOrder(nonce, item.ref),
+          contains('保留'),
+        );
+        receipts.single['ref'] = item.ref;
+        expect(
+          await service.recheckMediaOrder(nonce, item.ref),
+          contains('已核实'),
+        );
+        expect(await service.pendingMediaOrders(nonce), isEmpty);
+        expect(writes, hasLength(1));
+        expect(await store.heldMicros('f1'), 0);
+      },
+    );
+  }
 }

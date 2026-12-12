@@ -3,6 +3,7 @@ import '../../core/qq/qq_mention_targets.dart';
 import '../../core/qq/qq_message_material.dart';
 
 typedef QqReviewSource = ({Map<String, Object?> row, List<String?> urls});
+typedef QqCollectionTarget = ({QqReviewSource source, int ordinal});
 
 /// Temporary attachment locators for questions about recently received images.
 /// No image bytes or locators enter archives, diagnostics or model prompts.
@@ -12,6 +13,95 @@ class QqVisionReview {
   static const _recentMs = 90 * 1000;
   final _privateSources = <int, QqReviewSource>{};
   final _groupSources = <String, SplayTreeMap<int, QqReviewSource>>{};
+  // Bound to the same short-lived locator list, never persisted or sent to a model.
+  final _originals = Expando<Map<int, String>>();
+
+  void rememberOriginal(String cid, int seq, int ordinal, String hash) {
+    final source = _groupSources[cid]?[seq];
+    if (source == null || source.urls[ordinal] == null) return;
+    (_originals[source.urls] ??= {})[ordinal] = hash;
+  }
+
+  String? originalHash(QqCollectionTarget target) =>
+      _originals[target.source.urls]?[target.ordinal];
+
+  bool hasPictureContext(Map<String, Object?> row, int now, int resetAt) {
+    final meta = QqMessageMaterial.fromRow(row);
+    if (meta.imageOrigins.isNotEmpty) return true;
+    if (meta.kind == 'quote' || (row['reply_to'] as String? ?? '').isNotEmpty) {
+      return resolve(row, now, resetAt) != null;
+    }
+    return _groupSources[row['conversation_id']]?.values.any((source) {
+      final earlier = source.row;
+      return earlier['accepted_identity'] == row['accepted_identity'] &&
+          earlier['accepted_policy'] == row['accepted_policy'] &&
+          (earlier['seq'] as int) < (row['seq'] as int) &&
+          (earlier['observed_at'] as int) >= resetAt &&
+          now - (earlier['received_at'] as int) <= _recentMs;
+    }) ?? false;
+  }
+
+  // A description of the first picture isn't a request to save it.
+  // Do not change the independent ordinal rules for normal vision questions.
+  static int? _collectionOrdinal(String text, int count) {
+    if (!text.contains('第')) return ordinalFor(text, count);
+    final clauses = text.split(RegExp(r'[，,。；;！!]')).where((s) =>
+        RegExp(r'存|收藏').hasMatch(s) && s.contains('第')).toList();
+    final focus = clauses.length == 1 ? clauses.single : text;
+    if (_number.allMatches(focus).length != 1 ||
+        '第'.allMatches(focus).length != 1) {
+      return null;
+    }
+    return ordinalFor(focus, count);
+  }
+
+  QqCollectionTarget? collectionTarget(Map<String, Object?> focus, String text,
+      int now, int resetAt) {
+    final sources = _groupSources[focus['conversation_id']];
+    if (sources == null) return null;
+    final material = QqMessageMaterial.fromRow(focus);
+    final seq = focus['seq'] as int;
+    bool eligible(QqReviewSource source) {
+      final row = source.row;
+      return row['accepted_identity'] == focus['accepted_identity'] &&
+          row['accepted_policy'] == focus['accepted_policy'] &&
+          (row['observed_at'] as int) >= resetAt;
+    }
+    QqCollectionTarget? select(QqReviewSource? source) {
+      if (source == null || !eligible(source)) return null;
+      final meta = QqMessageMaterial.fromRow(source.row);
+      if (meta.partial) return null;
+      final slots = <int>[
+        for (int i=0; i<meta.imageOrigins.length; i++)
+          if (meta.imageOrigins[i] == 'outer') i,
+      ];
+      final position = _collectionOrdinal(text, slots.length);
+      if (position == null) return null;
+      final ordinal = slots[position];
+      if (ordinal >= source.urls.length || source.urls[ordinal] == null) return null;
+      return (source: source, ordinal: ordinal);
+    }
+    // A broken or ambiguous reference must never fall through to an interloper.
+    if (material.kind == 'quote' || material.reference.isNotEmpty ||
+        (focus['reply_to'] as String? ?? '').isNotEmpty) {
+      return select(resolve(focus, now, resetAt));
+    }
+    // Pronouns and unverified nicknames cannot identify another member.
+    // Ask for a quote instead of reusing the requesting member's last image.
+    if (RegExp(r'(?:他|她|它|对方|别人|群友|人家).{0,8}(?:发|传|图|表情|张)').hasMatch(text) ||
+        RegExp(r'(?:发|传)的').hasMatch(text) && !RegExp(r'我(?:刚|才|刚刚|刚才)?(?:发|传)的').hasMatch(text)) {
+      return null;
+    }
+    if (material.imageOrigins.isNotEmpty) return select(sources[seq]);
+    final recent = sources.values.where((source) =>
+        eligible(source) && (source.row['seq'] as int) < seq &&
+        now - (source.row['received_at'] as int) <= _recentMs &&
+        QqMessageMaterial.fromRow(source.row).imageOrigins.contains('outer')).toList();
+    final own = recent.where((source) => source.row['sender'] == focus['sender']).toList();
+    if (own.isNotEmpty) return own.length == 1 ? select(own.single) : null;
+    if (text.contains('我发') || text.contains('我刚') || text.contains('我的')) return null;
+    return recent.length == 1 ? select(recent.single) : null;
+  }
   final _observations = <String, String>{};
 
   static final _picture = RegExp(r'图|截图|动图|画面|照片|表情包|附件');

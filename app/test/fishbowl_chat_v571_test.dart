@@ -29,6 +29,9 @@ void main() {
   late IslandPrivateAgent agent;
   late String nonce;
   var phoneOutcome = 'sent';
+  var meetings = <Map<String, Object?>>[];
+  final planningInputs = <String>[];
+  Map<String, Object?>? phoneAck;
   var locationFails = false;
   final now = DateTime.utc(2026, 12, 13, 12);
   final requests = <http.Request>[];
@@ -67,6 +70,7 @@ void main() {
       calls: 6,
       plan: (messages, tools) async {
         manifests.add(jsonEncode(tools));
+        planningInputs.add(jsonEncode(messages));
         return (
           reasoning: '',
           calls: steps.isEmpty ? <DeepSeekToolCall>[] : steps.removeAt(0),
@@ -182,8 +186,8 @@ void main() {
             },
             'phone' =>
               r.method == 'POST'
-                  ? {'ok': true, 'outcome': phoneOutcome}
-                  : {'ok': true, 'threads': []},
+                  ? phoneAck ?? {'ok': true, 'outcome': phoneOutcome}
+                  : {'ok': true, 'threads': [], 'meets': meetings},
             'bonds' => {
               'ok': true,
               'friends': [_a, _b],
@@ -208,6 +212,9 @@ void main() {
     await service.setAutonomous(nonce, true);
     locationFails = false;
     phoneOutcome = 'sent';
+    phoneAck = null;
+    meetings = [];
+    planningInputs.clear();
     requests.clear();
     results.clear();
     manifests.clear();
@@ -433,4 +440,225 @@ void main() {
     const falsehood = '我都回复了，阿鲸和阿岚都收到了。';
     expect(agent.verifiedBody(falsehood), isNot(falsehood), reason: facts);
   });
+
+  test(
+    'A lookup never authorizes publication, movement or a new outing',
+    () async {
+      final wrongPost = call('post', tool: 'jingyu', args: {'text': '海边的风很大。'});
+      for (final (user, action) in [
+        ('鱼缸岛，查一下你发过的动态。', wrongPost),
+        ('你在鲸遇发的动态我看到了。', wrongPost),
+        ('鱼缸岛，出门之前告诉我一声。', go),
+        ('鱼缸岛，你出门时遇到谁了？说说看。', go),
+        ('鱼缸岛，查询出门记录。', go),
+        ('鱼缸岛，你去镜湖的计划我看见了。', walk),
+        ('鱼缸岛，你去镜湖还是民宿，先说说。', walk),
+        ('鱼缸岛，从镜湖出发，去民宿。', walk),
+      ]) {
+        await chat(user, [
+          [action],
+        ], id: user);
+        expect(
+          [...posts('act'), ...posts('agency'), ...posts('jingyu')],
+          isEmpty,
+          reason: user,
+        );
+      }
+      await chat(
+        '鲸遇，发一条动态吧。',
+        [
+          [wrongPost],
+        ],
+        recent: ['用户：今晚我发烧要请假。'],
+      );
+      expect(planningInputs.last, isNot(contains('发烧')));
+      expect(posts('jingyu'), hasLength(1));
+    },
+  );
+
+  test(
+    'Question marks, dates and quoted words in an immediate DM are its body',
+    () async {
+      for (final (instruction, supplied, expected) in [
+        ('鱼缸岛，帮我向阿鲸问好。', '阿鲸，今天过得怎么样？', '阿鲸，今天过得怎么样？'),
+        ('鱼缸岛，给阿鲸发私信说“你好”。', '别的消息', '你好'),
+        ('鱼缸岛，给阿鲸发私信，问她明天有空吗。', '明天有空吗？', '明天有空吗？'),
+        ('鱼缸岛，给阿鲸发私信，告诉她明天见。', '明天见。', '明天见。'),
+        ('鱼缸岛，给阿鲸发私信说“我明天下午就回来”。', '我明天下午就回来', '我明天下午就回来'),
+      ]) {
+        final n = posts('phone').length;
+        await chat(instruction, [
+          [
+            call('phone', args: {'to': '阿鲸', 'text': supplied}),
+          ],
+        ], id: instruction);
+        expect(posts('phone'), hasLength(n + 1), reason: instruction);
+        final body = jsonDecode(utf8.decode(posts('phone').last.bodyBytes));
+        expect(body['text'], expected);
+        expect(body['to'], 'f1');
+      }
+      for (final q in [
+        '鱼缸岛，明天给阿鲸发私信说“你好”。',
+        '鱼缸岛，给阿鲸发私信，先写草稿。',
+        '鱼缸岛，给阿鲸发私信，每次都要先告诉我。',
+        '鱼缸岛，给阿鲸发私信说“你好”，先别发。',
+      ]) {
+        await chat(q, [
+          [call('phone', args: peer)],
+        ], id: q);
+      }
+      expect(posts('phone'), hasLength(5));
+    },
+  );
+
+  test(
+    'A meeting requires the actual requested venue, not another local place',
+    () async {
+      const q = '鱼缸岛现在约阿鲸去码头散步，半小时后见。';
+      await chat(q, [
+        [
+          call(
+            'meet',
+            args: {...peer, 'place': '公园', 'what': '散步', 'in_hours': 0.5},
+          ),
+        ],
+      ]);
+      expect(posts('phone'), isEmpty);
+      await chat(q, [
+        [
+          call(
+            'meet',
+            args: {...peer, 'place': '码头', 'what': '散步', 'in_hours': 0.5},
+          ),
+        ],
+      ], id: 'correct');
+      expect(posts('phone'), hasLength(1));
+    },
+  );
+
+  test(
+    'Refused direct messages honor the peer cooldown and cannot sound sent',
+    () async {
+      phoneAck = {
+        'ok': false,
+        'outcome': 'unanswered',
+        'retry_at':
+            now.add(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000,
+      };
+      const q = '鱼缸岛给阿鲸发私信。';
+      await chat(q, [
+        [call('phone', args: peer)],
+      ]);
+      for (final claim in [
+        '私信已经给阿鲸发过去了。',
+        '给阿鲸发了。',
+        '消息发出去了。',
+        '发了，等她回吧。',
+        '发好了。',
+      ]) {
+        expect(agent.verifiedBody(claim), isNot(claim), reason: claim);
+      }
+      phoneAck = null;
+      await chat(q, [
+        [call('phone', args: peer)],
+      ], id: 'retry');
+      expect(posts('phone'), hasLength(1));
+      await chat('鱼缸岛给阿岚发私信。', [
+        [
+          call('phone', args: {...peer, 'to': '阿岚'}),
+        ],
+      ], id: 'other');
+      expect(posts('phone'), hasLength(2));
+    },
+  );
+
+  Map<String, Object?> meeting([String id = 'm_1']) => {
+    'meet_id': id,
+    'state': 'accepted',
+    'from': 'f1',
+    'to': 'f0',
+    'with': '阿鲸',
+    'at': now.add(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000,
+    'place': 'pier',
+    'place_name': '码头',
+    'what': '看日落',
+  };
+
+  test(
+    'Cancel only a unique active appointment from this fish’s live phone',
+    () async {
+      meetings = [meeting()];
+      phoneOutcome = 'cancelled';
+      final cancel = call('cancel_meet', args: {'to': '阿鲸'});
+      for (final q in ['取消鱼缸岛上和阿鲸的见面', '鱼缸岛，取消和阿鲸的见面。', '鱼缸岛，帮我把和阿鲸的约定取消。']) {
+        final result = await chat(q, [
+          [cancel],
+        ], id: q);
+        expect(result, contains('岛服确认已取消'), reason: q);
+        expect(jsonDecode(utf8.decode(posts('phone').last.bodyBytes)), {
+          'to': 'f1',
+          'cancel_meet': 'm_1',
+        });
+      }
+      expect(posts('phone'), hasLength(3));
+      expect(posts('agency'), isEmpty);
+      expect(manifests.last, contains('cancel_meet'));
+    },
+  );
+  test(
+    'Cancel never uses another fish, stale meetings, guesses or extra commands',
+    () async {
+      final cancel = call('cancel_meet', args: {'to': '阿鲸'});
+      const q = '鱼缸岛，取消和阿鲸的见面。';
+      var serial = 0;
+      for (final choices in [
+        [meeting(), meeting('m_2')],
+        [
+          {...meeting(), 'to': 'f2'},
+        ],
+        [
+          {...meeting(), 'state': 'started'},
+        ],
+        [
+          {...meeting(), 'state': 'proposed'},
+        ],
+        [
+          {...meeting(), 'at': now.millisecondsSinceEpoch ~/ 1000},
+        ],
+        [
+          {...meeting(), 'with': '丶阿鲸'},
+        ],
+        [
+          {...meeting(), 'meet_id': 'unknown'},
+        ],
+      ]) {
+        meetings = choices;
+        await chat(q, [
+          [cancel],
+        ], id: 'bad${++serial}');
+      }
+      meetings = [meeting()];
+      for (final line in [
+        '鱼缸岛不要取消和阿鲸的约见。',
+        '鱼缸岛，取消和阿鲸的见面了吗？',
+        '鱼缸岛，取消和阿岚的见面。',
+        '鱼缸岛，取消和和阿鲸的见面。',
+        '鱼缸岛，帮我取消见面。',
+        '鱼缸岛，假如取消和阿鲸的见面。',
+        '明天鱼缸岛，取消和阿鲸的约见。',
+      ]) {
+        await chat(line, [
+          [cancel],
+        ], id: line);
+      }
+      expect(posts('phone'), isEmpty);
+      phoneAck = {'ok': true, 'outcome': 'sent'};
+      final unknown = await chat(q, [
+        [cancel],
+      ], id: 'wrong-ack');
+      expect(posts('phone'), hasLength(1));
+      expect(unknown, isNot(contains('岛服确认已取消')));
+      expect(agent.verifiedBody('已取消和阿鲸的约定。'), isNot('已取消和阿鲸的约定。'));
+    },
+  );
 }

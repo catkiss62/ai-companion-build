@@ -18,6 +18,10 @@ import 'package:ai_companion_localfirst/core/ai/chat_api_provider.dart';
 import 'package:ai_companion_localfirst/core/stickers/sticker_expression_service.dart';
 import 'package:ai_companion_localfirst/core/stickers/sticker_pack.dart';
 import 'package:ai_companion_localfirst/integrations/qq_private/qq_stickers.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_sticker_collection.dart';
+import 'package:ai_companion_localfirst/core/stickers/collected_sticker_storage.dart';
+import 'package:ai_companion_localfirst/core/ai/qq_vision_observation.dart';
+import 'package:crypto/crypto.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/jev_decision_gateway.dart';
 import 'package:ai_companion_localfirst/core/illustration/illustration_client.dart';
@@ -122,6 +126,8 @@ class _RecordedSongVoice extends QqSongVoice {
 
 class _Vision extends QqVision {
   _Vision(super.secure);
+  final originals = <String,Uint8List>{};
+  String imageType = 'meme';
   int calls=0;bool? lastFirstChannel;
   final questions = <String>[];
   @override Future<void> cleanStale()async{}
@@ -129,6 +135,15 @@ class _Vision extends QqVision {
     required bool fallback,required Future<bool> Function() current,Future<String?> Function(String)? cached,bool firstChannel=false,bool retryTransient=false,String question='',
     Future<void> Function(Uint8List bytes,String mime,String contentHash)? originalObserver})async {
     lastFirstChannel=firstChannel;
+    final original=originals[url];
+    if (original != null) {
+      final digest=sha256.convert(original).toString();
+      await originalObserver?.call(original,'image/png',digest);
+      final prior=await cached?.call(digest);
+      if (prior != null) return (text:prior,fingerprint:digest);
+      calls++;
+      return (text:QqVisionObservationData.encode({'summary':'小猫抱头，表示头疼。','image_types':[imageType]}),fingerprint:digest);
+    }
     await originalObserver?.call(Uint8List.fromList([1,2,3]),'image/png','same-original-content');
     final hash='same-fixture-pixels:$question';final old=await cached?.call(hash);
     if(old!=null) return (text:old,fingerprint:hash);
@@ -160,7 +175,7 @@ http.Response _sse(String content)=>http.Response.bytes(utf8.encode('data: ${jso
   headers:{'content-type':'text/event-stream; charset=utf-8'});
 
 void main(){
-  TestWidgetsFlutterBinding.ensureInitialized();sqfliteFfiInit();
+  TestWidgetsFlutterBinding.ensureInitialized();sqfliteFfiInit();databaseFactory=databaseFactoryFfi;
   late AppDatabase db;late QqStore store;late _Secure secure;late _Api api;late _Vision vision;
   late QqPrivateConfig config;late QqOptions options;late QqRuntime runtime;late DateTime clock;
   late List<http.Request> requests;late List<String> statuses;late List<http.Request> jevRequests;
@@ -220,6 +235,118 @@ void main(){
     for(final e in {20:1,22:1,32:2,34:16}.entries){view.setUint16(e.key,e.value,Endian.little);}
     await File('${root.path}/$id.$attempt.wav').writeAsBytes(raw);
     await db.setSetting('singing_record_v1:$id',jsonEncode(job.toMap()));
+  }
+  test('QQ collection selects outer commands only and leaves ordinary chat alone',() {
+    for (final text in ['存','帮我存图','存一下吧','把这张表情存起来','小鲸鱼存表情包','存第二张','存他刚发的图','第一张有点糊，存第二张']) {
+      expect(QqCollectionRequest.comment({'content':text}), isNotNull,reason:text);
+    }
+    for (final text in ['你存了吗','我存图了','我去存钱','这是存档','怎么存表情','如果你存图就会看到']) {
+      expect(QqCollectionRequest.comment({'content':text}), isNull,reason:text);
+    }
+    for (final text in ['我已经存了500块钱','我已经存了30万','快递收了','我已存档','银行卡里存了五千元']) {
+      expect(QqCollectionRequest.checking(text,linked:true),isFalse,reason:text);
+      expect(QqCollectionRequest.claims(text),isFalse,reason:text);
+    }
+    expect(QqCollectionRequest.checking('存了吗'),isFalse);
+    expect(QqCollectionRequest.checking('存了吗',linked:true),isTrue);
+    expect(QqCollectionRequest.checking('这张图存了吗'),isTrue);
+    for (final text in ['没让你存图','别再帮我存图了','禁止你存这张','我没叫你收藏这张图']) {
+      expect(QqCollectionRequest.comment({'content':text}),isNotNull,reason:text);
+      expect(QqCollectionRequest.blocked(text),isTrue,reason:text);
+    }
+    for (final text in ['没存','我没有保存','我还没存好','这次没能存起来','没收藏','这张我不收了','没有入库啦','我还没收过']) {
+      expect(QqCollectionRequest.claims(text),isFalse,reason:text);
+    }
+    for (final text in ['存了','存好啦','我已经存下来了','收进表情包了','加入表情库了','早就存过啦','已经在我的收藏夹里了','入库啦','收了！','之前就收过了']) {
+      expect(QqCollectionRequest.claims(text),isTrue,reason:text);
+    }
+  });
+  test('QQ collection exempts only the first self-created pack from context invalidation', () {
+    String stamp(String? packs, {String mode='off',String? edits}) => jsonEncode([mode,packs,edits]);
+    final added=jsonEncode([CollectedStickerStorage.packId]);
+    expect(QqCollectionRequest.firstPackAdded(stamp(null),stamp(added)),isTrue);
+    expect(QqCollectionRequest.firstPackAdded(stamp('["existing"]'),stamp(added)),isFalse);
+    expect(QqCollectionRequest.firstPackAdded(stamp(null),stamp(added,mode:'on')),isFalse);
+    expect(QqCollectionRequest.firstPackAdded(stamp(null),stamp(added,edits:'{}')),isFalse);
+  });
+  for(final scenario in ['same sender','quote','inline','autonomous','disabled','revoked','ambiguous','duplicate','status',
+      'wrong quote','replaced','refusal','unsuitable','malformed','negative','twice false',
+      'forbid','forbid without tag','pronoun','ordinal','money','past claim']) {
+    test('QQ collection verifies actual result: $scenario',() async {
+      const one='https://fixture.test/one.png',two='https://fixture.test/two.gif';
+      const tag='<qq_collect>{"candidate":"c1","caption":"小猫抱头，表示头疼"}</qq_collect>';
+      final png=base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==');
+      final gif=base64Decode('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7');
+      vision.originals.addAll({one:png,two:gif});
+      if (scenario=='unsuitable') vision.imageType='document';
+      final storage=CollectedStickerStorage(db:db);
+      if (scenario=='duplicate') {
+        await storage.collect(png,caption:'小猫抱头',source:'qq',sourceId:'existing');
+      }
+      if (scenario=='disabled' || scenario=='twice false') await db.setSetting(CollectedStickerStorage.autoSetting,'false');
+      Future<void> receive(String id,String sender,String text,{String? image,bool direct=false,String? quote}) async {
+        final msg=event(id,text,sender:sender,mention:direct);
+        if (image!=null) msg['attachments']=[{'content_type':'image/png','url':image}];
+        if (scenario=='ordinal' && id=='a') msg['attachments']=[
+          {'content_type':'image/gif','url':two},{'content_type':'image/png','url':one},
+        ];
+        if (quote!=null) msg['message_reference']={'message_id':quote};
+        await runtime.accept(msg,group:true);
+        await runtime.process(cid());
+        clock=clock.add(const Duration(seconds:3));
+      }
+      final inline=scenario=='inline' || scenario=='autonomous';
+      if (!inline) {
+        await receive('a','sender-a','看看这张',image:one);
+        await receive('b',scenario=='ambiguous'?'sender-a':'sender-b','看看那张',image:two);
+      }
+      if (scenario=='replaced') vision.originals[one]=gif;
+      final replies=<String>[];
+      final correction=scenario=='duplicate'?'我之前就收过了':'没存上呀';
+      handler=(r,b)async {
+        if (b['stream']!=true) return _json(b['max_tokens']==60?{'safe':true}:{'participation':'direct'});
+        replies.add(jsonEncode(b['messages']));
+        if (scenario=='revoked') await db.setSetting(CollectedStickerStorage.autoSetting,'false');
+        if (replies.length>1 && scenario!='twice false') return _sse(correction);
+        if (scenario=='refusal') return _sse('这张我不收了$tag');
+        if (scenario=='forbid without tag') return _sse('收了！');
+        if (scenario=='past claim') return _sse('已经在我的收藏夹里了');
+        if (scenario=='money') return _sse('你已经存了500块钱啦');
+        if (scenario=='malformed') return _sse('存了$tag$tag');
+        if (scenario=='same sender') return _sse('存了！');
+        return _sse('我存好啦$tag');
+      };
+      final text=switch(scenario) {
+        'same sender'=>'存','negative'=>'别存图','autonomous'=>'你看它的表情','inline'=>'帮我存表情包','status'=>'刚才存了吗',
+        'forbid'=>'没让你存图','forbid without tag'=>'别再帮我存图了','pronoun'=>'存他刚发的图',
+        'ordinal'=>'第一张有点糊，存第二张','money'=>'我已经存了500块钱','past claim'=>'这图你存过没',_=>'存图',
+      };
+      await receive('request',scenario=='quote'?'sender-b':'sender-a',text,direct:true,
+        image:inline?one:null,quote:scenario=='quote'?'a':scenario=='wrong quote'?'nonexistent':null);
+      final saved=await storage.sources();
+      final success=inline || scenario=='same sender' || scenario=='quote' || scenario=='ordinal';
+      expect(vision.calls,inline?1:2,reason:'no second vision inference');
+      expect(saved.keys,success || scenario=='duplicate'?['memes/${sha256.convert(png)}.png']:isEmpty,reason:statuses.toString());
+      if (scenario=='duplicate') {
+        expect(saved.values.single['source_id'],'existing');
+        expect(statuses,isNot(contains('sticker_collected')));
+      }
+      expect(replies.join(),isNot(contains('https://fixture.test/')));
+      if (scenario=='money') {
+        expect(replies.single,isNot(contains('【收藏状态】')));
+        expect(replies.single,isNot(contains('【本轮存图结果】')));
+        expect(api.sent.single['text'],'你已经存了500块钱啦');
+        return;
+      }
+      expect(replies.length,success || scenario=='refusal'?1:2);
+      if (scenario=='twice false') {
+        expect(api.sent,isEmpty);
+      } else {
+        expect(api.sent.single['text'],success?contains('存'):scenario=='refusal'?'这张我不收了':correction);
+        expect(api.sent.single['text'],isNot(contains('qq_collect')));
+      }
+      if (scenario=='disabled' || scenario=='revoked') expect(await storage.enabled(),isFalse);
+    });
   }
   test('QQ song anchors multiple requesters separately and keeps new songs pending',()async {
     final flow=await songRuntime();

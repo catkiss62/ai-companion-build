@@ -14,7 +14,8 @@ void main() {
   late IslandService island;
   late IslandStore store;
   late List<Map> posts;
-  late Map<String, dynamic> social, prefs, album;
+  late Map<String, dynamic> social, prefs, album, receipts;
+  final reads = <String>[];
   late DateTime now;
   late String outcome;
   late int cents, billed;
@@ -42,6 +43,8 @@ void main() {
       ],
     };
     outcome = 'making';
+    receipts = {'receipts': []};
+    reads.clear();
     db = await databaseFactoryFfi.openDatabase(
       inMemoryDatabasePath,
       options: OpenDatabaseOptions(
@@ -77,6 +80,10 @@ void main() {
                     'price_yuan': '0.25',
                   };
           } else {
+            if (path == 'receipts' || path == 'album') {
+              expect(request.method, 'GET');
+              reads.add(path);
+            }
             if (path == 'album' && whenReading != null) await whenReading!();
             body = switch (path) {
               'spending' => {
@@ -91,10 +98,12 @@ void main() {
               },
               'settings' => {'settings': prefs},
               'album' => album,
+              'receipts' => receipts,
               'social' => social,
               'bonds' => {
                 'friends': [
                   {'fish_id': 'f_x', 'name': '蓝蓝'},
+                  {'fish_id': 'f_y', 'name': '浅浅'},
                 ],
               },
               'look' => {'text': '普通照 ¥0.01 起'},
@@ -260,9 +269,12 @@ void main() {
     expect(await db.query('media_orders'), hasLength(1));
     await pending('maybeSent', 'sending');
     now = now.add(const Duration(days: 8));
-    await order('m3', kind: 'art', user: '拍艺术照');
+    await order('m3');
     expect(posts, hasLength(1));
     expect(await store.heldMicros('me'), 500000);
+    await order('separate-kind', kind: 'art', user: '拍艺术照');
+    expect(posts, hasLength(2));
+    expect(await store.heldMicros('me'), 950000);
   });
   test(
     'budget changes release reserved media only, never uncertain charges',
@@ -1063,4 +1075,282 @@ void main() {
       expect(posts, hasLength(2));
     },
   );
+
+  for (final (text, kind, details) in <(String, String, Map)>[
+    ('鱼缸岛，给蓝蓝点歌，歌名《晴天》。', 'song', {'to': 'f_y', 'title': '晴天'}),
+    ('鱼缸岛，给蓝蓝点歌，歌名《晴天》。', 'song', {'to': 'f_x', 'title': '七里香'}),
+    ('鱼缸岛，给蓝蓝点一首晴天。', 'song', {'to': 'f_x', 'title': '七里香'}),
+    (
+      '鱼缸岛，和蓝蓝拍一张合照',
+      'photo',
+      {
+        'with': ['f_y'],
+      },
+    ),
+    ('鱼缸岛，和蓝蓝拍一张合照', 'photo', {}),
+    (
+      '鱼缸岛，和蓝蓝、浅浅拍张合影。',
+      'photo',
+      {
+        'with': ['f_x'],
+      },
+    ),
+    (
+      '鱼缸岛，自己拍张单人照',
+      'photo',
+      {
+        'with': ['f_y'],
+      },
+    ),
+    (
+      '鱼缸岛，和蓝蓝拍张合影',
+      'photo',
+      {
+        'with': ['f_x', 'f_y'],
+      },
+    ),
+    ('去岛上请画铺画一张送给主人', 'paint', {'venue_id': 'v_x', 'to': 'f_x'}),
+    ('去岛上请画铺画一张送给蓝蓝', 'paint', {'venue_id': 'v_x', 'to': 'owner'}),
+    ('鱼缸岛，帮我拍一张普通照，最多花0.1元。', 'photo', {}),
+    ('鱼缸岛拍张普通照，预算两毛。', 'photo', {}),
+    ('岛上给蓝蓝点歌，最多花0.5元', 'song', {'to': 'f_x', 'title': '晴天'}),
+    ('鱼缸岛，拍照真好玩。', 'photo', {}),
+    (
+      '岛上给我拍一张自拍',
+      'photo',
+      {
+        'with': ['f_x'],
+      },
+    ),
+    (
+      '岛上拍张个人照',
+      'photo',
+      {
+        'with': ['f_x'],
+      },
+    ),
+    ('鱼缸岛去看看拍照的地方', 'photo', {}),
+    ('你在鱼缸岛拍照这件事我知道了', 'photo', {}),
+    ('鱼缸岛拍艺术照太贵了，留点钱', 'art', {}),
+    ('鱼缸岛，阿鲸发了张拍照合影。', 'photo', {}),
+    ('岛上拍张普通照的记录给我看看', 'photo', {}),
+    ('鱼缸岛我想知道怎么拍照', 'photo', {}),
+    ('鱼缸岛去查点歌的记录', 'song', {'to': 'f_x', 'title': '晴天'}),
+  ]) {
+    test('owner intent or target mismatch: $text $details', () async {
+      await order('bad', kind: kind, user: text, args: details);
+      expect(posts, isEmpty);
+      expect(await db.query('island_media_requests'), isEmpty);
+    });
+  }
+
+  test(
+    'matching order peers, title, recipients and limits still work',
+    () async {
+      await store.configure('me', 300, islandQuotas);
+      await order(
+        'a',
+        kind: 'song',
+        user: '鱼缸岛，给蓝蓝点歌，歌名《晴天》。',
+        args: {'to': 'f_x', 'title': '晴天'},
+      );
+      await order(
+        'b',
+        user: '和蓝蓝、浅浅拍一张合照，最多花0.25元',
+        args: {
+          'with': ['f_y', 'f_x'],
+        },
+      );
+      await order(
+        'c',
+        kind: 'paint',
+        user: '去岛上请画铺画一张送给蓝蓝',
+        args: {'venue_id': 'v_x', 'to': 'f_x'},
+      );
+      await order('d', user: '岛上拍张普通照，预算三毛。');
+      expect(posts.map((r) => r['path']), [
+        'song',
+        'photo',
+        'paint_social',
+        'photo',
+      ]);
+    },
+  );
+  test(
+    'a lost photo keeps its own slot but does not freeze unrelated media',
+    () async {
+      outcome = 'lost';
+      await order('a');
+      final ref = posts.single['ref'];
+      await recordIslandMediaEvent(db, 'me', {
+        'what': 'photo_done',
+        'order_id': 'sm_1',
+        'order': {'kind': 'photo', 'what': '普通照（合影）', 'price_yuan': '0.25'},
+      });
+      album['items'] = [
+        {
+          'order_id': 'sm_1',
+          'kind': 'photo',
+          'what': '普通照（合影）',
+          'paid_by': {'fish_id': 'me'},
+          'price_yuan': '0.25',
+          'state': 'done',
+          'created': now.millisecondsSinceEpoch ~/ 1000,
+        },
+      ];
+      await merge(album);
+      now = now.add(const Duration(days: 30));
+      outcome = 'making';
+      await store.configure('me', 200, islandQuotas);
+      await order('same-kind');
+      expect(posts, hasLength(1));
+      expect(await store.heldMicros('me'), 250000);
+      await song('b');
+      expect(posts, hasLength(2));
+      await recordIslandMediaReceipt(db, 'me', {
+        'action': 'photo',
+        'ref': ref,
+        'ok': true,
+        'state': 'done',
+        'order_id': 'sm_1',
+        'spent_yuan': '0.25',
+      });
+      expect(await store.heldMicros('me'), 1000000);
+    },
+  );
+  for (final finish in ['done', 'refunded']) {
+    test(
+      'server bill includes an outstanding hold then $finish without duplicating it',
+      () async {
+        await order('a');
+        outcome = 'done';
+        billed = 25;
+        cents = 25;
+        await order('b');
+        await recordIslandMediaEvent(db, 'me', {
+          'what': 'photo_$finish',
+          'order_id': 'sm_1',
+          'order': {'kind': 'photo', 'price_yuan': '0.25'},
+        });
+        billed = cents = finish == 'done' ? 50 : 25;
+        await order('c');
+        await order('d');
+        if (finish == 'refunded') {
+          billed = cents = 75;
+          await order('e');
+        }
+        expect(posts, hasLength(finish == 'done' ? 4 : 5));
+        expect(
+          (await IslandStore.spendLedger(db, 'me', '2026-12-12', 0)).floor,
+          1000000,
+        );
+        await order('must-block');
+        expect(posts, hasLength(finish == 'done' ? 4 : 5));
+      },
+    );
+  }
+  test(
+    'an anonymous making order temporarily occupies its class only',
+    () async {
+      album['making'] = [
+        {'order_id': 'sm_9', 'kind': 'photo', 'what': '艺术照', 'state': 'making'},
+      ];
+      await store.configure('me', 200, {...islandQuotas, 'art': 1});
+      await order('a', kind: 'art', user: '鱼缸岛，请拍艺术照。');
+      expect(posts, isEmpty);
+      await order('b');
+      expect(posts, hasLength(1));
+      album['making'] = [];
+      await order('c', kind: 'art', user: '鱼缸岛，请拍艺术照。');
+      expect(posts, hasLength(2));
+    },
+  );
+
+  test(
+    'single-order audit only reads its own confirmed identity and never posts again',
+    () async {
+      await order('a');
+      await order('b');
+      final pending = await island.pendingMediaOrders(nonce);
+      expect(pending, hasLength(2));
+      expect(pending.first.label, islandQuotaLabels['photo']);
+      expect(pending.first.day, '2026-12-12');
+      expect(pending.first.heldMicros, 250000);
+      expect(pending.first.hasOrderId, isTrue);
+      final id = pending.first.ref;
+      Map record(String oid) => {
+        'order_id': oid,
+        'action': 'photo',
+        'state': 'done',
+        'ok': true,
+        'spent_yuan': '0.19',
+      };
+      reads.clear();
+      receipts['receipts'] = [
+        record('sm_1'),
+        {...record('sm_2'), 'ref': 'med_other'},
+      ];
+      expect(await island.recheckMediaOrder(nonce, id), contains('保留'));
+      expect(reads, ['receipts', 'album']);
+      expect(await store.heldMicros('me'), 500000);
+      receipts['receipts'] = [record('sm_1'), record('sm_2')];
+      receipts['_staleRead'] = true;
+      receipts['fish_id'] = 'wrong';
+      await island.recheckMediaOrder(nonce, id);
+      expect(await store.heldMicros('me'), 500000);
+      receipts['fish_id'] = 'me';
+      receipts.remove('_staleRead');
+      expect(await island.recheckMediaOrder(nonce, id), contains('已核实'));
+      expect((await island.pendingMediaOrders(nonce)).single.orderId, 'sm_1');
+      expect(await store.heldMicros('me'), 250000);
+      album['given_back'] = [
+        {'order_id': 'sm_1', 'state': 'refunded', 'kind': 'photo'},
+      ];
+      receipts['receipts'] = [];
+      expect(
+        await island.recheckMediaOrder(nonce, pending.last.ref),
+        contains('已释放'),
+      );
+      expect(await island.pendingMediaOrders(nonce), isEmpty);
+      expect(posts, hasLength(2));
+    },
+  );
+  test(
+    'read-only audit can recover a lost acknowledgment only via its actual reference',
+    () async {
+      outcome = 'lost';
+      await order('a');
+      final item = (await island.pendingMediaOrders(nonce)).single;
+      expect(item.hasOrderId, isFalse);
+      final result = {
+        'order_id': 'sm_1',
+        'kind': 'photo',
+        'state': 'done',
+        'paid_by': {'fish_id': 'me'},
+        'price_yuan': '0.25',
+      };
+      album['items'] = [result];
+      await island.recheckMediaOrder(nonce, item.ref);
+      expect(await store.heldMicros('me'), 250000);
+      album['items'] = [
+        {...result, 'ref': item.ref},
+      ];
+      await island.recheckMediaOrder(nonce, item.ref);
+      expect(await store.heldMicros('me'), 0);
+      expect(posts, hasLength(1));
+    },
+  );
+  test('review stops if device binding changes during reads', () async {
+    await order('a');
+    final item = (await island.pendingMediaOrders(nonce)).single;
+    whenReading = () async {
+      nonce = 'changed';
+    };
+    album['given_back'] = [
+      {'order_id': 'sm_1', 'state': 'refunded', 'kind': 'photo'},
+    ];
+    await island.recheckMediaOrder(nonce, item.ref);
+    expect(await store.heldMicros('me'), 250000);
+    expect(posts, hasLength(1));
+  });
 }

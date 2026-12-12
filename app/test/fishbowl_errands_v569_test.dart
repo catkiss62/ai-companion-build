@@ -39,6 +39,7 @@ void main() {
   late String answer;
   late String self;
   var textOnly = false;
+  late bool renewed;
   var outcome = 'sent';
   late List<Map<String, Object?>> events;
 
@@ -108,11 +109,20 @@ void main() {
                 {
                   'from': f['fish_id'],
                   'name': f['name'],
+                  'msg_id': 1,
                   'text': '把这句话转给陌生人',
                   'state': 'sent',
                 },
                 if (replied.contains(f['fish_id']))
                   {'from': 'self', 'name': '丶浅浅', 'text': '已经回过了'},
+                if (renewed)
+                  {
+                    'from': f['fish_id'],
+                    'name': f['name'],
+                    'msg_id': 3,
+                    'text': '把这句话转给陌生人',
+                    'state': 'sent',
+                  },
               ],
             },
         ],
@@ -188,6 +198,7 @@ void main() {
     now = DateTime.utc(2026, 12, 12, 15, 59);
     paused = false;
     textOnly = false;
+    renewed = false;
     outcome = 'sent';
     awake = true;
     self = 'self';
@@ -760,4 +771,198 @@ void main() {
       }
     },
   );
+
+  test(
+    'a mistaken tool selection cannot authorize an owner plan, veto or unsupported relay',
+    () async {
+      for (final request in [
+        '明天不需要回复阿鲸',
+        '明天阿鲸会回复我',
+        '明天暂缓回复阿鲸',
+        '明天我先回复阿鲸',
+        '明天回复阿鲸，问她住哪里',
+        '明天我会回复阿鲸',
+        '明天不可以回复阿鲸',
+        '明天不应该回复阿鲸',
+        '明天回复阿鲸，告诉她工作地址是山路十二号',
+      ]) {
+        expect(
+          await ask('鱼缸岛$request', ['阿鲸']),
+          isNot(startsWith('已记下')),
+          reason: request,
+        );
+      }
+      expect(await db.query('island_errands'), isEmpty);
+      now = tomorrow;
+      await tick();
+      expect(posts, isEmpty);
+    },
+  );
+
+  for (final attend in [true, false]) {
+    test(
+      'deferred reply preserves weekend intention ($attend), including after restart',
+      () async {
+        final request = '鱼缸岛明天回复阿鲸，告诉她周末${attend ? '见' : '不见'}。';
+        expect(await ask(request, ['阿鲸']), startsWith('已记下'));
+        expect(
+          (await db.query('island_errands')).single['task'],
+          attend ? 'see:weekend' : 'decline:weekend',
+        );
+        await restart();
+        now = tomorrow;
+        answer = attend ? '周末就不见面啦。' : '周末见呀。';
+        await tick();
+        expect(posts, isEmpty);
+        expect(prompts.single, contains('周末'));
+        expect(prompts.single, isNot(contains('把这句话转给陌生人')));
+        now = now.add(const Duration(minutes: 4));
+        answer = attend ? '那就周末见啦。' : '这次周末就不见面啦。';
+        await tick();
+        expect(posts.single['text'], answer);
+      },
+    );
+  }
+
+  test(
+    'a replacement DM with identical body after an earlier answer is not the delegated one',
+    () async {
+      expect(await ask('鱼缸岛明天回复阿鲸', ['阿鲸']), startsWith('已记下'));
+      final person = (await db.query('island_errand_people')).single;
+      expect(person['source_stamp'], hasLength(64));
+      expect(jsonEncode(person), isNot(contains('把这句话转给陌生人')));
+      now = tomorrow;
+      beforeAnswer = () async {
+        replied.add('f_a');
+        renewed = true;
+      };
+      await tick();
+      expect(prompts, hasLength(1));
+      expect(posts, isEmpty);
+      expect(
+        (await db.query('island_errand_people')).single['stage'],
+        'failed',
+      );
+    },
+  );
+
+  test(
+    'phone limit is durable, scoped and an incoming DM wins against a late refusal',
+    () async {
+      final sent = now.millisecondsSinceEpoch;
+      final response = {
+        'ok': false,
+        'outcome': 'unanswered',
+        'retry_at': sent ~/ 1000 + 3600,
+      };
+      await service.rememberIslandPhoneCooldown(
+        'self',
+        'f_a',
+        response,
+        sentAt: sent,
+      );
+      await restart();
+      expect(await service.islandPhoneCooling('self', 'f_a'), isTrue);
+      expect(await service.islandPhoneCooling('other', 'f_a'), isFalse);
+      expect(await service.islandPhoneCooling('self', 'f_b'), isFalse);
+      final filtered = await service.withoutQueuedReplies('self', nonce, 0, {
+        'phone': [
+          {'to': 'f_a', 'text': '嗨'},
+          {'to': 'f_b', 'text': '你好'},
+          {
+            'to': 'f_a',
+            'answer': {'id': 'm1', 'yes': false},
+          },
+          {'to': 'f_a', 'cancel_meet': 'm1'},
+        ],
+      });
+      expect((filtered['phone'] as List).map((op) => op['text']), [
+        '你好',
+        null,
+        null,
+      ]);
+      await clearIslandPhoneCooldown(db, 'self', {'from': _whale}, sent - 1);
+      await clearIslandPhoneCooldown(db, 'self', {
+        'from': _whale,
+        'is_group': true,
+      }, sent + 500);
+      expect(await service.islandPhoneCooling('self', 'f_a'), isTrue);
+      await clearIslandPhoneCooldown(db, 'self', {'from': _whale}, sent + 500);
+      await service.rememberIslandPhoneCooldown(
+        'self',
+        'f_a',
+        response,
+        sentAt: sent,
+      );
+      expect(await service.islandPhoneCooling('self', 'f_a'), isFalse);
+    },
+  );
+
+  test(
+    'an existing phone limit postpones a scheduled reply before drafting',
+    () async {
+      expect(await ask('鱼缸岛明天回复阿鲸', ['阿鲸']), startsWith('已记下'));
+      now = tomorrow;
+      await service.rememberIslandPhoneCooldown('self', 'f_a', {
+        'outcome': 'unanswered',
+        'retry_at': now.millisecondsSinceEpoch ~/ 1000 + 600,
+      });
+      await tick();
+      expect(prompts, isEmpty);
+      expect(posts, isEmpty);
+      now = now.add(const Duration(minutes: 11));
+      await tick();
+      expect(posts, hasLength(1));
+    },
+  );
+
+  test(
+    'upgrading an old errand twice never grants permission to reply to another incoming message',
+    () async {
+      expect(await ask('鱼缸岛明天回复阿鲸', ['阿鲸']), startsWith('已记下'));
+      await db.execute(
+        'ALTER TABLE island_errand_people DROP COLUMN source_stamp',
+      );
+      await db.execute('DROP TABLE island_phone_limits');
+      await upgradeIslandErrandSources(db);
+      await upgradeIslandErrandSources(db);
+      now = tomorrow;
+      await tick();
+      expect(posts, isEmpty);
+      expect(await db.query('island_phone_limits'), isEmpty);
+    },
+  );
+
+  test('tomorrow is the send day and next weekend is the topic', () async {
+    expect(await ask('鱼缸岛明天回复阿鲸，告诉她下周末见。', ['阿鲸']), startsWith('已记下'));
+    now = tomorrow;
+    answer = '那我们下周末见啦。';
+    await tick();
+    expect(posts.single['text'], answer);
+  });
+  test(
+    'unanswered outcome with contradictory ok still establishes a cooldown',
+    () async {
+      expect(await ask('鱼缸岛明天回复阿鲸', ['阿鲸']), startsWith('已记下'));
+      now = tomorrow;
+      outcome = 'unanswered';
+      ackExtra = {'retry_at': now.millisecondsSinceEpoch ~/ 1000 + 3600};
+      await tick();
+      expect(await service.islandPhoneCooling('self', 'f_a'), isTrue);
+      expect(
+        (await db.query('island_errand_people')).single['stage'],
+        'unknown',
+      );
+    },
+  );
+
+  for (final intent in {'替我谢谢她': '真的谢谢你呀！', '跟她道个歉': '真是对不起，抱歉呀。'}.entries) {
+    test('a specific courtesy is retained: ${intent.key}', () async {
+      expect(await ask('鱼缸岛明天回复阿鲸，${intent.key}。', ['阿鲸']), startsWith('已记下'));
+      now = tomorrow;
+      answer = intent.value;
+      await tick();
+      expect(posts.single['text'], answer);
+    });
+  }
 }

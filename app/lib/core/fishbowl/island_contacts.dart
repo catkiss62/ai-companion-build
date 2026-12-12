@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+
 /// A verified destination, without the other fish's private message body.
 /// A greeting addresses an exact display name. A DM always uses a fish ID.
 class IslandContact {
@@ -6,12 +9,16 @@ class IslandContact {
   // A known conversation ending without a verified incoming message differs
   // from a friend in the directory who has no local thread at all.
   final bool answered;
+  // Opaque key for the exact incoming message. No private text enters the
+  // device queue or a public generation prompt.
+  final String sourceStamp;
   const IslandContact({
     required this.kind,
     required this.name,
     this.id = '',
     required this.pending,
     this.answered = false,
+    this.sourceStamp = '',
   });
 }
 
@@ -61,7 +68,14 @@ List<IslandContact> islandContacts({
   final answered = <String>{};
   final phoneIds = <String>{};
 
-  void add(String kind, Object? raw, bool pending, {bool checked = false}) {
+  void add(
+    String kind,
+    Object? raw,
+    bool pending, {
+    bool checked = false,
+    Map? incoming,
+    Object? threadId,
+  }) {
     if (raw is String) raw = {'name': raw};
     if (raw is! Map || !_direct(raw)) return;
     final from = raw['from'];
@@ -95,7 +109,38 @@ List<IslandContact> islandContacts({
       nameToIds.putIfAbsent(name, () => {}).add(id);
     }
     if (checked && !pending) answered.add(name);
-    rows.add(IslandContact(kind: kind, name: name, id: id, pending: pending));
+    final message = incoming ?? raw;
+    // The public mock exposes thread_id/msg_id. Older feeds can expose
+    // only a name, or no IDs on a message. Bind to the best stable fields
+    // we have without including read/unread counters or delivery state.
+    final stamp = pending
+        ? sha256
+              .convert(
+                utf8.encode(
+                  jsonEncode([
+                    kind,
+                    id,
+                    name,
+                    threadId ?? message['thread_id'],
+                    message['msg_id'] ??
+                        message['message_id'] ??
+                        message['hi_id'],
+                    message['ts'] ?? message['created_at'],
+                    message['text'] ?? message['内容'] ?? message['说'],
+                  ]),
+                ),
+              )
+              .toString()
+        : '';
+    rows.add(
+      IslandContact(
+        kind: kind,
+        name: name,
+        id: id,
+        pending: pending,
+        sourceStamp: stamp,
+      ),
+    );
   }
 
   void known(Object? contacts) {
@@ -148,7 +193,14 @@ List<IslandContact> islandContacts({
           (author == null || author == id) &&
           (label == null || label == name);
     }
-    add('phone', other, incoming, checked: last != null);
+    add(
+      'phone',
+      other,
+      incoming,
+      checked: last != null,
+      incoming: last is Map ? last : null,
+      threadId: thread['thread_id'],
+    );
   }
 
   void messages(Object? entries, {bool allowReplyId = false}) {
@@ -248,6 +300,7 @@ List<IslandContact> islandContacts({
         id: id,
         pending: pending,
         answered: answered.contains(name),
+        sourceStamp: pending ? row.sourceStamp : '',
       );
     }
   }

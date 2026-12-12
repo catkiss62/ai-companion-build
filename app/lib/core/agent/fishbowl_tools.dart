@@ -67,7 +67,7 @@ abstract final class FishbowlTools {
       id: friends,
       title: '查看好友与处理约定',
       description:
-          '查朋友、约定、串门、私信。现在给核实过的好友私信 phone 或约见 meet 要 to、text，见面另填 place、what，时间只填北京时间 at (HH:MM) 或 in_hours (0.5 到 48 小时) 之一。查本机待回消息用“委托”。明确让你明后天回消息或下次见面问好，愿意接下用 defer，撤销用 withdraw。委托只传 op 和可选 with，不写私聊原话。',
+          '查朋友、约定、串门、私信。现在给核实过的好友私信 phone 或约见 meet 要 to、text，见面另填 place、what，时间只填北京时间 at (HH:MM) 或 in_hours (0.5 到 48 小时) 之一。明确取消与指定朋友已经约好的见面用 cancel_meet，只传 to 原名或鱼号，本机查当前约定。查本机待回消息用“委托”。明确让你明后天回消息或下次见面问好，愿意接下用 defer，撤销用 withdraw。委托只传 op 和可选 with，不写私聊原话。',
       risk: AgentToolRisk.proposal,
       executable: true,
       userTurnAvailable: true,
@@ -116,7 +116,7 @@ abstract final class FishbowlTools {
   static const write = <String, List<String>>{
     outing: ['go', 'walk', 'suggest', 'cancel', 'extend', 'stop'],
     activity: ['go'],
-    friends: ['phone', 'meet', 'defer', 'withdraw'],
+    friends: ['phone', 'meet', 'cancel_meet', 'defer', 'withdraw'],
     jingyu: ['like', 'say', 'hi', 'post'],
     media: ['album', 'photo', 'art', 'song', 'paint'],
   };
@@ -246,6 +246,11 @@ abstract final class FishbowlTools {
       return false;
     }
     if (id == friends) {
+      if (raw['op'] == 'cancel_meet' &&
+          (raw.length != 2 ||
+              raw['to'] is! String ||
+              (raw['to'] as String).trim().isEmpty))
+        return false;
       final errand = const {'defer', 'withdraw'}.contains(raw['op']);
       if (errand && raw.keys.any((k) => k != 'op' && k != 'with')) return false;
       if (!errand && raw.containsKey('with')) return false;

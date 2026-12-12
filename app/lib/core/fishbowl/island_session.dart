@@ -175,7 +175,7 @@ extension IslandSessions on IslandService {
     return s != null && !s.paused && (ref == null || s.ref == ref);
   }
 
-  Future<void> checkActivityPause() async {
+  Future<void> checkActivityPause({bool afterProbe = false}) async {
     final b = await _binding();
     if (b == null) return;
     final nonce = b['nonce'] as String;
@@ -187,8 +187,10 @@ extension IslandSessions on IslandService {
         account['autonomous'] != true ||
         s == null &&
             account['websitePaused'] != true &&
-            account['state'] != 'paused')
+            account['state'] != 'paused' &&
+            !afterProbe) {
       return;
+    }
     final res = await client.read(IslandRead.settings, b['token'] as String);
     final settings = res['settings'];
     if (res['ok'] == false ||
@@ -201,7 +203,8 @@ extension IslandSessions on IslandService {
     }
     final paused = settings['paused'] as bool;
     String? resumed;
-    if (!paused && account['state'] == 'paused') {
+    if (!paused &&
+        (account['state'] == 'paused' || account['state'] == 'not_connected')) {
       final fresh = await client.read(IslandRead.status, b['token'] as String);
       final status = islandStatus(fresh);
       if (status['id'] != b['id'] ||
@@ -211,9 +214,17 @@ extension IslandSessions on IslandService {
           !await activeBinding(nonce)) {
         return;
       }
-      if (const {'ready', 'in_town'}.contains(status['state'])) {
-        resumed = status['state'] as String;
+      // Outside §4: a seat may need a GET /turns before it can be
+      // connected. Allow that probe only. Recheck both endpoints before
+      // releasing any response or marking the receiver online.
+      if (!const {
+        'ready',
+        'in_town',
+        'not_connected',
+      }.contains(status['state'])) {
+        return;
       }
+      resumed = status['state'] as String;
     }
     final db = await store.db;
     await db.transaction((tx) async {
@@ -223,7 +234,11 @@ extension IslandSessions on IslandService {
       );
       if (rows.isEmpty) return;
       final profile = jsonDecode(rows.single['profile'] as String) as Map;
-      if (resumed != null && profile['state'] == 'paused') {
+      if (profile['state'] != account['state'] ||
+          profile['websitePaused'] != account['websitePaused']) {
+        return;
+      }
+      if (resumed != null) {
         profile['state'] = resumed;
       } else if (profile['websitePaused'] == paused) {
         return;

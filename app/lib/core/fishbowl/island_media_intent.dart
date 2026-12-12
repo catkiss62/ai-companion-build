@@ -1,0 +1,208 @@
+part of 'island_service.dart';
+
+// The model's media choice alone cannot authorize an immediate purchase.
+// Check the owner's own words again, including callers outside private chat.
+bool islandOwnerOrdersMedia(String kind, String request) {
+  final text = _mediaCommand(request).replaceAll(RegExp('《[^《》]*》'), '曲名');
+  if (text.isEmpty ||
+      islandOwnerReadOnly(text) ||
+      IslandOwnerRequest.message(text) != null) {
+    return false;
+  }
+  if (RegExp(
+    r'记录|订单|历史|之前|相册|相簿|查询|查看|查一?下|查查|搜一下|找回|翻出|发过|发了|有没有|能否|要不要|能不能|打算|不需要|暂缓|不可以|不应该|'
+    r'(?:看看|看一看|看下|听听|想知道).{0,32}(?:拍照|拍张|照片|艺术照|点歌|画铺|定制)|'
+    r'(?:拍照|照片|艺术照|点歌|画画|定制画)(?:很|真|挺|太|好|有点|值得|不错|的地方|的店|挺好|这件事|这回事|有趣|原来)|'
+    r'还没决定|这件事|这回事|想知道|你觉得|感觉|看起来|别人|群里|我会|她会|他会|他想|她想|'
+    r'[？?「『“"]|吗|呢|是不是|有没有|是否|怎么|怎样|为什么|多少|价格|报价|费用|功能|查一下|进度|了没|过没|没拍|'
+    r'别(?:再|去|在|给|帮|拍|点|画|下单)|请勿|先别|先不|不(?:想|用|要|能(?!超)|许|准|必|拍|点|画|去|允许|是让)|没让|禁止|取消|'
+    r'刚才|上次|之前|旧照片|拍过|拍的|点的|画的|听说|假如|假设|如果|举例|只是问|比如|转述|原话|他说|她说|'
+    r'先设计|先计划|先讨论|计划一下|草稿|预览|等我|等你|等到|确认后|再决定|以后|下次|有空|改天|明[天早晚日]|后天|今晚|晚点|稍后|回头|等会|待会|一会儿|下周|周末|'
+    r'(?:秒钟?|分钟?|小时|钟头|天|周|个月)(?:之|以)?后|[零一二两三四五六七八九十\d]+(?:点(?!歌|首|一首|个歌)|时|[:：]\d)',
+  ).hasMatch(text)) {
+    return false;
+  }
+  // A snapshot of a feature name or a comment about another fish is
+  // insufficient. The action must start its own request clause.
+  final action = RegExp(
+    r'(?:^|[。！？!，,；;])(?:(?:在|去|鱼缸岛|鲸鱼岛|岛上|岛里|岛内|请你|请|你|我想让你|帮我|帮忙|麻烦|给自己|自己|咱们|现在|快|直接|马上|再|先|也|就|来|到|一起来|想要|我要|可以|小鲸鱼|[：:]){0,24})'
+    r'(?:拍|照一张|要张|来一?张|点(?:歌|首|一首|个歌)|定制|约稿|画铺|画一|画个|(?:给|为|向|和|跟|与|帮|替|找|拉上|带|邀|请|叫|去|到)[^，,；;。！？!]{1,36}(?:拍|合照|合影|点歌|点首|点一首|画|约稿|定制))',
+  );
+  if (!action.hasMatch(text)) return false;
+  return switch (kind) {
+    'photo' =>
+      !RegExp('艺术照|写真').hasMatch(text) &&
+          RegExp(
+            '拍(?:照|一?张|一?个|普通照|合照|合影|照片|摄)|照一张|来一?张(?:照片|普通照|合照)|(?:一起|去|跟.{1,10}|和.{1,10})合[影照]',
+          ).hasMatch(text) &&
+          (!RegExp('发给我看|合影发').hasMatch(text) ||
+              RegExp('拍[一个张]|去拍').hasMatch(text)),
+    'art' => RegExp('(?:拍|来|要|照).{0,10}(?:艺术照|写真)').hasMatch(text),
+    'song' => RegExp(
+      r'点(?:一?首|个歌)|点歌(?=$|[，,。！!：:]|给|送|曲名|歌名|吧|呀|一下)',
+    ).hasMatch(text),
+    _ => RegExp('约稿|请.{0,20}画|定制.{0,6}画|画铺.{0,12}画(?:一|张|幅|个)').hasMatch(text),
+  };
+}
+
+String _mediaCommand(String value) =>
+    value.replaceAll(RegExp(r'\s+'), '').replaceAll(RegExp(r'[。！!~～]+$'), '');
+
+/// The model may select from the live friend list. It cannot substitute
+/// someone else for an explicit name, even when that person is also a friend.
+void _checkMediaDetails(String kind, String request, Map wire, Map bonds) {
+  final text = _mediaCommand(request);
+  final command = text.replaceAll(RegExp('《[^《》]*》'), '曲名');
+  final friends = bonds['friends'];
+  Never mismatch() => throw const IslandError('这次订单的人选、歌名或店号还没核对好，没有提交。');
+  String resolve(String peer) {
+    final name = peer.replaceFirst(RegExp(r'^(?:(?:好友|朋友|鱼号|昵称|@))+'), '');
+    if (name.isEmpty || friends is! List) mismatch();
+    final matches = friends
+        .whereType<Map>()
+        .where(
+          (f) =>
+              f['friend'] != false &&
+              (f['fish_id'] == name || f['name'] == name),
+        )
+        .toList();
+    if (matches.length != 1 || !_mediaId(matches.single['fish_id'])) mismatch();
+    return matches.single['fish_id'] as String;
+  }
+
+  if (kind == 'photo' || kind == 'art') {
+    final actual = (wire['with'] as List).toSet();
+    final solo = RegExp(r'单人|个人照|独照|自拍|只拍你|只拍自己|一个人|自己拍|单独拍').hasMatch(command);
+    final group = RegExp(r'合影|合照|同框|双人|多人').hasMatch(command);
+    if (solo && actual.isNotEmpty || group && actual.isEmpty) mismatch();
+    final named = command.replaceAll(
+      RegExp('请你|请帮我|请自己|请去|请在|请给我|请(?=拍|来|照)'),
+      '',
+    );
+    final who = RegExp(
+      r'(?:和|跟|与|带上|带着|拉上|找|邀请|请|叫)([^，,；;。！!]{1,84}?)(?:的?合照|的?合影|拍|同框|一起|$)',
+    );
+    final mentions = who.allMatches(named);
+    if (mentions.isNotEmpty) {
+      final desired = <String>{};
+      for (final m in mentions) {
+        final names = m[1]!.replaceFirst(RegExp(r'(?:去|来|一起)$'), '');
+        if (RegExp(r'^(?:朋友|好友|大家|谁都行|任意朋友|几个朋友|你的朋友|朋友们)$').hasMatch(names)) {
+          if (actual.isEmpty) mismatch();
+          continue;
+        }
+        for (final name in names.split(RegExp('以及|[、和跟与+]'))) {
+          desired.add(resolve(name));
+        }
+      }
+      if (desired.isNotEmpty &&
+          (actual.length != desired.length || !actual.containsAll(desired))) {
+        mismatch();
+      }
+    }
+    return;
+  }
+  final target = wire['to'];
+  void check(String name) {
+    if (kind == 'paint' && const {'主人', '我', '自己', 'owner'}.contains(name)) {
+      if (target != 'owner') mismatch();
+      return;
+    }
+    if (resolve(name) != target) mismatch();
+  }
+
+  if (kind == 'song') {
+    final to = RegExp(
+      r'(?:送给|点给|给|为)([^，。；!！,;]{1,24}?)(?:点(?:一?首|歌|个歌)|唱|[，,。；;]|$)',
+    );
+    for (final m in to.allMatches(command)) {
+      check(m[1]!.replaceFirst(RegExp(r'(?:吧|呀|啦)$'), ''));
+    }
+    final title = _mediaCommand(wire['title'] as String);
+    final quoted = RegExp('《([^《》]+)》').allMatches(text);
+    if (quoted.isNotEmpty) {
+      if (quoted.length != 1 || quoted.single[1] != title) mismatch();
+    } else {
+      final explicit = RegExp(
+        r'(?:歌名(?:是|叫|为)?|[，,。；;]点(?!歌|首|一首|个歌))[：:]?([^，,。；;！!]+)',
+      ).firstMatch(text);
+      final song =
+          explicit ??
+          RegExp(
+            r'(?:点一?首|点个歌|点歌)[：:]?([^，,。；;！!]*?)(?:送给|给|[，,。；;！!]|$)',
+          ).firstMatch(text);
+      final specified = (song?[1] ?? '').replaceFirst(
+        RegExp(r'(?:吧|呀|啦|一下)$'),
+        '',
+      );
+      if (specified.isNotEmpty && specified != '歌' && specified != title) {
+        mismatch();
+      }
+    }
+    return;
+  }
+  for (final m in RegExp(r'(?:送给?|赠给|交给)([^，,。！!；;]+)').allMatches(command)) {
+    check(m[1]!.replaceFirst(RegExp(r'(?:吧|呀|啦)$'), ''));
+  }
+  for (final m in RegExp(
+    r'(?:给|为)([^，,。！!；;]{1,24}?)(?:定制|约稿|画一|画张|画个)',
+  ).allMatches(command)) {
+    check(m[1]!);
+  }
+  for (final m in RegExp(
+    r'(?:店号|画铺号)[：:]?([A-Za-z0-9_-]+)',
+  ).allMatches(command)) {
+    if (m[1] != wire['venue_id']) mismatch();
+  }
+}
+
+// Compare an explicit per-order ceiling to the full amount held at checkout,
+// including a refundable song deposit. Never infer a price from owner text.
+int? _ownerOrderLimit(String request) {
+  final text = _mediaCommand(request).replaceAll(RegExp('《[^《》]*》'), '');
+  final prefix = RegExp(
+    r'(?:最多|最高|不能超过|不超过|别超过|别超|不能超|限额|预算|只花|上限|封顶|限价|至多|不得超过)(?:为|是|只|可|能|花费?|用|[：:￥¥])*',
+  );
+  final price = RegExp(
+    r'^([0-9]+(?:\.[0-9]{1,6})?|[半零一二两三四五六七八九十])(?:元|块钱?|饭票|毛钱?|角|分)?',
+  );
+  const cn = {
+    '半': 0.5,
+    '零': 0,
+    '一': 1,
+    '二': 2,
+    '两': 2,
+    '三': 3,
+    '四': 4,
+    '五': 5,
+    '六': 6,
+    '七': 7,
+    '八': 8,
+    '九': 9,
+    '十': 10,
+  };
+  int? max;
+  for (final m in prefix.allMatches(text)) {
+    final rest = text.substring(m.end);
+    final found = price.firstMatch(rest);
+    if (found == null ||
+        RegExp(r'^[零一二两三四五六七八九十\d.]').hasMatch(rest.substring(found.end))) {
+      throw const IslandError('我还没核实这单的价格上限，没有提交。');
+    }
+    final number = found[1]!;
+    final numeric =
+        islandMicros(number) ??
+        (cn[number] == null ? null : (cn[number]! * 1000000).toInt());
+    if (numeric == null) throw const IslandError('未能核实你指定的价格上限，没有提交。');
+    final unit = found[0]!.substring(number.length);
+    final value =
+        numeric ~/
+        (unit.startsWith('毛') || unit == '角'
+            ? 10
+            : unit == '分'
+            ? 100
+            : 1);
+    if (max == null || value < max) max = value;
+  }
+  return max;
+}

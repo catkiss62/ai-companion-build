@@ -188,7 +188,12 @@ void main() {
       final sea = GlobalKey(), sky = GlobalKey();
       var builds = 0;
       final page = MaterialApp(
-        builder: (_, child) => WhaleMotionHost(child: child!),
+        builder: (context, child) => WhaleMotionHost(
+          child: MediaQuery(
+            data: MediaQuery.of(context).copyWith(accessibleNavigation: true),
+            child: child!,
+          ),
+        ),
         home: Scaffold(
           body: SizedBox(
             width: 320,

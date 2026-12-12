@@ -4,6 +4,10 @@
 
 | 领域 | 已有问题/容易回归的边界 | 修改时核对 | 证据 |
 | --- | --- | --- | --- |
+| 鱼缸岛私聊与订单 | 查询被当作购买，错人错歌，延期委托套到新信，回报与结果相反 | 对照模拟请求体、原信与实际附件，验证撤回及取消约见各自生效 | [私聊](../../test/fishbowl_chat_v571_test.dart) · [媒体](../../test/fishbowl_media_v567_test.dart) · [委托](../../test/fishbowl_errands_v569_test.dart) · [回报](../../test/fishbowl_reports_v568_test.dart) |
+| 读档、关岛与切换鱼号 | 同单多图只修首张，旧鱼经历参与普通召回 | 首次回包丢失、原图乱序、手动删除、分鱼及显式问历史 | [照片](../../test/fishbowl_event_recovery_v571_test.dart) · [记忆](../../test/fishbowl_event_memory_v570_test.dart) |
+| QQ 群收藏 | 跨批次跟图，插图、关闭或失效后仍声称成功 | 同人和明确引用优先，实际检查写盘、关闭、拒绝与重复 | [群聊验证](../../test/qq_group_runtime_v042137_test.dart) |
+| 装饰开启条件 | 辅助导航开启时星群与鲸尾意外静止 | 比对间隔帧与关闭后的帧，同时核文字位置 | [控件验证](../../test/whale_controls_v568_test.dart) |
 | 鱼缸岛外发 | 问询、拟稿、代回、相近昵称与延迟约见可能被当成立即操作 | 相同意图同时测合法命令、询问和错误工具参数，按真实请求计数，完成后查对方及回报依据 | [聊天](../../test/fishbowl_chat_v571_test.dart) · [直发](../../test/fishbowl_direct_v571_test.dart) · [延期](../../test/fishbowl_errands_v569_test.dart) |
 | 鱼缸岛重启与读档 | 首读即确认、旧回合重投、连续读档及费用迟到 | 暂停和重启后不交旧答案，分别测试长退避、已删原图、拒绝后重播、未知实价 | [事件](../../test/fishbowl_event_recovery_v571_test.dart) · [接收器](../../test/fishbowl_receiver_v568_test.dart) · [订单](../../test/fishbowl_media_v567_test.dart) |
 | 鱼缸岛主动分享与用量 | 格式拒绝造成同一经历多次尝试，未计价记录不能当作免费 | 退避时其他事件可选，普通对话顺序不变，汇总只列固定类别 | [分享](../../test/fishbowl_autonomy_test.dart) · [用量](../../test/fishbowl_usage_v571_test.dart) |

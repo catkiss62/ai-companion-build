@@ -188,6 +188,62 @@ String? _mediaFamily(Object? value) => switch (value) {
   _ => null,
 };
 
+String _mediaCategory(Map row) {
+  final what = islandText(row['what']);
+  return switch (_mediaFamily(row['kind']) ?? _mediaFamily(row['action'])) {
+    'song' => 'song',
+    'paint' => 'paint',
+    _ when row['style'] == 'art' || what.contains('艺术照') => 'art',
+    _ when row['style'] == 'plain' || what.contains('普通照') => 'photo',
+    _ => 'unknown',
+  };
+}
+
+// The official album omits paid_by on some in-progress items. Do not
+// permanently assign them to this fish. Count only unresolved IDs from the
+// current snapshot that have not already been matched to a local order.
+Future<int> _unassignedMaking(
+  DatabaseExecutor db,
+  String fish,
+  String kind,
+  Map album,
+) async {
+  final making = album['making'];
+  if (making is! List) return 0;
+  final ids = <String>{};
+  for (final row in making.whereType<Map>()) {
+    if (row['paid_by'] != null ||
+        !_mediaId(row['order_id']) ||
+        !const {
+          'making',
+          'finding',
+          'queued',
+          'accepted',
+        }.contains(row['state']) ||
+        (row['fish_id'] != null && row['fish_id'] != fish)) {
+      continue;
+    }
+    final category = _mediaCategory(row);
+    if (category == kind || category == 'unknown') {
+      ids.add(row['order_id'] as String);
+    }
+  }
+  // Look up just the current snapshot. Never scan all historical orders.
+  final pending = ids.toList();
+  var unknown = pending.length;
+  for (var offset = 0; offset < pending.length; offset += 200) {
+    final chunk = pending.skip(offset).take(200).toList();
+    unknown -= Sqflite.firstIntValue(
+      await db.rawQuery(
+        'SELECT count(*) FROM media_orders WHERE fish=? AND oid IN '
+        '(${List.filled(chunk.length, '?').join(',')})',
+        [fish, ...chunk],
+      ),
+    )!;
+  }
+  return unknown;
+}
+
 // A paid order may have been placed outside this client. Only import it
 // when no local request matches: a rejected local request remains terminal
 // even though its weekly slot has already been removed.
@@ -219,15 +275,7 @@ Future<void> _externalMediaOrder(
       old?['state'] == 'done' && phase != 'done' && phase != 'refunded') {
     return;
   }
-  final what = islandText(row['what']);
-  final category = switch (_mediaFamily(row['kind']) ??
-      _mediaFamily(row['action'])) {
-    'song' => 'song',
-    'paint' => 'paint',
-    _ when row['style'] == 'art' || what.contains('艺术照') => 'art',
-    _ when row['style'] == 'plain' || what.contains('普通照') => 'photo',
-    _ => 'unknown',
-  };
+  final category = _mediaCategory(row);
   final stamp = islandEpoch(
     row['created'] ?? (source == _MediaSource.receipt ? row['ts'] : null),
   );
@@ -361,6 +409,9 @@ Future<void> _mediaSettle(
     where: 'fish=? AND key=?',
     whereArgs: [fish, ref],
   );
+  if (phase == 'done' || released) {
+    await _enqueueSettledIslandImage(db, fish, ref, finalId ?? '', phase);
+  }
   // Completion and final pricing can arrive separately. Keep the full
   // reservation until the first verified positive final amount, then ignore
   // replayed prices. An explicit refund can still release a settled charge.
@@ -578,6 +629,7 @@ Future<bool> _reserveMedia(
   int spent,
   int balance,
   int socialLeft,
+  int? ownerLimit,
 ) async {
   final before = await txn.query(
     'island_media_requests',
@@ -612,14 +664,20 @@ Future<bool> _reserveMedia(
   if (count >= limits[kind]) {
     throw const IslandError('本周这一项没有剩余次数了，待核实的订单也会占用次数。');
   }
+  if (count + await _unassignedMaking(txn, fish, kind, album) >= limits[kind]) {
+    throw const IslandError('岛上还有未标明付款人的在制订单，等相册确认后再核对这类名额。');
+  }
   final pending = await txn.query(
     'island_media_requests',
     columns: ['ref'],
-    where: "fish=? AND phase IN ('reserved','unknown','sending')",
-    whereArgs: [fish],
+    where:
+        "fish=? AND category=? AND phase IN ('reserved','unknown','sending')",
+    whereArgs: [fish, kind],
     limit: 1,
   );
-  if (pending.isNotEmpty) throw const IslandError('还有一笔媒体订单待核实，我没重复提交。');
+  if (pending.isNotEmpty) {
+    throw const IslandError('这类订单还有一笔未核实，可以在活动窗核对，我没重复提交。');
+  }
   final ledger = await IslandStore.spendLedger(txn, fish, day, spent);
   final held = ledger.held, floor = ledger.floor, base = ledger.base;
   // An explicit private order may use the *server's own* hard limit as an
@@ -644,6 +702,9 @@ Future<bool> _reserveMedia(
     throw const IslandError('岛服没有提供可核实的总价，先不下单。');
   }
   final reserve = _mediaReserveMicros(kind, quoted, cap - base);
+  if (ownerLimit != null && reserve > ownerLimit) {
+    throw const IslandError('这笔订单的预扣金额会超过你说的上限，没有提交。');
+  }
   if (reserve <= 0 ||
       base + reserve > cap ||
       held + reserve > balance ||
@@ -678,33 +739,6 @@ Future<bool> _reserveMedia(
   return true;
 }
 
-// The model's media choice alone cannot authorize an immediate purchase.
-// Check the owner's own words again, including callers outside private chat.
-bool _ownerOrdersMedia(String kind, String request) {
-  final text = request.replaceAll(RegExp(r'\s+'), '');
-  if (RegExp(
-    r'[？?「『“"]|吗|呢|是不是|有没有|是否|怎么|怎样|为什么|多少|价格|报价|费用|功能|查一下|进度|了没|过没|没拍|'
-    r'别(?:再|去|在|给|帮|拍|点|画|下单)|请勿|先别|先不|不(?:想|用|要|能|许|准|必|拍|点|画|去|允许|是让)|没让|禁止|取消|'
-    r'刚才|上次|之前|旧照片|拍过|拍的|点的|画的|听说|假如|假设|如果|举例|只是问|比如|转述|原话|他说|她说|'
-    r'先设计|先计划|先讨论|计划一下|草稿|预览|等我|等你|等到|确认后|再决定|以后|下次|有空|改天|明[天早晚日]|后天|今晚|晚点|稍后|回头|等会|待会|一会儿|下周|周末|'
-    r'(?:秒钟?|分钟?|小时|钟头|天|周|个月)(?:之|以)?后|[零一二两三四五六七八九十\d]+[点时:：]',
-  ).hasMatch(text)) {
-    return false;
-  }
-  return switch (kind) {
-    'photo' =>
-      !RegExp('艺术照|写真').hasMatch(text) &&
-          RegExp(
-            '拍(?:照|一?张|一?个|普通照|合照|合影|照片|摄)|照一张|来一?张(?:照片|普通照|合照)|(?:一起|去|跟.{1,10}|和.{1,10})合[影照]',
-          ).hasMatch(text) &&
-          (!RegExp('发给我看|合影发').hasMatch(text) ||
-              RegExp('拍[一个张]|去拍').hasMatch(text)),
-    'art' => RegExp('(?:拍|来|要|照).{0,10}(?:艺术照|写真)').hasMatch(text),
-    'song' => RegExp('点歌|点一首|点首|点个歌').hasMatch(text),
-    _ => RegExp('约稿|请.{0,20}画|定制.{0,6}画|画铺.{0,12}画(?:一|张|幅|个)').hasMatch(text),
-  };
-}
-
 extension IslandMedia on IslandService {
   Future<String> requestIslandMedia(
     String nonce,
@@ -725,7 +759,7 @@ extension IslandMedia on IslandService {
     if (!autonomous && islandOwnerReadOnly(ownerRequest)) {
       return '只是询问，未提交订单。';
     }
-    if (!autonomous && !_ownerOrdersMedia(kind, ownerRequest)) {
+    if (!autonomous && !islandOwnerOrdersMedia(kind, ownerRequest)) {
       return '我还没在岛上下单。';
     }
     final binding = await _require(nonce, enabled: true);
@@ -827,7 +861,9 @@ extension IslandMedia on IslandService {
           IslandRead.spending,
           if (args['to'] != null || args['with'] != null) IslandRead.bonds,
         ])
-          client.read(t, token),
+          t == IslandRead.album
+              ? _readIslandAlbum(fish, token)
+              : client.read(t, token),
       ]);
       for (final page in responses) {
         check(page);
@@ -861,6 +897,14 @@ extension IslandMedia on IslandService {
         ref,
         responses.length == 6 ? responses[5] : const {},
       );
+      if (!autonomous) {
+        _checkMediaDetails(
+          kind,
+          ownerRequest,
+          fields,
+          responses.length == 6 ? responses[5] : const {},
+        );
+      }
       final companions = fields['with'];
       if (packet != null && companions is List && companions.isNotEmpty) {
         final directory = IslandResidents.of(client, fish, nonce);
@@ -909,6 +953,7 @@ extension IslandMedia on IslandService {
           spent,
           balance,
           socialLeft,
+          autonomous ? null : _ownerOrderLimit(ownerRequest),
         );
         if (admitted && !autonomous) {
           await txn.insert('island_media_reports', {

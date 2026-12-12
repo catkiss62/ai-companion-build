@@ -22,6 +22,101 @@ Future<void> createIslandErrands(Database db) async {
       tries INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
       PRIMARY KEY(ref,peer,name)
     )''');
+  await upgradeIslandErrandSources(db);
+}
+
+Future<void> upgradeIslandErrandSources(Database db) async {
+  final columns = await db.rawQuery('PRAGMA table_info(island_errand_people)');
+  if (columns.isNotEmpty && !columns.any((c) => c['name'] == 'source_stamp')) {
+    await db.execute(
+      "ALTER TABLE island_errand_people ADD COLUMN source_stamp TEXT NOT NULL DEFAULT ''",
+    );
+  }
+  await db.execute('''CREATE TABLE IF NOT EXISTS island_phone_limits(
+      fish TEXT NOT NULL,peer TEXT NOT NULL,until_ms INTEGER NOT NULL DEFAULT 0,
+      sent_at INTEGER NOT NULL DEFAULT 0,last_incoming INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(fish,peer)
+    )''');
+}
+
+// The phone endpoint returns retry_at in epoch seconds, independently of
+// transport Retry-After. A later incoming DM lifts only this peer's limit.
+// Keep its timestamp so a delayed refusal cannot overwrite a newer reply.
+Future<void> clearIslandPhoneCooldown(
+  DatabaseExecutor tx,
+  String fish,
+  Map data,
+  int at,
+) async {
+  final sender = data['from'];
+  final peer = sender is Map ? sender['fish_id'] : null;
+  if (peer is! String ||
+      peer.isEmpty ||
+      peer == fish ||
+      at <= 0 ||
+      data['fish_id'] != null && data['fish_id'] != fish ||
+      data['ok'] == false ||
+      data['is_group'] == true ||
+      data['group_id'] != null ||
+      data['to'] != null && data['to'] != fish) {
+    return;
+  }
+  await tx.rawInsert(
+    'INSERT OR IGNORE INTO island_phone_limits(fish,peer) VALUES(?,?)',
+    [fish, peer],
+  );
+  await tx.rawUpdate(
+    'UPDATE island_phone_limits SET last_incoming=MAX(last_incoming,?), '
+    'until_ms=CASE WHEN sent_at<? THEN 0 ELSE until_ms END WHERE fish=? AND peer=?',
+    [at, at, fish, peer],
+  );
+}
+
+extension IslandPhoneCooldown on IslandService {
+  Future<int> _phoneUntil(String fish, String peer) async {
+    final rows = await (await store.db).query(
+      'island_phone_limits',
+      columns: ['until_ms'],
+      where: 'fish=? AND peer=?',
+      whereArgs: [fish, peer],
+    );
+    return rows.isEmpty ? 0 : rows.single['until_ms'] as int;
+  }
+
+  Future<bool> islandPhoneCooling(String fish, String peer) async =>
+      await _phoneUntil(fish, peer) > clock().millisecondsSinceEpoch;
+
+  Future<void> rememberIslandPhoneCooldown(
+    String fish,
+    String peer,
+    Map data, {
+    int? sentAt,
+  }) async {
+    final now = clock().millisecondsSinceEpoch;
+    final until = islandEpoch(data['retry_at']);
+    if (peer.isEmpty ||
+        peer == fish ||
+        until == null ||
+        until <= now ||
+        data['ok'] != false && data['outcome'] != 'unanswered' ||
+        data['to'] != null && data['to'] != peer ||
+        data['fish_id'] != null && data['fish_id'] != fish ||
+        data['_staleRead'] == true) {
+      return;
+    }
+    final started = sentAt ?? now;
+    await (await store.db).transaction((tx) async {
+      await tx.rawInsert(
+        'INSERT OR IGNORE INTO island_phone_limits(fish,peer) VALUES(?,?)',
+        [fish, peer],
+      );
+      await tx.rawUpdate(
+        'UPDATE island_phone_limits SET until_ms=MAX(until_ms,?), '
+        'sent_at=MAX(sent_at,?) WHERE fish=? AND peer=? AND last_incoming<=?',
+        [until, started, fish, peer, started],
+      );
+    });
+  }
 }
 
 final _futureReply = RegExp(
@@ -44,7 +139,24 @@ bool islandErrandCancel(String user) =>
       '不要撤回|别去撤回|别去取消|不许取消|不许撤回|没叫|怎么|可以吗|取消了吗|取消没|什么时候|能否|要不要|别取消|不取消|不用取消|不要取消|不撤回|不用撤回|别撤回',
     ).hasMatch(user);
 
+final _relayVerb = RegExp(
+  r'转告|告诉|带句话|内容是|就说|说一声|大意是|回复时说|答复时说|请她|请他|让她|让他|[：:]',
+);
+
+// Do not mistake a plan by the owner, an explicit veto or a postponement
+// for permission to send. Only inspect the request, not an allowed reply
+// subject such as “告诉她周末不见”.
+bool _replyDelegated(String text) {
+  final request = text.replaceAll(RegExp(r'\s+'), '').split(_relayVerb).first;
+  return !RegExp(
+    '(?:回(?:复|应)?|问好)我(?:[，。！]|\$)|给我打招呼|不需要|不可以|不应该|不应|不能|不许|不准|禁止|不打算|别急|暂缓|暂不|缓一缓|先放|等我|等确认|考虑一下|再考虑|先别|先不|不要|无须|无需|请勿|'
+    '(?:我自己|我亲自|我来|我会|我负责|由我|我准备|我想|我打算|我明天|我后天|我明早|我明晚|我再|我去|我先|我到时)(?!让你|请你|叫你|托你|你).{0,14}(?:回|打招呼|问好)|'
+    '(?:今天|明天|后天|明早|明晚)我(?:在|去|直接|给|回复|回应|回个|打招呼|问好)',
+  ).hasMatch(request);
+}
+
 bool islandErrandRequest(String user) =>
+    _replyDelegated(user) &&
     !islandOwnerReadOnly(user) &&
     !_errandVeto.hasMatch(user) &&
     !RegExp(
@@ -57,7 +169,7 @@ typedef _ErrandRow = Map<String, Object?>;
 const _errandOwner = 'e.fish=? AND e.binding=? AND e.epoch=?';
 const _errandScope = "$_errandOwner AND e.phase='open'";
 const _errandPeople = '''
-  SELECT e.*,p.peer,p.name,p.kind,p.incoming,p.met,p.stage,p.retry,p.tries,p.note
+  SELECT e.*,p.peer,p.name,p.kind,p.incoming,p.source_stamp,p.met,p.stage,p.retry,p.tries,p.note
   FROM island_errands e JOIN island_errand_people p ON p.ref=e.ref
 ''';
 
@@ -73,11 +185,119 @@ String _errandWhen(_ErrandRow row) {
   return '${t.month}月${t.day}日${t.hour}点起，清醒后当天';
 }
 
-String _errandTask(_ErrandRow row) => switch (row['task']) {
-  'hello' => '问好',
-  'explain' => '回应并解释之前通讯没接通',
-  _ => '回应',
+// Persist only an allow-listed meaning. A request with additional
+// instructions must not silently become a generic greeting.
+const _replyDays = {
+  'weekend': '周末',
+  'nextWeekend': '下周末',
+  'sat': '周六',
+  'sun': '周日',
+  'next': '下次',
+  'nextWeek': '下周',
 };
+
+String? _replyMeaning(String text, {required bool explain}) {
+  final verb = _relayVerb.firstMatch(text);
+  if (verb == null) {
+    if (explain) return 'explain';
+    if (RegExp(
+      r'[，,](?:帮我|替我)?(?:向|跟|和)?(?:她|他|对方)?(?:说声|说句)?(?:谢谢|感谢|道谢)(?:她|他|对方)?[吧。！!]*$',
+    ).hasMatch(text)) {
+      return 'thanks';
+    }
+    if (RegExp(
+      r'[，,](?:帮我|替我)?(?:向|跟|和)?(?:她|他|对方)?(?:说声抱歉|道个?歉|说声对不起)[吧。！!]*$',
+    ).hasMatch(text)) {
+      return 'sorry';
+    }
+    if (RegExp(
+      '(?:回复|回应|回一下|回她|回他).{0,18}(?:周末|周六|周日|见面|赴约|拒绝|答应|传话|见吧|见了|不见|说|谢谢|感谢|道歉|问她|问他|问问|转达|通知|嘱咐|提醒|[，,]让)',
+    ).hasMatch(text)) {
+      return null;
+    }
+    return RegExp('问.{0,2}好|打.{0,2}招呼').hasMatch(text) ? 'hello' : 'reply';
+  }
+  if (RegExp(r'^(请|让)[她他]$').hasMatch(verb[0]!)) return null;
+  final topic = text
+      .substring(verb.end)
+      .replaceAll(RegExp(r'\s+'), '')
+      .replaceFirst(RegExp(r'^(?:他|她|它|对方)们?(?:一下|一声)?(?:这次)?'), '')
+      .replaceFirst(RegExp(r'^[，,：:]'), '')
+      .replaceFirst(RegExp(r'[。！!吧呀啦哦～~]+$'), '');
+  if (explain &&
+      RegExp(
+        r'^(?:一下|下)?(?:原因|缘故|为?什么(?:没回|没回复)?|没(?:能)?回复的原因|之前没(?:有)?(?:回复|回话)的原因)$',
+      ).hasMatch(topic)) {
+    return 'explain';
+  }
+  if (explain) return null;
+  if (RegExp(
+    r'^(?:谢谢(?:啦|你|她|他|对方)?|谢了|多谢|感谢(?:她|他|对方)?|一声谢谢)$',
+  ).hasMatch(topic)) {
+    return 'thanks';
+  }
+  if (RegExp(r'^(?:抱歉|对不起|不好意思|很抱歉)$').hasMatch(topic)) return 'sorry';
+  for (final day in _replyDays.entries) {
+    if (!topic.startsWith(day.value)) continue;
+    final action = topic.substring(day.value.length);
+    if (RegExp(r'^(?:就|再|可以)?(?:见|见面|碰面)$').hasMatch(action)) {
+      return 'see:${day.key}';
+    }
+    if (RegExp(
+      r'^(?:先|就)?(?:不|不再|不方便|不能|没法|没空|无法)(?:见|见面|碰面)(?:了)?$',
+    ).hasMatch(action)) {
+      return 'decline:${day.key}';
+    }
+  }
+  return null;
+}
+
+String _errandTask(_ErrandRow row) {
+  final task = row['task'] as String;
+  final day = _replyDays[task.split(':').last];
+  if (day != null && task.startsWith('see:')) return '表示愿意在$day见面（不会自动约见）';
+  if (day != null && task.startsWith('decline:')) return '说明$day不见面';
+  return switch (task) {
+    'hello' => '问好',
+    'explain' => '回应并解释之前通讯没接通',
+    'thanks' => '表达谢意',
+    'sorry' => '表达歉意',
+    _ => '回应',
+  };
+}
+
+bool _matchesReplyMeaning(String task, String msg) {
+  final day = _replyDays[task.split(':').last];
+  if (day != null) {
+    final dates = RegExp('下周末|周末|周六|周日|下周|下次|明天|后天|今天').allMatches(msg);
+    if (dates.length != 1 || dates.single[0] != day) return false;
+    final after = msg
+        .substring(dates.single.end)
+        .replaceAll(RegExp('[，, ]'), '');
+    final refusal = RegExp(r'不|没|无|别|改天|算了|取消|有事');
+    if (task.startsWith('see:')) {
+      return !refusal.hasMatch(msg) &&
+          RegExp(r'^.{0,9}(?:见|碰面)').hasMatch(after);
+    }
+    if (task.startsWith('decline:')) {
+      return RegExp(
+            r'^(?:我|咱们|我们|这次|就|先|可能|那天|恐怕){0,4}(?:不|没|无法|别)(?:方便|能|法|空|再|适合)?(?:见|碰面|赴约)',
+          ).hasMatch(after) &&
+          !RegExp(r'(?:不能不|不见不散|没说不|说好了|已经约|一定见|再见面|还是见)').hasMatch(msg);
+    }
+  }
+  return switch (task) {
+    'thanks' =>
+      RegExp('谢谢|多谢|感谢|谢啦|谢了').hasMatch(msg) &&
+          !RegExp('不用谢|不谢|不感谢').hasMatch(msg),
+    'sorry' => RegExp('抱歉|不好意思|对不起|赔个不是').hasMatch(msg),
+    'explain' => RegExp(
+      '通讯|通信|连不上|联系不上|没.{0,5}接(好|通|上)|掉线|断线|信号|网络|断网|没.{0,4}连上|消息.{0,5}(通|到)',
+    ).hasMatch(msg),
+    'reply' || 'hello' => true,
+    _ => false,
+  };
+}
 
 // Match the longest complete name or ID. A missing prefix, suffix or
 // decorative symbol can refer to a different fish, even if the directory
@@ -378,13 +598,16 @@ extension IslandErrands on IslandService {
   ) async {
     final fish = b['id'] as String;
     const uncertain = '还不能确定是哪几条鱼，先告诉我完整的岛上名字和要回复的时间吧。这次没有安排发送。';
-    final meet = _whenMeet.hasMatch(text);
-    final tomorrow = RegExp('明早|明天|明晚').hasMatch(text);
-    final after = text.contains('后天');
+    // Send date and the topic of the reply are separate (e.g. tomorrow,
+    // let a friend know that next weekend works).
+    final schedule = text.split(_relayVerb).first;
+    final meet = _whenMeet.hasMatch(schedule);
+    final tomorrow = RegExp('明早|明天|明晚').hasMatch(schedule);
+    final after = schedule.contains('后天');
     if ([meet, tomorrow, after].where((e) => e).length != 1 ||
         RegExp(
           r'[0-9一二三四五六七八九十两]+[点时:：]|凌晨|今晚|每天|每次|定时|下周|大后天',
-        ).hasMatch(text)) {
+        ).hasMatch(schedule)) {
       return '目前可约明天或后天清醒后、下次见面后办理，不能精确定时。这次没有安排。';
     }
     final date = messageAt.toUtc().add(const Duration(hours: 8));
@@ -393,11 +616,11 @@ extension IslandErrands on IslandService {
       date.month,
       date.day + (after ? 2 : 1),
     ).subtract(const Duration(hours: 8));
-    final hour = RegExp('明晚|晚上|傍晚').hasMatch(text)
+    final hour = RegExp('明晚|晚上|傍晚').hasMatch(schedule)
         ? 18
-        : text.contains('下午')
+        : schedule.contains('下午')
         ? 13
-        : text.contains('中午')
+        : schedule.contains('中午')
         ? 12
         : 8;
     final due = meet
@@ -411,11 +634,8 @@ extension IslandErrands on IslandService {
       '没给你.{0,10}打通|没.{0,8}接通|没.{0,8}连上|没.{0,8}接好|没.{0,8}打通|掉线|通讯.{0,6}问题|网络.{0,6}问题|断网',
     ).hasMatch(text);
     if (explain && !disconnected) return '需要先确认要对外说明的原因。这次没有安排发送。';
-    final task = explain
-        ? 'explain'
-        : RegExp('问.{0,2}好|打.{0,2}招呼').hasMatch(text)
-        ? 'hello'
-        : 'reply';
+    final task = _replyMeaning(text, explain: explain);
+    if (task == null) return '这次要传达的具体内容还没法核实，没有登记。可让我问好、致谢、道歉或表达哪天愿意见面或不见面。';
     final countMatch = RegExp(
       r'([一二两三四五六七八九十0-9]+)\s*(?:条|位|个|只)(?:小)?(?:鱼|朋友|人|招呼|私信|她|他|搭话|联系)',
     ).firstMatch(text);
@@ -543,6 +763,7 @@ extension IslandErrands on IslandService {
           'name': c.name,
           'kind': c.kind,
           'incoming': c.pending && task != 'hello' ? 1 : 0,
+          'source_stamp': task == 'hello' ? '' : c.sourceStamp,
         });
       }
       return true;
@@ -748,7 +969,19 @@ extension IslandErrandWorker on IslandService {
     final token = b['token'] as String;
     final phone = row['kind'] == 'phone';
     try {
-      if (await stop()) return;
+      Future<bool> cooling() async {
+        if (!phone) return false;
+        final left =
+            await _phoneUntil(fish, row['peer'] as String) -
+            clock().millisecondsSinceEpoch;
+        if (left <= 0) return false;
+        // Poll only local state so that a new incoming message can lift a
+        // long lock without waiting for the old deadline.
+        await wait('等待对方回复或岛服解除发送限制。', delay: left.clamp(1, 60000));
+        return true;
+      }
+
+      if (await stop() || await cooling()) return;
       final raw = await client.read(IslandRead.status, token);
       final status = islandStatus(raw);
       if (raw['ok'] == false ||
@@ -795,6 +1028,12 @@ extension IslandErrandWorker on IslandService {
           await settle('failed', '未能重新确认原收件人，没有发送。');
           return false;
         }
+        if (task != 'hello' &&
+            (row['source_stamp'] != exact.single.sourceStamp ||
+                row['incoming'] == 1 && row['source_stamp'] == '')) {
+          await settle('failed', '原来的来信已变化或无法核对，没有把旧委托用于新消息。');
+          return false;
+        }
         if (row['incoming'] == 1 && !exact.single.pending ||
             task != 'hello' && exact.single.answered) {
           await settle('failed', '已看不到原来的待回复消息，未重复发送。');
@@ -809,7 +1048,9 @@ extension IslandErrandWorker on IslandService {
           ? '回应此前的搭话，解释之前通讯没有接通，刚能回话。'
           : task == 'hello'
           ? '和刚认识或见过的朋友问好。'
-          : '自然地回应之前的搭话，别编造对方说过什么。';
+          : task == 'reply'
+          ? '自然地回应之前的搭话，别编造对方说过什么。'
+          : '这次要${_errandTask(row)}。请用自己的话明确表达，只回一条短消息，不添加其他安排或代替对方同意。';
       final answer = await decide(
         lane: 'fishbowl_errand',
         cancelled: stop,
@@ -818,7 +1059,7 @@ extension IslandErrandWorker on IslandService {
           {
             'role': 'system',
             'content':
-                '你是小鲸鱼，正给鱼缸岛上一位朋友回话。只交朋友。用自然的第一人称，简短、友善。只写能公开的内容，别提伴侣、私聊、软件实现、联系方式、消费或约定，不替别人传话。不写收件人或操作。只返回一个 JSON 对象，例如 {"text":"嗨，见到你真开心！"}。正文最多$limit字，按本次任务自己写。',
+                '你是小鲸鱼，正给鱼缸岛上一位朋友回话。只交朋友。用自然的第一人称，简短、友善。只写能公开的内容，别提伴侣、私聊、软件实现、联系方式、消费，不替别人传话或声称已经订好安排。不写收件人或操作。只返回一个 JSON 对象，例如 {"text":"嗨，见到你真开心！"}。正文最多$limit字，按本次任务自己写。',
           },
           {'role': 'user', 'content': cue},
         ],
@@ -833,10 +1074,7 @@ extension IslandErrandWorker on IslandService {
             r'指令|用户|开发者|Agent|模型|接口|api|程序|框架|https?[:：]|www\.|[0-9]{5}|联系方式|充值|付钱|收钱|转账|约会|恋爱|表白|亲亲|结婚|抱抱|[{}]',
             caseSensitive: false,
           ).hasMatch(msg) ||
-          (task == 'explain' &&
-              !RegExp(
-                '通讯|通信|连不上|联系不上|没.{0,5}接(好|通|上)|掉线|断线|信号|网络|断网|没.{0,4}连上|消息.{0,5}(通|到)',
-              ).hasMatch(msg))) {
+          !_matchesReplyMeaning(task as String, msg)) {
         if ((row['tries'] as int) < 3) {
           await wait('等待重新组织合适的措辞。');
         } else {
@@ -850,7 +1088,7 @@ extension IslandErrandWorker on IslandService {
       }
       // The model call may span an outside reply, a withdrawn greeting or
       // a change of identity. A fresh inbox is required before dispatch.
-      if (await stop() || !await stillPending()) return;
+      if (await stop() || !await stillPending() || await cooling()) return;
       final claimed = await db.rawUpdate(
         "UPDATE island_errand_people SET stage='sending',retry=?,note=? WHERE $where AND stage='preparing' AND EXISTS (SELECT 1 FROM fish WHERE id=? AND epoch=? AND enabled=1 AND autonomous=1)",
         [
@@ -874,8 +1112,17 @@ extension IslandErrandWorker on IslandService {
         'to': phone ? row['peer'] : row['name'],
         'text': msg,
       };
+      final sentAt = clock().millisecondsSinceEpoch;
       final data = await client.freeSocial(token, cmd, order);
       _checkQueryBinding(data, fish, fresh: true);
+      if (phone && await activeBinding(nonce)) {
+        await rememberIslandPhoneCooldown(
+          fish,
+          row['peer'] as String,
+          data,
+          sentAt: sentAt,
+        );
+      }
       final list = data['receipts'];
       final ack = phone
           ? data
@@ -933,7 +1180,15 @@ extension IslandErrandFence on IslandService {
         clock().millisecondsSinceEpoch - 120000,
       ],
     );
-    if (reserved.isEmpty) return answer;
+    final cooling = answer['phone'] is List
+        ? (await (await store.db).query(
+            'island_phone_limits',
+            columns: ['peer'],
+            where: 'fish=? AND until_ms>?',
+            whereArgs: [fish, clock().millisecondsSinceEpoch],
+          )).map((p) => p['peer']).toSet()
+        : const <Object?>{};
+    if (reserved.isEmpty && cooling.isEmpty) return answer;
     final out = {...answer};
     for (final field in ['jy', 'phone']) {
       final ops = answer[field];
@@ -943,10 +1198,12 @@ extension IslandErrandFence on IslandService {
             (op) =>
                 op is! Map ||
                 (field == 'jy' && !const {'hi', 'no'}.contains(op['do'])) ||
-                (field == 'phone' && op['answer'] is Map) ||
-                !reserved.any(
-                  (r) => r['name'] == op['to'] || r['peer'] == op['to'],
-                ),
+                (field == 'phone' &&
+                    (op['answer'] is Map || op['cancel_meet'] is String)) ||
+                (field != 'phone' || !cooling.contains(op['to'])) &&
+                    !reserved.any(
+                      (r) => r['name'] == op['to'] || r['peer'] == op['to'],
+                    ),
           )
           .toList();
       if (keep.isEmpty) {

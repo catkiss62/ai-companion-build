@@ -213,6 +213,90 @@ void main() {
     },
   );
 
+  test(
+    'visit pacing is limited to official fields and never sends private reasoning',
+    () {
+      final visit = scene(
+        kind: 'visit',
+        hint:
+            '{"why":"…","say":"…","topic":"…","next":"go_on 或 change_topic 或 wrap_up","how":"…","act":null}',
+      );
+      for (final next in ['go_on', 'change_topic', 'wrap_up']) {
+        final reply = {
+          'say': '先回家啦',
+          'topic': '回家',
+          'how': next == 'wrap_up' ? '告别' : '',
+          'next': next,
+        };
+        expect(answer(visit, {...reply, 'why': '这是心里话', 'act': null}), reply);
+      }
+      expect(
+        answer(visit, {
+          'say': '再见',
+          'next': 'buy',
+          'how': 'sk-secret',
+          'topic': 'https://bad.test',
+        }),
+        {'say': '再见'},
+      );
+      expect(
+        answer(scene(kind: 'visit', hint: '{"say":"…"}'), {
+          'say': '回家',
+          'next': 'wrap_up',
+          'topic': '回家',
+        }),
+        {'say': '回家'},
+      );
+      expect(
+        answer(visit, {
+          'say': '再见',
+          'next': 'wrap_up',
+          'act': {'kind': 'gift'},
+        }),
+        isNull,
+      );
+      expect(
+        answer(
+          visit,
+          {'say': '再见', 'next': 'wrap_up', 'topic': '不能发出的私聊内容'},
+          privateLines: ['不能发出的私聊内容'],
+        ),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'a legal game move may have an empty optional line and no other added fields',
+    () {
+      for (final field in ['say', 'text']) {
+        final game = scene(
+          kind: 'game',
+          hint: '{"play":"石头 或 剪刀 或 布","$field":"…"}',
+        );
+        final pick = scene(
+          kind: 'game',
+          hint: '{"pick":"A","$field":"…","why":"…"}',
+        );
+        final selection = {'pick': 'A', field: ''};
+        expect(answer(pick, selection), selection);
+        expect(answer(pick, {'why': '我想选 A', field: ''}), isNull);
+        final proposal = {'play': '剪刀', field: ''};
+        expect(answer(game, proposal), proposal);
+        expect(answer(game, {field: ''}), isNull);
+        expect(answer(game, {'play': '', field: '哈'}), isNull);
+        expect(answer(game, {...proposal, 'secret': ''}), isNull);
+        expect(answer(game, {'play': '剪刀', field: 'https://bad.test'}), isNull);
+        expect(
+          answer(game, {
+            'play': {field: ''},
+          }),
+          isNull,
+        );
+      }
+    },
+  );
+
   // DSH chat-phone.test.mjs and AstrBot tests/test_plugin.py.
   test(
     'A structured visit promise stays structured; the text lane gets just speech',

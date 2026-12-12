@@ -9,9 +9,81 @@ String? _islandId(Object? value) {
 extension IslandEvents on IslandService {
   /// Reads notifications without claiming a turn. This is also available to a
   /// synced fish whose owner has not enabled autonomous decisions.
-  Future<Duration> syncEventsOnce() async {
+  Future<Duration> syncEventsOnce({bool alsoReceipts = true}) async {
     final binding = await _binding();
     if (binding == null) return const Duration(seconds: 30);
+    try {
+      return await _readEventPage(binding);
+    } finally {
+      // One-shot callers still reconcile both endpoints, even if the initial
+      // GET was acknowledged by the server but its response never arrived.
+      if (alsoReceipts) await syncReceiptsOnce(binding['nonce'] as String);
+    }
+  }
+
+  /// The synced column holds a positive success time or a negative deadline.
+  /// Claim before GET, and never roll a newer owner's clock back on late I/O.
+  Future<void> syncReceiptsOnce([String? expectedNonce]) async {
+    final b = await _binding();
+    if (b == null || expectedNonce != null && expectedNonce != b['nonce']) {
+      return;
+    }
+    final fish = b['id'] as String, nonce = b['nonce'] as String;
+    final db = await store.db;
+    final now = clock().millisecondsSinceEpoch;
+    final lease = -(now + 60000);
+    final epoch = await db.transaction((txn) async {
+      final active = await txn.query(
+        'fish',
+        columns: ['epoch'],
+        where: 'id=? AND enabled=1',
+        whereArgs: [fish],
+      );
+      if (active.isEmpty) return null;
+      await txn.insert('island_stream', {
+        'fish': fish,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      final won = await txn.rawUpdate(
+        'UPDATE island_stream SET synced=? WHERE fish=? AND '
+        '((synced<=0 AND synced>=?) OR (synced>0 AND synced<=?))',
+        [lease, fish, -now, now - 300000],
+      );
+      return won == 1 ? active.single['epoch'] as int : null;
+    });
+    if (epoch == null) return;
+    try {
+      if (!await activeBinding(nonce)) return;
+      final res = await client.read(IslandRead.receipts, b['token'] as String);
+      final recovered = res['receipts'];
+      if (res['ok'] == false ||
+          res['_staleRead'] == true ||
+          res['fish_id'] != null && res['fish_id'] != fish ||
+          recovered is! List ||
+          !await activeBinding(nonce)) {
+        return;
+      }
+      await db.transaction((txn) async {
+        final changed = await txn.rawUpdate(
+          'UPDATE island_stream SET synced=? WHERE fish=? AND synced=? AND '
+          'EXISTS (SELECT 1 FROM fish WHERE id=? AND epoch=? AND enabled=1)',
+          [now, fish, lease, fish, epoch],
+        );
+        if (changed != 1) return;
+        for (final raw in recovered.whereType<Map>()) {
+          await _recordIslandReceipt(txn, fish, raw);
+        }
+      });
+    } on IslandError catch (e) {
+      final retry = e.retryAfter;
+      if (retry == null) return;
+      await db.rawUpdate(
+        'UPDATE island_stream SET synced=MIN(synced,?) WHERE fish=? AND synced=?',
+        [-clock().add(retry).millisecondsSinceEpoch, fish, lease],
+      );
+    }
+  }
+
+  Future<Duration> _readEventPage(Map<String, dynamic> binding) async {
     final fish = binding['id'] as String,
         token = binding['token'] as String,
         nonce = binding['nonce'] as String;
@@ -49,7 +121,8 @@ extension IslandEvents on IslandService {
       final page = await client.events(token, cursor);
       final items = page['items'];
       final next = _islandId(page['next']);
-      if (page['_staleRead'] == true ||
+      if (page['ok'] == false ||
+          page['_staleRead'] == true ||
           (page['fish_id'] != null && page['fish_id'] != fish) ||
           items is! List ||
           (items.isNotEmpty && next == null) ||
@@ -99,49 +172,6 @@ extension IslandEvents on IslandService {
       if (items.length >= 50 && after != cursor) {
         wait = const Duration(seconds: 10);
       }
-
-      // Only a verified receipts page advances this independent checkpoint.
-      // Reconcile facts only, never re-submit the previous action.
-      final synced = state['synced'] as int;
-      // Negative values represent a receipts-only Retry-After deadline.
-      final due = synced <= 0 ? -synced : synced + 300000;
-      if (now >= due) {
-        try {
-          final res = await client.read(IslandRead.receipts, token);
-          final recovered = res['receipts'];
-          if (res['_staleRead'] == true ||
-              (res['fish_id'] != null && res['fish_id'] != fish) ||
-              recovered is! List ||
-              !await activeBinding(nonce)) {
-            return wait;
-          }
-          await db.transaction((txn) async {
-            if (!await ownsPage(txn, after)) return;
-            for (final raw in recovered.whereType<Map>()) {
-              await _recordIslandReceipt(txn, fish, raw);
-            }
-            await txn.update(
-              'island_stream',
-              {'synced': now},
-              where: 'fish=? AND owner=?',
-              whereArgs: [fish, owner],
-            );
-          });
-        } on IslandError catch (e) {
-          final retry = e.retryAfter;
-          if (retry != null && retry > wait && await activeBinding(nonce)) {
-            await db.transaction((txn) async {
-              if (!await ownsPage(txn, after)) return;
-              await txn.update(
-                'island_stream',
-                {'synced': -clock().add(retry).millisecondsSinceEpoch},
-                where: 'fish=? AND owner=?',
-                whereArgs: [fish, owner],
-              );
-            });
-          }
-        }
-      }
     } on IslandError catch (e) {
       // The next poller may be a different engine. Persist the server's
       // deadline before releasing this event lease, even on an HTTP error.
@@ -174,8 +204,9 @@ Future<void> _recordIslandReceipt(Transaction txn, String fish, Map r) async {
     whereArgs: [fish, row['rid']],
   );
   if (older.isNotEmpty &&
-      {'已完成', '没办成', '已取消'}.contains(older.first['label']) &&
-      !{'已完成', '没办成', '已取消'}.contains(row['label'])) {
+      (older.first['label'] == '已退款' && row['label'] != '已退款' ||
+          {'已完成', '没办成', '已取消'}.contains(older.first['label']) &&
+              !{'已完成', '没办成', '已取消', '已退款'}.contains(row['label']))) {
     return;
   }
   await txn.insert('receipts', {
@@ -266,6 +297,8 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
       at == null ||
       data is! Map ||
       kind is! String ||
+      event['_staleRead'] == true ||
+      data['_staleRead'] == true ||
       (event['fish_id'] != null && event['fish_id'] != fish) ||
       (data['fish_id'] != null && data['fish_id'] != fish)) {
     return;
@@ -306,6 +339,10 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
   final rid = entity == null ? 'event:$id' : 'event:$kind:$entity';
   if (kind == 'outside_receipt') {
     final receipt = data['receipt'] is Map ? data['receipt'] as Map : data;
+    if (receipt['_staleRead'] == true ||
+        receipt['fish_id'] != null && receipt['fish_id'] != fish) {
+      return;
+    }
     final raw = {
       'ts': event['ts'],
       for (final key in const [
@@ -374,6 +411,7 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
   );
   String label = '岛服通知';
   bool important = false;
+  var image = false;
   final what = clean(data['what']);
   final state = clean(data['state'] ?? order['state']);
   final refused =
@@ -410,13 +448,13 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
               'gallery_received',
               'photo_for_you',
             }.contains(what));
-    final image =
+    image =
         done &&
         (what.startsWith('photo_') ||
             what.startsWith('paint_') ||
             what == 'gallery_received' ||
             const {'photo', 'paint'}.contains(order['kind'] ?? data['kind']));
-    if (image) await _enqueueIslandImage(txn, fish, rid, at, data);
+
     label = refused
         ? '没办成'
         : done
@@ -484,7 +522,10 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     await _metForErrand(txn, fish, data, at);
     label = '已完成';
     final hasSummary = detail.isNotEmpty;
-    if (detail.isEmpty && who.isNotEmpty) detail = '和$who见了面。';
+    if (detail.isEmpty && who.isNotEmpty) {
+      final place = _noticeName(data['place_name'] ?? data['place_zh']);
+      detail = place.isEmpty ? '和$who见了面。' : '在$place和$who见了面。';
+    }
     important =
         detail.isNotEmpty &&
         (hasSummary ||
@@ -500,11 +541,14 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     if (detail.isEmpty) {
       detail = [game, outcome].where((s) => s.isNotEmpty).join(' · ');
     }
-    important =
+    final highlights = data['highlights'];
+    if (!refused &&
+        !pending &&
         detail.isNotEmpty &&
-        (data['highlights'] is List && (data['highlights'] as List).isNotEmpty);
-    if (important) {
-      final highlight = (data['highlights'] as List).first;
+        highlights is List &&
+        highlights.isNotEmpty) {
+      important = true;
+      final highlight = highlights.first;
       final line = clean(
         highlight is Map
             ? highlight['text'] ?? highlight['summary'] ?? highlight['line']
@@ -536,6 +580,7 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     label = kind == 'tie_due' ? '约定提醒' : '关系约定';
     detail = _tieSummary(data);
   } else if (kind == 'phone') {
+    await clearIslandPhoneCooldown(txn, fish, data, at);
     // Full private messages belong on the island; they are not shareable facts.
     detail = data['meet'] is Map ? '收到见面相关消息，约见状态以小手机为准。' : '收到小手机消息。';
   } else if (kind == 'outside_fee') {
@@ -591,11 +636,28 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
       whereArgs: [fish, rid],
       limit: 1,
     );
+    final refund =
+        kind != 'visit' && (state == 'refunded' || what.endsWith('_refunded'));
     if (previous.isNotEmpty &&
+        !refund &&
         const {'没办成', '已完成'}.contains(previous.first['label'])) {
       return;
     }
+    if (kind == 'media') {
+      if (refund) {
+        detail = '这笔岛上订单已退款。';
+        await _cancelImage(txn, fish, rid);
+      } else if (image &&
+          (await txn.rawQuery(
+            "SELECT 1 FROM media_orders WHERE fish=? AND oid=? AND state IN ('refused','refunded') "
+            "UNION ALL SELECT 1 FROM island_media_requests WHERE fish=? AND oid=? AND phase IN ('refused','refunded','cancelled') LIMIT 1",
+            [fish, entity, fish, entity],
+          )).isNotEmpty) {
+        return;
+      }
+    }
   }
+  if (image) await _enqueueIslandImage(txn, fish, rid, at, data);
   await txn.insert('receipts', {
     'fish': fish,
     'rid': rid,
@@ -607,7 +669,7 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     // payment, and coin amounts must never become yuan or local budget holds.
     'spent': switch (kind) {
       'decided' => '',
-      'paint_commission' when refused => '',
+      'media' || 'paint_commission' when refused => '',
       'outside_fee' when islandAmount(data['amount_coin']).isNotEmpty =>
         islandAmount(data['amount_yuan']),
       _ => islandAmount(

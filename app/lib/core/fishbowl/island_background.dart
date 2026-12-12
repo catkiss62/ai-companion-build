@@ -106,18 +106,23 @@ class IslandBackground {
     // is unavailable. The album has its own durable queue and cooldown.
     Future<void> syncPhotos() async {
       while (true) {
-        var wait = const Duration(minutes: 1);
         try {
-          if (await db.brainWorkAllowed()) await service.syncIslandPhotos();
-        } on IslandError catch (e) {
-          if (e.retryAfter != null && e.retryAfter! > wait) {
-            wait = e.retryAfter!;
+          if (await db.brainWorkAllowed()) {
+            // Share a single minute tick. Each endpoint keeps its own durable
+            // deadline, so a long wait on one never suspends the other.
+            await Future.wait([
+              service.syncReceiptsOnce().catchError(
+                (Object e) => service.backgroundIssue('回执核对', e),
+              ),
+              service.syncIslandPhotos().catchError(
+                (Object e) => service.backgroundIssue('照片同步', e),
+              ),
+            ]);
           }
-          await service.backgroundIssue('照片同步', e);
         } catch (e) {
-          await service.backgroundIssue('照片同步', e);
+          await service.backgroundIssue('活动核对', e);
         }
-        await Future<void>.delayed(wait);
+        await Future<void>.delayed(const Duration(minutes: 1));
       }
     }
 
@@ -126,7 +131,7 @@ class IslandBackground {
         var wait = const Duration(minutes: 1);
         try {
           if (await db.brainWorkAllowed()) {
-            wait = await service.syncEventsOnce();
+            wait = await service.syncEventsOnce(alsoReceipts: false);
           }
         } on IslandError catch (e) {
           wait = e.retryAfter ?? wait;

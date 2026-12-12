@@ -27,7 +27,7 @@ void main() {
   databaseFactory = databaseFactoryFfi;
 
   test(
-    'v8 to v9, then install a real backup without replaying pre-restore stories',
+    'v8 to v10, then install a real backup without replaying pre-restore stories',
     () async {
       final root = await Directory.systemTemp.createTemp('fishbowl-snapshot-');
       addTearDown(() => root.delete(recursive: true));
@@ -56,6 +56,9 @@ void main() {
             // Reproduce the pre-v9 story schema. The other v9 upgrades have
             // separate tests and intentionally remain present here.
             await database.execute(
+              'ALTER TABLE island_stories DROP COLUMN memory_fallback',
+            );
+            await database.execute(
               'ALTER TABLE island_stories DROP COLUMN memory_restore',
             );
             await database.execute(
@@ -81,11 +84,12 @@ void main() {
       final island = IslandService.instance;
       final local = await island.store.db;
       addTearDown(local.close);
-      expect(await local.getVersion(), 9);
+      expect(await local.getVersion(), 10);
       final retained = (await local.query('island_stories')).single;
       expect(retained['detail'], '旧版活动窗记录');
       expect(retained['memory_nonce'], '');
       expect(retained['memory_restore'], '');
+      expect(retained['memory_fallback'], '');
       await island.synchronizeLineage(
         await db.getSetting('runtime_state_epoch_v1') ?? '',
       );
