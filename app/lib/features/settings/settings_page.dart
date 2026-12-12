@@ -1,3 +1,4 @@
+import '../../core/presentation/section_icon.dart';
 import 'package:flutter/material.dart';
 
 import 'capability_help_page.dart';
@@ -74,13 +75,13 @@ class SettingsPage extends StatelessWidget {
           child: Column(
             children: [
               for (var index = 0; index < domains.length; index++) ...[
-                if (index > 0) const Divider(height: 1),
+                if (index > 0) const Divider(height: 1, indent: 64, endIndent: 14),
                 ListTile(
                   contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 5,
+                    horizontal: 14,
+                    vertical: 6,
                   ),
-                  leading: Icon(domains[index].icon),
+                  leading: SectionIcon(domains[index].icon),
                   title: Text(domains[index].title),
                   subtitle: Text(domains[index].subtitle),
                   trailing: const Icon(Icons.chevron_right_rounded),

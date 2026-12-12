@@ -241,6 +241,7 @@ class _MonthlyRestDaysCardState extends State<MonthlyRestDaysCard>
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             color: selected ? colors.primaryContainer : null,
+            border: selected ? Border.all(color: colors.primary.withAlpha(116)) : null,
           ),
           child: Text(
             '$day',

@@ -115,6 +115,12 @@ class _CompanionHomePageState extends State<CompanionHomePage>
     }
 
     final data = snapshot;
+    final theme = Theme.of(context);
+    final storyStyle = theme.textTheme.bodyLarge?.copyWith(
+      color: theme.colorScheme.onSurface,
+      fontSize: 15,
+      height: 1.65,
+    );
     final care = data?.currentCare;
     final continuity = data?.recentContinuity;
     final relationshipMoment = data?.recentRelationshipMoment;
@@ -126,15 +132,16 @@ class _CompanionHomePageState extends State<CompanionHomePage>
       onRefresh: _refresh,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 18, 16, 28),
+        padding: const EdgeInsets.fromLTRB(18, 20, 18, 28),
         children: [
           _Header(data: data),
-          const SizedBox(height: 18),
-          if (data != null)
+          if (data != null && (data.transferLocked || !data.activeBrain)) ...[
+            const SizedBox(height: 14),
             _PresenceCard(
               data: data,
               onOpenTransfer: _openTransfer,
             ),
+          ],
           if (error != null) ...[
             const SizedBox(height: 10),
             Text(
@@ -157,7 +164,7 @@ class _CompanionHomePageState extends State<CompanionHomePage>
               ),
               child: Text(
                 care.text,
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(height: 1.5),
+                style: storyStyle,
               ),
             ),
           ],
@@ -178,7 +185,7 @@ class _CompanionHomePageState extends State<CompanionHomePage>
                 DailyContinuityPresentation.compactSummary(continuity),
                 maxLines: 4,
                 overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(height: 1.5),
+                style: storyStyle,
               ),
             ),
           ],
@@ -203,7 +210,7 @@ class _CompanionHomePageState extends State<CompanionHomePage>
                     relationshipMoment.summary,
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(height: 1.5),
+                    style: storyStyle,
                   ),
                 ],
               ),
@@ -223,7 +230,7 @@ class _CompanionHomePageState extends State<CompanionHomePage>
                     proactive.content,
                     maxLines: 4,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(height: 1.5),
+                    style: storyStyle,
                   ),
                   const SizedBox(height: 8),
                   Text(
@@ -304,44 +311,54 @@ class _Header extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final active = data?.activeBrain == true && data?.transferLocked != true;
+    final snapshot = data;
+    final active = snapshot != null && snapshot.activeBrain && !snapshot.transferLocked;
+    final theme = Theme.of(context);
     return Row(
       children: [
         Container(
-          width: 52,
-          height: 52,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                Theme.of(context).colorScheme.primaryContainer,
-                Theme.of(context).colorScheme.tertiaryContainer,
-              ],
-            ),
+            border: Border.all(color: theme.colorScheme.primary.withAlpha(72), width: 2),
           ),
-          child: Icon(
-            active ? Icons.favorite_rounded : Icons.favorite_outline_rounded,
-            size: 28,
+          child: const CircleAvatar(
+            radius: 22,
+            backgroundImage: AssetImage('assets/appearance/chat_avatar.webp'),
           ),
         ),
-        const SizedBox(width: 13),
+        const SizedBox(width: 12),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('她', style: Theme.of(context).textTheme.headlineSmall),
-              const SizedBox(height: 2),
-              Text(
-                active ? '和你一起继续今天' : '同一个她，只是现在在另一台设备上',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-              ),
+              Text('她', style: theme.textTheme.headlineSmall),
+              if (active) ...[
+                const SizedBox(height: 2),
+                Text('和你一起继续今天', style: theme.textTheme.bodySmall),
+              ],
             ],
           ),
         ),
+        if (active)
+          Flexible(
+            child: Tooltip(
+              message: snapshot.presenceDetail,
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.circle, size: 6, color: Color(0xFF94D8C5)),
+                  SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      '当前设备陪伴中',
+                      textAlign: TextAlign.end,
+                      style: TextStyle(fontSize: 12, color: Color(0xFFAADAD1)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -359,16 +376,10 @@ class _PresenceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final icon = data.transferLocked
-        ? Icons.sync_rounded
-        : data.activeBrain
-            ? Icons.radio_button_checked_rounded
-            : Icons.devices_other_rounded;
+    final icon = data.transferLocked ? Icons.sync_rounded : Icons.devices_other_rounded;
     return Card(
       margin: EdgeInsets.zero,
-      color: data.activeBrain && !data.transferLocked
-          ? scheme.primaryContainer.withAlpha(87)
-          : null,
+      color: scheme.primaryContainer.withAlpha(87),
       child: Padding(
         padding: const EdgeInsets.all(15),
         child: Column(
@@ -423,25 +434,37 @@ class _HomeSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final accent = theme.colorScheme.primary;
     final content = Padding(
-      padding: const EdgeInsets.all(15),
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(icon, size: 18),
+              Icon(icon, size: 17, color: accent),
               const SizedBox(width: 7),
               Expanded(
                 child: Text(
                   eyebrow,
-                  style: Theme.of(context).textTheme.labelLarge,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    fontSize: 13, fontWeight: FontWeight.w600, color: accent,
+                  ),
                 ),
               ),
-              if (trailing != null) trailing!,
+              if (trailing != null)
+                Flexible(
+                  child: DefaultTextStyle.merge(
+                    style: theme.textTheme.bodySmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    child: trailing!,
+                  ),
+                ),
               if (onTap != null) ...[
                 const SizedBox(width: 4),
-                const Icon(Icons.chevron_right_rounded, size: 18),
+                Icon(Icons.chevron_right_rounded, size: 17, color: accent.withAlpha(180)),
               ],
             ],
           ),

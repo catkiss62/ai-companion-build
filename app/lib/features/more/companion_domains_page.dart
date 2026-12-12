@@ -25,7 +25,7 @@ class CompanionDomainPage extends StatelessWidget {
           _DomainEntry(
             icon: Icons.face_retouching_natural_rounded,
             title: '外观与动态状态',
-            subtitle: '固定外观真源与默认关闭的 Moe 实验层',
+            subtitle: '固定外观与动态状态实验设置',
             onTap: () => _push(context, const PersonalityAppearancePage()),
           ),
           _DomainEntry(
@@ -83,7 +83,7 @@ class CapabilitiesDomainPage extends StatelessWidget {
           _DomainEntry(
             icon: Icons.tune_rounded,
             title: '模型、联网、识图与 TTS',
-            subtitle: '现有能力配置真源；后续再按能力继续细拆',
+            subtitle: '设置模型通道、联网、识图与语音',
             onTap: () => Navigator.of(context).pushNamed('/settings'),
           ),
           _DomainEntry(
@@ -122,7 +122,7 @@ class CapabilitiesDomainPage extends StatelessWidget {
             subtitle: '连接小机、测试游戏列表并管理绑定码',
             onTap: () => _push(context, const CedarToySettingsPage()),
           ),
-          _DomainEntry(icon:Icons.forum_outlined,title:'QQ 接入',subtitle:'独立连接、回复模型、群聊与档案；可在此关闭整个QQ接入',
+          _DomainEntry(icon:Icons.forum_outlined,title:'QQ 接入',subtitle:'连接开关、回复模型、群聊与档案',
             onTap:()=>_push(context,const QqPrivateSettingsPage())),
           _DomainEntry(icon:Icons.folder_open_outlined,title:'工作区',subtitle:'委托记录、报告和私人技能',onTap:()=>_push(context,const CommissionWorkspacePage())),
         ],
@@ -151,7 +151,7 @@ class DataAdvancedDomainPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => _DomainList(
-        description: '规则、迁移、诊断和内部状态；日常聊天不必进入这里。',
+        description: '管理备份、设备迁移与运行诊断。',
         entries: [
           _DomainEntry(
             icon: Icons.rule_folder_outlined,
@@ -206,7 +206,7 @@ class _DomainList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 28),
       children: [
         Text(
           description,
@@ -218,7 +218,13 @@ class _DomainList extends StatelessWidget {
         Card(
           margin: EdgeInsets.zero,
           clipBehavior: Clip.antiAlias,
-          child: Column(children: entries),
+          child: Column(
+            children: ListTile.divideTiles(
+              context: context,
+              color: Theme.of(context).colorScheme.outlineVariant.withAlpha(95),
+              tiles: entries,
+            ).toList(),
+          ),
         ),
       ],
     );
@@ -241,10 +247,14 @@ class _DomainEntry extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListTile(
-      leading: Icon(icon),
+      minVerticalPadding: 13,
+      horizontalTitleGap: 11,
+      minLeadingWidth: 23,
+      leading: Icon(icon, size: 21, color: Theme.of(context).colorScheme.primary),
       title: Text(title),
-      subtitle: Text(subtitle),
-      trailing: const Icon(Icons.chevron_right_rounded),
+      subtitle: Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
+      trailing: Icon(Icons.chevron_right_rounded, size: 18,
+          color: Theme.of(context).colorScheme.onSurfaceVariant),
       onTap: onTap,
     );
   }

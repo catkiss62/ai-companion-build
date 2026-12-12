@@ -81,9 +81,9 @@ class _ChatAttachmentThumbnailState extends State<ChatAttachmentThumbnail> {
               }
               return InkWell(
                 onTap: widget.onTap,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(16),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(16),
                   child: Image.file(
                     snapshot.data!,
                     fit: BoxFit.contain,

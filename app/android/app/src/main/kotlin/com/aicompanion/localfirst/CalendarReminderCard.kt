@@ -5,6 +5,8 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
@@ -16,8 +18,8 @@ import java.util.Locale
 
 /** One compact presentation for the existing screen, system overlay and lock screen. */
 class CalendarReminderCard(context: Context, private val confirm: (String) -> Unit) : LinearLayout(context) {
-    private val accent = Color.rgb(196, 169, 255)
-    private val muted = Color.rgb(183, 175, 197)
+    private val accent = Color.rgb(211, 182, 255)
+    private val muted = Color.rgb(192, 184, 211)
     private val title = TextView(context)
     private val time = TextView(context)
     private val state = TextView(context)
@@ -29,11 +31,16 @@ class CalendarReminderCard(context: Context, private val confirm: (String) -> Un
     val confirmButton = Button(context).apply {
         text = "确认"; textSize = 13f; isAllCaps = false
         minWidth = dp(48); minimumWidth = dp(48); minHeight = 0; minimumHeight = 0
-        setTextColor(accent)
-        background = android.graphics.drawable.InsetDrawable(GradientDrawable().apply {
-            setColor(Color.rgb(54, 43, 76)); cornerRadius = dp(12).toFloat()
-            setStroke(dp(1).coerceAtLeast(1), Color.rgb(86, 66, 120))
-        }, 0, dp(6), 0, dp(6))
+        setTextColor(Color.rgb(41, 24, 64))
+        backgroundTintList = null
+        stateListAnimator = null
+        elevation = 0f
+        val pill = GradientDrawable().apply {
+            setColor(accent)
+            cornerRadius = dp(18).toFloat()
+        }
+        val ripple = RippleDrawable(ColorStateList.valueOf(Color.argb(48, 41, 24, 64)), pill, null)
+        background = InsetDrawable(ripple, 0, dp(6), 0, dp(6))
         // Assign after the background, which can replace View's padding.
         setPadding(dp(14), 0, dp(14), 0)
         setOnClickListener { if (occurrence.isNotEmpty()) confirm(occurrence) }
@@ -44,11 +51,12 @@ class CalendarReminderCard(context: Context, private val confirm: (String) -> Un
         setPadding(dp(16), dp(14), dp(16), dp(8))
         background = GradientDrawable().apply {
             setColor(Color.rgb(29, 26, 40)); cornerRadius = dp(20).toFloat()
-            setStroke(dp(1).coerceAtLeast(1), Color.rgb(70, 60, 91))
+            setStroke(dp(1).coerceAtLeast(1), Color.rgb(78, 65, 101))
         }
         elevation = dp(10).toFloat()
         heading.setTextColor(accent); heading.textSize = 12f; addView(heading)
-        title.setTextColor(Color.WHITE); title.textSize = 17f; title.maxLines = 2
+        title.setTextColor(Color.rgb(245, 242, 255)); title.textSize = 17f; title.maxLines = 2
+        title.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         title.ellipsize = android.text.TextUtils.TruncateAt.END
         title.setPadding(0, dp(10), 0, dp(8)); addView(title)
         val timerRow = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }

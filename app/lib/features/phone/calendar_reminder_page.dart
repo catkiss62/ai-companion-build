@@ -174,63 +174,78 @@ class _CalendarReminderPageState extends State<CalendarReminderPage> with Widget
       IconButton(onPressed: () => _edit(), icon: const Icon(Icons.add), tooltip: '添加事项'),
     ]),
     body: loading ? const Center(child: CircularProgressIndicator()) :
-      Column(children: [
-        if (!precise) ListTile(
-          leading: const Icon(Icons.access_time),
-          title: const Text('精确提醒尚未开启'),
-          subtitle: const Text('系统可能延迟响铃，点此打开精确闹钟设置。'),
-          onTap: () async {
-            await AndroidBridge.instance.openExactReminderSettings();
-            if (mounted) await _load();
-          },
+      CustomScrollView(slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+          sliver: SliverToBoxAdapter(child: Column(children: [
+            if (!precise) ListTile(
+              leading: const Icon(Icons.access_time),
+              title: const Text('精确提醒尚未开启'),
+              subtitle: const Text('系统可能延迟响铃，点此打开精确闹钟设置。'),
+              onTap: () async {
+                await AndroidBridge.instance.openExactReminderSettings();
+                if (mounted) await _load();
+              },
+            ),
+            if(presentation['fullScreen'] == false) ListTile(
+              leading:const Icon(Icons.lock_clock),title:const Text('允许锁屏全屏提醒'),
+              subtitle:const Text('用于锁屏时显示确认卡片'),
+              onTap:() => AndroidBridge.instance.openCalendarReminderPresentationSettings('fullScreen')),
+            if(presentation['overlay'] == false) ListTile(
+              leading:const Icon(Icons.picture_in_picture_alt),title:const Text('允许提醒悬浮窗'),
+              subtitle:const Text('使用其他应用时也能看到确认卡片'),
+              onTap:() => AndroidBridge.instance.openCalendarReminderPresentationSettings('overlay')),
+            if(pending.isNotEmpty) ListTile(leading:const Icon(Icons.alarm),
+              title:Text('${pending.length} 条提醒待确认'),subtitle:Text(pending.first.title),
+              onTap:() => AndroidBridge.instance.openCalendarReminderCard()),
+            ListTile(
+              leading: const Icon(Icons.notifications_active_outlined),
+              title: const Text('响铃声音'),
+              subtitle: const Text('在系统中选择代办响铃提醒的声音'),
+              onTap: () => AndroidBridge.instance.openReminderSoundSettings(),
+            ),
+            const Padding(
+              padding: EdgeInsets.all(12),
+              child: Text('按手机本地时间提醒，最长响铃 5 分钟。到点她会发起事项提醒；确认表示已收到。响铃及结束后 10 分钟内暂停普通主动聊天。'),
+            ),
+          ])),
         ),
-        if(presentation['fullScreen'] == false) ListTile(
-          leading:const Icon(Icons.lock_clock),title:const Text('允许锁屏全屏提醒'),
-          subtitle:const Text('用于锁屏时显示确认卡片'),
-          onTap:() => AndroidBridge.instance.openCalendarReminderPresentationSettings('fullScreen')),
-        if(presentation['overlay'] == false) ListTile(
-          leading:const Icon(Icons.picture_in_picture_alt),title:const Text('允许提醒悬浮窗'),
-          subtitle:const Text('使用其他应用时也能看到确认卡片'),
-          onTap:() => AndroidBridge.instance.openCalendarReminderPresentationSettings('overlay')),
-        if(pending.isNotEmpty) ListTile(leading:const Icon(Icons.alarm),
-          title:Text('${pending.length} 条提醒待确认'),subtitle:Text(pending.first.title),
-          onTap:() => AndroidBridge.instance.openCalendarReminderCard()),
-        ListTile(
-          leading: const Icon(Icons.notifications_active_outlined),
-          title: const Text('响铃声音'),
-          subtitle: const Text('在系统中选择代办响铃提醒的声音'),
-          onTap: () => AndroidBridge.instance.openReminderSoundSettings(),
-        ),
-        const Padding(
-          padding: EdgeInsets.all(12),
-          child: Text('按手机本地时间提醒，最长响铃 5 分钟。到点她会发起事项提醒；确认表示已收到。响铃及结束后 10 分钟内暂停普通主动聊天。'),
-        ),
-        Expanded(child: entries.isEmpty
-          ? const Center(child: Text('还没有代办事项，点击右上角添加。'))
-          : ListView.builder(
+        if (entries.isEmpty)
+          const SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(child: Text('还没有代办事项，点击右上角添加。')),
+          )
+        else
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+            sliver: SliverList.builder(
               itemCount: entries.length,
               itemBuilder: (context, index) {
                 final entry = entries[index];
                 final scheduled = entry.nextOccurrence(DateTime.now());
-                return ListTile(
-                  title: Text(entry.title),
-                  subtitle: Text('${entry.repeat == 'once' || entry.repeat == 'yearly' ? '${entry.dateLabel} · ' : ''}${entry.repeatLabel}'
-                      '${entry.timed ? ' · ${entry.hour!.toString().padLeft(2, '0')}:${entry.minute!.toString().padLeft(2, '0')} 响铃' : ' · 全天'}'
-                      '${!entry.enabled ? '\n已停用' : scheduled != null ? '\n下次：${scheduled.month}月${scheduled.day}日 ${scheduled.hour.toString().padLeft(2,'0')}:${scheduled.minute.toString().padLeft(2,'0')}' : entry.timed ? '\n原定时间已过 · 完成情况未知' : ''}'),
-                  onTap: () => _edit(entry),
-                  trailing: Row(mainAxisSize:MainAxisSize.min,children:[
-                    Switch(value:entry.enabled,onChanged:(enabled) async {
-                      final next=entries.map((e) => e.id==entry.id ? e.withEnabled(enabled) : e).toList();
-                      await store.save(next);if(mounted) setState(() => entries=next);
-                    }),
-                    IconButton(
-                    tooltip: '删除',
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () => _delete(entry),
-                  )]),
+                return Card(
+                  clipBehavior: Clip.antiAlias,
+                  child: ListTile(
+                    title: Text(entry.title),
+                    subtitle: Text('${entry.repeat == 'once' || entry.repeat == 'yearly' ? '${entry.dateLabel} · ' : ''}${entry.repeatLabel}'
+                        '${entry.timed ? ' · ${entry.hour!.toString().padLeft(2, '0')}:${entry.minute!.toString().padLeft(2, '0')} 响铃' : ' · 全天'}'
+                        '${!entry.enabled ? '\n已停用' : scheduled != null ? '\n下次：${scheduled.month}月${scheduled.day}日 ${scheduled.hour.toString().padLeft(2,'0')}:${scheduled.minute.toString().padLeft(2,'0')}' : entry.timed ? '\n原定时间已过 · 完成情况未知' : ''}'),
+                    onTap: () => _edit(entry),
+                    trailing: Row(mainAxisSize:MainAxisSize.min,children:[
+                      Switch(value:entry.enabled,onChanged:(enabled) async {
+                        final next=entries.map((e) => e.id==entry.id ? e.withEnabled(enabled) : e).toList();
+                        await store.save(next);if(mounted) setState(() => entries=next);
+                      }),
+                      IconButton(
+                      tooltip: '删除',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () => _delete(entry),
+                    )]),
+                  ),
                 );
               },
-            )),
+            ),
+          ),
       ]),
   );
 }

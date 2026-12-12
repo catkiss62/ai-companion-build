@@ -1,4 +1,5 @@
 import '../../widgets/companion_bottom_navigation.dart';
+import 'record_disc.dart';
 import 'singing_backdrop.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -41,6 +42,7 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
   bool _playing = false, _ready = false, _reading = false;
   bool _closed = false, _saving = false;
   double? _drag;
+  double _turns = 0;
   String? _error, _saveNotice;
 
   @override
@@ -76,7 +78,13 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
         _ready = true;
         _playing = data['playing'] == true;
         _duration = (data['duration'] as num?)?.toInt() ?? 0;
-        _position = (data['position'] as num?)?.toInt() ?? 0;
+        final next = (data['position'] as num?)?.toInt() ?? 0;
+        final step = next - _position;
+        // Ignore seeks and long gaps rather than spinning through missed turns.
+        if (method == 'state' && _playing && step > 0 && step <= 1200) {
+          _turns += step / 9000;
+        }
+        _position = next;
       });
     } catch (error) {
       _timer?.cancel();
@@ -170,7 +178,12 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
         constraints: const BoxConstraints(maxWidth: 360),
         child: Material(
           color: Theme.of(context).colorScheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(20),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22),
+            side: BorderSide(
+              color: Theme.of(context).colorScheme.primary.withAlpha(44),
+            ),
+          ),
           elevation: 8,
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
@@ -179,17 +192,11 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
               children: [
                 Row(
                   children: [
-                    if (_ready && _error == null)
-                      IconButton.filledTonal(
-                        tooltip: _playing ? '暂停' : '播放',
-                        icon: Icon(
-                          _playing
-                              ? Icons.pause_rounded
-                              : Icons.play_arrow_rounded,
-                        ),
-                        onPressed: () => _command(_playing ? 'pause' : 'play'),
-                      ),
-                    const SizedBox(width: 8),
+                    RecordDisc(
+                      turns: _turns,
+                      playing: _ready && _playing && _error == null && !_closed,
+                    ),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -208,6 +215,17 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
                         ],
                       ),
                     ),
+                    const SizedBox(width: 8),
+                    if (_ready && _error == null)
+                      IconButton.filledTonal(
+                        tooltip: _playing ? '暂停' : '播放',
+                        icon: Icon(
+                          _playing
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                        ),
+                        onPressed: () => _command(_playing ? 'pause' : 'play'),
+                      ),
                   ],
                 ),
                 if (_error != null)

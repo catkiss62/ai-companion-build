@@ -130,7 +130,7 @@ class _RememberedUserFactsPageState extends State<RememberedUserFactsPage> {
     body: _facts == null
         ? const Center(child: CircularProgressIndicator())
         : ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 88),
             children: [
               const Text(
                 '保存容易记错的日常小事。相关聊天会参考这些事实，不会把它们当成重要事情或提醒。当天临时变化以你当前说的话为准。',
@@ -138,7 +138,11 @@ class _RememberedUserFactsPageState extends State<RememberedUserFactsPage> {
               const SizedBox(height: 12),
               Text(
                 '${_facts!.items.length}/${RememberedUserFacts.maxItems} 项 · 由你添加和维护',
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  color: Theme.of(context).colorScheme.primary,
+                ),
               ),
+              const SizedBox(height: 5),
               if (_facts!.items.isEmpty)
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 24),

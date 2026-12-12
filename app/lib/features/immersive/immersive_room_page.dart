@@ -1,4 +1,5 @@
 import '../../widgets/immersive_room_app_bar.dart';
+import '../../core/presentation/whale_motion.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -20,7 +21,6 @@ import '../../core/models/immersive_room.dart';
 import '../../core/models/personality_trial.dart';
 import '../../core/personality/personality_catalog.dart';
 import '../../core/platform/android_bridge.dart';
-import '../../core/presentation/chat_visuals.dart';
 import '../../core/presentation/generation_presentation_policy.dart';
 import '../../core/tts/tts_playback_queue.dart';
 import '../../core/storage/secure_config.dart';
@@ -322,27 +322,36 @@ class _ImmersiveRoomLobbyPageState extends State<ImmersiveRoomLobbyPage> {
                 padding: EdgeInsets.fromLTRB(14, 14, 14,
                   ImmersiveLobbyControls.compact(context, MediaQuery.sizeOf(context).width - 32) ? 160 : 96),
                 children: [
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Text(
-                        '同一个她会带着正式性格、关系与重要记忆进入房间；每个房间的现场、长篇原文和详细玩法独立保存。暂离后可继续，正式结束后默认新开故事。',
-                        style: Theme.of(context)
-                            .textTheme
-                            .bodyMedium
-                            ?.copyWith(height: 1.5),
-                      ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+                    child: Text(
+                      '同一个她会带着正式性格、关系与重要记忆进入房间。每个房间的现场、长篇原文和详细玩法独立保存。暂离后可继续，正式结束后默认新开故事。',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.65),
                     ),
                   ),
                   Card(
-                    color: const Color(0xFF332334),
-                    child: ListTile(
-                      leading: const Icon(Icons.casino_rounded, color: Color(0xFFE9BA70)),
-                      title: const Text('命运之轮',
-                          style: TextStyle(color: Color(0xFFFFE2B4))),
-                      subtitle: const Text('转动七轮幻想装置，确认结果后新开沉浸房间。'),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: _openFateWheel,
+                    clipBehavior: Clip.antiAlias,
+                    child: Ink(
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          colors: [Color(0xff432c4b), Color(0xff282235)],
+                        ),
+                      ),
+                      child: ListTile(
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
+                        horizontalTitleGap: 12,
+                        leading: const CircleAvatar(
+                          backgroundColor: Color(0x1fffc574),
+                          foregroundColor: Color(0xffffd69c),
+                          child: Icon(Icons.casino_rounded),
+                        ),
+                        title: const Text('命运之轮',
+                            style: TextStyle(color: Color(0xffffe2b4), fontWeight: FontWeight.w600)),
+                        subtitle: const Text('转动七轮幻想装置，确认结果后新开沉浸房间。',
+                            style: TextStyle(color: Color(0xffd3c7dc), height: 1.5)),
+                        trailing: const Icon(Icons.chevron_right_rounded, color: Color(0xffdbb8de)),
+                        onTap: _openFateWheel,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -354,7 +363,10 @@ class _ImmersiveRoomLobbyPageState extends State<ImmersiveRoomLobbyPage> {
                   else
                     ...rooms.map(
                       (room) => Card(
+                        clipBehavior: Clip.antiAlias,
                         child: ListTile(
+                          contentPadding: const EdgeInsets.fromLTRB(16, 6, 6, 6),
+                          horizontalTitleGap: 12,
                           leading: Icon(
                             room.isEnded
                                 ? Icons.inventory_2_outlined
@@ -679,29 +691,36 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
   }
 
   Widget _languageSelector() => Center(
-        child: SizedBox(
-          height: 24,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final language in ChatLanguage.values)
-                Padding(
-                  padding: const EdgeInsets.only(right: 2),
-                  child: _ImmersiveLanguageButton(
-                    language: language,
-                    selected: _selectedLanguage == language,
-                    onPressed: () async {
-                      await controller.stopSpeech();
-                      if (!mounted) return;
-                      setState(() => _selectedLanguage = language);
-                      await controller.db.setSetting(
-                        'tts_language',
-                        language.key,
-                      );
-                    },
+        child: Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .055),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: SizedBox(
+            height: 24,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final language in ChatLanguage.values)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 2),
+                    child: _ImmersiveLanguageButton(
+                      language: language,
+                      selected: _selectedLanguage == language,
+                      onPressed: () async {
+                        await controller.stopSpeech();
+                        if (!mounted) return;
+                        setState(() => _selectedLanguage = language);
+                        await controller.db.setSetting(
+                          'tts_language',
+                          language.key,
+                        );
+                      },
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       );
@@ -1062,7 +1081,7 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
     return Tooltip(
       message: tooltip,
       child: SizedBox(
-        height: 24,
+        height: 32,
         child: OutlinedButton(
           onPressed: controller.sending ||
                   controller.ending ||
@@ -1074,9 +1093,12 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
             foregroundColor: active ? color : Colors.white,
             disabledForegroundColor:
                 active ? color.withValues(alpha: 0.6) : Colors.white70,
-            side: BorderSide(color: active ? color : Colors.white70),
+            backgroundColor: active ? color.withValues(alpha: .10) : Colors.transparent,
+            side: BorderSide(
+              color: active ? color.withValues(alpha: .58) : Colors.white24,
+            ),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(4),
+              borderRadius: BorderRadius.circular(10),
             ),
             minimumSize: Size.zero,
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1188,17 +1210,10 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
                         right: 0,
                         bottom: 0,
                         height: panelHeight,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            border: Border(
-                              top: BorderSide(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .outlineVariant
-                                    .withValues(alpha: 0.75),
-                              ),
-                            ),
-                          ),
+                        child: ClipRRect(
+                          borderRadius: _visualStageEnabled
+                              ? const BorderRadius.vertical(top: Radius.circular(22))
+                              : BorderRadius.zero,
                           child: Column(
                             children: [
                               if (room != null &&
@@ -1226,7 +1241,7 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
                         Positioned(
                           left: 0,
                           right: 0,
-                          bottom: panelHeight - 13,
+                          bottom: panelHeight - 16,
                           child: Center(
                             child: GestureDetector(
                               behavior: HitTestBehavior.opaque,
@@ -1243,20 +1258,20 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
                                 'immersive_panel_fraction',
                                 _panelFraction.toStringAsFixed(3),
                               ),
-                              child: Container(
-                                width: 84,
-                                height: 26,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .surfaceContainerHighest
-                                      .withValues(alpha: 0.9),
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: const Icon(
-                                  Icons.drag_handle_rounded,
-                                  size: 20,
+                              child: SizedBox(
+                                width: 96,
+                                height: 44,
+                                child: Center(
+                                  child: SizedBox.fromSize(
+                                    size: const Size(36, 4),
+                                    child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        color: const Color(0x99ebe2ff),
+                                        borderRadius: BorderRadius.circular(2),
+                                        boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 3)],
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -1289,8 +1304,18 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
 
   Widget _inputBar() => SafeArea(
         top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(10, 7, 8, 8),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Theme.of(context).colorScheme.surface.withValues(alpha: 0),
+                Theme.of(context).colorScheme.surface.withValues(alpha: .84),
+              ],
+            ),
+          ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -1321,10 +1346,20 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
                   minLines: 1,
                   maxLines: 6,
                   style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     hintText: '继续这个房间…',
-                    border: OutlineInputBorder(),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                     isDense: true,
+                    filled: true,
+                    fillColor: const Color(0x152a253a),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(22),
+                      borderSide: const BorderSide(color: Colors.white24),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(22),
+                      borderSide: BorderSide(color: Theme.of(context).colorScheme.primary),
+                    ),
                   ),
                 ),
               ),
@@ -1441,20 +1476,15 @@ class _ImmersiveLanguageButton extends StatelessWidget {
           borderRadius: BorderRadius.circular(8),
           onTap: onPressed,
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
+            duration: WhaleMotion.duration(context, 150),
             constraints: const BoxConstraints(minWidth: 32, minHeight: 24),
             alignment: Alignment.center,
             padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
             decoration: BoxDecoration(
               color: selected
-                  ? scheme.primary.withValues(alpha: 0.18)
+                  ? scheme.primary.withValues(alpha: .20)
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: selected
-                    ? scheme.primary.withValues(alpha: 0.72)
-                    : scheme.outlineVariant.withValues(alpha: 0.45),
-              ),
             ),
             child: Text(
               language.label,

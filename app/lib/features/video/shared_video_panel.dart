@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../core/presentation/whale_motion.dart';
 import '../../widgets/media_task_progress.dart';
 import 'shared_video_task.dart';
 import 'video_reader.dart';
@@ -6,12 +7,15 @@ export 'shared_video_task.dart';
 
 Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
   // Clear the chat route’s remembered editor before the sheet takes focus.
-  FocusManager.instance.primaryFocus?.unfocus(disposition: UnfocusDisposition.scope);
+  FocusManager.instance.primaryFocus?.unfocus(
+    disposition: UnfocusDisposition.scope,
+  );
   await task.initialize();
   if (!context.mounted) return;
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    showDragHandle: true,
     useSafeArea: true,
     builder: (context) => AnimatedBuilder(
       animation: task,
@@ -25,7 +29,7 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                 MediaQuery.paddingOf(context).bottom,
           ),
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
+            padding: const EdgeInsets.fromLTRB(19, 0, 19, 18),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -36,11 +40,17 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                       child: Wrap(
                         alignment: WrapAlignment.spaceBetween,
                         crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 12,
+                        spacing: 10,
                         runSpacing: 2,
                         children: [
-                          Text('分享视频', style: Theme.of(context).textTheme.titleLarge),
-                          Text('每段最多 30 分钟', style: Theme.of(context).textTheme.bodySmall),
+                          Text(
+                            '分享视频',
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                          Text(
+                            '每段最多 30 分钟',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
                         ],
                       ),
                     ),
@@ -53,14 +63,24 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                 ),
                 if (!task.locked)
                   Wrap(
-                    spacing: 12,
+                    spacing: 9,
+                    runSpacing: 5,
                     children: [
                       TextButton.icon(
+                        style: TextButton.styleFrom(
+                          disabledForegroundColor: scheme.primary,
+                          disabledBackgroundColor: scheme.primary.withAlpha(28),
+                        ),
                         icon: const Icon(Icons.link),
                         label: const Text('B站链接'),
                         onPressed: task.isLocal ? task.resetInput : null,
                       ),
                       TextButton.icon(
+                        style: TextButton.styleFrom(
+                          backgroundColor: task.isLocal
+                              ? scheme.primary.withAlpha(28)
+                              : null,
+                        ),
                         icon: const Icon(Icons.video_library_outlined),
                         label: const Text('手机相册'),
                         onPressed: () => task.pickLocal((bytes) async {
@@ -93,6 +113,7 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                       ),
                     ],
                   ),
+                const SizedBox(height: 10),
                 if (!task.isLocal)
                   TextField(
                     controller: task.link,
@@ -132,6 +153,7 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                           : 'P${task.part!.number} · ${videoTime(task.part!.seconds * 1000)}',
                     ),
                 ],
+                const SizedBox(height: 12),
                 TextField(
                   controller: task.note,
                   enabled: !task.locked,
@@ -153,7 +175,11 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                     padding: const EdgeInsets.symmetric(vertical: 4),
                     child: Text(_sizeText(task)),
                   ),
-                if (task.busy) LinearProgressIndicator(value: task.fraction),
+                if (task.busy)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: MediaProgressBar(value: task.fraction),
+                  ),
                 if (task.panelStatus.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6),
@@ -166,7 +192,13 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                   ),
                 if (result != null) ...[
                   const SizedBox(height: 12),
-                  SelectableText(result.reply),
+                  Card(
+                    margin: EdgeInsets.zero,
+                    child: Padding(
+                      padding: const EdgeInsets.all(15),
+                      child: SelectableText(result.reply),
+                    ),
+                  ),
                   ExpansionTile(
                     tilePadding: EdgeInsets.zero,
                     title: const Text('阅读详情'),
@@ -235,7 +267,8 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                         ? null
                         : () => task.read(
                             onShared: () => _closeSharedSheet(context),
-                            onDurationExceeded: (message) => _showDurationLimit(context, message),
+                            onDurationExceeded: (message) =>
+                                _showDurationLimit(context, message),
                           ),
                     child: Text(result == null ? '分享给她' : '重新阅读'),
                   ),
@@ -267,7 +300,9 @@ Future<void> _showDurationLimit(BuildContext context, String message) async {
 
 void _closeSharedSheet(BuildContext context) {
   if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) return;
-  FocusManager.instance.primaryFocus?.unfocus(disposition: UnfocusDisposition.scope);
+  FocusManager.instance.primaryFocus?.unfocus(
+    disposition: UnfocusDisposition.scope,
+  );
   Navigator.of(context).pop();
 }
 
@@ -300,8 +335,9 @@ String _sizeText(SharedVideoTask task) {
   String size(int bytes) => bytes >= 1024 * 1024 * 1024
       ? '${(bytes / 1073741824).toStringAsFixed(1)} GiB'
       : '${(bytes / 1048576).toStringAsFixed(1)} MiB';
-  if (task.isLocal)
+  if (task.isLocal) {
     return task.localBytes == null ? '相册视频' : '原片 ${size(task.localBytes!)}';
+  }
   final info = task.sizeInfo;
   final video = info?.videoBytes, audio = info?.audioBytes;
   return [
@@ -335,7 +371,7 @@ class _DownloadArrowState extends State<_DownloadArrow>
     duration: const Duration(milliseconds: 720),
   );
   void sync() {
-    if (!MediaQuery.disableAnimationsOf(context)) {
+    if (WhaleMotion.enabled(context)) {
       if (!motion.isAnimating) motion.repeat(reverse: true);
     } else {
       motion.stop();

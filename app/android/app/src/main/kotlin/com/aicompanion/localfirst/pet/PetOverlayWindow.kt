@@ -20,6 +20,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.aicompanion.localfirst.CompanionNativeStyle
 import com.aicompanion.localfirst.OverlayBubbleService
 import com.aicompanion.localfirst.CompanionRuntimeState
 import com.aicompanion.localfirst.AccessibilityBridgeService
@@ -751,12 +752,19 @@ class PetOverlayWindow(
             })
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
+                val sizes = this
+                val selectedSize = normalizedSize(prefs.getString(KEY_PET_SIZE, PET_SIZE_MEDIUM))
                 listOf(
                     PET_SIZE_SMALL to "小",
                     PET_SIZE_MEDIUM to "中",
                     PET_SIZE_LARGE to "大",
-                ).forEach { (value, label) ->
-                    addView(optionButton(label) { resize(value) }, LinearLayout.LayoutParams(0, dp(42), 1f))
+                ).forEachIndexed { index, (value, label) ->
+                    val button = optionButton(label) {
+                        resize(value)
+                        for (i in 0 until sizes.childCount) sizes.getChildAt(i).isSelected = i == index
+                    }
+                    button.isSelected = selectedSize == value
+                    addView(button, LinearLayout.LayoutParams(0, dp(42), 1f))
                 }
             })
             addView(optionButton("切换为悬浮球") {
@@ -817,7 +825,7 @@ class PetOverlayWindow(
             isFillViewport = false
             clipToOutline = true
             clipChildren = true
-            background = rounded(Color.rgb(38, 35, 44), 16f)
+            background = CompanionNativeStyle.panel(this)
             elevation = dp(10).toFloat()
             addView(
                 content,
@@ -882,7 +890,7 @@ class PetOverlayWindow(
                 textSize = 19f
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
-                background = rounded(Color.rgb(82, 77, 91), 999f)
+                background = rounded(Color.rgb(69, 59, 88), 999f)
                 setOnClickListener { action() }
             }, LinearLayout.LayoutParams(dp(30), dp(30)))
         }
@@ -891,13 +899,19 @@ class PetOverlayWindow(
         text = label
         textSize = 10f
         gravity = Gravity.CENTER_VERTICAL
-        setTextColor(Color.rgb(207, 198, 220))
+        setTextColor(CompanionNativeStyle.accent)
         setPadding(dp(4), 0, 0, 0)
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(25))
     }
 
-    private fun selectedLabel(label: String, selected: Boolean): String =
-        if (selected) "✓ $label" else label
+    private data class Option(val label: String, val selected: Boolean)
+
+    private fun selectedLabel(label: String, selected: Boolean) = Option(label, selected)
+
+    private fun optionButton(option: Option, action: () -> Unit): Button =
+        optionButton(if (option.selected) "✓ ${option.label}" else option.label, action).apply {
+            isSelected = option.selected
+        }
 
     private fun resumeFallIfPending(delayMs: Long = 0L) {
         if (!gravityResumePending) return
@@ -1488,6 +1502,7 @@ class PetOverlayWindow(
     }
 
     private fun optionButton(label: String, action: () -> Unit): Button = Button(context).apply {
+        CompanionNativeStyle.button(this, compact = true)
         text = label
         textSize = 11f
         isAllCaps = false

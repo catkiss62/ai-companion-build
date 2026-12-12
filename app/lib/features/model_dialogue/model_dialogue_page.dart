@@ -129,17 +129,45 @@ class _ModelDialogueLobbyPageState extends State<ModelDialogueLobbyPage> {
       icon:const Icon(Icons.add),label:Text(_creating?'创建中':'创建房间')),
     body:SafeArea(child:_loading?const Center(child:CircularProgressIndicator()):
       RefreshIndicator(onRefresh:_load,child:ListView(padding:const EdgeInsets.fromLTRB(16,16,16,100),children:[
-        Padding(padding:const EdgeInsets.all(14),child:Text(
-          '${_configuration==null?'让已配置的两个模型交换想法。':'让 ${_configuration!.deepSeek.label} 和 ${_configuration!.gemini.label} 交换想法。'}\n你可以旁观、插话，也可以暂离后再继续。',
-          style:const TextStyle(color:Colors.white70,height:1.5))),
-        if(_error.isNotEmpty)Padding(padding:const EdgeInsets.all(12),child:Text(_error,style:const TextStyle(color:Colors.white70))),
+        Container(
+          padding: const EdgeInsets.all(17),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            gradient: const LinearGradient(
+              colors: [Color(0xff312745), Color(0xff201d30)],
+            ),
+            border: Border.all(color: const Color(0x24d8b9ff)),
+          ),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Padding(
+              padding: EdgeInsets.only(top: 2),
+              child: Icon(Icons.forum_outlined, color: Color(0xffd6bcff), size: 22),
+            ),
+            const SizedBox(width: 13),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(_configuration == null
+                  ? '让已配置的两个模型交换想法。'
+                  : '让 ${_configuration!.deepSeek.label} 和 ${_configuration!.gemini.label} 交换想法。',
+                style: const TextStyle(color: Color(0xfff5f2ff), fontWeight: FontWeight.w600, height: 1.55)),
+              const SizedBox(height: 5),
+              const Text('你可以旁观、插话，也可以暂离后再继续。',
+                  style: TextStyle(color: Color(0xffc8bfd8), fontSize: 13, height: 1.55)),
+            ])),
+          ]),
+        ),
+        if(_error.isNotEmpty)Padding(padding:const EdgeInsets.all(12),child:Text(_error,style:const TextStyle(color:Color(0xffffb8b4)))),
         if(_rooms.isEmpty)const Padding(padding:EdgeInsets.all(20),child:Text('还没有对谈房间。',style:TextStyle(color:Colors.white70))),
         ..._rooms.map((room)=>Padding(padding:const EdgeInsets.only(top:12),child:Card(
-          color:const Color(0xFF19191D),child:ListTile(
+          color:const Color(0xff211e2d), margin: EdgeInsets.zero, clipBehavior: Clip.antiAlias,
+          child:ListTile(
+          contentPadding: const EdgeInsets.fromLTRB(16, 6, 6, 6), horizontalTitleGap: 12,
           title:Text(room.title,style:const TextStyle(color:Colors.white,fontWeight:FontWeight.w600)),
           subtitle:Text('${room.ended?'已结束 · 可回看':'暂离后可继续'}${room.topic.isEmpty?'':'\n${room.topic}'}',
-            maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white60)),
-          leading:Icon(room.ended?Icons.forum_outlined:Icons.chat_bubble_outline,color:const Color(0xFFB99BE7)),
+            maxLines:3,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Color(0xffbbb3cc), height: 1.5)),
+          leading:CircleAvatar(radius: 19,
+            backgroundColor: const Color(0x1fc9a1ff),
+            child: Icon(room.ended ? Icons.inventory_2_outlined : Icons.chat_bubble_outline,
+              size: 20, color: const Color(0xffd7bbff))),
           trailing:PopupMenuButton<String>(iconColor:Colors.white70,onSelected:(value)=>_manage(room,value),itemBuilder:(_)=>const [
             PopupMenuItem(value:'rename',child:Text('修改名称')),PopupMenuItem(value:'delete',child:Text('删除房间'))]),
           onTap:()=>_open(room))))),
@@ -271,14 +299,19 @@ class _ModelDialogueRoomPageState extends State<ModelDialogueRoomPage> with Widg
         ConstrainedBox(constraints:BoxConstraints(maxHeight:panelHeight*.55),
           child:SingleChildScrollView(child:_footer())),
       ]))),
-        Positioned(left:0,right:0,bottom:panelHeight-13,child:Center(child:GestureDetector(
+        Positioned(left:0,right:0,bottom:panelHeight-18,child:Center(child:GestureDetector(
           key:const ValueKey('model-dialogue-drag'),behavior:HitTestBehavior.opaque,
           onVerticalDragUpdate:(details)=>setState(()=>_panelFraction=
             (_panelFraction-details.delta.dy/size.maxHeight).clamp(.42,.94).toDouble()),
           onVerticalDragEnd:(_)=>repository.db.setSetting('model_dialogue_panel_fraction',_panelFraction.toStringAsFixed(3)),
-          child:Container(width:84,height:26,alignment:Alignment.center,
-            decoration:BoxDecoration(color:Colors.white.withValues(alpha:.55),borderRadius:BorderRadius.circular(999)),
-            child:const Icon(Icons.drag_handle_rounded,color:_ink,size:20)),
+          child: SizedBox(width: 96, height: 44, child: Center(
+            child: Container(width: 36, height: 4,
+              decoration: BoxDecoration(
+                color: _ink.withValues(alpha: .52),
+                borderRadius: BorderRadius.circular(2),
+                boxShadow: const [BoxShadow(color: Colors.white54, blurRadius: 3)],
+              )),
+          )),
         ))),
       ]);
     })))));
@@ -291,7 +324,7 @@ class _ModelDialogueRoomPageState extends State<ModelDialogueRoomPage> with Widg
       child:FractionallySizedBox(widthFactor:speaker=='user' ? 0.94 : 0.9,child:Container(
         margin:const EdgeInsets.only(bottom:12),padding:const EdgeInsets.all(13),
         decoration:BoxDecoration(color:(speaker=='user'?const Color(0xFFFFF0F6):Colors.white).withValues(alpha:.60),
-          borderRadius:BorderRadius.circular(15),border:Border.all(color:color.withValues(alpha:.3))),
+          borderRadius:BorderRadius.circular(18),border:Border.all(color:color.withValues(alpha:.24))),
         child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
           Row(children:[
             if(speaker!='gemini') ...[_avatar(speaker,color,label),const SizedBox(width:7)],
@@ -331,8 +364,11 @@ class _ModelDialogueRoomPageState extends State<ModelDialogueRoomPage> with Widg
           Row(children:[Expanded(child:TextField(controller:input,enabled:!controller.busy,
             minLines:1,maxLines:3,maxLength:6000,style:const TextStyle(color:_ink,fontSize:14),
             decoration:InputDecoration(hintText:'插一句（可选）',hintStyle:const TextStyle(color:_ink),
-              counterText:'',isDense:true,filled:true,fillColor:Colors.white.withValues(alpha:.08),
-              border:OutlineInputBorder(borderRadius:BorderRadius.circular(12))),
+              counterText:'',isDense:true,filled:true,fillColor:Colors.white.withValues(alpha:.40),
+              enabledBorder:OutlineInputBorder(borderRadius:BorderRadius.circular(22),
+                borderSide:BorderSide(color:_ink.withValues(alpha:.24))),
+              focusedBorder:OutlineInputBorder(borderRadius:BorderRadius.circular(22),
+                borderSide:const BorderSide(color:_purple, width:1.4))),
             onSubmitted:(_)=>unawaited(_send()))),
             IconButton(tooltip:'发送',onPressed:controller.busy?null:_send,
               color:_ink,disabledColor:Colors.white30,icon:const Icon(Icons.send_rounded))]),

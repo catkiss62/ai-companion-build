@@ -199,7 +199,7 @@ class _IntroCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return Card(
       margin: EdgeInsets.zero,
-      color: scheme.primaryContainer.withAlpha(64),
+      color: scheme.primaryContainer.withAlpha(116),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -209,7 +209,7 @@ class _IntroCard extends StatelessWidget {
               children: [
                 Icon(Icons.favorite_rounded, color: scheme.primary),
                 const SizedBox(width: 8),
-                Text('不是好感度', style: Theme.of(context).textTheme.titleMedium),
+                Flexible(child: Text('不是好感度', style: Theme.of(context).textTheme.titleMedium)),
               ],
             ),
             const SizedBox(height: 8),
@@ -240,7 +240,12 @@ class _SectionHeader extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(title, style: Theme.of(context).textTheme.titleLarge),
+        Text(
+          title,
+          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+            color: Theme.of(context).colorScheme.primary,
+          ),
+        ),
         const SizedBox(height: 3),
         Text(
           subtitle,

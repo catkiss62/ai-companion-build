@@ -244,13 +244,14 @@ class _CedarToyActivityWindowState extends State<CedarToyActivityWindow> {
                 width: _width,
                 height: visibleHeight,
                 child: Material(
-                  elevation: 20,
+                  elevation: 14,
+                  shadowColor: const Color(0xb00c0918),
                   clipBehavior: Clip.antiAlias,
                   color: Theme.of(context).colorScheme.surface,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(18),
+                    borderRadius: BorderRadius.circular(22),
                     side: BorderSide(
-                      color: Theme.of(context).colorScheme.outlineVariant,
+                      color: Theme.of(context).colorScheme.primary.withValues(alpha: .22),
                     ),
                   ),
                   child: Column(
@@ -258,12 +259,19 @@ class _CedarToyActivityWindowState extends State<CedarToyActivityWindow> {
                       GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onPanUpdate: (details) => _move(details, area),
-                        child: SizedBox(
+                        child: Container(
                           height: 58,
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(colors: [
+                              Theme.of(context).colorScheme.primary.withValues(alpha: .16),
+                              Theme.of(context).colorScheme.primary.withValues(alpha: .03),
+                            ]),
+                          ),
                           child: Row(
                             children: [
-                              const SizedBox(width: 12),
-                              const Icon(Icons.sports_esports_rounded),
+                              const SizedBox(width: 14),
+                              Icon(Icons.sports_esports_rounded,
+                                  color: Theme.of(context).colorScheme.primary),
                               const SizedBox(width: 9),
                               Expanded(
                                 child: Text(
@@ -363,10 +371,9 @@ class _CedarToyActivityWindowState extends State<CedarToyActivityWindow> {
                           : null,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
-                        width: item.gameId == state.activeGameId ? 2.2 : 1,
                         color: item.gameId == state.activeGameId
-                            ? Theme.of(context).colorScheme.primary
-                            : Theme.of(context).colorScheme.outlineVariant,
+                            ? Theme.of(context).colorScheme.primary.withValues(alpha: .75)
+                            : Theme.of(context).colorScheme.outlineVariant.withValues(alpha: .5),
                       ),
                     ),
                     child: ListTile(
@@ -408,7 +415,7 @@ class _CedarToyActivityWindowState extends State<CedarToyActivityWindow> {
                 child: CircularProgressIndicator(strokeWidth: 2.4),
               ),
               title: Text('正在执行 ${state!.execution!.action}'),
-              subtitle: Text(state!.execution!.gameId),
+              subtitle: Text(state.execution!.gameId),
             ),
           ),
         ],
@@ -489,7 +496,9 @@ class _CedarToyActivityWindowState extends State<CedarToyActivityWindow> {
         ],
         if (session.lastOutcome.isNotEmpty) ...[
           const SizedBox(height: 12),
-          Text('最近进展', style: Theme.of(context).textTheme.labelLarge),
+          Text('最近进展', style: Theme.of(context).textTheme.labelLarge?.copyWith(
+            color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w600,
+          )),
           Text('${session.displayName} · ${session.progressAt == null ? '时间未记录' : _formatEventTime(session.progressAt!)}',
             style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 5),
@@ -501,9 +510,11 @@ class _CedarToyActivityWindowState extends State<CedarToyActivityWindow> {
                 key: const ValueKey('cedar_recent_progress_narrow_card'),
                 margin: EdgeInsets.zero,
                 child: Padding(
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.all(13),
                   child: SelectableText(
                     session.lastOutcome,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      height: 1.55, color: Theme.of(context).colorScheme.onSurface),
                     maxLines: 12,
                   ),
                 ),

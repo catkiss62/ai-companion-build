@@ -91,7 +91,7 @@ class _PersonalityLabPageState extends State<PersonalityLabPage> {
     return Scaffold(
       appBar: AppBar(title: const Text('性格试穿间')),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 28),
         children: [
           const Text(
             '默认不穿任何性格与相处姿态。这里的选项只用于试穿，不会新建记忆世界线，也不会抹掉她知道自己是 AI 这件事。',
@@ -189,7 +189,8 @@ class _PersonalityLabPageState extends State<PersonalityLabPage> {
                     ),
                     Text('剩余 ${_remaining(p.remaining())}'),
                     const SizedBox(height: 8),
-                    Row(
+                    Wrap(
+                      spacing: 6,
                       children: [
                         TextButton(
                           onPressed: busy
@@ -223,7 +224,7 @@ class _PersonalityLabPageState extends State<PersonalityLabPage> {
                 .map((item) => DropdownMenuItem(value: item.key, child: Text(item.label)))
                 .toList(),
             onChanged: busy ? null : (value) => setState(() => specialKey = value!),
-            decoration: const InputDecoration(border: OutlineInputBorder(), labelText: '特殊风格'),
+            decoration: const InputDecoration(labelText: '特殊风格'),
           ),
           const SizedBox(height: 8),
           Text(PersonalityCatalog.special(specialKey).description),

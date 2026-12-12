@@ -173,7 +173,6 @@ class _MemoryPageState extends State<MemoryPage> {
                         maxLines: 8,
                         decoration: const InputDecoration(
                           labelText: '记忆内容',
-                          border: OutlineInputBorder(),
                         ),
                       ),
                       const SizedBox(height: 12),
@@ -181,7 +180,6 @@ class _MemoryPageState extends State<MemoryPage> {
                         controller: tags,
                         decoration: const InputDecoration(
                           labelText: '标签（顿号/逗号分隔）',
-                          border: OutlineInputBorder(),
                         ),
                       ),
                       const SizedBox(height: 12),
@@ -190,7 +188,6 @@ class _MemoryPageState extends State<MemoryPage> {
                         decoration: const InputDecoration(
                           labelText: '事实键（可空）',
                           helperText: '同一事实改变时用于替换旧版本，例如 user.sleep_schedule',
-                          border: OutlineInputBorder(),
                         ),
                       ),
                       const SizedBox(height: 10),
@@ -380,11 +377,11 @@ class _MemoryPageState extends State<MemoryPage> {
         children: [
           if (relationshipAge != null)
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
               child: Card(
                 margin: EdgeInsets.zero,
                 child: ListTile(
-                  leading: const Icon(Icons.calendar_month_outlined),
+                  leading: Icon(Icons.calendar_month_outlined, color: Theme.of(context).colorScheme.primary),
                   title: Text('认识第 ${relationshipAge!.dayNumber} 天'),
                   subtitle: Text(
                     '从 ${_date(relationshipAge!.startedAt)} 开始记录'
@@ -394,14 +391,14 @@ class _MemoryPageState extends State<MemoryPage> {
               ),
             ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final typePicker = DropdownButtonFormField<String>(
+                  isExpanded: true,
                   value: kind,
                   decoration: const InputDecoration(
                     labelText: '类型',
-                    border: OutlineInputBorder(),
                     isDense: true,
                   ),
                   items: kinds.entries
@@ -461,7 +458,6 @@ class _MemoryPageState extends State<MemoryPage> {
                         },
                         icon: const Icon(Icons.close),
                       ),
-                border: const OutlineInputBorder(),
                 isDense: true,
               ),
               onChanged: (_) {

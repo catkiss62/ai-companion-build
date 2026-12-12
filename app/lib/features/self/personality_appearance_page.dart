@@ -77,11 +77,11 @@ class _PersonalityAppearancePageState
       body: loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 32),
               children: [
                 Card(
                   child: ListTile(
-                    leading: const Icon(Icons.auto_stories_outlined),
+                    leading: Icon(Icons.auto_stories_outlined, color: Theme.of(context).colorScheme.primary),
                     title: const Text('表达与性格模块'),
                     subtitle: const Text(
                       '默认不注入性格种子。动作、幽默、相处姿态和特殊风格都在世界书中独立开关和编辑。',
@@ -99,7 +99,7 @@ class _PersonalityAppearancePageState
                     padding: const EdgeInsets.only(top: 10),
                     child: Text(status!),
                   ),
-                const Divider(height: 36),
+                const SizedBox(height: 20),
                 Text(
                   '动态表达倾向',
                   style: Theme.of(context).textTheme.titleLarge,
@@ -145,7 +145,7 @@ class _PersonalityAppearancePageState
                     ],
                   ),
                 ),
-                const Divider(height: 36),
+                const SizedBox(height: 20),
                 Text(
                   '固定外观 · 照镜子',
                   style: Theme.of(context).textTheme.titleLarge,

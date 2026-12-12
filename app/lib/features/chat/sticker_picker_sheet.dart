@@ -292,9 +292,9 @@ class _StickerPickerSheetState extends State<StickerPickerSheet> {
           Align(
             alignment: Alignment.bottomCenter,
             child: Material(
-              color: Theme.of(context).colorScheme.surface,
+              color: Theme.of(context).colorScheme.surfaceContainer,
               borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(28),
+                top: Radius.circular(24),
               ),
               clipBehavior: Clip.antiAlias,
               child: _sheet(context),
@@ -339,7 +339,7 @@ class _StickerPickerSheetState extends State<StickerPickerSheet> {
                           TextButton(
                             onPressed: _beginEdit,
                             style: TextButton.styleFrom(
-                              foregroundColor: const Color(0xFFB895E4),
+                              foregroundColor: Theme.of(context).colorScheme.primary,
                             ),
                             child: const Text('修改表情包'),
                           ),
@@ -347,14 +347,14 @@ class _StickerPickerSheetState extends State<StickerPickerSheet> {
                           TextButton(
                             onPressed: _saving ? null : _save,
                             style: TextButton.styleFrom(
-                              foregroundColor: const Color(0xFFDA8EBB),
+                              foregroundColor: Theme.of(context).colorScheme.primary,
                             ),
                             child: Text(_saving ? '保存中' : '保存'),
                           ),
                           TextButton(
                             onPressed: _saving ? null : _cancelEdit,
                             style: TextButton.styleFrom(
-                              foregroundColor: const Color(0xFFDA8EBB),
+                              foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
                             ),
                             child: const Text('退出'),
                           ),
@@ -443,8 +443,8 @@ class _StickerPickerSheetState extends State<StickerPickerSheet> {
                             decoration: BoxDecoration(
                               color: Theme.of(
                                 context,
-                              ).colorScheme.surfaceContainerHighest,
-                              borderRadius: BorderRadius.circular(12),
+                              ).colorScheme.surfaceContainerHigh,
+                              borderRadius: BorderRadius.circular(14),
                             ),
                             child: Column(children:[
                               Expanded(child: Padding(

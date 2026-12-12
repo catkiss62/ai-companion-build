@@ -1,3 +1,4 @@
+import '../../core/presentation/section_icon.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -165,7 +166,11 @@ class _QqPrivateSettingsPageState extends State<QqPrivateSettingsPage> {
     return Scaffold(appBar: AppBar(title: const Text('QQ 接入')),
       body: _loading ? const Center(child: CircularProgressIndicator()) : ListView(
         padding: const EdgeInsets.all(16), children: [
-          const Text('QQ 陪伴连接', style: TextStyle(fontSize: 20)),
+          Row(children: [
+            const SectionIcon(Icons.forum_outlined),
+            const SizedBox(width: 12),
+            Expanded(child: Text('QQ 陪伴连接', style: Theme.of(context).textTheme.titleLarge)),
+          ]),
           const SizedBox(height: 8),
           const Text('本人私聊可读取已有记忆与近期App对话；QQ原文和整理笔记独立保存，App也可按需读取。支持图片观察及从App图库选择表情包。群聊需单独开启，仅使用本群与明确公开的资料，不改变主系统欲望或成长。'),
           OutlinedButton.icon(onPressed:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const QqFailuresPage())),icon:const Icon(Icons.error_outline),label:const Text('最近20次错误')),

@@ -1,7 +1,6 @@
 package com.aicompanion.localfirst
 
 import android.content.Context
-import android.graphics.Color
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -25,7 +24,7 @@ internal class OverlayImageGallery(
     private val dots = TextView(context).apply {
         gravity = Gravity.CENTER
         textSize = 12f
-        setTextColor(Color.rgb(207, 184, 245))
+        setTextColor(CompanionNativeStyle.accent)
     }
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private var startX = 0f
@@ -35,14 +34,17 @@ internal class OverlayImageGallery(
 
     init {
         orientation = VERTICAL
-        val frame = FrameLayout(context)
+        val frame = FrameLayout(context).apply {
+            background = CompanionNativeStyle.panel(this, 12f)
+            clipToOutline = true
+        }
         frame.addView(TextView(context).apply {
             text = "图片加载中或暂不可用"
             gravity = Gravity.CENTER
             textSize = 11f
-            setTextColor(Color.rgb(160, 153, 174))
+            setTextColor(CompanionNativeStyle.muted)
         }, FrameLayout.LayoutParams(-1, -1))
-        image.setBackgroundColor(Color.rgb(53, 51, 60))
+        image.setBackgroundColor(CompanionNativeStyle.raised)
         frame.addView(image, FrameLayout.LayoutParams(-1, -1))
         addView(frame, LayoutParams(-1, dp(180)))
         if (paths.size > 1) addView(dots, LayoutParams(-1, -2))

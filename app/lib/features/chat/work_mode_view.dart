@@ -1,7 +1,7 @@
 import '../../core/agent/commission_thread.dart';
 import '../../core/agent/work_error.dart';
 import 'dart:typed_data';
-import 'dart:ui' show ImageFilter;
+import '../../core/presentation/whale_motion.dart';
 import 'package:flutter/material.dart';
 import 'work_markdown.dart';
 import 'work_html_card.dart';
@@ -16,7 +16,7 @@ class WhaleTail extends StatelessWidget {
   final double size;
   @override
   Widget build(BuildContext context) {
-    final motion = MediaQuery.disableAnimationsOf(context) ? null : phase;
+    final motion = WhaleMotion.enabled(context) ? phase : null;
     final asset = switch (motion) {
       null => 'idle.png',
       WorkPhase.idle => 'official.webp',
@@ -235,10 +235,17 @@ class _WorkPanelState extends State<WorkPanel>
     }
     final usage = WorkUsage(rows);
     return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 13, sigmaY: 13),
-        child: ColoredBox(
-          color: workSurface.withValues(alpha: .92),
+      // The Live2D stage can still be animating underneath this overlay.
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [workSurface, Color(0xff15131e)],
+          ),
+        ),
+        child: Material(
+          type: MaterialType.transparency,
           child: Column(
             children: [
               Align(
@@ -249,8 +256,14 @@ class _WorkPanelState extends State<WorkPanel>
                   tabAlignment: TabAlignment.start,
                   labelColor: workAccent,
                   unselectedLabelColor: workMuted,
-                  indicatorColor: workAccent,
-                  dividerColor: workLine,
+                  indicatorSize: TabBarIndicatorSize.tab,
+                  indicatorPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                  indicator: BoxDecoration(
+                    color: workAccent.withValues(alpha: .14),
+                    borderRadius: BorderRadius.circular(13),
+                  ),
+                  padding: const EdgeInsets.fromLTRB(10, 3, 10, 7),
+                  dividerHeight: 0,
                   tabs: const [
                     Tab(height: 39, text: '对话'),
                     Tab(height: 39, text: '轨迹'),
@@ -298,8 +311,12 @@ class _WorkPanelState extends State<WorkPanel>
                                       vertical: 10,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: const Color(0xff593b78),
-                                      borderRadius: BorderRadius.circular(15),
+                                      gradient: const LinearGradient(
+                                        colors: [Color(0xff5c477b), Color(0xff493860)],
+                                      ),
+                                      borderRadius: BorderRadius.circular(18).copyWith(
+                                        bottomRight: const Radius.circular(6),
+                                      ),
                                     ),
                                     child: SelectableText(
                                       row['goal']?.toString() ?? '',
@@ -421,11 +438,18 @@ class _WorkPanelState extends State<WorkPanel>
                 Text('已收到补充：${work.queuedText}', maxLines:2, overflow:TextOverflow.ellipsis),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 3, 16, 7),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: workRaised,
-                    borderRadius: BorderRadius.circular(19),
-                    border: Border.all(color: workLine),
+                child: ListenableBuilder(
+                  listenable: widget.focus,
+                  builder: (context, child) => AnimatedContainer(
+                    duration: WhaleMotion.duration(context),
+                    decoration: BoxDecoration(
+                      color: workRaised,
+                      borderRadius: BorderRadius.circular(22),
+                      border: Border.all(
+                        color: widget.focus.hasFocus ? workAccent.withValues(alpha: .68) : workLine,
+                      ),
+                    ),
+                    child: child,
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.end,

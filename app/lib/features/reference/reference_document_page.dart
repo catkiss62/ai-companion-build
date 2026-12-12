@@ -202,7 +202,7 @@ class _ReferenceDocumentPageState extends State<ReferenceDocumentPage> {
             : current == null
                 ? const Center(child: Text('这个条目已经不存在。'))
                 : ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+                    padding: const EdgeInsets.fromLTRB(18, 12, 18, 28),
                     children: [
                       Card(
                         margin: EdgeInsets.zero,

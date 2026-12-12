@@ -14,6 +14,7 @@ import '../../core/creative/creative_delivery.dart';
 import '../../core/platform/android_bridge.dart';
 import '../../core/models/chat_message.dart';
 import '../../widgets/action_tint_text.dart';
+import '../../core/presentation/whale_motion.dart';
 import '../chat/chat_controller.dart';
 import 'creative_input_trace.dart';
 import 'creative_player_layout.dart';
@@ -151,9 +152,27 @@ class _CreativeCardsState extends State<CreativeCards> {
   Widget build(BuildContext context) {
     if (widget.messageId != null) return Column(children: works.map(_card).toList());
     if (loading) return const Center(child: CircularProgressIndicator());
-    if (works.isEmpty) return const Center(child: Padding(padding: EdgeInsets.all(32),
-      child: Text('这里会留住她为你做的小作品。\n\n开启聊天的深度思考，告诉她你想做什么。制作时可以继续聊天或离开 App。', textAlign: TextAlign.center)));
-    return ListView.builder(itemCount: works.length, itemBuilder: (_, i) => _card(works[i]));
+    if (works.isEmpty) {
+      final theme = Theme.of(context);
+      return Center(child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 34, vertical: 24),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          CircleAvatar(
+            radius: 30,
+            backgroundColor: theme.colorScheme.primary.withValues(alpha: .10),
+            child: Icon(Icons.auto_awesome_mosaic_outlined, color: theme.colorScheme.primary, size: 28),
+          ),
+          const SizedBox(height: 18),
+          Text('这里会留住她为你做的小作品。', style: theme.textTheme.titleMedium, textAlign: TextAlign.center),
+          const SizedBox(height: 10),
+          Text('开启聊天的深度思考，告诉她你想做什么。制作时可以继续聊天或离开 App。',
+              style: theme.textTheme.bodyMedium?.copyWith(height: 1.65), textAlign: TextAlign.center),
+        ]),
+      ));
+    }
+    return ListView.builder(
+      padding: EdgeInsets.only(top: 6, bottom: MediaQuery.paddingOf(context).bottom + 18),
+      itemCount: works.length, itemBuilder: (_, i) => _card(works[i]));
   }
 }
 
@@ -190,16 +209,45 @@ class _CreativeWorkCardState extends State<CreativeWorkCard> {
     final progress = work['card_kind'] == 'progress';
     final completed = work['record_completed'] is bool
         ? work['record_completed'] as bool : work['status'] == 'ready';
-    return Card(margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6), clipBehavior: Clip.antiAlias,
+    final theme = Theme.of(context);
+    final accent = theme.colorScheme.primary;
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      clipBehavior: Clip.antiAlias,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        ListTile(title: Text(work['title'] as String? ?? '小作品'), onTap: _toggle,
-          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (progress && completed) ...[
-              Text('已完成', style: Theme.of(context).textTheme.labelMedium), const SizedBox(width: 6)],
-            Icon(expanded ? Icons.expand_less : Icons.expand_more)])),
+        Semantics(
+          expanded: expanded,
+          child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+            horizontalTitleGap: 12,
+            leading: Container(
+              width: 38, height: 38, alignment: Alignment.center,
+              decoration: BoxDecoration(color: accent.withValues(alpha: .10),
+                borderRadius: BorderRadius.circular(12)),
+              child: Icon(progress
+                  ? (completed ? Icons.task_alt_rounded : Icons.edit_note_rounded)
+                  : Icons.auto_awesome_mosaic_outlined, size: 21, color: accent),
+            ),
+            title: Text(work['title'] as String? ?? '小作品'),
+            subtitle: progress && completed
+                ? Text('已完成', style: theme.textTheme.labelMedium?.copyWith(color: accent))
+                : null,
+            onTap: _toggle,
+            trailing: AnimatedRotation(
+              turns: expanded ? .5 : 0, duration: WhaleMotion.duration(context),
+              child: const Icon(Icons.expand_more_rounded)),
+          ),
+        ),
         if (expanded) ...[
-          if (!progress && cover != null) Image.memory(cover!, height: 130, fit: BoxFit.cover),
-          Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 8), child: Text(progress
+          if (!progress && cover != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(13),
+                child: Image.memory(cover!, height: 130, fit: BoxFit.cover),
+              ),
+            ),
+          Padding(padding: const EdgeInsets.fromLTRB(16, 10, 16, 10), child: Text(progress
             ? '制作记录 · ${completed ? '已完成' : work['note'] ?? '等待制作'}'
             : '${work['intro'] ?? ''}\n${work['note'] ?? ''}'.trim())),
           Padding(padding: const EdgeInsets.fromLTRB(16, 0, 8, 8), child: Row(children: [
@@ -261,7 +309,11 @@ class CreativeChatBubble extends StatelessWidget {
   Widget build(BuildContext context) => Align(alignment: message.isUser ? Alignment.centerRight : Alignment.centerLeft,
     child: Container(constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * .86),
       margin: const EdgeInsets.symmetric(vertical: 4), padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-      decoration: BoxDecoration(color: message.isUser ? const Color(0xff40394e) : const Color(0xff262831), borderRadius: BorderRadius.circular(12)),
+      decoration: BoxDecoration(color: message.isUser ? const Color(0xff503e6d) : const Color(0xff252232),
+        borderRadius: BorderRadius.circular(18).copyWith(
+          bottomRight: message.isUser ? const Radius.circular(6) : null,
+          bottomLeft: message.isUser ? null : const Radius.circular(6),
+        )),
       child: message.isUser ? Text(message.content, style: const TextStyle(color: Colors.white, height: 1.4))
         : ActionTintText(text: message.content, style: const TextStyle(height: 1.4))));
 }

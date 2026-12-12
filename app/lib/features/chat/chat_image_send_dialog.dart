@@ -38,11 +38,19 @@ class ChatImageSendDialog extends StatelessWidget {
                       for (final draft in selected)
                         Stack(
                           children: [
-                            Image.file(
-                              draft.thumbnailFile,
-                              width: 120,
-                              height: 120,
-                              fit: BoxFit.contain,
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(15),
+                              child: ColoredBox(
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.surfaceContainerLowest,
+                                child: Image.file(
+                                  draft.thumbnailFile,
+                                  width: 120,
+                                  height: 120,
+                                  fit: BoxFit.contain,
+                                ),
+                              ),
                             ),
                             Positioned(
                               right: 0,
@@ -51,7 +59,11 @@ class ChatImageSendDialog extends StatelessWidget {
                                 tooltip: '移除这张图片',
                                 onPressed: () =>
                                     update(() => selected.remove(draft)),
-                                icon: const Icon(Icons.close),
+                                style: IconButton.styleFrom(
+                                  backgroundColor: Colors.black54,
+                                  foregroundColor: Colors.white,
+                                ),
+                                icon: const Icon(Icons.close, size: 19),
                               ),
                             ),
                           ],
@@ -64,10 +76,7 @@ class ChatImageSendDialog extends StatelessWidget {
                   initialValue: caption,
                   onChanged: onCaptionChanged,
                   maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: '附言（可选）',
-                    border: OutlineInputBorder(),
-                  ),
+                  decoration: const InputDecoration(labelText: '附言（可选）'),
                 ),
                 const SizedBox(height: 8),
                 const Text('这些图片作为一条消息发送，识别完成后一起回复。'),

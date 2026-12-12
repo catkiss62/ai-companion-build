@@ -49,8 +49,8 @@ for token in (
     assert token in rule_source, token
 
 chat = read("lib/features/chat/chat_page.dart")
-phone_at = chat.index("title: const Text('查手机')")
-immersive_at = chat.index("title: const Text('沉浸房间')")
+phone_at = chat.index("title: '查手机'")
+immersive_at = chat.index("title: '沉浸房间'")
 divider_at = chat.index("const Divider(height: 24)", phone_at)
 assert phone_at < immersive_at < divider_at
 assert "ImmersiveRoomLobbyPage" in chat

@@ -110,35 +110,75 @@ class _QqSingingInboxState extends State<QqSingingInbox> {
   @override
   Widget build(BuildContext context) {
     if (_items.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(6, 12, 6, 4),
-          child: Text('QQ群点歌', style: Theme.of(context).textTheme.titleMedium),
+          padding: const EdgeInsets.fromLTRB(4, 14, 4, 9),
+          child: Text('QQ群点歌', style: theme.textTheme.titleSmall),
         ),
         for (final t in _items)
           if (t.state == 'approved')
-            TextButton(
+            FilledButton.tonal(
               onPressed: _busy.contains(t.id) ? null : () => _act(t, true),
               child: Text('继续制作已批准的 ${t.description}'),
             )
           else
             Card(
-              child: Padding(
-                padding: const EdgeInsets.all(12),
+              margin: const EdgeInsets.only(bottom: 8),
+              clipBehavior: Clip.antiAlias,
+              child: Ink(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      colors.primary.withAlpha(34),
+                      colors.primary.withAlpha(6),
+                    ],
+                  ),
+                ),
+                padding: const EdgeInsets.all(15),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      t.description,
-                      style: Theme.of(context).textTheme.titleSmall,
-                    ),
-                    Text('${t.where} · ${t.who}'),
-                    const Text('等你决定'),
                     Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 10,
+                      runSpacing: 5,
                       children: [
-                        TextButton(
+                        Text(t.description, style: theme.textTheme.titleMedium),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.primary.withAlpha(29),
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Text(
+                            '等你决定',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: colors.primary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${t.where} · ${t.who}',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 10,
+                      children: [
+                        FilledButton.tonal(
                           onPressed: _busy.contains(t.id)
                               ? null
                               : () => _act(t, true),

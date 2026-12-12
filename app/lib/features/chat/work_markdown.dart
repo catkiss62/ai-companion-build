@@ -7,12 +7,12 @@ import 'package:markdown/markdown.dart' as md;
 
 import '../../core/platform/android_bridge.dart';
 
-const workSurface = Color(0xff18181c);
-const workRaised = Color(0xff2a2a30);
-const workInk = Color(0xfff0eff3);
-const workMuted = Color(0xffbab8c2);
-const workAccent = Color(0xffcbb8f0);
-const workLine = Color(0xff414047);
+const workSurface = Color(0xff181622);
+const workRaised = Color(0xff272433);
+const workInk = Color(0xfff5f2ff);
+const workMuted = Color(0xffbcb4cd);
+const workAccent = Color(0xffd5bcfc);
+const workLine = Color(0xff484255);
 
 class WorkMarkdown extends StatefulWidget {
   const WorkMarkdown(this.source, {super.key});
@@ -114,7 +114,7 @@ class _WorkMarkdownState extends State<WorkMarkdown>
       ),
       codeblockDecoration: BoxDecoration(
         color: workRaised,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(15),
       ),
       tableColumnWidth: const FixedColumnWidth(145),
       tableHead: heading(14, 24),

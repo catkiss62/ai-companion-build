@@ -1,3 +1,4 @@
+import '../../core/presentation/whale_motion.dart';
 import '../../core/wishes/wish_store.dart';
 import 'dart:async';
 import 'dart:io';
@@ -15,12 +16,13 @@ import '../../core/phone/simulated_phone_repository.dart';
 import '../../core/models/companion_album.dart';
 import '../../core/platform/android_bridge.dart';
 import '../../core/storage/companion_album_storage.dart';
+import 'collection_cover.dart';
 
-const bg = Color(0xFF080C18);
+const bg = Color(0xFF15131E);
 const text1 = Color(0xFFF0F0F5);
-const text2 = Color(0xFF999AA8);
-const text3 = Color(0xFF626472);
-const purple = Color(0xFFA78BFA);
+const text2 = Color(0xFFC4BED0);
+const text3 = Color(0xFFA39BAF);
+const purple = Color(0xFFD1B6FA);
 const blue = Color(0xFF60A5FA);
 const cyan = Color(0xFF22D3EE);
 const green = Color(0xFF34D399);
@@ -346,7 +348,7 @@ class _ReferenceUnlockControlState extends State<ReferenceUnlockControl>
   late final AnimationController pulseController = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 2500),
-  )..repeat();
+  );
   late final AnimationController reboundController = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 300),
@@ -358,6 +360,23 @@ class _ReferenceUnlockControlState extends State<ReferenceUnlockControl>
   double dragAtPress = 0;
   bool pressed = false;
   bool dragging = false;
+
+  bool _allowPulse = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _allowPulse = WhaleMotion.enabled(context);
+    _syncPulse();
+  }
+
+  void _syncPulse() {
+    if (!pressed && !dragging && _allowPulse) {
+      if (!pulseController.isAnimating) pulseController.repeat();
+    } else {
+      pulseController.stop();
+    }
+  }
 
   void _tickRebound() {
     if (!mounted) return;
@@ -398,9 +417,8 @@ class _ReferenceUnlockControlState extends State<ReferenceUnlockControl>
       pressed = false;
       dragging = false;
     });
-    pulseController
-      ..reset()
-      ..repeat();
+    pulseController.reset();
+    _syncPulse();
     reboundStart = drag;
     reboundController.forward(from: 0);
     if (completed) widget.onUnlock();
@@ -409,9 +427,8 @@ class _ReferenceUnlockControlState extends State<ReferenceUnlockControl>
   void _releasePress() {
     if (!pressed) return;
     setState(() => pressed = false);
-    pulseController
-      ..reset()
-      ..repeat();
+    pulseController.reset();
+    _syncPulse();
   }
 
   @override
@@ -996,24 +1013,12 @@ class _AlbumPageState extends State<AlbumPage> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Text(
-                      '${items.length} 张',
-                      style: const TextStyle(
-                        color: text1,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const Spacer(),
-                    const Text(
-                      '原图仅存本机',
-                      style: TextStyle(color: text3, fontSize: 11),
-                    ),
-                  ],
+                CollectionCover(
+                  art: CollectionArt.album,
+                  title: '${items.length} 张',
+                  detail: '原图仅存本机',
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 13),
                 if (items.isEmpty)
                   const Padding(
                     padding: EdgeInsets.only(top: 72),
@@ -1031,8 +1036,8 @@ class _AlbumPageState extends State<AlbumPage> {
                     gridDelegate:
                         const SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: 3,
-                      mainAxisSpacing: 4,
-                      crossAxisSpacing: 4,
+                      mainAxisSpacing: 6,
+                      crossAxisSpacing: 6,
                     ),
                     itemBuilder: (context, index) {
                       final item = items[index];
@@ -1077,11 +1082,11 @@ class _AlbumFilter extends StatelessWidget {
           label: Text(label),
           selected: active,
           onSelected: (_) => onTap(),
-          selectedColor: purple.withValues(alpha: 0.28),
+          selectedColor: purple.withValues(alpha: 0.19),
           backgroundColor: Colors.white.withValues(alpha: 0.055),
           side: BorderSide(
             color: active
-                ? purple.withValues(alpha: 0.48)
+                ? purple.withValues(alpha: 0.36)
                 : Colors.white.withValues(alpha: 0.08),
           ),
           labelStyle: TextStyle(color: active ? text1 : text2),
@@ -1098,9 +1103,9 @@ class _AlbumTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) => InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(12),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(6),
+          borderRadius: BorderRadius.circular(12),
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -1129,7 +1134,7 @@ class _AlbumTile extends StatelessWidget {
                         const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
                     decoration: BoxDecoration(
                       color: const Color(0xDDB91C1C),
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: BorderRadius.circular(12),
                     ),
                     child: const Text(
                       '1小时后清理',
@@ -2290,8 +2295,18 @@ class WishList extends StatelessWidget {
       body: completed ? '真正实现的愿望会被留在这里。' : archived
         ? '暂时搁置、已经放下或内心得到满足的愿望也会留下来。' : '有了在意的事，她会慢慢记下来。');
     return ListView.builder(padding: const EdgeInsets.fromLTRB(14,12,14,28),
-      itemCount: entries.length, itemBuilder: (_, index) {
-        final entry = entries[index];
+      itemCount: entries.length + 1, itemBuilder: (_, index) {
+        if (index == 0) {
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 13),
+            child: CollectionCover(
+              art: CollectionArt.wishes,
+              title: '${entries.length} 个愿望',
+              detail: completed ? '已实现' : archived ? '暂时放下' : '进行中',
+            ),
+          );
+        }
+        final entry = entries[index - 1];
         final legacy = entry.metadata['legacy'] == true;
         final reason = entry.metadata['reason']?.toString() ?? '';
         final progress = entry.metadata['progress']?.toString() ?? '';
@@ -2300,15 +2315,20 @@ class WishList extends StatelessWidget {
           'completed' => '已实现', 'satisfied' => '心愿已满足', 'paused' => '暂时搁置',
           'archived_solo' => '旧单人愿望 · 已归档', 'abandoned' => '已放下', 'expired' => '已过期', _ => '还在心里',
         };
-        return Container(margin: const EdgeInsets.only(bottom:9), padding: const EdgeInsets.all(13),
-          decoration: BoxDecoration(color: purple.withValues(alpha: .07),
-            border: Border.all(color: purple.withValues(alpha:.18)), borderRadius: BorderRadius.circular(14)),
+        return Container(
+          margin: const EdgeInsets.only(bottom: 11),
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: const Color(0xFF242132),
+            border: Border.all(color: Colors.white.withAlpha(12)),
+            borderRadius: BorderRadius.circular(18),
+          ),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(entry.body, style: const TextStyle(color: text1, height:1.5)),
             if (reason.isNotEmpty) Padding(padding: const EdgeInsets.only(top:6),
-              child: Text(reason, style: const TextStyle(color:text2, fontSize:12, height:1.5))),
+              child: Text(reason, style: const TextStyle(color:text2, fontSize:13, height:1.6))),
             if (progress.isNotEmpty) Padding(padding: const EdgeInsets.only(top:6),
-              child: Text(progress, style: const TextStyle(color:text2, fontSize:12, height:1.5))),
+              child: Text(progress, style: const TextStyle(color:text2, fontSize:13, height:1.6))),
             if (criterion.isNotEmpty) Padding(padding: const EdgeInsets.only(top:6),
               child: Text('想做到：$criterion', style: const TextStyle(color:text3, fontSize:11, height:1.5))),
             const SizedBox(height:6),
@@ -2446,19 +2466,34 @@ class DiaryPage extends StatelessWidget {
                 title: '日记还没有写下来',
                 body: '跨过零点后，她会为刚结束的一天最多留下一篇。',
               )
-            : ListView.builder(
+            : ListView.separated(
+                separatorBuilder: (_, _) => const SizedBox(height: 10),
                 padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
-                itemCount: entries.length,
+                itemCount: entries.length + 1,
                 itemBuilder: (context, index) {
-                  final entry = entries[index];
+                  if (index == 0) {
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: CollectionCover(
+                        art: CollectionArt.diary,
+                        title: '${entries.length} 篇日记',
+                        detail: '最近一篇 · ${entries.first.localDay}',
+                      ),
+                    );
+                  }
+                  final entry = entries[index - 1];
                   return InkWell(
                     borderRadius: BorderRadius.circular(14),
                     onTap: () => openPhonePage(
                       context,
                       EntryDetailPage(entry: entry, emoji: '📔'),
                     ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 11),
+                    child: Ink(
+                      padding: const EdgeInsets.all(13),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(17),
+                        color: const Color(0xFF221F2E),
+                      ),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -2466,17 +2501,17 @@ class DiaryPage extends StatelessWidget {
                             width: 56,
                             padding: const EdgeInsets.symmetric(vertical: 10),
                             decoration: BoxDecoration(
-                              color: green.withValues(alpha: 0.10),
+                              color: purple.withValues(alpha: 0.10),
                               borderRadius: BorderRadius.circular(13),
                               border: Border.all(
-                                  color: green.withValues(alpha: 0.19)),
+                                  color: purple.withValues(alpha: 0.19)),
                             ),
                             child: Column(
                               children: [
                                 Text(
                                   dayPart(entry.localDay),
                                   style: const TextStyle(
-                                    color: green,
+                                    color: purple,
                                     fontSize: 22,
                                     fontWeight: FontWeight.w800,
                                   ),
@@ -2507,7 +2542,7 @@ class DiaryPage extends StatelessWidget {
                                   maxLines: 3,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                      color: text2, height: 1.45),
+                                      color: text2, height: 1.55),
                                 ),
                               ],
                             ),
@@ -2947,17 +2982,33 @@ class PhoneAppScaffold extends StatelessWidget {
   final PreferredSizeWidget? bottom;
   final List<Widget> actions;
 
+  IconData? get _symbol => switch (emoji) {
+    '🖼️' => Icons.photo_library_outlined,
+    '📔' => Icons.auto_stories_outlined,
+    '✨' => Icons.auto_awesome_outlined,
+    '🌐' => Icons.language_rounded,
+    '📝' => Icons.edit_note_rounded,
+    '💗' => Icons.favorite_border_rounded,
+    '📅' => Icons.calendar_month_rounded,
+    '🔮' => Icons.style_outlined,
+    '🛒' => Icons.shopping_cart_outlined,
+    _ => null,
+  };
+
   @override
   Widget build(BuildContext context) => Scaffold(
         backgroundColor: bg,
         appBar: AppBar(
-          backgroundColor: const Color(0xEE0A0C16),
+          backgroundColor: bg,
           foregroundColor: text1,
           elevation: 0,
           titleSpacing: 0,
           title: Row(
             children: [
-              Text(emoji, style: const TextStyle(fontSize: 20)),
+              if (_symbol case final symbol?)
+                Icon(symbol, size: 20, color: purple)
+              else
+                Text(emoji, style: const TextStyle(fontSize: 20)),
               const SizedBox(width: 8),
               Flexible(child: Text(title, overflow: TextOverflow.ellipsis)),
             ],
@@ -2967,10 +3018,7 @@ class PhoneAppScaffold extends StatelessWidget {
         ),
         body: SafeArea(
           top: false,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [const Wallpaper(), child],
-          ),
+          child: SizedBox.expand(child: child),
         ),
       );
 }
@@ -2979,7 +3027,7 @@ class Glass extends StatelessWidget {
   const Glass({
     required this.child,
     required this.padding,
-    this.radius = 16,
+    this.radius = 18,
     super.key,
   });
   final Widget child;
@@ -2990,9 +3038,9 @@ class Glass extends StatelessWidget {
   Widget build(BuildContext context) => Container(
         padding: padding,
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.065),
+          color: const Color(0xD9252232),
           borderRadius: BorderRadius.circular(radius),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.11)),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.055)),
         ),
         child: child,
       );

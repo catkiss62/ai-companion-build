@@ -1,3 +1,4 @@
+import '../../core/presentation/section_icon.dart';
 import 'package:ai_companion_localfirst/core/presentation/inline_feedback.dart';
 import '../../core/autonomy/layered_public_web_provider.dart';
 import '../../core/autonomy/public_web_topic.dart';
@@ -1624,7 +1625,7 @@ class PresentationSettingsPage extends StatelessWidget {
             _SettingsRouteCard(
               icon: Icons.wallpaper_outlined,
               title: '聊天画面',
-              subtitle: '立绘、位置、背景和聊天框透明度',
+              subtitle: '立绘、位置、背景、聊天框透明度与界面动效',
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(
                   builder: (_) => ChatVisualSettingsPage(
@@ -1943,7 +1944,9 @@ class _SettingsSectionCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title, style: Theme.of(context).textTheme.titleMedium),
+              Text(title, style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                color: Theme.of(context).colorScheme.primary,
+              )),
               if (subtitle != null) ...[
                 const SizedBox(height: 4),
                 Text(
@@ -1980,7 +1983,7 @@ class _SettingsRouteCard extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: ListTile(
           contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-          leading: Icon(icon),
+          leading: SectionIcon(icon),
           title: Text(title),
           subtitle: Text(
             warning == null ? subtitle : '$subtitle\n$warning',
@@ -1999,10 +2002,10 @@ class _BoundaryNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Card(
         margin: const EdgeInsets.only(bottom: 12),
-        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
         child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Text(text),
+          padding: const EdgeInsets.all(14),
+          child: Text(text, style: Theme.of(context).textTheme.bodySmall),
         ),
       );
 }

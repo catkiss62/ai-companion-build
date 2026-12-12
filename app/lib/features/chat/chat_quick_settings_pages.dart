@@ -1,3 +1,4 @@
+import '../../core/presentation/whale_motion.dart';
 import 'package:ai_companion_localfirst/core/presentation/inline_feedback.dart';
 import '../../core/ai/autonomous_expression_choice.dart';
 import 'dart:io';
@@ -376,6 +377,7 @@ class _ChatVisualSettingsPageState extends State<ChatVisualSettingsPage> {
   late final _db = widget.database ?? AppDatabase.instance;
   bool _enabled = true;
   bool _emotionAnimation = true;
+  bool _savingMotion = false;
   bool _caicai = false;
   ChatPortraitSet _portrait = ChatPortraitSet.largeWhale;
   String _background = 'auto';
@@ -419,6 +421,31 @@ class _ChatVisualSettingsPageState extends State<ChatVisualSettingsPage> {
             : ListView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
                 children: [
+                  ValueListenableBuilder<bool>(
+                    valueListenable: WhaleMotion.preference,
+                    builder: (context, enabled, _) => SwitchListTile(
+                      title: const Text('界面动效'),
+                      subtitle: Text(MediaQuery.disableAnimationsOf(context)
+                          ? '系统已开启减少动态效果。'
+                          : '星光、水面微光和界面过渡。保留角色动作与情绪演出。'),
+                      value: enabled,
+                      onChanged: _savingMotion ? null : (value) async {
+                        setState(() => _savingMotion = true);
+                        try {
+                          await _db.setSetting(WhaleMotion.settingKey, value ? '1' : '0');
+                          WhaleMotion.preference.value = value;
+                        } catch (_) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('界面动效设置未保存，请重试。')),
+                            );
+                          }
+                        } finally {
+                          if (mounted) setState(() => _savingMotion = false);
+                        }
+                      },
+                    ),
+                  ),
                   SwitchListTile(
                     title: const Text('情绪动画'),
                     subtitle: const Text('独立显示层，不改变Live2D动作。'),

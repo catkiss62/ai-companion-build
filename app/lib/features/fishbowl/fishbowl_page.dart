@@ -6,6 +6,9 @@ import '../../core/fishbowl/island_service.dart';
 import '../../core/fishbowl/island_store.dart';
 
 import '../../core/fishbowl/island_guide.dart';
+import '../../core/presentation/twilight_harbor.dart';
+
+part 'island_activity.dart';
 
 class FishbowlPage extends StatefulWidget {
   const FishbowlPage({super.key, this.settings = false, this.service});
@@ -91,14 +94,8 @@ class _FishbowlPageState extends State<FishbowlPage> {
         title: const Text('解除本机绑定？'),
         content: const Text('本机停止同步。用同一鱼号重新绑定后仍可查看已有行程。'),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('解绑'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('解绑')),
         ],
       ),
     );
@@ -111,15 +108,11 @@ class _FishbowlPageState extends State<FishbowlPage> {
       context: context,
       builder: (_) => _LimitsDialog(fish!),
     );
-    if (result != null && mounted)
-      await _run(() => service.configure(id, result.$1, result.$2));
+    if (result != null && mounted) await _run(() => service.configure(id, result.$1, result.$2));
   }
 
   String _time(int ms) {
-    final t = DateTime.fromMillisecondsSinceEpoch(
-      ms,
-      isUtc: true,
-    ).add(const Duration(hours: 8));
+    final t = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true).add(const Duration(hours: 8));
     return '${t.month}/${t.day} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
   }
 
@@ -128,8 +121,7 @@ class _FishbowlPageState extends State<FishbowlPage> {
       settings = !settings;
       summary = null;
     });
-    if (!settings && fish?['enabled'] == true)
-      _run(() => service.refresh(nonce));
+    if (!settings && fish?['enabled'] == true) _run(() => service.refresh(nonce));
   }
 
   @override
@@ -139,6 +131,14 @@ class _FishbowlPageState extends State<FishbowlPage> {
       appBar: AppBar(
         title: Text(settings ? '鱼缸岛设置' : '鱼缸岛活动窗'),
         actions: [
+          if (!settings && f != null)
+            IconButton(
+              tooltip: '刷新',
+              onPressed: busy || f['enabled'] != true
+                  ? null
+                  : () => _run(() => service.refresh(nonce)),
+              icon: const Icon(Icons.refresh_rounded),
+            ),
           IconButton(
             onPressed: busy ? null : _switchPage,
             tooltip: settings ? '查看活动' : '设置',
@@ -148,229 +148,167 @@ class _FishbowlPageState extends State<FishbowlPage> {
       ),
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(16),
+          key: ValueKey(settings),
+          padding: const EdgeInsets.fromLTRB(18, 6, 18, 24),
           children: [
             if (busy) const LinearProgressIndicator(),
             if (message != null)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(
-                  message!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
+                child: Text(message!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
               ),
             if (settings) ...[
-              ListTile(
-                leading: const Icon(Icons.badge_outlined),
-                title: Text(f == null ? '绑定岛上身份' : '${f['name']}'),
-                subtitle: Text(f == null ? '用入住所获的接入码核验鱼号' : '鱼号 ${f['id']}'),
-                trailing: TextButton(
-                  onPressed: busy ? null : _bind,
-                  child: Text(f == null ? '绑定' : '更换'),
+              Card(
+                margin: const EdgeInsets.only(bottom: 10),
+                child: ListTile(
+                  leading: const Icon(Icons.badge_outlined),
+                  title: Text(f == null ? '绑定岛上身份' : '${f['name']}'),
+                  subtitle: Text(f == null ? '用入住所获的接入码核验鱼号' : '鱼号 ${f['id']}'),
+                  trailing: TextButton(
+                    onPressed: busy ? null : _bind,
+                    child: Text(f == null ? '绑定' : '更换'),
+                  ),
                 ),
               ),
               if (f != null) ...[
-                SwitchListTile(
-                  title: const Text('同步岛上活动'),
-                  subtitle: const Text('打开活动窗时读取岛服的状态和回执。'),
-                  value: f['enabled'] == true,
-                  onChanged: busy
-                      ? null
-                      : (on) => _run(() async {
-                          await service.enable(nonce, on);
-                          if (on) await service.refresh(nonce);
-                        }),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.menu_book_outlined),
-                  title: const Text('上岛指南'),
-                  onTap: busy
-                      ? null
-                      : () async {
-                          final key = nonce;
-                          final enabled = f['enabled'] == true;
-                          var body = islandIntroduction;
-                          if (enabled) {
-                            await _run(() async {
-                              body += '\n\n${await service.guide(key)}';
-                            });
-                          }
-                          if (!mounted || fish?['binding'] != key) return;
-                          await showDialog<void>(
-                            context: context,
-                            builder: (ctx) => AlertDialog(
-                              title: const Text('上岛指南'),
-                              content: SingleChildScrollView(
-                                child: SelectableText(body),
-                              ),
-                              actions: [
-                                if (enabled)
-                                  TextButton(
-                                    onPressed: () {
-                                      Navigator.pop(ctx);
-                                      _run(() async {
-                                        await service.guide(key, refresh: true);
-                                      });
-                                    },
-                                    child: const Text('检查更新'),
+                Card(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  child: Column(
+                    children: [
+                      SwitchListTile(
+                        title: const Text('同步岛上活动'),
+                        subtitle: const Text('打开活动窗时读取岛服的状态和回执。'),
+                        value: f['enabled'] == true,
+                        onChanged: busy
+                            ? null
+                            : (on) => _run(() async {
+                                await service.enable(nonce, on);
+                                if (on) await service.refresh(nonce);
+                              }),
+                      ),
+                      ListTile(
+                        leading: const Icon(Icons.menu_book_outlined),
+                        title: const Text('上岛指南'),
+                        onTap: busy
+                            ? null
+                            : () async {
+                                final key = nonce;
+                                final enabled = f['enabled'] == true;
+                                var body = islandIntroduction;
+                                if (enabled) {
+                                  await _run(() async {
+                                    body += '\n\n${await service.guide(key)}';
+                                  });
+                                }
+                                if (!mounted || fish?['binding'] != key) return;
+                                await showDialog<void>(
+                                  context: context,
+                                  builder: (ctx) => AlertDialog(
+                                    title: const Text('上岛指南'),
+                                    content: SingleChildScrollView(child: SelectableText(body)),
+                                    actions: [
+                                      if (enabled)
+                                        TextButton(
+                                          onPressed: () {
+                                            Navigator.pop(ctx);
+                                            _run(() async {
+                                              await service.guide(key, refresh: true);
+                                            });
+                                          },
+                                          child: const Text('检查更新'),
+                                        ),
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(ctx),
+                                        child: const Text('关闭'),
+                                      ),
+                                    ],
                                   ),
-                                TextButton(
-                                  onPressed: () => Navigator.pop(ctx),
-                                  child: const Text('关闭'),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                ),
-                SwitchListTile(
-                  title: const Text('自主上岛'),
-                  subtitle: const Text('清醒时由第一通道接岛上回合。核对岛规后上线，同一接入码只能由一个程序接管。'),
-                  value: f['autonomous'] == true,
-                  onChanged: busy || f['enabled'] != true
-                      ? null
-                      : (on) => _run(() => service.setAutonomous(nonce, on)),
-                ),
-                SwitchListTile(
-                  title: const Text('固定使用 High 思考'),
-                  subtitle: const Text('关闭时按局面和回合剩余时间调整。'),
-                  value: f['fixedHigh'] == true,
-                  onChanged: busy
-                      ? null
-                      : (on) => _run(() => service.setHigh(nonce, on)),
-                ),
-                if ((f['heldMicros'] as int? ?? 0) > 0)
-                  ListTile(
-                    title: const Text('待核对扣款'),
-                    subtitle: Text(
-                      '${((f['heldMicros'] as int) / 1000000).toStringAsFixed(4)} 元，仍占用本机预算。',
-                    ),
+                                );
+                              },
+                      ),
+                      SwitchListTile(
+                        title: const Text('自主上岛'),
+                        subtitle: const Text('清醒时由第一通道接岛上回合。核对岛规后上线，同一接入码只能由一个程序接管。'),
+                        value: f['autonomous'] == true,
+                        onChanged: busy || f['enabled'] != true
+                            ? null
+                            : (on) => _run(() => service.setAutonomous(nonce, on)),
+                      ),
+                      SwitchListTile(
+                        title: const Text('固定使用 High 思考'),
+                        subtitle: const Text('关闭时按局面和回合剩余时间调整。'),
+                        value: f['fixedHigh'] == true,
+                        onChanged: busy ? null : (on) => _run(() => service.setHigh(nonce, on)),
+                      ),
+                    ],
                   ),
-                ListTile(
-                  leading: const Icon(Icons.account_balance_wallet_outlined),
-                  title: const Text('本机消费预算与周次数'),
-                  subtitle: Text(
-                    '每日 ${islandYuan(f['cents'] as int)} 元 · 岛服限额同时生效',
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: busy ? null : _limits,
                 ),
-                if (f.containsKey('websitePaused') ||
-                    f.containsKey('websiteDayCents'))
-                  ListTile(
-                    title: const Text('官网设置'),
-                    subtitle: Text(
-                      [
-                        if (f.containsKey('websitePaused'))
-                          f['websitePaused'] == true ? '官网已暂停' : '官网允许活动',
-                        if (f.containsKey('websiteDayCents'))
-                          f['websiteDayCents'] == null
-                              ? '每日不限额'
-                              : '每日最多 ${islandYuan(f['websiteDayCents'] as int)} 元',
-                        if ((f['socialCap'] ?? '') != '')
-                          '社交预算 ${f['socialCap']} 元',
-                      ].join(' · '),
-                    ),
+                Card(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  child: Column(
+                    children: [
+                      if ((f['heldMicros'] as int? ?? 0) > 0)
+                        ListTile(
+                          title: const Text('待核对扣款'),
+                          subtitle: Text(
+                            '${((f['heldMicros'] as int) / 1000000).toStringAsFixed(4)} 元，仍占用本机预算。',
+                          ),
+                        ),
+                      ListTile(
+                        leading: const Icon(Icons.account_balance_wallet_outlined),
+                        title: const Text('本机消费预算与周次数'),
+                        subtitle: Text('每日 ${islandYuan(f['cents'] as int)} 元 · 岛服限额同时生效'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: busy ? null : _limits,
+                      ),
+                      if (f.containsKey('websitePaused') || f.containsKey('websiteDayCents'))
+                        ListTile(
+                          title: const Text('官网设置'),
+                          subtitle: Text(
+                            [
+                              if (f.containsKey('websitePaused'))
+                                f['websitePaused'] == true ? '官网已暂停' : '官网允许活动',
+                              if (f.containsKey('websiteDayCents'))
+                                f['websiteDayCents'] == null
+                                    ? '每日不限额'
+                                    : '每日最多 ${islandYuan(f['websiteDayCents'] as int)} 元',
+                              if ((f['socialCap'] ?? '') != '') '社交预算 ${f['socialCap']} 元',
+                            ].join(' · '),
+                          ),
+                        ),
+                    ],
                   ),
+                ),
                 ListTile(
                   leading: const Icon(Icons.history),
                   title: const Text('查看活动'),
                   onTap: busy ? null : _switchPage,
                 ),
                 ListTile(
+                  iconColor: Theme.of(context).colorScheme.error,
                   leading: const Icon(Icons.link_off),
                   title: const Text('解除绑定'),
                   onTap: busy ? null : _remove,
                 ),
               ],
             ] else if (f == null && !busy) ...[
-              const ListTile(
-                title: Text('还没有绑定鱼号'),
-                subtitle: Text('验证接入码后，这里会显示她在岛上的行程。'),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(19),
+                child: const SizedBox(
+                  height: 142,
+                  child: TwilightHarbor(island: true, animate: false),
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: ListTile(title: Text('还没有绑定鱼号'), subtitle: Text('验证接入码后，这里会显示她在岛上的行程。')),
               ),
               FilledButton(onPressed: _switchPage, child: const Text('前往设置')),
             ] else if (f != null) ...[
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(
-                  '${f['name']} · ${f['enabled'] == true ? '已开启同步' : '同步已关闭'}',
-                ),
-                subtitle: Text('上次同步 ${_time(f['synced'] as int)}（北京时间）'),
-                trailing: IconButton(
-                  tooltip: '刷新',
-                  onPressed: busy || f['enabled'] != true
-                      ? null
-                      : () => _run(() => service.refresh(nonce)),
-                  icon: const Icon(Icons.refresh),
-                ),
-              ),
-              if (const {
-                'paused',
-                'benched',
-                'in_town',
-                'not_connected',
-              }.contains(f['state']))
-                ListTile(
-                  title: const Text('岛服连接状态'),
-                  subtitle: Text(
-                    const {
-                      'paused': '主人已在岛服暂停',
-                      'benched': '岛服暂缓接管',
-                      'in_town': '已在线',
-                      'not_connected': '当前未接管',
-                    }[f['state']]!,
-                  ),
-                ),
-              if ('${f['now'] ?? ''}'.isNotEmpty)
-                ListTile(
-                  title: Text(
-                    f['nowAt'] is int
-                        ? '岛服近况 · ${_time(f['nowAt'] as int)}'
-                        : '上次同步时',
-                  ),
-                  subtitle: Text('${f['now']}'),
-                ),
-              if (f['spent'] != '' || f['piggy'] != '')
-                ListTile(
-                  title: const Text('岛服账目'),
-                  subtitle: Text(
-                    [
-                      if (f['spent'] != '') '同步当日已用 ¥${f['spent']}',
-                      if (f['piggy'] != '')
-                        '饭票余额 ¥${f['piggy']}${f['stale'] == true ? '（岛服旧数据）' : ''}',
-                    ].join('　'),
-                  ),
-                ),
-              if ((f['socialCap'] ?? '') != '')
-                ListTile(
-                  title: const Text('岛服社交额度'),
-                  subtitle: Text(
-                    '每日 ¥${f['socialCap']}${(f['socialLeft'] ?? '') == '' ? '' : '　当日可用 ¥${f['socialLeft']}'}',
-                  ),
-                ),
-              if ((f['orders'] as List).isNotEmpty)
-                ExpansionTile(
-                  title: const Text('本周和在途的自付订单'),
-                  children: [
-                    for (final row in (f['orders'] as List).whereType<Map>())
-                      ListTile(
-                        title: Text(
-                          '${islandQuotaLabels[row['category']] ?? '待分类'} · ${row['n']} 单',
-                        ),
-                        subtitle: Text(
-                          '${row['week'] ?? '日期待核对'} 周　${row['state'] == 'done' ? '已完成' : '制作中'}',
-                        ),
-                      ),
-                  ],
-                ),
-              if ((f['isleInfo'] ?? '') != '')
-                ExpansionTile(
-                  title: const Text('岛上资产与住处'),
-                  children: [
-                    ListTile(title: SelectableText(f['isleInfo'] as String)),
-                  ],
-                ),
-              if(f['stale']==true && f['balanceAt'] is int) Text('余额上次核实：${_time(f['balanceAt'] as int)}'),
+              _HarborCard(f, _time),
+              const SizedBox(height: 5),
+              if (f['stale'] == true && f['balanceAt'] is int)
+                Text('余额上次核实：${_time(f['balanceAt'] as int)}'),
               if (f['missing'] is List && (f['missing'] as List).isNotEmpty)
                 Text('本次未取得${(f['missing'] as List).join('、')}，已保存回执仍可查看。'),
               if (f['missing'] is List &&
@@ -385,26 +323,12 @@ class _FishbowlPageState extends State<FishbowlPage> {
                 ...(f['promises'] as List? ?? []),
                 ...(f['meets'] as List? ?? []),
               ].whereType<Map>())
-                ListTile(
-                  leading: const Icon(Icons.event_available),
-                  title: Text('${p['state'] ?? "约定"} · ${p['who']}'),
-                  subtitle: Text(
-                    '${p['when']?.toString().isNotEmpty == true
-                        ? p['when']
-                        : p['due'] is int
-                        ? _time(p['due'] as int)
-                        : "时间待定"}　${p['what']}',
-                  ),
-                ),
-              const Divider(),
+                _Appointment(p, _time),
+              _BalanceCard(f),
+              const SizedBox(height: 9),
               Row(
                 children: [
-                  Expanded(
-                    child: Text(
-                      '岛上行程',
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ),
+                  Expanded(child: Text('岛上行程', style: Theme.of(context).textTheme.titleMedium)),
                   DropdownButton<int>(
                     value: daysAgo,
                     items: List.generate(
@@ -434,41 +358,36 @@ class _FishbowlPageState extends State<FishbowlPage> {
                   ),
                 ],
               ),
-              const Text('北京时间早上 6 点换日'),
-              if (rows.isEmpty && !busy)
-                const ListTile(title: Text('本机还没有这一天的活动回执。')),
-              for (final r in rows)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    r['label'] == '已完成'
-                        ? Icons.check_circle_outline
-                        : Icons.receipt_long_outlined,
-                  ),
-                  title: Text(
-                    '${r['detail'] == '' ? r['action'] : r['detail']}',
-                  ),
-                  subtitle: Text(
-                    '${_time(r['at'] as int)}　${r['label']}${r['spent'] == '' ? '' : '　¥${r['spent']}'}',
-                  ),
-                ),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: Text('北京时间早上 6 点换日', style: Theme.of(context).textTheme.bodySmall),
+              ),
+              if (rows.isEmpty && !busy) const ListTile(title: Text('本机还没有这一天的活动回执。')),
+              for (final (i, r) in rows.indexed)
+                _Receipt(r, _time(r['at'] as int), first: i == 0, last: i == rows.length - 1),
               if (f['enabled'] == true && rows.any((r) => r['label'] == '已完成'))
-                OutlinedButton(
+                FilledButton.tonalIcon(
+                  icon: const Icon(Icons.auto_awesome_outlined, size: 17),
                   onPressed: busy
                       ? null
                       : () => _run(() async {
-                          final result = await service.reviewDay(
-                            nonce,
-                            daysAgo,
-                          );
+                          final result = await service.reviewDay(nonce, daysAgo);
                           if (mounted) setState(() => summary = result);
                         }),
-                  child: const Text('让小鲸鱼回顾这一天 · 第一通道'),
+                  label: const Text('让小鲸鱼回顾这一天 · 第一通道'),
                 ),
               if (summary != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text(summary!),
+                Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text(summary!)),
+              if ((f['isleInfo'] ?? '') != '')
+                Card(
+                  margin: const EdgeInsets.only(top: 12),
+                  child: ExpansionTile(
+                    key: PageStorageKey('home-${f['id']}'),
+                    shape: const Border(),
+                    collapsedShape: const Border(),
+                    title: const Text('岛上资产与住处'),
+                    children: [ListTile(title: SelectableText(f['isleInfo'] as String))],
+                  ),
                 ),
             ],
           ],
@@ -503,14 +422,8 @@ class _BindingDialogState extends State<_BindingDialog> {
       decoration: const InputDecoration(labelText: '鱼缸岛接入码'),
     ),
     actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('取消'),
-      ),
-      FilledButton(
-        onPressed: () => Navigator.pop(context, code.text),
-        child: const Text('验证并绑定'),
-      ),
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+      FilledButton(onPressed: () => Navigator.pop(context, code.text), child: const Text('验证并绑定')),
     ],
   );
 }
@@ -523,9 +436,7 @@ class _LimitsDialog extends StatefulWidget {
 }
 
 class _LimitsDialogState extends State<_LimitsDialog> {
-  late final budget = TextEditingController(
-    text: islandYuan(widget.profile['cents'] as int),
-  );
+  late final budget = TextEditingController(text: islandYuan(widget.profile['cents'] as int));
   late final counts = {
     for (final k in islandQuotas.keys)
       k: TextEditingController(text: '${widget.profile['quotas'][k]}'),
@@ -542,9 +453,7 @@ class _LimitsDialogState extends State<_LimitsDialog> {
 
   void save() {
     final cents = islandBudgetCents(budget.text);
-    final limits = {
-      for (final e in counts.entries) e.key: int.tryParse(e.value.text) ?? -1,
-    };
+    final limits = {for (final e in counts.entries) e.key: int.tryParse(e.value.text) ?? -1};
     if (cents == null || limits.values.any((v) => v < 0 || v > 9999)) {
       setState(() => error = '金额最多两位小数，每周次数请填 0 到 9999 的整数。');
       return;
@@ -565,33 +474,29 @@ class _LimitsDialogState extends State<_LimitsDialog> {
             decoration: const InputDecoration(
               labelText: '每日饭票预算（元）',
               helperText: '0 表示只允许免费活动',
+              helperMaxLines: 2,
             ),
           ),
           for (final e in counts.entries)
-            TextField(
-              controller: e.value,
-              keyboardType: TextInputType.number,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                LengthLimitingTextInputFormatter(4),
-              ],
-              decoration: InputDecoration(
-                labelText: '${islandQuotaLabels[e.key]} · 每周次数',
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: TextField(
+                controller: e.value,
+                keyboardType: TextInputType.number,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(4),
+                ],
+                decoration: InputDecoration(labelText: '${islandQuotaLabels[e.key]} · 每周次数'),
               ),
             ),
           if (error != null)
-            Text(
-              error!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
+            Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
         ],
       ),
     ),
     actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('取消'),
-      ),
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
       FilledButton(onPressed: save, child: const Text('保存')),
     ],
   );

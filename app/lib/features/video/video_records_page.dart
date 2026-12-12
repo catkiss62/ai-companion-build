@@ -65,15 +65,15 @@ class _VideoRecordsPageState extends State<VideoRecordsPage> {
     try {
       await task.clearCachedSources(scope);
       if (mounted && scope == task.archiveScope) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已清理视频复看缓存')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('已清理视频复看缓存')));
       }
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('清理失败，请重试')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('清理失败，请重试')));
       }
     }
   }
@@ -86,15 +86,18 @@ class _VideoRecordsPageState extends State<VideoRecordsPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('视频记录'), actions: [
-      PopupMenuButton<String>(
-        tooltip: '更多操作',
-        onSelected: (_) => clearSources(),
-        itemBuilder: (_) => const [
-          PopupMenuItem(value: 'clearSources', child: Text('清理复看缓存')),
-        ],
-      ),
-    ]),
+    appBar: AppBar(
+      title: const Text('视频记录'),
+      actions: [
+        PopupMenuButton<String>(
+          tooltip: '更多操作',
+          onSelected: (_) => clearSources(),
+          itemBuilder: (_) => const [
+            PopupMenuItem(value: 'clearSources', child: Text('清理复看缓存')),
+          ],
+        ),
+      ],
+    ),
     body: FutureBuilder(
       future: records,
       builder: (context, snap) {
@@ -103,7 +106,7 @@ class _VideoRecordsPageState extends State<VideoRecordsPage> {
           slivers: [
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                padding: const EdgeInsets.fromLTRB(19, 10, 19, 16),
                 child: Text(
                   '原片缓存最多保留 2 条，每条从读完起最多保留 24 小时。缓存清理后，文字记录和笔记仍可查看。',
                   style: Theme.of(context).textTheme.bodySmall,
@@ -117,27 +120,70 @@ class _VideoRecordsPageState extends State<VideoRecordsPage> {
                   child: snap.hasError
                       ? const Text('视频记录读取失败')
                       : !snap.hasData
-                          ? const CircularProgressIndicator()
-                          : const Text('还没有看过的视频'),
+                      ? const CircularProgressIndicator()
+                      : Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.video_library_outlined,
+                              color: Theme.of(context).colorScheme.primary,
+                              size: 32,
+                            ),
+                            const SizedBox(height: 12),
+                            const Text('还没有看过的视频'),
+                          ],
+                        ),
                 ),
               )
             else
               SliverList.separated(
                 itemCount: items.length,
-                separatorBuilder: (_, _) => const Divider(height: 1),
+                separatorBuilder: (_, _) => const SizedBox(height: 10),
                 itemBuilder: (context, i) {
                   final h = items[i];
-                  return ListTile(
-                    leading: const Icon(Icons.video_library_outlined),
-                    title: Text(
-                      h['title'],
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
+                  final colors = Theme.of(context).colorScheme;
+                  return Card(
+                    margin: EdgeInsets.fromLTRB(
+                      17,
+                      0,
+                      17,
+                      i == items.length - 1 ? 24 : 0,
                     ),
-                    subtitle: Text(
-                      '${VideoRecords.sourceLabel(h)}\n${DateTime.fromMillisecondsSinceEpoch(h['at']).toLocal().toString().substring(0, 16)}',
+                    clipBehavior: Clip.antiAlias,
+                    child: ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 5,
+                      ),
+                      isThreeLine: true,
+                      leading: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: colors.primary.withAlpha(26),
+                          borderRadius: BorderRadius.circular(13),
+                        ),
+                        child: Icon(
+                          h['source'] == 'local'
+                              ? Icons.video_file_outlined
+                              : Icons.video_library_outlined,
+                          color: colors.primary,
+                        ),
+                      ),
+                      trailing: const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                      ),
+                      title: Text(
+                        h['title'],
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        '${VideoRecords.sourceLabel(h)}\n${DateTime.fromMillisecondsSinceEpoch(h['at']).toLocal().toString().substring(0, 16)}',
+                      ),
+                      onTap: () => openVideoRecord(context, h),
                     ),
-                    onTap: () => openVideoRecord(context, h),
                   );
                 },
               ),
@@ -165,8 +211,9 @@ class _VideoRecordPageState extends State<_VideoRecordPage> {
   }
 
   void onRevision() {
-    if (mounted && scope != SharedVideoTask.instance.archiveScope)
+    if (mounted && scope != SharedVideoTask.instance.archiveScope) {
       Navigator.maybePop(context);
+    }
   }
 
   @override
@@ -178,27 +225,55 @@ class _VideoRecordPageState extends State<_VideoRecordPage> {
   late final notes = SharedVideoTask.instance.records.segments(
     widget.header['id'],
   );
-  late final discussion = SharedVideoTask.instance.records.dialogueNotes(widget.header['id']);
+  late final discussion = SharedVideoTask.instance.records.dialogueNotes(
+    widget.header['id'],
+  );
   bool selectingOriginal = false;
   Future<void> selectOriginal() async {
     if (selectingOriginal) return;
     setState(() => selectingOriginal = true);
     try {
       final review = VideoVisualReview(SharedVideoTask.instance.records.db);
-      final message = await review.selectLocal(widget.header,scope,confirm:(name,size,copy) async {
-        if (!mounted) return false;
-        return await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
-          title:Text(copy ? '临时复制以核对原片？' : '将原片关联到这条分享？'),
-          content:Text(copy ? '系统无法直接解码「$name」，需要临时复制后检查时长。' :
-            '原分享：${widget.header['title']}\n所选文件：$name\n请确认这是当时分享的同一段视频。'),
-          actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('取消')),
-            FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(copy ? '临时复制' : '确认原片'))],
-        )) ?? false;
-      });
+      final message = await review.selectLocal(
+        widget.header,
+        scope,
+        confirm: (name, size, copy) async {
+          if (!mounted) return false;
+          return await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: Text(copy ? '临时复制以核对原片？' : '将原片关联到这条分享？'),
+                  content: Text(
+                    copy
+                        ? '系统无法直接解码「$name」，需要临时复制后检查时长。'
+                        : '原分享：${widget.header['title']}\n所选文件：$name\n请确认这是当时分享的同一段视频。',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('取消'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: Text(copy ? '临时复制' : '确认原片'),
+                    ),
+                  ],
+                ),
+              ) ??
+              false;
+        },
+      );
       if (mounted && message != null) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(message),duration:const Duration(seconds:4)));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(message),
+            duration: const Duration(seconds: 4),
+          ),
+        );
       }
-    } finally { if (mounted) setState(()=>selectingOriginal=false); }
+    } finally {
+      if (mounted) setState(() => selectingOriginal = false);
+    }
   }
 
   Future<void> remove() async {
@@ -244,32 +319,72 @@ class _VideoRecordPageState extends State<_VideoRecordPage> {
         builder: (context, snap) => ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            Text(h['title'], style: Theme.of(context).textTheme.titleLarge),
-            Text(VideoRecords.sourceLabel(h)),
-            if (h['source'] == 'local') ...[
-              if ((h['filename'] ?? '') != '') Text('原文件名 · ${h['filename']}'),
-              Text('时长 · ${videoTime((h['seconds'] as int) * 1000)}'),
-              Align(alignment:Alignment.centerLeft,child:TextButton.icon(
-                onPressed:selectingOriginal ? null : selectOriginal, icon:const Icon(Icons.video_file_outlined),
-                label:const Text('重新选择原片'),
-              )),
-              Text(
-                '分享时间 · ${DateTime.fromMillisecondsSinceEpoch(h['at']).toLocal().toString().substring(0, 16)}',
+            Card(
+              margin: EdgeInsets.zero,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      h['title'],
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(VideoRecords.sourceLabel(h)),
+                    if (h['source'] == 'local') ...[
+                      if ((h['filename'] ?? '') != '')
+                        Text('原文件名 · ${h['filename']}'),
+                      Text('时长 · ${videoTime((h['seconds'] as int) * 1000)}'),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: selectingOriginal ? null : selectOriginal,
+                          icon: const Icon(Icons.video_file_outlined),
+                          label: const Text('重新选择原片'),
+                        ),
+                      ),
+                      Text(
+                        '分享时间 · ${DateTime.fromMillisecondsSinceEpoch(h['at']).toLocal().toString().substring(0, 16)}',
+                      ),
+                    ] else
+                      Text('BV号 · ${h['bv']}'),
+                    if ((h['author'] ?? '') != '') Text('UP主 · ${h['author']}'),
+                    if (h['note'] != '') Text('分享附言 · ${h['note']}'),
+                  ],
+                ),
               ),
-            ] else
-              Text('BV号 · ${h['bv']}'),
-            if ((h['author'] ?? '') != '') Text('UP主 · ${h['author']}'),
-            if (h['note'] != '') Text('分享附言 · ${h['note']}'),
+            ),
             const SizedBox(height: 16),
-            SelectableText(h['reply']),
-            FutureBuilder<List<String>>(future: discussion, builder: (context, result) {
-              final items = result.data ?? const <String>[];
-              if (items.isEmpty) return const SizedBox.shrink();
-              return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-                const Divider(), Text('视频笔记',style:Theme.of(context).textTheme.titleMedium),
-                for (final note in items) Padding(padding:const EdgeInsets.symmetric(vertical:4),child:SelectableText(note)),
-              ]);
-            }),
+            SelectableText(
+              h['reply'],
+              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                height: 1.65,
+                color: Theme.of(context).colorScheme.onSurface,
+              ),
+            ),
+            FutureBuilder<List<String>>(
+              future: discussion,
+              builder: (context, result) {
+                final items = result.data ?? const <String>[];
+                if (items.isEmpty) return const SizedBox.shrink();
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Divider(),
+                    Text(
+                      '视频笔记',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    for (final note in items)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: SelectableText(note),
+                      ),
+                  ],
+                );
+              },
+            ),
             const Divider(),
             if (snap.hasError) const Text('分段资料读取失败'),
             for (final text in snap.data ?? const <String>[])

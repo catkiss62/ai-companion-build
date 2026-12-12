@@ -211,46 +211,51 @@ class _WorkspacePageState extends State<CommissionWorkspacePage> {
       name.startsWith('技能-') || name.startsWith('停用技能-');
 
   Widget group(Iterable<String> entries, String empty) => ListView(
+    padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
     children: [
       if (error != null)
         ListTile(title: Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)), onTap: () => run(() async {})),
       if (entries.isEmpty && error == null) ListTile(title: Text(empty)),
       for (final name in entries)
-        ListTile(
-          leading: Icon(
-            name.endsWith('.json')
-                ? Icons.history
-                : isSkill(name)
-                ? Icons.build_outlined
-                : Icons.description_outlined,
-          ),
-          title: Text(
-            labels[name] ?? name,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-          onTap: () => run(() => inspect(name)),
-          trailing: PopupMenuButton<String>(
-            onSelected: (v) => run(() async {
-              if (v == 'remove') {
-                await remove(name);
-                return;
-              }
-              final target = name.startsWith('停用')
-                  ? name.substring(2)
-                  : '停用$name';
-              if (files.contains(target)) throw const FormatException('已有同名技能');
-              await store!.write(target, await store!.read(name));
-              await store!.remove(name);
-            }),
-            itemBuilder: (_) => [
-              if (isSkill(name))
-                PopupMenuItem(
-                  value: 'toggle',
-                  child: Text(name.startsWith('停用') ? '启用' : '停用'),
-                ),
-              const PopupMenuItem(value: 'remove', child: Text('删除')),
-            ],
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: ListTile(
+            iconColor: Theme.of(context).colorScheme.primary,
+            leading: Icon(
+              name.endsWith('.json')
+                  ? Icons.history
+                  : isSkill(name)
+                  ? Icons.build_outlined
+                  : Icons.description_outlined,
+            ),
+            title: Text(
+              labels[name] ?? name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            onTap: () => run(() => inspect(name)),
+            trailing: PopupMenuButton<String>(
+              onSelected: (v) => run(() async {
+                if (v == 'remove') {
+                  await remove(name);
+                  return;
+                }
+                final target = name.startsWith('停用')
+                    ? name.substring(2)
+                    : '停用$name';
+                if (files.contains(target)) throw const FormatException('已有同名技能');
+                await store!.write(target, await store!.read(name));
+                await store!.remove(name);
+              }),
+              itemBuilder: (_) => [
+                if (isSkill(name))
+                  PopupMenuItem(
+                    value: 'toggle',
+                    child: Text(name.startsWith('停用') ? '启用' : '停用'),
+                  ),
+                const PopupMenuItem(value: 'remove', child: Text('删除')),
+              ],
+            ),
           ),
         ),
     ],

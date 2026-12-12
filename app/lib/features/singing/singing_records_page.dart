@@ -9,6 +9,7 @@ import '../../widgets/microphone_icon.dart';
 import '../../widgets/media_task_progress.dart';
 import 'singing_backdrop.dart';
 import 'singing_playback.dart';
+import 'record_disc.dart';
 import 'qq_singing_inbox.dart';
 import 'singing_service.dart';
 import 'singing_time_fields.dart';
@@ -60,8 +61,14 @@ Future<bool> _confirm(BuildContext context, String title, String body) async =>
 
 typedef _RecordingEdit = ({String title, String artist, int pitch});
 
-Future<_RecordingEdit?> _recordingEdit(BuildContext context, SingingJob job) async {
-  return showDialog<_RecordingEdit>(context: context, builder: (_) => _RecordingEditor(job));
+Future<_RecordingEdit?> _recordingEdit(
+  BuildContext context,
+  SingingJob job,
+) async {
+  return showDialog<_RecordingEdit>(
+    context: context,
+    builder: (_) => _RecordingEditor(job),
+  );
 }
 
 class _RecordingEditor extends StatefulWidget {
@@ -75,40 +82,103 @@ class _RecordingEditorState extends State<_RecordingEditor> {
   late String name = widget.job.displayTitle;
   late String artist = widget.job.artist;
   late int pitch = widget.job.semitones;
-  late final options = [for (var i = -8; i <= 8; i++) i, if (widget.job.semitones == 12) 12];
-  late final wheel = FixedExtentScrollController(initialItem: options.indexOf(pitch));
+  late final options = [
+    for (var i = -8; i <= 8; i++) i,
+    if (widget.job.semitones == 12) 12,
+  ];
+  late final wheel = FixedExtentScrollController(
+    initialItem: options.indexOf(pitch),
+  );
   @override
-  void dispose() { wheel.dispose(); super.dispose(); }
+  void dispose() {
+    wheel.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final job = widget.job;
     final source = job.sourceLink.trim().isEmpty ? job.pageUrl : job.sourceLink;
-    return AlertDialog(title: const Text('修改歌曲'), content: SingleChildScrollView(child: Column(
-          mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            TextFormField(initialValue: name, maxLength: 200, decoration: const InputDecoration(labelText: '歌名'),
-                onChanged: (v) => setState(() => name = v)),
-            TextFormField(initialValue: artist, maxLength: 120, decoration: const InputDecoration(labelText: '歌手'),
-                onChanged: (v) => artist = v),
-            if (source.isNotEmpty) Row(children: [
-              Expanded(child: SelectableText(source, maxLines: 3)),
-              IconButton(tooltip: '复制原链接', icon: const Icon(Icons.copy),
-                onPressed: () => _perform(context, () async {
-                  await Clipboard.setData(ClipboardData(text: source));
-                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('已复制原链接')));
-                })),
-            ]),
-            const SizedBox(height: 12), const Text('相对原音源的音高'),
-            SizedBox(height: 110, child: CupertinoPicker(scrollController: wheel, itemExtent: 36,
-              onSelectedItemChanged: (i) => setState(() => pitch = options[i]),
-              children: [for (final n in options) Center(child: Text(n == 12 ? '原记录 · 人声升八度'
-                  : n == 0 ? '原调' : '${n > 0 ? "+" : ""}$n 半音'))])),
-          ])), actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
-            FilledButton(onPressed: name.trim().isEmpty ? null : () => Navigator.pop(context,
-                (title: name.trim(), artist: artist.trim(), pitch: pitch)),
-              child: Text(pitch == job.semitones ? '保存' : '生成新版本')),
-          ]);
+    return AlertDialog(
+      title: const Text('修改歌曲'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextFormField(
+              initialValue: name,
+              maxLength: 200,
+              decoration: const InputDecoration(labelText: '歌名'),
+              onChanged: (v) => setState(() => name = v),
+            ),
+            TextFormField(
+              initialValue: artist,
+              maxLength: 120,
+              decoration: const InputDecoration(labelText: '歌手'),
+              onChanged: (v) => artist = v,
+            ),
+            if (source.isNotEmpty)
+              Row(
+                children: [
+                  Expanded(child: SelectableText(source, maxLines: 3)),
+                  IconButton(
+                    tooltip: '复制原链接',
+                    icon: const Icon(Icons.copy),
+                    onPressed: () => _perform(context, () async {
+                      await Clipboard.setData(ClipboardData(text: source));
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(
+                          context,
+                        ).showSnackBar(const SnackBar(content: Text('已复制原链接')));
+                      }
+                    }),
+                  ),
+                ],
+              ),
+            const SizedBox(height: 12),
+            const Text('相对原音源的音高'),
+            SizedBox(
+              height: 110,
+              child: CupertinoPicker(
+                scrollController: wheel,
+                itemExtent: 36,
+                onSelectedItemChanged: (i) =>
+                    setState(() => pitch = options[i]),
+                children: [
+                  for (final n in options)
+                    Center(
+                      child: Text(
+                        n == 12
+                            ? '原记录 · 人声升八度'
+                            : n == 0
+                            ? '原调'
+                            : '${n > 0 ? "+" : ""}$n 半音',
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: name.trim().isEmpty
+              ? null
+              : () => Navigator.pop(context, (
+                  title: name.trim(),
+                  artist: artist.trim(),
+                  pitch: pitch,
+                )),
+          child: Text(pitch == job.semitones ? '保存' : '生成新版本'),
+        ),
+      ],
+    );
   }
 }
 
@@ -157,7 +227,7 @@ class _SingingRecordsPageState extends State<SingingRecordsPage> {
           builder: (context, _) {
             final jobs = service.jobs;
             return ListView.builder(
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
+              padding: const EdgeInsets.fromLTRB(17, 6, 17, 24),
               itemCount: jobs.length + 1,
               itemBuilder: (context, index) {
                 if (index > 0) {
@@ -171,6 +241,7 @@ class _SingingRecordsPageState extends State<SingingRecordsPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Card(
+                      margin: const EdgeInsets.only(bottom: 5),
                       child: Padding(
                         padding: const EdgeInsets.all(16),
                         child: Column(
@@ -178,34 +249,67 @@ class _SingingRecordsPageState extends State<SingingRecordsPage> {
                           children: [
                             Row(
                               children: [
-                                const Icon(Icons.library_music_outlined),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Text(
-                                    service.hasModel
-                                        ? service.modelName
-                                        : '歌声模型包',
-                                    style: Theme.of(
+                                Container(
+                                  width: 42,
+                                  height: 42,
+                                  decoration: BoxDecoration(
+                                    color: Theme.of(
                                       context,
-                                    ).textTheme.titleMedium,
+                                    ).colorScheme.primary.withAlpha(26),
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: Icon(
+                                    Icons.graphic_eq_rounded,
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.primary,
                                   ),
                                 ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        service.hasModel
+                                            ? service.modelName
+                                            : '歌声模型包',
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.titleMedium,
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        service.modelBusy
+                                            ? '正在处理本地模型包…'
+                                            : service.hasModel
+                                            ? '本机占用 ${(service.modelBytes / 1048576).toStringAsFixed(1)} MiB'
+                                            : '先导入要使用的歌声模型 ZIP 包。',
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.bodySmall,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (service.hasModel && !service.modelBusy)
+                                  const Icon(
+                                    Icons.circle,
+                                    size: 7,
+                                    color: Color(0xff9ddfce),
+                                  ),
                               ],
                             ),
-                            const SizedBox(height: 8),
-                            Text(
-                              service.modelBusy
-                                  ? '正在处理本地模型包…'
-                                  : service.hasModel
-                                  ? '本机占用 ${(service.modelBytes / 1048576).toStringAsFixed(1)} MiB'
-                                  : '先导入要使用的歌声模型 ZIP 包。',
-                            ),
-                            const SizedBox(height: 8),
+                            const SizedBox(height: 12),
                             Wrap(
                               spacing: 6,
                               children: [
-                                TextButton.icon(
-                                  icon: const Icon(Icons.folder_open),
+                                FilledButton.tonalIcon(
+                                  icon: const Icon(
+                                    Icons.folder_open_rounded,
+                                    size: 18,
+                                  ),
                                   label: Text(
                                     service.hasModel ? '更换模型包' : '导入模型包',
                                   ),
@@ -244,12 +348,14 @@ class _SingingRecordsPageState extends State<SingingRecordsPage> {
                     ),
                     QqSingingInbox(singer: service),
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(6, 16, 6, 8),
+                      padding: const EdgeInsets.fromLTRB(4, 15, 4, 10),
                       child: Text(
                         jobs.isEmpty
                             ? '还没有唱歌记录。在聊天里说「唱一首月亮代表我的心」就能点歌。'
                             : '歌曲 · ${jobs.length}',
-                        style: Theme.of(context).textTheme.bodyMedium,
+                        style: jobs.isEmpty
+                            ? Theme.of(context).textTheme.bodyMedium
+                            : Theme.of(context).textTheme.titleSmall,
                       ),
                     ),
                   ],
@@ -349,37 +455,53 @@ class _SongTile extends StatelessWidget {
     ].where((s) => s.isNotEmpty).join(' · ');
     final canPlay = job.playable;
     final title = job.versionTitle;
+    final theme = Theme.of(context);
     return Card(
+      margin: inChat
+          ? const EdgeInsets.only(top: 8, bottom: 4)
+          : const EdgeInsets.only(bottom: 11),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 8, 10),
+        padding: const EdgeInsets.fromLTRB(14, 12, 10, 10),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
                 if (canPlay)
-                  const Icon(Icons.music_note_rounded)
+                  const RecordDisc()
                 else
-                  const MicrophoneIcon(),
-                const SizedBox(width: 8),
+                  CircleAvatar(
+                    radius: 20,
+                    backgroundColor: theme.colorScheme.primary.withAlpha(26),
+                    foregroundColor: theme.colorScheme.primary,
+                    child: const MicrophoneIcon(),
+                  ),
+                const SizedBox(width: 11),
                 Expanded(
                   child: Text(
                     title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium,
+                    style: theme.textTheme.titleMedium,
                   ),
                 ),
                 if (!inChat && canPlay)
                   IconButton(
                     tooltip: '修改歌曲',
+                    color: theme.colorScheme.primary,
+                    iconSize: 19,
                     icon: const Icon(Icons.edit_outlined),
                     onPressed: () async {
                       final edit = await _recordingEdit(context, job);
                       if (edit != null && context.mounted) {
                         await _perform(
                           context,
-                          () => service.editRecording(job, edit.title, edit.artist, edit.pitch),
+                          () => service.editRecording(
+                            job,
+                            edit.title,
+                            edit.artist,
+                            edit.pitch,
+                          ),
                         );
                       }
                     },
@@ -388,6 +510,8 @@ class _SongTile extends StatelessWidget {
                   IconButton(
                     icon: const Icon(Icons.delete_outline),
                     tooltip: '删除这条记录',
+                    color: theme.colorScheme.onSurfaceVariant,
+                    iconSize: 19,
                     onPressed: () async {
                       if (await _confirm(
                             context,
@@ -404,6 +528,7 @@ class _SongTile extends StatelessWidget {
                   ),
               ],
             ),
+            const SizedBox(height: 7),
             Text(
               [
                 job.aCappella ? '清唱' : '带伴奏',
@@ -413,7 +538,14 @@ class _SongTile extends StatelessWidget {
                 if (job.durationMs > 0)
                   '${job.durationMs ~/ 60000}:${(job.durationMs ~/ 1000 % 60).toString().padLeft(2, '0')}',
                 job.active && job.stage.isNotEmpty ? job.stage : status,
+                if (job.active && job.progress > 0)
+                  '${(job.progress.clamp(0, 1) * 100).round()}%',
               ].join(' · '),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: job.active
+                    ? theme.colorScheme.primary
+                    : theme.colorScheme.onSurfaceVariant,
+              ),
             ),
             if (source.isNotEmpty)
               Text(
@@ -425,7 +557,7 @@ class _SongTile extends StatelessWidget {
             if (job.active)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: LinearProgressIndicator(
+                child: MediaProgressBar(
                   value: job.progress > 0
                       ? job.progress.clamp(0.0, 1.0).toDouble()
                       : null,
@@ -443,12 +575,13 @@ class _SongTile extends StatelessWidget {
                       : TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ),
+            const SizedBox(height: 8),
             Wrap(
-              spacing: 4,
+              spacing: 5,
               children: [
                 if (canPlay)
-                  TextButton.icon(
-                    icon: const Icon(Icons.play_arrow),
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.play_arrow_rounded, size: 20),
                     label: const Text('播放'),
                     onPressed: () => _perform(context, () async {
                       final duration = await SingingService.recordingDuration(

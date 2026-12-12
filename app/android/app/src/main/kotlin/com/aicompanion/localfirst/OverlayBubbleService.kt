@@ -676,7 +676,7 @@ class OverlayBubbleService : Service() {
         val avatar = ImageView(this).apply {
             setImageResource(R.drawable.companion_bubble_avatar)
             scaleType = ImageView.ScaleType.CENTER_CROP
-            background = rounded(Color.rgb(196, 220, 255), 999f)
+            background = rounded(CompanionNativeStyle.accent, 999f)
             clipToOutline = true
             elevation = dp(6).toFloat()
             contentDescription = "打开伴侣聊天"
@@ -836,7 +836,7 @@ class OverlayBubbleService : Service() {
         lifetime.invalidateWindow()
         lastRenderedGeneration = null
         val root = FrameLayout(this).apply {
-            background = rounded(Color.rgb(31, 30, 36), 22f)
+            background = CompanionNativeStyle.panel(this, 22f)
             elevation = dp(16).toFloat()
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnTouchListener { _, event ->
@@ -872,6 +872,8 @@ class OverlayBubbleService : Service() {
         column.addView(buildChatTopBar())
 
         chatLoadOlder = Button(this).apply {
+            CompanionNativeStyle.button(this)
+            setPadding(dp(6), 0, dp(6), 0)
             text = "更早的消息"
             textSize = 12f
             minHeight = 0
@@ -951,8 +953,10 @@ class OverlayBubbleService : Service() {
         bar.addView(
             TextView(this).apply {
                 text = "她"
-                textSize = 16f
-                setTextColor(Color.WHITE)
+                textSize = 17f
+                gravity = Gravity.CENTER_VERTICAL
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(CompanionNativeStyle.ink)
             },
             LinearLayout.LayoutParams(0, dp(46), 1f).apply { gravity = Gravity.CENTER_VERTICAL },
         )
@@ -969,7 +973,7 @@ class OverlayBubbleService : Service() {
         }
         chatInput = OverlayEditText(this).apply {
             hint = "和她说点什么…"
-            setHintTextColor(Color.rgb(150, 145, 160))
+            setHintTextColor(CompanionNativeStyle.muted)
             setTextColor(Color.WHITE)
             textSize = 15f
             minLines = 1
@@ -977,7 +981,8 @@ class OverlayBubbleService : Service() {
             inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            background = rounded(Color.rgb(47, 45, 53), 14f)
+            backgroundTintList = null
+            background = CompanionNativeStyle.field(this)
             setPadding(dp(12), dp(8), dp(12), dp(8))
             setOnTouchListener { _, event ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN && !chatInputMode) {
@@ -1001,6 +1006,9 @@ class OverlayBubbleService : Service() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         chatSend = Button(this).apply {
+            CompanionNativeStyle.button(this, primary = true)
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            minHeight = dp(44)
             text = when {
                 overlayCancelling -> "停止中"
                 chatSending -> "停止"
@@ -1021,6 +1029,7 @@ class OverlayBubbleService : Service() {
     }
 
     private fun smallButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
+        CompanionNativeStyle.button(this, compact = true)
         text = label
         textSize = 12f
         minWidth = 0
@@ -2216,7 +2225,7 @@ class OverlayBubbleService : Service() {
             isFillViewport = false
             clipToOutline = true
             clipChildren = true
-            background = rounded(Color.rgb(38, 35, 44), 16f)
+            background = CompanionNativeStyle.panel(this)
             elevation = dp(10).toFloat()
             addView(
                 content,
@@ -2257,12 +2266,13 @@ class OverlayBubbleService : Service() {
                 textSize = 19f
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
-                background = rounded(Color.rgb(82, 77, 91), 999f)
+                background = rounded(Color.rgb(69, 59, 88), 999f)
                 setOnClickListener { action() }
             }, LinearLayout.LayoutParams(dp(30), dp(30)))
         }
 
     private fun bubbleOptionButton(label: String, action: () -> Unit): Button = Button(this).apply {
+        CompanionNativeStyle.button(this, compact = true)
         text = label
         textSize = 11f
         isAllCaps = false
@@ -3362,8 +3372,9 @@ class OverlayBubbleService : Service() {
         user: Boolean,
     ): GradientDrawable = GradientDrawable().apply {
         setColor(color)
-        val full = dpF(14f)
-        val pointer = dpF(3f)
+        setStroke(dp(1).coerceAtLeast(1), Color.argb(if (user) 27 else 18, 218, 197, 255))
+        val full = dpF(17f)
+        val pointer = dpF(6f)
         cornerRadii = if (user) {
             floatArrayOf(full, full, full, full, pointer, pointer, full, full)
         } else {
@@ -3555,7 +3566,7 @@ class OverlayBubbleService : Service() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(11), dp(8), dp(11), dp(8))
                 background = messageBubbleBackground(
-                    if (isUser) Color.rgb(83, 62, 115) else Color.rgb(53, 51, 60),
+                    if (isUser) Color.rgb(84, 64, 117) else Color.rgb(44, 40, 57),
                     user = isUser,
                 )
             }
@@ -3693,7 +3704,7 @@ class OverlayBubbleService : Service() {
                         if (message.role == "interrupted_user") {
                             Color.rgb(169, 165, 179)
                         } else {
-                            Color.rgb(231, 224, 236)
+                            CompanionNativeStyle.ink
                         },
                     )
                     setLineSpacing(0f, 1.45f)
@@ -3890,7 +3901,7 @@ class OverlayBubbleService : Service() {
                 textSize = 13f
                 setTextColor(Color.rgb(212, 187, 252))
                 gravity = Gravity.CENTER_VERTICAL
-                background = rounded(Color.rgb(44, 41, 50), 9f)
+                background = rounded(Color.rgb(60, 50, 81), 13f)
                 setPadding(dp(10), 0, dp(10), 0)
                 minHeight = dp(30)
                 layoutParams = LinearLayout.LayoutParams(

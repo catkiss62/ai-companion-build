@@ -1,3 +1,5 @@
+import 'core/presentation/whale_motion.dart';
+import 'core/agent/agent_self_reader.dart';
 import 'core/platform/live2d_user_defaults.dart';
 import 'core/creative/creative_worker.dart';
 import 'core/wishes/wish_engine.dart';
@@ -130,6 +132,13 @@ class _StartupRecoveryRootState extends State<_StartupRecoveryRoot> with Widgets
             // A stage busy during startup can finish the same intent from its settings page.
             try { await Live2DUserDefaults.resumeAtStartup(AppDatabase.instance); } catch (_) {}
           }
+          // A visual preference must never block database recovery.
+          try {
+            final setting = await AppDatabase.instance.getSetting(WhaleMotion.settingKey);
+            WhaleMotion.preference.value = setting != '0';
+          } catch (_) {
+            WhaleMotion.preference.value = true;
+          }
           await CedarGameArrangementStore(AppDatabase.instance).migrateLegacy();
           await DailyWakeStore.read(await AppDatabase.instance.database, DateTime.now());
           if (Platform.isAndroid) {
@@ -226,7 +235,11 @@ class _StartupRecoveryRootState extends State<_StartupRecoveryRoot> with Widgets
                 padding: const EdgeInsets.fromLTRB(24, 36, 24, 32),
                 shrinkWrap: true,
                 children: [
-                  const Icon(Icons.favorite_rounded, size: 54),
+                  const CircleAvatar(
+                    radius: 34,
+                    backgroundColor: CompanionAppTheme.card,
+                    backgroundImage: AssetImage('assets/appearance/chat_avatar.webp'),
+                  ),
                   const SizedBox(height: 18),
                   Text(
                     'AI Companion',
@@ -235,7 +248,7 @@ class _StartupRecoveryRootState extends State<_StartupRecoveryRoot> with Widgets
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'v0.35.2 · Prompt Workbench',
+                    AgentSelfReader.buildLabel,
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),

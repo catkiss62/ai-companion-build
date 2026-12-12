@@ -1,3 +1,4 @@
+import '../core/presentation/whale_motion.dart';
 import 'package:flutter/material.dart';
 
 /// The same primary destinations remain available inside the immersive flow.
@@ -19,6 +20,7 @@ class CompanionBottomNavigation extends StatelessWidget {
   @override
   Widget build(BuildContext context) => NavigationBar(
         height: heightOf(context),
+        animationDuration: WhaleMotion.duration(context, 210),
         selectedIndex: selectedIndex,
         onDestinationSelected: onDestinationSelected,
         destinations: [

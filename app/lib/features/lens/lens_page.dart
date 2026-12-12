@@ -471,17 +471,37 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     final decision = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('结束本场镜头？'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(session.memory.hasMaterial ? '可以保存本场值得记住的文字片段。' : '本场还没有可保存的片段。'),
-          const SizedBox(height: 16),
-          Row(children: [
-            Expanded(child: OutlinedButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('不存记忆'))),
-            const SizedBox(width: 8),
-            Expanded(child: FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('保存记忆'))),
-          ]),
+        scrollable: true,
+        titlePadding: const EdgeInsets.fromLTRB(22, 22, 22, 0),
+        title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Container(
+            width: 42, height: 42,
+            decoration: BoxDecoration(
+              color: Theme.of(dialogContext).colorScheme.primary.withAlpha(28),
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: Icon(Icons.bookmark_outline_rounded,
+              color: Theme.of(dialogContext).colorScheme.primary),
+          ),
+          const SizedBox(height: 14),
+          const Text('结束本场镜头？'),
         ]),
-        actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('继续'))],
+        contentPadding: const EdgeInsets.fromLTRB(22, 10, 22, 12),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(session.memory.hasMaterial ? '可以保存本场值得记住的文字片段。' : '本场还没有可保存的片段。'),
+          const SizedBox(height: 18),
+          OverflowBar(
+            spacing: 9, overflowSpacing: 6,
+            alignment: MainAxisAlignment.spaceEvenly,
+            overflowAlignment: OverflowBarAlignment.center,
+            children: [
+              OutlinedButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('不存记忆')),
+              FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('保存记忆')),
+            ],
+          ),
+          const SizedBox(height: 5),
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('继续')),
+        ]),
       ),
     );
     if (!mounted) return;
@@ -552,17 +572,29 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                           if (t.question.isNotEmpty)
                             Align(
                               alignment: Alignment.centerRight,
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 8,
+                              child: Container(
+                                margin: const EdgeInsets.only(top: 8, bottom: 12, left: 30),
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context).colorScheme.primaryContainer,
+                                  borderRadius: const BorderRadius.only(
+                                    topLeft: Radius.circular(17), topRight: Radius.circular(17),
+                                    bottomLeft: Radius.circular(17), bottomRight: Radius.circular(5)),
                                 ),
-                                child: Text(t.question),
+                                child: Text(t.question, style: TextStyle(
+                                  color: Theme.of(context).colorScheme.onPrimaryContainer)),
                               ),
                             ),
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Expanded(child: Text(t.reply)),
+                              Expanded(child: Container(
+                                padding: const EdgeInsets.only(left: 12),
+                                decoration: BoxDecoration(border: Border(left: BorderSide(
+                                  color: Theme.of(context).colorScheme.primary.withAlpha(173), width: 2))),
+                                child: Text(t.reply, style: TextStyle(
+                                  color: Theme.of(context).colorScheme.primary, height: 1.6)),
+                              )),
                               playback(t),
                             ],
                           ),

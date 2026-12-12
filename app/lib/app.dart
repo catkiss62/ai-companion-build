@@ -1,3 +1,4 @@
+import 'core/presentation/whale_motion.dart';
 import 'widgets/calendar_reminder_host.dart';
 import 'core/database/app_database.dart';
 import 'core/desire/daily_wake_store.dart';
@@ -88,7 +89,9 @@ class AiCompanionApp extends StatelessWidget {
               child: InnerPage(),
             ),
       },
-      builder: (context, child) => CalendarReminderHost(child: child ?? const SizedBox()),
+      builder: (context, child) => WhaleMotionHost(
+        child: CalendarReminderHost(child: child ?? const SizedBox()),
+      ),
       home: const AppShell(),
     );
   }
@@ -196,11 +199,14 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               enabled: visibleIndex == 0,
               child: CompanionHomePage(onOpenChat: _openChat),
             ),
-            ChatPage(
-              key: _chatKey,
-              active: visibleIndex == 1,
-              onOpenMore: _openMore,
-              onSelectMainTab: (value) => setState(() => index = value),
+            TickerMode(
+              enabled: visibleIndex == 1,
+              child: ChatPage(
+                key: _chatKey,
+                active: visibleIndex == 1,
+                onOpenMore: _openMore,
+                onSelectMainTab: (value) => setState(() => index = value),
+              ),
             ),
             const CompanionMorePage(),
           ],

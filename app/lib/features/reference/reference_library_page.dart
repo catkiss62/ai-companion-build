@@ -98,7 +98,7 @@ class _ReferenceLibraryPageState extends State<ReferenceLibraryPage> {
         onRefresh: _load,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+          padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
           children: [
             Card(
               margin: EdgeInsets.zero,
@@ -107,7 +107,7 @@ class _ReferenceLibraryPageState extends State<ReferenceLibraryPage> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.menu_book_outlined),
+                    Icon(Icons.menu_book_outlined, color: Theme.of(context).colorScheme.primary),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
@@ -136,7 +136,6 @@ class _ReferenceLibraryPageState extends State<ReferenceLibraryPage> {
                         },
                         icon: const Icon(Icons.close_rounded),
                       ),
-                border: const OutlineInputBorder(),
                 isDense: true,
               ),
             ),
@@ -169,7 +168,7 @@ class _ReferenceLibraryPageState extends State<ReferenceLibraryPage> {
               ...visible.map((doc) {
                 final count = chunks.where((item) => item.documentId == doc.id).length;
                 return Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.only(bottom: 11),
                   child: _ReferenceDocumentCard(
                     document: doc,
                     chunkCount: count,
@@ -236,6 +235,7 @@ class _ReferenceDocumentCard extends StatelessWidget {
                       : document.isRoleplay
                           ? Icons.theater_comedy_outlined
                       : _kindIcon(document.kind),
+                  color: Theme.of(context).colorScheme.primary,
                   size: 21,
                 ),
               ),

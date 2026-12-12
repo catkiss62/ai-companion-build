@@ -1,3 +1,4 @@
+import '../../core/presentation/section_icon.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 
@@ -202,7 +203,12 @@ class _SummaryCard extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(ok ? Icons.check_circle_outline : Icons.error_outline),
+            SectionIcon(
+              ok ? Icons.check_circle_outline : Icons.error_outline,
+              color: ok
+                  ? Theme.of(context).colorScheme.primary
+                  : Theme.of(context).colorScheme.error,
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(

@@ -1,3 +1,4 @@
+import '../../core/presentation/whale_motion.dart';
 import 'dart:math' as math;
 import 'package:flutter/gestures.dart' show PointerCancelEvent, PointerDownEvent, PointerUpEvent;
 import 'package:flutter/material.dart';
@@ -21,15 +22,15 @@ class LensVoiceButton extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onPointerDown: onDown, onPointerUp: onUp, onPointerCancel: onCancel,
       child: AnimatedScale(
-        scale: held ? .94 : 1, duration: const Duration(milliseconds: 250),
+        scale: held ? .94 : 1, duration: WhaleMotion.duration(context, 190),
         curve: Curves.easeOutCubic,
         child: AnimatedContainer(
-          width: 96, height: 96, duration: const Duration(milliseconds: 250),
+          width: 96, height: 96, duration: WhaleMotion.duration(context, 190),
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
-              colors: held ? const [Color(0xffc026d3), Color(0xff8b5cf6)]
-                           : const [Color(0xff7c3aed), Color(0xffb06cf7)]),
+              colors: held ? const [Color(0xff9e6acf), Color(0xff7752bf)]
+                           : const [Color(0xff64499c), Color(0xff9771db)]),
             boxShadow: [
               BoxShadow(color: held ? const Color(0x1aa78bfa) : Colors.transparent,
                 spreadRadius: held ? 8 : 0),
@@ -74,7 +75,7 @@ class _LensVoiceWaveState extends State<LensVoiceWave> with SingleTickerProvider
   void didUpdateWidget(LensVoiceWave old) { super.didUpdateWidget(old); sync(); }
 
   void sync() {
-    if (widget.held && !MediaQuery.disableAnimationsOf(context)) {
+    if (widget.held && WhaleMotion.enabled(context)) {
       if (!pulse.isAnimating) pulse.repeat();
     } else if (pulse.isAnimating) {
       pulse.stop();

@@ -462,23 +462,31 @@ class _InnerPageState extends State<InnerPage> {
     final s = snapshot;
     if (s == null) return const Center(child: CircularProgressIndicator());
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(18, 14, 18, 28),
       children: [
-        Text('她的内心 · v0.31.5 Live Context & Self Seed', style: Theme.of(context).textTheme.headlineSmall),
-        const SizedBox(height: 4),
+        Text('她的内心', style: Theme.of(context).textTheme.headlineSmall),
+        const SizedBox(height: 8),
         const Text('每项显示“当前值 / 长期基线”；长期基线会随真实关系经历缓慢成长，也会在长期缺少强化时逐渐回归，避免一次对话永久改写性格。'),
         const SizedBox(height: 16),
-        ...DriveKey.values.map((drive) {
-          final value = s.drives[drive] ?? 0;
-          final baseline = s.baselines[drive] ?? 0;
-          return _desireProgressRow(
-            label: drive.zhLabel,
-            progress: value,
-            valueText:
-                '${value.toStringAsFixed(2)} / ${baseline.toStringAsFixed(2)}',
-          );
-        }),
-        const SizedBox(height: 10),
+        Card(
+          margin: EdgeInsets.zero,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(children: [
+              ...DriveKey.values.map((drive) {
+                final value = s.drives[drive] ?? 0;
+                final baseline = s.baselines[drive] ?? 0;
+                return _desireProgressRow(
+                  label: drive.zhLabel,
+                  progress: value,
+                  valueText:
+                      '${value.toStringAsFixed(2)} / ${baseline.toStringAsFixed(2)}',
+                );
+              }),
+            ]),
+          ),
+        ),
+        const SizedBox(height: 14),
         Text('当前意图：${s.lastIntent ?? '暂无'} · 驱动=${s.lastIntentDrive ?? '无'} · 分数=${s.lastIntentScore?.toStringAsFixed(2) ?? '无'}'),
         Text('上次满足：${s.lastSatisfiedAction ?? '暂无'} · ${s.lastSatisfiedAt?.toLocal().toString() ?? '尚未发生'}'),
         Text('上次 wildcard：${s.lastWildcardAt?.toLocal().toString() ?? '尚未发生'}'),

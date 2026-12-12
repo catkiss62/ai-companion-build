@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'work_markdown.dart';
+import '../../core/presentation/whale_motion.dart';
 
 class WorkUsage {
   int input = 0, output = 0, reasoning = 0, hit = 0, miss = 0;
@@ -146,7 +147,7 @@ class _WorkActivityState extends State<WorkActivity>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
+    if (!WhaleMotion.enabled(context)) {
       pulse.stop();
     } else if (!pulse.isAnimating) {
       pulse.repeat(reverse: true);
@@ -161,7 +162,7 @@ class _WorkActivityState extends State<WorkActivity>
 
   @override
   Widget build(BuildContext context) {
-    final reduced = MediaQuery.disableAnimationsOf(context);
+    final reduced = !WhaleMotion.enabled(context);
     final text = Text(
       widget.label,
       style: const TextStyle(fontSize: 13, height: 20 / 13, color: workMuted),

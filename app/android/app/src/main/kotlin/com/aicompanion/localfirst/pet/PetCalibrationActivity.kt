@@ -1,6 +1,7 @@
 package com.aicompanion.localfirst.pet
 
 import android.app.Activity
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -18,6 +19,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import com.aicompanion.localfirst.CompanionNativeStyle
 import com.aicompanion.localfirst.OverlayBubbleService
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -60,16 +62,17 @@ class PetCalibrationActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
-            setBackgroundColor(Color.rgb(27, 29, 38))
+            setBackgroundColor(CompanionNativeStyle.surface)
         }
         root.addView(label("旧站立在下层；新站立半透明叠在上层。对齐脚底和身体大小后，可切换预览其他三段与点击。"))
         frame = PetFrameView(this).apply {
             setPreviewWindowDp(PetOverlaySizing.windowDp(PetOverlaySizing.MEDIUM))
             setExperimentalCalibration(calibration)
+            // Keep the original flat reference under the two layers during colour calibration.
             setBackgroundColor(Color.rgb(48, 52, 65))
         }
         root.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(330)))
-        root.addView(row(listOf("小", "中", "大")) { index ->
+        root.addView(row(listOf("小", "中", "大"), initial = 1) { index ->
             val size = listOf(PetOverlaySizing.SMALL, PetOverlaySizing.MEDIUM, PetOverlaySizing.LARGE)[index]
             targetHeight = PetOverlaySizing.assetHeight(size)
             frame.setPreviewWindowDp(PetOverlaySizing.windowDp(size))
@@ -135,6 +138,8 @@ class PetCalibrationActivity : Activity() {
             update()
         })
         root.addView(Button(this).apply {
+            CompanionNativeStyle.button(this, primary = true)
+            setPadding(dp(22), dp(10), dp(22), dp(10))
             text = "保存到新版动画"
             setOnClickListener {
                 calibration.save(prefs)
@@ -213,14 +218,20 @@ class PetCalibrationActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun row(titles: List<String>, click: (Int) -> Unit) = LinearLayout(this).apply {
+    private fun row(titles: List<String>, initial: Int = 0, click: (Int) -> Unit) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
+        val group = this
         titles.forEachIndexed { index, title ->
             addView(Button(this@PetCalibrationActivity).apply {
+                CompanionNativeStyle.button(this, compact = true)
+                setPadding(dp(3), 0, dp(3), 0)
                 text = title
                 textSize = 10f
-                isAllCaps = false
-                setOnClickListener { click(index) }
+                isSelected = index == initial
+                setOnClickListener {
+                    for (i in 0 until group.childCount) group.getChildAt(i).isSelected = i == index
+                    click(index)
+                }
             }, LinearLayout.LayoutParams(0, dp(47), 1f))
         }
     }
@@ -237,6 +248,9 @@ class PetCalibrationActivity : Activity() {
         addView(description)
         addView(SeekBar(this@PetCalibrationActivity).apply {
             this.max = max
+            progressTintList = ColorStateList.valueOf(CompanionNativeStyle.accent)
+            thumbTintList = progressTintList
+            progressBackgroundTintList = ColorStateList.valueOf(Color.rgb(74, 62, 96))
             progress = initial.coerceIn(0, max)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -253,7 +267,7 @@ class PetCalibrationActivity : Activity() {
     private fun label(value: String) = TextView(this).apply {
         text = value
         textSize = 13f
-        setTextColor(Color.WHITE)
+        setTextColor(CompanionNativeStyle.ink)
         setPadding(dp(4), dp(9), dp(4), dp(5))
     }
 
@@ -269,7 +283,7 @@ class PetCalibrationActivity : Activity() {
             val top = dp(8).toFloat()
             val right = width - left
             val bottom = height - top
-            paint.color = Color.rgb(110, 115, 130)
+            paint.color = Color.rgb(117, 110, 139)
             canvas.drawLine(left, bottom, right, top, paint)
             val path = Path()
             repeat(65) { point ->
@@ -279,7 +293,7 @@ class PetCalibrationActivity : Activity() {
                 if (point == 0) path.moveTo(left, bottom)
                 else path.lineTo(left + x * (right - left), bottom - y * (bottom - top))
             }
-            paint.color = Color.rgb(106, 210, 255)
+            paint.color = CompanionNativeStyle.accent
             canvas.drawPath(path, paint)
         }
     }

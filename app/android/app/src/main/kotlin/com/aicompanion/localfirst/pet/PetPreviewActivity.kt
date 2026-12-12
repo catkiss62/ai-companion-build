@@ -16,6 +16,7 @@ import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.aicompanion.localfirst.CompanionNativeStyle
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -76,10 +77,12 @@ class PetPreviewActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(Color.rgb(24, 21, 28))
+            setBackgroundColor(CompanionNativeStyle.surface)
         }
         PetActivityInsets.apply(this, root, dp(12), dp(10), dp(12), dp(10))
         root.addView(Button(this).apply {
+            CompanionNativeStyle.button(this, primary = true)
+            setPadding(dp(8), 0, dp(8), 0)
             text = "调整新动画 · 对齐与色阶"
             isAllCaps = false
             setOnClickListener {
@@ -89,7 +92,7 @@ class PetPreviewActivity : Activity() {
         val status = TextView(this).apply {
             text = "正在读取原项目动作清单…"
             textSize = 15f
-            setTextColor(Color.WHITE)
+            setTextColor(CompanionNativeStyle.ink)
         }
         statusView = status
         root.addView(
@@ -103,12 +106,13 @@ class PetPreviewActivity : Activity() {
         val help = TextView(this).apply {
             text = "拖动角色可测试：抓取中 → 释放/落下 → 着陆 → 待机；动作按钮均显示原始 ID。"
             textSize = 12f
-            setTextColor(Color.rgb(196, 188, 205))
+            setTextColor(CompanionNativeStyle.muted)
             setPadding(0, dp(4), 0, dp(4))
         }
         root.addView(help)
 
         val petView = PetFrameView(this).apply {
+            background = CompanionNativeStyle.panel(this)
             setPreviewWindowDp(PetOverlaySizing.windowDp(PetOverlaySizing.MEDIUM))
         }
         frameView = petView
@@ -209,15 +213,17 @@ class PetPreviewActivity : Activity() {
         addView(LinearLayout(this@PetPreviewActivity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            val sizes = this
             listOf(
                 Triple(187, PetOverlaySizing.SMALL, "小"),
                 Triple(238, PetOverlaySizing.MEDIUM, "中"),
                 Triple(306, PetOverlaySizing.LARGE, "大"),
-            ).forEach { (assetHeight, sizeName, label) ->
+            ).forEachIndexed { index, (assetHeight, sizeName, label) ->
                 addView(compactButton("$label · ${PetOverlaySizing.windowDp(sizeName)}dp") {
                     animationPlayer.setTargetHeight(assetHeight)
                     frameView?.setPreviewWindowDp(PetOverlaySizing.windowDp(sizeName))
-                })
+                    for (i in 0 until sizes.childCount) sizes.getChildAt(i).isSelected = i == index
+                }.apply { isSelected = sizeName == PetOverlaySizing.MEDIUM })
             }
         })
 
@@ -235,7 +241,7 @@ class PetPreviewActivity : Activity() {
             addView(TextView(this@PetPreviewActivity).apply {
                 text = "$heading · ${ids.size}"
                 textSize = 15f
-                setTextColor(Color.WHITE)
+                setTextColor(CompanionNativeStyle.accent)
                 setPadding(dp(4), dp(12), 0, dp(4))
             })
             addView(GridLayout(this@PetPreviewActivity).apply {
@@ -243,6 +249,7 @@ class PetPreviewActivity : Activity() {
                 ids.forEach { actionId ->
                     val label = labels[actionId]
                     addView(Button(this@PetPreviewActivity).apply {
+                        CompanionNativeStyle.button(this, compact = true)
                         text = PetExperimentalClips.nameFor(actionId) ?: label?.name ?: actionId
                         textSize = 12f
                         isAllCaps = false
@@ -271,6 +278,7 @@ class PetPreviewActivity : Activity() {
     }
 
     private fun compactButton(text: String, onClick: () -> Unit): Button = Button(this).apply {
+        CompanionNativeStyle.button(this, compact = true)
         this.text = text
         textSize = 10f
         isAllCaps = false

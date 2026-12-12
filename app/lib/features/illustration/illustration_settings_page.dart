@@ -178,6 +178,7 @@ class _IllustrationSettingsPageState extends State<IllustrationSettingsPage> wit
             hintText: 'https://…',
           ),
         ),
+        const SizedBox(height: 14),
         TextField(
           controller: _key,
           enabled: !_busy,
@@ -186,33 +187,44 @@ class _IllustrationSettingsPageState extends State<IllustrationSettingsPage> wit
           decoration: const InputDecoration(labelText: '生图 API Key'),
         ),
         const SizedBox(height: 12),
-        const Text('使用兼容 NovelAI V4.5 Full 的出图服务。内置可爱、成熟和 Q 版插画，由她选择画风和镜头。'),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('启用生图'),
-          subtitle: const Text('允许在聊天里请她画一张图'),
-          value: _enabled,
-          onChanged: _busy ? null : (value) => setState(() => _enabled = value),
+        Text('使用兼容 NovelAI V4.5 Full 的出图服务。内置可爱、成熟和 Q 版插画，由她选择画风和镜头。',
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.6)),
+        const SizedBox(height: 16),
+        Card(
+          margin: EdgeInsets.zero,
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            child: Column(children: [
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('启用生图'),
+                subtitle: const Text('允许在聊天里请她画一张图'),
+                value: _enabled,
+                onChanged: _busy ? null : (value) => setState(() => _enabled = value),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('允许她主动生图'),
+                subtitle: const Text('在聊天回复和原有主动消息中按情境附图'),
+                value: _autonomous,
+                onChanged: _busy || !_enabled
+                    ? null
+                    : (value) => setState(() => _autonomous = value),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('日记配图'),
+                subtitle: const Text('每篇新日记最多配一张图，图片也会进入相册'),
+                value: _diary,
+                onChanged: _busy || !_enabled
+                    ? null
+                    : (value) => setState(() => _diary = value),
+              ),
+            ]),
+          ),
         ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('允许她主动生图'),
-          subtitle: const Text('在聊天回复和原有主动消息中按情境附图'),
-          value: _autonomous,
-          onChanged: _busy || !_enabled
-              ? null
-              : (value) => setState(() => _autonomous = value),
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('日记配图'),
-          subtitle: const Text('每篇新日记最多配一张图，图片也会进入相册'),
-          value: _diary,
-          onChanged: _busy || !_enabled
-              ? null
-              : (value) => setState(() => _diary = value),
-        ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 18),
         Wrap(
           spacing: 10,
           runSpacing: 8,
@@ -227,7 +239,9 @@ class _IllustrationSettingsPageState extends State<IllustrationSettingsPage> wit
             ),
           ],
         ),
-        const Text('试生成会调用服务一次，最多等待两分钟，可能产生费用。'),
+        const SizedBox(height: 12),
+        Text('试生成会调用服务一次，最多等待两分钟，可能产生费用。',
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.6)),
         if (_notice.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 10),

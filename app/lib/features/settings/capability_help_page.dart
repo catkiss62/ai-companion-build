@@ -1,3 +1,4 @@
+import '../../core/presentation/section_icon.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/models/desire_state.dart';
@@ -374,7 +375,7 @@ class _HelpSection extends StatelessWidget {
         margin: const EdgeInsets.only(top: 12),
         clipBehavior: Clip.antiAlias,
         child: ExpansionTile(
-          leading: Icon(icon),
+          leading: SectionIcon(icon),
           title: Text(title),
           initiallyExpanded: initiallyExpanded,
           childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
@@ -393,7 +394,10 @@ class _HelpParagraph extends StatelessWidget {
         padding: const EdgeInsets.only(top: 8),
         child: Align(
           alignment: Alignment.centerLeft,
-          child: SelectableText(text),
+          child: SelectableText(
+            text,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.6),
+          ),
         ),
       );
 }

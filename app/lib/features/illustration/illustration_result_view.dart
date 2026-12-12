@@ -99,7 +99,7 @@ class _IllustrationResultViewState extends State<IllustrationResultView> {
             );
             if (failure.code == 'source_missing')
               return const SizedBox.shrink();
-            return _label('配图失败 · ${failure.label}');
+            return _label('配图失败 · ${failure.label}', failed: true);
           case 'completed':
             final id = state?['blob_id'];
             if (id is! String || id.isEmpty) return const SizedBox.shrink();
@@ -114,6 +114,7 @@ class _IllustrationResultViewState extends State<IllustrationResultView> {
                     onTap: () => showDialog<void>(
                       context: context,
                       builder: (context) => Dialog(
+                        clipBehavior: Clip.antiAlias,
                         child: InteractiveViewer(
                           child: Image.file(
                             image.original,
@@ -123,7 +124,7 @@ class _IllustrationResultViewState extends State<IllustrationResultView> {
                       ),
                     ),
                     child: ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(16),
                       child: Image.file(
                         image.thumbnail,
                         width: 240,
@@ -141,8 +142,21 @@ class _IllustrationResultViewState extends State<IllustrationResultView> {
     );
   }
 
-  Widget _label(String value) => Padding(
-    padding: const EdgeInsets.only(top: 6),
-    child: Text(value, style: const TextStyle(fontSize: 12)),
-  );
+  Widget _label(String value, {bool failed = false}) {
+    final theme = Theme.of(context);
+    final tint = failed ? theme.colorScheme.error : theme.colorScheme.primary;
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: tint.withValues(alpha: .10),
+        borderRadius: BorderRadius.circular(13),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(failed ? Icons.error_outline_rounded : Icons.brush_outlined, size: 15, color: tint),
+        const SizedBox(width: 6),
+        Flexible(child: Text(value, style: theme.textTheme.bodySmall?.copyWith(color: tint))),
+      ]),
+    );
+  }
 }

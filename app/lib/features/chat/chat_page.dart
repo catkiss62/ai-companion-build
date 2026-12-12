@@ -18,6 +18,8 @@ import '../creative/creative_pages.dart';
 import '../creative/balance_with_spend.dart';
 import 'chat_tail_follower.dart';
 import 'chat_composer_tools.dart';
+import 'relationship_horizon.dart';
+import '../../core/presentation/whale_motion.dart';
 import 'chat_attachment_gallery.dart';
 import 'chat_attachment_thumbnail.dart';
 import 'chat_image_send_dialog.dart';
@@ -1482,7 +1484,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
         : ListView.builder(
             controller: scroll,
             findChildIndexCallback: (key) => indices[key],
-            padding: const EdgeInsets.fromLTRB(10, 10, 10, 16),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
             itemCount: pos + 1,
             itemBuilder: (context, position) {
               if (videoRows[position] case final row?) {
@@ -1667,6 +1669,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                 availableHeight: constraints.maxHeight, keyboardInset: keyboardInset);
               final fraction = _visualStageEnabled ? _panelFraction : 1.0;
               final panelHeight = constraints.maxHeight * fraction;
+              final alpha = _visualStageEnabled ? _panelOpacity : 1.0;
               return ValueListenableBuilder<Map<String, Object?>?>(
                 valueListenable: CaicaiLive2DService.editor,
                 builder: (context, edit, _) {
@@ -1750,25 +1753,25 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                     height: panelHeight,
                     child: Offstage(offstage: audition || (singingBackdrop.value && _visualStageEnabled), child: DecoratedBox(
                       decoration: BoxDecoration(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .surface
-                            .withValues(
-                              alpha: _visualStageEnabled
-                                  ? _panelOpacity
-                                  : 1.0,
-                            ),
-                        border: Border(
-                          top: BorderSide(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .outlineVariant
-                                .withValues(alpha: 0.75),
-                          ),
+                        borderRadius: _visualStageEnabled
+                            ? const BorderRadius.vertical(top: Radius.circular(24))
+                            : BorderRadius.zero,
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          stops: const [0, .55, 1],
+                          colors: [
+                            const Color(0xff191726).withValues(alpha: alpha),
+                            const Color(0xff161421).withValues(alpha: alpha + .15 * (1 - alpha)),
+                            const Color(0xff15131f).withValues(alpha: alpha + .52 * (1 - alpha)),
+                          ],
                         ),
+                        border: Border.all(color: const Color(0x22e3d9ff), width: .75),
                       ),
                       child: Column(
                         children: [
+                          if (_visualStageEnabled && panelHeight > 170)
+                            const SizedBox(height: 16),
                           Expanded(
                             child: NotificationListener<ScrollNotification>(
                               onNotification: _onTimelineScroll,
@@ -1801,7 +1804,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                               notice,
                               onDismiss: controller.dismissNotice,
                             ),
-                          _composer(context),
+                          _composer(context, panelHeight),
                         ],
                       ),
                     )),
@@ -1810,7 +1813,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                     Positioned(
                       left: 0,
                       right: 0,
-                      bottom: panelHeight - 13,
+                      bottom: panelHeight - 26,
                       child: Center(
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
@@ -1824,20 +1827,18 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                           },
                           onVerticalDragEnd: (_) => _finishPanelDrag(),
                           onVerticalDragCancel: _finishPanelDrag,
-                          child: Container(
-                            width: 84,
-                            height: 26,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .surfaceContainerHighest
-                                  .withValues(alpha: 0.9),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: const Icon(
-                              Icons.drag_handle_rounded,
-                              size: 20,
+                          child: SizedBox(
+                            width: 96,
+                            height: 44,
+                            child: Center(
+                              child: Container(
+                                width: 36,
+                                height: 4,
+                                decoration: BoxDecoration(
+                                  color: const Color(0x89ece7ff),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                              ),
                             ),
                           ),
                         ),
@@ -1950,32 +1951,29 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   }
 
   Widget _topLanguageSelector() {
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
+    return Container(
+      margin: const EdgeInsets.only(right: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 3),
+      decoration: BoxDecoration(
+        color: const Color(0xff14121e),
+        borderRadius: BorderRadius.circular(12),
+      ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            '语言',
-            style: Theme.of(context).textTheme.labelSmall,
-          ),
-          const SizedBox(width: 4),
           for (final language in ChatLanguage.values)
-            Padding(
-              padding: const EdgeInsets.only(right: 2),
-              child: _LanguageSpeechButton(
-                language: language,
-                selected: _selectedLanguage == language,
-                onPressed: () async {
-                  await controller.stopSpeech();
-                  if (!mounted) return;
-                  setState(() => _selectedLanguage = language);
-                  await AppDatabase.instance.setSetting(
-                    'tts_language',
-                    language.key,
-                  );
-                },
-              ),
+            _LanguageSpeechButton(
+              language: language,
+              selected: _selectedLanguage == language,
+              onPressed: () async {
+                await controller.stopSpeech();
+                if (!mounted) return;
+                setState(() => _selectedLanguage = language);
+                await AppDatabase.instance.setSetting(
+                  'tts_language',
+                  language.key,
+                );
+              },
             ),
         ],
       ),
@@ -2002,46 +2000,167 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     }
   }
 
-  Widget _whalePocket(BuildContext dialogContext, BuildContext pageContext) {
-    return ExpansionTile(
-      tilePadding: EdgeInsets.zero,
-      leading: const Icon(Icons.work_outline_rounded),
-      title: const Text('鲸鱼口袋'),
+  // Both drawer layouts use the same destination order and real callbacks.
+  List<Widget> _commonPanelEntries(
+    BuildContext dialogContext,
+    BuildContext pageContext,
+    Future<String> balance,
+  ) => [
+    Row(
       children: [
-        ListTile(leading: const Icon(Icons.forum_outlined), title: const Text('模型对谈'),
-          onTap: () async {
-            FocusManager.instance.primaryFocus?.unfocus();
-            Navigator.pop(dialogContext);
-            await Navigator.of(pageContext).push(MaterialPageRoute(builder: (_) => const ModelDialogueLobbyPage()));
-          }),
-        ListTile(leading: const Icon(Icons.view_in_ar_rounded), title: const Text('小鲸鱼 AR'),
-          onTap: () async {
-                      final theme = Theme.of(pageContext);
-                      final colors = theme.colorScheme;
-                      Navigator.pop(dialogContext);
-                      try {
-                        await const MethodChannel('ai_companion/whale_ar').invokeMethod<void>('open', {
-                          'surface': theme.scaffoldBackgroundColor.toARGB32(),
-                          'text': colors.onSurface.toARGB32(),
-                          'secondaryText': theme.textTheme.bodyMedium!.color!.toARGB32(),
-                          'primary': colors.primary.toARGB32(), 'onPrimary': colors.onPrimary.toARGB32(),
-                          'tonal': colors.secondaryContainer.toARGB32(), 'onTonal': colors.onSecondaryContainer.toARGB32(),
-                        });
-                      } on PlatformException catch (e) {
-                        if (pageContext.mounted) ScaffoldMessenger.of(pageContext).showSnackBar(
-                          SnackBar(content: Text(e.message ?? '暂时无法打开小鲸鱼 AR')),
-                        );
-                      }
-          }),
-        ListTile(leading: const Icon(Icons.mic_none_rounded), title: const Text('唱歌'),
-          subtitle: const Text('打开唱歌记录'),
-          onTap: () {
-            Navigator.pop(dialogContext);
-            Navigator.of(pageContext).push(SingingBackdropRoute(builder: (_) => const SingingRecordsPage()));
-          }),
+        Container(
+          padding: const EdgeInsets.all(2),
+          decoration: const BoxDecoration(
+            shape: BoxShape.circle, color: Color(0x34d0b8fb),
+          ),
+          child: const CircleAvatar(
+            radius: 21,
+            backgroundImage: AssetImage('assets/appearance/chat_avatar.webp'),
+          ),
+        ),
+        const SizedBox(width: 12),
+        const Expanded(
+          child: Text('Little Whale', maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700)),
+        ),
+        IconButton(
+          tooltip: '关闭侧栏',
+          onPressed: () => Navigator.pop(dialogContext),
+          icon: const Icon(Icons.close_rounded, size: 21),
+        ),
       ],
-    );
-  }
+    ),
+    Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 12),
+      child: DefaultTextStyle.merge(
+        style: const TextStyle(color: Color(0xffc6bed6), fontSize: 12),
+        child: BalanceWithSpend(balance: balance),
+      ),
+    ),
+    if (_relationshipAge != null)
+      _RelationshipDaysCard(age: _relationshipAge!),
+    const _QuickPanelHeading('常用'),
+    _QuickPanelTile(
+      icon: Icons.phone_iphone_rounded,
+      title: '查手机',
+      subtitle: '相册、浏览器、心情、塔罗、愿望、日记、随笔与日历。',
+      onTap: () async {
+        Navigator.pop(dialogContext);
+        await Navigator.of(pageContext).push(
+          MaterialPageRoute(
+            builder: (_) => const SimulatedPhonePage(),
+          ),
+        );
+      },
+    ),
+    _QuickPanelTile(
+      icon: Icons.auto_stories_outlined,
+      title: '沉浸房间',
+      subtitle: '独立长篇场景、真流式输出与房间记忆。',
+      onTap: () async {
+        Navigator.pop(dialogContext);
+        await Navigator.of(pageContext).push(
+          MaterialPageRoute(
+            builder: (_) => ImmersiveRoomLobbyPage(
+              onSelectMainTab: widget.onSelectMainTab,
+            ),
+          ),
+        );
+      },
+    ),
+    _QuickPanelTile(
+      icon: Icons.forum_outlined,
+      title: '模型对谈',
+      subtitle: '打开模型对谈大厅',
+      onTap: () async {
+        FocusManager.instance.primaryFocus?.unfocus();
+        Navigator.pop(dialogContext);
+        await Navigator.of(pageContext).push(
+          MaterialPageRoute(builder: (_) => const ModelDialogueLobbyPage()),
+        );
+      },
+    ),
+    _QuickPanelTile(
+      icon: Icons.water_outlined,
+      title: '鱼缸岛活动窗',
+      subtitle: '查看岛上行程和约定',
+      onTap: () async {
+        Navigator.pop(dialogContext);
+        setState(() => _showCedarActivityWindow = false);
+        await Navigator.of(pageContext).push(MaterialPageRoute(
+          builder: (_) => const FishbowlPage()));
+      },
+    ),
+    _QuickPanelTile(
+      icon: Icons.sports_esports_outlined,
+      title: '游戏厅活动窗',
+      subtitle: '查看她正在玩的内容，可拖动、缩放或最小化。',
+      onTap: () {
+        Navigator.pop(dialogContext);
+        setState(() => _showCedarActivityWindow = true);
+      },
+    ),
+    _QuickPanelTile(
+      icon: Icons.auto_awesome_outlined, title: '作品集', subtitle: '打开小作品，继续一起玩。',
+      onTap: () async { Navigator.pop(dialogContext); await Navigator.of(pageContext).push(MaterialPageRoute(builder: (_) => CreativePortfolioPage(chat: controller))); },
+    ),
+    _QuickPanelTile(
+      icon: Icons.mic_none_rounded,
+      title: '唱歌记录',
+      subtitle: '查看歌曲、制作进度与群点歌',
+      onTap: () {
+        Navigator.pop(dialogContext);
+        Navigator.of(pageContext).push(
+          SingingBackdropRoute(builder: (_) => const SingingRecordsPage()),
+        );
+      },
+    ),
+    _QuickPanelTile(
+      icon: Icons.view_in_ar_rounded,
+      title: '小鲸鱼 AR',
+      subtitle: '打开小鲸鱼 AR',
+      onTap: () async {
+        final theme = Theme.of(pageContext);
+        final colors = theme.colorScheme;
+        Navigator.pop(dialogContext);
+        try {
+          await const MethodChannel('ai_companion/whale_ar').invokeMethod<void>('open', {
+            'surface': theme.scaffoldBackgroundColor.toARGB32(),
+            'text': colors.onSurface.toARGB32(),
+            'secondaryText': theme.textTheme.bodyMedium!.color!.toARGB32(),
+            'primary': colors.primary.toARGB32(), 'onPrimary': colors.onPrimary.toARGB32(),
+            'tonal': colors.secondaryContainer.toARGB32(), 'onTonal': colors.onSecondaryContainer.toARGB32(),
+          });
+        } on PlatformException catch (e) {
+          if (pageContext.mounted) {
+            ScaffoldMessenger.of(pageContext).showSnackBar(
+              SnackBar(content: Text(e.message ?? '暂时无法打开小鲸鱼 AR')),
+            );
+          }
+        }
+      },
+    ),
+    _QuickPanelTile(
+      icon: Icons.camera_alt_outlined,
+      title: '镜头模式',
+      subtitle: '和小鲸鱼一起看眼前的世界。',
+      onTap: () async {
+        Navigator.pop(dialogContext);
+        await Navigator.of(pageContext).push(MaterialPageRoute<void>(
+          builder: (_) => LensMenuPage(onSession: controller.setLensOpen),
+        ));
+      },
+    ),
+    _QuickPanelTile(
+      leading: const WhaleTail(size: 22),
+      title: '工作模式',
+      subtitle: '打开工作区与任务设置',
+      onTap: () {
+        Navigator.pop(dialogContext);
+        _workSettings();
+      },
+    ),
+  ];
 
   Future<void> _openQuickPanelClassic() async {
     final balance = DeepSeekBalance.display();
@@ -2052,7 +2171,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       barrierDismissible: true,
       barrierLabel: '关闭 Little Whale 面板',
       barrierColor: Colors.black54,
-      transitionDuration: const Duration(milliseconds: 220),
+      transitionDuration: WhaleMotion.duration(context, 220),
       pageBuilder: (dialogContext, _, __) => StatefulBuilder(
         builder: (context, setPanelState) {
           Future<void> update(String key, String value) async {
@@ -2064,115 +2183,20 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
             child: Align(
               alignment: Alignment.centerLeft,
               child: Material(
-                elevation: 18,
-                color: Theme.of(context).colorScheme.surface,
+                elevation: 14,
+                color: const Color(0xff1a1824),
+                borderRadius: const BorderRadius.horizontal(right: Radius.circular(24)),
+                clipBehavior: Clip.antiAlias,
                 child: SizedBox(
-                  width: (MediaQuery.sizeOf(context).width * 0.78)
-                      .clamp(260.0, 320.0)
+                  width: (MediaQuery.sizeOf(context).width * 0.84)
+                      .clamp(280.0, 358.0)
                       .toDouble(),
                   height: double.infinity,
                   child: ListView(
                     padding: const EdgeInsets.fromLTRB(18, 18, 18, 28),
                     children: [
-                      Row(
-                        children: [
-                          const CircleAvatar(
-                            radius: 28,
-                            backgroundImage: AssetImage(
-                              'assets/appearance/chat_avatar.webp',
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          const Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Little Whale',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 20,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                Text('聊天外观与常用开关'),
-                              ],
-                            ),
-                          ),
-                          IconButton(
-                            onPressed: () => Navigator.pop(dialogContext),
-                            icon: const Icon(Icons.close_rounded),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 18),
-                      BalanceWithSpend(balance: balance),
-                      const SizedBox(height: 8),
-                      if (_relationshipAge != null) ...[
-                        _RelationshipDaysCard(age: _relationshipAge!),
-                        const SizedBox(height: 8),
-                      ],
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.phone_iphone_rounded),
-                        title: const Text('查手机'),
-                        subtitle: const Text(
-                          '关闭更新后仍可查看历史；塔罗牌照常每日更新。',
-                        ),
-                        trailing: const Icon(Icons.chevron_right_rounded),
-                        onTap: () async {
-                          Navigator.pop(dialogContext);
-                          await Navigator.of(pageContext).push(
-                            MaterialPageRoute(
-                              builder: (_) => const SimulatedPhonePage(),
-                            ),
-                          );
-                        },
-                      ),
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.auto_stories_rounded),
-                        title: const Text('沉浸房间'),
-                        subtitle: const Text('独立长篇场景、真流式输出与房间记忆。'),
-                        trailing: const Icon(Icons.chevron_right_rounded),
-                        onTap: () async {
-                          Navigator.pop(dialogContext);
-                          await Navigator.of(pageContext).push(
-                            MaterialPageRoute(
-                              builder: (_) => ImmersiveRoomLobbyPage(
-                                onSelectMainTab: widget.onSelectMainTab,
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                      _whalePocket(dialogContext, pageContext),
-                      ListTile(
-                        leading: const Icon(Icons.water_outlined),
-                        title: const Text('鱼缸岛活动窗'),
-                        subtitle: const Text('查看岛上行程和约定'),
-                        onTap: () async {
-                          Navigator.pop(dialogContext);
-                          setState(() => _showCedarActivityWindow = false);
-                          await Navigator.of(pageContext).push(MaterialPageRoute(
-                            builder: (_) => const FishbowlPage()));
-                        },
-                      ),
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.sports_esports_rounded),
-                        title: const Text('游戏厅活动窗'),
-                        subtitle: const Text('查看她正在玩的内容，可拖动、缩放或最小化。'),
-                        trailing: const Icon(Icons.open_in_new_rounded),
-                        onTap: () {
-                          Navigator.pop(dialogContext);
-                          setState(() => _showCedarActivityWindow = true);
-                        },
-                      ),
-                      ListTile(
-                        leading: const Icon(Icons.auto_awesome_outlined), title: const Text('作品集'),
-                        onTap: () async { Navigator.pop(dialogContext); await Navigator.of(pageContext).push(MaterialPageRoute(builder: (_) => CreativePortfolioPage(chat: controller))); },
-                      ),
+                      ..._commonPanelEntries(dialogContext, pageContext, balance),
+                      const SizedBox(height: 14),
                       DropdownButtonFormField<ProactiveFrequencyMode>(
                         value: _proactiveFrequency,
                         decoration: const InputDecoration(
@@ -2563,127 +2587,26 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       barrierDismissible: true,
       barrierLabel: '关闭 Little Whale 面板',
       barrierColor: Colors.black54,
-      transitionDuration: const Duration(milliseconds: 220),
+      transitionDuration: WhaleMotion.duration(context, 220),
       pageBuilder: (dialogContext, _, __) => SafeArea(
         child: Align(
           alignment: Alignment.centerLeft,
           child: Material(
-            elevation: 18,
-            color: Theme.of(dialogContext).colorScheme.surface,
+            elevation: 14,
+            color: const Color(0xff1a1824),
+            borderRadius: const BorderRadius.horizontal(right: Radius.circular(24)),
+            clipBehavior: Clip.antiAlias,
             child: SizedBox(
-              width: (MediaQuery.sizeOf(dialogContext).width * 0.82)
-                  .clamp(280.0, 340.0)
+              width: (MediaQuery.sizeOf(dialogContext).width * 0.84)
+                  .clamp(280.0, 358.0)
                   .toDouble(),
               height: double.infinity,
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(18, 18, 18, 28),
                 children: [
-                  Row(
-                    children: [
-                      const CircleAvatar(
-                        radius: 28,
-                        backgroundImage: AssetImage(
-                          'assets/appearance/chat_avatar.webp',
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      const Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Little Whale',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 20,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            Text('常用入口与分类设置'),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        onPressed: () => Navigator.pop(dialogContext),
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  BalanceWithSpend(balance: balance),
-                  const SizedBox(height: 8),
-                  if (_relationshipAge != null) ...[
-                    _RelationshipDaysCard(age: _relationshipAge!),
-                    const SizedBox(height: 8),
-                  ],
-                  _QuickPanelTile(
-                    icon: Icons.phone_iphone_rounded,
-                    title: '查手机',
-                    subtitle: '相册、浏览器、心情、塔罗、愿望、日记、随笔与日历。',
-                    onTap: () async {
-                      Navigator.pop(dialogContext);
-                      await Navigator.of(pageContext).push(
-                        MaterialPageRoute(
-                          builder: (_) => const SimulatedPhonePage(),
-                        ),
-                      );
-                    },
-                  ),
-                  _QuickPanelTile(
-                    icon: Icons.auto_stories_rounded,
-                    title: '沉浸房间',
-                    subtitle: '独立长篇场景、真流式输出与房间记忆。',
-                    onTap: () async {
-                      Navigator.pop(dialogContext);
-                      await Navigator.of(pageContext).push(
-                        MaterialPageRoute(
-                          builder: (_) => ImmersiveRoomLobbyPage(
-                            onSelectMainTab: widget.onSelectMainTab,
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                  _whalePocket(dialogContext, pageContext),
-                  _QuickPanelTile(
-                    icon: Icons.water_outlined,
-                    title: '鱼缸岛活动窗',
-                    subtitle: '查看岛上行程和约定',
-                    onTap: () async {
-                      Navigator.pop(dialogContext);
-                      setState(() => _showCedarActivityWindow = false);
-                      await Navigator.of(pageContext).push(MaterialPageRoute(
-                        builder: (_) => const FishbowlPage()));
-                    },
-                  ),
-                  _QuickPanelTile(
-                    icon: Icons.sports_esports_rounded,
-                    title: '游戏厅活动窗',
-                    subtitle: '查看她正在玩的内容，可拖动、缩放或最小化。',
-                    onTap: () {
-                      Navigator.pop(dialogContext);
-                      setState(() => _showCedarActivityWindow = true);
-                    },
-                  ),
-                  _QuickPanelTile(
-                    icon: Icons.auto_awesome_outlined, title: '作品集', subtitle: '打开小作品，继续一起玩。',
-                    onTap: () async { Navigator.pop(dialogContext); await Navigator.of(pageContext).push(MaterialPageRoute(builder: (_) => CreativePortfolioPage(chat: controller))); },
-                  ),
-                  _QuickPanelTile(
-                    icon: Icons.camera_alt_outlined,
-                    title: '镜头模式',
-                    subtitle: '和小鲸鱼一起看眼前的世界。',
-                    onTap: () async {
-                      Navigator.pop(dialogContext);
-                      await Navigator.of(pageContext).push(MaterialPageRoute<void>(
-                        builder: (_) => LensMenuPage(onSession: controller.setLensOpen),
-                      ));
-                    },
-                  ),
-                  ListTile(contentPadding:EdgeInsets.zero,leading:const WhaleTail(size:24),
-                    title:const Text('工作模式'),trailing:const Icon(Icons.chevron_right_rounded),
-                    onTap:(){Navigator.pop(dialogContext); _workSettings();}),
-                  const Divider(height: 26),
+                  ..._commonPanelEntries(dialogContext, pageContext, balance),
+                  const Divider(height: 12),
+                  const _QuickPanelHeading('日常与记忆'),
                   _QuickPanelTile(
                     icon: Icons.monitor_heart_outlined,
                     title: '她现在的状态',
@@ -2732,7 +2655,8 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                       await _openWorldBookLibrary();
                     },
                   ),
-                  const _QuickPanelHeading('分类设置'),
+                  const Divider(height: 12),
+                  const _QuickPanelHeading('聊天偏好'),
                   _QuickPanelTile(
                     icon: Icons.notifications_active_outlined,
                     title: '主动联系',
@@ -2804,7 +2728,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                       await _loadVisualSettings();
                     },
                   ),
-                  const Divider(height: 26),
+                  const Divider(height: 12),
                   _QuickPanelTile(
                     icon: Icons.tune_rounded,
                     title: '全部设置',
@@ -2835,10 +2759,14 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
 
   Widget _topBar(BuildContext context) {
     final nsfwColor = Theme.of(context).colorScheme.primary;
+    final compact = MediaQuery.sizeOf(context).width < 370;
     return Material(
-      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      color: const Color(0xff1b1926),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 9 : 15,
+          vertical: 7,
+        ),
         child: Row(
           children: [
             Expanded(
@@ -2848,32 +2776,54 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                   borderRadius: BorderRadius.circular(999),
                   onTap: _openQuickPanel,
                   child: Padding(
-                    padding: const EdgeInsets.only(right: 10),
+                    padding: const EdgeInsets.only(right: 6, top: 3, bottom: 3),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const CircleAvatar(
-                          radius: 19,
-                          backgroundImage: AssetImage(
-                            'assets/appearance/chat_avatar.webp',
+                        Container(
+                          padding: const EdgeInsets.all(1.5),
+                          decoration: const BoxDecoration(
+                            color: Color(0x45d0bafa),
+                            shape: BoxShape.circle,
                           ),
-                        ),
-                        const SizedBox(width: 9),
-                        const Flexible(child: Text('Little Whale', maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700))),
-                        if (_showEmotionLabel &&
-                            _currentEmotionLabel.isNotEmpty) ...[
-                          const SizedBox(width: 8),
-                          Text(
-                            _currentEmotionLabel,
-                            maxLines: 1,
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.primary,
-                              fontWeight: FontWeight.w600,
+                          child: CircleAvatar(
+                            radius: compact ? 16 : 19,
+                            backgroundImage: const AssetImage(
+                              'assets/appearance/chat_avatar.webp',
                             ),
                           ),
-                        ],
+                        ),
+                        SizedBox(width: compact ? 7 : 10),
+                        Flexible(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Little Whale',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: compact ? 14 : 16,
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (_showEmotionLabel &&
+                                  _currentEmotionLabel.isNotEmpty)
+                                Text(
+                                  _currentEmotionLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    color: Color(0xffd6baf9),
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -2886,30 +2836,37 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                   ? '本轮成人规则已开启；点击后下一轮强制关闭'
                   : '本轮成人规则未开启；点击后下一轮强制开启',
               child: SizedBox(
-                height: 24,
+                height: 40,
                 child: OutlinedButton(
-                  onPressed: controller.generationActive || controller.analyzingImage
+                  onPressed:
+                      controller.generationActive || controller.analyzingImage
                       ? null
                       : () => controller.setNsfwActive(!controller.nsfwActive),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: controller.nsfwActive
                         ? nsfwColor
-                        : Colors.white,
+                        : const Color(0xffbdb6ce),
+                    backgroundColor: controller.nsfwActive
+                        ? nsfwColor.withValues(alpha: .12)
+                        : null,
                     disabledForegroundColor: controller.nsfwActive
                         ? nsfwColor.withValues(alpha: 0.6)
                         : Colors.white70,
                     side: BorderSide(
                       color: controller.nsfwActive
                           ? nsfwColor
-                          : Colors.white70,
+                          : const Color(0x38d1bfdc),
                     ),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(4),
+                      borderRadius: BorderRadius.circular(10),
                     ),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    padding: const EdgeInsets.symmetric(horizontal: 7),
-                    textStyle: Theme.of(context).textTheme.labelSmall,
+                    minimumSize: const Size(46, 31),
+                    tapTargetSize: MaterialTapTargetSize.padded,
+                    padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 9),
+                    textStyle: const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                   child: const Text('NSFW'),
                 ),
@@ -2921,130 +2878,213 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     );
   }
 
-  Widget _composer(BuildContext context) {
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            CompositedTransformTarget(
-              key: _composerToolsAnchor,
-              link: _composerToolsLink,
-              child: IconButton.filledTonal(
-                onPressed: controller.generationActive ||
-                        controller.savingImage ||
-                        controller.analyzingImage ||
-                        _pickingImage
-                    ? null
-                    : _toggleComposerTools,
-                tooltip: controller.deepThinking ? '深度思考已开启' : '表情包、图片与工具',
-                style: controller.deepThinking
-                    ? IconButton.styleFrom(foregroundColor: thinkingColor)
-                    : null,
-                icon: _pickingImage || controller.savingImage
-                    ? const SizedBox.square(
-                        dimension: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : Icon(
-                        _composerToolsOverlay == null
-                            ? Icons.add_rounded
-                            : Icons.close_rounded,
-                      ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: TextField(
-                key: _wordSlice.composerKey,
-                controller: input,
-                focusNode: inputFocus,
-                minLines: 1,
-                maxLines: 5,
-                style: const TextStyle(color: Colors.white),
-                textInputAction: TextInputAction.newline,
-                decoration: InputDecoration(
-                  hintText: '和她说点什么…',
-                  border: const OutlineInputBorder(),
-                  isDense: true,
-                  prefixIconConstraints: const BoxConstraints(
-                    minWidth: 0,
-                    minHeight: 0,
-                  ),
-                  prefixIcon: _selectedUserSticker == null
+  Widget _composer(BuildContext context, double panelHeight) {
+    // Use the actual post-keyboard space. Short panels can scroll the draft
+    // internally without changing its value or the saved panel fraction.
+    final lineHeight = MediaQuery.textScalerOf(context).scale(16) * 1.5;
+    final reserved = 72 + MediaQuery.paddingOf(context).bottom;
+    final lines = ((panelHeight - reserved) / lineHeight)
+        .floor()
+        .clamp(1, 5)
+        .toInt();
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0x00171520), Color(0x97171520)],
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              CompositedTransformTarget(
+                key: _composerToolsAnchor,
+                link: _composerToolsLink,
+                child: IconButton.filledTonal(
+                  onPressed:
+                      controller.generationActive ||
+                          controller.savingImage ||
+                          controller.analyzingImage ||
+                          _pickingImage
                       ? null
-                      : Padding(
-                          padding: const EdgeInsets.fromLTRB(8, 4, 7, 4),
-                          child: SizedBox.square(
-                            dimension: 42,
-                            child: Stack(
-                              clipBehavior: Clip.none,
-                              children: [
-                                Positioned.fill(
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(7),
-                                    child: Image.file(
-                                      _selectedUserSticker!.file,
-                                      fit: BoxFit.contain,
-                                      errorBuilder: (_, __, ___) => const Icon(
-                                        Icons.broken_image_outlined,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                Positioned(
-                                  right: -7,
-                                  top: -7,
-                                  child: GestureDetector(
-                                    onTap: () => setState(
-                                      () => _selectedUserSticker = null,
-                                    ),
-                                    child: Container(
-                                      width: 19,
-                                      height: 19,
-                                      decoration: BoxDecoration(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .error,
-                                        shape: BoxShape.circle,
-                                      ),
-                                      alignment: Alignment.center,
-                                      child: const Icon(
-                                        Icons.close_rounded,
-                                        size: 14,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
+                      : _toggleComposerTools,
+                  tooltip: controller.deepThinking ? '深度思考已开启' : '表情包、图片与工具',
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size.square(44),
+                    backgroundColor: const Color(0xff312c40),
+                    foregroundColor: controller.deepThinking
+                        ? thinkingColor
+                        : const Color(0xffdfd3f8),
+                  ),
+                  icon: _pickingImage || controller.savingImage
+                      ? const SizedBox.square(
+                          dimension: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : AnimatedRotation(
+                          turns: _composerToolsOverlay == null ? 0 : .125,
+                          curve: Curves.easeOutCubic,
+                          duration: WhaleMotion.duration(context, 170),
+                          child: const Icon(Icons.add_rounded),
                         ),
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-            IconButton.filled(
-              onPressed: controller.generationActive
-                  ? (controller.cancellingGeneration
-                      ? null
-                      : controller.cancelCurrentGeneration)
-                  : controller.analyzingImage
+              const SizedBox(width: 6),
+              Expanded(
+                child: TextField(
+                  key: _wordSlice.composerKey,
+                  controller: input,
+                  focusNode: inputFocus,
+                  minLines: 1,
+                  maxLines: lines,
+                  style: const TextStyle(color: Colors.white),
+                  textInputAction: TextInputAction.newline,
+                  decoration: InputDecoration(
+                    hintText: '和她说点什么…',
+                    hintStyle: const TextStyle(
+                      fontSize: 15,
+                      color: Color(0xffbcb4cb),
+                    ),
+                    filled: true,
+                    fillColor: const Color(0x1bd6c5ff),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    border: const OutlineInputBorder(
+                      borderRadius: BorderRadius.all(Radius.circular(23)),
+                    ),
+                    enabledBorder: const OutlineInputBorder(
+                      borderRadius: BorderRadius.all(Radius.circular(23)),
+                      borderSide: BorderSide(color: Color(0x25e3d7ff)),
+                    ),
+                    focusedBorder: const OutlineInputBorder(
+                      borderRadius: BorderRadius.all(Radius.circular(23)),
+                      borderSide: BorderSide(
+                        color: Color(0xffb799ec),
+                        width: 1.25,
+                      ),
+                    ),
+                    isDense: true,
+                    prefixIconConstraints: const BoxConstraints(
+                      minWidth: 0,
+                      minHeight: 0,
+                    ),
+                    prefixIcon: _selectedUserSticker == null
+                        ? null
+                        : Padding(
+                            padding: const EdgeInsets.fromLTRB(8, 4, 7, 4),
+                            child: SizedBox.square(
+                              dimension: 42,
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  Positioned.fill(
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(7),
+                                      child: Image.file(
+                                        _selectedUserSticker!.file,
+                                        fit: BoxFit.contain,
+                                        errorBuilder: (_, __, ___) =>
+                                            const Icon(
+                                              Icons.broken_image_outlined,
+                                            ),
+                                      ),
+                                    ),
+                                  ),
+                                  Positioned(
+                                    right: -7,
+                                    top: -7,
+                                    child: GestureDetector(
+                                      onTap: () => setState(
+                                        () => _selectedUserSticker = null,
+                                      ),
+                                      child: Container(
+                                        width: 19,
+                                        height: 19,
+                                        decoration: BoxDecoration(
+                                          color: Theme.of(
+                                            context,
+                                          ).colorScheme.error,
+                                          shape: BoxShape.circle,
+                                        ),
+                                        alignment: Alignment.center,
+                                        child: const Icon(
+                                          Icons.close_rounded,
+                                          size: 14,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              _ComposerPress(
+                child: IconButton.filled(
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size.square(44),
+                    backgroundColor: const Color(0xffceaffd),
+                    foregroundColor: const Color(0xff392450),
+                  ),
+                  onPressed: controller.generationActive
+                      ? (controller.cancellingGeneration
+                            ? null
+                            : controller.cancelCurrentGeneration)
+                      : controller.analyzingImage
                       ? null
                       : _send,
-              tooltip: controller.generationActive ? '停止这轮回复' : '发送',
-              icon: controller.generationActive
-                  ? const Icon(Icons.stop_rounded)
-                  : const Icon(Icons.send_rounded),
-            ),
-          ],
+                  tooltip: controller.generationActive ? '停止这轮回复' : '发送',
+                  icon: controller.generationActive
+                      ? const Icon(Icons.stop_rounded)
+                      : const Icon(Icons.send_rounded, size: 21),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
+}
+
+class _ComposerPress extends StatefulWidget {
+  const _ComposerPress({required this.child});
+  final Widget child;
+
+  @override
+  State<_ComposerPress> createState() => _ComposerPressState();
+}
+
+class _ComposerPressState extends State<_ComposerPress> {
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (_pressed != value) setState(() => _pressed = value);
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    onPointerDown: (_) => _setPressed(true),
+    onPointerUp: (_) => _setPressed(false),
+    onPointerCancel: (_) => _setPressed(false),
+    child: AnimatedScale(
+      scale: _pressed && WhaleMotion.enabled(context) ? .93 : 1,
+      duration: WhaleMotion.duration(context, _pressed ? 80 : 160),
+      curve: Curves.easeOut,
+      child: widget.child,
+    ),
+  );
 }
 
 class _DateSeparator extends StatelessWidget {
@@ -3732,7 +3772,7 @@ class _AssistantTranscriptSurface extends StatelessWidget {
   Widget build(BuildContext context) => Container(
         width: double.infinity,
         margin: const EdgeInsets.symmetric(vertical: 5, horizontal: 5),
-        padding: const EdgeInsets.fromLTRB(13, 7, 5, 7),
+        padding: const EdgeInsets.fromLTRB(13, 5, 3, 5),
         decoration: BoxDecoration(
           border: Border(
             left: BorderSide(
@@ -3782,7 +3822,7 @@ class _UserBubbleSurface extends StatelessWidget {
       topLeft: Radius.circular(17),
       topRight: Radius.circular(17),
       bottomLeft: Radius.circular(17),
-      bottomRight: Radius.circular(4),
+      bottomRight: Radius.circular(6),
     );
     return Align(
       alignment: Alignment.centerRight,
@@ -3809,7 +3849,15 @@ class _UserBubbleSurface extends StatelessWidget {
               vertical: 11,
             ),
             decoration: BoxDecoration(
-              color: bubbleColor,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color.lerp(bubbleColor, const Color(0xff9776cd).withValues(alpha: bubbleColor.a), .18)!,
+                  bubbleColor,
+                ],
+              ),
+              border: Border.all(color: const Color(0x14ffffff)),
               borderRadius: radius,
             ),
             child: child,
@@ -4045,6 +4093,14 @@ class _AgentActivityLineState extends State<_AgentActivityLine>
       lowerBound: 0.48,
       upperBound: 0.84,
     );
+  }
+
+  bool _allowPulse = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _allowPulse = WhaleMotion.enabled(context);
     _sync();
   }
 
@@ -4055,8 +4111,8 @@ class _AgentActivityLineState extends State<_AgentActivityLine>
   }
 
   void _sync() {
-    if (widget.active) {
-      _pulse.repeat(reverse: true);
+    if (widget.active && _allowPulse) {
+      if (!_pulse.isAnimating) _pulse.repeat(reverse: true);
     } else {
       _pulse.stop();
       _pulse.value = 0.72;
@@ -4131,30 +4187,36 @@ class _LanguageSpeechButton extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(8),
           onTap: onPressed,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            constraints: const BoxConstraints(minWidth: 28, minHeight: 24),
-            alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-            decoration: BoxDecoration(
-              color: selected
-                  ? scheme.primary.withValues(alpha: 0.18)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: selected
-                    ? scheme.primary.withValues(alpha: 0.72)
-                    : scheme.outlineVariant.withValues(alpha: 0.45),
-              ),
-            ),
-            child: Text(
-              language.label,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: selected
-                        ? scheme.primary
-                        : scheme.onSurfaceVariant,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          child: SizedBox(
+            width: MediaQuery.sizeOf(context).width < 370 ? 29 : 34,
+            height: 39,
+            child: Center(
+              child: AnimatedContainer(
+                duration: WhaleMotion.duration(context, 140),
+                curve: Curves.easeOut,
+                height: 31,
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                decoration: BoxDecoration(
+                  color: selected
+                      ? const Color(0xff453855)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    language.label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: selected
+                          ? const Color(0xffebdcff)
+                          : scheme.onSurfaceVariant,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    ),
                   ),
+                ),
+              ),
             ),
           ),
         ),
@@ -4236,47 +4298,59 @@ class _RelationshipDaysCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final start = age.startedAt.toLocal();
-    final date = '${start.year.toString().padLeft(4, '0')}.'
+    final date =
+        '${start.year.toString().padLeft(4, '0')}.'
         '${start.month.toString().padLeft(2, '0')}.'
         '${start.day.toString().padLeft(2, '0')}';
-    final primary = Theme.of(context).colorScheme.primary;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            primary.withValues(alpha: 0.20),
-            primary.withValues(alpha: 0.07),
-          ],
-        ),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: primary.withValues(alpha: 0.28)),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.favorite_rounded, color: primary, size: 20),
-          const SizedBox(width: 10),
-          Expanded(
+    return RelationshipHorizon(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(15, 15, 10, 15),
+        child: FractionallySizedBox(
+          alignment: Alignment.centerLeft,
+          widthFactor: .58,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '认识第 ${age.dayNumber} 天',
+                Text.rich(
+                  TextSpan(
+                    children: [
+                      const TextSpan(text: '认识第 '),
+                      TextSpan(
+                        text: age.dayNumber.toString(),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 32,
+                          letterSpacing: -.7,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const TextSpan(text: ' 天'),
+                    ],
+                  ),
+                  semanticsLabel: '认识第 ${age.dayNumber} 天',
                   style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w700,
+                    color: Color(0xffefe4ff),
                     fontSize: 15,
+                    height: 1.18,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
-                const SizedBox(height: 2),
+                const SizedBox(height: 5),
                 Text(
                   '从 $date 开始记录',
-                  style: Theme.of(context).textTheme.bodySmall,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: Color(0xffd5cce6),
+                  ),
                 ),
               ],
             ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -4289,37 +4363,59 @@ class _QuickPanelHeading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 18, 4, 6),
-        child: Text(
-          text,
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                color: Theme.of(context).colorScheme.primary,
-                fontWeight: FontWeight.w700,
-              ),
-        ),
-      );
+    padding: const EdgeInsets.fromLTRB(4, 14, 4, 3),
+    child: Text(
+      text,
+      style: const TextStyle(
+        fontSize: 12,
+        color: Color(0xffaea5bf),
+        letterSpacing: 1,
+        fontWeight: FontWeight.w500,
+      ),
+    ),
+  );
 }
 
 class _QuickPanelTile extends StatelessWidget {
   const _QuickPanelTile({
-    required this.icon,
+    this.icon,
+    this.leading,
     required this.title,
     required this.subtitle,
     required this.onTap,
-  });
+  }) : assert((icon == null) != (leading == null));
 
-  final IconData icon;
+  final IconData? icon;
+  final Widget? leading;
   final String title;
   final String subtitle;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(icon),
-        title: Text(title),
-        subtitle: Text(subtitle),
-        trailing: const Icon(Icons.chevron_right_rounded),
-        onTap: onTap,
-      );
+  Widget build(BuildContext context) => Tooltip(
+    message: subtitle,
+    child: ListTile(
+      minTileHeight: 48,
+      minVerticalPadding: 6,
+      minLeadingWidth: 22,
+      horizontalTitleGap: 14,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 3),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      leading: leading ?? Icon(icon, size: 21, color: const Color(0xffd4beef)),
+      title: Text(
+        title,
+        style: const TextStyle(
+          color: Color(0xffefeaf9),
+          fontWeight: FontWeight.w500,
+          fontSize: 15,
+        ),
+      ),
+      trailing: const Icon(
+        Icons.chevron_right_rounded,
+        size: 18,
+        color: Color(0xff9086a1),
+      ),
+      onTap: onTap,
+    ),
+  );
 }

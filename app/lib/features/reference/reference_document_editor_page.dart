@@ -125,7 +125,7 @@ class _ReferenceDocumentEditorPageState extends State<ReferenceDocumentEditorPag
     return Scaffold(
       appBar: AppBar(title: Text(editing ? '编辑世界书条目' : '新增世界书条目')),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 28),
         children: [
           Text(
             switch (entryType) {
@@ -145,7 +145,6 @@ class _ReferenceDocumentEditorPageState extends State<ReferenceDocumentEditorPag
             value: entryType,
             decoration: InputDecoration(
               labelText: '条目用途',
-              border: OutlineInputBorder(),
             ),
             items: const [
               DropdownMenuItem(value: 'knowledge', child: Text('知识资料 · 按话题检索')),
@@ -175,7 +174,6 @@ class _ReferenceDocumentEditorPageState extends State<ReferenceDocumentEditorPag
                   : entryType == 'roleplay'
                       ? '例如：史莱姆角色扮演'
                       : '例如：Yuki',
-              border: OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 10),
@@ -191,7 +189,6 @@ class _ReferenceDocumentEditorPageState extends State<ReferenceDocumentEditorPag
                       ? '例如：史莱姆，特殊扮演'
                       : '例如：有希，Yuki',
               helperText: '多个词可用逗号或换行分开。',
-              border: OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 10),
@@ -200,7 +197,6 @@ class _ReferenceDocumentEditorPageState extends State<ReferenceDocumentEditorPag
               value: kind,
               decoration: const InputDecoration(
                 labelText: '资料类型',
-                border: OutlineInputBorder(),
               ),
               items: const [
                 DropdownMenuItem(value: 'character', child: Text('人物参考')),
@@ -216,7 +212,6 @@ class _ReferenceDocumentEditorPageState extends State<ReferenceDocumentEditorPag
               value: activationMode,
               decoration: const InputDecoration(
                 labelText: '激活方式',
-                border: OutlineInputBorder(),
               ),
               items: const [
                 DropdownMenuItem(value: 'manual', child: Text('手动开关')),
@@ -230,7 +225,6 @@ class _ReferenceDocumentEditorPageState extends State<ReferenceDocumentEditorPag
               value: scope,
               decoration: const InputDecoration(
                 labelText: '生效场景',
-                border: OutlineInputBorder(),
               ),
               items: const [
                 DropdownMenuItem(value: 'all', child: Text('所有聊天')),
@@ -282,7 +276,6 @@ class _ReferenceDocumentEditorPageState extends State<ReferenceDocumentEditorPag
                       ? '角色卡 / 扮演提示词'
                       : '完整资料原文',
               alignLabelWithHint: true,
-              border: OutlineInputBorder(),
             ),
           ),
           if (error != null) ...[
