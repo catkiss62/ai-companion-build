@@ -1,3 +1,4 @@
+import '../../widgets/whale_chat_controls.dart';
 import '../singing/singing_request.dart';
 import '../singing/singing_request_panel.dart';
 import '../singing/singing_records_page.dart';
@@ -1811,7 +1812,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                     Positioned(
                       left: 0,
                       right: 0,
-                      bottom: panelHeight - 26,
+                      bottom: panelHeight - ChatPanelGrip.inset,
                       child: Center(
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
@@ -1825,20 +1826,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                           },
                           onVerticalDragEnd: (_) => _finishPanelDrag(),
                           onVerticalDragCancel: _finishPanelDrag,
-                          child: SizedBox(
-                            width: 96,
-                            height: 44,
-                            child: Center(
-                              child: Container(
-                                width: 36,
-                                height: 4,
-                                decoration: BoxDecoration(
-                                  color: const Color(0x89ece7ff),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                              ),
-                            ),
-                          ),
+                          child: const ChatPanelGrip(),
                         ),
                       ),
                     ),
@@ -1948,35 +1936,22 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     );
   }
 
-  Widget _topLanguageSelector() {
-    return Container(
-      margin: const EdgeInsets.only(right: 7),
-      padding: const EdgeInsets.symmetric(horizontal: 3),
-      decoration: BoxDecoration(
-        color: const Color(0xff14121e),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final language in ChatLanguage.values)
-            _LanguageSpeechButton(
-              language: language,
-              selected: _selectedLanguage == language,
-              onPressed: () async {
-                await controller.stopSpeech();
-                if (!mounted) return;
-                setState(() => _selectedLanguage = language);
-                await AppDatabase.instance.setSetting(
-                  'tts_language',
-                  language.key,
-                );
-              },
-            ),
-        ],
-      ),
-    );
-  }
+  Widget _topLanguageSelector() => SpeechLanguageRail(
+    children: [
+      for (final language in ChatLanguage.values)
+        SpeechLanguageOption(
+          language: language,
+          selected: _selectedLanguage == language,
+          description: (languageName) => '选择$languageName作为后续朗读语言',
+          onPressed: () async {
+            await controller.stopSpeech();
+            if (!mounted) return;
+            setState(() => _selectedLanguage = language);
+            await AppDatabase.instance.setSetting('tts_language', language.key);
+          },
+        ),
+    ],
+  );
 
   bool _panelOpen = false;
   Future<void> _openQuickPanel() async {
@@ -2031,7 +2006,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     Padding(
       padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 12),
       child: DefaultTextStyle.merge(
-        style: const TextStyle(color: Color(0xffc6bed6), fontSize: 12),
+        style: const TextStyle(color: Color(0xffc6bed6), fontSize: 13),
         child: BalanceWithSpend(balance: balance),
       ),
     ),
@@ -2756,7 +2731,6 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   }
 
   Widget _topBar(BuildContext context) {
-    final nsfwColor = Theme.of(context).colorScheme.primary;
     final compact = MediaQuery.sizeOf(context).width < 370;
     return Material(
       color: const Color(0xff1b1926),
@@ -2814,7 +2788,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                    fontSize: 11.5,
+                                    fontSize: 13,
                                     color: Color(0xffd6baf9),
                                     fontWeight: FontWeight.w500,
                                   ),
@@ -2829,46 +2803,16 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
               ),
             ),
             _topLanguageSelector(),
-            Tooltip(
+            const SizedBox(width: SpeechLanguageRail.toggleSpacing),
+            ChatHeaderToggle(
               message: controller.nsfwActive
                   ? '本轮成人规则已开启；点击后下一轮强制关闭'
                   : '本轮成人规则未开启；点击后下一轮强制开启',
-              child: SizedBox(
-                height: 40,
-                child: OutlinedButton(
-                  onPressed:
-                      controller.generationActive || controller.analyzingImage
-                      ? null
-                      : () => controller.setNsfwActive(!controller.nsfwActive),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: controller.nsfwActive
-                        ? nsfwColor
-                        : const Color(0xffbdb6ce),
-                    backgroundColor: controller.nsfwActive
-                        ? nsfwColor.withValues(alpha: .12)
-                        : null,
-                    disabledForegroundColor: controller.nsfwActive
-                        ? nsfwColor.withValues(alpha: 0.6)
-                        : Colors.white70,
-                    side: BorderSide(
-                      color: controller.nsfwActive
-                          ? nsfwColor
-                          : const Color(0x38d1bfdc),
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    minimumSize: const Size(46, 31),
-                    tapTargetSize: MaterialTapTargetSize.padded,
-                    padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 9),
-                    textStyle: const TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  child: const Text('NSFW'),
-                ),
-              ),
+              active: controller.nsfwActive,
+              onPressed: controller.generationActive || controller.analyzingImage
+                  ? null
+                  : () => controller.setNsfwActive(!controller.nsfwActive),
+              child: const Text('NSFW'),
             ),
           ],
         ),
@@ -4208,74 +4152,6 @@ class _AgentActivityLineState extends State<_AgentActivityLine>
               ),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _LanguageSpeechButton extends StatelessWidget {
-  const _LanguageSpeechButton({
-    required this.language,
-    required this.selected,
-    required this.onPressed,
-  });
-
-  final ChatLanguage language;
-  final bool selected;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final languageName = switch (language) {
-      ChatLanguage.chinese => '中文',
-      ChatLanguage.japanese => '日语',
-      ChatLanguage.english => '英语',
-    };
-    final description = '选择$languageName作为后续朗读语言';
-    return Tooltip(
-      message: description,
-      child: Semantics(
-        button: true,
-        selected: selected,
-        enabled: true,
-        label: description,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: onPressed,
-          child: SizedBox(
-            width: MediaQuery.sizeOf(context).width < 370 ? 29 : 34,
-            height: 39,
-            child: Center(
-              child: AnimatedContainer(
-                duration: WhaleMotion.duration(context, 140),
-                curve: Curves.easeOut,
-                height: 31,
-                alignment: Alignment.center,
-                padding: const EdgeInsets.symmetric(horizontal: 3),
-                decoration: BoxDecoration(
-                  color: selected
-                      ? const Color(0xff453855)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(9),
-                ),
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    language.label,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: selected
-                          ? const Color(0xffebdcff)
-                          : scheme.onSurfaceVariant,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
         ),
       ),
     );

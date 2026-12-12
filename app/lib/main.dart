@@ -235,10 +235,12 @@ class _StartupRecoveryRootState extends State<_StartupRecoveryRoot> with Widgets
                 padding: const EdgeInsets.fromLTRB(24, 36, 24, 32),
                 shrinkWrap: true,
                 children: [
-                  const CircleAvatar(
-                    radius: 34,
-                    backgroundColor: CompanionAppTheme.card,
-                    backgroundImage: AssetImage('assets/appearance/chat_avatar.webp'),
+                  const Center(
+                    child: CircleAvatar(
+                      radius: 34,
+                      backgroundColor: CompanionAppTheme.card,
+                      backgroundImage: AssetImage('assets/appearance/chat_avatar.webp'),
+                    ),
                   ),
                   const SizedBox(height: 18),
                   Text(

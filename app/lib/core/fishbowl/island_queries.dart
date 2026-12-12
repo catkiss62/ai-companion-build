@@ -114,7 +114,17 @@ const _socialTitles = {
   'meet': '邀请见面',
 };
 
+/// A capability question is not consent, even if a model picks a write.
+/// Keep imperative requests like “帮我去打工” or “去出门吧” available.
+bool islandOwnerReadOnly(String text) {
+  final compact = text.replaceAll(RegExp(r'\s+'), '');
+  return RegExp(
+    r'何时|什么时候|啥时候|几点(?:能|可以|才能)|能否|能不能|可否|可不可以|是否(?:支持|能|可以|允许|有)|支不支持|可不可能|有没有(?:办法|可能|权限|功能)|能.{0,10}(?:做|干)什么|哪些(?:工具|能力|操作)|有什么.{0,6}(?:能力|工具|可.{0,2}调用)|能调用哪些|怎么(?:样才)?能|如何(?:才能)?|支持.*(?:吗|嘛|么|[？?])|(?:能|可以|允许|能不能)[^。！!；;？?]{0,100}(?:吗|嘛|么|不|[？?])(?:[。！!？?，,～~]*$|[，,。！？?!])',
+  ).hasMatch(compact);
+}
+
 bool _authorizedSocial(String kind, String request) {
+  if (islandOwnerReadOnly(request)) return false;
   if (RegExp(
     '不要|请勿|别(?:再|给|去|发|点|回|约|评论|邀请|帮)|不(?:用|许|想|需要|要|能|准|发|点)|取消|禁止|假如|假设|举例|如果|怎么做|如何操作|为什么|上次|有没有|谁.{0,5}(?:赞|评|发|留)|能不能看到|你发了没|看看.{0,6}(?:私信|动态|评论|留言|赞)|恋爱|约会|表白|告白|转账|投资|充值|借钱|贷款',
   ).hasMatch(request)) {
@@ -511,5 +521,197 @@ extension IslandQueries on IslandService {
       state: state,
     );
     return result;
+  }
+}
+
+/// DSH extras.js distinguishes "this endpoint isn't available here" from a
+/// temporary network failure. Retain only optional sections for a minute,
+/// never positions, receipts, inboxes, account state or stale data as facts.
+class _IslandExtras {
+  final missing = <String, DateTime>{};
+  final short = <String, ({DateTime at, String value})>{};
+  final running = <String, Future<String>>{};
+}
+
+final _privateExtras = Expando<_IslandExtras>();
+
+extension IslandOwnerQueries on IslandService {
+  void invalidateIslandExtras() => _privateExtras[this] = null;
+
+  Future<bool> sameIslandOwner(String nonce, int epoch) async {
+    final b = await _binding();
+    if (b == null || b['nonce'] != nonce) return false;
+    final f = await store.profile(b['id'] as String);
+    return f['enabled'] == true && f['epoch'] == epoch;
+  }
+
+  /// Keep an interrupted private turn from trying a second, different family
+  /// of writes on process restart. The specific executors still own their
+  /// server refs and unknown-outcome recovery. Never store command content.
+  Future<bool> claimIslandEffect(
+    String nonce,
+    int epoch,
+    String message,
+    String family,
+  ) async {
+    if (message.isEmpty || message.length > 160) return false;
+    final b = await _require(nonce, enabled: true);
+    final now = clock().millisecondsSinceEpoch;
+    return (await store.db).transaction((tx) async {
+      await tx.delete(
+        'island_private_effects',
+        where: 'at<?',
+        whereArgs: [now - 7 * 86400000],
+      );
+      final n = await tx.rawUpdate(
+        '''
+        INSERT OR IGNORE INTO island_private_effects(fish,message,family,at)
+        SELECT ?,?,?,? FROM fish WHERE id=? AND epoch=? AND enabled=1
+        ''',
+        [b['id'], message, family, now, b['id'], epoch],
+      );
+      return n == 1;
+    });
+  }
+
+  Future<String> privateIslandRead(
+    String nonce,
+    int epoch,
+    String op,
+    Map<String, String> args,
+  ) async {
+    if (!await sameIslandOwner(nonce, epoch))
+      throw const IslandError('岛上绑定或设置发生变化。');
+    final cache = _privateExtras[this] ??= _IslandExtras();
+    final key = jsonEncode([nonce, epoch, op, args]);
+    final optional = const {
+      '战绩',
+      '一周',
+      '礼物',
+      '相册',
+      '串门',
+      '私信',
+      '朋友',
+      '鲸遇',
+      '回执',
+    }.contains(op);
+    final section = jsonEncode([nonce, epoch, op]);
+    final now = clock();
+    final absent = cache.missing[section];
+    if (optional && absent != null && now.isBefore(absent)) {
+      throw const IslandError('当前岛服未开放这个栏目，稍后会重新核对。', code: 'TOWN_NOT_FOUND');
+    }
+    final hit = cache.short[key];
+    if (hit != null &&
+        !hit.at.isAfter(now) &&
+        now.difference(hit.at) < const Duration(minutes: 1)) {
+      return '一分钟内读到的栏目记录，实时情况以新回执为准。\n${hit.value}';
+    }
+    final running = cache.running[key];
+    if (running != null) return running;
+    Future<String> fetch() async {
+      if (op == '本机行程') {
+        final ago = int.tryParse(args['days_ago'] ?? '0');
+        if (ago == null || ago < 0 || ago > 6)
+          throw const IslandError('本机行程只查最近七天。');
+        final scene = islandText(args['scene'], 50);
+        final receipts = await day(nonce, ago);
+        final items = receipts
+            .where(
+              (r) =>
+                  scene.isEmpty ||
+                  "${r['action']} ${r['detail']}".contains(scene),
+            )
+            .take(20);
+        final rows = [
+          for (final r in items)
+            {
+              '时间': DateTime.fromMillisecondsSinceEpoch(
+                r['at'] as int,
+              ).toLocal().toString().substring(0, 16),
+              '状态': r['label'],
+              '事项': r['action'],
+              '详情': r['detail'],
+              '开销': r['spent'],
+            },
+        ];
+        return '本机保留的行程片段，缺记录不代表没发生。\n${jsonEncode(_queryFields(rows))}';
+      }
+      if (op == '指南') {
+        final body = await guide(nonce, refresh: true);
+        final page = int.tryParse(args['page'] ?? '1') ?? 0;
+        const size = 3400;
+        final pages = (body.runes.length / size).ceil();
+        if (page < 1 || page > pages) throw const IslandError('这页指南不存在。');
+        return '岛上指南第$page/$pages页\n${String.fromCharCodes(body.runes.skip(size * (page - 1)).take(size))}';
+      }
+      if (op == '余额') {
+        final b = await _require(nonce, enabled: true);
+        final raw = await client.read(IslandRead.status, b['token'] as String);
+        final status = islandStatus(raw);
+        if (status['id'] != b['id'] || status['stale'] == true)
+          throw const IslandError('还无法核实当前余额。');
+        final profile = await store.profile(b['id'] as String);
+        return jsonEncode({
+          '已核验岛服状态': {
+            for (final k in const [
+              'state',
+              'piggy',
+              'spent',
+              'now',
+              'isleOpen',
+              'isleHere',
+            ])
+              if (status[k] != null) k: status[k],
+          },
+          '本机日限（分）': profile['cents'],
+          '每周次数上限': profile['quotas'],
+        });
+      }
+      return queryIsland(
+        nonce,
+        op,
+        near: args['near'] ?? '',
+        verb: args['verb'] ?? '',
+        filters: {
+          for (final e in args.entries)
+            if (e.key != 'op') e.key: e.value,
+        },
+      );
+    }
+
+    try {
+      final task = fetch();
+      cache.running[key] = task;
+      final value = await task;
+      if (!await sameIslandOwner(nonce, epoch))
+        throw const IslandError('岛上绑定或设置发生变化。');
+      cache.missing.remove(section);
+      if (const {'战绩', '一周', '礼物'}.contains(op) && !value.startsWith('岛服缓存')) {
+        cache.short.removeWhere(
+          (_, entry) => now.difference(entry.at) >= const Duration(minutes: 1),
+        );
+        if (cache.short.length >= 16)
+          cache.short.remove(cache.short.keys.first);
+        cache.short[key] = (at: now, value: value);
+      }
+      return value;
+    } on IslandError catch (e) {
+      if (optional &&
+          e.status != 503 &&
+          !args.containsKey('visit_id') &&
+          (e.status == 404 ||
+              const {
+                'HTTP_404',
+                'TOWN_NOT_FOUND',
+                'TOWN_OFF',
+              }.contains(e.code))) {
+        cache.missing[section] = now.add(const Duration(minutes: 10));
+        throw const IslandError('当前岛服未开放这个栏目，稍后会重新核对。', code: 'TOWN_NOT_FOUND');
+      }
+      rethrow;
+    } finally {
+      cache.running.remove(key);
+    }
   }
 }

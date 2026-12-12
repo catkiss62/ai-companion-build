@@ -35,6 +35,7 @@ import 'dart:convert';
 
 import '../memory/conversation_recall_policy.dart';
 import '../agent/agent_tool.dart';
+import '../agent/island_private_agent.dart';
 import '../agent/agent_native_tool_accumulator.dart';
 import '../agent/agent_participation_consent.dart';
 import '../agent/agent_tool_planner.dart';
@@ -610,7 +611,9 @@ class DurableGenerationRunner {
               (CedarToyArcadeSkill.requestsNaturalPlay(user.content) &&
                   !RegExp(r'以后|有空|改天|哪天|下次|可以考虑')
                       .hasMatch(user.content)));
-      Future<List<AgentToolResult>> executeTaskPlan(AgentToolPlan plan, {required int maxCalls}) async {
+      Future<List<AgentToolResult>> executeTaskPlan(AgentToolPlan plan, {
+        required int maxCalls, Future<AgentToolResult> Function(AgentToolCall)? privateIslandExecutor,
+      }) async {
         final results = <AgentToolResult>[];
         for(final call in plan.calls.take(maxCalls)) {
           effectiveCancellation.throwIfCancelled();
@@ -623,7 +626,8 @@ class DurableGenerationRunner {
             onActivity:emitToolActivity,cancellationToken:effectiveCancellation,eventScopeId:job.id,
             pendingMediaOwner:pendingMediaOwner,userMessageId:user.id,assistantMessageId:job.assistantMessageId,
             latestUserText:user.content,requireExplicitRoomTarget:true,deferredToolIds:deferredToolIds,
-            deepThinking:job.deepThinking,callIndexOffset: agentToolCalls,maxCalls:1);
+            deepThinking:job.deepThinking,callIndexOffset: agentToolCalls,maxCalls:1,
+            privateIslandExecutor:privateIslandExecutor);
           agentToolCalls+=actual.length;
           agentToolResults.addAll(actual);
           if (actual.any((r) => r.errorCode == 'creative_target_mismatch')) {
@@ -1306,6 +1310,7 @@ class DurableGenerationRunner {
       })> generateCheckedDeepSeek(
         List<Map<String, Object?>> messages, {
         List<Map<String,Object?>> tools = const [],
+        bool islandExpression = false,
       }) async {
         try {
           final result = await generate(
@@ -1313,7 +1318,7 @@ class DurableGenerationRunner {
             requestApiKey: apiKey,
             requestEndpoint: endpoint,
             emitDeltas: false,
-            usageLane: 'final_reply',
+            usageLane: islandExpression ? 'fishbowl_chat_answer' : 'final_reply',
             tools: tools,
           );
           if (FinalReplyFailurePolicy.isIncompleteFinishReason(result.finishReason) ||
@@ -1476,10 +1481,32 @@ class DurableGenerationRunner {
         return generateCheckedDeepSeek(messages, tools: tools);
       }
 
-      String? islandFinal;
+      IslandPrivateAgent? privateIsland;
+      bool expressingIsland = false;
       Future<({String reasoning, String content, List<DeepSeekToolCall> toolCalls, String finishReason})>
           generateFinal(List<Map<String,Object?>> messages) async {
-        if(islandFinal!=null) return (reasoning:'',content:islandFinal!,toolCalls:<DeepSeekToolCall>[],finishReason:'stop');
+        if (expressingIsland) {
+          // This lane cannot enter either external reply route or reopen tools.
+          finalTextFromGemini = false;
+          finalTextFromThird = false;
+          Future<({String reasoning,String content,List<DeepSeekToolCall> toolCalls,String finishReason})>
+              express(List<Map<String,Object?>> input) => generateCheckedDeepSeek(
+                input, islandExpression:true);
+          final session = privateIsland!;
+          // The live approval marker and exact upper bound must be displayed
+          // byte for byte and are never supplied by the chat model.
+          if (session.exactOffer != null) {
+            return (reasoning:'',content:session.exactOffer!,
+                toolCalls:<DeepSeekToolCall>[],finishReason:'stop');
+          }
+          var text = await express(messages);
+          if (session.ungrounded(text.content)) {
+            text = await express([...messages, {'role':'system','content':
+                '请重新依据本轮核实结果回答。申请回合不说明人已经出发。无法核实出发或抵达时，只谈打算、当前状态和不确定的部分。'}]);
+          }
+          return (reasoning:text.reasoning, content:session.verifiedBody(text.content),
+              toolCalls:<DeepSeekToolCall>[],finishReason:text.finishReason);
+        }
         final history=<Map<String,Object?>>[...messages];
         final entryKeys=<String>{};
         while(true) {
@@ -1690,7 +1717,8 @@ $finalGenerationReminder
               TurnGoalVerification.missing(turnGoals,agentToolResults,localReceipts).isEmpty) ||
            AgentTaskLoopPolicy.hasCommitPendingMedia(agentToolResults));
       final allowIsland = !songOnly && !promptBuild.worldBookContext.hasRoleplay &&
-          turnGoals.isEmpty && (islandDirect || IslandChat.relevant(user.content,recentIslandContext,islandRouted));
+          turnGoals.isEmpty && (islandDirect || (localPlan == null && !cedarSkillActive &&
+              IslandChat.relevant(user.content,recentIslandContext,islandRouted)));
       if (allowIsland && !effectiveCancellation.isCancelled &&
           await db.brainWorkFenceCurrent(originalAttempt.brainFence)) {
         try {
@@ -1700,18 +1728,35 @@ $finalGenerationReminder
           allowIslandWrite = false;
         }
       }
-      final islandReply = allowIsland
-          ? await IslandChat.answer(user.content,recentIslandContext,routed:islandRouted,
-              userMessageId:user.id, userAt:user.createdAt, spriteIntent:islandSpriteIntent,
-              allowWrites:allowIslandWrite,
-              attachIslandPhoto:(albumId) async {
-                preparedAgentAttachments.add(await IslandStories(db).prepareIslandPhoto(
-                  albumId,job.assistantMessageId,pendingMediaOwner));
-              },
-              restoreEpoch:originalAttempt.brainFence.identity['runtime_state_epoch_v1']??'',
-              previousAssistant:previous.reversed.where((m)=>m.isAssistant && user.createdAt.difference(m.createdAt)<const Duration(minutes:10) && IslandSprites.shownRef(m.content)!=null).firstOrNull?.content??'',
-              cancelled:() async => effectiveCancellation.isCancelled ||
-                  !await db.brainWorkFenceCurrent(originalAttempt.brainFence)) : null;
+      if (allowIsland) {
+        privateIsland = IslandPrivateAgent(
+          service:IslandService.instance, user:user.content, recent:recentIslandContext,
+          routed:islandRouted, messageId:user.id, messageAt:user.createdAt,
+          sprite:islandSpriteIntent, allowWrites:allowIslandWrite,
+          attach:(albumId) async {
+            preparedAgentAttachments.add(await IslandStories(db).prepareIslandPhoto(
+              albumId,job.assistantMessageId,pendingMediaOwner));
+          },
+          restoreEpoch:originalAttempt.brainFence.identity['runtime_state_epoch_v1']??'',
+          previousAssistant:previous.reversed.where((m)=>m.isAssistant &&
+              user.createdAt.difference(m.createdAt)<const Duration(minutes:10) &&
+              IslandSprites.shownRef(m.content)!=null).firstOrNull?.content??'',
+          cancelled:() async => effectiveCancellation.isCancelled ||
+              !await db.brainWorkFenceCurrent(originalAttempt.brainFence) ||
+              !await db.isGenerationRunCurrent(job.id,runToken:job.runToken),
+        );
+      }
+      final islandReply = await privateIsland?.run(
+        rounds:planningRoundLimit()-agentPlanningRounds,calls:toolCallLimit()-agentToolCalls,
+        plan:(messages,tools) async {
+          agentPlanningRounds++;
+          final step = await generateInternal(messages,tools:tools);
+          effectiveCancellation.throwIfCancelled();
+          return (reasoning:step.reasoning,calls:step.toolCalls);
+        },
+        execute:(task,execute) => executeTaskPlan(task,maxCalls:2,privateIslandExecutor:execute),
+      );
+      effectiveCancellation.throwIfCancelled();
       var toolsOpen = islandReply == null && taskToolDefinitions.isNotEmpty &&
           !localPlanClosesLoop &&
           allowedTaskCalls() > 0;
@@ -1735,9 +1780,13 @@ $finalGenerationReminder
         String finishReason,
       }) generated;
       if (islandReply != null) {
-        finalTextFromGemini = false;
-        islandFinal='<emotion>正常</emotion>\n$islandReply';
-        generated = (reasoning:'',content:islandFinal,toolCalls:<DeepSeekToolCall>[],finishReason:'stop');
+        if (!await privateIsland!.current) {
+          throw const GenerationSuspendedException('本轮岛上绑定已切换');
+        }
+        expressingIsland = true;
+        finalRequestMessages = [...baseRequestMessages,
+          {'role':'system','content':privateIsland.expression(islandReply)}];
+        generated = await generateFinal(finalRequestMessages);
       } else if (toolsOpen) {
         generated = await generateInternal(
           finalRequestMessages,
@@ -2451,6 +2500,9 @@ $finalGenerationReminder
       agentTaskVerification=AgentTaskLoopPolicy.verify(agentToolResults,
         goals:turnGoals,receipts:localReceipts,budgetExhausted:agentLoopBudgetExhausted,
         invalidPlan:agentLoopInvalidPlan);
+      if (expressingIsland && !await privateIsland!.current) {
+        throw const GenerationSuspendedException('本轮岛上绑定已切换');
+      }
       final baseAssistant = ChatMessage(
         id: job.assistantMessageId,
         sourceRevision: job.assistantSourceRevision,
@@ -2655,6 +2707,10 @@ $finalGenerationReminder
         return const GenerationRunResult(status: 'suspended');
       }
       agentAttachmentsCommitted = true;
+      if (expressingIsland) {
+        try { await privateIsland?.committed(); }
+        catch (_) { /* An optional receipt marker cannot roll back a committed answer. */ }
+      }
       if (illustration != null) IllustrationWorker(db).start();
 
       if (finalProvider.isGeminiRelay && finalReasoning.isNotEmpty) {
@@ -2672,7 +2728,7 @@ $finalGenerationReminder
       try {
         await db.setSetting('generation_final_route_v1', jsonEncode({
           'jobId': job.id,
-          'reason': finalTextFromThird ? 'third_channel' : finalTextFromGemini ? 'second_channel'
+          'reason': expressingIsland ? 'first_channel' : finalTextFromThird ? 'third_channel' : finalTextFromGemini ? 'second_channel'
               : takeover.requested ? 'manual_deepseek'
               : finalProvider.isGeminiRelay ? 'api_failure_fallback' : 'first_channel',
           'model': assistant.model, 'contentIncluded': false,

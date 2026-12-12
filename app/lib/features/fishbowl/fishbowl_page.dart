@@ -37,6 +37,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
   Timer? _watch;
   List<Map<String, Object?>>? decisions;
   String? decisionError;
+  Map<String, Object?> receiver = const {};
   int daysAgo = 0;
   String get nonce => fish!['binding'] as String;
 
@@ -99,22 +100,29 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
     final binding = nonce;
     bool active() => mounted && revision == _localRevision && binding == fish?['binding'];
     try {
+      final id = fish?['id'];
+      final status = id is String && fish?['enabled'] == true && fish?['autonomous'] == true
+          ? await service.receiverDiagnostics(id)
+          : const <String, Object?>{};
       final next = (await service.decisions(binding)).take(30).toList();
       if (!active()) return;
       final old = decisions;
       if (decisionError == null &&
           old != null &&
+          mapEquals(receiver, status) &&
           old.length == next.length &&
           next.indexed.every((v) => mapEquals(v.$2, old[v.$1]))) {
         return;
       }
       setState(() {
+        receiver = status;
         decisions = next;
         decisionError = null;
       });
     } on IslandError catch (e) {
       if (active()) {
         setState(() {
+          receiver = const {};
           decisions = null;
           decisionError = e.message;
         });
@@ -155,6 +163,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
     setState(() {
       if (fish?['binding'] != next?['binding']) {
         summary = null;
+        receiver = const {};
         decisions = null;
         decisionError = null;
         showingDecisions = false;
@@ -342,7 +351,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                       ),
                       SwitchListTile(
                         title: const Text('自主上岛'),
-                        subtitle: const Text('清醒时由第一通道接岛上回合。核对岛规后上线，同一接入码只能由一个程序接管。'),
+                        subtitle: const Text('清醒时由第一通道接岛上回合。自动核对岛规，同一接入码只能由一个程序接管。'),
                         value: f['autonomous'] == true,
                         onChanged: busy || f['enabled'] != true
                             ? null
@@ -447,6 +456,8 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
+                if (receiver.isNotEmpty && f['enabled'] == true && f['autonomous'] == true)
+                  _ReceiverCard(receiver, _time),
                 if (decisionError != null)
                   ListTile(
                     contentPadding: EdgeInsets.zero,

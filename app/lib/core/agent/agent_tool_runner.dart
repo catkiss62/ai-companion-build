@@ -1,3 +1,4 @@
+import 'fishbowl_tools.dart';
 import '../mcp/cedar_outcome_attachments.dart';
 import '../ai/first_channel_model.dart';
 import '../../integrations/qq_private/qq_history_reader.dart';
@@ -117,6 +118,7 @@ class AgentToolRunner {
     int callIndexOffset = 0,
     int maxCalls = AgentTaskLoopPolicy.maxCallsPerRound,
     PendingMediaOwner? pendingMediaOwner,
+    Future<AgentToolResult> Function(AgentToolCall)? privateIslandExecutor,
   }) async {
     final results = <AgentToolResult>[];
     final boundedMaxCalls = maxCalls
@@ -129,8 +131,12 @@ class AgentToolRunner {
       final startedAt = DateTime.now();
       cancellationToken?.throwIfCancelled();
       final definition = AgentToolRegistry.byId(call.toolId);
+      final island = FishbowlTools.owns(call.toolId);
+      final privateIsland = island && privateIslandExecutor != null &&
+          origin == AgentToolOrigin.userTurn && userMessageId.isNotEmpty &&
+          latestUserText.isNotEmpty && call.validationError.isEmpty;
       final explicitUserWrite =
-          ((deepThinking && call.toolId == AgentToolRegistry.creativeCommission.id) ||
+          (privateIsland || (deepThinking && call.toolId == AgentToolRegistry.creativeCommission.id) ||
                   call.toolId == AgentToolRegistry.creativeStop.id ||
                   call.toolId == AgentToolRegistry.attachmentSave.id ||
                   call.toolId == AgentToolRegistry.imageFindAndSave.id ||
@@ -153,7 +159,7 @@ class AgentToolRunner {
                   ? definition.autonomousAvailable
                   : explicitUserWrite));
       if (definition == null ||
-          !definition.executable ||
+          !definition.executable || (island && !privateIsland) ||
           !availableForOrigin ||
           !writeAuthorized || deferredToolIds.contains(call.toolId)) {
         final result = AgentToolResult(
@@ -192,7 +198,7 @@ class AgentToolRunner {
         reasonTag: call.reasonTag,
       );
       try {
-        final result = await _execute(
+        final result = privateIsland ? await privateIslandExecutor(call) : await _execute(
           call,
           cancellationToken,
           origin: origin,

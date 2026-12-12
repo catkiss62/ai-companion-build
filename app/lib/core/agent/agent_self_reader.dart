@@ -108,7 +108,7 @@ class AgentSelfReader {
   // Historical validator token: v0.42.6+250
   // Historical validator token: buildLabel = 'v0.42.13+257'
   // Historical validator token: v0.42.291+535
-  static const buildLabel = 'v0.42.323+567';
+  static const buildLabel = 'v0.42.324+568';
 
   static const systemFacts = <AgentSystemFact>[
     AgentSystemFact(
@@ -187,10 +187,10 @@ class AgentSelfReader {
       detail: '相关任务可根据真实工具结果继续核对下一步，普通任务最多20个规划回合、40次工具调用，深度思考30回合、60次调用；以目标和新证据决定继续，连续三轮无进展结束当前路径；同一调用不会原样循环，结束时按成功、无结果、失败或阻止分别核验。写入和媒体发送仍要求用户本轮明确意图。',
     ),
     AgentSystemFact(
-      id: 'fishbowl_read_only_v042318',
+      id: 'fishbowl_private_tools_v042324',
       title: '鱼缸岛活动窗',
       status: 'implemented_bounded',
-      detail: '开启同步后，私聊可查岛情、朋友、约定、相册和立绘进度，活动窗按日查看回执与最近决定。另开自主上岛后，可按岛规和私聊中的明确请求出门探索、和朋友互动，提议可以留到以后。已申请、在路上和已到达要按真实回执区分。可分享真实照片，付费活动受报价、预算及次数限制，制作地图立绘需主人确认。',
+      detail: '鱼缸岛工具只给开启同步的普通私聊，岛上行动由第一通道处理。可按需查指南、周边、分日行程、岛情、朋友、约定、相册和立绘进度，活动窗按日查看回执与最近决定。另开自主上岛后，可按岛规和私聊中的明确请求出门探索、和朋友互动，提议可以留到以后。已申请、在路上和已到达要按真实回执区分。可分享真实照片，付费活动受报价、预算及次数限制，制作地图立绘需主人确认。',
     ),
     AgentSystemFact(
       id: 'cedar_toy_mcp_v04167',

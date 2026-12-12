@@ -6,7 +6,11 @@ import '../../core/presentation/whale_motion.dart';
 
 /// A small, self-contained star field; animation repaints only this button.
 class MemoryGalaxyButton extends StatefulWidget {
-  const MemoryGalaxyButton({super.key, required this.onPressed, this.opening = false});
+  const MemoryGalaxyButton({
+    super.key,
+    required this.onPressed,
+    this.opening = false,
+  });
 
   final VoidCallback? onPressed;
   final bool opening;
@@ -19,7 +23,7 @@ class _MemoryGalaxyButtonState extends State<MemoryGalaxyButton>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _motion = AnimationController(
     vsync: this,
-    duration: const Duration(seconds: 36),
+    duration: const Duration(seconds: 72),
   );
   late final _GalaxyButtonPainter _painter = _GalaxyButtonPainter(_motion);
   bool _tickerEnabled = false;
@@ -40,7 +44,9 @@ class _MemoryGalaxyButtonState extends State<MemoryGalaxyButton>
     super.didChangeDependencies();
     _tickerEnabled = WhaleMotion.enabled(context);
     final media = MediaQuery.maybeOf(context);
-    _reduceMotion = (media?.disableAnimations ?? false) || (media?.accessibleNavigation ?? false);
+    _reduceMotion =
+        (media?.disableAnimations ?? false) ||
+        (media?.accessibleNavigation ?? false);
     _syncMotion();
   }
 
@@ -76,10 +82,17 @@ class _MemoryGalaxyButtonState extends State<MemoryGalaxyButton>
         child: Stack(
           children: [
             const Positioned.fill(
-              child: RepaintBoundary(child: CustomPaint(painter: _NebulaPainter())),
+              child: RepaintBoundary(
+                child: CustomPaint(painter: _NebulaPainter()),
+              ),
             ),
             Positioned.fill(
-              child: RepaintBoundary(child: CustomPaint(painter: _painter)),
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: _painter,
+                  willChange: _motion.isAnimating,
+                ),
+              ),
             ),
             Material(
               color: Colors.transparent,
@@ -91,7 +104,10 @@ class _MemoryGalaxyButtonState extends State<MemoryGalaxyButton>
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(minHeight: 94),
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 21, vertical: 20),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 21,
+                      vertical: 20,
+                    ),
                     child: Row(
                       children: [
                         if (widget.opening)
@@ -112,13 +128,19 @@ class _MemoryGalaxyButtonState extends State<MemoryGalaxyButton>
                         Flexible(
                           child: Text(
                             '记忆星谷',
-                            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                              fontSize: 18,
-                              color: const Color(0xFFF9F5FF),
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 1.6,
-                              shadows: const [Shadow(color: Color(0x99201845), blurRadius: 8)],
-                            ),
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(
+                                  fontSize: 18,
+                                  color: const Color(0xFFF9F5FF),
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: 1.6,
+                                  shadows: const [
+                                    Shadow(
+                                      color: Color(0x99201845),
+                                      blurRadius: 8,
+                                    ),
+                                  ],
+                                ),
                           ),
                         ),
                       ],
@@ -133,6 +155,13 @@ class _MemoryGalaxyButtonState extends State<MemoryGalaxyButton>
     );
   }
 }
+
+void _centerGalaxy(Canvas canvas, Size size) {
+  canvas.translate(size.width * .765, size.height * .48);
+  canvas.rotate(-.34);
+}
+
+double _span(Size size) => math.min(size.width * .25, size.height * 1.06);
 
 /// This layer never ticks. Keep the dust, orbits and soft light off the animation path.
 class _NebulaPainter extends CustomPainter {
@@ -153,7 +182,9 @@ class _NebulaPainter extends CustomPainter {
 
     void halo(Offset center, double radius, Color shade) {
       final area = Rect.fromCircle(center: center, radius: radius);
-      paint.shader = RadialGradient(colors: [shade, shade.withAlpha(0)]).createShader(area);
+      paint.shader = RadialGradient(
+        colors: [shade, shade.withAlpha(0)],
+      ).createShader(area);
       canvas.drawRect(area, paint);
       paint.shader = null;
     }
@@ -167,13 +198,21 @@ class _NebulaPainter extends CustomPainter {
       canvas.drawCircle(point, .25 + random.nextDouble() * .48, paint);
     }
     canvas.save();
-    canvas.translate(w * .765, h * .48);
-    canvas.rotate(-.34);
-    final span = math.min(w * .25, h * 1.06);
+    _centerGalaxy(canvas, size);
+    final span = _span(size);
     halo(Offset.zero, span, const Color(0x59799FFF));
     canvas.save();
     canvas.scale(1.0, .29);
     halo(Offset.zero, span * 1.42, const Color(0x81FFBADE));
+    // A diffuse, uneven band of light underneath the orbit lines.
+    for (int i = 0; i < 16; i++) {
+      final p = (i / 15 - .5);
+      halo(
+        Offset(p * span * 2.15, math.sin(i * .9) * span * .16),
+        span * (.28 + .16 * math.cos(i * 2.4)),
+        i.isEven ? const Color(0x2bffdbf2) : const Color(0x327bcdff),
+      );
+    }
     for (int i = 0; i < 220; i++) {
       final point = Offset(
         (random.nextDouble() - .5) * span * 2.25,
@@ -181,12 +220,19 @@ class _NebulaPainter extends CustomPainter {
       );
       final weight = math.max(0.0, 1.0 - point.distance / (span * 1.13));
       paint.color = Color.fromARGB((weight * 102).round(), 255, 234, 240);
-      canvas.drawOval(Rect.fromCenter(center: point, width: .9, height: 2.3), paint);
+      canvas.drawOval(
+        Rect.fromCenter(center: point, width: .9, height: 2.3),
+        paint,
+      );
     }
     canvas.restore();
     for (int i = 0; i < 4; i++) {
       final r = span * (.35 + i * .25);
-      final orbit = Rect.fromCenter(center: Offset.zero, width: 2 * r, height: r * .53);
+      final orbit = Rect.fromCenter(
+        center: Offset.zero,
+        width: 2 * r,
+        height: r * .53,
+      );
       final pathPaint = Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = .78
@@ -194,10 +240,6 @@ class _NebulaPainter extends CustomPainter {
           colors: [Color(0x25EDE6FF), Color(0xA9FFF3EE), Color(0x30D6D8FF)],
         ).createShader(orbit);
       canvas.drawOval(orbit, pathPaint);
-      final angle = i * 2.35 + .8;
-      final planet = Offset(r * math.cos(angle), r * .265 * math.sin(angle));
-      halo(planet, 6, const Color(0x65EAD2FF));
-      canvas.drawCircle(planet, i.isOdd ? 1.65 : 1, paint..color = const Color(0xFFEEE4FF));
     }
     halo(Offset.zero, 22, const Color(0x85FFDBAB));
     halo(Offset.zero, 9, const Color(0xD6FFE6BC));
@@ -230,17 +272,90 @@ class _GalaxyButtonPainter extends CustomPainter {
     );
   });
 
+  final _halo = Paint()
+    ..shader = const RadialGradient(
+      colors: [Color(0xbfffe7fa), Color(0x39c7d4ff), Color(0x00e3e7ff)],
+      stops: [0, .42, 1],
+    ).createShader(const Rect.fromLTWH(-8, -8, 16, 16));
+
+  void _orbit(Canvas canvas, Size size) {
+    canvas.save();
+    _centerGalaxy(canvas, size);
+    final span = _span(size);
+    final phase = motion.value * 2 * math.pi;
+    final dust = Paint();
+    for (int i = 0; i < 42; i++) {
+      final angle = phase * (1 + i % 2) + 2.399963 * i;
+      final r = span * (.23 + ((i * 81) % 71) / 87);
+      final y =
+          r * .265 * math.sin(angle) + 2.8 * math.cos(i * 1.2 + phase * 3);
+      final shine = .5 + .5 * math.cos(i * 1.38 + phase * 11);
+      dust.color = const Color(0xfffff6ef).withValues(alpha: .16 + .53 * shine);
+      canvas.drawCircle(
+        Offset(r * math.cos(angle), y),
+        .36 + .42 * shine,
+        dust,
+      );
+    }
+    final trail = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+    for (int i = 0; i < 4; i++) {
+      final r = span * (.35 + i * .25);
+      final angle = .8 + i * 2.35 + phase * (4 - i);
+      final depth = .5 + .5 * math.sin(angle);
+      final center = Offset(r * math.cos(angle), r * .265 * math.sin(angle));
+      final orbit = Rect.fromCenter(
+        center: Offset.zero,
+        width: 2 * r,
+        height: r * .53,
+      );
+      for (int j = 0; j < 4; j++) {
+        trail
+          ..strokeWidth = 1.2 - .14 * j
+          ..color = const Color(
+            0xfff9e5ff,
+          ).withValues(alpha: (.65 - .17 * j) * (.6 + .4 * depth));
+        canvas.drawArc(orbit, angle - (j + 1) * .071, .074, false, trail);
+      }
+      canvas.save();
+      canvas.translate(center.dx, center.dy);
+      final factor = .74 + .33 * depth;
+      canvas.scale(factor);
+      canvas.drawCircle(Offset.zero, 8, _halo);
+      canvas.drawCircle(
+        Offset.zero,
+        i.isOdd ? 2.05 : 1.5,
+        dust
+          ..color = i.isEven
+              ? const Color(0xffe6f8ff)
+              : const Color(0xffffe9d9),
+      );
+      canvas.restore();
+    }
+    canvas.restore();
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    final t = motion.value;
+    _orbit(canvas, size);
+    final t = motion.value * 2;
     final starPaint = Paint();
     for (final star in _stars) {
-      final x = star.x * size.width;
-      final y = (star.y * 0.86 + 0.07) * size.height + math.sin(t * math.pi * 2 + star.phase) * 1.8;
+      final x =
+          (star.x * .9 + .05) * size.width +
+          math.cos(t * math.pi * 2 + star.phase) * 3.2;
+      final y =
+          (star.y * 0.86 + 0.07) * size.height +
+          math.sin(t * math.pi * 2 + star.phase) * 1.8;
       if (x < 154 && (y - size.height * .5).abs() < 17) continue;
       final shimmer = (math.sin(t * math.pi * 12 + star.phase) + 1) / 2;
-      starPaint.color = Color.lerp(const Color(0x459FC6FF), const Color(0xCFF5E9FF), shimmer)!;
+      starPaint.color = Color.lerp(
+        const Color(0x459FC6FF),
+        const Color(0xCFF5E9FF),
+        shimmer,
+      )!;
       canvas.drawCircle(Offset(x, y), star.radius, starPaint);
       if (star.radius > 1.4) {
         starPaint.color = const Color(0x226FCEFF);
@@ -255,11 +370,17 @@ class _GalaxyButtonPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_GalaxyButtonPainter oldDelegate) => oldDelegate.motion != motion;
+  bool shouldRepaint(_GalaxyButtonPainter oldDelegate) =>
+      oldDelegate.motion != motion;
 }
 
 class _ButtonStar {
-  const _ButtonStar({required this.x, required this.y, required this.radius, required this.phase});
+  const _ButtonStar({
+    required this.x,
+    required this.y,
+    required this.radius,
+    required this.phase,
+  });
 
   final double x;
   final double y;

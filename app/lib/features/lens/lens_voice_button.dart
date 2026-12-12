@@ -1,13 +1,19 @@
-import '../../core/presentation/whale_motion.dart';
 import 'dart:math' as math;
-import 'package:flutter/gestures.dart' show PointerCancelEvent, PointerDownEvent, PointerUpEvent;
+
 import 'package:flutter/material.dart';
 
+import '../../core/presentation/whale_motion.dart';
 import '../../widgets/microphone_icon.dart';
 
 class LensVoiceButton extends StatelessWidget {
-  const LensVoiceButton({super.key, required this.held, required this.listening,
-    required this.onDown, required this.onUp, required this.onCancel});
+  const LensVoiceButton({
+    super.key,
+    required this.held,
+    required this.listening,
+    required this.onDown,
+    required this.onUp,
+    required this.onCancel,
+  });
 
   final bool held, listening;
   final ValueChanged<PointerDownEvent> onDown;
@@ -15,45 +21,86 @@ class LensVoiceButton extends StatelessWidget {
   final ValueChanged<PointerCancelEvent> onCancel;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    button: true, label: '按住说话，松开转文字',
-    child: Listener(
-      // Keep the original touch target while the disk visually depresses.
-      behavior: HitTestBehavior.opaque,
-      onPointerDown: onDown, onPointerUp: onUp, onPointerCancel: onCancel,
-      child: AnimatedScale(
-        scale: held ? .94 : 1, duration: WhaleMotion.duration(context, 190),
-        curve: Curves.easeOutCubic,
-        child: AnimatedContainer(
-          width: 96, height: 96, duration: WhaleMotion.duration(context, 190),
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
-              colors: held ? const [Color(0xff9e6acf), Color(0xff7752bf)]
-                           : const [Color(0xff64499c), Color(0xff9771db)]),
-            boxShadow: [
-              BoxShadow(color: held ? const Color(0x1aa78bfa) : Colors.transparent,
-                spreadRadius: held ? 8 : 0),
-              BoxShadow(color: held ? const Color(0x8c6d28d9) : const Color(0x6b6d28d9),
-                blurRadius: held ? 54 : 44, offset: const Offset(0, 18)),
-            ],
-          ),
-          child: DecoratedBox(
-            decoration: BoxDecoration(shape: BoxShape.circle,
-              gradient: RadialGradient(center: const Alignment(-.4, -.6), radius: .62,
-                colors: [held ? const Color(0x3dffffff) : const Color(0x33ffffff), Colors.transparent])),
-            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-              const IconTheme(data: IconThemeData(color: Colors.white),
-                child: MicrophoneIcon(size: 24, recorder: true)),
-              const SizedBox(height: 6),
-              Text(held ? '松开转文字' : listening ? '转文字中' : '按住说话',
-                style: const TextStyle(color: Colors.white, fontSize: 10, letterSpacing: 1.2)),
-            ]),
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Semantics(
+      button: true,
+      label: '按住说话，松开转文字',
+      child: Listener(
+        // Keep the original touch target while the disk visually depresses.
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: onDown,
+        onPointerUp: onUp,
+        onPointerCancel: onCancel,
+        child: AnimatedScale(
+          scale: held ? .94 : 1,
+          duration: WhaleMotion.duration(context, 190),
+          curve: Curves.easeOutCubic,
+          child: AnimatedContainer(
+            width: 96,
+            height: 96,
+            duration: WhaleMotion.duration(context, 190),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: held
+                    ? [colors.primary, Color.lerp(colors.primary, colors.secondaryContainer, .2)!]
+                    : [Color.lerp(colors.primary, colors.onSurface, .14)!, colors.primary],
+              ),
+              boxShadow: [
+                BoxShadow(color: colors.primary.withAlpha(held ? 38 : 19), spreadRadius: held ? 9 : 5),
+                BoxShadow(
+                  color: colors.primary.withAlpha(held ? 58 : 28),
+                  blurRadius: held ? 32 : 20,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: RadialGradient(
+                  center: const Alignment(-.4, -.6),
+                  radius: .62,
+                  colors: [held ? const Color(0x3dffffff) : const Color(0x33ffffff), Colors.transparent],
+                ),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  IconTheme(
+                    data: IconThemeData(color: colors.onPrimary),
+                    child: const MicrophoneIcon(size: 24, recorder: true),
+                  ),
+                  const SizedBox(height: 6),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        held
+                            ? '松开转文字'
+                            : listening
+                            ? '转文字中'
+                            : '按住说话',
+                        style: TextStyle(
+                          color: colors.onPrimary,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// Decorative waveform from the prototype. Only animate while the mic is held.
@@ -69,10 +116,16 @@ class _LensVoiceWaveState extends State<LensVoiceWave> with SingleTickerProvider
   late final pulse = AnimationController(vsync: this, duration: const Duration(seconds: 1));
 
   @override
-  void didChangeDependencies() { super.didChangeDependencies(); sync(); }
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    sync();
+  }
 
   @override
-  void didUpdateWidget(LensVoiceWave old) { super.didUpdateWidget(old); sync(); }
+  void didUpdateWidget(LensVoiceWave old) {
+    super.didUpdateWidget(old);
+    sync();
+  }
 
   void sync() {
     if (widget.held && WhaleMotion.enabled(context)) {
@@ -84,23 +137,49 @@ class _LensVoiceWaveState extends State<LensVoiceWave> with SingleTickerProvider
   }
 
   @override
-  void dispose() { pulse.dispose(); super.dispose(); }
+  void dispose() {
+    pulse.dispose();
+    super.dispose();
+  }
 
   @override
-  Widget build(BuildContext context) => ExcludeSemantics(child: SizedBox(
-    height: 48,
-    child: AnimatedBuilder(animation: pulse, builder: (_, __) => Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: List.generate(27, (i) {
-        final height = 6 + (1 - (i - 13).abs() / 15) * 24 + (i * 17 % 9);
-        final scale = widget.held ? .90 - .35 * math.cos(2 * math.pi * (pulse.value + i * .117)) : 1.0;
-        return Container(width: 3, height: height * scale, margin: const EdgeInsets.symmetric(horizontal: 2),
-          decoration: BoxDecoration(borderRadius: BorderRadius.circular(3),
-            gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [
-              widget.held ? const Color(0xffe9d5ff) : const Color(0x99b794e4),
-              widget.held ? const Color(0x998b5cf6) : const Color(0x558b5cf6),
-            ])));
-      }),
-    )),
-  ));
+  Widget build(BuildContext context) => ExcludeSemantics(
+    child: RepaintBoundary(
+      child: CustomPaint(
+        size: const Size(189, 48),
+        painter: _VoiceWave(pulse, widget.held, Theme.of(context).colorScheme.primary),
+      ),
+    ),
+  );
+}
+
+class _VoiceWave extends CustomPainter {
+  _VoiceWave(this.pulse, this.held, this.color) : super(repaint: pulse);
+
+  final Animation<double> pulse;
+  final bool held;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [color.withAlpha(held ? 240 : 136), color.withAlpha(held ? 144 : 70)],
+      ).createShader(Offset.zero & size);
+    for (var i = 0; i < 27; i++) {
+      final base = 6 + (1 - (i - 13).abs() / 15) * 24 + (i * 17 % 9);
+      final scale = held ? .90 - .35 * math.cos(2 * math.pi * (pulse.value + i * .117)) : 1.0;
+      final bar = Rect.fromCenter(
+        center: Offset(size.width * (i + .5) / 27, size.height * .5),
+        width: 3,
+        height: math.min(size.height, base * scale),
+      );
+      canvas.drawRRect(RRect.fromRectAndRadius(bar, const Radius.circular(1.5)), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_VoiceWave old) => old.pulse != pulse || old.held != held || old.color != color;
 }

@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../widgets/whale_chat_controls.dart';
+import '../../widgets/create_room_button.dart';
 import '../../core/database/app_database.dart';
 import '../../core/model_dialogue/model_dialogue_controller.dart';
 import '../../core/model_dialogue/model_dialogue_archive_worker.dart';
@@ -125,8 +127,8 @@ class _ModelDialogueLobbyPageState extends State<ModelDialogueLobbyPage> {
   @override Widget build(BuildContext context)=>Scaffold(
     backgroundColor:Colors.black,
     appBar:AppBar(backgroundColor:Colors.black,foregroundColor:Colors.white,title:const Text('模型对谈')),
-    floatingActionButton:FloatingActionButton.extended(onPressed:_creating?null:_create,
-      icon:const Icon(Icons.add),label:Text(_creating?'创建中':'创建房间')),
+    floatingActionButton:CreateRoomButton(onPressed:_creating?null:_create,
+      label:_creating?'创建中':'创建房间'),
     body:SafeArea(child:_loading?const Center(child:CircularProgressIndicator()):
       RefreshIndicator(onRefresh:_load,child:ListView(padding:const EdgeInsets.fromLTRB(16,16,16,100),children:[
         Container(
@@ -299,19 +301,12 @@ class _ModelDialogueRoomPageState extends State<ModelDialogueRoomPage> with Widg
         ConstrainedBox(constraints:BoxConstraints(maxHeight:panelHeight*.55),
           child:SingleChildScrollView(child:_footer())),
       ]))),
-        Positioned(left:0,right:0,bottom:panelHeight-18,child:Center(child:GestureDetector(
+        Positioned(left:0,right:0,bottom:panelHeight-ChatPanelGrip.inset,child:Center(child:GestureDetector(
           key:const ValueKey('model-dialogue-drag'),behavior:HitTestBehavior.opaque,
           onVerticalDragUpdate:(details)=>setState(()=>_panelFraction=
             (_panelFraction-details.delta.dy/size.maxHeight).clamp(.42,.94).toDouble()),
           onVerticalDragEnd:(_)=>repository.db.setSetting('model_dialogue_panel_fraction',_panelFraction.toStringAsFixed(3)),
-          child: SizedBox(width: 96, height: 44, child: Center(
-            child: Container(width: 36, height: 4,
-              decoration: BoxDecoration(
-                color: _ink.withValues(alpha: .52),
-                borderRadius: BorderRadius.circular(2),
-                boxShadow: const [BoxShadow(color: Colors.white54, blurRadius: 3)],
-              )),
-          )),
+          child: const ChatPanelGrip(lightSurface: true),
         ))),
       ]);
     })))));

@@ -127,6 +127,8 @@ class IslandStories {
     final rows = await local.rawQuery(
       'SELECT * FROM island_stories s WHERE fish=? AND shared=0 AND at BETWEEN ? AND ? '
       "AND NOT EXISTS(SELECT 1 FROM island_album_inbox a WHERE a.fish=s.fish AND a.rid=s.rid AND a.album='' AND a.attempts<6) "
+      "AND NOT EXISTS(SELECT 1 FROM island_media_reports r JOIN island_media_requests m ON r.fish=m.fish AND r.ref=m.ref "
+      "WHERE s.fish=r.fish AND s.rid='event:media:'||m.oid) "
       'AND NOT EXISTS(SELECT 1 FROM island_stories old WHERE old.fish=s.fish AND old.detail=s.detail AND old.shared!=0) ORDER BY at DESC LIMIT 1',
       [
         fish,

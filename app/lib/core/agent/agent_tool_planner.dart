@@ -1,3 +1,4 @@
+import 'fishbowl_tools.dart';
 import 'semantic_tool_route.dart';
 import '../../integrations/qq_private/qq_history_catalog.dart';
 import 'dart:convert';
@@ -286,6 +287,7 @@ class AgentToolPlanner {
   /// only schema input tokens; it does not create a second planner API call.
   static List<Map<String, Object?>> get nativeToolDefinitions =>
       AgentToolRegistry.userTurnExecutable
+          .where((t)=>!FishbowlTools.owns(t.id))
           .map(_nativeDefinition)
           .toList(growable: false);
 
@@ -381,6 +383,8 @@ class AgentToolPlanner {
         'image.web_send',
       });
     }
+    // Island schemas are available only in the scoped private-agent session.
+    toolIds.removeWhere(FishbowlTools.owns);
     if (toolIds.isEmpty) return const <Map<String, Object?>>[];
     return AgentToolRegistry.userTurnModelCallable
           .where((tool) => toolIds.contains(tool.id))
@@ -398,6 +402,7 @@ class AgentToolPlanner {
     bool cedarBlindPlay = false,
     int maxCalls = AgentTaskLoopPolicy.maxCallsPerRound,
     Set<String> excludedCallFingerprints = const <String>{},
+    Set<String> islandStageToolIds = const {},
     Set<String>? semanticTaskToolIds,
   }) {
     final calls = <AgentToolCall>[];
@@ -406,6 +411,7 @@ class AgentToolPlanner {
     // Cedar session augments this call-local allowlist, never the shared route
     // result itself.
     final allowedForCurrentText = <String>{..._routeToolIds(latestUserText)};
+    allowedForCurrentText.addAll(islandStageToolIds.where(FishbowlTools.owns));
     if (deepThinking) allowedForCurrentText.add('creative_work.commission');
     if (semanticTaskToolIds != null) {
       allowedForCurrentText..removeAll({'creative_work.stop', 'creative_work.commission'})
@@ -425,8 +431,9 @@ class AgentToolPlanner {
         .toInt();
     for (final native in nativeCalls) {
       if (calls.length >= boundedMaxCalls) break;
-      final toolId = _toolIdByNativeName[native.name];
+      final toolId = FishbowlTools.idsByName[native.name] ?? _toolIdByNativeName[native.name];
       if (toolId == null) continue;
+      if (FishbowlTools.owns(toolId) && (origin != AgentToolOrigin.userTurn || !islandStageToolIds.contains(toolId))) continue;
       if (semanticTaskToolIds != null && toolId.startsWith('creative_work.') &&
           !semanticTaskToolIds.contains(toolId)) continue;
       if (toolId.startsWith('cedar_toy.') && cedarStageToolIds != null &&
@@ -454,6 +461,9 @@ class AgentToolPlanner {
         final decoded = jsonDecode(native.arguments);
         if (decoded is! Map) throw const FormatException('tool_arguments_not_object');
         if (decoded is Map) {
+          if (FishbowlTools.owns(toolId) && !FishbowlTools.valid(toolId,decoded)) {
+            throw const FormatException('invalid_island_parameters');
+          }
           final schema = _nativeDefinition(definition)['function'] as Map;
           final properties = (schema['parameters'] as Map)['properties'] as Map;
           for (final entry in decoded.entries.where((e) => properties.containsKey(e.key))) {
@@ -512,9 +522,10 @@ class AgentToolPlanner {
   }
 
   static String nativeNameForToolId(String toolId) =>
-      _nativeNameByToolId[toolId] ?? '';
+      FishbowlTools.owns(toolId) ? FishbowlTools.native(toolId) : _nativeNameByToolId[toolId] ?? '';
 
   static Map<String, Object?> _nativeDefinition(AgentToolDefinition tool) {
+    if (FishbowlTools.owns(tool.id)) return FishbowlTools.schema(tool);
     final name = nativeNameForToolId(tool.id);
     final properties = <String, Object?>{};
     final required = <String>[];

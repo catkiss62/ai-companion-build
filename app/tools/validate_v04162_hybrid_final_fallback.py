@@ -114,10 +114,17 @@ def main() -> None:
     require(
         immersive_page,
         "ImmersiveRoomAppBar(",
-        "minHeight: 24",
-        "height: 24",
         "重新生成这条回复？",
+        "_ImmersiveLanguageButton extends SpeechLanguageOption",
     )
+    # +568: the two headers share exact visual heights within larger hit targets.
+    for header in (read("lib/features/chat/chat_page.dart"), immersive_page):
+        require(header, "SpeechLanguageRail(", "ChatHeaderToggle(")
+    controls = read("lib/widgets/whale_chat_controls.dart")
+    language = controls.split("class SpeechLanguageOption", 1)[1].split("class ChatHeaderToggle", 1)[0]
+    toggle = controls.split("class ChatHeaderToggle", 1)[1].split("class ChatPanelGrip", 1)[0]
+    require(language, "AnimatedContainer(", "height: 24", "height: 44")
+    require(toggle, "OutlinedButton(", "height: 24", "height: 44")
     require(
         translation,
         "isPlausibleVariant",

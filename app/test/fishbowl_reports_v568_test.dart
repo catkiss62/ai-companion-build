@@ -1,0 +1,275 @@
+import 'dart:convert';
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_model.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_reports.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  const channel = MethodChannel('ai_companion/system');
+  late AppDatabase app;
+  late Database local;
+  late IslandService service;
+  late IslandReports reports;
+  late int epoch;
+  late int calls;
+  late DateTime now;
+  late Future<void> Function() during;
+  late Map<String, dynamic> answer;
+  Future<void> wish({
+    String ref = 'request_1',
+    String report = 'pending',
+    String phase = 'closed',
+  }) async {
+    await local.insert('island_wishes', {
+      'fish': 'f1',
+      'ref': ref,
+      'born': now.millisecondsSinceEpoch - 90000,
+      'expires': now.millisecondsSinceEpoch + 50000,
+      'binding': 'n',
+      'epoch': epoch,
+      'kind': 'go',
+      'aim': '散步',
+      'destination': '公园',
+      'report': report,
+      'result_at': now.millisecondsSinceEpoch,
+      'phase': phase,
+      'result': '已到达公园。',
+    });
+  }
+
+  Future<void> order({
+    String state = 'done',
+    String category = 'song',
+    bool private = true,
+  }) async {
+    await local.insert('island_media_requests', {
+      'fish': 'f1',
+      'ref': 'med_12',
+      'oid': 'o1',
+      'phase': state,
+      'week': 'w',
+      'category': category,
+    });
+    if (private)
+      await local.insert('island_media_reports', {
+        'fish': 'f1',
+        'ref': 'med_12',
+        'binding': 'n',
+        'epoch': epoch,
+        'born': now.millisecondsSinceEpoch,
+      });
+  }
+
+  setUp(() async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          channel,
+          (call) async =>
+              call.method == 'runtimeProcessEpoch' ? 'reply-test' : null,
+        );
+    app = await AppDatabase.createForTesting(databaseFactoryFfi);
+    local = await databaseFactoryFfi.openDatabase(
+      inMemoryDatabasePath,
+      options: OpenDatabaseOptions(
+        singleInstance: false,
+        version: 7,
+        onCreate: (db, _) => IslandStore.create(db),
+      ),
+    );
+    final store = IslandStore(open: () async => local);
+    now = DateTime.now();
+    calls = 0;
+    during = () async {};
+    answer = {'text': '我到公园了。'};
+    await store.save('f1', {'id': 'f1'}, now);
+    await store.setEnabled('f1', true);
+    await store.autonomy('f1', true);
+    epoch = (await store.profile('f1'))['epoch'] as int;
+    service = IslandService(
+      client: IslandClient(open: () => throw StateError('offline tests')),
+      store: store,
+      clock: () => now,
+      readCredential: () async =>
+          jsonEncode({'id': 'f1', 'nonce': 'n', 'token': 'fbo_demo'}),
+      writeCredential: (_) async {},
+      eraseCredential: () async {},
+      decide:
+          ({
+            required messages,
+            required lane,
+            required cancelled,
+            IslandModelWindow? window,
+            bool fixedHigh = false,
+          }) async {
+            expect(lane, 'fishbowl_task_result');
+            expect(jsonEncode(messages), isNot(contains('fbo_demo')));
+            calls++;
+            await during();
+            return answer;
+          },
+    );
+    reports = IslandReports(app, service: service);
+  });
+  tearDown(() async {
+    await app.closeForTesting();
+    await local.close();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+  });
+
+  test(
+    'activity timeline does not upgrade a plan ack or negation into an arrival',
+    () {
+      Map<String, Object?>? record(String kind, String reason) =>
+          islandReceipt({
+            'action': 'isle:$kind',
+            'state': 'done',
+            'ok': true,
+            'receipt_id': 'a',
+            'ts': now.millisecondsSinceEpoch ~/ 1000,
+            'reason': reason,
+            'where': {'spot_name': '镜湖'},
+          }, 'f1');
+      expect(record('plan', '新计划交给岛上了')?['label'], '待核对');
+      expect(record('plan', '已收下')?['label'], '已受理');
+      expect(record('walk', '还没到镜湖')?['label'], '待核对');
+      expect(record('walk', '已到达镜湖')?['label'], '已完成');
+    },
+  );
+
+  test(
+    'questions about prices or capabilities cannot place an order',
+    () async {
+      for (final question in ['鱼缸岛现在可以拍艺术照吗？', '岛上能不能拍艺术照？', '在岛上拍艺术照多少钱？']) {
+        final result = await service.requestIslandMedia(
+          'n',
+          'art',
+          'q',
+          const {'kind': 'art'},
+          ownerRequest: question,
+          cancelled: () async => false,
+        );
+        expect(result, anyOf(contains('未提交'), contains('没在岛上下单')));
+      }
+      expect(await local.query('island_media_requests'), isEmpty);
+      expect(await local.query('island_media_reports'), isEmpty);
+    },
+  );
+
+  test(
+    'v6 pending agency survives migration; no accidental notification',
+    () async {
+      for (final name in [
+        'island_wishes',
+        'island_agency_guard',
+        'island_private_effects',
+        'island_receiver_state',
+        'island_claims',
+        'island_media_reports',
+        'island_report_attempts',
+      ]) {
+        await local.execute('DROP TABLE $name');
+      }
+      await local.execute(
+        """CREATE TABLE island_wishes(ref TEXT PRIMARY KEY,fish TEXT NOT NULL,binding TEXT NOT NULL,epoch INTEGER NOT NULL,
+      born INTEGER NOT NULL,expires INTEGER NOT NULL,kind TEXT NOT NULL,aim TEXT NOT NULL,destination TEXT NOT NULL,phase TEXT NOT NULL,
+      result TEXT NOT NULL DEFAULT '',attempts INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0,receipt TEXT NOT NULL DEFAULT '')""",
+      );
+      await local.rawInsert(
+        "INSERT INTO island_wishes VALUES('x','f1','n',?,1,9999999999999,'go','散步','','asked','已申请',1,0,'')",
+        [epoch],
+      );
+      await IslandStore.upgrade(local, 6, 7);
+      final r = (await local.query('island_wishes')).single;
+      expect(r['phase'], 'asked');
+      expect(r['aim'], '散步');
+      expect(r['report'], '');
+      expect(await reports.deliverOne(), isNull);
+      expect(calls, 0);
+      expect((await service.current())?['enabled'], true);
+    },
+  );
+  test(
+    'explicit completion once without share or proactive quota, crash-safe message ID',
+    () async {
+      await wish();
+      final sent = await reports.deliverOne();
+      expect(sent?.content, '我到公园了。');
+      expect(sent?.isProactive, false);
+      await local.update('island_wishes', {'report': 'pending'});
+      expect(await reports.deliverOne(), isNull);
+      expect((await local.query('island_wishes')).single['report'], 'sent');
+      expect(calls, 1);
+      expect(await (await app.database).query('proactive_history'), isEmpty);
+    },
+  );
+  test(
+    'pending requests and already answered results do not enter model',
+    () async {
+      await wish(phase: 'asked');
+      await wish(ref: 'r2', report: 'sent');
+      await order(private: false);
+      expect(await reports.deliverOne(), isNull);
+      expect(calls, 0);
+    },
+  );
+  test(
+    'a newer owner query or switch during generation suppresses followup',
+    () async {
+      await wish();
+      during = () async => service.reportConsumed('n', 'request_1');
+      expect(await reports.deliverOne(), isNull);
+      expect(calls, 1);
+      await wish(ref: 'r2');
+      during = () async => service.enable('n', false);
+      expect(await reports.deliverOne(), isNull);
+      expect(calls, 2);
+      expect(await app.recentMessagesForPrompt(limit: 3), isEmpty);
+    },
+  );
+  test('restoring archive never revives a pending island reply', () async {
+    await wish();
+    await service.synchronizeLineage('before-restore');
+    expect(await reports.deliverOne(), isNull);
+    expect(calls, 0);
+  });
+  test(
+    'completed image waits for original, explicit photo retrieval consumes it',
+    () async {
+      await order(category: 'photo');
+      expect(await reports.deliverOne(), isNull);
+      await local.insert('island_album_inbox', {
+        'fish': 'f1',
+        'at': now.millisecondsSinceEpoch,
+        'rid': 'event:media:o1',
+        'oid': 'o1',
+        'identity_hash': '',
+        'album': 'img',
+      });
+      await service.islandImagesDelivered('n', ['img']);
+      expect(await reports.deliverOne(), isNull);
+      expect(calls, 0);
+    },
+  );
+  test(
+    'no timer-driven repeats when response unavailable, transient error can recover',
+    () async {
+      await order(state: 'refunded');
+      answer = {};
+      expect(await reports.deliverOne(), isNull);
+      expect(await reports.deliverOne(), isNull);
+      expect(calls, 1);
+      now = now.add(const Duration(minutes: 2));
+      answer = {'text': '刚才点歌的钱退回来了。'};
+      expect((await reports.deliverOne())?.content, answer['text']);
+      expect(calls, 2);
+    },
+  );
+}

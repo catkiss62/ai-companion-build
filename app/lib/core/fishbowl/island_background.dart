@@ -5,13 +5,19 @@ import '../desire/desire_core_policy.dart';
 import '../models/desire_state.dart';
 import 'island_client.dart';
 import 'island_service.dart';
+import 'island_reports.dart';
 import 'island_stories.dart';
 
 /// The Android companion background engine owns the poll. Opening settings,
 /// chat or the activity window never claims a second subscription.
 class IslandBackground {
-  static Future<void> run(AppDatabase db) async {
-    Duration backoff = const Duration(seconds: 3);
+  static Future<void>? _pending;
+  static Future<void> run(AppDatabase db) =>
+      _pending ??= _run(db).whenComplete(() {
+        _pending = null;
+      });
+
+  static Future<void> _run(AppDatabase db) async {
     final service = IslandService.instance;
     String? acceptedEpoch;
     Future<bool> currentDevice({bool start = false}) async {
@@ -64,38 +70,50 @@ class IslandBackground {
       }
     }
 
+    // A wish check is local and never waits for /turns to return. In turn,
+    // an agency request must not keep an urgent visit or game from arriving.
+    Future<void> followWishes() async {
+      Future<bool> stopped() async =>
+          !service.receiver.canAsk || !await awake();
+      while (true) {
+        await Future<void>.delayed(const Duration(seconds: 15));
+        try {
+          if (!await stopped()) {
+            await service.retryIslandWish(cancelled: stopped);
+          }
+        } catch (e) {
+          await service.backgroundIssue('申请出发', e);
+        }
+      }
+    }
+
     Future<void> handleTurns() async {
       while (true) {
-        Duration delay;
+        var delay = const Duration(seconds: 3);
         try {
           if (!await currentDevice(start: true)) {
-            await Future<void>.delayed(const Duration(seconds: 15));
-            continue;
+            service.receiver.pause();
+            delay = const Duration(seconds: 15);
+          } else {
+            delay = await service.pollOnce(
+              awake: awake,
+              suggestion: suggestion,
+              continuous: true,
+            );
           }
-          if (await awake()) {
-            try {
-              await service.retryIslandWish(
-                cancelled: () async => !await currentDevice(),
-              );
-            } catch (e) {
-              await service.backgroundIssue('申请出发', e);
-            }
-          }
-          delay = await service.pollOnce(awake: awake, suggestion: suggestion);
-          backoff = const Duration(seconds: 3);
         } catch (e) {
-          await service.backgroundIssue('岛上回合', e);
-          delay = e is IslandError && e.retryAfter != null
-              ? e.retryAfter!
-              : backoff;
-          backoff = Duration(
-            seconds: (delay.inSeconds * 2).clamp(3, 120).toInt(),
-          );
+          // Local storage errors are separate from a failed GET /turns.
+          await service.backgroundIssue('回合接收器', e);
         }
         await Future<void>.delayed(delay);
       }
     }
 
-    await Future.wait([readEvents(), handleTurns()]);
+    await Future.wait([
+      readEvents(),
+      handleTurns(),
+      followWishes(),
+      runIslandReports(db),
+    ]);
   }
 }

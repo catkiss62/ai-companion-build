@@ -1,6 +1,7 @@
 import '../../core/agent/commission_thread.dart';
 import '../../core/agent/work_error.dart';
 import 'dart:typed_data';
+import 'dart:ui' show ImageFilter;
 import '../../core/presentation/whale_motion.dart';
 import 'package:flutter/material.dart';
 import 'work_markdown.dart';
@@ -235,15 +236,7 @@ class _WorkPanelState extends State<WorkPanel>
     }
     final usage = WorkUsage(rows);
     return ClipRect(
-      // The Live2D stage can still be animating underneath this overlay.
-      child: DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [workSurface, Color(0xff15131e)],
-          ),
-        ),
+      child: _WorkGlass(
         child: Material(
           type: MaterialType.transparency,
           child: Column(
@@ -550,6 +543,29 @@ class _WorkPanelState extends State<WorkPanel>
       ),
     );
   }
+}
+
+class _WorkGlass extends StatelessWidget {
+  const _WorkGlass({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => BackdropFilter(
+    filter: ImageFilter.blur(sigmaX: 13, sigmaY: 13),
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            workSurface.withValues(alpha: .9),
+            const Color(0xeb15131e),
+          ],
+        ),
+      ),
+      child: child,
+    ),
+  );
 }
 
 const _workErrorColor = Color(0xffffa8a4);

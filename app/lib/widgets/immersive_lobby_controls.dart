@@ -1,3 +1,4 @@
+import 'create_room_button.dart';
 import 'package:flutter/material.dart';
 
 class ImmersiveLobbyControls extends StatelessWidget {
@@ -19,8 +20,7 @@ class ImmersiveLobbyControls extends StatelessWidget {
         shape: const StadiumBorder(),
       ),
       child: const Text('背景图'));
-    final create = FloatingActionButton.extended(onPressed: onCreate,
-      icon: const Icon(Icons.add_rounded), label: const Text('新建房间'));
+    final create = CreateRoomButton(onPressed: onCreate, label: '新建房间');
     final settings = <Widget>[background, const SizedBox(width: 8), Expanded(child: model)];
     if (compact(context, constraints.maxWidth)) {
       return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end,

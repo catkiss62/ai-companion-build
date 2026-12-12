@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -9,7 +10,8 @@ import '../../core/tts/tts_playback_queue.dart';
 import '../../core/tts/tts_service.dart';
 import 'lens_session.dart';
 import 'lens_entry.dart';
-import '../../widgets/microphone_icon.dart';
+import 'lens_controls.dart';
+import '../../core/presentation/whale_motion.dart';
 import 'lens_voice_button.dart';
 import '../../core/tts/speech_action_button.dart';
 
@@ -529,7 +531,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
 
   Widget playback(LensTurn turn) => ValueListenableBuilder<TtsQueueState>(
     valueListenable: speechState,
-    builder: (_, state, __) => SpeechActionButton(
+    builder: (_, state, _) => SpeechActionButton(
       phase: state.ownerId == owner(turn) ? state.phase : TtsPlaybackPhase.idle,
       onPressed: () => speak(turn),
     ),
@@ -546,7 +548,8 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
         child: SafeArea(top: false, child: Column(
           children: [
             ListTile(
-              title: const Text('本场对话'),
+              leading: const Icon(Icons.forum_outlined),
+              title: Text('本场对话', style: Theme.of(context).textTheme.titleMedium),
               trailing: IconButton(
                 tooltip: '关闭',
                 icon: const Icon(Icons.close),
@@ -556,10 +559,11 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
             Expanded(
               child: ValueListenableBuilder<int>(
                 valueListenable: historyVersion,
-                builder: (_, __, ___) {
+                builder: (_, _, _) {
                   final turns = session.conversation.reversed.toList();
-                  if (turns.isEmpty)
+                  if (turns.isEmpty) {
                     return const Center(child: Text('本场还没有对话'));
+                  }
                   return ListView.builder(
                     reverse: true,
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
@@ -576,29 +580,35 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                                 margin: const EdgeInsets.only(top: 8, bottom: 12, left: 30),
                                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                                 decoration: BoxDecoration(
-                                  color: Theme.of(context).colorScheme.primaryContainer,
+                                  color: Theme.of(context).colorScheme.secondaryContainer,
                                   borderRadius: const BorderRadius.only(
                                     topLeft: Radius.circular(17), topRight: Radius.circular(17),
                                     bottomLeft: Radius.circular(17), bottomRight: Radius.circular(5)),
                                 ),
                                 child: Text(t.question, style: TextStyle(
-                                  color: Theme.of(context).colorScheme.onPrimaryContainer)),
+                                  color: Theme.of(context).colorScheme.onSecondaryContainer)),
                               ),
                             ),
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Expanded(child: Container(
-                                padding: const EdgeInsets.only(left: 12),
-                                decoration: BoxDecoration(border: Border(left: BorderSide(
-                                  color: Theme.of(context).colorScheme.primary.withAlpha(173), width: 2))),
-                                child: Text(t.reply, style: TextStyle(
-                                  color: Theme.of(context).colorScheme.primary, height: 1.6)),
-                              )),
+                              Flexible(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                  decoration: BoxDecoration(
+                                    color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                                    borderRadius: const BorderRadius.only(
+                                      topLeft: Radius.circular(5), topRight: Radius.circular(17),
+                                      bottomLeft: Radius.circular(17), bottomRight: Radius.circular(17)),
+                                  ),
+                                  child: Text(t.reply, style: TextStyle(
+                                    color: Theme.of(context).colorScheme.onSurface, height: 1.55)),
+                                ),
+                              ),
                               playback(t),
                             ],
                           ),
-                          const Divider(height: 22),
+                          const SizedBox(height: 16),
                         ],
                       );
                     },
@@ -612,69 +622,74 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     );
   }
 
-  Widget zoomBar() {
-    if (levels.length < 2) return const SizedBox.shrink();
-    final selected = levels.indexOf(zoom);
-    return SizedBox(
-        width: levels.length * 42,
-        height: 44,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            Container(height: 30, decoration: BoxDecoration(
-              color: const Color(0xaa333136), borderRadius: BorderRadius.circular(24))),
-            AnimatedPositioned(
-              duration: const Duration(milliseconds: 200),
-              curve: Curves.easeOutCubic,
-              left: (selected < 0 ? 0 : selected) * 42.0 + 8,
-              top: 9,
-              child: const DecoratedBox(
-                decoration: BoxDecoration(color: Colors.white24, shape: BoxShape.circle),
-                child: SizedBox.square(dimension: 26)),
+  Widget zoomBar() => TextFieldTapRegion(
+    child: LensZoomBar(
+      levels: levels,
+      zoom: zoom,
+      onSelected: active && !held && !listening ? changeZoom : null,
+    ),
+  );
+
+  Widget subtitleCard(int lines) => LensGlass(
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(14, 6, 5, 6),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: Text(
+              subtitle!.reply,
+              maxLines: lines,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white, height: 1.5),
             ),
-            Row(
-              children: [
-                for (final value in levels)
-                  Semantics(
-                    button: true,
-                    selected: value == zoom,
-                    label: '倍率 $value 倍',
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(24),
-                      canRequestFocus: false,
-                      onTap: active && !held && !listening
-                          ? () => changeZoom(value)
-                          : null,
-                      child: SizedBox(
-                        width: 42,
-                        height: 44,
-                        child: Center(
-                          child: Text(
-                            '${value == value.roundToDouble() ? value.toInt() : value}${zoom == value ? '×' : ''}',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: zoom == value
-                                  ? const Color(0xffffdc79)
-                                  : Colors.white,
-                              fontWeight: zoom == value
-                                  ? FontWeight.bold
-                                  : FontWeight.normal,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
+          ),
+          const SizedBox(width: 5),
+          IconButtonTheme(
+            data: IconButtonThemeData(
+              style: IconButton.styleFrom(
+                foregroundColor: const Color(0xffeadcff),
+                backgroundColor: const Color(0x1adfc9ff),
+              ),
             ),
-          ],
+            child: playback(subtitle!),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget cameraPlaceholder() {
+    final colors = Theme.of(context).colorScheme;
+    return ColoredBox(
+      color: colors.surfaceContainerLow,
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(manual ? Icons.pause_circle_outline_rounded : Icons.center_focus_weak_rounded,
+                color: colors.primary, size: 30),
+              const SizedBox(height: 8),
+              if (!granted && status != null)
+                TextButton(onPressed: permission, child: Text(status!, textAlign: TextAlign.center))
+              else
+                Text(manual ? '取景已暂停' : '等待相机',
+                    style: TextStyle(color: colors.onSurfaceVariant)),
+            ],
+          ),
         ),
+      ),
     );
   }
 
   Widget voiceCard() => Material(
-    color: Theme.of(context).colorScheme.surfaceContainerHigh,
-    borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+    color: Theme.of(context).colorScheme.surfaceContainer,
+    shape: RoundedRectangleBorder(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      side: BorderSide(color: Theme.of(context).colorScheme.primary.withAlpha(32)),
+    ),
     child: Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 12, 10),
       child: Column(
@@ -682,7 +697,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
         children: [
           Row(
             children: [
-              const Expanded(child: Text('语音输入')),
+              Expanded(child: Text('语音输入', style: Theme.of(context).textTheme.titleMedium)),
               IconButton(
                 tooltip: '收起语音',
                 onPressed: closeVoice,
@@ -692,7 +707,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
           ),
           ValueListenableBuilder<TextEditingValue>(
             valueListenable: draft,
-            builder: (_, value, __) => value.text.isEmpty
+            builder: (_, value, _) => value.text.isEmpty
                 ? LensVoiceWave(held: held) : const SizedBox.shrink(),
           ),
           Padding(padding: const EdgeInsets.only(top: 8, bottom: 14),
@@ -716,9 +731,10 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
           ),
           ValueListenableBuilder<TextEditingValue>(
             valueListenable: draft,
-            builder: (_, value, __) {
-              if (value.text.isEmpty && !(draftFocus.hasFocus))
+            builder: (_, value, _) {
+              if (value.text.isEmpty && !draftFocus.hasFocus) {
                 return const SizedBox.shrink();
+              }
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -756,13 +772,137 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       ),
     ),
   );
+  Widget cameraPreview(bool keyboardVisible) {
+    final scaler = MediaQuery.textScalerOf(context);
+    return ColoredBox(
+      color: Theme.of(context).colorScheme.surfaceContainerLowest,
+      child: LayoutBuilder(builder: (context, bounds) {
+        final gap = math.max(0.0, (bounds.maxHeight - bounds.maxWidth / aspect) / 2);
+        final outside = gap >= LensZoomBar.height;
+        final showZoom = started && levels.length > 1 && !keyboardVisible &&
+            bounds.maxHeight >= LensZoomBar.height;
+        final bottom = gap + (showZoom && !outside ? LensZoomBar.height + 6 : 10.0);
+        final room = bounds.maxHeight - bottom - gap;
+        final lines = ((room - 24) / (scaler.scale(14) * 1.5)).floor();
+
+        // Keep the native view mounted. On short screens it becomes narrow,
+        // so give the captions and zoom targets the full safe screen width.
+        return Stack(alignment: Alignment.center, children: [
+          Center(
+            child: AspectRatio(
+              aspectRatio: aspect,
+              child: ExcludeFocus(
+                child: AndroidView(
+                  viewType: 'ai_companion/lens_preview',
+                  onPlatformViewCreated: (id) {
+                    view = id;
+                    unawaited(permission());
+                  },
+                ),
+              ),
+            ),
+          ),
+          if (!active && !switching) Positioned.fill(child: cameraPlaceholder()),
+          if (subtitle != null && active && lines > 0 && room >= 50)
+            Positioned(
+              left: 12, right: 12, bottom: bottom,
+              child: Align(
+                alignment: Alignment.bottomLeft,
+                child: subtitleCard(math.min(lines, 3)),
+              ),
+            ),
+          if (showZoom)
+            Positioned(
+              left: 0, right: 0,
+              bottom: outside ? (gap - LensZoomBar.height) / 2 : 2,
+              child: Center(child: zoomBar()),
+            ),
+        ]);
+      }),
+    );
+  }
+
+  void startTyping() {
+    if (voiceOpen) closeVoice();
+    interrupt();
+    setState(() => typing = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && typing) inputFocus.requestFocus();
+    });
+  }
+
+  Widget composer(double height) {
+    final colors = Theme.of(context).colorScheme;
+    final compact = height < 150;
+    return Container(
+      key: const ValueKey('lens-composer'),
+      constraints: BoxConstraints(maxHeight: height),
+      padding: EdgeInsets.symmetric(horizontal: 16, vertical: compact ? 2 : 12),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter, end: Alignment.bottomCenter,
+          colors: [colors.surfaceContainerLow, colors.surface],
+        ),
+        border: Border(top: BorderSide(color: colors.primary.withAlpha(32))),
+      ),
+      child: typing
+          ? Row(children: [
+              Expanded(
+                child: TextField(
+                  controller: input,
+                  focusNode: inputFocus,
+                  enabled: active || switching,
+                  maxLength: 800,
+                  minLines: 1,
+                  maxLines: compact ? 1 : 3,
+                  decoration: InputDecoration(
+                    hintText: '和她说句话',
+                    counterText: '',
+                    isDense: compact,
+                    suffixIcon: IconButton(
+                      tooltip: '收起键盘',
+                      icon: const Icon(Icons.keyboard_hide_outlined),
+                      onPressed: () => setState(() => typing = false),
+                    ),
+                  ),
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: ask,
+                ),
+              ),
+              const SizedBox(width: 8),
+              IconButton.filled(
+                tooltip: '发送',
+                onPressed: active ? () => ask(input.text) : null,
+                icon: const Icon(Icons.send_rounded),
+              ),
+            ])
+          : LensActions(
+              voiceOpen: voiceOpen,
+              onVoice: active || voiceOpen ? openVoice : null,
+              onGlance: active && !voiceOpen && !userBusy
+                  ? () {
+                      interrupt();
+                      unawaited(read('', glance: true));
+                    }
+                  : null,
+              onTyping: active ? startTyping : null,
+            ),
+    );
+  }
+
   final draftFocus = FocusNode();
   @override
   Widget build(BuildContext context) {
     final error = status ?? cameraError;
     final headline = error ?? (userBusy ? '小鲸鱼正在看…' : manual ? '已暂停'
         : active || switching ? '取景中' : '等待相机');
-    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final scaler = MediaQuery.textScalerOf(context);
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final keyboardVisible = keyboard > 0;
+    final compact = keyboardVisible && MediaQuery.sizeOf(context).height - keyboard < 260;
+    final title = widget.travel ? '随行' : '观察';
     return PopScope(
       canPop: exiting,
       onPopInvokedWithResult: (didPop, _) {
@@ -771,14 +911,34 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       child: Scaffold(
         appBar: AppBar(
           leading: BackButton(onPressed: leave),
-          title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(widget.travel ? '随行' : '观察'),
+          titleSpacing: 4,
+          toolbarHeight: compact ? 54 : math.max(60.0, scaler.scale(18) * 1.4 + scaler.scale(12) * 1.4 + 12),
+          title: compact
+              ? Tooltip(message: headline, child: Text(title, maxLines: 1))
+              : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            const SizedBox(height: 2),
             Row(mainAxisSize: MainAxisSize.min, children: [
-              Container(width: 7, height: 7, decoration: BoxDecoration(shape: BoxShape.circle,
-                color: active ? Theme.of(context).colorScheme.primary : Theme.of(context).disabledColor,
-                boxShadow: active ? [BoxShadow(color: Theme.of(context).colorScheme.primary.withAlpha(100), blurRadius: 5)] : null)),
+              Container(
+                width: 7, height: 7,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: error != null ? colors.error : active ? colors.primary : colors.outline,
+                  boxShadow: active && error == null ? [
+                    BoxShadow(color: colors.primary.withAlpha(96), blurRadius: 5)
+                  ] : null,
+                ),
+              ),
               const SizedBox(width: 6),
-              Flexible(child: Tooltip(message: headline, child: Text(headline, maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.labelSmall))),
+              Flexible(
+                child: Tooltip(
+                  message: headline,
+                  child: Text(
+                    headline, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelMedium?.copyWith(color: colors.onSurfaceVariant),
+                  ),
+                ),
+              ),
             ]),
           ]),
           actions: [
@@ -789,6 +949,10 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
             ),
             IconButton(
               tooltip: manual ? '继续取景' : '暂停取景',
+              style: IconButton.styleFrom(
+                backgroundColor: manual ? colors.secondaryContainer : colors.surfaceContainerHigh,
+                foregroundColor: colors.primary,
+              ),
               onPressed: granted
                   ? () {
                       setState(() => manual = !manual);
@@ -823,158 +987,38 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
                 );
               },
               itemBuilder: (_) => [
-                const PopupMenuItem(value: 'stats', child: Text('取景统计')),
+                const PopupMenuItem(value: 'stats', child: Row(children: [
+                  Icon(Icons.bar_chart_rounded), SizedBox(width: 10), Text('取景统计'),
+                ])),
               ],
             ),
           ],
         ),
         body: SafeArea(
-          child: AbsorbPointer(absorbing: confirming, child: Column(
-            children: [
-              Expanded(
-                child: ColoredBox(
-                  color: Colors.black,
-                  child: LayoutBuilder(builder: (context, bounds) {
-                    final gap = (bounds.maxHeight - bounds.maxWidth / aspect) / 2;
-                    final outside = gap >= 44;
-                    final showZoom = started && levels.length > 1 && !keyboardVisible;
-                    return Stack(alignment: Alignment.center, children: [
-                      Center(child: AspectRatio(
-                      aspectRatio: aspect,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          ExcludeFocus(child: AndroidView(
-                            viewType: 'ai_companion/lens_preview',
-                            onPlatformViewCreated: (id) {
-                              view = id;
-                              unawaited(permission());
-                            },
-                          )),
-                          if (!active && !switching)
-                            ColoredBox(
-                              color: Colors.black87,
-                              child: Center(
-                                child: !granted && status != null
-                                    ? TextButton(
-                                        onPressed: permission,
-                                        child: Text(status!),
-                                      )
-                                    : Text(
-                                        manual ? '取景已暂停' : '等待相机',
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                              ),
-                            ),
-                          if (subtitle != null && active)
-                            Positioned(
-                              left: 12,
-                              right: 12,
-                              bottom: showZoom && !outside ? 50 : 8,
-                              child: Align(
-                                alignment: Alignment.bottomLeft,
-                                child: Material(
-                                  color: const Color(0xb8201e25),
-                                  borderRadius: BorderRadius.circular(16),
-                                  child: Padding(
-                                    padding: const EdgeInsets.fromLTRB(
-                                      12,
-                                      4,
-                                      4,
-                                      4,
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            subtitle!.reply,
-                                            maxLines: 3,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                            ),
-                                          ),
-                                        ),
-                                        IconButtonTheme(
-                                          data: IconButtonThemeData(
-                                            style: IconButton.styleFrom(
-                                              foregroundColor: Colors.white,
-                                            ),
-                                          ),
-                                          child: playback(subtitle!),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          if (showZoom && !outside)
-                            Positioned(left: 0, right: 0, bottom: 2,
-                              child: Center(child: TextFieldTapRegion(child: zoomBar()))),
-                        ],
-                      ),
-                    )),
-                    if (showZoom && outside)
-                      Positioned(left: 0, right: 0, bottom: (gap - 44) / 2,
-                        child: Center(child: TextFieldTapRegion(child: zoomBar()))),
-                    ]);
-                  }),
-                ),
+          child: LayoutBuilder(builder: (context, viewport) {
+            final voiceHeight = math.max(
+              0.0, math.min(viewport.maxHeight * .58, viewport.maxHeight - 82),
+            );
+            return AbsorbPointer(
+              absorbing: confirming,
+              child: Column(
+                children: [
+                  Expanded(child: cameraPreview(keyboardVisible)),
+                  composer(viewport.maxHeight),
+                  AnimatedSize(
+                    duration: WhaleMotion.duration(context),
+                    alignment: Alignment.bottomCenter,
+                    child: voiceOpen
+                        ? ConstrainedBox(
+                            constraints: BoxConstraints(maxHeight: voiceHeight),
+                            child: SingleChildScrollView(child: voiceCard()),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ],
               ),
-              Padding(
-                key: const ValueKey('lens-composer'),
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: typing ? Row(children: [
-                  Expanded(child: TextField(controller: input, focusNode: inputFocus,
-                    enabled: active || switching, maxLength: 800, minLines: 1, maxLines: 3,
-                    decoration: InputDecoration(hintText: '和她说句话', counterText: '',
-                      suffixIcon: IconButton(tooltip: '收起键盘', icon: const Icon(Icons.keyboard_hide_outlined),
-                        onPressed: () => setState(() => typing = false))),
-                    textInputAction: TextInputAction.send, onSubmitted: ask)),
-                  const SizedBox(width: 8),
-                  IconButton.filled(tooltip: '发送', onPressed: active ? () => ask(input.text) : null,
-                    icon: const Icon(Icons.send_rounded)),
-                ]) : Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-                  IconButton.outlined(tooltip: '语音输入', onPressed: active || voiceOpen ? openVoice : null,
-                    style: IconButton.styleFrom(shape: const CircleBorder(),
-                      backgroundColor: voiceOpen ? Theme.of(context).colorScheme.secondaryContainer
-                          : Theme.of(context).colorScheme.surface,
-                      foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
-                      side: BorderSide(color: Theme.of(context).colorScheme.outline)),
-                    icon: const MicrophoneIcon(size: 22)),
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(minimumSize: const Size(116, 48)),
-                    onPressed: active && !voiceOpen && !userBusy ? () {
-                      interrupt();
-                      unawaited(read('', glance: true));
-                    } : null,
-                    icon: const Icon(Icons.visibility_outlined), label: const Text('看一眼')),
-                  IconButton.outlined(tooltip: '打字', icon: const Icon(Icons.keyboard_alt_outlined),
-                    onPressed: active ? () {
-                      if (voiceOpen) closeVoice();
-                      interrupt();
-                      setState(() => typing = true);
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted && typing) inputFocus.requestFocus();
-                      });
-                    } : null),
-                ]),
-              ),
-              AnimatedSize(
-                duration: const Duration(milliseconds: 180),
-                alignment: Alignment.bottomCenter,
-                child: voiceOpen ? ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: (MediaQuery.sizeOf(context).height -
-                    MediaQuery.viewInsetsOf(context).bottom) * .44),
-                  child: SingleChildScrollView(child: voiceCard()),
-                ) : const SizedBox.shrink(),
-              ),
-            ],
-          )),
+            );
+          }),
         ),
       ),
     );

@@ -40,6 +40,8 @@ class IslandClient {
   final http.Client Function() open;
   final DateTime Function() clock;
   int _misses = 0;
+  // Status/event reads can succeed between two failed long polls.
+  int _pollMisses = 0;
   DateTime? _fallbackUntil;
 
   IslandClient({http.Client Function()? open, DateTime Function()? clock})
@@ -391,12 +393,13 @@ class IslandClient {
     'events',
     query: {'limit': '50', if (after.isNotEmpty) 'after': after},
   );
-  Future<Map<String, dynamic>> turns(String token) => _send(
-    token,
-    'turns',
-    query: {'wait': '25', 'kinds': 'activity,jingyu:10'},
-    timeout: const Duration(seconds: 35),
-  );
+  Future<Map<String, dynamic>> turns(String token, {bool probe = false}) =>
+      _send(
+        token,
+        'turns',
+        query: {'wait': probe ? '1' : '25', 'kinds': 'activity,jingyu:10'},
+        timeout: Duration(seconds: probe ? 11 : 35),
+      );
   Future<double?> spriteHeight(String token, String fish) async {
     final own = await _send(token, 'look');
     if (own['_staleRead'] == true ||
@@ -474,7 +477,7 @@ class IslandClient {
         });
         final response = await client.send(req);
         reached = true;
-        if (!fallback) _misses = 0;
+
         final status = response.statusCode;
         // Preserve the gateway's JSON error and retry_after, including HTTP
         // 200 declines. Do not expose opaque server bodies to logs or chat.
@@ -492,7 +495,8 @@ class IslandClient {
         } on FormatException {
           /* Gateway errors can be plain text or empty. */
         }
-        final rawCode = decoded?['error'] ?? decoded?['code'];
+        final rawError = decoded?['error'];
+        final rawCode = rawError is String ? rawError : (decoded?['code']);
         final code =
             rawCode is String &&
                 RegExp(r'^[a-zA-Z0-9_-]{1,80}$').hasMatch(rawCode)
@@ -516,22 +520,33 @@ class IslandClient {
           return {'closed': true};
         }
         if (status == 429 ||
-            status == 503 ||
             code.toLowerCase() == 'rate_limited' ||
-            code == 'TOWN_RATE_LIMITED') {
-          final bodySeconds = num.tryParse('${decoded?['retry_after']}');
-          final headerSeconds = num.tryParse(
-            _header(response, 'retry-after') ?? '',
-          );
-          final seconds =
-              [bodySeconds, headerSeconds]
-                  .whereType<num>()
-                  .where((v) => v.isFinite && v > 0)
-                  .firstOrNull ??
-              (status == 503 ? 3 : 60);
+            code == 'TOWN_RATE_LIMITED' ||
+            code == 'TOWN_RESTARTING' ||
+            code == 'TOWN_OFF' ||
+            const {502, 503, 504}.contains(status)) {
+          final limits = [
+            num.tryParse('${decoded?['retry_after']}'),
+            num.tryParse(_header(response, 'retry-after') ?? ''),
+          ].whereType<num>().where((n) => n.isFinite && n > 0);
+          final rate =
+              status == 429 ||
+              code.toLowerCase() == 'rate_limited' ||
+              code == 'TOWN_RATE_LIMITED';
+          final seconds = limits.isEmpty
+              ? (rate
+                    ? (path == 'turns' ? 5 : 60)
+                    : code == 'TOWN_OFF'
+                    ? 10
+                    : 3)
+              : limits.reduce((a, b) => a > b ? a : b).clamp(1, 86400).ceil();
           throw failure(
-            '岛服忙，请稍后再试。',
-            retryAfter: Duration(seconds: seconds.clamp(1, 86400).ceil()),
+            rate
+                ? '岛服限制了请求频率，需等待 $seconds 秒。'
+                : code == 'TOWN_OFF'
+                ? '岛服接口暂未开放。'
+                : '岛服网关暂时不可用，稍后自动重试。',
+            retryAfter: Duration(seconds: seconds),
           );
         }
         if (status == 404) throw failure('岛服暂未提供这项功能或记录。');
@@ -551,7 +566,9 @@ class IslandClient {
           }
           throw failure('岛服暂未返回数据（HTTP $status）。');
         }
-        if (decoded == null) throw failure('岛服返回了无法读取的数据。');
+        if (decoded == null) {
+          throw IslandError('岛服返回了无法读取的数据。', status: status, code: 'MALFORMED');
+        }
         if (decoded['ok'] == false &&
             path != 'isle/act' &&
             !acceptDeclines &&
@@ -561,23 +578,38 @@ class IslandClient {
         return {...decoded, '_staleRead': stale};
       }
 
-      return await fetch().timeout(timeout);
+      final result = await fetch().timeout(timeout);
+      if (!fallback) {
+        _misses = 0;
+        if (path == 'turns') _pollMisses = 0;
+      }
+      return result;
     } on IslandError {
+      // A real HTTP response (including a limit) reached the gateway.
+      if (!fallback && reached) {
+        _misses = 0;
+        if (path == 'turns') _pollMisses = 0;
+      }
       rethrow;
     } on FormatException {
       throw const IslandError('岛服返回了无法读取的数据。');
     } on Exception catch (e) {
-      if (!reached &&
-          !fallback &&
+      if (!fallback &&
           (e is TimeoutException ||
               e is IOException ||
               e is http.ClientException)) {
-        if (++_misses >= 2) {
+        _misses++;
+        if (path == 'turns') _pollMisses++;
+        if (_misses >= 2 || _pollMisses >= 2) {
           _misses = 0;
+          _pollMisses = 0;
           _fallbackUntil = clock().add(const Duration(minutes: 10));
         }
       }
-      throw const IslandError('暂时连不上鱼缸岛，请检查网络后刷新。');
+      throw IslandError(
+        '暂时连不上鱼缸岛，请检查网络后刷新。',
+        code: e is TimeoutException ? 'TIMEOUT' : 'NETWORK',
+      );
     } finally {
       client.close();
     }
@@ -715,6 +747,57 @@ Map<String, dynamic> islandStatus(Map<String, dynamic> raw) {
   };
 }
 
+/// Only whitelisted public location fields from an untrusted receipt.
+/// Do not stringify "where": visit metadata can also contain private data.
+List<String> islandReceiptPlaces(Map raw) {
+  final place = raw['where'];
+  final fields = place is Map
+      ? [
+          for (final key in const [
+            'spot_name',
+            'place_name',
+            'venue_name',
+            'building_name',
+            'shop_name',
+            'name',
+            'spot_id',
+            'place_id',
+            'venue_id',
+            'building_id',
+            'shop_id',
+            'spot',
+            'place',
+            'venue',
+            'to',
+          ])
+            place[key],
+        ]
+      : [place];
+  return fields
+      .map((v) => _islandVisible(v, 80))
+      .where((s) => s.isNotEmpty)
+      .toSet()
+      .toList();
+}
+
+String islandMovementEvidence(Map receipt) => [
+  for (final k in const ['reason', 'facts', 'text', 'summary'])
+    islandText(receipt[k], 240),
+].join(' ');
+
+bool islandMovementUnverified(Map receipt) => RegExp(
+  r'什么[也都]没做|没有做任何事|什么都不做|尚未|还没|未到|没到|没有到|未能到|未抵达|没有抵达|没抵达|不能抵达|尚在路上|正在前往|预计|计划交给|计划已提交|未走完|没有走完',
+).hasMatch(islandMovementEvidence(receipt));
+
+bool islandArrivalStated(Map receipt) =>
+    RegExp(r'到达|抵达|走到了|到了目的地|已走完').hasMatch(islandMovementEvidence(receipt)) &&
+    !islandMovementUnverified(receipt);
+
+// DSH mind-log.js: a submitted plan can be refused despite HTTP 200 / ok.
+bool islandMovementRefused(Map raw) => RegExp(
+  r'没收下|没找到|找不到|去不了|办不了|不收|不认|没办成|去掉了',
+).hasMatch(islandText(raw['reason'], 240));
+
 Map<String, Object?>? islandReceipt(Object? raw, String fish) {
   if (raw is! Map || (raw['fish_id'] != null && raw['fish_id'] != fish)) {
     return null;
@@ -730,37 +813,63 @@ Map<String, Object?>? islandReceipt(Object? raw, String fish) {
   final state = islandText(raw['state'], 40).toLowerCase();
   final code = islandText(raw['code'], 64).toLowerCase();
   final action = islandText(raw['action'], 60);
-  final ghost = action.startsWith('ghost:');
+  final ghost =
+      action.startsWith('ghost:') || raw['source'] == 'platform_ghost';
+  final movement = {'walk', 'isle:walk', 'plan', 'isle:plan'}.contains(action);
+  final refusal = movement && islandMovementRefused(raw);
+  final none =
+      movement &&
+      RegExp(r'什么[也都]没做|没有做任何事|什么都不做').hasMatch(islandText(raw['reason']));
+  final automated =
+      raw['source'] == 'default' || raw['source'] == 'platform_default';
   final label = switch (state) {
     _ when ghost => '平台代写',
-    _ when raw['ok'] == false => '没办成',
+    _ when automated => '平台代走',
+    _ when raw['ok'] == false || refusal => '没办成',
     'refused' || 'not_home' || 'declined' || 'failed' || 'rejected' => '没办成',
     'cancelled' || 'canceled' => '已取消',
     'queued' || 'waiting' || 'pending' => '已受理',
     'started' || 'seated' || 'knocking' || 'entered' => '进行中',
+    _ when none => '待核对',
+    'done' when movement && islandMovementUnverified(raw) => '待核对',
+    'done'
+        when raw['ok'] == true &&
+            const {'isle:plan', 'plan'}.contains(action) &&
+            !islandArrivalStated(raw) =>
+      '已受理',
     'done' when raw['ok'] == true => '已完成',
     _ when code == 'queued' => '已受理',
     _ => '待核对',
   };
+  final place = islandReceiptPlaces(raw).firstOrNull;
+  final line =
+      [
+            if (ghost) raw['fee_line'],
+            if (label == '没办成') raw['reason'],
+            raw['facts'],
+            if (!none) raw['reason'],
+            raw['text'],
+            raw['summary'],
+          ]
+          .map((v) => _islandVisible(v, 240))
+          .where((s) => s.isNotEmpty)
+          .firstOrNull ??
+      '';
+  final detail = [
+    if (line.isNotEmpty) line,
+    if (place != null && !line.contains(place)) '地点：$place',
+    if (label == '没办成' &&
+        code.isNotEmpty &&
+        code != 'ok' &&
+        RegExp(r'^[a-z_0-9.-]+$').hasMatch(code))
+      _islandVisible(raw['code'], 64),
+  ].join(' · ');
   return {
     'rid': '$id',
     'at': at,
     'label': label,
     'action': action,
-    'detail':
-        [
-              if (ghost) raw['fee_line'],
-              if (raw['ok'] == false) raw['reason'],
-              raw['facts'],
-              raw['reason'],
-              raw['text'],
-              raw['summary'],
-              if (raw['ok'] == false) code,
-            ]
-            .map((v) => _islandVisible(v, 320))
-            .where((s) => s.isNotEmpty)
-            .firstOrNull ??
-        '',
+    'detail': islandText(detail, 320),
     'spent': islandAmount(raw['spent_yuan']),
   };
 }

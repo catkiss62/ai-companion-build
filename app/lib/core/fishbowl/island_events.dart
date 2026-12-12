@@ -129,7 +129,7 @@ Future<void> _recordIslandReceipt(Transaction txn, String fish, Map r) async {
     ...row,
   }, conflictAlgorithm: ConflictAlgorithm.replace);
   await IslandStore.spriteReceipt(txn, fish, r);
-  await reconcileIslandWish(txn, fish, r);
+  final requested = await reconcileIslandWish(txn, fish, r);
   await reconcileIslandTurn(txn, fish, r);
   await recordIslandMediaReceipt(txn, fish, r);
   // The service's decision acknowledgment is not proof of having arrived.
@@ -153,6 +153,9 @@ Future<void> _recordIslandReceipt(Transaction txn, String fish, Map r) async {
     await txn.insert('island_stories', {
       'fish': fish,
       'rid': 'confirmed:${row['rid']}',
+      // Keep the actual experience in memory; private tasks have their own
+      // once-only delivery path, so the same receipt is not a second story.
+      if (requested) 'shared': -1,
       'at': row['at'],
       'kind': 'outside_receipt',
       'detail': fact,
@@ -213,7 +216,17 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     final receipt = data['receipt'] is Map ? data['receipt'] as Map : data;
     final raw = {
       'ts': event['ts'],
-      if (data['facts'] != null) 'facts': data['facts'],
+      for (final key in const [
+        'facts',
+        'ref',
+        'turn_id',
+        'source',
+        'where',
+        'code',
+        'action',
+        'reason',
+      ])
+        if (data[key] != null) key: data[key],
       ...receipt,
     };
     if (islandReceipt(raw, fish) != null) {
@@ -235,6 +248,8 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     'phone': '小手机',
     'outside_fee': '岛上账务',
     'outside_ghost': '平台代写',
+    'outside_turn': '回合超时',
+    'outside_line': '未送达的话',
     'decided': '岛服执行',
     'outside_receipt': '行动回执',
     'social': '岛上社交',
@@ -242,6 +257,7 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     'outside_paused': '岛端暂停',
     'town_news': '岛上近况',
   };
+  if (kind == 'outside_turn' && code('what') != 'timeout') return;
   final action = personalNotice
       ? '岛服通知'
       : kind == 'visit' && data['place'] == 'isle'
@@ -393,8 +409,29 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     label =
         {'default': '平台代走', 'plan': '按计划执行', 'auto': '自动兑换'}[data['source']] ??
         '岛服执行';
+  } else if (kind == 'outside_turn') {
+    label = '回合超时';
+    detail = '这一步没能及时答复，平台可能已改用默认动作。';
+    final ref = _islandId(data['ref']) ?? '',
+        turn = _islandId(data['turn_id']) ?? '';
+    if (ref.isNotEmpty || turn.isNotEmpty) {
+      await txn.rawUpdate(
+        '''
+        UPDATE island_wishes SET phase='uncertain',result=?,retry_at=?
+        WHERE fish=? AND born<=? AND phase='submitting' AND epoch=(SELECT epoch FROM fish WHERE id=?)
+        AND ((turn_ref<>'' AND turn_ref=?) OR (turn_id<>'' AND turn_id=?))
+      ''',
+        [detail, at + 60000, fish, at + 1500, fish, ref, turn],
+      );
+    }
+  } else if (kind == 'outside_line') {
+    label = '未送达';
+    final rule = clean(data['rule_zh'] ?? data['rule']);
+    detail = '有一句话没传出去。${rule.isNotEmpty ? '岛服规则：$rule' : ''}';
   } else if (kind == 'outside_ghost') {
     label = '平台代写';
+    detail = clean(data['fee_line'] ?? data['facts']);
+    if (detail.isEmpty) detail = '这句话由平台代写。';
   } else if (kind == 'outside_receipt') {
     label = data['ok'] == false ? '没办成' : '待核对';
   }
@@ -419,7 +456,11 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
     'label': label,
     'action': action,
     'detail': detail.isEmpty ? action : detail,
-    'spent': islandAmount(data['amount_yuan'] ?? data['spent_yuan']),
+    'spent': islandAmount(
+      data['amount_yuan'] ??
+          data['spent_yuan'] ??
+          (kind == 'outside_ghost' ? data['price_yuan'] : null),
+    ),
   }, conflictAlgorithm: ConflictAlgorithm.replace);
   if (important) {
     await txn.insert('island_stories', {

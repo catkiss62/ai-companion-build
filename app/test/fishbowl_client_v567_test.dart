@@ -152,7 +152,7 @@ void main() {
         client.requestAgency(token),
         throwsA(
           isA<IslandError>()
-              .having((e) => e.retryAfter, 'retry', const Duration(seconds: 14))
+              .having((e) => e.retryAfter, 'retry', const Duration(seconds: 90))
               .having((e) => e.code, 'code', 'rate_limited'),
         ),
       );

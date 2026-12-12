@@ -11,6 +11,7 @@ import 'island_service.dart'
         createIslandSocial,
         createIslandMedia,
         createIslandAlbum,
+        createIslandReports,
         settleIslandMedia;
 
 const islandQuotas = {'photo': 5, 'art': 2, 'paint': 2, 'song': 2};
@@ -38,7 +39,7 @@ class IslandStore {
     final dir = await getApplicationSupportDirectory();
     return openDatabase(
       p.join(dir.path, 'fishbowl_device_v1.db'),
-      version: 6,
+      version: 7,
       onCreate: (db, _) => create(db),
       onUpgrade: upgrade,
     );
@@ -50,6 +51,10 @@ class IslandStore {
     if (old < 4) await _createStream(db);
     if (old < 5) await _createSpriteOrders(db);
     if (old < 6 && next >= 6) await _createContinuity(db);
+    if (old < 7 && next >= 7) {
+      if (old >= 6) await createIslandWishes(db);
+      await _createReceiver(db);
+    }
   }
 
   static Future<void> create(Database db) async {
@@ -69,6 +74,19 @@ class IslandStore {
     await _createStream(db);
     await _createSpriteOrders(db);
     await _createContinuity(db);
+    await _createReceiver(db);
+  }
+
+  static Future<void> _createReceiver(Database db) async {
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS island_claims (fish TEXT NOT NULL,turn TEXT NOT NULL,'
+      'epoch INTEGER NOT NULL,owner TEXT NOT NULL,expires INTEGER NOT NULL,'
+      'attempts INTEGER NOT NULL, PRIMARY KEY(fish,turn))',
+    );
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS island_receiver_state (fish TEXT PRIMARY KEY, stats TEXT NOT NULL)',
+    );
+    await createIslandReports(db);
   }
 
   static Future<void> _createContinuity(Database db) async {
@@ -308,7 +326,7 @@ class IslandStore {
       await txn.insert('island_poll_lease', {
         'slot': 1,
         'owner': owner,
-        'until_ms': ms + 160000,
+        'until_ms': ms + 47000,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
       return true;
     });

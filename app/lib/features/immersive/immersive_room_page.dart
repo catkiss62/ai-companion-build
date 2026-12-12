@@ -1,5 +1,5 @@
 import '../../widgets/immersive_room_app_bar.dart';
-import '../../core/presentation/whale_motion.dart';
+import '../../widgets/whale_chat_controls.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -690,40 +690,21 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
     if (approved) await controller.confirmIncompleteReply();
   }
 
-  Widget _languageSelector() => Center(
-        child: Container(
-          padding: const EdgeInsets.all(3),
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .055),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: SizedBox(
-            height: 24,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final language in ChatLanguage.values)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 2),
-                    child: _ImmersiveLanguageButton(
-                      language: language,
-                      selected: _selectedLanguage == language,
-                      onPressed: () async {
-                        await controller.stopSpeech();
-                        if (!mounted) return;
-                        setState(() => _selectedLanguage = language);
-                        await controller.db.setSetting(
-                          'tts_language',
-                          language.key,
-                        );
-                      },
-                    ),
-                  ),
-              ],
-            ),
-          ),
+  Widget _languageSelector() => SpeechLanguageRail(
+    children: [
+      for (final language in ChatLanguage.values)
+        _ImmersiveLanguageButton(
+          language: language,
+          selected: _selectedLanguage == language,
+          onPressed: () async {
+            await controller.stopSpeech();
+            if (!mounted) return;
+            setState(() => _selectedLanguage = language);
+            await controller.db.setSetting('tts_language', language.key);
+          },
         ),
-      );
+    ],
+  );
 
   Future<void> _renameRoom() async {
     final room = controller.room;
@@ -1072,42 +1053,21 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
   Widget _nsfwButton(ImmersiveRoom room) {
     final active = room.nsfwActive;
     final manualPending = room.nsfwManualOverride.isNotEmpty;
-    final color = immersiveRailPink;
     final tooltip = controller.nsfwRouting
         ? '正在根据当前房间剧情判定本轮是否需要成人小说规则'
         : manualPending
             ? '已手动${active ? '开启' : '关闭'}；下一轮使用后恢复自动判定'
             : '自动判定当前${active ? '已开启' : '未开启'}；点击后下一轮强制${active ? '关闭' : '开启'}';
-    return Tooltip(
+    return ChatHeaderToggle(
       message: tooltip,
-      child: SizedBox(
-        height: 24,
-        child: OutlinedButton(
-          onPressed: controller.sending ||
-                  controller.ending ||
-                  controller.nsfwRouting ||
-                  room.isEnded
-              ? null
-              : () => controller.setNsfwActive(!active),
-          style: OutlinedButton.styleFrom(
-            foregroundColor: active ? color : Colors.white,
-            disabledForegroundColor:
-                active ? color.withValues(alpha: 0.6) : Colors.white70,
-            backgroundColor: active ? color.withValues(alpha: .10) : Colors.transparent,
-            side: BorderSide(
-              color: active ? color.withValues(alpha: .58) : Colors.white24,
-            ),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-            ),
-            minimumSize: Size.zero,
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            padding: const EdgeInsets.symmetric(horizontal: 7),
-            textStyle: Theme.of(context).textTheme.labelSmall,
-          ),
-          child: const Text('NSFW'),
-        ),
-      ),
+      active: active,
+      onPressed: controller.sending ||
+              controller.ending ||
+              controller.nsfwRouting ||
+              room.isEnded
+          ? null
+          : () => controller.setNsfwActive(!active),
+      child: const Text('NSFW'),
     );
   }
 
@@ -1241,7 +1201,7 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
                         Positioned(
                           left: 0,
                           right: 0,
-                          bottom: panelHeight - 16,
+                          bottom: panelHeight - ChatPanelGrip.inset,
                           child: Center(
                             child: GestureDetector(
                               behavior: HitTestBehavior.opaque,
@@ -1258,22 +1218,7 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
                                 'immersive_panel_fraction',
                                 _panelFraction.toStringAsFixed(3),
                               ),
-                              child: SizedBox(
-                                width: 96,
-                                height: 44,
-                                child: Center(
-                                  child: SizedBox.fromSize(
-                                    size: const Size(36, 4),
-                                    child: DecoratedBox(
-                                      decoration: BoxDecoration(
-                                        color: const Color(0x99ebe2ff),
-                                        borderRadius: BorderRadius.circular(2),
-                                        boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 3)],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
+                              child: const ChatPanelGrip(),
                             ),
                           ),
                         ),
@@ -1447,60 +1392,12 @@ class _ImmersiveInterruptedTurn extends StatelessWidget {
   }
 }
 
-class _ImmersiveLanguageButton extends StatelessWidget {
-  const _ImmersiveLanguageButton({
-    required this.language,
-    required this.selected,
-    required this.onPressed,
-  });
-
-  final ChatLanguage language;
-  final bool selected;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final languageName = switch (language) {
-      ChatLanguage.chinese => '中文',
-      ChatLanguage.japanese => '日语',
-      ChatLanguage.english => '英语',
-    };
-    return Tooltip(
-      message: '选择$languageName作为沉浸房间朗读语言',
-      child: Semantics(
-        button: true,
-        selected: selected,
-        label: '选择$languageName作为沉浸房间朗读语言',
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: onPressed,
-          child: AnimatedContainer(
-            duration: WhaleMotion.duration(context, 150),
-            constraints: const BoxConstraints(minWidth: 32, minHeight: 24),
-            alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-            decoration: BoxDecoration(
-              color: selected
-                  ? scheme.primary.withValues(alpha: .20)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Text(
-              language.label,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: selected
-                        ? scheme.primary
-                        : scheme.onSurfaceVariant,
-                    fontWeight:
-                        selected ? FontWeight.w700 : FontWeight.w500,
-                  ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+class _ImmersiveLanguageButton extends SpeechLanguageOption {
+  _ImmersiveLanguageButton({
+    required super.language,
+    required super.selected,
+    required super.onPressed,
+  }) : super(description: (languageName) => '选择$languageName作为沉浸房间朗读语言');
 }
 
 class _ImmersiveMessageView extends StatelessWidget {

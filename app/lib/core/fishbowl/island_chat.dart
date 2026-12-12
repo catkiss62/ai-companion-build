@@ -6,7 +6,7 @@ import 'island_service.dart';
 /// Entry point for the owner's ordinary private chat. The classifier decides
 /// meaning. Independent checks below limit stale, quoted, or ambiguous writes.
 class IslandChat {
-  static final _island = RegExp('鱼缸岛|鲸鱼岛|鲸遇|岛上|岛内|鲸币|饭票|小镇民宿|上岛|岛服|岛里');
+  static final _island = RegExp('鱼缸岛|鲸鱼岛|鲸遇|岛上|岛内|鲸币|饭票|小镇民宿|上岛|岛服|岛里|岛屿活动');
   static final _follow = RegExp(
     '约了谁|约好了吗|那家|附近|那边|那里|她们|那座|还有哪|那现在|还开|还有什么|那个店|居民|小手机|民宿|刚才那|小镇|巡街',
   );
@@ -17,7 +17,11 @@ class IslandChat {
   static final _islandDestination = RegExp(
     r'(?:鱼缸岛|鲸鱼岛|岛上|岛里|岛内)去(?!哪|过|了|没|不|谁|什么)[^，,。；;？?!！\n]{1,24}[。!！\s]*$',
   );
+  static final _perform = RegExp(
+    r'^(?:鱼缸岛|鲸鱼岛|岛上|在岛上|去岛上|你|请|现在|那就|帮我|自己|快|赶紧|先|，|\s)*(?:去)?(?:赴约|打工|巡街|串门|参加|体验|玩一局|玩一下|进店|坐坐)(?!吗|呢|了没|过)(?!.*[？?]).*',
+  );
   static bool _departing(String user) =>
+      _perform.hasMatch(user) ||
       _departure.hasMatch(user) ||
       (_islandDestination.hasMatch(user) &&
           !RegExp(r'[吗呢么][。!！\s]*$').hasMatch(user));
@@ -62,7 +66,7 @@ class IslandChat {
   }
 
   static final _lookup = RegExp(
-    '查|能看到|看得到|看看附近|看一下附近|有什么|有啥|有哪些|好玩|哪[里儿家]|近况|位置|余额|行程|回执|约定|朋友|好友|相册|地图|附近|打工|点歌|拍照|画一张|画幅|照片|合照|合影|唱片|鲸遇|私信|回复|打招呼|评论|点赞|发动态|串门|立绘|店开|艺术照|谁来了|哪里玩|逛店|花了|门后',
+    '可用工具|有什么能力|能做什么|能干什么|会做什么|怎么做|指南|岛规|有哪些工具|查|能看到|看得到|看看附近|看一下附近|有什么|有啥|有哪些|好玩|哪[里儿家]|近况|位置|余额|行程|回执|约定|朋友|好友|相册|地图|附近|打工|点歌|拍照|画一张|画幅|照片|合照|合影|唱片|鲸遇|私信|回复|打招呼|评论|点赞|发动态|串门|立绘|店开|艺术照|谁来了|哪里玩|逛店|花了|门后',
   );
   static final _external = RegExp(
     r'(?:https?://|QQ\s*群|群聊|B站|哔哩|上网搜|网页搜|游戏厅|模型对谈|工作模式|角色扮演|假装|剧情|模拟一下|沉浸房间|联网搜索|生图模型|点歌卡|网易云)',
@@ -94,7 +98,8 @@ class IslandChat {
       return false;
     }
     if (_island.hasMatch(user) || routed) {
-      return _verify.hasMatch(user) ||
+      return wantsToolList(user) ||
+          _verify.hasMatch(user) ||
           _cancel.hasMatch(user) ||
           _lookup.hasMatch(user) ||
           (_departing(user) && !_later.hasMatch(user));
@@ -107,6 +112,23 @@ class IslandChat {
           '你.{0,8}出门|出门逛|去逛逛|操作一下.{0,5}出门|走去|去刚才|去那家|去那里|巡街|民宿|去.{0,8}(?:书店|咖啡馆|镜湖|酒馆|电玩城)|刚才那家|岛上那张',
         ).hasMatch(user);
   }
+
+  static bool verifyOnly(String user) =>
+      _verify.hasMatch(user) &&
+      _verifyOnly(user, 'go') &&
+      _verifyOnly(user, 'cancel');
+  static bool ownerMention(String user, List<String> recent) =>
+      !_external.hasMatch(user) &&
+      (_island.hasMatch(user) || recent.any(_island.hasMatch));
+  static bool wantsAction(String user) =>
+      !islandOwnerReadOnly(user) &&
+      !_veto.hasMatch(user) &&
+      !_cancel.hasMatch(user) &&
+      !_later.hasMatch(user) &&
+      _departing(user);
+  static bool wantsToolList(String user) => RegExp(
+    '能.{0,9}(?:做|干)什么|支持.{0,9}(?:功能|操作)|能做什么|能干什么|会做什么|可用.{0,5}工具|哪些.{0,6}(?:工具|能力|操作|调用)|能调用|有什么.{0,6}(?:能力|工具|可.{0,2}调用)|查.{0,4}工具',
+  ).hasMatch(user);
 
   static const _extraTopics = {
     '约定',
@@ -139,7 +161,8 @@ class IslandChat {
   // Preserve her first-channel voice without turning a thought into a fact.
   // Only an explicitly prospective sentence can precede a real acknowledgement.
   static String _intentReply(Map plan, String result) {
-    if (!result.startsWith('我已经跟岛上申请') &&
+    if (!result.startsWith('已申请岛上回合') &&
+        !result.startsWith('已补申请') &&
         !result.startsWith('我记下来啦') &&
         !result.startsWith('我已经动身去') &&
         !result.startsWith('岛上已经接下')) {
@@ -166,6 +189,8 @@ class IslandChat {
     required bool routed,
     required Future<bool> Function() cancelled,
     IslandService? service,
+    Map<String, dynamic>? requestedPlan,
+    String? expectedNonce,
     String userMessageId = '',
     DateTime? userAt,
     String previousAssistant = '',
@@ -188,12 +213,14 @@ class IslandChat {
       return important ? '我的鱼缸岛还没开启同步，暂时查不到岛上的实时情况。' : null;
     }
     final nonce = binding['binding'] as String;
+    if (expectedNonce != null && expectedNonce != nonce)
+      return '岛上绑定已经变了，这次没有执行。';
     Future<bool> stopped() async =>
         await cancelled() || !await island.activeBinding(nonce);
     try {
       if (await stopped()) return '这次岛上操作已经停止。';
       if (sprite != null) {
-        if (!allowWrites &&
+        if ((!allowWrites || islandOwnerReadOnly(user)) &&
             {
               IslandSpriteIntent.confirm,
               IslandSpriteIntent.offer,
@@ -211,14 +238,16 @@ class IslandChat {
         );
       }
       final privateData = {'近期话题': recent, '当前消息': user};
-      final plan = await island.decide(
-        lane: 'fishbowl_chat_plan',
-        cancelled: stopped,
-        messages: [
-          {'role': 'system', 'content': _prompt()},
-          {'role': 'user', 'content': jsonEncode(privateData)},
-        ],
-      );
+      final plan =
+          requestedPlan ??
+          await island.decide(
+            lane: 'fishbowl_chat_plan',
+            cancelled: stopped,
+            messages: [
+              {'role': 'system', 'content': _prompt()},
+              {'role': 'user', 'content': jsonEncode(privateData)},
+            ],
+          );
       if (await stopped()) return '刚才已经停下来了。';
       final action = plan['action'];
       final verify = _verifyOnly(user, action);
@@ -226,7 +255,10 @@ class IslandChat {
       final media = plan['media'];
       final external = _external.hasMatch(user);
       final quoted = RegExp(
-        '假如|假设|转述|原话|他说|她说|复述|举例|如果|翻译|别人的|群友|朋友说|不要取消',
+        '假如|假设|转述|原话|他说|她说|复述|举例|如果|翻译|别人的|群友|朋友说|不要取消|扮演|假装|引用',
+      ).hasMatch(user);
+      final quotedCommand = RegExp(
+        r'[「『“](?:请你|请|你|鱼缸岛|岛上|现在|去|出门)',
       ).hasMatch(user);
       final now = island.clock();
       final age = now.difference(userAt ?? now);
@@ -238,9 +270,11 @@ class IslandChat {
           _island.hasMatch(user) || recent.any(_island.hasMatch);
       final writable =
           fresh &&
+          !islandOwnerReadOnly(user) &&
           ownerContext &&
           !verify &&
           !quoted &&
+          !quotedCommand &&
           !external &&
           userMessageId.isNotEmpty;
       final execute =
@@ -301,7 +335,7 @@ class IslandChat {
           to = '';
         }
         final ids = RegExp(
-          r'(?:[BLA]-\d{2,5}(?:[-_][0-9A-Za-z]{1,4})?|s_[0-9a-f]{8})',
+          r'(?:[BLAPOF]-\d{2,5}(?:[-_][0-9A-Za-z]{1,4})?|s_[0-9a-f]{8})',
           caseSensitive: false,
         );
         final candidates = ids.allMatches(user).map((m) => m[0]!).toSet();
@@ -337,9 +371,11 @@ class IslandChat {
         );
       }
       if (fresh &&
+          !islandOwnerReadOnly(user) &&
           ownerContext &&
           !verify &&
           !quoted &&
+          !quotedCommand &&
           !external &&
           action == 'album' &&
           !_veto.hasMatch(user) &&
@@ -384,6 +420,9 @@ class IslandChat {
               media is Map)) {
         return '这是之前那一轮的请求，我没有重新执行。';
       }
+      // Native calls use the same owner gates. A rejected action cannot be
+      // silently reinterpreted as a read, or trigger an extra planner.
+      if (requestedPlan != null) return '当前消息没有核实这项授权，暂未执行。';
       final topics = plan['topics'];
       final wanted = <String>{
         if (verify) ...['我的', '回执'],

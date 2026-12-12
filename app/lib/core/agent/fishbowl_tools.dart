@@ -1,0 +1,223 @@
+import 'agent_tool.dart';
+
+/// Only the current private conversation can offer this catalogue. The island
+/// listener uses its own turn contract and never gets private owner tools.
+abstract final class FishbowlTools {
+  static const status = 'fishbowl.status';
+  static const guide = 'fishbowl.guide';
+  static const explore = 'fishbowl.explore';
+  static const outing = 'fishbowl.outing';
+  static const activity = 'fishbowl.activity';
+  static const friends = 'fishbowl.friends';
+  static const jingyu = 'fishbowl.jingyu';
+  static const media = 'fishbowl.media';
+  static const itinerary = 'fishbowl.itinerary';
+
+  static const definitions = [
+    AgentToolDefinition(
+      id: status,
+      title: '查看鱼缸岛状态',
+      description: '查我的位置和状态、岛上外观、预算与能力。附近先查我的，再查地图或玩的。',
+      risk: AgentToolRisk.readOnly,
+      executable: true,
+      userTurnAvailable: true,
+      autonomousAvailable: false,
+    ),
+    AgentToolDefinition(
+      id: guide,
+      title: '查阅岛上指南',
+      description: '查最新版指南、镇规、报价或某个动作的做法。verb 填岛上动作名。',
+      risk: AgentToolRisk.readOnly,
+      executable: true,
+      userTurnAvailable: true,
+      autonomousAvailable: false,
+    ),
+    AgentToolDefinition(
+      id: explore,
+      title: '查看岛上地点与玩法',
+      description: '查附近、店铺、游戏、居民或商品。用 near、spot、page 等定位，清单不代表亲历。',
+      risk: AgentToolRisk.readOnly,
+      executable: true,
+      userTurnAvailable: true,
+      autonomousAvailable: false,
+    ),
+    AgentToolDefinition(
+      id: outing,
+      title: '安排岛上出行',
+      description:
+          '明确请我现在出门用 go，直达对方本轮指定的准确地点用 walk，日后建议用 suggest，明确撤回用 cancel。plan 保留门牌号，不能写入私聊细节。申请和抵达分开。',
+      risk: AgentToolRisk.proposal,
+      executable: true,
+      userTurnAvailable: true,
+      autonomousAvailable: false,
+    ),
+    AgentToolDefinition(
+      id: activity,
+      title: '安排岛上活动',
+      description: '本轮明确请我去串门、打工、赴约或参加娱乐时，交岛上回合安排。plan 简述目标，不代办付费订单。',
+      risk: AgentToolRisk.proposal,
+      executable: true,
+      userTurnAvailable: true,
+      autonomousAvailable: false,
+    ),
+    AgentToolDefinition(
+      id: friends,
+      title: '查看好友与处理约定',
+      description:
+          '查朋友、约定、串门、私信。明确要求时向已核实好友私信 phone 或邀请 meet。需 to、text，见面另填 place、what、at 或 in_hours。',
+      risk: AgentToolRisk.proposal,
+      executable: true,
+      userTurnAvailable: true,
+      autonomousAvailable: false,
+    ),
+    AgentToolDefinition(
+      id: jingyu,
+      title: '查看或参与鲸遇',
+      description:
+          '读鲸遇。明确要求时才点赞 like、评论 say、招呼 hi 或发动态 post。保留真实动态号 post，text 只写公开内容。',
+      risk: AgentToolRisk.proposal,
+      executable: true,
+      userTurnAvailable: true,
+      autonomousAvailable: false,
+    ),
+    AgentToolDefinition(
+      id: media,
+      title: '处理岛上照片与作品',
+      description:
+          '查相册、订单。分享已有照片用 album，query 写筛选条件。明确新建付费单才可普通照 photo、艺术照 art、画铺 paint 或点歌 song。地图立绘有单独确认。',
+      risk: AgentToolRisk.proposal,
+      executable: true,
+      userTurnAvailable: true,
+      autonomousAvailable: false,
+    ),
+    AgentToolDefinition(
+      id: itinerary,
+      title: '核对岛上行程与回执',
+      description: '核实回执或按天查本机行程。days_ago 从 0 开始，scene 可填店名、人名等。避免把打算当作已经完成。',
+      risk: AgentToolRisk.readOnly,
+      executable: true,
+      userTurnAvailable: true,
+      autonomousAvailable: false,
+    ),
+  ];
+
+  static const read = <String, List<String>>{
+    status: ['我的', '样子', '统计', '余额', '能力'],
+    guide: ['指南', '镇规', '怎么做', '价'],
+    explore: ['玩的', '店', '地图', '镇民', '地', '楼', '铺位', '缺的', '我的店', '田'],
+    friends: ['朋友', '约定', '串门', '私信', '礼物'],
+    jingyu: ['鲸遇'],
+    media: ['相册', '订单'],
+    itinerary: ['回执', '近况', '战绩', '一周', '本机行程'],
+  };
+  static const write = <String, List<String>>{
+    outing: ['go', 'walk', 'suggest', 'cancel'],
+    activity: ['go'],
+    friends: ['phone', 'meet'],
+    jingyu: ['like', 'say', 'hi', 'post'],
+    media: ['album', 'photo', 'art', 'song', 'paint'],
+  };
+  static bool owns(String id) => read.containsKey(id) || write.containsKey(id);
+  static String native(String id) => id.replaceFirst('.', '_');
+  static final Map<String, String> idsByName = {
+    for (final d in definitions) native(d.id): d.id,
+  };
+  static const _args = <String, List<String>>{
+    guide: ['verb', 'page'],
+    explore: ['near', 'page', 'spot', 'good', 'type', 'kind', 'more'],
+    outing: ['to', 'plan'],
+    activity: ['to', 'plan'],
+    friends: [
+      'to',
+      'text',
+      'place',
+      'at',
+      'in_hours',
+      'what',
+      'visit_id',
+      'before',
+      'page',
+    ],
+    jingyu: ['to', 'post', 'text', 'section'],
+    media: [
+      'query',
+      'to',
+      'title',
+      'singer',
+      'scene',
+      'wish',
+      'venue_id',
+      'with',
+      'page',
+      'before',
+    ],
+    itinerary: ['days_ago', 'scene', 'before', 'days', 'section', 'page'],
+  };
+
+  static Map<String, Object?> schema(
+    AgentToolDefinition d, {
+    bool writes = true,
+    bool albumOnly = false,
+  }) => {
+    'type': 'function',
+    'function': {
+      'name': native(d.id),
+      'description': d.description,
+      'parameters': {
+        'type': 'object',
+        'additionalProperties': false,
+        'required': ['op'],
+        'properties': {
+          'op': {
+            'type': 'string',
+            'enum': [
+              ...?read[d.id],
+              if (writes)
+                ...?write[d.id]
+              else if (albumOnly && d.id == media)
+                'album',
+            ],
+          },
+          for (final key in _args[d.id] ?? const <String>[])
+            key: switch (key) {
+              'with' => {
+                'type': 'array',
+                'items': {'type': 'string'},
+                'description': '合影好友的真实鱼号',
+              },
+              'in_hours' ||
+              'page' ||
+              'days_ago' ||
+              'days' => {'type': 'integer'},
+              'more' => {
+                'type': 'string',
+                'description': '岛服支持的其他只读筛选项，JSON 对象字符串',
+              },
+              _ => {'type': 'string'},
+            },
+        },
+      },
+    },
+  };
+
+  static bool valid(String id, Map raw) {
+    if (!owns(id) ||
+        !(read[id]?.contains(raw['op']) == true ||
+            write[id]?.contains(raw['op']) == true))
+      return false;
+    if (raw.keys.any((k) => k != 'op' && _args[id]?.contains(k) != true))
+      return false;
+    for (final e in raw.entries) {
+      final v = e.value;
+      if (e.key == 'with') {
+        if (v is! List ||
+            v.length > 8 ||
+            v.any((i) => i is! String || i.length > 128))
+          return false;
+      } else if (v is! String && v is! int || v.toString().length > 1200) {
+        return false;
+      }
+    }
+    return true;
+  }
+}

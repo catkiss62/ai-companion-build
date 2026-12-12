@@ -2,7 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import '../lib/features/lens/lens_page.dart';
+import 'package:ai_companion_localfirst/core/presentation/app_theme.dart';
+import 'package:ai_companion_localfirst/features/lens/lens_page.dart';
 
 void main() {
   for (final travel in [false, true]) {
@@ -211,4 +212,65 @@ void main() {
       expect(events.length, atExit);
     });
   }
+
+  testWidgets('compact lens keeps its camera and input accessible with a tall keyboard', (tester) async {
+    final binding = tester.binding;
+    final messenger = binding.defaultBinaryMessenger;
+    const calls = MethodChannel('ai_companion/lens');
+    var starts = 0;
+    var views = 0;
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views, (call) async {
+      if (call.method == 'create') return ++views;
+      if (call.method == 'resize') return {'width': 320.0, 'height': 240.0};
+      return null;
+    });
+    messenger.setMockMethodCallHandler(calls, (call) async {
+      if (call.method == 'start') starts++;
+      if (call.method == 'start' || call.method == 'permission') return true;
+      if (call.method == 'zoomInfo') {
+        return {'levels': [0.6, 1.0, 2.0], 'selected': 1.0};
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(calls, null);
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+      tester.view.resetViewInsets();
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 480);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(MaterialApp(
+      theme: CompanionAppTheme.dark(),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          disableAnimations: true, textScaler: const TextScaler.linear(2),
+        ),
+        child: child!,
+      ),
+      home: const LensPage(travel: false),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('1×'), findsOneWidget);
+    await tester.tap(find.byTooltip('打字'));
+    await tester.pumpAndSettle();
+    tester.view.viewInsets = const FakeViewPadding(bottom: 296);
+    await tester.enterText(find.byType(TextField), '看这边');
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('1×'), findsNothing);
+    expect(tester.getBottomRight(find.byType(TextField)).dy, lessThanOrEqualTo(184));
+    expect(find.byTooltip('发送').hitTestable(), findsOneWidget);
+    expect(tester.getSize(find.byType(AndroidView)).height, greaterThan(0));
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(find.text('看这边'), findsOneWidget);
+    expect(find.text('1×'), findsOneWidget);
+    expect(starts, 1);
+    expect(views, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
 }

@@ -350,6 +350,9 @@ void main() {
       await service.retryIslandWish();
       expect(count('agency'), 1);
       now = now.add(const Duration(seconds: 1));
+      await service.retryIslandWish();
+      expect(count('agency'), 1, reason:'DSH waits an extra two seconds after retry_after');
+      now = now.add(const Duration(seconds: 2));
       await Future.wait([service.retryIslandWish(), service.retryIslandWish()]);
       expect(count('agency'), 2);
       await service.retryIslandWish();

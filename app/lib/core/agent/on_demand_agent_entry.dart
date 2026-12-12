@@ -37,7 +37,7 @@ class OnDemandAgentEntry {
   }
   Set<String> toolIds({bool cedarConfigured = false, bool cedarBlindPlay = false}) => {
     for (final tool in AgentToolRegistry.userTurnExecutable)
-      if ((cedarConfigured || !tool.id.startsWith('cedar_toy.')) &&
+      if (!tool.id.startsWith('fishbowl.') && (cedarConfigured || !tool.id.startsWith('cedar_toy.')) &&
           (!cedarBlindPlay || !tool.id.startsWith('public_web.')))
         tool.id,
   };

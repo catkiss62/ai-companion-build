@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:uuid/uuid.dart';
@@ -15,6 +16,8 @@ part 'island_wish.dart';
 part 'island_media.dart';
 part 'island_album.dart';
 part 'island_autonomy.dart';
+part 'island_receiver.dart';
+part 'island_report_queue.dart';
 part 'island_events.dart';
 part 'island_sprite.dart';
 
@@ -43,6 +46,7 @@ class IslandService {
     eraseCredential: SecureConfig.instance.clearIslandBinding,
   );
 
+  final IslandReceiver receiver = IslandReceiver();
   final IslandClient client;
   final IslandStore store;
   final Future<String?> Function() readCredential;
@@ -146,6 +150,7 @@ class IslandService {
 
     const safeStates = {
       '已申请',
+      '已恢复',
       '已撤回',
       '待重试',
       '待考虑',
@@ -192,6 +197,7 @@ class IslandService {
     };
     return {
       'bound': true,
+      'receiver': await receiverDiagnostics(b['id'] as String),
       'sync': f['enabled'] == true,
       'autonomous': f['autonomous'] == true,
       for (final key in ['isleOpen', 'isleHere', 'stale', 'websitePaused'])
@@ -377,7 +383,28 @@ class IslandService {
   });
 
   Future<void> setAutonomous(String nonce, bool on) async {
-    if (on) await guide(nonce, refresh: true);
+    if (on) {
+      // Some rounds (including first contact, visits and games) are complete
+      // without /isle/static. Do not make that optional endpoint a login gate.
+      final b = await _require(nonce, enabled: true);
+      try {
+        await guide(nonce, refresh: true);
+      } on IslandError catch (e) {
+        if (e.status == 401 ||
+            e.status == 403 ||
+            const {'TOWN_OUTSIDE_CODE', 'TOWN_OFF'}.contains(e.code))
+          rethrow;
+        await _require(nonce, enabled: true);
+        await store.decision(
+          b['id'] as String,
+          'guide:initial',
+          clock(),
+          '岛规更新',
+          '暂时没取到新指南，先按当前回合资料处理。需要核价的行动仍须核实费用。',
+          state: '待核对',
+        );
+      }
+    }
     await _write(() async {
       final b = await _require(nonce, enabled: true);
       await store.autonomy(b['id'] as String, on);

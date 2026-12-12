@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'whale_chat_controls.dart';
+
 /// Keeps the room title and controls on the standard toolbar.
 class ImmersiveRoomAppBar extends StatelessWidget
     implements PreferredSizeWidget {
@@ -49,9 +51,13 @@ class ImmersiveRoomAppBar extends StatelessWidget
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                for (final control in controls) ...[
-                  control,
-                  SizedBox(width: gap),
+                for (int i = 0; i < controls.length; i++) ...[
+                  controls[i],
+                  SizedBox(
+                    width: i + 1 < controls.length
+                        ? SpeechLanguageRail.toggleSpacing
+                        : gap,
+                  ),
                 ],
                 ...actions,
               ],

@@ -29,9 +29,7 @@ class RelationshipHorizon extends StatelessWidget {
                 child: CustomPaint(painter: _HorizonPainter()),
               ),
             ),
-            const Positioned.fill(
-              child: IgnorePointer(child: _ReflectedStars()),
-            ),
+            const Positioned.fill(child: IgnorePointer(child: _Tide())),
             SizedBox(width: double.infinity, child: child),
           ],
         ),
@@ -60,100 +58,39 @@ class _HorizonPainter extends CustomPainter {
     ).createShader(sky);
     canvas.drawRect(sky, paint);
     paint.shader = null;
-
-    final w = size.width, h = size.height;
-    void wave(double y, double rise, double crest, int color, int light) {
-      final horizon = Path()
-        ..moveTo(0, h * y)
-        ..cubicTo(w * .42, h * (y + .16), w * .54, h * rise, w * .75, h * crest)
-        ..quadraticBezierTo(w * .91, h * (crest + .1), w, h * (crest - .09));
-      canvas.drawPath(
-        horizon,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = .85
-          ..color = Color(light),
-      );
-      horizon.lineTo(w, h + 1);
-      horizon.lineTo(0, h + 1);
-      horizon.close();
-      canvas.drawPath(
-        horizon,
-        Paint()
-          ..shader = LinearGradient(
-            colors: [const Color(0x00463665), Color(color)],
-            stops: const [.24, .91],
-          ).createShader(sky),
-      );
+    // Keep the subtle, static atmospheric texture off the repainting tide.
+    final random = math.Random(279);
+    for (var i = 0; i < 55; i++) {
+      final x = size.width * (.48 + .52 * random.nextDouble());
+      final y = size.height * (.05 + .64 * random.nextDouble());
+      paint.color = Color.fromARGB(55 + random.nextInt(58), 255, 238, 223);
+      canvas.drawCircle(Offset(x, y), .2 + .34 * random.nextDouble(), paint);
     }
-
-    wave(.76, .42, .64, 0x887b60aa, 0x1ac5aefa);
-    wave(.88, .46, .69, 0xdd8168b2, 0x49bba5ff);
-
-    // Draw in a local coordinate system to preserve the silhouette.
-    final scale = math.min(w / 325, h / 85);
-    canvas.save();
-    canvas.translate(.79 * w, .51 * h);
-    canvas.scale(scale);
-    canvas.rotate(-.27);
-    final tail = Path()
-      ..moveTo(-6, 21)
-      ..cubicTo(-10, -3, -34, 10, -41, -18)
-      ..cubicTo(-28, -12, -11, -24, 0, -3)
-      ..cubicTo(9, -23, 25, -13, 39, -23)
-      ..cubicTo(35, 3, 9, -2, 10, 22)
-      ..quadraticBezierTo(2, 20, -6, 21)
-      ..close();
-    paint.shader = const LinearGradient(
-      begin: Alignment.topCenter,
-      end: Alignment.bottomCenter,
-      colors: [Color(0xfff7e1ff), Color(0xffccb6ee), Color(0xffa685d8)],
-    ).createShader(tail.getBounds());
-    canvas.drawPath(tail, paint);
-    paint.shader = null;
-    canvas.clipPath(tail);
-    final flukes = Path()
-      ..moveTo(-41, -18)
-      ..cubicTo(-27, 0, -16, -11, 1, 12)
-      ..cubicTo(9, -9, 32, -4, 39, -23)
-      ..lineTo(43, 23)
-      ..lineTo(-41, 23)
-      ..close();
-    canvas.drawPath(flukes, paint..color = const Color(0x688263c3));
-    for (final dot in const [
-      Offset(-22, -9),
-      Offset(-17, -8),
-      Offset(18, -11),
-    ]) {
-      canvas.drawCircle(dot, 1.25, paint..color = const Color(0x99a186cf));
-    }
-    canvas.restore();
-    wave(.96, .59, .696, 0xec8169b4, 0xa8eedfff);
-    wave(.90, .77, .827, 0xcf9680c9, 0x65cba8ff);
-    wave(1.04, .84, .95, 0x9963519d, 0x53eadcff);
   }
 
   @override
   bool shouldRepaint(_HorizonPainter oldDelegate) => false;
 }
 
-class _ReflectedStars extends StatefulWidget {
-  const _ReflectedStars();
+class _Tide extends StatefulWidget {
+  const _Tide();
   @override
-  State<_ReflectedStars> createState() => _ReflectedStarsState();
+  State<_Tide> createState() => _TideState();
 }
 
-class _ReflectedStarsState extends State<_ReflectedStars>
-    with SingleTickerProviderStateMixin {
+class _TideState extends State<_Tide> with SingleTickerProviderStateMixin {
   late final _clock = AnimationController(
     vsync: this,
-    duration: const Duration(seconds: 7),
+    duration: const Duration(seconds: 36),
   );
+
+  late final _painter = _TidePainter(_clock);
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (!WhaleMotion.enabled(context)) {
+    if (!WhaleMotion.enabled(context) ||
+        MediaQuery.accessibleNavigationOf(context)) {
       _clock.stop();
     } else if (!_clock.isAnimating) {
       _clock.repeat();
@@ -167,30 +104,185 @@ class _ReflectedStarsState extends State<_ReflectedStars>
   }
 
   @override
-  Widget build(BuildContext context) =>
-      RepaintBoundary(child: CustomPaint(painter: _StarsPainter(_clock)));
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: CustomPaint(painter: _painter, willChange: _clock.isAnimating),
+  );
 }
 
-class _StarsPainter extends CustomPainter {
-  _StarsPainter(this.phase) : super(repaint: phase);
+class _TidePainter extends CustomPainter {
+  _TidePainter(this.phase) : super(repaint: phase);
   final Animation<double> phase;
+
+  static const _waves = [
+    (.76, .42, .64, 0x887b60aa, 0x1ac5aefa),
+    (.88, .46, .69, 0xdd8168b2, 0x49bba5ff),
+    (.96, .59, .696, 0xff8169b4, 0xa8eedfff),
+    (.90, .77, .827, 0xcf9680c9, 0x65cba8ff),
+    (1.04, .84, .95, 0x9963519d, 0x53eadcff),
+  ];
+  Size? _paintSize;
+  final _water = <Paint>[];
+  final _rims = <Paint>[];
+  final _tail = Paint()
+    ..shader = const LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [Color(0xffffedfa), Color(0xffd1bef1), Color(0xffa685d8)],
+    ).createShader(const Rect.fromLTRB(-41, -24, 39, 22));
+
+  void _prepare(Size size) {
+    if (_paintSize == size) return;
+    _paintSize = size;
+    _water.clear();
+    _rims.clear();
+    for (var i = 0; i < _waves.length; i++) {
+      final layer = _waves[i];
+      _rims.add(
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = .85
+          ..shader = LinearGradient(
+            colors: [Color(layer.$5).withAlpha(0), Color(layer.$5)],
+            stops: const [.27, .66],
+          ).createShader(Offset.zero & size),
+      );
+      _water.add(
+        Paint()
+          ..shader = LinearGradient(
+            colors: [const Color(0x00463665), Color(layer.$4)],
+            // The near crest masks the submerged part of the tail.
+            stops: [.24, i == 2 ? .68 : .91],
+          ).createShader(Offset.zero & size),
+      );
+    }
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    _prepare(size);
     final paint = Paint();
+    final w = size.width, h = size.height;
+    // Integer harmonics make every layer loop without a discontinuity.
+    final t = phase.value * math.pi * 2;
+    final scale = math.min(w / 325, h / 85);
+    void wave(int i) {
+      final (y, rise, high, _, _) = _waves[i];
+      final a = (4 + i) * t + 1.9 * i;
+      final drift = .028 * math.cos(a);
+      final lift = scale * (1.45 + .2 * i);
+      final line = Path()
+        ..moveTo(0, h * y + math.sin(a) * lift)
+        ..cubicTo(
+          w * (.42 + drift),
+          h * (y + .16) + math.sin(a - .7) * lift,
+          w * (.54 + drift),
+          h * rise + math.sin(a - 1.7) * lift,
+          w * (.75 + drift * .4),
+          h * high + math.sin(a - 2.8) * lift,
+        )
+        ..quadraticBezierTo(
+          w * (.91 - drift),
+          h * (high + .1) + math.sin(a - 3.9) * lift,
+          w,
+          h * (high - .09) + math.sin(a - 4.5) * lift,
+        );
+      canvas.drawPath(line, _rims[i]);
+      line.lineTo(w, h + 1);
+      line.lineTo(0, h + 1);
+      line.close();
+      canvas.drawPath(line, _water[i]);
+    }
+
+    wave(0);
+    wave(1);
+    // The pivot stays in the water; the tips follow the trunk with a delay.
+    final sway = 6 * t;
+    final left = 1.8 * math.sin(sway - .78);
+    final right = 1.6 * math.sin(sway - 1.32);
+    canvas.save();
+    canvas.translate(.8 * w, .72 * h + 1.3 * scale * math.sin(5 * t));
+    canvas.scale(scale);
+    canvas.rotate(-.27 + .088 * math.sin(sway));
+    canvas.translate(-2, -19);
+    final tail = Path()
+      ..moveTo(-6, 25)
+      ..cubicTo(-10, -3, -34, 10, -41, -18 + left)
+      ..cubicTo(-28, -12 + left, -11, -24, 0, -3)
+      ..cubicTo(9, -23, 25, -13 + right, 39, -23 + right)
+      ..cubicTo(35, 3, 9, -2, 10, 25)
+      ..close();
+    canvas.drawPath(tail, _tail);
+    canvas.clipPath(tail);
+    final flukes = Path()
+      ..moveTo(-41, -18 + left)
+      ..cubicTo(-27, 0, -16, -11, 1, 12)
+      ..cubicTo(9, -9, 32, -4, 39, -23 + right)
+      ..lineTo(43, 26)
+      ..lineTo(-41, 26)
+      ..close();
+    canvas.drawPath(flukes, paint..color = const Color(0x688263c3));
+    canvas.drawPath(
+      tail,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8
+        ..color = const Color(0x85fff3ff),
+    );
+    for (final dot in const [
+      Offset(-22, -9),
+      Offset(-17, -8),
+      Offset(18, -11),
+    ]) {
+      canvas.drawCircle(dot, 1.25, paint..color = const Color(0x99a186cf));
+    }
+    canvas.restore();
+    wave(2);
+    wave(3);
+    wave(4);
+    // Small, broken highlights move across the foreground water.
+    const glints = [
+      (.75, .76, 5.5),
+      (.835, .78, 3.0),
+      (.80, .82, 6.5),
+      (.73, .87, 2.7),
+      (.9, .87, 4.0),
+      (.775, .92, 8.0),
+      (.665, .79, 1.8),
+    ];
+    for (var i = 0; i < glints.length; i++) {
+      final (x, y, length) = glints[i];
+      final a = (6 + i % 3) * t + 2.1 * i;
+      final bright = .5 + .5 * math.sin(a);
+      final at = Offset(
+        w * x + scale * 3 * math.sin(a),
+        h * y + scale * 1.2 * math.cos(a),
+      );
+      paint.color = const Color(
+        0xffffdcf2,
+      ).withValues(alpha: .13 + .5 * bright);
+      canvas.drawOval(
+        Rect.fromCenter(
+          center: at,
+          width: scale * length * (.6 + .6 * bright),
+          height: scale * 1.2,
+        ),
+        paint,
+      );
+    }
     const points = [
       (.605, .27, 4.8),
-      (.917, .245, 6.5),
+      (.94, .29, 6.5),
       (.685, .17, 1.3),
       (.955, .5, 1.4),
       (.55, .53, 1.0),
       (.77, .09, .85),
-      (.636, .48, .85),
+      (.61, .46, .85),
       (.877, .54, 1.0),
     ];
     for (var i = 0; i < points.length; i++) {
       final (x, y, radius) = points[i];
-      final sparkle = .5 + .5 * math.cos((phase.value + .38 * i) * math.pi * 2);
+      final sparkle = .5 + .5 * math.cos((5 + i % 3) * t + 2.4 * i);
       final center = Offset(size.width * x, size.height * y);
       final r = radius * (.84 + .16 * sparkle);
       paint.color = const Color(
@@ -211,5 +303,5 @@ class _StarsPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_StarsPainter oldDelegate) => phase != oldDelegate.phase;
+  bool shouldRepaint(_TidePainter oldDelegate) => phase != oldDelegate.phase;
 }

@@ -598,6 +598,9 @@ extension IslandMedia on IslandService {
         autonomous != messageId.startsWith('turn:')) {
       return '这次岛上订单信息不完整，尚未提交。';
     }
+    if (!autonomous && islandOwnerReadOnly(ownerRequest)) {
+      return '只是询问，未提交订单。';
+    }
     if (!autonomous) {
       final ask = switch (kind) {
         'photo' => RegExp('拍|合照|合影|照一张|来张照片'),
@@ -640,6 +643,14 @@ extension IslandMedia on IslandService {
 
     Future<String> report(String status, String detail) async {
       try {
+        if (!autonomous && const {'未办成', '已取消', '已退款'}.contains(status)) {
+          await db.update(
+            'island_media_reports',
+            {'report': 'sent'},
+            where: 'fish=? AND ref=? AND binding=?',
+            whereArgs: [fish, ref, nonce],
+          );
+        }
         await store.decision(fish, ref, clock(), title, detail, state: status);
       } catch (_) {
         /* A failed diagnostic must not cause another charge. */
@@ -738,8 +749,8 @@ extension IslandMedia on IslandService {
       }
       if (await stopped()) return '已停止下单。';
       final cap = prefs['day_cap_cents'] as int?;
-      reserved = await db.transaction(
-        (txn) => _reserveMedia(
+      reserved = await db.transaction((txn) async {
+        final admitted = await _reserveMedia(
           txn,
           fish,
           ref,
@@ -753,8 +764,18 @@ extension IslandMedia on IslandService {
           spent,
           balance,
           socialLeft,
-        ),
-      );
+        );
+        if (admitted && !autonomous) {
+          await txn.insert('island_media_reports', {
+            'fish': fish,
+            'ref': ref,
+            'binding': nonce,
+            'epoch': epoch,
+            'born': start.millisecondsSinceEpoch,
+          });
+        }
+        return admitted;
+      });
       if (!reserved) return await existing() ?? '不重复提交这笔订单。';
       if (await stopped()) {
         await settle('cancelled');
