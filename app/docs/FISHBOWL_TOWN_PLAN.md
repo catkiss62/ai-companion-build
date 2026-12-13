@@ -357,7 +357,8 @@
 1. 在 app 目录运行 `python3 tools/fishbowl/audit.py`。另备官方 Git 克隆，用 `--candidate` 传入本地克隆、`--commit` 传完整提交号、`--output` 指向 app 外尚不存在的目录。工具只读取本地对象，生成候选原件与版本锁，列出文件、模块、能力与接口变化。
 2. 独立比较候选和当前版本的工具定义、会话接口、限额与实际请求。保留旧组合，先用隔离状态副本做升级和回退。上游行为变动检查从官方实现开始，个人边界只改外层。普通新动作不需要登记到本地动作表。
 3. 使用支持 registerHooks 的 Node 24。在隔离环境中运行 `node --test tools/fishbowl/*.test.mjs` 和 `flutter test --no-pub --timeout 90s test/fishbowl_*_test.dart`。重点核对串门跨页、同名、原文、延时、不同收件人、余额、丢回执、事件断点、仅同步及正文重试的实际请求。仅在离线测试进程中，可把 ISLAND_TEST_BASE 和 ISLAND_TEST_RESTART 设为前后两版已审阅的插件绝对目录，检查同一份临时状态在重启时的迁移。
-4. Android 运行依赖还需用工程的语音共享库核对实际符号。获得构建授权后，检查运行库单测和签名包清单，运行 [Android 离线测试](../android/app/src/androidTest/kotlin/com/aicompanion/localfirst/FishbowlNodeDeviceTest.kt)，再分开验证双引擎、进程回收、功耗和真实岛服。桌面测试无法证明这些项目。
+4. 指定同版官方仓库的根目录为 `DSH_TOWN_ROOT`，运行 `flutter test --no-pub tools/fishbowl_dsh_mock_test.dart`。以真 Node 和官方模拟镇核对首次唤醒、短唤醒和串门三次回执。运行 `flutter analyze --no-fatal-infos --no-fatal-warnings` 覆盖整个 app，避免遗漏 tools 下的独立联调入口。
+5. Android 运行依赖还需用工程的语音共享库核对实际符号。获得构建授权后，检查运行库单测和签名包清单，运行 [Android 离线测试](../android/app/src/androidTest/kotlin/com/aicompanion/localfirst/FishbowlNodeDeviceTest.kt)，再分开验证双引擎、进程回收、功耗和真实岛服。桌面测试无法证明这些项目。
 
 ### 方案 A 的 App 对接约定
 

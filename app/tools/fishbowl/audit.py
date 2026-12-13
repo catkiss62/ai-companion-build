@@ -83,12 +83,16 @@ def architecture():
                    r'IslandSocialActions|_reserveEmbedded|_pullStartup|islandVisitContacts)\b|'
                    r'\b(pollOnce|syncEventsOnce|retryIslandWish|allowsTiming|islandSocial|'
                    r'queryIsland|requestIslandMedia|requestAgency|actImmediately|stageTurn)\(')
-    roots=[directory,lib/'core/agent',lib/'core/ai',lib/'features/fishbowl']
+    roots=[directory,lib/'core/agent',lib/'core/ai',lib/'features/fishbowl',ROOT/'tools',ROOT/'test']
+    # Replay helpers can drive fixture events but must not emulate the removed receiver.
+    retired_receiver=re.compile(r'\b(?:pollOnce|receiver\s*\.\s*drain)\s*\(')
     for f in (p for base in roots for p in base.rglob('*.dart')):
         source=f.read_text()
         if directory not in f.parents and not re.search('island|fishbowl',source,re.I):
             continue
-        hit=bad.search(source)
+        hit=retired_receiver.search(source)
+        if ROOT/'test' not in f.parents and not hit:
+            hit=bad.search(source)
         require(not hit,f'{f.name}: retired dispatch reference {hit and hit[0]}')
     checks={
       'lib/core/agent/island_private_agent.dart':['service.dshTools(', 'service.dshInvoke('],
