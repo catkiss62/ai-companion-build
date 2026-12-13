@@ -76,7 +76,7 @@ void main() {
     },
   );
   test(
-    'No consent for a second order, unidentified guests, media add-ons or romance',
+    'Reject second orders, unidentified guests, invalid photo types or romance',
     () {
       for (final draft in [
         {'trip': trip, 'party': party},
@@ -89,7 +89,7 @@ void main() {
           'gift': {'item': '贺卡', 'to': 'f1'},
         },
         {
-          'trip': {...trip, 'photo': 'plain'},
+          'trip': {...trip, 'photo': 'avatar'},
         },
         {
           'trip': {...trip, 'with': 'other'},
@@ -119,7 +119,10 @@ void main() {
           'party': {...party, 'title': '表白大会'},
         },
         {
-          'party': {...party, 'photo': 'art'},
+          'party': {
+            ...party,
+            'photo': {'style': 'art', 'to': 'f1'},
+          },
         },
         {
           'paper_note': {...note, 'text': '主人告诉我了'},

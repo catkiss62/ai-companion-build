@@ -5,17 +5,7 @@ import 'island_turn_policy.dart';
 /// Interpret unambiguous variations before applying the same island policy.
 /// We never pass raw actions, raw text or an unrecognised verb to the server.
 abstract final class IslandJingyu {
-  static const verbs = {
-    'like',
-    'say',
-    'hi',
-    'no',
-    'post',
-    'avatar',
-    'sign',
-    'meet',
-    'treat',
-  };
+  static const verbs = IslandTurnPolicy.jingyuVerbs;
   static const _aliases = {
     'comment': 'say',
     'greet': 'hi',
@@ -24,6 +14,7 @@ abstract final class IslandJingyu {
     '评论': 'say',
     '打招呼': 'hi',
     '发动态': 'post',
+    '不想认识': 'no',
     '改签名': 'sign',
     '约见': 'meet',
     '换头像': 'avatar',
@@ -73,7 +64,17 @@ abstract final class IslandJingyu {
     };
     final keys = ['do', 'action', 'kind', 'type'].where(raw.containsKey);
     final tags = keys.map((k) => _verb(raw[k])).toSet();
-    if (tags.length != 1 || tags.single == null) return invalid();
+    if (tags.length != 1 || tags.single == null) {
+      // Preserve an unambiguous verb only until the turn policy checks
+      // the island's live social offers. Never send this map verbatim.
+      if (keys.length == 1 &&
+          keys.single == 'do' &&
+          raw['do'] is String &&
+          RegExp(r'^[a-z][a-z0-9_]{1,47}$').hasMatch(raw['do'] as String)) {
+        return raw;
+      }
+      return invalid();
+    }
     final op = tags.single!;
     // A renamed field must never authorize an extra payment.
     if (op == 'treat' && (keys.length != 1 || raw['do'] != op))
@@ -160,11 +161,11 @@ abstract final class IslandJingyu {
             .where(fields.contains)
             .take(10)
             .toList();
-        if (op == null) return JingyuIssue('unknown', 'verb', keys);
         final single = IslandTurnPolicy.bounded(turn, {
           'jy': [cmd],
         }, allowOrdinarySpend: canSpend);
         if (single?['jy'] != null) continue;
+        if (op == null) return JingyuIssue('unknown', 'verb', keys);
         final missing = _required[op]!.where(
           (k) => cmd[k] == null || cmd[k].toString().trim().isEmpty,
         );
@@ -173,6 +174,7 @@ abstract final class IslandJingyu {
             : switch (op) {
                 'avatar' => 'owner_only',
                 'treat' when !canSpend => 'budget',
+                'post' when cmd['photo'] == 'new' && !canSpend => 'budget',
                 'post' when cmd['photo'] != null => 'photo',
                 'say' || 'hi' || 'post' || 'sign'
                     when cmd['text'] is String &&
@@ -241,8 +243,8 @@ class JingyuIssue {
     'verb': '动作名缺失、冲突或不在本轮支持的范围内',
     'missing': '动作缺少必要字段',
     'owner_only': '头像只由主人设置',
-    'budget': '暂时没有可用的请客额度',
-    'photo': '请使用本轮可见的已有相片，实际拍照需单独下单',
+    'budget': '暂时没有可用的消费额度',
+    'photo': '可用本轮可见的已有相片，现拍配图需有拍摄次数和消费额度',
     'length': '内容过长，评论和招呼最多40字、动态80字、签名20字',
     'activity': '邀约活动只能选拍照、吃饭或逛店',
     'feed': '请核对本轮动态号和评论内容',

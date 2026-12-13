@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/agent/fishbowl_tools.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_coin_ledger.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,6 +40,9 @@ void main() {
   late String failure;
   late int calls;
   late Map ack;
+  late Map<String, dynamic> packetExtras;
+  late Map<String, dynamic> snapshots;
+  var withPhoto = false;
   Future<void> poll(String type, Map<String, dynamic> choice) async {
     kind = type;
     draft = choice;
@@ -65,6 +69,9 @@ void main() {
     submitted.clear();
     routes.clear();
     ack = {'ok': true};
+    packetExtras = {};
+    snapshots = {...scene};
+    withPhoto = false;
     service = IslandService(
       store: IslandStore(open: () async => db),
       clock: () => now,
@@ -146,7 +153,7 @@ void main() {
                                   },
                                 },
                               })}'
-                            : '【情况】${jsonEncode(scene)}',
+                            : '【情况】${jsonEncode(snapshots)}',
                       },
                     ],
                     'reply': {
@@ -154,6 +161,7 @@ void main() {
                       'max_chars': 1200,
                       if (kind == 'visit') 'hint': '{"say":"这句话","act":null}',
                     },
+                    ...packetExtras,
                   },
                 },
               ],
@@ -176,7 +184,16 @@ void main() {
               'making': [],
               'given_back': [],
             },
-            'social' => {'fish_id': me, '今天还能花': '1.00'},
+            'social' => {
+              'fish_id': me,
+              '今天还能花': '1.00',
+              if (withPhoto) '普通照': '0.25',
+            },
+            'photo' => {
+              'order_id': 'sm_001',
+              'state': 'making',
+              'price_yuan': '0.25',
+            },
             'bonds' => {
               'friends': [peer],
             },
@@ -346,6 +363,153 @@ void main() {
       },
     );
   }
+  // +578: assert transport and records, not merely the shape of a draft.
+  Future<void> funding(int cents) async {
+    await IslandStore(open: () async => db).configure(me, cents, islandQuotas);
+    await IslandCoinLedger.sync(db, me, now, {
+      'coinBalance': '123.5',
+      'coinRate': '0.01',
+    });
+  }
+
+  for (final value in [null, '', 'abc123']) {
+    test('visit still replies with optional static=$value', () async {
+      packetExtras = {
+        'isle': {'within_s': 120, 'static': value},
+      };
+      await poll('visit', {'say': '欢迎来坐坐'});
+      expect(calls, 1);
+      expect(submitted.single, {'say': '欢迎来坐坐'});
+    });
+  }
+
+  test('an unpriced sign-up retains its independent greeting', () async {
+    await funding(300);
+    const order = {'do': 'sign_up', 'activity_id': 'a_42'};
+    await poll('agency', {'world': order, 'say': '我来玩啦'});
+    expect(submitted.single, {'action': 'none', 'world': order, 'say': '我来玩啦'});
+    expect(calls, 1);
+    expect((await info())['interaction']['world']['submitted'], 1);
+  });
+
+  for (final price in [1, 101]) {
+    test('actual two-stop submission, second price $price', () async {
+      await funding(100);
+      const one = {'go': '麦香面包房', 'do': 'act', 'what': '买可颂', 'stay': 15};
+      const two = {'go': '港口', 'do': 'act', 'what': '吃鱼面', 'stay': 15};
+      packetExtras = {
+        'isle': {
+          'within_s': 120,
+          'ask': {
+            'type': 'plan',
+            'stops': 4,
+            'offers': [
+              {...one, 'price_coin': 1},
+              {...two, 'price_coin': price},
+            ],
+          },
+        },
+      };
+      await poll('agency', {
+        'action': 'none',
+        'phone': [dm],
+        'plan': {
+          'stops': [one, two],
+        },
+      });
+      final sent = submitted.single;
+      expect(sent['phone'], [dm]);
+      final stops = sent['plan']['stops'] as List;
+      expect(stops.first, one);
+      expect(stops.last['do'], price == 1 ? 'act' : 'look');
+      expect(calls, 1);
+      final record = await info();
+      expect(record['interaction']['actStop'], {
+        'planned': 2,
+        'submitted': price == 1 ? 2 : 1,
+        'confirmed': 0,
+        'declined': 0,
+      });
+      expect(record['state'], price == 1 ? '已交回合' : '部分提交');
+    });
+  }
+  for (final plan in [true, false]) {
+    test('photo plus DM and optional wake, plan seat=$plan', () async {
+      withPhoto = true;
+      await funding(300);
+      if (!plan)
+        packetExtras = {
+          'isle': {'within_s': 120},
+        };
+      await poll('agency', {
+        'action': 'none',
+        'phone': [dm],
+        'media': {'kind': 'photo'},
+        'next_wake': 18,
+      });
+      expect(submitted.single['phone'], [dm]);
+      if (!plan) expect(submitted.single['next_wake'], 18);
+      expect(submitted.single, isNot(contains('media')));
+      expect(routes.where((e) => e == 'photo'), hasLength(1));
+      expect(calls, 1);
+    });
+  }
+  test(
+    'official two-message limit is visible without claiming delivery',
+    () async {
+      snapshots = {
+        '消息': [
+          for (var i = 1; i <= 3; i++)
+            {
+              'from': {'fish_id': 'f_$i', 'name': '鱼$i'},
+              'text': '到码头了吗',
+            },
+        ],
+      };
+      final three = [
+        for (var i = 1; i <= 3; i++) {'to': 'f_$i', 'text': '马上就来'},
+      ];
+      await poll('jingyu', {'phone': three});
+      expect(submitted.single['phone'], three.take(2).toList());
+      final record = await info();
+      expect(record['state'], '部分提交');
+      expect(record['interaction']['deferred'], true);
+      expect(record['interaction']['phone'], {
+        'planned': 3,
+        'submitted': 2,
+        'confirmed': 0,
+        'declined': 0,
+      });
+    },
+  );
+  test(
+    'owner diagnostics retain classification but never the private request',
+    () async {
+      for (final x in [
+        ('不透露额外信息，请核实对象', '参数待核', 'parameters'),
+        ('不透露额外信息，为避免转述', '本机限制', 'privacy'),
+        ('不透露额外信息，岛服拒绝', '岛服拒绝', 'server_refused'),
+      ]) {
+        await service.noteIslandGuard(
+          binding,
+          x.$3,
+          'phone',
+          x.$1,
+          supported: true,
+        );
+        final decisions = (await service.diagnostics())['decisions'] as List;
+        expect(
+          decisions.any((d) => d['state'] == x.$2 && d['reason'] == x.$3),
+          true,
+        );
+      }
+      expect(
+        jsonEncode(await service.decisions(binding)),
+        isNot(contains('不透露额外信息')),
+      );
+      expect(submitted, isEmpty);
+    },
+  );
   test('photo options and retail purchase have distinct tool shapes', () {
     bool accepts(Map data) => FishbowlTools.valid(FishbowlTools.media, data);
     expect(accepts({'op': 'photo', 'recipe': 'R-a123456789'}), isTrue);

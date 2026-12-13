@@ -771,12 +771,25 @@ Future<void> _recordIslandEvent(
     }
   }
   if (image) await _enqueueIslandImage(txn, fish, rid, at, data);
+  // A photo completed by the island may have no local paid order. Mark
+  // the personal photo_done event without counting another purchase or
+  // mistaking a gift, a song or a picture from the gallery for this photo.
+  final payer = data['paid_by'] ?? order['paid_by'];
+  final completedPhoto =
+      image &&
+      kind == 'media' &&
+      what == 'photo_done' &&
+      entity != null &&
+      order['ok'] != false &&
+      order['_staleRead'] != true &&
+      (order['order_id'] == null || _islandId(order['order_id']) == entity) &&
+      (payer == null || payer is Map && payer['fish_id'] == fish);
   await txn.insert('receipts', {
     'fish': fish,
     'rid': rid,
     'at': at,
     'label': label,
-    'action': action,
+    'action': completedPhoto ? _islandPhotoCompletion : action,
     'detail': detail.isEmpty ? action : detail,
     // A decided event only explains another action. It cannot add a second
     // payment, and coin amounts must never become yuan or local budget holds.

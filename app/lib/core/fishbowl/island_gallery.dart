@@ -241,23 +241,86 @@ class _GalleryPage {
   }
 }
 
-extension IslandGallery on IslandService {
-  static String? purchaseTarget(String text) {
-    if (IslandOwnerRequest.blocked(text) ||
-        !RegExp(
-          '画廊|画铺|成品画|成画|画作|作品号|买下?画',
-        ).hasMatch(text.replaceAll(RegExp('《[^《》]*》'), ''))) {
-      return null;
-    }
-    final match = RegExp(
-      r'^(?:小鲸鱼[，,]?)?(?:在|去|到)?(?:鱼缸岛上?|鲸鱼岛上?|岛上)(?:的?画廊|的?画铺)?[，,\s]*'
-      r'(?:(?:请|麻烦|帮我|给我|现在|马上|直接|就|去|你)\s*){0,6}'
-      r'(?:买下|购买|买|购入)(?:那幅|这幅|一幅|那张|这张|一张)?(?:成品画|成画|画作|画廊的画|画铺的画|作品号|画)?\s*'
-      r'(?:《([^《》\n]{1,80})》|([A-Za-z0-9_-]{1,80}))[吧。！!\s]*$',
-    ).firstMatch(text.trim());
-    if (match == null) return null;
-    return (match[1] ?? match[2])?.trim();
+// The title and the maximum payment must travel together. The price still
+// comes exclusively from the matching live offer, never from the planner.
+typedef _RetailIntent = ({String target, bool title, int? limit, bool coins});
+
+_RetailIntent? _retailIntent(String text) {
+  final line = text.trim();
+  final directive = line.replaceAll(RegExp('《[^《》]*》'), '作品');
+  if (line.length > 2000 ||
+      IslandOwnerRequest.blocked(directive) ||
+      islandOwnerReadOnly(directive) ||
+      !RegExp('画廊|画铺|成品画|成画|画作|作品号|买下?画').hasMatch(directive) ||
+      !RegExp('鱼缸岛|鲸鱼岛|岛上').hasMatch(directive) ||
+      RegExp(
+        r'别买|算了|不要|不用|先别|不买|没让|不许|改成|改买|暂缓|以后|下次|明天|假如|假设|如果|举例|转述|他说|她说|预览|报价|是否|要不要|[？?「」“”"]',
+      ).hasMatch(directive) ||
+      RegExp('买|购买|购入').allMatches(directive).length != 1) {
+    return null;
   }
+
+  // Accept a final independent order after context, but do not discard
+  // qualifiers from earlier clauses or treat a price question as a cap.
+  final match = RegExp(
+    r'(?:^|[。!！；;，,\n])\s*'
+    r'(?:(?:小鲸鱼|请你|帮我|麻烦你|麻烦|给我|现在|立刻|马上|直接|就|请|你|在|去|到|鱼缸岛上?|鲸鱼岛上?|岛上|的?画廊|的?画铺)[，,\s]*){0,16}'
+    r'(?:买下|购买|买|购入)(?:那幅|这幅|一幅|那张|这张|一张)?(?:成品画|成画|画作|画廊的画|画铺的画|作品号|画)?\s*'
+    r'(?:《([^《》\n]{1,80})》|([A-Za-z0-9_-]{1,80}))[吧呀啊啦\s]*'
+    r'(?:[，,。；;\s]*(?:最多|最高|不能超过|不超过|别超过|别超|不能超|限额|预算|只花|上限|封顶|限价|至多|不得超过)'
+    r'(?:为|是|只|可|能|花费?|用|[：:￥¥\s])*[0-9]+(?:\.[0-9]{1,6})?\s*(?:元|块钱?|饭票|鲸币|毛钱?|角|分))?[吧呀啦。！!\s]*$',
+  ).firstMatch(line);
+  if (match == null) return null;
+  final before = line
+      .substring(0, match.start)
+      .replaceAll(RegExp('《[^《》]*》'), '');
+  if (RegExp(
+    r'最多|最高|超过|别超|不能超|限额|预算|只花|上限|封顶|限价|至多|鲸币|元|饭票|低于|高于|不贵|再说|先给我|等我|确认|打算|不想|不准|禁止|无法|不能|例子|比如',
+  ).hasMatch(before)) {
+    return null;
+  }
+  final cap = RegExp(
+    r'([0-9]+(?:\.[0-9]{1,6})?)\s*(元|块钱?|饭票|鲸币|毛钱?|角|分)[吧呀啦。！!\s]*$',
+  ).firstMatch(match[0]!.replaceAll(RegExp('《[^《》]*》'), ''));
+  final target = (match[1] ?? match[2])?.trim();
+  if (target == null || target.isEmpty) return null;
+  int? limit;
+  if (cap != null) {
+    final amount = islandMicros(cap[1]);
+    if (amount == null) return null;
+    limit =
+        amount ~/
+        switch (cap[2]) {
+          '毛钱' || '毛' || '角' => 10,
+          '分' => 100,
+          _ => 1,
+        };
+  }
+  return (
+    target: target,
+    title: match[1] != null,
+    limit: limit,
+    coins: cap?[2] == '鲸币',
+  );
+}
+
+bool _fitsRetailLimit(_RetailIntent? order, _GalleryCost price, Map profile) {
+  final limit = order?.limit;
+  if (order == null || limit == null) return true;
+  final amount = islandMicros(price.amount);
+  if (amount == null || amount <= 0 || limit <= 0) return false;
+  final coinOrder = price.currency == 'coin';
+  if (coinOrder == order.coins) return amount <= limit;
+  final rate = islandMicros(profile['coinRateDay']);
+  if (rate == null || rate <= 0) return false;
+  final scale = BigInt.from(1000000);
+  final exchange = BigInt.from(rate);
+  return BigInt.from(amount) * (coinOrder ? exchange : scale) <=
+      BigInt.from(limit) * (order.coins ? exchange : scale);
+}
+
+extension IslandGallery on IslandService {
+  static String? purchaseTarget(String text) => _retailIntent(text)?.target;
 
   Future<_GalleryPage> _galleryPage(String nonce, String venue) async {
     final b = await _require(nonce, enabled: true);
@@ -311,8 +374,9 @@ extension IslandGallery on IslandService {
     bool autonomous = false,
     IslandPhotoLibrary? library,
   }) async {
-    final byTitle = !autonomous && userText.contains('《');
-    final requested = autonomous ? workId : purchaseTarget(userText);
+    final order = autonomous ? null : _retailIntent(userText);
+    final byTitle = order?.title == true;
+    final requested = autonomous ? workId : order?.target;
     if (messageId.isEmpty ||
         workId.isEmpty ||
         requested == null ||
@@ -384,6 +448,9 @@ extension IslandGallery on IslandService {
     }, start);
     await _ensureCoinRate(fish, token, window, stopped);
     final currentProfile = await store.profile(fish, at: clock());
+    if (!_fitsRetailLimit(order, cost, currentProfile)) {
+      return '成品画标价超过你给的限额或缺少当日换算依据，未提交。';
+    }
     if (currentProfile['websitePaused'] == true ||
         currentProfile['epoch'] != epoch ||
         currentProfile['canSpend'] != true ||

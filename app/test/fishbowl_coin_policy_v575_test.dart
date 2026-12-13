@@ -62,7 +62,7 @@ void main() {
     );
 
     test(
-      'only one uncertain stop, verified free stops survive, wake=$wake',
+      'keep known and unquoted orders with verified free stops, wake=$wake',
       () {
         final t = _turn(
           type: wake ? 'wake' : 'plan',
@@ -73,13 +73,10 @@ void main() {
         );
         final a = _allow(t, _route([free, order, meal, free], wake: wake))!;
         final p = wake ? a['wake']['plan'] : a['plan'];
-        expect(p['stops'], [
-          free,
-          order,
-          {'go': '港口', 'do': 'look', 'stay': 15},
-          free,
-        ]);
-        expect(intent(t, a), {'kind': 'act', 'label': '买可颂'});
+        expect(p['stops'], [free, order, meal, free]);
+        expect(intent(t, a)?['kind'], 'route_open');
+        expect(intent(t, a)?['coin'], '1');
+        expect(intent(t, a)?['parts'], [{}, {'coin': '1'}]);
         expect(intent(t, _allow(t, _route([free], wake: wake))!), isNull);
       },
     );
@@ -257,7 +254,7 @@ void main() {
   });
 
   for (final op in ['door', 'door_join']) {
-    test('door entry uses one slot for actual admissions only: $op', () {
+    test('door entry shares a route with a separate purchase: $op', () {
       final door = {'do': op, 'id': 'door_1'};
       final w = {'world': door};
       final t = _turn(
@@ -281,13 +278,14 @@ void main() {
       expect(intent(freeDoor, _allow(freeDoor, w)!), isNull);
       final station = {...door, 'go': '书馆'};
       final plan = _allow(_turn(), _route([station, meal]))!;
-      expect(plan['plan']['stops'], [
-        station,
-        {'go': '港口', 'do': 'look', 'stay': 15},
-      ]);
-      expect(intent(_turn(), plan)?['kind'], op);
-      final fallback = IslandTurnPolicy.sightseeingOnly(_turn(), plan)!;
+      expect(plan['plan']['stops'], [station, meal]);
+      expect(intent(_turn(), plan)?['kind'], 'route_open');
+      expect(IslandTurnPolicy.sightseeingOnly(_turn(), plan), isNull);
+      final fallback = IslandTurnPolicy.sightseeingOnly(
+        _turn(), _route([look, station, meal]),
+      )!;
       expect((fallback['plan'] as Map)['stops'], [
+        look,
         {'go': '书馆', 'do': 'look'},
         {'go': '港口', 'do': 'look', 'stay': 15},
       ]);

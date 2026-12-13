@@ -9,17 +9,75 @@ abstract final class IslandOwnerRequest {
   ).hasMatch(text.replaceAll(RegExp(r'\s+'), ''));
 
   static const _lead =
-      r'^(?:(?:鱼缸岛|鲸鱼岛|岛上|鲸遇|小手机|在|用|到|去|上|请|麻烦|帮我|替我|帮忙|你|现在|马上|立即|直接|就|先|那|好|的|[\s，,：:]){0,24})';
+      r'^(?:(?:小鲸鱼|鱼缸岛|鲸鱼岛|岛上|鲸遇|小手机|在|用|到|去|上|请|麻烦|帮我|替我|帮忙|你|现在|马上|立即|直接|就|先|那|好|的|[\s，,：:]){0,24})';
+  static const _messageKind = r'(?:一?[个条封]|一下)?(?:私信|消息)';
+  static const _recipient = r'([^，,。！？!?；;：“”「」"\r\n]{1,64}?)';
   static final _send = RegExp(
     '$_lead'
-    r'(?:(?:给|向)[^，,。！？!?；;：“”「」]{1,36}?(?:发(?:送)?|回(?:复)?)(?:一?[个条封]|一下)?(?:私信|消息)|'
-    r'(?:发(?:送)?(?:一?[个条封]|一下)?(?:私信|消息)给|私信给?|回复)[^，,。！？!?；;：“”「」]{1,36}?)'
+    '(?:(?:给|向)$_recipient(?:发(?:送)?|回(?:复)?)(?:$_messageKind|'
+    r'(?:一?句)(?=[，,\s：:「“"]|$))|'
+    '(?:发(?:送)?$_messageKind给|私信给?|回复)$_recipient)'
+    r'(?:吧|呀|啊|哦|啦|一下)?'
     r'(?=[\s，,。；;！!：:「“"]|就说|说|告诉|问|内容|(?:帮我|替我)?转(?:告|达)|$)',
   );
+  static final _island = RegExp('鱼缸岛|鲸鱼岛|岛上|岛里|鲸遇|小手机');
+  static final _literal = RegExp(r'“[^“”]+”|「[^「」]+」|"[^"]+"');
+  static final _quotation = RegExp(
+    r'^(?:“([^“”]+)”|「([^「」]+)」|"([^"]+)")[。!！\s]*$',
+  );
+  static final _bodyStart = RegExp(
+    r'^[，,\s]*(?:(?:就说|说|内容(?:是|为)?|告诉[他她它]?|(?:帮我|替我)?转(?:告|达)(?:给)?[他她它]?|问(?:一下|问)?[他她它]?)\s*[：:]?|[：:]|(?=[「“"]))',
+  );
+
+  // The command may follow a description of a completed encounter. Only an
+  // independent, final imperative is eligible. Do not reinterpret a request
+  // for a draft, a quoted speaker, a delay, or a conditional as background.
+  static final _backgroundVeto = RegExp(
+    r'假如|假设|如果|比如|举例|例如|要是|演示|模拟|测试一下|假装|复述|转述|翻译|引用|举个例|打个比方|只是问|'
+    r'说过?$|写道$|发来的文字|转告$|转达$|原文|如下|叫我|让我|要我|禁止|不让|'
+    r'([他她它谁你我]|朋友|群友|有人|对方|小鲸鱼)(说|写道|让我|要我|叫我|要求|建议)|'
+    r'说的是|原话|示例|指令|拟稿|起草|草稿|前提|先别|不发|暂不|别发|不要|不许|请勿|'
+    r'等会|稍后|之后再|回头再|改天|明天|明早|明晚|下次|晚点|后天|下周|分钟后|小时后|'
+    r'取消|撤回|不是让|没让|没有让|现在不|先不|不着急|QQ|微信|群里|短信|私聊|'
+    r'[？?：“”「」『』"：:]',
+    caseSensitive: false,
+  );
+  static final _backgroundEvent = RegExp(
+    r'刚才|之前|刚刚|先前|刚|今天|早上|昨[天晚]|上午|下午|上次|那会儿|的时候|'
+    r'打招呼|招呼了|来访|串门|遇到|认识了|见过|没能|没回|没发出|拦截|故障|已经|收到|发来|给你发|查一下|看一下',
+  );
+  static String _messageLine(String raw) {
+    final text = raw.trim();
+    if (text.length > 2000 ||
+        !RegExp('私信|消息|回复|发一?句|回一?句').hasMatch(text) ||
+        _send.hasMatch(text)) {
+      return text;
+    }
+    for (final sep in RegExp(r'[。！!；;，,\n]+').allMatches(text)) {
+      final rest = text
+          .substring(sep.end)
+          .trimLeft()
+          .replaceFirst(RegExp(r'^(?:然后|接着|再)(?=给|向|回复|私信)'), '');
+      if (!_send.hasMatch(rest)) continue;
+      final before = text.substring(0, sep.start).trim();
+      if (!_backgroundEvent.hasMatch(before) ||
+          _backgroundVeto.hasMatch(before) ||
+          _restrict.hasMatch(before) ||
+          _inquiry.hasMatch(before)) {
+        return text;
+      }
+      return _island.hasMatch(before) &&
+              !_island.hasMatch(_send.firstMatch(rest)![0]!)
+          ? '鱼缸岛，$rest'
+          : rest;
+    }
+    return text;
+  }
 
   // Stopping a draft in this turn does not revoke an older instruction
   // for the same friend. A pending reply must be identified separately.
   static bool stopsDraft(String text) {
+    text = _messageLine(text);
     final send = _send.firstMatch(text);
     return send != null &&
         !RegExp('委托|预约|待发|之前|先前|刚才|这条|那条|上次').hasMatch(send[0]!) &&
@@ -28,39 +86,105 @@ abstract final class IslandOwnerRequest {
         ).hasMatch(text.substring(send.end));
   }
 
-  static ({String directive, String quote, String body})? message(String text) {
+  static ({String directive, String quote, String body})? message(String raw) {
+    final text = _messageLine(raw);
     final send = _send.firstMatch(text);
     if (send == null) return null;
+    final directive = text.substring(0, send.end);
     var suffix = text.substring(send.end).trim();
     if (suffix.isEmpty || RegExp(r'^[。！!吧呀啊\s]+$').hasMatch(suffix)) {
-      return (directive: text, quote: '', body: '');
+      return (directive: directive, quote: '', body: '');
     }
-    final body = RegExp(
-      r'^[，,\s]*(?:(?:就说|说|内容(?:是|为)?|告诉[他她它]?|(?:帮我|替我)?转(?:告|达)(?:给)?[他她它]?|问(?:一下|问)?[他她它]?)\s*[：:]?|[：:]|(?=[「“"]))',
-    ).firstMatch(suffix);
+    final body = _bodyStart.firstMatch(suffix);
     if (body == null) return null;
     suffix = suffix.substring(body.end).trim();
-    if (suffix.isEmpty ||
-        suffix.length > 300 ||
-        RegExp(
-          r'别发|不发|不要|先别|再发|等我|先问我|先给我|不许|草稿|先写|改天再|暂停|取消|确认后|不需要|算了|能不能发|转发|不要发|别回|暂缓|先看|先拟|稍后发|之后发|明天发|再决定',
-        ).hasMatch(suffix)) {
+    if (suffix.isEmpty || suffix.length > 300) return null;
+    final quoted = _quotation.firstMatch(suffix);
+    if (quoted != null) {
+      final value = (quoted[1] ?? quoted[2] ?? quoted[3]!).trim();
+      if (value.isEmpty) return null;
+      return (directive: directive, body: '', quote: value);
+    }
+    // Without a complete literal a restriction can still be addressed to
+    // the app. Do not discard it as part of a proposed outgoing message.
+    if (RegExp(
+      r'[「」“”"]|[；;\n]|[。！!？?].+|别发|不发|不要|先别|再发|等我|先问我|先给我|不许|草稿|先写|改天再|暂停|取消|确认后|不需要|算了|能不能发|转发|别回|暂缓|先看|先拟|稍后发|之后发|明天发|再决定',
+    ).hasMatch(suffix)) {
       return null;
     }
-    final quoted = RegExp(
-      r'^(?:“([^“”]+)”|「([^「」]+)」|"([^"]+)")[。!！\s]*$',
-    ).firstMatch(suffix);
-    if (quoted == null &&
-        RegExp(r'[「」“”"]|[；;\n]|[。！!？?].+').hasMatch(suffix)) {
-      return null;
+    return (directive: directive, body: suffix, quote: '');
+  }
+
+  // A proposed recipient never comes from a mention inside the message.
+  static String? phoneTarget(String text) {
+    final parsed = message(text);
+    if (parsed == null) return null;
+    final match = _send.firstMatch(parsed.directive)!;
+    var who = (match[1] ?? match[2]!).trim();
+    if (match[2] != null && parsed.directive.contains('回复')) {
+      who = who.replaceFirst(RegExp('的?$_messageKind\$'), '').trim();
     }
-    return (
-      directive: text.substring(0, send.end),
-      body: quoted == null ? suffix : '',
-      quote: quoted == null
-          ? ''
-          : (quoted[1] ?? quoted[2] ?? quoted[3]!).trim(),
+    who = who.replaceFirst(RegExp(r'^(?:朋友|昵称|名字|鱼号)?\s*@?'), '').trim();
+    if (who.isEmpty || RegExp(r'各自?$|分别$|[、，,；;]').hasMatch(who)) return null;
+    return who;
+  }
+
+  // Only split an explicitly addressed batch with a literal for every
+  // recipient. Separators inside quotes cannot start a second instruction.
+  static List<({String to, String command})> phoneBatch(String text) {
+    if (text.length > 2000 ||
+        !RegExp(r'[“「"]').hasMatch(text) ||
+        !RegExp('私信|消息|回复').hasMatch(text)) {
+      return const [];
+    }
+    final masked = text.replaceAllMapped(_literal, (m) => '□' * m[0]!.length);
+    // 分别发 is a distributive verb, not the negation 别发.
+    final scope = masked.replaceAll('分别发', '各发');
+    if (RegExp(r'[“”「」"]|不对|改成|改发|改给|换成|换个|换人|别发|取消|算了').hasMatch(scope) ||
+        _restrict.hasMatch(scope) ||
+        _inquiry.hasMatch(scope)) {
+      return const [];
+    }
+    final split = RegExp(
+      r'[。！!；;，,\n]+\s*(?:然后|接着|之后)?(?:再|也|还)?(?=(?:给|向|请给|回复|私信|发私信给))',
     );
+    final parts = <String>[];
+    var start = 0;
+    for (final m in split.allMatches(masked)) {
+      if (!masked.substring(start, m.start).contains('□')) continue;
+      parts.add(text.substring(start, m.start));
+      start = m.end;
+    }
+    parts.add(text.substring(start));
+    final result = <({String to, String command})>[];
+    final names = <String>{};
+    for (final part in parts) {
+      final dm = message(part);
+      if (dm == null ||
+          dm.quote.isEmpty ||
+          dm.quote.contains(RegExp(r'[“”]'))) {
+        return const [];
+      }
+      final cmd = dm.directive.replaceFirst(RegExp(_lead), '');
+      final group = RegExp(
+        r'^(?:给|向)(.+?)(?:各自?|分别)(?:发(?:送)?|回(?:复)?)(?:一?[个条封]|一下)?(?:私信|消息)[吧呀啊啦哦]?$',
+      ).firstMatch(cmd);
+      final targets = group == null
+          ? [phoneTarget(part) ?? '']
+          : group[1]!.split(RegExp(r'(?:、|和|以及|与|还有)'));
+      for (final name in targets) {
+        final who = name.trim();
+        if (who.isEmpty ||
+            !names.add(who) ||
+            RegExp(r'[，,。；;！!？?、\n]').hasMatch(who)) {
+          return const [];
+        }
+        final command = '鱼缸岛，给$who发私信，就说“${dm.quote}”';
+        if (phoneTarget(command) != who) return const [];
+        result.add((to: who, command: command));
+      }
+    }
+    return result.length > 1 ? result : const [];
   }
 
   static final _post = RegExp(
@@ -117,6 +241,34 @@ abstract final class IslandOwnerRequest {
   static String directive(String text) =>
       message(text)?.directive ?? publication(text)?.directive ?? text;
 
+  // Routing sees the owner's action, never a trigger inside an explicit
+  // message. Keep the leading island marker for an otherwise standalone post.
+  static String actionText(String text) {
+    if (phoneBatch(text).isNotEmpty) {
+      return text
+          .replaceAllMapped(_literal, (_) => '〔正文〕')
+          .replaceAll('分别发', '各发');
+    }
+    text = text.replaceAll(RegExp('《[^《》]*》'), '《作品》');
+    final dm = message(text);
+    if (dm != null) return dm.directive;
+    final pub = publication(text);
+    if (pub != null) {
+      final start = text.indexOf(pub.directive);
+      return start >= 0
+          ? text.substring(0, start + pub.directive.length)
+          : pub.directive;
+    }
+    if (!RegExp(r'[“「"]').hasMatch(text)) return text;
+    final prefix = text.split(RegExp(r'[“「"]')).first;
+    if (!RegExp(
+      r'送|赠|祝福|贺卡|日报|聚会|组局|出游|合影|鲸遇|动态|发言|留言|点歌|点首|约稿|配文|照片|拍照|画铺|评论|私信|回复',
+    ).hasMatch(prefix)) {
+      return text;
+    }
+    return text.replaceAll(_literal, '〔正文〕');
+  }
+
   // A later correction, request for review, or restriction on disclosure
   // belongs to the owner. Don't hide it by splitting off the message body.
   static final _restrict = RegExp(
@@ -138,14 +290,17 @@ abstract final class IslandOwnerRequest {
 
   static bool blocked(String request) {
     final line = request.trim().replaceAll(RegExp('《[^《》]*》'), '曲名');
+    // The whole batch was checked before splitting. A singular message
+    // parser would mistake 分别发 for 别发, or reject the second clause.
+    if (phoneBatch(line).isNotEmpty) return false;
     final dm = message(line);
     final pub = publication(line);
-    final header = dm?.directive ?? pub?.directive ?? line;
+    final header = dm?.directive ?? pub?.directive ?? actionText(line);
     final scope = header.replaceAll(RegExp(r'\s+'), '');
     if (_restrict.hasMatch(scope) || _inquiry.hasMatch(scope)) return true;
     // A recognized send followed by an unparsed clause is not permission
     // to invent a body. message() already accepts a bare send with particles.
-    if (dm == null && _send.hasMatch(line)) return true;
+    if (dm == null && _send.hasMatch(_messageLine(line))) return true;
     if (dm != null &&
         dm.body.isNotEmpty &&
         _restrict.hasMatch(dm.body.replaceAll(RegExp(r'\s+'), ''))) {

@@ -200,6 +200,19 @@ void main() {
       expect((await service.current())!['coinSpent'], '18');
     },
   );
+  test(
+    'an ordinary imperative needs no extra urgency adverb and keeps the shop',
+    () async {
+      await immediate('鱼缸岛，买杯拿铁', 'treat_self', '拿铁');
+      await immediate('鱼缸岛，去夏日咖啡馆买一杯拿铁', 'treat_self', '拿铁');
+      await immediate('鱼缸岛，报名参加读书会', 'sign_up', '读书会');
+      expect(worlds, [
+        {'do': 'treat_self', 'item': '拿铁'},
+        {'do': 'treat_self', 'item': '拿铁', 'shop': '夏日咖啡馆'},
+        {'do': 'sign_up', 'activity': '读书会'},
+      ]);
+    },
+  );
   test('immediate exchange is exact, independent of consumed coins', () async {
     await immediate('鱼缸岛，用0.2元换鲸币', 'fx_buy', '2');
     expect(worlds, isEmpty);
@@ -211,7 +224,7 @@ void main() {
     'lost response, stale owner request and unsupported target do not trigger another purchase',
     () async {
       for (final text in [
-        '鱼缸岛，买杯拿铁',
+        '鱼缸岛，下次买杯拿铁',
         '鱼缸岛，现在别买拿铁',
         '鱼缸岛，现在买杯果汁',
         '鱼缸岛，直接买拿铁给朋友',

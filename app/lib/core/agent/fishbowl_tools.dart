@@ -68,7 +68,8 @@ abstract final class FishbowlTools {
       id: friends,
       title: '查看好友与处理约定',
       description:
-          '查朋友、约定、串门、私信。现在给核实过的岛上熟人私信 phone 或约见 meet 要 to、text，见面另填 place、what，时间只填北京时间 at (HH:MM) 或 in_hours (0.5 到 48 小时) 之一。明确取消与指定朋友已经约好的见面用 cancel_meet，只传 to 原名或鱼号，本机查当前约定。查本机待回消息用“委托”。明确让你明后天回消息或下次见面问好，愿意接下用 defer，撤销用 withdraw。委托只传 op 和可选 with，不写私聊原话。',
+          '查朋友、约定、串门、私信。现在给核实过的岛上熟人私信 phone 或约见 meet 要 to、text，见面另填 place、what，时间只填北京时间 at (HH:MM) 或 in_hours (0.5 到 48 小时) 之一。明确取消与指定朋友已经约好的见面用 cancel_meet，只传 to 原名或鱼号，本机查当前约定。查本机待回消息用“委托”。明确让你明后天回消息或下次见面问好，愿意接下用 defer，撤销用 withdraw。委托只传 op 和可选 with，不写私聊原话。'
+          '现在送礼 gift（to、item，可带 occasion、words），日报 note（祝福或找人，text、可选 to、size 一行或加框或头条心意），出游 trip（place 海边 beach、码头 pier、水族馆 aquarium，可带 to），聚会 party（with 填 2 至 4 位朋友，venue 咖啡馆 cafe、甜品铺 sweet、海边 beach、广场 square，可带 kind、title）。出游或聚会明确要求合照时 photo 填 plain 或 art。',
       risk: AgentToolRisk.proposal,
       executable: true,
       userTurnAvailable: true,
@@ -78,7 +79,7 @@ abstract final class FishbowlTools {
       id: jingyu,
       title: '查看或参与鲸遇',
       description:
-          '读鲸遇。明确要求时才点赞 like、评论 say、招呼 hi 或发动态 post。保留真实动态号 post，text 只写公开内容。',
+          '读鲸遇。明确要求时才点赞 like、评论 say、招呼 hi、拒绝认识 no（to 填名字）或发动态 post。保留真实动态号 post，text 只写公开内容；配已有岛上照片可带 photo（已查到的 al_ 号或最新一张 latest）。',
       risk: AgentToolRisk.proposal,
       executable: true,
       userTurnAvailable: true,
@@ -88,7 +89,7 @@ abstract final class FishbowlTools {
       id: media,
       title: '处理岛上照片与作品',
       description:
-          '查相册、订单、画廊和画铺。画廊可带 venue_id 查看在售作品。只在明确要求买指定成品画时用 buy_art，work_id 填作品号或唯一完整标题。按方子或到指定店拍照可选 recipe 或 studio。分享已有照片用 album，query 写筛选条件。明确新建付费单才可普通照 photo、艺术照 art、画铺 paint 或点歌 song。地图立绘有单独确认。',
+          '查相册、订单、画廊和画铺。画廊可带 venue_id 查看在售作品。只在明确要求买指定成品画时用 buy_art，work_id 填作品号或唯一完整标题。按方子或到指定店拍照可选 recipe 或 studio。分享已有照片用 album，query 写筛选条件。明确新建付费单才可普通照 photo、艺术照 art、画铺 paint 或点歌 song。地图立绘有单独确认。照片和点歌可带 occasion，点歌附赠言用 words。拍完明确要发鲸遇动态时加 post 配文，限定熟客可见再带 post_to=shop。本人自己明确对近期成片评分用 rate_photo，不填星级和订单号，由本机核验。',
       risk: AgentToolRisk.proposal,
       executable: true,
       userTurnAvailable: true,
@@ -117,9 +118,19 @@ abstract final class FishbowlTools {
   static const write = <String, List<String>>{
     outing: ['go', 'walk', 'suggest', 'cancel', 'extend', 'stop'],
     activity: ['go', 'treat_self', 'arcade', 'sign_up', 'fx_buy'],
-    friends: ['phone', 'meet', 'cancel_meet', 'defer', 'withdraw'],
-    jingyu: ['like', 'say', 'hi', 'post'],
-    media: ['album', 'photo', 'art', 'song', 'paint', 'buy_art'],
+    friends: [
+      'phone',
+      'meet',
+      'cancel_meet',
+      'defer',
+      'withdraw',
+      'gift',
+      'note',
+      'trip',
+      'party',
+    ],
+    jingyu: ['like', 'say', 'hi', 'no', 'post'],
+    media: ['album', 'photo', 'art', 'song', 'paint', 'buy_art', 'rate_photo'],
   };
   static bool owns(String id) => read.containsKey(id) || write.containsKey(id);
   static String native(String id) => id.replaceFirst('.', '_');
@@ -134,6 +145,14 @@ abstract final class FishbowlTools {
     activity: ['to', 'plan'],
     friends: [
       'with',
+      'item',
+      'words',
+      'occasion',
+      'kind',
+      'size',
+      'venue',
+      'title',
+      'photo',
       'to',
       'text',
       'place',
@@ -144,7 +163,7 @@ abstract final class FishbowlTools {
       'before',
       'page',
     ],
-    jingyu: ['to', 'post', 'text', 'section'],
+    jingyu: ['to', 'post', 'text', 'section', 'photo'],
     media: [
       'query',
       'to',
@@ -156,6 +175,9 @@ abstract final class FishbowlTools {
       'recipe',
       'studio',
       'occasion',
+      'words',
+      'post',
+      'post_to',
       'work_id',
       'with',
       'page',
@@ -252,43 +274,110 @@ abstract final class FishbowlTools {
     }
     if (id == media) {
       final op = raw['op'];
+      if (op == 'rate_photo') return raw.length == 1;
       if (op == '画廊' || op == '画铺' || op == 'buy_art') {
         if (raw.keys.any(
           (k) =>
               k != 'op' &&
               k != 'venue_id' &&
               !(op == 'buy_art' && k == 'work_id'),
-        ))
+        )) {
           return false;
+        }
         if (op == 'buy_art' &&
             (raw['work_id'] is! String ||
-                (raw['work_id'] as String).trim().isEmpty))
+                (raw['work_id'] as String).trim().isEmpty)) {
           return false;
+        }
       } else if (raw.containsKey('work_id')) {
         return false;
       }
       if (raw.containsKey('studio') || raw.containsKey('recipe')) {
         if (!const {'photo', 'art'}.contains(op) ||
-            (raw.containsKey('studio') && raw.containsKey('recipe')))
+            (raw.containsKey('studio') && raw.containsKey('recipe'))) {
           return false;
+        }
         if (raw.containsKey('studio') &&
-            !RegExp(r'^P-[0-9a-fA-F]{8}$').hasMatch('${raw['studio']}'))
+            !RegExp(r'^P-[0-9a-fA-F]{8}$').hasMatch('${raw['studio']}')) {
           return false;
+        }
         if (raw.containsKey('recipe') &&
-            !RegExp(r'^R-[0-9a-fA-F]{10}$').hasMatch('${raw['recipe']}'))
+            !RegExp(r'^R-[0-9a-fA-F]{10}$').hasMatch('${raw['recipe']}')) {
           return false;
+        }
       }
-      if (raw.containsKey('occasion') && op != 'paint') return false;
+      final photograph = op == 'photo' || op == 'art';
+      if (raw.containsKey('occasion') &&
+          !photograph &&
+          op != 'song' &&
+          op != 'paint') {
+        return false;
+      }
+      if (raw.containsKey('words') && op != 'song') return false;
+      if ((raw.containsKey('post') || raw.containsKey('post_to')) &&
+          (!photograph ||
+              raw['post'] is! String ||
+              (raw['post'] as String).trim().isEmpty ||
+              raw.containsKey('post_to') && raw['post_to'] != 'shop')) {
+        return false;
+      }
+    }
+    if (id == jingyu) {
+      if (raw.containsKey('photo') &&
+          (raw['op'] != 'post' ||
+              raw['photo'] is! String ||
+              !RegExp(
+                r'^(?:al_[0-9a-f]{16}|latest)$',
+              ).hasMatch(raw['photo'] as String))) {
+        return false;
+      }
+      if (raw['op'] == 'no' && raw.keys.any((k) => k != 'op' && k != 'to')) {
+        return false;
+      }
     }
     if (id == friends) {
       if (raw['op'] == 'cancel_meet' &&
           (raw.length != 2 ||
               raw['to'] is! String ||
-              (raw['to'] as String).trim().isEmpty))
+              (raw['to'] as String).trim().isEmpty)) {
         return false;
+      }
       final errand = const {'defer', 'withdraw'}.contains(raw['op']);
       if (errand && raw.keys.any((k) => k != 'op' && k != 'with')) return false;
-      if (!errand && raw.containsKey('with')) return false;
+      const social = {
+        'gift': {'to', 'item', 'words', 'occasion'},
+        'note': {'to', 'text', 'kind', 'size'},
+        'trip': {'place', 'to', 'with', 'photo'},
+        'party': {'venue', 'with', 'kind', 'title', 'photo'},
+      };
+      final fields = social[raw['op']];
+      if (fields != null) {
+        if (raw.keys.any((k) => k != 'op' && !fields.contains(k))) return false;
+        if (raw.containsKey('photo') &&
+            !const {'plain', 'art'}.contains(raw['photo'])) {
+          return false;
+        }
+        if (raw['op'] == 'trip' &&
+            raw.containsKey('with') &&
+            raw.containsKey('to')) {
+          return false;
+        }
+      } else if (raw.keys.any(
+        (k) =>
+            const {
+              'item',
+              'words',
+              'occasion',
+              'kind',
+              'size',
+              'venue',
+              'title',
+              'photo',
+            }.contains(k) ||
+            !errand && k == 'with',
+      )) {
+        return false;
+      }
       if (raw['op'] == '委托' && raw.length != 1) return false;
       if (raw['op'] == 'meet' &&
           raw.containsKey('at') == raw.containsKey('in_hours')) {

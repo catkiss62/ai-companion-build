@@ -37,7 +37,7 @@ String _ordinaryLimitText(Map profile) {
           : '今天可花额度已用完，先安排免费活动。'
     else ...[
       if (left != null) '今天还可以花 $left 鲸币。',
-      '吃饭、购物、普通娱乐由你决定。有价格照价格选，暂时没有报价也可以交给岛服办理，一次安排一笔可能花钱的活动。',
+      '吃饭、购物、普通娱乐由你决定。一次可以安排多站消费，有报价按总额选择，普通活动暂时没有报价也可以交给岛服，按实际回执记账。',
     ],
     '实际成交与扣款以岛服回执为准。拍照、绘画、点歌走独立订单，受每周次数限制。',
   ].join();
@@ -114,6 +114,12 @@ String _blockedReason(
 String? _reasonCode(Object? raw) {
   if (raw is! String) return null;
   for (final pair in const {
+    '防止重复提交': 'duplicate',
+    '额度或次数': 'limit',
+    '指令、目标': 'parameters',
+    '尚未适配': 'unsupported',
+    '岛服拒绝': 'server_refused',
+    '本机设置': 'restricted',
     '隐私保护': 'privacy',
     '未开放': 'restricted',
     '兑换：': 'exchange',

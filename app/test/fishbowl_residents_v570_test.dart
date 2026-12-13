@@ -206,7 +206,7 @@ void main() {
   );
   for (final owner in [false, true]) {
     test(
-      'paid photo retains owner choice or skips recent autonomous repeat, mixed group unchanged (owner: $owner)',
+      'owner and autonomous photos can repeat a group of residents (owner: $owner)',
       () async {
         final db = await databaseFactoryFfi.openDatabase(
           inMemoryDatabasePath,
@@ -241,18 +241,10 @@ void main() {
               cancelled: () async => false,
             );
         final result = await photo(owner, ['星星']);
-        if (owner) {
-          expect(result, contains('已接收'));
-          expect(posts.single['with'], ['r_isle07']);
-          expect(reads, 0);
-        } else {
-          expect(result, contains('没有下单'));
-          expect(posts, isEmpty);
-          expect(await store.heldMicros('me'), 0);
-          expect(await photo(false, ['星星', 'p']), contains('已接收'));
-          expect(posts.single['with'], ['r_isle07', 'p']);
-          expect(reads, 1);
-        }
+        expect(result, contains('已接收'));
+        expect(posts.single['with'], ['r_isle07']);
+        expect(reads, 0);
+        expect(await store.heldMicros('me'), greaterThan(0));
       },
     );
   }

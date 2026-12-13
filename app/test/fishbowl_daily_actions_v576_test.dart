@@ -97,8 +97,26 @@ void main() {
         ]) {
           expect(_submit(free, bad), isNull);
         }
+        expect(
+          bounded(t, {
+            'world': command,
+            'plan': {},
+            'say': '我来玩啦',
+          }, allowOrdinarySpend: true),
+          {'action': 'none', 'world': command, 'say': '我来玩啦'},
+        );
+        expect(
+          bounded(t, {
+            'world': command,
+            'plan': {
+              'stops': [
+                {'go': '门口', 'do': 'look'},
+              ],
+            },
+          }, allowOrdinarySpend: true),
+          isNull,
+        );
         for (final extra in [
-          'plan',
           'wake',
           'trip',
           'party',

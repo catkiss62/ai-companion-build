@@ -420,6 +420,9 @@ abstract final class IslandWallet {
       'yuan': ?yuan,
       'turn': ?turn,
       'receipt': ?receipt,
+      if (const {'plan', 'wake', 'isle:plan', 'isle:wake', 'replies'}
+          .contains(action))
+        'routeTotal': true,
       'finalState': finalState,
     };
   }

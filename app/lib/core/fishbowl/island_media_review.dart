@@ -152,3 +152,109 @@ extension IslandMediaReview on IslandService {
     return checked ? '还没有匹配的最终结算记录。保留本单额度，未重新下单。' : '暂时无法核实岛服记录。保留原额度，未重新下单。';
   }
 }
+
+/// Parse only a complete owner utterance. The private chat router must also
+/// establish photo context before a shorthand rating can reach this method.
+int? islandPhotoScore(String ownerText) {
+  final text = ownerText.trim().replaceAll(RegExp(r'\s+'), '');
+  if (text.length > 50) return null;
+  final rest = text.replaceFirst(
+    RegExp(
+      r'^(?:(?:鱼缸岛|鲸鱼岛|岛上)[，,：:]?)?(?:我)?(?:给)?'
+      r'(?:(?:鱼缸岛|鲸鱼岛|岛上)(?:的)?)?'
+      r'(?:(?:刚刚|刚才|最近|最新|刚)(?:洗好|拍好|拍|出炉)?的?)?'
+      r'(?:这张|那张|上一张|最后一张)?(?:照片|合照|普通照|艺术照|岛照|相片)[，,：:]?',
+    ),
+    '',
+  );
+  final value = rest.replaceAll('\uFE0F', '');
+  if (RegExp(r'^[⭐★🌟]{1,5}$', unicode: true).hasMatch(value)) {
+    return value.runes.length;
+  }
+  final m = RegExp(
+    r'^(?:我)?(?:给你?|评|打|评分|打分)?(?:个|：|:)?([1-5一二两三四五])颗?(?:星|分)(?:好评)?[吧啦了哦呀!！。.~～]*$',
+  ).firstMatch(value);
+  if (m == null) return null;
+  const digits = {'一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5};
+  return digits[m[1]] ?? int.tryParse(m[1]!);
+}
+
+const _islandPhotoCompletion = '岛上照片';
+
+extension IslandOwnerPhotoRating on IslandService {
+  /// Ratings do not create an order or consume a weekly slot. Resolve the
+  /// latest completed photo at message time, not when the planner finishes.
+  Future<String> rateIslandPhoto(
+    String nonce,
+    String ownerText,
+    DateTime messageAt,
+    Future<bool> Function() stopped,
+  ) async {
+    const none = '没核实到最近 30 分钟内完成的岛上照片，未评分。';
+    final score = islandPhotoScore(ownerText);
+    if (score == null) return '这次没有明确指定一到五星，未评分。';
+    final b = await _require(nonce, enabled: true);
+    final fish = b['id'] as String;
+    final end = messageAt.millisecondsSinceEpoch;
+    final now = clock().millisecondsSinceEpoch;
+    final cutoff = now - const Duration(minutes: 30).inMilliseconds;
+    if (end > now || end <= cutoff || await stopped()) return none;
+    final db = await store.db;
+    // Include unidentified orders in the latest-time check, so a newer
+    // ambiguous item cannot cause a rating of a different, older order.
+    final rows = await db.rawQuery(
+      "SELECT i.oid, r.rid, r.at, r.action, m.category, m.state FROM island_album_inbox i "
+      "JOIN receipts r ON r.fish=i.fish AND r.rid=i.rid AND r.label='已完成' "
+      "LEFT JOIN media_orders m ON m.fish=i.fish AND m.oid=i.oid "
+      "WHERE i.fish=? AND i.rid LIKE 'event:media:%' AND r.at>? AND r.at<=? "
+      "AND (m.category IS NULL OR m.category NOT IN ('song','paint')) "
+      "ORDER BY r.at DESC LIMIT 2",
+      [fish, cutoff, end],
+    );
+    if (rows.isEmpty) return none;
+    final photo = rows.first;
+    final order = photo['oid'];
+    final verified =
+        photo['action'] == _islandPhotoCompletion &&
+        (photo['state'] == null || photo['state'] == 'done');
+    final knownOrder =
+        photo['state'] == 'done' &&
+        const {'photo', 'photo_unspecified', 'art'}.contains(photo['category']);
+    if (!_mediaId(order) ||
+        photo['rid'] != 'event:media:$order' ||
+        !(verified || knownOrder) ||
+        rows.length > 1 && rows[1]['at'] == photo['at'] ||
+        await stopped() ||
+        !await activeBinding(nonce)) {
+      return none;
+    }
+    try {
+      final ack = await client.ratePhoto(
+        b['token'] as String,
+        order as String,
+        score,
+      );
+      if (await stopped() || !await activeBinding(nonce)) return '待核对照片评分结果。';
+      if (ack['ok'] == false) return '岛服未接受本次评分。';
+      if (ack['ok'] != true ||
+          ack['score'] != null && ack['score'] != score ||
+          ack['fish_id'] != null && ack['fish_id'] != fish ||
+          ack['order_id'] != null && ack['order_id'] != order ||
+          ack['_staleRead'] == true) {
+        return '待核对照片评分结果。';
+      }
+      await store.decision(
+        fish,
+        'rating:$order',
+        clock(),
+        '岛上照片评分',
+        '岛服确认已按主人要求给照片评 $score 星。',
+        state: '已完成',
+      );
+      return '岛服确认已给最近的岛上照片评 $score 星。';
+    } on IslandError catch (e) {
+      if (e.status == 404) return '岛服暂未开放照片评分。';
+      return '待核对照片评分结果，未重复提交。';
+    }
+  }
+}

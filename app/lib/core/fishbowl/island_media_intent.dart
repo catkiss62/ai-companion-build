@@ -1,12 +1,90 @@
 part of 'island_service.dart';
 
+// A public caption is a separate choice. Keep quoted words outside the
+// instruction parser, but retain all subsequent negations and price limits.
+final _mediaCaption = RegExp(
+  r'(配文|附言|留言|赠言|祝福语|题词|场合|缘由|发(?:布)?(?:一条|条|到)?(?:鲸遇)?动态|发(?:到)?鲸遇)'
+  r'\s*(?:是|为|写|写上|说)?\s*[：:]?\s*'
+  r'(?:“([^“”]{1,120})”|「([^「」]{1,120})」|"([^"]{1,120})")',
+);
+
+String _withoutCaptions(String request) =>
+    request.replaceAllMapped(_mediaCaption, (m) => m[1]!);
+
+String _captionKey(String marker) => switch (marker) {
+  '场合' || '缘由' => 'occasion',
+  '附言' || '留言' || '赠言' || '祝福语' || '题词' => 'words',
+  _ => 'post',
+};
+
+String? _requestedCaption(String request, String key) {
+  final matches = _mediaCaption
+      .allMatches(request)
+      .where((m) => _captionKey(m[1]!) == key);
+  if (matches.length > 1) throw const IslandError('有多段配文，先确认使用哪一段，未下单。');
+  final m = matches.firstOrNull;
+  return m == null ? null : (m[2] ?? m[3] ?? m[4]!).trim();
+}
+
+bool _photoPublication(String request) {
+  final command = _withoutCaptions(request).replaceAll(RegExp(r'\s+'), '');
+  return RegExp(
+        r'发(?:布|送)?(?:一条|到|在|条)?(?:鲸遇(?:动态)?|动态)|公开(?:发布|分享)|晒到鲸遇',
+      ).hasMatch(command) &&
+      !RegExp(
+        r'不发|别发|先不|不要|仅|只给|不公开|别公开|别晒|不要晒|等我|先给我|稍后|先看|不许|不用|不准|不想|不必|取消|暂缓',
+      ).hasMatch(command);
+}
+
+bool _includeShopRegulars(String request) {
+  final command = _withoutCaptions(request).replaceAll(RegExp(r'\s+'), '');
+  return !RegExp(
+        r'(?:不(?:要|让|给|向|能|可)?|别|禁止|排除|仅|只|避开|屏蔽)[^，。！？,]{0,8}熟客|熟客(?:也)?(?:不|除外|别)',
+      ).hasMatch(command) &&
+      RegExp(
+        r'(?:也|还|再|同时|额外|一并)(?:让|给|分享给|发给)熟客|熟客(?:也|都|也都)(?:能|可以|可|要|看)|熟客可见|包括熟客',
+      ).hasMatch(command);
+}
+
+/// Only the exact text explicitly designated by the current owner may be
+/// exempted from a private-history echo match. Never exempt a whole order.
+bool islandMediaCaptionAuthorized(
+  String user,
+  String kind,
+  String key,
+  String text,
+) {
+  if (text.trim().isEmpty || !islandOwnerOrdersMedia(kind, user)) return false;
+  if (kind == 'song' && key == 'title') {
+    return user.contains('《$text》');
+  }
+  if (kind == 'song' && key == 'singer') {
+    return RegExp(
+      '(?:歌手|演唱|原唱)[是为：: ]*${RegExp.escape(text)}(?=[，,。！!；; ]|\$)',
+    ).hasMatch(user);
+  }
+  if (key == 'post') {
+    if (!const {'photo', 'art'}.contains(kind) || !_photoPublication(user)) {
+      return false;
+    }
+  } else if (key != 'occasion' && (key != 'words' || kind != 'song')) {
+    return false;
+  }
+  try {
+    return _requestedCaption(user, key) == text.trim();
+  } on IslandError {
+    return false;
+  }
+}
+
 // The model's media choice alone cannot authorize an immediate purchase.
 // Check the owner's own words again, including callers outside private chat.
 bool islandOwnerOrdersMedia(String kind, String request) {
-  final text = _mediaCommand(request).replaceAll(RegExp('《[^《》]*》'), '曲名');
+  final instruction = _withoutCaptions(request);
+  final text = _mediaCommand(instruction).replaceAll(RegExp('《[^《》]*》'), '曲名');
   if (text.isEmpty ||
       IslandOwnerRequest.blocked(text) ||
-      IslandOwnerRequest.publication(request) != null ||
+      IslandOwnerRequest.publication(instruction) != null ||
       islandOwnerReadOnly(text) ||
       IslandOwnerRequest.message(text) != null) {
     return false;
@@ -53,7 +131,7 @@ String _mediaCommand(String value) =>
 /// The model may select from the live friend list. It cannot substitute
 /// someone else for an explicit name, even when that person is also a friend.
 void _checkMediaDetails(String kind, String request, Map wire, Map bonds) {
-  final text = _mediaCommand(request);
+  final text = _mediaCommand(_withoutCaptions(request));
   final command = text.replaceAll(RegExp('《[^《》]*》'), '曲名');
   final friends = bonds['friends'];
   Never mismatch() => throw const IslandError('这次订单的人选、歌名或店号还没核对好，没有提交。');
@@ -206,7 +284,9 @@ void _checkMediaDetails(String kind, String request, Map wire, Map bonds) {
 // Compare an explicit per-order ceiling to the full amount held at checkout,
 // including a refundable song deposit. Never infer a price from owner text.
 int? _ownerOrderLimit(String request, int? coinRate) {
-  final text = _mediaCommand(request).replaceAll(RegExp('《[^《》]*》'), '');
+  final text = _mediaCommand(
+    _withoutCaptions(request),
+  ).replaceAll(RegExp('《[^《》]*》'), '');
   final prefix = RegExp(
     r'(?:最多|最高|不能超过|不超过|别超过|别超|不能超|限额|预算|只花|上限|封顶|限价|至多|不得超过)(?:为|是|只|可|能|花费?|用|[：:￥¥])*',
   );

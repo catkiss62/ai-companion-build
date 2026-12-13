@@ -24,7 +24,8 @@ class IslandChat {
     r'^(?:鱼缸岛|鲸鱼岛|岛上|在岛上|去岛上|你|请|现在|那就|帮我|自己|快|赶紧|先|，|\s)*(?:去)?(?:赴约|打工|巡街|串门|参加|体验|玩一局|玩一下|进店|坐坐)(?!吗|呢|了没|过)(?!.*[？?]).*',
   );
   static final _immediate = RegExp(
-    r'(?:(?:现在|直接|马上|立刻).{0,10}(?:点|买|喝|吃|玩|报名)|(?:换|兑换|用|拿|花)\d+(?:\.\d+)?元.{0,8}鲸币)',
+    r'(?:(?:现在|直接|马上|立刻).{0,10}(?:点|买|喝|吃|玩|报名)|报名(?:参加)?|(?:买|喝|吃)(?:一?[份杯碗块个瓶]|点)|'
+    r'(?:换|兑换|用|拿|花)[0-9零一二两三四五六七八九十百]+(?:[.点][0-9零一二两三四五六七八九]+)?元.{0,8}鲸币)',
   );
   static bool _departing(String user) =>
       _immediate.hasMatch(user) ||
@@ -63,7 +64,7 @@ class IslandChat {
   );
 
   static bool readOnly(String user) {
-    user = IslandOwnerRequest.directive(user);
+    user = IslandOwnerRequest.actionText(user);
     return islandOwnerReadOnly(user) ||
         IslandOwnerRequest.preservesOrder(user) ||
         _discussion.hasMatch(user) ||
@@ -92,6 +93,8 @@ class IslandChat {
     if (message != null) {
       if (op != 'phone') return false;
       user = message.directive;
+    } else if (publication == null) {
+      user = IslandOwnerRequest.actionText(user);
     }
     if (IslandOwnerRequest.cancelTarget(user) != null)
       return op == 'cancel_meet';
@@ -138,6 +141,7 @@ class IslandChat {
   }
 
   static final _lookup = RegExp(
+    '送礼|送.{0,16}(?:贺卡|礼物|鲜花|花束|小花|祝福|八音盒|抱枕|风铃|小夜灯|星星瓶)|过生日|组局|出游|聚会|登.{0,5}日报|日报心意|拒绝认识|不想认识|不认识她|配图|发.{0,12}动态|报名|玩一局|'
     '见面|约见|邀约|问(?:个|声|一下)?好|问候|点一首|点首|可用工具|有什么能力|能做什么|能干什么|会做什么|怎么做|指南|岛规|有哪些工具|查|能看到|看得到|看看附近|看一下附近|有什么|有啥|有哪些|好玩|哪[里儿家]|近况|位置|余额|行程|回执|约定|朋友|好友|相册|地图|附近|打工|点歌|拍照|画廊|画铺|画一张|画幅|成品画|画作|摄影店|照相馆|方子|照片|合照|合影|唱片|鲸遇|私信|回复|打招呼|评论|点赞|发动态|串门|立绘|店开|艺术照|谁来了|哪里玩|逛店|花了|门后',
   );
   static final _external = RegExp(
@@ -148,10 +152,13 @@ class IslandChat {
   static final _offTopic = RegExp(
     '说回现实|现实(?:里|中|的)|换个话题|说说别的|不聊岛|不说岛|(?:在|到|去)(?!鱼缸岛|鲸鱼岛)[一-龥]{1,8}岛(?:上|内|里)',
   );
-  static bool _changedTopic(String text) =>
-      _differentThread.hasMatch(text) ||
-      _external.hasMatch(text) ||
-      _offTopic.hasMatch(text);
+  static bool _changedTopic(String text) {
+    final header = IslandOwnerRequest.actionText(text);
+    return _differentThread.hasMatch(header) ||
+        _external.hasMatch(header) ||
+        _offTopic.hasMatch(header);
+  }
+
   static Iterable<String> _context(List<String> recent) =>
       recent.reversed.take(6).takeWhile((s) => !_changedTopic(s));
 
@@ -192,7 +199,8 @@ class IslandChat {
   }
 
   static String? errandOperation(String user, List<String> recent) {
-    if (!_errandContext(user, recent) ||
+    if (IslandOwnerRequest.phoneBatch(user).isNotEmpty ||
+        !_errandContext(user, recent) ||
         IslandOwnerRequest.cancelTarget(user) != null ||
         user.contains('转发')) {
       return null;
@@ -230,7 +238,8 @@ class IslandChat {
     List<String> recent,
     DateTime at,
   ) {
-    if (!_timerContext(user, recent) ||
+    if (IslandOwnerRequest.phoneBatch(user).isNotEmpty ||
+        !_timerContext(user, recent) ||
         IslandOwnerRequest.cancelTarget(user) != null ||
         IslandOwnerRequest.message(user) != null ||
         errandOperation(user, recent) != null) {
@@ -239,9 +248,26 @@ class IslandChat {
     return IslandTimeRequest.parse(user, at);
   }
 
+  static final _islandPhoto = RegExp(r'鱼缸岛|鲸鱼岛|岛上|鲸遇|岛照');
+  static final _photo = RegExp(r'照片|合照|合影|普通照|艺术照|岛照|相片|洗好|拍好');
+
+  /// A bare star count belongs only to the current island-photo exchange.
+  /// The album receipt and its age are checked again before submitting.
+  static bool rating(String user, List<String> recent) {
+    if (islandPhotoScore(user) == null) return false;
+    if (_islandPhoto.hasMatch(user) && _photo.hasMatch(user)) return true;
+    final last = _context(recent).take(2).toList();
+    if (last.isEmpty || !_photo.hasMatch(last.first)) return false;
+    return last.any(
+      (line) => _islandPhoto.hasMatch(line) && _photo.hasMatch(line),
+    );
+  }
+
   static bool relevant(String user, List<String> recent, bool routed) {
+    if (rating(user, recent)) return true;
     if (_changedTopic(user)) return false;
-    if (routed || _island.hasMatch(user)) return true;
+    if (routed || _island.hasMatch(IslandOwnerRequest.actionText(user)))
+      return true;
     if (!_context(recent).any(_island.hasMatch)) return false;
     // Preserve topic continuity, without making every subsequent personal
     // update, song request or album search an island conversation.
@@ -262,7 +288,8 @@ class IslandChat {
   }
 
   static bool direct(String user, List<String> recent, bool routed) {
-    if (_external.hasMatch(user) || !relevant(user, recent, routed)) {
+    if (rating(user, recent)) return true;
+    if (!relevant(user, recent, routed)) {
       return false;
     }
     if (errandOperation(user, recent) != null ||
@@ -271,7 +298,7 @@ class IslandChat {
         IslandOwnerRequest.message(user) != null) {
       return true;
     }
-    if (_island.hasMatch(user) || routed) {
+    if (_island.hasMatch(IslandOwnerRequest.actionText(user)) || routed) {
       return wantsToolList(user) ||
           _verify.hasMatch(user) ||
           _cancel.hasMatch(user) ||
@@ -293,8 +320,10 @@ class IslandChat {
       _verifyOnly(user, 'go') &&
       _verifyOnly(user, 'cancel');
   static bool ownerMention(String user, List<String> recent) =>
+      rating(user, recent) ||
       !_changedTopic(user) &&
-      (_island.hasMatch(user) || _context(recent).any(_island.hasMatch));
+          (_island.hasMatch(IslandOwnerRequest.actionText(user)) ||
+              _context(recent).any(_island.hasMatch));
   static bool wantsAction(String user) =>
       !readOnly(user) &&
       (!_veto.hasMatch(user) || IslandOwnerRequest.snack(user) != null) &&
@@ -486,12 +515,12 @@ class IslandChat {
           );
       if (await stopped()) return '刚才已经停下来了。';
       final action = plan['action'];
-      final directive = IslandOwnerRequest.directive(user);
+      final directive = IslandOwnerRequest.actionText(user);
       final verify = _verifyOnly(directive, action);
       final social = plan['social'];
       final media = plan['media'];
       final external = _changedTopic(user);
-      final quoted = _discussion.hasMatch(user);
+      final quoted = _discussion.hasMatch(directive);
       final op = social is Map
           ? social['kind']
           : media is Map
@@ -542,12 +571,21 @@ class IslandChat {
         }
       }
       if (action is String && IslandImmediate.operations.contains(action)) {
-        if (!writable || session != null || social != null || media != null ||
-            plan['to'] is! String || plan['to'].toString().isEmpty) {
+        if (!writable ||
+            session != null ||
+            social != null ||
+            media != null ||
+            plan['to'] is! String ||
+            plan['to'].toString().isEmpty) {
           return '没有确认本轮即时活动，未提交。';
         }
         return await island.actImmediately(
-          nonce, userMessageId, user, action, plan['to'] as String, stopped,
+          nonce,
+          userMessageId,
+          user,
+          action,
+          plan['to'] as String,
+          stopped,
         );
       }
       final snack = IslandOwnerRequest.snack(user);
@@ -706,11 +744,9 @@ class IslandChat {
           cancelled: stopped,
         );
       }
-      if (execute &&
-          social is Map &&
-          RegExp(
-            '点赞|赞一下|点个赞|打招呼|打个招呼|回[一复]|评论|留言|发|约|邀请|问(?:个|声|一下)?好|问候|说一声|私信|见面|会面',
-          ).hasMatch(user)) {
+      // islandSocial checks the normalized directive and target. A second
+      // verb list here used to reject e.g. 给阿鲸回个消息 after it was parsed.
+      if (execute && social is Map) {
         return await island.islandSocial(
           nonce,
           islandText(social['kind'], 20),

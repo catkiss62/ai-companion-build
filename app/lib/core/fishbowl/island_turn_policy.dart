@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'island_client.dart';
+import 'island_contacts.dart' show islandInbox, islandContacts;
 import 'island_reading.dart';
 
 part 'island_social_actions.dart';
@@ -274,6 +275,24 @@ class IslandTurnPolicy {
     'venue_id',
   };
   static const _work = {'job', 'work'};
+  // Handwork is an island stop. Field acquisition, farming and other
+  // business operations remain outside the guest role.
+  static const _craftFields = {
+    'what',
+    'craft',
+    'activity',
+    'activity_id',
+    'item',
+    'item_id',
+    'recipe',
+    'recipe_id',
+    'run_id',
+    'good',
+    'good_id',
+    'id',
+    'spot',
+  };
+  static const _craft = {'craft', 'harvest'};
   static const _jobs = {'job', 'job_id', 'id', 'door', 'spot', 'to', 'go'};
 
   /// Add only structured, current island offers. The model also sees the page
@@ -304,12 +323,24 @@ class IslandTurnPolicy {
         if (rows is! List) continue;
         for (final row in rows.whereType<Map>()) {
           final command = row['world'] is Map ? row['world'] as Map : row;
+          if (!_liveOption(row) ||
+              !_liveOption(command) ||
+              const [
+                'field',
+                'field_id',
+                'lot',
+                'plot',
+                'land',
+                'lease',
+              ].any((k) => row.containsKey(k) || command.containsKey(k)))
+            continue;
           final op = command['do'] ?? command['action'] ?? command['kind'];
           if (!const {
             'act',
             'door',
             'door_join',
             ..._work,
+            ..._craft,
             ...directActivities,
           }.contains(op)) {
             continue;
@@ -318,6 +349,7 @@ class IslandTurnPolicy {
           for (final key in {
             ..._doorRefs,
             ..._jobs,
+            ..._craftFields,
             ..._dailyPlaces,
             ...?_dailyTargets[op],
             ..._priceFields,
@@ -363,11 +395,21 @@ class IslandTurnPolicy {
     return copy;
   }
 
+  static bool _liveOption(Map row) =>
+      row['enabled'] != false &&
+      row['on'] != false &&
+      row['ok'] != false &&
+      row['stale'] != true &&
+      row['disabled'] != true &&
+      row['_staleRead'] != true;
+
   static Iterable<Map> _offers(Map ask, String action, Map choice) sync* {
     final targets = _dailyTargets[action];
     final keys =
         (targets != null
                 ? {...targets, ..._dailyPlaces, 'tries'}
+                : _craft.contains(action)
+                ? {'go', ..._craftFields}
                 : {..._doorRefs, 'job', 'job_id'})
             .where(choice.containsKey);
     if (keys.isEmpty) return;
@@ -383,7 +425,11 @@ class IslandTurnPolicy {
     ]) {
       final list = ask[section];
       if (list is! List) continue;
-      for (final entry in list.whereType<Map>()) {
+      for (final wrapper in list.whereType<Map>()) {
+        final nested = wrapper['world'];
+        if (!_liveOption(wrapper) || nested is Map && !_liveOption(nested))
+          continue;
+        final entry = nested is Map ? {...wrapper, ...nested} : wrapper;
         final op = entry['do'] ?? entry['action'] ?? entry['kind'];
         if (op != action) continue;
         if (targets != null &&
@@ -396,6 +442,12 @@ class IslandTurnPolicy {
         }
         if (action == 'act' &&
             (choice['what'] != entry['what'] || choice['go'] != entry['go'])) {
+          continue;
+        }
+        if (_craft.contains(action) &&
+            _craftFields.any(
+              (k) => entry.containsKey(k) && entry[k] != choice[k],
+            )) {
           continue;
         }
         if (action == 'invite' && choice['game'] != entry['game']) continue;
@@ -476,7 +528,7 @@ class IslandTurnPolicy {
   static final _reservedOrder = RegExp(
     r'(?:买|购入|购买|租|承租|卖|出售)(?:下|入|一|块|辆|间|座|栋|套|片|处){0,4}(?:地(?!瓜|图|毯|铁票)|车(?!票)|汽车|楼|住宅|房|店铺|商铺|田地)|'
     r'圈地|购地|地块|承包|地皮|土地|购房|房产|地产|租赁|购车|包田|农田|'
-    r'开店|建店|开铺|开业|雇佣|雇人|招聘|进货|上架|经营|店主|创业|投资|融资|注资|入股|股份|股票|证券|基金|买卖|交易|'
+    r'开店|建店|开铺|开业|雇佣|雇人|招聘|进货|上架|经营|成为店主|担任店主|当店主|创业|投资|融资|注资|入股|股份|股票|证券|基金|买卖|交易|'
     r'借贷|贷款|借钱|借款|放贷|还贷|分期|银行|储蓄|存钱|取钱|存款|取款|存币|取币|担保|抵押|质押|拍卖|竞拍|出价|'
     r'换币|兑换|鲸币|饭票|充值|转账|转帐|汇款|打款|打钱|转钱|转赠|赠送|红包|代付|请客|送礼|打赏|赌|下注|押注|'
     r'盖楼|建楼|建房|盖房|装修|建模|立绘|头像|合照|合影|照相|拍照|拍摄|照片|写真|摄影|作画|绘画|画画|约稿|定制|点歌|唱歌|写歌|'
@@ -495,18 +547,23 @@ class IslandTurnPolicy {
         _unsafeSpeech(label, boundary: false)) {
       return false;
     }
-    // A price in ordinary prose is neither a conversion request nor an
-    // authoritative quote. Preserve the exact text sent to the island.
-    final description = label.replaceFirst(
-      RegExp(
-        r'^(?:用|花)\s*\d{1,7}(?:\.\d{1,6})?\s*(?:枚)?鲸币(?=\s*(?:买|喝|吃|尝|玩))',
-      ),
-      '',
-    );
+    // Classify the action rather than the price annotation or the topic
+    // of a published work. Preserve the original text on the wire. Neither
+    // text nor model-supplied max is a trusted price.
+    final description = label
+        .replaceAll(_spacing, '')
+        .replaceAll(_ordinaryAmount, '')
+        .replaceAll(_readingSubject, '读物');
     return !_reservedOrder.hasMatch(description) &&
-        !_reservedOrder.hasMatch(description.replaceAll(_spacing, '')) &&
         !_gameBlocked.contains(label.toLowerCase());
   }
+
+  static final _ordinaryAmount = RegExp(
+    r'(?<![.0-9])\d{1,7}(?:\.\d{1,6})?枚?鲸币',
+  );
+  static final _readingSubject = RegExp(
+    r'(?:摄影|写真|绘画|照片|画画|拍照)(?:集|书|册|画册|展览?|杂志|教材|入门|教程|作品展)',
+  );
 
   static bool _validMax(Object? value) =>
       value is num && value.isFinite && islandMicros(value) != null;
@@ -564,8 +621,84 @@ class IslandTurnPolicy {
     return result;
   }
 
+  static Map<String, Object?>? _stationCharge(Map ask, Map choice) {
+    final op = choice['do'];
+    if (op is! String ||
+        !const {
+          'act',
+          'door',
+          'door_join',
+          ..._craft,
+          ...directActivities,
+        }.contains(op) ||
+        _freeOffer(ask, op, choice)) {
+      return null;
+    }
+    return {
+      'kind': op,
+      'label': switch (op) {
+        'act' => choice['what'],
+        'craft' => '手作',
+        'harvest' => '领取手作',
+        'treat_self' => '小店吃喝',
+        'arcade' => '电玩城',
+        'sign_up' => '活动报名',
+        _ => '门后游戏',
+      },
+      ..._quote(_offers(ask, op, choice)),
+    };
+  }
+
+  // One reservation per transmitted turn. A quote without a unit is not
+  // a zero-price item. Keep all known costs alongside the unknown ones.
+  static Map<String, Object?>? _charges(List<Map<String, Object?>> charges) {
+    if (charges.isEmpty) return null;
+    if (charges.length == 1) return charges.single;
+    var coins = 0, yuan = 0, unknown = false;
+    for (final c in charges) {
+      final amount = islandMicros(c['coin']);
+      final fee = islandMicros(c['yuan']);
+      if (amount != null) {
+        coins += amount;
+      } else if (fee != null) {
+        yuan += fee;
+      } else {
+        unknown = true;
+      }
+    }
+    String decimal(int micros) {
+      final fraction = (micros % 1000000)
+          .toString()
+          .padLeft(6, '0')
+          .replaceFirst(RegExp(r'0+$'), '');
+      return '${micros ~/ 1000000}${fraction.isEmpty ? '' : '.$fraction'}';
+    }
+
+    return {
+      'kind': unknown ? 'route_open' : 'route',
+      'label': '共${charges.length}项普通消费',
+      if (coins != 0) 'coin': decimal(coins),
+      if (yuan != 0) 'yuan': decimal(yuan),
+      'parts': [
+        for (final c in charges)
+          {
+            if (c['coin'] != null)
+              'coin': c['coin']
+            else if (c['yuan'] != null)
+              'yuan': c['yuan'],
+          },
+      ],
+    };
+  }
+
+  static Map<String, Object?>? _guestCharge(Map ask, Map scene, Map item) {
+    if (item['value']?['go'] != true) return null;
+    final offers = _questions(ask, scene, item['q']).toList();
+    if (offers.isNotEmpty && offers.every(_explicitlyFree)) return null;
+    return {'kind': 'reply', 'label': '店内选择', ..._quote(offers)};
+  }
+
   /// Called with the reconstructed answer, never with the model draft.
-  /// An empty price still consumes the single ordinary-spend slot.
   static Map<String, Object?>? spendIntent(Map turn, Map answer) {
     final packet = turn['packet'];
     if (packet is! Map) return null;
@@ -588,36 +721,121 @@ class IslandTurnPolicy {
         : const {};
     final wake = answer['wake'];
     final p = wake is Map ? wake['plan'] : answer['plan'];
-    final actions = [
-      if (answer['world'] is Map) answer['world'] as Map,
-      if (p is Map && p['stops'] is List)
-        ...(p['stops'] as List).whereType<Map>(),
-    ];
-    for (final choice in actions) {
-      final op = choice['do'];
-      if (op is! String ||
-          !const {
-            'act',
-            'door',
-            'door_join',
-            ...directActivities,
-          }.contains(op)) {
-        continue;
+    final world = answer['world'];
+    final charges = <Map<String, Object?>>[];
+    if (world is Map) {
+      if (const {'reply', 'replies'}.contains(world['do'])) {
+        final scene = _shopScene(packet);
+        final items = world['replies'] ?? [world];
+        if (items is List) {
+          for (final item in items.whereType<Map>()) {
+            final cost = _guestCharge(ask, scene, item);
+            if (cost != null) charges.add(cost);
+          }
+        }
+      } else {
+        final cost = _stationCharge(ask, world);
+        if (cost != null) charges.add(cost);
+        final guest = _visitorOffer(packet, ask, world);
+        if (guest != null && !_explicitlyFree(guest)) {
+          charges.add({
+            'kind': 'act',
+            'label': '店内活动',
+            ..._quote([guest]),
+          });
+        }
       }
-      if (_freeOffer(ask, op, choice)) continue;
-      return {
-        'kind': op,
-        'label': switch (op) {
-          'act' => choice['what'],
-          'treat_self' => '小店吃喝',
-          'arcade' => '电玩城',
-          'sign_up' => '活动报名',
-          _ => '门后游戏',
-        },
-        ..._quote(_offers(ask, op, choice)),
-      };
     }
-    return null;
+    if (p is Map && p['stops'] is List) {
+      for (final station in (p['stops'] as List).whereType<Map>()) {
+        final cost = _stationCharge(ask, station);
+        if (cost != null) charges.add(cost);
+      }
+    }
+    return _charges(charges);
+  }
+
+  /// Price each independent station in route order. Preserve the full route
+  /// whenever possible. For a mixed route keep a rejected destination as a
+  /// visit only; the caller reports the dropped purchase, never its success.
+  /// Atomic reservation and a final dispatch check still apply after this.
+  static Map<String, Object?> fitRoute(
+    Map turn,
+    Map<String, Object?> answer,
+    Map profile,
+  ) {
+    final packet = turn['packet'];
+    if (packet is! Map || turn['kind'] != 'agency') return answer;
+    final isle = packet['isle'];
+    final ask = isle is Map && isle['ask'] is Map
+        ? isle['ask'] as Map
+        : const {};
+    final scale = BigInt.from(1000000);
+    final unit = BigInt.from(
+      islandMicros(profile['coinRateDay'] ?? profile['coinRateEstimate']) ?? 0,
+    );
+    final ceiling = islandMicros(profile['coinLeft']);
+    final available = profile['localLeftMicros'];
+    BigInt? left = available is int ? BigInt.from(available) * scale : null;
+    if (ceiling != null && unit > BigInt.zero && left != null) {
+      // The public values are rounded down separately. The larger lower
+      // bound avoids discarding a coin solely due to micro-yuan rounding.
+      final inCoins = BigInt.from(ceiling) * unit;
+      if (inCoins > left) left = inCoins;
+    }
+    var coins = 0;
+    bool fits(Map? charge) {
+      if (charge == null) return true;
+      if (profile['canSpend'] == false || left == BigInt.zero) return false;
+      final n = islandMicros(charge['coin']) ?? 0;
+      final y = n > 0 ? 0 : islandMicros(charge['yuan']) ?? 0;
+      if (ceiling != null && coins + n > ceiling) return false;
+      final cost = BigInt.from(n) * unit + BigInt.from(y) * scale;
+      if (left != null && left! < cost) return false;
+      if (left != null) left = left! - cost;
+      coins += n;
+      return true;
+    }
+
+    final world = answer['world'];
+    if (world is Map && world['do'] == 'replies' && world['replies'] is List) {
+      final scene = _shopScene(packet);
+      final entries = world['replies'] as List;
+      final retained = entries
+          .whereType<Map>()
+          .where((r) => fits(_guestCharge(ask, scene, r)))
+          .toList();
+      if (retained.isNotEmpty && retained.length != entries.length) {
+        return {
+          ...answer,
+          'world': {...world, 'replies': retained},
+        };
+      }
+      return answer;
+    }
+    final wake = answer['wake'];
+    final source = wake is Map ? wake['plan'] : answer['plan'];
+    if (source is! Map || source['stops'] is! List) return answer;
+    final stations = source['stops'] as List;
+    if (stations.length <= 1) return answer;
+    final adjusted = <Map>[];
+    var removed = 0;
+    for (final stop in stations.whereType<Map>()) {
+      if (fits(_stationCharge(ask, stop))) {
+        adjusted.add(stop);
+      } else {
+        adjusted.add({'go': stop['go'], 'do': 'look', 'stay': ?stop['stay']});
+        removed++;
+      }
+    }
+    if (removed == 0 || removed == stations.length) return answer;
+    final fitted = Map.of(source)
+      ..remove('doing')
+      ..['stops'] = adjusted;
+    return {
+      ...answer,
+      if (wake is Map) 'wake': {...wake, 'plan': fitted} else 'plan': fitted,
+    };
   }
 
   /// Last resort after the ordinary correction attempt. A mixed route can
@@ -650,9 +868,9 @@ class IslandTurnPolicy {
       if (s is! Map) return null;
       final op = s['do'];
       final door = op == 'door' || op == 'door_join';
-      if (door || op == 'act') {
+      if (door || op == 'act' || _craft.contains(op)) {
         if (s.containsKey('max') && !_validMax(s['max'])) return null;
-        if (door) {
+        if (door || _craft.contains(op)) {
           if (plan(
                 {
                   'stops': [s],
@@ -669,7 +887,8 @@ class IslandTurnPolicy {
             word(s['what'], 80).isEmpty) {
           return null;
         }
-        if ((door || _validActivity(s)) && _freeOffer(ask, op, s)) {
+        if ((door || _craft.contains(op) || _validActivity(s)) &&
+            _freeOffer(ask, op, s)) {
           safe.add(Map.of(s)..remove('max'));
           continue;
         }
@@ -698,6 +917,29 @@ class IslandTurnPolicy {
     );
   }
 
+  static bool _craftOffered(Map ask, String op, Map station) {
+    // Never infer permission to harvest fields from a craft menu. An
+    // explicit handwork reference keeps these different actions apart.
+    if (op == 'harvest' &&
+        (!station.containsKey('run_id') && !station.containsKey('craft'))) {
+      return false;
+    }
+    return _offers(ask, op, station).any(
+      (row) =>
+          row['enabled'] != false &&
+          row['stale'] != true &&
+          !const [
+            'field',
+            'field_id',
+            'lot',
+            'plot',
+            'land',
+            'lease',
+          ].any(row.containsKey) &&
+          (op == 'craft' || row['craft'] != null || row['run_id'] != null),
+    );
+  }
+
   static Map<String, Object?>? plan(
     Object? raw,
     Map ask, {
@@ -706,17 +948,19 @@ class IslandTurnPolicy {
     if (raw is! Map || raw['stops'] is! List) return null;
     final stops = <Map<String, Object?>>[];
     final max = ask['stops'] is int ? (ask['stops'] as int).clamp(0, 8) : 8;
-    var spending = false, downgraded = false;
-    for (final s in raw['stops'] as List) {
-      if (s is! Map || stops.length >= max) return null;
+
+    Map<String, Object?>? stationFor(Object? s) {
+      if (s is! Map) return null;
       final place = placeName(s['go']);
       final op = s['do'];
       if (place.isEmpty || op is! String) return null;
       final door = op == 'door' || op == 'door_join';
-      final ordinary = allowOrdinarySpend && (door || op == 'act');
+      final craft = _craft.contains(op);
+      if (craft && !_craftOffered(ask, op, s)) return null;
+      final ordinary = allowOrdinarySpend && (door || op == 'act' || craft);
       final offered = _work.contains(op)
           ? _jobOffer(ask, op, s)
-          : (door || op == 'act') && _freeOffer(ask, op, s);
+          : (door || op == 'act' || craft) && _freeOffer(ask, op, s);
       if (op == 'act' &&
           !(ordinary ? _ordinaryLabel(s['what']) : _validActivity(s))) {
         return null;
@@ -731,7 +975,8 @@ class IslandTurnPolicy {
       for (final key in s.keys.where((k) => !basic.contains(k))) {
         if (ordinary && key == 'max' && _validMax(s[key])) {
           station['max'] = s[key];
-        } else if (door && _doorRefs.contains(key) ||
+        } else if (craft && _craftFields.contains(key) ||
+            door && _doorRefs.contains(key) ||
             _work.contains(op) && _jobs.contains(key)) {
           if (!_doorReference(s[key])) return null;
           station[key as String] = s[key];
@@ -746,15 +991,20 @@ class IslandTurnPolicy {
           return null;
         }
       }
-      if (ordinary && !_freeOffer(ask, op, station)) {
-        if (spending) {
-          stops.add({'go': place, 'do': 'look', 'stay': ?stay});
-          downgraded = true;
-          continue;
-        }
-        spending = true;
+      return station;
+    }
+
+    final requested = raw['stops'] as List;
+    if (requested.length > max) return null;
+    for (final input in requested) {
+      final station = stationFor(input);
+      // A rejected station cannot change the meaning or the price of
+      // another, independent stop. Never copy its narration to the wire.
+      if (station != null) {
+        stops.add(station);
+      } else if (!allowOrdinarySpend) {
+        return null;
       }
-      stops.add(station);
     }
     final doing = speechWord(raw['doing'], 100);
     final then = raw['then'];
@@ -762,7 +1012,8 @@ class IslandTurnPolicy {
         ? null
         : {
             'stops': stops,
-            if (!downgraded && doing.isNotEmpty) 'doing': doing,
+            if (doing.isNotEmpty && stops.length == requested.length)
+              'doing': doing,
             if (raw['meet_new'] is bool) 'meet_new': raw['meet_new'],
             if (const {
               'again',
@@ -832,24 +1083,34 @@ class IslandTurnPolicy {
     bool name = false,
     bool replySlot = false,
     bool incoming = false,
-    bool greeting = false,
+    Set<String>? greetingDecisions,
     Object? self,
     bool unique = false,
   }) {
-    final matches = unique ? <Object>{} : null;
+    final greeting = greetingDecisions != null;
+    final matches = unique || greeting ? <Object>{} : null;
     for (final item in value is List ? value : [value]) {
       final row = name && item is String ? {'name': item} : item;
-      if (row is! Map || _isGroup(row)) continue;
+      if (row is! Map ||
+          _isGroup(row) ||
+          row['stale'] == true ||
+          row['_staleRead'] == true ||
+          row['blocked'] == true ||
+          row['enabled'] == false ||
+          row['on'] == false ||
+          row['ok'] == false)
+        continue;
       if (incoming &&
           (row['mine'] == true ||
               row['is_self'] == true ||
-              row['refused'] == true ||
-              row['ok'] == false ||
+              (row['refused'] != null && row['refused'] != false) ||
               row['outgoing'] == true ||
+              row['post_id'] != null ||
+              row['post'] != null ||
               (self != null &&
                   row['to'] != null &&
                   row['to'] != self &&
-                  row['from'] is Map)))
+                  !(replySlot && row['from'] == null))))
         continue;
       // An inbound message from a non-friend is a valid reply channel in
       // §3g. Only the server's sender slot counts, never names in the text.
@@ -860,7 +1121,12 @@ class IslandTurnPolicy {
         continue;
       if (!greeting &&
           row['friend'] == false &&
-          (!incoming || row['from'] is! Map || row['from']['fish_id'] != id))
+          (!incoming ||
+              !(row['from'] is Map &&
+                      (row['from']['fish_id'] ?? row['from']['鱼号']) == id ||
+                  row['from_id'] == id ||
+                  row['from'] is String &&
+                      (row['fish_id'] ?? row['鱼号']) == id)))
         continue;
       final peers = <Map>[row];
       for (final key in const ['from', '谁', '对方', 'friend', 'with']) {
@@ -872,12 +1138,29 @@ class IslandTurnPolicy {
         if (participants.length != 1 || participants.single is! Map) continue;
         peers.add(participants.single as Map);
       }
-      if (peers.any(_isGroup)) continue;
+      if (peers.any(
+        (r) =>
+            _isGroup(r) ||
+            r['blocked'] == true ||
+            r['stale'] == true ||
+            r['ok'] == false,
+      ))
+        continue;
       final ids = {
         for (final peer in peers) ...[peer['fish_id'], peer['鱼号']],
-        if (replySlot && row['from'] == null) row['to'],
+        if (replySlot && row['from'] == null && row['to'] != self) row['to'],
+        if (incoming && row['from_id'] != null) row['from_id'],
       }..remove(null);
       if (ids.length > 1) continue;
+      // A string "from" can be a nickname, even when it resembles an ID.
+      // It can contradict the ID field but never replace a missing one.
+      final from = row['from'];
+      if (incoming &&
+          from is String &&
+          !ids.contains(from) &&
+          RegExp(r'^f[0-9_-][a-zA-Z0-9_-]*$').hasMatch(from)) {
+        continue;
+      }
       if (ids.contains(id) ||
           name &&
               peers.any(
@@ -896,7 +1179,12 @@ class IslandTurnPolicy {
         matches.add(peer is String && peer.isNotEmpty ? peer : Object());
       }
     }
-    return matches?.length == 1;
+    if (matches == null || matches.length != 1) return false;
+    // A fish may occur under both its name and its ID. Resolve it before
+    // choosing one response, so a greeting cannot also be a rejection.
+    final peer = matches.single;
+    return greetingDecisions?.add(peer is String ? 'id:$peer' : 'name:$id') ??
+        true;
   }
 
   // The phone list can carry a peer ID under "from", or a display name
@@ -947,7 +1235,9 @@ class IslandTurnPolicy {
 
   static Map<String, Object?>? _meet(Map raw) {
     final what = word(raw['what'], 20), place = placeName(raw['place']);
-    if (what.isEmpty ||
+    // The meeting subject is optional. An invalid value may not silently
+    // turn into an invitation about something different.
+    if ((raw['what'] != null && raw['what'] != '' && what.isEmpty) ||
         place.isEmpty ||
         _unsafeSpeech('$what $place', boundary: false) ||
         raw.keys.any(
@@ -960,37 +1250,16 @@ class IslandTurnPolicy {
     final at = raw['at'];
     if (raw.containsKey('at') == raw.containsKey('in_hours')) return null;
     if (hours is num && hours >= 0.5 && hours <= 48) {
-      return {'place': place, 'what': what, 'in_hours': hours};
+      return {
+        'place': place,
+        if (what.isNotEmpty) 'what': what,
+        'in_hours': hours,
+      };
     }
     if (at is String && RegExp(r'^(?:[01]\d|2[0-3]):[0-5]\d$').hasMatch(at)) {
-      return {'place': place, 'what': what, 'at': at};
+      return {'place': place, if (what.isNotEmpty) 'what': what, 'at': at};
     }
     return null;
-  }
-
-  // The DSH fixture puts fish_id under from. AstrBot also accepts a row
-  // containing a display name in from and a sibling fish_id. Never use the
-  // name, quoted message, recipient or arbitrary nested text as a contact.
-  static bool _messageSender(Object? messages, String to, Object? self) {
-    if (messages is! List) return false;
-    for (final row in messages.whereType<Map>()) {
-      if (_isGroup(row) ||
-          row['mine'] == true ||
-          row['is_self'] == true ||
-          row['outgoing'] == true ||
-          row['ok'] == false ||
-          row['refused'] == true ||
-          (self != null && row['to'] != null && row['to'] != self))
-        continue;
-      final from = row['from'];
-      final ids = {
-        row['fish_id'],
-        row['鱼号'],
-        if (from is Map) ...[from['fish_id'], from['鱼号']],
-      }..remove(null);
-      if (ids.length == 1 && ids.single == to) return true;
-    }
-    return false;
   }
 
   // This notification may carry a post id suitable for replying; its
@@ -1090,6 +1359,18 @@ class IslandTurnPolicy {
     return true;
   }
 
+  static const jingyuVerbs = {
+    'like',
+    'say',
+    'hi',
+    'no',
+    'post',
+    'avatar',
+    'sign',
+    'meet',
+    'treat',
+  };
+
   static Map<String, Object?> social(
     Map packet,
     Map model, {
@@ -1105,6 +1386,9 @@ class IslandTurnPolicy {
         ? scene
         : const {};
     final result = <Map<String, String>>[];
+    final greetingDecisions = <String>{};
+    bool hasCharge() =>
+        result.any((item) => item['do'] == 'treat' || item['photo'] == 'new');
     // Like both plugins, accept a single proposed action while retaining
     // the same per-item checks and submitting only a list to the server.
     final proposed = model['jy'];
@@ -1115,6 +1399,19 @@ class IslandTurnPolicy {
             post = word(cmd['post'], 64),
             to = word(cmd['to'], 60);
         final text = _line(cmd['text'], action == 'post' ? 80 : 40);
+        if (jingyu && !jingyuVerbs.contains(action)) {
+          // Only a structured social choice in this live seat can add an
+          // unfamiliar interaction. Never use a name found in someone's post.
+          final isle = packet['isle'];
+          final ask = isle is Map && isle['ask'] is Map
+              ? isle['ask'] as Map
+              : const {};
+          final extension = IslandSocialActions.offered(packet, ask, cmd, 'do');
+          if (extension != null && extension.values.every((v) => v is String)) {
+            result.add(extension.cast<String, String>());
+          }
+          continue;
+        }
         if (jingyu &&
             action == 'sign' &&
             cmd.length == 2 &&
@@ -1126,7 +1423,7 @@ class IslandTurnPolicy {
             allowOrdinarySpend &&
             action == 'treat' &&
             cmd.length == 3 &&
-            !result.any((item) => item['do'] == 'treat') &&
+            !hasCharge() &&
             _treatOffers(feed, cmd).isNotEmpty) {
           result.add({
             'do': 'treat',
@@ -1138,6 +1435,12 @@ class IslandTurnPolicy {
           final photo = cmd['photo'];
           if (photo == null) {
             result.add({'do': 'post', 'text': text});
+          } else if (photo == 'new' &&
+              jingyu &&
+              allowOrdinarySpend &&
+              !hasCharge() &&
+              cmd.keys.every(const {'do', 'text', 'photo'}.contains)) {
+            result.add({'do': 'post', 'text': text, 'photo': 'new'});
           } else if (photo is String &&
               RegExp(r'^al_[a-f0-9]{16}$').hasMatch(photo) &&
               (containsValue(feed['你自己'], photo) ||
@@ -1156,9 +1459,9 @@ class IslandTurnPolicy {
             if (action == 'say') 'text': text,
           });
         }
-        if (to.isEmpty) continue;
-        if (action == 'hi' &&
-            text.isNotEmpty &&
+        if (to.isEmpty || to == packet['as'] || to == packet['fish_id'])
+          continue;
+        if ((action == 'no' || action == 'hi' && text.isNotEmpty) &&
             _contact(
               [
                 for (final key in const ['招呼', '可以认识', '可以认识的鱼'])
@@ -1166,20 +1469,13 @@ class IslandTurnPolicy {
               ],
               to,
               name: true,
-              greeting: true,
-              unique: true,
+              greetingDecisions: greetingDecisions,
             )) {
-          result.add({'do': 'hi', 'to': to, 'text': text});
-        }
-        if (action == 'no' &&
-            _contact(
-              feed['招呼'],
-              to,
-              name: true,
-              greeting: true,
-              unique: true,
-            )) {
-          result.add({'do': 'no', 'to': to});
+          result.add({
+            'do': action as String,
+            'to': to,
+            if (action == 'hi') 'text': text,
+          });
         }
         if (action == 'meet' &&
             _contact(feed['可以约'], to, name: true, unique: true) &&
@@ -1195,16 +1491,44 @@ class IslandTurnPolicy {
     final commands = model['phone'];
     final items = commands is Map ? [commands] : commands;
     if (items is List) {
-      final incoming = scene['小手机'] ?? scene['私信'];
+      final incoming = islandInbox(scene, jingyu: jingyu);
       final self = packet['fish_id'];
       final friends = scene['社交'] is Map ? scene['社交']['朋友那边'] : null;
-      final proposed = items.take(2).whereType<Map>().toList();
+      // Resolve a spoken name only in the same contact data. It must
+      // still pass the exact phone-identity check below. A name in an
+      // ordinary post or a suggested contact does not authorize a DM.
+      late final contacts = islandContacts(
+        feed: scene,
+        phone: const {},
+        friends: const {},
+        selfId: self is String ? self : '',
+        selfName: packet['as'] is String ? packet['as'] as String : '',
+      );
+      String recipient(Object? value) {
+        final key = word(value, 64);
+        if (key.isEmpty ||
+            key == self ||
+            key == packet['as'] ||
+            RegExp(r'^f(?:[0-9]|[_:-])').hasMatch(key))
+          return key;
+        final known = contacts
+            .where((p) => p.kind == 'phone' && p.name == key)
+            .singleOrNull;
+        return known?.id ?? key;
+      }
+
+      // The protocol limits actual sends to two. A malformed candidate
+      // ahead of a valid reply must not consume one of those two slots.
+      final proposed = items.whereType<Map>().toList();
       for (final cmd in proposed) {
-        final to = word(cmd['to'], 64), text = _line(cmd['text'], 60);
+        if (phone.length >= 2) break;
+        final to = recipient(cmd['to']), text = _line(cmd['text'], 60);
         if (to.isEmpty ||
             to == self ||
+            to == packet['as'] ||
             !(_phoneContact(incoming, to, self) ||
                 _contact(friends, to) ||
+                _contact(scene['朋友'], to, unique: true) ||
                 _contact(scene['带你的鱼'], to, unique: true) ||
                 (jingyu &&
                     feed['可以约'] is List &&
@@ -1215,16 +1539,13 @@ class IslandTurnPolicy {
                           .toList(),
                       to,
                       unique: true,
-                    )) ||
-                (jingyu &&
-                    _messageSender(feed['消息'] ?? scene['消息'], to, self)))) {
+                    )))) {
           continue;
         }
         final answer = cmd['answer'];
         if (cmd.containsKey('cancel_meet')) {
           final id = word(cmd['cancel_meet'], 80);
-          if (incoming is Map &&
-              id.startsWith('m_') &&
+          if (id.startsWith('m_') &&
               id == cmd['cancel_meet'] &&
               cmd.keys.every(
                 (k) => const {'to', 'text', 'cancel_meet'}.contains(k),
@@ -1252,7 +1573,7 @@ class IslandTurnPolicy {
           // A contradictory pair must never silently become either decision.
           if (proposed.any(
             (other) =>
-                word(other['to'], 64) == to &&
+                recipient(other['to']) == to &&
                 other['answer'] is Map &&
                 word(other['answer']['meet_id'], 80) == id &&
                 other['answer']['yes'] == !answer['yes'],
@@ -1266,7 +1587,7 @@ class IslandTurnPolicy {
           }
           if (id.startsWith('m_') &&
               _sameInvite(
-                incoming is Map ? incoming['约你见面'] : incoming,
+                incoming['约你见面'],
                 to,
                 id,
                 self: self,
@@ -1477,9 +1798,186 @@ class IslandTurnPolicy {
   }
 
   // DSH keeper-wake-0917: a store can ask a visitor a question. This
-  // is not the shopkeeper event/actions protocol. Only the specific free
-  // question in this packet can be answered, never an arbitrary order.
-  static Map<String, Object?>? _shopReply(Map ask, Map scene, Map world) {
+  // is not the shopkeeper event/actions protocol. Prices are established
+  // by the actual current question and never by the submitted answer.
+  static Map _shopScene(Map packet) {
+    final section = socialScene(packet)['等你回'];
+    final messages = packet['messages'];
+    Object? direct;
+    if (section == null && messages is List) {
+      final last = messages.reversed
+          .whereType<Map>()
+          .where((m) => m['role'] == 'user')
+          .firstOrNull?['content'];
+      const marker = '【等你回】';
+      if (last is String && last.trim().startsWith(marker)) {
+        // Only a complete command envelope. A quoted fragment or a
+        // customer message mentioning a question number grants nothing.
+        try {
+          direct = jsonDecode(last.trim().substring(marker.length));
+        } on FormatException {
+          direct = null;
+        }
+      }
+    }
+    return {
+      '等你回': [
+        if (section is List) ...section else if (section is Map) section,
+        if (direct is List) ...direct else if (direct is Map) direct,
+        for (final list in [
+          packet['offers'],
+          packet['actions'],
+        ].whereType<List>())
+          ...list,
+      ],
+    };
+  }
+
+  static bool _customerOnly(Map data) {
+    if (!_liveOption(data) ||
+        data['restricted'] == true ||
+        data.containsKey('event') ||
+        data.containsKey('actions') ||
+        const {'keeper', 'owner', 'manager'}.contains(data['role']))
+      return false;
+    return !const [
+      'keeper',
+      'loan',
+      'transfer',
+      'asset',
+      'media',
+      'avatar',
+      'investment',
+      'bet',
+      'heart',
+      'romance',
+      'partner',
+      'owner_action',
+      'requires_confirmation',
+    ].any((k) => data[k] != null && data[k] != false);
+  }
+
+  static Iterable<Map> _questions(Map ask, Map scene, Object? q) sync* {
+    for (final section in [
+      ask['events'],
+      ask['questions'],
+      ask['offers'],
+      ask['options'],
+      ask['actions'],
+      scene['等你回'],
+    ]) {
+      final rows = section is List ? section : [section];
+      for (final row in rows.whereType<Map>()) {
+        final example = row['world'] is Map ? row['world'] as Map : row;
+        if (!_customerOnly(row) || !_customerOnly(example)) continue;
+        final single = example['do'] == 'reply';
+        final items = single
+            ? [example]
+            : example['do'] == 'replies'
+            ? example['replies']
+            : null;
+        if (items is! List) continue;
+        for (final item in items.whereType<Map>()) {
+          if (item['q'] != q ||
+              !_customerOnly(item) ||
+              item['value'] is! Map ||
+              item['value']['go'] is! bool ||
+              (item['value'] as Map).length != 1)
+            continue;
+          // A batched example does not quote each item at the batch total.
+          yield single ? {...row, ...item} : item;
+        }
+      }
+    }
+  }
+
+  // A public store id by itself never means permission to operate it.
+  // The island must name this exact guest operation AND its target, and
+  // identify the actor as the customer. Do not forward metadata, arbitrary
+  // payloads or a free flag from the model.
+  static Map? _visitorOffer(Map packet, Map ask, Map world) {
+    final op = world['do'];
+    if (op is! String || !RegExp(r'^shop_[a-z][a-z0-9_]{1,41}$').hasMatch(op))
+      return null;
+    final verb = op.substring(5);
+    if (IslandSocialActions._protectedVerb.hasMatch(verb) ||
+        RegExp(
+          r'(?:^|_)(?:serve|supply|stock|put|take|keep|edit|config|issue|build|claim|operate|staff|release|accept|reply|replies|crop|field|plant|harvest|facade|admin|switch)(?:_|$)',
+        ).hasMatch(verb))
+      return null;
+    const refs = {
+      'shop',
+      'shop_id',
+      'spot',
+      'place',
+      'id',
+      'item',
+      'item_id',
+      'good',
+      'good_id',
+      'activity',
+      'activity_id',
+      'option',
+      'option_id',
+      'what',
+    };
+    if (!refs.any(world.containsKey) ||
+        world.entries.any(
+          (e) =>
+              e.key != 'do' &&
+              (!refs.contains(e.key) || !_doorReference(e.value)),
+        ))
+      return null;
+    final found = <Map>[];
+    for (final list in [
+      ask['offers'],
+      ask['actions'],
+      ask['options'],
+      ask['events'],
+      packet['actions'],
+      packet['offers'],
+    ].whereType<List>()) {
+      for (final row in list.whereType<Map>()) {
+        final command = row['world'] is Map ? row['world'] as Map : row;
+        if (command['do'] != op ||
+            !_customerOnly(row) ||
+            !_customerOnly(command) ||
+            !const {
+              'guest',
+              'visitor',
+              'customer',
+            }.contains(command['role'] ?? row['role']))
+          continue;
+        final merged = {...row, ...command};
+        if (refs.every((k) => merged[k] == world[k])) found.add(merged);
+      }
+    }
+    return found.singleOrNull;
+  }
+
+  static bool _specialQuestion(Map question) {
+    for (final key in const ['question', 'title', 'text', 'prompt', 'what']) {
+      final value = question[key];
+      if (value is! String) continue;
+      final normalized = value
+          .replaceAll(_spacing, '')
+          .replaceAll(_ordinaryAmount, '')
+          .replaceAll(_readingSubject, '读物');
+      if (_unsafeSpeech(value, boundary: false) ||
+          RegExp(
+            r'买地|买房|买车|购地|圈地|包田|承包|开店|经营|贷款|借钱|转账|赠送|打赏|下注|换头像|换立绘|拍照|点歌|合照|定制画',
+          ).hasMatch(normalized))
+        return true;
+    }
+    return false;
+  }
+
+  static Map<String, Object?>? _shopReply(
+    Map ask,
+    Map scene,
+    Map world, {
+    required bool canSpend,
+  }) {
     final batch = world['do'] == 'replies';
     if (batch && (world.length != 2 || world['replies'] is! List)) return null;
     final replies = batch ? world['replies'] as List : [world];
@@ -1487,40 +1985,29 @@ class IslandTurnPolicy {
     final ids = <String>{};
     final matches = <Map<String, Object?>>[];
     for (final command in replies) {
-      if (command is! Map || command.length != (batch ? 2 : 3)) return null;
+      if (command is! Map || command.length != (batch ? 2 : 3)) continue;
       final q = word(command['q'], 64), value = command['value'];
       if (!RegExp(r'^q_[A-Za-z0-9_-]+$').hasMatch(q) ||
-          !ids.add(q) ||
+          q != command['q'] ||
           value is! Map ||
           value.length != 1 ||
           value['go'] is! bool) {
-        return null;
+        continue;
       }
-      var found = false;
-      for (final section in [ask['events'], ask['questions'], scene['等你回']]) {
-        final rows = section is List ? section : [section];
-        for (final row in rows.whereType<Map>()) {
-          final example = row['world'] is Map ? row['world'] as Map : row;
-          if (example['q'] != q || example['do'] != 'reply') continue;
-          if (example.containsKey('event') ||
-              example.containsKey('actions') ||
-              !_noCharge(row) ||
-              !_noCharge(example) ||
-              (row['free'] != true && !_priceFields.any(row.containsKey)) ||
-              example['value'] is! Map ||
-              example['value']['go'] is! bool ||
-              _unsafeSpeech(jsonEncode(row), boundary: false)) {
-            return null;
-          }
-          found = true;
-        }
+      if (!ids.add(q)) return null;
+      final offers = _questions(ask, scene, q).toList();
+      if (offers.isEmpty) continue;
+      if (value['go'] == true &&
+          ((!canSpend && !offers.every(_explicitlyFree)) ||
+              offers.any(_specialQuestion))) {
+        continue;
       }
-      if (!found) return null;
       matches.add({
         'q': q,
         'value': {'go': value['go']},
       });
     }
+    if (matches.isEmpty) return null;
     return batch
         ? {'do': 'replies', 'replies': matches}
         : {'do': 'reply', ...matches.single};
@@ -1586,10 +2073,39 @@ class IslandTurnPolicy {
       return destination.isEmpty ? null : {'do': 'walk', 'to': destination};
     }
     if (op == 'reply' || op == 'replies') {
-      return _shopReply(ask, socialScene(packet), world);
+      return _shopReply(
+        ask,
+        _shopScene(packet),
+        world,
+        canSpend: allowOrdinarySpend,
+      );
+    }
+    if (op is String && _craft.contains(op)) {
+      if (!_craftOffered(ask, op, world) ||
+          (!allowOrdinarySpend && !_freeOffer(ask, op, world)))
+        return null;
+      final safe = <String, Object?>{'do': op};
+      for (final entry in world.entries) {
+        if (entry.key == 'do') continue;
+        if (entry.key == 'max' &&
+            allowOrdinarySpend &&
+            _validMax(entry.value)) {
+          safe['max'] = entry.value;
+        } else if ((_craftFields.contains(entry.key) || entry.key == 'go') &&
+            _doorReference(entry.value)) {
+          safe[entry.key as String] = entry.value;
+        } else {
+          return null;
+        }
+      }
+      return safe;
     }
     // Only the trusted status check can initiate a change of town.
     if (!{'door', 'door_join', 'door_step', 'sit', 'knock'}.contains(op)) {
+      final guest = _visitorOffer(packet, ask, world);
+      if (guest != null && (allowOrdinarySpend || _explicitlyFree(guest))) {
+        return Map<String, Object?>.from(world);
+      }
       return IslandSocialActions.offered(packet, ask, world, 'do');
     }
     final serverReply = packet['reply'];
@@ -1956,11 +2472,14 @@ class IslandTurnPolicy {
             hint.isNotEmpty &&
             !hint.contains('act') &&
             !hint.contains('promise') &&
-            !hint.contains('invite')) ||
-        !_noCharge(act)) {
+            !hint.contains('invite'))) {
       return null;
     }
     switch (act['kind']) {
+      case 'meal':
+      case 'photo':
+      case 'song':
+      case 'paint':
       case 'cafe':
       case 'gift':
       case 'trip':
@@ -1982,15 +2501,21 @@ class IslandTurnPolicy {
         return {'kind': 'promise', 'text': what, 'due_days': ?days};
       case 'invite':
         final game = word(act['game'], 40);
-        // Even an invitation without treat can have the host's seat fee.
-        // Require the exact server offer, never infer free from treat=false.
+        // A seat fee may apply even when both players pay their own way.
+        // The offer is evidence of a free seat, not permission to pay for
+        // somebody else. Charged seats use the same daily ledger as a meal.
         if (game.isEmpty ||
             _gameBlocked.contains(game.toLowerCase()) ||
             act.keys.any((k) => !{'kind', 'game', 'treat'}.contains(k)) ||
-            !_freeOffer(packet, 'invite', act)) {
+            act['treat'] != null && act['treat'] is! bool ||
+            !IslandSocialActions.inviteAllowed(
+              packet,
+              act,
+              allowOrdinarySpend,
+            )) {
           return null;
         }
-        return {'kind': 'invite', 'game': game, 'treat': false};
+        return {'kind': 'invite', 'game': game, 'treat': act['treat'] == true};
       default:
         return IslandSocialActions.offered(packet, const {}, act, 'kind');
     }
@@ -2001,6 +2526,47 @@ class IslandTurnPolicy {
           'wake': {'choice': 'keep'},
         }
       : {'action': 'none'};
+
+  static Map<String, Object?>? _agencyExtras(Map model, Map ask) {
+    const metadata = {
+      'action',
+      'world',
+      'phone',
+      'note',
+      'say',
+      'intent',
+      'next_wake',
+      'plan',
+    };
+    if (model.entries.any(
+      (e) => e.value != null && !metadata.contains(e.key),
+    )) {
+      return null;
+    }
+    // The old hours/doing object schedules a wake. It is not a second route.
+    final p = model['plan'];
+    if (p != null &&
+        (p is! Map || p.keys.any((k) => k != 'hours' && k != 'doing')))
+      return null;
+    final out = <String, Object?>{};
+    for (final key in ['say', 'intent']) {
+      final line = _line(model[key], 120);
+      if (line.isNotEmpty) out[key] = line;
+    }
+    if (!const {'plan', 'wake'}.contains(ask['type'])) {
+      final minutes = model['next_wake'];
+      if (minutes is int && minutes >= 5 && minutes <= 480) {
+        out['next_wake'] = minutes;
+      } else if (p is Map && p['hours'] is num) {
+        final h = p['hours'] as num;
+        final doing = _line(p['doing'], 30);
+        if (h >= .5 && h <= 8 && doing.isNotEmpty) {
+          out['plan'] = {'hours': h, 'doing': doing};
+        }
+      }
+    }
+    return out;
+  }
 
   static Map<String, Object?>? _agency(
     Map packet,
@@ -2068,21 +2634,16 @@ class IslandTurnPolicy {
           ? IslandSocialActions.agency(packet, model)
           : null;
     }
-    if (world is Map &&
-        directActivities.contains(world['do']) &&
-        (!const {null, 'none', 'world'}.contains(model['action']) ||
-            model.entries.any(
-              (e) =>
-                  e.value != null &&
-                  !const {
-                    'action',
-                    'world',
-                    'phone',
-                    'note',
-                    'next_wake',
-                  }.contains(e.key),
-            ))) {
-      return null;
+    if (world is Map && directActivities.contains(world['do'])) {
+      // An optional comment or a legacy scheduling hint is independent of
+      // the activity. Payment/target arguments belong only to world.
+      if (activity == null ||
+          !const {null, 'none', 'world'}.contains(model['action'])) {
+        return null;
+      }
+      final extra = _agencyExtras(model, ask);
+      if (extra == null) return null;
+      return {'action': 'none', 'world': activity, ...extra};
     }
     if (const {'plan', 'wake'}.contains(ask['type']) &&
         activity != null &&
@@ -2309,6 +2870,15 @@ class IslandTurnPolicy {
     if (fits(out)) return out;
     final kind = turn['kind'];
     final keep = {...out};
+    if (kind == 'agency' &&
+        keep['world'] is Map &&
+        directActivities.contains((keep['world'] as Map)['do'])) {
+      for (final k in ['say', 'intent', 'plan', 'next_wake']) {
+        if (!keep.containsKey(k)) continue;
+        if (private(keep[k]) || !fits(keep)) keep.remove(k);
+        if (fits(keep)) return keep;
+      }
+    }
     if (kind == 'visit' || kind == 'activity') {
       // A malformed optional control cannot cancel a complete line.
       keep.removeWhere((k, v) => const {'topic', 'how', 'feeling'}.contains(k));

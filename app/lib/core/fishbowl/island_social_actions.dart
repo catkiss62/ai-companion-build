@@ -54,6 +54,9 @@ abstract final class IslandSocialActions {
     '八音盒',
   };
 
+  static Map<String, String> giftQuote(Object? price) =>
+      IslandTurnPolicy._quote([price is Map ? price : {'yuan': price}]);
+
   static bool _catalogGift(Map menu, String item) {
     if (!_fixedGifts.contains(item) || !_open(menu)) return false;
     for (final key in ['送礼', '礼物', 'gift']) {
@@ -152,10 +155,93 @@ abstract final class IslandSocialActions {
         social is Map &&
             IslandTurnPolicy._contact(social['朋友那边'], id, unique: true) ||
         IslandTurnPolicy._phoneContact(
-          scene['小手机'] ?? scene['私信'],
+          islandInbox(scene, jingyu: false),
           id,
           packet['fish_id'],
         );
+  }
+
+  // The town's visit action is only available on a live seat. Its
+  // 可以去串门 directory is independent of the friends or DM lists. Prefer
+  // the ID when an exact name is listed. The official turn also accepts an
+  // unlisted nickname, never an unknown ID, the current fish or quoted JSON.
+  static String? _visitTarget(Map packet, String target, List<Map> offers) {
+    final scene = IslandTurnPolicy.socialScene(packet);
+    if (target == packet['fish_id'] || target == packet['as']) return null;
+    final social = scene['社交'];
+    final matches = <String>{};
+    var named = 0;
+    for (final pool in [
+      scene['可以去串门'],
+      scene['朋友'],
+      scene['带你的鱼'],
+      if (social is Map) social['朋友那边'],
+    ]) {
+      for (final row in pool is List ? pool : [pool]) {
+        if (row is String && row == target) {
+          if (identical(pool, scene['可以去串门']) &&
+              RegExp(r'^f[0-9_-][a-zA-Z0-9_-]*$').hasMatch(row)) {
+            matches.add(row);
+          } else {
+            named++;
+          }
+          continue;
+        }
+        if (row is! Map) continue;
+        final id = row['fish_id'] ?? row['鱼号'];
+        final name = row['name'] ?? row['名字'] ?? row['昵称'];
+        if (target != id && target != name) continue;
+        if (id == packet['fish_id'] && id != null ||
+            name == packet['as'] && name != null ||
+            row['fish_id'] != null &&
+                row['鱼号'] != null &&
+                row['fish_id'] != row['鱼号'] ||
+            IslandTurnPolicy._isGroup(row) ||
+            row['stale'] == true ||
+            row['_staleRead'] == true ||
+            row['enabled'] == false ||
+            row['blocked'] == true ||
+            row['can_visit'] == false ||
+            row['ok'] == false ||
+            row['refused'] == true ||
+            row['on'] == false)
+          return null;
+        if (id == null) {
+          named++;
+        } else if (id is String &&
+            RegExp(r'^[a-zA-Z0-9_-]{1,80}$').hasMatch(id)) {
+          matches.add(id);
+        } else {
+          return null;
+        }
+      }
+    }
+    if (matches.isNotEmpty) return matches.singleOrNull;
+    if (named > 1) return null;
+    if (_peer(packet, target) || offers.any((row) => row['target'] == target))
+      return target;
+    if (RegExp(
+          r'^(?:f(?:[0-9]|[_:-])|[a-z]+[_:])',
+          caseSensitive: false,
+        ).hasMatch(target) ||
+        !RegExp(r'^[\p{L}\p{N}·・._-]{1,12}$', unicode: true).hasMatch(target) ||
+        RegExp(r'^\d+$').hasMatch(target) ||
+        const {
+          '我',
+          '自己',
+          '主人',
+          '她',
+          '他',
+          '它',
+          '对方',
+          '朋友',
+          '大家',
+          '全部',
+          '所有人',
+        }.contains(target)) {
+      return null;
+    }
+    return target;
   }
 
   static Map<String, Object?>? offered(
@@ -203,6 +289,14 @@ abstract final class IslandSocialActions {
           v == null ||
           tag == 'action' && const {'next_wake', 'note'}.contains(k))
         continue;
+      if (visiting &&
+          k == 'plan' &&
+          v is Map &&
+          v.keys.every(const {'hours', 'doing'}.contains)) {
+        // Legacy scheduling metadata can accompany a visit. Rebuild it
+        // separately so no nested action gets forwarded with the greeting.
+        continue;
+      }
       if (_words.contains(k)) {
         final line = IslandTurnPolicy._line(v, 120);
         if (line.isEmpty) return null;
@@ -225,10 +319,23 @@ abstract final class IslandSocialActions {
               const {'action', 'target', 'place', 'intent', 'say'}.contains,
             )))
       return null;
-    if (rows.isEmpty) {
-      if (!visiting || !_peer(packet, output['target'] as String)) return null;
-      return output;
+    if (visiting) {
+      final target = _visitTarget(packet, output['target'] as String, rows);
+      if (target == null) return null;
+      output['target'] = target;
+      final plan = input['plan'];
+      if (plan is Map &&
+          plan['hours'] is num &&
+          (plan['hours'] as num) >= 0.5 &&
+          (plan['hours'] as num) <= 8 &&
+          IslandTurnPolicy._line(plan['doing'], 30).isNotEmpty) {
+        output['plan'] = {
+          'hours': plan['hours'],
+          'doing': IslandTurnPolicy._line(plan['doing'], 30),
+        };
+      }
     }
+    if (rows.isEmpty) return visiting ? output : null;
     final matches = rows
         .where(
           (row) =>
@@ -311,7 +418,9 @@ abstract final class IslandSocialActions {
         ))
       return null;
     for (final key in output.keys.where(_refs.contains)) {
-      if (offer[key] == output[key] || visiting && key == 'place') continue;
+      if (offer[key] == output[key] ||
+          visiting && (key == 'place' || key == 'target'))
+        continue;
       if (!const {'to', 'target', 'fish_id'}.contains(key) ||
           !_peer(packet, output[key] as String))
         return null;
@@ -319,8 +428,8 @@ abstract final class IslandSocialActions {
     return output;
   }
 
-  /// The caller grants one spend slot. Only one standalone social action
-  /// can occupy it. In particular no attached photography, song or transfer.
+  /// An optional photo belongs to this outing. It must not be reissued as
+  /// a second /photo request, and shares the app's normal weekly quota.
   static Map<String, Object?>? agency(Map packet, Map model) {
     const fields = {'trip', 'party', 'paper_note'};
     final key = fields.where((k) => model[k] != null).singleOrNull;
@@ -336,6 +445,8 @@ abstract final class IslandSocialActions {
     final cmd = model[key];
     final menu = IslandTurnPolicy.socialScene(packet)['社交'];
     if (cmd is! Map || menu is! Map || !_open(menu)) return null;
+    final photo = cmd['photo'];
+    if (photo != null && !const {'plain', 'art'}.contains(photo)) return null;
     final known = menu['朋友那边'];
     bool friend(Object? id) =>
         id is String &&
@@ -347,15 +458,15 @@ abstract final class IslandSocialActions {
     switch (key) {
       case 'trip':
         final place = cmd['place'], peer = cmd['with'];
-        if (!_keys(cmd, {'place', 'with'}) ||
+        if (!_keys(cmd, {'place', 'with', 'photo'}) ||
             !_trips.containsKey(place) ||
             peer != null && !friend(peer)) {
           return null;
         }
-        command = {'place': place, 'with': ?peer};
+        command = {'place': place, 'with': ?peer, 'photo': ?photo};
       case 'party':
         final guests = cmd['guests'], title = cmd['title'], kind = cmd['kind'];
-        if (!_keys(cmd, {'kind', 'venue', 'guests', 'title'}) ||
+        if (!_keys(cmd, {'kind', 'venue', 'guests', 'title', 'photo'}) ||
             !_parties.containsKey(cmd['venue']) ||
             !_safe(kind, 20) ||
             !_safe(title, 60) ||
@@ -372,6 +483,7 @@ abstract final class IslandSocialActions {
           'venue': cmd['venue'],
           'guests': guests.cast<String>().toList(),
           'title': title,
+          'photo': ?photo,
         };
       case 'paper_note':
         final size = _notes[cmd['size']], peer = cmd['to'];
@@ -424,10 +536,94 @@ abstract final class IslandSocialActions {
     }
   }
 
+  static bool inviteAllowed(Map packet, Map act, bool canSpend) {
+    final game = act['game'];
+    if (game is! String ||
+        !RegExp(r'^[A-Za-z0-9_\-\u3400-\u9fff]{1,40}$').hasMatch(game) ||
+        !IslandTurnPolicy._ordinaryLabel(game)) {
+      return false;
+    }
+    final offers = packet['offers'];
+    if (offers is List) {
+      final offered = offers.whereType<Map>().where(
+        (row) => row['kind'] == 'invite',
+      );
+      final matches = offered.where((row) => row['game'] == game);
+      if (offered.isNotEmpty &&
+          (matches.isEmpty || matches.any((r) => !_open(r)))) {
+        return false;
+      }
+    }
+    return canSpend ||
+        act['treat'] != true &&
+            IslandTurnPolicy._freeOffer(packet, 'invite', act);
+  }
+
   static Map<String, Object?>? visit(Map packet, Map act) {
-    if (!_open(_visitMenu(packet))) return null;
+    final menu = _visitMenu(packet);
+    if (!_open(menu)) return null;
     final item = act['item'];
-    switch (act['kind']) {
+    final kind = act['kind'];
+    // The counterpart is bound to this visit. Do not allow model-supplied
+    // recipients, price fields, references or a nested order in an act.
+    bool fields(Set<String> allowed) =>
+        _keys(act, {'kind', ...allowed}) &&
+        allowed.every(
+          (k) =>
+              !act.containsKey(k) ||
+              _safe(act[k], switch (k) {
+                'words' || 'wish' || 'scene' => 80,
+                'title' => 60,
+                'venue_id' => 64,
+                _ => 32,
+              }),
+        );
+    bool available(String section) {
+      if (menu is! Map) return true;
+      final entry = _section(menu, kind, section);
+      if (entry != null) return entry is Map ? _open(entry) : entry != false;
+      if (kind == 'meal') return true;
+      final offers = packet['offers'];
+      return offers is List &&
+          offers.whereType<Map>().any(
+            (row) => row['kind'] == kind && _open(row),
+          );
+    }
+
+    switch (kind) {
+      case 'meal':
+        if (!available('吃饭') ||
+            !fields({'shop', 'item', 'dish'}) ||
+            item != null && !IslandTurnPolicy._ordinaryLabel(item)) {
+          return null;
+        }
+        return Map<String, Object?>.from(act);
+      case 'photo':
+        if (!available('拍照') ||
+            !_keys(act, {'kind', 'style', 'pay', 'scene', 'occasion'}) ||
+            !const {null, 'me'}.contains(act['pay']) ||
+            !const {null, 'plain', 'art'}.contains(act['style']) ||
+            act['scene'] != null && !_safe(act['scene'], 80) ||
+            act['occasion'] != null && !_safe(act['occasion'], 20)) {
+          return null;
+        }
+        return Map<String, Object?>.from(act);
+      case 'song':
+        if (!available('点歌') ||
+            !fields({'title', 'singer', 'words', 'occasion'}) ||
+            act['title'] == null ||
+            act['occasion'] == 'confess') {
+          return null;
+        }
+        return Map<String, Object?>.from(act);
+      case 'paint':
+        if (!available('请人画画') ||
+            !fields({'venue_id', 'wish', 'occasion'}) ||
+            act['venue_id'] is! String ||
+            !RegExp(r'^[A-Za-z0-9_\-]{1,64}$').hasMatch(act['venue_id'])) {
+          return null;
+        }
+        return Map<String, Object?>.from(act);
       case 'cafe':
         if (!_keys(act, {'kind', 'shop', 'item'}) ||
             !const {'cafe', 'sweet'}.contains(act['shop']) ||
@@ -459,10 +655,117 @@ abstract final class IslandSocialActions {
     return null;
   }
 
+  /// Return a media category only for an actual new generation, never an
+  /// album attachment, a gallery purchase or an invitation to take a photo.
+  static Object? _section(Map menu, Object? kind, String label) {
+    final direct = menu[kind] ?? menu[label];
+    if (direct != null) return direct;
+    final aliases = switch (kind) {
+      'photo' => ['普通照', '艺术照', '合照', '拍照点歌', '拍照价格'],
+      'song' => ['拍照点歌', '点歌价格'],
+      'paint' => ['画画', '绘画', '画铺', '画画价格'],
+      _ => const <String>[],
+    };
+    for (final alias in aliases) {
+      if (menu[alias] != null) return menu[alias];
+    }
+    return null;
+  }
+
+  static String? embeddedCategory(Map answer) {
+    final act = answer['act'];
+    if (act is Map) {
+      if (act['kind'] == 'photo') {
+        return act['style'] == 'art' ? 'art' : 'photo';
+      }
+      if (const {'song', 'paint'}.contains(act['kind'])) {
+        return act['kind'] as String;
+      }
+    }
+    for (final key in ['trip', 'party']) {
+      final social = answer[key];
+      if (social is Map && social['photo'] != null) {
+        return social['photo'] == 'art' ? 'art' : 'photo';
+      }
+    }
+    if (answer['jy'] is List &&
+        (answer['jy'] as List).whereType<Map>().any(
+          (x) => x['do'] == 'post' && x['photo'] == 'new',
+        )) {
+      return 'photo';
+    }
+    return null;
+  }
+
+  static Map<String, Object?>? _visitCharge(Map packet, Map act) {
+    final op = act['kind'];
+    if (op == 'invite') {
+      if (act['treat'] != true &&
+          IslandTurnPolicy._freeOffer(packet, 'invite', act)) {
+        return null;
+      }
+      final offers = IslandTurnPolicy._offers(packet, 'invite', act);
+      final offer = offers.singleOrNull;
+      final charge = <String, Object?>{'kind': 'invite', 'label': '邀局'};
+      if (offer == null) return charge;
+      if (offer.containsKey('seat_fee')) {
+        // Only a per-seat price with an explicit unit can be doubled for a
+        // treat. Never assume an unlabelled fee means yuan or whale coins.
+        final quote = IslandTurnPolicy._quote([
+          {
+            'fee': offer['seat_fee'],
+            for (final key in ['unit', 'currency', '币种'])
+              if (offer.containsKey(key)) key: offer[key],
+          },
+        ]);
+        if (quote.isNotEmpty) {
+          final amount = islandMicros(quote.values.single)!;
+          charge[quote.keys.single] = _amount(
+            amount * (act['treat'] == true ? 2 : 1),
+          );
+        }
+        return charge;
+      }
+      return {
+        ...charge,
+        ...IslandTurnPolicy._quote([offer]),
+      };
+    }
+    final label = switch (op) {
+      'meal' => '吃饭',
+      'photo' => '拍照',
+      'song' => '点歌',
+      'paint' => '请人画画',
+      _ => null,
+    };
+    if (label == null) return null;
+    final menu = _visitMenu(packet);
+    final entry = menu is Map ? _section(menu, op, label) : null;
+    final quote = IslandTurnPolicy._quote([
+      if (entry is Map) entry else if (entry != null) {'yuan': entry},
+    ]);
+    return {
+      'kind': embeddedCategory({'act': act}) ?? op,
+      'label': label,
+      ...quote,
+      if (op == 'song' &&
+          (islandMicros(quote['yuan']) ?? 0) < 1000000 &&
+          quote['coin'] == null)
+        'yuan': '1',
+    };
+  }
+
   /// §3h quotes yuan per ticket for trips, per order for all other actions.
   /// Prefer this seat's price over the public tariff. Never read a model price.
   static Map<String, Object?>? spendIntent(Map turn, Map answer) {
     final visit = turn['kind'] == 'visit';
+    if (turn['kind'] == 'jingyu' && embeddedCategory(answer) == 'photo') {
+      return {'kind': 'photo', 'label': '鲸遇现拍'};
+    }
+    if (visit && answer['act'] is Map && turn['packet'] is Map) {
+      final charge = _visitCharge(turn['packet'], answer['act']);
+      if (charge != null) return charge;
+    }
     if (!visit && turn['kind'] != 'agency') return null;
     if (!visit && answer['gift'] is Map) {
       final item = answer['gift']['item'], packet = turn['packet'];

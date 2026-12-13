@@ -170,9 +170,9 @@ bool _authorizedSocial(String kind, String request) {
   if (IslandOwnerRequest.blocked(request)) return false;
   final publication = IslandOwnerRequest.publication(request);
   if (publication != null && publication.kind != kind) return false;
-  if (IslandOwnerRequest.message(request) != null && kind != 'phone')
-    return false;
-  request = IslandOwnerRequest.directive(request);
+  final dm = IslandOwnerRequest.message(request);
+  if (dm != null && kind != 'phone') return false;
+  request = dm?.directive ?? IslandOwnerRequest.directive(request);
   if (islandOwnerReadOnly(request)) return false;
   if (kind == 'cancel_meet')
     return IslandOwnerRequest.cancelTarget(request) != null;
@@ -198,6 +198,7 @@ bool _authorizedSocial(String kind, String request) {
   ).hasMatch(request)) {
     return false;
   }
+  if (dm != null) return IslandOwnerRequest.phoneTarget(request) != null;
   final trigger = switch (kind) {
     'like' => '点赞|点.{0,4}赞|赞一下|赞一个',
     'say' => '评论|留个言|留言|回.{0,4}动态',
@@ -227,7 +228,10 @@ String _islandPublicText(Object? raw, int max) {
 // Only the recipient of the owner's imperative can authorize a send. A
 // mention elsewhere (e.g. “给小白发私信，告诉她我和阿鲸在码头”) cannot.
 bool _addresses(String kind, String request, String name) {
-  if (kind == 'phone') request = IslandOwnerRequest.directive(request);
+  if (kind == 'phone') {
+    final dm = IslandOwnerRequest.message(request);
+    if (dm != null) return IslandOwnerRequest.phoneTarget(request) == name;
+  }
   if (name.isEmpty || !request.contains(name)) return false;
   const prefix =
       r'^(?:(?:鱼缸岛|鲸鱼岛|岛上|鲸遇|小手机|在|用|到|去|上|请|麻烦|帮我|替我|帮忙|你|现在|马上|立即|直接|就|先|那|好|的|[\s，,：:]){0,24})';

@@ -23,6 +23,8 @@ import 'island_relay.dart';
 import 'island_turn_policy.dart';
 import 'island_photo_library.dart';
 part 'island_queries.dart';
+part 'island_direct_social.dart';
+part 'island_embedded_media.dart';
 part 'island_gallery.dart';
 part 'island_immediate.dart';
 part 'island_errands.dart';
@@ -111,6 +113,49 @@ class IslandService {
     return rows;
   }
 
+  /// Store only fixed labels. No tool parameters, recipient, response or
+  /// private text are persisted. This entry never changes an order's state.
+  Future<void> noteIslandGuard(
+    String nonce, String messageId, String op, String reason, {
+    required bool supported,
+  }) async {
+    if (messageId.isEmpty) return;
+    try {
+      final b = await _require(nonce, enabled: true);
+      final fish = b['id'] as String;
+      final title = switch (op) {
+        'phone' => '小手机私信',
+        'meet' || 'cancel_meet' => '小手机约见',
+        'like' || 'post' || 'say' || 'hi' || 'no' => '鲸遇互动',
+        'trip' || 'party' || 'gift' || 'note' => '岛上社交',
+        'photo' || 'rate_photo' => '岛上照片',
+        _ => '岛上指令',
+      };
+      // A diagnostic must not turn "waiting" into "refused".
+      if (RegExp('待核对|已受理|待确认|等待回执').hasMatch(reason)) return;
+      final (state, detail) = switch (reason) {
+        _ when !supported => ('尚未适配', '尚未适配这项岛上指令，未提交。'),
+        _ when RegExp('转述|隐私|私聊内容').hasMatch(reason) =>
+          ('本机限制', '隐私保护，本次没有外发。'),
+        _ when RegExp('已经处理|重复|原回执').hasMatch(reason) =>
+          ('本机限制', '防止重复提交，请核对原记录。'),
+        _ when RegExp('额度|预算|次数|上限|限额').hasMatch(reason) =>
+          ('本机限制', '额度或次数检查未通过，请查看当日余额和本周记录。'),
+        _ when RegExp('岛服拒绝|岛服未接受|岛服没有接受|岛服明确').hasMatch(reason) =>
+          ('岛服拒绝', '岛服拒绝了本次操作。'),
+        _ when RegExp('未开放|权限|未授权|已关闭|仅由主人').hasMatch(reason) =>
+          ('本机限制', '本机设置或操作权限不允许执行。'),
+        _ when RegExp('核实|未匹配|收件人|对象|参数|指令|授权|目标|内容|编号|时间').hasMatch(reason) =>
+          ('参数待核', '指令、目标或参数未核实，未提交。'),
+        _ => ('未执行', '未能确认操作结果，请核对岛上记录。'),
+      };
+      final id = const Uuid().v5(Namespace.url.value, 'guard/$fish/$messageId/$op/$state');
+      await store.decision(fish, 'guard:$id', clock(), title, detail, state: state);
+    } catch (_) {
+      // A local diagnostic failure must not cause an outbound retry.
+    }
+  }
+
   /// False when the turn worker can sleep without querying desires or the model.
   Future<bool> synchronizeLineage(String epoch) async {
     final b = await _binding();
@@ -166,7 +211,7 @@ class IslandService {
       if (title.contains('回合')) return 'turn';
       if (title.contains('来访')) return 'visit';
       if (title.contains('游戏')) return 'game';
-      if (title.contains('鲸遇') || title.contains('小手机')) return 'social';
+      if (title.contains('鲸遇') || title.contains('小手机') || title == '岛上社交') return 'social';
       if (title.contains('照片') || title.contains('拍照')) return 'photo';
       if (title.contains('同步')) return 'sync';
       if (title.contains('打算')) return 'intent';
@@ -175,6 +220,10 @@ class IslandService {
     }
 
     const safeStates = {
+      '本机限制',
+      '参数待核',
+      '尚未适配',
+      '岛服拒绝',
       '主动略过',
       '部分提交',
       '已申请',
@@ -249,7 +298,10 @@ class IslandService {
             'kind': kind(row['title'] as String),
             if (IslandJingyu.diagnostics(row['jy_check']) case final check?) 'jingyuCheck': check,
             if (_IslandInteractions.diagnostics(row['jy_check']) case final interaction?) 'interaction': interaction,
-            if (_reasonCode(row['detail']) case final String why) 'reason': why,
+            if (row['state'] == '未办成')
+              'reason': 'server_refused'
+            else if (_reasonCode(row['detail']) case final String why)
+              'reason': why,
             'state': safeStates.contains(row['state']) ? row['state'] : 'other',
           },
       ],

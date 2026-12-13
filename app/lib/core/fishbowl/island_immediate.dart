@@ -5,6 +5,30 @@ part of 'island_service.dart';
 extension IslandImmediate on IslandService {
   static const operations = {...IslandTurnPolicy.directActivities, 'fx_buy'};
 
+  // Resolve only the amount explicitly stated by the owner. Treat an
+  // unfamiliar unit or an ambiguous amount as a request to clarify.
+  static num? _amount(String text) {
+    final raw = RegExp(
+      r'^(?:用|拿|花|换|兑换)([0-9]{1,6}(?:\.[0-9]{1,2})?|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])元(?:的?饭票)?(?:换成|换|兑换成|兑换)?的?鲸币$',
+    ).firstMatch(text)?[1];
+    if (raw == null) return null;
+    final numeric = num.tryParse(raw);
+    if (numeric != null) return numeric;
+    const digits = '零一二三四五六七八九';
+    final parts = raw.replaceAll('两', '二').split('十');
+    if (parts.length == 1) return digits.indexOf(parts.single);
+    return (parts.first.isEmpty ? 1 : digits.indexOf(parts.first)) * 10 +
+        (parts.last.isEmpty ? 0 : digits.indexOf(parts.last));
+  }
+
+  static final _prefix = RegExp(
+    r'^(?:小鲸鱼[，,]?)?(?:你|请|帮我|在|去|现在|马上|直接){0,5}(?:鱼缸岛上?|鲸鱼岛上?|上岛|岛上|岛里|岛内)[，,]?(?:请|你|就|现在|直接|马上|立刻|先|自己|给你?自己){0,6}',
+  );
+  static final _target = RegExp(r'^[a-zA-Z0-9_\-\u3400-\u9fff·]{1,32}$');
+  static final _veto = RegExp(
+    r'转账|借贷|买地|经营|换头像|拍照|画画|点歌|私信|不要|别买|如果|是否|付费|限价|最多|订单|提交|鲸币|饭票|多少钱|能不能|帮我|然后|再去|不想|问问|看看|撤销|取消|另一个|给(?:我|他|她|朋友|小)|吗$|呢$',
+  );
+
   static Map<String, Object>? requested(
     String input,
     String op,
@@ -14,40 +38,49 @@ extension IslandImmediate on IslandService {
         target.trim() != target ||
         target.isEmpty ||
         IslandOwnerRequest.blocked(input) ||
-        islandOwnerReadOnly(input))
+        IslandOwnerRequest.message(input) != null ||
+        islandOwnerReadOnly(input)) {
       return null;
+    }
     final compact = input.replaceAll(RegExp(r'\s+'), '');
-    final prefix = RegExp(
-      r'^(?:小鲸鱼[，,]?)?(?:你|请|帮我|在|去|现在|直接|马上){0,5}(?:鱼缸岛上?|鲸鱼岛上?|上岛|岛上|岛里|岛内)[，,]?(?:请|你|就|现在|直接|马上|立刻|先|去|自己|给你?自己){0,6}',
-    ).firstMatch(compact);
+    final prefix = _prefix.firstMatch(compact);
     if (prefix == null) return null;
     final body = compact
         .substring(prefix.end)
         .replaceFirst(RegExp(r'[吧啊呀啦哦。！!]+$'), '');
     if (op == 'fx_buy') {
-      final amount = RegExp(
-        r'^(?:用|拿|花|换|兑换)([0-9]{1,6}(?:\.[0-9]{1,2})?)元(?:的?饭票)?(?:换成|换|兑换成|兑换)?的?鲸币$',
-      ).firstMatch(body)?[1];
-      if (amount == null ||
-          num.tryParse(target) != num.tryParse(amount) ||
-          num.parse(amount) <= 0)
+      final amount = _amount(body);
+      if (amount == null || amount <= 0 || num.tryParse(target) != amount) {
         return null;
-      return {'do': op, 'yuan': num.parse(amount)};
+      }
+      return {'do': op, 'yuan': amount};
     }
-    if (!compact.contains(RegExp('现在|直接|马上|立刻')) ||
-        !RegExp(r'^[a-zA-Z0-9_\-\u3400-\u9fff·]{1,32}$').hasMatch(target))
-      return null;
+    if (!_target.hasMatch(target) || _veto.hasMatch(target)) return null;
     final (verb, key) = switch (op) {
-      'treat_self' => (r'(?:买|吃|喝|点)(?:一?(?:杯|碗|份|个|瓶|块))?', 'item'),
+      'treat_self' => (r'(?:买|吃|喝|点)(?:一?(?:杯|碗|份|个|瓶|块|包|顿))?', 'item'),
       'arcade' => (r'(?:到?电玩城)?玩(?:一局|一次|一下)?', 'machine'),
       _ => (r'报名(?:参加)?(?:活动)?', 'activity'),
     };
-    if (!RegExp('^$verb${RegExp.escape(target)}\$').hasMatch(body)) return null;
-    if (RegExp(
-      '给|转账|借贷|买地|经营|头像|拍照|画画|点歌|私信|不要|别|如果|是否|付费|限价|最多|订单|提交|鲸币|饭票|多少钱|能不能|帮我|然后|再去|不想|问问|看看|撤销|取消|另一个',
-    ).hasMatch(target))
+    final request = RegExp(
+      '^(?:(?:在|到|去)([a-zA-Z0-9_\\-\\u3400-\\u9fff·]{1,32}?)?[，,]?)?$verb${RegExp.escape(target)}\$',
+    ).firstMatch(body);
+    if (request == null) return null;
+    // Derive the venue from the command, not a model-generated guess.
+    // Keep the generic arcade phrase as a verb rather than a shop name.
+    final shop = request[1];
+    if (shop != null &&
+        (_veto.hasMatch(shop) ||
+            RegExp(
+              r'^(?:给|替|帮|请|晚点|之后|下次|先|明天|不要)|之前|等我|先问|约好|再说|别去|别再|不要去|'
+              r'(?:不|别|没|勿|不能|禁止|不要|不许|不必|不用|停止|不想|别再)$',
+            ).hasMatch(shop))) {
       return null;
-    return {'do': op, key: target};
+    }
+    return {
+      'do': op,
+      key: target,
+      if (shop != null && !(op == 'arcade' && shop == '电玩城')) 'shop': shop,
+    };
   }
 
   Future<String> actImmediately(

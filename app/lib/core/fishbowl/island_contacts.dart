@@ -52,6 +52,54 @@ bool _direct(Map row) =>
 
 Iterable _items(Object? value) => value is List ? value : const [];
 
+/// The same inbox has different names in the official clients. Older
+/// 小手机.消息 uses `to` for the *reply* destination. On a public feed `to`
+/// is never the author. Only a dedicated 鲸遇 turn can have a flat feed.
+Map<String, List<Map>> islandInbox(Map scene, {required bool jingyu}) {
+  final out = <String, List<Map>>{};
+  void collect(String key, Object? raw) {
+    final rows = raw is List ? raw.whereType<Map>() : [raw].whereType<Map>();
+    final previous = out[key] ??= [];
+    // A town upgrade may repeat an invitation in the two different
+    // wrappers. Conflict checks still apply within a single source.
+    final existing = {for (final row in previous) jsonEncode(row)};
+    for (final row in rows) {
+      if (!_live(row) || !_direct(row) || row['blocked'] == true) continue;
+      if (!existing.contains(jsonEncode(row))) previous.add(row);
+    }
+  }
+
+  void add(Object? box, {bool legacy = false}) {
+    if (box is List) {
+      collect('新消息', box);
+      collect('约你见面', box);
+      collect(
+        '约好的见面',
+        box
+            .whereType<Map>()
+            .where((row) => row['state'] == 'accepted')
+            .toList(),
+      );
+      return;
+    }
+    if (box is! Map || !_live(box)) return;
+    collect(legacy ? '消息' : '新消息', box['消息']);
+    collect('新消息', box['messages']);
+    for (final field in const ['新消息', '约你见面', '约好的见面', '你发了还没回']) {
+      collect(field, box[field]);
+    }
+  }
+
+  if (!_live(scene)) return out;
+  final feed = scene['鲸遇'];
+  for (final part in [scene, feed].whereType<Map>().where(_live)) {
+    if (identical(part, feed) || jingyu) add(part);
+    add(part['小手机'], legacy: true);
+    add(part['私信'], legacy: true);
+  }
+  return out;
+}
+
 /// Keep only server-provided identity slots. In particular never scan the
 /// contents of posts, quoted text, nested comments or arbitrary JSON for names.
 List<IslandContact> islandContacts({
@@ -93,8 +141,22 @@ List<IslandContact> islandContacts({
     if (raw is! Map || !_direct(raw) || !_live(raw)) return;
     final from = raw['from'];
     final sender = from is Map ? from : const {};
-    final id =
-        sender['fish_id'] ?? sender['鱼号'] ?? raw['fish_id'] ?? raw['鱼号'] ?? '';
+    final ids = {
+      sender['fish_id'],
+      sender['鱼号'],
+      raw['fish_id'],
+      raw['鱼号'],
+      if (kind == 'phone' && pending) raw['from_id'],
+    }..remove(null);
+    if (ids.length > 1) return;
+    final id = ids.firstOrNull ?? '';
+    if (kind == 'phone' &&
+        pending &&
+        from is String &&
+        id != from &&
+        RegExp(r'^f[0-9_-][a-zA-Z0-9_-]*$').hasMatch(from)) {
+      return;
+    }
     final label =
         sender['name'] ??
         sender['名字'] ??
@@ -118,7 +180,6 @@ List<IslandContact> islandContacts({
       return;
     }
     if (from is String && from != name && from != id) return;
-    if (from is Map && raw['fish_id'] != null && raw['fish_id'] != id) return;
     observed?.add(name);
     if (id.isNotEmpty) {
       observed?.add(id);
@@ -161,7 +222,9 @@ List<IslandContact> islandContacts({
     final fromId = author is Map ? author['fish_id'] ?? author['鱼号'] : author;
     final timed =
         stable &&
-        (fromId == id || message['from_id'] == id) &&
+        (fromId == id ||
+            message['from_id'] == id ||
+            author is String && author == name && message['fish_id'] == id) &&
         (message['from_id'] == null || message['from_id'] == id) &&
         (message['to'] == null ||
             message['to'] == selfId ||
@@ -268,6 +331,7 @@ List<IslandContact> islandContacts({
     for (final row in _items(entries).whereType<Map>()) {
       if (!_live(row) ||
           !_direct(row) ||
+          row['outgoing'] == true ||
           row['mine'] == true ||
           row['is_self'] == true ||
           row['replied'] == true ||
@@ -288,6 +352,7 @@ List<IslandContact> islandContacts({
       if (row['with'] is List) {
         thread(row);
       } else if (row['from'] != null ||
+          row['from_id'] != null ||
           row['fish_id'] != null ||
           row['鱼号'] != null) {
         if (row['to'] != null && row['to'] != selfId && row['to'] != selfName) {
@@ -318,6 +383,9 @@ List<IslandContact> islandContacts({
     }
   }
   for (final source in [feed, ...extraFeeds].where(_live)) {
+    final inbox = islandInbox(source, jingyu: true);
+    messages(inbox['新消息']);
+    messages(inbox['消息'], allowReplyId: true);
     final social = source['社交'];
     if (social is Map) known(social['朋友那边']);
     known(source['朋友']);
@@ -330,17 +398,6 @@ List<IslandContact> islandContacts({
             continue;
           }
           add('hi', item, key == '招呼');
-        }
-      }
-      for (final key in ['消息', '新消息', 'messages']) {
-        messages(part[key]);
-      }
-      for (final box in [part['小手机'], part['私信']]) {
-        if (box is Map && _live(box)) {
-          messages(box['新消息']);
-          messages(box['消息'], allowReplyId: true);
-        } else {
-          messages(box);
         }
       }
       if (part['text'] is String) {

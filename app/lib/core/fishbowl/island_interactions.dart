@@ -17,6 +17,9 @@ class _IslandInteractions {
     'game': '出牌',
     'reply': '店铺答复',
     'social': '社交动作',
+    'world': '岛上活动',
+    'actStop': '行程行动',
+    'craft': '手作',
   };
   final Object? kind;
   _IslandInteractions(this.kind);
@@ -45,9 +48,25 @@ class _IslandInteractions {
     if (kind != 'agency' && kind != 'jingyu') return;
     final world = raw['world'];
     if (world is Map) {
-      if (const {'reply', 'replies'}.contains(world['do'])) yield 'reply';
-      if (world['do'] == 'door_step') yield 'game';
+      if (const {'reply', 'replies'}.contains(world['do'])) {
+        yield 'reply';
+      } else if (world['do'] == 'door_step') {
+        yield 'game';
+      } else if (world['do'] != null) {
+        yield 'world';
+      }
     }
+    // Count intended actions, not idle/look stops. A cheaper fallback must
+    // not count as performing the second action or confirm a payment.
+    final wake = raw['wake'];
+    final plan = raw['plan'] ?? (wake is Map ? wake['plan'] : null);
+    if (plan is Map && plan['stops'] is List) {
+      for (final stop in (plan['stops'] as List).whereType<Map>().take(8)) {
+        if (stop['do'] == 'act') yield 'actStop';
+        if (stop['do'] == 'craft') yield 'craft';
+      }
+    }
+    if (raw['craft'] is Map) yield 'craft';
     if (kind == 'agency' &&
         const {
           'visit',
@@ -70,7 +89,7 @@ class _IslandInteractions {
       yield 'note';
     for (final field in ['phone', 'jy']) {
       final v = raw[field];
-      for (final op in (v is List ? v : [v]).take(field == 'jy' ? 3 : 2)) {
+      for (final op in (v is List ? v : [v]).take(8)) {
         if (op == null) continue;
         if (field == 'phone' &&
             op is Map &&
@@ -118,6 +137,10 @@ class _IslandInteractions {
     final current = _count(data);
     for (final e in current.entries) {
       if ((_planned[e.key] ?? 0) < e.value) _planned[e.key] = e.value;
+    }
+    if ((data['phone'] is List && (data['phone'] as List).length > 2) ||
+        (data['jy'] is List && (data['jy'] as List).length > 3)) {
+      deferred = true;
     }
     optOut =
         kind == 'jingyu' &&
@@ -244,7 +267,21 @@ class _IslandInteractions {
         final row = map[key];
         if (row is List &&
             row.length == 4 &&
-            row.every((n) => n is int && n >= 0 && n <= 3)) {
+            row.every(
+              (n) =>
+                  n is int &&
+                  n >= 0 &&
+                  n <=
+                      (const {
+                            'actStop',
+                            'craft',
+                            'phone',
+                            'jy',
+                            'meeting',
+                          }.contains(key)
+                          ? 8
+                          : 3),
+            )) {
           out[key] = {
             'planned': row[0],
             'submitted': row[1],

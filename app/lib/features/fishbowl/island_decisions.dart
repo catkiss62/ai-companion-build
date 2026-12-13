@@ -84,6 +84,7 @@ class _DecisionCard extends StatelessWidget {
     final state = (row['state'] ?? '').toString().trim();
     final (icon, color) = switch (state) {
       '已完成' || '已到达' => (Icons.check_circle_outline_rounded, const Color(0xff92ded1)),
+      '本机限制' || '参数待核' || '尚未适配' || '岛服拒绝' ||
       '未提交' || '未办成' || '没办成' || '超时' || '已拦截' || '未发出' || '未执行' => (Icons.error_outline_rounded, c.error),
       '主动略过' ||
       '已取消' ||

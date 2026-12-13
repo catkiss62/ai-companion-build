@@ -8,7 +8,7 @@ import 'island_client.dart';
 const islandSocialPreference =
     '主动交朋友、邀约、请客、送礼和付费合照时优先找玩家养的鱼。'
     '奶蛙是镇民，照常打招呼、接待、逛店、观察工作、参加混合活动和履约。'
-    '有明确指定对象时尊重指定。别因经常碰面就总找同一位镇民玩或合影。身份不明照常相处，不凭名字或带新身份猜测。';
+    '有明确指定对象时尊重指定。最近刚和同一组镇民合过影时也可以换个伴，有新想法照样能再拍。身份不明照常相处，不凭名字或带新身份猜测。';
 
 final _indexed = Expando<IslandResidents>();
 final _valid = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');

@@ -190,9 +190,35 @@ class IslandCoinLedger {
     );
     var direct = BigInt.from(rows.single['direct'] as int);
     var held = BigInt.zero;
-    final entries = await txn.rawQuery(
-      'SELECT kind,turn,receipt,stamp,coins,yuan FROM island_coin_entries WHERE fish=? AND day=?',
-      [fish, day],
+    final rowsForDay = await txn.rawQuery(
+      'SELECT day,kind,turn,receipt,stamp,coins,yuan FROM island_coin_entries '
+      "WHERE fish=? AND (day=? OR (kind='route_part' AND turn IN "
+      "(SELECT turn FROM island_coin_entries WHERE fish=? AND day=? AND kind='route_total')))",
+      [fish, day, fish, day],
+    );
+    final entries = <Map<String, Object?>>[];
+    final routes = <String, List<Map<String, Object?>>>{};
+    for (final row in rowsForDay) {
+      final turn = row['turn'];
+      if (turn is String && (row['kind'] as String).startsWith('route_')) {
+        (routes[turn] ??= []).add(row);
+      } else {
+        entries.add(row);
+      }
+    }
+    // A statement line can arrive before its turn-linked receipt. On the
+    // next read it is the same charge, even though it was recorded first.
+    final linkedReceipts = {
+      for (final list in routes.values)
+        for (final row in list)
+          if (const {'route_part', 'route_total'}.contains(row['kind']) &&
+              row['receipt'] != null)
+            row['receipt'],
+    };
+    entries.removeWhere(
+      (row) =>
+          linkedReceipts.contains(row['receipt']) &&
+          const {'bill', 'receipt', 'seat', 'fee'}.contains(row['kind']),
     );
     final advances = {
       for (final e in entries)
@@ -250,7 +276,22 @@ class IslandCoinLedger {
       '${except == null ? '' : 'AND turn<>?'}',
       [fish, day, day, ?except],
     );
+    final routeSpent = <String, _RouteCosts>{};
+    for (final route in routes.entries) {
+      final costs = _RouteCosts.fromEntries(route.value, day: day);
+      routeSpent[route.key] = costs;
+      for (final charge in costs.charges) {
+        final coins = charge['coins'] as int;
+        if (coins > 0) purchases.confirm(coins, charge['stamp'] as int);
+      }
+      direct += costs.netYuan;
+    }
     for (final order in orders) {
+      final route = _routeKinds.contains(order['kind']);
+      if (route && (order['phase'] == 'done' || order['phase'] == 'refund')) {
+        // Day-scoped results above, including after midnight.
+        continue;
+      }
       if (order['phase'] == 'done' || order['phase'] == 'refund') {
         final key = identify(order)!;
         name(order, key);
@@ -279,22 +320,41 @@ class IslandCoinLedger {
       if (order['phase'] == 'reserved' && (order['expires'] as int) <= ms) {
         continue;
       }
-      final coins = order['coins'] as int?;
-      final yuan = order['yuan'] as int?;
-      if (coins == null && yuan == null) {
+      final routeCosts = routeSpent[order['turn']];
+      int? remaining(String field, BigInt paid) {
+        final value = order[field] as int?;
+        return value == null
+            ? null
+            : (paid >= BigInt.from(value) ? 0 : value - paid.toInt());
+      }
+
+      final coins = remaining('coins', routeCosts?.grossCoins ?? BigInt.zero);
+      final yuan = remaining('yuan', routeCosts?.grossYuan ?? BigInt.zero);
+      if (coins == null && yuan == null || order['kind'] == 'route_open') {
         // Unknown cost: only serialize the immediate attempts. The durable
         // identity survives both this wait and midnight for late settlement.
         final sent = order['sent_at'] as int?;
         if (sent != null && ms >= sent + _waitMs) {
           lateResults++;
-          continue;
+          if ((coins ?? 0) == 0 && (yuan ?? 0) == 0) continue;
+        } else {
+          unpriced = true;
         }
-        unpriced = true;
       }
       pending++;
-      if (order['phase'] == 'sent' && coins != null) {
+      if (order['phase'] == 'sent' && coins != null && coins > 0) {
         final group = order['kind'] == 'sign_up' ? seats : purchases;
-        group.pending(coins, order['sent_at'] as int? ?? 0);
+        final sent = order['sent_at'] as int? ?? 0;
+        if (routeCosts != null && routeCosts.grossCoins == BigInt.zero) {
+          // Unnumbered bills can overlap each station price, never an
+          // invented single charge for the sum of the route.
+          for (final part in routeCosts.quotes) {
+            final price = part['coins'] as int;
+            if (price > 0) group.pending(price, sent);
+          }
+        } else {
+          group.pending(coins, sent);
+        }
       }
       held += BigInt.from(coins ?? 0);
       direct += BigInt.from(yuan ?? 0);
@@ -324,7 +384,10 @@ class IslandCoinLedger {
     final refunded = <String, int>{
       for (final id in reversed) id: costs[id] ?? 0,
     };
-    var credits = BigInt.zero;
+    var credits = routeSpent.values.fold<BigInt>(
+      BigInt.zero,
+      (total, costs) => total + costs.coinRefund,
+    );
     for (final e in entries) {
       if (e['kind'] != 'credit') continue;
       final id = identify(e);
@@ -389,12 +452,20 @@ class IslandCoinLedger {
   }) async {
     final values = await summary(db, fish, now, except: except);
     if (values['canSpend'] != true) return false;
-    if (coins != null) {
-      final remaining = islandMicros(values['coinLeft']);
-      return remaining == null || coins <= remaining;
-    }
-    return yuan == null || yuan <= (values['localLeftMicros'] as int);
+    if (yuan != null && yuan > (values['localLeftMicros'] as int)) return false;
+    if (coins == null) return true;
+    final remaining = islandMicros(values['coinLeft']);
+    if (remaining != null && coins > remaining) return false;
+    if (yuan == null) return true;
+    final rate = islandMicros(
+      values['coinRateDay'] ?? values['coinRateEstimate'],
+    );
+    if (rate == null) return true;
+    return BigInt.from(coins) * BigInt.from(rate) <=
+        BigInt.from((values['localLeftMicros'] as int) - yuan) * _scale;
   }
+
+  static const _routeKinds = {'route', 'route_open'};
 
   /// Called in the same transaction as storing the immutable turn answer.
   static Future<bool> reserve(
@@ -409,6 +480,16 @@ class IslandCoinLedger {
     if (turn.isEmpty ||
         !const {
           'act',
+          ..._routeKinds,
+          'craft',
+          'harvest',
+          'reply',
+          'meal',
+          'invite',
+          'photo',
+          'art',
+          'song',
+          'paint',
           'door',
           'door_join',
           'treat',
@@ -431,10 +512,19 @@ class IslandCoinLedger {
       [fish, epoch, fish, turn, fish, turn],
     );
     if (verified.isEmpty) return false;
+    final route = _routeKinds.contains(intent['kind']);
+    final combine = route || intent['additiveYuan'] == true;
     final coins = islandMicros(intent['coin']);
-    final yuan = coins == null ? islandMicros(intent['yuan']) : null;
+    final yuan = combine || coins == null ? islandMicros(intent['yuan']) : null;
+    final parts = intent['parts'];
+    if (route &&
+        (parts is! List ||
+            parts.length < 2 ||
+            parts.length > 8 ||
+            parts.any((p) => p is! Map)))
+      return false;
     if (intent['coin'] != null && coins == null ||
-        coins == null && intent['yuan'] != null && yuan == null ||
+        (combine || coins == null) && intent['yuan'] != null && yuan == null ||
         coins == 0 ||
         yuan == 0) {
       return false;
@@ -452,6 +542,21 @@ class IslandCoinLedger {
       'coins': coins,
       'yuan': yuan,
     });
+    if (route) {
+      for (final (index, part) in (parts as List).indexed) {
+        await _entry(
+          txn,
+          fish,
+          _day(now),
+          'route:quote:$turn:$index',
+          'route_quote',
+          turn,
+          null,
+          islandMicros(part['coin']) ?? 0,
+          islandMicros(part['yuan']) ?? 0,
+        );
+      }
+    }
     return true;
   }
 
@@ -470,7 +575,14 @@ class IslandCoinLedger {
       'JOIN island_turns t ON t.fish=o.fish AND t.turn=o.turn '
       'WHERE o.fish=? AND o.turn=? AND o.phase=? AND o.day=? '
       'AND o.expires>? AND f.enabled=1 AND f.autonomous=1 AND t.sent=? AND t.done=0',
-      [fish, turn, retryRefused ? 'sent' : 'reserved', _day(now), now.millisecondsSinceEpoch, retryRefused ? 1 : 0],
+      [
+        fish,
+        turn,
+        retryRefused ? 'sent' : 'reserved',
+        _day(now),
+        now.millisecondsSinceEpoch,
+        retryRefused ? 1 : 0,
+      ],
     );
     if (orders.isEmpty) return false;
     final row = orders.single;
@@ -599,13 +711,23 @@ class IslandCoinLedger {
     }
 
     // Never identify an order from similar amounts, timestamps or balance changes.
-    final orders = !named
+    var orders = !named
         ? <Map<String, Object?>>[]
         : await txn.rawQuery(
             'SELECT turn,receipt,phase,day,paid_day,paid_coins,yuan,kind FROM island_coin_orders WHERE fish=? '
             'AND (turn=? OR receipt=?)',
             [fish, turn, receipt],
           );
+    if (orders.isEmpty && receipt != null && turn == null) {
+      // A later bill or refund may reference only a station receipt.
+      orders = await txn.rawQuery(
+        "SELECT o.* FROM island_coin_orders o WHERE o.fish=? AND "
+        "o.kind IN ('route','route_open') AND o.turn IN "
+        "(SELECT turn FROM island_coin_entries WHERE fish=? AND receipt=? "
+        "AND kind IN ('route_part','route_total')) LIMIT 2",
+        [fish, fish, receipt],
+      );
+    }
     if (orders.isEmpty) {
       // A fish-scoped spending page or a seat event is independent evidence.
       // A household balance or an unscoped feed cannot identify the buyer.
@@ -642,10 +764,29 @@ class IslandCoinLedger {
     }
     if (orders.length != 1) return;
     final old = orders.single;
+    if (_routeKinds.contains(old['kind'])) {
+      if (turn != null && old['turn'] != turn ||
+          old['phase'] != 'sent' && old['phase'] != 'done')
+        return;
+      await _settleRoute(
+        txn,
+        fish,
+        old,
+        movement,
+        receipt,
+        entryId,
+        dated ? day : (old['paid_day'] ?? old['day']) as String,
+        stamp.millisecondsSinceEpoch,
+        coins,
+        yuan,
+      );
+      return;
+    }
     // Media service CNY charges are settled through island_spend_holds.
     // A studio/recipe row sharing that ref only represents the extra coins.
     if (const {'media_recipe', 'media_studio'}.contains(old['kind']) &&
-        (coins == null || coins == 0)) return;
+        (coins == null || coins == 0))
+      return;
     if (turn != null && old['turn'] != turn ||
         receipt != null &&
             old['receipt'] != null &&
@@ -665,6 +806,12 @@ class IslandCoinLedger {
           'paper_note',
           'gift',
           'cafe',
+          'meal',
+          'invite',
+          'photo',
+          'art',
+          'song',
+          'paint',
         }.contains(old['kind']);
     final ticketOnly = ticketPayment && coins == 0 && (yuan ?? 0) > 0;
     if (kind == 'refund' && state == 'refund') {
@@ -768,6 +915,225 @@ class IslandCoinLedger {
         whereArgs: [fish, old['turn']],
       );
     }
+  }
+
+  // Keep the single idempotency key for submission. The service may then
+  // report a total for the turn, or separate receipts for individual stops.
+  // Amounts and stable IDs are enough. Never store the submitted prose.
+  static Future<void> _settleRoute(
+    DatabaseExecutor txn,
+    String fish,
+    Map old,
+    Map movement,
+    String? receipt,
+    String? entryId,
+    String day,
+    int stamp,
+    int? coins,
+    int? yuan,
+  ) async {
+    final turn = old['turn'] as String;
+    final state = movement['finalState'];
+    final refund = state == 'refund' && movement['kind'] == 'refund';
+    final refused = state == 'refused';
+    if (!refused &&
+        !refund &&
+        (state != 'done' ||
+            !const {'purchase', 'other'}.contains(movement['kind'])))
+      return;
+    if (refused && ((coins ?? 0) > 0 || (yuan ?? 0) > 0)) return;
+    if (!refund && !refused && coins == null && (yuan ?? 0) == 0) return;
+    Future<List<Map<String, Object?>>> rows() => txn.query(
+      'island_coin_entries',
+      where: "fish=? AND turn=? AND kind LIKE 'route_%'",
+      whereArgs: [fish, turn],
+    );
+    final ledger = await rows();
+    final before = _RouteCosts.fromEntries(ledger);
+    final previousReceipt = receipt == null
+        ? null
+        : ledger
+              .where(
+                (r) =>
+                    r['receipt'] == receipt &&
+                    const {'route_part', 'route_total'}.contains(r['kind']),
+              )
+              .firstOrNull;
+    // The later bill or refund may omit the original action name.
+    final total = previousReceipt != null
+        ? previousReceipt['kind'] == 'route_total'
+        : movement['routeTotal'] == true || receipt == null && entryId == null;
+    final mark = total
+        ? 'total'
+        : receipt != null
+        ? 'r:$receipt'
+        : 'i:$entryId';
+    final key = 'route:${turn.length}:$turn:$mark';
+    final previous = ledger.where((r) => r['entry'] == key).firstOrNull;
+    if (refused && total) {
+      if (old['phase'] == 'sent') {
+        await txn.update(
+          'island_coin_orders',
+          {'phase': before.charges.isEmpty ? 'refused' : 'done'},
+          where: 'fish=? AND turn=?',
+          whereArgs: [fish, turn],
+        );
+      }
+      return;
+    }
+    if (refund) {
+      if (previous == null && !total || before.charges.isEmpty) return;
+      final availableCoins = total
+          ? before.grossCoins.toInt()
+          : previous!['coins'] as int;
+      final availableYuan = total
+          ? before.grossYuan.toInt()
+          : previous!['yuan'] as int;
+      final requestedCoins = coins ?? (yuan != null ? 0 : availableCoins);
+      final requestedYuan = (coins ?? 0) > 0 ? 0 : yuan ?? availableYuan;
+      final refundId =
+          entryId ?? '${movement['at']}:$requestedCoins:$requestedYuan';
+      final creditKey = '$key:refund:$refundId';
+      if (ledger.any((row) => row['entry'] == creditKey)) return;
+      // A partial refund can only reverse this receipt, not its neighbors.
+      final credits = ledger.where(
+        (row) =>
+            row['kind'] == 'route_credit' &&
+            (total || (row['entry'] as String).startsWith('$key:refund:')),
+      );
+      int apply(int requested, int cap, String field) {
+        for (final row in credits) {
+          cap -= row[field] as int;
+        }
+        return cap <= 0 ? 0 : requested.clamp(0, cap);
+      }
+
+      final c = apply(requestedCoins, availableCoins, 'coins');
+      final y = apply(requestedYuan, availableYuan, 'yuan');
+      if (c == 0 && y == 0) return;
+      await _entry(
+        txn,
+        fish,
+        (previous?['day'] ?? old['paid_day'] ?? day) as String,
+        creditKey,
+        'route_credit',
+        turn,
+        receipt,
+        c,
+        y,
+        stamp: stamp,
+      );
+      return;
+    }
+    if (receipt != null) {
+      final other = await txn.rawQuery(
+        "SELECT 1 FROM island_coin_entries WHERE fish=? AND receipt=? "
+        "AND turn<>? AND kind IN ('route_total','route_part') LIMIT 1",
+        [fish, receipt, turn],
+      );
+      if (other.isNotEmpty) return;
+    }
+    if (previous != null) {
+      // As with single orders an earlier top-up or zero-cost acknowledgement
+      // is superseded by the full coin amount, never added to it.
+      if (previous['coins'] != 0 ||
+          (coins ?? 0) <= 0 ||
+          receipt != null &&
+              previous['receipt'] != null &&
+              previous['receipt'] != receipt)
+        return;
+      await txn.update(
+        'island_coin_entries',
+        {'coins': coins, 'yuan': 0, 'receipt': ?receipt},
+        where: 'fish=? AND entry=?',
+        whereArgs: [fish, key],
+      );
+    } else {
+      await _entry(
+        txn,
+        fish,
+        day,
+        key,
+        total ? 'route_total' : 'route_part',
+        turn,
+        receipt,
+        coins ?? 0,
+        (coins ?? 0) > 0 ? 0 : (yuan ?? 0),
+        stamp: stamp,
+      );
+    }
+    final after = _RouteCosts.fromEntries(await rows());
+    final complete = after.complete || old['phase'] == 'done';
+    await txn.update(
+      'island_coin_orders',
+      {
+        'phase': complete ? 'done' : 'sent',
+        'paid_day': day,
+        'paid_coins': after.grossCoins.toInt(),
+        'paid_yuan': after.grossYuan.toInt(),
+      },
+      where: 'fish=? AND turn=?',
+      whereArgs: [fish, turn],
+    );
+  }
+}
+
+class _RouteCosts {
+  final List<Map<String, Object?>> charges, quotes;
+  final BigInt grossCoins, grossYuan, coinRefund, netYuan;
+  final bool complete;
+  _RouteCosts(
+    this.charges,
+    this.quotes,
+    this.grossCoins,
+    this.grossYuan,
+    this.coinRefund,
+    this.netYuan,
+    this.complete,
+  );
+
+  factory _RouteCosts.fromEntries(
+    List<Map<String, Object?>> rows, {
+    String? day,
+  }) {
+    List<Map<String, Object?>> of(String kind) =>
+        rows.where((e) => e['kind'] == kind).toList();
+    BigInt sum(List<Map<String, Object?>> items, String field) =>
+        items.fold<BigInt>(
+          BigInt.zero,
+          (total, e) => total + BigInt.from(e[field] as int),
+        );
+    final quotes = of('route_quote');
+    final total = of('route_total');
+    final parts = of('route_part');
+    final credits = of('route_credit');
+    // Never add the aggregate to its own line items. Prefer the station
+    // receipts, also when those fall on different calendar days. Only the
+    // uncovered remainder of a total belongs on the day of that total.
+    final charges = parts.where((p) => day == null || p['day'] == day).toList();
+    if (total.isNotEmpty) {
+      final extra = sum(total, 'coins') - sum(parts, 'coins');
+      final fee = sum(total, 'yuan') - sum(parts, 'yuan');
+      if (extra > BigInt.zero ||
+          fee > BigInt.zero && sum(parts, 'coins') == BigInt.zero) {
+        charges.add({
+          ...total.single,
+          'coins': extra > BigInt.zero ? extra.toInt() : 0,
+          'yuan': extra <= BigInt.zero && fee > BigInt.zero ? fee.toInt() : 0,
+        });
+      }
+    }
+    final coins = sum(charges, 'coins'), yuan = sum(charges, 'yuan');
+    final refund = sum(credits, 'coins'), paid = yuan - sum(credits, 'yuan');
+    return _RouteCosts(
+      charges,
+      quotes,
+      coins,
+      yuan,
+      refund > coins ? coins : refund,
+      paid.isNegative ? BigInt.zero : paid,
+      total.isNotEmpty || quotes.isNotEmpty && parts.length >= quotes.length,
+    );
   }
 }
 

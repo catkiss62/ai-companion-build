@@ -281,10 +281,16 @@ class IslandClient {
     final key=const {
       'treat_self':'item','arcade':'machine','sign_up':'activity','fx_buy':'yuan',
     }[world['do']];
-    final value=world[key];
-    if(key==null || world.length!=2 || !RegExp(r'^ia_[a-f0-9]{32}$').hasMatch(ref) ||
-        (key=='yuan' ? value is! num || !value.isFinite || value<=0 :
-          value is! String || !RegExp(r'^[a-zA-Z0-9_\-\u3400-\u9fff·]{1,32}$').hasMatch(value))){
+    final value = world[key];
+    final label = RegExp(r'^[a-zA-Z0-9_\-\u3400-\u9fff·]{1,32}$');
+    final shop = world['shop'];
+    if (key == null ||
+        world.keys.any((k) => k != 'do' && k != key && k != 'shop') ||
+        shop != null && (key == 'yuan' || shop is! String || !label.hasMatch(shop)) ||
+        !RegExp(r'^ia_[a-f0-9]{32}$').hasMatch(ref) ||
+        (key == 'yuan'
+            ? value is! num || !value.isFinite || value <= 0
+            : value is! String || !label.hasMatch(value))) {
       throw const IslandError('没有核实即时活动，未提交。');
     }
     return _send(token,'isle/act',body:{'ref':ref,'world':world},
@@ -386,6 +392,89 @@ class IslandClient {
       acceptDeclines: true,
       mediaOrder: true,
       timeout: const Duration(seconds: 30),
+    );
+  }
+
+  Future<Map<String, dynamic>> ratePhoto(
+    String token,
+    String orderId,
+    int score,
+  ) {
+    if (!RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(orderId) ||
+        score < 1 ||
+        score > 5) {
+      throw const IslandError('没有核实照片或星级。');
+    }
+    return _send(
+      token,
+      'photo/rate',
+      body: {'order_id': orderId, 'score': score},
+      timeout: const Duration(seconds: 10),
+    );
+  }
+
+  /// Outside §3h. Only constructed social orders can leave the device.
+  /// The owner conversation and model-supplied pricing never go on this wire.
+  Future<Map<String, dynamic>> socialOrder(
+    String token,
+    String fish,
+    String ref,
+    Map<String, Object?> order,
+  ) {
+    const allowed = {
+      'gift': {'do', 'to', 'item', 'words', 'occasion'},
+      'note': {'do', 'kind', 'size', 'text', 'to'},
+      'trip': {'do', 'place', 'with', 'photo'},
+      'party': {'do', 'kind', 'title', 'venue', 'guests', 'photo'},
+    };
+    final keys = allowed[order['do']];
+    if (!_orderRef.hasMatch(ref) ||
+        keys == null ||
+        order.keys.any((key) => !keys.contains(key)) ||
+        order.entries.any((e) => e.key == 'guests'
+            ? e.value is! List<String>
+            : e.value is! String) ||
+        order.containsKey('photo') &&
+            !const {'plain', 'art'}.contains(order['photo']) ||
+        order['do'] == 'note' && !const {'祝福', '找人'}.contains(order['kind'])) {
+      throw const IslandError('没有核实这项社交订单。');
+    }
+    return _send(
+      token,
+      'social',
+      body: {...order, 'ref': ref},
+      giftFish: fish,
+      acceptDeclines: true,
+      timeout: const Duration(seconds: 20),
+    );
+  }
+
+  /// A declined introduction or a public post reusing a verified album item.
+  /// "new" would be a paid shoot and must not use this path.
+  Future<Map<String, dynamic>> socialFeedAction(
+    String token,
+    String ref,
+    Map<String, Object?> command,
+  ) {
+    if (!_orderRef.hasMatch(ref)) throw const IslandError('鲸遇单号无效。');
+    final no = command['do'] == 'no';
+    if (no
+        ? command.length != 2 || command['to'] is! String
+        : command['do'] != 'post' ||
+            command.length != 3 ||
+            command['text'] is! String ||
+            command['photo'] is! String ||
+            !RegExp(r'^al_[a-f0-9]{16}$').hasMatch(command['photo'] as String)) {
+      throw const IslandError('没有核实这次鲸遇操作。');
+    }
+    return _send(
+      token,
+      'jingyu',
+      body: {
+        'ref': ref,
+        'jy': [command],
+      },
+      acceptDeclines: true,
     );
   }
 

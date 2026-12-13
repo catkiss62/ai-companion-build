@@ -1,12 +1,11 @@
 part of 'island_service.dart';
 
-/// A media command is never placed in a town turn. The local order endpoint
-/// handles consent, spending and the per-fish weekly allowance exactly once.
+/// Independent media orders use the dedicated submission and receipt path.
 const islandMediaHint =
-    '若决定在岛上花钱新建一单媒体，单独返回 {"media":{"kind":"photo"}}。'
-    '普通照 photo、艺术照 art 可带 with(合影好友鱼号数组)、scene(画面)；'
+    '若决定在岛上花钱新建一单媒体，返回 {"media":{"kind":"photo"}}。'
+    '普通照 photo、艺术照 art 可带 with(合影好友鱼号数组)、scene(画面)、occasion(场合)，确定要在成片后发鲸遇动态时加 post(配文40字以内)，另给熟客看可加 post_to=shop。'
     '按方子拍照可加 recipe（R-后10位十六进制），指定摄影店用 studio（P-后8位十六进制），二选一，按岛服实际加价计鲸币。'
-    '岛上点歌 song 须有 to(好友鱼号)、title，可带 singer；'
+    '岛上点歌 song 须有 to(好友鱼号)、title，可带 singer、words(附言20字以内)、occasion(birthday/makeup/celebrate)。'
     '请画铺画画 paint 须有 venue_id(岛服给的画铺号)，可带 wish(画面)、to(好友鱼号，默认给主人)、occasion(缘由)。'
     '只用岛上的公开资料，别抄私聊。看已有作品、询价、提议、否定、回忆不下单。'
     '不猜朋友或店号。等待岛服结果，未确认前不说已经完成。';
@@ -408,6 +407,13 @@ Future<void> _mediaSettle(
       (payer != null && (payer is! Map || payer['fish_id'] != fish))) {
     return;
   }
+  // The island may return an embedded order's id after the turn ACK.
+  // Bind only by a trusted turn reference or the already bound order id.
+  final turnId = data['turn_id'];
+  final identity = turnId is String && turnId.isNotEmpty ? turnId : data['ref'];
+  if (ref == null && identity is String && identity.isNotEmpty) {
+    ref = _embeddedRef(identity);
+  }
   if (oid == null ? ref == null : !_mediaId(oid)) return;
   if (phase == 'done' && data['ok'] == false) return;
   final keys = {'ref': ?ref, 'oid': ?oid};
@@ -435,7 +441,13 @@ Future<void> _mediaSettle(
   }
   ref = old['ref'] as String;
   final kind = old['category'] as String;
-  if ((data['ref'] != null && data['ref'] != ref) ||
+  final embedded = ref.startsWith('em_');
+  if (embedded && turnId is String && _embeddedRef(turnId) != ref) return;
+  if ((data['ref'] != null &&
+          data['ref'] != ref &&
+          !(embedded &&
+              (old['oid'] == oid && oid != null ||
+                  identity is String && _embeddedRef(identity) == ref))) ||
       (old['oid'] != null && oid != null && old['oid'] != oid)) {
     return;
   }
@@ -563,6 +575,13 @@ Future<void> recordIslandMediaReceipt(
 ) async {
   final ref = _mediaRef(row['ref']);
   final action = row['action'];
+  final parent = row['turn_id'] ?? row['ref'];
+  if (ref == null &&
+      parent is String &&
+      parent.isNotEmpty &&
+      (row['order'] is Map || row['media'] is Map || row['photo'] is Map)) {
+    await _embeddedReceipt(db, fish, parent, row);
+  }
   if (!{
     'photo',
     'song',
@@ -662,13 +681,32 @@ Map<String, Object?> _mediaWire(
   String? request,
 ) {
   String field(String name, int limit, {bool required = false}) {
-    if (!required && (args[name] == null || args[name] == '')) return '';
-    final text = IslandTurnPolicy.word(args[name], limit);
-    if (text.isEmpty ||
-        RegExp('示爱|求爱|谈恋爱|情侣|老婆|老公|结婚|嫁给|我爱你|秘密|接入码').hasMatch(text)) {
-      throw const IslandError('这份订单的内容不合适或缺少必要信息，我还没提交。');
+    final explicit =
+        request == null || !const {'post', 'words', 'occasion'}.contains(name)
+        ? null
+        : _requestedCaption(request, name);
+    final raw = explicit ?? args[name];
+    if (!required && (raw == null || raw == '')) return '';
+    // A catalog title is not an invitation. Still reject keys, contact
+    // details and control characters, including those labelled as a title.
+    if (name == 'title' || name == 'singer') {
+      if (raw is String &&
+          raw.trim().isNotEmpty &&
+          raw.runes.length <= limit &&
+          !RegExp(
+            r'[\x00-\x1f{}<>]|fbo_|isk_|sk-|https?://|www\.|\d{8,}|接入码|密码|验证码|密钥|联系方式|手机号|聊天记录',
+            caseSensitive: false,
+          ).hasMatch(raw)) {
+        return raw.trim();
+      }
+    } else {
+      final text = IslandTurnPolicy.speechWord(raw, limit);
+      if (text.isNotEmpty &&
+          !RegExp(r'我的?秘密|私密|保密|不能外传|不许外传|银行卡|验证码|接入码').hasMatch(text)) {
+        return text;
+      }
     }
-    return text;
+    throw const IslandError('这份订单的内容不合适或缺少必要信息，我还没提交。');
   }
 
   String friend(Object? name) {
@@ -694,6 +732,8 @@ Map<String, Object?> _mediaWire(
       'title',
       'singer',
       'to',
+      'words',
+      'occasion',
     ] else if (kind == 'paint') ...[
       'wish',
       'occasion',
@@ -704,6 +744,9 @@ Map<String, Object?> _mediaWire(
       'with',
       'recipe',
       'studio',
+      'post',
+      'post_to',
+      'occasion',
     ],
   };
   if (args.keys.any((k) => !keys.contains(k))) {
@@ -717,14 +760,49 @@ Map<String, Object?> _mediaWire(
     }
     result['with'] = names.map(friend).toSet().toList();
     result['style'] = kind == 'art' ? 'art' : 'plain';
-    _photoOptions(args, result, request);
+    _photoOptions(
+      args,
+      result,
+      request == null ? null : _withoutCaptions(request),
+    );
     final scene = field('scene', 120);
     if (scene.isNotEmpty) result['scene'] = scene;
+    final occasion = field('occasion', 20);
+    if (occasion.isNotEmpty) result['occasion'] = occasion;
+    // A request to take a photo or send it privately does not imply
+    // publication. An autonomous post is the fish's own public decision.
+    if (request == null || _photoPublication(request)) {
+      final post = field('post', 40);
+      final audience = args['post_to'];
+      if (audience != null &&
+          (post.isEmpty ||
+              audience != 'shop' ||
+              request != null && !_includeShopRegulars(request))) {
+        throw const IslandError('未确认要额外分享给熟客，没提交这笔拍照订单。');
+      }
+      if (post.isNotEmpty) {
+        result['post'] = post;
+        if (audience == 'shop') result['to'] = 'shop';
+      } else if (request != null) {
+        throw const IslandError('要拍照并发动态，还需要一条配文，未提交。');
+      }
+    }
   } else if (kind == 'song') {
     result['to'] = friend(args['to']);
     result['title'] = field('title', 80, required: true);
     final singer = field('singer', 60);
     if (singer.isNotEmpty) result['singer'] = singer;
+    final words = field('words', 20);
+    if (words.isNotEmpty) result['words'] = words;
+    final occasion = field('occasion', 20);
+    if (occasion.isNotEmpty) {
+      result['occasion'] = switch (occasion.toLowerCase()) {
+        '生日' || '生日快乐' || 'birthday' => 'birthday',
+        '和好' || '和解' || 'makeup' => 'makeup',
+        '庆祝' || '恭喜' || '祝福' || 'celebrate' => 'celebrate',
+        _ => throw const IslandError('点歌场合可选生日、和好或庆祝，没有发出订单。'),
+      };
+    }
   } else {
     final id = args['venue_id'];
     if (!_mediaId(id)) throw const IslandError('没有真实画铺号，我没下单。');
@@ -948,7 +1026,10 @@ extension IslandMedia on IslandService {
         autonomous != messageId.startsWith('turn:')) {
       return '这次岛上订单信息不完整，尚未提交。';
     }
-    if (!autonomous && islandOwnerReadOnly(ownerRequest)) {
+    if (!autonomous &&
+        islandOwnerReadOnly(
+          _withoutCaptions(ownerRequest).replaceAll(RegExp('《[^《》]*》'), '曲名'),
+        )) {
       return '只是询问，未提交订单。';
     }
     if (!autonomous && !islandOwnerOrdersMedia(kind, ownerRequest)) {
@@ -1077,7 +1158,6 @@ extension IslandMedia on IslandService {
           status['isleHere'] == false ||
           prefs is! Map ||
           prefs['paused'] != false ||
-          !prefs.containsKey('day_cap_cents') ||
           prefs['social_day_cents'] == 0 ||
           prefs['social_day_cents_effective'] == 0 ||
           prefs['day_cap_cents'] != null &&
@@ -1104,25 +1184,8 @@ extension IslandMedia on IslandService {
           responses.length == 6 ? responses[5] : const {},
         );
       }
-      final companions = fields['with'];
-      if (packet != null && companions is List && companions.isNotEmpty) {
-        final directory = IslandResidents.of(client, fish, nonce);
-        // Only after the island accepted the turn. A missing directory never
-        // vetoes a photo or delays an answer; explicit owner orders bypass it.
-        await directory
-            .refresh(token)
-            .timeout(const Duration(milliseconds: 650), onTimeout: () {});
-        if (await stopped()) return '已停止下单。';
-        if (directory.repeatsPhoto(
-          companions,
-          IslandTurnPolicy.socialScene(packet),
-          responses[5],
-          album,
-          clock(),
-        )) {
-          return report('未提交', '最近刚请同一组镇民合过影，这次保留合照次数，没有下单。');
-        }
-      }
+      // The choice to revisit the same companions belongs to the fish.
+      // Only the actual weekly quotas and spending ledger gate a new photo.
       final venue = fields['venue_id'] as String? ?? '';
       final optionKey = fields['recipe'] != null ? 'recipe' : 'studio';
       final option = fields[optionKey] == null
@@ -1180,7 +1243,11 @@ extension IslandMedia on IslandService {
           ]);
         }
       }
-      final cappedInCoins = !autonomous && ownerRequest.contains('鲸币');
+      final cappedInCoins =
+          !autonomous &&
+          _withoutCaptions(
+            ownerRequest,
+          ).replaceAll(RegExp('《[^《》]*》'), '').contains('鲸币');
       Map? wallet;
       if (option != null) {
         if (!option.verified && !await stopped()) {
@@ -1339,9 +1406,21 @@ extension IslandMedia on IslandService {
           'accepted' when ack['ok'] != false => 'making',
           _ => 'unknown',
         };
-        final notice = option != null && (phase == 'making' || phase == 'done')
-            ? _photoOptionDetail(option, ack)
-            : null;
+        final notices = <String>[];
+        if (phase == 'making' || phase == 'done') {
+          if (option != null) notices.add(_photoOptionDetail(option, ack));
+          if (fields.containsKey('post')) {
+            notices.add(
+              ack['post_skipped'] != null && ack['post_skipped'] != false
+                  ? '岛服未接受随照片发布动态的请求，照片订单保留。'
+                  : '已附带鲸遇动态请求，是否发布以岛服后续回执为准。',
+            );
+          } else if (args['post'] != null &&
+              (kind == 'photo' || kind == 'art')) {
+            notices.add('只按要求拍照，没有公开发布。');
+          }
+        }
+        final notice = notices.isEmpty ? null : notices.join('');
         await db.transaction(
           (txn) => _mediaSettle(
             txn,
