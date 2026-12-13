@@ -404,7 +404,10 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
   if (kind == 'outside_receipt') {
     final receipt = data['receipt'] is Map ? data['receipt'] as Map : data;
     if (receipt['_staleRead'] == true ||
-        receipt['fish_id'] != null && receipt['fish_id'] != fish) {
+        receipt['fish_id'] != null && receipt['fish_id'] != fish ||
+        data['turn_id'] != null &&
+            receipt['turn_id'] != null &&
+            data['turn_id'] != receipt['turn_id']) {
       return;
     }
     final raw = {

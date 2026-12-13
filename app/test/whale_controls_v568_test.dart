@@ -251,15 +251,26 @@ void main() {
       expect(listEquals(firstSea, nextSea), isFalse);
       // Above the waves, left of the moving whale, over the first large star.
       // Wave motion alone must not satisfy this check.
+      await tester.pump(const Duration(seconds: 2));
+      final dimStar = await pixels(sea);
       var strongest = 0;
       for (var y = 17; y < 29; y++) {
         for (var x = 188; x < 200; x++) {
           final offset = 4 * (320 * y + x);
-          final change = (firstSea[offset] - nextSea[offset]).abs();
+          final change = (firstSea[offset] - dimStar[offset]).abs();
           if (change > strongest) strongest = change;
         }
       }
       expect(strongest, greaterThan(50));
+      // Sample open sky, above the tail and away from the star centers.
+      int red(Uint8List frame, int x, int y) => frame[4 * (320 * y + x)];
+      await tester.pump(const Duration(milliseconds: 1320));
+      final dim = await pixels(sea);
+      expect(red(nextSea, 234, 14), greaterThan(red(dim, 234, 14) + 20));
+      expect(red(nextSea, 112, 14), red(dim, 112, 14));
+      await tester.pump(const Duration(milliseconds: 2680));
+      final bright = await pixels(sea);
+      expect(red(bright, 234, 14), closeTo(red(nextSea, 234, 14), 2));
       expect(listEquals(firstSky, await pixels(sky)), isFalse);
       expect(tester.getRect(find.text('126')), day);
       expect(tester.getRect(find.text('记忆星谷')), name);

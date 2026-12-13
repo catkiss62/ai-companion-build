@@ -8373,6 +8373,7 @@ class AppDatabase {
     bool Function()? isCancelled,
     bool secondChannelReply = false,
     void Function()? onCommitAccepted,
+    Future<void> Function()? verifyIslandBinding,
     String? answeredVideoKey,
     Future<void> Function(DatabaseExecutor)? commitVideoTurn,
     Map<String, Object?>? recallSnapshot,
@@ -8609,6 +8610,12 @@ class AppDatabase {
       if (commitVideoTurn != null) await commitVideoTurn(txn);
       if (answeredVideoKey != null) {
         await txn.delete('settings',where:'key=?',whereArgs:[answeredVideoKey]);
+      }
+      // Last guard, after all awaited writes. A changed binding aborts this
+      // transaction together with its attachments and turn provenance.
+      if (verifyIslandBinding != null) {
+        await verifyIslandBinding();
+        requireTurnNotCancelled(isCancelled);
       }
       onCommitAccepted?.call();
       return true;

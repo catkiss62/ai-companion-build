@@ -405,8 +405,21 @@ class SystemBridge(
                     result = result,
                 )
                 "backupRestoreStage" -> {
-                    BackupRestoreTrace.mark(activity, call.argument<String>("attempt"), call.argument<String>("stage").orEmpty(), call.argument<String>("writer"))
-                    result.success(null)
+                    val attempt = call.argument<String>("attempt")
+                    val stage = call.argument<String>("stage").orEmpty()
+                    BackupRestoreTrace.mark(activity, attempt, stage, call.argument<String>("writer"))
+                    // The Dart caller awaits freeze before replacing state. Invalidate
+                    // pending old callbacks and let the in-flight write finish off UI.
+                    if (!attempt.isNullOrBlank() && stage == "freeze") {
+                        NotificationBridgeService.events.freeze(attempt) {
+                            Handler(Looper.getMainLooper()).post { result.success(null) }
+                        }
+                    } else {
+                        if (!attempt.isNullOrBlank() && stage in setOf("success", "failed", "canceled", "recovery_pending")) {
+                            NotificationBridgeService.events.release(attempt)
+                        }
+                        result.success(null)
+                    }
                 }
                 "backupRestoreRecent" -> result.success(BackupRestoreTrace.diagnostic(activity))
                 "openPlainBackup" -> startPlainBackupOpen(call.argument<String>("attempt"), result)

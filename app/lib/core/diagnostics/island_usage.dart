@@ -13,6 +13,7 @@ import 'daily_spend.dart';
 class IslandUsage {
   static const _lanes = {
     'fishbowl_chat_plan',
+    'fishbowl_chat_summary',
     'fishbowl_chat_answer',
     'fishbowl_agency',
     'fishbowl_activity',

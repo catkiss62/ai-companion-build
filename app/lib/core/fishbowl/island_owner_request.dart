@@ -1,14 +1,32 @@
 /// Only the owner's current imperative can authorize an external change.
 /// A message body has its own tense, question marks and addressees.
 abstract final class IslandOwnerRequest {
+  // A fronted object can separate the negation from the actual operation:
+  // “别把给阿鲸的回复取消了”. Do not read over the next clause.
+  static bool preservesOrder(String text) => RegExp(
+    r'(?:别|不要|不必|不用|无需|不需(?:要)?|不想|不许|不能|没让|没有让|不是让|并非要|禁止)'
+    r'[^，,。！!？?；;]{0,60}?(?:取消|撤回|撤销|撤掉|作废|暂缓|暂停|停止|结束|延长|延期|加时|续时)',
+  ).hasMatch(text.replaceAll(RegExp(r'\s+'), ''));
+
   static const _lead =
       r'^(?:(?:鱼缸岛|鲸鱼岛|岛上|鲸遇|小手机|在|用|到|去|上|请|麻烦|帮我|替我|帮忙|你|现在|马上|立即|直接|就|先|那|好|的|[\s，,：:]){0,24})';
   static final _send = RegExp(
     '$_lead'
     r'(?:(?:给|向)[^，,。！？!?；;：“”「」]{1,36}?(?:发(?:送)?|回(?:复)?)(?:一?[个条封]|一下)?(?:私信|消息)|'
     r'(?:发(?:送)?(?:一?[个条封]|一下)?(?:私信|消息)给|私信给?|回复)[^，,。！？!?；;：“”「」]{1,36}?)'
-    r'(?=[\s，,。；;！!：:「“"]|就说|说|告诉|问|内容|$)',
+    r'(?=[\s，,。；;！!：:「“"]|就说|说|告诉|问|内容|(?:帮我|替我)?转(?:告|达)|$)',
   );
+
+  // Stopping a draft in this turn does not revoke an older instruction
+  // for the same friend. A pending reply must be identified separately.
+  static bool stopsDraft(String text) {
+    final send = _send.firstMatch(text);
+    return send != null &&
+        !RegExp('委托|预约|待发|之前|先前|刚才|这条|那条|上次').hasMatch(send[0]!) &&
+        RegExp(
+          r'^(?:[，,。！!；;\s]+)(?:先别|先不|暂时别|暂时不)发',
+        ).hasMatch(text.substring(send.end));
+  }
 
   static ({String directive, String quote, String body})? message(String text) {
     final send = _send.firstMatch(text);
@@ -18,7 +36,7 @@ abstract final class IslandOwnerRequest {
       return (directive: text, quote: '', body: '');
     }
     final body = RegExp(
-      r'^[，,\s]*(?:(?:就说|说|内容(?:是|为)?|告诉[他她它]?|问(?:一下|问)?[他她它]?)\s*[：:]?|[：:]|(?=[「“"]))',
+      r'^[，,\s]*(?:(?:就说|说|内容(?:是|为)?|告诉[他她它]?|(?:帮我|替我)?转(?:告|达)(?:给)?[他她它]?|问(?:一下|问)?[他她它]?)\s*[：:]?|[：:]|(?=[「“"]))',
     ).firstMatch(suffix);
     if (body == null) return null;
     suffix = suffix.substring(body.end).trim();
@@ -102,6 +120,7 @@ abstract final class IslandOwnerRequest {
   // A later correction, request for review, or restriction on disclosure
   // belongs to the owner. Don't hide it by splitting off the message body.
   static final _restrict = RegExp(
+    r'把把关|把关|再决定|(?:写完|发(?:送)?之前|发前|写好|等会儿?|先)(?:了|后)?(?:再)?(?:发给|给|让)我(?:看|审|确认|过目|听)|'
     r'先不急|先缓缓|先缓一缓|放一放|先等等|算了|作罢|作废|等一下|再等等|等一等|停一下|打住|反悔|等我|暂时不|暂缓|先不(?:要|用|发|点|拍|约|下单|执行)|'
     r'(?:^|[，,。；;！!])(?:啊|哦|噢|诶|呃)?(?:不对|错了|说错了|不[，,。；;！!]|还是别|不是[给发]|我说错)|改(?:成|为|给|发给|约|送给)|换(?:成|为|个人|一个人)|另一个人|改主意|'
     r'(?:别|不要|不许|禁止|不能|不准|不想|不可以|不用|不该|不该让|没让|不希望|不方便|不适合|避免)(?:再|给|向|和|对|跟|让|把|在|去|跟她|跟他|公开|透露|发给|告诉|提及|提到|说|提|发|外传|传|转述|泄露|讲|分享|转发|写|公布|带话|让人知道)|'
@@ -124,17 +143,9 @@ abstract final class IslandOwnerRequest {
     final header = dm?.directive ?? pub?.directive ?? line;
     final scope = header.replaceAll(RegExp(r'\s+'), '');
     if (_restrict.hasMatch(scope) || _inquiry.hasMatch(scope)) return true;
-    if (dm == null) {
-      final send = _send.firstMatch(line);
-      if (send != null) {
-        final tail = line.substring(send.end).trim();
-        if (RegExp(
-          r'^[，,：:\s]*(?:(?:就|只)?说|内容|告诉|问|[「“"])|[，,。；;](?:再|也|还|然后|另外|一并|同时)?(?:给|发给).{1,24}(?:发|回|捎)',
-        ).hasMatch(tail)) {
-          return true;
-        }
-      }
-    }
+    // A recognized send followed by an unparsed clause is not permission
+    // to invent a body. message() already accepts a bare send with particles.
+    if (dm == null && _send.hasMatch(line)) return true;
     if (dm != null &&
         dm.body.isNotEmpty &&
         _restrict.hasMatch(dm.body.replaceAll(RegExp(r'\s+'), ''))) {

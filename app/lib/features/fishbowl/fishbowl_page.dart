@@ -247,12 +247,21 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
 
   Widget _heldTile(Map<String, dynamic> f) {
     final enabled = f['enabled'] == true;
+    final held = f['heldBySource'] as Map<String, int>?;
+    const labels = {'gift': '礼物', 'media': '媒体订单', 'sprite': '地图立绘', 'other': '其他'};
+    final sources = [
+      for (final entry in labels.entries)
+        if ((held?[entry.key] ?? 0) > 0) '${entry.value} ¥${_heldAmount(held![entry.key]!)}',
+    ].join(' · ');
+    final media = held == null || (held['media'] ?? 0) > 0;
+    final action = !enabled ? '开启同步后可核对' : media ? '查看订单' : '刷新回执';
     return ListTile(
       leading: const Icon(Icons.receipt_long_outlined),
       title: const Text('待核对扣款'),
-      subtitle: Text('已预留 ¥${_heldAmount(f['heldMicros'] as int)} · ${enabled ? '查看订单' : '开启同步后可核对'}'),
+      subtitle: Text('已预留 ¥${_heldAmount(f['heldMicros'] as int)} · $action'
+          '${sources.isEmpty ? '' : '\n$sources'}'),
       trailing: enabled ? const Icon(Icons.chevron_right) : null,
-      onTap: busy || !enabled ? null : _reviewOrders,
+      onTap: busy || !enabled ? null : media ? _reviewOrders : () => _run(_refresh),
     );
   }
 

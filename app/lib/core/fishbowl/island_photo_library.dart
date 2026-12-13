@@ -44,6 +44,125 @@ class IslandPhotoLibrary {
             .take(length),
       );
 
+  /// [items] is the verified album page, newest first. A model can shorten
+  /// a request for a photo, but never discard a condition from the owner.
+  static Map? selectExisting(
+    List<Map> items,
+    String query, {
+    String ownerRequest = '',
+  }) {
+    if (items.isEmpty) return null;
+    final owner = islandText(ownerRequest, 2000);
+    final plan = islandText(query, 120);
+    final text = '$owner $plan';
+    final ids = _itemId.allMatches(text).map((m) => m[0]!).toSet();
+    if (ids.length > 1 || text.replaceAll(_itemId, '').contains('al_')) {
+      return null;
+    }
+    final ordinals = _ordinal.allMatches(text).map((m) {
+      final value = m[1]!;
+      return int.tryParse(value) ?? '一二三四五六七八九十'.indexOf(value) + 1;
+    }).toSet();
+    if (ordinals.length > 1 ||
+        RegExp(r'第[^，。！？!?]{0,16}张').hasMatch(text.replaceAll(_ordinal, ''))) {
+      return null;
+    }
+    final group = _group.hasMatch(text);
+    final solo = RegExp('单人照|自拍|独照|个人照|单独照').hasMatch(text);
+    final art = RegExp('艺术照|写真').hasMatch(text);
+    final plain = text.contains('普通照');
+    final painting = _painting.hasMatch(text) || plan == '画' || owner == '画';
+    final photo = group || solo || art || plain || text.contains('照片');
+    if (painting && photo || group && solo || art && plain) return null;
+    final anyKind = ids.isNotEmpty || RegExp('图片|原图').hasMatch(text);
+    final terms = <String>{};
+    final named = <String>{};
+    // Resolve full names before removing request verbs (e.g. 张 in 张三).
+    // Longest first keeps an overlapping 阿鲸鱼 distinct from 阿鲸.
+    final roster =
+        {
+            for (final item in items)
+              if (item['kind'] == 'photo') ..._people(item),
+          }.where((name) => name.runes.length > 1).toList()
+          ..sort((a, b) => b.length.compareTo(a.length));
+    for (var input in [owner, plan]) {
+      if (group) {
+        for (final name in roster) {
+          if (input.contains(name)) {
+            named.add(name);
+            input = input.replaceAll(name, ' ');
+          }
+        }
+      }
+      final stripped = input
+          .replaceAll(_itemId, '')
+          .replaceAll(_ordinal, '')
+          .replaceAll(_painting, '')
+          .replaceAll(_group, '')
+          .replaceAll(_filler, ' ');
+      for (final part in stripped.split(
+        RegExp(r'[\s，。！？?!、,；;“”「」《》]+|以及|跟|与|和'),
+      )) {
+        if (part.isNotEmpty && part != '画') terms.add(part);
+      }
+    }
+    final matches = items.where((item) {
+      if (painting
+          ? item['kind'] != 'paint'
+          : (photo || !anyKind) && item['kind'] != 'photo') {
+        return false;
+      }
+      final names = _people(item);
+      final title = safeText(item['what']);
+      final together = names.isNotEmpty || _group.hasMatch(title);
+      if (group && !together || solo && together) return false;
+      if (named.isNotEmpty &&
+          (names.isNotEmpty
+              ? !names.containsAll(named)
+              : !named.every(title.contains)))
+        return false;
+      final isArt = item['style'] == 'art' || RegExp('艺术照|写真').hasMatch(title);
+      if (art && !isArt || plain && isArt) return false;
+      final occasion = safeText(item['occasion']);
+      for (final term in terms) {
+        if (names.contains(term)) continue;
+        // A partial match of 阿鲸 in the participant 阿鲸鱼 is not evidence.
+        if (!title.contains(term) && !occasion.contains(term)) return false;
+      }
+      return true;
+    });
+    if (ordinals.isNotEmpty) {
+      final selected = matches.elementAtOrNull(ordinals.single - 1);
+      if (ids.isNotEmpty && selected?['item_id'] != ids.single) return null;
+      return selected;
+    }
+    if (ids.isNotEmpty) {
+      return matches.where((item) => item['item_id'] == ids.single).firstOrNull;
+    }
+    return matches.firstOrNull;
+  }
+
+  static Set<String> _people(Map item) {
+    final who = item['with'];
+    return who is List
+        ? who
+              .map((p) => safeText(p is Map ? p['name'] : p, 64))
+              .where((name) => name.isNotEmpty)
+              .toSet()
+        : const <String>{};
+  }
+
+  static final _itemId = RegExp(r'al_[0-9a-f]{16}(?![0-9a-zA-Z_])');
+  static final _ordinal = RegExp(r'第\s*([1-9][0-9]?|[一二三四五六七八九十])\s*张');
+  static final _group = RegExp('合照|合影|同框');
+  static final _painting = RegExp('定制绘画|定制画|绘画|画作|画像|画的|张画|那幅画|这幅画|幅画|的画');
+  static final _filler = RegExp(
+    r'鱼缸岛|鲸鱼岛|岛上|岛里|相册里|相册|里面|里的|最新|最近|刚才|刚刚|之前|上次|'
+    r'给我看看|发给我|发过来|传过来|拿来|发我|给我|给你|给他|分享|看一下|看一看|看看|看下|一下|一张|那张|这张|'
+    r'拍摄|拍过|拍下|拍的|照片|图片|原图|普通照|艺术照|写真|单人照|个人照|单独照|独照|自拍|'
+    r'小鲸鱼|麻烦|请你|帮我|来张|那幅|一幅|这幅|一起|一块|[在把将你我的发传给请呢呀吧啊哦嘛来张拍晒看]',
+  );
+
   static String caption(Map item) {
     final people = item['with'];
     final who = people is List

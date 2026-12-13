@@ -33,3 +33,8 @@
 - +449切字开场漏正文：SelectableText使用RenderEditable，不能只遍历RenderParagraph，否则只抓到时间/图标。+450用显式正文边界和字素级布局；回归见word_slice_bridge_test.dart。原型普通Text测试不能代替真实SelectableText.rich集成；真机反馈与结果见总账本批记录。
 
 +456：第二组测试入口为 mcp_transport_boundary_test、qq_recovery_v042148_test、creative_delivery_test、calendar_reminder_delivery_test 和 reply_revision_ownership_test。
+
+### +574 回归入口
+
+- 岛内操作只执行一次。前台正文重试、手动接管、订单核对、代发权限、旧回合重放、相册限定与后台回报分别看 fishbowl_*_v574_test.dart。对照 FISHBOWL_TOWN_PLAN.md 最后一节。
+- 浏览器持续下载时，检查通知权限开关、同一下载的进度与结束状态、普通消息及时性和恢复存档的隔离。NotificationEventQueue 的后台串行处理及同键合并见 OverlayNotificationProgressTest。仍需真机对照悬浮窗和主界面的帧耗时。

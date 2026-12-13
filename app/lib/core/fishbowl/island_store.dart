@@ -393,6 +393,30 @@ class IslandStore {
     return rows.single['n'] as int;
   }
 
+  /// Unresolved holds survive midnight. Group the same rows as heldMicros,
+  /// without exposing order references, recipients or private messages.
+  Future<Map<String, int>> heldBySource(String fish) async {
+    final rows = await (await db).rawQuery(
+      '''
+      SELECT CASE WHEN m.ref IS NOT NULL THEN 'media'
+                  WHEN s.ref IS NOT NULL THEN 'sprite'
+                  WHEN t.turn IS NOT NULL THEN 'gift'
+                  ELSE 'other' END AS source,
+             SUM(h.micros) AS amount
+      FROM island_spend_holds h
+      LEFT JOIN island_media_requests m ON m.fish=h.fish AND m.ref=h.turn
+      LEFT JOIN island_sprite_orders s ON s.fish=h.fish AND s.ref=h.turn
+      LEFT JOIN island_turns t ON t.fish=h.fish AND t.turn=h.turn
+      WHERE h.fish=? AND h.confirmed=0
+      GROUP BY source
+      ''',
+      [fish],
+    );
+    return {
+      for (final row in rows) row['source'] as String: row['amount'] as int,
+    };
+  }
+
   static Future<void> _suppressPendingShares(
     Transaction txn,
     String fish,
@@ -863,18 +887,35 @@ class IslandStore {
     String turn,
     Map receipt,
   ) async {
+    final payer = receipt['paid_by'];
     if (receipt['_staleRead'] == true ||
         receipt['unit'] == '鲸币' ||
         (receipt['currency'] != null &&
             !const {'CNY', '元', '人民币'}.contains(receipt['currency'])) ||
         (receipt['fish_id'] != null && receipt['fish_id'] != fish) ||
+        (payer != null && (payer is! Map || payer['fish_id'] != fish)) ||
         (receipt['turn_id'] != null && receipt['turn_id'] != turn) ||
+        (receipt['do'] != null && receipt['do'] != 'gift') ||
         !{'gift', 'social', 'social:gift'}.contains(receipt['action'])) {
       return;
     }
-    final amount = islandMicros(receipt['spent_yuan']);
+    // A gift is keyed by the submitted turn, not an arbitrary ref, amount,
+    // recipient or day. A media / sprite hold must never match this path.
+    final paid = receipt['state'] == 'paid' && receipt['ok'] == true;
+    final amount = islandMicros(
+      receipt['spent_yuan'] ?? (paid ? receipt['price_yuan'] : null),
+    );
     if (amount == null) return;
-    final done = receipt['state'] == 'done' && receipt['ok'] == true;
+    if (paid &&
+        receipt['price_yuan'] != null &&
+        islandMicros(receipt['price_yuan']) != amount) {
+      return;
+    }
+    final done =
+        (paid || receipt['state'] == 'done' && receipt['ok'] == true) &&
+        amount > 0;
+    final refunded =
+        receipt['state'] == 'refunded' && receipt['ok'] == true && amount == 0;
     final released =
         receipt['ok'] == false &&
         amount == 0 &&
@@ -886,12 +927,16 @@ class IslandStore {
           'cancelled',
           'rejected',
         }.contains(receipt['state']);
-    if (done || released) {
+    if (done || released || refunded) {
       await db.update(
         'island_spend_holds',
         {'confirmed': 1, 'micros': amount},
-        where: 'fish=? AND turn=? AND confirmed=0',
-        whereArgs: [fish, turn],
+        where:
+            'fish=? AND turn=? AND confirmed=0 '
+            'AND EXISTS (SELECT 1 FROM island_turns WHERE fish=? AND turn=?) '
+            'AND NOT EXISTS (SELECT 1 FROM island_sprite_orders WHERE fish=? AND ref=?) '
+            'AND NOT EXISTS (SELECT 1 FROM island_media_requests WHERE fish=? AND ref=?)',
+        whereArgs: [fish, turn, fish, turn, fish, turn, fish, turn],
       );
     }
   }
@@ -1045,7 +1090,12 @@ class IslandStore {
     });
   }
 
-  Future<void> configure(String id, int cents, Map<String, int> limits) async {
+  Future<void> configure(
+    String id,
+    int cents,
+    Map<String, int> limits, {
+    String? binding,
+  }) async {
     if (cents < 0 ||
         cents > 999999999 ||
         islandQuotas.keys.any(
@@ -1068,6 +1118,21 @@ class IslandStore {
           islandQuotas.keys.every((k) => old[k] == limits[k]))
         return;
       await expireMediaReservations(txn, id, null);
+      // Only this transition may advance existing owner reports. A restore,
+      // disable or rebind breaks the epoch chain and cannot revive a report.
+      if (binding != null && binding.isNotEmpty) {
+        await txn.rawUpdate(
+          '''
+          UPDATE island_media_reports SET epoch=epoch+1
+          WHERE fish=? AND binding=? AND report='pending'
+          AND epoch=(SELECT epoch FROM fish WHERE id=? AND enabled=1)
+          AND EXISTS (SELECT 1 FROM island_media_requests m
+            WHERE m.fish=island_media_reports.fish AND m.ref=island_media_reports.ref
+            AND m.phase IN ('sending','unknown','making','done','refunded','refused'))
+        ''',
+          [id, binding, id],
+        );
+      }
       // Invalidate in-flight priced decisions, but preserve outstanding
       // free requests. Revalidate the new limits when their turns arrive.
       for (final table in [

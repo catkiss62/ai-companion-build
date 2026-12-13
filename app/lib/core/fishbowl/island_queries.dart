@@ -245,7 +245,12 @@ bool _addresses(String kind, String request, String name) {
       '(?:(?:向|和|跟|给|对|与|找)$who\\s*(?:打(?:个|声|一下)?招呼|问个好|问好|认识一下)|认识一下$who)$end',
     _ => 'a^',
   };
-  return RegExp('$prefix$action').hasMatch(request);
+  final match = RegExp('$prefix$action').firstMatch(request);
+  if (match == null) return false;
+  // For a parsed DM, request is already the header without the body.
+  // Shorter aliases (e.g. 问候阿鲸) may not absorb unknown instructions.
+  return kind != 'phone' ||
+      RegExp(r'^(?:一下)?[。!！吧呀啊\s]*$').hasMatch(request.substring(match.end));
 }
 
 // A display name is never a substitute for an ambiguous fish ID.

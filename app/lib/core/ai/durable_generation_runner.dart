@@ -154,8 +154,10 @@ class DurableGenerationRunner {
     EmotionClassifierService? emotionClassifier,
     StickerExpressionService? stickerService,
     PlayfulSelfJudge? selfJudge,
+    IslandService? islandService,
     CedarToyClient Function(String token)? cedarClientFactory,
-  })  : selfJudge = selfJudge ?? PlayfulSelfJudge(client: client),
+  })  : islandService = islandService ?? IslandService.instance,
+        selfJudge = selfJudge ?? PlayfulSelfJudge(client: client),
         stickerService = stickerService ?? StickerExpressionService(db: db),
         secureConfig = secureConfig ?? SecureConfig.instance,
         emotionClassifier =
@@ -172,6 +174,7 @@ class DurableGenerationRunner {
         );
 
   final PlayfulSelfJudge selfJudge;
+  final IslandService islandService;
   final StickerExpressionService stickerService;
   final AppDatabase db;
   final DeepSeekClient client;
@@ -984,6 +987,10 @@ class DurableGenerationRunner {
           'content': finalGenerationReminder,
         },
       ];
+      IslandPrivateAgent? privateIsland;
+      var expressingIsland = false;
+      // Island decisions and payment confirmations must never be replayed by
+      // a provider retry. Only the final text below uses the normal chat route.
       List<Map<String, Object?>> submittedMessages = const [];
       Future<({
         String reasoning,
@@ -1012,6 +1019,9 @@ class DurableGenerationRunner {
             checkActive: effectiveCancellation.throwIfCancelled);
           mayWaitForSongSource = false;
           messages = [...messages, {'role': 'system', 'content': singingTurn.prompt}];
+        }
+        if (expressingIsland && !await privateIsland!.current) {
+          throw const GenerationSuspendedException('本轮岛上绑定已切换');
         }
         final allowThird = usageLane == 'final_reply' && !takeover.requested;
         var reasoning = '';
@@ -1199,7 +1209,7 @@ class DurableGenerationRunner {
                 ),
                 // A restored chat/overlay reads checkpoints directly. Internal
                 // planning prose must not become a visible second-channel reply.
-                partialContent: usageLane == 'agent_tool_planning' ? '' : EmotionEnvelope.streamingVisible(content),
+                partialContent: usageLane == 'agent_tool_planning' || expressingIsland ? '' : EmotionEnvelope.streamingVisible(content),
               );
               if (!checkpointed) {
                 throw const GenerationSuspendedException(
@@ -1315,7 +1325,6 @@ class DurableGenerationRunner {
       })> generateCheckedDeepSeek(
         List<Map<String, Object?>> messages, {
         List<Map<String,Object?>> tools = const [],
-        bool islandExpression = false,
       }) async {
         try {
           final result = await generate(
@@ -1323,7 +1332,8 @@ class DurableGenerationRunner {
             requestApiKey: apiKey,
             requestEndpoint: endpoint,
             emitDeltas: false,
-            usageLane: islandExpression ? 'fishbowl_chat_answer' : 'final_reply',
+            usageLane: 'final_reply',
+            accountingLane: expressingIsland ? 'fishbowl_chat_answer' : null,
             tools: tools,
           );
           if (FinalReplyFailurePolicy.isIncompleteFinishReason(result.finishReason) ||
@@ -1368,7 +1378,7 @@ class DurableGenerationRunner {
         String finishReason,
       })> generateFinalAttempt(List<Map<String, Object?>> messages,
           {List<Map<String,Object?>> tools = const []}) async {
-        if (stickerPrompt.isNotEmpty) messages = [
+        if (!expressingIsland && stickerPrompt.isNotEmpty) messages = [
           ...messages, {'role': 'system', 'content': stickerPrompt},
         ];
         if (takeover.requested || !finalRoute.useSecondChannel) {
@@ -1407,6 +1417,7 @@ class DurableGenerationRunner {
                 // single accepted summary only after the response is complete.
                 publishReasoning: false,
                 usageLane: 'final_reply',
+                accountingLane: expressingIsland ? 'fishbowl_chat_answer' : null,
                 tools: tools,
               );
               effectiveCancellation.throwIfCancelled();
@@ -1486,18 +1497,24 @@ class DurableGenerationRunner {
         return generateCheckedDeepSeek(messages, tools: tools);
       }
 
-      IslandPrivateAgent? privateIsland;
-      bool expressingIsland = false;
       Future<({String reasoning, String content, List<DeepSeekToolCall> toolCalls, String finishReason})>
           generateFinal(List<Map<String,Object?>> messages) async {
         if (expressingIsland) {
-          // This lane cannot enter either external reply route or reopen tools.
-          finalTextFromGemini = false;
-          finalTextFromThird = false;
-          Future<({String reasoning,String content,List<DeepSeekToolCall> toolCalls,String finishReason})>
-              express(List<Map<String,Object?>> input) => generateCheckedDeepSeek(
-                input, islandExpression:true);
           final session = privateIsland!;
+          Future<({String reasoning, String content, List<DeepSeekToolCall> toolCalls, String finishReason})>
+              express(List<Map<String,Object?>> input) async {
+            if (!await session.current) {
+              throw const GenerationSuspendedException('本轮岛上绑定已切换');
+            }
+            // Deliberately bypass the ordinary agent_request loop. Provider
+            // retries and corrections only see the verified expression input.
+            final answer = await generateFinalAttempt(input);
+            if (answer.toolCalls.isNotEmpty ||
+                AgentToolTextEnvelope.looksLikeMachinePayload(answer.content)) {
+              throw const FormatException('unexpected_island_reply_action');
+            }
+            return answer;
+          }
           // The live approval marker and exact upper bound must be displayed
           // byte for byte and are never supplied by the chat model.
           if (session.exactOffer != null) {
@@ -1727,7 +1744,7 @@ $finalGenerationReminder
       if (allowIsland && !effectiveCancellation.isCancelled &&
           await db.brainWorkFenceCurrent(originalAttempt.brainFence)) {
         try {
-          await IslandService.instance.synchronizeLineage(originalAttempt.brainFence.identity['runtime_state_epoch_v1'] ?? '');
+          await islandService.synchronizeLineage(originalAttempt.brainFence.identity['runtime_state_epoch_v1'] ?? '');
         } catch (_) {
           // Without an island restore fence only reading is permitted.
           allowIslandWrite = false;
@@ -1735,7 +1752,7 @@ $finalGenerationReminder
       }
       if (allowIsland) {
         privateIsland = IslandPrivateAgent(
-          service:IslandService.instance, user:user.content, recent:recentIslandContext,
+          service:islandService, user:user.content, recent:recentIslandContext,
           routed:islandRouted, messageId:user.id, messageAt:user.createdAt,
           sprite:islandSpriteIntent, allowWrites:allowIslandWrite,
           attach:(albumId) async {
@@ -1792,7 +1809,7 @@ $finalGenerationReminder
         finalRequestMessages = [
           ...promptBuild.islandAnswerWith(turnNotices),
           ...baseRequestMessages.skip(turnNotices.length + promptBuild.messages.length),
-          {'role':'system','content':privateIsland.expression(islandReply)}];
+          {'role':'system','content':await privateIsland.expressionForChat(islandReply)}];
         generated = await generateFinal(finalRequestMessages);
       } else if (toolsOpen) {
         generated = await generateInternal(
@@ -2660,6 +2677,13 @@ $finalGenerationReminder
           historySources:[for(final result in agentToolResults)...result.historySources],
           onCommittedSource: (source) => committedMoeSource = source,
           secondChannelReply: finalTextFromGemini,
+          verifyIslandBinding: !expressingIsland ? null : () async {
+            // The companion DB transaction is active here. Only check the
+            // separate island store and credentials, never reenter this DB.
+            if (!await privateIsland!.bindingCurrent) {
+              throw const GenerationSuspendedException('本轮鱼缸岛绑定已变化');
+            }
+          },
           onCommitAccepted: takeover.seal,
           commitVideoTurn: !ambiguousVideo && selectedVideoId == null && singingTurn.job == null ? null : (txn) async {
             if (singingTurn.job != null) {
@@ -2735,7 +2759,9 @@ $finalGenerationReminder
       try {
         await db.setSetting('generation_final_route_v1', jsonEncode({
           'jobId': job.id,
-          'reason': expressingIsland ? 'first_channel' : finalTextFromThird ? 'third_channel' : finalTextFromGemini ? 'second_channel'
+          'reason': expressingIsland && privateIsland?.exactOffer != null
+              ? 'island_confirmation'
+              : finalTextFromThird ? 'third_channel' : finalTextFromGemini ? 'second_channel'
               : takeover.requested ? 'manual_deepseek'
               : finalProvider.isGeminiRelay ? 'api_failure_fallback' : 'first_channel',
           'model': assistant.model, 'contentIncluded': false,

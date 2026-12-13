@@ -9,6 +9,7 @@ import '../models/chat_message.dart';
 import '../models/message_attachment.dart';
 import '../storage/pending_media_owner.dart';
 import 'island_client.dart';
+import 'island_outbox.dart';
 import 'island_photo_library.dart';
 import 'island_service.dart';
 
@@ -30,10 +31,14 @@ class IslandStory {
 }
 
 class IslandStories {
-  IslandStories(this.db, {IslandService? service})
-    : island = service ?? IslandService.instance;
+  IslandStories(
+    this.db, {
+    IslandService? service,
+    this.outbox = const IslandOutbox(),
+  }) : island = service ?? IslandService.instance;
   final AppDatabase db;
   final IslandService island;
+  final IslandOutbox outbox;
 
   Future<MessageAttachment> prepareIslandPhoto(
     String albumId,
@@ -92,7 +97,9 @@ class IslandStories {
           continue;
         }
         final event = decoded is Map ? decoded['island_event'] : null;
-        if (event is! String || event.isEmpty || '$prefix$event' != row['source']) {
+        if (event is! String ||
+            event.isEmpty ||
+            '$prefix$event' != row['source']) {
           continue;
         }
         final subject = _subject('$prefix$event');
@@ -497,11 +504,22 @@ class IslandStories {
         await finish(-1);
         return null;
       }
+      // Admission and the share budget are settled by the first channel.
+      // The external writer receives one story draft and no raw event rows.
+      final finalText = await outbox.compose(
+        db: db,
+        lane: 'fishbowl_event_share',
+        draft: text,
+        attached: attached.isNotEmpty,
+        cancelled: cancelled,
+      );
+      if (finalText == null || await cancelled()) return null;
       final at = island.clock();
       final message = ChatMessage(
         id: story.id,
         role: 'assistant',
-        content: text,
+        content: finalText.text,
+        model: finalText.model,
         attachments: attached,
         createdAt: at,
         isProactive: true,

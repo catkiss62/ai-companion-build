@@ -74,44 +74,6 @@ List<Map> _islandImages(Map response, String fish) {
       .toList();
 }
 
-Map? _selectIslandPhoto(List<Map> items, String query) {
-  final q = islandText(query, 120).trim();
-  if (items.isEmpty) return null;
-  final id = RegExp(r'al_[0-9a-f]{16}(?![0-9a-zA-Z_])').firstMatch(q)?.group(0);
-  if (id != null) {
-    return items.where((item) => item['item_id'] == id).firstOrNull;
-  }
-  if (q.contains('al_')) return null;
-  final order = RegExp(
-    r'第([1-9][0-9]?|一|二|三|四|五|六|七|八|九|十)张',
-  ).firstMatch(q)?.group(1);
-  final number = order == null
-      ? 1
-      : int.tryParse(order) ?? ('一二三四五六七八九十'.indexOf(order) + 1);
-  if (order == null && RegExp(r'第.+张').hasMatch(q)) return null;
-  final painting = RegExp(r'定制画|定制绘画|绘画|画作|画像|画的|张画|^画$').hasMatch(q);
-  final name = q.replaceAll(
-    RegExp(
-      r'鱼缸岛|鲸鱼岛|岛上|最新|最近|刚才|刚刚|相册|里的|第一张|第[一二三四五六七八九十0-9]+张|拍的|发给我|发我|分享|给我|看看|一下|一张|照片|图片|定制绘画|定制画|绘画|画作|画像|画的|的|[ ，。！？?！~]',
-    ),
-    '',
-  );
-  final selected = items.where((item) {
-    final caption = IslandPhotoLibrary.caption(item);
-    if (painting && item['kind'] != 'paint') return false;
-    if (!painting && !q.contains('图片') && item['kind'] != 'photo') {
-      return false;
-    }
-    if (name == '合照' || name == '合影') {
-      return RegExp(r'合照|合影').hasMatch(caption) ||
-          (item['with'] is List && (item['with'] as List).isNotEmpty);
-    }
-    if (['画', '绘画', '定制画'].contains(name)) return true;
-    return name.isEmpty || caption.contains(name);
-  }).toList();
-  return number > 0 && selected.length >= number ? selected[number - 1] : null;
-}
-
 extension IslandAlbum on IslandService {
   Future<Map<String, dynamic>> _readIslandAlbum(
     String fish,
@@ -149,6 +111,7 @@ extension IslandAlbum on IslandService {
   Future<String> queueIslandPhoto(
     String nonce,
     String query, {
+    String ownerRequest = '',
     Future<void> Function(String albumId)? attach,
     Future<bool> Function()? cancelled,
     IslandPhotoLibrary? library,
@@ -163,7 +126,11 @@ extension IslandAlbum on IslandService {
     if (!await current()) throw const IslandError('本次照片分享已停止。');
     final result = await _readIslandAlbum(fish, b['token'] as String);
     final items = _islandImages(result, fish);
-    final item = _selectIslandPhoto(items, query);
+    final item = IslandPhotoLibrary.selectExisting(
+      items,
+      query,
+      ownerRequest: ownerRequest,
+    );
     if (item == null) {
       final pending = result['making'];
       if (pending is List &&

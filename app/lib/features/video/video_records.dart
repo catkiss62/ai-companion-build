@@ -7,10 +7,49 @@ import '../../core/database/brain_work_fence.dart';
 import 'package:sqflite/sqflite.dart';
 import '../../core/database/app_database.dart';
 
-/// Each completed share owns a small index row and one row per minute. These
-/// rows follow the existing transactional backup of settings, including old saves.
 part 'video_dialogue_notes.dart';
 
+/// Archived cards are ordered newest first. A share is not a user message,
+/// so the conversation may genuinely begin with a card before the first reply.
+class VideoCardHistory {
+  const VideoCardHistory(this.newestFirst, this.firstMessageId);
+  const VideoCardHistory.empty() : this(const [], null);
+
+  final List<Map<String, dynamic>> newestFirst;
+  final String? firstMessageId;
+
+  // The first share can complete before the assistant's first reply commits.
+  // Remember that first message when it arrives, never move it on paging.
+  VideoCardHistory withFirstMessage(String? id) =>
+      firstMessageId != null || id == null
+          ? this
+          : VideoCardHistory(newestFirst, id);
+
+  List<Map<String, dynamic>> visible({
+    required int? oldestAt,
+    required String? oldestMessageId,
+    required Map<String, dynamic>? current,
+    required bool pending,
+  }) {
+    // A completed job can remain the active panel indefinitely. Apply the
+    // same window to that copy as to the archived copy, even after restart.
+    final atStart = oldestMessageId != null && oldestMessageId == firstMessageId;
+    bool inWindow(int at) => atStart || oldestAt != null && at >= oldestAt;
+    final cards = <Map<String, dynamic>>[];
+    for (final row in newestFirst) {
+      if (!inWindow(row['at'] as int)) break;
+      if (row['id'] != current?['id']) cards.add(row);
+    }
+    if (current != null &&
+        (pending || oldestAt == null || inWindow(current['at'] as int))) {
+      cards.add(current);
+    }
+    return cards..sort((a, b) => (a['at'] as int).compareTo(b['at'] as int));
+  }
+}
+
+/// Each completed share owns a small index row and one row per minute. These
+/// rows follow the existing transactional backup of settings, including old saves.
 class VideoRecords {
   VideoRecords(this.db);
   final AppDatabase db;
@@ -424,6 +463,17 @@ class VideoRecords {
       }
       return true;
     });
+  }
+
+  Future<VideoCardHistory> chatHistory() async {
+    final entries = await list();
+    final first = await (await db.database).query(
+      'messages',
+      columns: ['id'],
+      orderBy: 'created_at ASC, rowid ASC',
+      limit: 1,
+    );
+    return VideoCardHistory(entries, first.firstOrNull?['id'] as String?);
   }
 
   Future<List<Map<String, dynamic>>> list() async {

@@ -298,14 +298,16 @@ class IslandService {
 
   Future<Map<String, dynamic>?> current() async {
     final b = await _binding();
-    return b == null
-        ? null
-        : {
-            ...await store.profile(b['id'] as String),
-            'binding': b['nonce'],
-            'heldMicros': await store.heldMicros(b['id'] as String),
-            'orders': await store.orderCounts(b['id'] as String, clock()),
-          };
+    if (b == null) return null;
+    final fish = b['id'] as String;
+    final held = await store.heldBySource(fish);
+    return {
+      ...await store.profile(fish),
+      'binding': b['nonce'],
+      'heldMicros': held.values.fold<int>(0, (total, n) => total + n),
+      'heldBySource': held,
+      'orders': await store.orderCounts(fish, clock()),
+    };
   }
 
   Future<Map<String, dynamic>> _require(
@@ -482,7 +484,7 @@ class IslandService {
   Future<void> configure(String nonce, int cents, Map<String, int> quotas) =>
       _write(() async {
         final b = await _require(nonce);
-        await store.configure(b['id'] as String, cents, quotas);
+        await store.configure(b['id'] as String, cents, quotas, binding: nonce);
       });
 
   Future<void> refresh(String nonce) async {
@@ -661,6 +663,10 @@ class IslandService {
             await reconcileIslandWish(txn, fish, row);
             await reconcileIslandTurn(txn, fish, row);
             await recordIslandMediaReceipt(txn, fish, row);
+            final turn = row['turn_id'];
+            if (turn is String) {
+              await IslandStore.settleReceipt(txn, fish, turn, row);
+            }
           }
         });
         for (final r in rawRows.whereType<Map>()) {
@@ -669,10 +675,6 @@ class IslandService {
             await (await store.db).transaction(
               (txn) => IslandStore.spriteReceipt(txn, b['id'] as String, r),
             );
-          }
-          final turn = r['turn_id'];
-          if (turn is String) {
-            await store.settleHold(b['id'] as String, turn, r);
           }
         }
       }

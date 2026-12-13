@@ -102,7 +102,7 @@ class ChatPage extends StatefulWidget {
 
 class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAware {
   final _sharedVideoTask = SharedVideoTask.instance;
-  List<Map<String,dynamic>> _savedVideos = [];
+  VideoCardHistory _savedVideos = const VideoCardHistory.empty();
   int _videoRead = 0;
   String _videoScope = '';
   Future<void> _refreshVideoHistory() async {
@@ -110,11 +110,13 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     final ticket = ++_videoRead;
     if (_sharedVideoTask.archiveScope != _videoScope) {
       _videoScope = _sharedVideoTask.archiveScope;
-      setState(() => _savedVideos = []);
+      setState(() => _savedVideos = const VideoCardHistory.empty());
     }
     try {
-      final rows = await _sharedVideoTask.records.list();
-      if (mounted && ticket == _videoRead) setState(() => _savedVideos = rows);
+      final rows = await _sharedVideoTask.records.chatHistory();
+      if (mounted && ticket == _videoRead) {
+        setState(() => _savedVideos = rows.withFirstMessage(controller.messages.firstOrNull?.id));
+      }
     } catch (_) {
       // Chat remains available during a transient storage failure.
     }
@@ -498,6 +500,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
 
   void _onChanged() {
     if (!mounted || _initializingMessages) return;
+    _savedVideos = _savedVideos.withFirstMessage(controller.messages.firstOrNull?.id);
     final generationEnded =
         _lastGenerationActive && !controller.generationActive;
     final generationStarted = !_lastGenerationActive && controller.generationActive;
@@ -1461,12 +1464,16 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
               latestAssistantId != null && _animatedMessageId == latestAssistantId,
         );
     final active = _sharedVideoTask;
-    final videos=<Map<String,dynamic>>[
-      for(final row in _savedVideos)
-        if(row['id']!=active.id || !active.showCard) row,
-      if(active.showCard) {'id':active.id,'at':active.sharedAt,'title':active.displayTitle,'source':active.isLocal ? 'local' : 'bili',
-        'number':active.part?.number,'part':active.part?.title,'note':active.sharedNote,'current':true},
-    ]..sort((a,b)=>(a['at'] as int).compareTo(b['at'] as int));
+    final videos = _savedVideos.visible(
+      oldestAt: timeline.firstOrNull?.createdAt.millisecondsSinceEpoch,
+      oldestMessageId: controller.messages.firstOrNull?.id,
+      pending: active.pending,
+      current: active.showCard ? {
+        'id': active.id, 'at': active.sharedAt, 'title': active.displayTitle,
+        'source': active.isLocal ? 'local' : 'bili', 'number': active.part?.number,
+        'part': active.part?.title, 'note': active.sharedNote, 'current': true,
+      } : null,
+    );
     final videoRows=<int,Map<String,dynamic>>{};
     final messageAt=<int,int>{};
     var v=0, pos=0;
@@ -4334,7 +4341,7 @@ class _QuickPanelTile extends StatelessWidget {
       horizontalTitleGap: 14,
       contentPadding: const EdgeInsets.symmetric(horizontal: 3),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      leading: leading ?? Icon(icon, size: 21, color: Theme.of(context).colorScheme.primary),
+      leading: leading ?? Icon(icon, size: 21, color: const Color(0xffd4beef)),
       title: Text(
         title,
         style: const TextStyle(

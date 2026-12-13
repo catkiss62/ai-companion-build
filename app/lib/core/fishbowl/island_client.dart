@@ -283,6 +283,7 @@ class IslandClient {
       path,
       body: fields,
       acceptDeclines: true,
+      mediaOrder: true,
       timeout: const Duration(seconds: 30),
     );
   }
@@ -545,6 +546,7 @@ class IslandClient {
     String path, {
     Map<String, String>? query,
     bool acceptDeclines = false,
+    bool mediaOrder = false,
     String? giftFish,
     Map<String, Object?>? body,
     Duration timeout = const Duration(seconds: 15),
@@ -611,6 +613,18 @@ class IslandClient {
           170,
         );
         final stale = _header(response, 'x-town-stale')?.trim() == '1';
+        // A media POST is never replayed. Preserve the evidence for this
+        // particular order even on a rate response, before reducing gateway
+        // errors to an IslandError (which omits identifiers and payment data).
+        if (mediaOrder &&
+            decoded != null &&
+            (status == 200 || status >= 400 && status < 500)) {
+          return {
+            ...decoded,
+            '_mediaStatus': status,
+            '_staleRead': stale || decoded['_staleRead'] == true,
+          };
+        }
         // Outside §§3d,10. A definite refusal tells us only about THIS
         // attempt. The caller separately rules out lost prior submissions.
         final turnRefused =

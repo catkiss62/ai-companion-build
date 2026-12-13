@@ -99,14 +99,17 @@ public class DeepseekNewMotionTest {
             DeepseekNewDance.sync(dance, 1300, 3000, 420, 0, vocal);
             dance.tick(.4f, false);
             dance.singingFace(face, 1);
-            assertEquals(1, writes.size());
+            assertEquals(2, writes.size());
+            assertFalse(writes.containsKey("ParamBrowLY"));
             assertTrue(writes.get("ParamBrowRY") > 0);
-            assertFalse(writes.containsKey("ParamEyeROpen"));
+            assertFalse(writes.containsKey("ParamEyeLOpen"));
+            assertTrue(writes.get("ParamEyeROpen") > 1f);
             writes.clear();
             DeepseekNewDance.sync(dance, 1300, 3000, 420, 880, vocal);
             dance.tick(.02f, false);
             dance.singingFace(face, 0);
-            assertFalse(writes.containsKey("ParamEyeLOpen"));
+            assertEquals(writes.get("ParamEyeLOpen"), writes.get("ParamEyeROpen"));
+            assertTrue(writes.get("ParamEyeLOpen") > 1f);
             assertFalse(writes.containsKey("EyeSmile"));
             writes.clear();
             DeepseekNewDance.sync(dance, 80, 3000, 420, 0, vocal);
@@ -120,5 +123,33 @@ public class DeepseekNewMotionTest {
         } finally {
             DeepseekNewDance.release(dance);
         }
+    }
+
+    @Test public void singingKeeps560SoftLidsIndependentOfBeatPhase() {
+        DeepseekNewDance dance = new DeepseekNewDance();
+        java.util.Map<String, Float> writes = new java.util.HashMap<>();
+        DeepseekParameterPlan.Target face = new DeepseekParameterPlan.Target() {
+            public boolean accepts(String id) { return true; }
+            public float current(String id) { return id.equals("ParamEyeLOpen") ? 1f : 0f; }
+            public void write(String id, float value) { writes.put(id, value); }
+        };
+        byte[] vocal = new byte[150];
+        try {
+            for (int volume : new int[]{51,128,245}) {
+                java.util.Arrays.fill(vocal, (byte)volume);
+                float level = DeepseekNewDance.mouth(vocal, 1300);
+                float expected = 1f + (level-.36f)*.32f*Math.min(1f, level*6f);
+                for (int phase : new int[]{0, 100, 250, 360}) {
+                    writes.clear();
+                    DeepseekNewDance.sync(dance, 1300, 3000, 420, phase, vocal);
+                    dance.tick(.5f, false);
+                    dance.singingFace(face, 0);
+                    assertEquals(expected, writes.get("ParamEyeLOpen"), .0001f);
+                    assertEquals(0f, writes.get("ParamEyeROpen"), 0f);
+                    assertFalse(writes.containsKey("EyeSmile"));
+                    assertTrue(expected > .937f);
+                }
+            }
+        } finally { DeepseekNewDance.release(dance); }
     }
 }

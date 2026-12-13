@@ -59,6 +59,7 @@ class IslandChat {
   static bool readOnly(String user) {
     user = IslandOwnerRequest.directive(user);
     return islandOwnerReadOnly(user) ||
+        IslandOwnerRequest.preservesOrder(user) ||
         _discussion.hasMatch(user) ||
         _queryEnding.hasMatch(user) ||
         verifyOnly(user);
@@ -528,6 +529,7 @@ class IslandChat {
             messageId: userMessageId,
             cancelled: stopped,
             minutes: session.minutes,
+            target: session.target,
           );
         }
       }
@@ -666,6 +668,7 @@ class IslandChat {
         return await island.queueIslandPhoto(
           nonce,
           islandText(plan['query'], 70),
+          ownerRequest: user,
           attach: attachIslandPhoto,
           cancelled: stopped,
         );

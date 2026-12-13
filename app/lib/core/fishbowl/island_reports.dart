@@ -6,6 +6,7 @@ import '../database/app_database.dart';
 import '../models/chat_message.dart';
 import '../models/message_attachment.dart';
 import '../storage/pending_media_owner.dart';
+import 'island_outbox.dart';
 import 'island_photo_library.dart';
 import 'island_service.dart';
 import 'island_store.dart';
@@ -195,11 +196,15 @@ class _ReportEvidence {
 }
 
 class IslandReports {
-  IslandReports(this.db, {IslandService? service})
-    : island = service ?? IslandService.instance;
+  IslandReports(
+    this.db, {
+    IslandService? service,
+    this.outbox = const IslandOutbox(),
+  }) : island = service ?? IslandService.instance;
 
   final AppDatabase db;
   final IslandService island;
+  final IslandOutbox outbox;
 
   Future<ChatMessage?> deliverOne() async {
     final p = await island.current();
@@ -304,7 +309,8 @@ class IslandReports {
     if (last.isNotEmpty && (last.single['retry_at'] as int) > ms) return null;
     if ((await db.localLeaseDiagnostic('chat_turn_lease'))['held'] == true ||
         !await db.tryAcquireProactiveLease(
-          holdFor: const Duration(seconds: 155),
+          // Includes the original decision and the external wording attempts.
+          holdFor: const Duration(minutes: 5),
         )) {
       return null;
     }
@@ -430,21 +436,40 @@ class IslandReports {
       final draft = answer['alreadyTold'] == true && errand != null
           ? errand.outcomes.join('\n')
           : IslandPhotoLibrary.safeText(answer['text'], 360);
-      if (errand == null &&
-          !_ReportEvidence.allows(
-            draft,
-            fact,
-            order: media ? r['state'] as String : null,
-            attached: attached.isNotEmpty,
-          )) {
+      bool grounded(String proposal) => errand != null
+          ? errand.groundedText(proposal) == proposal
+          : _ReportEvidence.allows(
+              proposal,
+              fact,
+              order: media ? r['state'] as String : null,
+              attached: attached.isNotEmpty,
+            );
+      final text = errand?.groundedText(draft) ?? draft;
+      if ((text.isEmpty && attached.isEmpty) ||
+          (errand == null && !grounded(text))) {
         return null;
       }
-      final text = errand?.groundedText(draft) ?? draft;
-      if (text.isEmpty && attached.isEmpty) return null;
+
+      // Individual delivery receipts are exact, not prose to paraphrase.
+      final literal =
+          errand != null &&
+          (!errand.confirmed || text == errand.outcomes.join('\n'));
+      final finalText = literal
+          ? null
+          : await outbox.compose(
+              db: db,
+              lane: 'fishbowl_task_result',
+              draft: text,
+              attached: attached.isNotEmpty,
+              cancelled: stop,
+              accepts: grounded,
+            );
+      if ((!literal && finalText == null) || await stop()) return null;
       final message = ChatMessage(
         id: id,
         role: 'assistant',
-        content: text,
+        content: finalText?.text ?? text,
+        model: finalText?.model,
         createdAt: island.clock(),
         attachments: attached,
         proactiveDelivery: 'quiet',

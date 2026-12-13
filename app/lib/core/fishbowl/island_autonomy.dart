@@ -8,6 +8,24 @@ bool _freeActivity(String intent) {
   return data['活动已抵达'] == true && data['任务号'] == null;
 }
 
+// Compare JSON by value without rewriting the original submission. Map
+// key order is not significant, but recipients, operation order and text are.
+bool _sameSocialValue(Object? a, Object? b) {
+  if (identical(a, b)) return true;
+  if (a is Map && b is Map) {
+    return a.length == b.length &&
+        a.keys.every((k) => b.containsKey(k) && _sameSocialValue(a[k], b[k]));
+  }
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_sameSocialValue(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return a == b;
+}
+
 extension IslandAutonomy on IslandService {
   Future<void> _answerTurn(
     Map turn,
@@ -448,7 +466,9 @@ extension IslandAutonomy on IslandService {
         await log('未提交', cancelledReason());
         return;
       }
-      final payload = jsonDecode(staged['answer'] as String) as Map;
+      final payload =
+          jsonDecode(staged['answer'] as String) as Map<String, dynamic>;
+      final social = payload.containsKey('phone') || payload.containsKey('jy');
       title = _turnTitle(kind, ask, payload);
       if (old != null) {
         await _metrics(fish, {}, add: {'replays': 1});
@@ -472,12 +492,6 @@ extension IslandAutonomy on IslandService {
               stopped,
             )) {
           await log('待核对', '此前礼物订单尚未核实。');
-          return;
-        }
-        if (payload['phone'] is List &&
-            jsonEncode(IslandTurnPolicy.bounded(turn, payload)?['phone']) !=
-                jsonEncode(payload['phone'])) {
-          await log('已取消', '小手机的邀请或联系人已经变更。');
           return;
         }
       }
@@ -577,6 +591,44 @@ extension IslandAutonomy on IslandService {
         if (await revoked()) {
           if (canRelease && submitted) await releaseGift(retry: false);
           return;
+        }
+        if (social) {
+          // The packet may change on redelivery. A queued errand or a
+          // cooldown can also appear while a network retry is sleeping.
+          // Never trim a staged answer and repost the remainder.
+          final verified = old == null
+              ? payload
+              : IslandTurnPolicy.bounded(turn, payload);
+          final available = await withoutQueuedReplies(
+            fish,
+            nonce,
+            profile['epoch'] as int,
+            payload,
+          );
+          if (verified == null ||
+              ['phone', 'jy'].any(
+                (key) =>
+                    !_sameSocialValue(payload[key], verified[key]) ||
+                    !_sameSocialValue(payload[key], available[key]),
+              )) {
+            await store.markClosed(fish, id);
+            final uncertain = staged['sent'] == 1 || submitted;
+            await log(
+              uncertain ? '待核对' : '已取消',
+              uncertain
+                  ? '社交对象、委托或冷却已变，不再重发。之前是否送达以岛服回执为准。'
+                  : '社交对象、委托或冷却已变，未提交这次回复。',
+            );
+            return;
+          }
+          if (await obsolete()) {
+            await log(
+              submitted || staged['sent'] == 1 ? '待核对' : '未提交',
+              cancelledReason(),
+            );
+            return;
+          }
+          if (await revoked()) return;
         }
         // Do not mark a gift as possibly paid until the final stop, expiry
         // and revocation checks have actually passed.

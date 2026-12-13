@@ -362,6 +362,7 @@ extension IslandSessions on IslandService {
     String aim = '',
     String destination = '',
     String? expectedRef,
+    ({int from, int until})? target,
   }) async {
     if (await cancelled()) return '已取消操作。';
     final b = await _require(nonce, enabled: true);
@@ -450,16 +451,21 @@ extension IslandSessions on IslandService {
           '${start > now ? "已预约 ${islandSessionTime(start)} 开始" : "已开启限时上岛"}，$timing（北京时间）。需要保持后台服务开启。还未确认到达。',
         );
       }
-      if (expectedRef == null && all.length > 1) {
+      // Match the owner's time and the UI reference inside the same
+      // transaction as the change, even if there is only one open session.
+      final matches = all
+          .where(
+            (s) =>
+                (expectedRef == null || s.ref == expectedRef) &&
+                (target == null ||
+                    s.start >= target.from && s.start < target.until),
+          )
+          .toList();
+      if (matches.length > 1) {
         return '有多场活动，请在鱼缸岛活动窗选中要调整的那场。';
       }
-      final current = all
-          .where((s) => expectedRef == null || s.ref == expectedRef)
-          .firstOrNull;
-      if (current == null ||
-          expectedRef != null && current.ref != expectedRef) {
-        return '没有对应的活动可供操作。';
-      }
+      if (matches.isEmpty) return '没有对应的活动可供操作。';
+      final current = matches.single;
       if (action == 'stop') {
         await _endSession(tx, current.ref, '已提前结束', now);
         return remember('已结束这次限时安排。已提交的岛上行动以回执为准，恢复日常作息。');

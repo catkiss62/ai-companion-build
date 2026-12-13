@@ -49,6 +49,64 @@ bool _mediaCny(Map source) =>
         const {'CNY', '元', '人民币'}.contains(source['currency'])) &&
     source['unit'] != '鲸币';
 
+// Only an unambiguous rejection of this POST can return the reservation.
+// Receipt / album / event settlement has a separate, order-bound path.
+bool _mediaPostRefused(Map ack) {
+  final status = ack['_mediaStatus'];
+  if (!_mediaCny(ack) ||
+      ack['ok'] != null && ack['ok'] != false ||
+      ack['order_id'] != null ||
+      ack['order'] != null ||
+      ack['receipt_id'] != null ||
+      ack['receipt'] != null ||
+      ack['paid_by'] != null ||
+      ack['paid'] == true ||
+      !const {null, 'refused', 'declined', 'rejected'}.contains(ack['state']) ||
+      const [
+        'spent_yuan',
+        'charged_yuan',
+        'paid_yuan',
+        'amount_yuan',
+      ].any((key) => ack[key] != null && islandMicros(ack[key]) != 0)) {
+    return false;
+  }
+  final codes = {
+    for (final key in const ['error', 'code', 'why'])
+      if (ack[key] != null) ack[key],
+  };
+  // Unknown or conflicting codes (including why=timeout) are never a denial.
+  if (codes.length > 1) return false;
+  final code = codes.firstOrNull;
+  if (status == 429) {
+    return code == 'TOWN_RATE_LIMITED' || code == 'rate_limited';
+  }
+  if (status == 400 && code == 'TOWN_BAD_REQUEST' ||
+      status == 401 && code == 'TOWN_OUTSIDE_CODE') {
+    return true;
+  }
+  if (ack['ok'] != false || !const {200, 400, 403, 409, 422}.contains(status)) {
+    return false;
+  }
+  if (code == null) {
+    return const {'预算不足', '余额不足'}.contains(ack['reason']) ||
+        ack['state'] != null && islandMicros(ack['spent_yuan']) == 0;
+  }
+  return const {
+    'TOWN_BAD_REQUEST',
+    'TOWN_DAY_CAP',
+    'TOWN_PIGGY_SHORT',
+    'TOWN_NOT_READY',
+    'TOWN_RATE_LIMITED',
+    'rate_limited',
+    'budget',
+    'day_cap',
+    'no_funds',
+    'piggy_short',
+    'paused',
+    'refused',
+  }.contains(code);
+}
+
 /// Quotes only come from the service, never from the model, a friend's
 /// message, a previous order, a spot surcharge or a starting price.
 int? _mediaQuote(String kind, String venue, List<Map> pages) {
@@ -332,6 +390,13 @@ Future<void> _mediaSettle(
   // Two different requests, or a reused ref with a different order id.
   if (rows.length != 1) return;
   final old = rows.single;
+  // A receipt can precede the HTTP response. A later unnumbered refusal
+  // must not erase an order that the island has already accepted.
+  if (phase == 'refused' &&
+      source == _MediaSource.local &&
+      (old['phase'] != 'sending' || old['oid'] != null)) {
+    return;
+  }
   ref = old['ref'] as String;
   final kind = old['category'] as String;
   if ((data['ref'] != null && data['ref'] != ref) ||
@@ -1022,23 +1087,22 @@ extension IslandMedia on IslandService {
       {
         if (ack['_staleRead'] == true ||
             ack['fish_id'] != null && ack['fish_id'] != fish ||
-            ack['ref'] != null && ack['ref'] != ref) {
+            ack['ref'] != null && ack['ref'] != ref ||
+            ack['style'] != null && ack['style'] != fields['style'] ||
+            const ['kind', 'action'].any(
+              (key) =>
+                  ack[key] != null &&
+                  _mediaFamily(ack[key]) != _mediaFamily(path),
+            )) {
           break checkAck;
         }
-        if ((ack['ok'] == false || ack['why'] != null) &&
-            ack['order_id'] == null &&
-            !const {
-              'unavailable',
-              'unknown',
-              'timeout',
-              'duplicate',
-            }.contains(ack['code']) &&
-            (ack['spent_yuan'] == null ||
-                islandMicros(ack['spent_yuan']) == 0)) {
+        if (_mediaPostRefused(ack)) {
           await settle('refused');
           return reportSent();
         }
-        if (!_mediaId(ack['order_id'])) break checkAck;
+        if (ack['_mediaStatus'] != 200 || !_mediaId(ack['order_id'])) {
+          break checkAck;
+        }
         final phase = switch (ack['state']) {
           'done' when ack['ok'] != false => 'done',
           'refunded' => 'refunded',
@@ -1054,13 +1118,6 @@ extension IslandMedia on IslandService {
       await settle('unknown');
       return reportSent();
     } catch (e) {
-      if (sent &&
-          e is IslandError &&
-          (const {400, 401, 403, 404, 422, 429}.contains(e.status) ||
-              const {'TOWN_RATE_LIMITED', 'rate_limited'}.contains(e.code))) {
-        await settle('refused');
-        return reportSent();
-      }
       if (reserved) {
         try {
           await settle(sent ? 'unknown' : 'cancelled');

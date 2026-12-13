@@ -438,9 +438,11 @@ class IslandTurnPolicy {
     String id, {
     bool name = false,
     bool replySlot = false,
+    bool unique = false,
   }) {
-    for (final row in value is List ? value : [value]) {
-      if (name && row == id) return true;
+    final matches = unique ? <Object>{} : null;
+    for (final item in value is List ? value : [value]) {
+      final row = name && item is String ? {'name': item} : item;
       if (row is! Map || row['friend'] == false || row['group'] == true) {
         continue;
       }
@@ -459,21 +461,25 @@ class IslandTurnPolicy {
         if (replySlot && row['from'] == null) row['to'],
       }..remove(null);
       if (ids.length > 1) continue;
-      if (ids.contains(id)) return true;
-      if (name &&
-          peers.any(
-            (peer) => [
-              peer['name'],
-              peer['名字'],
-              peer['昵称'],
-              peer['谁'],
-              peer['from'],
-            ].contains(id),
-          )) {
-        return true;
+      if (ids.contains(id) ||
+          name &&
+              peers.any(
+                (peer) => [
+                  peer['name'],
+                  peer['名字'],
+                  peer['昵称'],
+                  peer['谁'],
+                  peer['from'],
+                ].contains(id),
+              )) {
+        if (matches == null) return true;
+        // The same fish can appear under two aliases. Without an ID,
+        // two rows sharing a display name cannot be safely merged.
+        final peer = ids.firstOrNull;
+        matches.add(peer is String && peer.isNotEmpty ? peer : Object());
       }
     }
-    return false;
+    return matches?.length == 1;
   }
 
   static bool _phoneContact(Object? inbox, String id) {
@@ -608,13 +614,22 @@ class IslandTurnPolicy {
           });
         }
         if (to.isEmpty) continue;
-        final greeted = _contact(feed['招呼'], to, name: true);
         if (action == 'hi' &&
             text.isNotEmpty &&
-            (greeted || _contact(feed['可以认识'], to, name: true))) {
+            _contact(
+              [
+                for (final key in const ['招呼', '可以认识', '可以认识的鱼'])
+                  if (feed[key] is List) ...feed[key] as List else feed[key],
+              ],
+              to,
+              name: true,
+              unique: true,
+            )) {
           result.add({'do': 'hi', 'to': to, 'text': text});
         }
-        if (action == 'no' && greeted) result.add({'do': 'no', 'to': to});
+        if (action == 'no' && _contact(feed['招呼'], to, name: true)) {
+          result.add({'do': 'no', 'to': to});
+        }
         if (action == 'meet' &&
             _contact(feed['可以约'], to, name: true) &&
             cmd['why'] == '逛店') {
@@ -1237,6 +1252,13 @@ class IslandTurnPolicy {
     if (turn['kind'] == 'game') {
       final hint = packet['reply'] is Map ? packet['reply']['hint'] : null;
       if (hint is! String || model.isEmpty) return null;
+      // Both town engines default an invalid or absent throw to rock.
+      // Ask for a correction instead, only for an actual RPS play turn.
+      if (packet['game'] == 'rps' &&
+          packet['purpose'] == 'play' &&
+          !const {'石头', '剪刀', '布'}.contains(model['play'])) {
+        return null;
+      }
       // The official RPS and pick packets allow a move without a remark.
       // Exempt only explicitly requested top-level blank speech from string
       // validation. Nested properties and non-game actions keep the old rules.

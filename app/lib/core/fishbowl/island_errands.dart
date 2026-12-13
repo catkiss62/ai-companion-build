@@ -141,11 +141,16 @@ String islandWithdrawalDirective(String user) => user
       ),
       '',
     )
+    // A stop on a pending reply has the opposite effect of authorizing
+    // a new send. Canonicalize only for the withdrawal path.
+    .replaceFirst(RegExp(r'(?:先别|先不|暂时别|暂时不)发(?:送)?'), '暂缓')
     .trim();
 
 bool islandErrandCancel(String user) {
   final text = islandWithdrawalDirective(user);
   if (islandOwnerReadOnly(user) ||
+      IslandOwnerRequest.preservesOrder(user) ||
+      IslandOwnerRequest.stopsDraft(user) ||
       _errandVeto.hasMatch(user) ||
       !_withdraw.hasMatch(text) ||
       !RegExp('委托|回[应复]|回[她他]|打招呼|问好|私信|回消息|回了|回那|回这|让你回').hasMatch(text)) {
@@ -182,6 +187,7 @@ bool _replyDelegated(String text) {
 
 bool islandErrandRequest(String user) =>
     !islandErrandCancel(user) &&
+    !IslandOwnerRequest.preservesOrder(user) &&
     _replyDelegated(user) &&
     !islandOwnerReadOnly(user) &&
     !_errandVeto.hasMatch(user) &&
@@ -416,7 +422,7 @@ String? _withdrawalSubject(String directive) {
     return null;
   }
   var subject = actions.single;
-  if (RegExp(r'^(?:算了|先放一放|先缓一缓|暂缓|暂停)(?:一下|吧)?$').hasMatch(subject) &&
+  if (RegExp(r'^(?:算了|先放一放|先缓一缓|暂缓|暂停)(?:一下|了)?吧?$').hasMatch(subject) &&
       clauses.last == subject &&
       clauses.length >= 2) {
     subject = clauses[clauses.length - 2];
@@ -455,7 +461,7 @@ extension IslandErrands on IslandService {
       return '未收到有效的本轮委托，需开启自主上岛并重新确认。';
     }
     if (op == 'withdraw' && islandErrandCancel(userText)) {
-      return _withdrawErrand(local, scope, names, userText, lost);
+      return _withdrawErrand(local, scope, names, userText, messageAt, lost);
     }
     if (op != 'defer' || !islandErrandRequest(userText)) return '这次没有新增委托。';
     return _acceptErrand(
@@ -532,6 +538,7 @@ extension IslandErrands on IslandService {
     List<Object> scope,
     List<String> names,
     String text,
+    DateTime messageAt,
     Future<bool> Function() lost,
   ) async {
     if (await lost()) return '这次没有变更委托。';
@@ -549,12 +556,21 @@ extension IslandErrands on IslandService {
         explicit.isEmpty && !_wholeWithdrawal(directive)) {
       return '请说完整的岛上名字，避免撤错。';
     }
-    final date = RegExp('明天|后天').firstMatch(directive);
-    final localNow = clock().toUtc().add(const Duration(hours: 8));
+    final dates = RegExp('今天|明天|后天|明早|明晚|今晚|今早').allMatches(directive);
+    if (dates.length > 1 || RegExp('大后天|下周|周末|星期').hasMatch(directive)) {
+      return '请单独说明要撤回哪一天的岛上委托。';
+    }
+    final date = dates.firstOrNull?[0];
+    final offset = switch (date) {
+      '后天' => 2,
+      '明天' || '明早' || '明晚' => 1,
+      _ => 0,
+    };
+    final localNow = messageAt.toUtc().add(const Duration(hours: 8));
     final day = DateTime.utc(
       localNow.year,
       localNow.month,
-      localNow.day + (date?[0] == '后天' ? 2 : 1),
+      localNow.day + offset,
     ).subtract(const Duration(hours: 8)).millisecondsSinceEpoch;
     final peers = rows
         .where(

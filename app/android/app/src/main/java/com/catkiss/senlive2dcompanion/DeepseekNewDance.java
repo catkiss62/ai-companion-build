@@ -80,7 +80,19 @@ public final class DeepseekNewDance {
         Anchor a = audio;
         if (!active() || opening < 0 || a == null || a.vocal == null) return;
         int ms = a.position + (int)Math.min(150, (System.nanoTime()-a.at)*1e-6);
-        // 直接从播放位置采样，拖动后不残留前一句。短平均跟随重音，长平均让收眼持续。
+        // +560: a half-second vocal contour, independent of beat and brow accents.
+        // Multiply the current opening so a natural blink stays closed.
+        float lidLevel = 0;
+        for (int i = 0; i < 10; i++) {
+            lidLevel += mouth(a.vocal, Math.max(0, ms - i * 50)) / 10f;
+        }
+        if (lidLevel >= .025f) {
+            float lidStrength = Math.min(1f, lidLevel * 6f) * weight;
+            DeepseekSpeechMotion.lids(p, reserved,
+                    1f + (lidLevel - .36f) * .32f * lidStrength, 0f);
+        }
+
+        // Keep the newer short attack and phrase timing for the brows only.
         float level = 0, attack = 0;
         for (int i = 0; i < 20; i++) {
             float sample = ms < i * 20 ? 0 : mouth(a.vocal, ms - i * 20);
@@ -96,7 +108,6 @@ public final class DeepseekNewDance {
         float brow = (.12f + .27f * level + .19f * accent - .22f * soften) * strength;
         if ((reserved & 1) == 0 && p.accepts("ParamBrowLY")) p.write("ParamBrowLY", Math.min(1,p.current("ParamBrowLY")+brow));
         if ((reserved & 2) == 0 && p.accepts("ParamBrowRY")) p.write("ParamBrowRY", Math.min(1,p.current("ParamBrowRY")+brow));
-
     }
     float opening(){return opening;}
 }

@@ -1,11 +1,22 @@
+import 'island_owner_request.dart';
+
 /// A local clock guard for explicitly timed outings. The first channel still
 /// chooses whether to act. No model argument, prior message, or island text
 /// can supply a date, duration or extension.
 class IslandTimeRequest {
-  const IslandTimeRequest(this.action, {this.start, this.end, this.minutes});
+  const IslandTimeRequest(
+    this.action, {
+    this.start,
+    this.end,
+    this.minutes,
+    this.target,
+  });
   final String action;
   final DateTime? start, end;
   final int? minutes;
+  // Half-open UTC range for the *existing* reservation's start. It is not
+  // a delay, a new start time or an instruction to run this change later.
+  final ({int from, int until})? target;
 
   bool accepts(Object? op) => switch (action) {
     'start' => op == 'go' || op == 'walk',
@@ -234,12 +245,81 @@ class IslandTimeRequest {
     return requested == next;
   }
 
+  static IslandTimeRequest _change(
+    String s,
+    DateTime now,
+    List<RegExpMatch> clocks,
+    bool stop,
+    int? minutes,
+  ) {
+    if (clocks.length > 1 ||
+        (stop && (minutes != null || _extend.hasMatch(s)))) {
+      return invalid;
+    }
+    final clock = clocks.firstOrNull;
+    final words = s.replaceAll(_clock, ' ').replaceAll(_length, ' ');
+    final day = RegExp('今天|明天|后天').firstMatch(words);
+    if (clock != null && day != null) return invalid;
+    // Unsupported selectors (venue, alternative dates, a relative delay)
+    // cannot be dropped just because only one reservation happens to exist.
+    final rest = words
+        .replaceFirst(RegExp('今天|明天|后天'), ' ')
+        .replaceAll(_extend, ' ')
+        .replaceAll(
+          RegExp(
+            r'鱼缸岛|鲸鱼岛|岛上|上岛|限时|活动|这次|这场|那场|那次|预约|安排|计时|'
+            r'取消|停止|结束|撤销|提前|先停|现在|已经|请|麻烦|帮我|帮忙|一下|'
+            r'[的把将你在去给让了吧啊呀啦先再就，,。！!\s]',
+          ),
+          '',
+        );
+    if (rest.isNotEmpty) return invalid;
+    if (clock == null && day == null) {
+      return IslandTimeRequest(stop ? 'stop' : 'extend', minutes: minutes);
+    }
+    final index = (clock ?? day!).start;
+    final verb = (stop ? RegExp('取消|停止|结束|撤销|先停') : _extend).firstMatch(s);
+    if (verb == null ||
+        index < verb.start &&
+            !RegExp(
+              '预约|计时|活动|上岛|限时',
+            ).hasMatch(s.substring(index, verb.start))) {
+      return invalid;
+    }
+    final local = clock == null
+        ? DateTime.utc(
+            now.year,
+            now.month,
+            now.day +
+                (day![0] == '明天'
+                    ? 1
+                    : day[0] == '后天'
+                    ? 2
+                    : 0),
+          )
+        : _instant(clock, now, null);
+    if (local == null) return invalid;
+    final from = local.subtract(_offset);
+    final width = clock == null
+        ? const Duration(days: 1)
+        : const Duration(minutes: 1);
+    return IslandTimeRequest(
+      stop ? 'stop' : 'extend',
+      minutes: minutes,
+      target: (
+        from: from.millisecondsSinceEpoch,
+        until: from.add(width).millisecondsSinceEpoch,
+      ),
+    );
+  }
+
   static IslandTimeRequest? parse(String text, DateTime at) {
     final s = text.replaceAll(RegExp(r'\s+'), '');
     if (!candidate(s)) return null;
     if (_status.hasMatch(s)) return const IslandTimeRequest('status');
-    if (_discuss.hasMatch(s)) return const IslandTimeRequest('discuss');
-    if (_stop.hasMatch(s)) return const IslandTimeRequest('stop');
+    if (_discuss.hasMatch(s) || IslandOwnerRequest.preservesOrder(s)) {
+      return const IslandTimeRequest('discuss');
+    }
     final now = at.toUtc().add(_offset);
     final clocks = _clock.allMatches(s).toList();
     if (clocks.length > 2 ||
@@ -250,11 +330,16 @@ class IslandTimeRequest {
     }
     final rest = s.replaceAll(_clock, ' ');
     final lengths = _length.allMatches(rest).toList();
+    if (_stop.hasMatch(s)) {
+      if (lengths.isNotEmpty) return invalid;
+      return _change(s, now, clocks, true, null);
+    }
     final tail = rest.replaceAll(_length, ' ').replaceAll(RegExp('计时|限时'), '');
-    if (_vague.hasMatch(tail) ||
-        RegExp(
-          '明天|后天|次日|月底|明年|每晚|每天|循环|至少|最多|以上|以内|之前|[0-9][:：]|[0-9]年|[0-9]月|[0-9]日',
-        ).hasMatch(tail)) {
+    if (!_extend.hasMatch(s) &&
+        (_vague.hasMatch(tail) ||
+            RegExp(
+              '明天|后天|次日|月底|明年|每晚|每天|循环|至少|最多|以上|以内|之前|[0-9][:：]|[0-9]年|[0-9]月|[0-9]日',
+            ).hasMatch(tail))) {
       return invalid;
     }
     int? minutes;
@@ -279,6 +364,10 @@ class IslandTimeRequest {
           _number(len.namedGroup('quarter')) * 15;
     }
     if (minutes != null && (minutes < 1 || minutes > 360)) return invalid;
+    if (_extend.hasMatch(s)) {
+      if (minutes == null) return invalid;
+      return _change(s, now, clocks, false, minutes);
+    }
     // An explicit delay describes when to leave. It must never silently
     // authorize immediate play for that duration, especially during rest.
     if (minutes != null) {
@@ -302,10 +391,6 @@ class IslandTimeRequest {
           minutes: 15,
         );
       }
-    }
-    if (_extend.hasMatch(s)) {
-      if (clocks.isNotEmpty || minutes == null) return invalid;
-      return IslandTimeRequest('extend', minutes: minutes);
     }
     if (clocks.isEmpty) {
       if (minutes == null) return invalid;
