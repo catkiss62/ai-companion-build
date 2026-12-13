@@ -40,7 +40,7 @@ class IslandTimeRequest {
     '(?:查|看).{0,6}(?:计时|限时|上岛预约)',
   );
   static final _trip = RegExp(
-    '去|出门|出发|上岛|逛|玩|待|呆|留在|参加|赴约|跨年|活动|限时|计时|在线|陪大家|在岛上|到鱼缸岛',
+    '去|出门|出发|上岛|逛|玩|待|呆|留在|参加|赴约|跨年|活动|限时|计时|在线|陪大家|在岛上|到鱼缸岛|上鱼缸岛|集合',
   );
   static final _vague = RegExp(
     '$_period|今夜|明夜|深夜|半夜|午夜|零点|周[一二三四五六日天]|星期|[0-9]+月[0-9]|'
@@ -138,6 +138,17 @@ class IslandTimeRequest {
     if (const {'下午', '晚上', '夜里', '傍晚', '今晚', '明晚'}.contains(period)) {
       if (h == 12) h = period == '下午' ? 12 : 24;
       if (h > 0 && h < 12) h += 12;
+    } else if (from != null &&
+        from.hour >= 12 &&
+        period == null &&
+        relative == null &&
+        field('date') == null &&
+        h >= 1 &&
+        h <= 12 &&
+        h + 12 >= from.hour) {
+      // 今晚八点到十点 is 20–22. An explicit date, 凌晨 or a bare
+      // hour earlier than the start (23→1) still follows rollover below.
+      h += 12;
     } else if (period == '中午' && h >= 1 && h <= 3) {
       h += 12;
     } else if (period == '凌晨' && h == 12) {
@@ -268,21 +279,36 @@ class IslandTimeRequest {
           _number(len.namedGroup('quarter')) * 15;
     }
     if (minutes != null && (minutes < 1 || minutes > 360)) return invalid;
-    if (_extend.hasMatch(s)) {
-      if (clocks.isNotEmpty || minutes == null) return invalid;
-      return IslandTimeRequest('extend', minutes: minutes);
-    }
-    if (clocks.isEmpty) {
-      if (minutes == null) return invalid;
-      if (RegExp(
-        '^(?:(?:之?后|以后)(?:[，,])?(?:请|你|再|才|就)*(?:去|上岛|出发|出门|开始|逛)|再去|再出发)',
-      ).hasMatch(rest.substring(lengths.last.end))) {
+    // An explicit delay describes when to leave. It must never silently
+    // authorize immediate play for that duration, especially during rest.
+    if (minutes != null) {
+      final prefix = rest.substring(0, lengths.first.start);
+      final suffix = rest.substring(lengths.last.end);
+      final waiting = RegExp(r'等(?:上)?$|(?<!超|玩|待|逛)过$|隔$').hasMatch(prefix);
+      final later = RegExp(r'^(?:之?后|再(?:去|出发|出门|上岛|到鱼缸岛))').hasMatch(suffix);
+      final returning =
+          RegExp(r'(?:玩|待|逛|在线|活动)$').hasMatch(prefix) &&
+          RegExp(r'^之?后[，,]?(?:再|就)?(?:回来|回家|结束|下岛|休息)').hasMatch(suffix);
+      if (waiting || later && !returning) {
+        if (clocks.isNotEmpty ||
+            !RegExp(
+              r'^(?:之?后)?[，,]?(?:请|你|再|才|就|帮我|记得|要|先)*(?:去|上(?:鱼缸)?岛|到鱼缸岛|出发|出门|开始|逛|参加|集合|玩)',
+            ).hasMatch(suffix)) {
+          return invalid;
+        }
         return IslandTimeRequest(
           'start',
           start: at.toUtc().add(Duration(minutes: minutes)),
           minutes: 15,
         );
       }
+    }
+    if (_extend.hasMatch(s)) {
+      if (clocks.isNotEmpty || minutes == null) return invalid;
+      return IslandTimeRequest('extend', minutes: minutes);
+    }
+    if (clocks.isEmpty) {
+      if (minutes == null) return invalid;
       return IslandTimeRequest('start', minutes: minutes);
     }
     final clock = clocks.first;

@@ -247,7 +247,19 @@ void main() {
       final name = tester.getRect(find.text('记忆星谷'));
       final initialBuilds = builds;
       await tester.pump(const Duration(milliseconds: 1600));
-      expect(listEquals(firstSea, await pixels(sea)), isFalse);
+      final nextSea = await pixels(sea);
+      expect(listEquals(firstSea, nextSea), isFalse);
+      // Above the waves, left of the moving whale, over the first large star.
+      // Wave motion alone must not satisfy this check.
+      var strongest = 0;
+      for (var y = 17; y < 29; y++) {
+        for (var x = 188; x < 200; x++) {
+          final offset = 4 * (320 * y + x);
+          final change = (firstSea[offset] - nextSea[offset]).abs();
+          if (change > strongest) strongest = change;
+        }
+      }
+      expect(strongest, greaterThan(50));
       expect(listEquals(firstSky, await pixels(sky)), isFalse);
       expect(tester.getRect(find.text('126')), day);
       expect(tester.getRect(find.text('记忆星谷')), name);

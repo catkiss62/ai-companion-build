@@ -7,15 +7,15 @@ abstract final class IslandOwnerRequest {
     '$_lead'
     r'(?:(?:给|向)[^，,。！？!?；;：“”「」]{1,36}?(?:发(?:送)?|回(?:复)?)(?:一?[个条封]|一下)?(?:私信|消息)|'
     r'(?:发(?:送)?(?:一?[个条封]|一下)?(?:私信|消息)给|私信给?|回复)[^，,。！？!?；;：“”「」]{1,36}?)'
-    r'(?=[\s，,：:「“"]|就说|说|告诉|问|内容|$)',
+    r'(?=[\s，,。；;！!：:「“"]|就说|说|告诉|问|内容|$)',
   );
 
-  static ({String directive, String quote})? message(String text) {
+  static ({String directive, String quote, String body})? message(String text) {
     final send = _send.firstMatch(text);
     if (send == null) return null;
     var suffix = text.substring(send.end).trim();
     if (suffix.isEmpty || RegExp(r'^[。！!吧呀啊\s]+$').hasMatch(suffix)) {
-      return (directive: text, quote: '');
+      return (directive: text, quote: '', body: '');
     }
     final body = RegExp(
       r'^[，,\s]*(?:(?:就说|说|内容(?:是|为)?|告诉[他她它]?|问(?:一下|问)?[他她它]?)\s*[：:]?|[：:]|(?=[「“"]))',
@@ -38,13 +38,119 @@ abstract final class IslandOwnerRequest {
     }
     return (
       directive: text.substring(0, send.end),
+      body: quoted == null ? suffix : '',
       quote: quoted == null
           ? ''
           : (quoted[1] ?? quoted[2] ?? quoted[3]!).trim(),
     );
   }
 
-  static String directive(String text) => message(text)?.directive ?? text;
+  static final _post = RegExp(
+    r'^(?:发(?:布|送)?|更(?:新)?|晒)(?:一?[个条篇]|一下)?(?:鲸遇(?:动态)?|动态|朋友圈)(?![的是]|里)',
+  );
+  static final _comment = RegExp(
+    r'^(?:(?:给|对|为|把|在).{1,64}?)?(?:评论|留个言|留言|回复.{0,24}动态)',
+  );
+
+  // Extract only a complete, terminal public message. Neither an isolated
+  // quotation nor an explanation about a draft is authority to publish.
+  static ({String directive, String quote, String kind})? publication(
+    String text,
+  ) {
+    final command = text.trim().replaceFirst(RegExp(_lead), '');
+    final post = _post.firstMatch(command);
+    if (post == null && !_comment.hasMatch(command)) return null;
+    final literal = RegExp(
+      r'(?:“([^“”]+)”|「([^「」]+)」|"([^"]+)")[。!！\s]*$',
+    ).firstMatch(command);
+    final exact = literal == null
+        ? RegExp(
+            r'(?:只写|只发|就说|写上|原样(?:写|发|发布)|原文(?:是|为)|(?:内容|配文)(?:是|为))\s*[：:]?\s*([^，,。！？!?；;“”「」"\n]+)[。!！\s]*$',
+          ).firstMatch(command)
+        : null;
+    if (literal == null && exact == null) return null;
+    final header = command.substring(0, (literal ?? exact!).start);
+    final quote =
+        (literal == null ? exact![1]! : literal[1] ?? literal[2] ?? literal[3]!)
+            .trim();
+    if (quote.isEmpty) return null;
+    if (literal == null &&
+        (_restrict.hasMatch(quote) ||
+            _inquiry.hasMatch(quote) ||
+            RegExp(r'什么|哪些|为什么|可见|还是|是否|功能|能否|谁能|[吗么呢]$').hasMatch(quote))) {
+      return null;
+    }
+    if (post != null &&
+        (!header.startsWith(post[0]!) ||
+            !RegExp(
+              r'^[，,：:\s]*(?:就|只|原样|直接)?(?:发|发布|写上?|说|内容(?:是|为)?|配文(?:是|为)?)?[，,：:\s]*$',
+            ).hasMatch(header.substring(post.end)))) {
+      return null;
+    }
+    if (post == null && !_comment.hasMatch(header)) return null;
+    return (
+      directive: header,
+      quote: quote,
+      kind: post == null ? 'say' : 'post',
+    );
+  }
+
+  static String publicQuote(String text) => publication(text)?.quote ?? '';
+  static String directive(String text) =>
+      message(text)?.directive ?? publication(text)?.directive ?? text;
+
+  // A later correction, request for review, or restriction on disclosure
+  // belongs to the owner. Don't hide it by splitting off the message body.
+  static final _restrict = RegExp(
+    r'先不急|先缓缓|先缓一缓|放一放|先等等|算了|作罢|作废|等一下|再等等|等一等|停一下|打住|反悔|等我|暂时不|暂缓|先不(?:要|用|发|点|拍|约|下单|执行)|'
+    r'(?:^|[，,。；;！!])(?:啊|哦|噢|诶|呃)?(?:不对|错了|说错了|不[，,。；;！!]|还是别|不是[给发]|我说错)|改(?:成|为|给|发给|约|送给)|换(?:成|为|个人|一个人)|另一个人|改主意|'
+    r'(?:别|不要|不许|禁止|不能|不准|不想|不可以|不用|不该|不该让|没让|不希望|不方便|不适合|避免)(?:再|给|向|和|对|跟|让|把|在|去|跟她|跟他|公开|透露|发给|告诉|提及|提到|说|提|发|外传|传|转述|泄露|讲|分享|转发|写|公布|带话|让人知道)|'
+    r'保密|私密|这是秘密|仅限你|只有你知道|只告诉你|你知道就好|不外传|不公开|别让.{0,12}知道|不能透露|'
+    r'先.{0,8}(?:问(?:过|一下)?我|给我(?:看|审|过目|听)|让我(?:看|审|确认|过目|同意|听)|确认一下|征求|过目|核对|审核|审稿|看看怎么|报(?:个|一下)?价|告[诉知]我|跟我说|给我说)|'
+    r'(?:需要?|必须|得|要|应|等|待|经|经过|征得|取得|请|让|向)(?:先|经过|经|得到|征得|取得|让)?我(?:的|先)?(?:同意|批准|允许|许可|审核|确认|授权|点头|过目)|'
+    r'问(?:过|一下)?我(?:再|同|愿|允|可|要|后)|审稿|预览|过目|草稿|先拟|先写|先讨论|先商量|先看看|先想想|怎么写|如何写|会写什么|会怎么说|会怎么发',
+  );
+  static final _inquiry = RegExp(
+    r'要注意什么|怎么收费|收不收费|花不花钱|贵不贵|要不要钱|要钱不|花钱不|收费不|扣不扣|花不花|付不付|免不免费|能不能|可不可以|算不算|'
+    r'(?:要|得|需|会|能|可以|用)(?:不|什么|哪些|多长|多久|多少钱|几块|几个|多少|花[费多]|花钱|收费|付钱|扣钱|支付|消耗|付费|饭票|鲸币)|'
+    r'(?:需要|具备|满足|限制|有)(?:什么|哪些)(?:条件|限制|要求|资格|规定|费用|开销|流程)|收费标准|报价|价钱|价位|问价|'
+    r'(?:挺|很|好|太|有点|真|特别|比较)贵|是免费|是否免费|问一下|请问|打听|能带.{0,6}不[。！!]*$',
+  );
+
+  static bool blocked(String request) {
+    final line = request.trim().replaceAll(RegExp('《[^《》]*》'), '曲名');
+    final dm = message(line);
+    final pub = publication(line);
+    final header = dm?.directive ?? pub?.directive ?? line;
+    final scope = header.replaceAll(RegExp(r'\s+'), '');
+    if (_restrict.hasMatch(scope) || _inquiry.hasMatch(scope)) return true;
+    if (dm == null) {
+      final send = _send.firstMatch(line);
+      if (send != null) {
+        final tail = line.substring(send.end).trim();
+        if (RegExp(
+          r'^[，,：:\s]*(?:(?:就|只)?说|内容|告诉|问|[「“"])|[，,。；;](?:再|也|还|然后|另外|一并|同时)?(?:给|发给).{1,24}(?:发|回|捎)',
+        ).hasMatch(tail)) {
+          return true;
+        }
+      }
+    }
+    if (dm != null &&
+        dm.body.isNotEmpty &&
+        _restrict.hasMatch(dm.body.replaceAll(RegExp(r'\s+'), ''))) {
+      return true;
+    }
+    if (pub == null &&
+        dm == null &&
+        RegExp(
+          r'[“”「」"]|只写|只发|就说|写上|原样(?:发布|写|发)|(?:内容|配文|原文)(?:是|为)',
+        ).hasMatch(scope) &&
+        (_post.hasMatch(scope.replaceFirst(RegExp(_lead), '')) ||
+            _comment.hasMatch(scope.replaceFirst(RegExp(_lead), '')))) {
+      return true;
+    }
+    return false;
+  }
 
   // Do not expand a request to post, comment or like from an incidental
   // mention of a post, a history query, or an action by somebody else.
@@ -56,15 +162,11 @@ abstract final class IslandOwnerRequest {
       return false;
     }
     return switch (kind) {
-      'post' => RegExp(
-        r'^(?:发(?:布|送)?|更(?:新)?|晒)(?:一?[个条篇]|一下)?(?:鲸遇(?:动态)?|动态|朋友圈)(?![的是]|里)',
-      ).hasMatch(words),
+      'post' => _post.hasMatch(words),
       'like' => RegExp(
         r'^(?:(?:给|对|为|把|帮|在).{1,64}?)?(?:点赞|点个赞|点一下赞|赞一下|赞一个|点个赞吧)(?:[啦呀啊吧哦。！!\s]*$|给)',
       ).hasMatch(words),
-      'say' => RegExp(
-        r'^(?:(?:给|对|为|把|在).{1,64}?)?(?:评论|留个言|留言|回复.{0,24}动态)',
-      ).hasMatch(words),
+      'say' => _comment.hasMatch(words),
       _ => false,
     };
   }
@@ -132,14 +234,14 @@ abstract final class IslandOwnerRequest {
       (name) =>
           tail.startsWith(name) &&
           RegExp(
-            r'^(?:$|[」”】\s啊吧呀嘛哦啦呢~～，,。！!；;？?]|见|碰头|集合|会合|玩|逛|散|一起|走|去|坐|看|聊|听|等|晒|吹|门口|附近|那里|那个|那儿|买|喝|吃|钓|参加|跨年|打工|打卡|读|一趟|转|找|约|玩|[0-9一二三四五六七八九十])',
+            r'^(?:$|[」”】\s啊吧呀嘛哦啦呢~～，,。！!；;？?]|见|碰头|集合|会合|玩|逛|散|一起|走|去|坐|看|聊|听|等|晒|吹|门口|附近|那里|那个|那儿|买|喝|吃|钓|参加|跨年|打工|打卡|读|一趟|转|找|约|玩|半(?:个)?小时|[0-9一二三四五六七八九十])',
           ).hasMatch(tail.substring(name.length)),
     );
   }
 
   static final _cancel = RegExp(
     r'^(?:(?:请|现在|帮我|替我|麻烦|你|立即|把|将|在|去|鱼缸岛上?|鲸鱼岛上?|岛上|小手机|已经|之前|那个|这次|的|[，,\s]){0,18})'
-    r'(?:取消掉|取消|撤销|撤回)(?:(?:在|鱼缸岛上?|鲸鱼岛上?|岛上|之前|这次|那个|已经|约好|的|\s){0,10})(?:(?:跟|和|与)\s*)?'
+    r'(?:取消掉|取消|撤销|撤回|撤掉)(?:(?:在|鱼缸岛上?|鲸鱼岛上?|岛上|之前|这次|那个|已经|约好|的|\s){0,10})(?:(?:跟|和|与)\s*)?'
     r'([^，,。!！?？；;\s]{1,45}?)(?:的)?(?:见面(?:邀请|安排|约定)?|约见|约定|会面|邀约|约会)(?:吧|了|一下)?[。！!\s]*$',
   );
   static String? cancelTarget(String text) {
@@ -147,7 +249,7 @@ abstract final class IslandOwnerRequest {
       RegExp(r'^(?:(?:鱼缸岛上?|鲸鱼岛上?|岛上|请|你|帮我|麻烦|在|[，,\s]){0,12})'),
       '',
     );
-    final end = RegExp(r'(?:帮我|给我)?取消(?:掉|了|吧)?[。！!\s]*$');
+    final end = RegExp(r'(?:帮我|给我)?(?:取消|撤掉)(?:掉|了|一下)?吧?[。！!\s]*$');
     final normalized = end.hasMatch(words)
         ? '取消${words.replaceFirst(end, '').replaceFirst(RegExp(r'^(?:把|将)'), '')}'
         : words;

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:ai_companion_localfirst/core/fishbowl/island_recall.dart';
+
 import 'package:ai_companion_localfirst/core/memory/memory_brain.dart';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -7,6 +9,7 @@ import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_stories.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_readonly_context.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -148,6 +151,160 @@ void main() {
       expect(await memories(), hasLength(1));
     },
   );
+
+  test(
+    'separate visits stay factual and a pin never blocks another event',
+    () async {
+      await addFact('书签');
+      await stories.remember();
+      final first = (await memories()).single;
+      await main.updateMemoryItem(
+        id: first['id'] as String,
+        content: first['content'] as String,
+        importance: .8,
+        confidence: 1,
+        tags: (first['tags'] as String).split('|'),
+        subjectKey: first['subject_key'] as String,
+        pinned: true,
+      );
+      for (final id in ['松果热气球', '黄油饼干', '贝壳']) {
+        await addFact(id);
+      }
+      await stories.remember();
+      await stories.remember();
+      final rows = await memories();
+      expect(rows, hasLength(4));
+      expect(rows.map((r) => r['subject_key']).toSet(), hasLength(4));
+      expect(rows.map((r) => r['semantic_type']), everyElement('current_fact'));
+      expect(rows.where((r) => r['pinned'] == 1), hasLength(1));
+    },
+  );
+
+  test(
+    'legacy inferences, history and extraction use the same binding',
+    () async {
+      for (final id in ['松果热气球', '黄油饼干', '贝壳书签']) {
+        await addFact(id);
+      }
+      await stories.remember();
+      await app.update('memory_items', {
+        'semantic_type': 'inference',
+        'subject_key': 'self',
+      }, where: "source = 'fishbowl:f1:松果热气球'");
+      await app.update('memory_items', {
+        'status': 'superseded',
+        'semantic_type': 'current_fact',
+      }, where: "source = 'fishbowl:f1:黄油饼干'");
+      final brain = MemoryBrain(main, island: service);
+      const query = '松果热气球和黄油饼干，还有贝壳书签';
+      final visible = await brain.buildContext(query);
+      expect(visible.inferences, hasLength(1));
+      expect(visible.history, hasLength(1));
+      expect(
+        await main.memoryCandidatesForExtraction(
+          query,
+          islandScope: IslandRecallScope(mode: 'extraction', service: service),
+        ),
+        hasLength(2),
+      );
+      await service.enable(binding, false);
+      for (final mode in ['userTurn', 'proactive']) {
+        final disabled = await brain.buildContext(query, retrievalMode: mode);
+        expect(disabled.inferences, isEmpty);
+        expect(disabled.history, isEmpty);
+        expect(disabled.relevant, isEmpty);
+      }
+      expect(
+        await main.memoryCandidatesForExtraction(
+          query,
+          islandScope: IslandRecallScope(mode: 'extraction', service: service),
+        ),
+        isEmpty,
+      );
+      final remembered = await brain.buildContext(
+        query,
+        ownerText: '记得以前在鱼缸岛的事吗',
+      );
+      expect(remembered.inferences, hasLength(1));
+      expect(remembered.history, hasLength(1));
+      await service.store.save('f2', {'id': 'f2'}, now);
+      await service.store.setEnabled('f2', true);
+      final other = IslandService(
+        store: service.store,
+        client: service.client,
+        clock: () => now,
+        readCredential: () async =>
+            jsonEncode({'nonce': 'n2', 'id': 'f2', 'token': 'demo'}),
+        writeCredential: (_) async {},
+        eraseCredential: () async {},
+      );
+      final rebound = await MemoryBrain(
+        main,
+        island: other,
+      ).buildContext(query, ownerText: '记得以前在鱼缸岛的事吗');
+      expect(rebound.inferences, isEmpty);
+      expect(rebound.history, isEmpty);
+      expect(rebound.relevant, isEmpty);
+      expect(
+        await main.memoryCandidatesForExtraction(
+          query,
+          islandScope: IslandRecallScope(mode: 'extraction', service: other),
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'upgrade only repairs independently sourced, unmodified island facts',
+    () async {
+      for (final id in ['松果', '改过', '旧事', '已删除']) {
+        await addFact(id);
+      }
+      await stories.remember();
+      await app.update('memory_items', {
+        'semantic_type': 'inference',
+        'subject_key': 'self',
+      });
+      await app.update('memory_items', {
+        'pinned': 1,
+      }, where: "source = 'fishbowl:f1:松果'");
+      await app.update('memory_items', {
+        'content': '保留这段手工修改',
+      }, where: "source = 'fishbowl:f1:改过'");
+      await app.update('memory_items', {
+        'status': 'archived',
+      }, where: "source = 'fishbowl:f1:旧事'");
+      await app.delete('memory_items', where: "source = 'fishbowl:f1:已删除'");
+      final backup = await main.exportAll();
+      await restore(backup, 'restored-with-legacy-memory');
+      final result = {for (final r in await memories()) r['source']: r};
+      final corrected = result['fishbowl:f1:松果']!;
+      expect(corrected['semantic_type'], 'current_fact');
+      expect(corrected['subject_key'], isNot('self'));
+      expect(corrected['pinned'], 1);
+      expect(result['fishbowl:f1:改过']!['content'], '保留这段手工修改');
+      expect(result['fishbowl:f1:改过']!['semantic_type'], 'inference');
+      expect(result['fishbowl:f1:旧事']!['status'], 'archived');
+      expect(result.containsKey('fishbowl:f1:已删除'), isFalse);
+    },
+  );
+
+  test('a pending QQ private reply rechecks the island switch', () async {
+    await addFact('松果热气球');
+    await stories.remember();
+    final qq = QqReadOnlyContext(
+      app,
+      islandScope: () => IslandRecallScope(mode: 'qq', service: service),
+    );
+    final stamp = <String, Object?>{};
+    expect(await qq.build('松果热气球', stamp: stamp), contains('和松果热气球在书店见面'));
+    expect(await qq.matchesStamp(stamp), isTrue);
+    await service.enable(binding, false);
+    expect(await qq.build('以前的鱼缸岛松果热气球'), isNot(contains('和松果热气球在书店见面')));
+    expect(await qq.matchesStamp(stamp), isFalse);
+    expect((await memories()).single['recall_count'], 0);
+  });
 
   test(
     'upgrading a v9 island preserves old rows and matches new schema',

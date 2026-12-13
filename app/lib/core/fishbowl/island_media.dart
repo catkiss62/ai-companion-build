@@ -615,7 +615,7 @@ int _mediaReserveMicros(String kind, int? quoted, int fallback) {
   return kind == 'song' && amount < 1000000 ? 1000000 : amount;
 }
 
-Future<bool> _reserveMedia(
+Future<bool?> _reserveMedia(
   Transaction txn,
   String fish,
   String ref,
@@ -630,6 +630,7 @@ Future<bool> _reserveMedia(
   int balance,
   int socialLeft,
   int? ownerLimit,
+  String beforeBill,
 ) async {
   final before = await txn.query(
     'island_media_requests',
@@ -655,6 +656,12 @@ Future<bool> _reserveMedia(
   };
   await IslandStore.mergeMediaOrders(txn, fish, album);
   final week = islandWeek(now), day = _islandSpendDay(now);
+  // An older order may have settled while these responses were in flight
+  // or while reconciling the album above. Commit that correction, but never
+  // combine a pre-payment remote bill with a post-payment local ledger.
+  if (beforeBill != await IslandStore.settledSnapshot(txn, fish, day)) {
+    return null;
+  }
   final count = Sqflite.firstIntValue(
     await txn.rawQuery(
       "SELECT count(*) FROM media_orders WHERE fish=? AND (category=? OR category='unknown') AND (week=? OR state='making' OR week IS NULL) AND state NOT IN ('refunded','refused')",
@@ -852,6 +859,11 @@ extension IslandMedia on IslandService {
         }
       }
 
+      final beforeBill = await IslandStore.settledSnapshot(
+        db,
+        fish,
+        _islandSpendDay(start),
+      );
       final responses = await Future.wait([
         for (final t in [
           IslandRead.status,
@@ -938,7 +950,7 @@ extension IslandMedia on IslandService {
       }
       if (await stopped()) return '已停止下单。';
       final cap = prefs['day_cap_cents'] as int?;
-      reserved = await db.transaction((txn) async {
+      final admission = await db.transaction((txn) async {
         final admitted = await _reserveMedia(
           txn,
           fish,
@@ -954,8 +966,9 @@ extension IslandMedia on IslandService {
           balance,
           socialLeft,
           autonomous ? null : _ownerOrderLimit(ownerRequest),
+          beforeBill,
         );
-        if (admitted && !autonomous) {
+        if (admitted == true && !autonomous) {
           await txn.insert('island_media_reports', {
             'fish': fish,
             'ref': ref,
@@ -966,6 +979,12 @@ extension IslandMedia on IslandService {
         }
         return admitted;
       });
+      if (admission == null) {
+        // The gateway may replay the same bill for 15 seconds. Do not spin
+        // or issue a second order based on that cached response.
+        return report('未提交', '刚有其他订单结算，岛上账单还在更新。这笔没下单，稍后可重新核对。');
+      }
+      reserved = admission;
       if (!reserved) return (await existing())?.detail ?? '不重复提交这笔订单。';
       await report('待核实', _mediaSummary(kind, 'unknown'));
       if (await stopped()) {

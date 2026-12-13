@@ -62,6 +62,14 @@ extension IslandAutonomy on IslandService {
       await log('超时', '收到时已接近截止时间，没有发起模型请求。');
       return;
     }
+    if (continuous &&
+        kind == 'agency' &&
+        (receiver._needStartup || receiver._startup != null)) {
+      // Queueing, ownership checks and storage can consume the last second.
+      // A turn too late to enter this method must leave startup available.
+      receiver._resetStartup(needed: false);
+      await _metrics(fish, {}, receivedAgency: true);
+    }
     var stage = 'prepare';
     var submitted = false;
     var intent = '';
@@ -174,7 +182,7 @@ extension IslandAutonomy on IslandService {
               ? IslandResidents.of(client, fish, nonce)
               : null;
           final scene = socialTurn
-              ? IslandTurnPolicy.socialScene(packet)
+              ? IslandTurnPolicy.socialScene(packet, jingyu: kind == 'jingyu')
               : const {};
           residents?.prime(scene, token);
           // Only agency uses the static island reference. Game, visit,
@@ -444,6 +452,14 @@ extension IslandAutonomy on IslandService {
       title = _turnTitle(kind, ask, payload);
       if (old != null) {
         await _metrics(fish, {}, add: {'replays': 1});
+        if (kind == 'agency' &&
+            staged['sent'] != 1 &&
+            !(staged['sent'] == IslandStore.declinedGift &&
+                payload['gift'] is Map)) {
+          await store.markClosed(fish, id);
+          await log('已取消', '恢复时无法核实未发出的旧打算，等待下一回合。');
+          return;
+        }
         if (payload['gift'] is Map &&
             !await _prepareSubmission(
               fish,
@@ -462,11 +478,6 @@ extension IslandAutonomy on IslandService {
             jsonEncode(IslandTurnPolicy.bounded(turn, payload)?['phone']) !=
                 jsonEncode(payload['phone'])) {
           await log('已取消', '小手机的邀请或联系人已经变更。');
-          return;
-        }
-        if (kind == 'agency' && staged['sent'] != 1) {
-          await store.markClosed(fish, id);
-          await log('已取消', '恢复时无法核实未发出的旧打算，等待下一回合。');
           return;
         }
       }
@@ -528,37 +539,64 @@ extension IslandAutonomy on IslandService {
           return;
         }
       }
-      // Persist the original goal/turn association before the replay marker.
-      // A crash before dispatch now leaves sent=0, which cannot be replayed.
-      if (!await store.dispatch(fish, id, profile['epoch'] as int)) {
-        await log('未提交', '回合已失效或接管状态改变。');
-        return;
-      }
       stage = 'answer';
-      submitted = true;
+      // A late decline can refer to the retry of an already paid answer.
+      // Only release if no earlier attempt could have reached the island.
+      var canRelease = giftDay != null && staged['sent'] != 1;
+      Future<void> releaseGift({required bool retry}) async {
+        // A fresh reservation must never transfer yesterday's permission
+        // to a new daily budget. The island can replay until this deadline.
+        final sameDay =
+            _islandSpendDay(DateTime.fromMillisecondsSinceEpoch(deadline)) ==
+            giftDay;
+        await store.rejectGift(fish, id, retry: retry && sameDay);
+        submitted = false;
+      }
+
       Future<Map<String, dynamic>> submit() => client.answer(
         token,
         id,
         wire,
         window.modelTime + const Duration(seconds: 1),
+        giftFish: canRelease ? fish : null,
       );
       Map<String, dynamic> ack;
       // Retry only the same staged turn, never a media order or a new
       // decision. Respect the gateway delay and original monotonic deadline.
       for (var attempt = 0; ; attempt++) {
         if (giftDay != null && giftDay != _islandSpendDay(clock())) {
+          if (canRelease && submitted) await releaseGift(retry: false);
           await log('待核对', '已跨日，暂停礼物提交，以岛服回执为准。');
           return;
         }
         if (await obsolete()) {
+          if (canRelease && submitted) await releaseGift(retry: false);
           await log(attempt == 0 ? '未提交' : '待核对', cancelledReason());
           return;
         }
-        if (await revoked()) return;
+        if (await revoked()) {
+          if (canRelease && submitted) await releaseGift(retry: false);
+          return;
+        }
+        // Do not mark a gift as possibly paid until the final stop, expiry
+        // and revocation checks have actually passed.
+        if (attempt == 0) {
+          if (!await store.dispatch(
+            fish,
+            id,
+            profile['epoch'] as int,
+            expectedSent: staged['sent'] as int,
+          )) {
+            await log('未提交', '回合已失效或接管状态改变。');
+            return;
+          }
+          submitted = true;
+        }
         try {
           ack = await submit();
           break;
         } on IslandError catch (e) {
+          canRelease = canRelease && e.turnRefused;
           final transient =
               const {500, 502, 503, 504}.contains(e.status) ||
               e.code == 'TOWN_RESTARTING' ||
@@ -580,16 +618,25 @@ extension IslandAutonomy on IslandService {
               (attempt >= 2 && (!continuous || e.status == 500)) ||
               window.modelTime < wait + const Duration(seconds: 2) ||
               await obsolete()) {
+            if (canRelease) {
+              await releaseGift(retry: e.retryAfter != null);
+            }
             rethrow;
           }
           await Future<void>.delayed(wait);
           if (clock().millisecondsSinceEpoch >= deadline || await obsolete()) {
+            if (canRelease) {
+              await releaseGift(retry: true);
+            }
             rethrow;
           }
           await _metrics(fish, {}, add: {'replays': 1});
         }
       }
       stage = 'receipt';
+      if (canRelease && ack['_turnRefused'] == true) {
+        await releaseGift(retry: false);
+      }
       if (ack['closed'] == true) {
         await store.markClosed(fish, id);
         if (kind == 'agency' && !await stopped()) {
@@ -804,7 +851,11 @@ extension IslandAutonomy on IslandService {
       final offered = raw is Map ? [raw] : raw, accepted = safe[key];
       if (offered is List &&
           offered.isNotEmpty &&
-          (accepted is! List || accepted.length < offered.length)) {
+          (accepted is! List ||
+              accepted.length <
+                  (key == 'phone' && IslandTurnPolicy.duplicatePhone(offered)
+                      ? 1
+                      : offered.length))) {
         return true;
       }
     }
@@ -861,6 +912,7 @@ extension IslandAutonomy on IslandService {
     Future<bool> Function() stopped,
   ) async {
     int? spent, serverCap, available;
+    String? beforeBill;
     final checkedDay = _islandSpendDay(clock());
     final gift = answer['gift'];
     final quote = gift is Map
@@ -868,7 +920,12 @@ extension IslandAutonomy on IslandService {
         : 0;
     if (quote == null) return false;
     final cents = (quote + 9999) ~/ 10000;
-    if (cents > 0) {
+    if (gift is Map) {
+      beforeBill = await IslandStore.settledSnapshot(
+        await store.db,
+        fish,
+        checkedDay,
+      );
       final pages = await Future.wait([
         client.read(IslandRead.status, token),
         client.read(IslandRead.spending, token),
@@ -884,6 +941,16 @@ extension IslandAutonomy on IslandService {
       final social = await client.read(IslandRead.social, token);
       if (social['_staleRead'] == true || social['ok'] == false) return false;
       if (social['fish_id'] != null && social['fish_id'] != fish) return false;
+      // The turn's 社交.送礼 is the per-fish quote. If GET social also
+      // publishes the item under 礼物, both prices must agree. A purported
+      // zero-cost gift requires explicit confirmation in the live list.
+      final menu = social['礼物'];
+      final listed = menu is Map && menu.containsKey(gift['item']);
+      if (!_mediaCny(social) ||
+          (listed && islandMicros(menu[gift['item']]) != quote) ||
+          (!listed && quote == 0)) {
+        return false;
+      }
       final left = islandMicros(social['今天还能花']);
       if (left == null || quote > left || quote > balance) return false;
       available = left < balance ? left : balance;
@@ -920,6 +987,7 @@ extension IslandAutonomy on IslandService {
       availableMicros: available,
       spentMicros: spent,
       serverCapCents: serverCap,
+      beforeBill: beforeBill,
     );
   }
 }

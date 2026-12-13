@@ -48,13 +48,13 @@ class _HorizonPainter extends CustomPainter {
       ..shader = const LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
-        colors: [Color(0xff503968), Color(0xff35264c), Color(0xff514283)],
+        colors: [Color(0xff393068), Color(0xff30285c), Color(0xff49387e)],
       ).createShader(sky);
     canvas.drawRect(sky, paint);
     paint.shader = const RadialGradient(
       center: Alignment(.65, .1),
       radius: 1.2,
-      colors: [Color(0x887b64ba), Color(0x008365c2)],
+      colors: [Color(0x92706ad0), Color(0x006865c2)],
     ).createShader(sky);
     canvas.drawRect(sky, paint);
     paint.shader = null;
@@ -63,7 +63,7 @@ class _HorizonPainter extends CustomPainter {
     for (var i = 0; i < 55; i++) {
       final x = size.width * (.48 + .52 * random.nextDouble());
       final y = size.height * (.05 + .64 * random.nextDouble());
-      paint.color = Color.fromARGB(55 + random.nextInt(58), 255, 238, 223);
+      paint.color = Color.fromARGB(45 + random.nextInt(56), 217, 216, 255);
       canvas.drawCircle(Offset(x, y), .2 + .34 * random.nextDouble(), paint);
     }
   }
@@ -112,12 +112,26 @@ class _TidePainter extends CustomPainter {
   _TidePainter(this.phase) : super(repaint: phase);
   final Animation<double> phase;
 
+  // Reuse the tide clock. Keep the stars above the crests and away from
+  // the day count. Only a few peak together over the 36-second loop.
+  static final _spark = Path()
+    ..moveTo(0, -1)
+    ..quadraticBezierTo(.16, -.15, .78, 0)
+    ..quadraticBezierTo(.16, .15, 0, 1)
+    ..quadraticBezierTo(-.16, .15, -.78, 0)
+    ..quadraticBezierTo(-.16, -.15, 0, -1);
+  final _aura = Paint()
+    ..shader = const RadialGradient(
+      colors: [Color(0x93fffaff), Color(0x3eabcaff), Color(0x00aaaaff)],
+      stops: [0, .37, 1],
+    ).createShader(const Rect.fromLTRB(-2.1, -2.1, 2.1, 2.1));
+
   static const _waves = [
-    (.76, .42, .64, 0x887b60aa, 0x1ac5aefa),
-    (.88, .46, .69, 0xdd8168b2, 0x49bba5ff),
-    (.96, .59, .696, 0xff8169b4, 0xa8eedfff),
-    (.90, .77, .827, 0xcf9680c9, 0x65cba8ff),
-    (1.04, .84, .95, 0x9963519d, 0x53eadcff),
+    (.76, .42, .64, 0x88705eb4, 0x1ac5aefa),
+    (.88, .46, .69, 0xdd7667be, 0x49bba5ff),
+    (.96, .59, .696, 0xff786cbe, 0xa8eedfff),
+    (.90, .77, .827, 0xcf9082d1, 0x65cba8ff),
+    (1.04, .84, .95, 0x995852a5, 0x53eadcff),
   ];
   Size? _paintSize;
   final _water = <Paint>[];
@@ -281,25 +295,39 @@ class _TidePainter extends CustomPainter {
       (.77, .09, .85),
       (.61, .46, .85),
       (.877, .54, 1.0),
+      (.518, .205, 1.2),
+      (.646, .376, .95),
+      (.721, .29, 2.45),
+      (.903, .157, .92),
+      (.574, .115, .84),
+      (.805, .214, .7),
     ];
     for (var i = 0; i < points.length; i++) {
       final (x, y, radius) = points[i];
-      final sparkle = .5 + .5 * math.cos((5 + i % 3) * t + 2.4 * i);
-      final center = Offset(size.width * x, size.height * y);
-      final r = radius * (.84 + .16 * sparkle);
-      paint.color = const Color(
-        0xffffebd9,
-      ).withValues(alpha: .46 + .54 * sparkle);
+      final rise = .5 + .5 * math.cos((7 + i % 5) * t + 2.4 * i);
+      final sparkle = rise * rise;
+      final center = Offset(w * x, h * y);
+      final r = radius * (.58 + .47 * sparkle);
+      paint.color =
+          (i.isEven ? const Color(0xfffff1df) : const Color(0xffe6efff))
+              .withValues(
+                alpha:
+                    (radius > 3 ? .26 : .06) +
+                    (radius > 3 ? .74 : .9) * sparkle,
+              );
       if (radius < 2) {
         canvas.drawCircle(center, r, paint);
       } else {
-        final star = Path()
-          ..moveTo(0, -r)
-          ..quadraticBezierTo(.16 * r, -.15 * r, r * .78, 0)
-          ..quadraticBezierTo(.16 * r, .15 * r, 0, r)
-          ..quadraticBezierTo(-.16 * r, .15 * r, -r * .78, 0)
-          ..quadraticBezierTo(-.16 * r, -.15 * r, 0, -r);
-        canvas.drawPath(star.shift(center), paint);
+        canvas.save();
+        canvas.translate(center.dx, center.dy);
+        canvas.scale(r);
+        canvas.drawCircle(
+          Offset.zero,
+          2.1,
+          _aura..color = Colors.white.withValues(alpha: sparkle),
+        );
+        canvas.drawPath(_spark, paint);
+        canvas.restore();
       }
     }
   }

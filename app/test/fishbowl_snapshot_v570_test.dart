@@ -84,7 +84,15 @@ void main() {
       final island = IslandService.instance;
       final local = await island.store.db;
       addTearDown(local.close);
-      expect(await local.getVersion(), 10);
+      expect(await local.getVersion(), 11);
+      expect(await local.query('island_album_veto'), isEmpty);
+      expect(
+        await local.query(
+          'island_album_inbox',
+          columns: ['art_retry_at', 'art_checks'],
+        ),
+        isEmpty,
+      );
       final retained = (await local.query('island_stories')).single;
       expect(retained['detail'], '旧版活动窗记录');
       expect(retained['memory_nonce'], '');

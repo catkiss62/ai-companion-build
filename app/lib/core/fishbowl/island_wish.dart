@@ -555,6 +555,10 @@ extension IslandWishes on IslandService {
     if (messageId.isEmpty || await cancelled()) return '刚才那条已经过期了，我没发新的行程。';
     if (profile['autonomous'] != true) return '我还没开自主上岛，现在只能看看岛上的情况。';
     if (!{'go', 'walk', 'suggest', 'cancel'}.contains(kind)) return '这次我没出发。';
+    if ((kind == 'go' || kind == 'walk') &&
+        (profile['websitePaused'] == true || profile['state'] == 'paused')) {
+      return '官网已经暂停，未提交行程。';
+    }
     final intent = _wishText(aim, 110);
     final to = IslandTurnPolicy.placeName(_wishText(destination, 60));
     if (kind != 'cancel' &&
@@ -923,11 +927,16 @@ extension IslandWishes on IslandService {
     )).single;
     var walk = row['kind'] == 'walk';
     final to = row['destination'] as String;
-    Future<bool> stale() async =>
-        await cancelled() ||
-        !(await _liveWishes(
-          nonce,
-        )).any((r) => r['ref'] == ref && r['phase'] == 'calling');
+    Future<bool> stale() async {
+      if (await cancelled()) return true;
+      final profile = await store.profile(fish);
+      return profile['websitePaused'] == true ||
+          profile['state'] == 'paused' ||
+          !(await _liveWishes(
+            nonce,
+          )).any((r) => r['ref'] == ref && r['phase'] == 'calling');
+    }
+
     Future<String> update(
       String phase,
       String state,
@@ -1026,8 +1035,46 @@ extension IslandWishes on IslandService {
 
     try {
       if (await stale()) return stopped();
+      final before = await store.profile(fish);
       final rawStatus = await client.read(IslandRead.status, token);
       final status = islandStatus(rawStatus);
+      final fresh =
+          status['id'] == fish &&
+          rawStatus['_staleRead'] != true &&
+          rawStatus['ok'] != false;
+      if (fresh &&
+          status['state'] == 'paused' &&
+          before['epoch'] == row['epoch'] &&
+          await activeBinding(nonce)) {
+        await _recordPause(b, before, true, state: 'paused');
+      }
+      // A timed departure is created once. A temporary pause or bench
+      // observed before the first POST must not close or consume it.
+      if (fresh &&
+          followUp &&
+          !walk &&
+          ref.startsWith('time_') &&
+          const {
+            'paused',
+            'benched',
+            'not_connected',
+          }.contains(status['state'])) {
+        final at = clock().millisecondsSinceEpoch;
+        await db.rawUpdate(
+          """UPDATE island_wishes SET phase='pending',attempts=attempts-1,
+             retry_at=?, result=? WHERE ref=? AND phase='calling' AND attempts=?
+             AND epoch=? AND expires>? AND turn_id='' AND attempts=1""",
+          [
+            status['state'] == 'paused' ? at : at + 30000,
+            '等待岛服允许活动，尚未确认出发。',
+            ref,
+            row['attempts'],
+            row['epoch'],
+            at,
+          ],
+        );
+        if (row['attempts'] == 1) return '这次先等岛服允许活动。';
+      }
       // A direct walk requires an island seat. If the server still puts us
       // in the old town, ask for a turn instead, before sending any action.
       if (status['id'] == fish &&
@@ -1214,7 +1261,7 @@ extension IslandWishes on IslandService {
     if (phase != 'pending') {
       Map response;
       try {
-        response = await client.read(IslandRead.receipts, b['token'] as String);
+        response = await _readIslandReceipts(fish, b['token'] as String);
       } on IslandError catch (e) {
         final until = clock()
             .add(e.retryAfter ?? const Duration(minutes: 1))

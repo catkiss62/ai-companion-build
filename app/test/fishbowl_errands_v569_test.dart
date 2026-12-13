@@ -965,4 +965,73 @@ void main() {
       expect(posts.single['text'], answer);
     });
   }
+
+  test(
+    'a live chat pauses unsent work without using up an attempt or ignoring a withdrawal',
+    () async {
+      expect(await ask('鱼缸岛明天回复阿鲸', ['阿鲸']), startsWith('已记下'));
+      now = tomorrow;
+      var busy = true;
+      Future<void> worker() => service.followIslandErrands(
+        cancelled: () async => false,
+        chatBusy: () async => busy,
+      );
+      await worker();
+      expect(prompts, isEmpty);
+      busy = false;
+      beforeAnswer = () async {
+        busy = true;
+      };
+      await worker();
+      expect(posts, isEmpty);
+      final pending = (await db.query('island_errand_people')).single;
+      expect(pending['stage'], 'waiting');
+      expect(pending['tries'], 0);
+      expect(
+        await ask('鱼缸岛，暂时不要回复阿鲸，等我通知。', ['阿鲸'], 'withdraw', 'stop'),
+        startsWith('已撤回'),
+      );
+      busy = false;
+      await worker();
+      expect(posts, isEmpty);
+    },
+  );
+
+  test(
+    'a plain chat pause allows the next worker to recheck and finish once',
+    () async {
+      expect(await ask('鱼缸岛明天回复阿鲸', ['阿鲸']), startsWith('已记下'));
+      now = tomorrow;
+      var busy = false;
+      beforeAnswer = () async {
+        busy = true;
+      };
+      await service.followIslandErrands(
+        cancelled: () async => false,
+        chatBusy: () async => busy,
+      );
+      expect(posts, isEmpty);
+      beforeAnswer = () async {};
+      await tick();
+      await tick();
+      expect(posts, hasLength(1));
+    },
+  );
+
+  test('a date-limited withdrawal cannot touch another day', () async {
+    expect(await ask('鱼缸岛明天回复阿鲸', ['阿鲸']), startsWith('已记下'));
+    expect(await ask('鱼缸岛后天回复小鳐', ['小鳐'], 'defer', 'other'), startsWith('已记下'));
+    expect(
+      await ask('鱼缸岛，明天不用回复了。', [], 'withdraw', 'stop'),
+      startsWith('已撤回 1'),
+    );
+    final waiting = await db.query(
+      'island_errand_people',
+      where: "stage='waiting'",
+    );
+    expect(waiting.single['name'], '小鳐');
+    now = tomorrow.add(const Duration(days: 1));
+    await tick();
+    expect(posts.single['to'], 'f_b');
+  });
 }

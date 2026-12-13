@@ -10,11 +10,13 @@ class IslandError implements Exception {
   final Duration? retryAfter;
   final String code;
   final int? status;
+  final bool turnRefused;
   const IslandError(
     this.message, {
     this.retryAfter,
     this.code = '',
     this.status,
+    this.turnRefused = false,
   });
   @override
   String toString() => message;
@@ -53,7 +55,13 @@ class IslandClient {
     'isle/read': '回合内查岛（每小时 20 次）',
   };
 
-  IslandError _limited(String path, int seconds, int status, String code) {
+  IslandError _limited(
+    String path,
+    int seconds,
+    int status,
+    String code, {
+    bool turnRefused = false,
+  }) {
     final scope = status == 200 ? _isleLimits[path] : null;
     final prefix = scope != null
         ? '$scope已达上限'
@@ -65,6 +73,7 @@ class IslandClient {
       retryAfter: Duration(seconds: seconds),
       status: status,
       code: code,
+      turnRefused: turnRefused,
     );
   }
 
@@ -459,8 +468,11 @@ class IslandClient {
       return await fetch().timeout(const Duration(seconds: 30));
     } on IslandError {
       rethrow;
-    } on Exception {
-      throw const IslandError('岛上相片暂时取不回来。');
+    } on Exception catch (e) {
+      throw IslandError(
+        '岛上相片暂时取不回来。',
+        code: e is TimeoutException ? 'TIMEOUT' : 'NETWORK',
+      );
     } finally {
       client.close();
     }
@@ -513,8 +525,9 @@ class IslandClient {
     String token,
     String id,
     Object answer,
-    Duration timeout,
-  ) {
+    Duration timeout, {
+    String? giftFish,
+  }) {
     if (!RegExp(r'^[a-zA-Z0-9_-]{1,100}$').hasMatch(id)) {
       throw const IslandError('无效回合号。');
     }
@@ -523,6 +536,7 @@ class IslandClient {
       'turns/$id',
       body: {'answer': answer},
       timeout: timeout,
+      giftFish: giftFish,
     );
   }
 
@@ -531,6 +545,7 @@ class IslandClient {
     String path, {
     Map<String, String>? query,
     bool acceptDeclines = false,
+    String? giftFish,
     Map<String, Object?>? body,
     Duration timeout = const Duration(seconds: 15),
   }) async {
@@ -595,18 +610,60 @@ class IslandClient {
           decoded?['reason'] ?? decoded?['text'],
           170,
         );
+        final stale = _header(response, 'x-town-stale')?.trim() == '1';
+        // Outside §§3d,10. A definite refusal tells us only about THIS
+        // attempt. The caller separately rules out lost prior submissions.
+        final turnRefused =
+            giftFish != null &&
+            !stale &&
+            decoded != null &&
+            decoded['ok'] != true &&
+            decoded['receipt'] == null &&
+            (decoded['fish_id'] == null || decoded['fish_id'] == giftFish) &&
+            (decoded['turn_id'] == null ||
+                path == 'turns/${decoded['turn_id']}') &&
+            (decoded['code'] == null || decoded['code'] == code) &&
+            (decoded['spent_yuan'] == null ||
+                islandMicros(decoded['spent_yuan']) == 0) &&
+            switch ((status, code)) {
+              (429, 'TOWN_RATE_LIMITED' || 'rate_limited') ||
+              (503, 'TOWN_RESTARTING') ||
+              (400, 'TOWN_BAD_REQUEST') ||
+              (413, 'TOWN_BODY_TOO_LARGE') ||
+              (401, 'TOWN_OUTSIDE_CODE') ||
+              (
+                409,
+                'TOWN_OUTSIDE_TURN_CLOSED' ||
+                    'TOWN_DAY_CAP' ||
+                    'TOWN_PIGGY_SHORT' ||
+                    'TOWN_NOT_READY',
+              ) => true,
+              (
+                200,
+                'TOWN_DAY_CAP' ||
+                    'TOWN_PIGGY_SHORT' ||
+                    'TOWN_BAD_REQUEST' ||
+                    'TOWN_RATE_LIMITED' ||
+                    'rate_limited',
+              ) =>
+                decoded['ok'] == false,
+              _ => false,
+            };
         IslandError failure(String msg, {Duration? retryAfter}) => IslandError(
           msg,
           status: status,
           code: code,
           retryAfter: retryAfter,
+          turnRefused: turnRefused,
         );
-        final stale = _header(response, 'x-town-stale')?.trim() == '1';
         if (status == 401 || status == 403) throw failure('接入码无效或已失去权限，请核对绑定。');
         if (status == 409 &&
             path.startsWith('turns/') &&
             (code.isEmpty || code == 'TOWN_OUTSIDE_TURN_CLOSED')) {
-          return {'closed': true};
+          return {
+            'closed': true,
+            if (giftFish != null) '_turnRefused': turnRefused,
+          };
         }
         if (status == 429 ||
             code.toLowerCase() == 'rate_limited' ||
@@ -635,7 +692,13 @@ class IslandClient {
                 Duration(seconds: seconds),
               );
             }
-            throw _limited(path, seconds, status, code);
+            throw _limited(
+              path,
+              seconds,
+              status,
+              code,
+              turnRefused: turnRefused,
+            );
           }
           throw failure(
             code == 'TOWN_OFF' ? '岛服接口暂未开放。' : '岛服网关暂时不可用，稍后自动重试。',
@@ -668,7 +731,11 @@ class IslandClient {
             !path.startsWith('turns/')) {
           throw failure(reason.isEmpty ? '岛服未确认此次请求。' : reason);
         }
-        return {...decoded, '_staleRead': stale};
+        return {
+          ...decoded,
+          '_staleRead': stale,
+          if (giftFish != null) '_turnRefused': turnRefused,
+        };
       }
 
       final result = await fetch().timeout(timeout);

@@ -86,18 +86,19 @@ void main() {
     );
   });
 
-  Future<String> send(String user, [Map? time]) => service.islandSocial(
-    'bound',
-    time == null ? 'phone' : 'meet',
-    {
-      'to': '阿鲸',
-      'text': '海边的云好漂亮。',
-      if (time != null) ...{'place': '码头', 'what': '散步', ...time},
-    },
-    'm${++serial}',
-    userText: user,
-    cancelled: () async => false,
-  );
+  Future<String> send(String user, [Map? time, String text = '海边的云好漂亮。']) =>
+      service.islandSocial(
+        'bound',
+        time == null ? 'phone' : 'meet',
+        {
+          'to': '阿鲸',
+          'text': text,
+          if (time != null) ...{'place': '码头', 'what': '散步', ...time},
+        },
+        'm${++serial}',
+        userText: user,
+        cancelled: () async => false,
+      );
 
   test(
     'The addressee must be in the send instruction, with permission to send now',
@@ -118,10 +119,30 @@ void main() {
         await send('鱼缸岛$user');
         expect(sent, isEmpty, reason: user);
       }
-      await send('鱼缸岛给阿鲸发私信，告诉她我和小白在码头。');
+      const relay = '鱼缸岛给阿鲸发私信，告诉她我和小白在码头。';
+      await send(relay);
+      expect(
+        sent,
+        isEmpty,
+        reason: 'The correct recipient cannot authorize unrelated text.',
+      );
+      await send(relay, null, '我和小白在码头。');
       await send('在鱼缸岛请帮我回复阿鲸的私信');
       await send('发条私信给鱼号f1。');
       expect(sent.map((m) => m['to']), ['f1', 'f1', 'f1']);
+    },
+  );
+
+  test(
+    'owner-directed messages also respect the friendship boundary',
+    () async {
+      const request = '鱼缸岛，给阿鲸发私信。';
+      for (final body in ['当我的女朋友吧', '我爱你，做我的男朋友吧', '加我微 信']) {
+        await send(request, null, body);
+        expect(sent, isEmpty, reason: body);
+      }
+      await send(request, null, '我不谈恋爱，只做朋友吧');
+      expect(sent.single['text'], '我不谈恋爱，只做朋友吧');
     },
   );
 

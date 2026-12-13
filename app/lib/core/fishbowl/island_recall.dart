@@ -28,6 +28,15 @@ class IslandRecallScope {
     ).hasMatch(text);
   }
 
+  Future<void> resolveSources(Iterable<String> sources) async {
+    if (pending && sources.any((source) => source.startsWith('fishbowl:'))) {
+      await resolve();
+    }
+  }
+
+  Future<void> resolveFor(Iterable<Map<String, Object?>> rows) =>
+      resolveSources(rows.map((row) => row['source'] as String? ?? ''));
+
   Future<void> resolve() async {
     if (_resolved) return;
     _resolved = true;

@@ -1145,6 +1145,66 @@ void main() {
   }
 
   test(
+    'The service refuses changed minds, price questions and a wrong song or photo guest',
+    () async {
+      const wrongSong = {'to': 'f_y', 'title': '晴天'};
+      const wrongGuest = {
+        'with': ['f_y'],
+      };
+      for (final (user, kind, details) in <(String, String, Map)>[
+        ('鱼缸岛，拍照要花钱不。', 'photo', {}),
+        ('鱼缸岛，拍照前先问我。', 'photo', {}),
+        ('鱼缸岛，拍张普通照，先报个价。', 'photo', {}),
+        ('鱼缸岛，拍张普通照，算了。', 'photo', {}),
+        ('鱼缸岛，给浅浅点歌《晴天》，还是算了。', 'song', wrongSong),
+        ('鱼缸岛，帮蓝蓝点一首《晴天》。', 'song', wrongSong),
+        ('鱼缸岛，点首《晴天》送蓝蓝。', 'song', wrongSong),
+        ('鱼缸岛，点首《晴天》，别送浅浅。', 'song', wrongSong),
+        ('鱼缸岛，点一首《晴天》送我。', 'song', wrongSong),
+        ('鱼缸岛，点歌《晴天》，收歌人是蓝蓝。', 'song', wrongSong),
+        ('鱼缸岛，拍张合照，把蓝蓝也带上。', 'photo', wrongGuest),
+        ('鱼缸岛，拍张合照，蓝蓝也要在。', 'photo', wrongGuest),
+        ('鱼缸岛，拍张合照，别带浅浅。', 'photo', wrongGuest),
+        ('鱼缸岛，拍张合照，不带浅浅。', 'photo', wrongGuest),
+        ('鱼缸岛，拍张合照，别叫浅浅。', 'photo', wrongGuest),
+      ]) {
+        await order(user, user: user, kind: kind, args: details);
+        expect(posts, isEmpty, reason: user);
+        expect(await db.query('island_media_requests'), isEmpty, reason: user);
+      }
+    },
+  );
+  test(
+    'A named recipient and photo guest can still be approved after the verb',
+    () async {
+      await store.configure('me', 300, islandQuotas);
+      await order(
+        'song',
+        kind: 'song',
+        user: '鱼缸岛，点首《晴天》送蓝蓝。',
+        args: {'to': 'f_x', 'title': '晴天'},
+      );
+      await order(
+        'photo',
+        user: '鱼缸岛，拍张合照，把蓝蓝也带上。',
+        args: {
+          'with': ['f_x'],
+        },
+      );
+      await order(
+        'except',
+        user: '鱼缸岛，和蓝蓝拍张合照，别带浅浅。',
+        args: {
+          'with': ['f_x'],
+        },
+      );
+      expect(posts.map((p) => p['path']), ['song', 'photo', 'photo']);
+      expect(posts.first['to'], 'f_x');
+      expect(posts.last['with'], ['f_x']);
+    },
+  );
+
+  test(
     'matching order peers, title, recipients and limits still work',
     () async {
       await store.configure('me', 300, islandQuotas);

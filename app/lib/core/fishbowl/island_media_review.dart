@@ -77,7 +77,7 @@ extension IslandMediaReview on IslandService {
       try {
         result = topic == IslandRead.album
             ? await _readIslandAlbum(fish, token)
-            : await client.read(topic, token);
+            : await _readIslandReceipts(fish, token);
       } on IslandError {
         continue;
       }

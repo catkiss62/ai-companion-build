@@ -30,13 +30,14 @@ class MemoryBrain {
     DateTime? now,
     Set<String> excludedAssistantSources = const {},
   }) async {
+    final scope = IslandRecallScope(mode: retrievalMode,
+        ownerText: ownerText ?? query, service: island);
     final admitted = (await db.relevantMemories(
       query,
       limit: relevantLimit,
       retrievalMode: retrievalMode,
       promptAdmission: true,
-      islandScope: IslandRecallScope(mode: retrievalMode,
-          ownerText: ownerText ?? query, service: island),
+      islandScope: scope,
       now: now,
       onRanked: trace?.ranked,
     ))
@@ -65,11 +66,11 @@ class MemoryBrain {
         .where((item) => !stableIds.contains(item.id))
         .toList(growable: false);
 
-    final inferences = (await db.relevantMemoryInferences(query, limit: 2))
+    final inferences = (await db.relevantMemoryInferences(query, limit: 2, islandScope: scope))
         .where((item)=>_allowedDuringPersonalityLearningObservation(item) &&
           !excludedAssistantSources.contains(item.sourceAssistantMessageId))
         .toList(growable: false);
-    final history = (await db.relevantHistoricalMemories(query, limit: 2))
+    final history = (await db.relevantHistoricalMemories(query, limit: 2, islandScope: scope))
         .where((item)=>_allowedDuringPersonalityLearningObservation(item) &&
           !excludedAssistantSources.contains(item.sourceAssistantMessageId))
         .toList(growable: false);

@@ -142,6 +142,13 @@ extension IslandSpriteChat on IslandService {
     final guide = await page('怎么做');
     final cents = IslandSprites.quotedCents(guide);
     if (cents == null) return '岛服这次没有列出整套立绘的封顶价。官网公示 ¥0.78 起，按实际生成成本扣费；我还没有提交。';
+    final beforeBill = order == null
+        ? null
+        : await IslandStore.settledSnapshot(
+            await store.db,
+            fish,
+            _islandSpendDay(now),
+          );
     final pages = await Future.wait([
       client.read(IslandRead.status, token),
       client.read(IslandRead.settings, token),
@@ -227,6 +234,7 @@ extension IslandSpriteChat on IslandService {
       spentMicros: spent,
       serverCapCents: cap,
       spriteBinding: approvalScope,
+      beforeBill: beforeBill,
     );
     if (!sent)
       return IslandSprites.presentation(

@@ -14,6 +14,7 @@ import 'island_model.dart';
 import 'island_guide.dart';
 import 'island_time_request.dart';
 import 'island_owner_request.dart';
+import 'island_relay.dart';
 import 'island_turn_policy.dart';
 import 'island_photo_library.dart';
 part 'island_queries.dart';
@@ -24,6 +25,7 @@ part 'island_media.dart';
 part 'island_media_review.dart';
 part 'island_media_intent.dart';
 part 'island_album.dart';
+part 'island_album_recovery.dart';
 part 'island_autonomy.dart';
 part 'island_receiver.dart';
 part 'island_report_queue.dart';
@@ -499,6 +501,8 @@ class IslandService {
       try {
         final data = read == IslandRead.album
             ? await _readIslandAlbum(b['id'] as String, token)
+            : read == IslandRead.receipts
+            ? await _readIslandReceipts(b['id'] as String, token)
             : await client.read(read, token);
         if (data['fish_id'] != null && data['fish_id'] != b['id']) {
           throw const IslandError('鱼号不一致');

@@ -4,6 +4,9 @@
 
 | 领域 | 已有问题/容易回归的边界 | 修改时核对 | 证据 |
 | --- | --- | --- | --- |
+| 已有委托与自动答复 | 否定未撤旧单，私信写反，误称已约好 | 模拟次日、发送前改口、相反约见答复、带前后缀的两种鲸遇数据 | [撤回](../../test/fishbowl_errands_v569_test.dart)、[社交](../../test/fishbowl_social_v573_test.dart)、[私聊](../../test/fishbowl_chat_v571_test.dart) |
+| 岛上时限与支付 | 轮询先于心跳结算，订单并行读旧账 | 到时再来回合、开关暂停、拒绝和未知结果分开验证 | [时钟](../../test/fishbowl_clock_v573_test.dart)、[支付](../../test/fishbowl_spending_v573_test.dart) |
+| 岛上照片与记忆 | 分批缺图、锁定阻断写入、推断及 QQ 旧上下文 | 分批实图、关岛回档、跨鱼同图、三条记忆、私聊生成中关岛 | [照片](../../test/fishbowl_photo_recovery_v573_test.dart)、[记忆](../../test/fishbowl_event_memory_v570_test.dart) |
 | 鱼缸岛私聊与订单 | 查询被当作购买，错人错歌，延期委托套到新信，回报与结果相反 | 对照模拟请求体、原信与实际附件，验证撤回及取消约见各自生效 | [私聊](../../test/fishbowl_chat_v571_test.dart) · [媒体](../../test/fishbowl_media_v567_test.dart) · [委托](../../test/fishbowl_errands_v569_test.dart) · [回报](../../test/fishbowl_reports_v568_test.dart) |
 | 读档、关岛与切换鱼号 | 同单多图只修首张，旧鱼经历参与普通召回 | 首次回包丢失、原图乱序、手动删除、分鱼及显式问历史 | [照片](../../test/fishbowl_event_recovery_v571_test.dart) · [记忆](../../test/fishbowl_event_memory_v570_test.dart) |
 | QQ 群收藏 | 跨批次跟图，插图、关闭或失效后仍声称成功 | 同人和明确引用优先，实际检查写盘、关闭、拒绝与重复 | [群聊验证](../../test/qq_group_runtime_v042137_test.dart) |

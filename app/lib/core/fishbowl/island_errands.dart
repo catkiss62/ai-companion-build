@@ -128,16 +128,34 @@ final _whenMeet = RegExp(
 final _errandVeto = RegExp(
   r'怎么取消|如何|没让|没有让|没说|不是叫|没叫|绘画|画画|拍照|立绘|歌曲|点歌|举例|例如|假如|假设|如果|比如|譬如|转述|测试一下|说过|他说|她说|我说过|原话|[？?]|吗[。！ ]*$|付费|转账|借钱|投资|送礼|表白|告白|恋爱|请客|送花|买车|盖房|红包|充值|密码|接入码|联系方式|手机号|微信|QQ号|https?://|[「『“"]',
 );
-bool islandErrandCancel(String user) =>
-    !islandOwnerReadOnly(user) &&
-    !_errandVeto.hasMatch(user) &&
-    RegExp(
-      '取消|撤回|不用.{0,5}回|别.{0,5}回|不必.{0,5}回|不要.{0,5}回|不用.{0,8}问好|别.{0,8}打招呼|算了',
-    ).hasMatch(user) &&
-    RegExp('委托|回[应复]|回[她他]|打招呼|问好|私信|回消息|回了|回那|回这').hasMatch(user) &&
-    !RegExp(
-      '不要撤回|别去撤回|别去取消|不许取消|不许撤回|没叫|怎么|可以吗|取消了吗|取消没|什么时候|能否|要不要|别取消|不取消|不用取消|不要取消|不撤回|不用撤回|别撤回',
-    ).hasMatch(user);
+// A temporary stop cancels the outstanding authorization. A later send
+// needs a fresh instruction, never a timer guessed from “等我通知”.
+final _withdraw = RegExp(
+  r'取消|撤回|撤销|撤掉|作废|算了|暂缓|暂停|先放一放|先缓一缓|(?:暂时不|先不|不用|不需要|无需|(?<!特)别|不要|不必).{0,8}(?:回|发|问好|打招呼|处理|办)',
+);
+final _pause = RegExp('暂缓|暂停|暂时不|先不|先别|先放一放|先缓一缓|等我通知|等我确认');
+String islandWithdrawalDirective(String user) => user
+    .replaceFirst(
+      RegExp(
+        r'[，,。；;]\s*(?:请)?等我(?:通知|确认|同意|说|再说|决定)(?:后再(?:发|回|说|回复))?[。！!\s]*$',
+      ),
+      '',
+    )
+    .trim();
+
+bool islandErrandCancel(String user) {
+  final text = islandWithdrawalDirective(user);
+  if (islandOwnerReadOnly(user) ||
+      _errandVeto.hasMatch(user) ||
+      !_withdraw.hasMatch(text) ||
+      !RegExp('委托|回[应复]|回[她他]|打招呼|问好|私信|回消息|回了|回那|回这|让你回').hasMatch(text)) {
+    return false;
+  }
+  return !RegExp(
+    r'(?:不用|不需(?:要)?|别|不必|不要|不许|不|没让|没叫|并非|禁止)(?:去|帮我|你|再)?(?:取消|撤回|撤销|撤掉|作废|暂停|暂缓|先放一放|先缓一缓)|'
+    r'没叫|不是要|不是请|没打算|不打算|不希望|不想取消|不想撤|没决定|没想好|先不要取消|已经取消|已经撤|怎么|可以吗|取消了吗|取消没|什么时候|能否|要不要|会不会|是否|不是让|举个例|先问|看看|草稿|起草|先拟|听说|会取消|你觉得|不如|我准备|我打算|建议|[吗呢么嘛][。！! ]*$',
+  ).hasMatch(text);
+}
 
 final _relayVerb = RegExp(
   r'转告|告诉|带句话|内容是|就说|说一声|大意是|回复时说|答复时说|请她|请他|让她|让他|[：:]',
@@ -148,6 +166,13 @@ final _relayVerb = RegExp(
 // subject such as “告诉她周末不见”.
 bool _replyDelegated(String text) {
   final request = text.replaceAll(RegExp(r'\s+'), '').split(_relayVerb).first;
+  if (RegExp(
+    r'未(?:经|获).*同意|还没(?:想好|决定|确定|确认)|没(?:有)?(?:打算|决定|确定|叫你|请你|让你)|不是让你|'
+    r'暂时不|暂停|缓一缓|先等等|先问我|先(?:给|让)我|先看|审稿|审核|草稿|起草|拟稿|确认后|确认再|暂时先放|'
+    r'撤掉|撤销|作废|算了|先别|不着急|以后再说|改成给|改发|不是给|别跟',
+  ).hasMatch(request)) {
+    return false;
+  }
   return !RegExp(
     '(?:回(?:复|应)?|问好)我(?:[，。！]|\$)|给我打招呼|不需要|不可以|不应该|不应|不能|不许|不准|禁止|不打算|别急|暂缓|暂不|缓一缓|先放|等我|等确认|考虑一下|再考虑|先别|先不|不要|无须|无需|请勿|'
     '(?:我自己|我亲自|我来|我会|我负责|由我|我准备|我想|我打算|我明天|我后天|我明早|我明晚|我再|我去|我先|我到时)(?!让你|请你|叫你|托你|你).{0,14}(?:回|打招呼|问好)|'
@@ -156,6 +181,7 @@ bool _replyDelegated(String text) {
 }
 
 bool islandErrandRequest(String user) =>
+    !islandErrandCancel(user) &&
     _replyDelegated(user) &&
     !islandOwnerReadOnly(user) &&
     !_errandVeto.hasMatch(user) &&
@@ -366,9 +392,39 @@ String _errandProgress(_ErrandRow p) =>
 // can refer to a whole order (or, explicitly, all orders).
 bool _wholeWithdrawal(String text) {
   final plain = text.replaceAll(RegExp(r'[\s，,。！!；;]'), '');
+  const prefix =
+      r'^(?:算了)?(?:请|麻烦你|帮我|请帮我|把|将|你|鱼缸岛|岛上|鲸鱼岛|明天|后天|全部|都|暂时|先){0,6}';
+  const stop = r'(?:取消|撤回|撤销|撤掉|作废|暂停|暂缓|不用|不需要|无需|不必|不要|别|先不)';
+  const what =
+      r'(?:再)?(?:之前|刚才|上次|明天|后天)?(?:全部|所有|这条|这个|那条|那个|这次|那次)?(?:的)?(?:鱼缸岛|岛上)?(?:的)?(?:社交)?(?:回复他们|回复她们|回复|回应|回消息|回私信|发私信|打招呼|问好|回)?(?:的)?(?:委托|安排|任务)?';
   return RegExp(
-    r'^(?:算了)?(?:请|麻烦你|帮我|请帮我)?(?:鱼缸岛|岛上)?(?:全部|都)?(?:取消|撤回|不用|不必|不要|别)(?:再)?(?:之前|刚才|上次|明天|后天)?(?:全部|所有|这条|这个|那条|那个|这次|那次)?(?:的)?(?:鱼缸岛|岛上)?(?:的)?(?:社交)?(?:回复|回应|回消息|回私信|打招呼|问好|回|回复他们|回复她们)?(?:的)?(?:委托|安排|任务)?(?:了|吧)?$',
+    '$prefix(?:$stop$what|$what$stop)(?:掉|一下|了)?(?:吧|了)?\$',
   ).hasMatch(plain);
+}
+
+// Keep the addressee of a postposed withdrawal. In “给阿鲸的回复取消”
+// the verb 回复 is followed by 取消, not the intended recipient.
+String? _withdrawalSubject(String directive) {
+  final clauses = directive
+      .split(RegExp('[，,。！!；;]'))
+      .map((x) => x.trim())
+      .where((s) => s.isNotEmpty)
+      .toList();
+  final actions = clauses.where(_withdraw.hasMatch).toList();
+  if (actions.length > 1) actions.removeWhere((part) => part == '算了');
+  if (actions.length != 1 || RegExp('保留|照旧|继续|照常').hasMatch(actions.single)) {
+    return null;
+  }
+  var subject = actions.single;
+  if (RegExp(r'^(?:算了|先放一放|先缓一缓|暂缓|暂停)(?:一下|吧)?$').hasMatch(subject) &&
+      clauses.last == subject &&
+      clauses.length >= 2) {
+    subject = clauses[clauses.length - 2];
+  }
+  return subject.replaceFirst(
+    RegExp(r'(?:取消|撤回|撤销|撤掉|作废|暂缓|暂停|先放一放|先缓一缓)(?:掉|一下|了)?(?:吧|了)?$'),
+    '',
+  );
 }
 
 extension IslandErrands on IslandService {
@@ -481,22 +537,34 @@ extension IslandErrands on IslandService {
     if (await lost()) return '这次没有变更委托。';
     final rows = await db.rawQuery('$_errandPeople WHERE $_errandScope', scope);
     if (rows.isEmpty) return '当前没有待办的岛上社交委托。';
-    final clauses = text.split(RegExp('[，,。！!；;]'));
-    final withdrawals = clauses.where(RegExp('取消|撤回|不用|不必|不要|别').hasMatch);
-    if (withdrawals.length != 1 ||
-        RegExp('保留|照旧|继续|照常').hasMatch(withdrawals.single)) {
-      return '请单独说明要撤回哪一项岛上委托。';
-    }
+    final directive = islandWithdrawalDirective(text);
+    final subject = _withdrawalSubject(directive);
+    if (subject == null) return '请单独说明要撤回哪一项岛上委托。';
     final explicit = _errandAddressees(
-      withdrawals.single,
+      subject,
       rows.expand((r) => [r['name'] as String, r['peer'] as String]),
     );
     if (names.any((name) => !explicit.contains(name)) ||
         names.isNotEmpty && !names.toSet().containsAll(explicit) ||
-        explicit.isEmpty && !_wholeWithdrawal(text)) {
+        explicit.isEmpty && !_wholeWithdrawal(directive)) {
       return '请说完整的岛上名字，避免撤错。';
     }
+    final date = RegExp('明天|后天').firstMatch(directive);
+    final localNow = clock().toUtc().add(const Duration(hours: 8));
+    final day = DateTime.utc(
+      localNow.year,
+      localNow.month,
+      localNow.day + (date?[0] == '后天' ? 2 : 1),
+    ).subtract(const Duration(hours: 8)).millisecondsSinceEpoch;
     final peers = rows
+        .where(
+          (p) =>
+              date == null ||
+              p['schedule'] == 'date' &&
+                  (p['due'] as int) >= day &&
+                  (p['due'] as int) <
+                      day + const Duration(days: 1).inMilliseconds,
+        )
         .where(
           (row) =>
               explicit.isEmpty ||
@@ -511,7 +579,7 @@ extension IslandErrands on IslandService {
               peers.where((p) => p['name'] == n || p['peer'] == n).length != 1,
         ) ||
         (explicit.isEmpty &&
-            rows.map((e) => e['ref']).toSet().length > 1 &&
+            peers.map((e) => e['ref']).toSet().length > 1 &&
             !RegExp('全部|所有|都取消').hasMatch(text))) {
       return '要撤回哪一条岛上委托？请带上完整名字。';
     }
@@ -532,7 +600,9 @@ extension IslandErrands on IslandService {
           cancelling: true,
         );
       }
-      return n == 0 ? '没有仍可撤回的消息，已送出的消息无法撤回。' : '已撤回 $n 项未发出的社交委托。已提交的消息不受影响。';
+      if (n == 0) return '没有仍可撤回的消息，已送出的消息无法撤回。';
+      return '已撤回 $n 项未发出的社交委托。已提交的消息不受影响。'
+          "${_pause.hasMatch(text) ? '暂缓的委托不会自动恢复，需要重新安排。' : ''}";
     });
   }
 
@@ -850,7 +920,9 @@ extension IslandErrandWorker on IslandService {
   // when the HTTP connection disappears or Android kills the process.
   Future<void> followIslandErrands({
     required Future<bool> Function() cancelled,
+    Future<bool> Function()? chatBusy,
   }) async {
+    if (chatBusy != null && await chatBusy()) return;
     final b = await _binding();
     if (b == null || await cancelled()) return;
     final fish = b['id'] as String, nonce = b['nonce'] as String;
@@ -945,6 +1017,29 @@ extension IslandErrandWorker on IslandService {
       return check.isEmpty;
     }
 
+    // Returning the still-unsubmitted claim lets a concurrent owner turn
+    // withdraw it first. Neither a waiting chat nor a peer lock consumes a
+    // model attempt. Never release a claim once a POST might have happened.
+    Future<void> releaseUnsent(String note, {int delay = 0}) async {
+      await db.update(
+        'island_errand_people',
+        {
+          'stage': 'waiting',
+          'note': note,
+          'tries': (row['tries'] as int) - 1,
+          'retry': clock().millisecondsSinceEpoch + delay,
+        },
+        where: "$where AND stage='preparing'",
+        whereArgs: args,
+      );
+    }
+
+    Future<bool> yieldToChat() async {
+      if (chatBusy == null || !await chatBusy()) return false;
+      await releaseUnsent('正在私聊，待本轮结束后重新核对。');
+      return true;
+    }
+
     Future<void> settle(String stage, String note, {int? wait}) async {
       final now = clock().millisecondsSinceEpoch;
       final changed = await db.transaction((tx) async {
@@ -977,7 +1072,7 @@ extension IslandErrandWorker on IslandService {
         if (left <= 0) return false;
         // Poll only local state so that a new incoming message can lift a
         // long lock without waiting for the old deadline.
-        await wait('等待对方回复或岛服解除发送限制。', delay: left.clamp(1, 60000));
+        await releaseUnsent('等待对方回复或岛服解除发送限制。', delay: left.clamp(1, 60000));
         return true;
       }
 
@@ -1042,7 +1137,7 @@ extension IslandErrandWorker on IslandService {
         return !await stop();
       }
 
-      if (!await stillPending()) return;
+      if (!await stillPending() || await yieldToChat()) return;
       final limit = phone ? 60 : 40;
       final cue = task == 'explain'
           ? '回应此前的搭话，解释之前通讯没有接通，刚能回话。'
@@ -1064,7 +1159,7 @@ extension IslandErrandWorker on IslandService {
           {'role': 'user', 'content': cue},
         ],
       );
-      if (await stop()) return;
+      if (await stop() || await yieldToChat()) return;
       final rawText = answer['text'];
       final msg = _islandPublicText(rawText, limit);
       if (rawText is! String ||
@@ -1088,7 +1183,12 @@ extension IslandErrandWorker on IslandService {
       }
       // The model call may span an outside reply, a withdrawn greeting or
       // a change of identity. A fresh inbox is required before dispatch.
-      if (await stop() || !await stillPending() || await cooling()) return;
+      if (await stop() ||
+          !await stillPending() ||
+          await cooling() ||
+          await yieldToChat()) {
+        return;
+      }
       final claimed = await db.rawUpdate(
         "UPDATE island_errand_people SET stage='sending',retry=?,note=? WHERE $where AND stage='preparing' AND EXISTS (SELECT 1 FROM fish WHERE id=? AND epoch=? AND enabled=1 AND autonomous=1)",
         [

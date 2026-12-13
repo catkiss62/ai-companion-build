@@ -15,6 +15,7 @@ import 'island_service.dart'
         createIslandSocial,
         createIslandMedia,
         createIslandAlbum,
+        createIslandAlbumRecovery,
         createIslandReports,
         settleIslandMedia;
 
@@ -43,7 +44,7 @@ class IslandStore {
     final dir = await getApplicationSupportDirectory();
     return openDatabase(
       p.join(dir.path, 'fishbowl_device_v1.db'),
-      version: 10,
+      version: 11,
       onCreate: (db, _) => create(db),
       onUpgrade: upgrade,
     );
@@ -62,6 +63,7 @@ class IslandStore {
     if (old < 8 && next >= 8) await createIslandErrands(db);
     if (old < 9 && next >= 9) await _createActivity(db);
     if (old < 10 && next >= 10) await _createV10(db);
+    if (old < 11 && next >= 11) await createIslandAlbumRecovery(db);
   }
 
   static Future<void> _createV10(Database db) async {
@@ -108,6 +110,7 @@ class IslandStore {
     await createIslandErrands(db);
     await _createActivity(db);
     await _createV10(db);
+    await createIslandAlbumRecovery(db);
   }
 
   static Future<void> _createReceiver(Database db) async {
@@ -416,7 +419,7 @@ class IslandStore {
       [id],
     );
     await txn.rawDelete(
-      'DELETE FROM island_spend_holds WHERE fish=? AND confirmed=0 AND turn IN (SELECT turn FROM island_turns WHERE fish=? AND sent=0)',
+      'DELETE FROM island_spend_holds WHERE fish=? AND confirmed=0 AND turn IN (SELECT turn FROM island_turns WHERE fish=? AND sent IN (0,2))',
       [id, id],
     );
     await txn.update(
@@ -427,13 +430,41 @@ class IslandStore {
     );
   }
 
-  Future<bool> dispatch(String fish, String id, int epoch) async {
+  // A rate-limited gift can retry only the same staged answer after taking
+  // out a fresh reservation. Keep this distinct from an interrupted send.
+  static const declinedGift = 2;
+
+  Future<bool> dispatch(
+    String fish,
+    String id,
+    int epoch, {
+    int? expectedSent,
+  }) async {
     final n = await (await db).rawUpdate(
-      'UPDATE island_turns SET sent=1 WHERE fish=? AND turn=? AND done=0 AND EXISTS '
+      'UPDATE island_turns SET sent=1 WHERE fish=? AND turn=? AND done=0 '
+      '${expectedSent == null ? '' : 'AND sent=? '}AND EXISTS '
       '(SELECT 1 FROM fish WHERE id=? AND epoch=? AND enabled=1 AND autonomous=1)',
-      [fish, id, fish, epoch],
+      [fish, id, ?expectedSent, fish, epoch],
     );
     return n == 1;
+  }
+
+  Future<void> rejectGift(String fish, String id, {required bool retry}) async {
+    await (await db).transaction((txn) async {
+      final n = await txn.delete(
+        'island_spend_holds',
+        where: 'fish=? AND turn=? AND confirmed=0',
+        whereArgs: [fish, id],
+      );
+      if (n == 1) {
+        await txn.update(
+          'island_turns',
+          retry ? {'sent': declinedGift} : {'done': 2},
+          where: 'fish=? AND turn=? AND done=0 AND sent=1',
+          whereArgs: [fish, id],
+        );
+      }
+    });
   }
 
   Future<void> autonomy(String id, bool on) async {
@@ -510,6 +541,16 @@ class IslandStore {
     String fish,
     DateTime? now,
   ) async {
+    if (now != null) {
+      // A photo may be the first paid request following an interruption.
+      // Reclaim only gifts for which no answer can still have been accepted.
+      await txn.rawDelete(
+        'DELETE FROM island_spend_holds WHERE fish=? AND confirmed=0 '
+        'AND turn IN (SELECT turn FROM island_turns WHERE fish=? AND '
+        'sent IN (0,2) AND (done=2 OR expires<=?))',
+        [fish, fish, now.millisecondsSinceEpoch],
+      );
+    }
     final rows = await txn.query(
       'island_media_requests',
       columns: ['ref'],
@@ -538,6 +579,23 @@ class IslandStore {
       );
     }
   }
+
+  // One day's settled payments, read before the remote bill and again under
+  // the reservation's write lock. Equal totals can hide a refund and a new
+  // charge, so compare the actual (small, day-scoped) set, not its sum.
+  static Future<String> settledSnapshot(
+    DatabaseExecutor db,
+    String fish,
+    String day,
+  ) async => jsonEncode(
+    await db.query(
+      'island_spend_holds',
+      columns: ['turn', 'micros'],
+      where: 'fish=? AND day=? AND confirmed=1 AND micros>0',
+      whereArgs: [fish, day],
+      orderBy: 'turn',
+    ),
+  );
 
   // Persist only the observed spend that isn't accounted for by confirmed
   // local rows. An earlier pending order must not become part of a later
@@ -593,6 +651,7 @@ class IslandStore {
     int? serverCapCents,
     int? availableMicros,
     String? spriteBinding,
+    String? beforeBill,
   }) async {
     if (expires <= now.millisecondsSinceEpoch) return false;
     return (await db).transaction((txn) async {
@@ -614,7 +673,7 @@ class IslandStore {
       }
       await txn.rawDelete(
         'DELETE FROM island_spend_holds WHERE confirmed=0 AND EXISTS '
-        '(SELECT 1 FROM island_turns t WHERE t.fish=island_spend_holds.fish AND t.turn=island_spend_holds.turn AND t.sent=0 AND t.expires<?)',
+        '(SELECT 1 FROM island_turns t WHERE t.fish=island_spend_holds.fish AND t.turn=island_spend_holds.turn AND t.sent IN (0,2) AND t.expires<?)',
         [now.millisecondsSinceEpoch],
       );
       await txn.delete(
@@ -643,6 +702,10 @@ class IslandStore {
             .add(const Duration(hours: 8))
             .toIso8601String()
             .substring(0, 10);
+        if (beforeBill != null &&
+            beforeBill != await settledSnapshot(txn, fish, day)) {
+          return false;
+        }
         final pending = await txn.query(
           'island_spend_holds',
           where: 'fish=? AND turn=?',
@@ -800,7 +863,11 @@ class IslandStore {
     String turn,
     Map receipt,
   ) async {
-    if ((receipt['fish_id'] != null && receipt['fish_id'] != fish) ||
+    if (receipt['_staleRead'] == true ||
+        receipt['unit'] == '鲸币' ||
+        (receipt['currency'] != null &&
+            !const {'CNY', '元', '人民币'}.contains(receipt['currency'])) ||
+        (receipt['fish_id'] != null && receipt['fish_id'] != fish) ||
         (receipt['turn_id'] != null && receipt['turn_id'] != turn) ||
         !{'gift', 'social', 'social:gift'}.contains(receipt['action'])) {
       return;
@@ -808,7 +875,17 @@ class IslandStore {
     final amount = islandMicros(receipt['spent_yuan']);
     if (amount == null) return;
     final done = receipt['state'] == 'done' && receipt['ok'] == true;
-    final released = receipt['ok'] == false && amount == 0;
+    final released =
+        receipt['ok'] == false &&
+        amount == 0 &&
+        const {
+          null,
+          'refused',
+          'failed',
+          'declined',
+          'cancelled',
+          'rejected',
+        }.contains(receipt['state']);
     if (done || released) {
       await db.update(
         'island_spend_holds',
@@ -1004,11 +1081,11 @@ class IslandStore {
         );
       }
       await txn.rawDelete(
-        'DELETE FROM island_spend_holds WHERE fish=? AND confirmed=0 AND turn IN (SELECT turn FROM island_turns WHERE fish=? AND sent=0)',
+        'DELETE FROM island_spend_holds WHERE fish=? AND confirmed=0 AND turn IN (SELECT turn FROM island_turns WHERE fish=? AND sent IN (0,2))',
         [id, id],
       );
       await txn.rawUpdate(
-        'UPDATE island_turns SET done=2 WHERE fish=? AND done=0 AND sent=0',
+        'UPDATE island_turns SET done=2 WHERE fish=? AND done=0 AND sent IN (0,2)',
         [id],
       );
       await txn.rawUpdate(

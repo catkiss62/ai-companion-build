@@ -4334,7 +4334,7 @@ class _QuickPanelTile extends StatelessWidget {
       horizontalTitleGap: 14,
       contentPadding: const EdgeInsets.symmetric(horizontal: 3),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      leading: leading ?? Icon(icon, size: 21, color: const Color(0xffd4beef)),
+      leading: leading ?? Icon(icon, size: 21, color: Theme.of(context).colorScheme.primary),
       title: Text(
         title,
         style: const TextStyle(

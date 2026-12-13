@@ -83,12 +83,31 @@ class IslandPhotoLibrary {
     throw const IslandError('岛上返回的文件不是可用的照片。');
   }
 
+  /// Deduplication can give two island originals a single album row. The
+  /// stored row ID is a local file reference, never the other fish's key.
+  Future<CompanionAlbumItem?> restoreItem(String identity, String album) async {
+    final exact = await db.companionAlbumItemForSource(source, identity);
+    if (exact != null || album.isEmpty || album == 'island-$identity') {
+      return exact;
+    }
+    final rows = await (await db.database).query(
+      'companion_album_candidates',
+      where: 'id=?',
+      whereArgs: [album],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : CompanionAlbumItem.fromDb(rows.single);
+  }
+
+  static bool restorable(CompanionAlbumItem item) =>
+      !item.nsfw &&
+      item.lifecycle == CompanionAlbumItem.saved &&
+      item.hasOriginal &&
+      item.blobId.isNotEmpty;
+
   static void _check(CompanionAlbumItem item) {
-    if (item.nsfw ||
-        item.lifecycle != CompanionAlbumItem.saved ||
-        !item.hasOriginal ||
-        item.blobId.isEmpty) {
-      throw const IslandError('这张照片在本机已不可用。');
+    if (!restorable(item)) {
+      throw const IslandError('这张照片在本机已不可用。', code: 'LOCAL_PHOTO_UNAVAILABLE');
     }
   }
 

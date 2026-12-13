@@ -25,6 +25,13 @@ class IslandReceiver {
   final _pending = <_IslandDelivery>[];
   Future<void>? _startup;
 
+  // Only the first active heartbeat needs a new settings check. The existing
+  // background minute loop keeps it fresh without a request per poll/tick.
+  String _verifiedWindow = '';
+  Future<void>? _checkingWindow;
+  String _windowAttempt = '';
+  DateTime? _windowRetryAt;
+
   bool get agencyBusy =>
       _active.contains(0) || _pending.any((v) => v.lane == 0);
   // Only the isolate holding the live poll may count activity time. An
@@ -612,6 +619,11 @@ extension IslandReceiverLoop on IslandService {
       late final DateTime received;
       late final Stopwatch timer;
       try {
+        if (!await _verifyActiveWindow(nonce)) {
+          r.pause(keepBackoff: true);
+          hold = false;
+          return const Duration(seconds: 15);
+        }
         final page = await client.turns(token, probe: probe);
         if (page['_staleRead'] == true ||
             (page['fish_id'] != null && page['fish_id'] != fish)) {
@@ -623,6 +635,12 @@ extension IslandReceiverLoop on IslandService {
         turns = page['turns'] as List;
         received = clock();
         timer = Stopwatch()..start();
+        // A scheduled activity can start while the ongoing long poll waits.
+        if (!await _verifyActiveWindow(nonce)) {
+          r.pause(keepBackoff: true);
+          hold = false;
+          return const Duration(seconds: 15);
+        }
         if (resumeProbe && !await stopped()) {
           // A successful GET can establish a connection. It cannot establish
           // consent or seat readiness by itself. Count verification against
@@ -697,22 +715,8 @@ extension IslandReceiverLoop on IslandService {
             islandEpoch(a['deadline'])!.compareTo(islandEpoch(b['deadline'])!),
       );
       final jobs = <_IslandDelivery>[];
-      // Preserve the one startup pull if the only decision on the first
-      // page is already too late to enter _answerTurn. In-flight turns
-      // still hold the lane until they have finished.
-      final receivedAgency = work.any(
-        (t) =>
-            t['kind'] == 'agency' &&
-            IslandModelWindow.fromPacket(
-                  t,
-                  received,
-                  elapsed: () => timer.elapsed,
-                ).modelTime >=
-                const Duration(seconds: 1),
-      );
-      if (continuous && receivedAgency) {
-        r._resetStartup(needed: false);
-      }
+      // The decision lane blocks a competing startup while a claim is
+      // pending. Only a usable claim consumes the opportunity in _answerTurn.
       for (final turn in work) {
         final id = turn['turn_id'] as String;
         final deadline = islandEpoch(turn['deadline'])!;
@@ -771,7 +775,6 @@ extension IslandReceiverLoop on IslandService {
           'skipped': skipped,
         },
         recover: true,
-        receivedAgency: receivedAgency,
       );
       if (continuous) {
         if (r._needStartup &&

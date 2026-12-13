@@ -150,7 +150,38 @@ extension IslandSessions on IslandService {
     );
     if (rows.isNotEmpty) {
       final item = IslandSession(rows.first);
-      if (activeOnly && item.done(now)) return null;
+      if (activeOnly && item.done(now)) {
+        // The receiver is about to give up its lease when this was the last
+        // wake window. Commit the final live seconds before the offline tick
+        // clears the heartbeat. A read from any other isolate remains inert.
+        if (receiver.online && item.connected && !item.fixed) {
+          await db.transaction((tx) async {
+            if (!receiver.online ||
+                receiver._scope != "$nonce:${rows.first['epoch']}" ||
+                !await _ownsPoll(tx)) {
+              return;
+            }
+            final live = await tx.rawQuery(
+              "$_currentSession AND a.ref=? AND a.state='running'",
+              [b['id'], nonce, item.ref],
+            );
+            if (live.isEmpty) return;
+            final current = IslandSession(live.single);
+            if (current.paused ||
+                !current.done(now) ||
+                current.heartbeat <
+                    (receiver._onlineSince?.millisecondsSinceEpoch ?? 0)) {
+              return;
+            }
+            await tx.rawUpdate(
+              'UPDATE island_sessions SET elapsed_ms=duration_ms WHERE ref=?',
+              [current.ref],
+            );
+            await _endSession(tx, current.ref, '时间已到', now);
+          });
+        }
+        return null;
+      }
       return item;
     }
     if (activeOnly) return null;
@@ -175,33 +206,81 @@ extension IslandSessions on IslandService {
     return s != null && !s.paused && (ref == null || s.ref == ref);
   }
 
+  Future<bool> _verifyActiveWindow(String nonce) async {
+    final session = await islandSession(nonce, activeOnly: true);
+    if (session == null) return true;
+    if (session.paused) return false;
+    final r = receiver;
+    if (r._verifiedWindow == session.ref) return true;
+    final pending = r._checkingWindow;
+    if (pending != null) {
+      await pending;
+      return r._verifiedWindow == session.ref;
+    }
+    if (r._windowAttempt == session.ref &&
+        (r._windowRetryAt?.isAfter(clock()) ?? false)) {
+      return false;
+    }
+    r._windowAttempt = session.ref;
+    r._windowRetryAt = clock().add(const Duration(seconds: 15));
+    final check = checkActivityPause();
+    r._checkingWindow = check;
+    try {
+      await check;
+    } on IslandError catch (e) {
+      final wait = e.retryAfter;
+      if (wait != null && wait > const Duration(seconds: 15)) {
+        r._windowRetryAt = clock().add(wait);
+      }
+      rethrow;
+    } finally {
+      r._checkingWindow = null;
+    }
+    return r._verifiedWindow == session.ref;
+  }
+
   Future<void> checkActivityPause({bool afterProbe = false}) async {
     final b = await _binding();
     if (b == null) return;
     final nonce = b['nonce'] as String;
     final s = await islandSession(nonce, activeOnly: true);
     final account = await store.profile(b['id'] as String);
-    // If the activity ended during a website pause, keep checking for a
-    // verified resume. Otherwise ordinary awake hours would stay blocked.
+    // The existing minute loop also checks ordinary online periods. When
+    // asleep and not paused there is no traffic. A cached pause still needs
+    // a way back even if the activity ended in the meantime.
     if (account['enabled'] != true ||
         account['autonomous'] != true ||
         s == null &&
+            !receiver._connected &&
             account['websitePaused'] != true &&
             account['state'] != 'paused' &&
             !afterProbe) {
       return;
     }
     final res = await client.read(IslandRead.settings, b['token'] as String);
-    final settings = res['settings'];
     if (res['ok'] == false ||
         res['_staleRead'] == true ||
-        settings is! Map ||
-        settings['paused'] is! bool ||
         res['fish_id'] != null && res['fish_id'] != b['id'] ||
         !await activeBinding(nonce)) {
       return;
     }
-    final paused = settings['paused'] as bool;
+
+    // Older official towns return the fish status itself for POST settings {}.
+    // Only an identified, explicit status can stand in for the missing toggle.
+    final settings = res['settings'];
+    final legacy =
+        !res.containsKey('settings') &&
+        res['fish_id'] == b['id'] &&
+        const {
+          'paused',
+          'ready',
+          'in_town',
+          'not_connected',
+        }.contains(res['outside_state']);
+    if (!legacy && (settings is! Map || settings['paused'] is! bool)) return;
+    final paused = legacy
+        ? res['outside_state'] == 'paused'
+        : settings['paused'] as bool;
     String? resumed;
     if (!paused &&
         (account['state'] == 'paused' || account['state'] == 'not_connected')) {
@@ -226,23 +305,33 @@ extension IslandSessions on IslandService {
       }
       resumed = status['state'] as String;
     }
+    final applied = await _recordPause(b, account, paused, state: resumed);
+    if (applied && !paused && s != null) receiver._verifiedWindow = s.ref;
+  }
+
+  Future<bool> _recordPause(
+    Map b,
+    Map account,
+    bool paused, {
+    String? state,
+  }) async {
     final db = await store.db;
-    await db.transaction((tx) async {
+    final applied = await db.transaction((tx) async {
       final rows = await tx.rawQuery(
         'SELECT status AS profile FROM fish WHERE id=? AND epoch=? AND enabled=1 AND autonomous=1',
         [b['id'], account['epoch']],
       );
-      if (rows.isEmpty) return;
+      if (rows.isEmpty) return false;
       final profile = jsonDecode(rows.single['profile'] as String) as Map;
       if (profile['state'] != account['state'] ||
           profile['websitePaused'] != account['websitePaused']) {
-        return;
+        return false;
       }
-      if (resumed != null) {
-        profile['state'] = resumed;
-      } else if (profile['websitePaused'] == paused) {
-        return;
+      if (profile['websitePaused'] == paused &&
+          (state == null || profile['state'] == state)) {
+        return true;
       }
+      if (state != null) profile['state'] = state;
       profile['websitePaused'] = paused;
       await tx.update(
         'fish',
@@ -253,10 +342,13 @@ extension IslandSessions on IslandService {
       if (paused) {
         await tx.rawUpdate(
           'UPDATE island_sessions SET heartbeat=0 WHERE fish=? AND binding=? AND epoch=? AND heartbeat<>0',
-          [b['id'], nonce, account['epoch']],
+          [b['id'], b['nonce'], account['epoch']],
         );
       }
+      return true;
     });
+    if (applied && paused) receiver._verifiedWindow = '';
+    return applied;
   }
 
   Future<String> changeIslandSession(
@@ -402,6 +494,9 @@ extension IslandSessions on IslandService {
     final b = await _binding();
     if (b == null) return null;
     final id = b['id'] as String, nonce = b['nonce'] as String;
+    if (online && receiver.online && !await _verifyActiveWindow(nonce)) {
+      return null;
+    }
     final db = await store.db;
     final now = clock().millisecondsSinceEpoch;
     return db.transaction((tx) async {

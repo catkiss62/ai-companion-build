@@ -178,7 +178,11 @@ class IslandBackground {
         await Future<void>.delayed(const Duration(seconds: 30));
         try {
           if (!await stopped()) {
-            await service.followIslandErrands(cancelled: stopped);
+            await service.followIslandErrands(
+              cancelled: stopped,
+              chatBusy: () async =>
+                  (await db.localLeaseDiagnostic('chat_turn_lease'))['held'] == true,
+            );
           }
         } catch (e) {
           await service.backgroundIssue('岛上委托', e);

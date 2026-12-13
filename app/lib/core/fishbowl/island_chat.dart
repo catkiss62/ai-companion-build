@@ -71,6 +71,15 @@ class IslandChat {
     Object? op,
     IslandTimeRequest? session,
   ) {
+    if (!const {'withdraw', 'defer', 'stop', 'cancel'}.contains(op) &&
+        IslandOwnerRequest.blocked(user)) {
+      return false;
+    }
+    final publication = IslandOwnerRequest.publication(user);
+    if (publication != null) {
+      if (op != publication.kind) return false;
+      user = publication.directive;
+    }
     if (session != null) return session.accepts(op);
     final message = IslandOwnerRequest.message(user);
     if (message != null) {
@@ -122,7 +131,7 @@ class IslandChat {
   }
 
   static final _lookup = RegExp(
-    '见面|约见|邀约|问好|点一首|点首|可用工具|有什么能力|能做什么|能干什么|会做什么|怎么做|指南|岛规|有哪些工具|查|能看到|看得到|看看附近|看一下附近|有什么|有啥|有哪些|好玩|哪[里儿家]|近况|位置|余额|行程|回执|约定|朋友|好友|相册|地图|附近|打工|点歌|拍照|画一张|画幅|照片|合照|合影|唱片|鲸遇|私信|回复|打招呼|评论|点赞|发动态|串门|立绘|店开|艺术照|谁来了|哪里玩|逛店|花了|门后',
+    '见面|约见|邀约|问(?:个|声|一下)?好|问候|点一首|点首|可用工具|有什么能力|能做什么|能干什么|会做什么|怎么做|指南|岛规|有哪些工具|查|能看到|看得到|看看附近|看一下附近|有什么|有啥|有哪些|好玩|哪[里儿家]|近况|位置|余额|行程|回执|约定|朋友|好友|相册|地图|附近|打工|点歌|拍照|画一张|画幅|照片|合照|合影|唱片|鲸遇|私信|回复|打招呼|评论|点赞|发动态|串门|立绘|店开|艺术照|谁来了|哪里玩|逛店|花了|门后',
   );
   static final _external = RegExp(
     r'(?:https?://|QQ\s*群|群聊|B站|哔哩|上网搜|网页搜|游戏厅|模型对谈|工作模式|角色扮演|假装|剧情|模拟一下|沉浸房间|联网搜索|生图模型|点歌卡|网易云)',
@@ -177,19 +186,26 @@ class IslandChat {
 
   static String? errandOperation(String user, List<String> recent) {
     if (!_errandContext(user, recent) ||
-        IslandOwnerRequest.message(user) != null ||
-        IslandOwnerRequest.cancelTarget(user) != null)
-      return null;
-    if (_discussion.hasMatch(user) || user.contains('转发')) {
+        IslandOwnerRequest.cancelTarget(user) != null ||
+        user.contains('转发')) {
       return null;
     }
+    final message = IslandOwnerRequest.message(user);
+    if (message != null &&
+        (message.quote.isNotEmpty || message.body.isNotEmpty)) {
+      return null;
+    }
+    final withdraw = islandErrandCancel(user);
+    final directive = withdraw ? islandWithdrawalDirective(user) : user;
+    if (_discussion.hasMatch(directive)) return null;
     if (_errandStatus(user, recent)) return '委托';
+    if (message != null && !withdraw) return null;
     if (RegExp(
       r'我在问|不是让|我自己|(?:^|[，,。 ]|还是)我(?:明天|后天)|要不要|会不会|是不是|怎么办|[?？]|[么吗呢][。！ ]*$',
     ).hasMatch(user)) {
       return null;
     }
-    if (islandErrandCancel(user)) return 'withdraw';
+    if (withdraw) return 'withdraw';
     if (!RegExp('不需要回复|暂缓回复|我会回复|不可以回复|不应该回复').hasMatch(user) &&
         islandErrandRequest(user))
       return 'defer';
@@ -657,7 +673,7 @@ class IslandChat {
       if (execute &&
           social is Map &&
           RegExp(
-            '点赞|赞一下|点个赞|打招呼|打个招呼|回[一复]|评论|留言|发|约|邀请|问好|问个好|说一声|私信|见面|会面',
+            '点赞|赞一下|点个赞|打招呼|打个招呼|回[一复]|评论|留言|发|约|邀请|问(?:个|声|一下)?好|问候|说一声|私信|见面|会面',
           ).hasMatch(user)) {
         return await island.islandSocial(
           nonce,

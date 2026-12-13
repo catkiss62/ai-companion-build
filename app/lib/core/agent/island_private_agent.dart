@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../ai/deepseek_client.dart';
 import '../fishbowl/island_chat.dart';
 import '../fishbowl/island_owner_request.dart';
+import '../fishbowl/island_relay.dart';
 import '../fishbowl/island_client.dart';
 import '../fishbowl/island_service.dart';
 import '../fishbowl/island_time_request.dart';
@@ -65,6 +66,10 @@ class IslandPrivateAgent {
     messageAt,
   );
   String? _errandResult;
+  IslandSocialEvidence? _socialEvidence;
+  String get rewriteInstruction => _socialEvidence != null || _errandOp != null
+      ? '请按本轮回执核对收件人、私信、邀请、取消各自的结果。私信发出不证明邀请成功，发了邀请也不代表对方答应或回话。暂缓或撤回不要承诺后续自动发送。保留自己的自然语气。'
+      : '请重新依据本轮核实结果回答。申请回合不说明人已经出发。无法核实出发或抵达时，只谈打算、当前状态和不确定的部分。';
   bool get _verify => _errandOp == null && IslandChat.verifyOnly(user);
   bool get _fresh {
     final age = service.clock().difference(messageAt);
@@ -78,7 +83,9 @@ class IslandPrivateAgent {
       _fresh &&
       _errandOp != '委托' &&
       !const {'status', 'clarify', 'discuss'}.contains(_session?.action) &&
-      !IslandChat.readOnly(user) &&
+      !IslandChat.readOnly(
+        _errandOp == 'withdraw' ? islandWithdrawalDirective(user) : user,
+      ) &&
       IslandChat.ownerMention(user, recent);
   bool get _important =>
       sprite != null || IslandChat.direct(user, recent, routed);
@@ -88,11 +95,13 @@ class IslandPrivateAgent {
       !await service.sameIslandOwner(_nonce!, _epoch);
 
   Future<void> committed() async {
-    if (_nonce == null || !await service.sameIslandOwner(_nonce!, _epoch))
+    if (_nonce == null || !await service.sameIslandOwner(_nonce!, _epoch)) {
       return;
+    }
     if (_reported != null) await service.reportConsumed(_nonce!, _reported!);
-    if (_albums.isNotEmpty)
+    if (_albums.isNotEmpty) {
       await service.islandImagesDelivered(_nonce!, _albums);
+    }
   }
 
   String get _instructions =>
@@ -101,7 +110,7 @@ class IslandPrivateAgent {
 询问什么时候或能不能做某事只查资料，不提交。明确叫你出门并愿意去时，选 outing 的 go（可先查地点，保留门牌号）。只去确定地点用 walk，改天建议用 suggest，要求取消用 cancel。打工、串门、赴约、参加娱乐可用 activity。只在本轮明确要求时执行一次，不重复申请，不开通恋爱、借贷、投资、买地买车、盖楼或经营。
 明确叫你限时游玩或指定时间参加活动，愿意去时用 outing 的 go，plan 只写活动和地点。暂时不出发也可以预约。要求延长用 extend，提前结束或撤销预约用 stop，查询活动剩余时间用 status 的“计时”。时刻和时长由本机从本轮原话核对，按北京时间执行，不自行加时。只凭预约不能说已经出门。
 问当前位置查“我的”，附近还要查“玩的”或地图。质疑没动只核实位置和回执。约定读朋友相关栏目。资料里说过的事不代表发生了。未确认不得当成成功。
-明确取消与指定朋友已约好的见面用 friends 的 cancel_meet，to 写对方原名或鱼号，不能用 stop 或 withdraw。当前让你带话时，正文的时间、问句和引号只属于要发的消息。
+明确取消与指定朋友已约好的见面用 friends 的 cancel_meet，to 写对方原名或鱼号，不能用 stop 或 withdraw。当前让你带话时，正文的时间、问句和引号只属于要发的消息。指定了私信内容时，text 只用指定的正文，保留原来的意思、时间、地点、否定和问句。要求先审稿、暂缓、保密或改人时不发送。
 明确让你明后天回应或下次遇到时问好，可先看鲸遇、私信。如果愿意接下，用 friends 的 defer，没明确点名就省略 with，交给本机核实待回的人。只查回复进度用“委托”，明确撤回未办部分用 withdraw。委托不用 suggest 或即时消息。随口提议不是委托。
 公开互动只使用岛上可公开的资料。要求发已有作品用 album。新付费订单先核对好友、商店等真实资料，合影 with 填鱼号数组，艺术照 art，画铺 paint 须有 venue_id，点歌 song 须有 to 和 title。查资料、纠错、提建议都不下单。
 ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片。'}
@@ -115,8 +124,9 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
     required int rounds,
     required int calls,
   }) async {
-    if (sprite == null && !IslandChat.relevant(user, recent, routed))
+    if (sprite == null && !IslandChat.relevant(user, recent, routed)) {
       return null;
+    }
     if (await cancelled()) return null;
     Map<String, dynamic>? owner;
     try {
@@ -202,6 +212,11 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
       return IslandTimeRequest.ambiguous;
     } else if (_errandOp == '委托') {
       await fixed(FishbowlTools.friends, '委托');
+    } else if (_errandOp == 'withdraw' && _canWrite && _auto) {
+      // The owner can revoke a pending authorization without waiting for
+      // a planner to paraphrase the names or to agree to the withdrawal.
+      // The service resolves the original text against local open orders.
+      await fixed(FishbowlTools.friends, 'withdraw');
     } else if (_verify && IslandChat.ownerMention(user, recent)) {
       await fixed(FishbowlTools.status, '我的');
       if (IslandChat.asksNearby(user)) {
@@ -282,8 +297,9 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
         final results = await invoke(task);
         if (results.length != bound.length ||
             _writeAttempted ||
-            results.any((r) => r.status == AgentToolStatus.stopped))
+            results.any((r) => r.status == AgentToolStatus.stopped)) {
           break;
+        }
         history.add({
           'role': 'assistant',
           'content': null,
@@ -302,8 +318,9 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
     }
     if (await _stopped()) return '鱼缸岛绑定或设置已经变化，未核实这次结果。';
     if (_facts.isEmpty && !_important) return null;
-    if (_facts.isEmpty)
+    if (_facts.isEmpty) {
       return '本轮没有执行岛上操作，不要说已提交或已出发。${_auto ? '' : '自主上岛已关闭。'}';
+    }
     final needResult =
         _verify || RegExp('进度|回执|到了没|出门了吗|出发了吗|上次.{0,5}行程|办好了吗').hasMatch(user);
     if (needResult && _errandOp == null) {
@@ -353,6 +370,10 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
   Future<AgentToolResult> _execute(AgentToolCall call) async {
     final id = call.toolId, args = call.arguments;
     final op = args['op'] ?? '';
+    final contact = const {'phone', 'hi', 'meet', 'cancel_meet'}.contains(op);
+    if (contact) {
+      _socialEvidence = IslandSocialEvidence(op, args['to'] ?? '', '');
+    }
     final isSprite =
         id == FishbowlTools.media && op == 'sprite' && sprite != null;
     final nonce = _nonce!;
@@ -364,11 +385,12 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
       completed: false,
     );
     try {
-      if (await _stopped())
+      if (await _stopped()) {
         return _result(call, '岛上操作已停止。', status: AgentToolStatus.stopped);
+      }
       if (call.validationError.isNotEmpty) return denied('鱼缸岛参数未通过核对。');
       if (FishbowlTools.read[id]?.contains(op) == true) {
-        if (op == '能力')
+        if (op == '能力') {
           return _result(
             call,
             jsonEncode({
@@ -386,6 +408,7 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
               '注意': '岛上各栏目需按需确认。地图立绘使用专用询价和确认。恋爱、贷款、金融、买车买地、建房经营未开放。',
             }),
           );
+        }
         if (id == FishbowlTools.status && op == '计时') {
           final result = await service.changeIslandSession(
             nonce,
@@ -414,8 +437,9 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
           return denied('查询条件可能包含私聊信息，请只用岛上的公开资料。');
         }
         final data = await service.privateIslandRead(nonce, _epoch, op, args);
-        if (await _stopped())
+        if (await _stopped()) {
           return _result(call, '岛上查询已停止。', status: AgentToolStatus.stopped);
+        }
         return _result(
           call,
           data,
@@ -449,18 +473,23 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
         for (final e in args.entries)
           if (e.key != 'op') e.key: e.value,
       };
-      if (values['with'] != null)
+      if (values['with'] != null) {
         values['with'] = jsonDecode(values['with'] as String);
+      }
       final hours = num.tryParse(args['in_hours'] ?? '');
       if (hours != null) values['in_hours'] = hours;
+      final dm = op == 'phone' ? IslandOwnerRequest.message(user) : null;
+      final explicitBody =
+          dm != null &&
+              (dm.quote.isNotEmpty ||
+                  IslandRelay.validBody(dm.body, values['text'])) ||
+          (op == 'post' || op == 'say') &&
+              IslandOwnerRequest.publicQuote(user).isNotEmpty;
       if (!isSprite &&
           !album &&
           _echo({
             for (final e in values.entries)
-              if (!(op == 'phone' &&
-                      e.key == 'text' &&
-                      (IslandOwnerRequest.message(user)?.quote.isNotEmpty ??
-                          false)) &&
+              if (!(explicitBody && e.key == 'text') &&
                   !const {
                     'plan',
                     'to',
@@ -478,8 +507,9 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
       if (!isSprite &&
           !album &&
           (!await service.claimIslandEffect(nonce, _epoch, messageId, id) ||
-              await _stopped()))
+              await _stopped())) {
         return denied('这条消息已经处理或状态已改变，先查原回执，不重复发起。');
+      }
       if (errand) {
         final result = await _errand(
           nonce,
@@ -540,22 +570,28 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
               },
       );
       if (answer == null) return denied('这次没有执行岛上操作。');
+      if (contact) {
+        _socialEvidence = IslandSocialEvidence(op, args['to'] ?? '', answer);
+      }
       service.invalidateIslandExtras();
-      if (await _stopped())
+      if (await _stopped()) {
         return _result(call, '设置已变化，操作结果未核实。', status: AgentToolStatus.stopped);
+      }
       if (isSprite) {
         if (const {
               IslandSpriteIntent.offer,
               IslandSpriteIntent.confirm,
             }.contains(sprite) &&
-            IslandSprites.shownRef(answer) != null)
+            IslandSprites.shownRef(answer) != null) {
           _exactOffer = answer;
+        }
         return _result(call, answer, label: '核对鱼缸岛立绘');
       }
-      if (album)
+      if (album) {
         return _albums.isEmpty
             ? denied(answer)
             : _result(call, answer, label: '已准备岛上原图', completed: true);
+      }
       if (_session != null) {
         final changed = switch (_session.action) {
           'start' => answer.startsWith('已预约') || answer.startsWith('已开启'),
@@ -639,6 +675,7 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
   String? get exactOffer => _exactOffer;
   Future<bool> get current async => _nonce == null || !await _stopped();
   bool ungrounded(String text) {
+    if (_socialEvidence?.contradicts(text) == true) return true;
     final denied =
         !_writeAttempted ||
         _facts.isEmpty ||
@@ -648,8 +685,9 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
         RegExp(
           '已经?(?:开启|安排|记下|预约|开始|延长|取消|结束|停止)|(?:约好|预约|安排|记下|开始|延长|结束|取消|停止)了',
         ).hasMatch(text) &&
-        _session.action != 'status')
+        _session.action != 'status') {
       return true;
+    }
     final social =
         _errandOp != null ||
         _facts.any((f) => const {'meet', 'phone', 'hi'}.contains(f['op']));
@@ -687,6 +725,11 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
             }
           }
         }
+      }
+      if (!dispatched && IslandSocialEvidence.claimsSent(text)) return true;
+      if (_errandOp == 'withdraw' &&
+          RegExp('自动恢复|自动发|按时发|还会发|到时会发|照常发').hasMatch(text)) {
+        return true;
       }
       if (!dispatched &&
           RegExp(
@@ -728,26 +771,30 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
         if (claims.hasMatch(part) &&
             !RegExp(
               '没有发|没发|没能发|还没发|不能发|并未发|发送失败|没取消|没有取消|取消失败|没下单|没有下单|还没下单',
-            ).hasMatch(part))
+            ).hasMatch(part)) {
           return true;
+        }
       }
     }
     if (denied &&
         RegExp(
           '(?:我|刚|已经|这边)(?:已|刚|已经|给你|帮你|都|成功|向岛上|跟岛上){0,4}(?:申请了|提交了|发了|约好了|拍好了|下单了|办好了|发出去|发出邀请|点了赞)|(?:已|已经)(?:提交|申请|下单|发出|点过赞)',
-        ).hasMatch(text))
+        ).hasMatch(text)) {
       return true;
+    }
     if (_facts.any((f) => f['tool'] == FishbowlTools.media) &&
         _albums.isEmpty &&
-        RegExp('照片发你了|原图发你了|发给你了|图发过去了|已经发图|把图发了|图片发给你|原图发给你').hasMatch(text))
+        RegExp('照片发你了|原图发你了|发给你了|图发过去了|已经发图|把图发了|图片发给你|原图发给你').hasMatch(text)) {
       return true;
+    }
     if (_facts.any(
           (f) =>
               f['tool'] == FishbowlTools.media &&
               (f['result'] as String).contains('制作中'),
         ) &&
-        RegExp('拍好了|已经完成|做好了').hasMatch(text))
+        RegExp('拍好了|已经完成|做好了').hasMatch(text)) {
       return true;
+    }
     final success = _facts.where((f) => f['status'] == 'succeeded');
     final mine = success.where((f) => f['op'] == '我的').lastOrNull?['result'];
     final receipts = [

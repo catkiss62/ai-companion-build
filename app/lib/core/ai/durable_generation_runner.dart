@@ -1507,7 +1507,7 @@ class DurableGenerationRunner {
           var text = await express(messages);
           if (session.ungrounded(text.content)) {
             text = await express([...messages, {'role':'system','content':
-                '请重新依据本轮核实结果回答。申请回合不说明人已经出发。无法核实出发或抵达时，只谈打算、当前状态和不确定的部分。'}]);
+                session.rewriteInstruction}]);
           }
           return (reasoning:text.reasoning, content:session.verifiedBody(text.content),
               toolCalls:<DeepSeekToolCall>[],finishReason:text.finishReason);

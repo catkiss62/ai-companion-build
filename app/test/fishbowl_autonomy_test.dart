@@ -152,6 +152,62 @@ void main() {
     nonce = (await service.current())!['binding'] as String;
   });
   tearDown(() => db.close());
+  for (final mode in [
+    'proposal', 'private', 'friend', 'suffix', 'single', 'duplicate',
+    'different', 'conflict',
+  ]) {
+    test('automatic Jingyu sends only verified speech and decisions: $mode', () async {
+      await service.enable(nonce, true);
+      await service.setAutonomous(nonce, true);
+      final scene = {
+        '动态': [{'post': 'm123', '名字': '小栗', 'text': '海边有海鸥'}],
+        '小手机': {
+          '约你见面': [
+            {'from': {'fish_id': 'f2'}, 'meet_id': 'm_one', 'what': '去书店'},
+          ],
+        },
+      };
+      packet['kind'] = 'jingyu';
+      packet['packet'] = {
+        'isle': {'within_s': 120},
+        'messages': [
+          {'role': 'system', 'content': '根据本轮材料写一条动态或回复。'},
+          {'role': 'user', 'content': '【情况】${jsonEncode(scene)}\n你想做什么？'},
+        ],
+        'reply': {'format': 'json', 'max_chars': 1200},
+      };
+      const message = {'to': 'f2', 'text': '我看到海鸥啦'};
+      Map decision(bool yes) => {
+        'to': 'f2',
+        'answer': {'meet_id': 'm_one', 'yes': yes},
+      };
+      final text = switch (mode) {
+        'proposal' => '我爱你，做我的男朋友吧',
+        'private' => '我的主人在私聊里告诉我小名叫虚构云朵',
+        _ => '我不谈恋爱，只做朋友吧',
+      };
+      final draft = <String, dynamic>{
+        if (mode == 'single') 'phone': message
+        else if (mode == 'duplicate') 'phone': [message, {'text': message['text'], 'to': 'f2'}]
+        else if (mode == 'different') 'phone': [message, decision(true)]
+        else if (mode == 'conflict') 'phone': [decision(true), decision(false)]
+        else if (mode == 'suffix') 'jy': [{'do': 'like', 'post': 'm123'}]
+        else 'jy': [{'do': 'post', 'text': text}],
+      };
+      responses.addAll([draft, draft]);
+      await poll();
+      final sent = calls.where((r) => r.url.path.endsWith('/ot_abc'));
+      if (const {'proposal','private','conflict'}.contains(mode)) {
+        expect(sent, isEmpty);
+        expect(lanes, hasLength(2)); // One correction, then withhold.
+      } else {
+        final actual = jsonDecode(utf8.decode(sent.single.bodyBytes))['answer'];
+        expect(actual, mode == 'single' || mode == 'duplicate'
+            ? {'phone': [message]} : draft);
+        expect(lanes, ['fishbowl_jingyu']);
+      }
+    });
+  }
   for (final mode in ['permitted', 'over budget', 'midnight']) {
     test(
       'a gift checks the individual bill and day before dispatch: $mode',

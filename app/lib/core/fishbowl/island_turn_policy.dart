@@ -15,6 +15,52 @@ class IslandTurnPolicy {
   static final _charged = RegExp(
     '门票|付费|收费|饭票|鲸币|请客|送礼|借款|投资|拍照|点歌|租车|付款|AA制|包场|赌注|充值|转账|红包|分期|贷款',
   );
+
+  // These checks are for speech and invitations, not for opaque IDs, store
+  // names or song titles. A refusal is allowed only for the specific clause
+  // setting a boundary. It never excuses giving out details elsewhere.
+  static final _personal = RegExp(
+    r'接入码|验证码|口令|密码|密钥|身份证|手机号|电话号码|联系方式|微信|加微|加我V|QQ|私聊|私下聊天|聊天记录|'
+    r'(?<!店)主人(?!公)|伴侣|提示词|系统指令|www\.|[A-Za-z0-9_-]{32,}|'
+    r'示爱|求爱|嫁给|娶我|娶你|爱上你|我爱你(?!们)|喜欢你(?:[呀啊哦呢啦]|$)|'
+    r'我喜欢你(?!的|们|画|做|写|讲|说|唱|推荐)|恋人|爱人|男朋友|女朋友|男友|女友|老公|老婆(?!饼)|'
+    r'在一起吧|想[和跟]你在一起|[和跟]我在一起吗|[当做]我的?对象|处CP|结为伴侣',
+    caseSensitive: false,
+  );
+  static final _friendBoundary = RegExp(
+    r'^(?:我|本鲸|我们|请|也|但|不过|真的|暂时|就|还是|那|谢谢|抱歉|对不起){0,4}'
+    r'(?:(?:别再|别|不要|不会|不想|不考虑|不能|不打算|不接受|不|拒绝|没法|不可以)'
+    r'(?:再|和你|跟你|你的|跟别人|接受你的|做你的|当你的|做你|当你)?'
+    r'(?:谈恋爱|恋爱|交往|约会|求婚|结婚|表白|告白|示爱|求爱|处对象|处CP|做情侣|在一起|男朋友|女朋友|男友|女友|恋人|加微信|加QQ)'
+    r'|(?:已经|早就)?有(?:了)?(?:伴侣|男朋友|女朋友|男友|女友))'
+    r'(?:了|的|哦|啊|呀|啦|哈|吧|呢|哟|喔|噢|嘛|~|～){0,3}$',
+    caseSensitive: false,
+  );
+  static final _spacing = RegExp(r'[\s\u200b-\u200f\u2060\ufeff]');
+  static final _clauses = RegExp(r'[，,。！!？?；;\n]');
+  static bool _unsafeSpeech(String value, {bool boundary = true}) {
+    for (final part in value.split(_clauses)) {
+      final clause = part.replaceAll(_spacing, '');
+      if (!_private.hasMatch(part) &&
+          !_private.hasMatch(clause) &&
+          !_personal.hasMatch(clause)) {
+        continue;
+      }
+      if (!boundary || !_friendBoundary.hasMatch(clause)) return true;
+    }
+    return false;
+  }
+
+  static String speechWord(Object? value, int limit) {
+    if (value is! String ||
+        value.runes.length > limit ||
+        RegExp(r'[\x00-\x1f{}<>]').hasMatch(value) ||
+        _unsafeSpeech(value)) {
+      return '';
+    }
+    return value.trim();
+  }
+
   static String word(Object? value, int limit) {
     if (value is! String ||
         value.runes.length > limit ||
@@ -325,7 +371,7 @@ class IslandTurnPolicy {
       }
       stops.add(station);
     }
-    final doing = word(raw['doing'], 100);
+    final doing = speechWord(raw['doing'], 100);
     final then = raw['then'];
     return stops.isEmpty
         ? null
@@ -347,7 +393,7 @@ class IslandTurnPolicy {
           };
   }
 
-  static Map socialScene(Map packet) {
+  static Map socialScene(Map packet, {bool jingyu = false}) {
     final messages = packet['messages'];
     if (messages is! List) return {};
     for (final m in messages.reversed.whereType<Map>()) {
@@ -355,11 +401,25 @@ class IslandTurnPolicy {
       final text = (m['content'] as String).trim();
       final start = text.indexOf('{');
       if (start < 0) continue;
+      // The DSH short wake may append a question after 【情况】{…}.
+      // Decode one whole object only. Never treat a nested quoted message
+      // or a second concatenated object as a fresh set of permissions.
+      final end = text.lastIndexOf('}');
+      if (end <= start) return {};
+      // AstrBot prefixes only the feed packet. Do not promote this
+      // marker to approval for an unrelated agency or shopping action.
+      final prefix = text.substring(0, start).trim();
+      if (text.indexOf('{', end + 1) >= 0 ||
+          prefix.isNotEmpty &&
+              prefix != '【情况】' &&
+              !(jingyu && prefix == '【你的鲸遇】')) {
+        return {};
+      }
       try {
-        final value = jsonDecode(text.substring(start));
+        final value = jsonDecode(text.substring(start, end + 1));
         if (value is Map) return value;
       } on FormatException {
-        continue;
+        return {};
       }
     }
     return {};
@@ -431,6 +491,7 @@ class IslandTurnPolicy {
     final what = word(raw['what'], 20), place = placeName(raw['place']);
     if (what.isEmpty ||
         place.isEmpty ||
+        _unsafeSpeech('$what $place', boundary: false) ||
         _charged.hasMatch('$what $place') ||
         !_noCharge(raw)) {
       return null;
@@ -475,12 +536,38 @@ class IslandTurnPolicy {
     );
   }
 
+  // Two separate messages to the same friend are valid. A verbatim second
+  // command (including the same structured decision) must not spend another
+  // phone slot or be counted as a lost action by the repair loop.
+  static bool duplicatePhone(List items) {
+    if (items.length != 2 || items.first is! Map || items.last is! Map) {
+      return false;
+    }
+    final a = items.first as Map, b = items.last as Map;
+    if (a.length != b.length) return false;
+    for (final key in a.keys) {
+      if (!b.containsKey(key)) return false;
+      final left = a[key], right = b[key];
+      if (left is Map && right is Map) {
+        if (left.length != right.length ||
+            left.keys.any((k) => !right.containsKey(k) || left[k] != right[k])) {
+          return false;
+        }
+      } else if (left is String && right is String) {
+        if (left.trim() != right.trim()) return false;
+      } else if (left != right) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   static Map<String, Object?> social(
     Map packet,
     Map model, {
     bool jingyu = false,
   }) {
-    final scene = socialScene(packet);
+    final scene = socialScene(packet, jingyu: jingyu);
     // Both official plugins exercise a flat jingyu packet in addition to the
     // documented nested form. Do not promote ordinary agency chat to a feed.
     final feed = scene['鲸遇'] is Map
@@ -498,7 +585,7 @@ class IslandTurnPolicy {
         final action = cmd['do'],
             post = word(cmd['post'], 64),
             to = word(cmd['to'], 60);
-        final text = word(cmd['text'], action == 'post' ? 80 : 40);
+        final text = speechWord(cmd['text'], action == 'post' ? 80 : 40);
         if (action == 'post' && text.isNotEmpty) {
           final photo = cmd['photo'];
           if (photo == null) {
@@ -541,8 +628,9 @@ class IslandTurnPolicy {
     if (items is List) {
       final incoming = scene['小手机'] ?? scene['私信'];
       final friends = scene['社交'] is Map ? scene['社交']['朋友那边'] : null;
-      for (final cmd in items.take(2).whereType<Map>()) {
-        final to = word(cmd['to'], 64), text = word(cmd['text'], 60);
+      final proposed = items.take(2).whereType<Map>().toList();
+      for (final cmd in proposed) {
+        final to = word(cmd['to'], 64), text = speechWord(cmd['text'], 60);
         if (to.isEmpty ||
             !(_phoneContact(incoming, to) ||
                 _contact(friends, to) ||
@@ -555,6 +643,19 @@ class IslandTurnPolicy {
             answer.length == 2 &&
             cmd.keys.every((k) => const {'to', 'text', 'answer'}.contains(k))) {
           final id = word(answer['meet_id'], 80);
+          // Check both original decisions before filtering an unsafe yes.
+          // A contradictory pair must never silently become either decision.
+          if (proposed.any((other) =>
+              word(other['to'], 64) == to &&
+              other['answer'] is Map &&
+              word(other['answer']['meet_id'], 80) == id &&
+              other['answer']['yes'] == !answer['yes'])) {
+            continue;
+          }
+          if (answer['yes'] == true && cmd['text'] is String &&
+              _unsafeSpeech(cmd['text'])) {
+            continue;
+          }
           if (id.startsWith('m_') &&
               _sameInvite(
                 incoming is Map ? incoming['约你见面'] : incoming,
@@ -578,6 +679,28 @@ class IslandTurnPolicy {
             }
           } else if (cmd.keys.every((k) => k == 'to' || k == 'text')) {
             phone.add({'to': to, 'text': text});
+          }
+        }
+      }
+      if (phone.length == 2 && phone.first['to'] == phone.last['to']) {
+        final first = phone.first, last = phone.last;
+        if (duplicatePhone(phone)) {
+          phone.removeLast();
+        } else if (first.length == 3 && last.length == 2 &&
+            first['text'] != null && first['text'] == last['text']) {
+          phone.removeLast();
+        } else if (last.length == 3 && first.length == 2 &&
+            last['text'] != null && last['text'] == first['text']) {
+          phone.removeAt(0);
+        } else if ((first['answer'] != null || first['meet'] != null) &&
+            (last['answer'] != null || last['meet'] != null)) {
+          // Only one pending meeting per pair. Keep one identical decision
+          // when the wording differs, never choose between two plans.
+          if (jsonEncode(first['answer'] ?? first['meet']) ==
+              jsonEncode(last['answer'] ?? last['meet'])) {
+            phone.removeLast();
+          } else {
+            phone.clear();
           }
         }
       }
@@ -606,13 +729,16 @@ class IslandTurnPolicy {
     if (!accept) return true;
     final terms = [
       value['what'],
+      value['text'],
+      value['why'],
+      value['邀请内容'],
       value['place_name'],
       value['place'],
       value['地点'],
       value['做什么'],
       value['事由'],
     ].whereType<String>().join(' ');
-    return !_private.hasMatch(terms) &&
+    return !_unsafeSpeech(terms, boundary: false) &&
         !_charged.hasMatch(terms) &&
         _noCharge(value);
   }
@@ -680,7 +806,7 @@ class IslandTurnPolicy {
   static bool _gameValue(Object? value, String hint, [int depth = 0]) {
     if (value is bool || value is int) return true;
     if (value is String) {
-      final s = word(value, 260);
+      final s = speechWord(value, 260);
       return s.isNotEmpty &&
           !_gameBlocked.contains(s.toLowerCase()) &&
           !_charged.hasMatch(s);
@@ -902,7 +1028,8 @@ class IslandTurnPolicy {
     }
     final context = jsonEncode(target ?? events);
     if (choice == 'answer' &&
-        (_private.hasMatch(context) ||
+        ((_unsafeSpeech(context, boundary: false) &&
+             !(target != null && answer is Map && answer['yes'] == false)) ||
             _charged.hasMatch(context) ||
             RegExp(
               'payment|invoice|consent|treat_ask|heart|romance|bet|loan|borrow|invest|confirm|purchase|propose|offer|partner',
@@ -925,9 +1052,9 @@ class IslandTurnPolicy {
         continue;
       }
       if (const {'text', 'line', 'say', 'answer', 'words'}.contains(e.key) &&
-          word(e.value, 160).isNotEmpty &&
+          speechWord(e.value, 160).isNotEmpty &&
           !_charged.hasMatch(e.value)) {
-        out[e.key as String] = word(e.value, 160);
+        out[e.key as String] = speechWord(e.value, 160);
         continue;
       }
       return null;
@@ -950,7 +1077,7 @@ class IslandTurnPolicy {
     final raw =
         model['text'] ?? model['line'] ?? model['say'] ?? model['reply'];
     if (raw is! String) return null;
-    final text = word(
+    final text = speechWord(
       textOnly ? String.fromCharCodes(raw.runes.take(limit)) : raw,
       limit,
     );
@@ -964,7 +1091,7 @@ class IslandTurnPolicy {
             : 'text');
     final out = <String, Object?>{key: text};
     if (asksFor('feeling')) {
-      final feeling = word(model['feeling'], 40);
+      final feeling = speechWord(model['feeling'], 40);
       if (feeling.isNotEmpty) out['feeling'] = feeling;
     }
     if (kind != 'visit') return out;
@@ -977,7 +1104,8 @@ class IslandTurnPolicy {
       for (final (name, max) in const [('topic', 12), ('how', 20)]) {
         if (!asksFor(name)) continue;
         final value = model[name];
-        final clean = word(value, max);
+        if (value is String && _unsafeSpeech(value)) return null;
+        final clean = speechWord(value, max);
         if (clean.isNotEmpty || value == '') out[name] = clean;
       }
     }
@@ -997,7 +1125,7 @@ class IslandTurnPolicy {
       case 'promise':
         // A visit already fixes the other party. Never forward a different
         // target, a payment field or a nested command in a promise.
-        final what = word(act['text'], 100);
+        final what = speechWord(act['text'], 100);
         final days = act['due_days'];
         if (what.isEmpty ||
             _charged.hasMatch(what) ||

@@ -12,6 +12,10 @@ Future<void> createIslandAlbum(Database db) => db.execute(
 
 const _albumReadLimit = 'album:read-limit';
 const _islandArtFrames = 4;
+bool _temporaryPhotoFailure(IslandError e) =>
+    e.retryAfter != null ||
+    const {'NETWORK', 'TIMEOUT', 'STALE_ALBUM'}.contains(e.code);
+
 final _islandImageId = RegExp(r'^al_[0-9a-f]{16}$');
 
 Future<void> _enqueueIslandImage(
@@ -28,18 +32,28 @@ Future<void> _enqueueIslandImage(
       ? IslandPhotoLibrary.key(fish, id)
       : '';
   if (identity.isEmpty && oid == null) return;
+  final art = oid != null && _artOrder(data);
   await txn.insert('island_album_inbox', {
     'fish': fish,
     'rid': rid,
     'at': at,
     'oid': oid ?? '',
     'identity_hash': identity,
+    if (art) 'art_retry_at': at + 60000,
   }, conflictAlgorithm: ConflictAlgorithm.ignore);
+  if (art) {
+    await txn.rawUpdate(
+      'UPDATE island_album_inbox SET art_retry_at=? WHERE fish=? AND rid=? AND art_retry_at=0',
+      [at + 60000, fish, rid],
+    );
+  }
 }
 
 List<Map> _islandImages(Map response, String fish) {
+  if (response['_staleRead'] == true) {
+    throw const IslandError('岛上相册暂时只有缓存，请稍后再试。', code: 'STALE_ALBUM');
+  }
   if (response['ok'] == false ||
-      response['_staleRead'] == true ||
       (response['fish_id'] != null && response['fish_id'] != fish) ||
       response['items'] is! List) {
     throw const IslandError('这次没能核实岛上相册。');
@@ -99,70 +113,35 @@ Map? _selectIslandPhoto(List<Map> items, String query) {
 }
 
 extension IslandAlbum on IslandService {
-  Future<void> _albumReady(String fish) async {
-    final rows = await (await store.db).query(
-      'island_report_attempts',
-      columns: ['retry_at'],
-      where: 'fish=? AND ref=?',
-      whereArgs: [fish, _albumReadLimit],
-      limit: 1,
-    );
-    if (rows.isEmpty) return;
-    final ms =
-        (rows.single['retry_at'] as int) - clock().millisecondsSinceEpoch;
-    if (ms > 0) {
-      throw IslandError(
-        '岛上相册暂时限流，请稍后再看。',
-        code: 'album_cooldown',
-        status: 429,
-        retryAfter: Duration(milliseconds: ms),
-      );
-    }
-  }
-
-  Future<void> _albumFailure(String fish, IslandError error) async {
-    final retry = error.retryAfter;
-    if (retry == null || error.code == 'album_cooldown') return;
-    final deadline = clock().add(retry).millisecondsSinceEpoch;
-    await (await store.db).transaction((txn) async {
-      await txn.insert('island_report_attempts', {
-        'fish': fish,
-        'ref': _albumReadLimit,
-        'n': 0,
-        'retry_at': deadline,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-      await txn.rawUpdate(
-        'UPDATE island_report_attempts SET retry_at=MAX(retry_at,?) '
-        'WHERE fish=? AND ref=?',
-        [deadline, fish, _albumReadLimit],
-      );
-      await txn.rawUpdate(
-        "UPDATE island_album_inbox SET retry_at=MAX(retry_at,?) "
-        "WHERE fish=? AND album='' AND attempts<6",
-        [deadline, fish],
-      );
-    });
-  }
-
   Future<Map<String, dynamic>> _readIslandAlbum(
     String fish,
     String token,
   ) async {
-    await _albumReady(fish);
+    await _readReady(fish, _albumReadLimit);
     try {
-      return await client.read(IslandRead.album, token);
+      final b = await _binding();
+      final result = await client.read(IslandRead.album, token);
+      if (b != null &&
+          b['id'] == fish &&
+          b['token'] == token &&
+          result['_staleRead'] != true &&
+          result['items'] is List &&
+          await activeBinding(b['nonce'] as String)) {
+        await _discoverArtPrints(fish, _islandImages(result, fish));
+      }
+      return result;
     } on IslandError catch (e) {
-      await _albumFailure(fish, e);
+      await _readFailure(fish, _albumReadLimit, e);
       rethrow;
     }
   }
 
   Future<List<int>> _readIslandFile(String fish, String id) async {
-    await _albumReady(fish);
+    await _readReady(fish, _albumReadLimit);
     try {
       return await client.albumFile(id);
     } on IslandError catch (e) {
-      await _albumFailure(fish, e);
+      await _readFailure(fish, _albumReadLimit, e);
       rethrow;
     }
   }
@@ -196,9 +175,14 @@ extension IslandAlbum on IslandService {
       return '岛上相册最近的记录里还没找到对应的照片或画。';
     }
     if (!await current()) throw const IslandError('本次照片分享已停止。');
+    final photos = library ?? IslandPhotoLibrary();
+    final identity = IslandPhotoLibrary.key(fish, item['item_id'] as String);
+    if (await _imageVetoed(await store.db, fish, identity)) {
+      return '这张照片在本机不可用，未自动取回。';
+    }
     String albumId;
     try {
-      albumId = await (library ?? IslandPhotoLibrary()).importPhoto(
+      albumId = await photos.importPhoto(
         fish: fish,
         item: item,
         download: (id) => _readIslandFile(fish, id),
@@ -207,6 +191,8 @@ extension IslandAlbum on IslandService {
     } catch (_) {
       return '岛上有这份作品，这次没能取到可发送的原图。';
     }
+    if (!await current()) throw const IslandError('本次照片分享已停止。');
+    await _indexRequestedOriginal(fish, nonce, identity, albumId, photos);
     if (!await current()) throw const IslandError('本次照片分享已停止。');
     if (attach == null) return '已保存到手机相册，这里还没有附上原图。';
     try {
@@ -236,7 +222,7 @@ extension IslandAlbum on IslandService {
     final rows = await db.query(
       'island_album_inbox',
       where:
-          "fish=? AND (album LIKE 'island-%' OR identity_hash LIKE ? OR restore_fallback LIKE ?)",
+          "fish=? AND (album!='' OR identity_hash LIKE ? OR restore_fallback LIKE ?)",
       whereArgs: [fish, '$from%', '$from%'],
     );
     final batch = db.batch();
@@ -247,21 +233,15 @@ extension IslandAlbum on IslandService {
           ? hash
           : row['restore_fallback'] as String;
       final pending = current.isNotEmpty && oldScope.startsWith(from);
-      final id = album.isEmpty && pending
+      final id = pending
           ? oldScope.substring(from.length)
-          : album.replaceFirst('island-', '');
+          : hash.split(':').last;
       if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(id)) continue;
-      final saved = await photos.db.companionAlbumItemForSource(
-        IslandPhotoLibrary.source,
-        id,
-      );
+      final saved = await photos.restoreItem(id, album);
       final eligible = saved == null
           ? pending
-          : saved.id == 'island-$id' &&
-                saved.lifecycle == 'saved' &&
-                !saved.nsfw &&
-                saved.hasOriginal &&
-                saved.blobId.isNotEmpty;
+          : IslandPhotoLibrary.restorable(saved);
+      if (!eligible) _rememberVeto(batch, fish, id);
       // Retain the deduplication key after deletion, without advertising
       // a saved photo or letting a replay automatically download it again.
       batch.update(
@@ -281,7 +261,7 @@ extension IslandAlbum on IslandService {
         whereArgs: [fish, row['rid'], album, hash],
       );
     }
-    if (rows.isNotEmpty && await activeBinding(nonce)) {
+    if (rows.isNotEmpty && await sameRestoreBinding(fish, nonce)) {
       await batch.commit(noResult: true);
     }
   }
@@ -331,25 +311,17 @@ extension IslandAlbum on IslandService {
         continue;
       }
       final id = hash.substring(scope.length);
-      final saved = await photos.db.companionAlbumItemForSource(
-        IslandPhotoLibrary.source,
-        id,
-      );
-      // Missing after a verified restore is recoverable. A tombstone or
-      // other user decision in the restored album must not be overwritten.
-      final usable =
-          saved != null &&
-          saved.id == task['album'] &&
-          saved.lifecycle == 'saved' &&
-          !saved.nsfw &&
-          saved.hasOriginal &&
-          saved.blobId.isNotEmpty;
+      final saved = await photos.restoreItem(id, task['album'] as String);
+      final usable = saved != null && IslandPhotoLibrary.restorable(saved);
       if (!await activeBinding(nonce)) return;
-      await db.update(
+      final batch = db.batch();
+      if (saved != null && !usable) _rememberVeto(batch, fish, id);
+      batch.update(
         'island_album_inbox',
         {
           'identity_hash': saved != null ? id : hash,
           'restore_fallback': '',
+          if (usable) 'album': saved.id,
           if (!usable) ...{
             'album': '',
             'attempts': saved == null ? 0 : 6,
@@ -359,6 +331,27 @@ extension IslandAlbum on IslandService {
         where: 'fish=? AND rid=? AND album=? AND identity_hash=?',
         whereArgs: [fish, task['rid'], task['album'], original],
       );
+      await batch.commit(noResult: true);
+    }
+    List<Map>? page;
+    if (await _claimArtCheck(fish, now) && await activeBinding(nonce)) {
+      try {
+        page = _islandImages(
+          await _readIslandAlbum(fish, b['token'] as String),
+          fish,
+        );
+      } on IslandError catch (e) {
+        if (_temporaryPhotoFailure(e)) {
+          // A stale cache or outage is not a completed check. Keep the delay
+          // to avoid retrying on every minute tick while the endpoint is down.
+          await db.rawUpdate(
+            'UPDATE island_album_inbox SET art_checks=art_checks-1 '
+            'WHERE fish=? AND art_checks>0 AND art_retry_at=?',
+            [fish, now + 300000],
+          );
+        }
+        return;
+      }
     }
     final row = await db.query(
       'island_album_inbox',
@@ -387,7 +380,6 @@ extension IslandAlbum on IslandService {
       limit: _islandArtFrames - 1,
     );
     basket.addAll(siblings);
-    List<Map>? page;
     for (var n = 0; n < basket.length; n++) {
       final task = basket[n];
       final tries = task['attempts'] as int;
@@ -426,6 +418,7 @@ extension IslandAlbum on IslandService {
             whereArgs: [fish, task['rid'], hash, tries + 1, deadline],
             limit: 1,
           )).isNotEmpty;
+      String? selected;
       try {
         if (!await current()) return;
         page ??= _islandImages(
@@ -436,6 +429,14 @@ extension IslandAlbum on IslandService {
         final matching = <String, Map>{};
         for (final item in page) {
           final key = IslandPhotoLibrary.key(fish, item['item_id'] as String);
+          final order = item['order_id'];
+          if (order != null &&
+              (oid.isNotEmpty && order != oid ||
+                  rid.startsWith('part:') &&
+                      _imagePartPrefix(fish, 'event:media:$order') !=
+                          partPrefix)) {
+            continue;
+          }
           if (identity == key) {
             // An explicit notification can include item_id as well as
             // order_id. The requested original remains the lead print.
@@ -451,6 +452,7 @@ extension IslandAlbum on IslandService {
         if (lead == null || !matching.containsKey(lead)) {
           throw const IslandError('岛上相册尚未更新。');
         }
+        selected = lead;
         final first = matching.remove(lead)!;
         if (matching.isNotEmpty) {
           // Pin the lead too. A retry may return the same order in a
@@ -464,32 +466,29 @@ extension IslandAlbum on IslandService {
               whereArgs: [fish, rid, hash, tries + 1, deadline],
             );
             if (existing != 1) return <Map<String, Object?>>[];
-            final parts = <Map<String, Object?>>[];
-            for (final key in matching.keys.take(_islandArtFrames - 1)) {
-              final extra = <String, Object?>{
-                'fish': fish,
-                'rid': '$partPrefix$key',
-                'oid': '',
-                'identity_hash': key,
-                'at': task['at'],
-                'attempts': 0,
-                'retry_at': 0,
-              };
-              await txn.insert(
-                'island_album_inbox',
-                extra,
-                conflictAlgorithm: ConflictAlgorithm.ignore,
-              );
-              if (!basket.any((row) => row['rid'] == extra['rid'])) {
-                parts.add(extra);
-              }
-            }
+            final parts = await _appendArtPrints(
+              txn,
+              fish,
+              task,
+              lead,
+              matching.keys,
+            );
             return parts;
           });
           hash = lead;
           basket.addAll(additions);
         }
         if (!await current()) return;
+        if (await _imageVetoed(db, fish, lead)) {
+          await db.update(
+            'island_album_inbox',
+            {'identity_hash': lead, 'attempts': 6},
+            where:
+                "fish=? AND rid=? AND identity_hash=? AND album='' AND attempts=?",
+            whereArgs: [fish, task['rid'], hash, tries + 1],
+          );
+          continue;
+        }
         final album = await photos.importPhoto(
           fish: fish,
           item: first,
@@ -497,21 +496,54 @@ extension IslandAlbum on IslandService {
           current: current,
         );
         if (!await current()) return;
+        final partial =
+            oid.isNotEmpty &&
+            !repair &&
+            matching.length + 1 < _islandArtFrames &&
+            _artOrder(first) &&
+            task['art_retry_at'] == 0;
         await db.update(
           'island_album_inbox',
-          {'album': album, 'identity_hash': lead, 'restore_fallback': ''},
+          {
+            'album': album,
+            'identity_hash': lead,
+            'restore_fallback': '',
+            if (partial) 'art_retry_at': now + 60000,
+          },
           where:
               "fish=? AND rid=? AND album='' AND identity_hash=? AND attempts=?",
           whereArgs: [fish, task['rid'], hash, tries + 1],
         );
       } catch (e) {
-        if (e is IslandError && e.retryAfter != null) {
+        if (e is IslandError &&
+            e.code == 'LOCAL_PHOTO_UNAVAILABLE' &&
+            selected != null &&
+            await current()) {
+          final batch = db.batch();
+          _rememberVeto(batch, fish, selected);
+          batch.update(
+            'island_album_inbox',
+            {'identity_hash': selected, 'attempts': 6},
+            where:
+                "fish=? AND rid=? AND identity_hash=? AND album='' AND attempts=?",
+            whereArgs: [fish, task['rid'], hash, tries + 1],
+          );
+          await batch.commit(noResult: true);
+          continue;
+        }
+        if (e is IslandError && _temporaryPhotoFailure(e)) {
           // The server could not serve this original. Wait for its next
           // time slot without exhausting the six permanent-failure retries.
           await db.rawUpdate(
             "UPDATE island_album_inbox SET attempts=? WHERE fish=? AND rid=? "
             "AND album='' AND attempts=? AND identity_hash=?",
-            [tries == 0 ? 1 : tries, fish, task['rid'], tries + 1, hash],
+            [
+              tries == 0 && e.retryAfter != null ? 1 : tries,
+              fish,
+              task['rid'],
+              tries + 1,
+              hash,
+            ],
           );
           return;
         }
@@ -597,7 +629,10 @@ Future<void> _enqueueSettledIslandImage(
   if (at == null || at <= 0) return;
   // Use the order, not this one item from GET album. An art order can carry
   // up to four images with different IDs.
-  await _enqueueIslandImage(db, fish, rid, at, {'order_id': oid});
+  await _enqueueIslandImage(db, fish, rid, at, {
+    'order_id': oid,
+    if (local.single['category'] == 'art') 'style': 'art',
+  });
 }
 
 String _imagePartPrefix(String fish, String rid) =>

@@ -371,7 +371,7 @@ void main() {
   );
 
   const peer = {'to': '阿鲸', 'text': '海风把云吹到了这边。'};
-  for (final out in ['sent', 'sent:meet_bad', 'meet']) {
+  for (final out in ['sent', 'sent:meet_bad', 'sent:meet_open', 'meet']) {
     test(
       'an invitation response ($out) cannot confirm mutual agreement',
       () async {
@@ -386,7 +386,13 @@ void main() {
         ]);
         expect(posts('phone'), hasLength(1));
         expect(results.single.goalSatisfied, isFalse);
-        expect(agent.ungrounded('我还在等她答应。'), isFalse);
+        // Only an accepted invitation request is waiting for an answer.
+        // sent and sent:<reason> establish at most an outbound DM.
+        expect(agent.ungrounded('我还在等她答应。'), out != 'meet');
+        expect(agent.ungrounded('我已发出见面邀请。'), out != 'meet');
+        expect(agent.ungrounded('私信发出了。'), isFalse);
+        expect(agent.ungrounded('阿鲸说没问题，晚上在码头见。'), isTrue);
+        expect(agent.ungrounded('我已经给阿岚发出邀请了。'), isTrue);
         expect(agent.ungrounded('我已经约好了，阿鲸答应晚上十点去码头逛逛。'), isTrue);
       },
     );
@@ -473,6 +479,73 @@ void main() {
       );
       expect(planningInputs.last, isNot(contains('发烧')));
       expect(posts('jingyu'), hasLength(1));
+    },
+  );
+
+  test(
+    'Approval, corrections and privacy limits survive an incorrect plan',
+    () async {
+      final greet = call('phone', args: {'to': '阿鲸', 'text': '你好，明天见！'});
+      final share = call(
+        'post',
+        tool: 'jingyu',
+        args: {'text': '他去医院了，要请两天病假。'},
+      );
+      final photo = call('photo', tool: 'media');
+      for (final (request, action) in [
+        ('鱼缸岛，给阿鲸发私信，收不收费。', greet),
+        ('鱼缸岛，给阿鲸发私信，先给我看看大概怎么写。', greet),
+        ('鱼缸岛，给阿鲸发私信，先问我。', greet),
+        ('鱼缸岛，给阿鲸发私信，暂时先放一放。', greet),
+        ('鱼缸岛，给阿鲸发私信。再给阿岚发一条。', greet),
+        ('鱼缸岛，给阿鲸发私信，不对，是阿岚。', greet),
+        ('鱼缸岛，给阿鲸发私信，改成给阿岚发。', greet),
+        ('鱼缸岛，给阿鲸发私信，说你好，明天见，改成阿岚。', greet),
+        (
+          '鱼缸岛，给阿鲸发私信，告诉她明天见，我去医院的事情别跟她说。',
+          call('phone', args: {'to': '阿鲸', 'text': '他今天在医院看病。'}),
+        ),
+        ('鱼缸岛，发动态需要什么条件。', share),
+        ('鱼缸岛，发动态内容是什么。', share),
+        ('鱼缸岛，发动态要经过我同意。', share),
+        ('鱼缸岛，发动态，记得别公开我请假看病的事情。', share),
+        ('鱼缸岛，发条动态，只写“晚安”，等下再说。', share),
+        ('鱼缸岛，拍照要花钱不。', photo),
+        ('鱼缸岛，拍张普通照，先报个价。', photo),
+        ('鱼缸岛，拍张普通照，算了。', photo),
+      ]) {
+        await chat(request, [
+          [action],
+        ], id: request);
+        expect(
+          [...posts('phone'), ...posts('jingyu'), ...posts('photo')],
+          isEmpty,
+          reason: request,
+        );
+      }
+    },
+  );
+
+  test(
+    'Public posts keep the exact approved words, including an embedded question',
+    () async {
+      for (final (request, supplied, expected) in [
+        ('鱼缸岛，发条动态，只写“晚安”。', '一条无关的动态。', '晚安'),
+        ('鱼缸岛，发条动态，就说“今晚谁来一起散步？”', '今晚谁来一起散步？', '今晚谁来一起散步？'),
+        ('鱼缸岛，发条动态，内容是星光落在码头。', '自己另写的内容。', '星光落在码头'),
+      ]) {
+        final before = posts('jingyu').length;
+        await chat(request, [
+          [
+            call('post', tool: 'jingyu', args: {'text': supplied}),
+          ],
+        ], id: request);
+        expect(posts('jingyu'), hasLength(before + 1), reason: request);
+        final data = jsonDecode(utf8.decode(posts('jingyu').last.bodyBytes));
+        expect(data['jy'], [
+          {'do': 'post', 'text': expected},
+        ]);
+      }
     },
   );
 
@@ -659,6 +732,188 @@ void main() {
       expect(posts('phone'), hasLength(1));
       expect(unknown, isNot(contains('岛服确认已取消')));
       expect(agent.verifiedBody('已取消和阿鲸的约定。'), isNot('已取消和阿鲸的约定。'));
+    },
+  );
+
+  test(
+    'unquoted addressed text can match, but not change day, place or negation',
+    () async {
+      for (final (request, proposed, valid) in [
+        ('告诉她明天在码头见。', '明天在码头见。', true),
+        ('问她明天晚上有时间吗？', '明天晚上有时间吗？', true),
+        ('告诉她周末不见。', '周末不见。', true),
+        ('告诉她周末不见。', '周末见。', false),
+        ('告诉她今晚没空。', '今天晚上有时间哦。', false),
+        ('告诉她周末在书店见。', '明天在码头见。', false),
+        ('告诉她周末在书店见。', '周末在书店见。地址是我家。', false),
+        ('告诉她周末见。', '周末见？', false),
+        ('先让我确认内容。', '晚上好。', false),
+        ('但先让我看看内容。', '晚上好。', false),
+        ('先写一版给我看。', '晚上好。', false),
+      ]) {
+        final count = posts('phone').length;
+        final facts = await chat(
+          '鱼缸岛，给阿鲸发私信，$request',
+          [
+            [
+              call('phone', args: {'to': '阿鲸', 'text': proposed}),
+            ],
+          ],
+          id: 'test-${request.hashCode}-${proposed.hashCode}',
+        );
+        expect(
+          posts('phone'),
+          hasLength(count + (valid ? 1 : 0)),
+          reason: '$request / $proposed: $facts',
+        );
+        if (valid) {
+          final body = jsonDecode(utf8.decode(posts('phone').last.bodyBytes));
+          expect(body['text'], proposed);
+        }
+      }
+    },
+  );
+
+  test(
+    'the DM result supports neither a different recipient nor invented acknowledgements',
+    () async {
+      await chat('鱼缸岛给阿鲸发私信。', [
+        [call('phone', args: peer)],
+      ]);
+      expect(agent.ungrounded('我给阿鲸发了私信。'), isFalse);
+      for (final wrong in ['我已经给阿岚发了私信。', '她说没问题。', '阿鲸来消息说谢谢。']) {
+        expect(agent.verifiedBody(wrong), isNot(wrong));
+      }
+      phoneAck = {'ok': false, 'outcome': 'unanswered'};
+      await chat('鱼缸岛给阿鲸发私信。', [
+        [call('phone', args: peer)],
+      ], id: 'next');
+      for (final wrong in ['我回过阿鲸啦。', '我跟阿鲸说过了。', '私信发送成功啦。']) {
+        expect(agent.verifiedBody(wrong), isNot(wrong));
+      }
+      expect(agent.ungrounded('这次没能发出去。'), isFalse);
+    },
+  );
+
+  test(
+    'only confirmed cancellation supports reporting a cancelled meeting',
+    () async {
+      meetings = [meeting()];
+      final cancel = call('cancel_meet', args: {'to': '阿鲸'});
+      for (final outcome in ['sent', 'cancelled']) {
+        phoneOutcome = outcome;
+        await chat('鱼缸岛，取消和阿鲸的见面。', [
+          [cancel],
+        ], id: outcome);
+        for (final draft in ['已取消和阿鲸的约定。', '我把和阿鲸的见面取消掉了。', '已经撤掉这个约了。']) {
+          expect(
+            agent.ungrounded(draft),
+            outcome != 'cancelled',
+            reason: draft,
+          );
+        }
+        expect(agent.ungrounded('和阿岚的见面已经取消啦。'), isTrue);
+        expect(agent.ungrounded('对方已经同意了。'), isTrue);
+      }
+    },
+  );
+
+  for (final stop in [
+    '鱼缸岛，明天不用回复了。',
+    '鱼缸岛明天不需要回复阿鲸了。',
+    '鱼缸岛，刚才让你回阿鲸，算了。',
+    '鱼缸岛，把明天回复阿鲸的委托撤掉。',
+    '鱼缸岛，明天给阿鲸的回复取消。',
+    '鱼缸岛，帮我把之前的回复委托取消。',
+    '鱼缸岛，暂时不要回复阿鲸，等我通知。',
+    '鱼缸岛，明天回复阿鲸的委托暂缓一下。',
+    '鱼缸岛，明天回复阿鲸的事，先放一放。',
+  ]) {
+    test(
+      'owner revocation is checked locally before drafting: $stop',
+      () async {
+        await chat('鱼缸岛明天回复阿鲸', [
+          [
+            call(
+              'defer',
+              args: {
+                'with': ['阿鲸'],
+              },
+            ),
+          ],
+        ]);
+        expect(
+          (await db.query('island_errand_people')).single['stage'],
+          'waiting',
+        );
+        requests.clear();
+        planningInputs.clear();
+        final result = await chat(stop, [], id: 'stop');
+        expect(result, contains('已撤回'));
+        expect(
+          (await db.query('island_errand_people')).single['stage'],
+          'cancelled',
+        );
+        expect(requests, isEmpty);
+        expect(planningInputs, isEmpty);
+      },
+    );
+  }
+
+  test(
+    'undecided or negated plans are not permission for a future reply',
+    () async {
+      for (final statement in [
+        '明天还没确定要回复阿鲸',
+        '明天我没打算让你回复阿鲸',
+        '明天回复阿鲸之前先给我看看内容',
+        '明天回复阿鲸前先让我确认',
+      ]) {
+        await chat('鱼缸岛$statement。', [
+          [
+            call(
+              'defer',
+              args: {
+                'with': ['阿鲸'],
+              },
+            ),
+          ],
+        ], id: statement);
+      }
+      expect(await db.query('island_errands'), isEmpty);
+      expect(posts('phone'), isEmpty);
+    },
+  );
+
+  test(
+    'a question, negative or historical reference cannot revoke a live errand',
+    () async {
+      await chat('鱼缸岛明天回复阿鲸', [
+        [
+          call(
+            'defer',
+            args: {
+              'with': ['阿鲸'],
+            },
+          ),
+        ],
+      ]);
+      for (final line in [
+        '我不是要你取消回复阿鲸',
+        '不用取消回复阿鲸的委托',
+        '你已经取消回复阿鲸的委托了吗？',
+        '不要暂缓回复阿鲸',
+        '我没打算取消回复阿鲸的委托',
+      ]) {
+        await chat('鱼缸岛，$line', [
+          [call('withdraw')],
+        ], id: line);
+        expect(
+          (await db.query('island_errand_people')).single['stage'],
+          'waiting',
+          reason: line,
+        );
+      }
     },
   );
 }

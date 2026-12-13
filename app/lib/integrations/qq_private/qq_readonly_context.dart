@@ -3,6 +3,7 @@ import 'package:path/path.dart' as path;
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import '../../core/ai/prompt_builder.dart';
+import '../../core/fishbowl/island_recall.dart';
 import 'qq_archive_reader.dart';
 import '../../core/memory/memory_successor_recall.dart';
 import '../../core/database/app_database.dart';
@@ -19,7 +20,11 @@ import '../../core/models/reference_document.dart';
 /// The only memory boundary exposed to QQ. It returns text snapshots, never
 /// database handles or write methods. No ChatController/Extractor/Dream calls.
 class QqReadOnlyContext {
-  QqReadOnlyContext(this._sql);
+  QqReadOnlyContext(this._sql, {this.islandScope});
+  // A fresh decision for each prompt and again before handing it to QQ.
+  // A group message can never grant access to disabled island history.
+  final IslandRecallScope Function()? islandScope;
+  IslandRecallScope _visibility() => islandScope?.call() ?? IslandRecallScope(mode: 'qq');
   final DatabaseExecutor _sql;
 
   /// A fresh OS-enforced read-only connection for each bounded operation.
@@ -71,15 +76,19 @@ class QqReadOnlyContext {
         '${List.filled(terms.length, "instr(lower(content || ' ' || tags || ' ' || subject_key || ' ' || topic_key), ?) > 0").join(' OR ')})',
       whereArgs: terms.map((s) => s.toLowerCase()).toList(),
       orderBy: 'importance DESC, retention_score DESC, updated_at DESC', limit: 400);
+    final scope = _visibility();
+    await scope.resolveFor(rows);
     final scored = <({MemoryItem item, double score})>[];
     for (final row in rows) {
       final item = MemoryItem.fromDb(row);
-      if (!MemoryAdmissionPolicy.forPrompt(item)) continue;
+      if (!scope.allows(item.source) || !MemoryAdmissionPolicy.forPrompt(item)) continue;
       final result = MemoryRetrievalPolicy.evaluate(query: query, item: item, enforceCooldown: false);
       if (result.direct) scored.add((item: item, score: result.score));
     }
     scored.sort((a,b) => b.score.compareTo(a.score));
-    return <String,MemoryItem>{for(final item in await MemorySuccessorRecall.find(_sql,query))item.id:item,
+    final successors = await MemorySuccessorRecall.find(_sql,query);
+    await scope.resolveSources(successors.map((item) => item.source));
+    return <String,MemoryItem>{for(final item in successors) if(scope.allows(item.source)) item.id:item,
       for(final s in scored)s.item.id:s.item}.values.take(8).toList();
   }
 
@@ -112,13 +121,15 @@ class QqReadOnlyContext {
         if(rows.isEmpty || stamp.entries.any((e)=>rows.single[e.key]!=e.value)) return false;
       }
     }
+    final scope = _visibility();
     for (final value in raw['memories'] as List) {
       final stamp = MemoryRevisionSnapshot.decode(value);
       if (stamp == null) return false;
       final rows = await _sql.query('memory_items', where: 'id = ?', whereArgs: [stamp.id], limit: 1);
       if (rows.isEmpty) return false;
       final item = MemoryItem.fromDb(rows.single);
-      if (!item.isActive || !MemoryAdmissionPolicy.forPrompt(item) || !stamp.matches(item)) return false;
+      await scope.resolveFor(rows);
+      if (!scope.allows(item.source) || !item.isActive || !MemoryAdmissionPolicy.forPrompt(item) || !stamp.matches(item)) return false;
     }
     return true;
   }

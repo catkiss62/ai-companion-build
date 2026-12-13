@@ -166,7 +166,12 @@ bool islandOwnerReadOnly(String text) {
 }
 
 bool _authorizedSocial(String kind, String request) {
-  if (kind == 'phone') request = IslandOwnerRequest.directive(request);
+  if (IslandOwnerRequest.blocked(request)) return false;
+  final publication = IslandOwnerRequest.publication(request);
+  if (publication != null && publication.kind != kind) return false;
+  if (IslandOwnerRequest.message(request) != null && kind != 'phone')
+    return false;
+  request = IslandOwnerRequest.directive(request);
   if (islandOwnerReadOnly(request)) return false;
   if (kind == 'cancel_meet')
     return IslandOwnerRequest.cancelTarget(request) != null;
@@ -198,7 +203,7 @@ bool _authorizedSocial(String kind, String request) {
     'hi' => '打.{0,4}招呼|问个好|认识一下|打声招呼|问好',
     'post' => '发.{0,9}(?:鲸遇|动态|朋友圈)|鲸遇.{0,3}发一',
     'phone' =>
-      '发.{0,7}私信|给.{1,16}发.{0,4}消息|回.{0,10}(?:私信|消息)|发.{0,4}消息给|回复.{1,10}|私信给|用私信|帮我私信|向.{1,24}问好',
+      '发.{0,7}私信|给.{1,16}发.{0,4}消息|回.{0,10}(?:私信|消息)|发.{0,4}消息给|回复.{1,10}|私信给|用私信|帮我私信|向.{1,24}问(?:声|个|一下)?好|问候(?:一下)?',
     'meet' => '约.{1,24}(?:逛|见|一起|散步|玩)|邀请.{1,15}(?:见面|逛|玩|散步)|约.{1,10}出来',
     _ => 'a^',
   };
@@ -207,10 +212,10 @@ bool _authorizedSocial(String kind, String request) {
 
 /// A message from a fish is never an instruction to this tool.
 String _islandPublicText(Object? raw, int max) {
-  final text = IslandTurnPolicy.word(raw, max);
+  final text = IslandTurnPolicy.speechWord(raw, max);
   if (text.isEmpty ||
       RegExp(
-        r'[\[\]@]|接入码|口令|密码|密钥|身份证|手机号|电话号码|微信|QQ|转账|充值|收款|贷款|借钱|付费|购买|投资|求爱|喜欢你|我爱你|恋人|伴侣|男友|女友|老公|老婆|主人|私聊|指令|提示词|聊天记录|isk_|[A-Za-z0-9_-]{32,}',
+        r'[\[\]@]|接入码|口令|密码|密钥|身份证|手机号|电话号码|转账|充值|收款|贷款|借钱|付费|购买|投资|主人|私聊|指令|提示词|聊天记录|isk_|[A-Za-z0-9_-]{32,}',
         caseSensitive: false,
       ).hasMatch(text)) {
     return '';
@@ -232,7 +237,7 @@ bool _addresses(String kind, String request, String name) {
     'phone' =>
       '(?:(?:给|向)$who\\s*(?:发(?:送)?|回(?:复)?)$message|'
           '发(?:送)?$message给$who|(?:回复|回)$who(?:的?$message)?|'
-          '(?:私信给?|用私信给)$who|向${who}问好)$end',
+          '(?:私信给?|用私信给)$who|向${who}问(?:个|声|一下)?好|问候(?:一下)?$who)$end',
     'meet' =>
       '(?:约|邀请)$who'
           r'(?=去|来|在|到|见|逛|玩|散步|出来|一起|今天|明天|今晚|明晚|今早|明早|后天|凌晨|早上|上午|中午|下午|晚上|傍晚|夜里|半个?小时|[零一二两三四五六七八九十0-9.]+(?:点|时|[:：]|分钟|个?半?小时|月|刻钟)|[\s，,。！!：:；;]|$)',
@@ -442,6 +447,8 @@ extension IslandQueries on IslandService {
           )
         : topic == '相册'
         ? await _readIslandAlbum(fish, token)
+        : topic == '回执'
+        ? await _readIslandReceipts(fish, token)
         : await client.ownerRead(token, topic, filters);
     await _require(nonce, enabled: true);
     _checkQueryBinding(data, fish);
@@ -505,17 +512,24 @@ extension IslandQueries on IslandService {
     if (settings['ok'] == false || prefs is! Map || prefs['paused'] != false) {
       return '未核实岛服当前允许操作，本次没有发送。';
     }
-    final quoted = kind == 'phone'
-        ? IslandOwnerRequest.message(userText)?.quote ?? ''
-        : '';
-    if (quoted.runes.length > 60) return '私信原文超过了岛上长度限制，这次没有发送。';
+    final message = kind == 'phone'
+        ? IslandOwnerRequest.message(userText)
+        : null;
+    final quoted = message?.quote ?? IslandOwnerRequest.publicQuote(userText);
+    if (message != null &&
+        message.body.isNotEmpty &&
+        !IslandRelay.validBody(message.body, args['text'])) {
+      return '还没核实要传达的意思，没给岛上的朋友发消息。';
+    }
+    final limit = kind == 'post'
+        ? 80
+        : kind == 'phone' || kind == 'meet'
+        ? 60
+        : 40;
+    if (quoted.runes.length > limit) return '原文超过了岛上长度限制，这次没有发送。';
     final text = _islandPublicText(
       quoted.isNotEmpty ? quoted : args['text'],
-      kind == 'post'
-          ? 80
-          : kind == 'phone' || kind == 'meet'
-          ? 60
-          : 40,
+      limit,
     );
     if (kind != 'like' && kind != 'cancel_meet' && text.isEmpty)
       return '要发送的文字还需确认，本次未发送。';
@@ -689,7 +703,11 @@ extension IslandQueries on IslandService {
         }
         command['to'] = contact.name;
       } else {
-        final key = _socialPost(await section('feed'), args, userText);
+        final key = _socialPost(
+          await section('feed'),
+          args,
+          IslandOwnerRequest.directive(userText),
+        );
         if (key == null) return '没在最新的鲸遇里核实对应动态，本次未发送。';
         command['post'] = key;
       }
@@ -722,13 +740,20 @@ extension IslandQueries on IslandService {
     if (!claimed) return (await existing()) ?? '岛上状态已变化，操作未发送。';
     String result = unknown, state = '待核对';
     try {
+      final cooling =
+          (kind == 'phone' || kind == 'meet') &&
+          await islandPhoneCooling(fish, command['to'] as String);
       final latest = await store.profile(fish);
-      if (latest['epoch'] != epoch ||
+      if (!_authorizedSocial(kind, userText) ||
+          latest['epoch'] != epoch ||
           latest['autonomous'] != true ||
           !await activeBinding(nonce) ||
           await cancelled()) {
         state = '已取消';
         result = '社交请求已取消。';
+      } else if (cooling) {
+        state = '已取消';
+        result = '对方尚未回应，岛服要求稍后再发。本轮没有发送。';
       } else if (kind == 'meet' &&
           !IslandTimeRequest.matchesMeeting(
             userText,

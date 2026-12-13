@@ -10236,6 +10236,7 @@ class AppDatabase {
   Future<List<MemoryItem>> memoryCandidatesForExtraction(
     String query, {
     int limit = 14,
+    IslandRecallScope? islandScope,
   }) async {
     final rows = await _lexicalRecallRows(
       'memory_items', 'status = ?', const ['active'],
@@ -10244,9 +10245,12 @@ class AppDatabase {
       'pinned DESC, importance DESC, confidence DESC, updated_at DESC',
       limit: 220,
     );
+    final scope = islandScope ?? IslandRecallScope(mode: 'extraction');
+    await scope.resolveFor(rows);
     final scored = <({MemoryItem item, double score})>[];
     for (final row in rows) {
       final item = MemoryItem.fromDb(row);
+      if (!scope.allows(item.source)) continue;
       final decision = MemoryRetrievalPolicy.evaluate(
         query: query,
         item: item,
@@ -10276,6 +10280,7 @@ class AppDatabase {
   Future<List<MemoryItem>> relevantMemoryInferences(
     String query, {
     int limit = 3,
+    IslandRecallScope? islandScope,
   }) async {
     final rows = await _lexicalRecallRows(
       'memory_items', 'status = ? AND semantic_type = ? AND retention_score >= ?',
@@ -10285,9 +10290,12 @@ class AppDatabase {
       'importance DESC, confidence DESC, updated_at DESC',
       limit: 120,
     );
+    final scope = islandScope ?? IslandRecallScope(mode: 'userTurn');
+    await scope.resolveFor(rows);
     final scored = <({MemoryItem item, double score})>[];
     for (final row in rows) {
       final item = MemoryItem.fromDb(row);
+      if (!scope.allows(item.source)) continue;
       final decision = MemoryRetrievalPolicy.evaluate(
         query: query,
         item: item,
@@ -10311,6 +10319,7 @@ class AppDatabase {
   Future<List<MemoryItem>> relevantHistoricalMemories(
     String query, {
     int limit = 3,
+    IslandRecallScope? islandScope,
   }) async {
     final rows = await _lexicalRecallRows(
       'memory_items', "status = ? AND ((semantic_type = ? AND subject_key <> ?) "
@@ -10321,9 +10330,12 @@ class AppDatabase {
       'updated_at DESC',
       limit: 140,
     );
+    final scope = islandScope ?? IslandRecallScope(mode: 'userTurn');
+    await scope.resolveFor(rows);
     final scored = <({MemoryItem item, double score})>[];
     for (final row in rows) {
       final item = MemoryItem.fromDb(row);
+      if (!scope.allows(item.source)) continue;
       final decision = MemoryRetrievalPolicy.evaluate(
         query: query,
         item: item,
@@ -10822,8 +10834,11 @@ class AppDatabase {
           'retention_score DESC, updated_at DESC',
       limit: limit,
     );
+    final scope = IslandRecallScope(mode: 'proactive');
+    await scope.resolveFor(rows);
     return rows
         .where((row) => row['source_valid'] != 0).map(MemoryItem.fromDb)
+        .where((item) => scope.allows(item.source))
         .where(MemoryLifecyclePolicy.eligibleForSpontaneousRecall)
         .toList(growable: false);
   }

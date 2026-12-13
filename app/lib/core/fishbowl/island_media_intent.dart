@@ -5,6 +5,8 @@ part of 'island_service.dart';
 bool islandOwnerOrdersMedia(String kind, String request) {
   final text = _mediaCommand(request).replaceAll(RegExp('《[^《》]*》'), '曲名');
   if (text.isEmpty ||
+      IslandOwnerRequest.blocked(text) ||
+      IslandOwnerRequest.publication(request) != null ||
       islandOwnerReadOnly(text) ||
       IslandOwnerRequest.message(text) != null) {
     return false;
@@ -15,7 +17,7 @@ bool islandOwnerOrdersMedia(String kind, String request) {
     r'(?:拍照|照片|艺术照|点歌|画画|定制画)(?:很|真|挺|太|好|有点|值得|不错|的地方|的店|挺好|这件事|这回事|有趣|原来)|'
     r'还没决定|这件事|这回事|想知道|你觉得|感觉|看起来|别人|群里|我会|她会|他会|他想|她想|'
     r'[？?「『“"]|吗|呢|是不是|有没有|是否|怎么|怎样|为什么|多少|价格|报价|费用|功能|查一下|进度|了没|过没|没拍|'
-    r'别(?:再|去|在|给|帮|拍|点|画|下单)|请勿|先别|先不|不(?:想|用|要|能(?!超)|许|准|必|拍|点|画|去|允许|是让)|没让|禁止|取消|'
+    r'(?:别|不要|不|不是|不用|不许|没让|不要再|别再)(?:送|赠|转给|给|点给|选|替)|别(?:再|去|在|给|帮|拍|点|画|下单)|请勿|先别|先不|不(?:想|用|要|能(?!超)|许|准|必|拍|点|画|去|允许|是让)|没让|禁止|取消|'
     r'刚才|上次|之前|旧照片|拍过|拍的|点的|画的|听说|假如|假设|如果|举例|只是问|比如|转述|原话|他说|她说|'
     r'先设计|先计划|先讨论|计划一下|草稿|预览|等我|等你|等到|确认后|再决定|以后|下次|有空|改天|明[天早晚日]|后天|今晚|晚点|稍后|回头|等会|待会|一会儿|下周|周末|'
     r'(?:秒钟?|分钟?|小时|钟头|天|周|个月)(?:之|以)?后|[零一二两三四五六七八九十\d]+(?:点(?!歌|首|一首|个歌)|时|[:：]\d)',
@@ -55,8 +57,21 @@ void _checkMediaDetails(String kind, String request, Map wire, Map bonds) {
   final command = text.replaceAll(RegExp('《[^《》]*》'), '曲名');
   final friends = bonds['friends'];
   Never mismatch() => throw const IslandError('这次订单的人选、歌名或店号还没核对好，没有提交。');
+  bool known(String name) =>
+      friends is List &&
+      friends.whereType<Map>().any(
+        (f) =>
+            f['friend'] != false && (f['fish_id'] == name || f['name'] == name),
+      );
+  String clearAffix(String phrase, RegExp affix) {
+    final stripped = phrase.replaceFirst(affix, '');
+    if (stripped == phrase || !known(phrase)) return stripped;
+    if (known(stripped)) mismatch();
+    return phrase;
+  }
+
   String resolve(String peer) {
-    final name = peer.replaceFirst(RegExp(r'^(?:(?:好友|朋友|鱼号|昵称|@))+'), '');
+    final name = clearAffix(peer, RegExp(r'^(?:(?:好友|朋友|鱼号|昵称|岛上的|@))+'));
     if (name.isEmpty || friends is! List) mismatch();
     final matches = friends
         .whereType<Map>()
@@ -75,37 +90,62 @@ void _checkMediaDetails(String kind, String request, Map wire, Map bonds) {
     final solo = RegExp(r'单人|个人照|独照|自拍|只拍你|只拍自己|一个人|自己拍|单独拍').hasMatch(command);
     final group = RegExp(r'合影|合照|同框|双人|多人').hasMatch(command);
     if (solo && actual.isNotEmpty || group && actual.isEmpty) mismatch();
-    final named = command.replaceAll(
-      RegExp('请你|请帮我|请自己|请去|请在|请给我|请(?=拍|来|照)'),
-      '',
+    final desired = <String>{};
+    void named(String names, {bool exclude = false}) {
+      names = clearAffix(names, RegExp(r'(?:去|来|一起|吧|呀|啦)$'));
+      if (RegExp(r'^(?:朋友|好友|大家|谁都行|任意朋友|几个朋友|你的朋友|朋友们)$').hasMatch(names)) {
+        if (exclude ? actual.isNotEmpty : actual.isEmpty) mismatch();
+        return;
+      }
+      for (final name in names.split(RegExp('以及|[、和跟与+]'))) {
+        final id = resolve(name);
+        if (exclude) {
+          if (actual.contains(id)) mismatch();
+        } else {
+          desired.add(id);
+        }
+      }
+    }
+
+    // A negative clause is never a source of invitees. Remove it before
+    // matching positive phrases such as “叫上阿鲸” and “跟阿岚拍”.
+    final exclusions = RegExp(
+      r'(?:别|不|不要|不想|不要再|别再)(?:带上?|带着|叫上?|找|喊上?|拉上|邀请|和|跟|与)([^，,；;。！!]{1,84}?)(?=拍|一起|合照|合影|[，,；;。！!]|$)',
     );
+    final positive = command
+        .replaceAllMapped(exclusions, (m) {
+          if (actual.isNotEmpty) named(m[1]!, exclude: true);
+          return '，';
+        })
+        .replaceAll(RegExp('请你|请帮我|请自己|请去|请在|请给我|请(?=拍|来|照)'), '');
+    final trailing = RegExp(
+      r'(?:^|[，,；;。！!])(?:把|让)?([^，,；;。！!]{1,84}?)(?:也|都)?(?:带上|叫上|拉上|喊上|要在|得在|也在)(?:吧|呀|啦)?(?=[，,；;。！!]|$)',
+    );
+    final prefix = positive.replaceAllMapped(trailing, (m) {
+      named(m[1]!);
+      return '，';
+    });
     final who = RegExp(
-      r'(?:和|跟|与|带上|带着|拉上|找|邀请|请|叫)([^，,；;。！!]{1,84}?)(?:的?合照|的?合影|拍|同框|一起|$)',
+      r'(?:和|跟|与|带上|带着|拉上|找|邀请|请|叫上?|喊上)([^，,；;。！!]{1,84}?)(?=的?合照|的?合影|拍|同框|一起|[，,；;。！!]|$)',
     );
-    final mentions = who.allMatches(named);
-    if (mentions.isNotEmpty) {
-      final desired = <String>{};
-      for (final m in mentions) {
-        final names = m[1]!.replaceFirst(RegExp(r'(?:去|来|一起)$'), '');
-        if (RegExp(r'^(?:朋友|好友|大家|谁都行|任意朋友|几个朋友|你的朋友|朋友们)$').hasMatch(names)) {
-          if (actual.isEmpty) mismatch();
-          continue;
-        }
-        for (final name in names.split(RegExp('以及|[、和跟与+]'))) {
-          desired.add(resolve(name));
-        }
-      }
-      if (desired.isNotEmpty &&
-          (actual.length != desired.length || !actual.containsAll(desired))) {
-        mismatch();
-      }
+    for (final m in who.allMatches(prefix)) {
+      named(m[1]!);
+    }
+    if (desired.isNotEmpty &&
+        (actual.length != desired.length || !actual.containsAll(desired))) {
+      mismatch();
     }
     return;
   }
   final target = wire['to'];
   void check(String name) {
-    if (kind == 'paint' && const {'主人', '我', '自己', 'owner'}.contains(name)) {
-      if (target != 'owner') mismatch();
+    if (const {'主人', '我', '自己', 'owner'}.contains(name)) {
+      if (kind != 'paint' || target != 'owner') mismatch();
+      return;
+    }
+    if (RegExp(r'^(?:朋友|好友|任意朋友|谁都行|你的朋友|一个朋友|你选的人)$').hasMatch(name) &&
+        RegExp('你(?:自己)?(?:选|挑|决定)|随你|任意|谁都行').hasMatch(command)) {
+      if (target == 'owner') mismatch();
       return;
     }
     if (resolve(name) != target) mismatch();
@@ -113,10 +153,10 @@ void _checkMediaDetails(String kind, String request, Map wire, Map bonds) {
 
   if (kind == 'song') {
     final to = RegExp(
-      r'(?:送给|点给|给|为)([^，。；!！,;]{1,24}?)(?:点(?:一?首|歌|个歌)|唱|[，,。；;]|$)',
+      r'(?:赠送给?|送给?|赠给?|点给|给|为|帮(?!我)|替(?!我)|(?:收歌人|对象|收件人)(?:是|为|[：:])?)([^，。；!！,;]{1,32}?)(?=点(?:一?首|歌|个歌)|唱|[，,。；;]|$)',
     );
     for (final m in to.allMatches(command)) {
-      check(m[1]!.replaceFirst(RegExp(r'(?:吧|呀|啦)$'), ''));
+      check(clearAffix(m[1]!, RegExp(r'(?:听|的|吧|呀|啦)$')));
     }
     final title = _mediaCommand(wire['title'] as String);
     final quoted = RegExp('《([^《》]+)》').allMatches(text);
@@ -129,7 +169,7 @@ void _checkMediaDetails(String kind, String request, Map wire, Map bonds) {
       final song =
           explicit ??
           RegExp(
-            r'(?:点一?首|点个歌|点歌)[：:]?([^，,。；;！!]*?)(?:送给|给|[，,。；;！!]|$)',
+            r'(?:点一?首|点个歌|点歌)[：:]?([^，,。；;！!]*?)(?:送给?|赠给?|给|[，,。；;！!]|$)',
           ).firstMatch(text);
       final specified = (song?[1] ?? '').replaceFirst(
         RegExp(r'(?:吧|呀|啦|一下)$'),
@@ -142,7 +182,7 @@ void _checkMediaDetails(String kind, String request, Map wire, Map bonds) {
     return;
   }
   for (final m in RegExp(r'(?:送给?|赠给|交给)([^，,。！!；;]+)').allMatches(command)) {
-    check(m[1]!.replaceFirst(RegExp(r'(?:吧|呀|啦)$'), ''));
+    check(clearAffix(m[1]!, RegExp(r'(?:吧|呀|啦)$')));
   }
   for (final m in RegExp(
     r'(?:给|为)([^，,。！!；;]{1,24}?)(?:定制|约稿|画一|画张|画个)',

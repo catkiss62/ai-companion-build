@@ -6,6 +6,70 @@ String? _islandId(Object? value) {
   return RegExp(r'^[a-zA-Z0-9_.:-]{1,128}$').hasMatch(s) ? s : null;
 }
 
+// A server-specified pause covers all readers of the same endpoint, including
+// owner queries and refresh. It is independent of the background poll lease.
+extension _IslandReadLimits on IslandService {
+  Future<void> _readReady(String fish, String ref) async {
+    final rows = await (await store.db).query(
+      'island_report_attempts',
+      columns: ['retry_at'],
+      where: 'fish=? AND ref=?',
+      whereArgs: [fish, ref],
+      limit: 1,
+    );
+    if (rows.isEmpty) return;
+    final ms =
+        (rows.single['retry_at'] as int) - clock().millisecondsSinceEpoch;
+    if (ms > 0) {
+      throw IslandError(
+        ref == _albumReadLimit ? '岛上相册暂时限流，请稍后再看。' : '岛上回执暂时限流，请稍后再看。',
+        code: ref == _albumReadLimit ? 'album_cooldown' : 'receipts_cooldown',
+        status: 429,
+        retryAfter: Duration(milliseconds: ms),
+      );
+    }
+  }
+
+  Future<void> _readFailure(String fish, String ref, IslandError error) async {
+    final retry = error.retryAfter;
+    if (retry == null) return;
+    final deadline = clock().add(retry).millisecondsSinceEpoch;
+    await (await store.db).transaction((txn) async {
+      await txn.insert('island_report_attempts', {
+        'fish': fish,
+        'ref': ref,
+        'n': 0,
+        'retry_at': deadline,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      await txn.rawUpdate(
+        'UPDATE island_report_attempts SET retry_at=MAX(retry_at,?) '
+        'WHERE fish=? AND ref=?',
+        [deadline, fish, ref],
+      );
+      if (ref != _albumReadLimit) return;
+      await txn.rawUpdate(
+        "UPDATE island_album_inbox SET retry_at=MAX(retry_at,?) "
+        "WHERE fish=? AND album='' AND attempts<6",
+        [deadline, fish],
+      );
+    });
+  }
+
+  Future<Map<String, dynamic>> _readIslandReceipts(
+    String fish,
+    String token,
+  ) async {
+    const ref = 'receipts:read-limit';
+    await _readReady(fish, ref);
+    try {
+      return await client.read(IslandRead.receipts, token);
+    } on IslandError catch (e) {
+      await _readFailure(fish, ref, e);
+      rethrow;
+    }
+  }
+}
+
 extension IslandEvents on IslandService {
   /// Reads notifications without claiming a turn. This is also available to a
   /// synced fish whose owner has not enabled autonomous decisions.
@@ -53,7 +117,7 @@ extension IslandEvents on IslandService {
     if (epoch == null) return;
     try {
       if (!await activeBinding(nonce)) return;
-      final res = await client.read(IslandRead.receipts, b['token'] as String);
+      final res = await _readIslandReceipts(fish, b['token'] as String);
       final recovered = res['receipts'];
       if (res['ok'] == false ||
           res['_staleRead'] == true ||

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
+
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../diagnostics/island_usage.dart';
@@ -47,6 +49,66 @@ class IslandStories {
   static String _content(Map<String, Object?> row) =>
       '${_date(row['at'] as int)}，我在鱼缸岛的经历：${row['detail']}';
 
+  // Every event is independent, including ids differing only by case. The
+  // general memory store lowercases subjects and protects pinned facts.
+  static String _subject(String source) =>
+      'island_${sha256.convert(utf8.encode(source))}';
+
+  static final _checked = Expando<(String, String, String)>();
+
+  Future<void> _repairSubjects(
+    BrainWorkFence fence,
+    String fish,
+    String nonce,
+    String epoch,
+  ) async {
+    final scope = (fish, nonce, epoch);
+    if (_checked[db] == scope || fish.isEmpty || fish.contains(':')) return;
+    final prefix = 'fishbowl:$fish:';
+    final finished = await (await db.database).transaction((txn) async {
+      if (!await fence.matches(txn) || !await island.activeBinding(nonce)) {
+        return false;
+      }
+      // Only the original, independently evidenced event can be reclassified.
+      // Preserve text, user edits, evidence, pin, salience and all timestamps.
+      final originals = await txn.rawQuery(
+        "SELECT m.id,m.source,m.source_context_json FROM memory_items m "
+        "WHERE m.kind='event' AND m.subject_key='self' AND m.status='active' "
+        "AND m.source_valid=1 AND m.semantic_type IN ('inference','current_fact') "
+        "AND m.evidence_count=1 AND instr(m.source,?)=1 "
+        "AND EXISTS(SELECT 1 FROM memory_evidence e WHERE e.memory_id=m.id "
+        "AND e.relation='created' AND e.source=m.source AND e.evidence_text=m.content "
+        "AND e.source_context_json=m.source_context_json)",
+        [prefix],
+      );
+      final updates = txn.batch();
+      for (final row in originals) {
+        final context = row['source_context_json'];
+        if (context is! String) continue;
+        Object? decoded;
+        try {
+          decoded = jsonDecode(context);
+        } on FormatException {
+          continue;
+        }
+        final event = decoded is Map ? decoded['island_event'] : null;
+        if (event is! String || event.isEmpty || '$prefix$event' != row['source']) {
+          continue;
+        }
+        final subject = _subject('$prefix$event');
+        updates.rawUpdate(
+          "UPDATE memory_items SET subject_key=?,semantic_type='current_fact' "
+          "WHERE id=? AND NOT EXISTS (SELECT 1 FROM memory_items "
+          "WHERE kind='event' AND subject_key=? AND status='active')",
+          [subject, row['id'], subject],
+        );
+      }
+      if (updates.length > 0) await updates.commit(noResult: true);
+      return true;
+    });
+    if (finished) _checked[db] = scope;
+  }
+
   /// Called under the restore freeze, before the main database is replaced.
   /// Never infer consent from a missing row after restore. Only stage facts
   /// which are still active, unedited and known to belong to this binding.
@@ -55,7 +117,7 @@ class IslandStories {
     if (restoredEpoch.isEmpty) return;
     try {
       final profile = await island.current();
-      if (profile == null || profile['enabled'] != true) return;
+      if (profile == null) return;
       final fish = profile['id'] as String,
           nonce = profile['binding'] as String;
       if (nonce.isEmpty) return;
@@ -87,7 +149,7 @@ class IslandStories {
         whereArgs: ['$prefix*'],
       );
       final facts = {for (final m in existing) m['source']: m};
-      if (!await island.activeBinding(nonce)) return;
+      if (!await island.sameRestoreBinding(fish, nonce)) return;
       final batch = local.batch();
       for (final row in rows) {
         final fact = facts['$prefix${row['rid']}'];
@@ -130,6 +192,7 @@ class IslandStories {
     final fence = await db.captureBrainWorkFence();
     if (fence == null) return;
     final restoredEpoch = fence.identity['runtime_state_epoch_v1'] ?? '';
+    await _repairSubjects(fence, fish, nonce, restoredEpoch);
     final rows = await local.query(
       'island_stories',
       where:
@@ -163,7 +226,7 @@ class IslandStories {
           content: _content(row),
           importance: .66,
           source: source,
-          subjectKey: 'self',
+          subjectKey: _subject(source),
           topicKey: '鱼缸岛',
           tags: ['鱼缸岛', when],
           semanticType: 'current_fact',

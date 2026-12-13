@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../database/conversation_source_store.dart';
+import '../fishbowl/island_recall.dart';
 import '../memory/conversation_recall_policy.dart';
 import '../memory/local_semantic_index.dart';
 import '../memory/memory_grounding_policy.dart';
@@ -334,6 +335,11 @@ class ProactiveTopicEvidence {
     Set<String> alreadyInPrompt = const {},
   }) async {
     const empty = (prompt: '', completed: false);
+    final visibility = IslandRecallScope(mode: 'proactive');
+    if (seed != null && seed.source.startsWith('fishbowl:')) {
+      await visibility.resolve();
+      if (!visibility.allows(seed.source)) return empty;
+    }
     final clock = Stopwatch()..start();
     final text = '$cue ${seed?.content ?? ''}';
     final titles = titlesIn(text).take(3).toSet();
@@ -445,6 +451,10 @@ class ProactiveTopicEvidence {
             },
           ) ??
           const [];
+      await visibility.resolveSources(candidates.map((item) => item.source));
+      if (!visibility.pending) {
+        candidates = candidates.where((item) => visibility.allows(item.source)).toList();
+      }
       final scores = await db.semanticMemoryIndex
           .search(
             String.fromCharCodes(text.runes.take(250)),
