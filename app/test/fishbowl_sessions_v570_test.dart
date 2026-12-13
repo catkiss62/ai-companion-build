@@ -38,8 +38,13 @@ void main() {
     minutes: minutes,
     aim: '去找朋友玩',
   );
-  Future<IslandSession?> tick([bool online = true]) =>
-      service.tickIslandSession(online: online);
+  Future<IslandSession?> tick([bool online = true]) async {
+    final epoch = (await store.profile('f', withBudget: false))['epoch'] as int;
+    await service.acquireDshLease('n', epoch, online ? 'active' : 'sync');
+    if (online) await service.recordDshPoll('f', epoch, status: 200);
+    return service.tickIslandSession(online: online);
+  }
+
   setUp(() async {
     paused = false;
     requests = 0;
@@ -98,29 +103,26 @@ void main() {
     () async {
       expect(await book(), startsWith('已预约'));
       expect(await tick(), isNull);
-      expect(await service.islandIntention('n'), isEmpty);
+      expect(await service.readActiveSession(), isNull);
       now = begin;
-      final text = await service.islandIntention('n');
-      final intent = jsonDecode(text) as Map;
-      expect(intent['任务号'], intent['活动号']);
-      expect(intent['待执行'], true);
+      final session = (await service.readActiveSession())!;
       await Future.wait([tick(), tick()]);
-      expect(await service.islandIntentionCurrent('n', text), true);
-      expect(await db.query('island_wishes'), hasLength(1));
+      final wish = (await db.query('island_wishes')).single;
+      expect(wish['ref'], session.ref);
+      expect(wish['phase'], 'dsh_pending');
       await db.rawUpdate(
         "UPDATE island_wishes SET phase='closed',receipt='receipt-1',result='已完成'",
       );
       expect((await tick())!.arrived, false);
       await db.rawUpdate('UPDATE island_sessions SET arrived=1');
       now = DateTime.utc(2026, 12, 31, 16, 45);
-      final after = jsonDecode(await service.islandIntention('n')) as Map;
-      expect(after['活动'], contains('跨年'));
-      expect(after.containsKey('任务号'), false);
+      expect((await service.readActiveSession())?.aim, contains('跨年'));
+      expect((await db.query('island_wishes')).single['phase'], 'closed');
       expect((await tick())!.arrived, true);
       now = end;
       expect(await service.sessionActive(), false);
       expect(await tick(), isNull);
-      expect(await service.islandIntention('n'), isEmpty);
+      expect(await service.readActiveSession(), isNull);
       expect(requests, 0);
     },
   );
@@ -154,7 +156,7 @@ void main() {
       }
       now = now.add(const Duration(seconds: 10));
       expect(await service.sessionActive(), false);
-      expect(await service.islandIntention('n'), isEmpty);
+      expect(await service.readActiveSession(), isNull);
       expect(await tick(), isNull);
       expect((await db.query('island_sessions')).single['elapsed_ms'], 60000);
       expect(requests, 2);
@@ -252,10 +254,10 @@ void main() {
       expect((await store.profile('f'))['epoch'], epoch);
       await store.configure('f', 0, islandQuotas);
       expect((await service.scheduledSessions('n')), hasLength(2));
-      expect(await service.islandIntention('n'), contains('去找朋友玩'));
+      expect((await service.readActiveSession())?.aim, contains('去找朋友玩'));
       await service.synchronizeLineage('second');
       expect(await service.sessionActive(), false);
-      expect(await service.islandIntention('n'), isEmpty);
+      expect(await service.readActiveSession(), isNull);
       now = begin;
       expect(await tick(), isNull);
       await service.changeIslandSession(
@@ -287,4 +289,31 @@ void main() {
       expect(await service.sessionActive(), true);
     },
   );
+
+  test('ordinary outings keep names and destinations intact', () async {
+    final result = await service.changeIslandSession(
+      'n',
+      'start',
+      messageId: 'ordinary',
+      cancelled: alive,
+      aim: '去看看朋友开店的地方',
+      destination: 'P-19',
+      minutes: 20,
+    );
+    expect(result, startsWith('已开启'));
+    final session = await tick();
+    expect(session?.destination, 'P-19');
+    expect(session?.aim, '去看看朋友开店的地方');
+  });
+
+  test('a pre-DSH scheduled row never creates a new island request', () async {
+    await book();
+    await db.rawUpdate("UPDATE island_sessions SET ref='time_legacy'");
+    now = begin;
+    expect(await tick(), isNull);
+    expect(await service.readActiveSession(), isNull);
+    expect(await db.query('island_wishes'), isEmpty);
+    await book();
+    expect(await db.query('island_sessions'), hasLength(1));
+  });
 }

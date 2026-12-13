@@ -1,0 +1,381 @@
+// Desktop integration of the same entry, sessions, fetch adapter and runner.
+// No user account, DNS or live island. Run: node --test tools/fishbowl/host.test.mjs
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as wait } from 'node:timers/promises'
+import { createHost } from '../../island_host/host.mjs'
+import { installBridge } from '../../island_host/transport.mjs'
+
+const vendorDir = process.env.ISLAND_TEST_BASE || fileURLToPath(new URL('../../vendor/fishbowl-dsh/',import.meta.url))
+const context = {owner:true,messageId:'own-1',effectId:'tool-1'}
+const friend = {name:'秋天的雨',fish_id:'fish_9',friend:false}
+const msg = '下次有空去游戏厅，等我呀！'
+const config = {ownerSid:'private',fishId:'me',code:'fbo_dummy_example',name:'小蓝',
+  persona:'温和。',jingyuPerDay:5,eventsAfter:410}
+const dm = (to = friend.name) => ({name:'fishbowl_town_friends',context,
+  __origin:'main',args:{do:'phone',text:msg,to}})
+const turn = (kind,id) => ({kind,turn_id:id,deadline:Date.now()/1000+90,packet:{
+  as:config.name,ref:kind+':test',game:kind,isle:{within_s:90},
+  messages:[{role:'system',content:'材料'},{role:'user',content:JSON.stringify({消息:[{from:friend,text:'你好'}]})}],
+  reply:{format:kind === 'activity' ? 'text' : 'json',max_chars:800},
+}})
+async function until(test) {
+  for (let i=0;i<160;i++) {
+    if (test()) return
+    await wait(10)
+  }
+  assert.fail('state transition missing')
+}
+function park(signal) {
+  return new Promise((_,reject) => {
+    signal.throwIfAborted()
+    signal.addEventListener('abort', () => reject(signal.reason), {once:true})
+  })
+}
+async function room(t,opts = {}) {
+  const stateDir = mkdtempSync(join(tmpdir(),'dsh-'))
+  const scope = new AsyncLocalStorage(), wire = [], model = [], tasks = []
+  const state = () => JSON.parse(readFileSync(join(stateDir,'fishbowl-town/state.json'),'utf8'))
+  const list = key => wire.filter(w => w.key === key)
+  const request = async (type,data,signal) => {
+    const {context,__origin} = scope.getStore()
+    if (type === 'model') {
+      model.push({...data,context,__origin,signal})
+      return opts.model ? opts.model(data,signal) : {text:msg}
+    }
+    assert.equal(type,'fetch')
+    const url = new URL(data.url)
+    const key = url.pathname.split('/outside/').at(-1)
+    const body = data.body && JSON.parse(Buffer.from(data.body,'base64').toString())
+    const current = {key,body,url,context,__origin,signal,method:data.method}
+    wire.push(current)
+    const json = (data,status=200) => ({status,body:Buffer.from(JSON.stringify(data)).toString('base64')})
+    if (opts.read) {
+      const res = await opts.read(current,json)
+      if (res) return res
+    }
+    if (key === 'turns') return tasks.length ? json({turns:tasks.splice(0)}) : park(signal)
+    if (key === 'events') return json({items:[],next:411})
+    if (key === 'status') return json({fish_id:'me',town_name:'小蓝',state:'ready'})
+    if (key === 'phone') return json(body ? {ok:true,outcome:'sent'} : {on:true,threads:[]})
+    return json({ok:true})
+  }
+  installBridge(request,scope)
+  // These paths exist only in the offline test. Production always loads
+  // the asset directory checked against the signed bundle manifest.
+  const create = (source=vendorDir) => createHost({vendorDir:source,stateDir,scope,request})
+  const host = create()
+  let next
+  t.after(async () => {
+    await host.close()
+    await next?.close()
+    rmSync(stateDir,{recursive:true,force:true})
+  })
+  await host.start({...config,...opts.config})
+  return {host,stateDir,wire,list,model,state,tasks,restart:async () => {
+    await host.close()
+    next = create(process.env.ISLAND_TEST_RESTART || vendorDir)
+    await next.start(config)
+    return next
+  }}
+}
+
+test('passive uses the live upstream tool registry, verified id, rendered output and no startup traffic',async t => {
+  const {host,wire,list} = await room(t,{read:({key},json) =>
+    key === 'bonds' ? json({friends:[friend]}) : null})
+  const tools = host.tools()
+  assert.ok(tools.length >= 10)
+  assert.ok(tools.every(d => d.parameters.type === 'object' && d.description))
+  assert.ok(!tools.some(d => d.name === 'fishbowl_town_setup'))
+  assert.equal(wire.length,0)
+  await assert.rejects(host.invoke({...dm(),context:{owner:false}}))
+  await assert.rejects(host.invoke({...dm(),name:'fishbowl_town_setup'}))
+  assert.equal(wire.length,0)
+  const peer = await host.resolvePeer({name:friend.name,context})
+  assert.deepEqual(peer,{id:friend.fish_id,name:friend.name})
+  const result = await host.invoke(dm(peer.id))
+  assert.ok(result.text)
+  const writes = wire.filter(x => x.method === 'POST')
+  assert.equal(writes.length,1)
+  assert.deepEqual(writes[0].body,{to:friend.fish_id,text:msg})
+  assert.equal(writes[0].__origin,'main')
+  assert.deepEqual(writes[0].context.recipients,[{fish_id:friend.fish_id,name:friend.name,source:'bonds'}])
+  assert.equal(list('turns').length,0)
+})
+
+test('quoted lookup, DM and meeting share one identity and keep quoted message text',async t=>{
+  const meeting={from:'me',to:friend.fish_id,state:'accepted',with:friend,meet_id:'m1',due:Date.now()/1000+3600}
+  const {host,list}=await room(t,{read:({key,body},json)=>{
+    if(key==='bonds')return json({friends:[friend]})
+    if(key==='phone')return json(body ? {ok:true,outcome:body.cancel_meet?'cancelled':'sent'} : {on:true,meets:[meeting]})
+  }})
+  assert.equal((await host.resolvePeer({name:'「'+friend.name+'」',context})).id,friend.fish_id)
+  const command=dm('“'+friend.name+'”')
+  const text='你说的“旧书铺”在哪里？'
+  command.args.text=text
+  await host.invoke(command)
+  await host.invoke({name:'app_island_cancel_meet',args:{to:'『'+friend.name+'』'},context})
+  assert.equal(list('bonds').length,1)
+  assert.deepEqual(list('phone').filter(w=>w.body).map(w=>w.body),[
+    {to:friend.fish_id,text},{to:friend.fish_id,cancel_meet:'m1'},
+  ])
+})
+
+test('4th introduction, pagination, late failure, exact identity and restart cache',async t => {
+  const log = n => ({visit_id:'v'+n,state:'ended',started:100-n,with:{name:'夜灯',resident:true}})
+  const {host,wire,list,restart} = await room(t,{read:({key,url},json) => {
+    if (key === 'visits') return json(url.searchParams.has('before') ?
+      {visits:[log(4),log(5)],more:false} : {visits:[1,2,3].map(log)})
+    if (key === 'visits/v5') return json({ok:false},500)
+    if (key.startsWith('visits/')) return json({visit:log(+key.at(-1)),
+      dialogue:key.endsWith('4') ? [{...friend,text:'想看就来吧。'}] :
+        [{fish_id:'host',name:'夜灯',text:'秋天的雨，来认识一下。',resident:true}]})
+  }})
+  await host.invoke(dm())
+  assert.equal(list('visits')[1].url.searchParams.get('before'),'97')
+  assert.deepEqual(list('phone').filter(w => w.body).map(w => w.body),[{to:friend.fish_id,text:msg}])
+  const next = await restart()
+  const n = wire.length
+  assert.equal((await next.resolvePeer({name:friend.name,context})).id,friend.fish_id)
+  assert.equal(wire.length,n)
+  assert.equal(await next.resolvePeer({name:'秋天',context}),null)
+  assert.equal(wire.filter(w => w.method === 'POST').length,1)
+})
+
+test('ambiguous, third-party mention, self, resident, hidden and invalid visit cannot authorize an outbound DM',async t => {
+  const {host,wire} = await room(t,{read:({key},json) => {
+    if (key === 'visits') return json({visits:[{visit_id:'v1',state:'ended'}]})
+    if (key === 'visits/v1') return json({visit:{visit_id:'v1',state:'ended'},dialogue:[
+      {...friend,text:'你好'},{...friend,fish_id:'another',text:'你好'},
+      {fish_id:'me',name:'小蓝',text:'认识阿明吗？'},
+      {fish_id:'town',name:'夜灯',resident:true,text:'认识阿明吗？'},
+      {fish_id:'hidden',name:'阿明',hidden:true,text:'在呢'},
+      {fish_id:'out',name:'阿明',kind:'outcome',text:'在呢'},
+    ]})
+  }})
+  for (const who of [friend.name,'阿明','夜灯','小蓝']) {
+    const {text} = await host.invoke(dm(who))
+    assert.match(text,/同名|没有找到/)
+  }
+  assert.equal(wire.filter(x => x.method === 'POST').length,0)
+})
+
+test('sync only, then active, one poller, durable cursor and cancellation',async t => {
+  const {host,wire,list,state,restart} = await room(t)
+  await host.setMode('sync')
+  await until(() => state().eventsAfter === 411)
+  assert.deepEqual(wire.map(w => w.key),['events'])
+  assert.equal(wire[0].url.searchParams.get('after'),'410')
+  await Promise.all([host.setMode('active'),host.setMode('active')])
+  await until(() => list('turns').length)
+  await host.setMode('passive')
+  assert.ok(list('turns')[0].signal.aborted)
+  assert.equal(list('turns').length,1)
+  assert.equal(list('settings').length,0)
+  const next = await restart()
+  await next.setMode('sync')
+  await until(() => list('events').length === 2)
+  assert.equal(list('events').at(-1).url.searchParams.get('after'),'411')
+})
+
+test('active upstream runner keeps distinct agency and jingyu replies inside their turn',async t => {
+  const phone = [{to:friend.fish_id,text:msg}]
+  const {host,wire,list,model,state,tasks} = await room(t,{model:({kind}) => ({text:JSON.stringify(
+    kind === 'jingyu' ? {jy:[{do:'like',post:'p1'}],phone} : {action:'none',next_wake:20,phone}
+  )})})
+  tasks.push(turn('agency','a'),turn('jingyu','j'))
+  await host.setMode('active')
+  await until(() => list('turns/a').length && list('turns/j').length)
+  assert.equal(model.length,2)
+  assert.equal(new Set(model.map(r => r.sessionId)).size,2)
+  for (const record of model) {
+    assert.notEqual(record.sessionId,config.ownerSid)
+    assert.equal(record.context.owner,false)
+    assert.equal(record.__origin,undefined)
+    assert.equal(record.messages[0].role,'system')
+    assert.ok(record.messages[0].content.includes(config.persona))
+    const writes = list('turns/'+record.turnId)
+    assert.equal(writes.length,1)
+    assert.equal(writes[0].context.kind,record.kind)
+    assert.deepEqual(JSON.parse(writes[0].body.answer).phone,phone)
+  }
+  assert.ok(!state().phoneWants?.length)
+  assert.ok(!wire.some(w => w.key === 'phone' && w.method === 'POST'))
+})
+
+test('direct replies off uses original DSH phone deferral without dispatch',async t => {
+  const {host,list,state,tasks} = await room(t,{config:{agencyDirectReply:false},model:() =>
+    ({text:JSON.stringify({action:'none',next_wake:20,phone:[{to:friend.fish_id,text:msg}]})})})
+  tasks.push(turn('agency','a'))
+  await host.setMode('active')
+  await until(() => list('turns/a').length)
+  assert.equal(JSON.parse(list('turns/a')[0].body.answer).phone,undefined)
+  assert.equal(state().phoneWants[0].text,msg)
+  assert.equal(list('phone').length,0)
+})
+
+test('in-flight model cancelled by mode change never submits answer',async t => {
+  const {host,list,model,tasks} = await room(t,{model:(_,signal) => park(signal)})
+  tasks.push(turn('activity','x'))
+  await host.setMode('active')
+  await until(() => model.length)
+  await host.setMode('passive')
+  assert.ok(model[0].signal.aborted)
+  assert.equal(list('turns/x').length,0)
+})
+
+test('owner quote is scoped to the authorized gallery action, only after the offer; no model supplied sprite consent',async t => {
+  const quote = 'G-1234567890'
+  const {host,list} = await room(t,{read:({body,key},json) => {
+    if (key === 'isle/act' && body.world.do === 'gallery')
+      return json({ok:true,code:'quoted',quote,coin:8})
+  }})
+  const act = (world,owner = {},args = {}) => host.invoke({
+    name:'fishbowl_isle_act',args:{world,...args},context:{...context,...owner}})
+  const approval = {ownerWords:'画吧',ownerApproval:true}
+  await act({do:'gallery',try:1})
+  const confirm = {do:'gallery_confirm',quote}
+  await act(confirm,{...approval,ownerAt:1})
+  await act(confirm)
+  assert.equal(list('isle/gallery/confirm').length,0)
+  await wait(3)
+  await act(confirm,approval)
+  assert.deepEqual(list('isle/gallery/confirm')[0].body,{quote,owner_words:approval.ownerWords})
+  await act({do:'sprite_set'}, {}, {owner_words:'假的'})
+  assert.equal(list('isle/act').length,1)
+  await act({do:'sprite_set'},approval)
+  assert.equal(list('isle/act').length,2)
+  await act({do:'walk',futureField:'opaque'},approval)
+  const last = list('isle/act').at(-1)
+  assert.deepEqual(last.body.world,{do:'walk',futureField:'opaque'})
+  assert.ok(!last.context.ownerWords)
+})
+
+test('sync-only stop cancels an in-flight events read',async t => {
+  const {host,list} = await room(t,{read:({key,signal}) => key === 'events' ? park(signal) : null})
+  await host.setMode('sync')
+  await until(() => list('events').length)
+  await host.setMode('passive')
+  assert.ok(list('events')[0].signal.aborted)
+  assert.equal(list('turns').length,0)
+})
+
+test('visit speaks within the current turn; active session resumes without replay after process restart',async t => {
+  const {host,list,tasks,model,restart} = await room(t,{model:() => ({text:JSON.stringify({say:msg})})})
+  tasks.push(turn('visit','v1'))
+  await host.setMode('active')
+  await until(() => list('turns/v1').length)
+  assert.equal(JSON.parse(list('turns/v1')[0].body.answer).say,msg)
+  const next = await restart()
+  tasks.push(turn('visit','v2'))
+  await next.setMode('active')
+  await until(() => list('turns/v2').length)
+  assert.equal(model.length,2)
+  assert.equal(model[0].sessionId,model[1].sessionId)
+  assert.ok(model[1].messages.some(x => x.role === 'assistant' && JSON.parse(x.content).say === msg))
+  assert.equal(list('turns/v1').length,1)
+  assert.equal(list('phone').filter(w => w.body).length,0)
+})
+
+test('local model refusal cannot turn into a successful post',async t => {
+  const {host,list,tasks,model} = await room(t,{model:() => ({text:'',blocked:true,reason:'POLICY'})})
+  tasks.push(turn('jingyu','jy-denied'))
+  await host.setMode('active')
+  await until(() => model.length)
+  await wait(20)
+  assert.equal(model.length,1)
+  assert.equal(list('turns/jy-denied').length,0)
+})
+
+test('owner go keeps the wish separate; one agency read, same-session followup, exact wire answer',async t => {
+  const requested = {do:'look',topic:'玩的'}
+  const proposed = {do:'walk',spot:'P-unit',future:'keep'}
+  const {host,list,tasks,model} = await room(t,{
+    read:({key},json) => key === 'isle/read' ? json({ok:true,text:'P-unit 在广场'}) : null,
+    model:data => ({text:JSON.stringify(data.messages.length <= 2 ?
+      {world:requested} : {action:'none',world:proposed,wish:'done',next_wake:20})}),
+  })
+  const wish = '去广场看看'
+  const op = host.invoke({name:'fishbowl_town_go',args:{wish},context,__origin:'owner'})
+  await until(() => list('agency').length)
+  const action = turn('agency','go')
+  action.packet.isle.static = 'aaaaaa'
+  tasks.push(action)
+  await host.setMode('active')
+  await until(() => list('turns/go').length)
+  assert.equal(model.length,2)
+  assert.equal(model[0].sessionId,model[1].sessionId)
+  assert.ok(model[0].messages.at(-1).content.includes(wish))
+  assert.ok(model[1].messages.at(-1).content.includes('P-unit 在广场'))
+  assert.equal(list('agency').filter(w => w.__origin === 'owner').length,1)
+  assert.equal(list('isle/read').length,1)
+  assert.equal(list('isle/read')[0].context.turnId,'go')
+  assert.deepEqual(list('isle/read')[0].body,{turn:'go',read:requested})
+  const reply = JSON.parse(list('turns/go')[0].body.answer)
+  assert.deepEqual(reply.world,proposed)
+  assert.equal(reply.wish,undefined)
+  assert.equal(list('turns/go')[0].__origin,undefined)
+  assert.ok((await op).text)
+})
+
+test('photo score and old painting download use the original endpoints with no new order',async t => {
+  const {host,list,wire} = await room(t)
+  await assert.rejects(host.photoRate({orderId:'abc',score:4,context:{owner:false}}))
+  await host.photoRate({orderId:'abc',score:4,context})
+  await host.paintFile({orderId:'abc',n:2,part:4,context})
+  assert.deepEqual(list('photo/rate')[0].body,{order_id:'abc',score:4})
+  assert.deepEqual(list('paint_file')[0].body,{order_id:'abc',n:2,part:4})
+  assert.equal(wire.length,2)
+  assert.ok(!host.tools().some(t => ['photoRate','paintFile'].includes(t.name)))
+})
+
+test('commission uses the upstream paint_social venue and request, no generated local art',async t => {
+  const {host,list,wire} = await room(t)
+  await host.invoke({name:'fishbowl_town_friends',context,args:{do:'paint',wish:msg,venue_id:'shop_123'}})
+  const {ref,...order} = list('paint_social')[0].body
+  assert.ok(ref)
+  assert.deepEqual(order,{venue_id:'shop_123',wish:msg,to:'owner'})
+  assert.equal(wire.filter(w => w.method === 'POST').length,1)
+})
+
+test('workspace file boundary refuses parent paths, symlinks, vendor edits and closed handles',async t => {
+  const files = await import('../../island_host/files.mjs')
+  const fs = await import('node:fs')
+  const tmp = mkdtempSync(join(tmpdir(),'dsh-files-'))
+  t.after(() => rmSync(tmp,{recursive:true,force:true}))
+  const root = join(tmp,'home')
+  fs.mkdirSync(root)
+  fs.symlinkSync(tmp,join(root,'escape'))
+  const scope = files.workspaceFiles(root,vendorDir)
+  scope.run(() => {
+    const p = join(root,'own.txt')
+    files.writeFileSync(p,'ok')
+    assert.equal(files.readFileSync(p,'utf8'),'ok')
+    assert.throws(() => files.readFileSync(join(root,'..','other')), /DSH_FILE/)
+    assert.throws(() => files.writeFileSync(join(root,'escape','other'),'bad'), /DSH_FILE/)
+    assert.throws(() => files.writeFileSync(join(vendorDir,'DO_NOT_WRITE'),'bad'), /DSH_FILE/)
+    assert.throws(() => files.closeSync(1), /DSH_FILE/)
+    scope.dispose()
+    assert.throws(() => files.readFileSync(p), /DSH_FILE/)
+  })
+})
+
+test('optional owner cancellation uses a unique current accepted meeting, never a chat ID',async t => {
+  const scheduled={from:'me',to:friend.fish_id,state:'accepted',with:friend,meet_id:'m1',due:Date.now()/1000+3600}
+  const meetings=[scheduled,{...scheduled,meet_id:'m2'}]
+  const {host,list}=await room(t,{read:({key,body},json)=>{
+    if(key==='phone')return json(body?{ok:true,outcome:'cancelled'}:{on:true,meets:meetings})
+  }})
+  const cmd={name:'app_island_cancel_meet',args:{to:friend.name},context}
+  await host.invoke(cmd)
+  assert.equal(list('phone').filter(w=>w.body).length,0)
+  meetings.pop()
+  const result=await host.invoke(cmd)
+  assert.match(result.text,/确认约见已取消/)
+  assert.deepEqual(list('phone').filter(w=>w.body).map(w=>w.body),[{to:friend.fish_id,cancel_meet:'m1'}])
+})

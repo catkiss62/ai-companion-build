@@ -26,12 +26,18 @@ extension IslandReportQueue on IslandService {
     await (await store.db).transaction((txn) async {
       for (final id in ids) {
         await txn.rawUpdate(
-          "UPDATE island_media_reports SET report='sent' WHERE fish=? AND binding=? AND report='pending' AND ref IN "
-          "(SELECT m.ref FROM island_media_requests m JOIN island_album_inbox a ON a.fish=m.fish AND a.oid=m.oid WHERE m.fish=? AND a.album=?)",
+          "UPDATE island_media_reports SET report='sent' WHERE fish=? AND binding=? AND report='pending' "
+          "AND epoch=(SELECT epoch FROM fish WHERE id=island_media_reports.fish AND enabled=1) "
+          "AND ref IN (SELECT m.ref FROM island_media_requests m JOIN island_album_inbox a "
+          "ON a.fish=m.fish AND a.oid=m.oid WHERE m.fish=? AND a.album=? AND a.oid!='' "
+          "AND m.phase NOT IN ('refused','refunded','cancelled'))",
           [fish, nonce, fish, id],
         );
         await txn.rawUpdate(
-          'UPDATE island_stories SET shared=-1 WHERE fish=? AND shared=0 AND rid IN (SELECT rid FROM island_album_inbox WHERE fish=? AND album=?)',
+          'UPDATE island_stories SET shared=-1 WHERE fish=? AND shared=0 AND EXISTS '
+          '(SELECT 1 FROM island_album_inbox a WHERE a.fish=? AND a.album=? AND '
+          "(a.rid=island_stories.rid OR (a.oid!='' AND island_stories.rid IN "
+          "('event:media:'||a.oid,'event:paint_commission:'||a.oid))))",
           [fish, fish, id],
         );
       }

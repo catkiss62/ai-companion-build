@@ -92,19 +92,16 @@ extension IslandVisitEvidence on IslandService {
     String fish,
     String token,
     Stopwatch budget, {
-    String? id,
-    bool games = false,
+    required String id,
   }) async {
     final left = const Duration(seconds: 3) - budget.elapsed;
     if (left <= Duration.zero) return null;
     await _readReady(fish, _visitCooldown);
     try {
-      final page = await client
-          .ownerRead(token, games ? '战绩' : '串门', {'visit_id': ?id})
-          .timeout(left);
+      final page = await client.visitTranscript(token, id).timeout(left);
       _checkQueryBinding(page, fish, fresh: true);
       if (!_visitLive(page)) return null;
-      if (id != null) {
+      {
         final visit = page['visit'];
         if (visit is! Map ||
             visit['visit_id'] != id ||
@@ -186,143 +183,13 @@ extension IslandVisitEvidence on IslandService {
       if (!current) return;
     }
   }
+}
 
-  /// Fallback for an explicit recipient absent from bonds and phone threads.
-  /// Only island-assigned identities from completed encounters qualify.
-  /// Never use quoted mentions, a display name alone, or another user's ID.
-  Future<List<Map<String, dynamic>>> islandVisitContacts(
-    String fish,
-    String token,
-    String target,
-  ) async {
-    final binding = await _binding();
-    if (binding == null ||
-        binding['id'] != fish ||
-        binding['token'] != token ||
-        target.trim().isEmpty) {
-      return const [];
-    }
-    final nonce = binding['nonce'] as String;
-    if (!await activeBinding(nonce)) return const [];
-    final found = <(String, String)>{};
-    final budget = Stopwatch()..start();
-    void add(Object? peer) {
-      if (peer is List) {
-        for (final item in peer.whereType<Map>()) {
-          add(item);
-        }
-        return;
-      }
-      if (peer is! Map ||
-          !_visitLive(peer) ||
-          peer['group'] == true ||
-          peer['is_group'] == true ||
-          peer['attended'] == false ||
-          peer['joined'] == false ||
-          const {
-            'invited',
-            'declined',
-            'not_home',
-            'cancelled',
-            'refused',
-          }.contains(peer['state']) ||
-          peer['resident'] == true ||
-          peer['kind'] == 'resident' ||
-          peer['role'] == 'system') {
-        return;
-      }
-      final id = peer['fish_id'], name = peer['name'];
-      if (id is String &&
-          id != fish &&
-          _isVisitId(id) &&
-          name is String &&
-          name.trim() == name &&
-          name.isNotEmpty &&
-          name.runes.length <= 12 &&
-          IslandPhotoLibrary.safeText(name, 12) == name) {
-        found.add((id, name));
-      }
-    }
-
-    void collect(Map visit) {
-      add(visit['with']);
-      add(visit['participants']);
-    }
-
-    bool matched() => found.any((p) => p.$1 == target || p.$2 == target);
-    try {
-      final page = await _readVisitPage(fish, token, budget);
-      final visits = page?['visits'];
-      final candidates = <String>{};
-      if (visits is List) {
-        for (final visit in visits.whereType<Map>().take(10)) {
-          final id = visit['visit_id'];
-          if (!_completedVisit(visit) ||
-              id is! String ||
-              !_isVisitId(id) ||
-              visit['fish_id'] != null && visit['fish_id'] != fish) {
-            continue;
-          }
-          collect(visit);
-          candidates.add(id);
-        }
-      }
-      // An introduction can involve a third fish who is absent from "with".
-      // Prefer a recent participant list, then actual island speaker slots.
-      if (!matched()) {
-        for (final id in candidates.take(3)) {
-          if (!await activeBinding(nonce)) return const [];
-          final detail = await _readVisitPage(fish, token, budget, id: id);
-          if (detail == null) continue;
-          collect(detail['visit'] as Map);
-          final dialogue = detail['dialogue'];
-          if (dialogue is List) {
-            for (final line in dialogue.where(_visitSpeechLine)) {
-              add(line);
-            }
-          }
-        }
-      }
-      if (!matched() && await activeBinding(nonce)) {
-        final recent = (await _readVisitPage(
-          fish,
-          token,
-          budget,
-          games: true,
-        ))?['recent'];
-        if (recent is List) {
-          for (final game in recent.whereType<Map>().take(10)) {
-            final ended = islandEpoch(game['ended']);
-            if (!_visitLive(game) ||
-                !_isVisitId(game['game_id']) ||
-                game['fish_id'] != null && game['fish_id'] != fish ||
-                ended == null ||
-                ended >
-                    clock()
-                        .add(const Duration(minutes: 2))
-                        .millisecondsSinceEpoch) {
-              continue;
-            }
-            add(game['with']);
-            add(game['players']);
-          }
-        }
-      }
-    } on IslandError {
-      return const [];
-    } on TimeoutException {
-      return const [];
-    } on StateError {
-      return const [];
-    }
-    if (!await activeBinding(nonce)) return const [];
-    final ids = {
-      for (final p in found)
-        if (p.$1 == target || p.$2 == target) p.$1,
-    };
-    return [
-      for (final p in found)
-        if (ids.contains(p.$1)) {'fish_id': p.$1, 'name': p.$2},
-    ];
+void _checkQueryBinding(Map data, String fish, {bool fresh = false}) {
+  if (data['fish_id'] != null && data['fish_id'] != fish) {
+    throw const IslandError('岛服鱼号已变化，请核对绑定。');
+  }
+  if (fresh && data['_staleRead'] == true) {
+    throw const IslandError('刚才读到的是缓存，暂时无法核实操作对象。');
   }
 }

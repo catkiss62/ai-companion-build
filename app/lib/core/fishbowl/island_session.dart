@@ -16,16 +16,40 @@ Future<void> createIslandSessions(Database db) async {
   await db.execute(
     'CREATE TABLE IF NOT EXISTS island_session_effects (id TEXT PRIMARY KEY, result TEXT NOT NULL)',
   );
+  await prepareIslandSessions(db);
+}
+
+/// A model may select official go directly for a timed outing. Its wish and
+/// plan are distinct. Hold only these arguments until that one launch, and
+/// never put the private suggestion into the display text or activity log.
+Future<void> prepareIslandSessions(DatabaseExecutor db) async {
+  final columns = await db.rawQuery('PRAGMA table_info(island_sessions)');
+  if (columns.isEmpty) return;
+  if (!columns.any((r) => r['name'] == 'go_args')) {
+    await db.execute(
+      "ALTER TABLE island_sessions ADD COLUMN go_args TEXT NOT NULL DEFAULT ''",
+    );
+  }
+  await db.execute('''
+    CREATE TRIGGER IF NOT EXISTS island_end_go_args
+    AFTER UPDATE OF state ON island_sessions
+    WHEN NEW.state='ended' AND NEW.go_args<>''
+    BEGIN
+      UPDATE island_sessions SET go_args='' WHERE ref=NEW.ref;
+    END
+  ''');
 }
 
 const _minute = 60000;
 const _sessionMax = 360 * _minute;
 const _tickGrace = 15000;
+// A pre-DSH scheduled row can outlive an upgrade. It must never create
+// a new official go request. Keep the original effect keys for deduplication.
 const _currentSession = """
 SELECT a.*, f.status AS profile, w.phase AS move_phase, w.result AS movement
 FROM island_sessions a JOIN fish f ON f.id=a.fish AND f.epoch=a.epoch
 LEFT JOIN island_wishes w ON w.ref=a.ref
-WHERE a.fish=? AND a.binding=? AND f.enabled=1 AND f.autonomous=1
+WHERE a.fish=? AND a.binding=? AND a.ref GLOB 'time_dsh_*' AND f.enabled=1 AND f.autonomous=1
 """;
 
 String islandSessionTime(int ms) {
@@ -37,7 +61,7 @@ String islandSessionTime(int ms) {
   return '${at.month}月${at.day}日 ${d(at.hour)}:${d(at.minute)}';
 }
 
-/// Read-only projection. Only the Android receiver's heartbeat can add time.
+/// Only the Android engine holding the DSH lease can add time.
 class IslandSession {
   IslandSession(this._row);
   final Map<String, Object?> _row;
@@ -151,7 +175,7 @@ extension IslandSessions on IslandService {
     if (rows.isNotEmpty) {
       final item = IslandSession(rows.first);
       if (activeOnly && item.done(now)) {
-        // The receiver is about to give up its lease when this was the last
+        // The runner is about to leave active mode when this was the last
         // wake window. Commit the final live seconds before the offline tick
         // clears the heartbeat. A read from any other isolate remains inert.
         if (receiver.online && item.connected && !item.fixed) {
@@ -206,55 +230,20 @@ extension IslandSessions on IslandService {
     return s != null && !s.paused && (ref == null || s.ref == ref);
   }
 
-  Future<bool> _verifyActiveWindow(String nonce) async {
-    final session = await islandSession(nonce, activeOnly: true);
-    if (session == null) return true;
-    if (session.paused) return false;
-    final r = receiver;
-    if (r._verifiedWindow == session.ref) return true;
-    final pending = r._checkingWindow;
-    if (pending != null) {
-      await pending;
-      return r._verifiedWindow == session.ref;
-    }
-    if (r._windowAttempt == session.ref &&
-        (r._windowRetryAt?.isAfter(clock()) ?? false)) {
-      return false;
-    }
-    r._windowAttempt = session.ref;
-    r._windowRetryAt = clock().add(const Duration(seconds: 15));
-    final check = checkActivityPause();
-    r._checkingWindow = check;
-    try {
-      await check;
-    } on IslandError catch (e) {
-      final wait = e.retryAfter;
-      if (wait != null && wait > const Duration(seconds: 15)) {
-        r._windowRetryAt = clock().add(wait);
-      }
-      rethrow;
-    } finally {
-      r._checkingWindow = null;
-    }
-    return r._verifiedWindow == session.ref;
-  }
-
-  Future<void> checkActivityPause({bool afterProbe = false}) async {
+  Future<void> checkActivityPause() async {
     final b = await _binding();
     if (b == null) return;
     final nonce = b['nonce'] as String;
     final s = await islandSession(nonce, activeOnly: true);
-    final account = await store.profile(b['id'] as String);
+    final account = await store.profile(b['id'] as String, withBudget: false);
     // The existing minute loop also checks ordinary online periods. When
     // asleep and not paused there is no traffic. A cached pause still needs
     // a way back even if the activity ended in the meantime.
     if (account['enabled'] != true ||
-        account['autonomous'] != true ||
         s == null &&
-            !receiver._connected &&
+            !dshOnline &&
             account['websitePaused'] != true &&
-            account['state'] != 'paused' &&
-            !afterProbe) {
+            account['state'] != 'paused') {
       return;
     }
     final res = await client.read(IslandRead.settings, b['token'] as String);
@@ -293,9 +282,8 @@ extension IslandSessions on IslandService {
           !await activeBinding(nonce)) {
         return;
       }
-      // Outside §4: a seat may need a GET /turns before it can be
-      // connected. Allow that probe only. Recheck both endpoints before
-      // releasing any response or marking the receiver online.
+      // The official runner reconnects after the server resumes.
+      // A successful settings read never establishes online time.
       if (!const {
         'ready',
         'in_town',
@@ -305,20 +293,19 @@ extension IslandSessions on IslandService {
       }
       resumed = status['state'] as String;
     }
-    final applied = await _recordPause(b, account, paused, state: resumed);
-    if (applied && !paused && s != null) receiver._verifiedWindow = s.ref;
+    await _recordPause(b, account, paused, state: resumed);
   }
 
-  Future<bool> _recordPause(
+  Future<void> _recordPause(
     Map b,
     Map account,
     bool paused, {
     String? state,
   }) async {
     final db = await store.db;
-    final applied = await db.transaction((tx) async {
+    final changed = await db.transaction((tx) async {
       final rows = await tx.rawQuery(
-        'SELECT status AS profile FROM fish WHERE id=? AND epoch=? AND enabled=1 AND autonomous=1',
+        'SELECT status AS profile FROM fish WHERE id=? AND epoch=? AND enabled=1',
         [b['id'], account['epoch']],
       );
       if (rows.isEmpty) return false;
@@ -329,7 +316,7 @@ extension IslandSessions on IslandService {
       }
       if (profile['websitePaused'] == paused &&
           (state == null || profile['state'] == state)) {
-        return true;
+        return false;
       }
       if (state != null) profile['state'] = state;
       profile['websitePaused'] = paused;
@@ -347,8 +334,9 @@ extension IslandSessions on IslandService {
       }
       return true;
     });
-    if (applied && paused) receiver._verifiedWindow = '';
-    return applied;
+    if (changed && paused && receiver._mode == 'active') {
+      receiver._invalidate();
+    }
   }
 
   Future<String> changeIslandSession(
@@ -361,6 +349,7 @@ extension IslandSessions on IslandService {
     int? minutes,
     String aim = '',
     String destination = '',
+    Map<String, dynamic>? goArgs,
     String? expectedRef,
     ({int from, int until})? target,
   }) async {
@@ -376,8 +365,7 @@ extension IslandSessions on IslandService {
     final id = b['id'] as String;
     final ref =
         'time_${const Uuid().v5(Namespace.url.value, 'town/$id/$nonce/$messageId').replaceAll('-', '').substring(0, 24)}';
-    final goal = _wishText(aim, 110),
-        place = IslandTurnPolicy.placeName(_wishText(destination, 60));
+    final goal = _wishText(aim, 110), place = _wishText(destination, 60);
     final db = await store.db;
     if (await cancelled() || !await activeBinding(nonce)) return '这次没有改动行程。';
     return db.transaction((tx) async {
@@ -414,8 +402,7 @@ extension IslandSessions on IslandService {
       }
 
       if (action == 'start') {
-        if (goal.isEmpty ||
-            RegExp('买地|买车|盖楼|借贷|借款|投资|股票|经营|开店|恋爱').hasMatch(goal)) {
+        if (goal.isEmpty) {
           return '这次没有安排限时活动。';
         }
         final start = startAt?.millisecondsSinceEpoch ?? now;
@@ -434,7 +421,7 @@ extension IslandSessions on IslandService {
           return '这段时间已有活动，不会重复开启。可以延长或先结束原来的安排。';
         }
         await tx.insert('island_sessions', {
-          'ref': ref,
+          'ref': ref.replaceFirst('time_', 'time_dsh_'),
           'fish': id,
           'binding': nonce,
           'epoch': account.single['epoch'],
@@ -443,6 +430,15 @@ extension IslandSessions on IslandService {
           'duration_ms': length,
           'aim': goal,
           'destination': place,
+          if (goArgs != null)
+            'go_args': jsonEncode(
+              IslandTimeRequest.walkDestination(goArgs) != null
+                  ? goArgs
+                  : {
+                      for (final k in ['plan', 'wish'])
+                        if (goArgs[k] is String) k: islandText(goArgs[k], 200),
+                    },
+            ),
         });
         final timing = length == 0
             ? '到 ${islandSessionTime(end)} 结束'
@@ -494,15 +490,12 @@ extension IslandSessions on IslandService {
     });
   }
 
-  /// Only the existing receiver calls this. Long gaps, process death and
+  /// Only the DSH lease owner calls this. Long gaps, process death and
   /// failed polls never earn time. A wall-clock event has no make-up time.
   Future<IslandSession?> tickIslandSession({required bool online}) async {
     final b = await _binding();
     if (b == null) return null;
     final id = b['id'] as String, nonce = b['nonce'] as String;
-    if (online && receiver.online && !await _verifyActiveWindow(nonce)) {
-      return null;
-    }
     final db = await store.db;
     final now = clock().millisecondsSinceEpoch;
     return db.transaction((tx) async {
@@ -518,10 +511,9 @@ extension IslandSessions on IslandService {
         // Verify the same lease inside the heartbeat transaction.
         final live =
             online &&
-            (receiver._leaseUntil == null ||
-                receiver.online &&
-                    receiver._scope == '$nonce:${row['epoch']}' &&
-                    await _ownsPoll(tx));
+            receiver.online &&
+            receiver._scope == '$nonce:${row['epoch']}' &&
+            await _ownsPoll(tx);
         final since = receiver._onlineSince?.millisecondsSinceEpoch ?? 0;
         final elapsed =
             s.elapsed + (live && s.heartbeat >= since ? s._delta(now) : 0);
@@ -554,10 +546,10 @@ extension IslandSessions on IslandService {
             'born': now,
             'expires': s.end,
             'kind': 'go',
-            'phase': 'pending',
+            'phase': 'dsh_pending',
             'aim': s.aim,
             'destination': s.destination,
-            'result': '等待接收器上线，尚未确认出发。',
+            'result': '等待上岛，尚未确认出发。',
           });
         }
         if (s.heartbeat != stamp || row['state'] == 'scheduled') {

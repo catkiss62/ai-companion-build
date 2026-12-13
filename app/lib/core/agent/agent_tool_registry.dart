@@ -1,4 +1,3 @@
-import 'fishbowl_tools.dart';
 import '../models/autonomous_action.dart';
 import 'agent_tool.dart';
 
@@ -337,7 +336,6 @@ class AgentToolRegistry {
     stickerSend,
     webImageSend,
     albumImageSend,
-    ...FishbowlTools.definitions,
     cedarToyListGames,
     cedarToyGetGuide,
     cedarToyPlay,

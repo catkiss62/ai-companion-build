@@ -24,6 +24,7 @@ class _Trip extends Fake implements IslandService {
   String? error;
   String detail = '已请岛服安排新的决定回合。';
   String receipt = '在店里喝茶';
+  String? stage;
   String assets = '';
   Completer<_Rows>? delayed;
   int count = 1;
@@ -61,7 +62,7 @@ class _Trip extends Fake implements IslandService {
 
   @override
   Future<_Rows> day(String nonce, int daysAgo) async => [
-    {'at': at, 'detail': receipt, 'label': '已完成', 'spent': '0.20'},
+    {'at': at, 'detail': receipt, 'label': '已完成', 'spent': '0.20', 'stage': ?stage},
   ];
 
   @override
@@ -278,8 +279,10 @@ void main() {
     await _show(tester, trip);
     await _tap(tester, '她的决定');
     trip.receipt = '已经走到了镜湖';
+    trip.stage = '已到达';
     await _tap(tester, '岛上行程');
     expect(find.text(trip.receipt), findsOneWidget);
+    expect(find.text('已到达　¥0.20'), findsOneWidget);
     expect(find.text('这次没有连上岛服'), findsOneWidget);
     expect(find.textContaining('上次同步时在线'), findsOneWidget);
     expect(find.textContaining('已在线'), findsNothing);

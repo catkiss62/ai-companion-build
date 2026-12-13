@@ -239,13 +239,17 @@ class IslandReports {
       UNION ALL
       SELECT r.ref, m.category AS fact, COALESCE(a.album,'') AS album, 'media' AS src, r.born AS stamp, m.phase AS state
       FROM island_media_reports r JOIN island_media_requests m ON r.fish=m.fish AND r.ref=m.ref
-      LEFT JOIN island_album_inbox a ON a.fish=m.fish AND a.oid=m.oid
+      LEFT JOIN island_album_inbox a ON a.rowid=(
+        SELECT i.rowid FROM island_album_inbox i
+        WHERE i.fish=m.fish AND i.oid=m.oid AND i.oid!=''
+        ORDER BY (i.album!='') DESC, (i.rid LIKE 'event:%') DESC, i.rowid LIMIT 1)
       WHERE r.fish=? AND r.binding=? AND r.epoch=? AND r.born>=?
       AND r.report='pending' AND m.phase IN ('done','refunded','refused')
       AND (m.phase!='done' OR m.category='song' OR a.album!='' OR a.attempts>=6 OR r.born<=?)
       ) AS q
       LEFT JOIN island_report_attempts t ON t.fish=?
-        AND t.ref=(CASE WHEN q.src='errand' THEN 'errand:'||q.ref ELSE q.ref END)
+        AND t.ref=(CASE WHEN q.src='errand' THEN 'errand:'||q.ref
+          WHEN q.src='media' AND q.state='refunded' THEN 'refund:'||q.ref ELSE q.ref END)
       ORDER BY CASE WHEN t.retry_at>? THEN 1 ELSE 0 END, q.stamp LIMIT 1
       """,
       [
@@ -265,7 +269,11 @@ class IslandReports {
     final errand = r['src'] == 'errand'
         ? _ErrandReport(r['fact'] as String)
         : null;
-    final key = errand == null ? ref : 'errand:$ref';
+    final key = errand != null
+        ? 'errand:$ref'
+        : media && r['state'] == 'refunded'
+        ? 'refund:$ref'
+        : ref;
     final id =
         'fishbowl-reply:${const Uuid().v5(Namespace.url.value, '$fish/$nonce/$key')}';
     final album = r['state'] == 'done' ? r['album'] as String : '';

@@ -1,3 +1,4 @@
+import 'support/dsh_events.dart';
 import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -49,8 +50,6 @@ void main() {
   Future<void> sync() => service.syncEventsOnce(alsoReceipts: false);
   Future<String> story() async =>
       (await db.query('island_stories')).single['detail'] as String;
-  Future<List<Map>> resolve(String target) =>
-      service.islandVisitContacts('self', 'fbo_demo', target);
   setUp(() async {
     now = start;
     db = await databaseFactoryFfi.openDatabase(
@@ -232,79 +231,6 @@ void main() {
     expect(await db.query('island_stories'), isEmpty);
   });
 
-  test(
-    'real partners can be located without parsing free text or a made-up ID',
-    () async {
-      expect(await resolve('栗子'), [peer]);
-      expect(requests, ['visits']);
-      expect(await resolve('third'), [third]);
-      expect(requests, ['visits', 'visits', 'v_1']);
-      expect(await resolve('红色花瓣书签'), isEmpty);
-      expect(await resolve('self'), isEmpty);
-      expect(await resolve('订单内容'), isEmpty);
-    },
-  );
-  test(
-    'same names keep their ambiguity, declined visits never imply friendship',
-    () async {
-      replies['visits'] = {
-        'visits': [
-          visit,
-          {
-            ...visit,
-            'visit_id': 'v_2',
-            'with': {...peer, 'fish_id': 'other2'},
-          },
-          {
-            ...visit,
-            'state': 'not_home',
-            'visit_id': 'v_3',
-            'with': {'fish_id': 'stranger', 'name': '栗子'},
-          },
-        ],
-      };
-      expect((await resolve('栗子')).map((p) => p['fish_id']), [
-        'other',
-        'other2',
-      ]);
-    },
-  );
-  test(
-    'prefer a completed game with real players over names found in summaries',
-    () async {
-      replies['visits'] = {'visits': []};
-      replies['record'] = {
-        'fish_id': 'self',
-        'recent': [
-          {
-            'game_id': 'g_2',
-            'players': [peer],
-          },
-          {
-            'game_id': 'g_1',
-            'ended': ts,
-            'players': [third],
-            'summary': '栗子帮忙了',
-          },
-        ],
-      };
-      expect(await resolve('阿山'), [third]);
-      expect(await resolve('栗子'), isEmpty);
-    },
-  );
-  test(
-    'contacts are not reused after a binding change or when from a different account',
-    () async {
-      replies['visits']!['fish_id'] = 'foreign';
-      expect(await resolve('栗子'), isEmpty);
-      replies['visits']!.remove('fish_id');
-      before = (path) async {
-        if (path == 'visits') binding = 'new';
-      };
-      expect(await resolve('栗子'), isEmpty);
-    },
-  );
-
   test('a batch respects the transcript budget and keeps each visit', () async {
     events = [
       for (var i = 1; i <= 6; i++) event({...visit, 'visit_id': 'v_$i'}, i),
@@ -313,27 +239,4 @@ void main() {
     expect(requests, ['events', 'v_6', 'v_5', 'v_4']);
     expect(await db.query('island_stories'), hasLength(6));
   });
-  test(
-    'partial attendance and quoted names cannot authorize sending',
-    () async {
-      replies['visits'] = {
-        'visits': [
-          {
-            ...visit,
-            'participants': [
-              {...third, 'attended': false},
-            ],
-          },
-        ],
-      };
-      replies['v_1'] = {
-        'visit': visit,
-        'dialogue': [
-          {...third, 'kind': 'outcome', 'text': '旁观'},
-          {...peer, 'text': '给阿山也带个好'},
-        ],
-      };
-      expect(await resolve('阿山'), isEmpty);
-    },
-  );
 }

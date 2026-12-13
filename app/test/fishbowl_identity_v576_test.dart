@@ -1,3 +1,5 @@
+import 'support/dsh_events.dart';
+import 'package:ai_companion_localfirst/core/agent/dsh_owner.dart';
 import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/agent/island_private_agent.dart';
@@ -101,6 +103,7 @@ void main() {
     decisions = [];
     decision = {'text': '我到公园了。'};
     service = IslandService(
+      dshTransport: DshTestTransport(),
       store: store,
       client: IslandClient(
         open: () => throw StateError('unexpected island operation'),
@@ -383,7 +386,7 @@ void main() {
         messageId: 'test',
         messageAt: now,
         cancelled: () async => false,
-        routed: true,
+        owner: DshOwner.parse('鱼缸岛，看看鲸遇的朋友'),
         allowWrites: false,
         restoreEpoch: '',
       );

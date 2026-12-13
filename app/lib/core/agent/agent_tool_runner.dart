@@ -130,11 +130,13 @@ class AgentToolRunner {
       final callIndex = callIndexOffset + index;
       final startedAt = DateTime.now();
       cancellationToken?.throwIfCancelled();
-      final definition = AgentToolRegistry.byId(call.toolId);
       final island = FishbowlTools.owns(call.toolId);
       final privateIsland = island && privateIslandExecutor != null &&
           origin == AgentToolOrigin.userTurn && userMessageId.isNotEmpty &&
           latestUserText.isNotEmpty && call.validationError.isEmpty;
+      final definition = privateIsland
+          ? FishbowlTools.envelope(call.toolId)
+          : AgentToolRegistry.byId(call.toolId);
       final explicitUserWrite =
           (privateIsland || (deepThinking && call.toolId == AgentToolRegistry.creativeCommission.id) ||
                   call.toolId == AgentToolRegistry.creativeStop.id ||

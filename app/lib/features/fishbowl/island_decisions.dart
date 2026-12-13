@@ -83,8 +83,8 @@ class _DecisionCard extends StatelessWidget {
     final detail = (row['detail'] ?? '').toString().trim();
     final state = (row['state'] ?? '').toString().trim();
     final (icon, color) = switch (state) {
-      '已完成' || '已到达' => (Icons.check_circle_outline_rounded, const Color(0xff92ded1)),
-      '本机限制' || '参数待核' || '尚未适配' || '岛服拒绝' ||
+      '已完成' || '已到达' || '已发送' || '已读' || '已邀约' => (Icons.check_circle_outline_rounded, const Color(0xff92ded1)),
+      '本机未执行' || '本机限制' || '参数待核' || '尚未适配' || '岛服拒绝' ||
       '未提交' || '未办成' || '没办成' || '超时' || '已拦截' || '未发出' || '未执行' => (Icons.error_outline_rounded, c.error),
       '主动略过' ||
       '已取消' ||
@@ -95,7 +95,7 @@ class _DecisionCard extends StatelessWidget {
       '在路上' || '已出发' => (Icons.near_me_outlined, c.primary),
       '已交回合' || '已申请' || '已受理' => (Icons.outgoing_mail, c.primary),
       '已退款' => (Icons.account_balance_wallet_outlined, c.onSurfaceVariant),
-      '部分提交' ||
+      '制作中' || '查找中' || '待确认' || '部分完成' || '部分提交' ||
       '待执行' ||
       '待核对' ||
       '待重试' ||

@@ -1,0 +1,9 @@
+# 鱼缸小镇 —— DSH bundle patch（`dsh plugin add` 时自动挂上）
+#
+# 插件本体 fishbowl-town。设置里填「小镇接入码」就开始工作。
+#
+# 0.9.33 起包里只有这一行。小镇会话用的预设「fishbowl-town」（只有鱼的人设、不挂任何工具）由插件启动时自己注册
+# （ctx.agentPresets.register，见 lib/town-preset.js），不再在这里 insert @deepseek-ai/dsh-agent-preset。
+- insert:
+    - id: fishbowl-town
+      name: dsh-fishbowl-town

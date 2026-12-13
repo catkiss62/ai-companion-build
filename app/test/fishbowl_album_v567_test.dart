@@ -1,6 +1,10 @@
+import 'support/dsh_events.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
+import 'package:ai_companion_localfirst/core/agent/dsh_owner.dart';
+import 'package:ai_companion_localfirst/core/agent/island_private_agent.dart';
+import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_model.dart';
@@ -233,6 +237,70 @@ void main() {
     expect(await app.messageById(story.id), isNull);
     await app.releaseProactiveLease();
   });
+  test(
+    'quoted album request attaches real bytes and grounds only the owner caption',
+    () async {
+      expect(await app.tryAcquireProactiveLease(), isTrue);
+      final fence = (await app.captureBrainWorkFence(
+        leaseKey: 'proactive_lease_until',
+      ))!;
+      final pending = PendingMediaOwner.proactive(
+        messageId: 'reply',
+        fence: fence,
+      );
+      addTearDown(() => app.releasePendingMedia(pending));
+      const user = '鱼缸岛相册里跟「同伴」一起拍的合影给我看';
+      final offline = IslandService(
+        store: service.store,
+        client: service.client,
+        clock: service.clock,
+        readCredential: service.readCredential,
+        writeCredential: service.writeCredential,
+        eraseCredential: service.eraseCredential,
+        dshTransport: DshTestTransport(),
+      );
+      var attached = 0;
+      final session = IslandPrivateAgent(
+        service: offline,
+        user: user,
+        owner: DshOwner.parse(user),
+        recent: const [],
+        messageId: 'album_read',
+        messageAt: now,
+        cancelled: () async => false,
+        allowWrites: false,
+        restoreEpoch: 'epoch',
+        photoLibrary: library,
+        attach: (id) async {
+          final image = await library.prepare(id, 'reply', pending);
+          expect(image.byteSize, body.length);
+          attached++;
+        },
+      );
+      expect(session.ungrounded('照片已经发给你了。'), isTrue);
+      final answer = await session.run(
+        rounds: 1,
+        calls: 1,
+        plan: (messages, tools) async => (
+          reasoning: '',
+          calls: [
+            DeepSeekToolCall(
+              id: 'a',
+              name: 'app_island_attach',
+              arguments: '{"query":"最新"}',
+            ),
+          ],
+        ),
+        execute: (task, execute) async => [await execute(task.calls.single)],
+      );
+      expect(answer, contains('"attached":true'));
+      expect(attached, 1, reason: answer);
+      expect(files, [imageId]);
+      expect(session.verifiedBody('照片已经发给你了。'), '照片已经发给你了。');
+      expect(session.ungrounded('照片已经发给你了。已经给同伴发了私信。'), isTrue);
+    },
+  );
+
   test(
     'request selects a real image only; callback pins pending media, retry reuses it',
     () async {

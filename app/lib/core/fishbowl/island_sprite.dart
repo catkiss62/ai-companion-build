@@ -10,19 +10,26 @@ class IslandSprites {
   static IslandSpriteIntent? intent(String text, {bool islandContext = false}) {
     final s = text.trim().replaceFirst(RegExp(r'[。！!]$'), '');
     if (RegExp('发给我|用生图|在相册|用.{0,6}(?:画风|NovelAI)').hasMatch(s) &&
-        !RegExp('走路|序列帧|行走').hasMatch(s))
+        !RegExp('走路|序列帧|行走').hasMatch(s)) {
       return null;
+    }
     if (s == confirmWords) return IslandSpriteIntent.confirm;
-    if (!_topic.hasMatch(s) || !(_place.hasMatch(s) || islandContext))
+    if (!_topic.hasMatch(s) || !(_place.hasMatch(s) || islandContext)) {
       return null;
-    if (RegExp('进度|好了没|做好|好了吗|完成了|到哪一步|查一下|查查|画完|做完|在画吗').hasMatch(s))
+    }
+    if (RegExp('进度|好了没|做好|好了吗|完成了|到哪一步|查一下|查查|画完|做完|在画吗').hasMatch(s)) {
       return IslandSpriteIntent.progress;
+    }
     if (RegExp(
       '不[要用必做画]|别|取消|以后|假如|如果|假设|他说|她说|「|“|[？?]|多少钱|费用|怎么|能不能|是否|可以吗|能.*吗',
-    ).hasMatch(s))
+    ).hasMatch(s)) {
       return IslandSpriteIntent.guide;
-    if (RegExp('请|帮我|帮你|去[做画]|给自己|重做|重画|制作|修改|换一套|做一套|画一套|画整套|生成').hasMatch(s))
+    }
+    if (RegExp(
+      '请|帮我|帮你|去[做画]|给自己|重做|重画|制作|修改|换一套|做一套|画一套|画整套|生成',
+    ).hasMatch(s)) {
       return IslandSpriteIntent.offer;
+    }
     return IslandSpriteIntent.guide;
   }
 
@@ -57,11 +64,13 @@ class IslandSprites {
   static String presentation(Map row, DateTime now) {
     final ref = row['ref'];
     if (row['phase'] == 'accepted') return '岛服已经受理这笔地图立绘。你可以问我「鱼缸岛立绘做到哪一步了」。';
-    if (row['phase'] == 'refused') return '岛服没有受理这笔制作。\n${row['result']}';
-    if (row['phase'] == 'unknown' || row['phase'] == 'sending')
-      return '这笔立绘已经发出，结果还要核对。可以问我进度。要核对并重试，请回复「$confirmWords」，仍沿用原单号。立绘单号〔$ref〕。';
-    if ((row['expires'] as int) <= now.millisecondsSinceEpoch)
+    if (row['phase'] == 'refused') return '这笔制作未办成。\n${row['result']}';
+    if (row['phase'] == 'unknown' || row['phase'] == 'sending') {
+      return '这笔立绘的结果还要核对，没有重发。可以问我进度。立绘单号〔$ref〕。';
+    }
+    if ((row['expires'] as int) <= now.millisecondsSinceEpoch) {
       return '这次立绘询价已过期，可以重新让我询价。';
+    }
     return '准备按岛上已有的外观资料制作整套地图立绘，包括转身、走路、坐下、睡觉和干活，地图身高 ${row['height']} 米。整单最高 ${islandYuan(row['cents'] as int)} 元饭票。确认的话，十分钟内回复「$confirmWords」。立绘单号〔$ref〕。';
   }
 }
@@ -86,8 +95,9 @@ extension IslandSpriteChat on IslandService {
         verb: topic == '怎么做' ? 'sprite_set' : '',
       );
       if (p['_staleRead'] == true ||
-          (p['fish_id'] != null && p['fish_id'] != fish))
+          (p['fish_id'] != null && p['fish_id'] != fish)) {
         throw const IslandError('暂时核实不了当前鱼号的立绘资料。');
+      }
       await _require(nonce, enabled: true);
       return p;
     }
@@ -117,8 +127,9 @@ extension IslandSpriteChat on IslandService {
     if (messageId.isEmpty ||
         now.difference(messageAt).isNegative ||
         now.difference(messageAt) > const Duration(minutes: 10) ||
-        await cancelled())
+        await cancelled()) {
       return '这条制作请求已失效，请在当前私聊重新发起。';
+    }
     String ref;
     Map<String, Object?>? order;
     if (intent == IslandSpriteIntent.confirm) {
@@ -126,13 +137,17 @@ extension IslandSpriteChat on IslandService {
       if (shown == null) return '我还没在这段私聊给你立绘单。先对我说「帮我做一套鱼缸岛走路立绘」。';
       ref = shown;
       order = await store.spriteOrder(fish, ref);
-      if (order == null || order['nonce'] != approvalScope)
+      if (order == null || order['nonce'] != approvalScope) {
         return '这张立绘单与当前绑定不符，请重新询价。';
+      }
       if (order['phase'] == 'accepted' ||
           order['phase'] == 'refused' ||
-          (order['expires'] as int) <= now.millisecondsSinceEpoch)
+          (order['expires'] as int) <= now.millisecondsSinceEpoch) {
         return IslandSprites.presentation(order, now);
-      if (order['phase'] != 'offered') await progress();
+      }
+      if (order['phase'] != 'offered') {
+        return IslandSprites.presentation(order, now);
+      }
     } else {
       ref =
           'spr_${const Uuid().v5(Namespace.url.value, 'fishbowl/$fish/$approvalScope/$messageId').replaceAll('-', '').substring(0, 24)}';
@@ -142,88 +157,7 @@ extension IslandSpriteChat on IslandService {
     final guide = await page('怎么做');
     final cents = IslandSprites.quotedCents(guide);
     if (cents == null) return '岛服这次没有列出整套立绘的封顶价。官网公示 ¥0.78 起，按实际生成成本扣费；我还没有提交。';
-    final beforeBill = order == null
-        ? null
-        : await IslandStore.settledSnapshot(
-            await store.db,
-            fish,
-            _islandSpendDay(now),
-          );
-    final pages = await Future.wait([
-      client.read(IslandRead.status, token),
-      client.read(IslandRead.settings, token),
-      client.read(IslandRead.spending, token),
-    ]);
-    final status = islandStatus(pages[0]);
-    final settings = pages[1];
-    final prefs = settings['settings'];
-    final spent = _verifiedSpend(fish, status, pages[2]);
-    final balance = islandMicros(status['piggy']);
-    if (pages[0]['ok'] == false ||
-        spent == null ||
-        balance == null ||
-        _islandSpendDay(now) != _islandSpendDay(clock()) ||
-        settings['_staleRead'] == true ||
-        settings['ok'] == false ||
-        (settings['fish_id'] != null && settings['fish_id'] != fish) ||
-        prefs is! Map ||
-        prefs['paused'] != false ||
-        !prefs.containsKey('day_cap_cents') ||
-        (prefs['day_cap_cents'] != null &&
-            (prefs['day_cap_cents'] is! int || prefs['day_cap_cents'] < 0)) ||
-        !{'ready', 'in_town'}.contains(status['state']))
-      return '岛服暂停了行动，或这次没能核实鱼号、余额和日限。立绘还没提交。';
-    final profile = await store.profile(fish, withBudget: false),
-        cap = prefs['day_cap_cents'] as int?;
-    final retry = order != null && order['phase'] != 'offered';
-    if (!retry) {
-      final amount = cents * 10000;
-      final db = await store.db;
-      final pending = (await db.query(
-        'island_sprite_orders',
-        columns: ['ref', 'cents'],
-        where: "fish=? AND phase IN ('sending','unknown')",
-        whereArgs: [fish],
-        limit: 1,
-      )).firstOrNull;
-      // A fresh inquiry may re-present the same outstanding order. Only
-      // that reference, at its original price, can reuse its reservation.
-      final except =
-          order == null && pending != null && pending['cents'] == cents
-          ? pending['ref'] as String
-          : null;
-      final left = await _walletLocalLeft(db, fish, now, except: except);
-      final bool over;
-      if (left != null) {
-        final ledger = await IslandStore.spendLedger(
-          db,
-          fish,
-          _islandSpendDay(now),
-          spent,
-          except: except,
-        );
-        over =
-            amount > left ||
-            cap != null && ledger.base + amount > cap * 10000 ||
-            ledger.held + amount > balance;
-      } else {
-        final localCap = profile['cents'] as int;
-        final limit = (cap != null && cap < localCap) ? cap : localCap;
-        final pendingReservation = pending == null
-            ? 0
-            : pending['cents'] as int;
-        over =
-            (balance < amount && pending == null) ||
-            spent +
-                    await store.heldMicros(fish) -
-                    pendingReservation * 10000 +
-                    amount >
-                limit * 10000;
-      }
-      if (over) {
-        return '整套立绘最高 ${islandYuan(cents)} 元，超过这次可用的饭票或今日余额，尚未下单。';
-      }
-    }
+    final profile = await store.profile(fish, withBudget: false);
     await _require(nonce, enabled: true);
     if (await cancelled()) throw const IslandError('立绘操作已停止。');
     if (order == null) {
@@ -247,124 +181,65 @@ extension IslandSpriteChat on IslandService {
       return IslandSprites.presentation(row, now);
     }
     if (cents != order['cents']) return '岛服的立绘报价变了，原确认已失效。请等这张十分钟询价单过期后重新询价。';
-    final checkedAt = clock();
-    if (_islandSpendDay(checkedAt) != _islandSpendDay(now)) {
-      return '已跨日，请重新核对立绘预算。还没有提交。';
-    }
-    final sent = await store.stageTurn(
-      fish,
-      ref,
-      {
-        'world': {'do': 'sprite_set', 'tall': order['height']},
-      },
-      order['expires'] as int,
-      checkedAt,
-      reserveCents: cents,
-      availableMicros: balance,
-      spentMicros: spent,
-      serverCapCents: cap,
-      spriteBinding: approvalScope,
-      beforeBill: beforeBill,
+
+    final db = await store.db;
+    final at = clock().millisecondsSinceEpoch;
+    if (await cancelled()) return '立绘操作已停止。';
+    // Only the live offer may authorize this one DSH invocation. The
+    // shared policy and ledger handle all cost reservation/settlement.
+    final changed = await db.rawUpdate(
+      '''
+      UPDATE island_sprite_orders SET phase='sending', touched=?
+      WHERE fish=? AND ref=? AND nonce=? AND phase='offered' AND expires>?
+        AND epoch=(SELECT epoch FROM fish WHERE id=? AND enabled=1)
+    ''',
+      [at, fish, ref, approvalScope, at, fish],
     );
-    if (!sent)
-      return IslandSprites.presentation(
-            await store.spriteOrder(fish, ref) ?? order,
-            clock(),
-          ) +
-          '\n本次没有再次发送，请核对当前预算和设置。';
-    if (_islandSpendDay(clock()) != _islandSpendDay(now)) {
-      if (!retry) {
+    if (changed == 1) {
+      try {
+        final outcome = await dshInvoke(
+          nonce,
+          'fishbowl_isle_act',
+          {
+            'world': {'do': 'sprite_set', 'tall': order['height']},
+            'owner_words': IslandSprites.confirmWords,
+          },
+          messageId: messageId,
+          effectId: ref,
+          cancelled: cancelled,
+          ownerApproval: true,
+          ownerAt: messageAt,
+          quoteCents: cents,
+          authorized: const [IslandSprites.confirmWords],
+        );
+        final receipt = outcome['receipt'];
+        final accepted =
+            outcome['submitted'] == true &&
+            (outcome['confirmed'] == true ||
+                const {'制作中', '已受理', '进行中'}.contains(outcome['stage']));
+        final refused =
+            outcome['status'] == 'blocked' ||
+            outcome['status'] == 'failed' &&
+                (outcome['submitted'] == false ||
+                    receipt is Map && receipt['ok'] == false);
         await store.spriteResult(
           fish,
           ref,
-          'refused',
-          '已跨日，未提交。',
-          chargedMicros: 0,
+          accepted
+              ? 'accepted'
+              : refused
+              ? 'refused'
+              : 'unknown',
+          islandText(outcome['reason'] ?? outcome['text'], 240),
+          receipt: receipt is Map ? islandText(receipt['receipt_id'], 128) : '',
         );
+      } catch (_) {
+        await store.spriteResult(fish, ref, 'unknown', '制作结果待核实。');
       }
-      return '已经跨日，这次没有发送。请重新核对立绘预算。';
     }
-    try {
-      final ack = await client.makeMapSprites(
-        token,
-        ref,
-        (order['height'] as num).toDouble(),
-      );
-      final rec = ack['receipt'];
-      bool validId(Object? id) =>
-          id == null ||
-          islandText(id, 128).isNotEmpty &&
-              islandText(id, 128) == id.toString();
-      final matches =
-          ack['_staleRead'] != true &&
-          _mediaCny(ack) &&
-          validId(ack['receipt_id']) &&
-          ack['ref'] == ref &&
-          (ack['fish_id'] == null || ack['fish_id'] == fish) &&
-          ack['do'] == 'sprite_set' &&
-          (rec == null ||
-              rec is Map &&
-                  (validId(rec['receipt_id']) &&
-                      (rec['fish_id'] == null || rec['fish_id'] == fish) &&
-                      rec['_staleRead'] != true &&
-                      _mediaCny(rec) &&
-                      (rec['ref'] == null || rec['ref'] == ref) &&
-                      (rec['ok'] == null || rec['ok'] == ack['ok']) &&
-                      (rec['receipt_id'] == null ||
-                          ack['receipt_id'] == null ||
-                          rec['receipt_id'].toString() ==
-                              ack['receipt_id'].toString()) &&
-                      !(ack['ok'] == true &&
-                          const {
-                            'refused',
-                            'failed',
-                            'cancelled',
-                            'declined',
-                          }.contains(rec['state'])) &&
-                      !(ack['ok'] == false && rec['state'] == 'done') &&
-                      (rec['action'] == null ||
-                          rec['action'] == 'isle:sprite_set')));
-      final explicitRefusal =
-          ack['ok'] == false &&
-          {
-            'paused',
-            'day_cap',
-            'jailed',
-            'not_ready',
-            'not_connected',
-            'off',
-            'turn_only',
-            'use_look',
-            'no_do',
-            'cobuild',
-          }.contains(ack['code']);
-      final reason = islandText(ack['text'] ?? ack['reason'], 420);
-      final amount = rec is Map ? islandMicros(rec['spent_yuan']) : null;
-      final accepted = matches && ack['ok'] == true;
-      final refused =
-          matches &&
-          ack['ok'] == false &&
-          ack['code'] != 'unavailable' &&
-          ((explicitRefusal && (amount == null || amount == 0)) || amount == 0);
-      if (!accepted && !refused) throw const IslandError('岛服尚未确认。');
-      await store.spriteResult(
-        fish,
-        ref,
-        accepted ? 'accepted' : 'refused',
-        reason,
-        receipt: islandText(
-          (rec is Map ? rec['receipt_id'] : null) ?? ack['receipt_id'],
-          128,
-        ),
-        chargedMicros: refused
-            ? 0
-            : (rec is Map && rec['state'] == 'done' ? amount : null),
-      );
-      return (accepted ? '岛服已受理这笔地图立绘，成品进度可随时问我。' : '这次岛服没有受理。') +
-          (reason.isEmpty ? '' : '\n$reason');
-    } catch (_) {
-      await store.spriteResult(fish, ref, 'unknown', '待核对');
-      return '立绘提交后还没有确定回执。可以问我进度；十分钟内再发「${IslandSprites.confirmWords}」只会核对并沿用同一单号。立绘单号〔$ref〕。';
-    }
+    return IslandSprites.presentation(
+      await store.spriteOrder(fish, ref) ?? order,
+      clock(),
+    );
   }
 }

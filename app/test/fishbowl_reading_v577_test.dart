@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_reading.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
-import 'package:ai_companion_localfirst/core/fishbowl/island_turn_policy.dart';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -45,7 +45,7 @@ void main() {
       };
       final packet = _packet('【情况】${jsonEncode(data)}\n你想做什么？');
       final reading = IslandReading();
-      final result = jsonDecode(islandPacketData(packet, reading: reading));
+      final result = reading.packet(packet);
       final text = result['messages'][1]['content'] as String;
       final projected = jsonDecode(
         text.substring(text.indexOf('{'), text.lastIndexOf('}') + 1),
@@ -68,7 +68,7 @@ void main() {
     final chapter = {'小说': '先读 "}" 后续。${"鱼" * 90000}'};
     const suffix = '然后选择 {"action":"none"} 或其他合规动作。';
     final original = _packet('【情况】${jsonEncode(chapter)}$suffix');
-    final result = jsonDecode(islandPacketData(original));
+    final result = IslandReading().packet(original);
     final line = result['messages'][1]['content'] as String;
     expect(line, endsWith(suffix));
     expect(line, contains('续读'));
@@ -82,11 +82,9 @@ void main() {
       expect(reading.page(info, {'topic': topic}), islandReadText(info));
     }
     expect(reading.page({'text': '只提供一本。'}, _request), '只提供一本。');
-    expect(islandPacketData(_packet('要读书吗？')), contains('要读书吗？'));
-    expect(
-      () => islandPacketData(_packet('无关信息' * 25000)),
-      throwsA(isA<IslandError>()),
-    );
+    expect(jsonEncode(reading.packet(_packet('要读书吗？'))), contains('要读书吗？'));
+    final other = _packet('无关信息' * 25000);
+    expect(reading.packet(other), other);
   });
 
   test(
@@ -130,7 +128,7 @@ void main() {
       Future<Map<String, dynamic>> never() =>
           throw StateError('must stay local');
       final raw = '《小说》${'一' * 1496}${'二' * 1500}${'三' * 1500}${'四' * 500}';
-      final first = islandPacketData(_packet(raw), reading: reader);
+      final first = jsonEncode(reader.packet(_packet(raw)));
       expect(first, isNot(contains('二' * 10)));
       for (final part in ['二', '三']) {
         final s = reader.page(await reader.lookup(_more, never), _more);

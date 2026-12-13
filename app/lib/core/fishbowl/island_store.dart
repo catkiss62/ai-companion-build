@@ -9,6 +9,7 @@ import 'island_coin_ledger.dart';
 import 'island_service.dart'
     show
         createIslandSessions,
+        prepareIslandSessions,
         createIslandWishes,
         createIslandErrands,
         upgradeIslandErrandSources,
@@ -16,6 +17,7 @@ import 'island_service.dart'
         createIslandSocial,
         createIslandMedia,
         createIslandAlbum,
+        createIslandCommissions,
         createIslandAlbumRecovery,
         createIslandReports,
         settleIslandMedia;
@@ -48,10 +50,72 @@ class IslandStore {
       version: 13,
       onCreate: (db, _) => create(db),
       onUpgrade: upgrade,
+      // Additive, idempotent tables. Preserve the +578 database and keep
+      // an older client able to open it during the transition.
+      onOpen: prepareDsh,
+    );
+  }
+
+  /// Opening a +578 database must not leave an obsolete, unsubmitted
+  /// draft holding the last media slot (and thereby prevent any new claim).
+  /// Sent and indeterminate rows still belong to their original receipts.
+  static Future<void> prepareDsh(Database db) => db.transaction((txn) async {
+    await IslandCoinLedger.createEffects(txn);
+    await _createDshGeneration(txn);
+    // Keep the old label for grouping and memory queries. Newer versions
+    // display the precise stage supplied by the official receipt.
+    final columns = await txn.rawQuery('PRAGMA table_info(receipts)');
+    if (columns.isNotEmpty && !columns.any((row) => row['name'] == 'stage')) {
+      await txn.execute('ALTER TABLE receipts ADD COLUMN stage TEXT');
+    }
+    await prepareIslandSessions(txn);
+    await createIslandCommissions(txn);
+    final stale = await txn.rawQuery("""
+      SELECT fish FROM island_media_requests WHERE phase='reserved' AND oid IS NULL
+      UNION SELECT fish FROM island_coin_orders WHERE phase='reserved'
+      UNION SELECT fish FROM island_turns WHERE done=0 AND sent IN (0,2)
+    """);
+    for (final row in stale) {
+      final id = row['fish'] as String;
+      await IslandCoinLedger.cancelReserved(txn, id);
+      await expireMediaReservations(txn, id, null);
+      await _retireUnsentTurns(txn, id);
+    }
+  });
+
+  static Future<void> _retireUnsentTurns(Transaction txn, String id) async {
+    await txn.rawDelete(
+      'DELETE FROM island_spend_holds WHERE fish=? AND confirmed=0 AND turn IN (SELECT turn FROM island_turns WHERE fish=? AND sent IN (0,2))',
+      [id, id],
+    );
+    await txn.rawUpdate(
+      'UPDATE island_turns SET done=2 WHERE fish=? AND done=0 AND sent IN (0,2)',
+      [id],
+    );
+  }
+
+  // Distinct from the configuration epoch. A budget edit invalidates the
+  // current call but must not wipe the plugin's diary or start a new runner.
+  static Future<void> _createDshGeneration(DatabaseExecutor db) => db.execute(
+    'CREATE TABLE IF NOT EXISTS island_dsh_generation ('
+    'fish TEXT PRIMARY KEY, generation TEXT NOT NULL)',
+  );
+
+  static Future<void> _rotateDshGeneration(
+    Transaction txn,
+    String fish, {
+    required bool autonomousOnly,
+  }) async {
+    await txn.rawInsert(
+      'INSERT OR REPLACE INTO island_dsh_generation(fish,generation) '
+      'SELECT id, lower(hex(randomblob(16))) FROM fish '
+      'WHERE id=? AND enabled=1 AND (?=0 OR autonomous=1)',
+      [fish, autonomousOnly ? 1 : 0],
     );
   }
 
   static Future<void> upgrade(Database db, int old, int next) async {
+    await _createDshGeneration(db);
     if (old < 2) await _createOrders(db);
     if (old < 3) await _createIslandRuntime(db);
     if (old < 4) await _createStream(db);
@@ -65,6 +129,7 @@ class IslandStore {
     if (old < 9 && next >= 9) await _createActivity(db);
     if (old < 10 && next >= 10) await _createV10(db);
     if (old < 11 && next >= 11) await createIslandAlbumRecovery(db);
+    if (next >= 13) await createIslandCommissions(db);
     if (old < 13 && next >= 12) await IslandCoinLedger.create(db);
     if (old < 13 && next >= 13) {
       final columns = await db.rawQuery('PRAGMA table_info(island_decisions)');
@@ -100,13 +165,14 @@ class IslandStore {
   }
 
   static Future<void> create(Database db) async {
+    await _createDshGeneration(db);
     await db.execute(
       'CREATE TABLE fish (id TEXT PRIMARY KEY, status TEXT NOT NULL, synced INTEGER NOT NULL, '
       'enabled INTEGER NOT NULL DEFAULT 0, cents INTEGER NOT NULL DEFAULT 100, quotas TEXT NOT NULL DEFAULT "{}")',
     );
     await db.execute(
       'CREATE TABLE receipts (fish TEXT NOT NULL, rid TEXT NOT NULL, at INTEGER NOT NULL, '
-      'label TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL, spent TEXT NOT NULL, PRIMARY KEY(fish,rid))',
+      'label TEXT NOT NULL, stage TEXT, action TEXT NOT NULL, detail TEXT NOT NULL, spent TEXT NOT NULL, PRIMARY KEY(fish,rid))',
     );
     await db.execute(
       'CREATE INDEX island_receipt_time ON receipts(fish,at DESC)',
@@ -207,7 +273,7 @@ class IslandStore {
         'title': _display(title, 80),
         'detail': _display(detail, 240),
         'state': _display(state, 28),
-        if (jingyuCheck != null) 'jy_check': jingyuCheck,
+        'jy_check': ?jingyuCheck,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
       await txn.rawDelete(
         'DELETE FROM island_decisions WHERE rowid IN '
@@ -306,39 +372,6 @@ class IslandStore {
     );
   }
 
-  Future<void> notice(
-    String fish,
-    Object? version,
-    Object? operation,
-    DateTime now, {
-    required bool blocked,
-    required int epoch,
-  }) async {
-    if (operation is! String ||
-        !RegExp(r'^[a-zA-Z0-9_-]{1,64}$').hasMatch(operation)) {
-      return;
-    }
-    final v =
-        version is String && RegExp(r'^[0-9a-fA-F]{6,64}$').hasMatch(version)
-        ? version
-        : 'unknown';
-    await (await db).rawInsert(
-      "INSERT OR IGNORE INTO receipts(fish,rid,at,label,action,detail,spent) SELECT ?,?,?,?,?,?,'' FROM fish WHERE id=? AND enabled=1 AND epoch=?",
-      [
-        fish,
-        'compat:$v:$operation',
-        now.millisecondsSinceEpoch,
-        blocked ? '按设置关闭' : '当前版本未支持',
-        '岛上玩法',
-        blocked
-            ? '本机设置未开放这项操作（$operation）。'
-            : '岛上出现新的操作（$operation），可以先在指南里查看。',
-        fish,
-        epoch,
-      ],
-    );
-  }
-
   static Future<void> _createIslandRuntime(Database db) async {
     await db.execute(
       'ALTER TABLE fish ADD COLUMN autonomous INTEGER NOT NULL DEFAULT 0',
@@ -398,13 +431,23 @@ class IslandStore {
     );
   }
 
-  Future<int> heldMicros(String fish) async {
-    final rows = await (await db).rawQuery(
-      'SELECT COALESCE(SUM(micros),0) AS n FROM island_spend_holds WHERE fish=? AND confirmed=0',
-      [fish],
-    );
-    return rows.single['n'] as int;
-  }
+  Future<int> heldMicros(String fish) async =>
+      (await heldBySource(fish)).values.fold<int>(0, (n, held) => n + held);
+
+  /// Direct generation orders use the same ledger as every DSH charge.
+  /// Project their ticket holds only for the review UI. No secondary debit,
+  /// duplicate hold, or attempt to price a photo inside a larger outing.
+  static const dshPendingMediaSql = '''
+    SELECT m.ref AS turn, o.day, COALESCE(o.yuan,0) AS micros,
+      m.category,m.oid,NULL AS receipt,m.phase
+    FROM island_coin_orders o
+    JOIN island_dsh_ids i ON i.fish=o.fish AND i.request=o.turn AND i.scope='media'
+    JOIN island_media_requests m ON m.fish=i.fish AND m.ref=i.value
+    WHERE o.fish=? AND o.phase='sent'
+      AND m.phase IN ('unknown','sending','making','done')
+      AND EXISTS(SELECT 1 FROM island_dsh_ids s WHERE s.fish=o.fish
+        AND s.scope='standalone' AND s.request=o.turn)
+  ''';
 
   /// Unresolved holds survive midnight. Group the same rows as heldMicros,
   /// without exposing order references, recipients or private messages.
@@ -422,12 +465,16 @@ class IslandStore {
       LEFT JOIN island_turns t ON t.fish=h.fish AND t.turn=h.turn
       WHERE h.fish=? AND h.confirmed=0
       GROUP BY source
+      UNION ALL SELECT 'media', micros FROM ($dshPendingMediaSql) WHERE micros>0
       ''',
-      [fish],
+      [fish, fish],
     );
-    return {
-      for (final row in rows) row['source'] as String: row['amount'] as int,
-    };
+    final totals = <String, int>{};
+    for (final row in rows) {
+      final key = row['source'] as String;
+      totals[key] = (totals[key] ?? 0) + (row['amount'] as int);
+    }
+    return totals;
   }
 
   static Future<void> _suppressPendingShares(
@@ -448,7 +495,7 @@ class IslandStore {
       [id],
     );
     await txn.rawUpdate(
-      "UPDATE island_errands SET phase='cancelled',report='' WHERE fish=? AND (phase='open' OR report='pending')",
+      "UPDATE island_errands SET phase='cancelled',task='',report='' WHERE fish=? AND (phase='open' OR report='pending')",
       [id],
     );
     await txn.rawUpdate(
@@ -468,120 +515,9 @@ class IslandStore {
     );
   }
 
-  // A rate-limited gift can retry only the same staged answer after taking
-  // out a fresh reservation. Keep this distinct from an interrupted send.
-  static const declinedGift = 2;
-
-  Future<bool> coinTurnAllowed(String fish, String turn, DateTime now) async =>
-      (await db).transaction((txn) async {
-        if (!await IslandCoinLedger.allowed(txn, fish, turn, now)) return false;
-        await txn.update(
-          'island_coin_orders',
-          {'checked': now.millisecondsSinceEpoch},
-          where: 'fish=? AND turn=?',
-          whereArgs: [fish, turn],
-        );
-        return true;
-      });
-
-  // A competing worker may have claimed the same turn. Only unsubmitted
-  // reservations can be cancelled here; sent orders reconcile by receipt.
-  Future<void> releaseCoinTurn(String fish, String turn) async {
-    await (await db).transaction((txn) async {
-      final affected = await txn.rawUpdate(
-        "UPDATE island_coin_orders SET phase='cancelled' WHERE fish=? AND turn=? AND phase='reserved'",
-        [fish, turn],
-      );
-      if (affected == 1) {
-        await txn.rawUpdate(
-          'UPDATE island_turns SET done=2 WHERE fish=? AND turn=? AND done=0',
-          [fish, turn],
-        );
-      }
-    });
-  }
-
-  // A sent reservation is released only for a confirmed refusal of the
-  // original request. A concurrent receipt wins over a late response.
-  Future<bool> rejectCoinTurn(
-    String fish,
-    String turn,
-    int epoch,
-  ) async => (await db).transaction((txn) async {
-    final affected = await txn.rawUpdate(
-      "UPDATE island_coin_orders SET phase='cancelled' "
-      "WHERE fish=? AND turn=? AND epoch=? AND phase='sent' "
-      'AND EXISTS(SELECT 1 FROM island_turns t WHERE t.fish=? AND t.turn=? AND t.sent=1 AND t.done=0)',
-      [fish, turn, epoch, fish, turn],
-    );
-    if (affected == 0) return false;
-    await txn.rawUpdate(
-      'UPDATE island_turns SET done=2 WHERE fish=? AND turn=? AND done=0',
-      [fish, turn],
-    );
-    return true;
-  });
-
-  Future<bool> dispatch(
-    String fish,
-    String id,
-    int epoch, {
-    int? expectedSent,
-    DateTime? now,
-  }) async => (await db).transaction((txn) async {
-    final coin = (await txn.query(
-      'island_coin_orders',
-      columns: ['checked'],
-      where: 'fish=? AND turn=?',
-      whereArgs: [fish, id],
-    )).firstOrNull;
-    final stamp = now?.millisecondsSinceEpoch ?? coin?['checked'] as int?;
-    if (coin != null &&
-        !await IslandCoinLedger.allowed(
-          txn,
-          fish,
-          id,
-          DateTime.fromMillisecondsSinceEpoch(stamp!, isUtc: true),
-        )) {
-      return false;
-    }
-    final n = await txn.rawUpdate(
-      'UPDATE island_turns SET sent=1 WHERE fish=? AND turn=? AND done=0 '
-      '${expectedSent == null ? '' : 'AND sent=? '}AND EXISTS '
-      '(SELECT 1 FROM fish WHERE id=? AND epoch=? AND enabled=1 AND autonomous=1)',
-      [fish, id, ?expectedSent, fish, epoch],
-    );
-    if (coin != null && n == 1) {
-      await txn.update(
-        'island_coin_orders',
-        {'phase': 'sent', 'sent_at': stamp},
-        where: 'fish=? AND turn=?',
-        whereArgs: [fish, id],
-      );
-    }
-    return n == 1;
-  });
-
-  Future<void> rejectGift(String fish, String id, {required bool retry}) async {
-    await (await db).transaction((txn) async {
-      final n = await txn.delete(
-        'island_spend_holds',
-        where: 'fish=? AND turn=? AND confirmed=0',
-        whereArgs: [fish, id],
-      );
-      if (n == 1) {
-        await txn.update(
-          'island_turns',
-          retry ? {'sent': declinedGift} : {'done': 2},
-          where: 'fish=? AND turn=? AND done=0 AND sent=1',
-          whereArgs: [fish, id],
-        );
-      }
-    });
-  }
-
   Future<void> autonomy(String id, bool on) async {
     await (await db).transaction((txn) async {
+      if (!on) await _rotateDshGeneration(txn, id, autonomousOnly: true);
       await txn.rawUpdate(
         'UPDATE fish SET autonomous=?, epoch=epoch+1 WHERE id=? AND enabled=1',
         [on ? 1 : 0, id],
@@ -621,19 +557,6 @@ class IslandStore {
         whereArgs: [fish, previous],
       );
     }
-  }
-
-  Future<Map<String, Object?>?> savedTurn(String fish, String turn) async {
-    final rows = await (await db).rawQuery(
-      'SELECT t.*, o.turn AS coinAction FROM island_turns t '
-      'LEFT JOIN island_coin_orders o ON t.fish=o.fish AND t.turn=o.turn '
-      'WHERE t.fish=? AND t.turn=?',
-      [fish, turn],
-    );
-    if (rows.isEmpty) return null;
-    final row = Map<String, Object?>.of(rows.single);
-    if (row.remove('coinAction') != null) row['coinAction'] = true;
-    return row;
   }
 
   // NULL excess denotes an older row whose base included all pending orders.
@@ -694,247 +617,6 @@ class IslandStore {
         whereArgs: args,
       );
     }
-  }
-
-  // One day's settled payments, read before the remote bill and again under
-  // the reservation's write lock. Equal totals can hide a refund and a new
-  // charge, so compare the actual (small, day-scoped) set, not its sum.
-  static Future<String> settledSnapshot(
-    DatabaseExecutor db,
-    String fish,
-    String day,
-  ) async => jsonEncode(
-    await db.query(
-      'island_spend_holds',
-      columns: ['turn', 'micros'],
-      where: 'fish=? AND day=? AND confirmed=1 AND micros>0',
-      whereArgs: [fish, day],
-      orderBy: 'turn',
-    ),
-  );
-
-  // Persist only the observed spend that isn't accounted for by confirmed
-  // local rows. An earlier pending order must not become part of a later
-  // order's permanent base. Unknown charges remain reserved across days.
-  static Future<({int held, int floor, int base, int excess})> spendLedger(
-    DatabaseExecutor db,
-    String fish,
-    String day,
-    int spent, {
-    String? except,
-  }) async {
-    final ledger = (await db.rawQuery(
-      'SELECT COALESCE(SUM(CASE WHEN confirmed=0 THEN micros ELSE 0 END),0) AS held, '
-      'COALESCE(SUM(CASE WHEN confirmed=1 THEN micros ELSE 0 END),0) AS paid, '
-      'COALESCE(SUM(CASE WHEN confirmed=0 AND day=? AND EXISTS('
-      'SELECT 1 FROM island_media_requests m WHERE m.fish=h.fish AND m.ref=h.turn '
-      "AND m.oid IS NOT NULL AND m.phase IN ('making','done')) "
-      'THEN micros ELSE 0 END),0) AS awaiting_price, '
-      'COALESCE(MAX(CASE WHEN day=? THEN excess ELSE 0 END),0) AS extra, '
-      'COALESCE(MAX(CASE WHEN excess IS NULL AND confirmed=1 THEN base+micros ELSE 0 END),0) AS old_floor, '
-      'COALESCE(SUM(CASE WHEN excess IS NULL AND confirmed=1 THEN micros ELSE 0 END),0) AS old_paid '
-      'FROM island_spend_holds h WHERE fish=? AND (day=? OR confirmed=0) '
-      '${except == null ? '' : 'AND turn<>?'}',
-      [day, day, fish, day, if (except != null) except],
-    )).single;
-    final held = ledger['held'] as int, paid = ledger['paid'] as int;
-    final legacy = (ledger['old_floor'] as int) - (ledger['old_paid'] as int);
-    final extra = ledger['extra'] as int;
-    final floor = paid + (extra > legacy ? extra : legacy);
-    // A server bill can already include an accepted order while the order
-    // is still making. Keep the complete bill and the entire hold for this
-    // decision. Only carry forward the minimum demonstrable *other* spend,
-    // so final pricing or a refund doesn't leave a second permanent charge.
-    // Never erase an earlier floor, nor offset a bill with an unsubmitted
-    // request or a previous day's pending charge.
-    final accounted = paid + (ledger['awaiting_price'] as int);
-    return (
-      held: held,
-      floor: floor,
-      base: (spent > floor ? spent : floor) + held,
-      excess: spent > accounted ? spent - accounted : 0,
-    );
-  }
-
-  Future<bool> stageTurn(
-    String fish,
-    String id,
-    Map answer,
-    int expires,
-    DateTime now, {
-    int reserveCents = 0,
-    int? spentMicros,
-    int? serverCapCents,
-    int? availableMicros,
-    String? spriteBinding,
-    String? beforeBill,
-    Map<String, Object?>? coinIntent,
-    int? coinEpoch,
-  }) async {
-    if (expires <= now.millisecondsSinceEpoch) return false;
-    return (await db).transaction((txn) async {
-      if (coinIntent != null) {
-        if (reserveCents != 0 || coinEpoch == null || spriteBinding != null) {
-          return false;
-        }
-        await expireMediaReservations(txn, fish, now);
-        if (!await IslandCoinLedger.reserve(
-          txn,
-          fish,
-          id,
-          coinEpoch,
-          now,
-          expires,
-          coinIntent,
-        )) {
-          return false;
-        }
-      }
-      if (spriteBinding != null) {
-        final rows = await txn.rawQuery(
-          "SELECT s.phase,s.touched,s.cents FROM island_sprite_orders s JOIN fish f ON f.id=s.fish WHERE s.fish=? AND s.ref=? AND s.nonce=? AND s.epoch=f.epoch AND f.enabled=1 AND s.expires>?",
-          [fish, id, spriteBinding, now.millisecondsSinceEpoch],
-        );
-        if (rows.isEmpty || rows.first['cents'] != reserveCents) return false;
-        final row = rows.first;
-        // A crashed or ambiguous send can only replay the same island reference.
-        if (row['phase'] == 'sending' || row['phase'] == 'unknown') {
-          if (now.millisecondsSinceEpoch - (row['touched'] as int) < 30000) {
-            return false;
-          }
-        } else if (row['phase'] != 'offered') {
-          return false;
-        }
-      }
-      await txn.rawDelete(
-        'DELETE FROM island_spend_holds WHERE confirmed=0 AND EXISTS '
-        '(SELECT 1 FROM island_turns t WHERE t.fish=island_spend_holds.fish AND t.turn=island_spend_holds.turn AND t.sent IN (0,2) AND t.expires<?)',
-        [now.millisecondsSinceEpoch],
-      );
-      // Most turn bodies live two days. A retail painting also needs a
-      // delivery pointer for seven days and its work key while payment
-      // remains on the ledger. Retire only the pointer, never the key.
-      const delivery = ',"paint_delivery":';
-      await txn.rawUpdate(
-        "UPDATE island_turns SET answer=substr(answer,1,instr(answer,?)-1)||'}' "
-        "WHERE sent=1 AND done=1 AND answer LIKE ? AND instr(answer,?)>0 "
-        "AND EXISTS(SELECT 1 FROM island_coin_orders c WHERE "
-        "c.fish=island_turns.fish AND c.turn=island_turns.turn AND c.checked<?)",
-        [
-          delivery,
-          '{"paint_buy":%,"paint_delivery":%',
-          delivery,
-          now.subtract(const Duration(days: 7)).millisecondsSinceEpoch,
-        ],
-      );
-      await txn.delete(
-        'island_turns',
-        where:
-            'expires < ? AND NOT EXISTS (SELECT 1 FROM island_spend_holds h WHERE h.fish=island_turns.fish AND h.turn=island_turns.turn AND h.confirmed=0) '
-            'AND NOT (sent=1 AND done<>2 AND answer LIKE ? AND EXISTS '
-            '(SELECT 1 FROM island_coin_orders c WHERE c.fish=island_turns.fish '
-            "AND c.turn=island_turns.turn AND c.phase IN ('sent','done')))",
-        whereArgs: [
-          now.subtract(const Duration(days: 2)).millisecondsSinceEpoch,
-          '{"paint_buy":%',
-        ],
-      );
-      if (reserveCents > 0) {
-        if (spentMicros == null) return false;
-        await expireMediaReservations(txn, fish, now);
-        final profile = (await txn.query(
-          'fish',
-          where: 'id=?',
-          whereArgs: [fish],
-          limit: 1,
-        )).single;
-        int limit = profile['cents'] as int;
-        if (serverCapCents != null && serverCapCents < limit) {
-          limit = serverCapCents;
-        }
-        final day = now
-            .toUtc()
-            .add(const Duration(hours: 8))
-            .toIso8601String()
-            .substring(0, 10);
-        if (beforeBill != null &&
-            beforeBill != await settledSnapshot(txn, fish, day)) {
-          return false;
-        }
-        final pending = await txn.query(
-          'island_spend_holds',
-          where: 'fish=? AND turn=?',
-          whereArgs: [fish, id],
-          limit: 1,
-        );
-        if (pending.isNotEmpty &&
-            ((pending.first['day'] != day && spriteBinding == null) ||
-                pending.first['confirmed'] != 0 ||
-                pending.first['micros'] != reserveCents * 10000)) {
-          return false;
-        }
-        final ledger = await spendLedger(
-          txn,
-          fish,
-          day,
-          spentMicros,
-          except: id,
-        );
-        // The website aggregate includes wallet top-ups. Enforce it only
-        // against the website's cap, even before our first quote arrives.
-        final local = await IslandCoinLedger.summary(
-          txn,
-          fish,
-          now,
-          except: id,
-        );
-        final reserve = reserveCents * 10000;
-        // A ticket top-up can already be in the website bill. Compare the
-        // local purchasing-power cap and the website cash cap independently.
-        if (reserve > (local['localLeftMicros'] as int) ||
-            reserve > limit * 10000 ||
-            (serverCapCents != null &&
-                ledger.base + reserve > serverCapCents * 10000) ||
-            availableMicros != null &&
-                ledger.held + reserve > availableMicros) {
-          return false;
-        }
-        if (pending.isNotEmpty && pending.first['day'] != day) {
-          await txn.update(
-            'island_spend_holds',
-            {'day': day, 'base': ledger.base, 'excess': ledger.excess},
-            where: 'fish=? AND turn=? AND confirmed=0',
-            whereArgs: [fish, id],
-          );
-        }
-        if (pending.isEmpty) {
-          await txn.insert('island_spend_holds', {
-            'fish': fish,
-            'turn': id,
-            'day': day,
-            'base': ledger.base,
-            'excess': ledger.excess,
-            'micros': reserveCents * 10000,
-          });
-        }
-      }
-      await txn.insert('island_turns', {
-        'fish': fish,
-        'turn': id,
-        'answer': jsonEncode(answer),
-        'expires': expires,
-        if (spriteBinding != null) 'sent': 1,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-      if (spriteBinding != null) {
-        await txn.update(
-          'island_sprite_orders',
-          {'phase': 'sending', 'touched': now.millisecondsSinceEpoch},
-          where: 'fish=? AND ref=?',
-          whereArgs: [fish, id],
-        );
-      }
-      return true;
-    });
   }
 
   Future<void> spriteResult(
@@ -1086,43 +768,6 @@ class IslandStore {
     }
   }
 
-  Future<void> markClosed(String fish, String id) async {
-    await (await db).transaction((txn) async {
-      await IslandCoinLedger.cancelReserved(txn, fish, turn: id);
-      await txn.update(
-        'island_turns',
-        {'done': 2},
-        where: 'fish=? AND turn=?',
-        whereArgs: [fish, id],
-      );
-    });
-  }
-
-  Future<void> markAnswered(
-    String fish,
-    String turn,
-    String activity,
-    DateTime now,
-  ) async {
-    await (await db).transaction((txn) async {
-      await txn.update(
-        'island_turns',
-        {'done': 1},
-        where: 'fish=? AND turn=?',
-        whereArgs: [fish, turn],
-      );
-      await txn.insert('receipts', {
-        'fish': fish,
-        'rid': 'local-turn:$turn',
-        'label': '已交回合',
-        'action': activity,
-        'at': now.millisecondsSinceEpoch,
-        'detail': '岛服已收到选择，实际到达或消费以岛服回执为准。',
-        'spent': '',
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    });
-  }
-
   static Future<void> _createOrders(Database db) => db.execute(
     'CREATE TABLE media_orders(fish TEXT NOT NULL, oid TEXT NOT NULL, category TEXT NOT NULL, '
     'week TEXT, state TEXT NOT NULL, PRIMARY KEY(fish,oid))',
@@ -1191,6 +836,39 @@ class IslandStore {
     });
   }
 
+  /// Existing +578 media orders and all new generation paths share one
+  /// weekly counter. In-flight orders survive week changes until reconciled.
+  static Future<Map<String, int>> mediaLeft(
+    DatabaseExecutor db,
+    String fish,
+    DateTime now,
+    String quotas,
+  ) async {
+    final left = {
+      ...islandQuotas,
+      ...Map<String, int>.from(jsonDecode(quotas) as Map),
+    };
+    final counts = await db.rawQuery(
+      'SELECT category, count(*) AS n FROM media_orders '
+      "WHERE fish=? AND (week=? OR state='making' OR week IS NULL) "
+      "AND state NOT IN ('refunded','refused') GROUP BY category",
+      [fish, islandWeek(now)],
+    );
+    for (final row in counts) {
+      final kind = row['category'];
+      for (final category in islandQuotas.keys) {
+        if (kind == category ||
+            kind == 'unknown' ||
+            kind == 'photo_unspecified' &&
+                (category == 'photo' || category == 'art')) {
+          final n = left[category]! - (row['n'] as int);
+          left[category] = n > 0 ? n : 0;
+        }
+      }
+    }
+    return left;
+  }
+
   Future<Map<String, dynamic>> profile(
     String id, {
     DateTime? at,
@@ -1204,10 +882,18 @@ class IslandStore {
     );
     if (rows.isEmpty) throw const IslandError('本机没有这条鱼的资料，请重新验证接入码。');
     final row = rows.first;
+    final now = at ?? DateTime.now();
     return {
       ...jsonDecode(row['status'] as String) as Map<String, dynamic>,
-      if (withBudget)
-        ...await IslandCoinLedger.summary(await db, id, at ?? DateTime.now()),
+      if (withBudget) ...{
+        ...await IslandCoinLedger.summary(await db, id, now),
+        'mediaLeft': await mediaLeft(
+          await db,
+          id,
+          now,
+          row['quotas'] as String,
+        ),
+      },
       'synced': row['synced'],
       'enabled': row['enabled'] == 1,
       'autonomous': row['autonomous'] == 1,
@@ -1234,6 +920,7 @@ class IslandStore {
 
   Future<void> setEnabled(String id, bool enabled) async {
     await (await db).transaction((txn) async {
+      if (!enabled) await _rotateDshGeneration(txn, id, autonomousOnly: false);
       await txn.rawUpdate(
         'UPDATE fish SET enabled=?, autonomous=CASE WHEN ?=0 THEN 0 ELSE autonomous END, epoch=epoch+1 WHERE id=?',
         [enabled ? 1 : 0, enabled ? 1 : 0, id],
@@ -1270,8 +957,9 @@ class IslandStore {
         ...jsonDecode(before['quotas'] as String) as Map,
       };
       if (before['cents'] == cents &&
-          islandQuotas.keys.every((k) => old[k] == limits[k]))
+          islandQuotas.keys.every((k) => old[k] == limits[k])) {
         return;
+      }
       await IslandCoinLedger.cancelReserved(txn, id);
       await expireMediaReservations(txn, id, null);
       // Only this transition may advance existing owner reports. A restore,
@@ -1301,14 +989,7 @@ class IslandStore {
           [id, id],
         );
       }
-      await txn.rawDelete(
-        'DELETE FROM island_spend_holds WHERE fish=? AND confirmed=0 AND turn IN (SELECT turn FROM island_turns WHERE fish=? AND sent IN (0,2))',
-        [id, id],
-      );
-      await txn.rawUpdate(
-        'UPDATE island_turns SET done=2 WHERE fish=? AND done=0 AND sent IN (0,2)',
-        [id],
-      );
+      await _retireUnsentTurns(txn, id);
       await txn.rawUpdate(
         'UPDATE fish SET cents=?,quotas=?,epoch=epoch+1 WHERE id=?',
         [

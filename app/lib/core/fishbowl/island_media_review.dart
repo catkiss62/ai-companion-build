@@ -25,16 +25,17 @@ extension IslandMediaReview on IslandService {
     final rows = await (await store.db).rawQuery(
       """
       SELECT h.turn, h.day, h.micros, m.category, m.oid, s.receipt,
-             COALESCE(m.phase,s.phase) AS phase
+             COALESCE(m.phase,s.phase) AS phase, h.rowid AS sequence
       FROM island_spend_holds h
       LEFT JOIN island_media_requests m ON m.fish=h.fish AND m.ref=h.turn
       LEFT JOIN island_sprite_orders s ON s.fish=h.fish AND s.ref=h.turn
       WHERE h.fish=? AND h.confirmed=0 AND h.micros>0
         AND (m.phase IN ('unknown','sending','making','done')
           OR s.phase IN ('unknown','sending','accepted'))
-      ORDER BY h.day DESC, h.rowid DESC
+      UNION ALL SELECT *, 0 AS sequence FROM (${IslandStore.dshPendingMediaSql})
+      ORDER BY day DESC, sequence DESC
     """,
-      [b['id']],
+      [b['id'], b['id']],
     );
     if (!await activeBinding(nonce)) return [];
     return rows.map((row) {
@@ -107,13 +108,25 @@ extension IslandMediaReview on IslandService {
         );
         if (order.isEmpty) return null;
         final oid = order.single.values.single;
+        final request = (await _dshLinked(txn, fish, {
+          ('media', ref),
+        })).firstOrNull;
+        final refs = {
+          ref,
+          if (request != null)
+            for (final id in await txn.rawQuery(
+              "SELECT value FROM island_dsh_ids WHERE fish=? AND request=? AND scope='wire'",
+              [fish, request],
+            ))
+              id['value'],
+        };
         bool matches(Map row) {
           final id = row[selected.isSprite ? 'receipt_id' : 'order_id'];
-          if (row['ref'] != null && row['ref'] != ref) return false;
+          if (row['ref'] != null && !refs.contains(row['ref'])) return false;
           if (oid != null && oid != '' && id != null && id.toString() != oid) {
             return false;
           }
-          return row['ref'] == ref ||
+          return refs.contains(row['ref']) ||
               oid != null && oid != '' && id?.toString() == oid;
         }
 
@@ -124,6 +137,15 @@ extension IslandMediaReview on IslandService {
             if (selected.isSprite) {
               await IslandStore.spriteReceipt(txn, fish, row);
             } else {
+              if (request != null) {
+                await _observeDshReceipt(
+                  txn,
+                  fish,
+                  row,
+                  clock(),
+                  request: request,
+                );
+              }
               await recordIslandMediaReceipt(txn, fish, row);
             }
           }
@@ -136,6 +158,14 @@ extension IslandMediaReview on IslandService {
                     .where(matches)
                     .toList(),
           });
+        }
+        if (request != null) {
+          return (await txn.rawQuery(
+            "SELECT CASE WHEN phase IN ('reserved','sent') THEN 0 ELSE 1 END AS confirmed, "
+            "CASE WHEN phase='done' THEN COALESCE(paid_yuan,paid_coins,0) ELSE 0 END AS micros "
+            "FROM island_coin_orders WHERE fish=? AND turn=?",
+            [fish, request],
+          )).firstOrNull;
         }
         return (await txn.query(
           'island_spend_holds',
@@ -229,11 +259,19 @@ extension IslandOwnerPhotoRating on IslandService {
       return none;
     }
     try {
-      final ack = await client.ratePhoto(
-        b['token'] as String,
-        order as String,
-        score,
+      final call = await _dshStart(nonce, stopped);
+      call
+        ..owner = true
+        ..writes = true
+        ..effect = 'rating:$order:$score:${messageAt.millisecondsSinceEpoch}';
+      final ack = _dshMap(
+        await call.send('photoRate', {
+          'orderId': order,
+          'score': score,
+          'context': {'owner': true},
+        }),
       );
+      if (!call.confirmed && !call.refused) return '待核对照片评分结果。';
       if (await stopped() || !await activeBinding(nonce)) return '待核对照片评分结果。';
       if (ack['ok'] == false) return '岛服未接受本次评分。';
       if (ack['ok'] != true ||
@@ -254,6 +292,8 @@ extension IslandOwnerPhotoRating on IslandService {
       return '岛服确认已给最近的岛上照片评 $score 星。';
     } on IslandError catch (e) {
       if (e.status == 404) return '岛服暂未开放照片评分。';
+      return '待核对照片评分结果，未重复提交。';
+    } catch (_) {
       return '待核对照片评分结果，未重复提交。';
     }
   }

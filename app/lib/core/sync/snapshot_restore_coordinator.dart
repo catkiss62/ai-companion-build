@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../database/app_database.dart';
+import '../fishbowl/island_service.dart';
 import '../fishbowl/island_stories.dart';
 import '../phone/calendar_reminder_store.dart';
 import '../storage/portable_companion_storage.dart';
@@ -201,6 +202,9 @@ class SnapshotRestoreCoordinator {
         await onStage?.call('journal');
         await log.write(record);
         await db.setSetting(pendingKey, id);
+        // Stop the old JS generation under the transfer fence, while its
+        // binding and lineage are still available to the initiating engine.
+        await IslandService.instance.dshStop(currentBinding: true);
         // Restored QQ history is never permission to resume local sending.
         await onStage?.call('qq');
         await db.setSetting('qq_master_enabled_v2','0');

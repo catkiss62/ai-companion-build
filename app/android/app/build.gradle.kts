@@ -53,6 +53,7 @@ android {
 
     defaultConfig {
         applicationId = "com.aicompanion.localfirst"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
@@ -125,6 +126,9 @@ flutter {
 }
 
 dependencies {
+    implementation(project(":fishbowl-runtime"))
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("junit:junit:4.13.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation(files("generated/whale-private/runtime.jar"))
     implementation("androidx.camera:camera-camera2:1.4.2")

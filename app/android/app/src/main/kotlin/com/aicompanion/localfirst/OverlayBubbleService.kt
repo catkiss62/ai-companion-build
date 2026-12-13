@@ -2804,6 +2804,7 @@ class OverlayBubbleService : Service() {
             loader.ensureInitializationComplete(applicationContext, null)
             val createdEngine = FlutterEngine(applicationContext)
             engine = createdEngine
+            FishbowlChannel.attach(applicationContext, createdEngine, background = true)
             com.aicompanion.localfirst.memory.MemoryEmbeddingBridge(applicationContext, createdEngine)
             CreativeBridge(applicationContext, createdEngine)
             backgroundSystemBridge = BackgroundSystemBridge(applicationContext, createdEngine)

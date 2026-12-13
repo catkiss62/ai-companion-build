@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'package:ai_companion_localfirst/core/fishbowl/island_chat.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
@@ -15,35 +14,13 @@ void main() {
   late IslandService service;
   late DateTime now;
   late List<http.Request> calls;
-  late List<Map<String, dynamic>> responses;
   late List<Map<String, dynamic>> receipts;
-  late List<String> prompts;
   int count(String key) =>
       calls.where((r) => r.url.pathSegments.last == key).length;
-  Future<String?> chat(
-    String text, {
-    String id = 'm1',
-    List<String> recent = const ['小鲸鱼：我在鱼缸岛的小镇民宿'],
-    bool allow = true,
-    DateTime? at,
-  }) => IslandChat.answer(
-    text,
-    recent,
-    routed: false,
-    cancelled: () async => false,
-    service: service,
-    userMessageId: id,
-    userAt: at ?? now,
-    allowWrites: allow,
-  );
-  bool onIsland = true;
   setUp(() async {
-    onIsland = true;
     calls = [];
-    responses = [];
     now = DateTime.utc(2026, 12, 12, 10);
     receipts = [];
-    prompts = [];
     db = await databaseFactoryFfi.openDatabase(
       inMemoryDatabasePath,
       options: OpenDatabaseOptions(
@@ -63,18 +40,6 @@ void main() {
       eraseCredential: () async {
         token = null;
       },
-      decide:
-          ({
-            required messages,
-            required lane,
-            required cancelled,
-            window,
-            fixedHigh = false,
-          }) async {
-            expect(jsonEncode(messages), isNot(contains('fbo_example')));
-            prompts.add(jsonEncode(messages));
-            return responses.removeAt(0);
-          },
       client: IslandClient(
         open: () => MockClient((r) async {
           calls.add(r);
@@ -87,44 +52,13 @@ void main() {
               'town_name': '丶浅浅',
               'now_at': now.millisecondsSinceEpoch / 1000,
 
-              'isle': {'open': true, 'here': onIsland},
+              'isle': {'open': true, 'here': true},
             },
             'static' => {
               'version': 'abc123',
               'blocks': {
                 'rules': ['规矩'],
                 'verbs': '散步',
-              },
-            },
-            'agency' => {'ok': true},
-            'turns' => {
-              'turns': [
-                {
-                  'turn_id': 'ot_abc',
-                  'kind': 'agency',
-                  'deadline': now.millisecondsSinceEpoch / 1000 + 118,
-                  'packet': {
-                    'isle': {
-                      'within_s': 120,
-                      'static': 'abc123',
-                      'ask': {'type': 'plan', 'stops': 5},
-                    },
-                    'messages': [
-                      {'role': 'user', 'content': '可去 B-0421 看书。'},
-                    ],
-                    'reply': {'format': 'json', 'max_chars': 1600},
-                  },
-                },
-              ],
-            },
-            'ot_abc' => {
-              'ok': true,
-              'receipt': {
-                'receipt_id': 'rc',
-                'turn_id': 'ot_abc',
-                'state': 'queued',
-                'code': 'queued',
-                'action': 'isle:plan',
               },
             },
             'receipts' => {'receipts': receipts},
@@ -147,63 +81,34 @@ void main() {
   tearDown(() async => db.close());
 
   test(
-    'private departure, real agency turn, duplicate poll and late receipt across a restore',
+    'restore revokes a pending DSH outing and a late confirmed receipt survives',
     () async {
       await service.synchronizeLineage('old');
-      responses.add({'action': 'go', 'plan': '去 B-0421 看书'});
-      expect(await chat('鱼缸岛，出门去 B-0421 看书吧'), contains('申请'));
-      expect(count('agency'), 1);
-      expect(count('act'), 0);
-      expect(
-        jsonDecode(
-          calls.firstWhere((r) => r.url.pathSegments.last == 'agency').body,
-        ),
-        isEmpty,
+      await service.changeIslandSession(
+        nonce,
+        'start',
+        messageId: 'go',
+        cancelled: () async => false,
+        aim: '去岛上书店',
+        minutes: 15,
       );
-      responses.add({
-        "action": "none",
-        "plan": {
-          "doing": "现在去 B-0421 逛逛",
-          "meet_new": false,
-          "stops": [
-            {"go": "B-0421", "do": "look", "stay": 20},
-          ],
-          "then": "again",
-        },
-      });
-      Future<void> poll() async {
-        await service.pollOnce(
-          awake: () async => true,
-          suggestion: () async => '',
-        );
-      }
-
-      await poll();
-      expect(count('ot_abc'), 1, reason: '${await service.decisions(nonce)}');
-      expect(prompts.last, contains('去 B-0421 看书'));
-      final payload = jsonDecode(
-        calls.firstWhere((r) => r.url.pathSegments.last == 'ot_abc').body,
-      )['answer'];
-      final answer = payload is String ? jsonDecode(payload) : payload;
-      expect(answer['plan']['stops'].first, {
-        'go': 'B-0421',
-        'do': 'look',
-        'stay': 20,
-      });
-      await poll();
-      expect(count('ot_abc'), 1);
-      expect(
-        await service.decisions(nonce),
-        contains(containsPair('state', '在路上')),
-      );
-      expect(
-        (await service.day(nonce, 0)).where((e) => e['label'] == '已完成'),
-        isEmpty,
-      );
+      final epoch = (await service.dshProfile())!['epoch'] as int;
+      final guard = (await service.acquireDshLease(nonce, epoch, 'active'))!;
+      await service.recordDshPoll('f1', epoch, status: 200);
+      final session = (await service.tickIslandSession(
+        online: service.dshOnline,
+      ))!;
+      expect((await db.query('island_wishes')).single['phase'], 'dsh_pending');
+      expect(await guard(), isFalse);
       await service.synchronizeLineage('new');
-      expect(await service.islandIntention(nonce), isEmpty);
-      await service.retryIslandWish();
-      expect(count('agency'), 1);
+      expect(await guard(), isTrue);
+      expect(await service.readActiveSession(), isNull);
+      await service.startDshSession(
+        cancelled: () async => false,
+        sessionRef: session.ref,
+      );
+      expect(count('agency'), 0);
+      expect((await db.query('island_wishes')).single['phase'], 'closed');
       receipts.add({
         'receipt_id': 'rc',
         'turn_id': 'ot_abc',
@@ -220,13 +125,9 @@ void main() {
         (await service.day(nonce, 0)).where((r) => r['label'] == '已完成'),
         hasLength(1),
       );
-      expect(
-        await service.decisions(nonce),
-        contains(containsPair('state', '已完成')),
-      );
       expect(await service.chatIdentity('岛上怎么样了'), contains('已到达岛上书店'));
       expect(await service.chatIdentity('今天天气如何'), isEmpty);
-      expect(count('agency'), 1);
+      expect(count('agency'), 0);
     },
   );
   test(

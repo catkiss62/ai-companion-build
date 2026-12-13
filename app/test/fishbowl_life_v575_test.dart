@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:ai_companion_localfirst/core/fishbowl/dsh/transport.dart';
 
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
@@ -8,8 +9,65 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-/// Drive the real receiver and SQL ledger. The island and model are both
-/// in-process fakes. No API key or connected account is used.
+/// Simulate only DSH's JSON RPC. Exercise the production fetch bridge, model
+/// callback, policy and SQL ledger. No phone credential or island network.
+class _TestRunner implements DshTransport {
+  late DshCallback invoke;
+  late String key;
+
+  @override
+  Future<Object?> request(
+    String key,
+    String method,
+    Map<String, dynamic> data, {
+    required DshCallback callback,
+    Future<bool> Function()? cancelled,
+    Duration? timeout,
+  }) async {
+    if (method == 'setMode') {
+      this.key = key;
+      invoke = callback;
+    }
+    return null;
+  }
+
+  @override
+  Future<void> close(String key) async {}
+
+  Future<void> turn(String id) async {
+    Future<Map> rpc(String method, Map<String, dynamic> payload) async =>
+        await invoke(method, {
+              '__key': key,
+              'context': {'turnId': id},
+              ...payload,
+            }, () async => false)
+            as Map;
+    const root = 'https://api.fishbowltown.com/town/api/outside/turns';
+    final page = await rpc('fetch', {
+      'url': root,
+      'method': 'GET',
+      'credential': true,
+    });
+    final turns =
+        jsonDecode(utf8.decode(base64Decode(page['body'])))['turns'] as List;
+    final item = turns.single;
+    expect(item['turn_id'], id);
+    final result = await rpc('model', {
+      'turnId': id,
+      'slot': item['kind'],
+      'messages': item['packet']['messages'],
+    });
+    if (result['blocked'] == true) return;
+    await rpc('fetch', {
+      'url': '$root/$id',
+      'method': 'POST',
+      'credential': true,
+      'headers': {'content-type': 'application/json'},
+      'body': base64Encode(utf8.encode(jsonEncode({'answer': result['text']}))),
+    });
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
@@ -29,6 +87,7 @@ void main() {
     'world': {'do': 'fx_buy', 'yuan': 0.4},
   };
   late IslandService service;
+  late _TestRunner runner;
   late String nonce;
   late Database db;
   late DateTime now;
@@ -49,7 +108,10 @@ void main() {
   Future<void> poll(String key, Map<String, dynamic> draft) async {
     id = key;
     decision = draft;
-    await service.pollOnce(awake: () async => true, suggestion: () async => '');
+    final p = (await service.dshProfile())!;
+    final guard = (await service.acquireDshLease(nonce, p['epoch'], 'active'))!;
+    await service.dshBackground(nonce, 'active', cancelled: guard);
+    await runner.turn(key);
   }
 
   Map<String, dynamic> paid(int amount, String ref) => {
@@ -89,7 +151,9 @@ void main() {
     );
     addTearDown(db.close);
     String? binding;
+    runner = _TestRunner();
     service = IslandService(
+      dshTransport: runner,
       store: IslandStore(open: () async => db),
       clock: () => now,
       readCredential: () async => binding,
@@ -114,7 +178,9 @@ void main() {
         open: () => MockClient((r) async {
           final path = r.url.pathSegments.last;
           if (r.url.path.contains('/turns/')) {
-            answers.add(jsonDecode(utf8.decode(r.bodyBytes))['answer'] as Map);
+            answers.add(
+              jsonDecode(jsonDecode(utf8.decode(r.bodyBytes))['answer']),
+            );
             if (offline) throw http.ClientException('disconnected');
             return http.Response.bytes(
               utf8.encode(jsonEncode(ack)),
@@ -148,12 +214,11 @@ void main() {
                       {
                         'role': 'user',
                         'content': social
-                            ? '【你的鲸遇】' +
-                                  jsonEncode({
-                                    '你自己': {
-                                      '相册': [photo],
-                                    },
-                                  })
+                            ? '【你的鲸遇】${jsonEncode({
+                                '你自己': {
+                                  '相册': [photo],
+                                },
+                              })}'
                             : '镜湖和小吃摊',
                       },
                     ],
@@ -200,6 +265,7 @@ void main() {
     nonce = (await service.current())!['binding'];
     await service.enable(nonce, true);
     await service.setAutonomous(nonce, true);
+    await service.refresh(nonce);
   });
   test(
     'shared wallet exchange does not consume the allowance, last unknown spend can cross cap only once',
@@ -221,7 +287,7 @@ void main() {
       expect(state['canSpend'], false);
       ack = {'ok': true};
       await poll('ot_over', lunch);
-      expect(answers.last['plan']['stops'][1]['do'], 'look');
+      expect(answers.last['plan']['stops'], [walk]);
       await poll('ot_free', free);
       expect(answers.last['plan']['stops'], [walk]);
       await poll('ot_fx', fx);
@@ -246,7 +312,7 @@ void main() {
     () async {
       offers.add({...soup, 'price_coin': 101});
       await poll('ot_high', lunch);
-      expect(answers.single['plan']['stops'][1]['do'], 'look');
+      expect(answers.single['plan']['stops'], [walk]);
       offers[0] = {...soup, 'price_coin': 10};
       id = 'ot_low';
       ack = paid(10, '2');
@@ -280,7 +346,7 @@ void main() {
     offline = true;
     try {
       await poll('ot_lost', lunch);
-    } on IslandError {
+    } on http.ClientException {
       /* network */
     }
     expect(answers, hasLength(1));
@@ -290,13 +356,13 @@ void main() {
     expect(answers, hasLength(1));
   });
   test(
-    'zero means no autonomous exchange or spend, a free visit remains available',
+    'zero keeps conversion and free visits available without enabling spending',
     () async {
       await service.configure(nonce, 0, islandQuotas);
       await poll('ot_zero_fx', fx);
-      expect(answers, isEmpty);
+      expect(answers.single['world'], fx['world']);
       await poll('ot_zero', lunch);
-      expect(answers.single['plan']['stops'][1]['do'], 'look');
+      expect(answers.last['plan']['stops'], [walk]);
       offers.add({...soup, 'price_coin': 0});
       await poll('ot_zero_free', lunch);
       expect(answers.last['plan']['stops'][1]['do'], 'act');
@@ -354,10 +420,7 @@ void main() {
       const post = {'do': 'post', 'photo': photo, 'text': '吹吹海风'};
       await poll('ot_ava', {'jy': avatar});
       expect(answers, isEmpty);
-      expect(
-        (await service.decisions(nonce)).first['detail'],
-        contains('头像由主人设置'),
-      );
+      expect((await service.decisions(nonce)).first['detail'], contains('头像'));
       await poll('ot_mix', {
         'jy': [avatar, post],
       });
@@ -410,56 +473,31 @@ void main() {
       offers.add({...soup, 'price_coin': 100});
       responseCode = 409;
       ack = {'code': 'PLACE_CLOSED', 'amount_coin': 2};
-      try {
-        await poll('ot_unknown', lunch);
-      } on IslandError catch (e) {
-        expect(e.turnRefused, false);
-      }
+      await poll('ot_unknown', lunch);
       expect((await service.current())!['coinPending'], 1);
     },
   );
   test(
-    'Jingyu repairs identify an invalid action without storing raw values',
+    'unknown official social fields pass through without local rewriting or diagnostic leaks',
     () async {
       social = true;
-      await poll('ot_bad_jy', {
+      const proposed = {
         'jy': [
           {
-            'action': 'privateVerb',
-            'text': 'privateBody',
+            'do': 'future_verb',
             'oddPrivateKey': 'privateTarget',
+            'text': 'privateBody',
           },
+          {'do': 'post', 'text': '在海边散步', 'new_flag': true},
         ],
-      });
-      expect(hints, hasLength(2));
-      expect(hints.last, contains('每项用 do'));
-      expect(hints.last, isNot(contains('privateBody')));
-      expect(answers, isEmpty);
-      final diagnostic = await service.diagnostics();
-      final info = (diagnostic['decisions'] as List).first;
-      expect(info['reason'], 'social_format');
-      expect(info['jingyuCheck']['issue'], 'verb');
-      expect(info['jingyuCheck']['action'], 'unknown');
-      expect(info['jingyuCheck']['fields'], ['action', 'text']);
-      expect(jsonEncode(diagnostic), isNot(contains('private')));
-    },
-  );
-  test(
-    'Jingyu mixed answer keeps only the independent valid post, once',
-    () async {
-      social = true;
-      await poll('ot_mixed_jy', {
-        'jy': [
-          {'do': 'invalid'},
-          {'action': 'post', 'content': '在海边散步'},
-        ],
-      });
-      expect(answers.single['jy'], [
-        {'do': 'post', 'text': '在海边散步'},
-      ]);
+      };
+      await poll('ot_future_jy', proposed);
+      expect(answers.single, proposed);
       expect(hints, hasLength(1));
-      final info = ((await service.diagnostics())['decisions'] as List).first;
-      expect(info['jingyuCheck']['issue'], 'verb');
+      final exported = jsonEncode(await service.diagnostics());
+      for (final private in ['privateTarget', 'privateBody', '在海边散步']) {
+        expect(exported, isNot(contains(private)));
+      }
     },
   );
   test('explicit no-action remains valid; no fabricated interaction', () async {

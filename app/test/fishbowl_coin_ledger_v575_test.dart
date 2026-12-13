@@ -42,19 +42,29 @@ void main() {
     String? coins,
     String? yuan,
     String kind = 'act',
-    int? guard,
-    int ttl = 180,
-  }) async => store.stageTurn(
-    'f',
-    id,
-    {'action': 'none'},
-    now.millisecondsSinceEpoch + ttl * 1000,
-    now,
-    coinIntent: {'kind': kind, 'coin': ?coins, 'yuan': ?yuan},
-    coinEpoch: guard ?? await epoch(),
-  );
+  }) async {
+    final guard = await epoch();
+    return db.transaction(
+      (txn) => IslandCoinLedger.reserve(
+        txn,
+        'f',
+        id,
+        guard,
+        now,
+        now.millisecondsSinceEpoch + 180000,
+        {'kind': kind, 'coin': ?coins, 'yuan': ?yuan},
+      ),
+    );
+  }
+
+  // Seed the sent phase from v13. New dispatch, duplicate prevention and
+  // generation checks run through the production bridge in ledger_a_test.
   Future<bool> send(String id) async =>
-      store.dispatch('f', id, await epoch(), now: now);
+      (await db.rawUpdate(
+        "UPDATE island_coin_orders SET phase='sent',sent_at=? WHERE fish=? AND turn=? AND phase='reserved'",
+        [now.millisecondsSinceEpoch, 'f', id],
+      )) ==
+      1;
   Future<void> settle(
     String id, {
     String? coins,
@@ -72,25 +82,16 @@ void main() {
     'receipt': ?receipt,
     'at': (at ?? now).millisecondsSinceEpoch,
   });
-  Future<bool> direct(String id, int cents, {int bill = 0, int? cap}) =>
-      store.stageTurn(
-        'f',
-        id,
-        {
-          'gift': {'item': '小礼物'},
-        },
-        now.millisecondsSinceEpoch + 60000,
-        now,
-        reserveCents: cents,
-        spentMicros: bill,
-        serverCapCents: cap,
-      );
+  Future<void> oldHold(String id, int cents) => db.insert(
+    'island_spend_holds',
+    {'fish': 'f', 'turn': id, 'day': '2026-12-13', 'micros': cents * 10000},
+  );
 
   test(
     'v11 upgrade is repeatable and preserves direct reservations and preferences',
     () async {
       await store.configure('f', 90, islandQuotas);
-      expect(await direct('gift', 10), isTrue);
+      await oldHold('gift', 10);
       await db.execute('DROP TABLE island_coin_orders');
       await db.execute('DROP TABLE island_coin_days');
       await IslandStore.upgrade(db, 11, 12);
@@ -160,7 +161,7 @@ void main() {
       await settle('other', coins: '120');
       await IslandCoinLedger.sync(db, 'f', now, {'coinBalance': '1.2'});
       expect((await budget())['coinLeft'], '250');
-      expect(await direct('one', 100, bill: 200000), isTrue);
+      await oldHold('one', 100);
       expect(await stage('two', coins: '1'), isFalse);
     },
   );
@@ -169,7 +170,7 @@ void main() {
     'direct debit and pending gift count once, host total remains independent',
     () async {
       await price();
-      expect(await direct('a', 20, bill: 200000), isTrue);
+      await oldHold('a', 20);
       expect((await budget())['coinLeft'], '200');
       await store.settleHold('f', 'a', {
         'action': 'gift',
@@ -183,23 +184,10 @@ void main() {
       expect(await send('b'), isTrue);
       await settle('b', coins: '100', yuan: '0.40');
       expect((await budget())['coinLeft'], '100');
-      expect(await direct('too_much', 41), isFalse);
-      expect(await direct('host_limit', 40, bill: 800000, cap: 100), isFalse);
-      expect(await direct('ok', 40, bill: 800000, cap: 120), isTrue);
+      expect(await stage('too_much', yuan: '0.41'), isFalse);
+      expect(await stage('ok', yuan: '0.40'), isTrue);
       expect((await budget())['coinLeft'], '0');
       expect((await budget())['canSpend'], isFalse);
-    },
-  );
-
-  test(
-    'an unclassified host total cannot freeze local spending before a quote',
-    () async {
-      expect(await direct('host', 30, bill: 750000, cap: 100), isFalse);
-      expect(await direct('yes', 25, bill: 20000000), isTrue);
-      expect(await direct('over', 76, bill: 20000000), isFalse);
-      await IslandCoinLedger.sync(db, 'f', now, {'coinBalance': '0'});
-      expect(await IslandCoinLedger.active(db, 'f', now), isTrue);
-      expect(await direct('rest', 75, bill: 20000000), isTrue);
     },
   );
 
@@ -224,7 +212,7 @@ void main() {
       await IslandCoinLedger.observe(db, 'f', now, charge);
       await IslandCoinLedger.observe(db, 'f', now, charge);
       await settle('t', coins: '80', receipt: 'rid');
-      await store.releaseCoinTurn('f', 't');
+      await IslandCoinLedger.cancelReserved(db, 'f', turn: 't');
       expect((await budget())['coinLeft'], '244');
       expect((await budget())['coinSpent'], '6');
       await settle('t', kind: 'refund', state: 'refund', receipt: 'rid');
@@ -277,10 +265,8 @@ void main() {
       final wins = await Future.wait([stage('a'), stage('b')]);
       expect(wins.where((v) => v), hasLength(1));
       final id = wins.first ? 'a' : 'b';
-      expect(await store.coinTurnAllowed('f', id, now), isTrue);
       expect(await send(id), isTrue);
-      expect((await store.savedTurn('f', id))!['coinAction'], isTrue);
-      await store.releaseCoinTurn('f', id);
+      await IslandCoinLedger.cancelReserved(db, 'f', turn: id);
       expect((await budget())['coinPending'], 1);
       expect(await send(id), isFalse);
       now = now.add(const Duration(seconds: 119));
@@ -288,7 +274,7 @@ void main() {
       now = now.add(const Duration(seconds: 1));
       expect(await stage('next'), isTrue);
       expect(await send(id), isFalse);
-      await store.releaseCoinTurn('f', 'next');
+      await IslandCoinLedger.cancelReserved(db, 'f', turn: 'next');
       await settle(id, coins: '25');
       expect((await budget())['coinLeft'], '225');
     },
@@ -314,6 +300,20 @@ void main() {
   );
 
   test(
+    'known coin amount never costs zero when an exchange quote is missing',
+    () async {
+      expect((await budget())['coinRateMissing'], true);
+      expect(await stage('known', coins: '50000'), isFalse);
+      expect(await stage('yuan', yuan: '0.01'), isTrue);
+      expect(await stage('unknown', kind: 'open'), isTrue);
+      expect(
+        (await db.query('island_coin_orders', where: "turn='known'")),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
     'price unavailable permits a turn, late quote accounts for actual coins',
     () async {
       expect(await stage('t', kind: 'treat'), isTrue);
@@ -324,7 +324,7 @@ void main() {
       await price();
       expect((await budget())['coinLeft'], '0');
       expect(await stage('b'), isFalse);
-      expect(await direct('gift', 1), isFalse);
+      expect(await stage('gift', yuan: '0.01'), isFalse);
     },
   );
 
@@ -339,46 +339,6 @@ void main() {
     expect((await budget())['coinPending'], 0);
     expect((await budget())['coinLeft'], '250');
   });
-
-  for (final action in [
-    'cancel',
-    'restore',
-    'rebind',
-    'budget',
-    'switch',
-    'deadline',
-    'midnight',
-  ]) {
-    test('stale turn cannot send after $action', () async {
-      await price();
-      final before = await epoch();
-      expect(await stage('old', coins: '100'), isTrue);
-      switch (action) {
-        case 'cancel':
-          await store.releaseCoinTurn('f', 'old');
-        case 'restore':
-          await store.observeLineage('f', 'old');
-          await store.observeLineage('f', 'new');
-        case 'rebind':
-          await store.save('f', {'id': 'f'}, now, resetSwitch: true);
-          await store.setEnabled('f', true);
-          await store.autonomy('f', true);
-        case 'budget':
-          await store.configure('f', 35, islandQuotas);
-        case 'switch':
-          await store.autonomy('f', false);
-          await store.autonomy('f', true);
-        case 'deadline':
-          now = now.add(const Duration(minutes: 4));
-        case 'midnight':
-          now = DateTime.utc(2026, 12, 13, 16);
-      }
-      expect(await store.coinTurnAllowed('f', 'old', now), isFalse);
-      expect(await send('old'), isFalse);
-      expect(await store.dispatch('f', 'old', before, now: now), isFalse);
-      expect((await budget())['coinPending'], 0);
-    });
-  }
 
   test(
     'changing budget preserves a sent charge even when the new cap is lower',

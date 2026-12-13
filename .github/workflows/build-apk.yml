@@ -450,7 +450,7 @@
 # Historical +457: Build AI Companion v0.42.213+457 APK (Context Recall) | AI-Companion-v0.42.213-457-Context-Recall-APK | v0.42.213-context-recall-test
 # name: Build AI Companion v0.42.214+458 APK (Playback Diary)
 # name: Build AI Companion v0.42.215+459 APK (Memory Benchmark)
-name: Build AI Companion v0.42.334+578 APK (Companion Logic)
+name: Build AI Companion v0.42.335+579 APK (Companion Logic)
 
 # BUILD INPUTS: The 96-clip source ZIP is private Draft Release asset 591363139
 # (release 397377805), fetched and SHA-256 checked below. The persistent
@@ -1140,7 +1140,7 @@ jobs:
         run: |
           set -euo pipefail
           test -f app/pubspec.yaml
-          grep -Fqx 'version: 0.42.334+578' app/pubspec.yaml
+          grep -Fqx 'version: 0.42.335+579' app/pubspec.yaml
           grep -Fqx '  static const int schemaVersion = 67;' app/lib/core/database/app_database.dart
           test -d app/lib
           test -d app/android
@@ -1154,7 +1154,7 @@ jobs:
           test -f app/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
           test ! -d app/android/app/src/main/assets/tts_models
           test ! -d app/android/app/src/main/assets/legacy_tts
-          echo 'Building v0.42.334+578 Companion Logic after focused regression verification.'
+          echo 'Building v0.42.335+579 Companion Logic after focused regression verification.'
 
       - name: Generate complete pet clips from pinned Draft Release asset
         timeout-minutes: 15
@@ -1300,9 +1300,19 @@ jobs:
         working-directory: app
         run: flutter pub get
 
-      - name: Fishbowl binding, device journal and first-channel boundary
+      - name: Set up Node for offline Fishbowl DSH checks
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+
+      - name: Verify Fishbowl upstream, DSH host and native RPC contract
         working-directory: app
-        run: flutter test --timeout 90s --reporter expanded test/fishbowl_island_test.dart test/fishbowl_sprite_test.dart test/fishbowl_autonomy_test.dart test/fishbowl_*_v567_test.dart test/fishbowl_*_v568_test.dart test/fishbowl_*_v569_test.dart test/fishbowl_*_v570_test.dart test/fishbowl_*_v571_test.dart test/fishbowl_*_v572_test.dart test/fishbowl_*_v573_test.dart test/fishbowl_*_v574_test.dart test/fishbowl_*_v575_test.dart test/fishbowl_*_v576_test.dart test/fishbowl_*_v577_test.dart test/fishbowl_*_v578_test.dart
+        run: |
+          set -euo pipefail
+          node -e "require('node:assert/strict').equal(typeof require('node:module').registerHooks, 'function')"
+          python3 tools/fishbowl/audit.py
+          node --test tools/fishbowl/*.test.mjs
+          flutter test --timeout 90s --reporter expanded test/fishbowl_*_test.dart
 
       - name: Companion wish, dream, video, creativity and proactive illustration regression
         working-directory: app
@@ -1361,6 +1371,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash app/tools/whale_ar/restore-private.sh
+
+      - name: Fishbowl process, engine routing and asset integrity tests
+        working-directory: app/android
+        run: ./gradlew :fishbowl-runtime:testDebugUnitTest
 
       - name: Kotlin desktop-pet and overlay text tests
         working-directory: app/android
@@ -1481,6 +1495,37 @@ jobs:
               pathlib.Path('.genie-payload/extracted-manifest.json').read_text(encoding='utf-8')
           )
           with zipfile.ZipFile(apk) as z:
+              # Verify the *packaged* files, not only the intermediate AAR.
+              names = z.namelist()
+              island_native = ('libfishbowl_node.so', 'libnode.so', 'libc++_shared.so')
+              for lib in island_native:
+                  if names.count('lib/arm64-v8a/' + lib) != 1:
+                      sys.exit(f'ERROR: missing or duplicate Fishbowl native library: {lib}')
+              prefix = 'assets/fishbowl/'
+              manifest = prefix + 'manifest.sha256'
+              notice = 'assets/fishbowl_notice/LICENSE.node.txt'
+              if names.count(manifest) != 1 or names.count(notice) != 1 or not z.read(notice):
+                  sys.exit('ERROR: Fishbowl asset manifest or Node license missing')
+              required = {'island_host/entry.mjs', 'island_host/host.mjs', 'island_host/transport.mjs',
+                          'vendor/fishbowl-dsh/lib/index.js', 'vendor/fishbowl-dsh/package.json',
+                          'vendor/fishbowl-dsh/LICENSE', 'vendor/fishbowl-dsh/cordis.patch.yml'}
+              for directory in ('island_host', 'vendor/fishbowl-dsh/lib', 'vendor/fishbowl-dsh/locale'):
+                  required.update(p.relative_to(root).as_posix() for p in (root / directory).rglob('*')
+                                  if p.suffix in ('.js', '.mjs', '.json') and p.is_file()
+                                  and 'node_modules' not in p.parts and not p.name.endswith('.test.mjs'))
+              listed = set()
+              for line in z.read(manifest).decode('utf-8').splitlines():
+                  expected, relative = line.split('  ', 1)
+                  if (relative in listed or names.count(prefix + relative) != 1 or
+                          not relative.startswith(('island_host/', 'vendor/fishbowl-dsh/')) or
+                          '..' in pathlib.PurePosixPath(relative).parts):
+                      sys.exit(f'ERROR: invalid or missing Fishbowl asset: {relative}')
+                  if (hashlib.sha256(z.read(prefix + relative)).hexdigest() != expected or
+                          hashlib.sha256((root / relative).read_bytes()).hexdigest() != expected):
+                      sys.exit(f'ERROR: Fishbowl packaged asset hash mismatch: {relative}')
+                  listed.add(relative)
+              if required - listed:
+                  sys.exit(f'ERROR: Fishbowl bundle incomplete: {sorted(required - listed)}')
               for relative, expected in payload.items():
                   packed_path = relative if relative.startswith('assets/') else 'lib/arm64-v8a/' + pathlib.Path(relative).name
                   packed = z.read(packed_path)
@@ -1512,7 +1557,7 @@ jobs:
                   if name.startswith('lib/arm64-v8a/') and name.endswith('.so')
               }
               with tempfile.TemporaryDirectory() as temporary:
-                  for source_name in ('libopenjtalk_native.so', 'libgenie_frontend.so'):
+                  for source_name in ('libopenjtalk_native.so', 'libgenie_frontend.so') + island_native:
                       source_path = pathlib.Path(temporary) / source_name
                       source_path.write_bytes(z.read(f'lib/arm64-v8a/{source_name}'))
                       dynamic = subprocess.run(
@@ -1522,6 +1567,15 @@ jobs:
                           text=True,
                       ).stdout
                       needed = set(re.findall(r'Shared library: \[([^]]+)\]', dynamic))
+                      if source_name in ('libfishbowl_node.so', 'libnode.so'):
+                          dependency = 'libnode.so' if source_name == 'libfishbowl_node.so' else 'libc++_shared.so'
+                          if dependency not in needed:
+                              sys.exit(f'ERROR: {source_name} missing dynamic dependency {dependency}')
+                          segments = subprocess.check_output(['readelf', '-Wl', str(source_path)], text=True)
+                          loads = [int(row.split()[-1], 0) for row in segments.splitlines()
+                                   if row.lstrip().startswith('LOAD ')]
+                          if not loads or min(loads) < 16384:
+                              sys.exit(f'ERROR: {source_name} does not support 16 KiB pages')
                       unresolved = sorted(needed - system_libraries - packaged_native)
                       if unresolved:
                           print(
@@ -1530,6 +1584,7 @@ jobs:
                           )
                           sys.exit(1)
               print('OpenJTalk ELF dependency closure is complete in the release APK.')
+              print('Fishbowl signed assets and Node/bridge/STL dependency closure verified.')
               verified_ort = pathlib.Path(
                   '.genie-payload/unpacked/lib/arm64-v8a/libonnxruntime.so'
               ).read_bytes()
@@ -1902,26 +1957,26 @@ jobs:
           stat -c "signed_apk_bytes=%s" "$APK"
           sha256sum "$APK" | tee app/app-release.apk.sha256
 
-      - name: Upload v0.42.334+578 APK as workflow artifact
+      - name: Upload v0.42.335+579 APK as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AI-Companion-v0.42.334-578-Companion-APK
+          name: AI-Companion-v0.42.335-579-Companion-APK
           path: |
             app/build/app/outputs/flutter-apk/app-release.apk
             app/app-release.apk.sha256
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload v0.42.334+578 APK to draft release
+      - name: Upload v0.42.335+579 APK to draft release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG='v0.42.334-companion-test'
-          APK_NAME='AI-Companion-v0.42.334-578-Companion-APK.apk'
+          TAG='v0.42.335-companion-test'
+          APK_NAME='AI-Companion-v0.42.335-579-Companion-APK.apk'
           SHA_NAME="${APK_NAME}.sha256"
-          CI_NAME='AI-Companion-v0.42.334-578-Companion-CI-Monitor.txt'
+          CI_NAME='AI-Companion-v0.42.335-579-Companion-CI-Monitor.txt'
           cp app/build/app/outputs/flutter-apk/app-release.apk "app/${APK_NAME}"
           sed "s#app/build/app/outputs/flutter-apk/app-release.apk#${APK_NAME}#" \
             app/app-release.apk.sha256 > "app/${SHA_NAME}"
@@ -1938,15 +1993,15 @@ jobs:
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
               --draft \
-              --title 'AI Companion v0.42.334+578 Companion Logic' \
-              --notes '调整鱼缸岛私信、串门、消费及社交工具，按实际提交和回执核对行动。'
+              --title 'AI Companion v0.42.335+579 Companion Logic' \
+              --notes '鱼缸岛接入原版 DSH 插件，统一行动回执、私信、出行、图片交付和消费记录。'
           else
             test "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft')" = true
             gh release edit "${TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
-              --title 'AI Companion v0.42.334+578 Companion Logic' \
-              --notes '调整鱼缸岛私信、串门、消费及社交工具，按实际提交和回执核对行动。'
+              --title 'AI Companion v0.42.335+579 Companion Logic' \
+              --notes '鱼缸岛接入原版 DSH 插件，统一行动回执、私信、出行、图片交付和消费记录。'
           fi
           test "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft')" = true || exit 1
           RELEASE_URL="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json url --jq '.url')"
@@ -2002,8 +2057,8 @@ jobs:
           BUILD_RESULT: ${{ needs.build-apk.result }}
         run: |
           set -uo pipefail
-          TAG='v0.42.334-companion-test'
-          CI_NAME='AI-Companion-v0.42.334-578-Companion-CI-Monitor.txt'
+          TAG='v0.42.335-companion-test'
+          CI_NAME='AI-Companion-v0.42.335-579-Companion-CI-Monitor.txt'
           REPORT="${RUNNER_TEMP}/${CI_NAME}"
           JOBS_JSON="${RUNNER_TEMP}/jobs.json"
           {
@@ -2044,8 +2099,8 @@ jobs:
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
               --draft \
-              --title 'AI Companion v0.42.334+578 Companion Logic' \
-              --notes '调整鱼缸岛私信、串门、消费及社交工具，按实际提交和回执核对行动。'
+              --title 'AI Companion v0.42.335+579 Companion Logic' \
+              --notes '鱼缸岛接入原版 DSH 插件，统一行动回执、私信、出行、图片交付和消费记录。'
           fi
           test "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft')" = true || exit 1
           RELEASE_URL="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json url --jq '.url')"

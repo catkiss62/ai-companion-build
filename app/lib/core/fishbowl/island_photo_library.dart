@@ -14,6 +14,7 @@ import '../storage/message_attachment_storage.dart';
 import '../storage/pending_media_owner.dart';
 import '../storage/shared_media_lock.dart';
 import 'island_client.dart';
+import 'island_nickname.dart';
 
 /// An album URL is a capability. Do not put the URL, access code or raw item
 /// number in the main DB, conversation, photo caption, or a transferred backup.
@@ -52,8 +53,8 @@ class IslandPhotoLibrary {
     String ownerRequest = '',
   }) {
     if (items.isEmpty) return null;
-    final owner = islandText(ownerRequest, 2000);
-    final plan = islandText(query, 120);
+    final owner = islandNameMentions(islandText(ownerRequest, 2000));
+    final plan = islandNameMentions(islandText(query, 120));
     final text = '$owner $plan';
     final ids = _itemId.allMatches(text).map((m) => m[0]!).toSet();
     if (ids.length > 1 || text.replaceAll(_itemId, '').contains('al_')) {
@@ -119,8 +120,9 @@ class IslandPhotoLibrary {
       if (named.isNotEmpty &&
           (names.isNotEmpty
               ? !names.containsAll(named)
-              : !named.every(title.contains)))
+              : !named.every(title.contains))) {
         return false;
+      }
       final isArt = item['style'] == 'art' || RegExp('艺术照|写真').hasMatch(title);
       if (art && !isArt || plain && isArt) return false;
       final occasion = safeText(item['occasion']);
@@ -146,7 +148,9 @@ class IslandPhotoLibrary {
     final who = item['with'];
     return who is List
         ? who
-              .map((p) => safeText(p is Map ? p['name'] : p, 64))
+              .map(
+                (p) => islandNickname(safeText(p is Map ? p['name'] : p, 64)),
+              )
               .where((name) => name.isNotEmpty)
               .toSet()
         : const <String>{};
@@ -155,7 +159,9 @@ class IslandPhotoLibrary {
   static final _itemId = RegExp(r'al_[0-9a-f]{16}(?![0-9a-zA-Z_])');
   static final _ordinal = RegExp(r'第\s*([1-9][0-9]?|[一二三四五六七八九十])\s*张');
   static final _group = RegExp('合照|合影|同框');
-  static final _painting = RegExp('定制绘画|定制画|绘画|画作|画像|画的|张画|那幅画|这幅画|幅画|的画');
+  static final _painting = RegExp(
+    '定制绘画|定制的?那幅画|定制的?画|画的画|绘画|画作|画像|画的|张画|那幅画|这幅画|幅画|的画',
+  );
   static final _filler = RegExp(
     r'鱼缸岛|鲸鱼岛|岛上|岛里|相册里|相册|里面|里的|最新|最近|刚才|刚刚|之前|上次|'
     r'给我看看|发给我|发过来|传过来|拿来|发我|给我|给你|给他|分享|看一下|看一看|看看|看下|一下|一张|那张|这张|'

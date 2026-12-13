@@ -448,7 +448,7 @@ class _Receipt extends StatelessWidget {
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        '${row['label']}${row['spent'] == '' ? '' : '　¥${row['spent']}'}',
+                        '${row['stage'] ?? row['label']}${row['spent'] == '' ? '' : '　¥${row['spent']}'}',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: failed ? color : c.onSurfaceVariant,
                         ),

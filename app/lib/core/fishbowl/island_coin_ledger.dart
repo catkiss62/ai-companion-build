@@ -64,6 +64,31 @@ class IslandCoinLedger {
       'CREATE INDEX IF NOT EXISTS island_coin_entries_day '
       'ON island_coin_entries(fish,day)',
     );
+    await createEffects(db);
+  }
+
+  /// Each attempt is a distinct request. The stable effect hash survives a
+  /// ref change (e.g. studio fallback). No message, URL or credentials here.
+  static Future<void> createEffects(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS island_dsh_effects(
+        fish TEXT NOT NULL, request TEXT NOT NULL, effect TEXT NOT NULL,
+        epoch INTEGER NOT NULL, phase TEXT NOT NULL, at INTEGER NOT NULL,
+        PRIMARY KEY(fish,request))
+    ''');
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS island_dsh_effects_key
+      ON island_dsh_effects(fish,effect)
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS island_dsh_ids(
+        fish TEXT NOT NULL, scope TEXT NOT NULL, value TEXT NOT NULL,
+        request TEXT NOT NULL, PRIMARY KEY(fish,scope,value))
+    ''');
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS island_dsh_ids_request
+      ON island_dsh_ids(fish,request,scope)
+    ''');
   }
 
   static bool _valid(String fish, Map source) =>
@@ -330,7 +355,9 @@ class IslandCoinLedger {
 
       final coins = remaining('coins', routeCosts?.grossCoins ?? BigInt.zero);
       final yuan = remaining('yuan', routeCosts?.grossYuan ?? BigInt.zero);
-      if (coins == null && yuan == null || order['kind'] == 'route_open') {
+      if (coins == null && yuan == null ||
+          order['kind'] == 'route_open' ||
+          order['kind'] == 'open') {
         // Unknown cost: only serialize the immediate attempts. The durable
         // identity survives both this wait and midnight for late settlement.
         final sent = order['sent_at'] as int?;
@@ -365,8 +392,9 @@ class IslandCoinLedger {
     final explicit = <String>{};
     for (final e in entries) {
       final type = e['kind'];
-      if (type == 'credit' || type == 'advance' || type == 'ticket_credit')
+      if (type == 'credit' || type == 'advance' || type == 'ticket_credit') {
         continue;
+      }
       final n = e['coins'] as int;
       final id = identify(e);
       if (id == null) {
@@ -434,6 +462,7 @@ class IslandCoinLedger {
         'coinLimit': _amount((cap * _scale) ~/ unitRate),
         'coinLeft': _amount(left ~/ unitRate),
       },
+      if (rate == null) 'coinRateMissing': true,
       'coinSpent': _amount(spent),
       'coinPending': pending,
       'coinAwaitingReceipt': lateResults,
@@ -448,26 +477,35 @@ class IslandCoinLedger {
     DateTime now,
     int? coins,
     int? yuan, {
-    String? except,
+    required bool open,
   }) async {
-    final values = await summary(db, fish, now, except: except);
+    final values = await summary(db, fish, now);
     if (values['canSpend'] != true) return false;
-    if (yuan != null && yuan > (values['localLeftMicros'] as int)) return false;
-    if (coins == null) return true;
     final remaining = islandMicros(values['coinLeft']);
-    if (remaining != null && coins > remaining) return false;
-    if (yuan == null) return true;
     final rate = islandMicros(
       values['coinRateDay'] ?? values['coinRateEstimate'],
     );
-    if (rate == null) return true;
-    return BigInt.from(coins) * BigInt.from(rate) <=
-        BigInt.from((values['localLeftMicros'] as int) - yuan) * _scale;
+    // A quoted whale-coin amount cannot be priced at zero. Free actions,
+    // yuan-only prices and ordinary unquoted actions need no conversion.
+    if ((coins ?? 0) > 0 && (rate == null || rate <= 0)) return false;
+    var available = BigInt.from(values['localLeftMicros'] as int) * _scale;
+    if (remaining != null && rate != null) {
+      // coinLeft can retain a fraction of a micro-yuan lost rounding the
+      // direct-ticket display. Keep the more precise lower bound.
+      final exact = BigInt.from(remaining) * BigInt.from(rate);
+      if (available < exact) available = exact;
+    }
+    final needed =
+        BigInt.from(coins ?? 0) * BigInt.from(rate ?? 0) +
+        BigInt.from(yuan ?? 0) * _scale;
+    // An unpriced station may exceed the last available fraction, but
+    // cannot follow a station that has already exhausted the budget.
+    return open ? needed < available : needed <= available;
   }
 
   static const _routeKinds = {'route', 'route_open'};
 
-  /// Called in the same transaction as storing the immutable turn answer.
+  /// Called in the same transaction as the dispatch claim.
   static Future<bool> reserve(
     DatabaseExecutor txn,
     String fish,
@@ -475,61 +513,37 @@ class IslandCoinLedger {
     int epoch,
     DateTime now,
     int expires,
-    Map<String, Object?> intent,
-  ) async {
-    if (turn.isEmpty ||
-        !const {
-          'act',
-          ..._routeKinds,
-          'craft',
-          'harvest',
-          'reply',
-          'meal',
-          'invite',
-          'photo',
-          'art',
-          'song',
-          'paint',
-          'door',
-          'door_join',
-          'treat',
-          'treat_self',
-          'arcade',
-          'sign_up',
-          'trip',
-          'party',
-          'paper_note',
-          'cafe',
-          'gift',
-        }.contains(intent['kind']) ||
-        expires <= now.millisecondsSinceEpoch) {
-      return false;
-    }
+    Map<String, Object?> intent, {
+    bool autonomous = true,
+    bool dispatch = false,
+  }) async {
+    if (turn.isEmpty || expires <= now.millisecondsSinceEpoch) return false;
     final verified = await txn.rawQuery(
-      'SELECT 1 FROM fish WHERE id=? AND epoch=? AND enabled=1 AND autonomous=1 '
+      'SELECT 1 FROM fish WHERE id=? AND epoch=? AND enabled=1 '
+      '${autonomous ? "AND autonomous=1 " : ""}'
       'AND NOT EXISTS(SELECT 1 FROM island_turns WHERE fish=? AND turn=?) '
       'AND NOT EXISTS(SELECT 1 FROM island_coin_orders WHERE fish=? AND turn=?)',
       [fish, epoch, fish, turn, fish, turn],
     );
     if (verified.isEmpty) return false;
-    final route = _routeKinds.contains(intent['kind']);
+    // The policy supplies price components. The ledger doesn't need to know
+    // the server's vocabulary of games, shops or activities to account for it.
+    final parts = intent['parts'];
+    final route = parts is List && parts.length > 1;
+    final open = intent['kind'] == 'open' || intent['kind'] == 'route_open';
     final combine = route || intent['additiveYuan'] == true;
     final coins = islandMicros(intent['coin']);
     final yuan = combine || coins == null ? islandMicros(intent['yuan']) : null;
-    final parts = intent['parts'];
-    if (route &&
-        (parts is! List ||
-            parts.length < 2 ||
-            parts.length > 8 ||
-            parts.any((p) => p is! Map)))
+    if (parts != null && (parts is! List || parts.any((p) => p is! Map))) {
       return false;
+    }
     if (intent['coin'] != null && coins == null ||
         (combine || coins == null) && intent['yuan'] != null && yuan == null ||
         coins == 0 ||
         yuan == 0) {
       return false;
     }
-    if (!await _fits(txn, fish, now, coins, yuan)) return false;
+    if (!await _fits(txn, fish, now, coins, yuan, open: open)) return false;
     await txn.insert('island_coin_orders', {
       'fish': fish,
       'turn': turn,
@@ -537,13 +551,18 @@ class IslandCoinLedger {
       'day': _day(now),
       'checked': now.millisecondsSinceEpoch,
       'expires': expires,
-      'phase': 'reserved',
-      'kind': intent['kind'],
+      'phase': dispatch ? 'sent' : 'reserved',
+      if (dispatch) 'sent_at': now.millisecondsSinceEpoch,
+      'kind': route
+          ? (open ? 'route_open' : 'route')
+          : dispatch
+          ? (open ? 'open' : 'known')
+          : intent['kind'] ?? 'known',
       'coins': coins,
       'yuan': yuan,
     });
     if (route) {
-      for (final (index, part) in (parts as List).indexed) {
+      for (final (index, part) in parts.indexed) {
         await _entry(
           txn,
           fish,
@@ -558,42 +577,6 @@ class IslandCoinLedger {
       }
     }
     return true;
-  }
-
-  static Future<bool> allowed(
-    DatabaseExecutor txn,
-    String fish,
-    String turn,
-    DateTime now, {
-    bool retryRefused = false,
-  }) async {
-    // A confirmed gateway restart rejected the original request. Keep
-    // its single reservation during the delay, then recheck all limits.
-    final orders = await txn.rawQuery(
-      'SELECT o.coins,o.yuan FROM island_coin_orders o '
-      'JOIN fish f ON f.id=o.fish AND f.epoch=o.epoch '
-      'JOIN island_turns t ON t.fish=o.fish AND t.turn=o.turn '
-      'WHERE o.fish=? AND o.turn=? AND o.phase=? AND o.day=? '
-      'AND o.expires>? AND f.enabled=1 AND f.autonomous=1 AND t.sent=? AND t.done=0',
-      [
-        fish,
-        turn,
-        retryRefused ? 'sent' : 'reserved',
-        _day(now),
-        now.millisecondsSinceEpoch,
-        retryRefused ? 1 : 0,
-      ],
-    );
-    if (orders.isEmpty) return false;
-    final row = orders.single;
-    return _fits(
-      txn,
-      fish,
-      now,
-      row['coins'] as int?,
-      row['yuan'] as int?,
-      except: turn,
-    );
   }
 
   static Future<void> cancelReserved(
@@ -674,11 +657,32 @@ class IslandCoinLedger {
       }
       return;
     }
-    final turn = _id(movement['turn']);
+    var turn = _id(movement['turn']);
     final receipt = _id(movement['receipt']);
     if (movement['turn'] != null && turn == null ||
         movement['receipt'] != null && receipt == null) {
       return;
+    }
+    // Official refs, turn and receipt IDs may arrive on different pages.
+    // A conflicting pair must never charge two orders (or the wrong one).
+    if (turn != null || receipt != null) {
+      final links = await txn.rawQuery(
+        "SELECT DISTINCT request FROM island_dsh_ids WHERE fish=? AND "
+        "((scope='wire' AND value=?) OR (scope='receipt' AND value=?))",
+        [fish, turn, receipt],
+      );
+      if (links.length > 1) return;
+      if (links.isNotEmpty) {
+        final request = links.single['request'] as String;
+        if (turn != null && turn != request) {
+          final known = await txn.rawQuery(
+            "SELECT 1 FROM island_dsh_ids WHERE fish=? AND scope='wire' AND value=? AND request=?",
+            [fish, turn, request],
+          );
+          if (known.isEmpty) return;
+        }
+        turn = request;
+      }
     }
     final coins = islandMicros(movement['coins']);
     final yuan = islandMicros(movement['yuan']);
@@ -766,8 +770,9 @@ class IslandCoinLedger {
     final old = orders.single;
     if (_routeKinds.contains(old['kind'])) {
       if (turn != null && old['turn'] != turn ||
-          old['phase'] != 'sent' && old['phase'] != 'done')
+          old['phase'] != 'sent' && old['phase'] != 'done') {
         return;
+      }
       await _settleRoute(
         txn,
         fish,
@@ -785,8 +790,9 @@ class IslandCoinLedger {
     // Media service CNY charges are settled through island_spend_holds.
     // A studio/recipe row sharing that ref only represents the extra coins.
     if (const {'media_recipe', 'media_studio'}.contains(old['kind']) &&
-        (coins == null || coins == 0))
+        (coins == null || coins == 0)) {
       return;
+    }
     if (turn != null && old['turn'] != turn ||
         receipt != null &&
             old['receipt'] != null &&
@@ -800,7 +806,11 @@ class IslandCoinLedger {
     };
     final ticketPayment =
         old['yuan'] != null ||
+        // v13 orders may have been unquoted. All new orders are classified
+        // by price, including an open purchase charged entirely in tickets.
         const {
+          'open',
+          'known',
           'trip',
           'party',
           'paper_note',
@@ -869,7 +879,10 @@ class IslandCoinLedger {
           'phase': 'done',
           'paid_day': paidDay,
           'paid_coins': ticketOnly ? null : coins,
-          'paid_yuan': coins == null || ticketOnly ? yuan : null,
+          'paid_yuan':
+              coins == null || ticketOnly || movement['additiveYuan'] == true
+              ? yuan
+              : null,
         });
         if (coins != null && !ticketOnly) await _activate(txn, fish, paidDay);
         if (coins == null && kind == 'other' && yuan != null) {
@@ -939,8 +952,9 @@ class IslandCoinLedger {
     if (!refused &&
         !refund &&
         (state != 'done' ||
-            !const {'purchase', 'other'}.contains(movement['kind'])))
+            !const {'purchase', 'other'}.contains(movement['kind']))) {
       return;
+    }
     if (refused && ((coins ?? 0) > 0 || (yuan ?? 0) > 0)) return;
     if (!refund && !refused && coins == null && (yuan ?? 0) == 0) return;
     Future<List<Map<String, Object?>>> rows() => txn.query(
@@ -1040,8 +1054,9 @@ class IslandCoinLedger {
           (coins ?? 0) <= 0 ||
           receipt != null &&
               previous['receipt'] != null &&
-              previous['receipt'] != receipt)
+              previous['receipt'] != receipt) {
         return;
+      }
       await txn.update(
         'island_coin_entries',
         {'coins': coins, 'yuan': 0, 'receipt': ?receipt},

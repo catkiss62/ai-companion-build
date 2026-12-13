@@ -6,6 +6,7 @@ Future<void> createIslandAlbum(Database db) => db.execute(
   "CREATE TABLE IF NOT EXISTS island_album_inbox("
   "fish TEXT NOT NULL,rid TEXT NOT NULL,at INTEGER NOT NULL,"
   "oid TEXT NOT NULL,identity_hash TEXT NOT NULL,album TEXT NOT NULL DEFAULT '',"
+  "commission TEXT NOT NULL DEFAULT '',"
   "attempts INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0,"
   "PRIMARY KEY(fish,rid))",
 );
@@ -199,13 +200,30 @@ extension IslandAlbum on IslandService {
         await activeBinding(nonce) &&
         (await store.profile(fish))['epoch'] == epoch;
     if (!await current()) throw const IslandError('本次照片分享已停止。');
-    final result = await _readIslandAlbum(fish, b['token'] as String);
-    final items = _islandImages(result, fish);
-    final item = IslandPhotoLibrary.selectExisting(
+    final paintings = await _commissionIndex(fish, ownerRequest, query);
+    Map? select(List<Map> items) => IslandPhotoLibrary.selectExisting(
       items,
       query,
       ownerRequest: ownerRequest,
     );
+    Map? item = select(paintings.keys.toList());
+    Map result = const {};
+    if (item == null || !'$ownerRequest $query'.contains('定制')) {
+      try {
+        result = await _readIslandAlbum(fish, b['token'] as String);
+        final items = _islandImages(result, fish);
+        for (final entry in paintings.entries.toList().reversed) {
+          final at = entry.value['at'] as int;
+          final i = items.indexWhere(
+            (e) => (islandEpoch(e['ts'] ?? e['created_at']) ?? 0) <= at,
+          );
+          items.insert(i < 0 ? items.length : i, entry.key);
+        }
+        item = select(items);
+      } on IslandError {
+        if (item == null) rethrow;
+      }
+    }
     if (item == null) {
       final pending = result['making'];
       if (pending is List &&
@@ -223,19 +241,37 @@ extension IslandAlbum on IslandService {
       return '这张照片在本机不可用，未自动取回。';
     }
     String albumId;
+    final commission = paintings[item];
+    Future<bool> valid() async =>
+        await current() &&
+        (commission == null ||
+            (await (await store.db).query(
+              'island_album_inbox',
+              columns: ['rid'],
+              where: 'fish=? AND rid=? AND identity_hash=?',
+              whereArgs: [fish, commission['rid'], identity],
+            )).isNotEmpty);
     try {
-      albumId = await photos.importPhoto(
-        fish: fish,
-        item: item,
-        download: (id) => _readIslandFile(fish, id),
-        current: current,
-      );
+      if (commission != null) {
+        albumId = await _commissionAlbumId(fish, commission, photos, valid);
+        if (albumId.isEmpty) return '画已完成，原图暂时还没收齐。';
+      } else {
+        albumId = await photos.importPhoto(
+          fish: fish,
+          item: item,
+          download: (id) => _readIslandFile(fish, id),
+          current: current,
+        );
+      }
     } catch (_) {
       return '岛上有这份作品，这次没能取到可发送的原图。';
     }
-    if (!await current()) throw const IslandError('本次照片分享已停止。');
-    await _indexRequestedOriginal(fish, nonce, identity, albumId, photos);
-    if (!await current()) throw const IslandError('本次照片分享已停止。');
+    if (!await valid()) throw const IslandError('本次照片分享已停止。');
+    if (commission == null) {
+      await _indexRequestedOriginal(fish, nonce, identity, albumId, photos);
+      await _indexRequestedOrder(fish, nonce, identity, albumId, item);
+    }
+    if (!await valid()) throw const IslandError('本次照片分享已停止。');
     if (attach == null) return '已保存到手机相册，这里还没有附上原图。';
     try {
       await attach(albumId);
@@ -324,7 +360,11 @@ extension IslandAlbum on IslandService {
     }
   }
 
-  Future<void> _syncIslandAlbumImages({IslandPhotoLibrary? library}) async {
+  Future<void> _syncIslandAlbumImages({
+    IslandPhotoLibrary? library,
+    String? commissionRid,
+    Future<bool> Function()? allow,
+  }) async {
     final b = await _binding();
     if (b == null) return;
     final fish = b['id'] as String, nonce = b['nonce'] as String;
@@ -389,7 +429,9 @@ extension IslandAlbum on IslandService {
       await batch.commit(noResult: true);
     }
     List<Map>? page;
-    if (await _claimArtCheck(fish, now) && await activeBinding(nonce)) {
+    if (commissionRid == null &&
+        await _claimArtCheck(fish, now) &&
+        await activeBinding(nonce)) {
       try {
         page = _islandImages(
           await _readIslandAlbum(fish, b['token'] as String),
@@ -412,8 +454,9 @@ extension IslandAlbum on IslandService {
       'island_album_inbox',
       where:
           "fish=? AND album='' AND attempts<6 AND retry_at<=? "
-          "AND (identity_hash NOT LIKE 'restore:%' OR identity_hash LIKE ?)",
-      whereArgs: [fish, now, '$scope%'],
+          "AND (identity_hash NOT LIKE 'restore:%' OR identity_hash LIKE ?) "
+          "${commissionRid == null ? '' : "AND rid=? AND commission!=''"}",
+      whereArgs: [fish, now, '$scope%', ?commissionRid],
       orderBy: 'at ASC,rid ASC',
       limit: 1,
     );
@@ -441,12 +484,14 @@ extension IslandAlbum on IslandService {
       var hash = task['identity_hash'] as String;
       final repair = hash.startsWith(scope);
       final identity = repair ? hash.substring(scope.length) : hash;
+      // Newly appended album siblings need not have any manifest at all.
+      final isCommission = (task['commission'] as String?)?.isNotEmpty == true;
       final deadline = now + (60000 << tries);
       final claimed = await db.rawUpdate(
         "UPDATE island_album_inbox SET retry_at=?,attempts=attempts+1 "
         "WHERE fish=? AND rid=? AND retry_at<=? AND attempts=? AND album='' AND identity_hash=? "
-        "AND NOT EXISTS(SELECT 1 FROM island_report_attempts "
-        "WHERE fish=? AND ref=? AND retry_at>?)",
+        "AND (commission!='' OR NOT EXISTS(SELECT 1 FROM island_report_attempts "
+        "WHERE fish=? AND ref=? AND retry_at>?))",
         [
           deadline,
           fish,
@@ -461,6 +506,7 @@ extension IslandAlbum on IslandService {
       );
       if (claimed != 1) continue;
       Future<bool> current() async =>
+          (allow == null || await allow()) &&
           await activeBinding(nonce) &&
           (await store.profile(fish))['epoch'] == profile['epoch'] &&
           (!repair ||
@@ -476,18 +522,21 @@ extension IslandAlbum on IslandService {
       String? selected;
       try {
         if (!await current()) return;
-        page ??= _islandImages(
-          await _readIslandAlbum(fish, b['token'] as String),
-          fish,
-        );
+        final items = isCommission
+            ? [jsonDecode(task['commission'] as String) as Map]
+            : page ??= _islandImages(
+                await _readIslandAlbum(fish, b['token'] as String),
+                fish,
+              );
         final oid = task['oid'] as String;
         final matching = <String, Map>{};
-        for (final item in page) {
+        for (final item in items) {
           final key = IslandPhotoLibrary.key(fish, item['item_id'] as String);
           final order = item['order_id'];
           if (order != null &&
               (oid.isNotEmpty && order != oid ||
-                  rid.startsWith('part:') &&
+                  !isCommission &&
+                      rid.startsWith('part:') &&
                       _imagePartPrefix(fish, 'event:media:$order') !=
                           partPrefix)) {
             continue;
@@ -547,7 +596,9 @@ extension IslandAlbum on IslandService {
         final album = await photos.importPhoto(
           fish: fish,
           item: first,
-          download: (id) => _readIslandFile(fish, id),
+          download: (id) => isCommission
+              ? _downloadPainting(fish, nonce, first, current)
+              : _readIslandFile(fish, id),
           current: current,
         );
         if (!await current()) return;
@@ -612,7 +663,7 @@ extension IslandAlbum on IslandService {
             state: '未办成',
           );
         }
-        if (page == null) return;
+        if (!isCommission && page == null) return;
       }
     }
   }
@@ -647,6 +698,7 @@ Future<void> _enqueueSettledIslandImage(
   final rid = 'event:media:$oid';
   if (phase == 'refunded' || phase == 'refused') {
     await _cancelImage(db, fish, rid);
+    await _cancelImage(db, fish, 'event:paint_commission:$oid');
     await db.update(
       'receipts',
       {
@@ -670,6 +722,18 @@ Future<void> _enqueueSettledIslandImage(
       !const {'photo', 'paint', 'art'}.contains(local.single['category'])) {
     return;
   }
+  // Commission originals are assembled by the paint-file worker, never by
+  // requesting an identically numbered object from the ordinary album.
+  if (local.single['category'] == 'paint' &&
+      (await db.query(
+        'island_album_inbox',
+        columns: ['rid'],
+        where: 'fish=? AND rid=?',
+        whereArgs: [fish, 'event:paint_commission:$oid'],
+        limit: 1,
+      )).isNotEmpty) {
+    return;
+  }
   final until = local.single['reserved_until'] as int? ?? 0;
   final at = until > 60000
       ? until - 60000
@@ -688,6 +752,36 @@ Future<void> _enqueueSettledIslandImage(
     'order_id': oid,
     if (local.single['category'] == 'art') 'style': 'art',
   });
+}
+
+extension _RequestedIslandOrder on IslandService {
+  // The owner can ask for a finished picture before the background worker
+  // has indexed it. Keep the typed order id on that exact original. Download
+  // alone never acknowledges a chat reply; only a committed attachment does.
+  Future<void> _indexRequestedOrder(
+    String fish,
+    String nonce,
+    String identity,
+    String albumId,
+    Map item,
+  ) async {
+    final oid = item['order_id'];
+    if (!_mediaId(oid) ||
+        albumId.isEmpty ||
+        item['fish_id'] != null && item['fish_id'] != fish ||
+        !await activeBinding(nonce)) {
+      return;
+    }
+    await (await store.db).rawUpdate(
+      "UPDATE island_album_inbox SET oid=? WHERE fish=? AND rid=? AND "
+      "identity_hash=? AND album=? AND oid='' AND EXISTS ("
+      "SELECT 1 FROM island_media_requests m JOIN island_media_reports r "
+      "ON r.fish=m.fish AND r.ref=m.ref JOIN fish f ON f.id=m.fish "
+      "WHERE m.fish=? AND m.oid=? AND r.binding=? AND f.enabled=1 "
+      "AND f.epoch=r.epoch AND r.report='pending')",
+      [oid, fish, 'asked:$identity', identity, albumId, fish, oid, nonce],
+    );
+  }
 }
 
 String _imagePartPrefix(String fish, String rid) =>

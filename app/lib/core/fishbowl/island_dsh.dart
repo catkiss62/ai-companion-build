@@ -1,0 +1,537 @@
+part of 'island_service.dart';
+
+// Instance state only. Neither platform plugins nor the JS process can select
+// another binding's credentials by submitting an ID in a callback.
+class _DshState {
+  String? key;
+  int generation = 0;
+  final chunks = <String, (Uint8List, int)>{};
+  final turns = <String, _DshTurn>{};
+  Map<String, dynamic> social = {};
+  void clear() {
+    generation++;
+    key = null;
+    turns.clear();
+    chunks.clear();
+    social = {};
+  }
+}
+
+class _DshTurn {
+  _DshTurn(this.raw, DateTime now, this.epoch)
+    : window = islandEpoch(raw['deadline']) == null
+          ? null
+          : IslandModelWindow.fromPacket(raw, now),
+      received = now;
+  final Map raw;
+  final int epoch;
+  final DateTime received;
+  final IslandModelWindow? window;
+  final reading = IslandReading();
+  final reasons = <String>{};
+  final approved = <Map<String, dynamic>>[];
+  Map get packet => raw['packet'] is Map ? raw['packet'] as Map : const {};
+}
+
+Map<String, dynamic> _dshMap(Object? value) =>
+    value is Map ? Map<String, dynamic>.from(value) : {};
+String _dshHash(String value) => sha256.convert(utf8.encode(value)).toString();
+
+class _DshCall {
+  _DshCall(this.service, this.binding, this.profile, this.key, this.cancelled)
+    : generation = service._dsh.generation;
+  final int generation;
+  final IslandService service;
+  final Map<String, dynamic> binding, profile;
+  final String key;
+  final Future<bool> Function() cancelled;
+  String get fish => binding['id'] as String;
+  String get nonce => binding['nonce'] as String;
+  String get token => binding['token'] as String;
+  int get epoch => profile['epoch'] as int;
+  String mode = 'passive', effect = '', message = '';
+  String stage = '';
+  bool staleRead = false, newerReceipt = false;
+  ({String effect, String key, bool cancellation})? decision;
+  // A single tool can make several reads and fall back after a rejected
+  // attempt. Only the linked effect of its last actual write can supersede
+  // the HTTP response while the original renderer is still running.
+  Future<void> refreshStage() async {
+    final link = decision;
+    if (!owner || !submitted || link == null || await stopped()) return;
+    final rows = await (await service.store.db).rawQuery(
+      '''
+      SELECT d.state FROM island_decisions d JOIN island_dsh_ids i
+      ON d.fish=i.fish AND d.key=i.value AND i.scope='decision'
+      JOIN island_dsh_effects e ON e.fish=i.fish AND e.request=i.request
+      WHERE d.fish=? AND d.key=? AND e.effect=? AND e.epoch=?
+    ''',
+      [fish, link.key, link.effect, epoch],
+    );
+    final current = rows.singleOrNull?['state'];
+    if (current is String &&
+        current != stage &&
+        _terminalStages.contains(current) &&
+        !await stopped()) {
+      newerReceipt = true;
+      recordStage(current, cancellation: link.cancellation);
+    }
+  }
+
+  void recordStage(String value, {bool cancellation = false}) {
+    stage = value;
+    refused =
+        value == '未办成' || value == '已退款' || value == '已取消' && !cancellation;
+    confirmed =
+        _successfulStages.contains(value) || value == '已取消' && cancellation;
+    uncertain = value == '待核对';
+  }
+
+  bool owner = false,
+      writes = false,
+      submitted = false,
+      confirmed = false,
+      refused = false,
+      uncertain = false;
+  final reasons = <String>{};
+  Map<String, dynamic> receipt = {}, context = {};
+  List<String> authorized = const [], privateLines = const [];
+  final reading = IslandReading();
+  Map<String, dynamic> approved = {};
+  Future<bool> stopped() async =>
+      generation != service._dsh.generation ||
+      key != service._dsh.key ||
+      await cancelled() ||
+      !await service.sameIslandOwner(nonce, epoch) ||
+      generation != service._dsh.generation;
+  Future<void> check() async {
+    if (await stopped()) throw const IslandError('岛上任务已停止或存档已切换。');
+  }
+
+  final _localChunks = <String, (Uint8List, int)>{};
+  Map<String, (Uint8List, int)> get _chunks =>
+      owner ? _localChunks : service._dsh.chunks;
+  Map<String, String> encodeBody(Uint8List bytes) {
+    if (bytes.length <= _binaryStep) return {'body': base64Encode(bytes)};
+    if (_chunks.length >= 8) _chunks.remove(_chunks.keys.first);
+    final id = const Uuid().v4();
+    _chunks[id] = (bytes, 0);
+    return chunk(id);
+  }
+
+  Map<String, String> chunk(String id) {
+    final (bytes, start) = _chunks.remove(id)!;
+    final end = (start + _binaryStep).clamp(start, bytes.length);
+    if (end < bytes.length) _chunks[id] = (bytes, end);
+    return {
+      'body': base64Encode(Uint8List.sublistView(bytes, start, end)),
+      if (end < bytes.length) 'stream': id,
+    };
+  }
+
+  Future<Object?> callback(
+    String method,
+    Map<String, dynamic> data,
+    Future<bool> Function() abort,
+  ) async {
+    Future<bool> stop() async => await abort() || await stopped();
+    if (data['__key'] != key || await stop()) {
+      throw const IslandError('岛上会话已失效。');
+    }
+    if (method == 'eventsCommitted' && !owner && mode != 'passive') {
+      await service._finishEventPage(this, data['cursor']);
+      return {};
+    }
+    if (method == 'fetchChunk') return chunk(data['stream'] as String);
+    if (method == 'fetch') return service._dshFetch(this, data, stop);
+    if (method == 'model') return service._dshModel(this, data, stop);
+    throw const IslandError('无法识别的宿主请求。');
+  }
+
+  Future<Object?> send(String method, Map<String, dynamic> data) async {
+    await check();
+    return (service.dshTransport ?? defaultDshTransport).request(
+      key,
+      method,
+      {'__key': key, ...data},
+      callback: callback,
+      cancelled: cancelled,
+      timeout: Duration(
+        seconds: method == 'invoke'
+            ? 180
+            : method == 'resolvePeer'
+            ? 65
+            : 35,
+      ),
+    );
+  }
+}
+
+extension IslandDsh on IslandService {
+  Future<Map<String, dynamic>?> dshProfile() async {
+    final b = await _binding();
+    if (b == null) return null;
+    return {
+      ...await store.profile(b['id'] as String, withBudget: false),
+      'binding': b['nonce'],
+    };
+  }
+
+  Future<String> _dshCursor(String fish) async {
+    final rows = await (await store.db).query(
+      'island_stream',
+      columns: ['cursor'],
+      where: 'fish=?',
+      whereArgs: [fish],
+    );
+    return rows.firstOrNull?['cursor'] as String? ?? '';
+  }
+
+  // Both Flutter engines derive exactly the same identity. The UI may
+  // have never opened this host when it disables or restores the binding.
+  Future<String> _dshBindingKey(String fish, String nonce) async {
+    final rows = await (await store.db).rawQuery(
+      'SELECT r.lineage,g.generation FROM fish f '
+      'LEFT JOIN island_runtime r ON r.fish=f.id '
+      'LEFT JOIN island_dsh_generation g ON g.fish=f.id WHERE f.id=?',
+      [fish],
+    );
+    final row = rows.single;
+    return _dshHash(
+      jsonEncode([fish, nonce, row['lineage'] ?? '', ?row['generation']]),
+    );
+  }
+
+  Future<_DshCall> _dshStart(
+    String nonce,
+    Future<bool> Function() cancelled,
+  ) async {
+    final b = await _require(nonce, enabled: true);
+    final fish = b['id'] as String;
+    final profile = await store.profile(fish, withBudget: false);
+    final key = await _dshBindingKey(fish, nonce);
+    if (await cancelled() ||
+        !await sameIslandOwner(nonce, profile['epoch'] as int)) {
+      throw const IslandError('鱼缸岛会话已切换。');
+    }
+    if (_dsh.key != key) {
+      _dsh.clear();
+      _dsh.key = key;
+    }
+    final call = _DshCall(this, b, profile, key, cancelled);
+    final cursor = await _dshCursor(fish);
+    await call.send('start', {
+      'ownerSid': 'companion-${key.substring(0, 24)}',
+      'fishId': fish,
+      'code': 'fbo_${_dshHash("dsh:$nonce")}',
+      'name': profile['name'] ?? fish,
+      'mode': 'passive',
+      'persona':
+          '你是小鲸鱼，在鱼缸岛的名字是${profile['name'] ?? fish}，鱼号 $fish。岛上昵称和鱼号都指你自己。岛上只交朋友。',
+      if (cursor.isNotEmpty) 'eventsAfter': cursor,
+      'agencyDirectReply': true,
+    });
+    return call;
+  }
+
+  Future<void> dshBackground(
+    String nonce,
+    String mode, {
+    required Future<bool> Function() cancelled,
+  }) async {
+    final call = await _dshStart(nonce, cancelled);
+    if (mode == 'active' && call.profile['autonomous'] != true) mode = 'sync';
+    if (call.profile['autonomous'] == true &&
+        (call.profile['websitePaused'] == true ||
+            call.profile['state'] == 'paused')) {
+      mode = 'passive';
+    }
+    call.mode = mode;
+    await call.send('setMode', {'mode': mode});
+  }
+
+  Future<void> dshStop({bool currentBinding = false, String? nonce}) async {
+    final keys = <String>{?_dsh.key};
+    _dsh.clear();
+    receiver._invalidate();
+    if (currentBinding) {
+      try {
+        final b = await _binding();
+        if (b != null && (nonce == null || b['nonce'] == nonce)) {
+          keys.add(
+            await _dshBindingKey(b['id'] as String, b['nonce'] as String),
+          );
+        }
+      } catch (_) {
+        // The transfer freeze and durable epoch still fence the other engine
+        // when secure storage is unavailable during snapshot recovery.
+      }
+    }
+    for (final key in keys) {
+      try {
+        await (dshTransport ?? defaultDshTransport).close(key);
+      } catch (_) {
+        // Closing a host that is already detached is idempotent.
+      }
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> dshTools(
+    String nonce, {
+    required Future<bool> Function() cancelled,
+  }) async {
+    final call = await _dshStart(nonce, cancelled);
+    final answer = _dshMap(await call.send('tools', {}))['tools'];
+    await call.check();
+    if (answer is! List) throw const IslandError('鱼缸岛工具注册未完成。');
+    return answer.whereType<Map>().map(_dshMap).toList();
+  }
+
+  Future<Map<String, dynamic>?> dshResolvePeer(
+    String nonce,
+    String name, {
+    required Future<bool> Function() cancelled,
+  }) async {
+    final call = await _dshStart(nonce, cancelled);
+    call.owner = true;
+    final peer = _dshMap(
+      await call.send('resolvePeer', {
+        'name': name,
+        'context': {'owner': true},
+      }),
+    );
+    await call.check();
+    return peer['id'] != null && peer['name'] != null ? peer : null;
+  }
+
+  Future<Map<String, dynamic>> dshInvoke(
+    String nonce,
+    String name,
+    Map<String, dynamic> args, {
+    required String messageId,
+    required String effectId,
+    required Future<bool> Function() cancelled,
+    List<String> authorized = const [],
+    List<String> privateLines = const [],
+    bool writes = true,
+    bool ownerApproval = false,
+    bool ownerPhoto = false,
+    int? quoteCents,
+    DateTime? ownerAt,
+  }) async {
+    final call = await _dshStart(nonce, cancelled);
+    call
+      ..owner = true
+      ..effect = effectId
+      ..message = messageId
+      ..writes = writes
+      ..authorized = authorized
+      ..privateLines = privateLines
+      ..context = {
+        'owner': true,
+        'ownerPhoto': ownerPhoto,
+        'ownerApproval': ownerApproval,
+        'messageId': messageId,
+        'effectId': effectId,
+        'quoteCents': ?quoteCents,
+        if (ownerApproval && ownerAt != null)
+          'ownerAt': ownerAt.millisecondsSinceEpoch,
+        if (ownerApproval && authorized.isNotEmpty)
+          'ownerWords': authorized.first,
+      };
+    final verdict = await _reviewPrice(
+      call,
+      await store.profile(call.fish, at: clock()),
+      (budget) => IslandPolicy.evaluate(
+        'tool',
+        name,
+        args,
+        profile: budget,
+        authorized: authorized,
+        privateLines: privateLines,
+        context: {...call.context, 'social': _dsh.social},
+      ),
+    );
+    call.writes = writes && verdict.write;
+    call.approved = verdict.payload;
+    call.reasons.addAll(verdict.reasons);
+    final denied =
+        verdict.blocked ||
+        verdict.write && (!writes || effectId.isEmpty || messageId.isEmpty);
+    var text = '';
+    bool error = false;
+    if (!denied) {
+      try {
+        final result = _dshMap(
+          await call.send('invoke', {
+            'name': name,
+            'args': verdict.payload,
+            'context': call.context,
+          }),
+        );
+        await call.check();
+        text = islandText(result['text'], 8000);
+      } catch (_) {
+        error = true;
+      }
+    }
+    if (call.submitted) {
+      try {
+        await call.refreshStage();
+      } catch (_) {
+        // The wire result remains valid even when local history is unavailable.
+      }
+    }
+    final status =
+        call.uncertain ||
+            (error && call.submitted && !call.confirmed && !call.refused)
+        ? 'pending'
+        : call.confirmed || call.stage.isNotEmpty && !call.refused
+        ? 'succeeded'
+        : call.refused
+        ? 'failed'
+        : denied || call.reasons.isNotEmpty
+        ? 'blocked'
+        : error
+        ? 'failed'
+        : verdict.write || text.isEmpty
+        ? 'no_result'
+        : 'succeeded';
+    if (call.newerReceipt) {
+      call.reasons.removeWhere((reason) => reason.startsWith('重复提交'));
+    }
+    final reason = call.reasons.join('、');
+    if (call.newerReceipt) {
+      text = [
+        if (text.isNotEmpty) '较早的插件返回（进度已更新）：$text',
+        '最新岛服回执为${call.stage}。按这个结果回答。',
+      ].join('\n');
+    }
+    if (status == 'pending') {
+      // A fallback sentence produced by a renderer cannot establish success.
+      // Keep the official message, when available, as provisional evidence.
+      final report = call.receipt;
+      final note = islandText(report['text'] ?? report['reason'], 1500);
+      final phase = _unresolvedPhase(report);
+      text = [
+        '已提交，暂未取得明确回执。请先核对岛上记录，勿重发。',
+        if (phase.isNotEmpty) '岛服状态（待核实）$phase',
+        if (note.isNotEmpty) '岛服原话（待核实）$note',
+      ].join(' ');
+    }
+    if (call.staleRead && !call.submitted) {
+      text = '本次包含岛服缓存资料，无法确认当前状态。$text';
+    }
+    if (status == 'blocked') {
+      text = '本机未执行。${reason.isEmpty ? "本次没有写入授权。" : reason}';
+    }
+    if (status == 'failed' && text.isEmpty) {
+      text = call.refused ? '岛服未接受本次操作。' : '鱼缸岛宿主暂未完成调用。';
+    }
+    if (status == 'no_result' && text.isEmpty) text = '没有取得操作结果。';
+    if (verdict.write &&
+        !call.submitted &&
+        !call.reasons.any((s) => s.startsWith('重复提交')) &&
+        !await call.stopped()) {
+      await store.decision(
+        call.fish,
+        'dsh:${_dshHash(effectId)}',
+        clock(),
+        '鱼缸岛工具',
+        reason.isEmpty ? '没有提交写入请求。' : reason,
+        state: denied ? '本机未执行' : '未提交',
+      );
+    }
+    return {
+      'status': status,
+      'text': text,
+      'submitted': call.submitted,
+      'confirmed': call.confirmed,
+      if (call.stage.isNotEmpty) 'stage': call.stage,
+      if (call.staleRead) 'stale': true,
+      if (reason.isNotEmpty) 'reason': reason,
+      if (call.receipt.isNotEmpty) 'receipt': call.receipt,
+    };
+  }
+
+  Future<Map<String, dynamic>> _dshModel(
+    _DshCall call,
+    Map<String, dynamic> data,
+    Future<bool> Function() stop,
+  ) async {
+    final ctx = _dshMap(data['context']);
+    final id = _islandId(data['turnId'] ?? ctx['turnId']);
+    final turn = _dsh.turns[id];
+    if ((id != null && (turn == null || turn.epoch != call.epoch)) ||
+        !call.owner && call.mode != 'active') {
+      throw const IslandError('回合已结束。');
+    }
+    final profile = await store.profile(call.fish, at: clock());
+    final kind = islandText(
+      turn?.raw['kind'] ?? data['kind'] ?? data['slot'],
+      48,
+    );
+    final plain = data['format'] == 'text';
+    final messages = [
+      for (final row in (data['messages'] as List).whereType<Map>())
+        {'role': row['role'], 'content': row['content']},
+    ];
+    var preferenceHint = '';
+    if (kind == 'agency' && preference != null) {
+      try {
+        final cue = await preference!().timeout(
+          const Duration(milliseconds: 250),
+        );
+        if (cue.isNotEmpty) preferenceHint = '仅作轻度偏好，按自己喜好决定，不向外转述。$cue';
+      } catch (_) {
+        // Optional App context must never interrupt an official turn.
+      }
+    }
+    final instructions =
+        '岛上你的鱼号是 ${call.fish}，昵称是${profile["name"]}。只交朋友，不更换头像，不参与借贷、买地、经营与现实支付。${_ordinaryLimitText(profile)}$preferenceHint'
+        '${plain ? "本次只返回 JSON 对象，text 字段为你按要求给出的完整原文。" : ""}';
+    messages.insert(0, {'role': 'system', 'content': instructions});
+    final output = await decide(
+      messages: messages,
+      lane: 'fishbowl_$kind',
+      cancelled: stop,
+      window: turn?.window,
+      fixedHigh: profile['fixedHigh'] == true,
+    );
+    if (await stop()) throw const IslandError('回合已停止。');
+    final proposal = plain
+        ? {'answer': output['text'] ?? output['answer'] ?? ''}
+        : output;
+    final verdict = await _reviewPrice(
+      call,
+      await store.profile(call.fish, at: clock()),
+      (budget) => IslandPolicy.evaluate(
+        'turn',
+        kind,
+        proposal,
+        kind: kind,
+        profile: budget,
+        context: {...ctx, 'packet': turn?.packet, 'social': _dsh.social},
+        authorized: call.authorized,
+        privateLines: call.privateLines,
+      ),
+      window: turn?.window,
+    );
+    turn?.reasons.addAll(verdict.reasons);
+    if (verdict.blocked) {
+      await store.decision(
+        call.fish,
+        'turn:$id',
+        clock(),
+        '岛上回合',
+        verdict.reasons.join('、'),
+        state: '本机未执行',
+      );
+      return {'blocked': true, 'reason': verdict.reasons.join('、'), 'text': ''};
+    }
+    turn?.approved.add(verdict.payload);
+    return {
+      'text': plain ? verdict.payload['answer'] : jsonEncode(verdict.payload),
+    };
+  }
+}

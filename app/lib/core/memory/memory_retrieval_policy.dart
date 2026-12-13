@@ -1,3 +1,4 @@
+import '../fishbowl/island_nickname.dart';
 import '../models/memory_item.dart';
 
 class MemoryRetrievalDecision {
@@ -122,9 +123,14 @@ class MemoryRetrievalPolicy {
         cooldownBlocked: false, queryTokenCount: 0, memoryTokenCount: 0,
         overlapCount: 0, score: 0, reason: 'source_withdrawn');
     }
+    // Search island-scoped facts with the same nickname spelling as the
+    // contact and album tools. Leave stored messages and other domains alone.
+    final island = item.source.startsWith('fishbowl:');
+    if (island) query = islandNameMentions(query);
     final queryTokens = tokensFor(query);
-    final memoryText =
+    final sourceText =
         '${item.content} ${item.subjectKey} ${item.tags.join(' ')}';
+    final memoryText = island ? islandNameMentions(sourceText) : sourceText;
     final memoryTokens = tokensFor(memoryText);
     if (queryTokens.isEmpty || memoryTokens.isEmpty) {
       return MemoryRetrievalDecision(

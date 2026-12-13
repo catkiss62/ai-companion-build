@@ -1,0 +1,505 @@
+import 'dart:convert';
+import 'package:ai_companion_localfirst/core/agent/dsh_app_tools.dart';
+import 'package:ai_companion_localfirst/core/agent/dsh_owner.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_time_request.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'support/dsh_process.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+
+  test(
+    'only an immediate owner invitation borrows fifteen minutes of rest',
+    () {
+      final now = DateTime.utc(2026, 12, 14, 17);
+      int? minutes(String s, {bool resting = true}) =>
+          IslandTimeRequest.forChat(
+            DshOwner.parse(s).header,
+            now,
+            resting: resting,
+          )?.minutes;
+      for (final text in ['现在去鱼缸岛逛逛', '你去岛上玩吧', '去鱼缸岛的书店坐坐', '上岛']) {
+        expect(minutes(text), 15, reason: text);
+        expect(minutes(text, resting: false), isNull);
+      }
+      for (final text in [
+        '去鱼缸岛逛逛吗？',
+        '别去鱼缸岛',
+        '她说去岛上玩',
+        '明天去鱼缸岛逛逛',
+        '私信阿鲸，说“现在去鱼缸岛逛逛”',
+        '我去岛上走走',
+      ]) {
+        expect(minutes(text), isNull, reason: text);
+      }
+      expect(minutes('去鱼缸岛玩两小时'), 120);
+      expect(IslandTimeRequest.destinationOf('去书店坐坐'), '书店');
+      expect(
+        IslandTimeRequest.destinationOf('去鱼缸岛玩', request: '去鱼缸岛的旧书铺玩两小时'),
+        '旧书铺',
+      );
+      expect(IslandTimeRequest.destinationOf('去「旧书铺」走走'), '旧书铺');
+      expect(IslandTimeRequest.destinationOf('去 B-082 坐坐'), 'B-082');
+      expect(IslandTimeRequest.destinationOf('去鱼缸岛玩两小时'), '');
+    },
+  );
+
+  late IslandService service;
+  late Database db;
+  late DateTime now;
+  late String nonce;
+  late int epoch;
+  late OfflineNode node;
+  final posts = <(String, Map)>[];
+  final events = <Map>[];
+  final turns = <Map>[];
+  var immediate = false;
+  Map? response;
+  final receipts = <Map>[];
+  Future<bool> live() async => false;
+  const fish = 'f_test';
+  final go = {'plan': '去书店坐坐', 'wish': '想请你去书店看看'};
+  const goTool = 'fishbowl_town_go';
+  Future<List<Map>> query(String table) async => db.query(table);
+  DshAppTools local(String text, {bool resting = false, String id = 'm'}) =>
+      DshAppTools(
+        service: service,
+        owner: DshOwner.parse(text),
+        nonce: nonce,
+        messageId: id,
+        at: now,
+        stopped: live,
+        attach: null,
+        recent: [],
+        resting: resting,
+      );
+  Map arrival(String where, {String? tid, String? ref, String? rid}) => {
+    'ok': true,
+    'state': 'done',
+    'fish_id': fish,
+    'action': 'isle:walk',
+    'receipt_id': rid ?? 'receipt_1',
+    'ts': now.millisecondsSinceEpoch ~/ 1000,
+    'where': {'spot_name': where},
+    'facts': '已经到达$where。',
+    'turn_id': ?tid,
+    'ref': ?ref,
+  };
+  Future<void> sync(List<Map> updates) async {
+    now = now.add(const Duration(minutes: 6));
+    receipts
+      ..clear()
+      ..addAll(updates);
+    await service.syncReceiptsOnce();
+  }
+
+  group(
+    'official plugin trip handoff',
+    () {
+      setUp(() async {
+        now = DateTime.now();
+        immediate = false;
+        response = null;
+        posts.clear();
+        turns.clear();
+        events.clear();
+        receipts.clear();
+        node = OfflineNode();
+        await node.open();
+        db = await databaseFactoryFfi.openDatabase(
+          inMemoryDatabasePath,
+          options: OpenDatabaseOptions(
+            singleInstance: false,
+            version: 13,
+            onCreate: (db, _) => IslandStore.create(db),
+          ),
+        );
+        addTearDown(() async {
+          await node.dispose();
+          await db.close();
+        });
+        String? binding;
+        service = IslandService(
+          store: IslandStore(open: () async => db),
+          dshTransport: node,
+          readCredential: () async => binding,
+          writeCredential: (s) async => binding = s,
+          eraseCredential: () async => binding = null,
+          clock: () => now,
+          decide:
+              ({
+                required lane,
+                required messages,
+                required cancelled,
+                window,
+                fixedHigh = false,
+              }) async => {
+                'action': 'none',
+                'next_wake': 20,
+                'plan': {
+                  'stops': [
+                    {'go': '广场', 'do': 'look', 'stay': 5},
+                    {'go': '书店', 'do': 'look', 'stay': 10},
+                  ],
+                },
+              },
+          client: IslandClient(
+            open: () => MockClient((req) async {
+              final p = req.url.path.split('/outside/').last;
+              http.Response ok(Object body) => http.Response.bytes(
+                utf8.encode(jsonEncode(body)),
+                200,
+                headers: {'content-type': 'application/json'},
+              );
+              if (p == 'status') {
+                return ok({
+                  'fish_id': fish,
+                  'town_name': '小蓝',
+                  'state': 'ready',
+                });
+              }
+              if (p == 'turns') {
+                final data = List.of(turns);
+                turns.clear();
+                if (data.isEmpty) {
+                  await Future<void>.delayed(const Duration(milliseconds: 100));
+                }
+                return ok({'turns': data});
+              }
+              if (p == 'events') return ok({'items': events, 'next': 108});
+              if (p == 'receipts') return ok({'receipts': receipts});
+              if (req.method == 'POST') {
+                final b = jsonDecode(utf8.decode(req.bodyBytes)) as Map;
+                posts.add((p, b));
+                if (p == 'isle/act' && response != null) return ok(response!);
+                if (p == 'isle/act' && immediate) {
+                  return ok({
+                    'ok': true,
+                    'receipt': arrival('书店', ref: b['ref'] as String),
+                  });
+                }
+                if (p == 'isle/act') {
+                  return ok({'ok': true, 'code': 'queued', 'text': '正在前往书店'});
+                }
+                if (p == 'agency') {
+                  turns.add({
+                    'turn_id': 't_trip',
+                    'kind': 'agency',
+                    'deadline': now.millisecondsSinceEpoch ~/ 1000 + 90,
+                    'packet': {
+                      'as': '小蓝',
+                      'ref': 'agent:hop',
+                      'game': 'agency',
+                      'isle': {'within_s': 90},
+                      'messages': [
+                        {'role': 'system', 'content': '材料'},
+                        {'role': 'user', 'content': '拿主意'},
+                      ],
+                      'reply': {'format': 'json', 'max_chars': 800},
+                    },
+                  });
+                  return ok({'ok': true}); // /agency has no turn ID.
+                }
+              }
+              return ok({'ok': true});
+            }),
+          ),
+        );
+        await service.bind('fbo_fixture_only');
+        await service.store.setEnabled(fish, true);
+        await service.store.autonomy(fish, true);
+        final profile = (await service.current())!;
+        nonce = profile['binding'] as String;
+        epoch = profile['epoch'] as int;
+      });
+      test(
+        'an official walk remains open until a matching receipt; report only once',
+        () async {
+          final out = await service.dshInvoke(
+            nonce,
+            'fishbowl_isle_act',
+            {
+              'world': {'do': 'walk', 'to': '书店'},
+            },
+            messageId: 'm',
+            effectId: 'walk_A',
+            cancelled: live,
+          );
+          expect(out['confirmed'], false, reason: '$out');
+          final ref = posts.single.$2['ref'] as String;
+          final w = (await query('island_wishes')).single;
+          expect(w['destination'], '书店');
+          expect(w['turn_ref'], ref);
+          expect(w['phase'], isNot('closed'));
+          await sync([arrival('书店', ref: 'not_this_walk', rid: 'other')]);
+          expect(
+            (await query('island_wishes')).single['phase'],
+            isNot('closed'),
+          );
+          final done = arrival('书店', ref: ref);
+          await sync([done, done]);
+          final result = (await query('island_wishes')).single;
+          expect(result['report'], 'pending', reason: '$result');
+          expect((await query('island_decisions')).single['state'], '已到达');
+          final matching = (await query(
+            'island_stories',
+          )).where((r) => r['rid'] == 'confirmed:receipt_1');
+          expect(matching.single['shared'], -1);
+          final check = local('鱼缸岛到了吗');
+          expect(
+            (await check.run('app_island_status', {}, true))['text'],
+            contains('书店'),
+          );
+          await check.committed('待会告诉你。', []);
+          expect((await query('island_wishes')).single['report'], 'pending');
+          await check.committed('我已经到了书店啦！', []);
+          await sync([done]);
+          expect((await query('island_wishes')).single['report'], 'sent');
+          expect(posts, hasLength(1));
+        },
+      );
+      test(
+        'immediate user-visible arrival consumes only that exact trip report',
+        () async {
+          immediate = true;
+          final out = await service.dshInvoke(
+            nonce,
+            'fishbowl_isle_act',
+            {
+              'world': {'do': 'walk', 'to': '书店'},
+            },
+            messageId: 'm',
+            effectId: 'walk_B',
+            cancelled: live,
+          );
+          final item = (await query('island_wishes')).single;
+          expect(item['report'], 'pending', reason: '$out $item');
+          final t = local('去书店')..observeTrip('walk_B');
+          await t.committed('我到了广场。', []);
+          expect((await query('island_wishes')).single['report'], 'pending');
+          await t.committed('我已经到达书店了。', []);
+          expect((await query('island_wishes')).single['report'], 'sent');
+          expect(posts, hasLength(1));
+        },
+      );
+
+      for (final state in ['completed', 'rejected', 'accepted']) {
+        test(
+          'direct walk with $state and no receipt ID preserves only the server status',
+          () async {
+            response = {'ok': state != 'rejected', 'state': state};
+            await service.dshInvoke(
+              nonce,
+              'fishbowl_isle_act',
+              {
+                'world': {'do': 'walk', 'to': '书店'},
+              },
+              messageId: 'm',
+              effectId: 'direct',
+              cancelled: live,
+            );
+            final w = (await query('island_wishes')).single;
+            expect(w['receipt'], '');
+            expect(
+              w['report'],
+              state == 'accepted' ? '' : 'pending',
+              reason: '$w',
+            );
+            expect(
+              w['result'].toString().contains('岛服确认了这趟路程'),
+              state == 'completed',
+            );
+          },
+        );
+      }
+      for (final timed in [true, false]) {
+        test(
+          'go timed=$timed correlates a journal entry and multiple stops',
+          () async {
+            final localTool = local('现在去鱼缸岛的书店坐坐', resting: timed);
+            expect(localTool.handlesTrip(goTool, go), timed);
+            if (timed) {
+              expect(
+                (await localTool.run(goTool, go, true))['text'],
+                contains('15 分钟'),
+              );
+              await localTool.run('app_island_timer', {'aim': '去书店坐坐'}, true);
+              final session = (await service.readActiveSession())!;
+              expect(session.destination, '书店');
+              expect((await query('island_sessions')), hasLength(1));
+              await service.acquireDshLease(nonce, epoch, 'active');
+              await service.recordDshPoll(fish, epoch, status: 200);
+              await service.tickIslandSession(online: true);
+            }
+            await service.dshBackground(nonce, 'active', cancelled: live);
+            final active = await service.readActiveSession();
+            Future<void> execute() async {
+              if (timed) {
+                await service.startDshSession(
+                  cancelled: live,
+                  sessionRef: active!.ref,
+                );
+              } else {
+                await service.dshInvoke(
+                  nonce,
+                  goTool,
+                  go,
+                  messageId: 'm',
+                  effectId: 'go_A',
+                  cancelled: live,
+                );
+              }
+            }
+
+            await execute().timeout(
+              const Duration(seconds: 8),
+              onTimeout: () async {
+                fail(
+                  'Posts: $posts; errors: ${node.errors}; wishes: ${await query("island_wishes")}',
+                );
+              },
+            );
+            expect(posts.where((r) => r.$1 == 'agency'), hasLength(1));
+            expect(posts.where((r) => r.$1 == 'turns/t_trip'), hasLength(1));
+            expect(posts.toString(), isNot(contains('tripTag')));
+            final w = (await query('island_wishes')).single;
+            expect(w['destination'], '书店', reason: '$w');
+            expect(w['turn_id'], 't_trip', reason: '$w');
+            expect(w['phase'], isNot('closed'));
+            if (timed) {
+              expect((await query('island_sessions')).single['go_args'], '');
+              expect(node.frames.any((f) => f.contains('想请你去书店看看')), true);
+            }
+            await sync([arrival('广场', tid: 't_trip', rid: 'not_this_stop')]);
+            expect(
+              (await query('island_wishes')).single['phase'],
+              isNot('closed'),
+            );
+            expect(
+              (await query(
+                'island_decisions',
+              )).where((r) => r['state'] == '已到达'),
+              isEmpty,
+            );
+            await sync([arrival('书店', tid: 't_trip')]);
+            final last = (await query('island_wishes')).single;
+            expect(last['phase'], 'closed', reason: '$last');
+            expect(last['report'], 'pending');
+            expect(last['result'], contains('书店'));
+            final decisions = await query('island_decisions');
+            expect(
+              decisions.where((r) => r['state'] == '已到达'),
+              hasLength(2),
+              reason: '$decisions',
+            );
+            if (timed) {
+              expect((await query('island_sessions')).single['arrived'], 1);
+            }
+          },
+        );
+      }
+      for (final first in [true, false]) {
+        test(
+          'scheduled walk first=$first uses exactly one official launch at owner time',
+          () async {
+            const act = 'fishbowl_isle_act';
+            final args = {
+              'world': {'do': 'walk', 'to': '书店'},
+            };
+            final tool = local('明天上午10点去鱼缸岛书店玩两小时');
+            expect(tool.handlesTrip(act, args), true);
+            expect(
+              tool.handlesTrip(act, {
+                'world': {'do': 'walk', 'to': '书店', 'photo': true},
+              }),
+              false,
+            );
+            expect(
+              tool.handlesTrip(act, {
+                'world': {'do': 'gift', 'to': '书店'},
+              }),
+              false,
+            );
+            expect(
+              tool.handlesTrip('fishbowl_town_friends', {'do': 'phone'}),
+              false,
+            );
+            Future<Map> walk() => tool.run(act, args, true);
+            Future<Map> timer() => tool.run('app_island_timer', {
+              'aim': '去书店坐坐',
+              'destination': '书店',
+            }, true);
+            final a = await (first ? walk() : timer());
+            final b = await (first ? timer() : walk());
+            expect(a['text'], b['text']);
+            expect((await query('island_sessions')), hasLength(1));
+            expect(await service.readActiveSession(), isNull);
+            expect(posts, isEmpty);
+            final start =
+                (await query('island_sessions')).single['begin_ms'] as int;
+            now = DateTime.fromMillisecondsSinceEpoch(start);
+            final active = (await service.readActiveSession())!;
+            await service.acquireDshLease(nonce, epoch, 'active');
+            await service.recordDshPoll(fish, epoch, status: 200);
+            await service.tickIslandSession(online: true);
+            if (!first) {
+              await service.dshBackground(nonce, 'active', cancelled: live);
+            }
+            Future<void> run() => service.startDshSession(
+              cancelled: live,
+              sessionRef: active.ref,
+            );
+            await Future.wait([
+              run(),
+              run(),
+            ]).timeout(const Duration(seconds: 12));
+            await run();
+            expect(
+              posts.where((r) => ['agency', 'isle/act'].contains(r.$1)),
+              hasLength(1),
+            );
+            final w = (await query('island_wishes')).single;
+            expect(w['kind'], first ? 'walk' : 'go');
+            if (first) {
+              expect(posts.single.$2['world'], args['world']);
+              await sync([
+                arrival('书店', ref: posts.single.$2['ref'] as String),
+              ]);
+            } else {
+              await sync([arrival('书店', tid: 't_trip')]);
+            }
+            expect((await query('island_sessions')).single['arrived'], 1);
+            expect((await query('island_wishes')).single['report'], 'pending');
+          },
+        );
+      }
+      test(
+        'same-version database opens and cancelled timers wipe pending go arguments',
+        () async {
+          await db.execute('DROP TRIGGER island_end_go_args');
+          await db.execute('ALTER TABLE island_sessions DROP COLUMN go_args');
+          await IslandStore.prepareDsh(db);
+          await IslandStore.prepareDsh(db);
+          final tool = local('明天上午10点去鱼缸岛书店玩两小时');
+          expect(tool.handlesTrip(goTool, go), true);
+          await tool.run(goTool, go, true);
+          expect(
+            (await query('island_sessions')).single['go_args'],
+            isNotEmpty,
+          );
+          await service.store.autonomy(fish, false);
+          expect((await query('island_sessions')).single['go_args'], '');
+          expect(posts, isEmpty);
+        },
+      );
+    },
+    skip: OfflineNode.available() ? false : 'requires Node with registerHooks',
+  );
+}

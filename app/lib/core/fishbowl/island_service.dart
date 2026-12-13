@@ -1,5 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
+import 'package:http/http.dart' as http;
+import 'package:crypto/crypto.dart';
+import 'dsh/transport.dart';
+import 'policy/island_policy.dart';
 
 import 'package:uuid/uuid.dart';
 import 'package:sqflite/sqflite.dart';
@@ -7,36 +12,29 @@ import 'package:sqflite/sqflite.dart';
 import '../storage/secure_config.dart';
 import 'island_client.dart';
 import 'island_reading.dart';
-import 'island_jingyu.dart';
 import 'island_identity.dart';
 import 'island_rest.dart';
-import 'island_residents.dart';
-import 'island_contacts.dart';
+import 'island_time_request.dart';
 import 'island_store.dart';
 import 'island_coin_ledger.dart';
 import 'island_wallet.dart';
 import 'island_model.dart';
 import 'island_guide.dart';
-import 'island_time_request.dart';
-import 'island_owner_request.dart';
-import 'island_relay.dart';
-import 'island_turn_policy.dart';
 import 'island_photo_library.dart';
-part 'island_queries.dart';
-part 'island_direct_social.dart';
+part 'island_dsh.dart';
+part 'island_dsh_wire.dart';
+part 'island_dsh_ledger.dart';
+part 'island_history.dart';
 part 'island_embedded_media.dart';
 part 'island_gallery.dart';
-part 'island_immediate.dart';
 part 'island_errands.dart';
 part 'island_wish.dart';
 part 'island_session.dart';
 part 'island_media.dart';
 part 'island_media_options.dart';
 part 'island_media_review.dart';
-part 'island_media_intent.dart';
 part 'island_album.dart';
 part 'island_album_recovery.dart';
-part 'island_autonomy.dart';
 part 'island_interactions.dart';
 part 'island_spending.dart';
 part 'island_receiver.dart';
@@ -59,6 +57,8 @@ class IslandService {
     required this.writeCredential,
     required this.eraseCredential,
     this.resting,
+    this.preference,
+    this.dshTransport,
     this.recap = IslandModel.recap,
     this.decide = IslandModel.complete,
     DateTime Function()? clock,
@@ -66,6 +66,7 @@ class IslandService {
   static final instance = IslandService(
     client: IslandClient(),
     resting: companionNeedsRest,
+    preference: companionIslandPreference,
     store: IslandStore(),
     readCredential: SecureConfig.instance.readIslandBinding,
     writeCredential: SecureConfig.instance.writeIslandBinding,
@@ -73,7 +74,11 @@ class IslandService {
   );
 
   final Future<bool> Function()? resting;
+  final Future<String> Function()? preference;
+  final _walletReads = <(String, int, IslandRead), Future<void>>{};
   final IslandReceiver receiver = IslandReceiver();
+  final DshTransport? dshTransport;
+  final _dsh = _DshState();
   final IslandClient client;
   final IslandStore store;
   final Future<String?> Function() readCredential;
@@ -91,7 +96,6 @@ class IslandService {
   final DateTime Function() clock;
   Future<void> _tail = Future.value();
   int _revision = 0;
-  final Map<(String, IslandRead), DateTime> _nextWalletProbe = {};
 
   Future<T> _write<T>(Future<T> Function() work) {
     final result = _tail.then((_) => work());
@@ -113,55 +117,13 @@ class IslandService {
     return rows;
   }
 
-  /// Store only fixed labels. No tool parameters, recipient, response or
-  /// private text are persisted. This entry never changes an order's state.
-  Future<void> noteIslandGuard(
-    String nonce, String messageId, String op, String reason, {
-    required bool supported,
-  }) async {
-    if (messageId.isEmpty) return;
-    try {
-      final b = await _require(nonce, enabled: true);
-      final fish = b['id'] as String;
-      final title = switch (op) {
-        'phone' => '小手机私信',
-        'meet' || 'cancel_meet' => '小手机约见',
-        'like' || 'post' || 'say' || 'hi' || 'no' => '鲸遇互动',
-        'trip' || 'party' || 'gift' || 'note' => '岛上社交',
-        'photo' || 'rate_photo' => '岛上照片',
-        _ => '岛上指令',
-      };
-      // A diagnostic must not turn "waiting" into "refused".
-      if (RegExp('待核对|已受理|待确认|等待回执').hasMatch(reason)) return;
-      final (state, detail) = switch (reason) {
-        _ when !supported => ('尚未适配', '尚未适配这项岛上指令，未提交。'),
-        _ when RegExp('转述|隐私|私聊内容').hasMatch(reason) =>
-          ('本机限制', '隐私保护，本次没有外发。'),
-        _ when RegExp('已经处理|重复|原回执').hasMatch(reason) =>
-          ('本机限制', '防止重复提交，请核对原记录。'),
-        _ when RegExp('额度|预算|次数|上限|限额').hasMatch(reason) =>
-          ('本机限制', '额度或次数检查未通过，请查看当日余额和本周记录。'),
-        _ when RegExp('岛服拒绝|岛服未接受|岛服没有接受|岛服明确').hasMatch(reason) =>
-          ('岛服拒绝', '岛服拒绝了本次操作。'),
-        _ when RegExp('未开放|权限|未授权|已关闭|仅由主人').hasMatch(reason) =>
-          ('本机限制', '本机设置或操作权限不允许执行。'),
-        _ when RegExp('核实|未匹配|收件人|对象|参数|指令|授权|目标|内容|编号|时间').hasMatch(reason) =>
-          ('参数待核', '指令、目标或参数未核实，未提交。'),
-        _ => ('未执行', '未能确认操作结果，请核对岛上记录。'),
-      };
-      final id = const Uuid().v5(Namespace.url.value, 'guard/$fish/$messageId/$op/$state');
-      await store.decision(fish, 'guard:$id', clock(), title, detail, state: state);
-    } catch (_) {
-      // A local diagnostic failure must not cause an outbound retry.
-    }
-  }
-
   /// False when the turn worker can sleep without querying desires or the model.
   Future<bool> synchronizeLineage(String epoch) async {
     final b = await _binding();
     if (b == null) return false;
     final fish = b['id'] as String;
     if (await store.observeLineage(fish, epoch)) {
+      await dshStop();
       if (!await activeBinding(b['nonce'] as String)) return false;
       await store.decision(
         fish,
@@ -172,7 +134,7 @@ class IslandService {
         state: '已隔离',
       );
     }
-    final profile = await store.profile(fish);
+    final profile = await store.profile(fish, withBudget: false);
     return profile['enabled'] == true && profile['autonomous'] == true;
   }
 
@@ -211,7 +173,8 @@ class IslandService {
       if (title.contains('回合')) return 'turn';
       if (title.contains('来访')) return 'visit';
       if (title.contains('游戏')) return 'game';
-      if (title.contains('鲸遇') || title.contains('小手机') || title == '岛上社交') return 'social';
+      if (title.contains('鲸遇') || title.contains('小手机') || title == '岛上社交')
+        return 'social';
       if (title.contains('照片') || title.contains('拍照')) return 'photo';
       if (title.contains('同步')) return 'sync';
       if (title.contains('打算')) return 'intent';
@@ -220,6 +183,13 @@ class IslandService {
     }
 
     const safeStates = {
+      '本机未执行',
+      '制作中',
+      '查找中',
+      '已发送',
+      '已读',
+      '已邀约',
+      '部分完成',
       '本机限制',
       '参数待核',
       '尚未适配',
@@ -280,9 +250,12 @@ class IslandService {
       'wallet': {
         'balance': f['coinBalance'] == null
             ? 'unknown'
-            : f['coinWalletStale'] == true ? 'cached' : 'read',
+            : f['coinWalletStale'] == true
+            ? 'cached'
+            : 'read',
         'quote': f['coinRate'] != null,
-        'personalStatement': f['coinStatementKnown'] == true &&
+        'personalStatement':
+            f['coinStatementKnown'] == true &&
             f['coinStatementDay'] == _islandSpendDay(clock()),
         'history': f['coinHistory'] is List,
         'profileUnavailable': (f['missing'] as List?)?.contains('岛上资料') == true,
@@ -296,8 +269,11 @@ class IslandService {
           {
             'at': row['at'],
             'kind': kind(row['title'] as String),
-            if (IslandJingyu.diagnostics(row['jy_check']) case final check?) 'jingyuCheck': check,
-            if (_IslandInteractions.diagnostics(row['jy_check']) case final interaction?) 'interaction': interaction,
+            if (IslandJingyu.diagnostics(row['jy_check']) case final check?)
+              'jingyuCheck': check,
+            if (_IslandInteractions.diagnostics(row['jy_check'])
+                case final interaction?)
+              'interaction': interaction,
             if (row['state'] == '未办成')
               'reason': 'server_refused'
             else if (_reasonCode(row['detail']) case final String why)
@@ -323,7 +299,9 @@ class IslandService {
       if (!followUp &&
           !recentStoryIds.any((id) => id.startsWith('fishbowl:${b['id']}:')) &&
           !self.mentions(userText) &&
-          !RegExp('鱼缸岛|鲸鱼岛|鲸遇|岛上|岛内|鲸币|饭票|小镇民宿|上岛|岛服|岛里|岛屿活动').hasMatch(userText)) {
+          !RegExp(
+            '鱼缸岛|鲸鱼岛|鲸遇|岛上|岛内|鲸币|饭票|小镇民宿|上岛|岛服|岛里|岛屿活动',
+          ).hasMatch(userText)) {
         return '';
       }
       final nonce = b['nonce'] as String;
@@ -351,7 +329,7 @@ class IslandService {
         ...self.fields,
         '自主上岛': f['autonomous'] == true,
         if (RegExp('鲸币|饭票|兑换|花钱|消费|预算|花了多少').hasMatch(userText))
-          '岛上花费规则':'换鲸币不需要走到兑换所，部分日常消费会自动补差。换币不增加本机可用额度。实际余额、成交与扣款以最新查询和回执为准。',
+          '岛上花费规则': '换鲸币不需要走到兑换所，部分日常消费会自动补差。换币不增加本机可用额度。实际余额、成交与扣款以最新查询和回执为准。',
         if (f['isleHere'] is bool && fresh) '上次核验在岛': f['isleHere'],
         if (stamp is int)
           '岛服近况时间': DateTime.fromMillisecondsSinceEpoch(
@@ -384,7 +362,9 @@ class IslandService {
     final binding = await _binding();
     final id = binding?['id'];
     if (id is! String || id.isEmpty || id.contains(':')) return null;
-    if (!allowHistory && (await store.profile(id, withBudget: false))['enabled'] != true) return null;
+    if (!allowHistory &&
+        (await store.profile(id, withBudget: false))['enabled'] != true)
+      return null;
     return id;
   }
 
@@ -411,7 +391,11 @@ class IslandService {
       throw const IslandError('绑定已更换，请重新打开。');
     }
     if (enabled &&
-        (await store.profile(b['id'] as String, withBudget: false))['enabled'] != true) {
+        (await store.profile(
+              b['id'] as String,
+              withBudget: false,
+            ))['enabled'] !=
+            true) {
       throw const IslandError('鱼缸岛同步已关闭。');
     }
     return b;
@@ -427,6 +411,7 @@ class IslandService {
     await _write(() async {
       if (revision != _revision) throw const IslandError('已取消这次绑定。');
       final id = status['id'] as String;
+      await dshStop(currentBinding: true);
       await store.save(id, status, clock(), resetSwitch: true);
       await writeCredential(
         jsonEncode({'id': id, 'token': code, 'nonce': const Uuid().v4()}),
@@ -437,6 +422,7 @@ class IslandService {
   Future<void> unbind(String nonce) => _write(() async {
     final b = await _require(nonce);
     _revision++;
+    await dshStop(currentBinding: true, nonce: nonce);
     await store.setEnabled(b['id'] as String, false);
     await eraseCredential();
   });
@@ -444,6 +430,7 @@ class IslandService {
   Future<void> enable(String nonce, bool on) => _write(() async {
     final b = await _require(nonce);
     _revision++;
+    if (!on) await dshStop(currentBinding: true, nonce: nonce);
     await store.setEnabled(b['id'] as String, on);
   });
 
@@ -524,6 +511,7 @@ class IslandService {
     }
     await _write(() async {
       final b = await _require(nonce, enabled: true);
+      if (!on) await dshStop(currentBinding: true, nonce: nonce);
       await store.autonomy(b['id'] as String, on);
     });
   }
@@ -556,6 +544,10 @@ class IslandService {
         '小手机上次核实': current['phoneAt'],
       });
     }
+    final started = clock();
+    final epoch =
+        (await store.profile(b['id'] as String, withBudget: false))['epoch']
+            as int;
     final data = await client.look(
       b['token'] as String,
       topic,
@@ -567,6 +559,8 @@ class IslandService {
     if (data['fish_id'] != null && data['fish_id'] != b['id']) {
       throw const IslandError('岛服鱼号已变化。');
     }
+    if (topic == '我的')
+      await _cacheWallet(b['id'] as String, epoch, started, data, null);
     final text = islandText(data['text'], 4500);
     return text.isNotEmpty
         ? text
@@ -593,12 +587,18 @@ class IslandService {
         : '';
   }
 
-  Map<String, dynamic> _walletObservation(String fish, DateTime started, Map? mine, Map? bill) {
+  Map<String, dynamic> _walletObservation(
+    String fish,
+    DateTime started,
+    Map? mine,
+    Map? bill,
+  ) {
     final data = IslandWallet.snapshot(mine, bill);
     if (data['coinBalance'] != null) {
       data['coinBalanceAt'] = started.millisecondsSinceEpoch;
     }
-    if (data['coinRate'] != null) data['coinRateAt'] = started.millisecondsSinceEpoch;
+    if (data['coinRate'] != null)
+      data['coinRateAt'] = started.millisecondsSinceEpoch;
     if (bill?['fish_id'] == fish) {
       if (data['coinHistory'] is List) data['coinStatementFish'] = fish;
       if (data['coinStatementKnown'] == true) {
@@ -611,7 +611,13 @@ class IslandService {
   // A private query or a purchase can read the wallet without running full
   // sync. Update only the verified fields. Do not date the entire profile
   // anew, reset the website pause or clobber a newer cross-engine read.
-  Future<void> _cacheWallet(String fish, int epoch, DateTime started, Map? mine, Map? bill) async {
+  Future<void> _cacheWallet(
+    String fish,
+    int epoch,
+    DateTime started,
+    Map? mine,
+    Map? bill,
+  ) async {
     final wallet = _walletObservation(fish, started, mine, bill);
     if (wallet.isEmpty) return;
     final at = started.millisecondsSinceEpoch;
@@ -637,7 +643,8 @@ class IslandService {
         for (final key in _billFields) {
           wallet.remove(key);
         }
-      } else if (wallet['coinStatementDay'] != null || wallet['coinHistory'] != null) {
+      } else if (wallet['coinStatementDay'] != null ||
+          wallet['coinHistory'] != null) {
         profile['coinHistoryAt'] = at;
         profile.remove('coinHistoryStale');
         for (final key in _billFields) {
@@ -649,7 +656,12 @@ class IslandService {
         }
       }
       await IslandCoinLedger.sync(txn, fish, started, wallet);
-      await txn.update('fish', {'status': jsonEncode(profile)}, where: 'id=?', whereArgs: [fish]);
+      await txn.update(
+        'fish',
+        {'status': jsonEncode(profile)},
+        where: 'id=?',
+        whereArgs: [fish],
+      );
     });
   }
 
@@ -717,7 +729,12 @@ class IslandService {
     status['isleInfo'] = islandText(sections[4]?['text'], 1600);
     final rawRows = sections[0]?['receipts'];
     final spending = sections[1];
-    final wallet = _walletObservation(b['id'] as String, started, sections[4], spending);
+    final wallet = _walletObservation(
+      b['id'] as String,
+      started,
+      sections[4],
+      spending,
+    );
     // '我的' and the bill are independent. Never roll yesterday's cached
     // quote into today's rate just because another endpoint was reachable.
     status.addAll(wallet);
@@ -728,7 +745,12 @@ class IslandService {
       status['coinWalletStale'] = true;
     }
     if (spending == null && previous['coinHistory'] != null) {
-      for (final key in ['coinHistory', 'coinStatementKeys', 'coinStatementFish', 'coinHistoryAt']) {
+      for (final key in [
+        'coinHistory',
+        'coinStatementKeys',
+        'coinStatementFish',
+        'coinHistoryAt',
+      ]) {
         if (previous.containsKey(key)) status[key] = previous[key];
       }
       status['coinHistoryStale'] = true;
@@ -860,6 +882,7 @@ class IslandService {
         await (await store.db).transaction((txn) async {
           for (final row in rawRows.whereType<Map>()) {
             if (islandReceipt(row, fish) == null) continue;
+            await _observeDshReceipt(txn, fish, row, clock());
             await _observeIslandSpend(txn, fish, row, clock());
             await reconcileIslandWish(txn, fish, row);
             await reconcileIslandTurn(txn, fish, row);

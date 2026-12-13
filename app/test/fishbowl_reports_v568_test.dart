@@ -1,3 +1,4 @@
+import 'package:ai_companion_localfirst/core/agent/dsh_owner.dart';
 import 'dart:convert';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
@@ -149,15 +150,8 @@ void main() {
     'questions about prices or capabilities cannot place an order',
     () async {
       for (final question in ['鱼缸岛现在可以拍艺术照吗？', '岛上能不能拍艺术照？', '在岛上拍艺术照多少钱？']) {
-        final result = await service.requestIslandMedia(
-          'n',
-          'art',
-          'q',
-          const {'kind': 'art'},
-          ownerRequest: question,
-          cancelled: () async => false,
-        );
-        expect(result, anyOf(contains('未提交'), contains('没在岛上下单')));
+        // Owner intent is resolved once, before any DSH invocation.
+        expect(DshOwner.parse(question).messages, isEmpty);
       }
       expect(await local.query('island_media_requests'), isEmpty);
       expect(await local.query('island_media_reports'), isEmpty);

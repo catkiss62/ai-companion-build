@@ -1,6 +1,6 @@
 import '../reference/world_book_history_policy.dart';
-import '../fishbowl/island_stories.dart';
-import '../fishbowl/island_chat.dart';
+import '../fishbowl/island_photo_library.dart';
+import '../agent/dsh_owner.dart';
 import '../fishbowl/island_service.dart';
 import '../../features/singing/singing_chat_records.dart';
 import '../../features/video/video_records.dart';
@@ -399,15 +399,16 @@ class DurableGenerationRunner {
         singingTurn = await singingRecords.submitted(user) ?? singingTurn;
       } catch (_) { /* An unavailable local recording must not block the conversation. */ }
       final songOnly = singingTurn.ownsToolRoute(user);
-      final islandSpriteIntent = IslandSprites.intent(user.content);
+      final islandOwner = DshOwner.parse(user.content);
+      final islandSpriteIntent = IslandSprites.intent(islandOwner.header);
       final islandSpriteTurn = !songOnly && islandSpriteIntent != null;
       final recentIslandContext = WorldBookHistoryPolicy.withoutRoleplayTurns(previous)
           .reversed.where((m) => (m.isUser || m.isAssistant) && !m.createdAt.isAfter(user.createdAt)
               && user.createdAt.difference(m.createdAt) < const Duration(hours: 2))
           .take(8).toList().reversed.map((m) =>
             '${m.isAssistant ? "小鲸鱼" : "用户"}：${String.fromCharCodes(m.content.runes.take(220))}').toList();
-      final islandCandidate = !songOnly && (islandSpriteTurn ||
-          IslandChat.direct(user.content, recentIslandContext, false));
+      final islandCandidate = !songOnly && (islandSpriteTurn || islandOwner.explicitTopic ||
+          islandOwner.messages.isNotEmpty && islandOwner.direct(recentIslandContext, false));
       var allowIslandWrite = job.assistantSourceRevision == 0 &&
           !user.createdAt.isBefore(DateTime.now().subtract(const Duration(minutes:15))) &&
           !user.createdAt.isAfter(DateTime.now().add(const Duration(minutes:1)));
@@ -433,8 +434,12 @@ class DurableGenerationRunner {
         cancellationToken: effectiveCancellation,
       );
       final islandRouted = nsfwRoute.toolRoute.kind == 'island';
-      final islandDirect = islandCandidate || (!songOnly && islandRouted &&
-          IslandChat.direct(user.content,recentIslandContext,true));
+      // A prior island topic alone must not override a current request for
+      // another tool. A literal relay mentioning a game is still a relay.
+      final anotherDomain = nsfwRoute.toolRoute.available && !nsfwRoute.toolRoute.uncertain &&
+          !const {'island', 'none', 'mixed'}.contains(nsfwRoute.toolRoute.kind);
+      final islandDirect = islandCandidate || (!songOnly &&
+          islandOwner.direct(recentIslandContext,islandRouted,anotherDomain:anotherDomain));
       final cedarConfigured = canUseCedar && !islandDirect;
       onNsfwRoute?.call(nsfwRoute);
       final executionStore = TurnExecutionStore(db);
@@ -561,23 +566,25 @@ class DurableGenerationRunner {
       var cedarSession = cedarState.activeSession;
       var cedarCatalog = await cedarActivityStore.loadCatalog();
       var cedarPlayProtocol = await cedarActivityStore.loadPlayProtocol();
-      var explicitCedarGameId = CedarToyActivityStore.catalogMentionedGameId(
+      // A quoted island relay can mention games, answers or switches. Keep
+      // the complete utterance out of Cedar detection and retained advice.
+      var explicitCedarGameId = islandDirect ? '' : CedarToyActivityStore.catalogMentionedGameId(
         user.content,
         cedarCatalog,
       );
-      final mentionsCatalogGame = CedarToyActivityStore.catalogMentionsGame(
+      final mentionsCatalogGame = !islandDirect && CedarToyActivityStore.catalogMentionsGame(
         user.content,
         cedarCatalog,
       );
-      final blindPlayRequested =
+      final blindPlayRequested = !islandDirect && (
           CedarToyArcadeSkill.requestsBlindPlay(user.content) ||
           (mentionsCatalogGame &&
               CedarToyArcadeSkill.requestsExternalGameKnowledge(user.content)) ||
           (cedarConfigured && (taskIntent.gameAction == 'play' ||
-            (effectiveCedarCertain && const {'act_now','accept'}.contains(effectiveCedarIntent))));
+            (effectiveCedarCertain && const {'act_now','accept'}.contains(effectiveCedarIntent)))));
       final pendingPuzzle = cedarSession;
       var answeredQuestion = '';
-      if (!songOnly && pendingPuzzle != null && pendingPuzzle.puzzle.questionId.isNotEmpty &&
+      if (!islandDirect && !songOnly && pendingPuzzle != null && pendingPuzzle.puzzle.questionId.isNotEmpty &&
           (explicitCedarGameId == pendingPuzzle.gameId || !mentionsCatalogGame) &&
           (previous.any((message) => message.id == pendingPuzzle.puzzle.questionId) ||
               explicitCedarGameId == pendingPuzzle.gameId)) {
@@ -599,17 +606,19 @@ class DurableGenerationRunner {
           }
         } on GenerationCancelledByUserException { rethrow; } catch (_) { /* Retry through the game window. */ }
       }
-      await cedarActivityStore.rememberUserAdvice(
-        user.content, allowSessionAdvice: !mentionsCatalogGame,
-        gameId: explicitCedarGameId, sourceId: user.id, sourceAt: user.createdAt, answeredQuestion: answeredQuestion,
-      );
-      if (!mentionsCatalogGame || explicitCedarGameId.isNotEmpty) {
-        cedarState = await cedarActivityStore.loadState();
-        cedarSession = cedarState.activeSession;
+      if (!islandDirect) {
+        await cedarActivityStore.rememberUserAdvice(
+          user.content, allowSessionAdvice: !mentionsCatalogGame,
+          gameId: explicitCedarGameId, sourceId: user.id, sourceAt: user.createdAt, answeredQuestion: answeredQuestion,
+        );
+        if (!mentionsCatalogGame || explicitCedarGameId.isNotEmpty) {
+          cedarState = await cedarActivityStore.loadState();
+          cedarSession = cedarState.activeSession;
+        }
       }
-      final userOnlyGameStatement =
+      final userOnlyGameStatement = !islandDirect &&
           CedarToyArcadeSkill.describesUserOnlyPlay(user.content);
-      final immediateCedarEntry = !userOnlyGameStatement &&
+      final immediateCedarEntry = !islandDirect && !userOnlyGameStatement &&
           (CedarToyActivityStore.requestsImmediateGameEntry(user.content) ||
               (CedarToyArcadeSkill.requestsNaturalPlay(user.content) &&
                   !RegExp(r'以后|有空|改天|哪天|下次|可以考虑')
@@ -725,7 +734,7 @@ class DurableGenerationRunner {
                 cedarSession?.continuable == true,
             gap: user.createdAt.difference(precedingAssistant.createdAt),
           );
-      final cedarExplicitRequest = !userOnlyGameStatement &&
+      final cedarExplicitRequest = !islandDirect && !userOnlyGameStatement &&
           (CedarToyArcadeSkill.isRelevant(user.content) ||
               (mentionsCatalogGame &&
                   CedarToyArcadeSkill.requestsCatalogAction(user.content)));
@@ -747,7 +756,7 @@ class DurableGenerationRunner {
       // Solo game progression still belongs to the background clock. A recent
       // dialogue merely lets the model interpret a short user reply with Cedar
       // tools available; it does not itself advance the session.
-      final cedarSessionActive = effectiveCedarCertain && taskIntent.gameExecutionResolved && cedarState.hasUserTurnContinuation &&
+      final cedarSessionActive = !islandDirect && effectiveCedarCertain && taskIntent.gameExecutionResolved && cedarState.hasUserTurnContinuation &&
           (effectiveCedarIntent == null ||
               effectiveCedarIntent == 'act_now' ||
               effectiveCedarIntent == 'accept');
@@ -863,7 +872,7 @@ class DurableGenerationRunner {
       var receivedVideoFact = '';
       // The same Bilibili URL can also occur in a previously shared video.
       // A song request uses only its audio source and never requests a frame.
-      if (!singingTurn.directRequest) {
+      if (!islandDirect && !singingTurn.directRequest) {
         try {
           final lastUser = previous.reversed.where((m) => m.role == 'user').firstOrNull;
           final records = VideoRecords(db);
@@ -1738,9 +1747,8 @@ $finalGenerationReminder
            (AgentTaskLoopPolicy.containsProposal(localPlan) &&
               TurnGoalVerification.missing(turnGoals,agentToolResults,localReceipts).isEmpty) ||
            AgentTaskLoopPolicy.hasCommitPendingMedia(agentToolResults));
-      final allowIsland = !songOnly && !promptBuild.worldBookContext.hasRoleplay &&
-          turnGoals.isEmpty && (islandDirect || (localPlan == null && !cedarSkillActive &&
-              IslandChat.relevant(user.content,recentIslandContext,islandRouted)));
+      final allowIsland = islandDirect && !promptBuild.worldBookContext.hasRoleplay &&
+          turnGoals.isEmpty;
       if (allowIsland && !effectiveCancellation.isCancelled &&
           await db.brainWorkFenceCurrent(originalAttempt.brainFence)) {
         try {
@@ -1751,12 +1759,14 @@ $finalGenerationReminder
         }
       }
       if (allowIsland) {
+        final islandPhotos = IslandPhotoLibrary(database: db);
         privateIsland = IslandPrivateAgent(
           service:islandService, user:user.content, recent:recentIslandContext,
-          routed:islandRouted, messageId:user.id, messageAt:user.createdAt,
+          owner:islandOwner, messageId:user.id, messageAt:user.createdAt,
           sprite:islandSpriteIntent, allowWrites:allowIslandWrite,
+          photoLibrary:islandPhotos,
           attach:(albumId) async {
-            preparedAgentAttachments.add(await IslandStories(db).prepareIslandPhoto(
+            preparedAgentAttachments.add(await islandPhotos.prepare(
               albumId,job.assistantMessageId,pendingMediaOwner));
           },
           restoreEpoch:originalAttempt.brainFence.identity['runtime_state_epoch_v1']??'',
@@ -1776,7 +1786,7 @@ $finalGenerationReminder
           effectiveCancellation.throwIfCancelled();
           return (reasoning:step.reasoning,calls:step.toolCalls);
         },
-        execute:(task,execute) => executeTaskPlan(task,maxCalls:2,privateIslandExecutor:execute),
+        execute:(task,execute) => executeTaskPlan(task,maxCalls:task.calls.length,privateIslandExecutor:execute),
       );
       effectiveCancellation.throwIfCancelled();
       var toolsOpen = islandReply == null && taskToolDefinitions.isNotEmpty &&
@@ -2739,7 +2749,7 @@ $finalGenerationReminder
       }
       agentAttachmentsCommitted = true;
       if (expressingIsland) {
-        try { await privateIsland?.committed(); }
+        try { await privateIsland?.committed(assistant.content); }
         catch (_) { /* An optional receipt marker cannot roll back a committed answer. */ }
       }
       if (illustration != null) IllustrationWorker(db).start();

@@ -1,4 +1,7 @@
-import 'island_owner_request.dart';
+import 'dart:convert';
+
+/// Relative to the date of the owner's message, in Beijing time.
+typedef IslandDeliveryTime = ({bool meet, int day, int minute});
 
 /// A local clock guard for explicitly timed outings. The first channel still
 /// chooses whether to act. No model argument, prior message, or island text
@@ -24,6 +27,11 @@ class IslandTimeRequest {
     'extend' => op == 'extend',
     _ => false,
   };
+
+  static bool _keepsTiming(String text) => RegExp(
+    r'(?:别|不要|不必|不用|无需|不需(?:要)?|不想|不许|不能|没让|没有让|不是让|并非要|禁止)'
+    r'[^，,。！!？?；;]{0,60}?(?:取消|撤回|撤销|撤掉|作废|暂缓|暂停|停止|结束|延长|延期|加时|续时)',
+  ).hasMatch(text.replaceAll(RegExp(r'\s+'), ''));
 
   static const invalid = IslandTimeRequest('clarify');
   static const ambiguous = '还没有改动行程。请说清北京时间的开始和结束，或玩多久。单次活动最多六小时。';
@@ -175,6 +183,39 @@ class IslandTimeRequest {
     return v;
   }
 
+  /// Only called on the isolated delivery-time token, never a message body.
+  static IslandDeliveryTime deliveryTime(String token) {
+    if (token.startsWith('下次') || token.startsWith('下回')) {
+      return (meet: true, day: 0, minute: 0);
+    }
+    final time = _clock.firstMatch(token);
+    if (time != null) {
+      final base = DateTime.utc(2000, 1, 1);
+      final local = _instant(time, base, null);
+      if (local != null) {
+        return (
+          meet: false,
+          day: local.difference(base).inDays,
+          minute: local.hour * 60 + local.minute,
+        );
+      }
+      return (meet: false, day: -1, minute: 0);
+    }
+    final day = token.startsWith('后天')
+        ? 2
+        : token.startsWith('明')
+        ? 1
+        : -1;
+    final hour = RegExp('明晚|晚上|傍晚').hasMatch(token)
+        ? 18
+        : token.contains('下午')
+        ? 13
+        : token.contains('中午')
+        ? 12
+        : 8;
+    return (meet: false, day: day, minute: hour * 60);
+  }
+
   // /phone resolves at to the next Beijing wall time at least 30 minutes
   // away. Never silently roll an owner's specified date into another day.
   static bool matchesMeeting(String text, Map meeting, DateTime now) {
@@ -313,11 +354,108 @@ class IslandTimeRequest {
     );
   }
 
+  /// Only an explicit invitation *now* can borrow awake time. The caller
+  /// passes the request with quoted speech masked. Dates and durations are
+  /// still owned by the normal reservation parser.
+  static IslandTimeRequest? forChat(
+    String header,
+    DateTime at, {
+    required bool resting,
+  }) {
+    final explicit = parse(header, at);
+    if (explicit != null || !resting) return explicit;
+    final s = header.replaceAll(RegExp(r'\s+'), '');
+    if (_other.hasMatch(s) ||
+        _discuss.hasMatch(s) ||
+        RegExp(
+          '不要|先别|等会|稍后|一会儿?后|明天|后天|改天|下次|已经|是不是|去了|去过|昨天|刚才',
+        ).hasMatch(s)) {
+      return null;
+    }
+    final invitation = RegExp(
+      r'(?:^|[，,。！!；;]|鱼缸岛[，,]?)(?:小鲸鱼|你|现在|快|请|那就|就|先|马上|去|帮我|起来|醒醒|再|也|自己|到)*'
+      r'(?:上(?:鱼缸|鲸鱼)?岛|去(?:鱼缸岛|鲸鱼岛|岛上)|到(?:鱼缸岛|鲸鱼岛|岛上)|'
+      r'去[^，,。！!；;]{0,18}?(?:逛|玩|坐坐|转转|散步|走走)|出门|出发|逛逛)',
+    );
+    return invitation.hasMatch(s)
+        ? const IslandTimeRequest('start', minutes: 15)
+        : null;
+  }
+
+  /// Recognize only an unaccompanied walk for the local timer. Leave
+  /// actions with other fields (such as purchases) on the original tool.
+  static String? walkDestination(Map args) {
+    Object? value = args;
+    if (args.length == 1 && args.containsKey('world')) {
+      value = args['world'];
+      if (value is String) {
+        try {
+          value = jsonDecode(value);
+        } on FormatException {
+          return null;
+        }
+      }
+      if (value is Map && value.length == 1 && value['world'] is Map) {
+        value = value['world'];
+      }
+    }
+    if (value is! Map || value.length != 2 || value['do'] != 'walk') {
+      return null;
+    }
+    final place = value['to'];
+    return place is String && place.trim().isNotEmpty ? place.trim() : null;
+  }
+
+  /// Only used to match official receipts. The selected trip and the
+  /// destination sent to DSH are never changed by this display hint.
+  static String destinationOf(
+    String aim, {
+    String request = '',
+    String hint = '',
+  }) {
+    String tidy(String s) =>
+        s.trim().replaceAll(RegExp(r'^[“「『"‘]+|[”」』"’]+$'), '');
+    final selected = tidy(hint);
+    if (selected.isNotEmpty &&
+        (aim.contains(selected) || request.contains(selected))) {
+      return selected;
+    }
+    for (var s in [aim, request]) {
+      s = s.replaceAll(_length, '').replaceAll(_clock, '').trim();
+      final ids = RegExp(
+        r'\b[BLA]-\d{2,5}(?:[-_]\w{1,4})?\b',
+        caseSensitive: false,
+      ).allMatches(s).map((v) => v[0]!).toSet();
+      if (ids.length == 1) return ids.single;
+      if (ids.length > 1) return '';
+      final names =
+          RegExp(
+                r'(?:前往|去|到|在|走向|抵达|回到|上岛)[了]?'
+                r'(?:(?:鱼缸岛|鲸鱼岛|岛上|岛内)(?:上|里)?的?)?'
+                r'([^，,。！!？?；;、\s]{1,32}?)'
+                r'(?=坐坐|坐一坐|喝|买|吃|玩|看看|看书|转转|转一转|逛|走走|散步|跨年|待|参加|打工|歇|集合|拍照|[，,。！!？?；;]|$)',
+              )
+              .allMatches(s)
+              .map((v) => tidy(v[1]!))
+              .where(
+                (v) =>
+                    v.isNotEmpty &&
+                    !RegExp(
+                      r'^(?:鱼缸岛|鲸鱼岛|岛上|岛内|上岛|随便|随意|找|自己|附近|哪里|那边|逛|玩|转|走走|去|看看|散步|出门|一趟|…)|(?:然后|再去|再到|或者|之后|和|、|[吧呀啦啊])',
+                    ).hasMatch(v),
+              )
+              .toSet();
+      if (names.length == 1) return names.single;
+      if (names.length > 1) return '';
+    }
+    return '';
+  }
+
   static IslandTimeRequest? parse(String text, DateTime at) {
     final s = text.replaceAll(RegExp(r'\s+'), '');
     if (!candidate(s)) return null;
     if (_status.hasMatch(s)) return const IslandTimeRequest('status');
-    if (_discuss.hasMatch(s) || IslandOwnerRequest.preservesOrder(s)) {
+    if (_discuss.hasMatch(s) || _keepsTiming(s)) {
       return const IslandTimeRequest('discuss');
     }
     final now = at.toUtc().add(_offset);

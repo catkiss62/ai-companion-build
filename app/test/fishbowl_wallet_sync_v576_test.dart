@@ -71,11 +71,11 @@ void main() {
     expect(find.text('已用 4 鲸币'), findsOneWidget);
     expect(find.text('剩余 约 196 鲸币'), findsOneWidget);
     expect(service.refreshes, 1);
-      service.data['coinBalance'] = '23';
-      await tester.pump(const Duration(hours: 24));
-      await tester.pumpAndSettle();
-      expect(find.text('23 枚'), findsOneWidget);
-      expect(service.refreshes, greaterThan(1));
+    service.data['coinBalance'] = '23';
+    await tester.pump(const Duration(hours: 24));
+    await tester.pumpAndSettle();
+    expect(find.text('23 枚'), findsOneWidget);
+    expect(service.refreshes, greaterThan(1));
     expect(tester.takeException(), isNull);
   });
 
@@ -133,9 +133,6 @@ void main() {
           open: () => MockClient((request) async {
             final path = request.url.pathSegments.last;
             if (path == 'spending') bills++;
-            if (request.url.path.contains('/turns/')) {
-              return http.Response('{"ok":true}', 200);
-            }
             if (path == 'look') {
               looks++;
               if (cross) now = now.add(const Duration(seconds: 10));
@@ -150,23 +147,6 @@ void main() {
               'static' => {
                 'version': 'abc123',
                 'blocks': {'rules': '当前岛规'},
-              },
-              'turns' => {
-                'turns': [
-                  {
-                    'turn_id': 'ot_${now.millisecondsSinceEpoch}',
-                    'kind': 'agency',
-                    'deadline': now.millisecondsSinceEpoch / 1000 + 115,
-                    'packet': {
-                      'messages': [
-                        {'role': 'user', 'content': '岛上走走'},
-                      ],
-                      'reply': {'format': 'json', 'max_chars': 1600},
-                      'actions': ['none'],
-                      'isle': {'within_s': 120, 'static': 'abc123'},
-                    },
-                  },
-                ],
               },
               'settings' => {
                 'settings': {'paused': false},
@@ -193,7 +173,7 @@ void main() {
     });
 
     test(
-      'pending order cannot block its own statement check or starve a quote retry',
+      'automatic accounting and fresh quotes recover even under a pending hold',
       () async {
         now = DateTime.utc(2026, 12, 13, 7);
         await service.setAutonomous(nonce, true);
@@ -213,15 +193,19 @@ void main() {
         });
         expect((await service.current())!['canSpend'], false);
         mine.remove('yuan_per_coin');
-        for (final minute in [0, 1, 2, 5, 9, 10]) {
-          now = DateTime.utc(2026, 12, 13, 7, minute);
-          if (minute == 10) mine['yuan_per_coin'] = 0.05;
-          await service.pollOnce(
-            awake: () async => true,
-            suggestion: () async => '',
-          );
-        }
-        expect(bills, 6);
+        await Future.wait([
+          service.syncIslandWallet(),
+          service.syncIslandWallet(),
+        ]);
+        expect(looks, 1);
+        expect(bills, 1);
+        await service.syncIslandWallet();
+        expect(looks, 1);
+        expect(bills, 1);
+        now = now.add(const Duration(minutes: 10));
+        mine['yuan_per_coin'] = 0.05;
+        await service.syncIslandWallet();
+        expect(bills, 2);
         expect(looks, 2);
         final result = (await service.current())!;
         expect(result['coinBalance'], '93');
@@ -231,11 +215,67 @@ void main() {
     );
 
     test(
+      'wallet is read-only, paced across engines and scoped to the Beijing day',
+      () async {
+        await service.syncIslandWallet();
+        expect(looks, 0);
+        await service.setAutonomous(nonce, true);
+        await service.syncIslandWallet(cancelled: () async => true);
+        expect(looks, 0);
+        final other = IslandService(
+          store: service.store,
+          client: service.client,
+          readCredential: service.readCredential,
+          writeCredential: service.writeCredential,
+          eraseCredential: service.eraseCredential,
+          clock: () => now,
+        );
+        final before = (await service.current())!['synced'];
+        await Future.wait([
+          service.syncIslandWallet(),
+          other.syncIslandWallet(),
+        ]);
+        expect(looks, 1);
+        expect(bills, 0);
+        expect((await service.current())!['coinRateDay'], '0.02');
+        now = now.add(const Duration(seconds: 10));
+        mine['yuan_per_coin'] = 0.03;
+        await other.syncIslandWallet();
+        final result = (await service.current())!;
+        expect(result['coinRateDay'], '0.03');
+        expect(result['synced'], before);
+        expect(looks, 2);
+        await service.enable(nonce, false);
+        now = now.add(const Duration(days: 1));
+        await other.syncIslandWallet();
+        expect(looks, 2);
+      },
+    );
+    test(
+      'stale or wrong-fish wallet responses cannot become fresh quotes',
+      () async {
+        now = DateTime.utc(2026, 12, 12, 9);
+        await service.setAutonomous(nonce, true);
+        mine['fish_id'] = 'other';
+        await service.syncIslandWallet();
+        expect((await service.current())!['coinRateMissing'], true);
+        now = now.add(const Duration(minutes: 11));
+        mine.remove('fish_id');
+        mine['rate_stale'] = true;
+        await service.syncIslandWallet();
+        expect((await service.current())!['coinRateDay'], isNull);
+        now = now.add(const Duration(minutes: 11));
+        mine.remove('rate_stale');
+        await service.syncIslandWallet();
+        expect((await service.current())!['coinRateDay'], '0.02');
+      },
+    );
+    test(
       'the same private look updates only wallet fields without a second read',
       () async {
         final synced = (await service.current())!['synced'];
         now = now.add(const Duration(seconds: 1));
-        await service.queryIsland(nonce, '我的');
+        await service.readPage(nonce, '我的');
         final profile = (await service.current())!;
         expect(looks, 1);
         expect(profile['coinBalance'], '93');
@@ -245,11 +285,11 @@ void main() {
         expect(IslandService.verifiedUsage(profile, now), isEmpty);
         mine['coin_stale'] = true;
         mine['balance_coin'] = 888;
-        await service.queryIsland(nonce, '我的');
+        await service.readPage(nonce, '我的');
         expect((await service.current())!['coinBalance'], '93');
         mine['fish_id'] = 'unrelated';
         await expectLater(
-          service.queryIsland(nonce, '我的'),
+          service.readPage(nonce, '我的'),
           throwsA(isA<IslandError>()),
         );
         expect((await service.current())!['coinBalance'], '93');

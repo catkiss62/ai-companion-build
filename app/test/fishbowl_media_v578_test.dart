@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'support/dsh_events.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -52,6 +53,7 @@ void main() {
       'coinRate': '0.01',
     });
     service = IslandService(
+      dshTransport: DshTestTransport(),
       store: store,
       clock: () => now,
       readCredential: () async => '{"id":"self","token":"offline","nonce":"n"}',
@@ -135,170 +137,6 @@ void main() {
       ),
     );
   });
-
-  Future<String> order(
-    String kind,
-    Map fields, {
-    String user = '',
-    String id = 'x',
-  }) => service.requestIslandMedia(
-    'n',
-    kind,
-    user.isEmpty ? 'turn:$id' : id,
-    {'kind': kind, ...fields},
-    ownerRequest: user,
-    packet: user.isEmpty ? {} : null,
-    cancelled: () async => false,
-  );
-
-  test('the official settings subset still allows a quoted photo', () async {
-    final result = await order('photo', {'occasion': '春游'});
-    expect(sent.single['occasion'], '春游', reason: result);
-  });
-
-  for (final cap in [
-    'day_cap_cents',
-    'social_day_cents',
-    'social_day_cents_effective',
-  ]) {
-    test('$cap = 0 still closes a media order', () async {
-      prefs[cap] = 0;
-      await order('photo', {});
-      expect(sent, isEmpty);
-    });
-  }
-
-  test('weekly count still wins over a valid invitation', () async {
-    await store.configure('self', 300, {...islandQuotas, 'photo': 0});
-    await order('photo', {'post': '雨晴了'});
-    expect(sent, isEmpty);
-  });
-
-  for (final title in ['不能说的秘密', '告白气球', '恋爱循环']) {
-    test('a title is not a confession: $title', () async {
-      final request = '鱼缸岛，给蓝蓝点歌《$title》，附言“祝你生日快乐呀”。';
-      expect(
-        islandMediaCaptionAuthorized(request, 'song', 'title', title),
-        isTrue,
-      );
-      expect(
-        islandMediaCaptionAuthorized(request, 'song', 'words', '祝你生日快乐呀'),
-        isTrue,
-      );
-      expect(
-        islandMediaCaptionAuthorized(request, 'song', 'words', '其他文字'),
-        isFalse,
-      );
-      final result = await order('song', {
-        'title': title,
-        'to': '蓝蓝',
-        'words': '替换文字',
-        'occasion': '生日',
-      }, user: request);
-      expect(sent, hasLength(1), reason: result);
-      expect(sent.single['title'], title);
-      expect(sent.single['to'], 'f_a');
-      expect(sent.single['words'], '祝你生日快乐呀');
-      expect(sent.single['occasion'], 'birthday');
-    });
-  }
-
-  test(
-    'no hidden contact details or romantic orders in optional fields',
-    () async {
-      for (final bad in [
-        {'occasion': 'confess'},
-        {'words': '我爱你'},
-        {'words': '我的接入码是别的东西'},
-        {'title': 'http://invalid.test'},
-        {'title': 'fbo_not_public'},
-      ]) {
-        await order('song', {'to': 'f_a', 'title': '晴天', ...bad});
-      }
-      await order('photo', {'post': '我的手机号是12345678900'});
-      await order('photo', {'post_to': 'shop'});
-      await order('photo', {'post': '一起玩', 'post_to': 'someone'});
-      expect(sent, isEmpty);
-    },
-  );
-
-  test('a private photo stays private even if planner added a post', () async {
-    final result = await order('photo', {
-      'post': '擅自配文',
-      'post_to': 'shop',
-    }, user: '鱼缸岛，拍一张普通照片。');
-    expect(sent.single.containsKey('post'), isFalse, reason: result);
-    expect(sent.single.containsKey('to'), isFalse);
-    expect(result, contains('没有公开发布'));
-  });
-  test(
-    'a requested post is sent with the order, no additional photo if skipped',
-    () async {
-      skipped = true;
-      const request = '鱼缸岛，拍一张普通照片，配文“今天晴空万里”，发到鲸遇。';
-      final result = await order('photo', {'post': '另一段文字'}, user: request);
-      expect(sent, hasLength(1), reason: result);
-      expect(sent.single['post'], '今天晴空万里');
-      expect(result, contains('未接受随照片'));
-      await order('photo', {'post': '重交'}, user: request);
-      expect(sent, hasLength(1));
-      expect(await db.query('media_orders'), hasLength(1));
-    },
-  );
-  test('the shop audience uses the official to field', () async {
-    await order('art', {'post': '夕阳正好', 'post_to': 'shop', 'occasion': '旅行'});
-    expect(sent.single['post'], '夕阳正好');
-    expect(sent.single['to'], 'shop');
-    expect(sent.single['style'], 'art');
-    expect(sent.single['occasion'], '旅行');
-    expect(sent.single.containsKey('post_to'), isFalse);
-  });
-  test('a caption mentioning regulars does not enlarge the audience', () async {
-    const args = {'post': '让熟客也能看', 'post_to': 'shop'};
-    await order('photo', args, user: '鱼缸岛，拍张照片，配文“让熟客也能看”，发到鲸遇。');
-    expect(sent, isEmpty);
-    final result = await order(
-      'photo',
-      args,
-      id: 'y',
-      user: '鱼缸岛，拍张照片，配文“春游照”，发到鲸遇，熟客也能看。',
-    );
-    expect(sent.single['to'], 'shop', reason: result);
-    expect(sent.single['post'], '春游照');
-  });
-
-  Future<String> buy(String line) =>
-      service.buyGallery('n', 'm1', line, '晴空', () async => false);
-  test('gallery context, normal prefixes and optional limit', () {
-    for (final s in [
-      '帮我在鱼缸岛买下成品画《晴空》',
-      '这幅不错。鱼缸岛，买下成品画《晴空》',
-      '鱼缸岛，买下成品画《晴空》，最多20鲸币',
-    ]) {
-      expect(IslandGallery.purchaseTarget(s), '晴空', reason: s);
-    }
-    for (final s in [
-      '假设我说，鱼缸岛，买下成品画《晴空》',
-      '这幅不错，但还是别买。鱼缸岛，买下成品画《晴空》',
-      '你觉得在鱼缸岛买下成品画《晴空》可以吗？',
-      '鱼缸岛，买下成品画《晴空》，最多20鲸币，先别买',
-    ]) {
-      expect(IslandGallery.purchaseTarget(s), isNull, reason: s);
-    }
-  });
-  for (final coins in [true, false]) {
-    test('price limit across currencies, listed as coins: $coins', () async {
-      currency = coins ? 'coin' : 'yuan';
-      for (final limit in ['11鲸币', '0.11元', '0鲸币', '0元']) {
-        expect(await buy('帮我在鱼缸岛买下成品画《晴空》，最多$limit'), contains('限额'));
-      }
-      expect(sent, isEmpty);
-      final result = await buy('这幅不错。鱼缸岛，买下成品画《晴空》，最多12鲸币。');
-      expect(sent, hasLength(1), reason: result);
-      expect(sent.single['work_id'], 'w_1');
-      expect(await db.query('media_orders'), isEmpty);
-    });
-  }
   Future<void> completed(String oid, int minutes) async {
     final at = now.subtract(Duration(minutes: minutes)).millisecondsSinceEpoch;
     final rid = 'event:media:$oid';

@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'support/dsh_events.dart';
 
 final _at = DateTime.utc(2026, 12, 13, 3);
 final _status = {

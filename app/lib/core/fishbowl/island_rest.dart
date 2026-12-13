@@ -13,3 +13,15 @@ Future<bool> islandNeedsRest(AppDatabase db, DateTime now) async {
 
 Future<bool> companionNeedsRest() =>
     islandNeedsRest(AppDatabase.instance, DateTime.now());
+
+/// The island receives just this soft cue. No chat, drive scores, or pending
+/// tasks from an earlier chat or save are passed to other fish.
+String islandDriveCue(Map<DriveKey, num> drives) {
+  final social = drives[DriveKey.social] ?? 0;
+  final explore = drives[DriveKey.curiosity] ?? 0;
+  if (social == explore) return '';
+  return social > explore ? '现在比较想和朋友聊聊。' : '现在比较想探索。';
+}
+
+Future<String> companionIslandPreference() async =>
+    islandDriveCue((await AppDatabase.instance.loadDesire()).drives);

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'island_nickname.dart';
+
 /// A local view of one bound fish. Never copy the profile, credentials or fish
 /// number to the model. The spelling is a cue for narration, not an address
 /// for a write action or evidence that another profile belongs to us.
@@ -28,7 +30,7 @@ class IslandIdentity {
         _unsafe.hasMatch(raw)) {
       return empty;
     }
-    final name = raw.trim();
+    final name = islandNickname(raw);
     final alias = name.startsWith('丶') ? name.substring(1).trim() : name;
     if (alias.isEmpty || name == id || alias == id) return empty;
     return IslandIdentity._(name, alias);
@@ -68,6 +70,7 @@ class IslandIdentity {
 
   bool mentions(String text) {
     if (name.isEmpty || !text.contains(alias)) return false;
+    text = islandNameMentions(text);
     if (alias.runes.length > 1 || (alias != name && text.contains(name))) {
       return true;
     }

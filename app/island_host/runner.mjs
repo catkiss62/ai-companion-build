@@ -1,0 +1,191 @@
+import { createHash } from 'node:crypto'
+
+// /agency may only acknowledge a wake-up, without giving us the turn id.
+// Follow the very same journal entry the official runner takes into a turn.
+// This local correlation tag never goes into a model prompt or HTTP payload.
+function tripTag(state) {
+  const w = state?.ownerWish
+  if (!w?.ts || !w.text || w.st === 'blocked' || Date.now() - w.ts > 6 * 3600000) return
+  return createHash('sha256').update(JSON.stringify([w.ts,w.text,w.own,w.owner])).digest('hex')
+}
+
+// Keep the real runner's scheduling, polling, prompts, retries and answers.
+// Each new run gets a fresh AbortController because upstream stop is terminal.
+export function lifecycle({scope, lifetime, peers, config, request}) {
+  let mode = 'passive', runner, build, current, syncTimer, syncing, live
+  const turns = new Map()
+  let journalState
+  const calls = new Set()
+  // The runner advances its own cursor before processing individual events.
+  // Acknowledge the device page only after the final synchronous journal pass.
+  const lastEvent = new WeakMap()
+  let change = Promise.resolve()
+  const background = () => ({signal:current.signal,context:{source:'runner',owner:false,mode}})
+  function track(task) {
+    calls.add(task)
+    const done = () => calls.delete(task)
+    task.then(done,done)
+    return task
+  }
+  function callForTurn(turnId,slot) {
+    const prev = scope.getStore()
+    prev?.signal?.throwIfAborted()
+    if (mode !== 'active' || !current || prev?.context?.owner) throw Error('DSH_RUNNER_STOPPED')
+    const info = turns.get(turnId)
+    return {signal:current.signal,context:{source:'turn',owner:false,mode,turnId,slot,
+      ...(!slot && info?.asked && info.tripTag ? {tripTag: info.tripTag} : {}),
+      kind:info?.kind ?? slot,format:info?.format ?? 'text'}}
+  }
+  const hooks = {
+    // Upstream logging includes journal excerpts, even when credentials are
+    // masked. Production diagnostics are produced by the typed Dart bridge.
+    createLogger: make => () => make({log(){}}),
+    // Only the authorized quote for this invocation is visible to the original
+    // consent implementation. No previous owner speech is replayed.
+    createCobuild: make => options => make({
+      ...options, ownerWords:{
+        observe(sid,text) { scope.getStore()?.approval?.observe(sid,text) },
+        latest(sid) { return scope.getStore()?.approval?.latest(sid) },
+      },
+    }),
+    createTownClient: make => options => {
+      const client = make(options)
+      for (const [method,fn] of Object.entries(client)) {
+        if (typeof fn !== 'function' || method === 'currentBase' || method === 'islePicUrl') continue
+        client[method] = async (...args) => {
+          lifetime.throwIfAborted()
+          const caller = scope.getStore()
+          caller?.signal?.throwIfAborted()
+          const owner = caller?.context?.owner === true
+          const isEvent = mode === 'sync' && method === 'events'
+          // No startup settings sync. The user controls rest & wake on Android.
+          if (!owner && (method === 'settings' || (mode !== 'active' && !isEvent))) {
+            throw Object.assign(Error('DSH_NOT_RUNNING'), {code:'ABORTED'})
+          }
+          const job = owner ? caller : (method === 'answer' || method === 'isleRead') ? callForTurn(args[0]) : background()
+          if (owner && method === 'agency') job.context.tripTag = tripTag(journalState)
+          const operation = scope.run(job, async () => {
+            const response = await fn(...args)
+            job.signal.throwIfAborted()
+            if (method === 'events' && Array.isArray(response?.items) && response.next != null) {
+              const last = response.items.at(-1)
+              if (last && typeof last === 'object') lastEvent.set(last,response.next)
+            }
+            peers.observe(method,response,args)
+            return response
+          })
+          return owner ? operation : track(operation)
+        }
+      }
+      return client
+    },
+    createExtras: make => options => {
+      const extras = make(options)
+      live = options.live
+      if (config.extendContacts !== false)
+        extras.fishByName = name => peers.find(options.live()?.client, name)
+      return extras
+    },
+    createDshBrain: make => options => {
+      const brain = make(options)
+      const ask = brain.ask
+      brain.ask = async (slot,text,opts) => {
+        const data = callForTurn(opts?.turnId,slot)
+        if (slot === 'agency' && turns.has(opts?.turnId)) turns.get(opts.turnId).asked = true
+        return track(scope.run(data, () => ask(slot,text,opts)))
+      }
+      return brain
+    },
+    createRunner: make => options => {
+      journalState = options.state
+      build = () => make({
+        ...options,
+        // Android stages the picture manifest with the event cursor and
+        // imports via client.paintFile. Do not also write a desktop copy.
+        savePicture: null,
+        onEvent(item) {
+          options.onEvent?.(item)
+          if (lastEvent.has(item)) {
+            const cursor = lastEvent.get(item)
+            lastEvent.delete(item)
+            const signal = current.signal
+            queueMicrotask(() => {
+              if (!signal.aborted) track(request('eventsCommitted',{cursor},signal).catch(()=>{}))
+            })
+          }
+        },
+        onTurn(t) {
+          turns.set(t.turn_id,{kind:t.kind,format:t.packet?.reply?.format === 'text' ? 'text' : 'json',
+            tripTag:t.kind === 'agency' ? tripTag(journalState) : undefined})
+          if (turns.size > 512) turns.delete(turns.keys().next().value)
+          options.onTurn?.(t)
+        },
+      })
+      return {
+        // apply() requests start immediately. Only the app's elected background
+        // owner can put this host into sync or active mode.
+        start() {},
+        stop: () => setMode('passive'),
+        pause: ms => runner?.pause(ms),
+        get stats() { return runner?.stats ?? {} },
+        get recent() { return runner?.recent ?? [] },
+      }
+    },
+  }
+  // Optional compatibility with autonomous phone replies. Upstream normally
+  // strips outgoing agency messages and saves them for the main chat. Keeping
+  // the original answer avoids a second dispatch and a false phoneWant entry.
+  if (config.agencyDirectReply !== false) {
+    hooks.takePhone = original => (kind,answer,names) => kind === 'agency'
+      ? {clean:answer,wants:[]} : original(kind,answer,names)
+    hooks.buildTurnPrompt = original => (turn,opts) => {
+      const prompt = original(turn,opts)
+      return turn.kind === 'agency' ? prompt +
+        '\n【本机私信设置】本回合可直接回复鲸遇私信，覆盖上面留给主聊天回复的默认设置。只在岛服提供了相应对象和字段、且你想回复时按材料填写 phone。只交本回合一次，不重复委托。' : prompt
+    }
+  }
+  function setMode(next) {
+    async function transition() {
+      if (!['active','passive','sync'].includes(next)) throw Error('DSH_MODE')
+      if (mode === next) return
+      mode = 'passive'
+      clearTimeout(syncTimer)
+      current?.abort()
+      await runner?.stop()
+      await Promise.allSettled([...calls,syncing])
+      turns.clear()
+      runner = current = syncing = undefined
+      if (next === 'passive') return
+      lifetime.throwIfAborted()
+      if (!build) throw Error('DSH_RUNNER_UNAVAILABLE')
+      mode = next
+      current = new AbortController()
+      const task = background()
+      lifetime.addEventListener('abort', () => current?.abort(), {once:true, signal:current.signal})
+      scope.run(task, () => {
+        runner = build()
+        if (next === 'active') runner.start()
+        else {
+          const sync = async () => {
+            try { await runner.eventsOnce() } finally {
+              if (!task.signal.aborted)
+                syncTimer = setTimeout(run, (config.eventsEverySeconds ?? 60) * 1000)
+            }
+          }
+          function run() { syncing = sync().catch(() => {}) }
+          run()
+        }
+      })
+    }
+    change = change.catch(() => {}).then(transition)
+    return change
+  }
+  return {
+    hooks,setMode,ready:() => !!build,
+    phone:() => live().client.phone(),
+    cancelMeeting:(to,cancel_meet) => live().client.phoneSend({to,cancel_meet}),
+    resolvePeer:name => peers.find(live()?.client,name),
+    photoRate:({orderId,score}) => live().client.photoRate({orderId,score}),
+    paintFile:({orderId,n,part}) => live().client.paintFile(orderId,n,part),
+  }
+}

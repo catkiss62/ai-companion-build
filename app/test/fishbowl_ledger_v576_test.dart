@@ -33,26 +33,28 @@ void main() {
   Future<void> sync(Map wallet) => IslandCoinLedger.sync(db, fish, now, wallet);
   Future<void> price() => sync({'coinRate': '0.01'});
   Future<bool> stage(String id, {String kind = 'act', String? coins}) async =>
-      store.stageTurn(
-        fish,
-        id,
-        {'action': 'none'},
-        now.millisecondsSinceEpoch + 30000,
-        now,
-        coinIntent: {'kind': kind, 'coin': ?coins},
-        coinEpoch: (await store.profile(fish, withBudget: false))['epoch'],
-      );
-  Future<void> send(String id, {String kind = 'act'}) async {
-    expect(await stage(id, kind: kind), isTrue);
-    expect(
-      await store.dispatch(
+      IslandCoinLedger.reserve(
+        db,
         fish,
         id,
         (await store.profile(fish, withBudget: false))['epoch'],
-        now: now,
+        now,
+        now.millisecondsSinceEpoch + 30000,
+        {'kind': kind, 'coin': ?coins},
+      );
+  Future<void> sent(String id) async {
+    expect(
+      await db.rawUpdate(
+        "UPDATE island_coin_orders SET phase='sent',sent_at=? WHERE fish=? AND turn=? AND phase='reserved'",
+        [now.millisecondsSinceEpoch, fish, id],
       ),
-      isTrue,
+      1,
     );
+  }
+
+  Future<void> send(String id, {String kind = 'act'}) async {
+    expect(await stage(id, kind: kind), isTrue);
+    await sent(id);
   }
 
   Map<String, dynamic> row(int offset, int n, {String label = '「茶铺」 · 绿茶'}) => {
@@ -334,15 +336,7 @@ void main() {
       await statement([row(4, 30)]);
       expect(await stage('purchase', coins: '30'), isTrue);
       expect((await budget())['coinLeft'], '40');
-      expect(
-        await store.dispatch(
-          fish,
-          'purchase',
-          (await store.profile(fish, withBudget: false))['epoch'],
-          now: now,
-        ),
-        isTrue,
-      );
+      await sent('purchase');
       expect((await budget())['coinLeft'], '40');
       await statement([row(0, 30)]);
       expect((await budget())['coinPending'], 1);

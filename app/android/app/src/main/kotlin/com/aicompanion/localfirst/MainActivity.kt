@@ -50,6 +50,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        FishbowlChannel.attach(applicationContext, flutterEngine, background = false)
         windowProbe = ChatWindowProbe(flutterEngine.dartExecutor.binaryMessenger)
         singingHost = com.aicompanion.localfirst.singing.SingingHost(this, flutterEngine.dartExecutor.binaryMessenger)
         sharedVideoHost = SharedVideoHost(this, flutterEngine.dartExecutor.binaryMessenger)
@@ -219,6 +220,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        FishbowlChannel.detach(flutterEngine)
         windowProbe?.dispose()
         windowProbe = null
         singingHost?.dispose()

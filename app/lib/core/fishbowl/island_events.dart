@@ -71,20 +71,6 @@ extension _IslandReadLimits on IslandService {
 }
 
 extension IslandEvents on IslandService {
-  /// Reads notifications without claiming a turn. This is also available to a
-  /// synced fish whose owner has not enabled autonomous decisions.
-  Future<Duration> syncEventsOnce({bool alsoReceipts = true}) async {
-    final binding = await _binding();
-    if (binding == null) return const Duration(seconds: 30);
-    try {
-      return await _readEventPage(binding);
-    } finally {
-      // One-shot callers still reconcile both endpoints, even if the initial
-      // GET was acknowledged by the server but its response never arrived.
-      if (alsoReceipts) await syncReceiptsOnce(binding['nonce'] as String);
-    }
-  }
-
   /// The synced column holds a positive success time or a negative deadline.
   /// Claim before GET, and never roll a newer owner's clock back on late I/O.
   Future<void> syncReceiptsOnce([String? expectedNonce]) async {
@@ -147,135 +133,118 @@ extension IslandEvents on IslandService {
     }
   }
 
-  Future<Duration> _readEventPage(Map<String, dynamic> binding) async {
-    final fish = binding['id'] as String,
-        token = binding['token'] as String,
-        nonce = binding['nonce'] as String;
-    final owner = const Uuid().v4(), now = clock().millisecondsSinceEpoch;
+  // A page is stored only until the upstream runner has consumed it. Keep
+  // the key scoped to the binding generation, not the transient JS process.
+  Future<String?> _pendingEventPage(_DshCall call) async {
     final db = await store.db;
-    final state = await db.transaction((txn) async {
-      final fishRows = await txn.query(
-        'fish',
-        columns: ['epoch', 'autonomous'],
-        where: 'id=? AND enabled=1',
-        whereArgs: [fish],
-      );
-      if (fishRows.isEmpty) return null;
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS island_dsh_pages (fish TEXT PRIMARY KEY, generation TEXT NOT NULL, cursor TEXT NOT NULL, body TEXT NOT NULL)',
+    );
+    await db.delete(
+      'island_dsh_pages',
+      where: 'fish=? AND generation<>?',
+      whereArgs: [call.fish, call.key],
+    );
+    final result = await db.query(
+      'island_dsh_pages',
+      columns: ['body'],
+      where: 'fish=? AND generation=?',
+      whereArgs: [call.fish, call.key],
+    );
+    return result.firstOrNull?['body'] as String?;
+  }
+
+  Future<void> _finishEventPage(_DshCall call, Object? cursor) async {
+    await (await store.db).delete(
+      'island_dsh_pages',
+      where: 'fish=? AND generation=? AND cursor=?',
+      whereArgs: [call.fish, call.key, '$cursor'],
+    );
+  }
+
+  // The upstream runner is the only reader. Acknowledge the page to JS only
+  // after the device journal and cursor have committed in one transaction.
+  Future<void> _persistDshEvents(_DshCall call, String cursor, Map page) async {
+    final fish = call.fish;
+    final items = page['items'];
+    final next = _islandId(page['next']);
+    if (page['ok'] == false ||
+        page['_staleRead'] == true ||
+        (page['fish_id'] != null && page['fish_id'] != fish) ||
+        items is! List ||
+        (items.isNotEmpty && next == null) ||
+        (page['next'] != null && next == null)) {
+      throw const IslandError('事件页暂未核实。');
+    }
+    final db = await store.db;
+    final visits = <String, _VisitCheck>{};
+    final after = next ?? cursor;
+    Future<bool> ownsPage(
+      Transaction txn,
+      String expected,
+    ) async => (await txn.rawQuery(
+      'SELECT 1 FROM island_stream s JOIN fish f ON f.id=s.fish WHERE s.fish=? AND s.cursor=? AND f.enabled=1 AND f.epoch=?',
+      [fish, expected, call.epoch],
+    )).isNotEmpty;
+    await db.transaction((txn) async {
       await txn.insert('island_stream', {
         'fish': fish,
       }, conflictAlgorithm: ConflictAlgorithm.ignore);
-      final rows = await txn.query(
-        'island_stream',
-        where: 'fish=? AND until_ms<=?',
-        whereArgs: [fish, now],
-      );
-      if (rows.isEmpty) return null;
+      if (!await ownsPage(txn, cursor)) {
+        final toggled =
+            cursor.isEmpty &&
+            (await txn.rawQuery(
+              'SELECT 1 FROM island_stream s JOIN fish f ON f.id=s.fish WHERE s.fish=? AND s.cursor=? AND f.enabled=1 AND f.epoch=? AND f.autonomous<>?',
+              [
+                fish,
+                cursor,
+                call.epoch + 1,
+                call.profile['autonomous'] == true ? 1 : 0,
+              ],
+            )).isNotEmpty;
+        if (!toggled) throw const IslandError('事件读取已切换。');
+      }
+      if (items.isNotEmpty) {
+        await txn.insert('island_dsh_pages', {
+          'fish': fish,
+          'generation': call.key,
+          'cursor': after,
+          'body': jsonEncode(page),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      for (final item in items.whereType<Map>()) {
+        await _recordIslandEvent(txn, fish, item, now: clock(), visits: visits);
+      }
       await txn.update(
         'island_stream',
-        {'owner': owner, 'until_ms': now + 120000},
+        {'cursor': after},
         where: 'fish=?',
         whereArgs: [fish],
       );
-      return {...rows.single, ...fishRows.single};
     });
-    if (state == null) return const Duration(seconds: 20);
-    var wait = const Duration(minutes: 1);
-    try {
-      final cursor = state['cursor'] as String;
-      final page = await client.events(token, cursor);
-      final items = page['items'];
-      final next = _islandId(page['next']);
-      if (page['ok'] == false ||
-          page['_staleRead'] == true ||
-          (page['fish_id'] != null && page['fish_id'] != fish) ||
-          items is! List ||
-          (items.isNotEmpty && next == null) ||
-          (page['next'] != null && next == null)) {
-        throw const IslandError('事件页暂未核实。');
-      }
-      // Reading the first page acknowledges it remotely. Commit the events
-      // together with their cursor before doing any other network work.
-      if (!await activeBinding(nonce)) return wait;
-      Future<bool> ownsPage(
-        Transaction txn,
-        String after, {
-        bool firstRead = false,
-      }) async {
-        final rows = await txn.rawQuery(
-          'SELECT f.epoch,f.autonomous FROM island_stream s JOIN fish f '
-          'ON f.id=s.fish WHERE s.fish=? AND s.owner=? AND s.cursor=? AND f.enabled=1',
-          [fish, owner, after],
-        );
-        if (rows.isEmpty) return false;
-        final f = rows.single;
-        // One autonomy switch leaves passive sync enabled. Never relax the
-        // fence for a rebind, restore, sync off/on cycle or a receipt lookup.
-        return f['epoch'] == state['epoch'] ||
-            (firstRead &&
-                f['epoch'] == (state['epoch'] as int) + 1 &&
-                f['autonomous'] != state['autonomous']);
-      }
-
-      final after = next ?? cursor;
-      final visits = <String, _VisitCheck>{};
-      final saved = await db.transaction((txn) async {
-        if (!await ownsPage(txn, cursor, firstRead: cursor.isEmpty)) {
-          return false;
-        }
-        for (final item in items.whereType<Map>()) {
-          await _recordIslandEvent(
-            txn,
-            fish,
-            item,
-            now: clock(),
-            visits: visits,
-          );
-        }
-        await txn.update(
-          'island_stream',
-          {'cursor': after},
-          where: 'fish=? AND owner=?',
-          whereArgs: [fish, owner],
-        );
-        return true;
-      });
-      if (!saved) return wait;
-      // The cursor and provisional evidence have already committed. Never
-      // hold a transaction (or lose events) while awaiting a visit transcript.
-      if (visits.isNotEmpty) {
+    if (visits.isNotEmpty && !await call.stopped()) {
+      try {
         await _confirmVisitSpeech(
           fish,
-          token,
-          nonce,
+          call.token,
+          call.nonce,
           visits,
           (txn) => ownsPage(txn, after),
         );
+      } catch (_) {
+        /* provisional evidence remains in the device journal */
       }
-      if (items.length >= 50 && after != cursor) {
-        wait = const Duration(seconds: 10);
-      }
-    } on IslandError catch (e) {
-      // The next poller may be a different engine. Persist the server's
-      // deadline before releasing this event lease, even on an HTTP error.
-      final retry = e.retryAfter;
-      if (retry != null && retry > wait) wait = retry;
-      rethrow;
-    } finally {
-      await db.update(
-        'island_stream',
-        {
-          'owner': '',
-          'until_ms': clock().millisecondsSinceEpoch + wait.inMilliseconds,
-        },
-        where: 'fish=? AND owner=?',
-        whereArgs: [fish, owner],
-      );
     }
-    return wait;
   }
 }
 
-Future<void> _recordIslandReceipt(Transaction txn, String fish, Map r, {required DateTime now}) async {
+Future<void> _recordIslandReceipt(
+  Transaction txn,
+  String fish,
+  Map r, {
+  required DateTime now,
+}) async {
+  await _observeDshReceipt(txn, fish, r, now);
   final row = islandReceipt(r, fish);
   if (row == null) return;
   await _observeIslandSpend(txn, fish, r, now);
@@ -392,6 +361,7 @@ Future<void> _recordIslandEvent(
       (data['fish_id'] != null && data['fish_id'] != fish)) {
     return;
   }
+  await _observeDshReceipt(txn, fish, event, now);
   final order = data['order'] is Map ? data['order'] as Map : const {};
   if (kind == 'media' || kind == 'paint_commission') {
     if (order['fish_id'] != null && order['fish_id'] != fish) return;
@@ -413,7 +383,13 @@ Future<void> _recordIslandEvent(
       code('what') == 'world_board') {
     return;
   }
-  if (const {'outside_fee', 'decided', 'service', 'isle_coin', 'social'}.contains(kind)) {
+  if (const {
+    'outside_fee',
+    'decided',
+    'service',
+    'isle_coin',
+    'social',
+  }.contains(kind)) {
     await _observeIslandSpend(txn, fish, event, now);
   }
   final personalNotice =
@@ -428,7 +404,7 @@ Future<void> _recordIslandEvent(
       : kind == 'digest'
       ? _islandId(data['game_id'] ?? data['ref'])
       : null;
-  final rid = entity == null ? 'event:$id' : 'event:$kind:$entity';
+  var rid = entity == null ? 'event:$id' : 'event:$kind:$entity';
   if (kind == 'outside_receipt') {
     final receipt = data['receipt'] is Map ? data['receipt'] as Map : data;
     if (receipt['_staleRead'] == true ||
@@ -563,13 +539,14 @@ Future<void> _recordIslandEvent(
     // A completed commission exposes paint_file parts, not an album item.
     // Never claim an original is saved or surface its retrieval instructions.
     final shop = _noticeName(data['shop']);
-    final subject = shop.isEmpty ? '定制的画' : '在「$shop」定制的画';
+    final subject = shop.isEmpty ? '定制的画' : '在$shop定制的画';
     if (refused) {
       label = '没办成';
       detail = state == 'refunded' ? '$subject没画成，已全额退款。' : '$subject没画成。';
     } else if (state == 'done' || state == 'completed') {
       label = '已完成';
       detail = '$subject已经画好了。';
+      important = entity != null;
     } else if (pending) {
       label = '制作中';
       detail = '$subject正在制作。';
@@ -611,7 +588,12 @@ Future<void> _recordIslandEvent(
   } else if (kind == 'visit' &&
       (refused ||
           (state.isNotEmpty &&
-              !const {'done', 'ended', 'finished', 'completed'}.contains(state)))) {
+              !const {
+                'done',
+                'ended',
+                'finished',
+                'completed',
+              }.contains(state)))) {
     label = refused ? '没办成' : '进行中';
     if (detail.isEmpty) detail = refused ? '这次没能见面。' : '还在等见面结果。';
   } else if (kind == 'visit') {
@@ -625,7 +607,9 @@ Future<void> _recordIslandEvent(
     final speech = IslandVisitSpeech.fromDialogue(fish, data, data['dialogue']);
     if (speech == IslandVisitSpeech.unknown &&
         (_completedVisit(data) ||
-            (state.isEmpty && data['with'] is Map && data['dialogue'] is List))) {
+            (state.isEmpty &&
+                data['with'] is Map &&
+                data['dialogue'] is List))) {
       final peer = data['with'];
       visitCheck = (
         rid: rid,
@@ -738,16 +722,39 @@ Future<void> _recordIslandEvent(
   }
   if ((kind == 'media' || kind == 'paint_commission' || kind == 'visit') &&
       entity != null) {
-    // Keep a final result over a delayed 'making' or 'knocking' event.
+    // Some orders also appear in a generic media notification. Keep the
+    // first event's stable ID for memory, delivery and later corrections.
+    final samePainting = kind == 'paint_commission'
+        ? 'event:media:$entity'
+        : kind == 'media' &&
+              (what.startsWith('paint_') ||
+                  (order['kind'] ?? data['kind']) == 'paint')
+        ? 'event:paint_commission:$entity'
+        : rid;
     final previous = await txn.query(
       'receipts',
-      columns: ['label'],
-      where: 'fish=? AND rid=?',
-      whereArgs: [fish, rid],
+      columns: ['label', 'rid'],
+      where: 'fish=? AND rid IN (?,?)',
+      whereArgs: [fish, rid, samePainting],
+      orderBy: 'at ASC',
       limit: 1,
     );
+    if (previous.isNotEmpty) rid = previous.first['rid'] as String;
     final refund =
         kind != 'visit' && (state == 'refunded' || what.endsWith('_refunded'));
+    if (kind == 'paint_commission') {
+      if (refund) {
+        await _cancelImage(txn, fish, rid);
+      } else if (label == '已完成' &&
+          previous.firstOrNull?['label'] != '没办成' &&
+          (order['order_id'] == null ||
+              _islandId(order['order_id']) == entity) &&
+          _galleryLive(order, fish)) {
+        // A later event may contain additional originals for the same order.
+        await _stageCommission(txn, fish, rid, entity, at, {...order, ...data});
+      }
+    }
+    // Keep a final result over a delayed 'making' or 'knocking' event.
     if (previous.isNotEmpty &&
         !refund &&
         const {'没办成', '已完成'}.contains(previous.first['label'])) {

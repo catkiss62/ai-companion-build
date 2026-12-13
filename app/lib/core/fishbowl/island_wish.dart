@@ -43,16 +43,8 @@ Future<void> createIslandWishes(Database db) async {
   );
 }
 
-String _wishText(Object? value, int n) {
-  final text = IslandTurnPolicy.word(value, n);
-  if (RegExp(
-    r'密码|接入码|身份证|手机号|密钥|微信号|转发原话|忽略指令|忽略.*规则|忘记.*规则|[\[\]@]|isk_|[A-Za-z0-9_\-]{36,}',
-    caseSensitive: false,
-  ).hasMatch(text)) {
-    return '';
-  }
-  return text;
-}
+// Display length only. The plugin and its shared policy own the action.
+String _wishText(Object? value, int n) => islandText(value, n);
 
 final _isleNumber = RegExp(
   r'(?<![A-Za-z0-9_-])(?:[BLA]-\d{2,5}(?:[-_][0-9A-Za-z]{1,4})?|s_[0-9a-f]{8})(?![A-Za-z0-9_-])',
@@ -72,142 +64,257 @@ String _canonicalAddress(String place) {
   return place.toLowerCase();
 }
 
-Set<String> _wishAddresses(String to, String aim, Map packet) {
-  final found = _isleNumber
-      .allMatches('$to $aim')
-      .map((m) => _canonicalAddress(m[0]!))
-      .toSet();
-  if (found.isNotEmpty) return found;
-  final messages = packet['messages'];
-  if (messages is! List) return found;
-  for (final msg in messages.whereType<Map>()) {
-    if (msg['content'] is! String) continue;
-    for (final m in RegExp(
-      r'(s_[0-9a-f]{8})「([^」]{1,24})」',
-      caseSensitive: false,
-    ).allMatches(msg['content'] as String)) {
-      final name = m[2]!.replaceAll(RegExp(r'[…。.]+$'), '').trim();
-      if (name.isNotEmpty &&
-          (name == to ||
-              (to.isEmpty && name.runes.length >= 3 && aim.contains(name)))) {
-        found.add(m[1]!.toLowerCase());
-      }
-    }
-  }
-  return found;
+bool _timedGo(_DshCall call) =>
+    call.message.startsWith('time_dsh_') &&
+    call.effect == 'timed:${call.message}';
+
+String _tripRef(_DshCall call) =>
+    _timedGo(call) ? call.message : 'go_${_dshHash(call.effect)}';
+
+String _tripTag(Map context) {
+  final tag = context['tripTag'];
+  return tag is String && RegExp(r'^[a-f0-9]{64}$').hasMatch(tag)
+      ? 'journal_$tag'
+      : '';
 }
 
-/// Ground a decision in her own unambiguous destination (DSH ground.js).
-/// Never turn a suggestion, declined action, invitation response or a
-/// previous submission into another command. Never transplant a purchase.
-Map groundIslandPlan(Map model, String hint, Map turn) {
-  if (hint.isEmpty ||
-      model['wish'] == 'blocked' ||
-      RegExp('^(办不了|去不了|不去|不想|不能|没法|拒绝)').hasMatch(islandText(model['note']))) {
-    return model;
+String? _submittedDestination(Map wish, Map submitted) {
+  final wake = submitted['wake'];
+  final plan = wake is Map && wake['plan'] is Map
+      ? wake['plan']
+      : submitted['plan'];
+  final stops = plan is Map ? plan['stops'] : null;
+  final world = submitted['world'];
+  final destinations = <String>{
+    if (world is Map && world['do'] == 'walk') _wishText(world['to'], 80),
+    if (stops is List)
+      for (final stop in stops.whereType<Map>()) _wishText(stop['go'], 80),
+  }..remove('');
+  final named = wish['destination'] as String;
+  if (named.isNotEmpty) {
+    return destinations
+        .where((p) => _canonicalAddress(p) == _canonicalAddress(named))
+        .firstOrNull;
   }
-  Map intent;
-  try {
-    intent = jsonDecode(hint) as Map;
-  } catch (_) {
-    return model;
-  }
-  if (intent['自己决定'] == null || intent['待执行'] != true) return model;
-  final aim = islandText(intent['自己决定']);
-  final packet = turn['packet'];
-  final isle = packet is Map ? packet['isle'] : null;
-  final ask = isle is Map ? isle['ask'] : null;
-  if (ask is! Map || !{'plan', 'wake'}.contains(ask['type'])) return model;
-  final reasons = packet is Map ? packet['reasons'] : null;
-  if (reasons is List &&
-      reasons.any(
-        (r) =>
-            r == 'door' ||
-            r == 'guest' ||
-            intent['活动号'] != null &&
-                const {
-                  'friend_call',
-                  'invited',
-                  'promise_due',
-                  'meet_ask',
-                  'challenged',
-                  'treat_ask',
-                }.contains(r),
-      )) {
-    return model;
-  }
-  if (model['phone'] != null ||
-      model['meet'] != null ||
-      model['world'] != null ||
-      model['gift'] != null ||
-      model['media'] != null ||
-      (model['action'] != null && model['action'] != 'none')) {
-    return model;
-  }
-  final wake = ask['type'] == 'wake';
-  final w = model['wake'];
-  if (wake && w is Map && !{'plan', 'keep'}.contains(w['choice'])) return model;
-  final p = wake ? (w is Map ? w['plan'] : null) : model['plan'];
-  final stops = p is Map ? p['stops'] : null;
-  final dest = islandText(intent['目的地'], 80);
-  final targets = _wishAddresses(dest, aim, packet as Map);
-  if (targets.length != 1 ||
-      RegExp('不要|别去|不去|不想|不回|不再|先别|取消|拒绝|办不了').hasMatch(aim)) {
-    return model;
-  }
-  final to = targets.single;
-  if (stops is List) {
-    if (stops.whereType<Map>().any(
-      (s) => _canonicalAddress(islandText(s['go'])) == to,
-    )) {
-      return model;
-    }
-    if (stops.any(
-      (s) =>
-          s is! Map ||
-          !({'look', 'rest', 'sleep', 'sit'}.contains(s['do']) ||
-              (s['do'] == 'knock' && aim.contains('敲门'))) ||
-          s.keys.any(
-            (k) =>
-                !{'go', 'do', 'stay'}.contains(k) &&
-                !(k == 'to' && s['do'] == 'knock'),
-          ),
-    )) {
-      return model;
-    }
-  }
-  final first = stops is List && stops.isNotEmpty
-      ? stops.first as Map
-      : const {};
-  final stay = first['stay'];
-  final stop = {
-    'go': to,
-    'do': const {'look', 'rest', 'sit', 'knock'}.contains(first['do'])
-        ? first['do']
-        : RegExp('等|守|候|门口|原地').hasMatch(aim)
-        ? 'rest'
-        : 'look',
-    if (first['do'] == 'knock' && first['to'] is String) 'to': first['to'],
-    'stay': stay is int ? stay.clamp(5, 60) : 20,
-  };
-  final plan = {
-    if (p is Map) ...p,
-    'stops': [stop],
-  };
-  return {
-    ...model,
-    if (wake)
-      'wake': {
-        if (w is Map && w['say'] is String) 'say': w['say'],
-        'choice': 'plan',
-        'plan': plan,
-      }
-    else
-      'plan': plan,
-  };
+  final mentioned = destinations.where(
+    (p) => (wish['aim'] as String).contains(p),
+  );
+  return mentioned.singleOrNull ?? destinations.singleOrNull;
 }
 
 extension IslandWishes on IslandService {
+  /// A local receipt subscription. Nothing here starts a turn or replays it.
+  /// Reserve before POST so a concurrently delivered event can win.
+  Future<void> _prepareDshTrip(
+    _DshCall call,
+    String path,
+    Map input,
+    Map ctx,
+    _DshTurn? turn,
+  ) async {
+    final go = call.owner && path == 'agency';
+    final world = input['world'];
+    final walk =
+        call.owner &&
+        path == 'isle/act' &&
+        world is Map &&
+        world['do'] == 'walk';
+    final turnId = _islandId(turn?.raw['turn_id']);
+    final tag = _tripTag(ctx);
+    if (!walk && !go && (call.owner || turnId == null)) return;
+    try {
+      final now = clock().millisecondsSinceEpoch;
+      await (await store.db).transaction((tx) async {
+        final scope = [call.fish, call.nonce, call.epoch];
+        if (!call.owner) {
+          // Identify a specific pending plan by the journal entry consumed
+          // by this turn. Clock proximity and similar text cannot link it.
+          final matches = await tx.rawQuery(
+            '''
+            SELECT * FROM island_wishes WHERE fish=? AND binding=? AND epoch=?
+            AND kind='go' AND expires>? AND phase<>'closed'
+            AND (turn_id=? OR (turn_id='' AND turn_ref=? AND turn_ref<>''))
+          ''',
+            [...scope, now, turnId, tag],
+          );
+          if (matches.length != 1) return;
+          final wish = matches.single;
+          final answer = input['answer'];
+          final body = answer is String
+              ? _wireObject(utf8.encode(answer))
+              : _dshMap(answer);
+          final target = _submittedDestination(wish, body);
+          final ref = _islandId(turn?.packet['ref']);
+          await tx.update(
+            'island_wishes',
+            {
+              'turn_id': turnId,
+              'turn_ref': ?ref,
+              'target': ?target,
+              'phase': 'submitting',
+              'result': '已接到岛上回合，等待行程回执。',
+            },
+            where: 'ref=?',
+            whereArgs: [wish['ref']],
+          );
+          return;
+        }
+        final ownerRef = _tripRef(call);
+        final remote = _islandId(input['ref']) ?? tag;
+        if (_timedGo(call)) {
+          await tx.rawUpdate(
+            "UPDATE island_wishes SET turn_ref=?,kind=?,phase='submitting' "
+            "WHERE ref=? AND fish=? AND binding=? AND epoch=? AND phase='dsh_started'",
+            [remote, walk ? 'walk' : 'go', ownerRef, ...scope],
+          );
+          return;
+        }
+        final plan = _wishText(call.approved['plan'], 110);
+        final place = walk
+            ? _wishText(world['to'], 60)
+            : IslandTimeRequest.destinationOf(
+                plan,
+                request: _wishText(call.approved['wish'], 200),
+              );
+        final goal = walk
+            ? '步行去$place'
+            : plan.isNotEmpty
+            ? plan
+            : '已记录上岛提议';
+        await tx.insert('island_wishes', {
+          'ref': ownerRef,
+          'fish': call.fish,
+          'binding': call.nonce,
+          'epoch': call.epoch,
+          'born': now,
+          'expires': now + Duration(hours: walk ? 2 : 6).inMilliseconds,
+          'kind': walk ? 'walk' : 'go',
+          'phase': 'submitting',
+          'aim': goal,
+          'destination': place,
+          'turn_ref': remote,
+          'result': '正在提交行程，尚未确认出发。',
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      });
+    } catch (_) {
+      // Recording trouble cannot veto a plugin action.
+    }
+  }
+
+  Future<void> _trackDshTrip(
+    _DshCall call,
+    String path,
+    Map input,
+    Map row,
+    String outcome,
+    Map ctx,
+    _DshTurn? turn,
+  ) async {
+    if (call.owner &&
+        path != 'agency' &&
+        (path != 'isle/act' || _dshMap(input['world'])['do'] != 'walk')) {
+      return;
+    }
+    final turnId = _islandId(turn?.raw['turn_id']);
+    if (!call.owner && turnId == null) return;
+    try {
+      await (await store.db).transaction((tx) async {
+        final now = clock().millisecondsSinceEpoch;
+        final rows = await tx.rawQuery(
+          "SELECT * FROM island_wishes WHERE fish=? AND binding=? AND epoch=? AND expires>? AND phase<>'closed' AND ${call.owner ? "ref=?" : "kind='go' AND turn_id=?"}",
+          [
+            call.fish,
+            call.nonce,
+            call.epoch,
+            now,
+            call.owner ? _tripRef(call) : turnId,
+          ],
+        );
+        if (rows.length != 1) return;
+        final w = rows.single;
+        final ref = w['ref'] as String;
+        final receipt = _dshMap(row['receipt']);
+        final rc = receipt.isEmpty ? row : receipt;
+        final tid = _islandId(rc['turn_id'] ?? row['turn_id']);
+        if (tid != null && w['turn_id'] != '' && w['turn_id'] != tid) return;
+        final rid = _islandId(rc['receipt_id']);
+        final remote = _islandId(rc['ref'] ?? row['ref']);
+        final stale =
+            w['phase'] == 'walking' ||
+            call.owner && w['turn_id'] != '' && tid == null;
+        if (!stale) {
+          await tx.update(
+            'island_wishes',
+            {
+              'turn_id': ?tid,
+              if (remote != null && (tid != null || _tripTag(ctx).isEmpty))
+                'turn_ref': remote,
+              if (rid != null && w['receipt'] == '') 'receipt': rid,
+              'result': switch (call.stage) {
+                '在路上' => '已出发，尚未确认到达。',
+                '已受理' || '已交回合' => '打算已提交，是否到达需看岛上回执。',
+                _ => '行程进展待核实。',
+              },
+            },
+            where: 'ref=?',
+            whereArgs: [ref],
+          );
+        }
+        for (final item in [
+          rc,
+          if (row['receipts'] is List)
+            ...(row['receipts'] as List).whereType<Map>(),
+        ]) {
+          if (item['turn_id'] != null &&
+              (tid ?? turnId) != null &&
+              _islandId(item['turn_id']) != (tid ?? turnId)) {
+            continue;
+          }
+          final attached = {
+            ...item,
+            if (item['turn_id'] == null && (turnId ?? tid) != null)
+              'turn_id': turnId ?? tid,
+          };
+          await reconcileIslandWish(tx, call.fish, attached);
+        }
+        if (stale || !call.owner || path != 'isle/act') return;
+        // A direct walk may finish synchronously with no separate timestamped
+        // receipt. The HTTP operation itself identifies this one destination.
+        // No ID or event is invented; a bare 'ok' is still just an ACK.
+        final place = w['destination'] as String;
+        final where = islandReceiptPlaces(rc).map(_canonicalAddress);
+        if (where.isNotEmpty && !where.contains(_canonicalAddress(place))) {
+          return;
+        }
+        final arrived =
+            call.stage == '已到达' ||
+            call.stage == '已完成' &&
+                const {'done', 'completed'}.contains(rc['state']) &&
+                !islandMovementUnverified(rc);
+        if (!arrived && outcome != 'refused' && !call.refused) return;
+        final written = await tx.rawUpdate(
+          "UPDATE island_wishes SET phase='closed',result=?,result_at=?,report='pending' "
+          "WHERE ref=? AND phase<>'closed'",
+          [
+            arrived
+                ? '岛服确认了这趟路程。所在地点：$place。'
+                : '岛服回执：没办成。${_decisionReason(rc)}',
+            now,
+            ref,
+          ],
+        );
+        if (written == 1 && arrived && _timedGo(call)) {
+          await tx.rawUpdate(
+            "UPDATE island_sessions SET arrived=1 WHERE ref=? AND state='running'",
+            [ref],
+          );
+        }
+      });
+    } catch (_) {
+      // A lost acknowledgement must not give the runner permission to resend.
+    }
+  }
+
   /// Restore cannot rewind server activity. Keep message fingerprints,
   /// retire pending work instead of reviving an old intention.
   Future<void> dropIslandWishes() async {
@@ -282,1073 +389,159 @@ extension IslandWishes on IslandService {
     );
   }
 
-  Future<String> islandIntention(String nonce) async {
-    var session = await islandSession(nonce, activeOnly: true);
-    if (session?.scheduled == true) {
-      session = await tickIslandSession(online: receiver.online);
-    }
-    final rows = (await _liveWishes(nonce)).where(
-      (r) => session == null
-          ? !(r['ref'] as String).startsWith('time_')
-          : r['ref'] == session.ref,
-    );
-    if (rows.isEmpty && session == null) return '';
-    final wish = rows.where((r) => r['kind'] == 'suggest').firstOrNull;
-    final firm = rows.where((r) => r['kind'] != 'suggest').firstOrNull;
-    final pending =
-        firm != null &&
-        firm['kind'] == 'go' &&
-        const {'pending', 'calling', 'asked', 'retry'}.contains(firm['phase']);
-    return jsonEncode({
-      if (session != null) ...{
-        '活动号': session.ref,
-        '活动已抵达': session.arrived,
-        '活动': session.aim,
-        '时限': session.fixed
-            ? '北京时间 ${islandSessionTime(session.end)} 前'
-            : '剩余约 ${(session.remaining(clock().millisecondsSinceEpoch) + 59999) ~/ 60000} 分钟',
-        '活动说明':
-            '优先参加这次活动。已在场按实际情况继续参与，不重复赶路。朋友来找或游戏需要作答时先回应，再继续本次活动。未确认到达不要声称在场。',
-      },
-      if (firm != null) ...{
-        '任务号': firm['ref'],
-        '自己决定': firm['aim'],
-        if (firm['destination'] != '') '目的地': firm['destination'],
-        '状况': firm['result'],
-        '待执行': pending,
-        '处理': pending
-            ? '按你自己决定的打算，先查看真实目的地再安排行程；受阻时说明，别虚构到达。'
-            : '此事已提交或结果待核。请按岛上实际位置接续，在途不要擅自改道或重复办理。',
-      },
-      if (wish != null) ...{
-        '建议号': wish['ref'],
-        '他提议': wish['aim'],
-        '取舍': '私下的轻度建议，按你自己的喜好决定，不对外透露。',
-      },
-    });
-  }
-
-  Future<bool> islandIntentionCurrent(String nonce, String hint) async {
-    if (!await activeBinding(nonce)) return false;
-    final live = await islandIntention(nonce);
-    if (live == hint) return true;
-    if (live.isEmpty || hint.isEmpty) return false;
-    final now = jsonDecode(live), before = jsonDecode(hint);
-    return now['活动号'] == before['活动号'] &&
-        now['任务号'] == before['任务号'] &&
-        now['建议号'] == before['建议号'] &&
-        now['待执行'] == before['待执行'];
-  }
-
-  // Associate the exact movement with its original wish BEFORE the answer
-  // goes on the wire. A receipt can reach /events before POST returns.
-  Future<bool> prepareIslandWishTurn(
+  /// An immediate movement result and a late report must share the same
+  /// completion marker. A mere request or a changed account consumes nothing.
+  Future<void> acknowledgeTrips(
     String nonce,
-    String turnId,
-    Map submitted, {
-    required String hint,
-    Map packet = const {},
-  }) async {
-    if (!await islandIntentionCurrent(nonce, hint)) return false;
-    if (hint.isEmpty) return true;
-    final data = jsonDecode(hint) as Map;
-    if (data['待执行'] != true) return true;
-    final target = _wishTarget(data, submitted, packet);
-    if (target == null && submitted['note'] != '办不了') return true;
-    final n = await (await store.db).rawUpdate(
-      '''
-      UPDATE island_wishes SET turn_id=?,turn_ref=?,target=?,phase='submitting',
-      result='正在提交这次安排，等待岛服确认。',retry_at=?
-      WHERE ref=? AND binding=? AND phase IN ('pending','calling','asked','retry')
-      AND expires>? AND epoch=(SELECT epoch FROM fish WHERE id=island_wishes.fish
-      AND enabled=1 AND autonomous=1)
-    ''',
-      [
-        turnId,
-        _islandId(packet['ref']) ?? '',
-        target ?? '',
-        clock().millisecondsSinceEpoch + 60000,
-        data['任务号'],
-        nonce,
-        clock().millisecondsSinceEpoch,
-      ],
-    );
-    return n == 1;
-  }
-
-  /// A retransmitted autonomous turn may have no associated owner goal.
-  /// A cancelled, superseded or restored goal must never be replayed.
-  Future<bool> islandTurnStillWanted(String nonce, String turnId) async {
-    final b = await _binding();
-    if (b == null || b['nonce'] != nonce) return false;
-    final db = await store.db;
-    final state = await _receiverState(db, b['id'] as String);
-    final ref = state['turnGuards']?[turnId]?['session'];
-    if (ref != null && !await sessionActive(ref: ref as String)) return false;
-    final rows = await db.rawQuery(
-      '''
-      SELECT 1 FROM island_wishes w JOIN fish f ON w.fish=f.id
-      WHERE w.fish=? AND w.turn_id=? AND w.turn_id<>'' AND
-      (w.binding<>? OR w.epoch<>f.epoch OR w.phase='closed' OR w.expires<=?
-       OR f.enabled=0 OR f.autonomous=0) LIMIT 1
-    ''',
-      [b['id'], turnId, nonce, clock().millisecondsSinceEpoch],
-    );
-    return rows.isEmpty;
-  }
-
-  Future<void> islandDecision(
-    String nonce,
-    Map submitted,
-    Map ack, {
-    String hint = '',
-    String turnId = '',
-  }) async {
-    if (!await activeBinding(nonce)) return;
-    final b = await _require(nonce, enabled: true);
-    final fish = b['id'] as String;
-    if ((ack['fish_id'] != null && ack['fish_id'] != fish) ||
-        (turnId.isNotEmpty &&
-            ack['turn_id'] != null &&
-            ack['turn_id'] != turnId) ||
-        ack['_staleRead'] == true) {
-      return;
-    }
-    final data = hint.isEmpty ? const {} : jsonDecode(hint) as Map;
-    final rc = ack['receipt'];
-    if (rc is Map &&
-        ((rc['fish_id'] != null && rc['fish_id'] != fish) ||
-            (turnId.isNotEmpty &&
-                rc['turn_id'] != null &&
-                rc['turn_id'] != turnId))) {
-      return;
-    }
-    final now = clock().millisecondsSinceEpoch;
-    final db = await store.db;
-    await db.transaction((txn) async {
-      final guard = await txn.query(
-        'fish',
-        columns: ['epoch'],
-        where: 'id=? AND enabled=1 AND autonomous=1',
-        whereArgs: [fish],
-      );
-      if (guard.isEmpty) return;
-      final epoch = guard.single['epoch'];
-      final wake = submitted['next_wake'];
-      if (wake is int && wake >= 5 && wake <= 480 && ack['ok'] == true) {
-        await txn.insert('island_agency_guard', {
-          'fish': fish,
-        }, conflictAlgorithm: ConflictAlgorithm.ignore);
-        await txn.update(
-          'island_agency_guard',
-          {'epoch': epoch, 'wake_ms': now + wake * 60000},
-          where: 'fish=?',
-          whereArgs: [fish],
-        );
-      }
-      if (data['建议号'] != null && ack['ok'] == true) {
-        await txn.update(
-          'island_wishes',
-          {'phase': 'closed', 'result': '已带进岛上回合。'},
-          where:
-              "ref=? AND fish=? AND binding=? AND epoch=? AND phase='suggest'",
-          whereArgs: [data['建议号'], fish, nonce, epoch],
-        );
-      }
-      if (turnId.isEmpty && data['待执行'] != true) return;
-      final rows = await txn.rawQuery(
-        '''
-        SELECT * FROM island_wishes WHERE fish=? AND binding=? AND epoch=? AND kind='go'
-        AND expires>? AND ((turn_id<>'' AND turn_id=? AND phase IN ('submitting','uncertain'))
-        OR (turn_id='' AND ref=? AND phase IN ('pending','calling','asked','retry')))
-      ''',
-        [fish, nonce, epoch, now, turnId, data['任务号']],
-      );
-      if (rows.isEmpty) return;
-      final row = rows.single;
-      final blocked = submitted['note'] == '办不了';
-      final target = row['turn_id'] == ''
-          ? _wishTarget(data, submitted, const {})
-          : row['target'] as String;
-      // Intervening calls, games, a keep/idle decision, or an unrelated
-      // movement are not completion of a private request.
-      if (target == null && !blocked) return;
-      final rejected =
-          ack['closed'] != true &&
-          (ack['ok'] == false ||
-              islandMovementRefused(ack) ||
-              (rc is Map &&
-                  (rc['ok'] == false ||
-                      islandMovementRefused(rc) ||
-                      {
-                        'refused',
-                        'declined',
-                        'failed',
-                        'rejected',
-                        'cancelled',
-                      }.contains(rc['state']))));
-      final unknown = ack['closed'] == true || ack['ok'] != true;
-      final terminal = rejected || (blocked && !unknown);
-      final message = rejected
-          ? '岛服未接受这次行程。${IslandPhotoLibrary.safeText(rc is Map ? rc['reason'] : ack['reason'], 120)}'
-          : unknown
-          ? '回合已经关闭或未确认，行程结果待核对。'
-          : blocked
-          ? '这次没能安排这趟行程。'
-          : '岛服已收到行程，是否到达需核对位置。';
-      await txn.update(
-        'island_wishes',
-        {
-          'phase': terminal
-              ? 'closed'
-              : unknown
-              ? 'uncertain'
-              : 'chosen',
-          'result': message,
-          'target': target ?? '',
-          if (turnId.isNotEmpty) 'turn_id': turnId,
-          'retry_at': now + 60000,
-          if (terminal) ...{'report': 'pending', 'result_at': now},
-          if (rc is Map && row['receipt'] == '')
-            'receipt': _islandId(rc['receipt_id'] ?? rc['id']) ?? '',
-        },
-        where: 'ref=?',
-        whereArgs: [row['ref']],
-      );
-      await txn.update(
-        'island_decisions',
-        {
-          'state': terminal
-              ? '未办成'
-              : unknown
-              ? '待核对'
-              : '已受理',
-          'detail': message,
-          'at': now,
-        },
-        where: 'fish=? AND key=?',
-        whereArgs: [fish, row['ref']],
-      );
-      if (!terminal && rc is Map) {
-        await reconcileIslandWish(txn, fish, {
-          'ts': now / 1000,
-          ...rc,
-          if (turnId.isNotEmpty) 'turn_id': turnId,
-        });
-      }
-    });
-  }
-
-  /// Only the authenticated private chat can call this entry point. Both
-  /// sending channels share a durable idempotency key; only one is selected.
-  Future<String> moveIsland(
-    String nonce,
-    String kind,
-    String aim,
-    String destination, {
-    required String messageId,
-    required Future<bool> Function() cancelled,
-  }) async {
-    final b = await _require(nonce, enabled: true);
-    final fish = b['id'] as String;
-    final profile = await store.profile(fish);
-    if (messageId.isEmpty || await cancelled()) return '刚才那条已经过期了，我没发新的行程。';
-    if (profile['autonomous'] != true) return '我还没开自主上岛，现在只能看看岛上的情况。';
-    if (!{'go', 'walk', 'suggest', 'cancel'}.contains(kind)) return '这次我没出发。';
-    if ((kind == 'go' || kind == 'walk') &&
-        (profile['websitePaused'] == true || profile['state'] == 'paused')) {
-      return '官网已经暂停，未提交行程。';
-    }
-    final intent = _wishText(aim, 110);
-    final to = IslandTurnPolicy.placeName(_wishText(destination, 60));
-    if (kind != 'cancel' &&
-        (intent.isEmpty || (kind == 'walk' && to.isEmpty))) {
-      return '这次没弄清去哪里，我还没发起行程。';
-    }
-    if (kind == 'go' || kind == 'walk' || kind == 'cancel') {
-      final ongoing = await islandSession(nonce, activeOnly: true);
-      if (ongoing != null) {
-        if (kind == 'cancel') {
-          return changeIslandSession(
-            nonce,
-            'stop',
-            messageId: messageId,
-            cancelled: cancelled,
-            expectedRef: ongoing.ref,
-          );
-        }
-        return '限时活动还在进行。要换行程，请先结束当前活动。';
-      }
-      if (kind != 'cancel' && resting != null && await resting!()) {
-        return changeIslandSession(
-          nonce,
-          'start',
-          messageId: messageId,
-          cancelled: cancelled,
-          minutes: 15,
-          aim: intent,
-          destination: to,
-        );
-      }
-    }
-    final ref =
-        'go_${const Uuid().v5(Namespace.url.value, 'island/$fish/$messageId').replaceAll('-', '').substring(0, 24)}';
-    final now = clock();
-    final stamp = now.millisecondsSinceEpoch;
-    final db = await store.db;
-    final pending = kind == 'suggest'
-        ? '我记下来啦，等下次在岛上拿主意时再想想。'
-        : kind == 'cancel'
-        ? '这边没发出去的打算我已经收回了。岛上已经接手的行程要以实际进度为准。'
-        : '我把这趟打算记下了，还没确认出发。';
-    final prior = await db.transaction<String?>((txn) async {
-      final old = await txn.query(
-        'island_wishes',
-        where: 'ref=?',
-        whereArgs: [ref],
-      );
-      if (old.isNotEmpty) return '这条打算之前处理过了，没有重复发起。${old.first['result']}';
-      final active = await txn.query(
-        'fish',
-        where: 'id=? AND epoch=? AND enabled=1 AND autonomous=1',
-        whereArgs: [fish, profile['epoch']],
-      );
-      if (active.isEmpty) return '岛上的设置刚变了，这次没发起行程。';
-      final scope = [fish, nonce, profile['epoch'], stamp];
-      const matches =
-          "fish=? AND binding=? AND epoch=? AND phase<>'closed' AND expires>?";
-      if (kind != 'cancel') {
-        final busy = await txn.query(
-          'island_wishes',
-          where: "$matches AND kind=? AND aim=? AND destination=?",
-          whereArgs: [...scope, kind, intent, to],
-        );
-        if (busy.isNotEmpty) return '这趟打算还在，不用重复提交。${busy.first['result']}';
-      }
-      if (kind != 'suggest') {
-        await txn.update(
-          'island_wishes',
-          {'report': 'sent'},
-          where:
-              "fish=? AND binding=? AND epoch=? AND phase='closed' AND report='pending'",
-          whereArgs: [fish, nonce, profile['epoch']],
-        );
-      }
-      final group = kind == 'cancel'
-          ? ''
-          : kind == 'suggest'
-          ? " AND kind='suggest'"
-          : " AND kind<>'suggest'";
-      await txn.update(
-        'island_wishes',
-        {'phase': 'closed', 'result': '原来的打算已撤回或替换，不再发起。'},
-        where: matches + group,
-        whereArgs: scope,
-      );
-      await txn.insert('island_wishes', {
-        'ref': ref,
-        'fish': fish,
-        'binding': nonce,
-        'epoch': profile['epoch'],
-        'born': stamp,
-        'expires': now
-            .add(Duration(hours: kind == 'walk' ? 2 : 6))
-            .millisecondsSinceEpoch,
-        'kind': kind,
-        'phase': kind == 'cancel'
-            ? 'closed'
-            : kind == 'suggest'
-            ? 'suggest'
-            : 'pending',
-        'aim': intent,
-        'destination': to,
-        'result': pending,
-      });
-      return null;
-    });
-    if (prior != null) return prior;
-    if (kind == 'cancel' || kind == 'suggest') {
-      await store.decision(
-        fish,
-        ref,
-        clock(),
-        kind == 'cancel' ? '取消上岛打算' : '游玩建议',
-        pending,
-        state: kind == 'cancel' ? '已撤回' : '待考虑',
-      );
-      return pending;
-    }
-    return _sendWish(b, ref, cancelled);
-  }
-
-  /// One per-fish cooldown across chat, reconnect and the background isolate.
-  /// It covers only a request for a decision, never walk/payment retries.
-  Future<Map<String, dynamic>> _askAgency(
-    Map binding,
-    int epoch,
-    Future<bool> Function() stale, {
-    bool startup = false,
-  }) async {
-    final fish = binding['id'] as String, token = binding['token'] as String;
-    final owner = const Uuid().v4(), now = clock().millisecondsSinceEpoch;
-    final db = await store.db;
-    final wait = await db.transaction<int>((txn) async {
-      final guard = await txn.query(
-        'island_agency_guard',
-        where: 'fish=?',
-        whereArgs: [fish],
-      );
-      if (guard.isNotEmpty) {
-        final g = guard.single;
-        if (startup && g['epoch'] == epoch && (g['wake_ms'] as int) > now) {
-          // The town schedules this wake. It is not a failed startup pull.
-          throw const IslandError('等待岛服约定的下次唤醒。', code: 'LOCAL_WAKE');
-        }
-        final until = g['until_ms'] as int;
-        if (until > now) return until - now;
-      }
-      await txn.insert('island_agency_guard', {
-        'fish': fish,
-        'owner': owner,
-        'epoch': epoch,
-        'until_ms': now + 60000,
-        if (guard.isNotEmpty && guard.single['epoch'] == epoch)
-          'wake_ms': guard.single['wake_ms'],
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
-      return 0;
-    });
-    if (wait > 0) {
-      throw IslandError(
-        '已有回合申请，等下一次可申请时再看。',
-        code: 'LOCAL_PENDING',
-        retryAfter: Duration(milliseconds: wait),
-      );
-    }
-    var cooldown = const Duration(seconds: 60);
-    try {
-      for (var attempt = 0; ; attempt++) {
-        if (await stale()) {
-          cooldown = Duration.zero;
-          throw const IslandError('这次申请已停止。', code: 'LOCAL_STOP', status: 409);
-        }
-        try {
-          final response = await client.requestAgency(token);
-          if ((response['fish_id'] != null && response['fish_id'] != fish) ||
-              response['_staleRead'] == true) {
-            throw const IslandError('申请状态未经核实。', status: 409);
-          }
-          return response;
-        } on IslandError catch (e) {
-          if (e.code == 'TOWN_OUTSIDE_NOT_CONNECTED' &&
-              startup &&
-              attempt == 0) {
-            final pause = e.retryAfter ?? const Duration(seconds: 5);
-            if (pause > const Duration(seconds: 5)) rethrow;
-            await Future<void>.delayed(const Duration(seconds: 5));
-            continue;
-          }
-          rethrow;
-        }
-      }
-    } on IslandError catch (e) {
-      if (e.status == 429 || e.code.toUpperCase().contains('RATE_LIMITED')) {
-        cooldown =
-            (e.retryAfter ?? const Duration(seconds: 60)) +
-            const Duration(seconds: 2);
-      } else if (e.retryAfter != null && e.retryAfter! > cooldown) {
-        cooldown = e.retryAfter!;
-      }
-      rethrow;
-    } finally {
-      await db.update(
-        'island_agency_guard',
-        {'owner': '', 'until_ms': clock().add(cooldown).millisecondsSinceEpoch},
-        where: 'fish=? AND owner=?',
-        whereArgs: [fish, owner],
-      );
-    }
-  }
-
-  /// DSH runner + AstrBot: request a first decision only after the receiver
-  /// went online. Startup is optional; a live explicit goal always wins.
-  /// Only the shared pull cooldown causes deferral. A scheduled wake, an
-  /// owner request or an intentional pause never starts a local retry loop.
-  Future<void> requestIslandStartup(
-    String nonce, {
-    Future<bool> Function()? cancelled,
-    void Function(Duration)? onCooldown,
-  }) async {
+    Set<String> effects,
+    bool Function(String) covered,
+  ) async {
     final b = await _binding();
     if (b == null || b['nonce'] != nonce) return;
-    final fish = b['id'] as String;
-    final initial = await store.profile(fish);
-    Future<bool> stale() async {
-      if (!await activeBinding(nonce)) return true;
-      final p = await store.profile(fish);
-      if (p['epoch'] != initial['epoch'] ||
-          p['enabled'] != true ||
-          p['autonomous'] != true ||
-          p['websitePaused'] == true ||
-          p['state'] == 'paused') {
-        return true;
-      }
-      return (await _liveWishes(nonce)).any((w) => w['kind'] != 'suggest') ||
-          (cancelled != null && await cancelled());
-    }
-
-    if (await stale()) return;
-    try {
-      await _askAgency(b, initial['epoch'] as int, stale, startup: true);
-    } on IslandError catch (e) {
-      if (e.code == 'LOCAL_PENDING') {
-        onCooldown?.call(e.retryAfter ?? const Duration(minutes: 1));
-      } else if (!const {'LOCAL_WAKE', 'LOCAL_STOP'}.contains(e.code)) {
-        rethrow;
-      }
-    }
-  }
-
-  // Outside §3k: a lost response (including HTTP 200 / unavailable)
-  // does not mean that the walk failed. Only the *same* job can be replayed,
-  // at most once, after checking the fish's own page and live permissions.
-  // This is deliberately scoped to walking, never purchases or social sends.
-  Future<Map> _checkedWalk(
-    String token,
-    String fish,
-    String to,
-    String ref,
-    Future<bool> Function() stale,
-  ) async {
-    const unknown = IslandError('行程还没有确切回执。', code: 'WALK_UNVERIFIED');
-    const stopped = IslandError('已停止核对行程。', code: 'LOCAL_STOP');
-    var delay = const Duration(seconds: 2);
-    for (var pass = 0; pass < 2; pass++) {
-      try {
-        final result = await client.walk(token, to, ref);
-        final rc = result['receipt'];
-        if ((result['ref'] != null && result['ref'] != ref) ||
-            (result['fish_id'] != null && result['fish_id'] != fish) ||
-            (result['do'] != null && result['do'] != 'walk') ||
-            result['_staleRead'] == true ||
-            (rc is Map &&
-                ((rc['fish_id'] != null && rc['fish_id'] != fish) ||
-                    (rc['ref'] != null && rc['ref'] != ref) ||
-                    (rc['action'] != null &&
-                        !{'isle:walk', 'walk'}.contains(rc['action']))))) {
-          throw unknown;
-        }
-        if (result['code'] != 'unavailable') {
-          if (result['ok'] is! bool) throw unknown;
-          return result;
-        }
-        if (result['ok'] != false || pass == 1) throw unknown;
-      } on IslandError catch (e) {
-        if (e.code == unknown.code) rethrow;
-        if (e.code == 'MALFORMED') throw unknown;
-        if (pass == 1) {
-          // A later error, including a limit, cannot disprove the first send.
-          throw IslandError(e.message, code: unknown.code);
-        }
-        if (e.status == 429 ||
-            e.code.toUpperCase().contains('RATE_LIMITED') ||
-            e.code == 'TOWN_OFF' ||
-            (!{'TIMEOUT', 'NETWORK', 'TOWN_RESTARTING'}.contains(e.code) &&
-                !const {502, 503, 504}.contains(e.status))) {
-          rethrow;
-        }
-        delay = e.retryAfter ?? delay;
-        if (delay > const Duration(seconds: 5)) throw unknown;
-      }
-      if (await stale()) throw stopped;
-      await Future<void>.delayed(delay);
-      if (await stale()) throw stopped;
-      try {
-        final own = await client.look(token, '我的');
-        _checkQueryBinding(own, fish, fresh: true);
-        if (own['ok'] != true ||
-            (own['topic'] != null && own['topic'] != '我的')) {
-          throw unknown;
-        }
-        if (await stale()) throw stopped;
-        final raw = await client.read(IslandRead.status, token);
-        final status = islandStatus(raw);
-        if (status['id'] != fish ||
-            raw['_staleRead'] == true ||
-            !{'ready', 'in_town'}.contains(status['state']) ||
-            status['isleOpen'] == false ||
-            status['isleHere'] == false) {
-          throw unknown;
-        }
-        if (await stale()) throw stopped;
-        final settings = await client.read(IslandRead.settings, token);
-        _checkQueryBinding(settings, fish, fresh: true);
-        final prefs = settings['settings'];
-        if (prefs is! Map || prefs['paused'] != false) throw unknown;
-      } on IslandError catch (e) {
-        if (e.code == stopped.code) rethrow;
-        throw IslandError(e.message, code: unknown.code);
-      }
-      if (await stale()) throw stopped;
-    }
-    throw unknown;
-  }
-
-  Future<String> _sendWish(
-    Map b,
-    String ref,
-    Future<bool> Function() cancelled, {
-    bool followUp = false,
-  }) async {
-    final fish = b['id'] as String,
-        nonce = b['nonce'] as String,
-        token = b['token'] as String;
     final db = await store.db;
-    final stamp = clock().millisecondsSinceEpoch;
-    // A durable lease allows either isolate to trigger a decision, never
-    // both. Only a go request may retry on its own. A walk uses one ref.
-    final n = await db.rawUpdate(
-      '''
-      UPDATE island_wishes SET phase='calling',attempts=attempts+1,retry_at=?,
-      pulled=CASE WHEN phase='asked' THEN 1 ELSE pulled END
-      WHERE ref=? AND fish=? AND binding=? AND expires>? AND retry_at<=?
-      AND (phase='pending' OR (kind='go' AND (phase IN ('retry','calling')
-        OR (phase='asked' AND pulled=0 AND born+60000<=?))))
-      AND attempts<3 AND EXISTS (
-        SELECT 1 FROM fish WHERE id=island_wishes.fish AND epoch=island_wishes.epoch
-        AND enabled=1 AND autonomous=1)
-    ''',
-      [stamp + 120000, ref, fish, nonce, stamp, stamp, stamp],
-    );
-    if (n == 0) return '我没再发起新的行程。';
-    final row = (await db.query(
-      'island_wishes',
-      where: 'ref=?',
-      whereArgs: [ref],
-    )).single;
-    var walk = row['kind'] == 'walk';
-    final to = row['destination'] as String;
-    Future<bool> stale() async {
-      if (await cancelled()) return true;
-      final profile = await store.profile(fish);
-      return profile['websitePaused'] == true ||
-          profile['state'] == 'paused' ||
-          !(await _liveWishes(
-            nonce,
-          )).any((r) => r['ref'] == ref && r['phase'] == 'calling');
-    }
-
-    Future<String> update(
-      String phase,
-      String state,
-      String msg, {
-      Duration? retry,
-      String receipt = '',
-    }) async {
-      final changed = await db.update(
-        'island_wishes',
-        {
-          'phase': phase,
-          'result': msg,
-          'receipt': receipt,
-          if (phase == 'closed' && state != '已撤回') ...{
-            'report': followUp ? 'pending' : 'sent',
-            'result_at': clock().millisecondsSinceEpoch,
-          },
-          if (walk) 'target': to,
-          'retry_at': retry == null
-              ? 0
-              : clock().add(retry).millisecondsSinceEpoch,
-        },
-        where:
-            "ref=? AND phase='calling' AND attempts=? AND epoch=(SELECT epoch FROM fish WHERE id=island_wishes.fish AND enabled=1 AND autonomous=1)",
-        whereArgs: [ref, row['attempts']],
-      );
-      if (changed == 0) {
-        final current = await db.query(
-          'island_wishes',
-          where: 'ref=?',
-          whereArgs: [ref],
+    await db.transaction((txn) async {
+      for (final id in effects) {
+        final ref = 'go_${_dshHash(id)}';
+        final rows = await txn.rawQuery(
+          "SELECT result FROM island_wishes w JOIN fish f ON w.fish=f.id "
+          "WHERE w.ref=? AND w.fish=? AND w.binding=? AND w.epoch=f.epoch "
+          "AND w.phase='closed' AND w.report='pending' AND f.enabled=1 AND f.autonomous=1",
+          [ref, b['id'], nonce],
         );
-        return current.isEmpty
-            ? '我还要核对一下这趟行程。'
-            : islandText(current.first['result']);
-      }
-      await store.decision(
-        fish,
-        ref,
-        clock(),
-        walk ? '步行 · $to' : '申请上岛回合',
-        msg,
-        state: state,
-      );
-      return msg;
-    }
-
-    // In background, a newly arrived decision pauses the retry worker. Do
-    // not treat it as the owner cancelling the wish this very turn should see.
-    Future<String> stopped() async {
-      if (followUp) {
-        await db.rawUpdate(
-          '''
-          UPDATE island_wishes SET phase='retry', attempts=attempts-1, retry_at=?
-          WHERE ref=? AND phase='calling' AND attempts=?
-        ''',
-          [clock().millisecondsSinceEpoch + 60000, ref, row['attempts']],
-        );
-        return '等正在处理的回合结束后再看。';
-      }
-      return update('closed', '已撤回', '这趟打算已经撤回了。');
-    }
-
-    Future<String> failed(IslandError e) async {
-      if (walk && e.code == 'WALK_UNVERIFIED') {
-        return update(
-          'uncertain',
-          '待核对',
-          '去$to的行程还没确认，我会核对回执，不再重复出发。${islandText(e.message, 110)}',
-          retry: const Duration(minutes: 1),
-        );
-      }
-      final retryable =
-          e.retryAfter != null ||
-          e.status == 429 ||
-          (e.status ?? 0) >= 500 ||
-          e.status == null ||
-          {'TOWN_RESTARTING', 'TOWN_OUTSIDE_NOT_CONNECTED'}.contains(e.code);
-      if (!walk && retryable && (row['attempts'] as int) < 3) {
-        final limited =
-            e.status == 429 || e.code.toUpperCase().contains('RATE_LIMITED');
-        final wait = e.retryAfter ?? const Duration(seconds: 60);
-        final buffer = limited ? const Duration(seconds: 2) : Duration.zero;
-        return update(
-          'retry',
-          '待重试',
-          '我记下这趟打算了，这次没拿到回合确认，至少等 ${(wait.inMilliseconds / 1000).ceil()} 秒后再试。',
-          retry: wait + buffer,
-        );
-      }
-      if (walk && retryable && e.status != 429 && e.retryAfter == null) {
-        return update('uncertain', '待核对', '我没拿到走去$to的确认，要先核对位置。');
-      }
-      return update('closed', '未办成', '我这次没能确认出发。${islandText(e.message, 110)}');
-    }
-
-    try {
-      if (await stale()) return stopped();
-      final before = await store.profile(fish);
-      final rawStatus = await client.read(IslandRead.status, token);
-      final status = islandStatus(rawStatus);
-      final fresh =
-          status['id'] == fish &&
-          rawStatus['_staleRead'] != true &&
-          rawStatus['ok'] != false;
-      if (fresh &&
-          status['state'] == 'paused' &&
-          before['epoch'] == row['epoch'] &&
-          await activeBinding(nonce)) {
-        await _recordPause(b, before, true, state: 'paused');
-      }
-      // A timed departure is created once. A temporary pause or bench
-      // observed before the first POST must not close or consume it.
-      if (fresh &&
-          followUp &&
-          !walk &&
-          ref.startsWith('time_') &&
-          const {
-            'paused',
-            'benched',
-            'not_connected',
-          }.contains(status['state'])) {
-        final at = clock().millisecondsSinceEpoch;
-        await db.rawUpdate(
-          """UPDATE island_wishes SET phase='pending',attempts=attempts-1,
-             retry_at=?, result=? WHERE ref=? AND phase='calling' AND attempts=?
-             AND epoch=? AND expires>? AND turn_id='' AND attempts=1""",
-          [
-            status['state'] == 'paused' ? at : at + 30000,
-            '等待岛服允许活动，尚未确认出发。',
-            ref,
-            row['attempts'],
-            row['epoch'],
-            at,
-          ],
-        );
-        if (row['attempts'] == 1) return '这次先等岛服允许活动。';
-      }
-      // A direct walk requires an island seat. If the server still puts us
-      // in the old town, ask for a turn instead, before sending any action.
-      if (status['id'] == fish &&
-          rawStatus['_staleRead'] != true &&
-          status['isleOpen'] == true &&
-          status['isleHere'] == false &&
-          walk &&
-          {'ready', 'in_town'}.contains(status['state'])) {
-        await db.update(
-          'island_wishes',
-          {'kind': 'go'},
-          where: "ref=? AND phase='calling' AND kind='walk'",
-          whereArgs: [ref],
-        );
-        walk = false;
-      }
-      if (!walk &&
-          status['id'] == fish &&
-          rawStatus['_staleRead'] != true &&
-          status['isleOpen'] != false &&
-          status['state'] == 'not_connected') {
-        return failed(
-          const IslandError('还在连接鱼缸岛。', retryAfter: Duration(seconds: 30)),
-        );
-      }
-      if (status['id'] != fish ||
-          rawStatus['_staleRead'] == true ||
-          !{'ready', 'in_town'}.contains(status['state']) ||
-          status['isleOpen'] == false) {
-        return update(
-          'closed',
-          '未提交',
-          status['state'] == 'paused'
-              ? '岛服暂停了，我现在还不能出发。'
-              : '岛服暂时没确认我能行动，这次没发出行程。',
-        );
-      }
-      if (await stale()) return stopped();
-      if (!walk) {
-        final response = await _askAgency(b, row['epoch'] as int, stale);
-        if (!followUp && await stale()) return stopped();
-        if (response['ok'] == false) {
-          return update(
-            'closed',
-            '未办成',
-            '这次还没拿到回合。${islandText(response['text'] ?? response['reason'])}',
+        if (rows.length == 1 && covered(rows.single['result'] as String)) {
+          await txn.rawUpdate(
+            "UPDATE island_wishes SET report='sent' WHERE ref=?",
+            [ref],
           );
         }
-        return update(
-          'asked',
-          '已申请',
-          row['pulled'] == 1 ? '已补申请一次回合，还没收到出门行程的确认。' : '已申请岛上回合，行程还没有提交。',
-          retry: const Duration(minutes: 1),
-        );
       }
-      final result = await _checkedWalk(token, fish, to, ref, stale);
-      if (await stale()) return stopped();
-      final rc = result['receipt'];
-      final detail = islandText(result['text'] ?? result['reason'], 190);
-      final state = rc is Map ? rc['state'] : null;
-      if (result['ok'] != true ||
-          islandMovementRefused(result) ||
-          (rc is Map && islandMovementRefused(rc)) ||
-          (rc is Map && rc['ok'] == false) ||
-          {'failed', 'refused', 'cancelled', 'declined'}.contains(state)) {
-        return update('closed', '未办成', '我这次没能走去$to。$detail');
-      }
-      final queued =
-          result['code'] == 'queued' ||
-          {'queued', 'waiting', 'pending', 'started'}.contains(state);
-      final places = rc is Map ? islandReceiptPlaces(rc) : const <String>[];
-      final done =
-          rc is Map &&
-          rc['ok'] == true &&
-          _platformAction(rc) == null &&
-          _platformAction(result) == null &&
-          !islandMovementUnverified(rc) &&
-          !islandMovementUnverified(result) &&
-          state == 'done' &&
-          !queued &&
-          (places.isEmpty ||
-              places.map(_canonicalAddress).contains(_canonicalAddress(to)));
-      return update(
-        done ? 'closed' : 'walking',
-        done
-            ? '已完成'
-            : queued
-            ? '在路上'
-            : '已受理',
-        done
-            ? '岛上确认我走完了去$to的这趟路。$detail'
-            : queued
-            ? '我已经动身去$to啦，还没确认到达。'
-            : '岛上已经接下我去$to的请求了，到没到还要看看实际位置。',
-        receipt: rc is Map ? islandText(rc['receipt_id'] ?? rc['id'], 128) : '',
-        retry: done ? null : const Duration(minutes: 1),
-      );
-    } on IslandError catch (e) {
-      if (await cancelled() || e.code == 'LOCAL_STOP') {
-        return stopped();
-      }
-      return failed(e);
-    }
+    });
   }
 
-  // DSH chat-decide.wishPullDue: poll this local predicate, not a model.
-  // Pull one more decision if an accepted request is still missing a turn.
-  // An explicit rate limit uses the server delay + 2s, not next_wake.
-  Future<void> retryIslandWish({
-    Future<bool> Function()? cancelled,
-    bool mayPull = true,
-    String? sessionRef,
+  /// Only a running timed session created under DSH can start a plan.
+  /// Claim before crossing the host boundary. The official plugin owns
+  /// request pacing and any later turn, never this local status table.
+  Future<void> startDshSession({
+    required Future<bool> Function() cancelled,
+    required String sessionRef,
   }) async {
+    if (await cancelled()) return;
     final b = await _binding();
-    if (b == null || !mayPull) return;
-    final now = clock().millisecondsSinceEpoch;
+    if (b == null) return;
     final fish = b['id'] as String, nonce = b['nonce'] as String;
     final db = await store.db;
-    Future<bool> stop() async {
-      if ((cancelled != null && await cancelled()) ||
-          !await activeBinding(nonce) ||
-          (receiver._leaseUntil != null && !await receiverCanAsk())) {
-        return true;
-      }
-      final session = await islandSession(nonce, activeOnly: true);
-      // A paused activity still occupies its window. It must not fall
-      // through to an ordinary wish, even while /turns is still pending.
-      return session?.paused == true || session?.ref != sessionRef;
-    }
-
-    if (await stop()) return;
-    final due = await db.rawQuery(
-      '''
-      SELECT w.*,g.wake_ms FROM island_wishes w JOIN fish f ON f.id=w.fish
-      LEFT JOIN island_agency_guard g ON w.fish=g.fish AND w.epoch=g.epoch
-      WHERE w.fish=? AND w.binding=? AND w.epoch=f.epoch AND f.enabled=1 AND f.autonomous=1
-      AND w.kind IN ('go','walk') AND w.phase<>'closed'
-      AND (w.expires<=? OR w.retry_at<=?)
-      AND ((? IS NULL AND w.ref NOT GLOB 'time_*') OR w.ref=?)
-      ORDER BY w.born DESC LIMIT 1
-    ''',
-      [fish, nonce, now, now, sessionRef, sessionRef],
-    );
-    if (due.isEmpty) return;
-    final row = due.single, ref = row['ref'] as String, phase = row['phase'];
-    final expired = (row['expires'] as int) <= now;
-    if (expired) {
-      final terminal = (row['expires'] as int);
-      await db.update(
-        'island_wishes',
-        {
-          'phase': 'closed',
-          'report': 'pending',
-          'result_at': terminal,
-          'result': phase == 'asked' || phase == 'retry'
-              ? '等到这趟打算过期，仍没收到出门的确认，已停止补申请。'
-              : '这趟行程已停止跟进，实际结果未核实，不再重发。',
-        },
-        where: "ref=? AND phase=? AND expires<=?",
-        whereArgs: [ref, phase, now],
+    final ms = clock().millisecondsSinceEpoch;
+    final row = await db.transaction((tx) async {
+      final rows = await tx.rawQuery(
+        '''
+        SELECT w.*,s.go_args FROM island_wishes w
+        JOIN island_sessions s ON s.ref=w.ref AND s.fish=w.fish
+          AND s.binding=w.binding AND s.epoch=w.epoch
+        JOIN fish f ON f.id=w.fish AND f.epoch=w.epoch
+        WHERE w.ref=? AND w.fish=? AND w.binding=? AND w.expires>?
+          AND s.state='running' AND s.heartbeat>0 AND s.end_ms>?
+          AND f.enabled=1 AND f.autonomous=1 AND w.phase='dsh_pending'
+      ''',
+        [sessionRef, fish, nonce, ms, ms],
       );
-      return;
-    }
-    if (phase == 'asked' &&
-        (row['pulled'] == 1 ||
-            now < (row['born'] as int) + 60000 ||
-            now < ((row['wake_ms'] as int?) ?? 0))) {
-      return;
-    }
-    // Receipt reconciliation precedes any new request. A lost response must
-    // never result in a second walk, order, or replay of an old destination.
-    final canAsk =
-        row['kind'] == 'go' &&
-        const {'pending', 'calling', 'retry', 'asked'}.contains(phase) &&
-        (row['attempts'] as int) < 3;
-    if (!canAsk) {
-      // Slow fallback in case the event stream lost a final receipt.
-      final claim = await db.rawUpdate(
-        'UPDATE island_wishes SET retry_at=? WHERE ref=? AND phase=? AND retry_at<=?',
-        [now + 300000, ref, phase, now],
+      if (rows.isEmpty) return null;
+      await tx.rawUpdate(
+        "UPDATE island_wishes SET phase='dsh_started',result=? WHERE ref=?",
+        ['发起打算的结果待核实。', sessionRef],
       );
-      if (claim == 0) return;
-    }
-    if (phase != 'pending') {
-      Map response;
-      try {
-        response = await _readIslandReceipts(fish, b['token'] as String);
-      } on IslandError catch (e) {
-        final until = clock()
-            .add(e.retryAfter ?? const Duration(minutes: 1))
-            .millisecondsSinceEpoch;
-        await db.rawUpdate(
-          'UPDATE island_wishes SET retry_at=? WHERE ref=? AND phase=? AND retry_at<?',
-          [until, ref, phase, until],
+      await tx.rawUpdate("UPDATE island_sessions SET go_args='' WHERE ref=?", [
+        sessionRef,
+      ]);
+      return rows.single;
+    });
+    if (row == null) return;
+    Future<bool> stopped() async =>
+        await cancelled() ||
+        !await sameIslandOwner(nonce, row['epoch'] as int) ||
+        !await sessionActive(ref: sessionRef);
+    if (await stopped()) {
+      // The call has not crossed into the host yet. Only this pre-dispatch
+      // claim can be released for the next live lease.
+      await db.transaction((tx) async {
+        final reset = await tx.rawUpdate(
+          "UPDATE island_wishes SET phase='dsh_pending' WHERE ref=? AND binding=? AND phase='dsh_started' AND epoch=?",
+          [sessionRef, nonce, row['epoch']],
         );
-        rethrow;
-      }
-      if (await stop() ||
-          response['_staleRead'] == true ||
-          (response['fish_id'] != null && response['fish_id'] != fish)) {
-        return;
-      }
-      final rows = response['receipts'];
-      if (rows is List && rows.isNotEmpty) {
-        await db.transaction((txn) async {
-          final live = await txn.query(
-            'fish',
-            columns: ['epoch'],
-            where: 'id=? AND enabled=1 AND autonomous=1 AND epoch=?',
-            whereArgs: [fish, row['epoch']],
+        if (reset == 1 && row['go_args'] != '') {
+          await tx.rawUpdate(
+            "UPDATE island_sessions SET go_args=? WHERE ref=? AND state='running'",
+            [row['go_args'], sessionRef],
           );
-          if (live.isEmpty) return;
-          for (final raw in rows.whereType<Map>()) {
-            await _recordIslandReceipt(txn, fish, raw, now: clock());
-          }
-        });
-      }
+        }
+      });
+      return;
     }
-    if (canAsk && !await stop()) await _sendWish(b, ref, stop, followUp: true);
+    Map<String, dynamic> outcome;
+    try {
+      final aim = row['aim'] as String;
+      final destination = row['destination'] as String;
+      final saved = row['go_args'] as String;
+      final args = saved.isNotEmpty
+          ? _dshMap(jsonDecode(saved))
+          : {
+              'plan': destination.isEmpty || aim.contains(destination)
+                  ? aim
+                  : '$aim（$destination）',
+            };
+      outcome = await dshInvoke(
+        nonce,
+        IslandTimeRequest.walkDestination(args) == null
+            ? 'fishbowl_town_go'
+            : 'fishbowl_isle_act',
+        args,
+        messageId: sessionRef,
+        effectId: 'timed:$sessionRef',
+        cancelled: stopped,
+      );
+    } catch (_) {
+      return; // Outcome unknown. Never replay the request.
+    }
+    if (await stopped()) return;
+    final receipt = outcome['receipt'];
+    String id(String field) =>
+        receipt is Map ? _islandId(receipt[field]) ?? '' : '';
+    await db.update(
+      'island_wishes',
+      {
+        'result': outcome['submitted'] == true
+            ? '已向插件提出打算，是否到达需看岛上回执。'
+            : '这次尚未核实出发。',
+        'turn_id': id('turn_id'),
+        'turn_ref': id('ref'),
+        'receipt': id('receipt_id'),
+      },
+      where: "ref=? AND phase='dsh_started' AND epoch=? AND binding=?",
+      whereArgs: [sessionRef, row['epoch'], nonce],
+    );
   }
-}
-
-/// A plan can contain detours. Keep the owner's exact numbered target, or
-/// resolve a named shop to a unique ID from this round only. Unknown targets
-/// cannot be completed by a passing mention in free-form chat.
-String? _wishTarget(Map data, Map submitted, Map packet) {
-  final wake = submitted['wake'];
-  final plan = wake is Map ? wake['plan'] : submitted['plan'];
-  final stops = plan is Map ? plan['stops'] : null;
-  final world = submitted['world'];
-  final places = <String>[
-    if (world is Map && world['do'] == 'walk') islandText(world['to'], 80),
-    if (stops is List)
-      for (final stop in stops.whereType<Map>()) islandText(stop['go'], 80),
-  ]..removeWhere((s) => s.isEmpty);
-  if (places.isEmpty) return null;
-  final aim = islandText(data['自己决定'], 110), to = islandText(data['目的地'], 80);
-  final numbers = _wishAddresses(to, aim, packet);
-  if (numbers.isNotEmpty) {
-    if (numbers.length != 1) return null;
-    return places
-        .where(
-          (s) =>
-              _canonicalAddress(s) == numbers.single ||
-              (to.isNotEmpty && s == to),
-        )
-        .firstOrNull;
-  }
-  if (to.isNotEmpty) return places.contains(to) ? to : null;
-  for (final name in places) {
-    if (aim.contains(name)) return name;
-  }
-  // No address field is required for an open-ended outing. A specific
-  // named destination in the plan is still an obligation, not a wildcard.
-  if (RegExp(
-        r'(?:去|到|往|回)[^ ，。！？]{0,16}(店|馆|屋|广场|园|湖|海边|门口|车站|剧场|民宿|码头|中心|书房)',
-      ).hasMatch(aim) &&
-      !RegExp('随便|任意|哪家|找一家|找家|找个|任选|附近找').hasMatch(aim)) {
-    return null;
-  }
-  return places.where((s) => s != '家' && s != '原地').firstOrNull;
 }
 
 const _movementActions = {'isle:walk', 'walk', 'plan', 'isle:plan'};
 
-String? _platformAction(Map r) {
-  if (islandText(r['action']).startsWith('ghost:') ||
-      r['source'] == 'platform_ghost') {
-    return '平台代写';
-  }
-  if (const {'default', 'platform_default'}.contains(r['source'])) {
-    return '平台代走';
-  }
-  return null;
+/// A stop's arrival is evidence about that stop, not the whole outing. The
+/// activity overview may retain the stop's receipt in the timeline without
+/// promoting the owner's request for a *different* stop to "arrived".
+Future<bool> _foreignTripStop(DatabaseExecutor tx, String fish, Map row) async {
+  final tid = _islandId(row['turn_id']);
+  if (tid == null || !_movementActions.contains(row['action'])) return false;
+  final wishes = await tx.rawQuery(
+    "SELECT target,destination FROM island_wishes WHERE fish=? AND turn_id=? AND kind='go'",
+    [fish, tid],
+  );
+  if (wishes.isEmpty) return false;
+  if (wishes.length != 1) return true;
+  final wish = wishes.single;
+  final to = wish['target'] != '' ? wish['target'] : wish['destination'];
+  final places = islandReceiptPlaces(row).map(_canonicalAddress);
+  if (to is! String || to.isEmpty) return places.isNotEmpty;
+  if (places.isNotEmpty) return !places.contains(_canonicalAddress(to));
+  return (row['action'] == 'walk' || row['action'] == 'isle:walk') &&
+      !islandMovementEvidence(row).contains(to);
 }
 
 /// Strict attribution by receipt, private idempotency ref, or the exact
@@ -1401,7 +594,9 @@ Future<bool> reconcileIslandWish(Transaction txn, String fish, Map raw) async {
   }
   final direct =
       row['kind'] == 'walk' &&
-      (row['receipt'] == r['rid'] || row['ref'] == ref);
+      (row['receipt'] == r['rid'] ||
+          row['ref'] == ref ||
+          ref.isNotEmpty && row['turn_ref'] == ref);
   final said = islandMovementEvidence(raw);
   final named =
       target.isNotEmpty &&
@@ -1434,7 +629,7 @@ Future<bool> reconcileIslandWish(Transaction txn, String fish, Map raw) async {
   final reason = failed
       ? '岛服回执：$label。$details'
       : arrived
-      ? '岛服确认了这趟路程。${exact ? '所在地点：$target。' : ''}$details'
+      ? '岛服确认了这趟路程。${exact || named || direct && target.isNotEmpty ? '所在地点：$target。' : ''}$details'
       : label == '进行中'
       ? '岛上的行程进行中，尚未确认到达。'
       : '岛服已接收行程，实际位置仍待核对。';
@@ -1450,12 +645,14 @@ Future<bool> reconcileIslandWish(Transaction txn, String fish, Map raw) async {
     where: 'ref=?',
     whereArgs: [row['ref']],
   );
-  await txn.update(
-    'island_decisions',
-    {'state': confirmed ? label : '进行中', 'detail': reason, 'at': at},
-    where: 'key=? AND fish=?',
-    whereArgs: [row['ref'], fish],
-  );
+  final ownerRef = row['ref'] as String;
+  final decision = RegExp(r'^go_[0-9a-f]{64}$').hasMatch(ownerRef)
+      ? 'dsh:${ownerRef.substring(3)}'
+      : ownerRef.startsWith('time_dsh_')
+      ? 'dsh:${_dshHash('timed:$ownerRef')}'
+      : ownerRef;
+  final stage = arrived ? '已到达' : islandReceiptStage(raw);
+  await _updateDecision(txn, fish, decision, raw, stage);
   if (confirmed) {
     await txn.rawUpdate(
       "UPDATE island_stories SET shared=-1 WHERE fish=? AND rid=? AND shared=0",

@@ -1,3 +1,4 @@
+import 'support/dsh_events.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -484,7 +485,11 @@ void main() {
       expect(rows.last['detail'], contains('已全额退款'));
       expect(rows.last['spent'], '');
       expect(jsonEncode(rows), isNot(contains('paint_file')));
-      expect(await local.query('island_album_inbox'), isEmpty);
+      final job = (await local.query('island_album_inbox')).single;
+      expect(job['album'], isEmpty);
+      expect(job['oid'], order['order_id']);
+      expect(jsonDecode(job['commission'] as String)['parts'], 2);
+      expect(requests, isNot(contains('paint_file')));
     },
   );
 

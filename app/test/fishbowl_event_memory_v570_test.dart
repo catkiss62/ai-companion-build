@@ -1,3 +1,5 @@
+import 'support/dsh_events.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/policy/island_policy.dart';
 import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/fishbowl/island_recall.dart';
@@ -102,6 +104,31 @@ void main() {
     );
     stories = IslandStories(main, service: service);
   });
+
+  test(
+    'quoted and bare fish names recall the same actual experience without changing the story',
+    () async {
+      events = [
+        event(10, 'visit', {
+          'visit_id': 'v_11',
+          'with_name': '秋天的雨',
+          'state': 'done',
+          'facts': '我和秋天的雨讨论了书店里的一枚树叶书签。',
+        }),
+      ];
+      await service.syncEventsOnce();
+      await stories.remember();
+      final saved = (await memories()).single['content'];
+      final brain = MemoryBrain(main, island: service);
+      for (final who in ['秋天的雨', '“秋天的雨”', '「秋天的雨」', '"秋天的雨"']) {
+        final prompt = brain.formatForPrompt(
+          await brain.buildContext('在鱼缸岛遇到${who}了吧？'),
+        );
+        expect(prompt, contains('秋天的雨'));
+        expect((await memories()).single['content'], saved);
+      }
+    },
+  );
 
   test(
     'ordinary recall isolates disabled and other fish before ranking',
@@ -335,15 +362,24 @@ void main() {
         isEmpty,
       );
       final epoch = (await service.current())!['epoch'] as int;
-      expect(
-        await service.claimIslandEffect(binding, epoch, 'shared', 'photo'),
-        isTrue,
+      final verdict = IslandPolicy.evaluate(
+        'wire',
+        'phone',
+        {'to': 'f_2', 'text': '嗨'},
+        context: {'method': 'POST'},
       );
+      Future<String?> attempt(String id) => service.dshReserve(
+        'f1',
+        epoch,
+        id,
+        verdict,
+        path: 'phone',
+        messageId: 'shared',
+      );
+      expect(await attempt('1'), isNull);
+      expect(await attempt('2'), isNull);
       await local.update('island_private_effects', {'fish': 'another'});
-      expect(
-        await service.claimIslandEffect(binding, epoch, 'shared', 'photo'),
-        isFalse,
-      );
+      expect(await attempt('3'), startsWith('重复提交'));
     },
   );
 

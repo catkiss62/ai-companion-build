@@ -1,15 +1,10 @@
-import 'dart:convert';
-
-import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
+import "package:ai_companion_localfirst/core/fishbowl/island_store.dart";
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
-import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
 import 'package:ai_companion_localfirst/core/presentation/app_theme.dart';
 import 'package:ai_companion_localfirst/core/presentation/whale_motion.dart';
 import 'package:ai_companion_localfirst/features/fishbowl/fishbowl_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 
 final _now = DateTime.utc(2026, 12, 13, 3);
 
@@ -64,21 +59,6 @@ class _PageService extends Fake implements IslandService {
 
   @override
   Future<List<Map<String, Object?>>> day(String nonce, int daysAgo) async => [];
-}
-
-class _Profile extends Fake implements IslandStore {
-  _Profile(this.data);
-  final Map<String, dynamic> data;
-  DateTime? observed;
-  @override
-  Future<Map<String, dynamic>> profile(
-    String id, {
-    DateTime? at,
-    bool withBudget = true,
-  }) async {
-    if (at != null) observed = at;
-    return data;
-  }
 }
 
 Future<_PageService> _show(
@@ -166,61 +146,6 @@ void main() {
       expect(find.textContaining('¥ 0.00'), findsNothing);
       expect(find.textContaining('null'), findsNothing);
       expect(tester.takeException(), isNull);
-    },
-  );
-
-  test(
-    'one status read, cached coin data and no raw transaction history',
-    () async {
-      final profile = _Profile(_wallet());
-      var calls = 0;
-      final raw = <String, dynamic>{
-        'fish_id': 'f1',
-        'piggy_yuan': '8.50',
-        'today_town_spend_yuan': '1.97',
-      };
-      final api = IslandService(
-        store: profile,
-        clock: () => _now,
-        readCredential: () async => jsonEncode({
-          'id': 'f1',
-          'nonce': 'binding-a',
-          'token': 'fbo_local_only',
-        }),
-        writeCredential: (_) async {},
-        eraseCredential: () async {},
-        client: IslandClient(
-          open: () => MockClient((request) async {
-            expect(request.url.path.endsWith('/status'), isTrue);
-            calls++;
-            return http.Response.bytes(utf8.encode(jsonEncode(raw)), 200);
-          }),
-        ),
-      );
-      Future<String> balance() =>
-          api.privateIslandRead('binding-a', 7, '余额', {});
-      final reply = await balance();
-      expect(calls, 1);
-      expect(profile.observed, _now);
-      expect(reply, contains('8.50'));
-      expect(reply, isNot(contains('9.50')));
-      expect(reply, contains('1.97'));
-      expect(reply, contains('上次同步'));
-      expect(reply, contains('37'));
-      expect(reply, contains('72.5'));
-      expect(reply, contains('0.021'));
-      expect(reply, contains('不重复计费'));
-      expect(reply, isNot(contains('internal_')));
-      expect(reply, isNot(contains('fbo_')));
-      expect(reply, isNot(contains('座位费')));
-      raw['currency'] = 'USD';
-      await expectLater(balance(), throwsA(isA<IslandError>()));
-      raw.remove('currency');
-      raw['fish_id'] = 'f2';
-      await expectLater(balance(), throwsA(isA<IslandError>()));
-      raw['fish_id'] = 'f1';
-      raw['piggy_stale'] = true;
-      await expectLater(balance(), throwsA(isA<IslandError>()));
     },
   );
 }

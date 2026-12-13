@@ -32,7 +32,6 @@ void main() {
   late List<Map> items, making, transactions;
   late Map<String, dynamic> social;
   late String spent;
-  late int serial;
   late List<String> purchases;
   late List<http.Request> files;
   late http.Response Function() response;
@@ -40,7 +39,6 @@ void main() {
   setUp(() async {
     now = DateTime.utc(2026, 12, 13, 15, 50);
     nonce = 'n';
-    serial = 0;
     spent = '0';
     items = [];
     making = [];
@@ -119,127 +117,6 @@ void main() {
     );
   });
   tearDown(() => db.close());
-
-  Future<String> order({String kind = 'photo', Map scene = const {}}) =>
-      service.requestIslandMedia(
-        'n',
-        kind,
-        'turn:a${serial++}',
-        {
-          'kind': kind,
-          if (kind == 'song') ...{'to': 'f1', 'title': '晴天'},
-          if (kind == 'paint') 'venue_id': 'v1',
-        },
-        packet: {
-          'messages': [
-            {'role': 'user', 'content': '【情况】${jsonEncode(scene)}'},
-          ],
-        },
-        cancelled: () async => false,
-      );
-
-  test(
-    'official media quote works outside the social block after a manual exchange',
-    () async {
-      spent = '20.00';
-      transactions.add({
-        'kind': 'isle',
-        'amount_yuan': '20.00',
-        'ts': now.millisecondsSinceEpoch ~/ 1000,
-        'label': '换到 2000 鲸币，付了 ¥20.00 饭票',
-      });
-      expect(
-        await order(
-          scene: {
-            '拍照点歌': {
-              '拍照': {'普通照': '0.26'},
-            },
-          },
-        ),
-        contains('已接收'),
-      );
-      expect(purchases, ['photo']);
-      expect(await store.heldMicros('me'), 260000);
-    },
-  );
-
-  test('matching paint shop quote, no quote from a friend message', () async {
-    await order(
-      kind: 'paint',
-      scene: {
-        '小手机': {
-          '拍照点歌': {
-            '画铺': [
-              {'venue_id': 'v1', 'price_yuan': '0.3'},
-            ],
-          },
-        },
-      },
-    );
-    expect(purchases, isEmpty);
-    await order(
-      kind: 'paint',
-      scene: {
-        '社交': {
-          '拍照点歌': {
-            '画铺': [
-              {'venue_id': 'v1', 'price_yuan': '0.39'},
-            ],
-          },
-        },
-      },
-    );
-    expect(purchases, ['paint_social']);
-    expect(await store.heldMicros('me'), 390000);
-  });
-
-  test(
-    'unquoted photo must fit the full enforceable social remainder',
-    () async {
-      await order();
-      expect(purchases, isEmpty);
-      social['今天还能花'] = '0.32';
-      await order();
-      expect(purchases, ['photo']);
-      expect(await store.heldMicros('me'), 320000);
-    },
-  );
-
-  test(
-    'unclassified photos do not block songs and song deposit is charged once',
-    () async {
-      await store.configure('me', 100, {...islandQuotas, 'song': 1});
-      items.add({
-        'order_id': 'old',
-        'kind': 'photo',
-        'state': 'done',
-        'paid_by': {'fish_id': 'me'},
-      });
-      making.add({'order_id': 'pending', 'kind': 'photo', 'state': 'making'});
-      await order(kind: 'song');
-      expect(purchases, ['song']);
-      expect(await store.heldMicros('me'), 1000000);
-    },
-  );
-
-  test(
-    'a completed undated order blocks one week, including after a rejected attempt',
-    () async {
-      await store.configure('me', 100, {...islandQuotas, 'photo': 1});
-      social['普通照'] = '0.25';
-      items.add({
-        'order_id': 'old',
-        'kind': 'photo',
-        'state': 'done',
-        'paid_by': {'fish_id': 'me'},
-      });
-      expect(await order(), contains('没有剩余次数'));
-      expect(purchases, isEmpty);
-      now = now.add(const Duration(minutes: 20));
-      expect(await order(), contains('已接收'));
-      expect(purchases, ['photo']);
-    },
-  );
 
   Future<void> discover() async {
     await service.queueIslandPhoto('n', '最近');
@@ -342,7 +219,9 @@ void main() {
       // The FFI database replies on the real isolate, while the widget
       // resumes inside the tester's fake clock.
       for (var n = 0; n < 100 && calls.isEmpty; n++) {
-        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
         await tester.pump(const Duration(milliseconds: 10));
       }
       await tester.pump(const Duration(milliseconds: 400));

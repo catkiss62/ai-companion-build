@@ -1,0 +1,272 @@
+import '../fishbowl/island_photo_library.dart';
+import '../fishbowl/island_service.dart';
+import '../fishbowl/island_time_request.dart';
+import 'dsh_owner.dart';
+
+/// Phone-only facilities the DSH plugin cannot provide: reply attachments,
+/// timed attendance, local report consumption and withdrawing a queued task.
+/// Upstream schemas and commands are never translated into this vocabulary.
+class DshAppTools {
+  DshAppTools({
+    required this.service,
+    required this.owner,
+    required this.nonce,
+    required this.messageId,
+    required this.at,
+    required this.stopped,
+    required this.attach,
+    this.photoLibrary,
+    required this.recent,
+    this.resting = false,
+  });
+
+  final IslandService service;
+  final String nonce, messageId;
+  final DateTime at;
+  final DshOwner owner;
+  final bool resting;
+  final List<String> recent;
+  final Future<bool> Function() stopped;
+  final Future<void> Function(String albumId)? attach;
+  final IslandPhotoLibrary? photoLibrary;
+  final _albums = <String>{};
+  final _errands = <String, IslandErrandFact>{};
+  Iterable<IslandErrandFact> get errands => _errands.values;
+  String? _report;
+  String _reportFact = '';
+  final _trips = <String>{};
+  void observeTrip(String effect) => _trips.add(effect);
+
+  late final timer = IslandTimeRequest.forChat(
+    owner.header,
+    at,
+    resting: resting,
+  );
+  // A timed request has one launch even when a model calls both tools.
+  // The official go (including a separate suggestion) runs in that window.
+  bool handlesTrip(String name, Map<String, dynamic> args) =>
+      timer?.action == 'start' &&
+      (name == 'fishbowl_town_go' ||
+          name == 'fishbowl_isle_act' &&
+              IslandTimeRequest.walkDestination(args) != null);
+
+  bool tripCovered(String answer, String fact) {
+    if (fact.isEmpty || answer.isEmpty) return false;
+    final failed = RegExp('没办成|已取消|未能到|没能去|没去成|到不了|没到|没走成|没成功|被拒');
+    if (fact.startsWith('岛服回执：')) {
+      return failed.hasMatch(fact.split('。').first) &&
+          failed.hasMatch(answer) &&
+          RegExp('出门|出发|行程|走|到|去').hasMatch(answer);
+    }
+    if (!fact.startsWith('岛服确认了这趟路程。') ||
+        failed.hasMatch(answer) ||
+        RegExp('没|未到|还在路上|不确定|可能|准备|预计|就要|[?？]').hasMatch(answer)) {
+      return false;
+    }
+    final place = RegExp(r'^岛服确认了这趟路程。所在地点：([^。]+)。').firstMatch(fact)?[1];
+    return (place == null || answer.contains(place)) &&
+        RegExp('到了|到达|抵达|走到|已经到|我现在在|走完').hasMatch(answer);
+  }
+
+  bool get hasPhoto => _albums.isNotEmpty;
+  static final _photoContext = RegExp('照片|合照|相片|岛照|普通照|艺术照');
+  bool get _rate =>
+      islandPhotoScore(owner.header) != null &&
+      (_photoContext.hasMatch(owner.header) ||
+          recent.isNotEmpty && _photoContext.hasMatch(recent.last));
+
+  Map<String, dynamic> _tool(
+    String name,
+    String description, [
+    String? field,
+  ]) => {
+    'name': name,
+    'description': description,
+    'parameters': {
+      'type': 'object',
+      'properties': {
+        ?field: {'type': 'string'},
+        if (name == 'app_island_timer')
+          'destination': {'type': 'string', 'description': '若有明确目的地，只填地点名或地址。'},
+        if (name == 'app_island_status') ...{
+          'to': {'type': 'string', 'description': '按委托对象的昵称或鱼号查询'},
+          'day': {
+            'type': 'integer',
+            'description': '北京时间相对今天的天数，昨天 -1，今天 0，缺省不限日期',
+          },
+          'dateBy': {
+            'type': 'string',
+            'enum': ['born', 'due', 'result'],
+            'description': '按登记日 born（默认）、预定日 due 或有结果的日期 result 查询',
+          },
+          'offset': {
+            'type': 'integer',
+            'minimum': 0,
+            'description': '已查看的委托数，默认 0',
+          },
+        },
+      },
+    },
+  };
+
+  late final registered = <Map<String, dynamic>>[
+    _tool(
+      'app_island_status',
+      '查看本机行程、限时活动及私信委托。问到已办委托也用此工具，优先按人或日期查询。核对结果无需重发。',
+    ),
+    if (attach != null)
+      _tool(
+        'app_island_attach',
+        '主人要看已有的岛上照片或画时，在本次私聊中附上原图。query 填作品标识或描述。',
+        'query',
+      ),
+    if (_rate) _tool('app_island_rate_photo', '按本人指定星数给最近的岛上照片评分。'),
+    if (timer != null &&
+        timer!.action != 'status' &&
+        timer!.action != 'discuss')
+      _tool(
+        'app_island_timer',
+        '处理主人指定的限时上岛、预约、延长或结束。'
+            '只用这项处理计时，不重复发起出门。aim 填自己的出门打算，时间从本轮指令提取。',
+        'aim',
+      ),
+  ];
+  bool contains(String name) => registered.any((tool) => tool['name'] == name);
+
+  Future<void> committed(String answer, List<IslandErrandFact> reported) async {
+    if (_report != null && tripCovered(answer, _reportFact)) {
+      await service.reportConsumed(nonce, _report!);
+    }
+    if (_trips.isNotEmpty) {
+      await service.acknowledgeTrips(
+        nonce,
+        _trips,
+        (fact) => tripCovered(answer, fact),
+      );
+    }
+    if (reported.isNotEmpty) {
+      await service.consumeErrandReports(nonce, reported);
+    }
+    if (_albums.isNotEmpty) await service.islandImagesDelivered(nonce, _albums);
+  }
+
+  Future<Map<String, dynamic>> run(
+    String name,
+    Map<String, dynamic> args,
+    bool writes,
+  ) async {
+    Map<String, dynamic> result(String text, {String status = 'succeeded'}) => {
+      'status': status,
+      'text': text,
+      'submitted': false,
+      'confirmed': false,
+      'local': true,
+    };
+    if (await stopped()) return result('操作已取消。', status: 'blocked');
+    if (name == 'app_island_status') {
+      var current = await service.islandPrivateStatus(
+        nonce,
+        includeResult: true,
+      );
+      final id = RegExp(
+        r'^回执标识：((?:go|time|time_dsh)_[a-f0-9]{24}|go_[a-f0-9]{64})\n',
+      ).firstMatch(current);
+      if (id != null) {
+        _report = id[1];
+        current = current.substring(id.end);
+        _reportFact = current;
+      }
+      final session = await service.changeIslandSession(
+        nonce,
+        'status',
+        messageId: messageId,
+        cancelled: stopped,
+      );
+      final offset = int.tryParse('${args['offset']}') ?? 0;
+      final records = await service.dshErrandFacts(
+        nonce,
+        to: args['to'] as String? ?? '',
+        at: at,
+        day: int.tryParse('${args['day']}'),
+        dateBy: args['dateBy'] as String? ?? 'born',
+        offset: offset,
+      );
+      for (final record in records) {
+        _errands[record.ref] = record;
+      }
+      return result(
+        [
+          current,
+          session,
+          if (records.isEmpty) '未查到相应的私信委托。',
+          for (final record in records) record.line,
+          if (records.length == 12) '要查后续委托可用 offset=${offset + 12}。',
+        ].where((s) => s.isNotEmpty).join('\n'),
+      );
+    }
+    if (name == 'app_island_attach' && attach != null) {
+      var attached = false;
+      final text = await service.queueIslandPhoto(
+        nonce,
+        args['query'] as String? ?? '',
+        ownerRequest: owner.albumRequest,
+        library: photoLibrary,
+        cancelled: stopped,
+        attach: (id) async {
+          if (await stopped()) return;
+          if (!_albums.contains(id)) {
+            await attach!(id);
+            _albums.add(id);
+          }
+          attached = true;
+        },
+      );
+      return {
+        ...result(text, status: attached ? 'succeeded' : 'no_result'),
+        'attached': attached,
+      };
+    }
+    if (!writes) return result('本轮只能查看，未改动。', status: 'blocked');
+    if (name == 'app_island_rate_photo' && _rate) {
+      return result(
+        await service.rateIslandPhoto(nonce, owner.header, at, stopped),
+      );
+    }
+    final upstreamGo = handlesTrip(name, args);
+    if ((name == 'app_island_timer' || upstreamGo) && timer != null) {
+      final t = timer!;
+      if (t.action == 'clarify') {
+        return result(IslandTimeRequest.ambiguous, status: 'no_result');
+      }
+      final aim = (upstreamGo ? args['plan'] : args['aim']) as String?;
+      final destination =
+          (name == 'fishbowl_isle_act'
+              ? IslandTimeRequest.walkDestination(args)
+              : null) ??
+          IslandTimeRequest.destinationOf(
+            aim ?? '',
+            request: owner.referenceText,
+            hint: args['destination'] as String? ?? '',
+          );
+      final text = await service.changeIslandSession(
+        nonce,
+        t.action,
+        messageId: messageId,
+        cancelled: stopped,
+        startAt: t.start,
+        endAt: t.end,
+        minutes: t.minutes,
+        target: t.target,
+        aim: aim?.trim().isNotEmpty == true
+            ? aim!
+            : destination.isEmpty
+            ? '去岛上逛逛'
+            : '去$destination',
+        destination: destination,
+        goArgs: upstreamGo ? args : null,
+      );
+      return result(text);
+    }
+    return result('当前会话未提供该功能。', status: 'blocked');
+  }
+}

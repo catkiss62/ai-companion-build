@@ -192,7 +192,7 @@ class IslandStories {
         if (fact == null
             ? !committed
             : fact['status'] != 'active' ||
-              fact['content'] != _content(row, original)) {
+                  fact['content'] != _content(row, original)) {
           continue;
         }
         batch.update(
@@ -267,7 +267,8 @@ class IslandStories {
           isolateSourceIdentity: true,
           sourceContextJson: jsonEncode({
             'island_event': row['rid'],
-            if (self.mentions(row['detail'] as String)) 'island_self': self.name,
+            if (self.mentions(row['detail'] as String))
+              'island_self': self.name,
             'date': when,
           }),
         );
@@ -291,6 +292,15 @@ class IslandStories {
       }
     }
   }
+
+  // A terminal result owed to the owner has its own delivery worker. Keep
+  // the experience eligible for memory while preventing a second chat push.
+  // Match the id again at commit in case the event preceded the order ACK.
+  static String _notAnOrderReport(String table) =>
+      "NOT EXISTS(SELECT 1 FROM island_media_reports r "
+      "JOIN island_media_requests m ON r.fish=m.fish AND r.ref=m.ref "
+      "WHERE $table.fish=r.fish AND $table.rid IN "
+      "('event:media:'||m.oid,'event:paint_commission:'||m.oid))";
 
   Future<IslandStory?> offer(DateTime now) async {
     // Accounts without a binding, including hosts without secure storage,
@@ -331,8 +341,7 @@ class IslandStories {
       "AND NOT EXISTS(SELECT 1 FROM island_report_attempts t WHERE t.fish=s.fish AND t.ref='share:'||s.rid AND t.retry_at>?) "
       'AND NOT EXISTS(SELECT 1 FROM island_runtime i WHERE i.fish=s.fish AND i.lineage!=?) '
       "AND (p.rid IS NULL OR p.album!='' OR p.attempts>=6) "
-      "AND NOT EXISTS(SELECT 1 FROM island_media_reports r JOIN island_media_requests m ON r.fish=m.fish AND r.ref=m.ref "
-      "WHERE s.fish=r.fish AND s.rid='event:media:'||m.oid) "
+      "AND ${_notAnOrderReport('s')} "
       // Stable media receipts and delivered album IDs deduplicate images.
       // Similar captions must never hide a newer, distinct order forever.
       'AND NOT EXISTS(SELECT 1 FROM island_stories old LEFT JOIN island_album_inbox a '
@@ -374,9 +383,10 @@ class IslandStories {
     final key = 'share:${story.row['rid']}';
     final pair = [story.fish, key];
     final owned = [story.fish, story.row['rid'], story.fish, story.epoch];
-    const pending =
+    final pending =
         'fish=? AND rid=? AND shared=0 AND EXISTS '
-        '(SELECT 1 FROM fish WHERE id=? AND epoch=? AND enabled=1)';
+        '(SELECT 1 FROM fish WHERE id=? AND epoch=? AND enabled=1) '
+        "AND ${_notAnOrderReport('island_stories')}";
     Future<void> finish(int time) => local.transaction((txn) async {
       final changed = await txn.update(
         'island_stories',
@@ -524,7 +534,8 @@ class IslandStories {
       final text = IslandPhotoLibrary.safeText(reply['text'], 360);
       if (reply['share'] is! bool ||
           (reply['share'] == true &&
-              (reply['text'] is! String || text.isEmpty ||
+              (reply['text'] is! String ||
+                  text.isEmpty ||
                   self.misattributes(text) ||
                   !story.acceptsWording(text)))) {
         await IslandUsage.failure(
@@ -572,13 +583,13 @@ class IslandStories {
         workFence: fence,
         islandShareGuard: (_) async {
           if (!await active()) return false;
-          final pending = await local.query(
+          final live = await local.query(
             'island_stories',
             columns: ['shared'],
-            where: 'fish=? AND rid=? AND shared=0',
-            whereArgs: [story.fish, story.row['rid']],
+            where: pending,
+            whereArgs: owned,
           );
-          return pending.isNotEmpty;
+          return live.isNotEmpty;
         },
       );
       if (failed != null) return null;
