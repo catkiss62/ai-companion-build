@@ -8,8 +8,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-const _short = {'fish_id': 'f_1', 'name': '浅浅'};
-const _full = {'fish_id': 'f_2', 'name': '丶浅浅'};
+const _short = {'fish_id': 'f_1', 'name': '绵绵'};
+const _full = {'fish_id': 'f_2', 'name': '丶绵绵'};
 // AstrBot tests/mock/mock_town.py returns this even for a specific section.
 const _compact = '消息：阿鲸：晚上来码头吗。动态：阿鲸 m1：今天钓到一条大鱼。可以认识的鱼：阿岚（你们都常去雾灯茶寮）。';
 
@@ -17,7 +17,7 @@ void main() {
   sqfliteFfiInit();
   late Database db;
   late IslandService service;
-  late List<Map> friends, threads;
+  late List<Map> friends, threads, visits, recent;
   late Map Function(String) feed;
   late String? outcome;
   Map bondExtras = {};
@@ -30,6 +30,8 @@ void main() {
     sections.clear();
     friends = [_short, _full];
     threads = [];
+    visits = [];
+    recent = [];
     outcome = 'sent';
     feed = (section) => {
       'ok': true,
@@ -90,6 +92,8 @@ void main() {
           },
           'bonds' => {'friends': friends, ...bondExtras},
           'phone' => {'threads': threads},
+          'visits' => {'ok': true, 'fish_id': 'me', 'visits': visits},
+          'record' => {'ok': true, 'fish_id': 'me', 'recent': recent},
           _ => throw StateError('unexpected mock route $path'),
         });
       }),
@@ -132,23 +136,23 @@ void main() {
     'DM and invitation verify exact owner name or ID even if planner loses a symbol',
     () async {
       for (final request in [
-        '给丶浅浅发私信',
-        '给·浅浅发私信',
-        '给浅浅sama发私信',
-        '给小浅浅发私信',
+        '给丶绵绵发私信',
+        '给·绵绵发私信',
+        '给绵绵sama发私信',
+        '给小绵绵发私信',
         '给f_2发私信',
-        '给浅浅和丶浅浅发私信',
+        '给绵绵和丶绵绵发私信',
       ]) {
-        await social('phone', request, {'to': '浅浅'});
+        await social('phone', request, {'to': '绵绵'});
       }
-      await social('meet', '约丶浅浅去散步', {
+      await social('meet', '约丶绵绵去散步', {
         'to': 'f_1',
         'place': '码头',
         'in_hours': 1,
       });
       expect(sent, isEmpty);
-      await social('phone', '给丶浅浅发私信', {'to': 'f_2'});
-      await social('phone', '给鱼号f_1发私信', {'to': '浅浅'});
+      await social('phone', '给丶绵绵发私信', {'to': 'f_2'});
+      await social('phone', '给鱼号f_1发私信', {'to': '绵绵'});
       expect(sent.map((p) => p['to']), ['f_2', 'f_1']);
     },
   );
@@ -158,7 +162,7 @@ void main() {
     () async {
       friends = [
         _short,
-        {'name': '浅浅', 'fish_id': 'f_3'},
+        {'name': '绵绵', 'fish_id': 'f_3'},
       ];
       threads = [
         {
@@ -166,7 +170,7 @@ void main() {
           'with': [_short],
         },
       ];
-      await social('phone', '发私信给浅浅', {'to': '浅浅'});
+      await social('phone', '发私信给绵绵', {'to': '绵绵'});
       friends = [];
       threads = [
         {
@@ -177,7 +181,7 @@ void main() {
           'with': [_short, _full],
         },
       ];
-      await social('phone', '发私信给浅浅', {'to': '浅浅'});
+      await social('phone', '发私信给绵绵', {'to': '绵绵'});
       expect(sent, isEmpty);
       threads = [
         {
@@ -185,8 +189,106 @@ void main() {
           'with': [_short],
         },
       ];
-      await social('phone', '发私信给浅浅', {'to': '浅浅'});
+      await social('phone', '发私信给绵绵', {'to': '绵绵'});
       expect(sent.single['to'], 'f_1');
+    },
+  );
+
+  test(
+    'a known visitor, playmate or mentor is reachable without prior DMs',
+    () async {
+      friends = [];
+      const recentVisit = {
+        'visit_id': 'v_yes',
+        'state': 'ended',
+        'with': _short,
+      };
+      visits = [recentVisit];
+      await social('phone', '给绵绵发私信，就说「谢谢你的招呼，以后再聊。」', {'to': '绵绵'});
+      expect(sent.single['text'], '谢谢你的招呼，以后再聊。');
+      visits = [];
+      recent = [
+        {
+          'game_id': 'g_1',
+          'ended': now.millisecondsSinceEpoch ~/ 1000 - 60,
+          'players': [_short],
+        },
+      ];
+      await social('phone', '发私信给绵绵', {'to': '绵绵'});
+      recent = [];
+      bondExtras = {
+        'buddy': _short,
+        'guiding': [_full],
+      };
+      await social('phone', '发私信给绵绵', {'to': '绵绵'});
+      await social('phone', '发私信给丶绵绵', {'to': '丶绵绵'});
+      bondExtras = {};
+      friends = [
+        {..._short, 'friend': false, 'met': 1},
+      ];
+      await social('phone', '发私信给绵绵', {'to': '绵绵'});
+      expect(sent.map((m) => m['to']), ['f_1', 'f_1', 'f_1', 'f_2', 'f_1']);
+    },
+  );
+
+  test(
+    'a matching visit cannot resolve ambiguous bonds, an explicit verified ID can',
+    () async {
+      friends = [
+        _short,
+        {'name': '绵绵', 'fish_id': 'f_3'},
+      ];
+      visits = [
+        {'visit_id': 'v_yes', 'state': 'ended', 'with': _short},
+      ];
+      await social('phone', '发私信给绵绵', {'to': '绵绵'});
+      await social('phone', '发私信给绵绵', {'to': 'f_1'});
+      expect(sent, isEmpty);
+      await social('phone', '给鱼号f_1发私信', {'to': 'f_1'});
+      expect(sent.single['to'], 'f_1');
+    },
+  );
+
+  test(
+    'a meeting about a photo is just an invitation, nested orders cannot go out',
+    () async {
+      const meeting = {'place': '码头', 'in_hours': 1, 'what': '散步拍照'};
+      const request = '约绵绵去码头拍照';
+      outcome = 'meet';
+      await social('meet', request, {
+        'to': '绵绵',
+        'meet': {...meeting, 'price': 1},
+      });
+      expect(sent, isEmpty);
+      await social('meet', request, {
+        'to': '绵绵',
+        'meet': meeting,
+        'text': '不请客，只散步拍照。',
+      });
+      expect(sent.single['meet'], meeting);
+      expect(sent.single.keys, unorderedEquals(['to', 'text', 'meet']));
+    },
+  );
+
+  test(
+    'a deferred greeting may target a verified visitor without a bond',
+    () async {
+      friends = [];
+      visits = [
+        {
+          'visit_id': 'v_one',
+          'state': 'ended',
+          'participants': [_short],
+        },
+      ];
+      expect(
+        await errand('defer', '下次在鱼缸岛遇到绵绵，替我问好。', ['绵绵']),
+        startsWith('已记下'),
+      );
+      final row = (await db.query('island_errand_people')).single;
+      expect(row['peer'], 'f_1');
+      expect(row['kind'], 'phone');
+      expect(sent, isEmpty);
     },
   );
 
@@ -194,21 +296,21 @@ void main() {
     'wrong name or omitted planner field cannot withdraw another fish or the entire order',
     () async {
       expect(
-        await errand('defer', '鱼缸岛明天回复浅浅和丶浅浅', ['浅浅', '丶浅浅']),
+        await errand('defer', '鱼缸岛明天回复绵绵和丶绵绵', ['绵绵', '丶绵绵']),
         startsWith('已记下'),
       );
       for (final text in [
         '取消鱼缸岛回复小白的委托',
-        '取消鱼缸岛回复浅浅sama的委托',
-        '取消鱼缸岛回复·浅浅的委托',
+        '取消鱼缸岛回复绵绵sama的委托',
+        '取消鱼缸岛回复·绵绵的委托',
       ]) {
         expect(await errand('withdraw', text), isNot(startsWith('已撤回')));
       }
       expect(
-        await errand('withdraw', '取消鱼缸岛回复丶浅浅的委托', ['浅浅']),
+        await errand('withdraw', '取消鱼缸岛回复丶绵绵的委托', ['绵绵']),
         isNot(startsWith('已撤回')),
       );
-      expect(await errand('withdraw', '取消鱼缸岛回复丶浅浅的委托'), startsWith('已撤回 1'));
+      expect(await errand('withdraw', '取消鱼缸岛回复丶绵绵的委托'), startsWith('已撤回 1'));
       final rows = await db.query('island_errand_people', orderBy: 'peer');
       expect(rows.map((r) => r['stage']), ['waiting', 'cancelled']);
       expect(await errand('withdraw', '取消全部鱼缸岛回复委托'), startsWith('已撤回 1'));
@@ -303,8 +405,8 @@ void main() {
   test(
     'only meet confirms invitation; ordinary sent is inconclusive',
     () async {
-      Future<String> invite() => social('meet', '约浅浅去码头一起散步', {
-        'to': '浅浅',
+      Future<String> invite() => social('meet', '约绵绵去码头一起散步', {
+        'to': '绵绵',
         'place': '码头',
         'in_hours': 1,
       });

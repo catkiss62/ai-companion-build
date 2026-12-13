@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../storage/secure_config.dart';
 import 'island_client.dart';
+import 'island_reading.dart';
 import 'island_jingyu.dart';
 import 'island_identity.dart';
 import 'island_rest.dart';
@@ -22,20 +23,24 @@ import 'island_relay.dart';
 import 'island_turn_policy.dart';
 import 'island_photo_library.dart';
 part 'island_queries.dart';
+part 'island_gallery.dart';
 part 'island_immediate.dart';
 part 'island_errands.dart';
 part 'island_wish.dart';
 part 'island_session.dart';
 part 'island_media.dart';
+part 'island_media_options.dart';
 part 'island_media_review.dart';
 part 'island_media_intent.dart';
 part 'island_album.dart';
 part 'island_album_recovery.dart';
 part 'island_autonomy.dart';
+part 'island_interactions.dart';
 part 'island_spending.dart';
 part 'island_receiver.dart';
 part 'island_report_queue.dart';
 part 'island_events.dart';
+part 'island_visit.dart';
 part 'island_sprite.dart';
 
 typedef IslandRecap =
@@ -161,7 +166,7 @@ class IslandService {
       if (title.contains('回合')) return 'turn';
       if (title.contains('来访')) return 'visit';
       if (title.contains('游戏')) return 'game';
-      if (title.contains('鲸遇')) return 'social';
+      if (title.contains('鲸遇') || title.contains('小手机')) return 'social';
       if (title.contains('照片') || title.contains('拍照')) return 'photo';
       if (title.contains('同步')) return 'sync';
       if (title.contains('打算')) return 'intent';
@@ -170,6 +175,8 @@ class IslandService {
     }
 
     const safeStates = {
+      '主动略过',
+      '部分提交',
       '已申请',
       '已恢复',
       '已撤回',
@@ -241,6 +248,7 @@ class IslandService {
             'at': row['at'],
             'kind': kind(row['title'] as String),
             if (IslandJingyu.diagnostics(row['jy_check']) case final check?) 'jingyuCheck': check,
+            if (_IslandInteractions.diagnostics(row['jy_check']) case final interaction?) 'interaction': interaction,
             if (_reasonCode(row['detail']) case final String why) 'reason': why,
             'state': safeStates.contains(row['state']) ? row['state'] : 'other',
           },

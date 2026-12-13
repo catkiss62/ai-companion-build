@@ -405,8 +405,8 @@ void main() {
         IslandTurnPolicy.bounded({
           'kind': 'agency',
           'packet': packet,
-        }, bad)?.containsKey('phone'),
-        false,
+        }, bad),
+        isNull,
       );
     },
   );

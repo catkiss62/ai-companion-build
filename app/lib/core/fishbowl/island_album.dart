@@ -312,6 +312,19 @@ extension IslandAlbum on IslandService {
   /// Partial exports and missing events are recoverable via an explicit query.
   /// No network requests for fish without pending image orders.
   Future<void> syncIslandPhotos({IslandPhotoLibrary? library}) async {
+    try {
+      await _syncIslandAlbumImages(library: library);
+    } finally {
+      // A missing or rate-limited gallery file cannot block album delivery.
+      try {
+        await recoverGallery(library: library);
+      } catch (_) {
+        // Recovery runs on its own bounded retry schedule.
+      }
+    }
+  }
+
+  Future<void> _syncIslandAlbumImages({IslandPhotoLibrary? library}) async {
     final b = await _binding();
     if (b == null) return;
     final fish = b['id'] as String, nonce = b['nonce'] as String;

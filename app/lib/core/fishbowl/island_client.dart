@@ -104,6 +104,11 @@ class IslandClient {
     );
   }
 
+  static Map<String, Object?> canonicalLook(Map w) => _filters(
+    islandText(w['topic'], 30), Map<String, Object?>.from(w),
+    verb: islandText(w['verb'], 60),
+  );
+
   static const lookTopics = {
     '我的',
     '玩的',
@@ -284,6 +289,86 @@ class IslandClient {
     }
     return _send(token,'isle/act',body:{'ref':ref,'world':world},
         giftFish:fish,timeout:const Duration(seconds:25));
+  }
+
+  // Outside §8: these are read-only POSTs. Never forward a shop description
+  // or an LLM response as an API body.
+  static bool paintId(Object? value) =>
+      value is String &&
+      RegExp(r'^[A-Za-z0-9_-]{1,80}$').hasMatch(value) &&
+      islandText(value, 80) == value;
+
+  Future<Map<String, dynamic>> paintShops(
+    String token, {
+    String venue = '',
+  }) {
+    if (venue.isNotEmpty && !paintId(venue)) {
+      throw const IslandError('画铺号无效。');
+    }
+    return _send(
+      token,
+      venue.isEmpty ? 'paint_look' : 'paint_gallery',
+      body: {if (venue.isNotEmpty) 'venue_id': venue},
+      timeout: const Duration(seconds: 6),
+    );
+  }
+
+  /// Only a finished work selected from an authenticated listing can use
+  /// these forms. Commissioning, trying a recipe and opening a shop never can.
+  Future<Map<String, dynamic>> buyPainting(
+    String token,
+    String fish,
+    String ref,
+    Map<String, Object?> fields, {
+    required bool isle,
+  }) {
+    final work = fields['work_id'] ?? fields['buy'];
+    final venue = fields['venue_id'];
+    if (!paintId(work) ||
+        !RegExp(r'^ia_[a-f0-9]{32}$').hasMatch(ref) ||
+        venue != null && !paintId(venue) ||
+        fields.keys.any((k) => !{'work_id', 'venue_id', 'buy', 'do'}.contains(k)) ||
+        (isle
+            ? fields['do'] != 'gallery' ||
+                  !(fields['buy'] == work && fields['work_id'] == null ||
+                      fields['buy'] == true && fields['work_id'] == work)
+            : fields.containsKey('do') || fields.containsKey('buy'))) {
+      throw const IslandError('未核实具体的成品画购买选项。');
+    }
+    return _send(
+      token,
+      isle ? 'isle/act' : 'paint_buy',
+      body: isle ? {'ref': ref, 'world': fields} : fields,
+      giftFish: fish,
+      timeout: const Duration(seconds: 20),
+    );
+  }
+
+  Future<Map<String, dynamic>> paintingPart(
+    String token,
+    String order,
+    int n,
+    int part,
+  ) {
+    if (!paintId(order) || n < 0 || n > 99 || part < 0 || part >= 128) {
+      throw const IslandError('画作文件编号无效。');
+    }
+    return _send(
+      token,
+      'paint_file',
+      body: {'order_id': order, 'n': n, 'part': part},
+    );
+  }
+
+  Future<Map<String, dynamic>> confirmPainting(
+    String token,
+    String order, {
+    int? n,
+  }) {
+    if (!paintId(order) || n != null && (n < 0 || n > 99)) {
+      throw const IslandError('画作收件编号无效。');
+    }
+    return _send(token, 'paint_done', body: {'order_id': order, 'n': ?n});
   }
 
   Future<Map<String, dynamic>> orderMedia(

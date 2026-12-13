@@ -115,7 +115,7 @@ class IslandPrivateAgent {
 问当前位置查“我的”，附近还要查“玩的”或地图。质疑没动只核实位置和回执。约定读朋友相关栏目。资料里说过的事不代表发生了。未确认不得当成成功。
 明确取消与指定朋友已约好的见面用 friends 的 cancel_meet，to 写对方原名或鱼号，不能用 stop 或 withdraw。当前让你带话时，正文的时间、问句和引号只属于要发的消息。指定了私信内容时，text 只用指定的正文，保留原来的意思、时间、地点、否定和问句。要求先审稿、暂缓、保密或改人时不发送。
 明确让你明后天回应或下次遇到时问好，可先看鲸遇、私信。如果愿意接下，用 friends 的 defer，没明确点名就省略 with，交给本机核实待回的人。只查回复进度用“委托”，明确撤回未办部分用 withdraw。委托不用 suggest 或即时消息。随口提议不是委托。
-公开互动只使用岛上可公开的资料。要求发已有作品用 album。新付费订单先核对好友、商店等真实资料，合影 with 填鱼号数组，艺术照 art，画铺 paint 须有 venue_id，点歌 song 须有 to 和 title。查资料、纠错、提建议都不下单。
+公开互动只使用岛上可公开的资料。认识的鱼可以按可靠的来信、带新、曾经串门或一起玩的鱼号核实，重名不猜。要求发已有作品用 album。新付费订单先核对好友、商店等真实资料，合影 with 填鱼号数组，艺术照 art。按要求用相应的 recipe（R-后十位十六进制方子号）或 studio（P-后八位十六进制摄影店号）拍照，只用查到的真实编号。画铺约稿 paint 须有 venue_id，可写 wish、to、occasion。点歌 song 须有 to 和 title。要逛画廊、选成品画，用 media 的画廊，可附 venue_id。只有明确叫你买指定成品画才可用 buy_art，work_id 写作品号或完整标题，不做经营、试画或购买配方。查资料、纠错、提建议都不下单。
 ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片。'}
 ''';
 
@@ -433,6 +433,14 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
           if (_errandOp == '委托') _errandResult = status;
           return _result(call, status, label: '查看岛上委托');
         }
+        if (id == FishbowlTools.media && (op == '画廊' || op == '画铺')) {
+          final data = await service.galleryBrowse(
+            nonce,
+            venue: args['venue_id'] ?? '',
+          );
+          if (await _stopped()) return denied('查询已停止。');
+          return _result(call, data, label: '查看画廊和在售作品');
+        }
         if (op != '本机行程' &&
             _echo({
               for (final e in args.entries)
@@ -500,6 +508,9 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
                     'post',
                     'with',
                     'venue_id',
+                    'recipe',
+                    'studio',
+                    'work_id',
                     'in_hours',
                     'at',
                   }.contains(e.key))
@@ -513,6 +524,31 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
           (!await service.claimIslandEffect(nonce, _epoch, messageId, id) ||
               await _stopped())) {
         return denied('这条消息已经处理或状态已改变，先查原回执，不重复发起。');
+      }
+      if (id == FishbowlTools.media && op == 'buy_art') {
+        final response = await service.buyGallery(
+          nonce,
+          messageId,
+          user,
+          args['work_id'] ?? '',
+          _stopped,
+          venue: args['venue_id'] ?? '',
+        );
+        if (await _stopped()) return denied('接管状态已变，请核实原订单。');
+        final saved = response.startsWith('成品画已保存');
+        final pending =
+            response.contains('受理成品画订单') && !response.contains('没有受理') ||
+            response.contains('订单已受理') ||
+            response.contains('待核对') ||
+            response.startsWith('已收到成品画订单');
+        if (!saved && !pending) return denied(response);
+        service.invalidateIslandExtras();
+        return _result(
+          call,
+          response,
+          label: saved ? '已保存成品画' : '成品画 · 等待核实',
+          completed: saved,
+        );
       }
       if (errand) {
         final result = await _errand(
@@ -896,7 +932,8 @@ ${_auto ? '' : '自主上岛已关闭，当前只能查询和查看已有相片�
             final candidate = _visibleFact(data['summary'] as String);
             if (!_privateFields.hasMatch(candidate) &&
                 !RegExp(r'[{}\[\]]').hasMatch(candidate)) {
-              if (!_self.misattributes(candidate)) summary = islandText(candidate, 600);
+              if (!_self.misattributes(candidate))
+                summary = islandText(candidate, 600);
             }
           }
         } catch (_) {

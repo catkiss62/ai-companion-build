@@ -811,12 +811,32 @@ class IslandStore {
         '(SELECT 1 FROM island_turns t WHERE t.fish=island_spend_holds.fish AND t.turn=island_spend_holds.turn AND t.sent IN (0,2) AND t.expires<?)',
         [now.millisecondsSinceEpoch],
       );
+      // Most turn bodies live two days. A retail painting also needs a
+      // delivery pointer for seven days and its work key while payment
+      // remains on the ledger. Retire only the pointer, never the key.
+      const delivery = ',"paint_delivery":';
+      await txn.rawUpdate(
+        "UPDATE island_turns SET answer=substr(answer,1,instr(answer,?)-1)||'}' "
+        "WHERE sent=1 AND done=1 AND answer LIKE ? AND instr(answer,?)>0 "
+        "AND EXISTS(SELECT 1 FROM island_coin_orders c WHERE "
+        "c.fish=island_turns.fish AND c.turn=island_turns.turn AND c.checked<?)",
+        [
+          delivery,
+          '{"paint_buy":%,"paint_delivery":%',
+          delivery,
+          now.subtract(const Duration(days: 7)).millisecondsSinceEpoch,
+        ],
+      );
       await txn.delete(
         'island_turns',
         where:
-            'expires < ? AND NOT EXISTS (SELECT 1 FROM island_spend_holds h WHERE h.fish=island_turns.fish AND h.turn=island_turns.turn AND h.confirmed=0)',
+            'expires < ? AND NOT EXISTS (SELECT 1 FROM island_spend_holds h WHERE h.fish=island_turns.fish AND h.turn=island_turns.turn AND h.confirmed=0) '
+            'AND NOT (sent=1 AND done<>2 AND answer LIKE ? AND EXISTS '
+            '(SELECT 1 FROM island_coin_orders c WHERE c.fish=island_turns.fish '
+            "AND c.turn=island_turns.turn AND c.phase IN ('sent','done')))",
         whereArgs: [
           now.subtract(const Duration(days: 2)).millisecondsSinceEpoch,
+          '{"paint_buy":%',
         ],
       );
       if (reserveCents > 0) {

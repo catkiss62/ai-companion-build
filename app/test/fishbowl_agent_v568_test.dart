@@ -10,6 +10,7 @@ import 'package:ai_companion_localfirst/core/agent/on_demand_agent_entry.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_chat.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_coin_ledger.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
@@ -159,6 +160,26 @@ void main() {
               },
             },
             'agency' => {'ok': true},
+            'paint_look' => {
+              'ok': true,
+              'fish_id': 'f1',
+              'works': [
+                {
+                  'work_id': 'w_1',
+                  'title': '沙滩散步',
+                  'price_coin': 12,
+                  'buy': {'work_id': 'w_1'},
+                },
+              ],
+            },
+            'paint_buy' => {
+              'ok': true,
+              'work_id': 'w_1',
+              'spent_coin': 12,
+              'state': 'done',
+            },
+            'spending' => {'fish_id': 'f1', 'today': '0.00', 'currency': 'CNY'},
+
             'look' => {
               'ok': true,
               'text': jsonDecode(r.body)['read']['topic'] == '我的'
@@ -192,6 +213,42 @@ void main() {
     await app.closeForTesting();
     await db.close();
   });
+
+  test(
+    'gallery lookup never commits inferred purchases, even in a follow-up tool call',
+    () async {
+      final data = await chat('鱼缸岛画廊有哪些成品画？', [
+        [call('media', '画廊')],
+        [
+          call('media', 'buy_art', args: {'work_id': 'w_1'}),
+        ],
+      ]);
+      expect(count('paint_look'), 1);
+      expect(count('paint_buy'), 0);
+      expect(data, contains('沙滩散步'));
+    },
+  );
+  test(
+    'an explicit work in owner chat is rechecked before a single purchase',
+    () async {
+      await IslandCoinLedger.sync(db, 'f1', now, {
+        'coinBalance': '100',
+        'coinRate': '0.01',
+      });
+      final result = await chat('鱼缸岛，买下成品画《沙滩散步》', [
+        [
+          call('media', 'buy_art', args: {'work_id': 'w_1'}),
+        ],
+        [
+          call('media', 'buy_art', args: {'work_id': 'w_1'}),
+        ],
+      ]);
+      expect(count('paint_look'), 1, reason: result);
+      expect(count('paint_buy'), 1, reason: result);
+      expect(count('photo'), 0);
+      expect(result, contains('受理成品画订单'));
+    },
+  );
 
   test(
     'nine real tools are isolated from ordinary requests and untrusted native calls',

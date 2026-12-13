@@ -105,7 +105,9 @@ abstract final class IslandJingyu {
     final source =
         input.length == 1 &&
             wrapped is Map &&
-            (wrapped.containsKey('jy') || wrapped.containsKey('phone'))
+            (wrapped.containsKey('jy') ||
+                wrapped.containsKey('phone') ||
+                wrapped.containsKey('note'))
         ? Map<String, dynamic>.from(wrapped)
         : input;
     Object? raw = source['jy'];
@@ -124,7 +126,7 @@ abstract final class IslandJingyu {
           source.keys.every(
             (k) => const {'action', 'note', 'jy', 'phone'}.contains(k),
           ))
-        return {};
+        return {if (source['note'] != null) 'note': source['note']};
       return {
         'jy': [
           const {'do': 'unknown'},
@@ -132,6 +134,7 @@ abstract final class IslandJingyu {
       };
     }
     return {
+      if (source['note'] != null) 'note': source['note'],
       if (list.isNotEmpty) 'jy': list.take(3).map(_action).toList(),
       if (source['phone'] != null)
         'phone': source['phone'] is Map || source['phone'] is List
@@ -210,7 +213,7 @@ abstract final class IslandJingyu {
   /// Only known field *names* survive. Never echo player-provided strings,
   /// dynamic keys, account identifiers, message bodies or contact names.
   static Map<String, Object>? diagnostics(Object? stored) {
-    if (stored is! String || stored.length > 280) return null;
+    if (stored is! String || stored.length > 1024) return null;
     try {
       final data = jsonDecode(stored);
       if (data is! Map) return null;

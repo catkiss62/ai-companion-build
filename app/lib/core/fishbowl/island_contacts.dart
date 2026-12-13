@@ -12,6 +12,13 @@ class IslandContact {
   // Opaque key for the exact incoming message. No private text enters the
   // device queue or a public generation prompt.
   final String sourceStamp;
+  // +576 keyed messages by a complete thread snapshot. Retain that digest
+  // for errands already on disk; stable IDs also work across turn envelopes.
+  final String legacyStamp;
+  final Object? sourceTime;
+  bool get identified => sourceStamp.startsWith('m');
+  bool matchesStamp(Object? saved) =>
+      sourceStamp == saved || legacyStamp.isNotEmpty && legacyStamp == saved;
   const IslandContact({
     required this.kind,
     required this.name,
@@ -19,6 +26,8 @@ class IslandContact {
     required this.pending,
     this.answered = false,
     this.sourceStamp = '',
+    this.legacyStamp = '',
+    this.sourceTime,
   });
 }
 
@@ -52,6 +61,10 @@ List<IslandContact> islandContacts({
   required String selfId,
   required String selfName,
   Iterable<Map> extraFeeds = const [],
+  Iterable<Map> encounters = const [],
+  String? addressedId,
+  Set<String>? observed,
+  bool includeSenderIds = false,
 }) {
   // Contacts from different account snapshots must never be joined.
   if ([
@@ -77,12 +90,12 @@ List<IslandContact> islandContacts({
     Object? threadId,
   }) {
     if (raw is String) raw = {'name': raw};
-    if (raw is! Map || !_direct(raw)) return;
+    if (raw is! Map || !_direct(raw) || !_live(raw)) return;
     final from = raw['from'];
     final sender = from is Map ? from : const {};
     final id =
         sender['fish_id'] ?? sender['鱼号'] ?? raw['fish_id'] ?? raw['鱼号'] ?? '';
-    final name =
+    final label =
         sender['name'] ??
         sender['名字'] ??
         sender['昵称'] ??
@@ -92,10 +105,13 @@ List<IslandContact> islandContacts({
         raw['昵称'] ??
         raw['谁'] ??
         (from is String && from != id ? from : null);
+    final idOnly =
+        label == null && includeSenderIds && pending && kind == 'phone';
+    final name = idOnly ? id : label;
     if (name is! String ||
         name.isEmpty ||
         name.trim() != name ||
-        name.runes.length > 12 ||
+        !idOnly && name.runes.length > 12 ||
         _hidden.hasMatch(name) ||
         id is! String ||
         (id.isNotEmpty && !_validId.hasMatch(id))) {
@@ -103,7 +119,9 @@ List<IslandContact> islandContacts({
     }
     if (from is String && from != name && from != id) return;
     if (from is Map && raw['fish_id'] != null && raw['fish_id'] != id) return;
+    observed?.add(name);
     if (id.isNotEmpty) {
+      observed?.add(id);
       if (kind == 'phone') phoneIds.add(id);
       idToNames.putIfAbsent(id, () => {}).add(name);
       nameToIds.putIfAbsent(name, () => {}).add(id);
@@ -113,7 +131,7 @@ List<IslandContact> islandContacts({
     // The public mock exposes thread_id/msg_id. Older feeds can expose
     // only a name, or no IDs on a message. Bind to the best stable fields
     // we have without including read/unread counters or delivery state.
-    final stamp = pending
+    final legacy = pending
         ? sha256
               .convert(
                 utf8.encode(
@@ -132,6 +150,25 @@ List<IslandContact> islandContacts({
               )
               .toString()
         : '';
+    // The message number belongs to this sender and channel. Never use
+    // quoted messages, display names, or an outgoing row to lift a limit.
+    final msg = message['msg_id'] ?? message['message_id'] ?? message['hi_id'];
+    final hasNumber =
+        (msg is int && msg > 0) ||
+        (msg is String && _validId.hasMatch(msg) && msg != '0');
+    final stable = pending && hasNumber && id.isNotEmpty;
+    final author = message['from'];
+    final fromId = author is Map ? author['fish_id'] ?? author['鱼号'] : author;
+    final timed =
+        stable &&
+        (fromId == id || message['from_id'] == id) &&
+        (message['from_id'] == null || message['from_id'] == id) &&
+        (message['to'] == null ||
+            message['to'] == selfId ||
+            message['to'] == selfName);
+    final stamp = stable
+        ? 'm${sha256.convert(utf8.encode(jsonEncode([kind, id, '$msg']))).toString().substring(1)}'
+        : legacy;
     rows.add(
       IslandContact(
         kind: kind,
@@ -139,21 +176,44 @@ List<IslandContact> islandContacts({
         id: id,
         pending: pending,
         sourceStamp: stamp,
+        legacyStamp: legacy,
+        sourceTime: timed ? message['ts'] ?? message['created_at'] : null,
       ),
     );
   }
 
-  void known(Object? contacts) {
+  void known(Object? contacts, {bool bonds = false}) {
     for (final friend in _items(contacts).whereType<Map>()) {
-      if (friend['friend'] != false) add('phone', friend, false);
+      final met = friend['met'];
+      if (friend['friend'] != false ||
+          bonds && (met == true || met is num && met > 0)) {
+        add('phone', friend, false);
+      }
     }
+  }
+
+  // A town-confirmed acquaintance is sufficient for the phone endpoint.
+  // A place name, a mention in prose and a recommendation are not contacts.
+  void acquaintance(Object? raw) {
+    if (raw is! Map ||
+        !_direct(raw) ||
+        !_live(raw) ||
+        raw['from'] != null ||
+        raw['fish_id'] is! String ||
+        (raw['fish_id'] as String).isEmpty)
+      return;
+    add('phone', {
+      'fish_id': raw['fish_id'],
+      'name': raw['name'] ?? raw['名字'],
+    }, false);
   }
 
   // A freshly fetched conversation takes precedence over a possibly older
   // notification. unread can be positive even after she has already replied.
   void thread(Map thread) {
     final peers = thread['with'];
-    if (!_direct(thread) ||
+    if (!_live(thread) ||
+        !_direct(thread) ||
         !const {null, 'dm', 'direct', 'private'}.contains(thread['kind']) ||
         peers is! List ||
         peers.length != 1 ||
@@ -166,6 +226,7 @@ List<IslandContact> islandContacts({
     final last = _items(thread['messages']).lastOrNull;
     var incoming = false;
     if (last is Map &&
+        _live(last) &&
         _direct(last) &&
         (last['refused'] == null || last['refused'] == false) &&
         const {null, 'text', 'message', 'phone'}.contains(last['kind']) &&
@@ -205,7 +266,8 @@ List<IslandContact> islandContacts({
 
   void messages(Object? entries, {bool allowReplyId = false}) {
     for (final row in _items(entries).whereType<Map>()) {
-      if (!_direct(row) ||
+      if (!_live(row) ||
+          !_direct(row) ||
           row['mine'] == true ||
           row['is_self'] == true ||
           row['replied'] == true ||
@@ -240,7 +302,16 @@ List<IslandContact> islandContacts({
     }
   }
 
-  if (_live(friends)) known(friends['friends']);
+  if (_live(friends)) {
+    known(friends['friends'], bonds: true);
+    acquaintance(friends['buddy']);
+    for (final guidee in _items(friends['guiding'])) {
+      acquaintance(guidee);
+    }
+  }
+  for (final peer in encounters) {
+    acquaintance(peer);
+  }
   if (_live(phone)) {
     for (final t in _items(phone['threads']).whereType<Map>()) {
       thread(t);
@@ -251,6 +322,7 @@ List<IslandContact> islandContacts({
     if (social is Map) known(social['朋友那边']);
     known(source['朋友']);
     for (final part in [source, source['鲸遇']].whereType<Map>().where(_live)) {
+      acquaintance(part['带你的鱼']);
       for (final key in ['招呼', '可以认识', '可以认识的鱼', 'people']) {
         for (final item in _items(part[key])) {
           if (item is Map &&
@@ -264,7 +336,7 @@ List<IslandContact> islandContacts({
         messages(part[key]);
       }
       for (final box in [part['小手机'], part['私信']]) {
-        if (box is Map) {
+        if (box is Map && _live(box)) {
           messages(box['新消息']);
           messages(box['消息'], allowReplyId: true);
         } else {
@@ -285,15 +357,23 @@ List<IslandContact> islandContacts({
   for (final row in rows) {
     final name = row.name;
     final ids = nameToIds[name];
-    if (name == selfName || (ids?.length ?? 0) > 1) continue;
-    final id = ids?.single ?? '';
+    if (name == selfName) continue;
+    final ambiguous = (ids?.length ?? 0) > 1;
+    if (ambiguous && (row.id != addressedId || row.id.isEmpty)) continue;
+    final id = ambiguous ? row.id : ids?.single ?? '';
     if (id.isNotEmpty && (id == selfId || idToNames[id]!.length != 1)) continue;
     if (row.kind == 'phone' && !phoneIds.contains(id)) continue;
     final pending = row.pending && !answered.contains(name);
     final old = result[name];
     if (old == null ||
         (!old.pending && pending) ||
-        (old.pending == pending && old.kind == 'hi' && row.kind == 'phone')) {
+        (old.pending == pending && old.kind == 'hi' && row.kind == 'phone') ||
+        (pending &&
+            old.pending &&
+            old.kind == row.kind &&
+            row.sourceTime is num &&
+            (old.sourceTime is! num ||
+                (row.sourceTime as num) > (old.sourceTime as num)))) {
       result[name] = IslandContact(
         kind: row.kind,
         name: name,
@@ -301,6 +381,8 @@ List<IslandContact> islandContacts({
         pending: pending,
         answered: answered.contains(name),
         sourceStamp: pending ? row.sourceStamp : '',
+        legacyStamp: pending ? row.legacyStamp : '',
+        sourceTime: pending ? row.sourceTime : null,
       );
     }
   }

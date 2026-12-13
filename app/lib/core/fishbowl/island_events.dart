@@ -217,12 +217,19 @@ extension IslandEvents on IslandService {
       }
 
       final after = next ?? cursor;
+      final visits = <String, _VisitCheck>{};
       final saved = await db.transaction((txn) async {
         if (!await ownsPage(txn, cursor, firstRead: cursor.isEmpty)) {
           return false;
         }
         for (final item in items.whereType<Map>()) {
-          await _recordIslandEvent(txn, fish, item, now: clock());
+          await _recordIslandEvent(
+            txn,
+            fish,
+            item,
+            now: clock(),
+            visits: visits,
+          );
         }
         await txn.update(
           'island_stream',
@@ -233,6 +240,17 @@ extension IslandEvents on IslandService {
         return true;
       });
       if (!saved) return wait;
+      // The cursor and provisional evidence have already committed. Never
+      // hold a transaction (or lose events) while awaiting a visit transcript.
+      if (visits.isNotEmpty) {
+        await _confirmVisitSpeech(
+          fish,
+          token,
+          nonce,
+          visits,
+          (txn) => ownsPage(txn, after),
+        );
+      }
       if (items.length >= 50 && after != cursor) {
         wait = const Duration(seconds: 10);
       }
@@ -353,7 +371,13 @@ String _tieSummary(Map data) {
   ].where((s) => s.isNotEmpty).join(' · ');
 }
 
-Future<void> _recordIslandEvent(Transaction txn, String fish, Map event, {required DateTime now}) async {
+Future<void> _recordIslandEvent(
+  Transaction txn,
+  String fish,
+  Map event, {
+  required DateTime now,
+  required Map<String, _VisitCheck> visits,
+}) async {
   final id = _islandId(event['id']),
       at = islandEpoch(event['ts']),
       data = event['data'],
@@ -483,6 +507,7 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event, {requir
   String label = '岛服通知';
   bool important = false;
   var image = false;
+  _VisitCheck? visitCheck;
   final what = clean(data['what']);
   final state = clean(data['state'] ?? order['state']);
   final refused =
@@ -586,7 +611,7 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event, {requir
   } else if (kind == 'visit' &&
       (refused ||
           (state.isNotEmpty &&
-              !const {'done', 'ended', 'finished'}.contains(state)))) {
+              !const {'done', 'ended', 'finished', 'completed'}.contains(state)))) {
     label = refused ? '没办成' : '进行中';
     if (detail.isEmpty) detail = refused ? '这次没能见面。' : '还在等见面结果。';
   } else if (kind == 'visit') {
@@ -597,8 +622,22 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event, {requir
       final place = _noticeName(data['place_name'] ?? data['place_zh']);
       detail = place.isEmpty ? '和$who见了面。' : '在$place和$who见了面。';
     }
+    final speech = IslandVisitSpeech.fromDialogue(fish, data, data['dialogue']);
+    if (speech == IslandVisitSpeech.unknown &&
+        (_completedVisit(data) ||
+            (state.isEmpty && data['with'] is Map && data['dialogue'] is List))) {
+      final peer = data['with'];
+      visitCheck = (
+        rid: rid,
+        at: at,
+        peer: peer is Map ? _islandId(peer['fish_id']) : null,
+        summary: detail,
+      );
+    }
+    final hasFact = detail.isNotEmpty;
+    detail = speech.describe(detail);
     important =
-        detail.isNotEmpty &&
+        hasFact &&
         (hasSummary ||
             (await txn.query(
               'island_stories',
@@ -713,6 +752,9 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event, {requir
         !refund &&
         const {'没办成', '已完成'}.contains(previous.first['label'])) {
       return;
+    }
+    if (visitCheck != null && _isVisitId(entity)) {
+      visits[entity] = visitCheck;
     }
     if (kind == 'media') {
       if (refund) {

@@ -459,15 +459,18 @@ class IslandCoinLedger {
     DatabaseExecutor txn,
     String fish,
     String turn,
-    DateTime now,
-  ) async {
+    DateTime now, {
+    bool retryRefused = false,
+  }) async {
+    // A confirmed gateway restart rejected the original request. Keep
+    // its single reservation during the delay, then recheck all limits.
     final orders = await txn.rawQuery(
       'SELECT o.coins,o.yuan FROM island_coin_orders o '
       'JOIN fish f ON f.id=o.fish AND f.epoch=o.epoch '
       'JOIN island_turns t ON t.fish=o.fish AND t.turn=o.turn '
-      "WHERE o.fish=? AND o.turn=? AND o.phase='reserved' AND o.day=? "
-      'AND o.expires>? AND f.enabled=1 AND f.autonomous=1 AND t.sent=0 AND t.done=0',
-      [fish, turn, _day(now), now.millisecondsSinceEpoch],
+      'WHERE o.fish=? AND o.turn=? AND o.phase=? AND o.day=? '
+      'AND o.expires>? AND f.enabled=1 AND f.autonomous=1 AND t.sent=? AND t.done=0',
+      [fish, turn, retryRefused ? 'sent' : 'reserved', _day(now), now.millisecondsSinceEpoch, retryRefused ? 1 : 0],
     );
     if (orders.isEmpty) return false;
     final row = orders.single;
@@ -639,6 +642,10 @@ class IslandCoinLedger {
     }
     if (orders.length != 1) return;
     final old = orders.single;
+    // Media service CNY charges are settled through island_spend_holds.
+    // A studio/recipe row sharing that ref only represents the extra coins.
+    if (const {'media_recipe', 'media_studio'}.contains(old['kind']) &&
+        (coins == null || coins == 0)) return;
     if (turn != null && old['turn'] != turn ||
         receipt != null &&
             old['receipt'] != null &&

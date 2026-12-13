@@ -68,7 +68,7 @@ abstract final class FishbowlTools {
       id: friends,
       title: '查看好友与处理约定',
       description:
-          '查朋友、约定、串门、私信。现在给核实过的好友私信 phone 或约见 meet 要 to、text，见面另填 place、what，时间只填北京时间 at (HH:MM) 或 in_hours (0.5 到 48 小时) 之一。明确取消与指定朋友已经约好的见面用 cancel_meet，只传 to 原名或鱼号，本机查当前约定。查本机待回消息用“委托”。明确让你明后天回消息或下次见面问好，愿意接下用 defer，撤销用 withdraw。委托只传 op 和可选 with，不写私聊原话。',
+          '查朋友、约定、串门、私信。现在给核实过的岛上熟人私信 phone 或约见 meet 要 to、text，见面另填 place、what，时间只填北京时间 at (HH:MM) 或 in_hours (0.5 到 48 小时) 之一。明确取消与指定朋友已经约好的见面用 cancel_meet，只传 to 原名或鱼号，本机查当前约定。查本机待回消息用“委托”。明确让你明后天回消息或下次见面问好，愿意接下用 defer，撤销用 withdraw。委托只传 op 和可选 with，不写私聊原话。',
       risk: AgentToolRisk.proposal,
       executable: true,
       userTurnAvailable: true,
@@ -88,7 +88,7 @@ abstract final class FishbowlTools {
       id: media,
       title: '处理岛上照片与作品',
       description:
-          '查相册、订单。分享已有照片用 album，query 写筛选条件。明确新建付费单才可普通照 photo、艺术照 art、画铺 paint 或点歌 song。地图立绘有单独确认。',
+          '查相册、订单、画廊和画铺。画廊可带 venue_id 查看在售作品。只在明确要求买指定成品画时用 buy_art，work_id 填作品号或唯一完整标题。按方子或到指定店拍照可选 recipe 或 studio。分享已有照片用 album，query 写筛选条件。明确新建付费单才可普通照 photo、艺术照 art、画铺 paint 或点歌 song。地图立绘有单独确认。',
       risk: AgentToolRisk.proposal,
       executable: true,
       userTurnAvailable: true,
@@ -111,7 +111,7 @@ abstract final class FishbowlTools {
     explore: ['玩的', '店', '地图', '镇民', '地', '楼', '铺位', '缺的', '我的店', '田'],
     friends: ['朋友', '约定', '串门', '私信', '礼物', '委托'],
     jingyu: ['鲸遇'],
-    media: ['相册', '订单'],
+    media: ['相册', '订单', '画廊', '画铺'],
     itinerary: ['回执', '近况', '战绩', '一周', '本机行程'],
   };
   static const write = <String, List<String>>{
@@ -119,7 +119,7 @@ abstract final class FishbowlTools {
     activity: ['go', 'treat_self', 'arcade', 'sign_up', 'fx_buy'],
     friends: ['phone', 'meet', 'cancel_meet', 'defer', 'withdraw'],
     jingyu: ['like', 'say', 'hi', 'post'],
-    media: ['album', 'photo', 'art', 'song', 'paint'],
+    media: ['album', 'photo', 'art', 'song', 'paint', 'buy_art'],
   };
   static bool owns(String id) => read.containsKey(id) || write.containsKey(id);
   static String native(String id) => id.replaceFirst('.', '_');
@@ -153,6 +153,10 @@ abstract final class FishbowlTools {
       'scene',
       'wish',
       'venue_id',
+      'recipe',
+      'studio',
+      'occasion',
+      'work_id',
       'with',
       'page',
       'before',
@@ -245,6 +249,36 @@ abstract final class FishbowlTools {
         raw.containsKey('good') &&
         (raw['op'] != '价' || raw['good'] is! String)) {
       return false;
+    }
+    if (id == media) {
+      final op = raw['op'];
+      if (op == '画廊' || op == '画铺' || op == 'buy_art') {
+        if (raw.keys.any(
+          (k) =>
+              k != 'op' &&
+              k != 'venue_id' &&
+              !(op == 'buy_art' && k == 'work_id'),
+        ))
+          return false;
+        if (op == 'buy_art' &&
+            (raw['work_id'] is! String ||
+                (raw['work_id'] as String).trim().isEmpty))
+          return false;
+      } else if (raw.containsKey('work_id')) {
+        return false;
+      }
+      if (raw.containsKey('studio') || raw.containsKey('recipe')) {
+        if (!const {'photo', 'art'}.contains(op) ||
+            (raw.containsKey('studio') && raw.containsKey('recipe')))
+          return false;
+        if (raw.containsKey('studio') &&
+            !RegExp(r'^P-[0-9a-fA-F]{8}$').hasMatch('${raw['studio']}'))
+          return false;
+        if (raw.containsKey('recipe') &&
+            !RegExp(r'^R-[0-9a-fA-F]{10}$').hasMatch('${raw['recipe']}'))
+          return false;
+      }
+      if (raw.containsKey('occasion') && op != 'paint') return false;
     }
     if (id == friends) {
       if (raw['op'] == 'cancel_meet' &&

@@ -28,7 +28,7 @@ bool islandOwnerOrdersMedia(String kind, String request) {
   // insufficient. The action must start its own request clause.
   final action = RegExp(
     r'(?:^|[。！？!，,；;])(?:(?:在|去|鱼缸岛|鲸鱼岛|岛上|岛里|岛内|请你|请|你|我想让你|帮我|帮忙|麻烦|给自己|自己|咱们|现在|快|直接|马上|再|先|也|就|来|到|一起来|想要|我要|可以|小鲸鱼|[：:]){0,24})'
-    r'(?:拍|照一张|要张|来一?张|点(?:歌|首|一首|个歌)|定制|约稿|画铺|画一|画个|(?:给|为|向|和|跟|与|帮|替|找|拉上|带|邀|请|叫|去|到)[^，,；;。！？!]{1,36}(?:拍|合照|合影|点歌|点首|点一首|画|约稿|定制))',
+    r'(?:(?:按|用|选|使用|照|找|在|去|到)(?:画廊的?|摄影店|照相馆|影楼|摄影棚|拍照店|店号|方子号?|摄影店号|拍照店号|[pPrR]-)[^，,。；;！？!?]{0,30}?(?:拍|照一张)|拍|照一张|要张|来一?张|点(?:歌|首|一首|个歌)|定制|约稿|画铺|画一|画个|(?:给|为|向|和|跟|与|帮|替|找|拉上|带|邀|请|叫|去|到)[^，,；;。！？!]{1,36}(?:拍|合照|合影|点歌|点首|点一首|画|约稿|定制))',
   );
   if (!action.hasMatch(text)) return false;
   return switch (kind) {
@@ -113,6 +113,13 @@ void _checkMediaDetails(String kind, String request, Map wire, Map bonds) {
       r'(?:别|不|不要|不想|不要再|别再)(?:带上?|带着|叫上?|找|喊上?|拉上|邀请|和|跟|与)([^，,；;。！!]{1,84}?)(?=拍|一起|合照|合影|[，,；;。！!]|$)',
     );
     final positive = command
+        .replaceAll(
+          RegExp(
+            r'(?:找|请|去|到|在|用|按|照)(?:摄影店号?|照相馆|拍照店号?|影楼|摄影棚|方子号?|店号)?[：:]?(?:P-[a-f0-9]{8}|R-[a-f0-9]{10})(?![a-z0-9_-])',
+            caseSensitive: false,
+          ),
+          '',
+        )
         .replaceAllMapped(exclusions, (m) {
           if (actual.isNotEmpty) named(m[1]!, exclude: true);
           return '，';
@@ -198,13 +205,13 @@ void _checkMediaDetails(String kind, String request, Map wire, Map bonds) {
 
 // Compare an explicit per-order ceiling to the full amount held at checkout,
 // including a refundable song deposit. Never infer a price from owner text.
-int? _ownerOrderLimit(String request) {
+int? _ownerOrderLimit(String request, int? coinRate) {
   final text = _mediaCommand(request).replaceAll(RegExp('《[^《》]*》'), '');
   final prefix = RegExp(
     r'(?:最多|最高|不能超过|不超过|别超过|别超|不能超|限额|预算|只花|上限|封顶|限价|至多|不得超过)(?:为|是|只|可|能|花费?|用|[：:￥¥])*',
   );
   final price = RegExp(
-    r'^([0-9]+(?:\.[0-9]{1,6})?|[半零一二两三四五六七八九十])(?:元|块钱?|饭票|毛钱?|角|分)?',
+    r'^([0-9]+(?:\.[0-9]{1,6})?|[半零一二两三四五六七八九十])(?:元|块钱?|饭票|鲸币|毛钱?|角|分)?',
   );
   const cn = {
     '半': 0.5,
@@ -235,13 +242,20 @@ int? _ownerOrderLimit(String request) {
         (cn[number] == null ? null : (cn[number]! * 1000000).toInt());
     if (numeric == null) throw const IslandError('未能核实你指定的价格上限，没有提交。');
     final unit = found[0]!.substring(number.length);
-    final value =
-        numeric ~/
-        (unit.startsWith('毛') || unit == '角'
-            ? 10
-            : unit == '分'
-            ? 100
-            : 1);
+    if (unit == '鲸币' && coinRate == null) {
+      throw const IslandError('我还没核实这笔订单的鲸币汇率，未提交。');
+    }
+    final value = unit == '鲸币'
+        ? (BigInt.from(numeric) *
+                  BigInt.from(coinRate!) ~/
+                  BigInt.from(1000000))
+              .toInt()
+        : numeric ~/
+              (unit.startsWith('毛') || unit == '角'
+                  ? 10
+                  : unit == '分'
+                  ? 100
+                  : 1);
     if (max == null || value < max) max = value;
   }
   return max;

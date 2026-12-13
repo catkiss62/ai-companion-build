@@ -66,7 +66,7 @@ void main() {
     return reply(switch (path) {
       'status' => {
         'fish_id': self,
-        'town_name': '丶浅浅',
+        'town_name': '丶绵绵',
         'outside_state': 'ready',
         'isle': {'open': true, 'here': true},
         'piggy_yuan': '1.00',
@@ -114,7 +114,7 @@ void main() {
                   'state': 'sent',
                 },
                 if (replied.contains(f['fish_id']))
-                  {'from': 'self', 'name': '丶浅浅', 'text': '已经回过了'},
+                  {'from': 'self', 'name': '丶绵绵', 'text': '已经回过了'},
                 if (renewed)
                   {
                     'from': f['fish_id'],
@@ -567,6 +567,121 @@ void main() {
       expect(filtered['phone'], hasLength(2));
       expect(islandErrandRequest('明天不回复鱼缸岛的阿鲸'), isFalse);
       expect(islandErrandCancel('不要撤回阿鲸的回复委托'), isFalse);
+    },
+  );
+
+  Future<Map> independentReply(Map msg, {Map? packet, Map? answer}) async {
+    final epoch = (await service.current())!['epoch'] as int;
+    return service.withoutQueuedReplies(
+      'self',
+      nonce,
+      epoch,
+      {
+        'phone': [
+          answer ?? {'to': 'f_a', 'text': '那我去看看。'},
+        ],
+      },
+      packet:
+          packet ??
+          {
+            'as': '丶绵绵',
+            'fish_id': 'self',
+            'messages': [
+              {
+                'role': 'user',
+                'content': jsonEncode({
+                  '小手机': {
+                    '新消息': [msg],
+                  },
+                }),
+              },
+            ],
+          },
+    );
+  }
+
+  test(
+    'a future greeting reserves no unrelated conversation, even after restart',
+    () async {
+      expect(await ask('下次在鱼缸岛碰到阿鲸，替我问声好。', ['阿鲸']), startsWith('已记下'));
+      await restart();
+      now = now.add(const Duration(days: 6, hours: 23));
+      const msg = {'from': _whale, 'msg_id': 5, 'text': '去书店吗？'};
+      expect((await independentReply(msg))['phone'], hasLength(1));
+      expect(posts, isEmpty);
+      expect(
+        (await db.query('island_errand_people')).single['stage'],
+        'waiting',
+      );
+    },
+  );
+
+  test(
+    'the same message is protected across wrappers, a new DM and a meet are independent',
+    () async {
+      expect(await ask('鱼缸岛明天回复阿鲸的私信', ['阿鲸']), startsWith('已记下'));
+      const first = {'from': _whale, 'msg_id': '1'};
+      expect(await independentReply(first), isEmpty);
+      expect(await independentReply({...first, 'msg_id': 2}), isNotEmpty);
+      expect(
+        await independentReply(
+          first,
+          answer: {
+            'to': 'f_a',
+            'text': '下次一起去？',
+            'meet': {'in_hours': 1, 'place': 'park', 'what': '逛逛'},
+          },
+        ),
+        isNotEmpty,
+      );
+      expect(
+        await ask('鱼缸岛明天回复阿鲸的私信', ['阿鲸'], 'defer', 'again'),
+        isNot(startsWith('已记下')),
+      );
+      renewed = true;
+      expect(
+        await ask('鱼缸岛明天回复阿鲸的私信', ['阿鲸'], 'defer', 'new'),
+        startsWith('已记下'),
+      );
+      now = tomorrow;
+      await tick();
+      await tick();
+      expect(posts, hasLength(1));
+    },
+  );
+
+  test(
+    'only a newer direct message from this peer unlocks an unanswered limit before event sync',
+    () async {
+      final sent = now.millisecondsSinceEpoch;
+      final later = sent ~/ 1000 + 4;
+      for (final id in ['f_a', 'f_b']) {
+        await service.rememberIslandPhoneCooldown('self', id, {
+          'outcome': 'unanswered',
+          'retry_at': later + 3600,
+        });
+      }
+      now = now.add(const Duration(seconds: 5));
+      final fresh = {'from': _whale, 'msg_id': 5, 'ts': later, 'text': '去书店吗？'};
+      for (final bad in [
+        {...fresh, 'from': _ray, 'to': 'other'},
+        {...fresh, 'ts': sent ~/ 1000},
+        {...fresh, 'ts': later + 86400},
+        {...fresh, 'to': 'other'},
+        {...fresh, 'msg_id': null},
+        {...fresh, 'is_group': true},
+        {...fresh, 'mine': true},
+        {...fresh, 'refused': true},
+        {...fresh, 'post_id': 'p1'},
+        {...fresh, 'fish_id': 'f_b'},
+        {...fresh, 'stale': true},
+      ]) {
+        expect(await independentReply(bad), isEmpty, reason: '$bad');
+        expect(await service.islandPhoneCooling('self', 'f_a'), isTrue);
+      }
+      expect((await independentReply(fresh))['phone'], hasLength(1));
+      expect(await service.islandPhoneCooling('self', 'f_a'), isFalse);
+      expect(await service.islandPhoneCooling('self', 'f_b'), isTrue);
     },
   );
 

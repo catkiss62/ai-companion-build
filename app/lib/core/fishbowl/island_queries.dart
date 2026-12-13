@@ -80,6 +80,7 @@ String _islandQueryDetails(String topic, Map raw) {
       'friends',
       'ties',
       'buddy',
+      'guiding',
       'missed',
       'away',
       'known_as',
@@ -204,7 +205,7 @@ bool _authorizedSocial(String kind, String request) {
     'post' => '发.{0,9}(?:鲸遇|动态|朋友圈)|鲸遇.{0,3}发一',
     'phone' =>
       '发.{0,7}私信|给.{1,16}发.{0,4}消息|回.{0,10}(?:私信|消息)|发.{0,4}消息给|回复.{1,10}|私信给|用私信|帮我私信|向.{1,24}问(?:声|个|一下)?好|问候(?:一下)?',
-    'meet' => '约.{1,24}(?:逛|见|一起|散步|玩)|邀请.{1,15}(?:见面|逛|玩|散步)|约.{1,10}出来',
+    'meet' => '(?:约|邀请).{1,24}(?:逛|见|一起|散步|玩|拍照|合影|看书|吃饭|出来)',
     _ => 'a^',
   };
   return RegExp(trigger).hasMatch(request);
@@ -229,7 +230,7 @@ bool _addresses(String kind, String request, String name) {
   if (kind == 'phone') request = IslandOwnerRequest.directive(request);
   if (name.isEmpty || !request.contains(name)) return false;
   const prefix =
-      r'^(?:(?:鱼缸岛|岛上|鲸遇|小手机|在|用|到|去|上|请|麻烦|帮我|替我|帮忙|你|现在|马上|立即|直接|就|先|那|好|的|[\s，,：:]){0,24})';
+      r'^(?:(?:鱼缸岛|鲸鱼岛|岛上|鲸遇|小手机|在|用|到|去|上|请|麻烦|帮我|替我|帮忙|你|现在|马上|立即|直接|就|先|那|好|的|[\s，,：:]){0,24})';
   final who = r'\s*(?:朋友|昵称|名字|鱼号)?\s*@?' + RegExp.escape(name);
   const message = r'(?:一?[个条封]|一下)?(?:私信|消息)';
   const end = r'(?=$|[\s，,。！!：:；;]|吧|呀|啊|一下|就说|说|告诉|问候)';
@@ -465,7 +466,7 @@ extension IslandQueries on IslandService {
       await _cacheWallet(fish, walletEpoch, started, data, null);
     }
     return normal
-        ? islandReadText(data, limit: topic == '怎么做' ? 8000 : 5000)
+        ? IslandReading().page(data, {...filters, 'topic': topic}, owner: true)
         : _islandQueryDetails(topic, data);
   }
 
@@ -632,20 +633,39 @@ extension IslandQueries on IslandService {
       if (target.isEmpty) return '需要一个明确的岛上朋友名字。';
       final friends = await client.read(IslandRead.bonds, token);
       _checkQueryBinding(friends, fish, fresh: true);
-      List<IslandContact> peers(Map phone) => islandContacts(
+      final observed = <String>{};
+      final direct = _addresses(kind, userText, target);
+      List<IslandContact> peers(
+        Map phone, [
+        Iterable<Map> encounters = const [],
+      ]) => islandContacts(
         feed: const {},
         phone: phone,
         friends: friends,
+        encounters: encounters,
         selfId: fish,
         selfName: status['name'] as String,
+        addressedId: direct ? target : null,
+        observed: observed,
       );
       var people = peers(const {});
-      if (!people.any((p) => p.name == target || p.id == target)) {
+      final friend = _socialRecipient(people, target, userText, kind);
+      if (!observed.contains(target) ||
+          friend != null && await islandPhoneCooling(fish, friend.id)) {
+        if (await cancelled()) return '社交请求已取消。';
         final phone = await client.read(IslandRead.phone, token);
         _checkQueryBinding(phone, fish, fresh: true);
-        // Keep the original bonds too: a duplicate must not become unique
-        // merely because only one of the two friends has a DM thread.
+        if (phone['on'] == false) return '岛上私信已经关闭。';
+        // An incomplete list of DM threads must not hide a name conflict in
+        // the directory. Only look up visits for an explicitly named target.
         people = peers(phone);
+        if (direct && !observed.contains(target) && !await cancelled()) {
+          final encounters = await islandVisitContacts(fish, token, target);
+          people = peers(phone, encounters);
+        }
+        await _refreshPhoneLimit(
+          fish, people.where((p) => p.name == target || p.id == target),
+        );
       }
       final peer = _socialRecipient(people, target, userText, kind);
       if (peer == null || peer.kind != 'phone' || peer.id.isEmpty) {
@@ -666,15 +686,19 @@ extension IslandQueries on IslandService {
               invitation: true,
             ) ||
             what.isEmpty ||
-            RegExp(
-              '请客|消费|收费|门票|送礼|拍照|点歌|鲸币|饭票|吃饭|买',
-            ).hasMatch('$place$what$text') ||
+            // The invitation does not order a photo, meal or other item.
+            // Only forward the four official invitation fields.
+            (args['meet'] is Map &&
+                meeting.keys.any(
+                  (key) =>
+                      !const {'place', 'what', 'at', 'in_hours'}.contains(key),
+                )) ||
             (args.containsKey('meet') &&
                 (args['meet'] is! Map ||
                     args.containsKey('at') ||
                     args.containsKey('in_hours'))) ||
             !IslandTimeRequest.matchesMeeting(userText, meeting, clock())) {
-          return '约朋友要先确定免费的活动、见面地点和时间，本次还没有发出邀请。';
+          return '约朋友要先确定活动、见面地点和时间，本次还没有发出邀请。';
         }
         command['meet'] = {
           'place': place,

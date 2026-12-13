@@ -5,8 +5,9 @@ part of 'island_service.dart';
 const islandMediaHint =
     '若决定在岛上花钱新建一单媒体，单独返回 {"media":{"kind":"photo"}}。'
     '普通照 photo、艺术照 art 可带 with(合影好友鱼号数组)、scene(画面)；'
+    '按方子拍照可加 recipe（R-后10位十六进制），指定摄影店用 studio（P-后8位十六进制），二选一，按岛服实际加价计鲸币。'
     '岛上点歌 song 须有 to(好友鱼号)、title，可带 singer；'
-    '请画铺画画 paint 须有 venue_id(岛服给的画铺号)，可带 wish(画面)、to(好友鱼号，默认给主人)。'
+    '请画铺画画 paint 须有 venue_id(岛服给的画铺号)，可带 wish(画面)、to(好友鱼号，默认给主人)、occasion(缘由)。'
     '只用岛上的公开资料，别抄私聊。看已有作品、询价、提议、否定、回忆不下单。'
     '不猜朋友或店号。等待岛服结果，未确认前不说已经完成。';
 
@@ -61,6 +62,14 @@ bool _mediaPostRefused(Map ack) {
       ack['receipt'] != null ||
       ack['paid_by'] != null ||
       ack['paid'] == true ||
+      [
+        'amount_coin',
+        'spent_coin',
+      ].any((k) => ack[k] != null && islandMicros(ack[k]) != 0) ||
+      [
+        'studio',
+        'recipe',
+      ].any((k) => ack[k] is Map && (islandMicros(ack[k]['fee']) ?? 0) > 0) ||
       !const {null, 'refused', 'declined', 'rejected'}.contains(ack['state']) ||
       const [
         'spent_yuan',
@@ -101,6 +110,7 @@ bool _mediaPostRefused(Map ack) {
     'budget',
     'day_cap',
     'no_funds',
+    'off',
     'piggy_short',
     'paused',
     'refused',
@@ -119,7 +129,11 @@ int? _mediaQuote(String kind, String venue, List<Map> pages) {
   };
   void add(Object? raw, {bool trustedYuan = false, bool venueMatched = false}) {
     if (raw is Map) {
-      if (!_mediaCny(raw)) return;
+      if (!_mediaCny(raw) ||
+          raw['open'] == false ||
+          raw['commission'] == false) {
+        return;
+      }
       if (raw['venue_id'] != null && raw['venue_id'] != venue) return;
       venueMatched =
           venueMatched || raw['venue_id'] == venue && venue.isNotEmpty;
@@ -127,7 +141,12 @@ int? _mediaQuote(String kind, String venue, List<Map> pages) {
         return;
       }
       raw =
-          raw['max_total_yuan'] ?? raw['fixed_total_yuan'] ?? raw['price_yuan'];
+          raw['max_total_yuan'] ??
+          raw['fixed_total_yuan'] ??
+          (kind == 'paint'
+              ? raw['commission_yuan'] ?? raw['commission_price_yuan']
+              : null) ??
+          raw['price_yuan'];
       trustedYuan = true;
     }
     if (kind == 'paint' && !venueMatched || !trustedYuan) return;
@@ -143,7 +162,9 @@ int? _mediaQuote(String kind, String venue, List<Map> pages) {
     }
     if (kind == 'paint') {
       final shops = block['画铺'] ?? block['paint_shops'];
-      if (shops is Map) add(shops[venue], venueMatched: true);
+      if (shops is Map) {
+        add(shops[venue], venueMatched: true, trustedYuan: trustedYuan);
+      }
       if (shops is List) {
         for (final one in shops.whereType<Map>()) {
           if (one['venue_id'] == venue) add(one);
@@ -276,7 +297,8 @@ Future<int> _unassignedMaking(
   if (making is! List) return 0;
   final ids = <String>{};
   for (final row in making.whereType<Map>()) {
-    if (row['paid_by'] != null ||
+    if (isGalleryRetail(row) ||
+        row['paid_by'] != null ||
         !_mediaId(row['order_id']) ||
         !const {
           'making',
@@ -374,8 +396,10 @@ Future<void> _mediaSettle(
   Map data,
   String phase, {
   String? ref,
+  String? optionDetail,
   _MediaSource source = _MediaSource.local,
 }) async {
+  if (isGalleryRetail(data)) return;
   final oid = data['order_id'];
   final payer = data['paid_by'];
   if (data['_staleRead'] == true ||
@@ -480,12 +504,32 @@ Future<void> _mediaSettle(
       'state': phase == 'done' || phase == 'refunded' ? phase : 'making',
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
-  await db.update(
-    'island_decisions',
-    {'state': _mediaState(phase), 'detail': _mediaSummary(kind, phase)},
-    where: 'fish=? AND key=?',
-    whereArgs: [fish, ref],
-  );
+  // A later album delivery often omits how the photo was produced.
+  // Keep the service's substitution notice until a refusal or refund.
+  final summary = _mediaSummary(kind, phase);
+  if (family == 'photo' && !released && optionDetail == null) {
+    await db.rawUpdate(
+      'UPDATE island_decisions SET state=?, detail=? || '
+      "CASE WHEN instr(detail, char(10))>0 THEN substr(detail,instr(detail,char(10))) ELSE '' END "
+      'WHERE fish=? AND key=?',
+      [_mediaState(phase), summary, fish, ref],
+    );
+  } else {
+    await db.update(
+      'island_decisions',
+      {
+        'state': _mediaState(phase),
+        'detail': released || optionDetail == null
+            ? summary
+            : '$summary\n$optionDetail',
+      },
+      where: 'fish=? AND key=?',
+      whereArgs: [fish, ref],
+    );
+  }
+  if (family == 'photo') {
+    await _settlePhotoOption(db, fish, ref, data, phase);
+  }
   if (phase == 'done' || released) {
     await _enqueueSettledIslandImage(db, fish, ref, finalId ?? '', phase);
   }
@@ -610,7 +654,13 @@ Future<void> recordIslandMediaEvent(
 
 /// Resolve recipients against the live friends list. Neither user text nor
 /// cached island names are sufficient identity for a purchase.
-Map<String, Object?> _mediaWire(String kind, Map args, String ref, Map bonds) {
+Map<String, Object?> _mediaWire(
+  String kind,
+  Map args,
+  String ref,
+  Map bonds,
+  String? request,
+) {
   String field(String name, int limit, {bool required = false}) {
     if (!required && (args[name] == null || args[name] == '')) return '';
     final text = IslandTurnPolicy.word(args[name], limit);
@@ -646,11 +696,14 @@ Map<String, Object?> _mediaWire(String kind, Map args, String ref, Map bonds) {
       'to',
     ] else if (kind == 'paint') ...[
       'wish',
+      'occasion',
       'venue_id',
       'to',
     ] else ...[
       'scene',
       'with',
+      'recipe',
+      'studio',
     ],
   };
   if (args.keys.any((k) => !keys.contains(k))) {
@@ -664,6 +717,7 @@ Map<String, Object?> _mediaWire(String kind, Map args, String ref, Map bonds) {
     }
     result['with'] = names.map(friend).toSet().toList();
     result['style'] = kind == 'art' ? 'art' : 'plain';
+    _photoOptions(args, result, request);
     final scene = field('scene', 120);
     if (scene.isNotEmpty) result['scene'] = scene;
   } else if (kind == 'song') {
@@ -681,6 +735,8 @@ Map<String, Object?> _mediaWire(String kind, Map args, String ref, Map bonds) {
         : friend(to);
     final wish = field('wish', 120);
     if (wish.isNotEmpty) result['wish'] = wish;
+    final occasion = field('occasion', 20);
+    if (occasion.isNotEmpty) result['occasion'] = occasion;
   }
   return result;
 }
@@ -733,6 +789,7 @@ Future<bool?> _reserveMedia(
   int socialLeft,
   int? ownerLimit,
   String beforeBill,
+  _PhotoOption? option,
 ) async {
   final before = await txn.query(
     'island_media_requests',
@@ -833,6 +890,18 @@ Future<bool?> _reserveMedia(
       held + reserve > balance ||
       held + reserve > socialLeft) {
     throw const IslandError('今天剩余的饭票或社交预算不足以覆盖这笔订单，我还没提交。');
+  }
+  if (option != null) {
+    await option.reserve(
+      txn,
+      fish,
+      ref,
+      epoch,
+      now,
+      reserve,
+      localLeft,
+      ownerLimit,
+    );
   }
   await txn.insert('island_media_requests', {
     'fish': fish,
@@ -1025,6 +1094,7 @@ extension IslandMedia on IslandService {
         args,
         ref,
         responses.length == 6 ? responses[5] : const {},
+        autonomous ? null : ownerRequest,
       );
       if (!autonomous) {
         _checkMediaDetails(
@@ -1054,6 +1124,10 @@ extension IslandMedia on IslandService {
         }
       }
       final venue = fields['venue_id'] as String? ?? '';
+      final optionKey = fields['recipe'] != null ? 'recipe' : 'studio';
+      final option = fields[optionKey] == null
+          ? null
+          : _PhotoOption(optionKey, fields[optionKey] as String);
       final pages = <Map>[social];
       if (packet != null) {
         final scene = IslandTurnPolicy.socialScene(packet);
@@ -1072,15 +1146,72 @@ extension IslandMedia on IslandService {
         // any difference. No optional surcharges are sent by _mediaWire.
         price = 1000000;
       }
-      if (price == null && !await stopped()) {
+      for (final page in pages) {
+        option?.inspect(page);
+      }
+      if ((price == null || option != null && option.fee == null) &&
+          !await stopped()) {
         final guide = await client.look(token, '价');
         check(guide);
-        price = _mediaQuote(kind, venue, [guide]);
+        price ??= _mediaQuote(kind, venue, [guide]);
+        option?.inspect({...guide, 'topic': '价'});
+      }
+      if (kind == 'paint' && price == null && !await stopped()) {
+        final directory = await client.paintShops(token);
+        check(directory);
+        final shops =
+            directory['shops'] ??
+            directory['venues'] ??
+            directory['paint_shops'] ??
+            directory['画铺'];
+        if (shops is List &&
+            shops.whereType<Map>().any(
+              (shop) =>
+                  shop['venue_id'] == venue &&
+                  (shop['open'] == false ||
+                      shop['commission'] == false ||
+                      shop['accepting'] == false),
+            )) {
+          throw const IslandError('这家画铺暂不接定制，没有下单。');
+        }
+        if (_mediaCny(directory) && (shops is List || shops is Map)) {
+          price = _mediaQuote(kind, venue, [
+            {'画铺': shops},
+          ]);
+        }
+      }
+      final cappedInCoins = !autonomous && ownerRequest.contains('鲸币');
+      Map? wallet;
+      if (option != null) {
+        if (!option.verified && !await stopped()) {
+          final shops = await client.look(
+            token,
+            '店',
+            filters: {'query': option.id},
+          );
+          check(shops);
+          option.inspect({...shops, 'topic': '店'});
+        }
+        if (!option.verified &&
+            (autonomous ||
+                !ownerRequest.toLowerCase().contains(
+                  option.id.toLowerCase(),
+                ))) {
+          throw const IslandError('这次还没在岛服核实选中的摄影店或方子，没有下单。');
+        }
+      }
+      if ((option != null && option.fee != 0 || cappedInCoins) &&
+          !await stopped()) {
+        final budget = await IslandCoinLedger.summary(db, fish, start);
+        if (budget['coinRateDay'] == null) {
+          wallet = await client.read(IslandRead.myIsland, token);
+          check(wallet);
+        }
       }
       if (await stopped()) return '已停止下单。';
       // A fresh per-fish exchange is wallet funding, not a local purchase.
       // Keep the server's own day cap based on its unmodified bill.
-      await _cacheWallet(fish, epoch, start, null, bill);
+      await _cacheWallet(fish, epoch, start, wallet, bill);
       // Charge an undated completed order against one week only. This must
       // survive when its final slot subsequently blocks the new reservation.
       await db.transaction((txn) async {
@@ -1090,6 +1221,9 @@ extension IslandMedia on IslandService {
       if (await stopped()) return '已停止下单。';
       final cap = prefs['day_cap_cents'] as int?;
       final admission = await db.transaction((txn) async {
+        final rate = cappedInCoins
+            ? (await IslandCoinLedger.summary(txn, fish, start))['coinRateDay']
+            : null;
         final admitted = await _reserveMedia(
           txn,
           fish,
@@ -1104,8 +1238,11 @@ extension IslandMedia on IslandService {
           spent,
           balance,
           socialLeft,
-          autonomous ? null : _ownerOrderLimit(ownerRequest),
+          autonomous
+              ? null
+              : _ownerOrderLimit(ownerRequest, islandMicros(rate)),
           beforeBill,
+          option,
         );
         if (admitted == true && !autonomous) {
           await txn.insert('island_media_reports', {
@@ -1137,20 +1274,36 @@ extension IslandMedia on IslandService {
           : 'photo';
       // Claim once, after all asynchronous cancellation checks. A recovered
       // expired lease is no longer dispatchable, even by the original worker.
-      final claimed = await db.rawUpdate(
-        "UPDATE island_media_requests SET phase='sending' "
-        "WHERE fish=? AND ref=? AND phase='reserved' AND reserved_until>? "
-        'AND EXISTS (SELECT 1 FROM fish WHERE id=? AND enabled=1 AND epoch=? '
-        'AND (?=0 OR autonomous=1))',
-        [
-          fish,
-          ref,
-          clock().millisecondsSinceEpoch,
-          fish,
-          epoch,
-          autonomous ? 1 : 0,
-        ],
-      );
+      final claimed = await db.transaction((txn) async {
+        final claimed = await txn.rawUpdate(
+          "UPDATE island_media_requests SET phase='sending' "
+          "WHERE fish=? AND ref=? AND phase='reserved' AND reserved_until>? "
+          'AND EXISTS (SELECT 1 FROM fish WHERE id=? AND enabled=1 AND epoch=? '
+          'AND (?=0 OR autonomous=1))',
+          [
+            fish,
+            ref,
+            clock().millisecondsSinceEpoch,
+            fish,
+            epoch,
+            autonomous ? 1 : 0,
+          ],
+        );
+        if (claimed == 1 && option != null) {
+          final mark = await txn.rawUpdate(
+            "UPDATE island_coin_orders SET phase='sent',sent_at=? WHERE fish=? AND turn=? AND phase='reserved' AND epoch=? AND expires>?",
+            [
+              clock().millisecondsSinceEpoch,
+              fish,
+              ref,
+              epoch,
+              clock().millisecondsSinceEpoch,
+            ],
+          );
+          if (mark != 1) throw const IslandError('附加费用的预留状态已经改变，未下单。');
+        }
+        return claimed;
+      });
       if (claimed != 1 || _islandSpendDay(clock()) != _islandSpendDay(start)) {
         await settle('cancelled');
         return report('已取消', _mediaSummary(kind, 'cancelled'));
@@ -1186,8 +1339,24 @@ extension IslandMedia on IslandService {
           'accepted' when ack['ok'] != false => 'making',
           _ => 'unknown',
         };
-        await settle(phase, ack);
-        return reportSent();
+        final notice = option != null && (phase == 'making' || phase == 'done')
+            ? _photoOptionDetail(option, ack)
+            : null;
+        await db.transaction(
+          (txn) => _mediaSettle(
+            txn,
+            fish,
+            ack,
+            phase,
+            ref: ref,
+            optionDetail: notice,
+          ),
+        );
+        final summary = await reportSent();
+        if (notice != null && summary == _mediaSummary(kind, phase)) {
+          return summary + notice;
+        }
+        return summary;
       }
       await settle('unknown');
       return reportSent();

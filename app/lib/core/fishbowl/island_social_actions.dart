@@ -41,6 +41,284 @@ abstract final class IslandSocialActions {
   static bool _keys(Map value, Set<String> allowed) =>
       value.keys.every(allowed.contains);
 
+  // §3h has a fixed tariff for these small goods. A live per-fish quote
+  // still uses the separate confirmed CNY gift path; a hidden, stale, empty,
+  // malformed or explicitly closed catalog is not a missing price.
+  static const _fixedGifts = {
+    '贺卡',
+    '一束小花',
+    '贝壳风铃',
+    '小夜灯',
+    '星星瓶',
+    '鲸鱼抱枕',
+    '八音盒',
+  };
+
+  static bool _catalogGift(Map menu, String item) {
+    if (!_fixedGifts.contains(item) || !_open(menu)) return false;
+    for (final key in ['送礼', '礼物', 'gift']) {
+      if (!menu.containsKey(key)) continue;
+      final entries = menu[key];
+      if (entries is List && entries.contains(item)) continue;
+      if (entries == true) continue;
+      return false;
+    }
+    return true;
+  }
+
+  static Map<String, Object?>? gift(Map packet, Map gift, bool allowSpend) {
+    final menu = IslandTurnPolicy.socialScene(packet)['社交'];
+    final item = gift['item'], to = gift['to'];
+    if (menu is! Map ||
+        !_open(menu) ||
+        !_keys(gift, {'item', 'to', 'occasion', 'words'}) ||
+        item is! String ||
+        item.isEmpty ||
+        item != IslandTurnPolicy.word(item, 60) ||
+        to is! String ||
+        to.isEmpty ||
+        to == packet['fish_id'] ||
+        to != IslandTurnPolicy.word(to, 80) ||
+        !IslandTurnPolicy._contact(menu['朋友那边'], to, unique: true) ||
+        (IslandTurnPolicy.giftPrice(packet, item) == null &&
+            !(allowSpend && _catalogGift(menu, item))))
+      return null;
+    final occasion = gift['occasion'], words = gift['words'];
+    // Do not turn an invalid personalized gift into a paid blank card.
+    if (occasion != null && occasion != '' && !_safe(occasion, 20) ||
+        words != null && words != '' && !_safe(words, 80))
+      return null;
+    return {
+      'item': item,
+      'to': to,
+      if (occasion != null && occasion != '') 'occasion': occasion,
+      if (words != null && words != '') 'words': words,
+    };
+  }
+
+  // Validate an extension by its live capability and argument roles, not by
+  // enumerating each new social verb in Dart. Never treat prose in the scene,
+  // model-supplied free flags or a stale guide as a capability. Existing paid
+  // operations, profile changes and control fields always keep their own routes.
+  // Match operation tokens, not substrings of an event id, place or
+  // message. For instance island_chat, postcard and friend_update are not
+  // land, card or date commands.
+  static final _protectedVerb = RegExp(
+    r'(?:^|_)(?:avatar|portrait|profile|rename|account|settings|owner|card|sprite|'
+    r'heart|marry|marriage|wedding|romance|romantic|couple|crush|love|date|dating|confess|matchmake|proposal|propose|'
+    r'pay|payment|cost|money|order|coin|fee|paid|charge|buy|sell|sale|land|lot|lease|shop|hire|'
+    r'keeper|loan|borrow|lend|debt|trade|bank|credit|fund|invest|investment|rent|transfer|'
+    r'gift|media|song|photo|camera|album|paint|studio|draw|gallery|recipe|'
+    r'bet|bid|auction|treat|party|trip|paper|vehicle|car|house|build|business|'
+    r'confirm|consent|auth|toggle|code|script|password|token|delete|remove|'
+    r'block|report|ban|eject|kick|admin|manage|change|reset|disable|enable|'
+    r'fx|set|sign|signup|join|game|open|close|do|act|plan|walk|go|door|work|job|'
+    r'world|wake|visit|phone|jingyu|jy|meet|invite|promise|status|none)(?:_|$)',
+  );
+  static const _refs = {
+    'target',
+    'to',
+    'fish_id',
+    'ref',
+    'post',
+    'post_id',
+    'activity_id',
+    'event_id',
+    'club_id',
+    'id',
+    'place',
+    'spot',
+    'go',
+    'item_id',
+    'group_id',
+  };
+  static const _words = {
+    'say',
+    'text',
+    'words',
+    'line',
+    'intent',
+    'message',
+    'title',
+    'topic',
+  };
+
+  static bool _peer(Map packet, String id) {
+    if (id == packet['fish_id']) return false;
+    final scene = IslandTurnPolicy.socialScene(packet);
+    final social = scene['社交'];
+    return IslandTurnPolicy._contact(scene['带你的鱼'], id, unique: true) ||
+        IslandTurnPolicy._contact(scene['朋友'], id, unique: true) ||
+        social is Map &&
+            IslandTurnPolicy._contact(social['朋友那边'], id, unique: true) ||
+        IslandTurnPolicy._phoneContact(
+          scene['小手机'] ?? scene['私信'],
+          id,
+          packet['fish_id'],
+        );
+  }
+
+  static Map<String, Object?>? offered(
+    Map packet,
+    Map ask,
+    Map input,
+    String tag,
+  ) {
+    final op = input[tag];
+    if (op is! String || !RegExp(r'^[a-z][a-z0-9_]{1,47}$').hasMatch(op))
+      return null;
+    final visiting = tag == 'action' && op == 'visit';
+    final club = tag == 'action' && op == 'club_join';
+    if (!visiting &&
+        !club &&
+        (_protectedVerb.hasMatch(op) ||
+            const {'partner', 'reply', 'replies'}.contains(op)))
+      return null;
+    final options = [
+      packet['actions'],
+      packet['offers'],
+      ask['actions'],
+      ask['offers'],
+      ask['options'],
+    ];
+    final rows = <Map>[];
+    bool named = false;
+    for (final list in options.whereType<List>()) {
+      for (final row in list) {
+        if (row == op && identical(list, packet['actions'])) named = true;
+        if (row is Map &&
+            (row[tag] ?? row['action'] ?? row['do'] ?? row['kind']) == op) {
+          rows.add(row);
+        }
+      }
+    }
+    if (rows.isEmpty && !named) return null;
+    // A name alone (legacy actions catalog) grants no generic execution.
+    // §3 defines the field shape of a visit. Others need a structured
+    // social offer. Match references against one row only.
+    final output = <String, Object?>{tag: op};
+    for (final e in input.entries) {
+      final k = e.key, v = e.value;
+      if (k == tag ||
+          v == null ||
+          tag == 'action' && const {'next_wake', 'note'}.contains(k))
+        continue;
+      if (_words.contains(k)) {
+        final line = IslandTurnPolicy._line(v, 120);
+        if (line.isEmpty) return null;
+        output[k as String] = line;
+      } else if (_refs.contains(k) &&
+          v is String &&
+          v.isNotEmpty &&
+          IslandTurnPolicy.word(v, 80) == v &&
+          !IslandTurnPolicy._unsafeSpeech(v, boundary: false) &&
+          (!const {'target', 'to', 'fish_id'}.contains(k) ||
+              v != packet['fish_id'])) {
+        output[k as String] = v;
+      } else {
+        return null;
+      }
+    }
+    if (visiting &&
+        (output['target'] == null ||
+            !output.keys.every(
+              const {'action', 'target', 'place', 'intent', 'say'}.contains,
+            )))
+      return null;
+    if (rows.isEmpty) {
+      if (!visiting || !_peer(packet, output['target'] as String)) return null;
+      return output;
+    }
+    final matches = rows
+        .where(
+          (row) =>
+              _refs.every((key) => row[key] == null || row[key] == output[key]),
+        )
+        .toList();
+    if (matches.length != 1) return null;
+    final offer = matches.single;
+    if (offer['enabled'] == false ||
+        offer['ok'] == false ||
+        offer['stale'] == true ||
+        offer['on'] == false ||
+        !IslandTurnPolicy._freeMeeting(offer) ||
+        offer['restricted'] == true ||
+        offer['requires_confirmation'] == true ||
+        offer['requires_payment'] == true)
+      return null;
+    if (!visiting && !IslandTurnPolicy._explicitlyFree(offer)) {
+      // An unpriced utterance has no spend authority. Require a live social
+      // role and plain message/recipient arguments. Never infer that another
+      // ambiguous, unpriced action (e.g. a ticket) is free.
+      const metadata = {
+        'do',
+        'action',
+        'kind',
+        'category',
+        'type',
+        'scope',
+        'label',
+        'name',
+        'description',
+        'hint',
+        'on',
+        'enabled',
+        'ok',
+        'stale',
+        'free',
+        'paid',
+        'pay',
+        'requires_payment',
+        'requires_confirmation',
+        'restricted',
+      };
+      const recipients = {
+        'target',
+        'to',
+        'fish_id',
+        'post',
+        'post_id',
+        'club_id',
+      };
+      if (club ||
+          !output.keys.any(
+            (k) => _words.contains(k) || recipients.contains(k),
+          ) ||
+          output.keys.any(
+            (k) => k != tag && !_words.contains(k) && !recipients.contains(k),
+          ) ||
+          offer.entries.any(
+            (e) =>
+                !(metadata.contains(e.key) ||
+                    _refs.contains(e.key) ||
+                    _words.contains(e.key)) ||
+                e.value is Map ||
+                e.value is List,
+          ))
+        return null;
+    }
+    if (!visiting &&
+        !club &&
+        ![offer['category'], offer['type'], offer['scope'], offer['kind']].any(
+          const {
+            'social',
+            'interaction',
+            'friend',
+            'chat',
+            '社交',
+            '互动',
+          }.contains,
+        ))
+      return null;
+    for (final key in output.keys.where(_refs.contains)) {
+      if (offer[key] == output[key] || visiting && key == 'place') continue;
+      if (!const {'to', 'target', 'fish_id'}.contains(key) ||
+          !_peer(packet, output[key] as String))
+        return null;
+    }
+    return output;
+  }
+
   /// The caller grants one spend slot. Only one standalone social action
   /// can occupy it. In particular no attached photography, song or transfer.
   static Map<String, Object?>? agency(Map packet, Map model) {
@@ -186,6 +464,13 @@ abstract final class IslandSocialActions {
   static Map<String, Object?>? spendIntent(Map turn, Map answer) {
     final visit = turn['kind'] == 'visit';
     if (!visit && turn['kind'] != 'agency') return null;
+    if (!visit && answer['gift'] is Map) {
+      final item = answer['gift']['item'], packet = turn['packet'];
+      if (item is! String || packet is! Map) return null;
+      final menu = IslandTurnPolicy.socialScene(packet)['社交'];
+      if (menu is! Map || !_catalogGift(menu, item)) return null;
+      return {'kind': 'gift', 'label': item, 'yuan': '0.02'};
+    }
     final kind = visit
         ? (answer['act'] is Map ? answer['act']['kind'] : null)
         : const [

@@ -253,7 +253,7 @@ void main() {
           'next': 'wrap_up',
           'act': {'kind': 'gift'},
         }),
-        isNull,
+        {'say': '再见', 'next': 'wrap_up'},
       );
       expect(
         answer(
@@ -261,7 +261,7 @@ void main() {
           {'say': '再见', 'next': 'wrap_up', 'topic': '不能发出的私聊内容'},
           privateLines: ['不能发出的私聊内容'],
         ),
-        isNull,
+        {'say': '再见', 'next': 'wrap_up'},
       );
     },
   );
@@ -286,7 +286,10 @@ void main() {
         expect(answer(game, {field: ''}), isNull);
         expect(answer(game, {'play': '', field: '哈'}), isNull);
         expect(answer(game, {...proposal, 'secret': ''}), isNull);
-        expect(answer(game, {'play': '剪刀', field: 'https://bad.test'}), isNull);
+        // Sensitive optional speech is suppressed without forfeiting the move.
+        expect(answer(game, {'play': '剪刀', field: 'https://bad.test'}), {
+          'play': '剪刀',
+        });
         expect(
           answer(game, {
             'play': {field: ''},

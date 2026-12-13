@@ -442,28 +442,31 @@ void main() {
       expect(lanes, isEmpty);
       expect(sent(), isEmpty);
     });
-    test(
-      'Host-supported preflight reads preserve filter, page, do and never cost a movement',
-      () async {
-        const query = {
-          'world': {
+    for (final repeated in [true, false]) {
+      test(
+        'Preflight reads preserve filters and spend no movement (same page: $repeated)',
+        () async {
+          final pages = repeated ? [2, 2, 2] : [2, 3, 4];
+          Map<String, Object> query(int page) => {
             'do': 'look',
             'topic': '店',
-            'page': 2,
+            'page': page,
             'near': '镜湖',
             'spot': 's_12345678',
-          },
-        };
-        answers.addAll([query, query, query, out]);
-        await poll();
-        final look = posts.where((r) => r.url.pathSegments.last == 'read');
-        expect(look.length, 3);
-        expect(body(look.first)['read'], query['world']);
-        expect(body(sent().single)['answer'], out);
-        expect((await lastDecision())['state'], '已交回合');
-        expect((await lastDecision())['title'], contains('B-0421'));
-      },
-    );
+          };
+          answers.addAll([
+            for (final page in pages) {'world': query(page)},
+            out,
+          ]);
+          await poll();
+          final look = posts.where((r) => r.url.pathSegments.last == 'read');
+          expect(look.map((r) => body(r)['read']), pages.toSet().map(query));
+          expect(body(sent().single)['answer'], out);
+          expect((await lastDecision())['state'], '已交回合');
+          expect((await lastDecision())['title'], contains('B-0421'));
+        },
+      );
+    }
     test(
       'Read failure returns to the model with context and does not abort the turn',
       () async {

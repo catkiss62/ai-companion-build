@@ -208,18 +208,6 @@ extension _SpendingChecks on IslandService {
 
 // Re-run the free-only policy after the single charge failed its reservation.
 // Keep any independent free activity, including the other entries in a feed.
-Map<String, Object?>? _withoutPurchase(Map turn, Map answer) {
-  if (turn['kind'] == 'jingyu') {
-    final keep = IslandTurnPolicy.bounded(turn, answer);
-    if (keep != null &&
-        keep.isNotEmpty &&
-        IslandTurnPolicy.spendIntent(turn, keep) == null)
-      return keep;
-    return null;
-  }
-  return IslandTurnPolicy.sightseeingOnly(turn, answer);
-}
-
 extension _IslandExchange on IslandService {
   Future<bool> _exchangeAllowed(
     String fish,

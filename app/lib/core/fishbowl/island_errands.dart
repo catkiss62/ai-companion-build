@@ -628,6 +628,7 @@ extension IslandErrands on IslandService {
     String self,
     Future<bool> Function() stopped, {
     required bool includePeople,
+    Set<String> named = const {},
   }) async {
     Future<Map> read(Future<Map> Function() fetch) async {
       if (await stopped()) throw const IslandError('委托已中止。');
@@ -660,14 +661,26 @@ extension IslandErrands on IslandService {
     }
     final phone = await read(() => client.read(IslandRead.phone, token));
     final friends = await read(() => client.read(IslandRead.bonds, token));
-    return islandContacts(
+    final observed = <String>{};
+    final encounters = <Map>[];
+    List<IslandContact> directory() => islandContacts(
       feed: feed,
       extraFeeds: extra,
       phone: phone,
       friends: friends,
       selfId: fish,
       selfName: self,
+      observed: observed,
+      encounters: encounters,
     );
+    final base = directory();
+    // Only consult recent encounters when a specific requested addressee
+    // has no directory entry. They must never become an unnamed inbox.
+    for (final target in named.difference(observed)) {
+      if (await stopped()) throw const IslandError('委托已中止。');
+      encounters.addAll(await islandVisitContacts(fish, token, target));
+    }
+    return encounters.isEmpty ? base : directory();
   }
 
   Future<String> _acceptErrand(
@@ -742,6 +755,7 @@ extension IslandErrands on IslandService {
         profile['name'] as String? ?? '',
         lost,
         includePeople: task == 'hello',
+        named: _errandAddressees(text, names),
       );
     } on IslandError {
       return '没能核对鲸遇和私信，尚未安排。请稍后再试。';
@@ -831,14 +845,22 @@ extension IslandErrands on IslandService {
         "$_errandPeople WHERE ($_errandScope OR e.ref=?)",
         [...scope, ref],
       );
-      if (old.any(
-        (p) =>
-            p['ref'] == ref ||
-            targets.any(
-              (c) =>
-                  c.name == p['name'] || c.id.isNotEmpty && c.id == p['peer'],
-            ),
-      )) {
+      if (old.any((p) {
+        if (p['ref'] == ref) return true;
+        if (!const {'waiting', 'preparing', 'sending'}.contains(p['stage']) ||
+            (p['expires'] as int) <= ms) {
+          return false;
+        }
+        return targets.any((c) {
+          final same = c.id.isNotEmpty && p['peer'] != ''
+              ? c.id == p['peer']
+              : c.name == p['name'];
+          if (!same) return false;
+          if (task == 'hello' || p['task'] == 'hello') return task == p['task'];
+          if (c.kind != p['kind']) return false;
+          return c.matchesStamp(p['source_stamp']);
+        });
+      })) {
         return false;
       }
       await tx.insert('island_errands', row);
@@ -1128,6 +1150,9 @@ extension IslandErrandWorker on IslandService {
           status['name'] as String,
           stop,
           includePeople: row['kind'] == 'hi',
+          named: row['kind'] == 'phone' && row['incoming'] != 1
+              ? {row['name'] as String}
+              : const {},
         );
         final exact = people.where(
           (c) =>
@@ -1140,7 +1165,7 @@ extension IslandErrandWorker on IslandService {
           return false;
         }
         if (task != 'hello' &&
-            (row['source_stamp'] != exact.single.sourceStamp ||
+            (!exact.single.matchesStamp(row['source_stamp']) ||
                 row['incoming'] == 1 && row['source_stamp'] == '')) {
           await settle('failed', '原来的来信已变化或无法核对，没有把旧委托用于新消息。');
           return false;
@@ -1276,12 +1301,32 @@ extension IslandErrandWorker on IslandService {
 // The independent social worker owns only the specified recipients. A
 // concurrent jingyu/agency turn can still like posts and talk to everyone else.
 extension IslandErrandFence on IslandService {
+  // A turn can carry a verified new DM before the next events poll. Only
+  // a numbered, inbound, direct message with a newer server timestamp can
+  // override the previous unanswered lock. Other recipients keep theirs.
+  Future<void> _refreshPhoneLimit(
+    String fish,
+    Iterable<IslandContact> inbox,
+  ) async {
+    final now = clock().millisecondsSinceEpoch;
+    for (final row in inbox) {
+      if (row.kind != 'phone' || !row.pending || !row.identified) continue;
+      final at = islandEpoch(row.sourceTime);
+      if (at == null || at > now) continue;
+      await clearIslandPhoneCooldown(await store.db, fish, {
+        'from': {'fish_id': row.id},
+      }, at);
+    }
+  }
+
   Future<Map<String, Object?>> withoutQueuedReplies(
     String fish,
     String nonce,
     int epoch,
-    Map<String, Object?> answer,
-  ) async {
+    Map<String, Object?> answer, {
+    Map? packet,
+    bool replay = false,
+  }) async {
     final reserved = await (await store.db).rawQuery(
       """
      $_errandPeople WHERE e.fish=? AND e.binding=? AND e.epoch=? AND (
@@ -1296,6 +1341,32 @@ extension IslandErrandFence on IslandService {
         clock().millisecondsSinceEpoch - 120000,
       ],
     );
+    final feed =
+        packet != null &&
+            (packet['fish_id'] == null || packet['fish_id'] == fish) &&
+            packet['ok'] != false &&
+            packet['_staleRead'] != true &&
+            packet['stale'] != true
+        ? IslandTurnPolicy.socialScene(packet, jingyu: true)
+        : const {};
+    final incoming = islandContacts(
+      feed: feed,
+      phone: const {},
+      friends: const {},
+      selfId: fish,
+      selfName: packet?['as'] is String ? packet!['as'] as String : '',
+      includeSenderIds: true,
+    ).where((row) => row.pending);
+    if (answer['phone'] case final List commands) {
+      final recipients = commands
+          .whereType<Map>()
+          .map((op) => op['to'])
+          .toSet();
+      await _refreshPhoneLimit(
+        fish,
+        incoming.where((c) => recipients.contains(c.id)),
+      );
+    }
     final cooling = answer['phone'] is List
         ? (await (await store.db).query(
             'island_phone_limits',
@@ -1309,19 +1380,59 @@ extension IslandErrandFence on IslandService {
     for (final field in ['jy', 'phone']) {
       final ops = answer[field];
       if (ops is! List) continue;
-      final keep = ops
-          .where(
-            (op) =>
-                op is! Map ||
-                (field == 'jy' && !const {'hi', 'no'}.contains(op['do'])) ||
-                (field == 'phone' &&
-                    (op['answer'] is Map || op['cancel_meet'] is String)) ||
-                (field != 'phone' || !cooling.contains(op['to'])) &&
-                    !reserved.any(
-                      (r) => r['name'] == op['to'] || r['peer'] == op['to'],
-                    ),
-          )
-          .toList();
+      final phone = field == 'phone';
+      final keep = ops.where((op) {
+        if (op is! Map) return true;
+        if (phone) {
+          if (op['answer'] is Map || op['cancel_meet'] is String) return true;
+          if (cooling.contains(op['to'])) return false;
+          // A meeting proposal has its own identity and server rules.
+          if (op['meet'] is Map) return true;
+        } else if (!const {'hi', 'no'}.contains(op['do'])) {
+          return true;
+        }
+        final sender = incoming
+            .where(
+              (c) => phone
+                  ? c.kind == 'phone' && c.id == op['to']
+                  : c.kind == 'hi' && c.name == op['to'],
+            )
+            .singleOrNull;
+        return !reserved.any((r) {
+          if ((phone ? r['peer'] : r['name']) != op['to']) return false;
+          // A previously transmitted draft may already be on the island.
+          // If a new reservation overlaps it, never replay that draft on the
+          // strength of an unnumbered or undated notification.
+          final at = islandEpoch(sender?.sourceTime);
+          final newer =
+              at != null &&
+              at > (r['born'] as int) &&
+              at <= clock().millisecondsSinceEpoch;
+          if (replay && !newer) return true;
+          if (r['task'] == 'hello') {
+            // 'Say hello next time' does not reserve someone's entire inbox.
+            return !phone &&
+                r['kind'] == 'hi' &&
+                sender == null &&
+                op['do'] == 'hi';
+          }
+          if (r['incoming'] != 1) return false;
+          // Legacy callers with no incoming context cannot prove a separate
+          // thread. Live turns always supply the actual packet.
+          if (packet == null) return true;
+          if ((phone ? 'phone' : 'hi') != r['kind']) return false;
+          if (sender == null) return false;
+          if (sender.id.isNotEmpty &&
+              r['peer'] != '' &&
+              r['peer'] != sender.id) {
+            return false;
+          }
+          final original = r['source_stamp'] as String;
+          if (sender.matchesStamp(original)) return true;
+          if (sender.identified && original.startsWith('m')) return false;
+          return !newer;
+        });
+      }).toList();
       if (keep.isEmpty) {
         out.remove(field);
       } else {
