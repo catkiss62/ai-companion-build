@@ -1,7 +1,488 @@
-status=success
-run_id=49045249487
-run_url=https://github.com/catkiss62/ai-companion-build/actions/runs/49045249487
-head_sha=9f5b3277114bdd147728251d6ce0a57d0e91edee
-signer_sha256=30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
-231e77a3998c760705044254b27cca0d0e9d0c62ca087d90d5c3af5bfb079e16  AI-Companion-v0.42.329-573-Companion-APK.apk
-release_url=https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-c7cd500f3ae0c75ac6e7
+status=failure
+build_result=cancelled
+run_id=49084625458
+run_url=https://github.com/catkiss62/ai-companion-build/actions/runs/49084625458
+head_sha=f64a5ece600617f6b2de1784b906fc33eda1005f
+
+=== failed or cancelled job logs ===
+
+--- job=voice-export-native-tests conclusion=cancelled id=150987171947 ---
+﻿2026-12-13T07:59:27.3721126Z Current runner version: '2.338.2'
+2026-12-13T07:59:27.3745576Z ##[group]Runner Image Provisioner
+2026-12-13T07:59:27.3746363Z Hosted Compute Agent
+2026-12-13T07:59:27.3746727Z Version: 20261111.635
+2026-12-13T07:59:27.3747181Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-13T07:59:27.3747623Z Build Date: 2026-11-11T01:49:01Z
+2026-12-13T07:59:27.3748058Z Worker ID: {c51e8ea4-4e89-4915-ba29-54b637aea403}
+2026-12-13T07:59:27.3748526Z Region: centralus
+2026-12-13T07:59:27.3748866Z Cloud: Azure
+2026-12-13T07:59:27.3749215Z ##[endgroup]
+2026-12-13T07:59:27.3750127Z ##[group]Operating System
+2026-12-13T07:59:27.3750730Z Ubuntu
+2026-12-13T07:59:27.3751100Z 26.04.1
+2026-12-13T07:59:27.3751410Z LTS
+2026-12-13T07:59:27.3751720Z ##[endgroup]
+2026-12-13T07:59:27.3752126Z ##[group]Runner Image
+2026-12-13T07:59:27.3752515Z Image: ubuntu-26.04
+2026-12-13T07:59:27.3752894Z Version: 20261129.15.1
+2026-12-13T07:59:27.3753670Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-13T07:59:27.3754597Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-13T07:59:27.3755188Z ##[endgroup]
+2026-12-13T07:59:27.3755919Z ##[group]GITHUB_TOKEN Permissions
+2026-12-13T07:59:27.3757935Z Actions: read
+2026-12-13T07:59:27.3758599Z Contents: write
+2026-12-13T07:59:27.3758971Z Metadata: read
+2026-12-13T07:59:27.3759299Z ##[endgroup]
+2026-12-13T07:59:27.3761007Z Secret source: Actions
+2026-12-13T07:59:27.3761556Z Cache mode: write
+2026-12-13T07:59:27.3762067Z Prepare workflow directory
+2026-12-13T07:59:27.4012933Z Prepare all required actions
+2026-12-13T07:59:27.4050823Z Getting action download info
+2026-12-13T07:59:27.7272430Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-13T07:59:27.7925297Z Download action repository 'actions/setup-java@v4' (SHA:cf277c60eb25467037889841efdb72551f06f6c3)
+2026-12-13T07:59:28.2159495Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-13T07:59:28.4030749Z Complete job name: voice-export-native-tests
+2026-12-13T07:59:28.4597569Z ##[group]Run actions/checkout@v4
+2026-12-13T07:59:28.4597997Z with:
+2026-12-13T07:59:28.4598254Z   repository: catkiss62/ai-companion-build
+2026-12-13T07:59:28.4600488Z   token: ***
+2026-12-13T07:59:28.4600733Z   ssh-strict: true
+2026-12-13T07:59:28.4600973Z   ssh-user: git
+2026-12-13T07:59:28.4601221Z   persist-credentials: true
+2026-12-13T07:59:28.4601494Z   clean: true
+2026-12-13T07:59:28.4601742Z   sparse-checkout-cone-mode: true
+2026-12-13T07:59:28.4602025Z   fetch-depth: 1
+2026-12-13T07:59:28.4602262Z   fetch-tags: false
+2026-12-13T07:59:28.4602542Z   show-progress: true
+2026-12-13T07:59:28.4602793Z   lfs: false
+2026-12-13T07:59:28.4603020Z   submodules: false
+2026-12-13T07:59:28.4603270Z   set-safe-directory: true
+2026-12-13T07:59:28.4603550Z   allow-unsafe-pr-checkout: false
+2026-12-13T07:59:28.4603908Z ##[endgroup]
+2026-12-13T07:59:28.6592531Z Syncing repository: catkiss62/ai-companion-build
+2026-12-13T07:59:28.6593705Z ##[group]Getting Git version info
+2026-12-13T07:59:28.6594277Z Working directory is '/home/runner/work/ai-companion-build/ai-companion-build'
+2026-12-13T07:59:28.6595228Z [command]/usr/bin/git version
+2026-12-13T07:59:28.6599798Z git version 2.56.1
+2026-12-13T07:59:28.6617448Z ##[endgroup]
+2026-12-13T07:59:28.6623288Z Temporarily overriding HOME='/home/runner/work/_temp/fd718b50-94bc-47b5-917f-c76e0be267bf' before making global git config changes
+2026-12-13T07:59:28.6624517Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-13T07:59:28.6626650Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-13T07:59:28.6680935Z Deleting the contents of '/home/runner/work/ai-companion-build/ai-companion-build'
+2026-12-13T07:59:28.6683704Z ##[group]Initializing the repository
+2026-12-13T07:59:28.6687179Z [command]/usr/bin/git init /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-13T07:59:28.6772881Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-13T07:59:28.6773822Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-13T07:59:28.6774653Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-13T07:59:28.6775276Z hint: call:
+2026-12-13T07:59:28.6775609Z hint:
+2026-12-13T07:59:28.6776052Z hint: 	git config --global init.defaultBranch <name>
+2026-12-13T07:59:28.6776459Z hint:
+2026-12-13T07:59:28.6776779Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-13T07:59:28.6777282Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-13T07:59:28.6777710Z hint:
+2026-12-13T07:59:28.6777941Z hint: 	git branch -m <name>
+2026-12-13T07:59:28.6778201Z hint:
+2026-12-13T07:59:28.6778547Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-13T07:59:28.6781573Z Initialized empty Git repository in /home/runner/work/ai-companion-build/ai-companion-build/.git/
+2026-12-13T07:59:28.6791808Z [command]/usr/bin/git remote add origin https://github.com/catkiss62/ai-companion-build
+2026-12-13T07:59:28.6852718Z ##[endgroup]
+2026-12-13T07:59:28.6853418Z ##[group]Disabling automatic garbage collection
+2026-12-13T07:59:28.6856340Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-13T07:59:28.6904750Z ##[endgroup]
+2026-12-13T07:59:28.6905439Z ##[group]Setting up auth
+2026-12-13T07:59:28.6906349Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-13T07:59:28.6944257Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-13T07:59:28.7323481Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-13T07:59:28.7353415Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-13T07:59:28.7580902Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-13T07:59:28.7611100Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-13T07:59:28.7841983Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-13T07:59:28.7877229Z ##[endgroup]
+2026-12-13T07:59:28.7877937Z ##[group]Fetching the repository
+2026-12-13T07:59:28.7885023Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +f64a5ece600617f6b2de1784b906fc33eda1005f:refs/remotes/origin/agent/v042107-review-recovery
+2026-12-13T07:59:31.1619120Z From https://github.com/catkiss62/ai-companion-build
+2026-12-13T07:59:31.1620016Z  * [new ref]         f64a5ece600617f6b2de1784b906fc33eda1005f -> origin/agent/v042107-review-recovery
+2026-12-13T07:59:31.1632384Z ##[endgroup]
+2026-12-13T07:59:31.1633072Z ##[group]Determining the checkout info
+2026-12-13T07:59:31.1640094Z ##[endgroup]
+2026-12-13T07:59:31.1640604Z [command]/usr/bin/git sparse-checkout disable
+2026-12-13T07:59:31.1676466Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-13T07:59:31.1704493Z ##[group]Checking out the ref
+2026-12-13T07:59:31.1705215Z [command]/usr/bin/git checkout --progress --force -B agent/v042107-review-recovery refs/remotes/origin/agent/v042107-review-recovery
+2026-12-13T07:59:31.5310068Z Switched to a new branch 'agent/v042107-review-recovery'
+2026-12-13T07:59:31.5321769Z branch 'agent/v042107-review-recovery' set up to track 'origin/agent/v042107-review-recovery'.
+2026-12-13T07:59:31.5346194Z ##[endgroup]
+2026-12-13T07:59:31.5392962Z [command]/usr/bin/git log -1 --format=%H
+2026-12-13T07:59:31.5418091Z f64a5ece600617f6b2de1784b906fc33eda1005f
+2026-12-13T07:59:31.5595296Z ##[group]Run install -D -m 0644 app/tools/ci/maven-central.gradle ~/.gradle/init.d/companion-maven-central.gradle
+2026-12-13T07:59:31.5595882Z [36;1minstall -D -m 0644 app/tools/ci/maven-central.gradle ~/.gradle/init.d/companion-maven-central.gradle[0m
+2026-12-13T07:59:31.5626519Z shell: /usr/bin/bash -e {0}
+2026-12-13T07:59:31.5626716Z ##[endgroup]
+2026-12-13T07:59:31.5866711Z ##[group]Run actions/setup-java@v4
+2026-12-13T07:59:31.5866946Z with:
+2026-12-13T07:59:31.5867099Z   distribution: temurin
+2026-12-13T07:59:31.5867266Z   java-version: 17
+2026-12-13T07:59:31.5867418Z   java-package: jdk
+2026-12-13T07:59:31.5867571Z   check-latest: false
+2026-12-13T07:59:31.5867725Z   server-id: github
+2026-12-13T07:59:31.5867887Z   server-username: GITHUB_ACTOR
+2026-12-13T07:59:31.5868062Z   server-password: GITHUB_TOKEN
+2026-12-13T07:59:31.5868237Z   overwrite-settings: true
+2026-12-13T07:59:31.5868409Z   job-status: success
+2026-12-13T07:59:31.5869829Z   token: ***
+2026-12-13T07:59:31.5870011Z ##[endgroup]
+2026-12-13T07:59:31.7058570Z ##[warning]setup-java v4 is deprecated and will no longer receive updates. Please migrate to actions/setup-java@v5.
+2026-12-13T07:59:31.7067099Z ##[group]Installed distributions
+2026-12-13T07:59:31.7082835Z Resolved Java 17.0.21+2 from tool-cache
+2026-12-13T07:59:31.7083211Z Setting Java 17.0.21+2 as the default
+2026-12-13T07:59:31.7089605Z (node:2178) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-13T07:59:31.7090112Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-13T07:59:31.7092025Z Creating toolchains.xml for JDK version 17 from temurin
+2026-12-13T07:59:31.7151263Z Writing to /home/runner/.m2/toolchains.xml
+2026-12-13T07:59:31.7151699Z 
+2026-12-13T07:59:31.7151804Z Java configuration:
+2026-12-13T07:59:31.7152024Z   Distribution: temurin
+2026-12-13T07:59:31.7152199Z   Version: 17.0.21+2
+2026-12-13T07:59:31.7152600Z   Path: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T07:59:31.7152819Z 
+2026-12-13T07:59:31.7153347Z ##[endgroup]
+2026-12-13T07:59:31.7169158Z Creating settings.xml with server-id: github
+2026-12-13T07:59:31.7176930Z Writing to /home/runner/.m2/settings.xml
+2026-12-13T07:59:31.7322838Z ##[group]Run chmod +x gradlew
+2026-12-13T07:59:31.7323182Z [36;1mchmod +x gradlew[0m
+2026-12-13T07:59:31.7323576Z [36;1m./gradlew -p ../tools/voice_export_tests testDebugUnitTest --stacktrace[0m
+2026-12-13T07:59:31.7363388Z shell: /usr/bin/bash -e {0}
+2026-12-13T07:59:31.7363593Z env:
+2026-12-13T07:59:31.7363806Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T07:59:31.7364289Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T07:59:31.7364589Z ##[endgroup]
+2026-12-13T07:59:34.7246726Z Downloading https://services.gradle.org/distributions/gradle-8.12-all.zip
+2026-12-13T07:59:40.1390662Z ................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................
+2026-12-13T07:59:40.1401668Z Unzipping /home/runner/.gradle/wrapper/dists/gradle-8.12-all/ejduaidbjup3bmmkhw3rie4zb/gradle-8.12-all.zip to /home/runner/.gradle/wrapper/dists/gradle-8.12-all/ejduaidbjup3bmmkhw3rie4zb
+2026-12-13T07:59:42.3057875Z Set executable permissions for: /home/runner/.gradle/wrapper/dists/gradle-8.12-all/ejduaidbjup3bmmkhw3rie4zb/gradle-8.12/bin/gradle
+2026-12-13T07:59:43.4861755Z 
+2026-12-13T07:59:43.4867071Z Welcome to Gradle 8.12!
+2026-12-13T07:59:43.4867671Z 
+2026-12-13T07:59:43.4868111Z Here are the highlights of this release:
+2026-12-13T07:59:43.4875025Z  - Enhanced error and warning reporting with the Problems API
+2026-12-13T07:59:43.4875689Z  - File-system watching support on Alpine Linux
+2026-12-13T07:59:43.4876050Z  - Build and test Swift 6 libraries and apps
+2026-12-13T07:59:43.4876377Z 
+2026-12-13T07:59:43.4876579Z For more details see https://docs.gradle.org/8.12/release-notes.html
+2026-12-13T07:59:43.4876837Z 
+2026-12-13T07:59:43.5849687Z Starting a Gradle Daemon (subsequent builds will be faster)
+2026-12-13T08:00:25.0004632Z ##[error]The operation was canceled.
+2026-12-13T08:00:25.0072099Z ##[group]Run actions/upload-artifact@v4
+2026-12-13T08:00:25.0072403Z with:
+2026-12-13T08:00:25.0072604Z   name: QQ-Voice-Export-Native-Tests
+2026-12-13T08:00:25.0072907Z   path: app/tools/voice_export_tests/build/test-results/
+2026-12-13T08:00:25.0073214Z   retention-days: 14
+2026-12-13T08:00:25.0073432Z   if-no-files-found: warn
+2026-12-13T08:00:25.0073651Z   compression-level: 6
+2026-12-13T08:00:25.0073852Z   overwrite: false
+2026-12-13T08:00:25.0074061Z   include-hidden-files: false
+2026-12-13T08:00:25.0074291Z env:
+2026-12-13T08:00:25.0074567Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T08:00:25.0075034Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T08:00:25.0075592Z ##[endgroup]
+2026-12-13T08:00:25.2298068Z (node:2380) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-13T08:00:25.2310156Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-13T08:00:25.2316624Z ##[warning]No files were found with the provided path: app/tools/voice_export_tests/build/test-results/. No artifacts will be uploaded.
+2026-12-13T08:00:25.2530649Z Post job cleanup.
+2026-12-13T08:00:25.3600920Z (node:2392) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-13T08:00:25.3606306Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-13T08:00:25.3775653Z Post job cleanup.
+2026-12-13T08:00:25.4482171Z [command]/usr/bin/git version
+2026-12-13T08:00:25.4534309Z git version 2.56.1
+2026-12-13T08:00:25.4664488Z Temporarily overriding HOME='/home/runner/work/_temp/7326ad13-a9a7-4d43-bfdb-7dd7b51ed0b1' before making global git config changes
+2026-12-13T08:00:25.4728323Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-13T08:00:25.4729149Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-13T08:00:25.4748776Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-13T08:00:25.4749961Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-13T08:00:25.5084974Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-13T08:00:25.5085923Z http.https://github.com/.extraheader
+2026-12-13T08:00:25.5096248Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-13T08:00:25.5881574Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-13T08:00:25.6442951Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-13T08:00:25.6446843Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-13T08:00:25.7647726Z Cleaning up orphan processes
+2026-12-13T08:00:25.7979487Z Terminate orphan process: pid (2194) (java)
+2026-12-13T08:00:25.8000780Z Terminate orphan process: pid (2239) (java)
+2026-12-13T08:00:25.8127122Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-java@v4, actions/upload-artifact@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+
+--- job=caicai-native-smoke conclusion=cancelled id=150987171994 ---
+﻿2026-12-13T07:59:27.4747630Z Current runner version: '2.338.2'
+2026-12-13T07:59:27.4784364Z ##[group]Runner Image Provisioner
+2026-12-13T07:59:27.4785712Z Hosted Compute Agent
+2026-12-13T07:59:27.4786903Z Version: 20261111.635
+2026-12-13T07:59:27.4788383Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-13T07:59:27.4789926Z Build Date: 2026-11-11T01:49:01Z
+2026-12-13T07:59:27.4791167Z Worker ID: {38a68179-8fa7-4403-8c96-1fcaa01a7fa0}
+2026-12-13T07:59:27.4792505Z Region: eastus
+2026-12-13T07:59:27.4793637Z Cloud: Azure
+2026-12-13T07:59:27.4794625Z ##[endgroup]
+2026-12-13T07:59:27.4797386Z ##[group]Operating System
+2026-12-13T07:59:27.4798718Z Ubuntu
+2026-12-13T07:59:27.4799754Z 26.04.1
+2026-12-13T07:59:27.4800816Z LTS
+2026-12-13T07:59:27.4801745Z ##[endgroup]
+2026-12-13T07:59:27.4802949Z ##[group]Runner Image
+2026-12-13T07:59:27.4804021Z Image: ubuntu-26.04
+2026-12-13T07:59:27.4805091Z Version: 20261129.15.1
+2026-12-13T07:59:27.4807340Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-13T07:59:27.4810372Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-13T07:59:27.4812087Z ##[endgroup]
+2026-12-13T07:59:27.4814479Z ##[group]GITHUB_TOKEN Permissions
+2026-12-13T07:59:27.4817484Z Actions: read
+2026-12-13T07:59:27.4818798Z Contents: write
+2026-12-13T07:59:27.4819852Z Metadata: read
+2026-12-13T07:59:27.4820847Z ##[endgroup]
+2026-12-13T07:59:27.4824116Z Secret source: Actions
+2026-12-13T07:59:27.4825792Z Cache mode: write
+2026-12-13T07:59:27.4827430Z Prepare workflow directory
+2026-12-13T07:59:27.5334196Z Prepare all required actions
+2026-12-13T07:59:27.5407575Z Getting action download info
+2026-12-13T07:59:27.8216158Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-13T07:59:27.9273659Z Download action repository 'actions/setup-java@v4' (SHA:cf277c60eb25467037889841efdb72551f06f6c3)
+2026-12-13T07:59:28.1078289Z Download action repository 'reactivecircus/android-emulator-runner@v2' (SHA:a421e43855164a8197daf9d8d40fe71c6996bb0d)
+2026-12-13T07:59:28.2461578Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-13T07:59:28.4464965Z Complete job name: caicai-native-smoke
+2026-12-13T07:59:28.5409092Z ##[group]Run actions/checkout@v4
+2026-12-13T07:59:28.5410308Z with:
+2026-12-13T07:59:28.5411160Z   repository: catkiss62/ai-companion-build
+2026-12-13T07:59:28.5416229Z   token: ***
+2026-12-13T07:59:28.5416903Z   ssh-strict: true
+2026-12-13T07:59:28.5417574Z   ssh-user: git
+2026-12-13T07:59:28.5418365Z   persist-credentials: true
+2026-12-13T07:59:28.5419060Z   clean: true
+2026-12-13T07:59:28.5419738Z   sparse-checkout-cone-mode: true
+2026-12-13T07:59:28.5420494Z   fetch-depth: 1
+2026-12-13T07:59:28.5421084Z   fetch-tags: false
+2026-12-13T07:59:28.5421764Z   show-progress: true
+2026-12-13T07:59:28.5422421Z   lfs: false
+2026-12-13T07:59:28.5423039Z   submodules: false
+2026-12-13T07:59:28.5423701Z   set-safe-directory: true
+2026-12-13T07:59:28.5424403Z   allow-unsafe-pr-checkout: false
+2026-12-13T07:59:28.5425533Z ##[endgroup]
+2026-12-13T07:59:28.8766606Z Syncing repository: catkiss62/ai-companion-build
+2026-12-13T07:59:28.8770517Z ##[group]Getting Git version info
+2026-12-13T07:59:28.8772726Z Working directory is '/home/runner/work/ai-companion-build/ai-companion-build'
+2026-12-13T07:59:28.8776716Z [command]/usr/bin/git version
+2026-12-13T07:59:28.8780586Z git version 2.56.1
+2026-12-13T07:59:28.8805629Z ##[endgroup]
+2026-12-13T07:59:28.8824071Z Temporarily overriding HOME='/home/runner/work/_temp/75e017bd-9e38-493a-991b-a5cc3cdf50cb' before making global git config changes
+2026-12-13T07:59:28.8829467Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-13T07:59:28.8834174Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-13T07:59:28.8910240Z Deleting the contents of '/home/runner/work/ai-companion-build/ai-companion-build'
+2026-12-13T07:59:28.8915804Z ##[group]Initializing the repository
+2026-12-13T07:59:28.8919871Z [command]/usr/bin/git init /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-13T07:59:28.9060876Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-13T07:59:28.9065093Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-13T07:59:28.9069060Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-13T07:59:28.9072262Z hint: call:
+2026-12-13T07:59:28.9074105Z hint:
+2026-12-13T07:59:28.9076132Z hint: 	git config --global init.defaultBranch <name>
+2026-12-13T07:59:28.9079101Z hint:
+2026-12-13T07:59:28.9081579Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-13T07:59:28.9085873Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-13T07:59:28.9089452Z hint:
+2026-12-13T07:59:28.9091244Z hint: 	git branch -m <name>
+2026-12-13T07:59:28.9093407Z hint:
+2026-12-13T07:59:28.9095314Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-13T07:59:28.9099631Z Initialized empty Git repository in /home/runner/work/ai-companion-build/ai-companion-build/.git/
+2026-12-13T07:59:28.9108892Z [command]/usr/bin/git remote add origin https://github.com/catkiss62/ai-companion-build
+2026-12-13T07:59:28.9167289Z ##[endgroup]
+2026-12-13T07:59:28.9170859Z ##[group]Disabling automatic garbage collection
+2026-12-13T07:59:28.9173182Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-13T07:59:28.9211982Z ##[endgroup]
+2026-12-13T07:59:28.9215587Z ##[group]Setting up auth
+2026-12-13T07:59:28.9220560Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-13T07:59:28.9266656Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-13T07:59:28.9865132Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-13T07:59:28.9906820Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-13T07:59:29.0199787Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-13T07:59:29.0241104Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-13T07:59:29.0534912Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-13T07:59:29.0577559Z ##[endgroup]
+2026-12-13T07:59:29.0580806Z ##[group]Fetching the repository
+2026-12-13T07:59:29.0592393Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +f64a5ece600617f6b2de1784b906fc33eda1005f:refs/remotes/origin/agent/v042107-review-recovery
+2026-12-13T07:59:30.9662261Z From https://github.com/catkiss62/ai-companion-build
+2026-12-13T07:59:30.9670781Z  * [new ref]         f64a5ece600617f6b2de1784b906fc33eda1005f -> origin/agent/v042107-review-recovery
+2026-12-13T07:59:30.9673473Z ##[endgroup]
+2026-12-13T07:59:30.9674226Z ##[group]Determining the checkout info
+2026-12-13T07:59:30.9674837Z ##[endgroup]
+2026-12-13T07:59:30.9678652Z [command]/usr/bin/git sparse-checkout disable
+2026-12-13T07:59:30.9735450Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-13T07:59:30.9764872Z ##[group]Checking out the ref
+2026-12-13T07:59:30.9769888Z [command]/usr/bin/git checkout --progress --force -B agent/v042107-review-recovery refs/remotes/origin/agent/v042107-review-recovery
+2026-12-13T07:59:31.4760805Z Switched to a new branch 'agent/v042107-review-recovery'
+2026-12-13T07:59:31.4784559Z branch 'agent/v042107-review-recovery' set up to track 'origin/agent/v042107-review-recovery'.
+2026-12-13T07:59:31.4819750Z ##[endgroup]
+2026-12-13T07:59:31.4878971Z [command]/usr/bin/git log -1 --format=%H
+2026-12-13T07:59:31.4906117Z f64a5ece600617f6b2de1784b906fc33eda1005f
+2026-12-13T07:59:31.5205457Z ##[group]Run install -D -m 0644 app/tools/ci/maven-central.gradle ~/.gradle/init.d/companion-maven-central.gradle
+2026-12-13T07:59:31.5207010Z [36;1minstall -D -m 0644 app/tools/ci/maven-central.gradle ~/.gradle/init.d/companion-maven-central.gradle[0m
+2026-12-13T07:59:31.5247024Z shell: /usr/bin/bash -e {0}
+2026-12-13T07:59:31.5247311Z ##[endgroup]
+2026-12-13T07:59:31.5486049Z ##[group]Run actions/setup-java@v4
+2026-12-13T07:59:31.5486358Z with:
+2026-12-13T07:59:31.5486563Z   distribution: temurin
+2026-12-13T07:59:31.5486803Z   java-version: 17
+2026-12-13T07:59:31.5487276Z   java-package: jdk
+2026-12-13T07:59:31.5487502Z   check-latest: false
+2026-12-13T07:59:31.5487715Z   server-id: github
+2026-12-13T07:59:31.5488164Z   server-username: GITHUB_ACTOR
+2026-12-13T07:59:31.5488495Z   server-password: GITHUB_TOKEN
+2026-12-13T07:59:31.5488772Z   overwrite-settings: true
+2026-12-13T07:59:31.5489016Z   job-status: success
+2026-12-13T07:59:31.5491436Z   token: ***
+2026-12-13T07:59:31.5491684Z ##[endgroup]
+2026-12-13T07:59:31.7330672Z ##[warning]setup-java v4 is deprecated and will no longer receive updates. Please migrate to actions/setup-java@v5.
+2026-12-13T07:59:31.7338598Z ##[group]Installed distributions
+2026-12-13T07:59:31.7384786Z Resolved Java 17.0.21+2 from tool-cache
+2026-12-13T07:59:31.7385338Z Setting Java 17.0.21+2 as the default
+2026-12-13T07:59:31.7396935Z (node:2427) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-13T07:59:31.7398463Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-13T07:59:31.7401684Z Creating toolchains.xml for JDK version 17 from temurin
+2026-12-13T07:59:31.7499999Z Writing to /home/runner/.m2/toolchains.xml
+2026-12-13T07:59:31.7500457Z 
+2026-12-13T07:59:31.7500680Z Java configuration:
+2026-12-13T07:59:31.7501439Z   Distribution: temurin
+2026-12-13T07:59:31.7502217Z   Version: 17.0.21+2
+2026-12-13T07:59:31.7502993Z   Path: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T07:59:31.7503528Z 
+2026-12-13T07:59:31.7504104Z ##[endgroup]
+2026-12-13T07:59:31.7518969Z Creating settings.xml with server-id: github
+2026-12-13T07:59:31.7556371Z Writing to /home/runner/.m2/settings.xml
+2026-12-13T07:59:31.7764604Z ##[group]Run echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+2026-12-13T07:59:31.7765849Z [36;1mecho 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules[0m
+2026-12-13T07:59:31.7766821Z [36;1msudo udevadm control --reload-rules[0m
+2026-12-13T07:59:31.7767358Z [36;1msudo udevadm trigger --name-match=kvm[0m
+2026-12-13T07:59:31.7815050Z shell: /usr/bin/bash -e {0}
+2026-12-13T07:59:31.7815486Z env:
+2026-12-13T07:59:31.7816038Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T07:59:31.7816927Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T07:59:31.7817610Z ##[endgroup]
+2026-12-13T07:59:31.8024324Z KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"
+2026-12-13T07:59:31.8703139Z ##[group]Run dest=app/tools/caicai_smoke/src/androidTest/assets/work-quiz
+2026-12-13T07:59:31.8703735Z [36;1mdest=app/tools/caicai_smoke/src/androidTest/assets/work-quiz[0m
+2026-12-13T07:59:31.8704114Z [36;1mmkdir -p "$dest"[0m
+2026-12-13T07:59:31.8704580Z [36;1mif ! curl -fsSL --max-time 20 https://uwakihantei.com/zh-cn/dere-type/ -o "$dest/dere.html" ||[0m
+2026-12-13T07:59:31.8705129Z [36;1m   ! grep -q 'id="dere-data"' "$dest/dere.html"; then[0m
+2026-12-13T07:59:31.8705468Z [36;1m  rm -f "$dest/dere.html"[0m
+2026-12-13T07:59:31.8705718Z [36;1mfi[0m
+2026-12-13T07:59:31.8706163Z [36;1mif curl -fsSL --max-time 20 https://zodiacgalore.com/quizzes/which-element/ -o "$dest/page.html" &&[0m
+2026-12-13T07:59:31.8707170Z [36;1m   curl -fsSL --max-time 20 https://zodiacgalore.com/wp-content/themes/zodiac/assets/js/portal-tools.js -o "$dest/portal.js" &&[0m
+2026-12-13T07:59:31.8707844Z [36;1m   grep -q 'id="zdc-quiz-data"' "$dest/page.html"; then[0m
+2026-12-13T07:59:31.8708632Z [36;1m  echo 'Five-question website snapshot available for Android WebView.'[0m
+2026-12-13T07:59:31.8709028Z [36;1melse[0m
+2026-12-13T07:59:31.8709275Z [36;1m  rm -f "$dest/page.html" "$dest/portal.js"[0m
+2026-12-13T07:59:31.8709756Z [36;1m  echo '::notice::External quiz unavailable. The deterministic WebView test still runs.'[0m
+2026-12-13T07:59:31.8710199Z [36;1mfi[0m
+2026-12-13T07:59:31.8744524Z shell: /usr/bin/bash -e {0}
+2026-12-13T07:59:31.8744788Z env:
+2026-12-13T07:59:31.8745121Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T07:59:31.8745631Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T07:59:31.8746035Z ##[endgroup]
+2026-12-13T07:59:32.9812751Z Five-question website snapshot available for Android WebView.
+2026-12-13T07:59:32.9910312Z ##[group]Run reactivecircus/android-emulator-runner@v2
+2026-12-13T07:59:32.9910680Z with:
+2026-12-13T07:59:32.9910879Z   api-level: 35
+2026-12-13T07:59:32.9911078Z   arch: x86_64
+2026-12-13T07:59:32.9911275Z   target: google_apis
+2026-12-13T07:59:32.9911498Z   disable-animations: true
+2026-12-13T07:59:32.9911965Z   emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+2026-12-13T07:59:32.9912478Z   script: bash app/tools/run_native_smoke_v04257.sh
+2026-12-13T07:59:32.9912773Z   cores: 2
+2026-12-13T07:59:32.9912954Z   avd-name: test
+2026-12-13T07:59:32.9913170Z   force-avd-creation: true
+2026-12-13T07:59:32.9913417Z   emulator-boot-timeout: 600
+2026-12-13T07:59:32.9913656Z   emulator-port: 5554
+2026-12-13T07:59:32.9913880Z   disable-spellchecker: false
+2026-12-13T07:59:32.9914137Z   disable-linux-hw-accel: auto
+2026-12-13T07:59:32.9914398Z   enable-hw-keyboard: false
+2026-12-13T07:59:32.9914621Z   channel: stable
+2026-12-13T07:59:32.9914841Z env:
+2026-12-13T07:59:32.9915149Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T07:59:32.9915658Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T07:59:32.9916033Z ##[endgroup]
+2026-12-13T07:59:33.0569191Z ##[group]Configure emulator
+2026-12-13T07:59:33.0571661Z API level: 35
+2026-12-13T07:59:33.0572060Z System image API level: 35
+2026-12-13T07:59:33.0572493Z target: google_apis
+2026-12-13T07:59:33.0573127Z CPU architecture: x86_64
+2026-12-13T07:59:33.0573827Z Hardware profile: 
+2026-12-13T07:59:33.0574317Z Cores: 2
+2026-12-13T07:59:33.0587310Z RAM size: 
+2026-12-13T07:59:33.0587665Z Heap size: 
+2026-12-13T07:59:33.0612702Z SD card path or size: 
+2026-12-13T07:59:33.0613114Z Disk size: 
+2026-12-13T07:59:33.0613329Z AVD name: test
+2026-12-13T07:59:33.0613559Z force avd creation: true
+2026-12-13T07:59:33.0613834Z Emulator boot timeout: 600
+2026-12-13T07:59:33.0614074Z emulator port: 5554
+2026-12-13T07:59:33.0614519Z emulator options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+2026-12-13T07:59:33.0614998Z disable animations: true
+2026-12-13T07:59:33.0615651Z disable spellchecker: false
+2026-12-13T07:59:33.0615967Z disable Linux hardware acceleration: false
+2026-12-13T07:59:33.0616258Z enable hardware keyboard: false
+2026-12-13T07:59:33.0616498Z Channel: 0 (stable)
+2026-12-13T07:59:33.0616778Z Script:
+2026-12-13T07:59:33.0617139Z bash app/tools/run_native_smoke_v04257.sh
+2026-12-13T07:59:33.0617441Z Pre emulator launch script:
+2026-12-13T07:59:33.0618154Z ##[endgroup]
+2026-12-13T07:59:33.0618923Z ##[group]Install Android SDK
+2026-12-13T07:59:33.0823747Z [command]/usr/bin/sh -c \yes | sdkmanager --licenses > /dev/null
+2026-12-13T07:59:38.0813021Z Installing latest build tools, platform tools, and platform.
+2026-12-13T07:59:38.0860012Z [command]/usr/bin/sh -c \sdkmanager --install 'build-tools;37.0.0' platform-tools 'platforms;android-35'> /dev/null
+2026-12-13T07:59:39.9388855Z Installing latest emulator.
+2026-12-13T07:59:39.9406782Z [command]/usr/bin/sh -c \sdkmanager --install emulator --channel=0 > /dev/null
+2026-12-13T07:59:48.0742891Z Installing system images.
+2026-12-13T07:59:48.0756251Z [command]/usr/bin/sh -c \sdkmanager --install 'system-images;android-35;google_apis;x86_64' --channel=0 > /dev/null
+2026-12-13T08:00:12.4682432Z ##[error]The operation was canceled.
+2026-12-13T08:00:12.5536407Z ##[group]Run actions/upload-artifact@v4
+2026-12-13T08:00:12.5536747Z with:
+2026-12-13T08:00:12.5536994Z   name: Caicai-v04243-native-smoke-results
+2026-12-13T08:00:12.5537428Z   path: app/tools/caicai_smoke/build/outputs/androidTest-results/
+2026-12-13T08:00:12.5537852Z   retention-days: 14
+2026-12-13T08:00:12.5538395Z   if-no-files-found: warn
+2026-12-13T08:00:12.5538668Z   compression-level: 6
+2026-12-13T08:00:12.5538920Z   overwrite: false
+2026-12-13T08:00:12.5539170Z   include-hidden-files: false
+2026-12-13T08:00:12.5539473Z env:
+2026-12-13T08:00:12.5539822Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T08:00:12.5540410Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T08:00:12.5540898Z   ANDROID_AVD_HOME: /home/runner/.android/avd
+2026-12-13T08:00:12.5541223Z ##[endgroup]
+2026-12-13T08:00:12.8069546Z (node:2796) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-13T08:00:12.8091474Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-13T08:00:12.8105553Z ##[warning]No files were found with the provided path: app/tools/caicai_smoke/build/outputs/androidTest-results/. No artifacts will be uploaded.
+2026-12-13T08:00:12.8558882Z Post job cleanup.
+2026-12-13T08:00:13.0315240Z (node:2809) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-13T08:00:13.0316544Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-13T08:00:13.0521175Z Post job cleanup.
+2026-12-13T08:00:13.1583354Z [command]/usr/bin/git version
+2026-12-13T08:00:13.1708800Z git version 2.56.1
+2026-12-13T08:00:13.1819233Z Temporarily overriding HOME='/home/runner/work/_temp/143a1179-c686-4f67-ba69-8c42d6de59dc' before making global git config changes
+2026-12-13T08:00:13.1843706Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-13T08:00:13.1845278Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-13T08:00:13.1903894Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-13T08:00:13.1992133Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-13T08:00:13.3081539Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-13T08:00:13.3119889Z http.https://github.com/.extraheader
+2026-12-13T08:00:13.3138534Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-13T08:00:13.3182865Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-13T08:00:13.3548497Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-13T08:00:13.3592084Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-13T08:00:13.4051268Z Cleaning up orphan processes
+2026-12-13T08:00:13.4433291Z Terminate orphan process: pid (2719) (sh)
+2026-12-13T08:00:13.4520050Z Terminate orphan process: pid (2720) (java)
+2026-12-13T08:00:13.4610395Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-java@v4, actions/upload-artifact@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+
+--- job=build-apk conclusion=cancelled id=150987471849 ---
+Unable to download this completed job log.
+﻿<?xml version="1.0" encoding="utf-8"?><Error><Code>BlobNotFound</Code><Message>The specified blob does not exist.
+RequestId:6d1b4ba1-701e-00bd-7ad8-8a12f7000000
+Time:2026-12-13T08:00:32.2433261Z</Message></Error>gh: HTTP 404
+release_url=https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-dd18d1050637cb92247c
