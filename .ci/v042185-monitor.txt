@@ -1,7 +1,868 @@
-status=success
-run_id=49131514705
-run_url=https://github.com/catkiss62/ai-companion-build/actions/runs/49131514705
-head_sha=4cedae0d7e1a7c5ee31b365b34ced467ab6824a6
-signer_sha256=30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
-f78fe6fee5615f912c6453a32d2e8cbf09cbe711ad280f71231845cb4b9eec7a  AI-Companion-v0.42.334-578-Companion-APK.apk
-release_url=https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-770387a971540c82cf31
+status=failure
+build_result=skipped
+run_id=49156209187
+run_url=https://github.com/catkiss62/ai-companion-build/actions/runs/49156209187
+head_sha=5a65fb78190e30918b5cfcb22012de225095e037
+
+=== failed or cancelled job logs ===
+
+--- job=caicai-native-smoke conclusion=failure id=151214292303 ---
+﻿2026-12-13T19:55:09.4429215Z Current runner version: '2.338.2'
+2026-12-13T19:55:09.4456826Z ##[group]Runner Image Provisioner
+2026-12-13T19:55:09.4457715Z Hosted Compute Agent
+2026-12-13T19:55:09.4458308Z Version: 20261111.635
+2026-12-13T19:55:09.4459057Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-13T19:55:09.4459830Z Build Date: 2026-11-11T01:49:01Z
+2026-12-13T19:55:09.4460559Z Worker ID: {27fdf9bf-5dec-417c-926f-1ab04fd33b6d}
+2026-12-13T19:55:09.4461317Z Region: eastus
+2026-12-13T19:55:09.4462093Z Cloud: Azure
+2026-12-13T19:55:09.4462760Z ##[endgroup]
+2026-12-13T19:55:09.4464503Z ##[group]Operating System
+2026-12-13T19:55:09.4465235Z Ubuntu
+2026-12-13T19:55:09.4465802Z 26.04.1
+2026-12-13T19:55:09.4466717Z LTS
+2026-12-13T19:55:09.4467379Z ##[endgroup]
+2026-12-13T19:55:09.4467969Z ##[group]Runner Image
+2026-12-13T19:55:09.4468621Z Image: ubuntu-26.04
+2026-12-13T19:55:09.4469186Z Version: 20261129.15.1
+2026-12-13T19:55:09.4470595Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-13T19:55:09.4472303Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-13T19:55:09.4473353Z ##[endgroup]
+2026-12-13T19:55:09.4474516Z ##[group]GITHUB_TOKEN Permissions
+2026-12-13T19:55:09.4476862Z Actions: read
+2026-12-13T19:55:09.4477515Z Contents: write
+2026-12-13T19:55:09.4478183Z Metadata: read
+2026-12-13T19:55:09.4478765Z ##[endgroup]
+2026-12-13T19:55:09.4481080Z Secret source: Actions
+2026-12-13T19:55:09.4482522Z Cache mode: write
+2026-12-13T19:55:09.4483551Z Prepare workflow directory
+2026-12-13T19:55:09.4821985Z Prepare all required actions
+2026-12-13T19:55:09.4870478Z Getting action download info
+2026-12-13T19:55:09.7753120Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-13T19:55:09.8841680Z Download action repository 'actions/setup-java@v4' (SHA:cf277c60eb25467037889841efdb72551f06f6c3)
+2026-12-13T19:55:10.0849979Z Download action repository 'reactivecircus/android-emulator-runner@v2' (SHA:a421e43855164a8197daf9d8d40fe71c6996bb0d)
+2026-12-13T19:55:10.2707075Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-13T19:55:10.5014800Z Complete job name: caicai-native-smoke
+2026-12-13T19:55:10.6103023Z ##[group]Run actions/checkout@v4
+2026-12-13T19:55:10.6104582Z with:
+2026-12-13T19:55:10.6105698Z   repository: catkiss62/ai-companion-build
+2026-12-13T19:55:10.6115109Z   token: ***
+2026-12-13T19:55:10.6116015Z   ssh-strict: true
+2026-12-13T19:55:10.6117041Z   ssh-user: git
+2026-12-13T19:55:10.6118021Z   persist-credentials: true
+2026-12-13T19:55:10.6119159Z   clean: true
+2026-12-13T19:55:10.6120112Z   sparse-checkout-cone-mode: true
+2026-12-13T19:55:10.6121218Z   fetch-depth: 1
+2026-12-13T19:55:10.6122322Z   fetch-tags: false
+2026-12-13T19:55:10.6123272Z   show-progress: true
+2026-12-13T19:55:10.6124379Z   lfs: false
+2026-12-13T19:55:10.6125299Z   submodules: false
+2026-12-13T19:55:10.6126262Z   set-safe-directory: true
+2026-12-13T19:55:10.6127436Z   allow-unsafe-pr-checkout: false
+2026-12-13T19:55:10.6128954Z ##[endgroup]
+2026-12-13T19:55:10.9746138Z Syncing repository: catkiss62/ai-companion-build
+2026-12-13T19:55:10.9748822Z ##[group]Getting Git version info
+2026-12-13T19:55:10.9749749Z Working directory is '/home/runner/work/ai-companion-build/ai-companion-build'
+2026-12-13T19:55:10.9750843Z [command]/usr/bin/git version
+2026-12-13T19:55:10.9767580Z git version 2.56.1
+2026-12-13T19:55:10.9801137Z ##[endgroup]
+2026-12-13T19:55:10.9809185Z Temporarily overriding HOME='/home/runner/work/_temp/5b58db0e-7d76-43af-9b18-26410c2df997' before making global git config changes
+2026-12-13T19:55:10.9811484Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-13T19:55:10.9817180Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-13T19:55:10.9950055Z Deleting the contents of '/home/runner/work/ai-companion-build/ai-companion-build'
+2026-12-13T19:55:10.9954178Z ##[group]Initializing the repository
+2026-12-13T19:55:10.9960956Z [command]/usr/bin/git init /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-13T19:55:11.0108903Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-13T19:55:11.0110165Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-13T19:55:11.0111399Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-13T19:55:11.0112439Z hint: call:
+2026-12-13T19:55:11.0113013Z hint:
+2026-12-13T19:55:11.0113937Z hint: 	git config --global init.defaultBranch <name>
+2026-12-13T19:55:11.0114725Z hint:
+2026-12-13T19:55:11.0115448Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-13T19:55:11.0116707Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-13T19:55:11.0117846Z hint:
+2026-12-13T19:55:11.0118621Z hint: 	git branch -m <name>
+2026-12-13T19:55:11.0119354Z hint:
+2026-12-13T19:55:11.0120142Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-13T19:55:11.0124380Z Initialized empty Git repository in /home/runner/work/ai-companion-build/ai-companion-build/.git/
+2026-12-13T19:55:11.0152097Z [command]/usr/bin/git remote add origin https://github.com/catkiss62/ai-companion-build
+2026-12-13T19:55:11.0217632Z ##[endgroup]
+2026-12-13T19:55:11.0219171Z ##[group]Disabling automatic garbage collection
+2026-12-13T19:55:11.0222692Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-13T19:55:11.0279157Z ##[endgroup]
+2026-12-13T19:55:11.0281105Z ##[group]Setting up auth
+2026-12-13T19:55:11.0283193Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-13T19:55:11.0321980Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-13T19:55:11.0849547Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-13T19:55:11.0888660Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-13T19:55:11.1163079Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-13T19:55:11.1199268Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-13T19:55:11.1544592Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-13T19:55:11.1551513Z ##[endgroup]
+2026-12-13T19:55:11.1552870Z ##[group]Fetching the repository
+2026-12-13T19:55:11.1554756Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +5a65fb78190e30918b5cfcb22012de225095e037:refs/remotes/origin/agent/v042107-review-recovery
+2026-12-13T19:55:13.9668175Z From https://github.com/catkiss62/ai-companion-build
+2026-12-13T19:55:13.9669330Z  * [new ref]         5a65fb78190e30918b5cfcb22012de225095e037 -> origin/agent/v042107-review-recovery
+2026-12-13T19:55:13.9674298Z ##[endgroup]
+2026-12-13T19:55:13.9675168Z ##[group]Determining the checkout info
+2026-12-13T19:55:13.9677115Z ##[endgroup]
+2026-12-13T19:55:13.9683580Z [command]/usr/bin/git sparse-checkout disable
+2026-12-13T19:55:13.9747060Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-13T19:55:13.9778593Z ##[group]Checking out the ref
+2026-12-13T19:55:13.9785223Z [command]/usr/bin/git checkout --progress --force -B agent/v042107-review-recovery refs/remotes/origin/agent/v042107-review-recovery
+2026-12-13T19:55:14.5015010Z Switched to a new branch 'agent/v042107-review-recovery'
+2026-12-13T19:55:14.5020525Z branch 'agent/v042107-review-recovery' set up to track 'origin/agent/v042107-review-recovery'.
+2026-12-13T19:55:14.5056880Z ##[endgroup]
+2026-12-13T19:55:14.5115556Z [command]/usr/bin/git log -1 --format=%H
+2026-12-13T19:55:14.5145350Z 5a65fb78190e30918b5cfcb22012de225095e037
+2026-12-13T19:55:14.5409820Z ##[group]Run install -D -m 0644 app/tools/ci/maven-central.gradle ~/.gradle/init.d/companion-maven-central.gradle
+2026-12-13T19:55:14.5410805Z [36;1minstall -D -m 0644 app/tools/ci/maven-central.gradle ~/.gradle/init.d/companion-maven-central.gradle[0m
+2026-12-13T19:55:14.5447862Z shell: /usr/bin/bash -e {0}
+2026-12-13T19:55:14.5448138Z ##[endgroup]
+2026-12-13T19:55:14.5680003Z ##[group]Run actions/setup-java@v4
+2026-12-13T19:55:14.5680323Z with:
+2026-12-13T19:55:14.5680525Z   distribution: temurin
+2026-12-13T19:55:14.5680769Z   java-version: 17
+2026-12-13T19:55:14.5680980Z   java-package: jdk
+2026-12-13T19:55:14.5681200Z   check-latest: false
+2026-12-13T19:55:14.5681411Z   server-id: github
+2026-12-13T19:55:14.5681623Z   server-username: GITHUB_ACTOR
+2026-12-13T19:55:14.5682033Z   server-password: GITHUB_TOKEN
+2026-12-13T19:55:14.5682305Z   overwrite-settings: true
+2026-12-13T19:55:14.5682538Z   job-status: success
+2026-12-13T19:55:14.5685009Z   token: ***
+2026-12-13T19:55:14.5685298Z ##[endgroup]
+2026-12-13T19:55:14.7502632Z ##[warning]setup-java v4 is deprecated and will no longer receive updates. Please migrate to actions/setup-java@v5.
+2026-12-13T19:55:14.7510545Z ##[group]Installed distributions
+2026-12-13T19:55:14.7655585Z Resolved Java 17.0.21+2 from tool-cache
+2026-12-13T19:55:14.7656115Z Setting Java 17.0.21+2 as the default
+2026-12-13T19:55:14.7666111Z (node:2383) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-13T19:55:14.7666899Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-13T19:55:14.7670507Z Creating toolchains.xml for JDK version 17 from temurin
+2026-12-13T19:55:14.7745756Z Writing to /home/runner/.m2/toolchains.xml
+2026-12-13T19:55:14.7746305Z 
+2026-12-13T19:55:14.7746532Z Java configuration:
+2026-12-13T19:55:14.7746928Z   Distribution: temurin
+2026-12-13T19:55:14.7747354Z   Version: 17.0.21+2
+2026-12-13T19:55:14.7747895Z   Path: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T19:55:14.7748417Z 
+2026-12-13T19:55:14.7749169Z ##[endgroup]
+2026-12-13T19:55:14.7767169Z Creating settings.xml with server-id: github
+2026-12-13T19:55:14.7816178Z Writing to /home/runner/.m2/settings.xml
+2026-12-13T19:55:14.7983630Z ##[group]Run echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+2026-12-13T19:55:14.7984542Z [36;1mecho 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules[0m
+2026-12-13T19:55:14.7985112Z [36;1msudo udevadm control --reload-rules[0m
+2026-12-13T19:55:14.7985441Z [36;1msudo udevadm trigger --name-match=kvm[0m
+2026-12-13T19:55:14.8022250Z shell: /usr/bin/bash -e {0}
+2026-12-13T19:55:14.8022536Z env:
+2026-12-13T19:55:14.8022873Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T19:55:14.8023379Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T19:55:14.8023781Z ##[endgroup]
+2026-12-13T19:55:14.8231149Z KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"
+2026-12-13T19:55:14.8854377Z ##[group]Run dest=app/tools/caicai_smoke/src/androidTest/assets/work-quiz
+2026-12-13T19:55:14.8854996Z [36;1mdest=app/tools/caicai_smoke/src/androidTest/assets/work-quiz[0m
+2026-12-13T19:55:14.8855400Z [36;1mmkdir -p "$dest"[0m
+2026-12-13T19:55:14.8855903Z [36;1mif ! curl -fsSL --max-time 20 https://uwakihantei.com/zh-cn/dere-type/ -o "$dest/dere.html" ||[0m
+2026-12-13T19:55:14.8856482Z [36;1m   ! grep -q 'id="dere-data"' "$dest/dere.html"; then[0m
+2026-12-13T19:55:14.8856831Z [36;1m  rm -f "$dest/dere.html"[0m
+2026-12-13T19:55:14.8857097Z [36;1mfi[0m
+2026-12-13T19:55:14.8857561Z [36;1mif curl -fsSL --max-time 20 https://zodiacgalore.com/quizzes/which-element/ -o "$dest/page.html" &&[0m
+2026-12-13T19:55:14.8858646Z [36;1m   curl -fsSL --max-time 20 https://zodiacgalore.com/wp-content/themes/zodiac/assets/js/portal-tools.js -o "$dest/portal.js" &&[0m
+2026-12-13T19:55:14.8859361Z [36;1m   grep -q 'id="zdc-quiz-data"' "$dest/page.html"; then[0m
+2026-12-13T19:55:14.8859883Z [36;1m  echo 'Five-question website snapshot available for Android WebView.'[0m
+2026-12-13T19:55:14.8860303Z [36;1melse[0m
+2026-12-13T19:55:14.8860553Z [36;1m  rm -f "$dest/page.html" "$dest/portal.js"[0m
+2026-12-13T19:55:14.8861059Z [36;1m  echo '::notice::External quiz unavailable. The deterministic WebView test still runs.'[0m
+2026-12-13T19:55:14.8861529Z [36;1mfi[0m
+2026-12-13T19:55:14.8895921Z shell: /usr/bin/bash -e {0}
+2026-12-13T19:55:14.8896192Z env:
+2026-12-13T19:55:14.8896517Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T19:55:14.8897025Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T19:55:14.8897429Z ##[endgroup]
+2026-12-13T19:55:15.7331378Z Five-question website snapshot available for Android WebView.
+2026-12-13T19:55:15.7428970Z ##[group]Run reactivecircus/android-emulator-runner@v2
+2026-12-13T19:55:15.7429331Z with:
+2026-12-13T19:55:15.7429533Z   api-level: 35
+2026-12-13T19:55:15.7429736Z   arch: x86_64
+2026-12-13T19:55:15.7429950Z   target: google_apis
+2026-12-13T19:55:15.7430178Z   disable-animations: true
+2026-12-13T19:55:15.7430648Z   emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+2026-12-13T19:55:15.7431183Z   script: bash app/tools/run_native_smoke_v04257.sh
+2026-12-13T19:55:15.7431487Z   cores: 2
+2026-12-13T19:55:15.7431674Z   avd-name: test
+2026-12-13T19:55:15.7432465Z   force-avd-creation: true
+2026-12-13T19:55:15.7432715Z   emulator-boot-timeout: 600
+2026-12-13T19:55:15.7432957Z   emulator-port: 5554
+2026-12-13T19:55:15.7433188Z   disable-spellchecker: false
+2026-12-13T19:55:15.7433443Z   disable-linux-hw-accel: auto
+2026-12-13T19:55:15.7433709Z   enable-hw-keyboard: false
+2026-12-13T19:55:15.7433941Z   channel: stable
+2026-12-13T19:55:15.7434186Z env:
+2026-12-13T19:55:15.7434493Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T19:55:15.7434996Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T19:55:15.7435377Z ##[endgroup]
+2026-12-13T19:55:15.8071697Z ##[group]Configure emulator
+2026-12-13T19:55:15.8075074Z API level: 35
+2026-12-13T19:55:15.8075576Z System image API level: 35
+2026-12-13T19:55:15.8076058Z target: google_apis
+2026-12-13T19:55:15.8076511Z CPU architecture: x86_64
+2026-12-13T19:55:15.8077024Z Hardware profile: 
+2026-12-13T19:55:15.8081419Z Cores: 2
+2026-12-13T19:55:15.8082150Z RAM size: 
+2026-12-13T19:55:15.8082698Z Heap size: 
+2026-12-13T19:55:15.8083080Z SD card path or size: 
+2026-12-13T19:55:15.8083580Z Disk size: 
+2026-12-13T19:55:15.8083990Z AVD name: test
+2026-12-13T19:55:15.8084419Z force avd creation: true
+2026-12-13T19:55:15.8084948Z Emulator boot timeout: 600
+2026-12-13T19:55:15.8085423Z emulator port: 5554
+2026-12-13T19:55:15.8086025Z emulator options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+2026-12-13T19:55:15.8086887Z disable animations: true
+2026-12-13T19:55:15.8087245Z disable spellchecker: false
+2026-12-13T19:55:15.8087717Z disable Linux hardware acceleration: false
+2026-12-13T19:55:15.8088331Z enable hardware keyboard: false
+2026-12-13T19:55:15.8088882Z Channel: 0 (stable)
+2026-12-13T19:55:15.8089337Z Script:
+2026-12-13T19:55:15.8089788Z bash app/tools/run_native_smoke_v04257.sh
+2026-12-13T19:55:15.8090453Z Pre emulator launch script:
+2026-12-13T19:55:15.8091351Z ##[endgroup]
+2026-12-13T19:55:15.8092140Z ##[group]Install Android SDK
+2026-12-13T19:55:15.8336125Z [command]/usr/bin/sh -c \yes | sdkmanager --licenses > /dev/null
+2026-12-13T19:55:23.6249904Z Installing latest build tools, platform tools, and platform.
+2026-12-13T19:55:23.6267812Z [command]/usr/bin/sh -c \sdkmanager --install 'build-tools;37.0.0' platform-tools 'platforms;android-35'> /dev/null
+2026-12-13T19:55:25.5797416Z Installing latest emulator.
+2026-12-13T19:55:25.5814970Z [command]/usr/bin/sh -c \sdkmanager --install emulator --channel=0 > /dev/null
+2026-12-13T19:55:33.8579309Z Installing system images.
+2026-12-13T19:55:33.8597773Z [command]/usr/bin/sh -c \sdkmanager --install 'system-images;android-35;google_apis;x86_64' --channel=0 > /dev/null
+2026-12-13T19:55:58.7597430Z ##[endgroup]
+2026-12-13T19:55:58.7599115Z ##[group]Create AVD
+2026-12-13T19:55:58.7599955Z Creating AVD.
+2026-12-13T19:55:58.7617782Z [command]/usr/bin/sh -c \echo no | avdmanager create avd --force -n test --package 'system-images;android-35;google_apis;x86_64'
+2026-12-13T19:55:59.7507711Z Loading local repository...                                                     
+2026-12-13T19:55:59.9469408Z [=========                              ] 25% Loading local repository...       
+2026-12-13T19:55:59.9469915Z Auto-selecting single ABI x86_64
+2026-12-13T19:56:00.0142872Z Do you wish to create a custom hardware profile? [no] [command]/usr/bin/sh -c \printf 'hw.cpu.ncore=2\n' >> /home/runner/.android/avd/test.avd/config.ini
+2026-12-13T19:56:00.0168836Z ##[endgroup]
+2026-12-13T19:56:00.0171215Z ##[group]Launch Emulator
+2026-12-13T19:56:00.0171546Z Starting emulator.
+2026-12-13T19:56:00.0188427Z [command]/usr/bin/sh -c \/usr/local/lib/android/sdk/emulator/emulator -port 5554 -avd test -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none &
+2026-12-13T19:56:00.0332406Z INFO         | Android emulator version 37.3.10.0 (build_id 16970787) (CL:N/A)
+2026-12-13T19:56:00.0333375Z INFO         | Graphics backend: gfxstream
+2026-12-13T19:56:00.0333993Z INFO         | Found systemPath /usr/local/lib/android/sdk/system-images/android-35/google_apis/x86_64/
+2026-12-13T19:56:00.0911418Z INFO         | Saving last run QEMU version for the AVD to 2
+2026-12-13T19:56:00.0912471Z INFO         | Increasing RAM size to 2560MB
+2026-12-13T19:56:00.0913157Z ##############################################################################
+2026-12-13T19:56:00.0913916Z ##                        WARNING - ACTION REQUIRED                         ##
+2026-12-13T19:56:00.0914781Z ##  Consider using the '-metrics-collection' flag to help improve the       ##
+2026-12-13T19:56:00.0915736Z ##  emulator by sending anonymized usage data. Or use the '-no-metrics'     ##
+2026-12-13T19:56:00.0916686Z ##  flag to bypass this warning and turn off the metrics collection.        ##
+2026-12-13T19:56:00.0917619Z ##  In a future release this warning will turn into a one-time blocking     ##
+2026-12-13T19:56:00.0918591Z ##  prompt to ask for explicit user input regarding metrics collection.     ##
+2026-12-13T19:56:00.0919387Z ##                                                                          ##
+2026-12-13T19:56:00.0920147Z ##  Please see '-help-metrics-collection' for more details. You can use     ##
+2026-12-13T19:56:00.0921051Z ##  '-metrics-to-file' or '-metrics-to-console' flags to see what type of   ##
+2026-12-13T19:56:00.0922340Z ##  data is being collected by emulator as part of usage statistics.        ##
+2026-12-13T19:56:00.0923112Z ##############################################################################
+2026-12-13T19:56:00.0923725Z INFO         | Guest GLES Driver: Auto (ext controls)
+2026-12-13T19:56:00.0924565Z INFO         | emuglConfig_init: vulkan_mode_selected:swiftshader gles_mode_selected:swiftshader
+2026-12-13T19:56:00.0925407Z INFO         | Checking system compatibility:
+2026-12-13T19:56:00.0925996Z INFO         |   Checking: hasSufficientDiskSpace
+2026-12-13T19:56:00.0926667Z INFO         |      Ok: Disk space requirements to run avd: `test` are met
+2026-12-13T19:56:00.0927368Z INFO         |   Checking: hasSufficientHwGpu
+2026-12-13T19:56:00.0928014Z INFO         |      Ok: Hardware GPU compatibility checks are not required
+2026-12-13T19:56:00.0928707Z INFO         |   Checking: hasSufficientSystem
+2026-12-13T19:56:00.0929339Z INFO         |      Ok: System requirements to run avd: `test` are met
+2026-12-13T19:56:00.0931105Z WARNING      | Feature QuickbootFileBacked is disabled due to stability issues, if you really want that, the environment variable ANDROID_EMU_FORCE_QUICKBOOT_FILE_BACKED need to set to 1
+2026-12-13T19:56:00.5425994Z ERROR        | Unable to connect to adb daemon on port: 5037
+2026-12-13T19:56:00.5428817Z INFO         | Storing crashdata in: /tmp/android-runner/emu-crash-37.3.10.db, detection is enabled for process: 2870
+2026-12-13T19:56:00.5430242Z INFO         | Initializing gfxstream backend
+2026-12-13T19:56:00.5442140Z INFO         | startOpenglesRendererImpl: gpu info
+2026-12-13T19:56:00.5442856Z INFO         | 
+2026-12-13T19:56:00.5446494Z INFO         | initIcdPaths: ICD set to 'swiftshader', using Swiftshader ICD
+2026-12-13T19:56:00.5447870Z INFO         | Setting ICD filenames for the loader = /usr/local/lib/android/sdk/emulator/lib64/vulkan/vk_swiftshader_icd.json
+2026-12-13T19:56:00.5449506Z INFO         | SharedLibrary::open for [/usr/local/lib/android/sdk/emulator/qemu/linux-x86_64/lib64/vulkan/libvulkan.so]
+2026-12-13T19:56:00.5451703Z INFO         | SharedLibrary::open for [/usr/local/lib/android/sdk/emulator/qemu/linux-x86_64/lib64/vulkan/libvulkan.so.1]
+2026-12-13T19:56:00.5453396Z INFO         | SharedLibrary::open for [/usr/local/lib/android/sdk/emulator/lib64/vulkan/libvulkan.so]
+2026-12-13T19:56:00.5454451Z INFO         | Added library: /usr/local/lib/android/sdk/emulator/lib64/vulkan/libvulkan.so
+2026-12-13T19:56:00.5695675Z INFO         | Selecting Vulkan device: SwiftShader Device (Subzero), Version: 1.3.0
+2026-12-13T19:56:00.5696975Z INFO         | Using Vulkan externalMemoryMode: OpaqueFd for VkEmulation
+2026-12-13T19:56:00.6133048Z INFO         | Format VK_FORMAT_G10X6_B10X6R10X6_2PLANE_422_UNORM_3PACK16 does not support YCbCr sampler conversion
+2026-12-13T19:56:00.6171030Z INFO         | SharedLibrary::open for [libX11]
+2026-12-13T19:56:00.6175114Z WARNING      | Could not open libX11.so, try libX11.so.6
+2026-12-13T19:56:00.6175784Z INFO         | SharedLibrary::open for [libX11.so.6]
+2026-12-13T19:56:00.6176278Z INFO         | SharedLibrary::open for [libX11-xcb]
+2026-12-13T19:56:00.6176685Z WARNING      | Could not open libX11-xcb.so, try libX11-xcb.so.1
+2026-12-13T19:56:00.6177093Z INFO         | SharedLibrary::open for [libX11-xcb.so.1]
+2026-12-13T19:56:00.6243830Z INFO         | queryConfigs: Host EGL config 0x10 was not added
+2026-12-13T19:56:00.6244749Z INFO         | queryConfigs: Host EGL config 0x11 was not added
+2026-12-13T19:56:00.6245652Z INFO         | queryConfigs: Host EGL config 0x12 was not added
+2026-12-13T19:56:00.6246652Z INFO         | queryConfigs: Host EGL config 0x13 was not added
+2026-12-13T19:56:00.6247650Z INFO         | queryConfigs: Host EGL config 0x14 was not added
+2026-12-13T19:56:00.6248621Z INFO         | queryConfigs: Host EGL config 0x15 was not added
+2026-12-13T19:56:00.6249554Z INFO         | queryConfigs: Host EGL config 0x17 was not added
+2026-12-13T19:56:00.6250294Z INFO         | queryConfigs: Host EGL config 0x18 was not added
+2026-12-13T19:56:00.6251068Z INFO         | queryConfigs: Host EGL config 0x19 was not added
+2026-12-13T19:56:00.6252020Z INFO         | queryConfigs: Host EGL config 0x1a was not added
+2026-12-13T19:56:00.6253051Z INFO         | queryConfigs: Host EGL config 0x1b was not added
+2026-12-13T19:56:00.6253983Z INFO         | queryConfigs: Host EGL config 0x1c was not added
+2026-12-13T19:56:00.6254941Z INFO         | queryConfigs: Host EGL config 0x1d was not added
+2026-12-13T19:56:00.6255691Z INFO         | queryConfigs: Host EGL config 0x1e was not added
+2026-12-13T19:56:00.6256443Z INFO         | queryConfigs: Host EGL config 0x1f was not added
+2026-12-13T19:56:00.6256915Z INFO         | queryConfigs: Host EGL config 0x21 was not added
+2026-12-13T19:56:00.6257379Z INFO         | queryConfigs: Host EGL config 0x22 was not added
+2026-12-13T19:56:00.6257872Z INFO         | queryConfigs: Host EGL config 0x23 was not added
+2026-12-13T19:56:00.6258332Z INFO         | queryConfigs: Host EGL config 0x24 was not added
+2026-12-13T19:56:00.6259120Z INFO         | queryConfigs: Host EGL config 0x25 was not added
+2026-12-13T19:56:00.6259564Z INFO         | queryConfigs: Host EGL config 0x26 was not added
+2026-12-13T19:56:00.6259945Z INFO         | queryConfigs: Host EGL config 0x27 was not added
+2026-12-13T19:56:00.6260333Z INFO         | queryConfigs: Host EGL config 0x28 was not added
+2026-12-13T19:56:00.6260694Z INFO         | queryConfigs: Host EGL config 0x29 was not added
+2026-12-13T19:56:00.6261052Z INFO         | queryConfigs: Host EGL config 0x2a was not added
+2026-12-13T19:56:00.6261412Z INFO         | queryConfigs: Host EGL config 0x2b was not added
+2026-12-13T19:56:00.6261996Z INFO         | queryConfigs: Host EGL config 0x2c was not added
+2026-12-13T19:56:00.6262417Z INFO         | queryConfigs: Host EGL config 0x2d was not added
+2026-12-13T19:56:00.6262776Z INFO         | queryConfigs: Host EGL config 0x2e was not added
+2026-12-13T19:56:00.6263136Z INFO         | queryConfigs: Host EGL config 0x2f was not added
+2026-12-13T19:56:00.6263657Z INFO         | queryConfigs: Host EGL config 0x30 was not added
+2026-12-13T19:56:00.6264020Z INFO         | queryConfigs: Host EGL config 0x31 was not added
+2026-12-13T19:56:00.6264369Z INFO         | queryConfigs: Host EGL config 0x32 was not added
+2026-12-13T19:56:00.6264721Z INFO         | queryConfigs: Host EGL config 0x33 was not added
+2026-12-13T19:56:00.6265068Z INFO         | queryConfigs: Host EGL config 0x35 was not added
+2026-12-13T19:56:00.6265442Z INFO         | queryConfigs: Host EGL config 0x36 was not added
+2026-12-13T19:56:00.6265790Z INFO         | queryConfigs: Host EGL config 0x37 was not added
+2026-12-13T19:56:00.6266137Z INFO         | queryConfigs: Host EGL config 0x38 was not added
+2026-12-13T19:56:00.6266484Z INFO         | queryConfigs: Host EGL config 0x39 was not added
+2026-12-13T19:56:00.6266831Z INFO         | queryConfigs: Host EGL config 0x3a was not added
+2026-12-13T19:56:00.6267184Z INFO         | queryConfigs: Host EGL config 0x3b was not added
+2026-12-13T19:56:00.6267548Z INFO         | queryConfigs: Host EGL config 0x3c was not added
+2026-12-13T19:56:00.6267900Z INFO         | queryConfigs: Host EGL config 0x3d was not added
+2026-12-13T19:56:00.6268252Z INFO         | queryConfigs: Host EGL config 0x3f was not added
+2026-12-13T19:56:00.6268605Z INFO         | queryConfigs: Host EGL config 0x40 was not added
+2026-12-13T19:56:00.6269050Z INFO         | queryConfigs: Host EGL config 0x41 was not added
+2026-12-13T19:56:00.6269444Z INFO         | queryConfigs: Host EGL config 0x42 was not added
+2026-12-13T19:56:00.6269806Z INFO         | queryConfigs: Host EGL config 0x43 was not added
+2026-12-13T19:56:00.6270155Z INFO         | queryConfigs: Host EGL config 0x44 was not added
+2026-12-13T19:56:00.6270504Z INFO         | queryConfigs: Host EGL config 0x45 was not added
+2026-12-13T19:56:00.6270863Z INFO         | queryConfigs: Host EGL config 0x46 was not added
+2026-12-13T19:56:00.6271231Z INFO         | queryConfigs: Host EGL config 0x47 was not added
+2026-12-13T19:56:00.6271589Z INFO         | queryConfigs: Host EGL config 0x48 was not added
+2026-12-13T19:56:00.6272208Z INFO         | queryConfigs: Host EGL config 0x49 was not added
+2026-12-13T19:56:00.6272558Z INFO         | queryConfigs: Host EGL config 0x4a was not added
+2026-12-13T19:56:00.6272912Z INFO         | queryConfigs: Host EGL config 0x4b was not added
+2026-12-13T19:56:00.6273266Z INFO         | queryConfigs: Host EGL config 0x1 was not added
+2026-12-13T19:56:00.6273701Z INFO         | queryConfigs: Host EGL config 0x2 was not added
+2026-12-13T19:56:00.6274050Z INFO         | queryConfigs: Host EGL config 0x3 was not added
+2026-12-13T19:56:00.6274398Z INFO         | queryConfigs: Host EGL config 0x5 was not added
+2026-12-13T19:56:00.6274837Z INFO         | queryConfigs: Host EGL config 0x6 was not added
+2026-12-13T19:56:00.6275187Z INFO         | queryConfigs: Host EGL config 0x7 was not added
+2026-12-13T19:56:00.6275532Z INFO         | queryConfigs: Host EGL config 0x8 was not added
+2026-12-13T19:56:00.6276114Z INFO         | queryConfigs: Host EGL config 0xa was not added
+2026-12-13T19:56:00.6276478Z INFO         | queryConfigs: Host EGL config 0xb was not added
+2026-12-13T19:56:00.6276840Z INFO         | queryConfigs: Host EGL config 0xc was not added
+2026-12-13T19:56:00.6277197Z INFO         | queryConfigs: Host EGL config 0xd was not added
+2026-12-13T19:56:00.6277550Z INFO         | queryConfigs: Host EGL config 0xe was not added
+2026-12-13T19:56:00.6277902Z INFO         | queryConfigs: Host EGL config 0xf was not added
+2026-12-13T19:56:00.6330707Z INFO         | Initializing VkEmulation features:
+2026-12-13T19:56:00.6331304Z INFO         |     glInteropSupported: false
+2026-12-13T19:56:00.6332000Z INFO         |     useDeferredCommands: true
+2026-12-13T19:56:00.6332559Z INFO         |     createResourceWithRequirements: true
+2026-12-13T19:56:00.6333121Z INFO         |     useVulkanComposition: false
+2026-12-13T19:56:00.6333666Z INFO         |     useVulkanNativeSwapchain: false
+2026-12-13T19:56:00.6334247Z INFO         |     enable guestRenderDoc: false
+2026-12-13T19:56:00.6335122Z INFO         |     enable Ycbcr emulation: false
+2026-12-13T19:56:00.6335649Z INFO         |     guestVulkanOnly: false
+2026-12-13T19:56:00.6336153Z INFO         |     useDedicatedAllocations: false
+2026-12-13T19:56:00.6336707Z INFO         |     guestVulkanMaxApiVersion: 1.3.0
+2026-12-13T19:56:00.6337294Z INFO         |     enableProtectedMemoryEmulation: false
+2026-12-13T19:56:00.6339293Z INFO         |     VulkanDisableShaderFloatControls2: disabled ((vk_util::extensionSupported(mDeviceInfo.extensions, VK_KHR_SHADER_FLOAT_CONTROLS_2_EXTENSION_NAME) || mDeviceInfo.physdevProps.apiVersion >= VK_API_VERSION_1_4) && mDeviceInfo.physdevProps.vendorID == 0x1010)
+2026-12-13T19:56:00.6344826Z INFO         | Graphics Adapter Vendor Google (Google Inc.)
+2026-12-13T19:56:00.6346002Z INFO         | Graphics Adapter Android Emulator OpenGL ES Translator (Google SwiftShader)
+2026-12-13T19:56:00.6347120Z INFO         | Graphics API Version OpenGL ES 3.0 (OpenGL ES 3.0 SwiftShader 4.0.0.1)
+2026-12-13T19:56:00.6351669Z INFO         | Graphics API Extensions GL_OES_EGL_sync GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_depth24 GL_OES_depth32 GL_OES_element_index_uint GL_OES_texture_float GL_OES_texture_float_linear GL_OES_compressed_paletted_texture GL_OES_compressed_ETC1_RGB8_texture GL_OES_depth_texture GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_OES_packed_depth_stencil GL_OES_vertex_half_float GL_OES_standard_derivatives GL_OES_texture_npot GL_OES_rgb8_rgba8 GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_EXT_texture_format_BGRA8888 GL_APPLE_texture_format_BGRA8888 
+2026-12-13T19:56:00.6354627Z INFO         | Graphics Device Extensions N/A
+2026-12-13T19:56:00.6354980Z INFO         | Disabling sparse binding feature support
+2026-12-13T19:56:00.6444473Z INFO         | Sending adb public key [QAAAAGvraki9Fr8cxdNP+kwT9LwyEU8tB2hQfSoEBKb7Zea3v4WOG0V9eO+YyMteyj1WX4hUgd9+CBDZTg/eyxIvq/tHrTiEBMN0eOfudpWo5Ck038/VHaIsxaQ6QEKvm42EA+NH2KQbtfZ/OIp8iDp91SoybLa/ziqjUsIqgVgZgUWRYqKmzuJDwB9HjO1WYTZ/8SQIQDy9RpWxI0LL9qs9uoiiLVc/mCNZPkAR+JAvjjyFxUKbJ6fCtVPBicMUqYFf6KlDp9ZmdgR0du6yNI0kTPzY9Mxr1CH6XbImixGfkB/GJxpXlGuWAlNKfwK5rgwxASQGhyVeRWPMi9QR/qmn0/wF9sDPYZeASPlegoYfm1HiMxsF5S5gyXTM2jFCVOhBqitMJhph49jpRWHx/gy8g7UqmeM/zKamV7vrGFOlpFvco3z/cGdOLo4SR9EgauUNzpna2RgYTafLMmqfTBCjVrOnch91pzelhMXCYdcmULLKCGSP7O6XfTWFKK+MEqZLSHdZzeg7JO2eJmiZLupSgDMArtKIT5dx1NIVXibpUwp4Yl4pOl8INb4xao8xMVC9lW03OCzUoqI3dLuaHCX409sGc2QAgRRyIzhCiHcLXO9qglrwBlz3BdbmazvSGKK8fU99/XVX64SL45kziZLYfxDa8wRwJkewnzwlg6M9zgyjWir2JAEAAQA= runner@unknown]
+2026-12-13T19:56:00.6450835Z INFO         | Userspace boot properties:
+2026-12-13T19:56:00.6451683Z INFO         |   androidboot.boot_devices=pci0000:00/0000:00:03.0 pci0000:00/0000:00:06.0
+2026-12-13T19:56:00.6452705Z INFO         |   androidboot.dalvik.vm.heapsize=576m
+2026-12-13T19:56:00.6453351Z INFO         |   androidboot.debug.hwui.renderer=skiagl
+2026-12-13T19:56:00.6454032Z INFO         |   androidboot.debug.sf.nobootanimation=1
+2026-12-13T19:56:00.6454388Z INFO         |   androidboot.hardware=ranchu
+2026-12-13T19:56:00.6454721Z INFO         |   androidboot.hardware.gltransport=pipe
+2026-12-13T19:56:00.6455061Z INFO         |   androidboot.hardware.vulkan=ranchu
+2026-12-13T19:56:00.6455367Z INFO         |   androidboot.logcat=*:V
+2026-12-13T19:56:00.6455668Z INFO         |   androidboot.opengles.version=196608
+2026-12-13T19:56:00.6455967Z INFO         |   androidboot.qemu=1
+2026-12-13T19:56:00.6459558Z INFO         |   androidboot.qemu.adb.pubkey=QAAAAGvraki9Fr8cxdNP+kwT9LwyEU8tB2hQfSoEBKb7Zea3v4WOG0V9eO+YyMteyj1WX4hUgd9+CBDZTg/eyxIvq/tHrTiEBMN0eOfudpWo5Ck038/VHaIsxaQ6QEKvm42EA+NH2KQbtfZ/OIp8iDp91SoybLa/ziqjUsIqgVgZgUWRYqKmzuJDwB9HjO1WYTZ/8SQIQDy9RpWxI0LL9qs9uoiiLVc/mCNZPkAR+JAvjjyFxUKbJ6fCtVPBicMUqYFf6KlDp9ZmdgR0du6yNI0kTPzY9Mxr1CH6XbImixGfkB/GJxpXlGuWAlNKfwK5rgwxASQGhyVeRWPMi9QR/qmn0/wF9sDPYZeASPlegoYfm1HiMxsF5S5gyXTM2jFCVOhBqitMJhph49jpRWHx/gy8g7UqmeM/zKamV7vrGFOlpFvco3z/cGdOLo4SR9EgauUNzpna2RgYTafLMmqfTBCjVrOnch91pzelhMXCYdcmULLKCGSP7O6XfTWFKK+MEqZLSHdZzeg7JO2eJmiZLupSgDMArtKIT5dx1NIVXibpUwp4Yl4pOl8INb4xao8xMVC9lW03OCzUoqI3dLuaHCX409sGc2QAgRRyIzhCiHcLXO9qglrwBlz3BdbmazvSGKK8fU99/XVX64SL45kziZLYfxDa8wRwJkewnzwlg6M9zgyjWir2JAEAAQA= runner@unknown
+2026-12-13T19:56:00.6464358Z INFO         |   androidboot.qemu.avd_name=test
+2026-12-13T19:56:00.6464725Z INFO         |   androidboot.qemu.camera_hq_edge_processing=0
+2026-12-13T19:56:00.6465092Z INFO         |   androidboot.qemu.camera_protocol_ver=1
+2026-12-13T19:56:00.6465441Z INFO         |   androidboot.qemu.cpuvulkan.version=4206592
+2026-12-13T19:56:00.6465835Z INFO         |   androidboot.qemu.gltransport.drawFlushInterval=800
+2026-12-13T19:56:00.6466225Z INFO         |   androidboot.qemu.gltransport.name=pipe
+2026-12-13T19:56:00.6466570Z INFO         |   androidboot.qemu.hwcodec.avcdec=2
+2026-12-13T19:56:00.6466905Z INFO         |   androidboot.qemu.hwcodec.hevcdec=2
+2026-12-13T19:56:00.6467232Z INFO         |   androidboot.qemu.hwcodec.vpxdec=2
+2026-12-13T19:56:00.6467661Z INFO         |   androidboot.qemu.settings.system.screen_off_timeout=2147483647
+2026-12-13T19:56:00.6468072Z INFO         |   androidboot.qemu.skin=320x640
+2026-12-13T19:56:00.6468378Z INFO         |   androidboot.qemu.virtiowifi=1
+2026-12-13T19:56:00.6468677Z INFO         |   androidboot.qemu.vsync=60
+2026-12-13T19:56:00.6468992Z INFO         |   androidboot.serialno=EMULATOR37X3X10X0
+2026-12-13T19:56:00.6469531Z INFO         |   androidboot.vbmeta.digest=b3271ba499104f4631ae3723913d5c12574e01715fce5b82d60beed097ead264
+2026-12-13T19:56:00.6470043Z INFO         |   androidboot.vbmeta.hash_alg=sha256
+2026-12-13T19:56:00.6470361Z INFO         |   androidboot.vbmeta.size=6720
+2026-12-13T19:56:00.6470667Z INFO         |   androidboot.veritymode=enforcing
+2026-12-13T19:56:00.6673583Z WARNING: cannnot unmap ptr 0x712166c01000 as it is in the protected range from 0x7120c6c00000 to 0x712166e00000
+2026-12-13T19:56:00.6995539Z INFO         | Monitoring duration of emulator setup.
+2026-12-13T19:56:01.6927946Z INFO         | Activated packet streamer for bluetooth emulation
+2026-12-13T19:56:01.6928625Z INFO         | Successfully initialized netsim WiFi
+2026-12-13T19:56:01.6988102Z INFO         | Setting display: 0 configuration to: 320x640, dpi: 160x160 
+2026-12-13T19:56:01.6988735Z INFO         | setDisplayActiveConfig: id:0, 320x640
+2026-12-13T19:56:01.6989484Z INFO         | emulatorSetupEnvironment: Environment scene is not required
+2026-12-13T19:56:01.7072040Z INFO         | Loading snapshot 'default_boot'...
+2026-12-13T19:56:01.7073167Z WARNING      | Failed to process .ini file /home/runner/.android/emu-update-last-check.ini for reading.
+2026-12-13T19:56:01.7363512Z WARNING      | Device 'cache' does not have the requested snapshot 'default_boot'
+2026-12-13T19:56:01.7364376Z 
+2026-12-13T19:56:01.7364730Z WARNING      | Failed to load snapshot 'default_boot'
+2026-12-13T19:56:01.7366154Z USER_INFO    | The emulator is performing a cold boot without a saved state because there's no snapshot and you have configured it not to save on exit.
+2026-12-13T19:56:01.8095369Z WARNING      | Failed to process .ini file /home/runner/.android/emu-update-last-check.ini for reading.
+2026-12-13T19:56:10.0250486Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-13T19:56:10.0286807Z * daemon not running; starting now at tcp:5037
+2026-12-13T19:56:10.1184198Z * daemon started successfully
+2026-12-13T19:56:10.1196136Z The process '/usr/local/lib/android/sdk/platform-tools/adb' failed with exit code 1
+2026-12-13T19:56:10.1202665Z adb: device offline
+2026-12-13T19:56:12.1244042Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-13T19:56:12.1293896Z adb: device offline
+2026-12-13T19:56:12.1309090Z The process '/usr/local/lib/android/sdk/platform-tools/adb' failed with exit code 1
+2026-12-13T19:56:14.1354712Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-13T19:56:14.1651010Z 
+2026-12-13T19:56:16.1747952Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-13T19:56:16.1967128Z 
+2026-12-13T19:56:18.2063385Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-13T19:56:18.2228869Z 
+2026-12-13T19:56:20.2293685Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-13T19:56:20.2484706Z 
+2026-12-13T19:56:22.2603585Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-13T19:56:22.2901197Z 
+2026-12-13T19:56:24.2965940Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-13T19:56:24.3336197Z 
+2026-12-13T19:56:26.3425899Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-13T19:56:26.3847173Z 
+2026-12-13T19:56:28.3935350Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-13T19:56:28.4304888Z 
+2026-12-13T19:56:30.4355929Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-13T19:56:30.4611401Z 
+2026-12-13T19:56:32.4757721Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-13T19:56:32.5044270Z 
+2026-12-13T19:56:34.5104014Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-13T19:56:34.5339984Z 
+2026-12-13T19:56:36.5415480Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-13T19:56:36.5688573Z 1
+2026-12-13T19:56:36.5703501Z Emulator booted.
+2026-12-13T19:56:36.5769174Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell input keyevent 82
+2026-12-13T19:56:36.6288790Z INFO         | Boot completed in 36558 ms
+2026-12-13T19:56:36.6292844Z INFO         | Increasing screen off timeout, logcat buffer size to 2M.
+2026-12-13T19:56:36.7077698Z Disabling animations.
+2026-12-13T19:56:36.7133545Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell settings put global window_animation_scale 0.0
+2026-12-13T19:56:36.7886197Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell settings put global transition_animation_scale 0.0
+2026-12-13T19:56:36.8303766Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell settings put global animator_duration_scale 0.0
+2026-12-13T19:56:36.8593140Z ##[endgroup]
+2026-12-13T19:56:36.8626210Z [command]/usr/bin/sh -c bash app/tools/run_native_smoke_v04257.sh
+2026-12-13T19:56:37.0913409Z Downloading https://services.gradle.org/distributions/gradle-8.12-all.zip
+2026-12-13T19:56:40.2837477Z ................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................
+2026-12-13T19:56:40.2904142Z Unzipping /home/runner/.gradle/wrapper/dists/gradle-8.12-all/ejduaidbjup3bmmkhw3rie4zb/gradle-8.12-all.zip to /home/runner/.gradle/wrapper/dists/gradle-8.12-all/ejduaidbjup3bmmkhw3rie4zb
+2026-12-13T19:56:43.9850156Z Set executable permissions for: /home/runner/.gradle/wrapper/dists/gradle-8.12-all/ejduaidbjup3bmmkhw3rie4zb/gradle-8.12/bin/gradle
+2026-12-13T19:56:44.8432674Z 
+2026-12-13T19:56:44.8494097Z Welcome to Gradle 8.12!
+2026-12-13T19:56:44.8532442Z 
+2026-12-13T19:56:44.8563024Z Here are the highlights of this release:
+2026-12-13T19:56:44.8582931Z  - Enhanced error and warning reporting with the Problems API
+2026-12-13T19:56:44.8613119Z  - File-system watching support on Alpine Linux
+2026-12-13T19:56:44.8643208Z  - Build and test Swift 6 libraries and apps
+2026-12-13T19:56:44.8672318Z 
+2026-12-13T19:56:44.8738020Z For more details see https://docs.gradle.org/8.12/release-notes.html
+2026-12-13T19:56:44.8762588Z 
+2026-12-13T19:56:45.1367226Z Starting a Gradle Daemon (subsequent builds will be faster)
+2026-12-13T19:58:11.5415245Z > Task :checkKotlinGradlePluginConfigurationErrors SKIPPED
+2026-12-13T19:58:12.1368372Z > Task :syncGalaxyAssets
+2026-12-13T19:58:12.2371715Z > Task :syncImportSources
+2026-12-13T19:58:12.2398994Z > Task :syncSingingTestAudio
+2026-12-13T19:58:12.2410391Z > Task :preBuild
+2026-12-13T19:58:12.2435493Z > Task :preDebugBuild
+2026-12-13T19:58:13.1368270Z > Task :checkDebugAarMetadata
+2026-12-13T19:58:13.1384299Z > Task :generateDebugResValues
+2026-12-13T19:58:13.1416214Z > Task :mapDebugSourceSetPaths
+2026-12-13T19:58:13.2372951Z > Task :generateDebugResources
+2026-12-13T19:58:13.2374042Z > Task :mergeDebugResources
+2026-12-13T19:58:13.2402444Z > Task :packageDebugResources
+2026-12-13T19:58:14.4443101Z > Task :createDebugCompatibleScreenManifests
+2026-12-13T19:58:14.4450162Z > Task :extractDeepLinksDebug
+2026-12-13T19:58:14.6383533Z > Task :parseDebugLocalResources
+2026-12-13T19:58:14.8394066Z > Task :processDebugMainManifest
+2026-12-13T19:58:15.1370859Z > Task :processDebugManifest
+2026-12-13T19:58:15.1372005Z > Task :preDebugAndroidTestBuild SKIPPED
+2026-12-13T19:58:15.1409932Z > Task :javaPreCompileDebug
+2026-12-13T19:58:16.1368961Z > Task :checkDebugAndroidTestAarMetadata
+2026-12-13T19:58:16.1397624Z > Task :generateDebugAndroidTestResValues
+2026-12-13T19:58:16.1413890Z > Task :mapDebugAndroidTestSourceSetPaths
+2026-12-13T19:58:16.1440514Z > Task :generateDebugAndroidTestResources
+2026-12-13T19:58:16.6366849Z > Task :mergeDebugAndroidTestResources
+2026-12-13T19:58:16.6369627Z > Task :processDebugAndroidTestManifest
+2026-12-13T19:58:17.2371321Z > Task :javaPreCompileDebugAndroidTest
+2026-12-13T19:58:17.3385922Z > Task :mergeDebugShaders
+2026-12-13T19:58:17.3414049Z > Task :compileDebugShaders NO-SOURCE
+2026-12-13T19:58:17.3472866Z > Task :generateDebugAssets UP-TO-DATE
+2026-12-13T19:58:17.5386801Z > Task :processDebugAndroidTestResources
+2026-12-13T19:58:17.8413028Z > Task :mergeDebugAssets
+2026-12-13T19:58:17.9403329Z > Task :processDebugManifestForPackage
+2026-12-13T19:58:18.6431580Z > Task :compressDebugAssets
+2026-12-13T19:58:18.6481564Z > Task :processDebugResources
+2026-12-13T19:58:18.9367386Z > Task :checkDebugDuplicateClasses
+2026-12-13T19:58:21.5366582Z > Task :desugarDebugFileDependencies
+2026-12-13T19:58:48.8412975Z > Task :compileDebugKotlin
+2026-12-13T19:58:53.9372818Z > Task :mergeDebugJniLibFolders
+2026-12-13T19:58:54.0373050Z > Task :mergeLibDexDebug
+2026-12-13T19:58:54.1396979Z > Task :mergeDebugNativeLibs
+2026-12-13T19:58:57.1428518Z > Task :mergeExtDexDebug
+2026-12-13T19:58:57.7395430Z > Task :validateSigningDebug
+2026-12-13T19:58:57.7442838Z > Task :writeDebugAppMetadata
+2026-12-13T19:58:57.8418816Z 
+2026-12-13T19:58:57.8485504Z > Task :stripDebugDebugSymbols
+2026-12-13T19:58:57.8616663Z Unable to strip the following libraries, packaging them as they are: libLive2DCubismCoreJNI.so.
+2026-12-13T19:58:57.8669613Z 
+2026-12-13T19:58:57.8736539Z > Task :writeDebugSigningConfigVersions
+2026-12-13T19:58:57.8783009Z > Task :mergeDebugAndroidTestShaders
+2026-12-13T19:58:57.8857395Z > Task :compileDebugAndroidTestShaders NO-SOURCE
+2026-12-13T19:58:57.8927302Z > Task :generateDebugAndroidTestAssets UP-TO-DATE
+2026-12-13T19:58:57.9402871Z > Task :mergeDebugAndroidTestAssets
+2026-12-13T19:58:57.9456350Z > Task :desugarDebugAndroidTestFileDependencies
+2026-12-13T19:58:58.3381503Z > Task :compressDebugAndroidTestAssets
+2026-12-13T19:58:58.4422922Z > Task :checkDebugAndroidTestDuplicateClasses
+2026-12-13T19:58:58.4482778Z > Task :mergeDebugAndroidTestJniLibFolders
+2026-12-13T19:59:07.7442952Z > Task :mergeDebugAndroidTestNativeLibs NO-SOURCE
+2026-12-13T19:59:07.7543171Z > Task :stripDebugAndroidTestDebugSymbols NO-SOURCE
+2026-12-13T19:59:07.8383276Z > Task :mergeLibDexDebugAndroidTest
+2026-12-13T19:59:07.8412925Z > Task :validateSigningDebugAndroidTest
+2026-12-13T19:59:07.8453676Z > Task :writeDebugAndroidTestSigningConfigVersions
+2026-12-13T19:59:08.7389766Z > Task :mergeExtDexDebugAndroidTest
+2026-12-13T19:59:16.3375008Z 
+2026-12-13T19:59:16.3403106Z > Task :compileDebugKotlin
+2026-12-13T19:59:16.3413597Z w: file:///home/runner/work/ai-companion-build/ai-companion-build/app/tools/caicai_smoke/build/generated/import-sources/CaicaiDiagnostics.kt:21:41 'field versionCode: Int' is deprecated. Deprecated in Java.
+2026-12-13T19:59:16.3433434Z w: file:///home/runner/work/ai-companion-build/ai-companion-build/app/tools/caicai_smoke/build/generated/import-sources/CreativeWebSandbox.kt:483:61 Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'kotlin.Any?'.
+2026-12-13T19:59:16.3436312Z w: file:///home/runner/work/ai-companion-build/ai-companion-build/app/tools/caicai_smoke/build/generated/import-sources/NativeMemoryGalaxyActivity.kt:30:16 'var statusBarColor: Int' is deprecated. Deprecated in Java.
+2026-12-13T19:59:16.3439571Z w: file:///home/runner/work/ai-companion-build/ai-companion-build/app/tools/caicai_smoke/build/generated/import-sources/NativeMemoryGalaxyActivity.kt:31:16 'var navigationBarColor: Int' is deprecated. Deprecated in Java.
+2026-12-13T19:59:16.3471996Z w: file:///home/runner/work/ai-companion-build/ai-companion-build/app/tools/caicai_smoke/build/generated/import-sources/NativeMemoryGalaxyActivity.kt:49:22 'var allowFileAccessFromFileURLs: Boolean' is deprecated. Deprecated in Java.
+2026-12-13T19:59:16.3474871Z w: file:///home/runner/work/ai-companion-build/ai-companion-build/app/tools/caicai_smoke/build/generated/import-sources/NativeMemoryGalaxyActivity.kt:50:22 'var allowUniversalAccessFromFileURLs: Boolean' is deprecated. Deprecated in Java.
+2026-12-13T19:59:22.5408493Z 
+2026-12-13T19:59:22.5423063Z > Task :compileDebugJavaWithJavac
+2026-12-13T19:59:22.5424873Z /home/runner/work/ai-companion-build/ai-companion-build/app/android/app/src/main/java/com/live2d/sdk/cubism/framework/model/CubismModel.java:1442: warning: [dep-ann] deprecated item is not annotated with @Deprecated
+2026-12-13T19:59:22.5426787Z     public boolean getOverwriteFlagForModelCullings() {
+2026-12-13T19:59:22.5427593Z                    ^
+2026-12-13T19:59:22.5429230Z /home/runner/work/ai-companion-build/ai-companion-build/app/android/app/src/main/java/com/live2d/sdk/cubism/framework/model/CubismModel.java:1462: warning: [dep-ann] deprecated item is not annotated with @Deprecated
+2026-12-13T19:59:22.5431094Z     public void setOverwriteFlagForModelCullings(boolean value) {
+2026-12-13T19:59:22.5431999Z                 ^
+2026-12-13T19:59:22.5433507Z /home/runner/work/ai-companion-build/ai-companion-build/app/android/app/src/main/java/com/live2d/sdk/cubism/framework/model/CubismModel.java:1483: warning: [dep-ann] deprecated item is not annotated with @Deprecated
+2026-12-13T19:59:22.5435502Z     public boolean getOverwriteFlagForDrawableCullings(int drawableIndex) {
+2026-12-13T19:59:22.5436406Z                    ^
+2026-12-13T19:59:22.5438072Z /home/runner/work/ai-companion-build/ai-companion-build/app/android/app/src/main/java/com/live2d/sdk/cubism/framework/model/CubismModel.java:1505: warning: [dep-ann] deprecated item is not annotated with @Deprecated
+2026-12-13T19:59:22.5440147Z     public void setOverwriteFlagForDrawableCullings(int drawableIndex, boolean value) {
+2026-12-13T19:59:22.5441273Z                 ^
+2026-12-13T19:59:23.6383234Z Note: Some input files use or override a deprecated API.
+2026-12-13T19:59:23.6392730Z Note: Recompile with -Xlint:deprecation for details.
+2026-12-13T19:59:23.6434472Z Note: Some input files use unchecked or unsafe operations.
+2026-12-13T19:59:23.6452772Z Note: Recompile with -Xlint:unchecked for details.
+2026-12-13T19:59:23.6482805Z 4 warnings
+2026-12-13T19:59:26.1366765Z 
+2026-12-13T19:59:26.1382906Z > Task :bundleDebugClassesToCompileJar
+2026-12-13T19:59:30.4392814Z > Task :dexBuilderDebug
+2026-12-13T19:59:30.8372979Z > Task :mergeDebugGlobalSynthetics
+2026-12-13T19:59:30.8402681Z > Task :processDebugJavaRes
+2026-12-13T19:59:31.4405607Z > Task :mergeDebugJavaResource
+2026-12-13T19:59:31.5372775Z > Task :mergeProjectDexDebug
+2026-12-13T19:59:32.3372832Z > Task :packageDebug
+2026-12-13T19:59:32.3402553Z > Task :createDebugApkListingFileRedirect
+2026-12-13T19:59:37.3372972Z > Task :compileDebugAndroidTestKotlin
+2026-12-13T19:59:38.0377871Z > Task :compileDebugAndroidTestJavaWithJavac
+2026-12-13T19:59:38.7368369Z > Task :dexBuilderDebugAndroidTest
+2026-12-13T19:59:38.7392848Z > Task :mergeDebugAndroidTestGlobalSynthetics
+2026-12-13T19:59:38.7420232Z > Task :processDebugAndroidTestJavaRes
+2026-12-13T19:59:38.9366373Z > Task :mergeProjectDexDebugAndroidTest
+2026-12-13T19:59:38.9372370Z > Task :mergeDebugAndroidTestJavaResource
+2026-12-13T19:59:39.0365930Z > Task :packageDebugAndroidTest
+2026-12-13T19:59:39.0366689Z > Task :createDebugAndroidTestApkListingFileRedirect
+2026-12-13T19:59:43.8365458Z [EmulatorConsole]: Failed to start Emulator console for 5554
+2026-12-13T19:59:51.5364910Z 
+2026-12-13T19:59:51.5365695Z > Task :connectedDebugAndroidTest
+2026-12-13T19:59:51.5366519Z Starting 80 tests on emulator-5554 - 15
+2026-12-13T20:00:01.5378281Z 
+2026-12-13T20:00:01.5383755Z emulator-5554 - 15 Tests 25/80 completed. (0 skipped) (0 failed)
+2026-12-13T20:00:11.5366094Z emulator-5554 - 15 Tests 32/80 completed. (0 skipped) (0 failed)
+2026-12-13T20:00:21.5364796Z emulator-5554 - 15 Tests 39/80 completed. (0 skipped) (0 failed)
+2026-12-13T20:00:31.5364480Z emulator-5554 - 15 Tests 42/80 completed. (0 skipped) (0 failed)
+2026-12-13T20:00:41.5365980Z emulator-5554 - 15 Tests 49/80 completed. (0 skipped) (0 failed)
+2026-12-13T20:00:51.5368123Z emulator-5554 - 15 Tests 52/80 completed. (0 skipped) (0 failed)
+2026-12-13T20:01:01.5365163Z emulator-5554 - 15 Tests 53/80 completed. (0 skipped) (0 failed)
+2026-12-13T20:02:01.5366454Z emulator-5554 - 15 Tests 63/80 completed. (0 skipped) (0 failed)
+2026-12-13T20:02:03.6374169Z 
+2026-12-13T20:02:03.6378052Z > Task :connectedDebugAndroidTest
+2026-12-13T20:02:03.6378423Z 
+2026-12-13T20:02:03.6379933Z com.catkiss.senlive2dcompanion.smoke.ReminderCardSmokeTest > compactCardKeepsCurrentScreenTouchableAndRestoresVolumeStream[emulator-5554 - 15] [31mFAILED [0m
+2026-12-13T20:02:03.6382186Z 	java.lang.IllegalArgumentException: Targeted input event injection from pid 4471 was not directed at a window owned by uid 10209.
+2026-12-13T20:02:03.6383386Z 	at android.os.Parcel.createExceptionOrNull(Parcel.java:3246)
+2026-12-13T20:02:11.5365079Z 
+2026-12-13T20:02:11.5366010Z emulator-5554 - 15 Tests 77/80 completed. (0 skipped) (1 failed)
+2026-12-13T20:02:21.5365207Z emulator-5554 - 15 Tests 79/80 completed. (0 skipped) (1 failed)
+2026-12-13T20:02:47.4392681Z 
+2026-12-13T20:02:47.4402951Z > Task :connectedDebugAndroidTest
+2026-12-13T20:02:47.4431409Z Tests on emulator-5554 - 15 failed: There was 1 failure(s).
+2026-12-13T20:02:47.5392304Z 
+2026-12-13T20:02:47.5402804Z Finished 80 tests on emulator-5554 - 15
+2026-12-13T20:02:48.7368914Z 
+2026-12-13T20:02:48.7425534Z > Task :connectedDebugAndroidTest FAILED
+2026-12-13T20:02:48.7455416Z 
+2026-12-13T20:02:48.7457079Z [Incubating] Problems report is available at: file:///home/runner/work/ai-companion-build/ai-companion-build/app/tools/caicai_smoke/build/reports/problems/problems-report.html
+2026-12-13T20:02:48.7458663Z 
+2026-12-13T20:02:48.7459091Z FAILURE: Build failed with an exception.
+2026-12-13T20:02:48.7459698Z 
+2026-12-13T20:02:48.7460143Z * What went wrong:
+2026-12-13T20:02:48.7460873Z Execution failed for task ':connectedDebugAndroidTest'.
+2026-12-13T20:02:48.7464501Z > There were failing tests. See the report at: file:///home/runner/work/ai-companion-build/ai-companion-build/app/tools/caicai_smoke/build/reports/androidTests/connected/debug/index.html
+2026-12-13T20:02:48.7466359Z 
+2026-12-13T20:02:48.7466687Z * Try:
+2026-12-13T20:02:48.7467445Z > Run with --info or --debug option to get more log output.
+2026-12-13T20:02:48.7468288Z > Run with --scan to get full insights.
+2026-12-13T20:02:48.7469071Z > Get more help at https://help.gradle.org.
+2026-12-13T20:02:48.7469644Z 
+2026-12-13T20:02:48.7469983Z * Exception is:
+2026-12-13T20:02:48.7471572Z org.gradle.api.tasks.TaskExecutionException: Execution failed for task ':connectedDebugAndroidTest'.
+2026-12-13T20:02:48.7473741Z 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.lambda$executeIfValid$1(ExecuteActionsTaskExecuter.java:130)
+2026-12-13T20:02:48.7475407Z 	at org.gradle.internal.Try$Failure.ifSuccessfulOrElse(Try.java:293)
+2026-12-13T20:02:48.7477004Z 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.executeIfValid(ExecuteActionsTaskExecuter.java:128)
+2026-12-13T20:02:48.7479038Z 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.execute(ExecuteActionsTaskExecuter.java:116)
+2026-12-13T20:02:48.7481183Z 	at org.gradle.api.internal.tasks.execution.ProblemsTaskPathTrackingTaskExecuter.execute(ProblemsTaskPathTrackingTaskExecuter.java:40)
+2026-12-13T20:02:48.7483567Z 	at org.gradle.api.internal.tasks.execution.FinalizePropertiesTaskExecuter.execute(FinalizePropertiesTaskExecuter.java:46)
+2026-12-13T20:02:48.7486034Z 	at org.gradle.api.internal.tasks.execution.ResolveTaskExecutionModeExecuter.execute(ResolveTaskExecutionModeExecuter.java:51)
+2026-12-13T20:02:48.7488143Z 	at org.gradle.api.internal.tasks.execution.SkipTaskWithNoActionsExecuter.execute(SkipTaskWithNoActionsExecuter.java:57)
+2026-12-13T20:02:48.7490145Z 	at org.gradle.api.internal.tasks.execution.SkipOnlyIfTaskExecuter.execute(SkipOnlyIfTaskExecuter.java:74)
+2026-12-13T20:02:48.7492375Z 	at org.gradle.api.internal.tasks.execution.CatchExceptionTaskExecuter.execute(CatchExceptionTaskExecuter.java:36)
+2026-12-13T20:02:48.7494525Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.executeTask(EventFiringTaskExecuter.java:77)
+2026-12-13T20:02:48.7496547Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:55)
+2026-12-13T20:02:48.7498251Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:52)
+2026-12-13T20:02:48.7500228Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:209)
+2026-12-13T20:02:48.7502669Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:204)
+2026-12-13T20:02:48.7504605Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+2026-12-13T20:02:48.7506329Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+2026-12-13T20:02:48.7508080Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:166)
+2026-12-13T20:02:48.7509877Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+2026-12-13T20:02:48.7511608Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.call(DefaultBuildOperationRunner.java:53)
+2026-12-13T20:02:48.7513661Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter.execute(EventFiringTaskExecuter.java:52)
+2026-12-13T20:02:48.7515079Z 	at org.gradle.execution.plan.LocalTaskNodeExecutor.execute(LocalTaskNodeExecutor.java:42)
+2026-12-13T20:02:48.7516604Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:331)
+2026-12-13T20:02:48.7518474Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:318)
+2026-12-13T20:02:48.7520366Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.lambda$execute$0(DefaultTaskExecutionGraph.java:314)
+2026-12-13T20:02:48.7522258Z 	at org.gradle.internal.operations.CurrentBuildOperationRef.with(CurrentBuildOperationRef.java:85)
+2026-12-13T20:02:48.7524086Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:314)
+2026-12-13T20:02:48.7526689Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:303)
+2026-12-13T20:02:48.7528323Z 	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.execute(DefaultPlanExecutor.java:459)
+2026-12-13T20:02:48.7529618Z 	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.run(DefaultPlanExecutor.java:376)
+2026-12-13T20:02:48.7530953Z 	at org.gradle.internal.concurrent.ExecutorPolicy$CatchAndRecordFailures.onExecute(ExecutorPolicy.java:64)
+2026-12-13T20:02:48.7532690Z 	at org.gradle.internal.concurrent.AbstractManagedExecutor$1.run(AbstractManagedExecutor.java:48)
+2026-12-13T20:02:48.7534958Z Caused by: org.gradle.api.GradleException: There were failing tests. See the report at: file:///home/runner/work/ai-companion-build/ai-companion-build/app/tools/caicai_smoke/build/reports/androidTests/connected/debug/index.html
+2026-12-13T20:02:48.7537865Z 	at com.android.build.gradle.internal.tasks.DeviceProviderInstrumentTestTask.run(DeviceProviderInstrumentTestTask.java:445)
+2026-12-13T20:02:48.7540418Z 	at com.android.build.gradle.internal.tasks.DeviceProviderInstrumentTestTask.doTaskAction(DeviceProviderInstrumentTestTask.java:305)
+2026-12-13T20:02:48.7542676Z 	at com.android.build.gradle.internal.tasks.NonIncrementalTask$taskAction$$inlined$recordTaskAction$1.invoke(BaseTask.kt:60)
+2026-12-13T20:02:48.7544500Z 	at com.android.build.gradle.internal.tasks.Blocks.recordSpan(Blocks.java:51)
+2026-12-13T20:02:48.7546153Z 	at com.android.build.gradle.internal.tasks.NonIncrementalTask.taskAction(NonIncrementalTask.kt:78)
+2026-12-13T20:02:48.7587496Z 	at jdk.internal.reflect.GeneratedMethodAccessor47.invoke(Unknown Source)
+2026-12-13T20:02:48.7605619Z 	at java.base/jdk.internal.reflect.DelegatingMethodAccessorImpl.invoke(DelegatingMethodAccessorImpl.java:43)
+2026-12-13T20:02:48.7607332Z 	at org.gradle.internal.reflect.JavaMethod.invoke(JavaMethod.java:125)
+2026-12-13T20:02:48.7609025Z 	at org.gradle.api.internal.project.taskfactory.StandardTaskAction.doExecute(StandardTaskAction.java:58)
+2026-12-13T20:02:48.7610905Z 	at org.gradle.api.internal.project.taskfactory.StandardTaskAction.execute(StandardTaskAction.java:51)
+2026-12-13T20:02:48.7613306Z 	at org.gradle.api.internal.project.taskfactory.StandardTaskAction.execute(StandardTaskAction.java:29)
+2026-12-13T20:02:48.7655593Z 	at org.gradle.api.internal.tasks.execution.TaskExecution$3.run(TaskExecution.java:244)
+2026-12-13T20:02:48.7657413Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$1.execute(DefaultBuildOperationRunner.java:29)
+2026-12-13T20:02:48.7659473Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$1.execute(DefaultBuildOperationRunner.java:26)
+2026-12-13T20:02:48.7662100Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+2026-12-13T20:02:48.7663775Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+2026-12-13T20:02:48.7665490Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:166)
+2026-12-13T20:02:48.7667066Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+2026-12-13T20:02:48.7668776Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.run(DefaultBuildOperationRunner.java:47)
+2026-12-13T20:02:48.7670321Z 	at org.gradle.api.internal.tasks.execution.TaskExecution.executeAction(TaskExecution.java:229)
+2026-12-13T20:02:48.7672028Z 	at org.gradle.api.internal.tasks.execution.TaskExecution.executeActions(TaskExecution.java:212)
+2026-12-13T20:02:48.7673859Z 	at org.gradle.api.internal.tasks.execution.TaskExecution.executeWithPreviousOutputFiles(TaskExecution.java:195)
+2026-12-13T20:02:48.7693160Z 	at org.gradle.api.internal.tasks.execution.TaskExecution.execute(TaskExecution.java:162)
+2026-12-13T20:02:48.7716812Z 	at org.gradle.internal.execution.steps.ExecuteStep.executeInternal(ExecuteStep.java:105)
+2026-12-13T20:02:48.7749727Z 	at org.gradle.internal.execution.steps.ExecuteStep.access$000(ExecuteStep.java:44)
+2026-12-13T20:02:48.7750912Z 	at org.gradle.internal.execution.steps.ExecuteStep$1.call(ExecuteStep.java:59)
+2026-12-13T20:02:48.7766090Z 	at org.gradle.internal.execution.steps.ExecuteStep$1.call(ExecuteStep.java:56)
+2026-12-13T20:02:48.7767905Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:209)
+2026-12-13T20:02:48.7770041Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:204)
+2026-12-13T20:02:48.7772206Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+2026-12-13T20:02:48.7774090Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+2026-12-13T20:02:48.7775830Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:166)
+2026-12-13T20:02:48.7779604Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+2026-12-13T20:02:48.7784394Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.call(DefaultBuildOperationRunner.java:53)
+2026-12-13T20:02:48.7785689Z 	at org.gradle.internal.execution.steps.ExecuteStep.execute(ExecuteStep.java:56)
+2026-12-13T20:02:48.7786761Z 	at org.gradle.internal.execution.steps.ExecuteStep.execute(ExecuteStep.java:44)
+2026-12-13T20:02:48.7787911Z 	at org.gradle.internal.execution.steps.CancelExecutionStep.execute(CancelExecutionStep.java:42)
+2026-12-13T20:02:48.7789171Z 	at org.gradle.internal.execution.steps.TimeoutStep.executeWithoutTimeout(TimeoutStep.java:75)
+2026-12-13T20:02:48.7790339Z 	at org.gradle.internal.execution.steps.TimeoutStep.execute(TimeoutStep.java:55)
+2026-12-13T20:02:48.7791603Z 	at org.gradle.internal.execution.steps.PreCreateOutputParentsStep.execute(PreCreateOutputParentsStep.java:50)
+2026-12-13T20:02:48.7793429Z 	at org.gradle.internal.execution.steps.PreCreateOutputParentsStep.execute(PreCreateOutputParentsStep.java:28)
+2026-12-13T20:02:48.7794899Z 	at org.gradle.internal.execution.steps.RemovePreviousOutputsStep.execute(RemovePreviousOutputsStep.java:67)
+2026-12-13T20:02:48.7796343Z 	at org.gradle.internal.execution.steps.RemovePreviousOutputsStep.execute(RemovePreviousOutputsStep.java:37)
+2026-12-13T20:02:48.7797856Z 	at org.gradle.internal.execution.steps.BroadcastChangingOutputsStep.execute(BroadcastChangingOutputsStep.java:61)
+2026-12-13T20:02:48.7799398Z 	at org.gradle.internal.execution.steps.BroadcastChangingOutputsStep.execute(BroadcastChangingOutputsStep.java:26)
+2026-12-13T20:02:48.7800996Z 	at org.gradle.internal.execution.steps.CaptureOutputsAfterExecutionStep.execute(CaptureOutputsAfterExecutionStep.java:69)
+2026-12-13T20:02:48.7802876Z 	at org.gradle.internal.execution.steps.CaptureOutputsAfterExecutionStep.execute(CaptureOutputsAfterExecutionStep.java:46)
+2026-12-13T20:02:48.7804454Z 	at org.gradle.internal.execution.steps.ResolveInputChangesStep.execute(ResolveInputChangesStep.java:40)
+2026-12-13T20:02:48.7805850Z 	at org.gradle.internal.execution.steps.ResolveInputChangesStep.execute(ResolveInputChangesStep.java:29)
+2026-12-13T20:02:48.7807325Z 	at org.gradle.internal.execution.steps.BuildCacheStep.executeWithoutCache(BuildCacheStep.java:189)
+2026-12-13T20:02:48.7811543Z 	at org.gradle.internal.execution.steps.BuildCacheStep.lambda$execute$1(BuildCacheStep.java:75)
+2026-12-13T20:02:48.7812861Z 	at org.gradle.internal.Either$Right.fold(Either.java:175)
+2026-12-13T20:02:48.7813796Z 	at org.gradle.internal.execution.caching.CachingState.fold(CachingState.java:62)
+2026-12-13T20:02:48.7814893Z 	at org.gradle.internal.execution.steps.BuildCacheStep.execute(BuildCacheStep.java:73)
+2026-12-13T20:02:48.7816065Z 	at org.gradle.internal.execution.steps.BuildCacheStep.execute(BuildCacheStep.java:48)
+2026-12-13T20:02:48.7817341Z 	at org.gradle.internal.execution.steps.StoreExecutionStateStep.execute(StoreExecutionStateStep.java:46)
+2026-12-13T20:02:48.7819119Z 	at org.gradle.internal.execution.steps.StoreExecutionStateStep.execute(StoreExecutionStateStep.java:35)
+2026-12-13T20:02:48.7820471Z 	at org.gradle.internal.execution.steps.SkipUpToDateStep.executeBecause(SkipUpToDateStep.java:75)
+2026-12-13T20:02:48.7822173Z 	at org.gradle.internal.execution.steps.SkipUpToDateStep.lambda$execute$2(SkipUpToDateStep.java:53)
+2026-12-13T20:02:48.7823466Z 	at org.gradle.internal.execution.steps.SkipUpToDateStep.execute(SkipUpToDateStep.java:53)
+2026-12-13T20:02:48.7824748Z 	at org.gradle.internal.execution.steps.SkipUpToDateStep.execute(SkipUpToDateStep.java:35)
+2026-12-13T20:02:48.7826284Z 	at org.gradle.internal.execution.steps.legacy.MarkSnapshottingInputsFinishedStep.execute(MarkSnapshottingInputsFinishedStep.java:37)
+2026-12-13T20:02:48.7828137Z 	at org.gradle.internal.execution.steps.legacy.MarkSnapshottingInputsFinishedStep.execute(MarkSnapshottingInputsFinishedStep.java:27)
+2026-12-13T20:02:48.7830248Z 	at org.gradle.internal.execution.steps.ResolveIncrementalCachingStateStep.executeDelegate(ResolveIncrementalCachingStateStep.java:49)
+2026-12-13T20:02:48.7832316Z 	at org.gradle.internal.execution.steps.ResolveIncrementalCachingStateStep.executeDelegate(ResolveIncrementalCachingStateStep.java:27)
+2026-12-13T20:02:48.7834365Z 	at org.gradle.internal.execution.steps.AbstractResolveCachingStateStep.execute(AbstractResolveCachingStateStep.java:71)
+2026-12-13T20:02:48.7836033Z 	at org.gradle.internal.execution.steps.AbstractResolveCachingStateStep.execute(AbstractResolveCachingStateStep.java:39)
+2026-12-13T20:02:48.7837645Z 	at org.gradle.internal.execution.steps.ResolveChangesStep.execute(ResolveChangesStep.java:65)
+2026-12-13T20:02:48.7839051Z 	at org.gradle.internal.execution.steps.ResolveChangesStep.execute(ResolveChangesStep.java:36)
+2026-12-13T20:02:48.7840404Z 	at org.gradle.internal.execution.steps.ValidateStep.execute(ValidateStep.java:107)
+2026-12-13T20:02:48.7841715Z 	at org.gradle.internal.execution.steps.ValidateStep.execute(ValidateStep.java:56)
+2026-12-13T20:02:48.7843724Z 	at org.gradle.internal.execution.steps.AbstractCaptureStateBeforeExecutionStep.execute(AbstractCaptureStateBeforeExecutionStep.java:64)
+2026-12-13T20:02:48.7846097Z 	at org.gradle.internal.execution.steps.AbstractCaptureStateBeforeExecutionStep.execute(AbstractCaptureStateBeforeExecutionStep.java:43)
+2026-12-13T20:02:48.7848300Z 	at org.gradle.internal.execution.steps.AbstractSkipEmptyWorkStep.executeWithNonEmptySources(AbstractSkipEmptyWorkStep.java:125)
+2026-12-13T20:02:48.7850208Z 	at org.gradle.internal.execution.steps.AbstractSkipEmptyWorkStep.execute(AbstractSkipEmptyWorkStep.java:56)
+2026-12-13T20:02:48.7852092Z 	at org.gradle.internal.execution.steps.AbstractSkipEmptyWorkStep.execute(AbstractSkipEmptyWorkStep.java:36)
+2026-12-13T20:02:48.7854057Z 	at org.gradle.internal.execution.steps.legacy.MarkSnapshottingInputsStartedStep.execute(MarkSnapshottingInputsStartedStep.java:38)
+2026-12-13T20:02:48.7856062Z 	at org.gradle.internal.execution.steps.LoadPreviousExecutionStateStep.execute(LoadPreviousExecutionStateStep.java:36)
+2026-12-13T20:02:48.7857969Z 	at org.gradle.internal.execution.steps.LoadPreviousExecutionStateStep.execute(LoadPreviousExecutionStateStep.java:23)
+2026-12-13T20:02:48.7859693Z 	at org.gradle.internal.execution.steps.HandleStaleOutputsStep.execute(HandleStaleOutputsStep.java:75)
+2026-12-13T20:02:48.7861255Z 	at org.gradle.internal.execution.steps.HandleStaleOutputsStep.execute(HandleStaleOutputsStep.java:41)
+2026-12-13T20:02:48.7863031Z 	at org.gradle.internal.execution.steps.AssignMutableWorkspaceStep.lambda$execute$0(AssignMutableWorkspaceStep.java:35)
+2026-12-13T20:02:48.7864544Z 	at org.gradle.api.internal.tasks.execution.TaskExecution$4.withWorkspace(TaskExecution.java:289)
+2026-12-13T20:02:48.7865933Z 	at org.gradle.internal.execution.steps.AssignMutableWorkspaceStep.execute(AssignMutableWorkspaceStep.java:31)
+2026-12-13T20:02:48.7867476Z 	at org.gradle.internal.execution.steps.AssignMutableWorkspaceStep.execute(AssignMutableWorkspaceStep.java:22)
+2026-12-13T20:02:48.7869463Z 	at org.gradle.internal.execution.steps.ChoosePipelineStep.execute(ChoosePipelineStep.java:40)
+2026-12-13T20:02:48.7870891Z 	at org.gradle.internal.execution.steps.ChoosePipelineStep.execute(ChoosePipelineStep.java:23)
+2026-12-13T20:02:48.7872753Z 	at org.gradle.internal.execution.steps.ExecuteWorkBuildOperationFiringStep.lambda$execute$2(ExecuteWorkBuildOperationFiringStep.java:67)
+2026-12-13T20:02:48.7874603Z 	at org.gradle.internal.execution.steps.ExecuteWorkBuildOperationFiringStep.execute(ExecuteWorkBuildOperationFiringStep.java:67)
+2026-12-13T20:02:48.7876359Z 	at org.gradle.internal.execution.steps.ExecuteWorkBuildOperationFiringStep.execute(ExecuteWorkBuildOperationFiringStep.java:39)
+2026-12-13T20:02:48.7877849Z 	at org.gradle.internal.execution.steps.IdentityCacheStep.execute(IdentityCacheStep.java:46)
+2026-12-13T20:02:48.7879047Z 	at org.gradle.internal.execution.steps.IdentityCacheStep.execute(IdentityCacheStep.java:34)
+2026-12-13T20:02:48.7880425Z 	at org.gradle.internal.execution.steps.IdentifyStep.execute(IdentifyStep.java:48)
+2026-12-13T20:02:48.7881527Z 	at org.gradle.internal.execution.steps.IdentifyStep.execute(IdentifyStep.java:35)
+2026-12-13T20:02:48.7883061Z 	at org.gradle.internal.execution.impl.DefaultExecutionEngine$1.execute(DefaultExecutionEngine.java:61)
+2026-12-13T20:02:48.7884797Z 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.executeIfValid(ExecuteActionsTaskExecuter.java:127)
+2026-12-13T20:02:48.7900481Z 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.execute(ExecuteActionsTaskExecuter.java:116)
+2026-12-13T20:02:48.7902589Z 	at org.gradle.api.internal.tasks.execution.ProblemsTaskPathTrackingTaskExecuter.execute(ProblemsTaskPathTrackingTaskExecuter.java:40)
+2026-12-13T20:02:48.7904835Z 	at org.gradle.api.internal.tasks.execution.FinalizePropertiesTaskExecuter.execute(FinalizePropertiesTaskExecuter.java:46)
+2026-12-13T20:02:48.7906557Z 	at org.gradle.api.internal.tasks.execution.ResolveTaskExecutionModeExecuter.execute(ResolveTaskExecutionModeExecuter.java:51)
+2026-12-13T20:02:48.7908221Z 	at org.gradle.api.internal.tasks.execution.SkipTaskWithNoActionsExecuter.execute(SkipTaskWithNoActionsExecuter.java:57)
+2026-12-13T20:02:48.7909763Z 	at org.gradle.api.internal.tasks.execution.SkipOnlyIfTaskExecuter.execute(SkipOnlyIfTaskExecuter.java:74)
+2026-12-13T20:02:48.7911219Z 	at org.gradle.api.internal.tasks.execution.CatchExceptionTaskExecuter.execute(CatchExceptionTaskExecuter.java:36)
+2026-12-13T20:02:48.7912889Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.executeTask(EventFiringTaskExecuter.java:77)
+2026-12-13T20:02:48.7914312Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:55)
+2026-12-13T20:02:48.7915702Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:52)
+2026-12-13T20:02:48.7917281Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:209)
+2026-12-13T20:02:48.7919104Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:204)
+2026-12-13T20:02:48.7920841Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+2026-12-13T20:02:48.7922511Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+2026-12-13T20:02:48.7924261Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:166)
+2026-12-13T20:02:48.7926060Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+2026-12-13T20:02:48.7927829Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.call(DefaultBuildOperationRunner.java:53)
+2026-12-13T20:02:48.7929679Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter.execute(EventFiringTaskExecuter.java:52)
+2026-12-13T20:02:48.7935433Z 	at org.gradle.execution.plan.LocalTaskNodeExecutor.execute(LocalTaskNodeExecutor.java:42)
+2026-12-13T20:02:48.7937149Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:331)
+2026-12-13T20:02:48.7939120Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:318)
+2026-12-13T20:02:48.7941216Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.lambda$execute$0(DefaultTaskExecutionGraph.java:314)
+2026-12-13T20:02:48.7943395Z 	at org.gradle.internal.operations.CurrentBuildOperationRef.with(CurrentBuildOperationRef.java:85)
+2026-12-13T20:02:48.7945243Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:314)
+2026-12-13T20:02:48.7947713Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:303)
+2026-12-13T20:02:48.7949551Z 	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.execute(DefaultPlanExecutor.java:459)
+2026-12-13T20:02:48.7951039Z 	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.run(DefaultPlanExecutor.java:376)
+2026-12-13T20:02:48.7952725Z 	at org.gradle.internal.concurrent.ExecutorPolicy$CatchAndRecordFailures.onExecute(ExecutorPolicy.java:64)
+2026-12-13T20:02:48.7954141Z 	at org.gradle.internal.concurrent.AbstractManagedExecutor$1.run(AbstractManagedExecutor.java:48)
+2026-12-13T20:02:48.7954922Z 
+2026-12-13T20:02:48.7955068Z 
+2026-12-13T20:02:48.7955353Z BUILD FAILED in 6m 11s
+2026-12-13T20:02:48.7955853Z 68 actionable tasks: 68 executed
+2026-12-13T20:02:49.1898281Z /data/local/tmp/memory-galaxy-640-render.png: 1 file pulled, 0 skipped. 42.3 MB/s (61184 bytes in 0.001s)
+2026-12-13T20:02:49.1966187Z /data/local/tmp/reminder-compact.png: 1 file pulled, 0 skipped. 16.2 MB/s (20603 bytes in 0.001s)
+2026-12-13T20:02:49.2037698Z /data/local/tmp/creative-preview.png: 1 file pulled, 0 skipped. 23.4 MB/s (19618 bytes in 0.001s)
+2026-12-13T20:02:49.2598874Z CREATIVE_PREVIEW_PNG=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BAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAEBDQAAAQENAAABAQ0AAAE/hesNqZOJk7hBQAAAABJRU5ErkJggg==
+2026-12-13T20:02:49.2800210Z ##[error]The process '/usr/bin/sh' failed with exit code 1
+2026-12-13T20:02:49.2802410Z ##[group]Terminate Emulator
+2026-12-13T20:02:49.2803331Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 emu kill
+2026-12-13T20:02:49.2805354Z OK: killing emulator, bye bye
+2026-12-13T20:02:49.2806029Z OK
+2026-12-13T20:02:49.2807593Z INFO         | Wait for emulator (pid 2870) 20 seconds to shutdown gracefully before kill;you can set environment variable ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL(in seconds) to change the default value (20 seconds)
+2026-12-13T20:02:49.2808999Z 
+2026-12-13T20:02:49.2809517Z ##[endgroup]
+2026-12-13T20:02:52.6985574Z INFO         | Saving with gfxstream=1
+2026-12-13T20:02:52.7725747Z INFO         | Saving snapshot 'default_boot' took 3492 ms
+2026-12-13T20:02:52.8496444Z WARNING      | Emulator client has not yet been configured.. Call configure me first!
+2026-12-13T20:02:52.8746230Z INFO         | removeAll
+2026-12-13T20:02:52.9268187Z WARNING      | Netsim Wifi dns:///localhost:35509 is gone due to Stream removed (CANCELLED)
+2026-12-13T20:02:54.0030603Z ##[group]Run actions/upload-artifact@v4
+2026-12-13T20:02:54.0030941Z with:
+2026-12-13T20:02:54.0031186Z   name: Caicai-v04243-native-smoke-results
+2026-12-13T20:02:54.0031568Z   path: app/tools/caicai_smoke/build/outputs/androidTest-results/
+2026-12-13T20:02:54.0032212Z   retention-days: 14
+2026-12-13T20:02:54.0032436Z   if-no-files-found: warn
+2026-12-13T20:02:54.0032663Z   compression-level: 6
+2026-12-13T20:02:54.0032874Z   overwrite: false
+2026-12-13T20:02:54.0033088Z   include-hidden-files: false
+2026-12-13T20:02:54.0033315Z env:
+2026-12-13T20:02:54.0033601Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T20:02:54.0034108Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-13T20:02:54.0034517Z   ANDROID_AVD_HOME: /home/runner/.android/avd
+2026-12-13T20:02:54.0034793Z ##[endgroup]
+2026-12-13T20:02:54.1838392Z (node:4143) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-13T20:02:54.1839283Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-13T20:02:54.2164466Z With the provided path, there will be 96 files uploaded
+2026-12-13T20:02:54.2172499Z Artifact name is valid!
+2026-12-13T20:02:54.2173541Z Root directory input is valid!
+2026-12-13T20:02:54.4266631Z Beginning upload of artifact content to blob storage
+2026-12-13T20:02:54.5617870Z (node:4143) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+2026-12-13T20:02:54.6288629Z Uploaded bytes 530937
+2026-12-13T20:02:54.6487744Z Finished uploading artifact content to blob storage!
+2026-12-13T20:02:54.6488928Z SHA256 digest of uploaded artifact zip is d6cbaa9801f1492dd919b8d0b476e45e0c1c923f8c99f4334799c9c396ccae5d
+2026-12-13T20:02:54.6490336Z Finalizing artifact upload
+2026-12-13T20:02:54.9528713Z Artifact Caicai-v04243-native-smoke-results.zip successfully finalized. Artifact ID 16694053514
+2026-12-13T20:02:54.9530337Z Artifact Caicai-v04243-native-smoke-results has been successfully uploaded! Final size is 530937 bytes. Artifact ID is 16694053514
+2026-12-13T20:02:54.9536193Z Artifact download URL: https://github.com/catkiss62/ai-companion-build/actions/runs/49156209187/artifacts/16694053514
+2026-12-13T20:02:54.9792430Z Post job cleanup.
+2026-12-13T20:02:55.1283541Z (node:4156) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-13T20:02:55.1285162Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-13T20:02:55.1604626Z Post job cleanup.
+2026-12-13T20:02:55.2680175Z [command]/usr/bin/git version
+2026-12-13T20:02:55.2739806Z git version 2.56.1
+2026-12-13T20:02:55.2784044Z Temporarily overriding HOME='/home/runner/work/_temp/5861ecde-d2da-432a-9b79-6ba0f138c600' before making global git config changes
+2026-12-13T20:02:55.2785318Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-13T20:02:55.2790087Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-13T20:02:55.2841191Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-13T20:02:55.2882211Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-13T20:02:55.3291637Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-13T20:02:55.3327072Z http.https://github.com/.extraheader
+2026-12-13T20:02:55.3345619Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-13T20:02:55.3408111Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-13T20:02:55.3768179Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-13T20:02:55.3817939Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-13T20:02:55.4288041Z Cleaning up orphan processes
+2026-12-13T20:02:55.4958407Z Terminate orphan process: pid (2978) (adb)
+2026-12-13T20:02:55.5043000Z Terminate orphan process: pid (3132) (java)
+2026-12-13T20:02:55.5125662Z Terminate orphan process: pid (3431) (java)
+2026-12-13T20:02:55.5290508Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-java@v4, actions/upload-artifact@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+release_url=https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-b80b812b59277da1f503
