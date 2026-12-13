@@ -1288,7 +1288,7 @@ extension IslandWishes on IslandService {
           );
           if (live.isEmpty) return;
           for (final raw in rows.whereType<Map>()) {
-            await _recordIslandReceipt(txn, fish, raw);
+            await _recordIslandReceipt(txn, fish, raw, now: clock());
           }
         });
       }

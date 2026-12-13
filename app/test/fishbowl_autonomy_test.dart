@@ -746,9 +746,10 @@ void main() {
           'quotas': '{}',
         });
         await IslandStore.upgrade(former, 2, 3);
+        // This fixture deliberately stops at v3, before the v12 coin ledger.
         final existing = await IslandStore(
           open: () async => former,
-        ).profile('f_existing');
+        ).profile('f_existing', withBudget: false);
         expect(existing['name'], '丶浅浅');
         expect(existing['cents'], 150);
         expect(existing['enabled'], false);

@@ -984,24 +984,57 @@ extension IslandOwnerQueries on IslandService {
         final b = await _require(nonce, enabled: true);
         final raw = await client.read(IslandRead.status, b['token'] as String);
         final status = islandStatus(raw);
-        if (status['id'] != b['id'] || status['stale'] == true) {
+        if (status['id'] != b['id'] || status['stale'] == true ||
+            raw['ok'] == false || !_mediaCny(raw)) {
           throw const IslandError('还无法核实当前余额。');
         }
-        final profile = await store.profile(b['id'] as String);
+        final profile = await store.profile(b['id'] as String, at: clock());
+        // Only the status request above was live. The shared wallet and
+        // exchange quote come from the last verified local observation.
+        final synced = profile['synced'];
+        final oldBalance = profile['coinWalletStale'] == true;
+        final cents = profile['cents'];
+        final remaining = profile['localLeftMicros'];
+        final pending = profile['coinPending'];
+        final cap = profile['websiteDayCents'];
+        String value(String key) => islandAmount(profile[key]);
+        final dayRate = value('coinRateDay'), quote = value('coinRate');
+        final tracked = dayRate.isNotEmpty || value('coinBalance').isNotEmpty ||
+            (islandMicros(value('coinSpent')) ?? 0) > 0 || pending is int && pending > 0;
+        final piggy = islandAmount(status['piggy']);
+        final bill = islandAmount(status['spent']);
         return jsonEncode({
           '已核验岛服状态': {
-            for (final k in const [
-              'state',
-              'piggy',
-              'spent',
-              'now',
-              'isleOpen',
-              'isleHere',
-            ])
-              if (status[k] != null) k: status[k],
+            if (piggy.isNotEmpty) 'piggy（饭票余额，元）': piggy,
+            if (bill.isNotEmpty) '岛服今日账单（元，可能含手动兑换）': bill,
           },
-          '本机日限（分）': profile['cents'],
-          '每周次数上限': profile['quotas'],
+          '共享钱包（上次同步，非实时）': {
+            if (!oldBalance && synced is int && synced > 0)
+              '北京时间': DateTime.fromMillisecondsSinceEpoch(synced, isUtc: true)
+                  .add(const Duration(hours: 8)).toString().substring(0, 16),
+            if (value('coinBalance').isNotEmpty)
+              (oldBalance ? '鲸币余额（旧记录，本次未核实）' : '鲸币余额'): value('coinBalance'),
+            if ((islandMicros(quote) ?? 0) > 0) '兑换所报价（元/鲸币）': quote,
+            if (cap is int && cap >= 0) '官网日限（元）': islandYuan(cap),
+          },
+          '本机今日额度（北京时间零点重置）': {
+            if (cents is int && cents >= 0) '每日预算（元）': islandYuan(cents),
+            if ((islandMicros(dayRate) ?? 0) > 0) '当日换算价（元/鲸币）': dayRate,
+            if (value('coinLimit').isNotEmpty) '额度（鲸币）': value('coinLimit'),
+            if (tracked && value('coinSpent').isNotEmpty) '已用（鲸币）': value('coinSpent'),
+            if (value('coinLeft').isNotEmpty) '剩余（鲸币）': value('coinLeft'),
+            if (tracked && remaining is int && remaining >= 0)
+              '剩余额度（元）': (remaining / 1000000).toStringAsFixed(6).replaceFirst(RegExp(r'0{1,4}$'), ''),
+            if (tracked && pending is int && pending >= 0) '待核对笔数': pending,
+            if (tracked && profile['canSpend'] is bool) '本机是否仍有付费额度': profile['canSpend'],
+          },
+          '换算规则': '鲸币按当日换算价与直接用饭票支付的活动共用本机预算。换币本身不计消费，补兑不重复计费。'
+              '钱包余额与本机剩余额度不同，官网另行限额。未报价的普通活动最后一笔可能超限。缺失数字未核实。',
+          if (profile['quotas'] is Map)
+            '每周次数上限': {
+              for (final kind in islandQuotas.keys)
+                if (profile['quotas'][kind] is int) kind: profile['quotas'][kind],
+            },
         });
       }
       return queryIsland(

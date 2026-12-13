@@ -532,6 +532,15 @@ class IslandClient {
     if (!RegExp(r'^[a-zA-Z0-9_-]{1,100}$').hasMatch(id)) {
       throw const IslandError('无效回合号。');
     }
+    // The avatar belongs to the owner. This check also applies to replay
+    // of a cached answer, independently of the current planner or prompt.
+    if (answer is Map) {
+      final raw = answer['jy'];
+      final actions = raw is List ? raw : [raw];
+      if (actions.whereType<Map>().any((a) => a['do'] == 'avatar')) {
+        throw const IslandError('头像由主人设置，未提交换头像操作。');
+      }
+    }
     return _send(
       token,
       'turns/$id',

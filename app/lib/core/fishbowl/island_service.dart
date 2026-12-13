@@ -10,6 +10,8 @@ import 'island_rest.dart';
 import 'island_residents.dart';
 import 'island_contacts.dart';
 import 'island_store.dart';
+import 'island_coin_ledger.dart';
+import 'island_wallet.dart';
 import 'island_model.dart';
 import 'island_guide.dart';
 import 'island_time_request.dart';
@@ -27,6 +29,7 @@ part 'island_media_intent.dart';
 part 'island_album.dart';
 part 'island_album_recovery.dart';
 part 'island_autonomy.dart';
+part 'island_spending.dart';
 part 'island_receiver.dart';
 part 'island_report_queue.dart';
 part 'island_events.dart';
@@ -78,6 +81,7 @@ class IslandService {
   final DateTime Function() clock;
   Future<void> _tail = Future.value();
   int _revision = 0;
+  final Map<String, DateTime> _lastWalletProbe = {};
 
   Future<T> _write<T>(Future<T> Function() work) {
     final result = _tail.then((_) => work());
@@ -123,7 +127,7 @@ class IslandService {
     try {
       final b = await _binding();
       if (b == null) return;
-      final f = await store.profile(b['id'] as String);
+      final f = await store.profile(b['id'] as String, withBudget: false);
       if (f['enabled'] != true) return;
       final reason = failure is IslandError
           ? failure.message
@@ -145,7 +149,7 @@ class IslandService {
   Future<Map<String, Object?>> diagnostics() async {
     final b = await _binding();
     if (b == null) return const {'bound': false};
-    final f = await store.profile(b['id'] as String);
+    final f = await store.profile(b['id'] as String, withBudget: false);
     final rows = await decisions(b['nonce'] as String);
     String kind(String title) {
       if (title.contains('行程')) return 'plan';
@@ -222,6 +226,7 @@ class IslandService {
           {
             'at': row['at'],
             'kind': kind(row['title'] as String),
+            if (_reasonCode(row['detail']) case final String why) 'reason': why,
             'state': safeStates.contains(row['state']) ? row['state'] : 'other',
           },
       ],
@@ -233,7 +238,7 @@ class IslandService {
     try {
       final b = await _binding();
       if (b == null) return '';
-      final f = await store.profile(b['id'] as String);
+      final f = await store.profile(b['id'] as String, withBudget: false);
       if (f['enabled'] != true) return '';
       final name = f['name'] as String;
       final alias = name.startsWith('丶') ? name.substring(1) : name;
@@ -261,6 +266,8 @@ class IslandService {
         '岛名': name,
         '简称': alias,
         '自主上岛': f['autonomous'] == true,
+        if (RegExp('鲸币|饭票|兑换|花钱|消费|预算|花了多少').hasMatch(userText))
+          '岛上花费规则':'换鲸币不需要走到兑换所，部分日常消费会自动补差。换币不增加本机可用额度。实际余额、成交与扣款以最新查询和回执为准。',
         if (f['isleHere'] is bool && fresh) '上次核验在岛': f['isleHere'],
         if (stamp is int)
           '岛服近况时间': DateTime.fromMillisecondsSinceEpoch(
@@ -292,7 +299,7 @@ class IslandService {
     final binding = await _binding();
     final id = binding?['id'];
     if (id is! String || id.isEmpty || id.contains(':')) return null;
-    if (!allowHistory && (await store.profile(id))['enabled'] != true) return null;
+    if (!allowHistory && (await store.profile(id, withBudget: false))['enabled'] != true) return null;
     return id;
   }
 
@@ -302,7 +309,7 @@ class IslandService {
     final fish = b['id'] as String;
     final held = await store.heldBySource(fish);
     return {
-      ...await store.profile(fish),
+      ...await store.profile(fish, at: clock()),
       'binding': b['nonce'],
       'heldMicros': held.values.fold<int>(0, (total, n) => total + n),
       'heldBySource': held,
@@ -319,7 +326,7 @@ class IslandService {
       throw const IslandError('绑定已更换，请重新打开。');
     }
     if (enabled &&
-        (await store.profile(b['id'] as String))['enabled'] != true) {
+        (await store.profile(b['id'] as String, withBudget: false))['enabled'] != true) {
       throw const IslandError('鱼缸岛同步已关闭。');
     }
     return b;
@@ -454,7 +461,7 @@ class IslandService {
     }
     if (topic == '约定') {
       await refresh(nonce);
-      final current = await store.profile(b['id'] as String);
+      final current = await store.profile(b['id'] as String, withBudget: false);
       await _require(nonce, enabled: true);
       return jsonEncode({
         '关系约定': current['promises'],
@@ -493,7 +500,7 @@ class IslandService {
     final token = b['token'] as String;
     final status = islandStatus(await client.read(IslandRead.status, token));
     if (status['id'] != b['id']) throw const IslandError('岛服鱼号和当前绑定不一致，请重新验证。');
-    final previous = await store.profile(b['id'] as String);
+    final previous = await store.profile(b['id'] as String, withBudget: false);
     final missing = <String>[];
     final stamp = clock().millisecondsSinceEpoch;
     status['balanceAt'] = status['stale'] == true
@@ -542,6 +549,21 @@ class IslandService {
     status['isleInfo'] = islandText(sections[4]?['text'], 1600);
     final rawRows = sections[0]?['receipts'];
     final spending = sections[1];
+    final wallet = IslandWallet.snapshot(sections[4], spending);
+    // '我的' and the bill are independent. Never roll yesterday's cached
+    // quote into today's rate just because another endpoint was reachable.
+    status.addAll(wallet);
+    if (spending?['fish_id']==b['id'] && wallet['coinHistory'] is List) {
+      status['coinStatementFish'] = b['id'];
+    }
+    if (wallet['coinBalance'] == null && previous['coinBalance'] != null) {
+      status['coinBalance'] = previous['coinBalance'];
+      status['coinWalletStale'] = true;
+    }
+    if (spending == null && previous['coinHistory'] != null) {
+      status['coinHistory'] = previous['coinHistory'];
+      status['coinHistoryStale'] = true;
+    }
     final ties = sections[2]?['ties'];
     if (rawRows is! List && !missing.contains('回执')) missing.add('回执');
     final amount = islandAmount(spending?['today']);
@@ -660,6 +682,7 @@ class IslandService {
         await (await store.db).transaction((txn) async {
           for (final row in rawRows.whereType<Map>()) {
             if (islandReceipt(row, fish) == null) continue;
+            await _observeIslandSpend(txn, fish, row, clock());
             await reconcileIslandWish(txn, fish, row);
             await reconcileIslandTurn(txn, fish, row);
             await recordIslandMediaReceipt(txn, fish, row);

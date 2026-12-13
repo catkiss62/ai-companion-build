@@ -134,7 +134,7 @@ extension IslandEvents on IslandService {
         );
         if (changed != 1) return;
         for (final raw in recovered.whereType<Map>()) {
-          await _recordIslandReceipt(txn, fish, raw);
+          await _recordIslandReceipt(txn, fish, raw, now: clock());
         }
       });
     } on IslandError catch (e) {
@@ -222,7 +222,7 @@ extension IslandEvents on IslandService {
           return false;
         }
         for (final item in items.whereType<Map>()) {
-          await _recordIslandEvent(txn, fish, item);
+          await _recordIslandEvent(txn, fish, item, now: clock());
         }
         await txn.update(
           'island_stream',
@@ -257,9 +257,10 @@ extension IslandEvents on IslandService {
   }
 }
 
-Future<void> _recordIslandReceipt(Transaction txn, String fish, Map r) async {
+Future<void> _recordIslandReceipt(Transaction txn, String fish, Map r, {required DateTime now}) async {
   final row = islandReceipt(r, fish);
   if (row == null) return;
+  await _observeIslandSpend(txn, fish, r, now);
   // Preserve a final state against replay of an earlier acknowledgement.
   final older = await txn.query(
     'receipts',
@@ -352,7 +353,7 @@ String _tieSummary(Map data) {
   ].where((s) => s.isNotEmpty).join(' · ');
 }
 
-Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
+Future<void> _recordIslandEvent(Transaction txn, String fish, Map event, {required DateTime now}) async {
   final id = _islandId(event['id']),
       at = islandEpoch(event['ts']),
       data = event['data'],
@@ -387,6 +388,9 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
       code('scope') == 'board' ||
       code('what') == 'world_board') {
     return;
+  }
+  if (const {'outside_fee', 'decided', 'service', 'isle_coin', 'social'}.contains(kind)) {
+    await _observeIslandSpend(txn, fish, event, now);
   }
   final personalNotice =
       kind == 'service' &&
@@ -426,7 +430,7 @@ Future<void> _recordIslandEvent(Transaction txn, String fish, Map event) async {
       ...receipt,
     };
     if (islandReceipt(raw, fish) != null) {
-      await _recordIslandReceipt(txn, fish, raw);
+      await _recordIslandReceipt(txn, fish, raw, now: now);
       return;
     }
   }

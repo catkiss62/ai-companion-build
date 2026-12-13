@@ -680,6 +680,20 @@ int _mediaReserveMicros(String kind, int? quoted, int fallback) {
   return kind == 'song' && amount < 1000000 ? 1000000 : amount;
 }
 
+// The host's bill includes exchanges into the wallet. Its daily limit
+// still applies to that bill, but the app counts coins only when spent.
+// Without wallet evidence keep the pre-wallet accounting for this day.
+Future<int?> _walletLocalLeft(
+  DatabaseExecutor db,
+  String fish,
+  DateTime now, {
+  String? except,
+}) async {
+  if (!await IslandCoinLedger.active(db, fish, now)) return null;
+  final summary = await IslandCoinLedger.summary(db, fish, now, except: except);
+  return summary['localLeftMicros'] as int;
+}
+
 Future<bool?> _reserveMedia(
   Transaction txn,
   String fish,
@@ -714,7 +728,6 @@ Future<bool?> _reserveMedia(
     throw const IslandError('岛上开关或预算已改变，没发出订单。');
   }
   final local = (row['cents'] as int) * 10000;
-  final cap = serverCap == null || serverCap > local ? local : serverCap;
   final limits = {
     ...islandQuotas,
     ...jsonDecode(row['quotas'] as String) as Map,
@@ -773,12 +786,17 @@ Future<bool?> _reserveMedia(
           kind == 'paint')) {
     throw const IslandError('岛服没有提供可核实的总价，先不下单。');
   }
-  final reserve = _mediaReserveMicros(kind, quoted, cap - base);
+  // Both views are read under the same lock that creates the hold. The
+  // local summary already includes all outstanding reservations.
+  final localLeft = await _walletLocalLeft(txn, fish, now) ?? (local - base);
+  final serverLeft = serverCap == null ? null : serverCap - base;
+  final reserve = _mediaReserveMicros(kind, quoted, serverLeft ?? 0);
   if (ownerLimit != null && reserve > ownerLimit) {
     throw const IslandError('这笔订单的预扣金额会超过你说的上限，没有提交。');
   }
   if (reserve <= 0 ||
-      base + reserve > cap ||
+      reserve > localLeft ||
+      serverLeft != null && reserve > serverLeft ||
       held + reserve > balance ||
       held + reserve > socialLeft) {
     throw const IslandError('今天剩余的饭票或社交预算不足以覆盖这笔订单，我还没提交。');
@@ -840,7 +858,7 @@ extension IslandMedia on IslandService {
         'med_${const Uuid().v5(Namespace.url.value, 'fishbowl/media/$fish/$messageId').replaceAll('-', '').substring(0, 24)}';
     final db = await store.db;
     final start = clock();
-    final profile = await store.profile(fish);
+    final profile = await store.profile(fish, withBudget: false);
     final epoch = profile['epoch'] as int;
     final title = islandQuotaLabels[kind]!;
     bool sent = false, reserved = false;
@@ -899,7 +917,7 @@ extension IslandMedia on IslandService {
     Future<bool> stopped() async =>
         await cancelled() ||
         !await activeBinding(nonce) ||
-        (await store.profile(fish))['epoch'] != epoch ||
+        (await store.profile(fish, withBudget: false))['epoch'] != epoch ||
         _islandSpendDay(clock()) != _islandSpendDay(start) ||
         clock().difference(start) > const Duration(minutes: 1);
     Future<void> settle(String phase, [Map data = const {}]) =>

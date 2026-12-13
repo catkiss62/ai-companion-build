@@ -182,6 +182,21 @@ abstract final class IslandOwnerRequest {
     };
   }
 
+  // A self-directed snack is an activity goal. Match the complete owner
+  // turn, never just a quoted order or a recipient in another clause.
+  static const _food =
+      r'奶茶|咖啡|拿铁|果汁|饮料|热巧克力|红茶|绿茶|茶|水|冰淇淋|冰激凌|雪糕|甜点|甜品|蛋糕|小吃|零食|点心|面包|可颂|饼干|早餐|早饭|午餐|午饭|晚餐|晚饭|夜宵|饭|拉面|鱼面|面条|汉堡|薯条';
+  static final _snack = RegExp(
+    r'^(?:小鲸鱼[，,]?)?(?:请|你|现在|先|去|在|到|上){0,5}(?:鱼缸岛上?|鲸鱼岛上?|岛上|岛里|岛内|上岛)[，,]?'
+    r'(?:你|请|现在|快|赶紧|那就|去|给你?自己|自己|在?预算内){0,6}'
+    r'(吃一点东西|吃点东西|(?:买|吃|喝|点)(?:一?(?:杯|份|碗|个|瓶|块|顿|包|点|些))?(?:热的?|冰的?)?(?:好吃的|吃的|喝的|'
+    '$_food'
+    r'))(?:喝|吃)?[吧啊呀哦啦]?(?:[，,。]?(?:不用省钱|花钱也行|预算内就行))?[。！!]*$',
+  );
+  static String? snack(String text) =>
+      _snack.firstMatch(text.replaceAll(RegExp(r'\s+'), ''))?[1];
+  static final _foodOrder = RegExp('(?:买|点|吃|喝).{0,6}(?:$_food)');
+
   static final _movement = RegExp(
     r'^(?:(?:好|那|行|再|请|你|麻烦|帮我|替我|自己|赶紧|快|就|现在|马上|立即|直接|先|重新|还是|可以|在|上|鱼缸岛|鲸鱼岛|小镇|岛上|岛里|岛内|试着|试试|操作一下|一下|\s){0,22})'
     r'(?:出门|出发|动身|上岛|去(?!哪|了|过|不|谁|什么)|走[去到出]|逛逛|过去[吧看逛]|赴约|打工|巡街|串门|参加|体验|玩一局|玩一下|进店|坐坐|散步)',
@@ -189,6 +204,13 @@ abstract final class IslandOwnerRequest {
 
   static String? movement(String text) {
     if (message(text) != null) return null;
+    final goal = snack(text);
+    if (goal != null) return goal;
+    // An extra 去 must not turn a gift or a negated order into a solo trip.
+    if (_foodOrder.hasMatch(text) &&
+        RegExp(r'给(?!你?自己)|替|请客|代付|帮.{1,12}买|别买|不买|禁止购买').hasMatch(text)) {
+      return null;
+    }
     for (final part in text.split(RegExp(r'[，,。；;？?!！\n]')).reversed) {
       final s = part.trim();
       if (!_movement.hasMatch(s)) continue;

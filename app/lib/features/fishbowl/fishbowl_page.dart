@@ -413,7 +413,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                       ListTile(
                         leading: const Icon(Icons.account_balance_wallet_outlined),
                         title: const Text('本机消费预算与周次数'),
-                        subtitle: Text('每日 ${islandYuan(f['cents'] as int)} 元 · 岛服限额同时生效'),
+                        subtitle: Text('每日 ${islandYuan(f['cents'] as int)} 元 · 鲸币与饭票共用'),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: busy ? null : _limits,
                       ),
@@ -426,7 +426,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                                 f['websitePaused'] == true ? '官网已暂停' : '官网允许活动',
                               if (f.containsKey('websiteDayCents'))
                                 f['websiteDayCents'] == null
-                                    ? '每日不限额'
+                                    ? '未设官网每日上限'
                                     : '每日最多 ${islandYuan(f['websiteDayCents'] as int)} 元',
                               if ((f['socialCap'] ?? '') != '') '社交预算 ${f['socialCap']} 元',
                             ].join(' · '),
@@ -524,12 +524,16 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                   ...(f['meets'] as List? ?? []),
                 ].whereType<Map>())
                   _Appointment(p, _time),
-                _BalanceCard(f),
+                _BalanceCard(
+                  f,
+                  _time,
+                  cached: _confirmedBinding != nonce || message != null,
+                ),
                 const SizedBox(height: 9),
                 Row(
                   children: [
                     Expanded(
-                      child: Text('北京时间早上 6 点换日', style: Theme.of(context).textTheme.bodySmall),
+                      child: Text('行程按北京时间早上 6 点换日', style: Theme.of(context).textTheme.bodySmall),
                     ),
                     DropdownButton<int>(
                       value: daysAgo,
@@ -681,10 +685,21 @@ class _LimitsDialogState extends State<_LimitsDialog> {
             controller: budget,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(
-              labelText: '每日饭票预算（元）',
+              labelText: '每日预算（元）',
               helperText: '0 表示只允许免费活动',
               helperMaxLines: 2,
             ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '每天北京时间零点重置。鲸币消费按当日换算价折成元，和直接用饭票支付的活动共用这笔预算。换币会扣饭票，不计入本机消费。'
+            '官网限额由岛服另行执行，修改这里不会改动官网设置。',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '普通活动有时不提前报价，最后一笔可能超出预算。耗尽额度后仍可换币，设为 0 时停用自主换币。',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.primary),
           ),
           const SizedBox(height: 12),
           Text(
@@ -705,7 +720,7 @@ class _LimitsDialogState extends State<_LimitsDialog> {
               ),
             ),
           const SizedBox(height: 12),
-          Text('下单前核对余额、当日预算和岛服报价。缺少报价时不会自主下单。', style: Theme.of(context).textTheme.bodySmall),
+          Text('媒体订单另受每周次数限制。她自主下单前还会核对报价。', style: Theme.of(context).textTheme.bodySmall),
           if (error != null)
             Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
         ],

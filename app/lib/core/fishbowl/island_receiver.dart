@@ -514,7 +514,7 @@ extension IslandReceiverLoop on IslandService {
       final fish = binding['id'] as String,
           nonce = binding['nonce'] as String,
           token = binding['token'] as String;
-      final profile = await store.profile(fish);
+      final profile = await store.profile(fish, withBudget: false);
       if (profile['enabled'] != true || profile['autonomous'] != true) {
         r.pause();
         return const Duration(seconds: 15);
@@ -538,7 +538,7 @@ extension IslandReceiverLoop on IslandService {
           return true;
         }
         if (!await activeBinding(nonce)) return true;
-        final current = await store.profile(fish);
+        final current = await store.profile(fish, withBudget: false);
         if (current['websitePaused'] == true || current['state'] == 'paused') {
           sleeping = true;
           return true;
@@ -646,7 +646,7 @@ extension IslandReceiverLoop on IslandService {
           // consent or seat readiness by itself. Count verification against
           // the same deadline and honor backoff on either read.
           await checkActivityPause(afterProbe: true);
-          final verified = await store.profile(fish);
+          final verified = await store.profile(fish, withBudget: false);
           if (!const {'ready', 'in_town'}.contains(verified['state'])) {
             r.pause(keepBackoff: true);
             hold = false;

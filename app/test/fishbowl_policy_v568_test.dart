@@ -583,7 +583,7 @@ void main() {
     });
   });
   test(
-    'Receiver repairs a mixed route and a private search, then submits the original free visit act',
+    'Zero daily limit repairs a mixed route and private search, then submits the original free visit act',
     () async {
       sqfliteFfiInit();
       final db = await databaseFactoryFfi.openDatabase(
@@ -692,6 +692,7 @@ void main() {
       final nonce = (await service.current())!['binding'] as String;
       await service.enable(nonce, true);
       await service.setAutonomous(nonce, true);
+      await service.configure(nonce, 0, islandQuotas);
       for (sequence = 1; sequence <= 3; sequence++) {
         await service.pollOnce(
           awake: () async => true,

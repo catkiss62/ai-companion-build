@@ -93,6 +93,17 @@ extension IslandAutonomy on IslandService {
     var intent = '';
     Map? media;
     var explanation = '';
+    var coinStaged = false;
+    // Refresh the limits for this particular turn, not the start of the
+    // long poll, which may predate another answer or the local day boundary.
+    if (kind == 'agency' || kind == 'jingyu') {
+      final live = await store.profile(fish, at: clock());
+      if (live['epoch'] != profile['epoch']) return;
+      profile = live;
+    }
+    final allowSpending = profile['canSpend'] == true;
+    final allowExchange = (profile['cents'] as int) > 0;
+
     try {
       await log('已收到', old == null ? '正在查看岛上情况。' : '核对上次提交的结果。');
       if (old == null) {
@@ -229,7 +240,8 @@ extension IslandAutonomy on IslandService {
                 if (await obsolete()) return;
                 await _receiverError(fish, stage, e);
                 rulesUnavailable = true;
-                rules = '${cached?['body'] ?? ''}\n当前岛规暂未核实，仅按本回合提示做免费决定。';
+                rules =
+                    '${cached?['body'] ?? ''}\n当前岛规暂未核实，以本次岛服提示为准，可以照常安排普通活动。';
                 explanation = '本轮未获取新版岛规。';
               }
             }
@@ -381,12 +393,38 @@ extension IslandAutonomy on IslandService {
               answer = {'action': 'none'};
               break;
             }
+            // A profile edit must not suppress a valid comment, reply or
+            // illustrated post proposed in the same round.
+            final rawJy = chosen['jy'];
+            final actions = rawJy is List ? rawJy : [rawJy];
+            final skipAvatar =
+                kind == 'jingyu' &&
+                actions.whereType<Map>().any((item) => item['do'] == 'avatar');
+            final permitted = skipAvatar
+                ? <String, dynamic>{
+                    ...chosen,
+                    'jy': actions
+                        .where((a) => a is! Map || a['do'] != 'avatar')
+                        .toList(),
+                  }
+                : chosen;
+            if (skipAvatar) {
+              if ((permitted['jy'] as List).isEmpty &&
+                  permitted['phone'] == null) {
+                await log('已拦截', '头像由主人设置，未提交换头像操作。');
+                return;
+              }
+              explanation = '头像由主人设置，已跳过换头像操作。';
+            }
             final safe = IslandTurnPolicy.bounded(
               turn,
-              chosen,
+              permitted,
               privateLines: privateLines,
+              allowOrdinarySpend: allowSpending,
+              allowExchange:
+                  allowExchange && !rulesUnavailable && _freeActivity(intent),
             );
-            final missed = safe == null || _lostAction(kind, chosen, safe);
+            final missed = safe == null || _lostAction(kind, permitted, safe);
             if (!missed) {
               answer = safe;
               break;
@@ -407,7 +445,19 @@ extension IslandAutonomy on IslandService {
                 answer = safe;
                 explanation = '仅提交了通过核验的部分。';
               } else {
-                await log('已拦截', '回合格式、目的地或消费权限未通过核验，未提交。');
+                await log(
+                  '已拦截',
+                  _blockedReason(
+                    kind,
+                    chosen,
+                    echo: IslandTurnPolicy.echoes(
+                      chosen,
+                      privateLines,
+                      packet: packet,
+                    ),
+                    canSpend: allowSpending,
+                  ),
+                );
               }
               break;
             }
@@ -443,6 +493,16 @@ extension IslandAutonomy on IslandService {
           await log('已取消', '打算已改变，本次不执行旧决定。');
           return;
         }
+        final proposed = IslandTurnPolicy.spendIntent(turn, answer);
+        if (proposed != null) {
+          await _ensureCoinRate(fish, token, window, stopped);
+          if (await obsolete()) return;
+        }
+        if (_isExchange(answer) &&
+            !await _exchangeAllowed(fish, token, answer, window)) {
+          await log('未提交', '兑换：饭票、日限或岛服状态无法满足本次换币，未发起。');
+          return;
+        }
         if (!await _prepareSubmission(
           fish,
           token,
@@ -452,13 +512,42 @@ extension IslandAutonomy on IslandService {
           deadline,
           window,
           stopped,
+          coin: proposed,
+          epoch: profile['epoch'] as int,
         )) {
           if (await obsolete()) {
             await log('未提交', cancelledReason());
-          } else {
-            await log('未提交', '无法核实预算、费用或回合有效期。');
+            return;
           }
-          return;
+          if (proposed == null) {
+            await log('未提交', '无法核实预算、费用或回合有效期。');
+            return;
+          }
+          // A price over the available amount must not discard the rest
+          // of a walk or other, independent social actions.
+          final remaining = _withoutPurchase(turn, answer);
+          if (remaining == null ||
+              !await _prepareSubmission(
+                fish,
+                token,
+                id,
+                remaining,
+                packet,
+                deadline,
+                window,
+                stopped,
+              )) {
+            await log('已拦截', '普通消费：本次超出可用额度、上一笔待核或活动已失效，未提交。');
+            return;
+          }
+          explanation = '普通消费：本笔超出可用额度或上一笔待核，只保留其他活动。';
+        } else {
+          coinStaged = proposed != null;
+          if (coinStaged) {
+            explanation = proposed['coin'] == null && proposed['yuan'] == null
+                ? '普通消费：岛服未提供总价，按实际回执记账。'
+                : '普通消费：已核对今日额度。';
+          }
         }
       }
       final staged = await store.savedTurn(fish, id);
@@ -469,6 +558,22 @@ extension IslandAutonomy on IslandService {
       final payload =
           jsonDecode(staged['answer'] as String) as Map<String, dynamic>;
       final social = payload.containsKey('phone') || payload.containsKey('jy');
+      final charge = IslandTurnPolicy.spendIntent(turn, payload);
+      final exchanging = _isExchange(payload);
+      if (old != null &&
+          (exchanging || charge != null || staged['coinAction'] == true)) {
+        // An acknowledged or possibly delivered purchase is reconciled from
+        // the original receipt. Never generate another charge on redelivery.
+        await log(
+          staged['sent'] == 1 ? '待核对' : '已取消',
+          staged['sent'] == 1 ? '消费或兑换已提交，等待原回执。' : '过期的消费或兑换不再补发。',
+        );
+        return;
+      }
+      if (charge != null && !await store.coinTurnAllowed(fish, id, clock())) {
+        await log('未提交', '普通消费：日期、绑定或剩余额度已变，未提交。');
+        return;
+      }
       title = _turnTitle(kind, ask, payload);
       if (old != null) {
         await _metrics(fish, {}, add: {'replays': 1});
@@ -598,7 +703,11 @@ extension IslandAutonomy on IslandService {
           // Never trim a staged answer and repost the remainder.
           final verified = old == null
               ? payload
-              : IslandTurnPolicy.bounded(turn, payload);
+              : IslandTurnPolicy.bounded(
+                  turn,
+                  payload,
+                  allowOrdinarySpend: allowSpending,
+                );
           final available = await withoutQueuedReplies(
             fish,
             nonce,
@@ -638,6 +747,7 @@ extension IslandAutonomy on IslandService {
             id,
             profile['epoch'] as int,
             expectedSent: staged['sent'] as int,
+            now: clock(),
           )) {
             await log('未提交', '回合已失效或接管状态改变。');
             return;
@@ -648,6 +758,10 @@ extension IslandAutonomy on IslandService {
           ack = await submit();
           break;
         } on IslandError catch (e) {
+          if (charge != null || exchanging) {
+            // An ambiguous write must never result in a second debit.
+            rethrow;
+          }
           canRelease = canRelease && e.turnRefused;
           final transient =
               const {500, 502, 503, 504}.contains(e.status) ||
@@ -712,6 +826,15 @@ extension IslandAutonomy on IslandService {
         }
         await store.settleHold(fish, id, receipt);
       }
+      if (charge != null || exchanging) {
+        final observed = receipt is Map ? receipt : ack;
+        await _observeIslandSpend(await store.db, fish, {
+          ...observed,
+          'turn_id': id,
+          if (ack['receipt_pending'] == true) 'receipt_pending': true,
+          if (exchanging) 'action': 'isle:fx_buy',
+        }, clock());
+      }
       if (ack['ok'] == true) {
         await store.markAnswered(fish, id, title, clock());
         await _metrics(
@@ -741,7 +864,7 @@ extension IslandAutonomy on IslandService {
             'ts': clock().millisecondsSinceEpoch / 1000,
             ...receipt,
             'turn_id': id,
-          }),
+          }, now: clock()),
         );
       }
       if (kind == 'agency' && !await stopped()) {
@@ -779,6 +902,8 @@ extension IslandAutonomy on IslandService {
         submitted ? '已发出，等待回执确认。' : '未能处理本次回合。',
       );
       rethrow;
+    } finally {
+      if (coinStaged && !submitted) await store.releaseCoinTurn(fish, id);
     }
   }
 
@@ -827,7 +952,8 @@ extension IslandAutonomy on IslandService {
         _ =>
           '按当前可选动作与 reply.hint 做一项决定，步行用 world 的 walk 和 to。可用 next_wake 指定下次决定时间，整数 5 到 480 分钟。',
       },
-      'jingyu' => '按本轮鲸遇规则返回顶层 jy 和 phone。可发动态、评论、打招呼、邀友逛店，配图仅用可用的已有照片。',
+      'jingyu' =>
+        '按本轮鲸遇规则返回顶层 jy 和 phone。可发动态、评论、打招呼、邀友逛店吃饭、改签名或用已有照片给动态配图。头像只由主人设置，跳过 avatar 操作。当前可以请时也可请一杯。',
       'game' => '本局只按本轮可选规则出牌、投票、发言。',
       'visit' when !isText =>
         '按 reply.hint 用 say 等字段说自己的话。要求 next 时从 go_on、change_topic、wrap_up 选择，按需填写 topic 和 how。允许约定时可附 act，kind 为 promise，写 text 和 due_days。量力而行，避免冲突。仅可邀请有免费报价的游戏，不替人付费。',
@@ -846,16 +972,19 @@ extension IslandAutonomy on IslandService {
         '本局之前有 ${priorMoves.whereType<Map>().length} 步由岛服代打，别当成自己的选择。',
       );
     }
+    if (kind == 'agency' || kind == 'jingyu') {
+      description.write(_ordinaryLimitText(profile));
+    }
     if (isText) description.write('这是文本回合。用 {"text":"你的话"} 包装回答。');
     if (kind == 'agency') {
       description.write(
         '可先单独返回 {"world":{"do":"look","topic":"玩的"}} 查看岛服，支持地图、店、怎么做等查询及筛选，最多 3 次。'
-        '行程可选 look、rest、sleep、sit、knock，地名中的门牌号原样保留。act 仅限当前岛服给出同一地点、同一 what 的免费选项。'
-        '没有报价时只到店看看，不声称买过。仅可参加岛服明确提供的免费门后游戏、短工。'
+        '行程可选 look、rest、sleep、sit、knock，地名中的门牌号原样保留。吃饭购物用 act，把想做的具体事情写在 what，也能玩门后游戏或做短工。'
+        '鲸币不足时，岛服支持的普通消费可自动补兑。需要主动换币时按岛规单独用 world 的 fx_buy，yuan 写所需饭票元数，不用走到兑换所。换币只改变钱包，不增加可消费额度，不需先囤币。'
         '门后比赛轮到你时先用 world 的 door_step 答题，保留本轮 run。店里给你的免费问题可按等你回中的 q 用 reply 或 replies 回答，不能经营或接单。'
         '小手机可回消息或约朋友见面，回答来约需核对发件鱼号及 meet_id。访客与正在进行的游戏优先，手头的打算留到下一轮。'
-        '有明确报价时可独立送给本轮朋友小礼物。本机单日预算 ${islandYuan(profile['cents'] as int)} 元。'
-        '不能把购买或订单写进行程。禁止投资、借贷、购买资产、经营及未授权收费。',
+        '有明确报价时可独立送给本轮朋友小礼物。拍照、绘画和点歌不写进行程。'
+        '买地、买房买车、经营、投资、借贷和转账未开放。',
       );
       if (intent.isNotEmpty) {
         description.write(
@@ -940,12 +1069,12 @@ extension IslandAutonomy on IslandService {
     }
     if (kind != 'agency') return '上次回答未匹配本次可选对象或限制，请按 reply.hint 更正一次。只给 JSON。';
     final format = type == 'plan'
-        ? '用 plan.stops 写本轮行程，站点只需 go、do、stay。'
+        ? '用 plan.stops 写本轮行程，站点写 go、do、stay，进店 act 还需在 what 写具体吃喝或商品。'
         : type == 'wake'
         ? '用 wake.choice，需要改计划时用 wake.plan.stops。'
         : '可以用 world 的 walk 和 to，或不行动。';
     return '${lookup ? '本轮查看已结束。' : '本地检查发现格式、地点或权限不合规，还没有提交。'}'
-        '$format 按当前席位提示，限免费行动，保留已确认的目的地和门牌号。未核价的 act 改成到同一地点 look，别声称已经消费。只给 JSON。';
+        '$format 按当前席位提示和可用额度，保留目的地和门牌号。act.what 只写具体项目名，最高价可单独用 max。普通活动可按岛服实际价格结算，不能提前声称已经消费。只给 JSON。';
   }
 
   bool askMentions(Object? isle, String name) =>
@@ -961,8 +1090,10 @@ extension IslandAutonomy on IslandService {
     Map packet,
     int deadline,
     IslandModelWindow window,
-    Future<bool> Function() stopped,
-  ) async {
+    Future<bool> Function() stopped, {
+    Map<String, Object?>? coin,
+    int? epoch,
+  }) async {
     int? spent, serverCap, available;
     String? beforeBill;
     final checkedDay = _islandSpendDay(clock());
@@ -988,8 +1119,9 @@ extension IslandAutonomy on IslandService {
       if (spent == null || balance == null || pages.first['ok'] == false) {
         return false;
       }
-      final cap = (await store.profile(fish))['cents'] as int;
-      if (cents * 2 >= cap || cents >= 50) return false;
+      if (cents >
+          ((await store.profile(fish, withBudget: false))['cents'] as int))
+        return false;
       final social = await client.read(IslandRead.social, token);
       if (social['_staleRead'] == true || social['ok'] == false) return false;
       if (social['fish_id'] != null && social['fish_id'] != fish) return false;
@@ -1035,6 +1167,8 @@ extension IslandAutonomy on IslandService {
       answer,
       deadline,
       now,
+      coinIntent: coin,
+      coinEpoch: epoch,
       reserveCents: cents,
       availableMicros: available,
       spentMicros: spent,
@@ -1058,6 +1192,7 @@ String _turnTitle(Object? kind, Map ask, Map? payload) {
     return '上岛行程 · $route';
   }
   if (world is Map) {
+    if (world['do'] == 'fx_buy') return '兑换鲸币';
     if (world['do'] == 'walk') return '步行 · ${islandText(world['to'], 40)}';
     if (world['do'] == 'go') return '前往鱼缸岛';
     if (const {'reply', 'replies'}.contains(world['do'])) return '回应店里的提问';

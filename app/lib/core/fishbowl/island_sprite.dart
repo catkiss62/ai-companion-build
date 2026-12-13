@@ -173,27 +173,57 @@ extension IslandSpriteChat on IslandService {
             (prefs['day_cap_cents'] is! int || prefs['day_cap_cents'] < 0)) ||
         !{'ready', 'in_town'}.contains(status['state']))
       return '岛服暂停了行动，或这次没能核实鱼号、余额和日限。立绘还没提交。';
-    final profile = await store.profile(fish),
+    final profile = await store.profile(fish, withBudget: false),
         cap = prefs['day_cap_cents'] as int?;
-    final localCap = profile['cents'] as int;
-    final limit = (cap != null && cap < localCap) ? cap : localCap;
-    final pending = (await (await store.db).query(
-      'island_sprite_orders',
-      columns: ['ref', 'cents'],
-      where: "fish=? AND phase IN ('sending','unknown')",
-      whereArgs: [fish],
-      limit: 1,
-    )).firstOrNull;
-    final pendingReservation = pending == null ? 0 : pending['cents'] as int;
     final retry = order != null && order['phase'] != 'offered';
-    if (!retry &&
-        ((balance < cents * 10000 && pending == null) ||
+    if (!retry) {
+      final amount = cents * 10000;
+      final db = await store.db;
+      final pending = (await db.query(
+        'island_sprite_orders',
+        columns: ['ref', 'cents'],
+        where: "fish=? AND phase IN ('sending','unknown')",
+        whereArgs: [fish],
+        limit: 1,
+      )).firstOrNull;
+      // A fresh inquiry may re-present the same outstanding order. Only
+      // that reference, at its original price, can reuse its reservation.
+      final except =
+          order == null && pending != null && pending['cents'] == cents
+          ? pending['ref'] as String
+          : null;
+      final left = await _walletLocalLeft(db, fish, now, except: except);
+      final bool over;
+      if (left != null) {
+        final ledger = await IslandStore.spendLedger(
+          db,
+          fish,
+          _islandSpendDay(now),
+          spent,
+          except: except,
+        );
+        over =
+            amount > left ||
+            cap != null && ledger.base + amount > cap * 10000 ||
+            ledger.held + amount > balance;
+      } else {
+        final localCap = profile['cents'] as int;
+        final limit = (cap != null && cap < localCap) ? cap : localCap;
+        final pendingReservation = pending == null
+            ? 0
+            : pending['cents'] as int;
+        over =
+            (balance < amount && pending == null) ||
             spent +
                     await store.heldMicros(fish) -
                     pendingReservation * 10000 +
-                    cents * 10000 >
-                limit * 10000))
-      return '整套立绘最高 ${islandYuan(cents)} 元，超过这次可用的饭票或今日余额，尚未下单。';
+                    amount >
+                limit * 10000;
+      }
+      if (over) {
+        return '整套立绘最高 ${islandYuan(cents)} 元，超过这次可用的饭票或今日余额，尚未下单。';
+      }
+    }
     await _require(nonce, enabled: true);
     if (await cancelled()) throw const IslandError('立绘操作已停止。');
     if (order == null) {

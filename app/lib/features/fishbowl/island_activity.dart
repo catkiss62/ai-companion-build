@@ -171,67 +171,86 @@ class _Appointment extends StatelessWidget {
 }
 
 class _BalanceCard extends StatelessWidget {
-  const _BalanceCard(this.fish);
+  const _BalanceCard(this.fish, this.time, {required this.cached});
+
   final Map<String, dynamic> fish;
+  final String Function(int) time;
+  final bool cached;
 
   @override
   Widget build(BuildContext context) {
     final f = fish;
-    final c = Theme.of(context).colorScheme;
+    final theme = Theme.of(context), c = theme.colorScheme;
+    final muted = theme.textTheme.bodySmall?.copyWith(color: c.onSurfaceVariant);
     final orders = (f['orders'] as List? ?? []).whereType<Map>();
-    final pending = orders.where((item) => item['state'] != 'done').isNotEmpty;
-    final hasCap = (f['socialCap'] ?? '') != '';
-    final paid = (f['spent'] ?? '') != '', balance = (f['piggy'] ?? '') != '';
+    final pending = orders.any((item) => item['state'] != 'done');
+    final hasCap = islandAmount(f['socialCap']).isNotEmpty;
+    final spent = islandAmount(f['spent']), piggy = islandAmount(f['piggy']);
     final ghost = f['ghostToday'];
     final showGhost = ghost is String && ghost.isNotEmpty;
-    if (!paid && !balance && !hasCap && orders.isEmpty && !showGhost) {
+    final coins = islandAmount(f['coinBalance']);
+    final history = (f['coinHistory'] as List? ?? const []).whereType<Map>();
+    final unconfirmed = f['coinPending'];
+    final needsCheck = unconfirmed is int && unconfirmed > 0;
+    final hasCoins =
+        coins.isNotEmpty ||
+        history.isNotEmpty ||
+        needsCheck ||
+        (islandMicros(f['coinRateDay']) ?? 0) > 0 ||
+        (islandMicros(f['coinRate']) ?? 0) > 0 ||
+        islandAmount(f['coinLimit']).isNotEmpty ||
+        (islandMicros(f['coinSpent']) ?? 0) > 0;
+    final stale = f['stale'] == true || f['enabled'] != true || cached;
+    if (!hasCoins && spent.isEmpty && piggy.isEmpty && !hasCap && orders.isEmpty && !showGhost) {
       return const SizedBox.shrink();
     }
-    Widget money(String label, Object? value) => Expanded(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: c.onSurfaceVariant),
-          ),
-          const SizedBox(height: 2),
-          Text('¥ $value', style: Theme.of(context).textTheme.titleMedium),
-        ],
-      ),
+    Widget money(String label, String value) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: muted),
+        const SizedBox(height: 2),
+        Text(value, style: theme.textTheme.titleMedium),
+      ],
     );
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (paid || balance)
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (paid) money('同步当日已用', f['spent']),
-              if (paid && balance) const SizedBox(width: 10),
-              if (balance) money('饭票余额', f['piggy']),
-            ],
-          )
-        else
-          const Text('岛服账目'),
+        Wrap(
+          spacing: 18,
+          runSpacing: 7,
+          children: [
+            if (hasCoins)
+              money(
+                f['coinWalletStale'] == true ? '鲸币余额（旧记录）' : '鲸币余额',
+                coins.isEmpty ? '待核实' : '$coins 枚',
+              )
+            else if (spent.isNotEmpty)
+              money('岛服当日账单', '¥ $spent'),
+            if (piggy.isNotEmpty || hasCoins) money('饭票余额', piggy.isEmpty ? '待核实' : '¥ $piggy'),
+          ],
+        ),
+        if (hasCoins) ...[
+          const SizedBox(height: 8),
+          _DailyAllowance(f),
+          if (needsCheck) Text('$unconfirmed 笔待核对', style: muted?.copyWith(color: c.primary)),
+          if (f['canSpend'] == false) Text('本机暂缓新的付费活动', style: muted),
+        ],
         if (showGhost)
           Padding(
             padding: const EdgeInsets.only(top: 6),
-            child: Text(
-              '同步当日 · $ghost',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: c.onSurfaceVariant),
-            ),
+            child: Text('同步当日 · $ghost', style: muted),
           ),
-        if (pending || f['stale'] == true)
+        if (pending || stale)
           Text(
-            [if (f['stale'] == true) '岛服旧数据', if (pending) '有在途订单'].join(' · '),
+            [if (stale) '岛服旧数据', if (pending) '有在途订单'].join(' · '),
             style: TextStyle(fontSize: 12, color: c.primary),
           ),
       ],
     );
     return Card(
       margin: const EdgeInsets.only(top: 12, bottom: 4),
-      child: !hasCap && orders.isEmpty
+      child: !hasCoins && !hasCap && orders.isEmpty
           ? Padding(padding: const EdgeInsets.all(16), child: content)
           : ExpansionTile(
               key: PageStorageKey('account-${f['id']}'),
@@ -240,11 +259,21 @@ class _BalanceCard extends StatelessWidget {
               collapsedShape: const Border(),
               tilePadding: const EdgeInsets.symmetric(horizontal: 15, vertical: 5),
               children: [
+                if (hasCoins) ...[
+                  _WalletDetails(f, time, spent: spent, cached: stale),
+                  if (history.isNotEmpty) ...[
+                    ListTile(
+                      title: Text(f['coinHistoryStale'] == true ? '最近交易（旧记录）' : '最近交易'),
+                      subtitle: const Text('鲸币钱包共用，明细可能包含其他人的操作。'),
+                    ),
+                    for (final entry in history) _WalletEntry(entry, time),
+                  ],
+                ],
                 if (hasCap)
                   ListTile(
                     title: const Text('岛服社交额度'),
                     subtitle: Text(
-                      '每日 ¥${f['socialCap']}${(f['socialLeft'] ?? '') == '' ? '' : '　当日可用 ¥${f['socialLeft']}'}',
+                      '每日 ¥${f['socialCap']}${islandAmount(f['socialLeft']).isEmpty ? '' : '　当日可用 ¥${f['socialLeft']}'}',
                     ),
                   ),
                 if (orders.isNotEmpty) ...[
@@ -259,6 +288,127 @@ class _BalanceCard extends StatelessWidget {
                 ],
               ],
             ),
+    );
+  }
+}
+
+class _DailyAllowance extends StatelessWidget {
+  const _DailyAllowance(this.fish);
+  final Map<String, dynamic> fish;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final limit = islandAmount(fish['coinLimit']);
+    final used = islandAmount(fish['coinSpent']);
+    final left = islandAmount(fish['coinLeft']);
+    final cents = fish['cents'];
+    final displayLimit = [
+      if (cents is int && cents >= 0) '¥${islandYuan(cents)}',
+      if (limit.isNotEmpty) '$limit 鲸币',
+    ].join(' · ');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '本机今日额度  ${displayLimit.isEmpty ? "待核实" : displayLimit}',
+          style: theme.textTheme.bodyMedium,
+        ),
+        const SizedBox(height: 3),
+        Wrap(
+          spacing: 12,
+          children: [
+            Text('已用 ${used.isEmpty ? "待核实" : "$used 鲸币"}', style: theme.textTheme.bodySmall),
+            Text(
+              '剩余 ${left.isEmpty ? "待核实" : "$left 鲸币"}',
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _WalletDetails extends StatelessWidget {
+  const _WalletDetails(this.fish, this.time, {required this.spent, required this.cached});
+  final Map<String, dynamic> fish;
+  final String Function(int) time;
+  final String spent;
+  final bool cached;
+
+  @override
+  Widget build(BuildContext context) {
+    final fixed = islandAmount(fish['coinRateDay']);
+    final last = islandAmount(fish['coinRate']);
+    final localLeft = fish['localLeftMicros'];
+    final sync = fish['synced'];
+    final cap = fish['websiteDayCents'];
+    final notes = [
+      if (fixed.isNotEmpty && islandMicros(fixed)! > 0) '今日换算价  1 鲸币折 ¥$fixed' else '今日换算价待核实',
+      if (last.isNotEmpty && islandMicros(last)! > 0) '上次同步汇价  1 鲸币折 ¥$last',
+      if (sync is int && sync > 0 && fish['coinWalletStale'] != true) '同步时间  ${time(sync)}（北京时间）',
+      if (localLeft is int && localLeft >= 0) '本机剩余额度  ¥${_heldAmount(localLeft)}',
+      if ((fish['coinAwaitingReceipt'] ?? 0) > 0)
+        '还有 ${fish['coinAwaitingReceipt']} 笔未返回完整金额，已解除临时预留，收到回执后补记。'
+      else if (fish['coinPending'] == 0) '暂无待核对的鲸币消费',
+      '本机按北京时间零点重置。已用仅统计本机确认的鲸币支出，直接付费和预留也会占用额度。普通活动未提前报价时，最后一笔可能超出日限。',
+    ];
+    return Column(
+      children: [
+        ListTile(title: const Text('本机预算'), subtitle: Text(notes.join('\n'))),
+        ListTile(
+          title: Text(cached ? '上次同步的岛服账单' : '岛服今日账单'),
+          subtitle: Text(
+            [
+              if (spent.isNotEmpty) '¥$spent' else '金额待核实',
+              '岛服账单可能包括手动兑换。换币本身不计入本机消费，自动补兑也不重复计算。',
+              if (cap is int && cap >= 0)
+                '官网每日上限  ¥${islandYuan(cap)}'
+              else if (fish.containsKey('websiteDayCents') && cap == null)
+                '官网未设每日上限',
+              '官网限额由岛服另行执行。',
+            ].join('\n'),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _WalletEntry extends StatelessWidget {
+  const _WalletEntry(this.entry, this.time);
+  final Map entry;
+  final String Function(int) time;
+
+  @override
+  Widget build(BuildContext context) {
+    final at = entry['at'];
+    final kind = entry['kind'];
+    final label = islandText(entry['label'], 90);
+    final coins = islandAmount(entry['coins']);
+    final yuan = islandAmount(entry['yuan']);
+    final category = switch (kind) {
+      'exchange' => '兑换',
+      'purchase' => '消费',
+      'refund' => '退款',
+      _ => '其他',
+    };
+    final details = [
+      if (at is int && at > 0) time(at),
+      if (coins.isNotEmpty) '$coins 鲸币',
+      if (yuan.isNotEmpty) kind == 'purchase' && coins.isNotEmpty ? '其中补兑 ¥$yuan' : '¥$yuan',
+    ];
+    return ListTile(
+      dense: true,
+      title: Text(
+        label.isEmpty
+            ? category
+            : label.contains(category)
+            ? label
+            : '$category · $label',
+      ),
+      subtitle: details.isEmpty ? null : Text(details.join('   ')),
     );
   }
 }

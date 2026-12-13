@@ -25,6 +25,7 @@ class IslandChat {
   static bool _departing(String user) =>
       _perform.hasMatch(user) ||
       _departure.hasMatch(user) ||
+      IslandOwnerRequest.snack(user) != null ||
       (_islandDestination.hasMatch(user) &&
           !RegExp(r'[吗呢么][。!！\s]*$').hasMatch(user));
 
@@ -291,7 +292,7 @@ class IslandChat {
       (_island.hasMatch(user) || _context(recent).any(_island.hasMatch));
   static bool wantsAction(String user) =>
       !readOnly(user) &&
-      !_veto.hasMatch(user) &&
+      (!_veto.hasMatch(user) || IslandOwnerRequest.snack(user) != null) &&
       !_cancel.hasMatch(user) &&
       !_later.hasMatch(user) &&
       _departing(user);
@@ -375,7 +376,7 @@ class IslandChat {
       '③用户当下叫你出门、去某处逛逛、进店坐坐、玩门后游戏等，你愿意现在去时 {"action":"go","plan":"出门选个有趣的地方转转","to":""}，交给岛上回合安排。'
       '本轮明确限时玩或预约出门用 go，延长用 extend，结束活动用 stop，问还剩多久用 status。时段由本机按原话核实，不能自行决定延期。'
       '只想现在直接前往确定地点，且上文有真实名称或编号，才用 {"action":"walk","to":"目的地"}。'
-      'plan/wish 只概述本人短期打算或建议，保留地点和编号。不要带私聊原话、私密信息、网址或消费要求。'
+      'plan/wish 只概述本人短期打算或建议，保留地点和编号。本人吃喝或买点心可用 go 保留目标，交给岛上回合按预算决定。不要带私聊原话、私密信息、网址或付款指令。'
       '给出 go、walk、suggest 时多写一句短的 voice，说你自己现在想做什么或为什么有兴趣，第一人称自然聊天。只能表达打算、期待，不能声称已出发、看见、到达或办成。'
       '④让你发已有岛上照片或绘画给他，保留他指定的绘画、合照、人物名字或第几张，没有指定默认最新 {"action":"album","query":"最新"}。'
       '⑤明确让你现在对具体对象免费互动，用 {"social":{"kind":"like/say/hi/post/phone/meet/cancel_meet","to":"鱼号或名字","post":"动态号","text":"公开文字"}}，kind 选一种；约见还需 place/in_hours/what，具体钟点给 at 如 14:30。不凭空编造对象/编号，不公开伴侣私聊。'
@@ -532,6 +533,22 @@ class IslandChat {
             target: session.target,
           );
         }
+      }
+      final snack = IslandOwnerRequest.snack(user);
+      if (snack != null &&
+          writable &&
+          session == null &&
+          const {'go', 'walk'}.contains(action)) {
+        // Keep the owner's food choice only. No payment, gift, destination
+        // or extra action from a generated plan is authorized by this turn.
+        return island.moveIsland(
+          nonce,
+          'go',
+          snack,
+          '',
+          messageId: userMessageId,
+          cancelled: stopped,
+        );
       }
       final cancelMeeting =
           op == 'cancel_meet' && IslandOwnerRequest.cancelTarget(user) != null;
