@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
 import 'island_client.dart' show islandAmount, islandMicros;
 
 /// Read-only projections. A balance belongs to the family, not to this fish.
@@ -5,12 +9,12 @@ import 'island_client.dart' show islandAmount, islandMicros;
 abstract final class IslandWallet {
   static const _number = r'\d{1,12}(?:\.\d{1,6})?';
   static final _balance = RegExp(
-    '^鲸币\\s*[：:]?\\s*($_number)'
-    r'\s*(?:[（(]一个主人的鱼共用[）)]|[，,]住在[^，,。；;]+)?[。]?$',
+    '^(?:共享)?鲸币(?:余额)?\\s*[：:]?\\s*($_number)'
+    r'\s*(?:枚)?\s*(?:[（(](?:一个主人的鱼共用|同一主人的鱼共用|一家共用|共享)[）)]|[，,]住在[^，,。；;]+)?[。]?$',
   );
   static final _rate = RegExp(
-    '^(?:饭票\\s*[¥￥]\\s*$_number\\s*[；;]\\s*)?'
-    '兑换所现在买一枚鲸币\\s*[¥￥]\\s*($_number)[。]?\$',
+    '^(?:饭票(?:余额)?\\s*[：:]?\\s*[¥￥]\\s*$_number\\s*[；;]\\s*)?'
+    '兑换所(?:现在)?买(?:一|1)枚鲸币\\s*[：:]?\\s*[¥￥]\\s*($_number)[。]?\$',
   );
 
   static String _tag(Object? v) => v is String ? v.trim().toLowerCase() : '';
@@ -66,7 +70,19 @@ abstract final class IslandWallet {
       // The official look response also lists bids and assets lower down.
       // Only the fixed wallet header carries balances and exchange prices.
       final text = mine['text'];
-      final lines = text is String ? text.trim().split('\n') : const <String>[];
+      final lines = text is String
+          ? text
+                .trim()
+                .split(RegExp(r'[\r\n]+'))
+                .map((l) => l.trim())
+                .where((l) => l.isNotEmpty)
+                .take(3)
+                .toList()
+          : <String>[];
+      if (lines.isNotEmpty &&
+          const {'我的：', '我的:', '【我的】'}.contains(lines.first)) {
+        lines.removeAt(0);
+      }
       final header = lines.isEmpty
           ? null
           : _balance.firstMatch(lines.first.trim());
@@ -76,11 +92,13 @@ abstract final class IslandWallet {
       final balance = _same([
         mine['balance_coin'],
         mine['coin_balance'],
+        mine['balance_coins'],
         header?[1],
       ]);
       final rate = _same([
         mine['yuan_per_coin'],
         mine['coin_rate_yuan'],
+        mine['coin_price_yuan'],
         price?[1],
       ]);
       if (balance != null &&
@@ -88,7 +106,12 @@ abstract final class IslandWallet {
           mine['coin_stale'] != true) {
         out['coinBalance'] = balance;
       }
-      if (rate != null && islandMicros(rate)! > 0) out['coinRate'] = rate;
+      if (rate != null &&
+          islandMicros(rate)! > 0 &&
+          mine['coin_stale'] != true &&
+          mine['rate_stale'] != true) {
+        out['coinRate'] = rate;
+      }
     }
     if (bill == null ||
         !_usable(bill) ||
@@ -101,6 +124,9 @@ abstract final class IslandWallet {
     final items = bill['items'];
     if (items is! List) return out;
     final history = <Map<String, dynamic>>[];
+    final keys = <String>[];
+    // Keep separate anonymous rows with the same millisecond and price.
+    // Hash the label to avoid caching names or shop details in the profile.
     for (final row in items.whereType<Map>()) {
       if (row['fish_id'] != null &&
           row['fish_id'] != (bill['fish_id'] ?? mine?['fish_id'])) {
@@ -119,9 +145,23 @@ abstract final class IslandWallet {
       }
       // Keep typed references for local reconciliation, never the raw row.
       history.add(tx);
-      if (history.length == 20) break;
+      final label = row['label'];
+      keys.add(
+        label is String && label.length <= 1024
+            ? sha256.convert(utf8.encode(label)).toString()
+            : '',
+      );
     }
-    if (history.isNotEmpty) out['coinHistory'] = history;
+    if (history.isNotEmpty) {
+      out['coinHistory'] = history;
+      out['coinStatementKeys'] = keys;
+      if (bill['fish_id'] != null) out['coinStatementFish'] = bill['fish_id'];
+    }
+    if (bill['fish_id'] != null &&
+        history.length == items.length &&
+        history.every((row) => (row['at'] as int) > 0)) {
+      out['coinStatementKnown'] = true;
+    }
     return out;
   }
 
@@ -184,15 +224,15 @@ abstract final class IslandWallet {
         }.contains(code)) {
       return 'pending';
     }
-    if (state == 'refunded' ||
-        refund && (state == null || state == 'done') && ok != false) {
+    if (ok != false &&
+        (state == 'refunded' || refund && (state == null || state == 'done'))) {
       return 'refund';
     }
     if (state == 'refused' || state == null && code == 'refused') {
       return ok != true && !paid ? 'refused' : 'pending';
     }
     if (ok == false) return 'pending';
-    if (state == 'done' && ok == true ||
+    if (state == 'done' && (ok == true || posted && ok == null) ||
         state == null && (posted || ok == true && code == 'done')) {
       return 'done';
     }
@@ -250,6 +290,9 @@ abstract final class IslandWallet {
     }
     // A description, event id or arbitrary service ref cannot identify an order.
     final ref = field('ref');
+    final immediate =
+        ref is String && RegExp(r'^ia_[a-f0-9]{32}$').hasMatch(ref);
+    if (immediate && turn != null && turn != ref) return null;
     final canLink =
         fee ||
         automatic ||
@@ -258,10 +301,12 @@ abstract final class IslandWallet {
         (tag == null && receipt != null && row['state'] != null) ||
         plainExchange != null ||
         action is String && action.startsWith('isle:') ||
+        immediate ||
         field('do') is String;
     if (canLink && ref is String && _ref.hasMatch(ref)) turn ??= ref;
     final identified = receipt != null || turn != null;
     final isReceipt =
+        immediate ||
         tag == 'outside_receipt' ||
         row['state'] != null ||
         raw['receipt_pending'] == true ||
@@ -299,7 +344,7 @@ abstract final class IslandWallet {
     final refund =
         negative(rawYuan) && islandMicros(yuan)! > 0 ||
         rawCoins.any(negative) && islandMicros(coins)! > 0;
-    var label = fee
+    var label = fee || tag == 'seat'
         ? '座位费'
         : automatic
         ? '自动补兑'
@@ -360,6 +405,11 @@ abstract final class IslandWallet {
         : 'other';
     return {
       'at': _at(field('ts')),
+      if (field('fish_id') != null) 'fish_id': field('fish_id'),
+      if (fee || bill)
+        'entryId': ?_identifier(
+          field('entry_id') ?? field('event_id') ?? raw['id'],
+        ),
       'label': kind == 'refund'
           ? '退款'
           : kind == 'other'

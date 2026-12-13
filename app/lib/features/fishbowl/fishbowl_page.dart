@@ -10,6 +10,7 @@ import '../../core/fishbowl/island_store.dart';
 
 import '../../core/fishbowl/island_guide.dart';
 import '../../core/presentation/twilight_harbor.dart';
+import 'island_songs.dart';
 
 part 'island_activity.dart';
 part 'island_session_card.dart';
@@ -37,6 +38,8 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
   int _localRevision = 0;
   int? _readingRevision;
   Timer? _watch;
+  Timer? _midnight;
+  DateTime? _lastRefresh;
   List<Map<String, Object?>>? decisions;
   String? decisionError;
   Map<String, Object?> receiver = const {};
@@ -57,6 +60,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _watch?.cancel();
+    _midnight?.cancel();
     super.dispose();
   }
 
@@ -64,12 +68,14 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _watchDecisions();
+      _resumeWallet();
     } else {
       _stopWatching();
     }
   }
 
   void _stopWatching() {
+    _midnight?.cancel();
     _watch?.cancel();
     _watch = null;
     _localRevision++;
@@ -77,12 +83,46 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
 
   void _watchDecisions() {
     _stopWatching();
-    if (!showingDecisions || settings || fish == null) return;
+    if (settings || fish == null) return;
     final state = WidgetsBinding.instance.lifecycleState;
     if (state != null && state != AppLifecycleState.resumed) return;
+    if (!showingDecisions) {
+      // The daily allowance changes at midnight, six hours before the
+      // itinerary. A local reload also resets the allowance when offline.
+      final bj = _beijingNow();
+      final next = DateTime.utc(bj.year, bj.month, bj.day + 1);
+      _midnight = Timer(next.difference(bj), () => _resumeWallet(newDay: true));
+      return;
+    }
     unawaited(_readDecisions());
     if (fish?['enabled'] == true) {
       _watch = Timer.periodic(const Duration(seconds: 5), (_) => _readDecisions());
+    }
+  }
+
+  DateTime _beijingNow() => DateTime.now().toUtc().add(const Duration(hours: 8));
+
+  void _resumeWallet({bool newDay = false}) {
+    if (!mounted ||
+        settings ||
+        showingDecisions ||
+        fish == null ||
+        busy ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
+    final last = _lastRefresh;
+    final now = _beijingNow();
+    // "我的" shares a 30/hour limit with owner lookups. Reuse local
+    // observations on brief foreground switches and keep decisions offline.
+    if (fish?['enabled'] == true &&
+        (newDay ||
+            last == null ||
+            !DateUtils.isSameDay(last, now) ||
+            now.difference(last) >= const Duration(minutes: 5))) {
+      _run(_refresh);
+    } else {
+      _reloadReceipts();
     }
   }
 
@@ -145,6 +185,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
 
   Future<void> _refresh() async {
     final binding = nonce;
+    _lastRefresh = _beijingNow();
     _confirmedBinding = null;
     await service.refresh(binding);
     if (mounted) _confirmedBinding = binding;
@@ -483,6 +524,12 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                 _IslandSessionsView(key: ValueKey(nonce), service: service, nonce: nonce),
               if ((f['heldMicros'] as int? ?? 0) > 0)
                 Card(child: _heldTile(f)),
+              if (f['enabled'] == true)
+                IslandSongTile(
+                  key: ValueKey((nonce, f['synced'])),
+                  service: service,
+                  nonce: nonce,
+                ),
               _ActivityTabs(showingDecisions, _selectTab),
               if (showingDecisions) ...[
                 Text('最近 30 条 · 北京时间', style: Theme.of(context).textTheme.labelLarge),

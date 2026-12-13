@@ -599,6 +599,9 @@ void main() {
             expires,
             now,
             reserveCents: 50,
+            // This fractional amount is in the server's account ledger.
+            // Only a configured website cap applies to that aggregate.
+            serverCapCents: 100,
             spentMicros: 4000,
           ),
       ]);

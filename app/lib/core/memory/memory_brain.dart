@@ -1,3 +1,4 @@
+import '../fishbowl/island_identity.dart';
 import '../fishbowl/island_recall.dart';
 import '../fishbowl/island_service.dart';
 import 'turn_recall_trace.dart';
@@ -96,6 +97,9 @@ class MemoryBrain {
 
     final qq=retrievalMode=='proactive'?null:await (await db.database).transaction((txn)=>QqContextEvidence.read(txn,query));
     return MemoryContext(
+      islandIdentity: await scope.identityFor(
+        admitted.followedBy(inferences).followedBy(history).map((m) => m.source),
+      ),
       stableUser: stableUser,
       aiSelf: aiSelf,
       preferences: preferences,
@@ -114,11 +118,21 @@ class MemoryBrain {
   String formatForPrompt(MemoryContext context, {DateTime? now, TurnRecallTrace? trace}) {
     final instant = now ?? DateTime.now();
     final out = StringBuffer();
+    var introducedIslandIdentity = false;
 
     void memories(String title, List<MemoryItem> items) {
       if (items.isEmpty) return;
       out.writeln('$title：');
       for (final item in items) {
+        // The nickname is contextual only. Raw records and the admission
+        // predicate stay intact, including pinned and manually edited ones.
+        final self = context.islandIdentity;
+        if (!introducedIslandIdentity && item.source.startsWith('fishbowl:') &&
+            self.mentions(item.content) &&
+            IslandIdentity.recorded(item.sourceContextJson, item.source).name.isEmpty) {
+          out.writeln(self.prompt);
+          introducedIslandIdentity = true;
+        }
         final line = '- ${MemoryGroundingPolicy.formatForPrompt(item, now: instant)}';
         if (trace != null) trace.section('memory', line, TurnRecallTrace.provenance(item));
         out.writeln(line);

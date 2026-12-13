@@ -40,6 +40,7 @@ void main() {
   final offers = <Map>[];
   var reportedRate = '0.0100';
   var offline = false;
+  int responseCode = 200;
   var balance = 500;
   var social = false;
   const photo = 'al_00000000000000a1';
@@ -70,6 +71,7 @@ void main() {
     answers.clear();
     offers.clear();
     hints.clear();
+    responseCode = 200;
     offline = false;
     balance = 500;
     social = false;
@@ -114,7 +116,10 @@ void main() {
           if (r.url.path.contains('/turns/')) {
             answers.add(jsonDecode(utf8.decode(r.bodyBytes))['answer'] as Map);
             if (offline) throw http.ClientException('disconnected');
-            return http.Response.bytes(utf8.encode(jsonEncode(ack)), 200);
+            return http.Response.bytes(
+              utf8.encode(jsonEncode(ack)),
+              responseCode,
+            );
           }
           final obj = switch (path) {
             'status' => {
@@ -360,4 +365,107 @@ void main() {
       expect(hints, hasLength(2));
     },
   );
+
+  for (final (status, code) in [
+    (400, 'TOWN_BAD_REQUEST'),
+    (409, 'PLACE_CLOSED'),
+    (429, 'TOWN_RATE_LIMITED'),
+    (200, 'PLACE_CLOSED'),
+  ]) {
+    test(
+      'a first explicit refusal by $code releases its hold ($status)',
+      () async {
+        offers.add({...soup, 'price_coin': 100});
+        responseCode = status;
+        ack = {'ok': false, 'code': code};
+        try {
+          await poll('ot_no', lunch);
+        } on IslandError catch (e) {
+          expect(e.code, code);
+        }
+        expect(answers, hasLength(1));
+        final p = (await service.current())!;
+        expect(p['coinPending'], 0);
+        expect(p['coinSpent'], '0');
+        expect(p['coinLeft'], '100');
+        now = now.add(const Duration(hours: 4));
+        offers[0] = {...soup, 'price_coin': 1};
+        responseCode = 200;
+        ack = {'ok': true};
+        await poll('ot_second', lunch);
+        expect(answers.last['plan']['stops'][1]['do'], 'act');
+      },
+    );
+  }
+  test('a closed replay without a receipt is not a refund', () async {
+    offers.add({...soup, 'price_coin': 100});
+    responseCode = 409;
+    ack = {'code': 'TOWN_OUTSIDE_TURN_CLOSED'};
+    await poll('ot_unknown', lunch);
+    expect((await service.current())!['coinPending'], 1);
+  });
+  test(
+    'a positive debit precludes treating an error as an unpaid refusal',
+    () async {
+      offers.add({...soup, 'price_coin': 100});
+      responseCode = 409;
+      ack = {'code': 'PLACE_CLOSED', 'amount_coin': 2};
+      try {
+        await poll('ot_unknown', lunch);
+      } on IslandError catch (e) {
+        expect(e.turnRefused, false);
+      }
+      expect((await service.current())!['coinPending'], 1);
+    },
+  );
+  test(
+    'Jingyu repairs identify an invalid action without storing raw values',
+    () async {
+      social = true;
+      await poll('ot_bad_jy', {
+        'jy': [
+          {
+            'action': 'privateVerb',
+            'text': 'privateBody',
+            'oddPrivateKey': 'privateTarget',
+          },
+        ],
+      });
+      expect(hints, hasLength(2));
+      expect(hints.last, contains('每项用 do'));
+      expect(hints.last, isNot(contains('privateBody')));
+      expect(answers, isEmpty);
+      final diagnostic = await service.diagnostics();
+      final info = (diagnostic['decisions'] as List).first;
+      expect(info['reason'], 'social_format');
+      expect(info['jingyuCheck']['issue'], 'verb');
+      expect(info['jingyuCheck']['action'], 'unknown');
+      expect(info['jingyuCheck']['fields'], ['action', 'text']);
+      expect(jsonEncode(diagnostic), isNot(contains('private')));
+    },
+  );
+  test(
+    'Jingyu mixed answer keeps only the independent valid post, once',
+    () async {
+      social = true;
+      await poll('ot_mixed_jy', {
+        'jy': [
+          {'do': 'invalid'},
+          {'action': 'post', 'content': '在海边散步'},
+        ],
+      });
+      expect(answers.single['jy'], [
+        {'do': 'post', 'text': '在海边散步'},
+      ]);
+      expect(hints, hasLength(1));
+      final info = ((await service.diagnostics())['decisions'] as List).first;
+      expect(info['jingyuCheck']['issue'], 'verb');
+    },
+  );
+  test('explicit no-action remains valid; no fabricated interaction', () async {
+    social = true;
+    await poll('ot_skip', {});
+    expect(answers.single, isEmpty);
+    expect(hints, hasLength(1));
+  });
 }

@@ -707,13 +707,15 @@ void main() {
     await song('turn:social', packet: {});
     social['今天还能花'] = '1.00';
     social.remove('点歌');
-    await song('unpriced');
     prefs['day_cap_cents'] = 99;
     await song('unpriced-low-cap');
-    prefs['day_cap_cents'] = 100;
-    await song('turn:unpriced', packet: {});
+    await song('turn:unpriced-low-cap', packet: {});
     expect(posts, isEmpty);
     expect(await store.heldMicros('me'), 0);
+    // The official endpoint precharges exactly ¥1 even if the social menu
+    // omits the eventual price. The same cap applies to both callers.
+    prefs['day_cap_cents'] = 100;
+    await song('turn:unpriced', packet: {});
     await song('manual-cap');
     expect(posts.single['path'], 'song');
     expect(await store.heldMicros('me'), 1000000);

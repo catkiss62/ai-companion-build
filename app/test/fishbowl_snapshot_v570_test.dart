@@ -27,7 +27,7 @@ void main() {
   databaseFactory = databaseFactoryFfi;
 
   test(
-    'v8 to v12, then install a real backup without replaying pre-restore stories',
+    'v8 to v13, then install a real backup without replaying pre-restore stories',
     () async {
       final root = await Directory.systemTemp.createTemp('fishbowl-snapshot-');
       addTearDown(() => root.delete(recursive: true));
@@ -79,6 +79,8 @@ void main() {
         'shared': -1,
         'memory': 1,
       });
+      await old.execute('ALTER TABLE island_decisions DROP COLUMN jy_check');
+      await old.execute('DROP TABLE island_coin_entries');
       await old.execute('DROP TABLE island_coin_days');
       await old.execute('DROP TABLE island_coin_orders');
       await old.close();
@@ -86,7 +88,12 @@ void main() {
       final island = IslandService.instance;
       final local = await island.store.db;
       addTearDown(local.close);
-      expect(await local.getVersion(), 12);
+      expect(await local.getVersion(), 13);
+      expect(await local.query('island_coin_entries'), isEmpty);
+      expect(
+        await local.query('island_decisions', columns: ['jy_check']),
+        isEmpty,
+      );
       expect(await local.query('island_coin_days'), isEmpty);
       expect(await local.query('island_coin_orders'), isEmpty);
       expect(await local.query('island_album_veto'), isEmpty);

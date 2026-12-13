@@ -57,7 +57,8 @@ abstract final class FishbowlTools {
     AgentToolDefinition(
       id: activity,
       title: '安排岛上活动',
-      description: '本轮明确请我去串门、打工、赴约或参加娱乐时，交岛上回合安排。plan 简述目标，不代办付费订单。',
+      description:
+          '串门、打工、赴约或普通出行用 go 和 plan。明确要求立即买吃喝、玩机台、报名时，可用 treat_self、arcade、sign_up，to 只填原话中指定项目名。明确用指定元数换鲸币用 fx_buy，to 写元数。',
       risk: AgentToolRisk.proposal,
       executable: true,
       userTurnAvailable: true,
@@ -115,7 +116,7 @@ abstract final class FishbowlTools {
   };
   static const write = <String, List<String>>{
     outing: ['go', 'walk', 'suggest', 'cancel', 'extend', 'stop'],
-    activity: ['go'],
+    activity: ['go', 'treat_self', 'arcade', 'sign_up', 'fx_buy'],
     friends: ['phone', 'meet', 'cancel_meet', 'defer', 'withdraw'],
     jingyu: ['like', 'say', 'hi', 'post'],
     media: ['album', 'photo', 'art', 'song', 'paint'],

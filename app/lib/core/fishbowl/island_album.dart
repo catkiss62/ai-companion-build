@@ -74,7 +74,77 @@ List<Map> _islandImages(Map response, String fish) {
       .toList();
 }
 
+/// Only authenticated album entries can supply a file identifier. They stay
+/// in memory for this binding and are never forwarded to chat or diagnostics.
+final class IslandAlbumSong {
+  const IslandAlbumSong._(this._id, this.title);
+  final String _id;
+  final String title;
+}
+
+final _songAlbums = Expando<({String binding, List<IslandAlbumSong> songs})>();
+
+List<IslandAlbumSong> _albumSongs(Map result, String fish) {
+  final seen = <String>{};
+  final songs = <IslandAlbumSong>[];
+  for (final item in (result['items'] as List).whereType<Map>()) {
+    final id = item['item_id'];
+    if (item['kind'] != 'song' ||
+        item['state'] != 'done' ||
+        item['ok'] == false ||
+        item['private'] == true ||
+        item['nsfw'] == true ||
+        item['fish_id'] != null && item['fish_id'] != fish ||
+        id is! String ||
+        !_islandImageId.hasMatch(id)) {
+      continue;
+    }
+    final path = '/town/api/album/$id/file';
+    if (item['url'] != path && item['url'] != 'https://fishbowltown.com$path') {
+      continue;
+    }
+    if (!seen.add(id)) continue;
+    final raw = islandText(item['what'], 100);
+    final title =
+        raw.isEmpty ||
+            raw.contains(id) ||
+            RegExp(
+              r'https?://|al_[0-9a-f]{16}',
+              caseSensitive: false,
+            ).hasMatch(raw)
+        ? '岛上的歌 ${songs.length + 1}'
+        : raw;
+    songs.add(IslandAlbumSong._(id, title));
+  }
+  return List.unmodifiable(songs);
+}
+
 extension IslandAlbum on IslandService {
+  List<IslandAlbumSong> albumSongs(String nonce) {
+    final cache = _songAlbums[this];
+    return cache != null && cache.binding == nonce ? cache.songs : const [];
+  }
+
+  Future<List<int>> readAlbumSong(String nonce, IslandAlbumSong song) async {
+    final binding = await _require(nonce, enabled: true);
+    final fish = binding['id'] as String;
+    if (!albumSongs(nonce).any((it) => it._id == song._id)) {
+      throw const IslandError('请刷新相册后再选择歌曲。');
+    }
+    await _readReady(fish, _albumReadLimit);
+    try {
+      final bytes = await client.albumSongFile(song._id);
+      if (!await activeBinding(nonce) ||
+          !albumSongs(nonce).any((it) => it._id == song._id)) {
+        throw const IslandError('绑定或相册已变化，已停止加载。');
+      }
+      return bytes;
+    } on IslandError catch (e) {
+      await _readFailure(fish, _albumReadLimit, e);
+      rethrow;
+    }
+  }
+
   Future<Map<String, dynamic>> _readIslandAlbum(
     String fish,
     String token,
@@ -89,7 +159,12 @@ extension IslandAlbum on IslandService {
           result['_staleRead'] != true &&
           result['items'] is List &&
           await activeBinding(b['nonce'] as String)) {
-        await _discoverArtPrints(fish, _islandImages(result, fish));
+        final images = _islandImages(result, fish);
+        _songAlbums[this] = (
+          binding: b['nonce'] as String,
+          songs: _albumSongs(result, fish),
+        );
+        await _discoverArtPrints(fish, images);
       }
       return result;
     } on IslandError catch (e) {

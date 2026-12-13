@@ -480,6 +480,13 @@ void main() {
       };
       expect(IslandTurnPolicy.bounded(turn, draft), draft);
       expect(intent(turn, draft), isNull);
+      final invite = {
+        'jy': [
+          {...dinner, 'why': '拍照'},
+        ],
+      };
+      expect(IslandTurnPolicy.bounded(turn, invite), invite);
+      expect(intent(turn, invite), isNull);
       for (final cmd in [
         avatar,
         {...avatar, 'photo': 'new'},
@@ -487,7 +494,7 @@ void main() {
         {...sign, 'text': '我的主人住在小岛上'},
         {...sign, 'text': '一二三四五六七八九十一二三四五六七八九十多'},
         {...dinner, 'to': '陌生人'},
-        {...dinner, 'why': '拍照'},
+        {...dinner, 'why': '拍照', 'photo': 'new'},
         {...dinner, 'why': '约会'},
       ]) {
         expect(_allow(turn, {'jy': cmd}), isEmpty);

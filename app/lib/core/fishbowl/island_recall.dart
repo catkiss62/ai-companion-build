@@ -1,3 +1,4 @@
+import 'island_identity.dart';
 import 'island_service.dart';
 
 /// Request-scoped: never carry an enabled fish over to another turn or restore.
@@ -48,6 +49,28 @@ class IslandRecallScope {
     } catch (_) {
       // A locked credential store must not make unrelated chat unusable.
     }
+  }
+
+  // Resolve a public name only for an admitted, fish-scoped memory. Never
+  // rewrite stored old records, edit evidence, or copy a profile across binds.
+  Future<IslandIdentity> identityFor(Iterable<String> sources) async {
+    final prefix = _prefix;
+    if (prefix == null || !sources.any((s) => s.startsWith(prefix))) {
+      return IslandIdentity.empty;
+    }
+    final service = _service ?? IslandService.instance;
+    try {
+      final id = await service.recallFish(allowHistory: _history);
+      if (id != null && prefix == 'fishbowl:$id:') {
+        return IslandIdentity.fromProfile(
+          await service.store.profile(id, withBudget: false),
+          fish: id,
+        );
+      }
+    } catch (_) {
+      // Identity enrichment cannot be used to bypass source admission.
+    }
+    return IslandIdentity.empty;
   }
 
   bool allows(String source) =>

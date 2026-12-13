@@ -1,3 +1,4 @@
+import '../fishbowl/island_identity.dart';
 import '../database/qq_context_evidence.dart';
 import '../models/chat_message.dart';
 import '../models/conversation_summary.dart';
@@ -15,6 +16,7 @@ class MemoryContext {
     required this.summaries,
     required this.threads,
     this.experienceSources = const [],
+    this.islandIdentity = IslandIdentity.empty,
     this.qqContext='',this.qqEvidence,
   });
 
@@ -27,6 +29,7 @@ class MemoryContext {
   final List<ConversationSummary> summaries;
   final List<UnfinishedThread> threads;
   final List<ChatMessage> experienceSources;
+  final IslandIdentity islandIdentity;
   final String qqContext;
   final QqContextEvidence? qqEvidence;
 

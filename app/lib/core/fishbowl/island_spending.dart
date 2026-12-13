@@ -137,49 +137,52 @@ String? _reasonCode(Object? raw) {
 }
 
 extension _SpendingChecks on IslandService {
-  // The app may run in the background for days without opening the activity
-  // panel. Fetch a missing daily quote only for a real candidate, and keep the
-  // action usable if the optional read is down or the server changes its text.
+  // A sent order can temporarily exhaust the budget. Check the statement
+  // before filtering that turn, even if it cannot propose another purchase.
   Future<void> _ensureCoinRate(
     String fish,
     String token,
     IslandModelWindow window,
-    Future<bool> Function() stopped,
-  ) async {
+    Future<bool> Function() stopped, {
+    bool pendingOnly = false,
+  }) async {
+    if (window.modelTime < const Duration(seconds: 5)) return;
     final now = clock();
     final sql = await store.db;
-    if (window.modelTime < const Duration(seconds: 5)) return;
-    final summary = await IslandCoinLedger.summary(sql, fish, now);
     final date = _islandSpendDay(now);
-    // Recover a delayed charge from the per-fish statement before the
-    // next purchase. No background polling just to refresh the balance.
     final missing = await sql.rawQuery(
       "SELECT 1 FROM island_coin_orders WHERE fish=? AND day=? AND phase='sent' LIMIT 1",
       [fish, date],
     );
-    final before = _lastWalletProbe[fish];
-    if (before != null &&
-        now.difference(before).abs() < const Duration(minutes: 1) &&
-        _islandSpendDay(before) == date)
-      return;
-    final quote =
-        summary['coinRateDay'] == null &&
-        (before == null ||
-            now.difference(before).abs() >= const Duration(minutes: 10) ||
-            _islandSpendDay(before) != date);
-    if (!quote && missing.isEmpty) return;
-    _lastWalletProbe[fish] = now;
-    Future<Map?> read(IslandRead endpoint) async {
+    if (pendingOnly && missing.isEmpty) return;
+    final profile = await store.profile(fish, at: now);
+    if (profile['enabled'] != true || profile['autonomous'] != true) return;
+    final epoch = profile['epoch'] as int;
+    Future<Map?> read(IslandRead endpoint, int minutes) async {
+      final key = (fish, endpoint);
+      if (_nextWalletProbe[key]?.isAfter(now) == true) return null;
+      final bj = now.toUtc().add(const Duration(hours: 8));
+      final midnight = DateTime.utc(bj.year, bj.month, bj.day + 1)
+          .subtract(const Duration(hours: 8));
+      final next = now.add(Duration(minutes: minutes));
+      // Local pacing resets with the budget. A server Retry-After below
+      // still applies across midnight.
+      _nextWalletProbe[key] = next.isBefore(midnight) ? next : midnight;
       try {
         final data = await client
             .read(endpoint, token)
             .timeout(const Duration(seconds: 3));
         if (data['ok'] == false ||
             data['_staleRead'] == true ||
-            data['fish_id'] != null && data['fish_id'] != fish)
+            data['fish_id'] != null && data['fish_id'] != fish) {
           return null;
+        }
         return data;
-      } on IslandError {
+      } on IslandError catch (e) {
+        if (e.retryAfter != null) {
+          final retry = clock().add(e.retryAfter!);
+          if (retry.isAfter(_nextWalletProbe[key]!)) _nextWalletProbe[key] = retry;
+        }
         return null;
       } on TimeoutException {
         return null;
@@ -189,15 +192,17 @@ extension _SpendingChecks on IslandService {
     }
 
     final pages = await Future.wait<Map?>([
-      if (quote) read(IslandRead.myIsland) else Future.value(null),
-      if (missing.isNotEmpty) read(IslandRead.spending) else Future.value(null),
+      if (profile['coinRateDay'] == null)
+        read(IslandRead.myIsland, 10)
+      else
+        Future.value(null),
+      if (missing.isNotEmpty)
+        read(IslandRead.spending, 1)
+      else
+        Future.value(null),
     ]);
     if (await stopped() || _islandSpendDay(clock()) != date) return;
-    final wallet = IslandWallet.snapshot(pages[0], pages[1]);
-    if (pages[1]?['fish_id'] == fish && wallet['coinHistory'] is List) {
-      wallet['coinStatementFish'] = fish;
-    }
-    if (wallet.isNotEmpty) await IslandCoinLedger.sync(sql, fish, now, wallet);
+    await _cacheWallet(fish, epoch, now, pages[0], pages[1]);
   }
 }
 

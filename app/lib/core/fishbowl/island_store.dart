@@ -45,7 +45,7 @@ class IslandStore {
     final dir = await getApplicationSupportDirectory();
     return openDatabase(
       p.join(dir.path, 'fishbowl_device_v1.db'),
-      version: 12,
+      version: 13,
       onCreate: (db, _) => create(db),
       onUpgrade: upgrade,
     );
@@ -65,7 +65,15 @@ class IslandStore {
     if (old < 9 && next >= 9) await _createActivity(db);
     if (old < 10 && next >= 10) await _createV10(db);
     if (old < 11 && next >= 11) await createIslandAlbumRecovery(db);
-    if (old < 12 && next >= 12) await IslandCoinLedger.create(db);
+    if (old < 13 && next >= 12) await IslandCoinLedger.create(db);
+    if (old < 13 && next >= 13) {
+      final columns = await db.rawQuery('PRAGMA table_info(island_decisions)');
+      if (columns.isNotEmpty && !columns.any((c) => c['name'] == 'jy_check')) {
+        await db.execute(
+          'ALTER TABLE island_decisions ADD COLUMN jy_check TEXT',
+        );
+      }
+    }
   }
 
   static Future<void> _createV10(Database db) async {
@@ -132,7 +140,7 @@ class IslandStore {
     await db.execute(
       'CREATE TABLE island_decisions (fish TEXT NOT NULL, key TEXT NOT NULL, '
       'at INTEGER NOT NULL, state TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, '
-      'PRIMARY KEY(fish,key))',
+      'jy_check TEXT, PRIMARY KEY(fish,key))',
     );
     await db.execute(
       'CREATE INDEX island_decision_time ON island_decisions(fish,at DESC)',
@@ -187,6 +195,7 @@ class IslandStore {
     String title,
     String detail, {
     String state = '处理中',
+    String? jingyuCheck,
   }) async {
     if (key.isEmpty || fish.isEmpty) return;
     final sql = await db;
@@ -198,6 +207,7 @@ class IslandStore {
         'title': _display(title, 80),
         'detail': _display(detail, 240),
         'state': _display(state, 28),
+        if (jingyuCheck != null) 'jy_check': jingyuCheck,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
       await txn.rawDelete(
         'DELETE FROM island_decisions WHERE rowid IN '
@@ -212,7 +222,7 @@ class IslandStore {
     int limit = 30,
   }) async => (await db).query(
     'island_decisions',
-    columns: ['at', 'title', 'state', 'detail'],
+    columns: ['at', 'title', 'state', 'detail', 'jy_check'],
     where: 'fish=?',
     whereArgs: [fish],
     orderBy: 'at DESC, rowid DESC',
@@ -490,6 +500,27 @@ class IslandStore {
       }
     });
   }
+
+  // A sent reservation is released only for a confirmed refusal of the
+  // original request. A concurrent receipt wins over a late response.
+  Future<bool> rejectCoinTurn(
+    String fish,
+    String turn,
+    int epoch,
+  ) async => (await db).transaction((txn) async {
+    final affected = await txn.rawUpdate(
+      "UPDATE island_coin_orders SET phase='cancelled' "
+      "WHERE fish=? AND turn=? AND epoch=? AND phase='sent' "
+      'AND EXISTS(SELECT 1 FROM island_turns t WHERE t.fish=? AND t.turn=? AND t.sent=1 AND t.done=0)',
+      [fish, turn, epoch, fish, turn],
+    );
+    if (affected == 0) return false;
+    await txn.rawUpdate(
+      'UPDATE island_turns SET done=2 WHERE fish=? AND turn=? AND done=0',
+      [fish, turn],
+    );
+    return true;
+  });
 
   Future<bool> dispatch(
     String fish,
@@ -829,7 +860,8 @@ class IslandStore {
           spentMicros,
           except: id,
         );
-        final tracked = await IslandCoinLedger.active(txn, fish, now);
+        // The website aggregate includes wallet top-ups. Enforce it only
+        // against the website's cap, even before our first quote arrives.
         final local = await IslandCoinLedger.summary(
           txn,
           fish,
@@ -840,7 +872,7 @@ class IslandStore {
         // A ticket top-up can already be in the website bill. Compare the
         // local purchasing-power cap and the website cash cap independently.
         if (reserve > (local['localLeftMicros'] as int) ||
-            (!tracked && ledger.base + reserve > limit * 10000) ||
+            reserve > limit * 10000 ||
             (serverCapCents != null &&
                 ledger.base + reserve > serverCapCents * 10000) ||
             availableMicros != null &&

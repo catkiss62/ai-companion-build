@@ -644,12 +644,23 @@ ANSWERED_HISTORY_ONLY = true
         'content': PromptHistoryPolicy.utteranceTimes(promptRecent)});
       final lifecycleTurnContract =
           _memoryLifecycleTurnContract(latestUserText);
+      final islandFollowUp = RegExp(
+        '出门|到哪|走到|没动|到了吗|你在哪|还在家|哪家店|在路上|刚才那家|那是你|是你自己|你自己吗|你叫什么|你叫啥|'
+        '你.{0,4}(?:网名|昵称)|那条鱼|谁约的|谁跟谁|哪个是你|不是你|不就是你|是你吗|那是(?:谁|哪位)|你.{0,4}自己打招呼',
+      ).hasMatch(latestUserText);
+      final islandHistory = promptRecent.reversed.take(8).where((m) =>
+        instant.difference(m.createdAt).abs() < const Duration(hours:2));
       final islandIdentity = worldBookContext.hasRoleplay || freshTopicSourceOnly ? '' :
           await IslandService.instance.chatIdentity(latestUserText,
-            followUp: RegExp('出门|到哪|走到|没动|到了吗|你在哪|还在家|哪家店|在路上|刚才那家').hasMatch(latestUserText)
-              && promptRecent.reversed.take(8).any((m) =>
-                instant.difference(m.createdAt).abs() < const Duration(hours:2)
-                && RegExp('鱼缸岛|鲸鱼岛|鲸遇|岛上|岛内|小镇民宿|鲸币|饭票').hasMatch(m.content)));
+            followUp: islandFollowUp && islandHistory.any((m) =>
+                !m.id.startsWith('fishbowl:') &&
+                RegExp('鱼缸岛|鲸鱼岛|鲸遇|岛上|岛内|小镇民宿|鲸币|饭票|上岛|岛服|岛里|岛屿活动').hasMatch(m.content)),
+            // A story needn't contain the word "island". Match its source
+            // locally to the current binding, without putting IDs in the prompt.
+            recentStoryIds: islandFollowUp
+                ? islandHistory.where((m) => m.isAssistant).map((m) => m.id)
+                : const [],
+          );
       if (history.isEmpty) {
         if (islandIdentity.isNotEmpty) messages.add({'role': 'system', 'content': islandIdentity});
         if (layerBundle.personalityExecutionAnchor.isNotEmpty) {

@@ -17,8 +17,13 @@ void main() {
   late IslandService service;
   final calls = <String>[];
   int n = 0;
+  final worlds = <Map>[];
+  bool loseReply = false;
+
   setUp(() async {
     calls.clear();
+    worlds.clear();
+    loseReply = false;
     db = await databaseFactoryFfi.openDatabase(
       inMemoryDatabasePath,
       options: OpenDatabaseOptions(
@@ -42,10 +47,43 @@ void main() {
         open: () => MockClient((r) async {
           final path = r.url.pathSegments.last;
           calls.add(path);
+          if (path == 'act') {
+            final sent = jsonDecode(utf8.decode(r.bodyBytes));
+            worlds.add(sent['world'] as Map);
+            if (loseReply) throw http.ClientException('lost');
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'ok': true,
+                  'code': 'done',
+                  'ref': sent['ref'],
+                  'do': sent['world']['do'],
+                  'text': '收到',
+                  'receipt': {
+                    'ok': true,
+                    'state': 'done',
+                    'amount_coin': 6,
+                    'receipt_id': 'r_${worlds.length}',
+                    'fish_id': 'me',
+                    'action': 'isle:${sent['world']['do']}',
+                  },
+                }),
+              ),
+              200,
+            );
+          }
           final page = switch (path) {
+            'look' => {
+              'ok': true,
+              'topic': '我的',
+              'coin_balance': '500',
+              'coin_rate_yuan': '0.01',
+            },
             'status' => {
               'fish_id': 'me',
               'outside_state': 'ready',
+              'piggy_known': true,
+              'piggy_yuan': '10.0',
               'isle': {'open': true, 'here': true},
             },
             'settings' => {
@@ -131,6 +169,62 @@ void main() {
       await go('鱼缸岛，去买杯奶茶，不用省钱');
       expect(await db.query('island_wishes'), isEmpty);
       expect(calls, isEmpty);
+    },
+  );
+
+  Future<String?> immediate(String user, String op, String to, {String? id}) =>
+      IslandChat.answer(
+        user,
+        const [],
+        routed: true,
+        service: service,
+        userMessageId: id ?? 'u${++n}',
+        userAt: now,
+        allowWrites: true,
+        requestedPlan: {'action': op, 'to': to},
+        cancelled: () async => false,
+      );
+  test(
+    'explicit immediate activity uses the verified target and a single reference',
+    () async {
+      for (final (text, op, to, key) in [
+        ('鱼缸岛，直接买杯拿铁', 'treat_self', '拿铁', 'item'),
+        ('鱼缸岛，现在去电玩城玩一下跳舞机', 'arcade', '跳舞机', 'machine'),
+        ('鱼缸岛，现在报名活动a123', 'sign_up', 'a123', 'activity'),
+      ]) {
+        expect(await immediate(text, op, to, id: op), contains('岛服确认'));
+        expect(worlds.last, {'do': op, key: to});
+        await immediate(text, op, to, id: op);
+      }
+      expect(worlds, hasLength(3));
+      expect((await service.current())!['coinSpent'], '18');
+    },
+  );
+  test('immediate exchange is exact, independent of consumed coins', () async {
+    await immediate('鱼缸岛，用0.2元换鲸币', 'fx_buy', '2');
+    expect(worlds, isEmpty);
+    expect(await immediate('鱼缸岛，用0.2元换鲸币', 'fx_buy', '0.2'), contains('岛服确认'));
+    expect(worlds.single, {'do': 'fx_buy', 'yuan': 0.2});
+    expect((await service.current())!['coinSpent'], '0');
+  });
+  test(
+    'lost response, stale owner request and unsupported target do not trigger another purchase',
+    () async {
+      for (final text in [
+        '鱼缸岛，买杯拿铁',
+        '鱼缸岛，现在别买拿铁',
+        '鱼缸岛，现在买杯果汁',
+        '鱼缸岛，直接买拿铁给朋友',
+        '鱼缸岛，直接买杯拿铁吗？',
+      ]) {
+        await immediate(text, 'treat_self', '拿铁');
+      }
+      expect(worlds, isEmpty);
+      loseReply = true;
+      await immediate('鱼缸岛，直接买杯拿铁', 'treat_self', '拿铁', id: 'u_lost');
+      await immediate('鱼缸岛，直接买杯拿铁', 'treat_self', '拿铁', id: 'u_lost');
+      expect(worlds, hasLength(1));
+      expect((await service.current())!['coinPending'], 1);
     },
   );
 }

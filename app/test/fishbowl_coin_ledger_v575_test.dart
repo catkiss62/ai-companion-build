@@ -191,13 +191,17 @@ void main() {
     },
   );
 
-  test('absence of coin evidence preserves direct bill floor', () async {
-    expect(await direct('no', 30, bill: 750000), isFalse);
-    expect(await direct('yes', 25, bill: 750000), isTrue);
-    await IslandCoinLedger.sync(db, 'f', now, {'coinBalance': '0'});
-    expect(await IslandCoinLedger.active(db, 'f', now), isTrue);
-    expect(await direct('rest', 75, bill: 750000), isTrue);
-  });
+  test(
+    'an unclassified host total cannot freeze local spending before a quote',
+    () async {
+      expect(await direct('host', 30, bill: 750000, cap: 100), isFalse);
+      expect(await direct('yes', 25, bill: 20000000), isTrue);
+      expect(await direct('over', 76, bill: 20000000), isFalse);
+      await IslandCoinLedger.sync(db, 'f', now, {'coinBalance': '0'});
+      expect(await IslandCoinLedger.active(db, 'f', now), isTrue);
+      expect(await direct('rest', 75, bill: 20000000), isTrue);
+    },
+  );
 
   test(
     'an exchange cannot satisfy an order; full cost replaces an earlier top-up',

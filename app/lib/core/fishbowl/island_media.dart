@@ -170,6 +170,8 @@ int? _mediaQuote(String kind, String venue, List<Map> pages) {
       'media',
       'prices',
       'media_prices',
+      '拍照点歌',
+      '媒体',
       '拍照',
       'photo',
       '价目',
@@ -179,6 +181,9 @@ int? _mediaQuote(String kind, String venue, List<Map> pages) {
       final block = page[k];
       if (block is Map) {
         scan(block, trustedYuan: k != 'prices' && k != '价目' && k != '价格');
+        if (_mediaCny(block) && k == '拍照点歌' && block['拍照'] is Map) {
+          scan(block['拍照'] as Map, trustedYuan: true);
+        }
       }
     }
     if (kind != 'paint' && page['text'] is String) {
@@ -253,6 +258,7 @@ String _mediaCategory(Map row) {
     'paint' => 'paint',
     _ when row['style'] == 'art' || what.contains('艺术照') => 'art',
     _ when row['style'] == 'plain' || what.contains('普通照') => 'photo',
+    'photo' => 'photo_unspecified',
     _ => 'unknown',
   };
 }
@@ -282,7 +288,9 @@ Future<int> _unassignedMaking(
       continue;
     }
     final category = _mediaCategory(row);
-    if (category == kind || category == 'unknown') {
+    if (category == kind ||
+        category == 'unknown' ||
+        category == 'photo_unspecified' && (kind == 'photo' || kind == 'art')) {
       ids.add(row['order_id'] as String);
     }
   }
@@ -334,16 +342,20 @@ Future<void> _externalMediaOrder(
     return;
   }
   final category = _mediaCategory(row);
-  final stamp = islandEpoch(
-    row['created'] ?? (source == _MediaSource.receipt ? row['ts'] : null),
-  );
+  final stamp = islandEpoch(row['created']) ?? islandEpoch(row['ts']);
   await db.insert('media_orders', {
     'fish': fish,
     'oid': oid,
     'state': phase,
-    'category': old == null || old['category'] == 'unknown'
+    'category':
+        old == null ||
+            old['category'] == 'unknown' ||
+            old['category'] == 'photo_unspecified' &&
+                (category == 'photo' || category == 'art')
         ? category
         : old['category'],
+    // Finished photos can carry their delivery date. Keep the original
+    // order week even when the album updates on a later Monday.
     'week':
         old?['week'] ??
         (stamp == null
@@ -374,7 +386,7 @@ Future<void> _mediaSettle(
   }
   if (oid == null ? ref == null : !_mediaId(oid)) return;
   if (phase == 'done' && data['ok'] == false) return;
-  final keys = {if (ref != null) 'ref': ref, if (oid != null) 'oid': oid};
+  final keys = {'ref': ?ref, 'oid': ?oid};
   final rows = await db.query(
     'island_media_requests',
     where: 'fish=? AND (${keys.keys.map((key) => "$key=?").join(" OR ")})',
@@ -694,6 +706,17 @@ Future<int?> _walletLocalLeft(
   return summary['localLeftMicros'] as int;
 }
 
+Future<void> _dateUndatedMedia(
+  DatabaseExecutor db,
+  String fish,
+  String week,
+) async {
+  await db.rawUpdate(
+    "UPDATE media_orders SET week=? WHERE fish=? AND week IS NULL AND state='done'",
+    [week, fish],
+  );
+}
+
 Future<bool?> _reserveMedia(
   Transaction txn,
   String fish,
@@ -732,7 +755,6 @@ Future<bool?> _reserveMedia(
     ...islandQuotas,
     ...jsonDecode(row['quotas'] as String) as Map,
   };
-  await IslandStore.mergeMediaOrders(txn, fish, album);
   final week = islandWeek(now), day = _islandSpendDay(now);
   // An older order may have settled while these responses were in flight
   // or while reconciling the album above. Commit that correction, but never
@@ -742,8 +764,10 @@ Future<bool?> _reserveMedia(
   }
   final count = Sqflite.firstIntValue(
     await txn.rawQuery(
-      "SELECT count(*) FROM media_orders WHERE fish=? AND (category=? OR category='unknown') AND (week=? OR state='making' OR week IS NULL) AND state NOT IN ('refunded','refused')",
-      [fish, kind, week],
+      "SELECT count(*) FROM media_orders WHERE fish=? AND "
+      "(category=? OR category='unknown' OR (category='photo_unspecified' AND ? IN ('photo','art'))) "
+      "AND (week=? OR state='making' OR week IS NULL) AND state NOT IN ('refunded','refused')",
+      [fish, kind, kind, week],
     ),
   )!;
   if (count >= limits[kind]) {
@@ -765,10 +789,19 @@ Future<bool?> _reserveMedia(
   }
   final ledger = await IslandStore.spendLedger(txn, fish, day, spent);
   final held = ledger.held, floor = ledger.floor, base = ledger.base;
-  // An explicit private order may use the *server's own* hard limit as an
-  // upper bound if it cannot exceed the whole app budget. Never infer a cost,
-  // rewrite host limits, or opt an autonomous order into this path.
+  final localLeft = await _walletLocalLeft(txn, fish, now) ?? (local - base);
+  final serverLeft = serverCap == null ? null : serverCap - base;
+  // The official social budget covers all three media APIs. An unquoted
+  // order can fit when even the entire remaining hard cap fits our limits.
+  // The song endpoint separately guarantees a ¥1 deposit with change back.
+  final socialBound =
+      socialLeft > 0 &&
+      socialLeft <= localLeft &&
+      held == 0 &&
+      socialLeft <= balance &&
+      (serverLeft == null || socialLeft <= serverLeft);
   if (quoted == null &&
+      !socialBound &&
       (autonomous ||
           serverCap == null ||
           serverCap > local ||
@@ -786,11 +819,11 @@ Future<bool?> _reserveMedia(
           kind == 'paint')) {
     throw const IslandError('岛服没有提供可核实的总价，先不下单。');
   }
-  // Both views are read under the same lock that creates the hold. The
-  // local summary already includes all outstanding reservations.
-  final localLeft = await _walletLocalLeft(txn, fish, now) ?? (local - base);
-  final serverLeft = serverCap == null ? null : serverCap - base;
-  final reserve = _mediaReserveMicros(kind, quoted, serverLeft ?? 0);
+  final reserve = _mediaReserveMicros(
+    kind,
+    quoted,
+    socialBound ? socialLeft : (serverLeft ?? 0),
+  );
   if (ownerLimit != null && reserve > ownerLimit) {
     throw const IslandError('这笔订单的预扣金额会超过你说的上限，没有提交。');
   }
@@ -983,6 +1016,7 @@ extension IslandMedia on IslandService {
           spent == null ||
           balance == null ||
           socialLeft == null ||
+          !_mediaCny(social) ||
           album['items'] is! List) {
         throw const IslandError('岛服暂停了行动，或无法核实余额、相册和限额，我先不下单。');
       }
@@ -1024,13 +1058,35 @@ extension IslandMedia on IslandService {
       if (packet != null) {
         final scene = IslandTurnPolicy.socialScene(packet);
         if (scene['社交'] is Map) pages.add(scene['社交'] as Map);
+        if (scene['拍照点歌'] is Map && _mediaCny(scene)) {
+          pages.add({'拍照点歌': scene['拍照点歌']});
+        }
       }
       var price = _mediaQuote(kind, venue, pages);
+      if (price == null &&
+          kind == 'song' &&
+          social['点歌'] == null &&
+          !social.containsKey('media_prices') &&
+          !social.containsKey('prices')) {
+        // The official base song endpoint precharges exactly ¥1 and refunds
+        // any difference. No optional surcharges are sent by _mediaWire.
+        price = 1000000;
+      }
       if (price == null && !await stopped()) {
         final guide = await client.look(token, '价');
         check(guide);
         price = _mediaQuote(kind, venue, [guide]);
       }
+      if (await stopped()) return '已停止下单。';
+      // A fresh per-fish exchange is wallet funding, not a local purchase.
+      // Keep the server's own day cap based on its unmodified bill.
+      await _cacheWallet(fish, epoch, start, null, bill);
+      // Charge an undated completed order against one week only. This must
+      // survive when its final slot subsequently blocks the new reservation.
+      await db.transaction((txn) async {
+        await IslandStore.mergeMediaOrders(txn, fish, album);
+        await _dateUndatedMedia(txn, fish, islandWeek(start));
+      });
       if (await stopped()) return '已停止下单。';
       final cap = prefs['day_cap_cents'] as int?;
       final admission = await db.transaction((txn) async {

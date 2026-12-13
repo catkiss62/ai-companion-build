@@ -43,3 +43,10 @@
 
 - app/test/fishbowl_*_v575_test.dart 覆盖金额、退款、变价、隔日、旧资料、付费行程、直接订单、私聊交接、服务端拒绝和窄屏。设备库 v12，主库 schema 67。旧版 v8 至 v12 恢复还需执行 fishbowl_snapshot_v570_test.dart。
 - 无报价活动由岛服结算。遇到收费结果不明，先核对是否有对应回合或同鱼当日账单。赠币或换汇不能恢复日限，纯鲸币消费也不能按零元当作免费。换头像保持关闭，发动态的配图权限独立验证。
+
+### +576 主动分享、鲸遇格式和钱包
+
+- fishbowl_identity_v576_test 覆盖三人见面、本人简称、引语、换名与隔离，注意私聊和主动分享使用不同提示。主库不迁移历史正文。用管理员明确设为未开放的头像和一条可执行动态做混合对照。
+- fishbowl_life_v575_test 新增明确拒单与含扣费证据的错误、混合动作、空操作和脱敏纠错。fishbowl_coin_chat_v575_test 核对即时请求以同一消息去重。注意回合 deadline 使用秒，本机数据库使用毫秒。
+- fishbowl_ledger_v576_test、fishbowl_wallet_sync_v576_test 覆盖滚动明细、同秒同价、部分退款、补兑与跨日估算。fishbowl_snapshot_v570_test 从旧库升到 v13，恢复不重发。模拟服务和事务用例不能替代真机回执和实际账户上限。
+- fishbowl_daily_actions_v576_test、fishbowl_social_actions_v576_test、fishbowl_media_v576_test 覆盖普通活动、可选项来源、私信、串门、约见、媒体名额和歌曲。岛上歌曲不得写入本地唱歌作品库，需真机检查中途切歌、音频焦点和退出。

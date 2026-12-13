@@ -442,6 +442,10 @@ extension IslandQueries on IslandService {
     final binding = await _require(nonce, enabled: true);
     final fish = binding['id'] as String, token = binding['token'] as String;
     final normal = IslandClient.lookTopics.contains(topic);
+    final walletEpoch = topic == '我的'
+        ? (await store.profile(fish, withBudget: false))['epoch']
+        : null;
+    final started = clock();
     final data = normal
         ? await client.look(
             token,
@@ -457,6 +461,9 @@ extension IslandQueries on IslandService {
         : await client.ownerRead(token, topic, filters);
     await _require(nonce, enabled: true);
     _checkQueryBinding(data, fish);
+    if (walletEpoch is int && data['ok'] != false && data['_staleRead'] != true) {
+      await _cacheWallet(fish, walletEpoch, started, data, null);
+    }
     return normal
         ? islandReadText(data, limit: topic == '怎么做' ? 8000 : 5000)
         : _islandQueryDetails(topic, data);
@@ -991,8 +998,9 @@ extension IslandOwnerQueries on IslandService {
         final profile = await store.profile(b['id'] as String, at: clock());
         // Only the status request above was live. The shared wallet and
         // exchange quote come from the last verified local observation.
-        final synced = profile['synced'];
+        final synced = profile['coinBalanceAt'] ?? profile['synced'];
         final oldBalance = profile['coinWalletStale'] == true;
+        final used = IslandService.verifiedUsage(profile, clock());
         final cents = profile['cents'];
         final remaining = profile['localLeftMicros'];
         final pending = profile['coinPending'];
@@ -1013,15 +1021,19 @@ extension IslandOwnerQueries on IslandService {
               '北京时间': DateTime.fromMillisecondsSinceEpoch(synced, isUtc: true)
                   .add(const Duration(hours: 8)).toString().substring(0, 16),
             if (value('coinBalance').isNotEmpty)
-              (oldBalance ? '鲸币余额（旧记录，本次未核实）' : '鲸币余额'): value('coinBalance'),
+              (oldBalance ? '鲸币余额（旧记录，本次未核实）' : '鲸币余额'): value('coinBalance')
+            else
+              '鲸币余额': '待核实',
             if ((islandMicros(quote) ?? 0) > 0) '兑换所报价（元/鲸币）': quote,
             if (cap is int && cap >= 0) '官网日限（元）': islandYuan(cap),
           },
           '本机今日额度（北京时间零点重置）': {
             if (cents is int && cents >= 0) '每日预算（元）': islandYuan(cents),
             if ((islandMicros(dayRate) ?? 0) > 0) '当日换算价（元/鲸币）': dayRate,
+            if (profile['coinRateEstimated'] == true)
+              '暂按上次核实的换算价估算（元/鲸币）': value('coinRateEstimate'),
             if (value('coinLimit').isNotEmpty) '额度（鲸币）': value('coinLimit'),
-            if (tracked && value('coinSpent').isNotEmpty) '已用（鲸币）': value('coinSpent'),
+            '已用（鲸币）': used.isEmpty ? '待核实' : used,
             if (value('coinLeft').isNotEmpty) '剩余（鲸币）': value('coinLeft'),
             if (tracked && remaining is int && remaining >= 0)
               '剩余额度（元）': (remaining / 1000000).toStringAsFixed(6).replaceFirst(RegExp(r'0{1,4}$'), ''),

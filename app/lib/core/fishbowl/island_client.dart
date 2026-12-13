@@ -270,6 +270,22 @@ class IslandClient {
     );
   }
 
+  Future<Map<String, dynamic>> dailyAction(
+    String token, String fish, String ref, Map<String,Object> world,
+  ) {
+    final key=const {
+      'treat_self':'item','arcade':'machine','sign_up':'activity','fx_buy':'yuan',
+    }[world['do']];
+    final value=world[key];
+    if(key==null || world.length!=2 || !RegExp(r'^ia_[a-f0-9]{32}$').hasMatch(ref) ||
+        (key=='yuan' ? value is! num || !value.isFinite || value<=0 :
+          value is! String || !RegExp(r'^[a-zA-Z0-9_\-\u3400-\u9fff·]{1,32}$').hasMatch(value))){
+      throw const IslandError('没有核实即时活动，未提交。');
+    }
+    return _send(token,'isle/act',body:{'ref':ref,'world':world},
+        giftFish:fish,timeout:const Duration(seconds:25));
+  }
+
   Future<Map<String, dynamic>> orderMedia(
     String token,
     String path,
@@ -401,9 +417,16 @@ class IslandClient {
 
   // Album URLs are opaque capabilities. Build the fixed origin from an
   // authenticated album entry and never attach the fish's bearer credential.
-  Future<List<int>> albumFile(String id, {bool thumb = false}) async {
+  Future<List<int>> albumFile(String id, {bool thumb = false}) =>
+      _albumBytes(id, thumb: thumb, song: false);
+
+  Future<List<int>> albumSongFile(String id) =>
+      _albumBytes(id, thumb: false, song: true);
+
+  Future<List<int>> _albumBytes(String id, {required bool thumb, required bool song}) async {
+    final label = song ? '歌曲' : '相片';
     if (!RegExp(r'^al_[0-9a-f]{16}$').hasMatch(id)) {
-      throw const IslandError('岛上相片编号无效。');
+      throw IslandError('岛上$label编号无效。');
     }
     final uri = Uri.https(
       'fishbowltown.com',
@@ -413,7 +436,7 @@ class IslandClient {
     try {
       Future<List<int>> fetch() async {
         final req = http.Request('GET', uri)..followRedirects = false;
-        req.headers['Accept'] = 'image/webp,image/jpeg,image/png';
+        req.headers['Accept'] = song ? 'audio/mpeg' : 'image/webp,image/jpeg,image/png';
         final res = await client.send(req);
         if (const {429, 502, 503, 504}.contains(res.statusCode)) {
           // The binary endpoint can also return a gateway JSON error.
@@ -438,7 +461,7 @@ class IslandClient {
               ? (res.statusCode == 429 ? 60 : 3)
               : limits.reduce((a, b) => a > b ? a : b).clamp(1, 86400).ceil();
           throw IslandError(
-            '岛上相片暂时取不回来。',
+            '岛上$label暂时取不回来。',
             status: res.statusCode,
             retryAfter: Duration(seconds: seconds),
           );
@@ -448,22 +471,31 @@ class IslandClient {
           'content-type',
         )?.split(';').first.trim().toLowerCase();
         if (res.statusCode != 200 ||
-            !const {'image/webp', 'image/jpeg', 'image/png'}.contains(mime)) {
-          throw const IslandError('相片已失效或岛服没有返回可用图片。');
+            (song ? mime != 'audio/mpeg' : !const {'image/webp', 'image/jpeg', 'image/png'}.contains(mime))) {
+          throw IslandError(song ? '歌曲已失效或岛服没有返回可用音频。' : '相片已失效或岛服没有返回可用图片。');
         }
-        const max = 8 * 1024 * 1024;
+        final limit = song ? 16 : 8;
+        final max = limit * 1024 * 1024;
         if ((res.contentLength ?? 0) > max) {
-          throw const IslandError('岛上相片超过 8 MB。');
+          throw IslandError('岛上$label超过 $limit MB。');
         }
         final bytes = BytesBuilder(copy: false);
         await for (final chunk in res.stream) {
           if (bytes.length + chunk.length > max) {
-            throw const IslandError('岛上相片超过 8 MB。');
+            throw IslandError('岛上$label超过 $limit MB。');
           }
           bytes.add(chunk);
         }
-        if (bytes.isEmpty) throw const IslandError('岛上相片为空。');
-        return bytes.takeBytes();
+        if (bytes.isEmpty) throw IslandError('岛上$label为空。');
+        final data = bytes.takeBytes();
+        // The official clients receive MP3s. Accept either ID3 or an MPEG
+        // frame, never an HTML or JSON response mislabeled as audio.
+        if (song && (data.length < 4 ||
+            !(data[0] == 0x49 && data[1] == 0x44 && data[2] == 0x33 ||
+              data[0] == 0xff && data[1] & 0xe0 == 0xe0))) {
+          throw const IslandError('岛服未返回可用的歌曲文件。');
+        }
+        return data;
       }
 
       return await fetch().timeout(const Duration(seconds: 30));
@@ -471,7 +503,7 @@ class IslandClient {
       rethrow;
     } on Exception catch (e) {
       throw IslandError(
-        '岛上相片暂时取不回来。',
+        '岛上$label暂时取不回来。',
         code: e is TimeoutException ? 'TIMEOUT' : 'NETWORK',
       );
     } finally {
@@ -646,8 +678,10 @@ class IslandClient {
             (decoded['turn_id'] == null ||
                 path == 'turns/${decoded['turn_id']}') &&
             (decoded['code'] == null || decoded['code'] == code) &&
-            (decoded['spent_yuan'] == null ||
-                islandMicros(decoded['spent_yuan']) == 0) &&
+            decoded['receipt_pending'] != true &&
+            !const {'done', 'paid', 'pending', 'making'}.contains(decoded['state']) &&
+            ['spent_yuan', 'amount_yuan', 'amount_coin', 'spent_coin', 'coin', 'paid_coin']
+                .every((k) => decoded![k] == null || islandMicros(decoded[k]) == 0) &&
             switch ((status, code)) {
               (429, 'TOWN_RATE_LIMITED' || 'rate_limited') ||
               (503, 'TOWN_RESTARTING') ||
@@ -656,14 +690,22 @@ class IslandClient {
               (401, 'TOWN_OUTSIDE_CODE') ||
               (
                 409,
-                'TOWN_OUTSIDE_TURN_CLOSED' ||
+                'PLACE_SHORT' ||
+                    'PLACE_CLOSED' ||
+                    'PIER_CLOSED' ||
+                    'PLACE_PAY_REFUSED' ||
+                    'TOWN_OUTSIDE_TURN_CLOSED' ||
                     'TOWN_DAY_CAP' ||
                     'TOWN_PIGGY_SHORT' ||
                     'TOWN_NOT_READY',
               ) => true,
               (
                 200,
-                'TOWN_DAY_CAP' ||
+                'PLACE_SHORT' ||
+                    'PLACE_CLOSED' ||
+                    'PIER_CLOSED' ||
+                    'PLACE_PAY_REFUSED' ||
+                    'TOWN_DAY_CAP' ||
                     'TOWN_PIGGY_SHORT' ||
                     'TOWN_BAD_REQUEST' ||
                     'TOWN_RATE_LIMITED' ||
