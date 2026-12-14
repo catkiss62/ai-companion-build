@@ -1,7 +1,1159 @@
-status=success
-run_id=49157671003
-run_url=https://github.com/catkiss62/ai-companion-build/actions/runs/49157671003
-head_sha=298cb2dd9a61211384ab4eceef52bba47f446fc8
-signer_sha256=30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
-d56a99a7dc610795a1a957b6d14f04b3927e99cc1479397fc83f55a9ee371512  AI-Companion-v0.42.335-579-Companion-APK.apk
-release_url=https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-cba3375d65d613d6bdd4
+status=failure
+build_result=failure
+run_id=49218508274
+run_url=https://github.com/catkiss62/ai-companion-build/actions/runs/49218508274
+head_sha=4f479d5bd5583c593b3485f8b273be93847d56e5
+
+=== failed or cancelled job logs ===
+
+--- job=build-apk conclusion=failure id=151417636874 ---
+﻿2026-12-14T05:27:18.2114292Z Current runner version: '2.338.2'
+2026-12-14T05:27:18.2141435Z ##[group]Runner Image Provisioner
+2026-12-14T05:27:18.2142408Z Hosted Compute Agent
+2026-12-14T05:27:18.2143092Z Version: 20261111.635
+2026-12-14T05:27:18.2143822Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-14T05:27:18.2144591Z Build Date: 2026-11-11T01:49:01Z
+2026-12-14T05:27:18.2145381Z Worker ID: {b2c80d42-62ce-432c-84ca-cb0f11d27449}
+2026-12-14T05:27:18.2146129Z Region: westcentralus
+2026-12-14T05:27:18.2146816Z Cloud: Azure
+2026-12-14T05:27:18.2147436Z ##[endgroup]
+2026-12-14T05:27:18.2149384Z ##[group]Operating System
+2026-12-14T05:27:18.2150204Z Ubuntu
+2026-12-14T05:27:18.2150760Z 26.04.1
+2026-12-14T05:27:18.2151305Z LTS
+2026-12-14T05:27:18.2151962Z ##[endgroup]
+2026-12-14T05:27:18.2152599Z ##[group]Runner Image
+2026-12-14T05:27:18.2153275Z Image: ubuntu-26.04
+2026-12-14T05:27:18.2153950Z Version: 20261129.15.1
+2026-12-14T05:27:18.2155377Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-14T05:27:18.2156943Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-14T05:27:18.2157981Z ##[endgroup]
+2026-12-14T05:27:18.2159409Z ##[group]GITHUB_TOKEN Permissions
+2026-12-14T05:27:18.2161828Z Actions: read
+2026-12-14T05:27:18.2162510Z Contents: write
+2026-12-14T05:27:18.2163167Z Metadata: read
+2026-12-14T05:27:18.2163769Z ##[endgroup]
+2026-12-14T05:27:18.2165962Z Secret source: Actions
+2026-12-14T05:27:18.2167068Z Cache mode: write
+2026-12-14T05:27:18.2167807Z Prepare workflow directory
+2026-12-14T05:27:18.2520952Z Prepare all required actions
+2026-12-14T05:27:18.2571244Z Getting action download info
+2026-12-14T05:27:18.7117477Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-14T05:27:18.8001249Z Download action repository 'actions/setup-python@v5' (SHA:a26af69be951a213d495a4c3e4e4022e16d87065)
+2026-12-14T05:27:18.8712114Z Download action repository 'actions/setup-java@v4' (SHA:cf277c60eb25467037889841efdb72551f06f6c3)
+2026-12-14T05:27:19.4206557Z Download action repository 'subosito/flutter-action@v2' (SHA:65e5822761c45b7f5db6a348c78e39e77e3ff2dc)
+2026-12-14T05:27:19.7657071Z Download action repository 'actions/setup-node@v4' (SHA:49933ea5288caeca8642d1e84afbd3f7d6820020)
+2026-12-14T05:27:19.8374370Z Download action repository 'actions/cache@v4' (SHA:0057852bfaa89a56745cba8c7296529d2fc39830)
+2026-12-14T05:27:19.9555034Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-14T05:27:20.1910430Z Getting action download info
+2026-12-14T05:27:20.3956172Z Download action repository 'actions/cache@v5' (SHA:caa296126883cff596d87d8935842f9db880ef25)
+2026-12-14T05:27:20.5909067Z Complete job name: build-apk
+2026-12-14T05:27:20.7407445Z ##[group]Run actions/checkout@v4
+2026-12-14T05:27:20.7408845Z with:
+2026-12-14T05:27:20.7409961Z   repository: catkiss62/ai-companion-build
+2026-12-14T05:27:20.7418340Z   token: ***
+2026-12-14T05:27:20.7419357Z   ssh-strict: true
+2026-12-14T05:27:20.7420283Z   ssh-user: git
+2026-12-14T05:27:20.7421211Z   persist-credentials: true
+2026-12-14T05:27:20.7422233Z   clean: true
+2026-12-14T05:27:20.7423472Z   sparse-checkout-cone-mode: true
+2026-12-14T05:27:20.7424923Z   fetch-depth: 1
+2026-12-14T05:27:20.7426230Z   fetch-tags: false
+2026-12-14T05:27:20.7427578Z   show-progress: true
+2026-12-14T05:27:20.7428870Z   lfs: false
+2026-12-14T05:27:20.7430142Z   submodules: false
+2026-12-14T05:27:20.7431094Z   set-safe-directory: true
+2026-12-14T05:27:20.7432136Z   allow-unsafe-pr-checkout: false
+2026-12-14T05:27:20.7433718Z ##[endgroup]
+2026-12-14T05:27:21.0088753Z Syncing repository: catkiss62/ai-companion-build
+2026-12-14T05:27:21.0092565Z ##[group]Getting Git version info
+2026-12-14T05:27:21.0094952Z Working directory is '/home/runner/work/ai-companion-build/ai-companion-build'
+2026-12-14T05:27:21.0097649Z [command]/usr/bin/git version
+2026-12-14T05:27:21.0098894Z git version 2.56.1
+2026-12-14T05:27:21.0116845Z ##[endgroup]
+2026-12-14T05:27:21.0132084Z Temporarily overriding HOME='/home/runner/work/_temp/fa7ec77b-987f-4860-91d0-a4433448421c' before making global git config changes
+2026-12-14T05:27:21.0135127Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-14T05:27:21.0138428Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-14T05:27:21.0212930Z Deleting the contents of '/home/runner/work/ai-companion-build/ai-companion-build'
+2026-12-14T05:27:21.0218441Z ##[group]Initializing the repository
+2026-12-14T05:27:21.0222477Z [command]/usr/bin/git init /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-14T05:27:21.0328666Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-14T05:27:21.0333639Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-14T05:27:21.0337273Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-14T05:27:21.0340447Z hint: call:
+2026-12-14T05:27:21.0342326Z hint:
+2026-12-14T05:27:21.0344325Z hint: 	git config --global init.defaultBranch <name>
+2026-12-14T05:27:21.0346550Z hint:
+2026-12-14T05:27:21.0348600Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-14T05:27:21.0352051Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-14T05:27:21.0354732Z hint:
+2026-12-14T05:27:21.0356390Z hint: 	git branch -m <name>
+2026-12-14T05:27:21.0358236Z hint:
+2026-12-14T05:27:21.0361028Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-14T05:27:21.0365035Z Initialized empty Git repository in /home/runner/work/ai-companion-build/ai-companion-build/.git/
+2026-12-14T05:27:21.0371411Z [command]/usr/bin/git remote add origin https://github.com/catkiss62/ai-companion-build
+2026-12-14T05:27:21.0407586Z ##[endgroup]
+2026-12-14T05:27:21.0410145Z ##[group]Disabling automatic garbage collection
+2026-12-14T05:27:21.0412556Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-14T05:27:21.0452792Z ##[endgroup]
+2026-12-14T05:27:21.0454988Z ##[group]Setting up auth
+2026-12-14T05:27:21.0460276Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-14T05:27:21.0510124Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-14T05:27:21.1041371Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-14T05:27:21.1076126Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-14T05:27:21.1393227Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-14T05:27:21.1436717Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-14T05:27:21.1744188Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-14T05:27:21.1790298Z ##[endgroup]
+2026-12-14T05:27:21.1800505Z ##[group]Fetching the repository
+2026-12-14T05:27:21.1805159Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +4f479d5bd5583c593b3485f8b273be93847d56e5:refs/remotes/origin/agent/v042107-review-recovery
+2026-12-14T05:27:24.4632170Z From https://github.com/catkiss62/ai-companion-build
+2026-12-14T05:27:24.4633105Z  * [new ref]         4f479d5bd5583c593b3485f8b273be93847d56e5 -> origin/agent/v042107-review-recovery
+2026-12-14T05:27:24.4637192Z ##[endgroup]
+2026-12-14T05:27:24.4638020Z ##[group]Determining the checkout info
+2026-12-14T05:27:24.4640382Z ##[endgroup]
+2026-12-14T05:27:24.4646691Z [command]/usr/bin/git sparse-checkout disable
+2026-12-14T05:27:24.4701263Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-14T05:27:24.4734399Z ##[group]Checking out the ref
+2026-12-14T05:27:24.4750337Z [command]/usr/bin/git checkout --progress --force -B agent/v042107-review-recovery refs/remotes/origin/agent/v042107-review-recovery
+2026-12-14T05:27:25.0092046Z Switched to a new branch 'agent/v042107-review-recovery'
+2026-12-14T05:27:25.0095498Z branch 'agent/v042107-review-recovery' set up to track 'origin/agent/v042107-review-recovery'.
+2026-12-14T05:27:25.0133290Z ##[endgroup]
+2026-12-14T05:27:25.0187648Z [command]/usr/bin/git log -1 --format=%H
+2026-12-14T05:27:25.0216436Z 4f479d5bd5583c593b3485f8b273be93847d56e5
+2026-12-14T05:27:25.0468045Z ##[group]Run install -D -m 0644 app/tools/ci/maven-central.gradle ~/.gradle/init.d/companion-maven-central.gradle
+2026-12-14T05:27:25.0468975Z [36;1minstall -D -m 0644 app/tools/ci/maven-central.gradle ~/.gradle/init.d/companion-maven-central.gradle[0m
+2026-12-14T05:27:25.0508501Z shell: /usr/bin/bash -e {0}
+2026-12-14T05:27:25.0508794Z ##[endgroup]
+2026-12-14T05:27:25.0725707Z ##[group]Run actions/setup-python@v5
+2026-12-14T05:27:25.0726007Z with:
+2026-12-14T05:27:25.0726222Z   python-version: 3.11
+2026-12-14T05:27:25.0726491Z   check-latest: false
+2026-12-14T05:27:25.0728805Z   token: ***
+2026-12-14T05:27:25.0729032Z   update-environment: true
+2026-12-14T05:27:25.0729529Z   allow-prereleases: false
+2026-12-14T05:27:25.0729772Z   freethreaded: false
+2026-12-14T05:27:25.0730011Z ##[endgroup]
+2026-12-14T05:27:25.2155911Z ##[group]Installed versions
+2026-12-14T05:27:25.2284437Z (node:2503) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-14T05:27:25.2285724Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-14T05:27:25.2286465Z Successfully set up CPython (3.11.18)
+2026-12-14T05:27:25.2290441Z ##[endgroup]
+2026-12-14T05:27:25.2470173Z ##[group]Run set -euo pipefail
+2026-12-14T05:27:25.2471277Z [36;1mset -euo pipefail[0m
+2026-12-14T05:27:25.2471659Z [36;1mGENIE_TAG='genie-tts-private-runtime-v0.7.6-jiuhu'[0m
+2026-12-14T05:27:25.2472264Z [36;1mGENIE_APK='Genie-TTS-Android-v0.7.6-Jiuhu-4-candidates-test.apk'[0m
+2026-12-14T05:27:25.2472946Z [36;1mGENIE_APK_SHA256='af90aeaf84afdb383bd71584a5512609666c9af38110ea192ebde6f2c84ceb43'[0m
+2026-12-14T05:27:25.2473582Z [36;1mFRONTEND_TAG='genie-tts-private-runtime-v0.6.4'[0m
+2026-12-14T05:27:25.2473969Z [36;1mFRONTEND_APK='Genie-TTS-v0.6.4-Verified.apk'[0m
+2026-12-14T05:27:25.2474471Z [36;1mFRONTEND_SHA='Genie-TTS-v0.6.4-Verified.apk.sha256'[0m
+2026-12-14T05:27:25.2474844Z [36;1mmkdir -p .genie-payload/unpacked[0m
+2026-12-14T05:27:25.2475339Z [36;1m# GitHub's release-by-tag endpoint returns 404 for an unpublished[0m
+2026-12-14T05:27:25.2475867Z [36;1m# draft, even though authenticated release-list calls can see it.[0m
+2026-12-14T05:27:25.2476454Z [36;1m# Resolve the private draft by tag_name, then download each asset by[0m
+2026-12-14T05:27:25.2477091Z [36;1m# its authenticated release-asset ID without publishing the model.[0m
+2026-12-14T05:27:25.2477613Z [36;1mGENIE_RELEASE_ID="$(gh api --paginate \[0m
+2026-12-14T05:27:25.2478005Z [36;1m  "/repos/${GITHUB_REPOSITORY}/releases?per_page=100" \[0m
+2026-12-14T05:27:25.2478581Z [36;1m  --jq ".[] | select(.draft and .tag_name == \"${GENIE_TAG}\") | .id" | head -1)"[0m
+2026-12-14T05:27:25.2478992Z [36;1mtest -n "${GENIE_RELEASE_ID}"[0m
+2026-12-14T05:27:25.2479568Z [36;1mGENIE_ASSET_ID="$(gh api \[0m
+2026-12-14T05:27:25.2480001Z [36;1m  "/repos/${GITHUB_REPOSITORY}/releases/${GENIE_RELEASE_ID}/assets?per_page=100" \[0m
+2026-12-14T05:27:25.2480628Z [36;1m  --jq ".[] | select(.name == \"${GENIE_APK}\") | .id")"[0m
+2026-12-14T05:27:25.2481087Z [36;1mtest -n "${GENIE_ASSET_ID}"[0m
+2026-12-14T05:27:25.2481376Z [36;1mgh api --method GET \[0m
+2026-12-14T05:27:25.2481775Z [36;1m  -H 'Accept: application/octet-stream' \[0m
+2026-12-14T05:27:25.2482238Z [36;1m  "/repos/${GITHUB_REPOSITORY}/releases/assets/${GENIE_ASSET_ID}" \[0m
+2026-12-14T05:27:25.2482971Z [36;1m  > ".genie-payload/${GENIE_APK}"[0m
+2026-12-14T05:27:25.2483499Z [36;1mecho "${GENIE_APK_SHA256}  .genie-payload/${GENIE_APK}" | sha256sum -c -[0m
+2026-12-14T05:27:25.2484008Z [36;1m# The v0.7.6 Jiuhu candidate APK intentionally carries only the[0m
+2026-12-14T05:27:25.2484601Z [36;1m# acoustic pack. Keep the already built-and-verified multilingual[0m
+2026-12-14T05:27:25.2485215Z [36;1m# OpenJTalk dictionary/JNI adapter as a separate pinned dependency;[0m
+2026-12-14T05:27:25.2485692Z [36;1m# never extract its retired Tiandou benchmark into this build.[0m
+2026-12-14T05:27:25.2486222Z [36;1mFRONTEND_RELEASE_ID="$(gh api --paginate \[0m
+2026-12-14T05:27:25.2486697Z [36;1m  "/repos/${GITHUB_REPOSITORY}/releases?per_page=100" \[0m
+2026-12-14T05:27:25.2487195Z [36;1m  --jq ".[] | select(.draft and .tag_name == \"${FRONTEND_TAG}\") | .id" | head -1)"[0m
+2026-12-14T05:27:25.2487727Z [36;1mtest -n "${FRONTEND_RELEASE_ID}"[0m
+2026-12-14T05:27:25.2488106Z [36;1mfor FRONTEND_ASSET in "${FRONTEND_APK}" "${FRONTEND_SHA}"; do[0m
+2026-12-14T05:27:25.2488597Z [36;1m  FRONTEND_ASSET_ID="$(gh api \[0m
+2026-12-14T05:27:25.2489312Z [36;1m    "/repos/${GITHUB_REPOSITORY}/releases/${FRONTEND_RELEASE_ID}/assets?per_page=100" \[0m
+2026-12-14T05:27:25.2489870Z [36;1m    --jq ".[] | select(.name == \"${FRONTEND_ASSET}\") | .id")"[0m
+2026-12-14T05:27:25.2490293Z [36;1m  test -n "${FRONTEND_ASSET_ID}"[0m
+2026-12-14T05:27:25.2490576Z [36;1m  gh api --method GET \[0m
+2026-12-14T05:27:25.2490982Z [36;1m    -H 'Accept: application/octet-stream' \[0m
+2026-12-14T05:27:25.2491406Z [36;1m    "/repos/${GITHUB_REPOSITORY}/releases/assets/${FRONTEND_ASSET_ID}" \[0m
+2026-12-14T05:27:25.2491935Z [36;1m    > ".genie-payload/${FRONTEND_ASSET}"[0m
+2026-12-14T05:27:25.2492225Z [36;1mdone[0m
+2026-12-14T05:27:25.2492802Z [36;1msed "s#  ${FRONTEND_APK}#  .genie-payload/${FRONTEND_APK}#" \[0m
+2026-12-14T05:27:25.2493308Z [36;1m  ".genie-payload/${FRONTEND_SHA}" | sha256sum -c -[0m
+2026-12-14T05:27:25.2493677Z [36;1munzip -q ".genie-payload/${GENIE_APK}" \[0m
+2026-12-14T05:27:25.2494087Z [36;1m  'assets/benchmark_jiuhu/*' \[0m
+2026-12-14T05:27:25.2494389Z [36;1m  'lib/arm64-v8a/libonnxruntime.so' \[0m
+2026-12-14T05:27:25.2494706Z [36;1m  -d .genie-payload/unpacked[0m
+2026-12-14T05:27:25.2495179Z [36;1m# Keep the pinned Jiuhu ORT only as the post-build byte-identity[0m
+2026-12-14T05:27:25.2495887Z [36;1m# reference. The app dependency still supplies the packaged library.[0m
+2026-12-14T05:27:25.2496370Z [36;1munzip -q ".genie-payload/${FRONTEND_APK}" \[0m
+2026-12-14T05:27:25.2496777Z [36;1m  'assets/openjtalk/*' \[0m
+2026-12-14T05:27:25.2497085Z [36;1m  'lib/arm64-v8a/libopenjtalk_native.so' \[0m
+2026-12-14T05:27:25.2497533Z [36;1m  'lib/arm64-v8a/libgenie_frontend.so' \[0m
+2026-12-14T05:27:25.2497869Z [36;1m  'lib/arm64-v8a/libc++_shared.so' \[0m
+2026-12-14T05:27:25.2498287Z [36;1m  -d .genie-payload/unpacked[0m
+2026-12-14T05:27:25.2498732Z [36;1m# MAINTENANCE: base jiuhu_idle50 is historical, NOT the current lively reference.[0m
+2026-12-14T05:27:25.2499552Z [36;1m# +446 overlay and all six prompt tensors are required. Do not remove[0m
+2026-12-14T05:27:25.2500274Z [36;1m# this step or reuse old features unless the user explicitly requests rollback.[0m
+2026-12-14T05:27:25.2500909Z [36;1m# Replace only lively prompts; the encrypted payload is unlocked by[0m
+2026-12-14T05:27:25.2501459Z [36;1m# the already pinned private base APK, never by a source-tree secret.[0m
+2026-12-14T05:27:25.2502004Z [36;1mpython3 app/tools/test_jiuhu_lively_overlay.py[0m
+2026-12-14T05:27:25.2502392Z [36;1mpython3 app/tools/apply_jiuhu_lively_overlay.py \[0m
+2026-12-14T05:27:25.2502883Z [36;1m  --base-apk ".genie-payload/${GENIE_APK}" \[0m
+2026-12-14T05:27:25.2503340Z [36;1m  --root .genie-payload/unpacked/assets/benchmark_jiuhu \[0m
+2026-12-14T05:27:25.2503832Z [36;1m  --overlay app/private-overlays/jiuhu-lively-20261117.enc[0m
+2026-12-14T05:27:25.2504613Z [36;1mpython3 -m pip install --quiet --target .voice-verify numpy==2.2.6 onnxruntime==1.22.1[0m
+2026-12-14T05:27:25.2505196Z [36;1mPYTHONPATH=.voice-verify python3 app/tools/verify_jiuhu_voice_bundle.py \[0m
+2026-12-14T05:27:25.2505714Z [36;1m  .genie-payload/unpacked/assets/benchmark_jiuhu[0m
+2026-12-14T05:27:25.2506255Z [36;1mpython3 - <<'PY'[0m
+2026-12-14T05:27:25.2506728Z [36;1mimport hashlib, json, pathlib, math, struct, wave[0m
+2026-12-14T05:27:25.2507243Z [36;1m[0m
+2026-12-14T05:27:25.2507755Z [36;1mroot = pathlib.Path('.genie-payload/unpacked/assets/benchmark_jiuhu')[0m
+2026-12-14T05:27:25.2508436Z [36;1mpath = root / 'manifest.json'[0m
+2026-12-14T05:27:25.2509072Z [36;1mmanifest = json.loads(path.read_text(encoding='utf-8'))[0m
+2026-12-14T05:27:25.2509831Z [36;1mexpected_models = {[0m
+2026-12-14T05:27:25.2510638Z [36;1m    'models/t2s_encoder_fp32.bin': (11465732, '2729a0bc3bfa297b86dae07190f010653806a5f466ffe654a7cd9291445ee986'),[0m
+2026-12-14T05:27:25.2511952Z [36;1m    'models/t2s_encoder_fp32.onnx': (14568, 'f6eb1acd47c8e6d36b777886981a49122e8e070a5eb9888d458fb188dc139f75'),[0m
+2026-12-14T05:27:25.2513317Z [36;1m    'models/t2s_first_stage_decoder_fp32.onnx': (416803, '868f395999508905128c5325c5db4f4b37b2e70e04d6e2719fec64cbb60ee7f9'),[0m
+2026-12-14T05:27:25.2514687Z [36;1m    'models/t2s_shared_fp32.bin': (306827268, '07c40df473ddb08e259357ddf17173ffc3f82ce1a3e208cd1dd438f0dd01c445'),[0m
+2026-12-14T05:27:25.2515821Z [36;1m    'models/t2s_stage_decoder_fp32.onnx': (417625, '3f02881c517423deb610f86d5441bd9825937c5069f3887cacefa1e9dc403b0d'),[0m
+2026-12-14T05:27:25.2516606Z [36;1m    'models/vits_fp32.bin': (175582720, 'bfd6558dee03e06fafa2225d906f27e0f303395951d8cc4b8f2b26b3da2e99c2'),[0m
+2026-12-14T05:27:25.2517603Z [36;1m    'models/vits_fp32.onnx': (1654702, 'ce3495f0cd976270274d0f5c68377acb10e7347ca03e86346a42a0a99e769168'),[0m
+2026-12-14T05:27:25.2518372Z [36;1m}[0m
+2026-12-14T05:27:25.2518709Z [36;1massert manifest['models'] == {[0m
+2026-12-14T05:27:25.2519052Z [36;1m    'encoder': 'models/t2s_encoder_fp32.onnx',[0m
+2026-12-14T05:27:25.2519729Z [36;1m    'first_decoder': 'models/t2s_first_stage_decoder_fp32.onnx',[0m
+2026-12-14T05:27:25.2520437Z [36;1m    'stage_decoder': 'models/t2s_stage_decoder_fp32.onnx',[0m
+2026-12-14T05:27:25.2520981Z [36;1m    'vocoder': 'models/vits_fp32.onnx',[0m
+2026-12-14T05:27:25.2521389Z [36;1m}[0m
+2026-12-14T05:27:25.2521650Z [36;1m[0m
+2026-12-14T05:27:25.2521937Z [36;1mdef sha256(candidate):[0m
+2026-12-14T05:27:25.2522324Z [36;1m    digest = hashlib.sha256()[0m
+2026-12-14T05:27:25.2522913Z [36;1m    with candidate.open('rb') as source:[0m
+2026-12-14T05:27:25.2523793Z [36;1m        for chunk in iter(lambda: source.read(1024 * 1024), b''):[0m
+2026-12-14T05:27:25.2524433Z [36;1m            digest.update(chunk)[0m
+2026-12-14T05:27:25.2525007Z [36;1m    return digest.hexdigest()[0m
+2026-12-14T05:27:25.2525450Z [36;1m[0m
+2026-12-14T05:27:25.2525953Z [36;1msource_integrity = manifest.get('asset_integrity', {})[0m
+2026-12-14T05:27:25.2526838Z [36;1mfor relative, expected in expected_models.items():[0m
+2026-12-14T05:27:25.2527569Z [36;1m    candidate = root / relative[0m
+2026-12-14T05:27:25.2528224Z [36;1m    expected_bytes, expected_sha = expected[0m
+2026-12-14T05:27:25.2528952Z [36;1m    assert candidate.stat().st_size == expected_bytes, relative[0m
+2026-12-14T05:27:25.2530005Z [36;1m    assert sha256(candidate) == expected_sha, relative[0m
+2026-12-14T05:27:25.2530631Z [36;1m    declared = source_integrity.get(relative, {})[0m
+2026-12-14T05:27:25.2531293Z [36;1m    assert declared.get('bytes') == expected_bytes, relative[0m
+2026-12-14T05:27:25.2531991Z [36;1m    assert declared.get('sha256') == expected_sha, relative[0m
+2026-12-14T05:27:25.2532567Z [36;1mproduction_ids = {[0m
+2026-12-14T05:27:25.2532967Z [36;1m    'jiuhu_idle50',[0m
+2026-12-14T05:27:25.2533375Z [36;1m    'jiuhu_bento_tools',[0m
+2026-12-14T05:27:25.2533800Z [36;1m    'jiuhu_dream_days',[0m
+2026-12-14T05:27:25.2534443Z [36;1m    'jiuhu_devotion',[0m
+2026-12-14T05:27:25.2534821Z [36;1m}[0m
+2026-12-14T05:27:25.2535375Z [36;1mcases = [case for case in manifest['cases'] if case.get('id') in production_ids][0m
+2026-12-14T05:27:25.2536177Z [36;1massert {case['id'] for case in cases} == production_ids[0m
+2026-12-14T05:27:25.2536622Z [36;1massert [case['id'] for case in cases] == [[0m
+2026-12-14T05:27:25.2536929Z [36;1m    'jiuhu_idle50',[0m
+2026-12-14T05:27:25.2537184Z [36;1m    'jiuhu_bento_tools',[0m
+2026-12-14T05:27:25.2537448Z [36;1m    'jiuhu_dream_days',[0m
+2026-12-14T05:27:25.2537706Z [36;1m    'jiuhu_devotion',[0m
+2026-12-14T05:27:25.2537945Z [36;1m][0m
+2026-12-14T05:27:25.2538157Z [36;1mdef normalized(values):[0m
+2026-12-14T05:27:25.2538438Z [36;1m    mean = sum(values) / len(values)[0m
+2026-12-14T05:27:25.2538859Z [36;1m    variance = sum((value - mean) ** 2 for value in values) / len(values)[0m
+2026-12-14T05:27:25.2539489Z [36;1m    scale = max(math.sqrt(variance), 1e-9)[0m
+2026-12-14T05:27:25.2539891Z [36;1m    return [round((value - mean) / scale, 7) for value in values][0m
+2026-12-14T05:27:25.2540261Z [36;1m[0m
+2026-12-14T05:27:25.2540515Z [36;1mdef reference_features(candidate, bins=64):[0m
+2026-12-14T05:27:25.2540888Z [36;1m    with wave.open(str(candidate), 'rb') as source:[0m
+2026-12-14T05:27:25.2541245Z [36;1m        channels = source.getnchannels()[0m
+2026-12-14T05:27:25.2541614Z [36;1m        width = source.getsampwidth()[0m
+2026-12-14T05:27:25.2542014Z [36;1m        rate = source.getframerate()[0m
+2026-12-14T05:27:25.2542397Z [36;1m        frames = source.getnframes()[0m
+2026-12-14T05:27:25.2542898Z [36;1m        raw = source.readframes(frames)[0m
+2026-12-14T05:27:25.2543505Z [36;1m    assert width in (1, 2, 4), (candidate, width)[0m
+2026-12-14T05:27:25.2544038Z [36;1m    formats = {1: 'B', 2: 'h', 4: 'i'}[0m
+2026-12-14T05:27:25.2544746Z [36;1m    unit = struct.calcsize('<' + formats[width])[0m
+2026-12-14T05:27:25.2545475Z [36;1m    values = struct.unpack('<' + formats[width] * (len(raw) // unit), raw)[0m
+2026-12-14T05:27:25.2546167Z [36;1m    peak = float((1 << (width * 8 - 1)) - 1)[0m
+2026-12-14T05:27:25.2546692Z [36;1m    offset = 128.0 if width == 1 else 0.0[0m
+2026-12-14T05:27:25.2547272Z [36;1m    mono = [][0m
+2026-12-14T05:27:25.2547790Z [36;1m    for index in range(0, len(values), channels):[0m
+2026-12-14T05:27:25.2548846Z [36;1m        mono.append(sum((float(value) - offset) / peak for value in values[index:index + channels]) / channels)[0m
+2026-12-14T05:27:25.2549762Z [36;1m    envelope, crossing = [], [][0m
+2026-12-14T05:27:25.2550355Z [36;1m    for bin_index in range(bins):[0m
+2026-12-14T05:27:25.2550891Z [36;1m        start = len(mono) * bin_index // bins[0m
+2026-12-14T05:27:25.2551542Z [36;1m        end = min(len(mono), max(start + 1, len(mono) * (bin_index + 1) // bins))[0m
+2026-12-14T05:27:25.2552203Z [36;1m        chunk = mono[start:end][0m
+2026-12-14T05:27:25.2552805Z [36;1m        rms = math.sqrt(sum(value * value for value in chunk) / len(chunk))[0m
+2026-12-14T05:27:25.2553662Z [36;1m        changes = sum((chunk[i] >= 0) != (chunk[i - 1] >= 0) for i in range(1, len(chunk)))[0m
+2026-12-14T05:27:25.2554416Z [36;1m        envelope.append(math.log(1.0 + 1000.0 * rms))[0m
+2026-12-14T05:27:25.2555062Z [36;1m        crossing.append(changes / max(1, len(chunk) - 1))[0m
+2026-12-14T05:27:25.2555608Z [36;1m    return {[0m
+2026-12-14T05:27:25.2556011Z [36;1m        'duration_ms': frames * 1000 // rate,[0m
+2026-12-14T05:27:25.2556544Z [36;1m        'envelope': normalized(envelope),[0m
+2026-12-14T05:27:25.2557094Z [36;1m        'zero_crossing': normalized(crossing),[0m
+2026-12-14T05:27:25.2557570Z [36;1m    }[0m
+2026-12-14T05:27:25.2557887Z [36;1m[0m
+2026-12-14T05:27:25.2558240Z [36;1mecho_guard = {'version': 1, 'cases': {}}[0m
+2026-12-14T05:27:25.2581992Z [36;1mfor case in cases:[0m
+2026-12-14T05:27:25.2582365Z [36;1m    reference_audio = case.get('reference_audio')[0m
+2026-12-14T05:27:25.2583008Z [36;1m    reference_text = case.get('reference_text', '').strip()[0m
+2026-12-14T05:27:25.2583397Z [36;1m    assert reference_audio, case['id'][0m
+2026-12-14T05:27:25.2583763Z [36;1m    features = reference_features(root / reference_audio)[0m
+2026-12-14T05:27:25.2584290Z [36;1m    features['input_text_sha256'] = hashlib.sha256(reference_text.encode('utf-8')).hexdigest()[0m
+2026-12-14T05:27:25.2584795Z [36;1m    echo_guard['cases'][case['id']] = features[0m
+2026-12-14T05:27:25.2585133Z [36;1m    case.pop('reference_audio', None)[0m
+2026-12-14T05:27:25.2585437Z [36;1m    case.pop('feature_tensors', None)[0m
+2026-12-14T05:27:25.2585774Z [36;1mguard_path = root / 'reference_echo_guard.json'[0m
+2026-12-14T05:27:25.2586521Z [36;1mguard_path.write_text(json.dumps(echo_guard, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')[0m
+2026-12-14T05:27:25.2587164Z [36;1mmanifest['reference_echo_guard'] = guard_path.name[0m
+2026-12-14T05:27:25.2587513Z [36;1mmanifest['cases'] = cases[0m
+2026-12-14T05:27:25.2587789Z [36;1mmanifest['presets'] = [][0m
+2026-12-14T05:27:25.2588067Z [36;1mmanifest['feature_modes'] = [][0m
+2026-12-14T05:27:25.2588330Z [36;1m[0m
+2026-12-14T05:27:25.2588571Z [36;1mdef strings(value):[0m
+2026-12-14T05:27:25.2588840Z [36;1m    if isinstance(value, str):[0m
+2026-12-14T05:27:25.2589281Z [36;1m        yield value[0m
+2026-12-14T05:27:25.2589582Z [36;1m    elif isinstance(value, dict):[0m
+2026-12-14T05:27:25.2589993Z [36;1m        for item in value.values():[0m
+2026-12-14T05:27:25.2590315Z [36;1m            yield from strings(item)[0m
+2026-12-14T05:27:25.2590622Z [36;1m    elif isinstance(value, list):[0m
+2026-12-14T05:27:25.2590899Z [36;1m        for item in value:[0m
+2026-12-14T05:27:25.2591168Z [36;1m            yield from strings(item)[0m
+2026-12-14T05:27:25.2591429Z [36;1m[0m
+2026-12-14T05:27:25.2591634Z [36;1mreferenced = set(strings({[0m
+2026-12-14T05:27:25.2592194Z [36;1m    key: value for key, value in manifest.items() if key != 'asset_files'[0m
+2026-12-14T05:27:25.2592591Z [36;1m}))[0m
+2026-12-14T05:27:25.2592871Z [36;1mexternal_roberta = manifest['frontend']['roberta'][0m
+2026-12-14T05:27:25.2593256Z [36;1mfor candidate in tuple(root.rglob('*')):[0m
+2026-12-14T05:27:25.2593614Z [36;1m    if not candidate.is_file() or candidate == path:[0m
+2026-12-14T05:27:25.2593934Z [36;1m        continue[0m
+2026-12-14T05:27:25.2594246Z [36;1m    relative = candidate.relative_to(root).as_posix()[0m
+2026-12-14T05:27:25.2594675Z [36;1m    # Keep only the seven exact model assets whose graph/data hashes[0m
+2026-12-14T05:27:25.2595158Z [36;1m    # were validated above. In particular, reject interrupted atomic[0m
+2026-12-14T05:27:25.2595612Z [36;1m    # write remnants such as models/.vits_fp32.bin.* rather than[0m
+2026-12-14T05:27:25.2596067Z [36;1m    # copying every file found under models/ into the production APK.[0m
+2026-12-14T05:27:25.2596434Z [36;1m    if ([0m
+2026-12-14T05:27:25.2596666Z [36;1m        relative == external_roberta[0m
+2026-12-14T05:27:25.2597078Z [36;1m        or (relative.startswith('models/') and relative not in expected_models)[0m
+2026-12-14T05:27:25.2597593Z [36;1m        or (not relative.startswith('models/') and relative not in referenced)[0m
+2026-12-14T05:27:25.2597969Z [36;1m    ):[0m
+2026-12-14T05:27:25.2598183Z [36;1m        candidate.unlink()[0m
+2026-12-14T05:27:25.2598445Z [36;1mfor directory in sorted([0m
+2026-12-14T05:27:25.2598803Z [36;1m    (candidate for candidate in root.rglob('*') if candidate.is_dir()),[0m
+2026-12-14T05:27:25.2599562Z [36;1m    key=lambda candidate: len(candidate.parts),[0m
+2026-12-14T05:27:25.2599925Z [36;1m    reverse=True,[0m
+2026-12-14T05:27:25.2600155Z [36;1m):[0m
+2026-12-14T05:27:25.2600368Z [36;1m    try:[0m
+2026-12-14T05:27:25.2600706Z [36;1m        directory.rmdir()[0m
+2026-12-14T05:27:25.2600979Z [36;1m    except OSError:[0m
+2026-12-14T05:27:25.2601259Z [36;1m        pass[0m
+2026-12-14T05:27:25.2601514Z [36;1mmanifest['asset_files'] = sorted([0m
+2026-12-14T05:27:25.2601990Z [36;1m    candidate.relative_to(root).as_posix()[0m
+2026-12-14T05:27:25.2602316Z [36;1m    for candidate in root.rglob('*')[0m
+2026-12-14T05:27:25.2602652Z [36;1m    if candidate.is_file() and candidate != path[0m
+2026-12-14T05:27:25.2602976Z [36;1m) + ['manifest.json'][0m
+2026-12-14T05:27:25.2603247Z [36;1mexpected_reference_inputs = {[0m
+2026-12-14T05:27:25.2603616Z [36;1m    'ref_seq', 'ref_bert', 'ssl_content', 'ref_audio', 'ge', 'ge_advanced'[0m
+2026-12-14T05:27:25.2603978Z [36;1m}[0m
+2026-12-14T05:27:25.2604182Z [36;1mfor case in cases:[0m
+2026-12-14T05:27:25.2604506Z [36;1m    actual_inputs = {item['name'] for item in case['tensors']}[0m
+2026-12-14T05:27:25.2604924Z [36;1m    assert actual_inputs == expected_reference_inputs, ([0m
+2026-12-14T05:27:25.2605391Z [36;1m        f"incomplete Jiuhu V2Pro prompt tensors: {case['id']} {actual_inputs}"[0m
+2026-12-14T05:27:25.2605779Z [36;1m    )[0m
+2026-12-14T05:27:25.2605988Z [36;1mactual_models = {[0m
+2026-12-14T05:27:25.2606268Z [36;1m    candidate.relative_to(root).as_posix()[0m
+2026-12-14T05:27:25.2606595Z [36;1m    for candidate in (root / 'models').iterdir()[0m
+2026-12-14T05:27:25.2606915Z [36;1m    if candidate.is_file()[0m
+2026-12-14T05:27:25.2607167Z [36;1m}[0m
+2026-12-14T05:27:25.2607449Z [36;1massert actual_models == set(expected_models), actual_models[0m
+2026-12-14T05:27:25.2607810Z [36;1mprompt_signatures = {}[0m
+2026-12-14T05:27:25.2608182Z [36;1mindependent_prompt_names = {'ssl_content', 'ref_audio', 'ge', 'ge_advanced'}[0m
+2026-12-14T05:27:25.2608575Z [36;1mfor case in cases:[0m
+2026-12-14T05:27:25.2608854Z [36;1m    signature = tuple([0m
+2026-12-14T05:27:25.2609268Z [36;1m        sha256(root / item['file'])[0m
+2026-12-14T05:27:25.2609589Z [36;1m        for item in case['tensors'][0m
+2026-12-14T05:27:25.2609901Z [36;1m        if item['name'] in independent_prompt_names[0m
+2026-12-14T05:27:25.2610337Z [36;1m    )[0m
+2026-12-14T05:27:25.2610644Z [36;1m    assert len(signature) == len(independent_prompt_names), case['id'][0m
+2026-12-14T05:27:25.2611060Z [36;1m    prompt_signatures[case['id']] = signature[0m
+2026-12-14T05:27:25.2611691Z [36;1massert len(set(prompt_signatures.values())) == len(cases), prompt_signatures[0m
+2026-12-14T05:27:25.2612088Z [36;1m[0m
+2026-12-14T05:27:25.2612303Z [36;1mmanifest['asset_integrity'] = {[0m
+2026-12-14T05:27:25.2612576Z [36;1m    relative: {[0m
+2026-12-14T05:27:25.2612845Z [36;1m        'bytes': (root / relative).stat().st_size,[0m
+2026-12-14T05:27:25.2613170Z [36;1m        'sha256': sha256(root / relative),[0m
+2026-12-14T05:27:25.2613449Z [36;1m    }[0m
+2026-12-14T05:27:25.2613688Z [36;1m    for relative in manifest['asset_files'][0m
+2026-12-14T05:27:25.2613996Z [36;1m    if relative != 'manifest.json'[0m
+2026-12-14T05:27:25.2614260Z [36;1m}[0m
+2026-12-14T05:27:25.2614473Z [36;1mpath.write_text([0m
+2026-12-14T05:27:25.2614788Z [36;1m    json.dumps(manifest, ensure_ascii=False, indent=2),[0m
+2026-12-14T05:27:25.2615129Z [36;1m    encoding='utf-8',[0m
+2026-12-14T05:27:25.2615366Z [36;1m)[0m
+2026-12-14T05:27:25.2615556Z [36;1massert not any([0m
+2026-12-14T05:27:25.2615821Z [36;1m    token in candidate.as_posix().lower()[0m
+2026-12-14T05:27:25.2616144Z [36;1m    for candidate in root.rglob('*')[0m
+2026-12-14T05:27:25.2616544Z [36;1m    for token in ('naiyou_', 'ref01', 'ref02', 'ref04', 'ref06', 'test_backup')[0m
+2026-12-14T05:27:25.2616914Z [36;1m)[0m
+2026-12-14T05:27:25.2617386Z [36;1mprint('Curated paired Jiuhu GPT/T2S + SoVITS/VITS runtime and four independent voices; discarded model temp remnants.')[0m
+2026-12-14T05:27:25.2617908Z [36;1mPY[0m
+2026-12-14T05:27:25.2618137Z [36;1mTTS_MAIN='app/android/app/src/main'[0m
+2026-12-14T05:27:25.2618521Z [36;1mmkdir -p "${TTS_MAIN}/assets" "${TTS_MAIN}/jniLibs/arm64-v8a"[0m
+2026-12-14T05:27:25.2619045Z [36;1mcp -a .genie-payload/unpacked/assets/benchmark_jiuhu "${TTS_MAIN}/assets/benchmark"[0m
+2026-12-14T05:27:25.2619891Z [36;1mcp -a .genie-payload/unpacked/assets/openjtalk "${TTS_MAIN}/assets/"[0m
+2026-12-14T05:27:25.2620531Z [36;1mcp .genie-payload/unpacked/lib/arm64-v8a/libopenjtalk_native.so \[0m
+2026-12-14T05:27:25.2620924Z [36;1m  "${TTS_MAIN}/jniLibs/arm64-v8a/"[0m
+2026-12-14T05:27:25.2621299Z [36;1mcp .genie-payload/unpacked/lib/arm64-v8a/libgenie_frontend.so \[0m
+2026-12-14T05:27:25.2621679Z [36;1m  "${TTS_MAIN}/jniLibs/arm64-v8a/"[0m
+2026-12-14T05:27:25.2622029Z [36;1mcp .genie-payload/unpacked/lib/arm64-v8a/libc++_shared.so \[0m
+2026-12-14T05:27:25.2622385Z [36;1m  "${TTS_MAIN}/jniLibs/arm64-v8a/"[0m
+2026-12-14T05:27:25.2622655Z [36;1mpython3 - <<'PY'[0m
+2026-12-14T05:27:25.2622913Z [36;1mimport hashlib, json, pathlib[0m
+2026-12-14T05:27:25.2623235Z [36;1mroot = pathlib.Path('app/android/app/src/main')[0m
+2026-12-14T05:27:25.2623547Z [36;1mfiles = [[0m
+2026-12-14T05:27:25.2623904Z [36;1m    path for base in (root / 'assets' / 'benchmark', root / 'assets' / 'openjtalk')[0m
+2026-12-14T05:27:25.2624349Z [36;1m    for path in base.rglob('*') if path.is_file()[0m
+2026-12-14T05:27:25.2624651Z [36;1m][0m
+2026-12-14T05:27:25.2624955Z [36;1mfiles.append(root / 'jniLibs/arm64-v8a/libopenjtalk_native.so')[0m
+2026-12-14T05:27:25.2625400Z [36;1mfiles.append(root / 'jniLibs/arm64-v8a/libgenie_frontend.so')[0m
+2026-12-14T05:27:25.2625831Z [36;1mfiles.append(root / 'jniLibs/arm64-v8a/libc++_shared.so')[0m
+2026-12-14T05:27:25.2626163Z [36;1mmanifest = {[0m
+2026-12-14T05:27:25.2626405Z [36;1m    str(path.relative_to(root)): {[0m
+2026-12-14T05:27:25.2626706Z [36;1m        'size': path.stat().st_size,[0m
+2026-12-14T05:27:25.2627068Z [36;1m        'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),[0m
+2026-12-14T05:27:25.2627418Z [36;1m    }[0m
+2026-12-14T05:27:25.2627761Z [36;1m    for path in files[0m
+2026-12-14T05:27:25.2627997Z [36;1m}[0m
+2026-12-14T05:27:25.2628471Z [36;1mpathlib.Path('.genie-payload/extracted-manifest.json').write_text([0m
+2026-12-14T05:27:25.2628946Z [36;1m    json.dumps(manifest, sort_keys=True), encoding='utf-8'[0m
+2026-12-14T05:27:25.2629508Z [36;1m)[0m
+2026-12-14T05:27:25.2629838Z [36;1mprint(f'Restored {len(manifest)} curated Genie/OpenJTalk payload files.')[0m
+2026-12-14T05:27:25.2630218Z [36;1mPY[0m
+2026-12-14T05:27:25.2680910Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-14T05:27:25.2681310Z env:
+2026-12-14T05:27:25.2681598Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:27:25.2682096Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-14T05:27:25.2682530Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:27:25.2682914Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:27:25.2683295Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:27:25.2683692Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-14T05:27:25.2686220Z   GH_TOKEN: ***
+2026-12-14T05:27:25.2686466Z ##[endgroup]
+2026-12-14T05:27:41.4764300Z .genie-payload/Genie-TTS-Android-v0.7.6-Jiuhu-4-candidates-test.apk: OK
+2026-12-14T05:27:51.1754345Z .genie-payload/Genie-TTS-v0.6.4-Verified.apk: OK
+2026-12-14T05:27:57.9664931Z .......
+2026-12-14T05:27:57.9665485Z ----------------------------------------------------------------------
+2026-12-14T05:27:57.9666036Z Ran 7 tests in 0.039s
+2026-12-14T05:27:57.9666267Z 
+2026-12-14T05:27:57.9666397Z OK
+2026-12-14T05:27:57.9680327Z Lively reference and six tensors updated; three other voices and model paths unchanged.
+2026-12-14T05:27:58.5938370Z Lively reference and six tensors updated; three other voices and model paths unchanged.
+2026-12-14T05:28:11.1062162Z 
+2026-12-14T05:28:11.1062798Z [notice] A new release of pip is available: 26.3 -> 26.3.1
+2026-12-14T05:28:11.1063266Z [notice] To update, run: pip install --upgrade pip
+2026-12-14T05:28:26.8568262Z benchmark_jiuhu:jiuhu_idle50: PASS · 83 decoder steps · 104960 samples · 3.28s
+2026-12-14T05:28:26.8569504Z benchmark_jiuhu:jiuhu_bento_tools: PASS · 92 decoder steps · 116480 samples · 3.64s
+2026-12-14T05:28:26.8571186Z benchmark_jiuhu:jiuhu_dream_days: PASS · 129 decoder steps · 163840 samples · 5.12s
+2026-12-14T05:28:26.8572119Z benchmark_jiuhu:jiuhu_devotion: PASS · 92 decoder steps · 116480 samples · 3.64s
+2026-12-14T05:28:28.2606887Z Curated paired Jiuhu GPT/T2S + SoVITS/VITS runtime and four independent voices; discarded model temp remnants.
+2026-12-14T05:28:29.2554417Z Restored 49 curated Genie/OpenJTalk payload files.
+2026-12-14T05:28:29.2648926Z ##[group]Run set -euo pipefail
+2026-12-14T05:28:29.2649470Z [36;1mset -euo pipefail[0m
+2026-12-14T05:28:29.2649738Z [36;1mtest -f app/pubspec.yaml[0m
+2026-12-14T05:28:29.2650067Z [36;1mgrep -Fqx 'version: 0.42.336+580' app/pubspec.yaml[0m
+2026-12-14T05:28:29.2650574Z [36;1mgrep -Fqx '  static const int schemaVersion = 67;' app/lib/core/database/app_database.dart[0m
+2026-12-14T05:28:29.2651054Z [36;1mtest -d app/lib[0m
+2026-12-14T05:28:29.2651307Z [36;1mtest -d app/android[0m
+2026-12-14T05:28:29.2651586Z [36;1mtest -d app/test[0m
+2026-12-14T05:28:29.2651834Z [36;1mtest -d app/tools[0m
+2026-12-14T05:28:29.2652256Z [36;1mtest ! -f app/android/app/src/main/assets/emotion_model_19emo/model.onnx[0m
+2026-12-14T05:28:29.2652758Z [36;1mtest -f app/android/app/src/main/assets/benchmark/manifest.json[0m
+2026-12-14T05:28:29.2653410Z [36;1mtest -n "$(find app/android/app/src/main/assets/benchmark/models -maxdepth 1 -type f -name '*.onnx' -print -quit)"[0m
+2026-12-14T05:28:29.2654125Z [36;1mtest -f app/android/app/src/main/jniLibs/arm64-v8a/libopenjtalk_native.so[0m
+2026-12-14T05:28:29.2654648Z [36;1mtest -f app/android/app/src/main/jniLibs/arm64-v8a/libgenie_frontend.so[0m
+2026-12-14T05:28:29.2655141Z [36;1mtest -f app/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so[0m
+2026-12-14T05:28:29.2655578Z [36;1mtest ! -d app/android/app/src/main/assets/tts_models[0m
+2026-12-14T05:28:29.2655966Z [36;1mtest ! -d app/android/app/src/main/assets/legacy_tts[0m
+2026-12-14T05:28:29.2656430Z [36;1mecho 'Building v0.42.336+580 Companion Logic after focused regression verification.'[0m
+2026-12-14T05:28:29.2692483Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-14T05:28:29.2692825Z env:
+2026-12-14T05:28:29.2693100Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:28:29.2693537Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-14T05:28:29.2693966Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:28:29.2694347Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:28:29.2694723Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:28:29.2695100Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-14T05:28:29.2695435Z ##[endgroup]
+2026-12-14T05:28:29.2806376Z Building v0.42.336+580 Companion Logic after focused regression verification.
+2026-12-14T05:28:29.2842020Z ##[group]Run set -euo pipefail
+2026-12-14T05:28:29.2842358Z [36;1mset -euo pipefail[0m
+2026-12-14T05:28:29.2842676Z [36;1mSOURCE="${RUNNER_TEMP}/pet-source-v04229.zip"[0m
+2026-12-14T05:28:29.2843079Z [36;1mcurl --fail --location --silent --show-error --retry 3 \[0m
+2026-12-14T05:28:29.2843565Z [36;1m  --connect-timeout 30 --max-time 300 --speed-limit 1024 --speed-time 60 \[0m
+2026-12-14T05:28:29.2844103Z [36;1m  -H "Authorization: ***" \[0m
+2026-12-14T05:28:29.2844446Z [36;1m  -H 'Accept: application/octet-stream' \[0m
+2026-12-14T05:28:29.2844781Z [36;1m  -H 'X-GitHub-Api-Version: 2022-11-28' \[0m
+2026-12-14T05:28:29.2845221Z [36;1m  "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/591363139" \[0m
+2026-12-14T05:28:29.2845658Z [36;1m  --output "${SOURCE}"[0m
+2026-12-14T05:28:29.2846193Z [36;1mecho 'ad94e2aa8829ddb5b8f0640e383b29bbccfbb5a77d9a957559e34cff17aea489  '"${SOURCE}" | sha256sum --check --status[0m
+2026-12-14T05:28:29.2846791Z [36;1msudo apt-get update -qq[0m
+2026-12-14T05:28:29.2847110Z [36;1msudo apt-get install -y -qq ffmpeg >/dev/null[0m
+2026-12-14T05:28:29.2847701Z [36;1mpython3 app/tools/prepare_full_pet_clips.py "${SOURCE}"[0m
+2026-12-14T05:28:29.2848064Z [36;1mrm -f "${SOURCE}"[0m
+2026-12-14T05:28:29.2881536Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-14T05:28:29.2881879Z env:
+2026-12-14T05:28:29.2882151Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:28:29.2882582Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-14T05:28:29.2883021Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:28:29.2883417Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:28:29.2883792Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:28:29.2884167Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-14T05:28:29.2886601Z   GH_TOKEN: ***
+2026-12-14T05:28:29.2886827Z ##[endgroup]
+2026-12-14T05:28:43.9367888Z 
+2026-12-14T05:28:43.9368569Z Running kernel seems to be up-to-date.
+2026-12-14T05:28:43.9368983Z 
+2026-12-14T05:28:43.9369296Z Restarting services...
+2026-12-14T05:28:43.9475665Z 
+2026-12-14T05:28:43.9476221Z Service restarts being deferred:
+2026-12-14T05:28:43.9479432Z  systemctl restart hosted-compute-agent.service
+2026-12-14T05:28:43.9479787Z 
+2026-12-14T05:28:43.9480695Z No containers need to be restarted.
+2026-12-14T05:28:43.9480996Z 
+2026-12-14T05:28:43.9481211Z No user sessions are running outdated binaries.
+2026-12-14T05:28:43.9481546Z 
+2026-12-14T05:28:43.9481852Z No VM guests are running outdated hypervisor (qemu) binaries on this host.
+2026-12-14T05:29:08.0139714Z Prepared 10/91 new pet clips
+2026-12-14T05:29:32.3975774Z Prepared 20/91 new pet clips
+2026-12-14T05:29:56.3528995Z Prepared 30/91 new pet clips
+2026-12-14T05:30:19.4909040Z Prepared 40/91 new pet clips
+2026-12-14T05:30:41.5615414Z Prepared 50/91 new pet clips
+2026-12-14T05:31:05.3596968Z Prepared 60/91 new pet clips
+2026-12-14T05:31:31.2976541Z Prepared 70/91 new pet clips
+2026-12-14T05:31:54.1613707Z Prepared 80/91 new pet clips
+2026-12-14T05:32:19.8646249Z Prepared 90/91 new pet clips
+2026-12-14T05:32:22.0634702Z Prepared 91/91 new pet clips
+2026-12-14T05:32:22.0907867Z ##[group]Run python3 tools/restore_dafeiyu_asset_pack.py
+2026-12-14T05:32:22.0908325Z [36;1mpython3 tools/restore_dafeiyu_asset_pack.py[0m
+2026-12-14T05:32:22.0944498Z shell: /usr/bin/bash -e {0}
+2026-12-14T05:32:22.0944769Z env:
+2026-12-14T05:32:22.0945047Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:22.0945492Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-14T05:32:22.0945916Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:22.0946295Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:22.0946680Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:22.0947066Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-14T05:32:22.0947393Z ##[endgroup]
+2026-12-14T05:32:22.8012740Z Restored exact desktop-pet pack: 417 files, 111962623 bytes, tree caa4939627ee3a773566d4c793e355df5de98ad38698ddeb5b67519d03715582.
+2026-12-14T05:32:22.8127890Z ##[group]Run bash tools/fetch_lingchat_visual_assets.sh
+2026-12-14T05:32:22.8128322Z [36;1mbash tools/fetch_lingchat_visual_assets.sh[0m
+2026-12-14T05:32:22.8164291Z shell: /usr/bin/bash -e {0}
+2026-12-14T05:32:22.8164565Z env:
+2026-12-14T05:32:22.8164843Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:22.8165313Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-14T05:32:22.8165758Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:22.8166140Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:22.8166517Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:22.8166907Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-14T05:32:22.8167238Z ##[endgroup]
+2026-12-14T05:32:22.8333106Z 6b4296044fd5b882f459e3f66cb586f67d59949a3a49a786a343619149781fb7  background/day.webp (reviewed derivative preserved)
+2026-12-14T05:32:23.0036125Z 0e91d1b708fc9eee554a653c10b16f317daa2589460ace54f9ca79762559c469  background/night.webp (reused)
+2026-12-14T05:32:23.1625268Z 68772d09789c9557509dad6ae64472fe0046b5cf35b91abffb5c3f03c2d0cb00  deepseek/avatar.webp (reused)
+2026-12-14T05:32:23.3278278Z daaf3734be59772fc21689827f3d7a6114bdeec2b9fffb78dd4247936c4ca54c  deepseek/normal.webp (reused)
+2026-12-14T05:32:23.4796006Z 18c175644877130ab4787ceed3c548feb9602a6dfae57c2c8cf854f9404df899  deepseek/calm.webp (reused)
+2026-12-14T05:32:23.6434560Z 40ef9602ba84f978cdcfb456e1880a772c6efd307ff14e8fee34eec6d11756bc  deepseek/happy.webp (reused)
+2026-12-14T05:32:23.8056554Z 81d8f7d903cc7c66d69e3fd8d98c90167a0334da5f82266fd5120e1c1c110c38  deepseek/excited.webp (reused)
+2026-12-14T05:32:23.9720114Z b48f0ebbeb80a97cb23fc04f2284228b299f3edc263a11c7d54513533f5f88c8  deepseek/playful.webp (reused)
+2026-12-14T05:32:24.1267183Z cade7bd2c3477949cb710237dcd06a7aa08a9bffe1f425015f3427c844d5a714  deepseek/confident.webp (reused)
+2026-12-14T05:32:24.2902074Z 55b701dde7a2e89eed13484e8a60843a133f09cdfd111054984025d45f7a92b6  deepseek/serious.webp (reused)
+2026-12-14T05:32:24.4476030Z b94abbe4504d9fcb91d451b52caa00a33343d24669221847cbd9faffbf861655  deepseek/confused.webp (reused)
+2026-12-14T05:32:24.6170752Z a5ca70ec1c52befaa29c672ee043e04685710fd68aa0ad65b2cda52abcc2192c  deepseek/helpless.webp (reused)
+2026-12-14T05:32:24.7750400Z b0a598803629346230526c7973adbb1045c1aab26ed9a4adf148495d610f518f  deepseek/worried.webp (reused)
+2026-12-14T05:32:25.0451514Z 44cdf843db10aae78382c5c0cf91e3cd0d0339c8e91613905c3c004aa88720d4  deepseek/surprised.webp (reused)
+2026-12-14T05:32:25.2186486Z 37e24993b8c1ec69ef9af8d7510bc3b4aac6394153a457dea6f8ff4068d62426  deepseek/flustered.webp (reused)
+2026-12-14T05:32:25.3762595Z 5fb28d50153dfe8fa1c7b77700adfd9718ac68426a656e5568a141905cdd31c9  deepseek/shy.webp (reused)
+2026-12-14T05:32:25.5376921Z 26676559f88ad090642a058bd3e1908563d721f9d52e7e50afb2a19197ed2e6d  deepseek/affection.webp (reused)
+2026-12-14T05:32:25.6957824Z 68efc1645f4d8e44e3d672ce0c4202204665ee06504bb65ab5d393745db554c6  deepseek/angry.webp (reused)
+2026-12-14T05:32:25.8612974Z 6dc2298f89da2d25e6feb4083920fefaf49696e3f0dddd764e1a452b64e2992d  deepseek/sad.webp (reused)
+2026-12-14T05:32:26.0253290Z 627a8122b4c3c5bf72d5d4a0d045c9480617ca725468668a6303037240411459  deepseek/disgust.webp (reused)
+2026-12-14T05:32:26.1842194Z 9d8c1412b0dbc183cb8fa86f7dcebce2462cb9e097126e8fc78aac78165cfe35  deepseek/afraid.webp (reused)
+2026-12-14T05:32:26.3457606Z 37e24993b8c1ec69ef9af8d7510bc3b4aac6394153a457dea6f8ff4068d62426  deepseek/tense.webp (reused)
+2026-12-14T05:32:26.5068787Z 025564c19730b427b949ca53efb411cf7dffc707febc45fb176669a3d43e3e62  deepseek/ashamed.webp (reused)
+2026-12-14T05:32:26.6764137Z 6216747962e017c04ba526b9327ccf0745d2cdb61727e275de956046191d4efa  audio/sad.wav (reused)
+2026-12-14T05:32:26.8505717Z 0918d0250935a86ca56f94dcb1ed6c8fc05fb79a142e77a72e881c8f361f2100  audio/sigh.wav (reused)
+2026-12-14T05:32:27.0173706Z 53d750da6ab227a3c51d8b35a816c79d90ce576810209ed474760203a481986c  audio/joy.wav (reused)
+2026-12-14T05:32:27.1813727Z 9c9d6aa4067f67126ded6aeba31abdcb184d6dfcd1dadfde4854afbf60e27c2c  audio/affection.wav (reused)
+2026-12-14T05:32:27.3411639Z 2369cbec1a2af3c0bfe47a673a3b02f3f553b1532216d5b218b8219f465eb3f6  audio/troubled.wav (reused)
+2026-12-14T05:32:27.5061405Z 0f4ea932304ef8b652f372327e5fd52cbf6ddbd06573b17904b304b87cfd20a3  audio/shy.wav (reused)
+2026-12-14T05:32:27.6692096Z 5230e98ceca267ed4897754310a79ceea7ae5489ae9a1f310f5f3cc93a94ff60  audio/noticed.wav (reused)
+2026-12-14T05:32:27.8243669Z fc23c45b9ed39d9f38a74be1801a38b7dcb6d0ef7116a0fdd3ea5ea69a1652bf  audio/awkward.wav (reused)
+2026-12-14T05:32:27.9768188Z 518b8d778f9fbc4846ea40c8963e782ea9d3e7fcf5e9bf831065d006f0e857a3  audio/thinking.wav (reused)
+2026-12-14T05:32:28.1332784Z 3e8e92133fc4b9308a021692f70e925dd7212854ab06c87fff25a1b19a5a3a70  audio/surprised.wav (reused)
+2026-12-14T05:32:28.2943730Z 5b405e7d8d2310890adfa9f43dbffb41f791f787d55a3ef72f407d44e06b4a05  audio/speechless.wav (reused)
+2026-12-14T05:32:28.4596892Z 179b281551d74fc9dd3764d76eb92ae41dc815781ada628fc16882846f6814ff  audio/angry.wav (reused)
+2026-12-14T05:32:28.6166125Z cabfa82d66ebfa7a0cfb2c4aaa116c829c0a4f36f6d39681149074324d834a87  audio/question.wav (reused)
+2026-12-14T05:32:28.7757751Z 20cbfa170f96dffefe0d6764efd0f88e81f297fccda300e091d13c85051debdc  audio/dialogue.wav (reused)
+2026-12-14T05:32:29.6282679Z c645e2061fcb73c619581a9490e127362b7f108bca462d761aa072a39d3e8cca  audio/achievement_common.wav
+2026-12-14T05:32:30.4939084Z 9a4becd5aa1f8f1ccef8400d194438c434ce390a3ffdf83c1eecdc13f83e1db3  audio/achievement_rare.wav
+2026-12-14T05:32:31.3150359Z 528f0adf829d4e86c27a5567d1de0c7e60c6117082b9aa5d71008e22fbb11cd7  audio/disgust.wav
+2026-12-14T05:32:32.0750115Z 83c0d4f48c3906d0a99eaf95c27baa1953a3e1c8e176e9a2030e4a3d1935483f  audio/pleasant.wav
+2026-12-14T05:32:32.8433880Z 49cebbe308f337c20b13f7c8be39a65d4133e171353eb5abbea38596aa525b59  audio/sweat.wav
+2026-12-14T05:32:33.6960959Z 465f70ac178925800982bde9891946535f230b2e008814852c618296ac894934  audio/chat.wav
+2026-12-14T05:32:34.5117958Z 1a0f218979febc952806005c663475a83426c8aeac72d0e9bc7d25ba14aeda76  audio/role_volume_test.wav
+2026-12-14T05:32:35.4272456Z 4451ad195177a15b28dd124634ee39b8d46d66312682276741a3a0f4622456e8  audio/transition.wav
+2026-12-14T05:32:36.3050712Z ae7d21d3933f05421d83ed1f1c43c7510d00611b79cd4eb3af16f6bb24239600  audio/shock.wav
+2026-12-14T05:32:37.3490148Z 50d8b6f737dce53690a74b9ef5209db98107230db817f23cc95fd1549d697502  effects/ai_thinking.webp
+2026-12-14T05:32:38.3119860Z 530fa1139cb6f3b404d911a3ac865521ec1d0fc6911211e9574f5b2450679512  effects/sigh.webp
+2026-12-14T05:32:39.4044959Z 51510de7869b04971683037c9d5c160d967c2001c84269539e60b8655c46e62a  effects/shy.webp
+2026-12-14T05:32:40.3111380Z 7fd82a579a3464b5fe699da0a985634f945b6c576de813f4433c9c53ea1000ca  effects/noticed.webp
+2026-12-14T05:32:41.4996295Z 1d49f8e22c1215a091ef2b6b77b444b536c5e8b64213d752b5243e727c99dfb1  effects/heart.webp
+2026-12-14T05:32:42.5597594Z 6ad4db5d1a54d64d52ca973cbe3d73b413f46943d99b7684f570b2ae840d6792  effects/surprised.webp
+2026-12-14T05:32:43.8868156Z ac504b9ba3af6052128331e13602b947759c45db928236041f1e78b65e8679b2  effects/flustered.webp
+2026-12-14T05:32:44.8253815Z 890696a67c4e71b888d0f1f0b4ab0aa280cc613e7c8df3f5d1a0da0131a4b657  effects/sweat.webp
+2026-12-14T05:32:45.6797276Z 78e4fdc8236bf739948678d1d36d88187c8295577d05a827f3aef0e2c1d2073d  effects/tears.webp
+2026-12-14T05:32:46.6578991Z 1f0a9ade1fecf3ddd73759824b357f49ea31c12c37ca66dedd9fe72ce8049a4c  effects/angry.webp
+2026-12-14T05:32:47.5661843Z c3ba07639516462f78f8d51b05d9a3fb78f42c2e6e9d658b94920b4805cfc235  effects/angry_alt.webp
+2026-12-14T05:32:48.6260459Z 672af36db82754aec819e516fae2f823687dd130582e5a0a9ed892d7fcbd6f76  effects/question.webp
+2026-12-14T05:32:49.4929944Z e4a6c91907a5adf489628151fa429cda91c75da1240d1c67f2c060088138b1ea  effects/nervous.webp
+2026-12-14T05:32:50.6432632Z 908f3e832591a37f750aebca77fe5f11df7b31e2497c2bce7b55d7e54b77544d  effects/dialogue.webp
+2026-12-14T05:32:52.0709579Z 9c9fb289cb0f5d0043669bc4fcf01df971e6b032eef32a49d4c274b067b42a9f  effects/embarrassed.webp
+2026-12-14T05:32:52.9409946Z 25ce7b06f43cd0e13af040d7cabb53884c58dcf8a51403a6f90e93d3985fb56f  effects/happy.webp
+2026-12-14T05:32:52.9457192Z ##[group]Run bash tools/fetch_tarot_assets.sh
+2026-12-14T05:32:52.9457777Z [36;1mbash tools/fetch_tarot_assets.sh[0m
+2026-12-14T05:32:52.9503987Z shell: /usr/bin/bash -e {0}
+2026-12-14T05:32:52.9504265Z env:
+2026-12-14T05:32:52.9504550Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:52.9505003Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-14T05:32:52.9505428Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:52.9505806Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:52.9506187Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:52.9506566Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-14T05:32:52.9507124Z ##[endgroup]
+2026-12-14T05:32:53.7077633Z Pinned 22-card Rider-Waite-Smith Major Arcana JPG pack restored.
+2026-12-14T05:32:53.7156929Z ##[group]Run actions/setup-java@v4
+2026-12-14T05:32:53.7157217Z with:
+2026-12-14T05:32:53.7157431Z   distribution: temurin
+2026-12-14T05:32:53.7157665Z   java-version: 17
+2026-12-14T05:32:53.7157887Z   java-package: jdk
+2026-12-14T05:32:53.7158111Z   check-latest: false
+2026-12-14T05:32:53.7158355Z   server-id: github
+2026-12-14T05:32:53.7158595Z   server-username: GITHUB_ACTOR
+2026-12-14T05:32:53.7158863Z   server-password: GITHUB_TOKEN
+2026-12-14T05:32:53.7159686Z   overwrite-settings: true
+2026-12-14T05:32:53.7159943Z   job-status: success
+2026-12-14T05:32:53.7162195Z   token: ***
+2026-12-14T05:32:53.7162411Z env:
+2026-12-14T05:32:53.7162687Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.7163136Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-14T05:32:53.7163595Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.7163993Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.7164421Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.7164802Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-14T05:32:53.7165135Z ##[endgroup]
+2026-12-14T05:32:53.8941267Z ##[warning]setup-java v4 is deprecated and will no longer receive updates. Please migrate to actions/setup-java@v5.
+2026-12-14T05:32:53.8949514Z ##[group]Installed distributions
+2026-12-14T05:32:53.8983656Z Resolved Java 17.0.21+2 from tool-cache
+2026-12-14T05:32:53.8984140Z Setting Java 17.0.21+2 as the default
+2026-12-14T05:32:53.8993859Z (node:6618) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-14T05:32:53.8994540Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-14T05:32:53.8998245Z Creating toolchains.xml for JDK version 17 from temurin
+2026-12-14T05:32:53.9068779Z Writing to /home/runner/.m2/toolchains.xml
+2026-12-14T05:32:53.9069322Z 
+2026-12-14T05:32:53.9069611Z Java configuration:
+2026-12-14T05:32:53.9069952Z   Distribution: temurin
+2026-12-14T05:32:53.9070294Z   Version: 17.0.21+2
+2026-12-14T05:32:53.9070787Z   Path: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T05:32:53.9071233Z 
+2026-12-14T05:32:53.9071665Z ##[endgroup]
+2026-12-14T05:32:53.9085142Z Creating settings.xml with server-id: github
+2026-12-14T05:32:53.9116190Z Writing to /home/runner/.m2/settings.xml
+2026-12-14T05:32:53.9402420Z ##[group]Run subosito/flutter-action@v2
+2026-12-14T05:32:53.9402869Z with:
+2026-12-14T05:32:53.9403086Z   channel: stable
+2026-12-14T05:32:53.9403321Z   flutter-version: 3.44.9
+2026-12-14T05:32:53.9403694Z   architecture: X64
+2026-12-14T05:32:53.9404026Z   cache: false
+2026-12-14T05:32:53.9404328Z   pub-cache-path: default
+2026-12-14T05:32:53.9404572Z   dry-run: false
+2026-12-14T05:32:53.9404875Z   git-source: https://github.com/flutter/flutter.git
+2026-12-14T05:32:53.9405197Z env:
+2026-12-14T05:32:53.9405463Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.9406078Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-14T05:32:53.9406582Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.9406975Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.9407357Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.9407786Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-14T05:32:53.9408286Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T05:32:53.9409286Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T05:32:53.9409835Z ##[endgroup]
+2026-12-14T05:32:53.9525247Z ##[start-action display=Make yq tool available on Windows runners;id=__subosito_flutter-action.__run]
+2026-12-14T05:32:53.9543027Z ##[end-action id=__subosito_flutter-action.__run;outcome=skipped;conclusion=skipped;duration_ms=0]
+2026-12-14T05:32:53.9546106Z ##[start-action display=Make setup script executable;id=__subosito_flutter-action.__run_2]
+2026-12-14T05:32:53.9582735Z ##[group]Run chmod +x "$GITHUB_ACTION_PATH/setup.sh"
+2026-12-14T05:32:53.9583154Z [36;1mchmod +x "$GITHUB_ACTION_PATH/setup.sh"[0m
+2026-12-14T05:32:53.9627795Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-14T05:32:53.9628707Z env:
+2026-12-14T05:32:53.9629522Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.9630506Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-14T05:32:53.9631409Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.9632231Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.9632848Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.9633463Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-14T05:32:53.9634170Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T05:32:53.9634968Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T05:32:53.9635593Z ##[endgroup]
+2026-12-14T05:32:53.9761944Z ##[end-action id=__subosito_flutter-action.__run_2;outcome=success;conclusion=success;duration_ms=21]
+2026-12-14T05:32:53.9764838Z ##[start-action display=Set action inputs;id=__subosito_flutter-action.flutter-action]
+2026-12-14T05:32:53.9803168Z ##[group]Run $GITHUB_ACTION_PATH/setup.sh -p \
+2026-12-14T05:32:53.9803616Z [36;1m$GITHUB_ACTION_PATH/setup.sh -p \[0m
+2026-12-14T05:32:53.9803920Z [36;1m  -n '3.44.9' \[0m
+2026-12-14T05:32:53.9804160Z [36;1m  -f '' \[0m
+2026-12-14T05:32:53.9804378Z [36;1m  -a 'X64' \[0m
+2026-12-14T05:32:53.9804591Z [36;1m  -k '' \[0m
+2026-12-14T05:32:53.9804788Z [36;1m  -c '' \[0m
+2026-12-14T05:32:53.9804980Z [36;1m  -l '' \[0m
+2026-12-14T05:32:53.9805204Z [36;1m  -d 'default' \[0m
+2026-12-14T05:32:53.9805514Z [36;1m  -g 'https://github.com/flutter/flutter.git' \[0m
+2026-12-14T05:32:53.9805855Z [36;1m  stable[0m
+2026-12-14T05:32:53.9842391Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-14T05:32:53.9842748Z env:
+2026-12-14T05:32:53.9843023Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.9843462Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-14T05:32:53.9843884Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.9844526Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.9844920Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:53.9845308Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-14T05:32:53.9845751Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T05:32:53.9846233Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T05:32:53.9846630Z ##[endgroup]
+2026-12-14T05:32:54.2172063Z ##[end-action id=__subosito_flutter-action.flutter-action;outcome=success;conclusion=success;duration_ms=240]
+2026-12-14T05:32:54.2176830Z ##[start-action display=Cache Flutter;id=__subosito_flutter-action.cache-flutter]
+2026-12-14T05:32:54.2181822Z ##[end-action id=__subosito_flutter-action.cache-flutter;outcome=skipped;conclusion=skipped;duration_ms=0]
+2026-12-14T05:32:54.2183798Z ##[start-action display=Cache pub dependencies;id=__subosito_flutter-action.cache-pub]
+2026-12-14T05:32:54.2190362Z ##[end-action id=__subosito_flutter-action.cache-pub;outcome=skipped;conclusion=skipped;duration_ms=0]
+2026-12-14T05:32:54.2192266Z ##[start-action display=Run setup script;id=__subosito_flutter-action.__run_3]
+2026-12-14T05:32:54.2230996Z ##[group]Run $GITHUB_ACTION_PATH/setup.sh \
+2026-12-14T05:32:54.2231403Z [36;1m$GITHUB_ACTION_PATH/setup.sh \[0m
+2026-12-14T05:32:54.2231697Z [36;1m  -n '3.44.9' \[0m
+2026-12-14T05:32:54.2232169Z [36;1m  -a 'x64' \[0m
+2026-12-14T05:32:54.2232488Z [36;1m  -c '/opt/hostedtoolcache/flutter/stable-3.44.9-x64' \[0m
+2026-12-14T05:32:54.2232856Z [36;1m  -d '/home/runner/.pub-cache' \[0m
+2026-12-14T05:32:54.2233136Z [36;1m  stable[0m
+2026-12-14T05:32:54.2270441Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-14T05:32:54.2270800Z env:
+2026-12-14T05:32:54.2271083Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:54.2271530Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-14T05:32:54.2271988Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:54.2272391Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:54.2272782Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:32:54.2273158Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-14T05:32:54.2273595Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T05:32:54.2274095Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T05:32:54.2274477Z ##[endgroup]
+2026-12-14T05:32:54.4496426Z   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
+2026-12-14T05:32:54.4497707Z                                  Dload  Upload  Total   Spent   Left   Speed
+2026-12-14T05:32:54.4498676Z 
+2026-12-14T05:32:55.4487651Z   0      0   0      0   0      0      0      0                              0
+2026-12-14T05:32:56.4479791Z  21  1.44G  21 315.9M   0      0 316.2M      0   00:04           00:04 315.9M
+2026-12-14T05:32:57.4470696Z  50  1.44G  50 738.7M   0      0 369.7M      0   00:03   00:01   00:02 369.5M
+2026-12-14T05:32:58.1746323Z  78  1.44G  78  1.13G   0      0 387.7M      0   00:03   00:02   00:01 387.7M
+2026-12-14T05:32:58.1747054Z 100  1.44G 100  1.44G   0      0 395.9M      0   00:03   00:03         387.7M
+2026-12-14T05:32:58.1747681Z 100  1.44G 100  1.44G   0      0 395.9M      0   00:03   00:03         387.7M
+2026-12-14T05:32:58.1748172Z 100  1.44G 100  1.44G   0      0 395.9M      0   00:03   00:03         387.7M
+2026-12-14T05:33:27.4956176Z ##[end-action id=__subosito_flutter-action.__run_3;outcome=success;conclusion=success;duration_ms=33276]
+2026-12-14T05:33:27.5017895Z ##[group]Run bash app/tools/bootstrap_ci_ndk.sh
+2026-12-14T05:33:27.5018286Z [36;1mbash app/tools/bootstrap_ci_ndk.sh[0m
+2026-12-14T05:33:27.5055337Z shell: /usr/bin/bash -e {0}
+2026-12-14T05:33:27.5055609Z env:
+2026-12-14T05:33:27.5055886Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:33:27.5056323Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-14T05:33:27.5056753Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:33:27.5057153Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:33:27.5057536Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:33:27.5057913Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-14T05:33:27.5058365Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T05:33:27.5058851Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T05:33:27.5059482Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-14T05:33:27.5059869Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-14T05:33:27.5060134Z ##[endgroup]
+2026-12-14T05:33:27.5213029Z Installing NDK 27.2.12479018, attempt 1/3 (fresh SDK staging directory).
+2026-12-14T05:33:28.1186221Z Loading package information...                                                  
+2026-12-14T05:33:28.1217400Z Loading local repository...                                                     
+2026-12-14T05:33:28.1219713Z [                                       ] 3% Loading local repository...        
+2026-12-14T05:33:28.6652996Z [                                       ] 3% Fetch remote repository...         
+2026-12-14T05:33:29.4420634Z [=                                      ] 3% Fetch remote repository...         
+2026-12-14T05:33:29.6595559Z [=                                      ] 4% Fetch remote repository...         
+2026-12-14T05:33:29.6990819Z [=                                      ] 5% Fetch remote repository...         
+2026-12-14T05:33:29.7550692Z [==                                     ] 5% Fetch remote repository...         
+2026-12-14T05:33:29.8190871Z [==                                     ] 6% Fetch remote repository...         
+2026-12-14T05:33:29.9214091Z [==                                     ] 7% Fetch remote repository...         
+2026-12-14T05:33:29.9215328Z [==                                     ] 7% Computing updates...               
+2026-12-14T05:33:29.9397905Z [===                                    ] 8% Computing updates...               
+2026-12-14T05:33:29.9570769Z [===                                    ] 10% Computing updates...              
+2026-12-14T05:33:30.0120944Z [===                                    ] 10% Installing NDK (Side by side) 27.2
+2026-12-14T05:33:30.5533603Z [===                                    ] 10% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:30.6606739Z [====                                   ] 10% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:30.7457431Z [====                                   ] 11% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:30.8264476Z [====                                   ] 12% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:30.8894626Z [=====                                  ] 13% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:30.9527382Z [=====                                  ] 14% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:30.9967046Z [=====                                  ] 15% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.0247723Z [======                                 ] 15% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.0794416Z [======                                 ] 16% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.1465896Z [======                                 ] 17% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.2007704Z [=======                                ] 18% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.2686018Z [=======                                ] 19% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.2954456Z [=======                                ] 20% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.3222687Z [========                               ] 20% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.3895702Z [========                               ] 21% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.4433276Z [========                               ] 22% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.4972976Z [=========                              ] 23% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.5649492Z [=========                              ] 24% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.5917673Z [=========                              ] 25% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.6185165Z [==========                             ] 25% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.7080435Z [==========                             ] 26% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.7823788Z [==========                             ] 27% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.8616241Z [===========                            ] 28% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.9196509Z [===========                            ] 29% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.9493489Z [===========                            ] 30% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:31.9936470Z [============                           ] 30% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:32.0522453Z [============                           ] 31% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:32.1097838Z [============                           ] 32% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:32.1106941Z [============                           ] 33% Downloading android-ndk-r27c-linux
+2026-12-14T05:33:32.4950972Z [============                           ] 33% Unzipping...                      
+2026-12-14T05:33:32.4956444Z [============                           ] 33% Unzipping... android-ndk-r27c/    
+2026-12-14T05:33:32.4961461Z [============                           ] 33% Unzipping... android-ndk-r27c/READ
+2026-12-14T05:33:32.4964123Z [=============                          ] 33% Unzipping... android-ndk-r27c/READ
+2026-12-14T05:33:32.4988780Z [=============                          ] 33% Unzipping... android-ndk-r27c/meta
+2026-12-14T05:33:32.6512316Z [=============                          ] 33% Unzipping... android-ndk-r27c/shad
+2026-12-14T05:33:32.6515207Z [=============                          ] 33% Unzipping... android-ndk-r27c/ndk-
+2026-12-14T05:33:32.6542409Z [=============                          ] 33% Unzipping... android-ndk-r27c/wrap
+2026-12-14T05:33:32.6557060Z [=============                          ] 33% Unzipping... android-ndk-r27c/ndk-
+2026-12-14T05:33:33.0292406Z [=============                          ] 33% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:33.5196479Z [=============                          ] 34% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:33.7831794Z [=============                          ] 35% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:33.9298274Z [==============                         ] 35% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:34.3620946Z [==============                         ] 36% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:34.8453200Z [==============                         ] 37% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:35.2957580Z [===============                        ] 38% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:35.7863874Z [===============                        ] 39% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:35.9928799Z [===============                        ] 40% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:36.2180232Z [================                       ] 40% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:36.7354931Z [================                       ] 41% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:37.2332330Z [================                       ] 42% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:38.0191262Z [=================                      ] 43% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:38.5887231Z [=================                      ] 44% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:39.1500745Z [=================                      ] 45% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:39.3583247Z [==================                     ] 45% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:39.7582366Z [==================                     ] 46% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:40.1865170Z [==================                     ] 47% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:40.6215818Z [===================                    ] 48% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:41.0087446Z [===================                    ] 49% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:41.2174480Z [===================                    ] 50% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:41.4382921Z [====================                   ] 50% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:41.8364434Z [====================                   ] 51% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:42.2671580Z [====================                   ] 52% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:42.7104782Z [=====================                  ] 53% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:42.9577217Z [=====================                  ] 54% Unzipping... android-ndk-r27c/tool
+2026-12-14T05:33:42.9698046Z [=====================                  ] 54% Unzipping... android-ndk-r27c/buil
+2026-12-14T05:33:43.2096555Z [=====================                  ] 54% Unzipping... android-ndk-r27c/sour
+2026-12-14T05:33:43.2119244Z [=====================                  ] 54% Unzipping... android-ndk-r27c/NOTI
+2026-12-14T05:33:43.2121062Z [=====================                  ] 54% Unzipping... android-ndk-r27c/ndk-
+2026-12-14T05:33:43.2135170Z [=====================                  ] 54% Unzipping... android-ndk-r27c/NOTI
+2026-12-14T05:33:43.2172272Z [=====================                  ] 54% Unzipping... android-ndk-r27c/pyth
+2026-12-14T05:33:43.2610222Z [=====================                  ] 54% Unzipping... android-ndk-r27c/preb
+2026-12-14T05:33:43.2612463Z [=====================                  ] 54% Unzipping... android-ndk-r27c/ndk-
+2026-12-14T05:33:43.2613805Z [=====================                  ] 54% Unzipping... android-ndk-r27c/sour
+2026-12-14T05:33:43.3178902Z [=====================                  ] 54% Unzipping... android-ndk-r27c/simp
+2026-12-14T05:33:43.4729977Z [=====================                  ] 55% Unzipping... android-ndk-r27c/simp
+2026-12-14T05:33:43.6105802Z [=====================                  ] 55% Unzipping... android-ndk-r27c/CHAN
+2026-12-14T05:33:43.6106539Z [=======================================] 100% Unzipping... android-ndk-r27c/CHA
+2026-12-14T05:33:43.8003952Z 
+2026-12-14T05:33:43.8457434Z NDK 27.2.12479018 revision and executable verified.
+2026-12-14T05:33:43.8507252Z Installing NDK 28.2.13676358, attempt 1/3 (fresh SDK staging directory).
+2026-12-14T05:33:44.2144298Z Loading package information...                                                  
+2026-12-14T05:33:44.2168409Z Loading local repository...                                                     
+2026-12-14T05:33:44.2170365Z [                                       ] 3% Loading local repository...        
+2026-12-14T05:33:44.2357040Z [                                       ] 3% Fetch remote repository...         
+2026-12-14T05:33:44.8604672Z [=                                      ] 3% Fetch remote repository...         
+2026-12-14T05:33:44.9459952Z [=                                      ] 4% Fetch remote repository...         
+2026-12-14T05:33:45.0028315Z [=                                      ] 5% Fetch remote repository...         
+2026-12-14T05:33:45.0636290Z [==                                     ] 5% Fetch remote repository...         
+2026-12-14T05:33:45.1469820Z [==                                     ] 6% Fetch remote repository...         
+2026-12-14T05:33:45.2410674Z [==                                     ] 7% Fetch remote repository...         
+2026-12-14T05:33:45.2438288Z [==                                     ] 7% Computing updates...               
+2026-12-14T05:33:45.2621669Z [===                                    ] 8% Computing updates...               
+2026-12-14T05:33:45.2987084Z [===                                    ] 10% Computing updates...              
+2026-12-14T05:33:45.6856305Z [===                                    ] 10% Installing NDK (Side by side) 28.2
+2026-12-14T05:33:45.9300085Z [===                                    ] 10% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:46.2516081Z [====                                   ] 10% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:46.7368093Z [====                                   ] 11% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:46.8438310Z [====                                   ] 12% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:46.9048400Z [=====                                  ] 13% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:46.9655521Z [=====                                  ] 14% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.0106226Z [=====                                  ] 15% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.0405605Z [======                                 ] 15% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.1013816Z [======                                 ] 16% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.1758016Z [======                                 ] 17% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.2361040Z [=======                                ] 18% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.3101887Z [=======                                ] 19% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.3400822Z [=======                                ] 20% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.3710013Z [========                               ] 20% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.4466753Z [========                               ] 21% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.5061596Z [========                               ] 22% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.5673755Z [=========                              ] 23% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.6424405Z [=========                              ] 24% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.6725060Z [=========                              ] 25% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.7023786Z [==========                             ] 25% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.7763276Z [==========                             ] 26% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.8355894Z [==========                             ] 27% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.9087958Z [===========                            ] 28% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.9678089Z [===========                            ] 29% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:47.9972775Z [===========                            ] 30% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:48.0420816Z [============                           ] 30% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:48.1037692Z [============                           ] 31% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:48.1632101Z [============                           ] 32% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:48.1640670Z [============                           ] 33% Downloading android-ndk-r28c-linux
+2026-12-14T05:33:48.5757024Z [============                           ] 33% Unzipping...                      
+2026-12-14T05:33:48.5781203Z [============                           ] 33% Unzipping... android-ndk-r28c/    
+2026-12-14T05:33:48.5800140Z [============                           ] 33% Unzipping... android-ndk-r28c/READ
+2026-12-14T05:33:48.5830260Z [=============                          ] 33% Unzipping... android-ndk-r28c/READ
+2026-12-14T05:33:48.5860128Z [=============                          ] 33% Unzipping... android-ndk-r28c/meta
+2026-12-14T05:33:48.7366344Z [=============                          ] 33% Unzipping... android-ndk-r28c/shad
+2026-12-14T05:33:48.7372457Z [=============                          ] 33% Unzipping... android-ndk-r28c/ndk-
+2026-12-14T05:33:48.7378694Z [=============                          ] 33% Unzipping... android-ndk-r28c/wrap
+2026-12-14T05:33:48.7382513Z [=============                          ] 33% Unzipping... android-ndk-r28c/ndk-
+2026-12-14T05:33:49.1903178Z [=============                          ] 33% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:49.7041279Z [=============                          ] 34% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:49.9267647Z [=============                          ] 35% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:50.1976452Z [==============                         ] 35% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:50.6405023Z [==============                         ] 36% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:51.2964952Z [==============                         ] 37% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:51.6764461Z [===============                        ] 38% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:52.1445246Z [===============                        ] 39% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:52.3764243Z [===============                        ] 40% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:52.6304854Z [================                       ] 40% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:53.1620484Z [================                       ] 41% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:53.6348581Z [================                       ] 42% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:54.4529069Z [=================                      ] 43% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:55.0152893Z [=================                      ] 44% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:55.3338098Z [=================                      ] 45% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:55.8882836Z [==================                     ] 45% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:56.5854956Z [==================                     ] 46% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:57.2801821Z [==================                     ] 47% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:57.7615402Z [===================                    ] 48% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:58.2457361Z [===================                    ] 49% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:58.4533934Z [===================                    ] 50% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:58.6697259Z [====================                   ] 50% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:59.1708414Z [====================                   ] 51% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:33:59.5893446Z [====================                   ] 52% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:34:00.0548489Z [=====================                  ] 53% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:34:00.3290350Z [=====================                  ] 54% Unzipping... android-ndk-r28c/tool
+2026-12-14T05:34:00.3400836Z [=====================                  ] 54% Unzipping... android-ndk-r28c/buil
+2026-12-14T05:34:00.5591463Z [=====================                  ] 54% Unzipping... android-ndk-r28c/sour
+2026-12-14T05:34:00.5614264Z [=====================                  ] 54% Unzipping... android-ndk-r28c/NOTI
+2026-12-14T05:34:00.5616245Z [=====================                  ] 54% Unzipping... android-ndk-r28c/ndk-
+2026-12-14T05:34:00.5630620Z [=====================                  ] 54% Unzipping... android-ndk-r28c/NOTI
+2026-12-14T05:34:00.5663817Z [=====================                  ] 54% Unzipping... android-ndk-r28c/pyth
+2026-12-14T05:34:00.6097801Z [=====================                  ] 54% Unzipping... android-ndk-r28c/preb
+2026-12-14T05:34:00.6100848Z [=====================                  ] 54% Unzipping... android-ndk-r28c/ndk-
+2026-12-14T05:34:00.6102396Z [=====================                  ] 54% Unzipping... android-ndk-r28c/sour
+2026-12-14T05:34:00.6706531Z [=====================                  ] 54% Unzipping... android-ndk-r28c/simp
+2026-12-14T05:34:00.8407464Z [=====================                  ] 55% Unzipping... android-ndk-r28c/simp
+2026-12-14T05:34:00.9835068Z [=====================                  ] 55% Unzipping... android-ndk-r28c/CHAN
+2026-12-14T05:34:00.9835576Z [=======================================] 100% Unzipping... android-ndk-r28c/CHA
+2026-12-14T05:34:01.1483254Z 
+2026-12-14T05:34:01.1948542Z NDK 28.2.13676358 revision and executable verified.
+2026-12-14T05:34:01.1996485Z ##[group]Run set -euo pipefail
+2026-12-14T05:34:01.1997082Z [36;1mset -euo pipefail[0m
+2026-12-14T05:34:01.1997577Z [36;1mSIGNING_TAG='ai-companion-private-signing-v1'[0m
+2026-12-14T05:34:01.1998248Z [36;1mSIGNING_ASSET='AI-Companion-Private-Test-Signing-v1.p12'[0m
+2026-12-14T05:34:01.1999000Z [36;1mSIGNER_INFO='AI-Companion-Private-Test-Signing-v1.sha256.txt'[0m
+2026-12-14T05:34:01.1999963Z [36;1mSIGNING_DIR="${RUNNER_TEMP}/ai-companion-signing"[0m
+2026-12-14T05:34:01.2000538Z [36;1mKEYSTORE="${SIGNING_DIR}/${SIGNING_ASSET}"[0m
+2026-12-14T05:34:01.2001387Z [36;1mINFO_FILE="${SIGNING_DIR}/${SIGNER_INFO}"[0m
+2026-12-14T05:34:01.2002210Z [36;1mSTORE_PASSWORD="${AI_COMPANION_SIGNING_PASSWORD:?missing AI_COMPANION_SIGNING_PASSWORD repository secret}"[0m
+2026-12-14T05:34:01.2003042Z [36;1mKEY_ALIAS='ai-companion-private-test-v1'[0m
+2026-12-14T05:34:01.2003541Z [36;1mmkdir -p "${SIGNING_DIR}"[0m
+2026-12-14T05:34:01.2003955Z [36;1m[0m
+2026-12-14T05:34:01.2004480Z [36;1m# Resolve only the existing private draft. Lookup or download failure[0m
+2026-12-14T05:34:01.2005237Z [36;1m# must never create a replacement key and break update continuity.[0m
+2026-12-14T05:34:01.2005891Z [36;1mSIGNING_RELEASE_ID="$(gh api --paginate \[0m
+2026-12-14T05:34:01.2006474Z [36;1m  "/repos/${GITHUB_REPOSITORY}/releases?per_page=100" \[0m
+2026-12-14T05:34:01.2007155Z [36;1m  --jq ".[] | select(.draft and .tag_name == \"${SIGNING_TAG}\") | .id")"[0m
+2026-12-14T05:34:01.2007804Z [36;1m[[ "${SIGNING_RELEASE_ID}" =~ ^[1-9][0-9]*$ ]][0m
+2026-12-14T05:34:01.2008419Z [36;1mfor SIGNING_FILE in "${SIGNING_ASSET}" "${SIGNER_INFO}"; do[0m
+2026-12-14T05:34:01.2009032Z [36;1m  SIGNING_ASSET_ID="$(gh api --paginate \[0m
+2026-12-14T05:34:01.2009952Z [36;1m    "/repos/${GITHUB_REPOSITORY}/releases/${SIGNING_RELEASE_ID}/assets?per_page=100" \[0m
+2026-12-14T05:34:01.2010743Z [36;1m    --jq ".[] | select(.name == \"${SIGNING_FILE}\") | .id")"[0m
+2026-12-14T05:34:01.2011331Z [36;1m  [[ "${SIGNING_ASSET_ID}" =~ ^[1-9][0-9]*$ ]][0m
+2026-12-14T05:34:01.2011976Z [36;1m  gh api --method GET -H 'Accept: application/octet-stream' \[0m
+2026-12-14T05:34:01.2012764Z [36;1m    "/repos/${GITHUB_REPOSITORY}/releases/assets/${SIGNING_ASSET_ID}" \[0m
+2026-12-14T05:34:01.2013424Z [36;1m    > "${SIGNING_DIR}/${SIGNING_FILE}"[0m
+2026-12-14T05:34:01.2013952Z [36;1m  test -s "${SIGNING_DIR}/${SIGNING_FILE}"[0m
+2026-12-14T05:34:01.2014419Z [36;1mdone[0m
+2026-12-14T05:34:01.2014718Z [36;1m[0m
+2026-12-14T05:34:01.2015018Z [36;1mchmod 600 "${KEYSTORE}"[0m
+2026-12-14T05:34:01.2015566Z [36;1mSIGNER_SHA256="$(keytool -list -v -keystore "${KEYSTORE}" \[0m
+2026-12-14T05:34:01.2016250Z [36;1m  -storepass "${STORE_PASSWORD}" -alias "${KEY_ALIAS}" |[0m
+2026-12-14T05:34:01.2016858Z [36;1m  sed -n 's/^[[:space:]]*SHA256: //p' | head -1)"[0m
+2026-12-14T05:34:01.2017347Z [36;1mtest -n "${SIGNER_SHA256}"[0m
+2026-12-14T05:34:01.2017834Z [36;1mgrep -Fqx "sha256=${SIGNER_SHA256}" "${INFO_FILE}"[0m
+2026-12-14T05:34:01.2018673Z [36;1mEXPECTED_SIGNER_SHA256='30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48'[0m
+2026-12-14T05:34:01.2019691Z [36;1mtest "${SIGNER_SHA256}" = "${EXPECTED_SIGNER_SHA256}"[0m
+2026-12-14T05:34:01.2020373Z [36;1mecho "AI_COMPANION_KEYSTORE_PATH=${KEYSTORE}" >> "${GITHUB_ENV}"[0m
+2026-12-14T05:34:01.2021167Z [36;1mecho "AI_COMPANION_KEYSTORE_PASSWORD=${STORE_PASSWORD}" >> "${GITHUB_ENV}"[0m
+2026-12-14T05:34:01.2021916Z [36;1mecho "AI_COMPANION_KEY_ALIAS=${KEY_ALIAS}" >> "${GITHUB_ENV}"[0m
+2026-12-14T05:34:01.2022558Z [36;1mecho "AI_COMPANION_KEY_PASSWORD=${STORE_PASSWORD}" >> "${GITHUB_ENV}"[0m
+2026-12-14T05:34:01.2023311Z [36;1mecho "AI_COMPANION_SIGNER_SHA256=${SIGNER_SHA256}" >> "${GITHUB_ENV}"[0m
+2026-12-14T05:34:01.2024049Z [36;1mecho "Persistent private test signer ready: ${SIGNER_SHA256}"[0m
+2026-12-14T05:34:01.2076509Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-14T05:34:01.2077076Z env:
+2026-12-14T05:34:01.2077815Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:34:01.2078628Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-14T05:34:01.2079528Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:34:01.2080152Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:34:01.2080784Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:34:01.2081429Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-14T05:34:01.2082143Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T05:34:01.2083202Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T05:34:01.2083987Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-14T05:34:01.2084592Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-14T05:34:01.2088933Z   GH_TOKEN: ***
+2026-12-14T05:34:01.2089887Z   AI_COMPANION_SIGNING_PASSWORD: ***
+2026-12-14T05:34:01.2090336Z ##[endgroup]
+2026-12-14T05:34:05.9329061Z Persistent private test signer ready: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-14T05:34:05.9362483Z ##[group]Run set -euo pipefail
+2026-12-14T05:34:05.9362835Z [36;1mset -euo pipefail[0m
+2026-12-14T05:34:05.9363206Z [36;1m# Legacy validator compatibility tokens. Historical gates inspect[0m
+2026-12-14T05:34:05.9363702Z [36;1m# this workflow by filename; execution order now has one source of[0m
+2026-12-14T05:34:05.9364101Z [36;1m# truth in tools/validation_suite.txt.[0m
+2026-12-14T05:34:05.9364674Z [36;1m# validate_v04128_immersive_identity_rendering.py validate_v04129_proactive_rendering_rule_editor_emotion.py[0m
+2026-12-14T05:34:05.9365458Z [36;1m# validate_v04130_presentation_ablation_upload_diagnostics.py validate_v04131_phase2a5_verifier_anr_diagnostics.py[0m
+2026-12-14T05:34:05.9366194Z [36;1m# validate_v04132_phase2b_learning_association.py validate_v04133_competence_curation_emotion.py[0m
+2026-12-14T05:34:05.9366893Z [36;1m# validate_v04134_memory_grounding_agent_foundation.py validate_v04135_interrupted_turn_system_command.py[0m
+2026-12-14T05:34:05.9367635Z [36;1m# validate_v04136_immersive_boundary_stop_style.py validate_v04146_sticker_agent_continuation_identity.py[0m
+2026-12-14T05:34:05.9368273Z [36;1m# validate_v04150_agent_v2_bounded_loop.py validate_v0401_album_identity_closure.py[0m
+2026-12-14T05:34:05.9368874Z [36;1m# validate_v0405_album_image_binding.py validate_v0374_audio_presentation_stabilization.py[0m
+2026-12-14T05:34:05.9369785Z [36;1m# validate_v0376_chat_recovery_presentation.py validate_v04111_personality_learning_semantic_verifier.py[0m
+2026-12-14T05:34:05.9370490Z [36;1m# validate_v04113_phase01_time_audit_hardening.py validate_v04114_agent_truth_screen_observation.py[0m
+2026-12-14T05:34:05.9371143Z [36;1m# validate_v04155_genie_direct_port_lazy_language.py validate_v04156_worldbook_media_refs.py[0m
+2026-12-14T05:34:05.9371746Z [36;1m# validate_v04157_chat_media_expression.py validate_v04158_backup_naiyou_runtime.py[0m
+2026-12-14T05:34:05.9372296Z [36;1m# validate_v04166_phase3c_phone_pacing.py validate_v04167_cedar_toy_mcp.py[0m
+2026-12-14T05:34:05.9372838Z [36;1m# validate_v04168_cedar_game_experience.py validate_v04169_cedar_game_switching.py[0m
+2026-12-14T05:34:05.9373463Z [36;1m# validate_v04170_agent_mcp_runtime_hardening.py validate_v04171_cedar_realtime_room_chat.py[0m
+2026-12-14T05:34:05.9374078Z [36;1m# validate_v04172_cedar_trust_watch_modes.py validate_v04173_cedar_reply_completion.py[0m
+2026-12-14T05:34:05.9374679Z [36;1m# validate_v04174_cedar_game_hall_protocol.py validate_v04175_cedar_agentic_blind_play.py[0m
+2026-12-14T05:34:05.9375327Z [36;1m# validate_v04176_cedar_protocol_continuation.py validate_v04177_cedar_background_turn_loop.py[0m
+2026-12-14T05:34:05.9375951Z [36;1m# validate_v04178_stop_transfer_interlock.py validate_v04179_cedar_runtime_preemption.py[0m
+2026-12-14T05:34:05.9376538Z [36;1m# validate_v04180_cedar_agent_loop.py validate_v04181_cedar_background_agent_tools.py[0m
+2026-12-14T05:34:05.9377116Z [36;1m# validate_v04182_cedar_state_machine_e2e.py validate_v04183_cedar_native_agent_loop.py[0m
+2026-12-14T05:34:05.9377629Z [36;1m# validate_v04184_agent_loop_autonomy_closure.py[0m
+2026-12-14T05:34:05.9378056Z [36;1m# Exact historical command tokens retained for three gates that[0m
+2026-12-14T05:34:05.9378535Z [36;1m# predate the manifest runner and assert their old literal command.[0m
+2026-12-14T05:34:05.9378987Z [36;1m# python3 tools/validate_v04150_agent_v2_bounded_loop.py[0m
+2026-12-14T05:34:05.9379777Z [36;1m# python3 tools/validate_v0401_album_identity_closure.py[0m
+2026-12-14T05:34:05.9380174Z [36;1m# python3 tools/validate_v0405_album_image_binding.py[0m
+2026-12-14T05:34:05.9380590Z [36;1mpython3 tools/test_release_identity_workflow.py[0m
+2026-12-14T05:34:05.9380959Z [36;1mpython3 tools/test_ci_ndk_bootstrap.py[0m
+2026-12-14T05:34:05.9381289Z [36;1mpython3 tools/run_validation_suite.py[0m
+2026-12-14T05:34:05.9418674Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-14T05:34:05.9419027Z env:
+2026-12-14T05:34:05.9419815Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:34:05.9420271Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+2026-12-14T05:34:05.9420699Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:34:05.9421085Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:34:05.9421488Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+2026-12-14T05:34:05.9421876Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+2026-12-14T05:34:05.9422311Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T05:34:05.9422781Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T05:34:05.9423255Z   FLUTTER_ROOT: /opt/hostedtoolcache/flutter/stable-3.44.9-x64/flutter
+2026-12-14T05:34:05.9423628Z   PUB_CACHE: /home/runner/.pub-cache
+2026-12-14T05:34:05.9424213Z   AI_COMPANION_KEYSTORE_PATH: /home/runner/work/_temp/ai-companion-signing/AI-Companion-Private-Test-Signing-v1.p12
+2026-12-14T05:34:05.9424986Z   AI_COMPANION_KEYSTORE_PASSWORD: ***
+2026-12-14T05:34:05.9425312Z   AI_COMPANION_KEY_ALIAS: ai-companion-private-test-v1
+2026-12-14T05:34:05.9425754Z   AI_COMPANION_KEY_PASSWORD: ***
+2026-12-14T05:34:05.9426204Z   AI_COMPANION_SIGNER_SHA256: 30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
+2026-12-14T05:34:05.9426675Z ##[endgroup]
+2026-12-14T05:34:08.5918738Z 23 isolated release identity/workflow cases passed; no live keys or network used.
+2026-12-14T05:34:09.1321485Z ....
+2026-12-14T05:34:09.1322029Z ----------------------------------------------------------------------
+2026-12-14T05:34:09.1322592Z Ran 4 tests in 0.488s
+2026-12-14T05:34:09.1322823Z 
+2026-12-14T05:34:09.1322951Z OK
+2026-12-14T05:34:09.1753065Z [1/167] tools/validate_v04233_pet_window_jev_caicai.py
+2026-12-14T05:34:09.2010853Z single pet layer, fixed idle-alpha input, deferred Caicai load and Jev guard passed
+2026-12-14T05:34:09.2051678Z [2/167] tools/validate_v04231_caicai_native_idle.py
+2026-12-14T05:34:09.2529996Z Caicai native idle source and assets pinned; model remains private.
+2026-12-14T05:34:09.2576793Z [3/167] tools/validate_v04128_immersive_identity_rendering.py
+2026-12-14T05:34:09.2891923Z v0.41.28 immersive identity/rendering validation passed
+2026-12-14T05:34:09.2936243Z [4/167] tools/validate_v04129_proactive_rendering_rule_editor_emotion.py
+2026-12-14T05:34:09.3244974Z v0.41.29 proactive/rendering/editor/emotion validation passed
+2026-12-14T05:34:09.3288622Z [5/167] tools/validate_v04130_presentation_ablation_upload_diagnostics.py
+2026-12-14T05:34:09.3703584Z v0.41.30 presentation/ablation/upload diagnostics validation passed
+2026-12-14T05:34:09.3758095Z [6/167] tools/validate_v04131_phase2a5_verifier_anr_diagnostics.py
+2026-12-14T05:34:09.4123486Z v0.41.31 Phase 2A.5 verifier/ANR diagnostics validation passed
+2026-12-14T05:34:09.4169848Z [7/167] tools/validate_v04132_phase2b_learning_association.py
+2026-12-14T05:34:09.4580852Z v0.41.32 Phase 2B learning association validation passed
+2026-12-14T05:34:09.4633420Z [8/167] tools/validate_v04133_competence_curation_emotion.py
+2026-12-14T05:34:09.5038944Z v0.41.33 competence curation emotion validation passed
+2026-12-14T05:34:09.5087695Z [9/167] tools/validate_v04134_memory_grounding_agent_foundation.py
+2026-12-14T05:34:09.7003947Z v0.41.34 memory grounding and Agent foundation validation passed
+2026-12-14T05:34:09.7068658Z [10/167] tools/validate_v04135_interrupted_turn_system_command.py
+2026-12-14T05:34:09.7489919Z v0.41.35 interrupted turn and system command validation passed
+2026-12-14T05:34:09.7540804Z [11/167] tools/validate_v04136_immersive_boundary_stop_style.py
+2026-12-14T05:34:09.7936047Z v0.41.36 immersive boundary and stop style validation passed
+2026-12-14T05:34:09.7986557Z [12/167] tools/validate_v04137_memory_lifecycle.py
+2026-12-14T05:34:09.8261077Z v0.41.37 Memory 2D source contract validated
+2026-12-14T05:34:09.8299591Z [13/167] tools/validate_v04138_worldbook_roleplay.py
+2026-12-14T05:34:09.8578744Z v0.41.38 WorldBook 2D roleplay provenance source contract validated
+2026-12-14T05:34:09.8617522Z [14/167] tools/validate_v04139_public_web_reading.py
+2026-12-14T05:34:09.8911925Z v0.41.39 public-web reading and narrow-fix source contract validated
+2026-12-14T05:34:09.8952213Z [15/167] tools/validate_v04140_expression_album_browser.py
+2026-12-14T05:34:09.9268802Z v0.41.40 expression, album-original and browser source contract validated
+2026-12-14T05:34:09.9310077Z [16/167] tools/validate_v04141_roleplay_pronoun_priority.py
+2026-12-14T05:34:09.9582910Z v0.41.41 roleplay/pronoun/priority validation passed
+2026-12-14T05:34:09.9621941Z [17/167] tools/validate_v04142_ai_interest_evidence.py
+2026-12-14T05:34:10.0231623Z v0.41.42 Phase 3A AI-interest evidence validation passed
+2026-12-14T05:34:10.0282713Z [18/167] tools/validate_v04143_phase3b_question_autonomy.py
+2026-12-14T05:34:10.0635950Z Traceback (most recent call last):
+2026-12-14T05:34:10.0644959Z   File "/home/runner/work/ai-companion-build/ai-companion-build/app/tools/validate_v04143_phase3b_question_autonomy.py", line 27, in <module>
+2026-12-14T05:34:10.0646032Z     assert re.search(
+2026-12-14T05:34:10.0646377Z            ^^^^^^^^^^
+2026-12-14T05:34:10.0646691Z AssertionError
+2026-12-14T05:34:10.0688473Z Traceback (most recent call last):
+2026-12-14T05:34:10.0689628Z   File "/home/runner/work/ai-companion-build/ai-companion-build/app/tools/run_validation_suite.py", line 99, in <module>
+2026-12-14T05:34:10.0690563Z     main()
+2026-12-14T05:34:10.0691355Z   File "/home/runner/work/ai-companion-build/ai-companion-build/app/tools/run_validation_suite.py", line 94, in main
+2026-12-14T05:34:10.0692276Z     subprocess.run([sys.executable, str(relative)], cwd=APP, check=True)
+2026-12-14T05:34:10.0692874Z   File "/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/subprocess.py", line 571, in run
+2026-12-14T05:34:10.0919594Z     raise CalledProcessError(retcode, process.args,
+2026-12-14T05:34:10.0920926Z subprocess.CalledProcessError: Command '['/opt/hostedtoolcache/Python/3.11.18/x64/bin/python3', 'tools/validate_v04143_phase3b_question_autonomy.py']' returned non-zero exit status 1.
+2026-12-14T05:34:10.0987152Z ##[error]Process completed with exit code 1.
+2026-12-14T05:34:10.1267492Z Post job cleanup.
+2026-12-14T05:34:10.1328332Z Post job cleanup.
+2026-12-14T05:34:10.2734657Z (node:7463) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-14T05:34:10.2736031Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-14T05:34:10.2984646Z Post job cleanup.
+2026-12-14T05:34:10.3990030Z [command]/usr/bin/git version
+2026-12-14T05:34:10.4036059Z git version 2.56.1
+2026-12-14T05:34:10.4075612Z Temporarily overriding HOME='/home/runner/work/_temp/5c368251-87d4-4fcf-ab88-a4720f19133e' before making global git config changes
+2026-12-14T05:34:10.4076849Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-14T05:34:10.4081611Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-14T05:34:10.4129762Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-14T05:34:10.4172221Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-14T05:34:10.4535510Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-14T05:34:10.4566215Z http.https://github.com/.extraheader
+2026-12-14T05:34:10.4586230Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-14T05:34:10.4629079Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-14T05:34:10.4992921Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-14T05:34:10.5071724Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-14T05:34:10.5547128Z Cleaning up orphan processes
+2026-12-14T05:34:10.5961278Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-java@v4, actions/setup-python@v5. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+release_url=https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-c754cd4081b95182d1d3
