@@ -16,7 +16,6 @@ final class IslandVerdict {
     this.reasons = const [],
     this.charge,
     this.media = const [],
-    this.needsQuote = false,
     this.plateKey,
   });
 
@@ -26,7 +25,6 @@ final class IslandVerdict {
   final bool write;
   final Map<String, Object?>? charge;
   final List<String> media;
-  final bool needsQuote;
 
   /// Normalized by the policy from the actual private-car operation only.
   final String? plateKey;
@@ -82,7 +80,6 @@ abstract final class IslandPolicy {
         ),
       ),
       turn,
-      vehicle,
     );
     final slot = switch (source) {
       'turn' => 'turn',
@@ -110,15 +107,42 @@ abstract final class IslandPolicy {
       },
       _ => op,
     };
-    final result = review.walk(data, slot, '');
+    // Match worldOf in official isle-tools.js. Only on the flat tool form
+    // are these fields stripped by DSH before dispatch. Leave them available
+    // to the plugin itself. A nested world or actual wire payload is checked
+    // verbatim, including any owner words that would really leave the phone.
+    final flatTool =
+        source == 'tool' &&
+        path == 'fishbowl_isle_act' &&
+        data['do'] != null &&
+        _decode(data['world']) is! Map &&
+        (data.containsKey('owner_words') || data.containsKey('world'));
+    final inspected = flatTool
+        ? ({...data}
+            ..remove('owner_words')
+            ..remove('world'))
+        : data;
+    final result = review.walk(
+      inspected,
+      slot,
+      '',
+      grant: slot == 'isle' ? vehicle : null,
+    );
     return IslandVerdict(
-      payload: identical(result, data) ? data : _map(result),
+      payload: identical(result, inspected)
+          ? data
+          : flatTool && result is Map
+          ? {
+              ..._map(result),
+              for (final key in ['world', 'owner_words'])
+                if (data.containsKey(key)) key: data[key],
+            }
+          : _map(result),
       write: true,
       blocked: result == null,
       reasons: List.unmodifiable(review.reasons),
       charge: review.limits.charge,
       plateKey: review.plateKey,
-      needsQuote: review.limits.needsQuote,
       media: List.unmodifiable(review.limits.media),
     );
   }
@@ -153,8 +177,7 @@ abstract final class IslandPolicy {
 }
 
 class _Review {
-  _Review(this.boundary, this.limits, this.turn, this.vehicle);
-  final IslandVehicleStep? vehicle;
+  _Review(this.boundary, this.limits, this.turn);
   String? plateKey;
   final _Boundary boundary;
   final _Limits limits;
@@ -168,13 +191,18 @@ class _Review {
 
   /// Only descend into executable containers. Receipts, addresses, titles,
   /// excerpts, opaque extra fields and arbitrary user strings are data.
-  Object? walk(Object? original, String slot, String path) {
+  Object? walk(
+    Object? original,
+    String slot,
+    String path, {
+    IslandVehicleStep? grant,
+  }) {
     if (original == null) return null;
     if (slot == 'avatar') return refuse(path, _avatar);
     if (slot.startsWith('heart')) return refuse(path, _relationship);
     final value = slot == 'speech' ? original : _decode(original);
     if (!identical(original, value)) {
-      final clean = walk(value, slot, path);
+      final clean = walk(value, slot, path, grant: grant);
       if (clean == null) return null;
       return identical(clean, value) ? original : jsonEncode(clean);
     }
@@ -203,25 +231,30 @@ class _Review {
     if (slot == 'turn' && turn == 'build') return refuse(path, _asset);
     if (slot == 'isle' && _decode(row['world']) is Map) {
       // DSH prefers the nested world, even when a flat do is also present.
-      final world = walk(row['world'], 'world', 'world');
+      final world = walk(row['world'], 'world', 'world', grant: grant);
       if (world == null) return null;
       return identical(world, row['world']) ? value : {...row, 'world': world};
     }
     if (slot == 'world' && row['world'] is Map) {
-      final inner = walk(row['world'], 'world', '$path.world');
+      final inner = walk(row['world'], 'world', '$path.world', grant: grant);
       if (inner == null) return null;
       return identical(inner, row['world']) ? value : {...row, 'world': inner};
     }
 
-    final children = _children(slot, row, action);
+    // Only the requested world can consume the named-car grant. Envelope
+    // decoding preserves it; auxiliary actions are reviewed independently.
+    final purchase = grant?.matches(row) == true;
+    if (grant != null && !purchase) {
+      return refuse(path, grant.error ?? '本次指定车型或动作不符。');
+    }
+    final children = _children(slot, row, action, purchase: purchase);
     final verb = _verb(slot, row, action, children);
     final event = limits.prices.event(row);
-    final vehicleSlot = (slot == 'world' || slot == 'isle') && children.isEmpty;
-    final purchase = vehicleSlot && vehicle?.matches(row) == true;
-    if (vehicle != null && !purchase) {
-      return refuse(path, vehicle!.error ?? '本次指定车型或动作不符。');
-    }
-    final registration = vehicleSlot ? islandPlateKey(row) : null;
+    // In DSH a named-car build can be the world, a standalone command,
+    // or one stop of a plan. Its shape does not imply purchase authority.
+    final registration = verb == 'build' && slot != 'build'
+        ? islandPlateKey(row)
+        : null;
     final denial = boundary.check(
       verb,
       row,
@@ -232,19 +265,19 @@ class _Review {
     );
     if (denial != null) return refuse(path, denial);
     if (registration != null) {
-      if (plateKey != null) return refuse(path, '同次请求只办理一次首次上牌。');
-      plateKey = registration;
-      return value;
+      // A marker for separate settlement, never a per-turn count limit.
+      // Continue through independent siblings (speech, plans, purchases).
+      plateKey ??= registration;
+    } else if (!purchase) {
+      final error = limits.accept(
+        verb,
+        row,
+        slot: slot,
+        turn: turn,
+        event: event,
+      );
+      if (error != null) return refuse(path, error);
     }
-    if (purchase) return value;
-    final error = limits.accept(
-      verb,
-      row,
-      slot: slot,
-      turn: turn,
-      event: event,
-    );
-    if (error != null) return refuse(path, error);
     if (children.isEmpty) return value;
 
     // Keep the exact upstream shape on the common path. A dependent order
@@ -323,7 +356,12 @@ class _Review {
     }
   }
 
-  Map<String, String> _children(String slot, _Fields row, String action) {
+  Map<String, String> _children(
+    String slot,
+    _Fields row,
+    String action, {
+    required bool purchase,
+  }) {
     final out = <String, String>{};
     void include(String key, [String? as]) {
       final v = row[key];
@@ -390,6 +428,14 @@ class _Review {
         if (row[key] is String) include(key, 'speech');
       }
     }
+    if ((slot == 'isle' || slot == 'world') &&
+        (purchase || row['car'] != null)) {
+      // Unknown confirmation options and invoices are opaque. Review only
+      // actual embedded operations, without refusing the car operation.
+      for (final key in const ['actions', 'steps', 'plan']) {
+        if (row[key] is Map || row[key] is List) include(key);
+      }
+    }
     if (slot == 'wake') {
       include('answer', 'event_answer');
       include('plan');
@@ -401,7 +447,8 @@ class _Review {
     }
     if (slot == 'jingyu' || action == 'jy') include('jy');
     if (action == 'replies' || action == 'reply') include('replies', 'reply');
-    if ((slot == 'steps' || slot == 'stops') && row['world'] is Map) {
+    if ((slot == 'steps' || slot == 'stops' || slot == 'actions') &&
+        _decode(row['world']) is Map) {
       include('world');
     }
     if (action == 'phone' && row['phone'] != null) include('phone');

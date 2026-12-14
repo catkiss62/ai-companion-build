@@ -44,6 +44,7 @@ async function room(t,opts = {}) {
   const list = key => wire.filter(w => w.key === key)
   const request = async (type,data,signal) => {
     const {context,__origin} = scope.getStore()
+    if (type === 'journalHeld') return opts.onHeld(data, context, signal)
     if (type === 'model') {
       model.push({...data,context,__origin,signal})
       return opts.model ? opts.model(data,signal) : {text:msg}
@@ -120,7 +121,7 @@ test('quoted lookup, DM and meeting share one identity and keep quoted message t
   command.args.text=text
   await host.invoke(command)
   await host.invoke({name:'app_island_cancel_meet',args:{to:'『'+friend.name+'』'},context})
-  assert.equal(list('bonds').length,1)
+  assert.equal(list('bonds').length,2) // Both lookups first consult DSH.
   assert.deepEqual(list('phone').filter(w=>w.body).map(w=>w.body),[
     {to:friend.fish_id,text},{to:friend.fish_id,cancel_meet:'m1'},
   ])
@@ -142,12 +143,16 @@ test('4th introduction, pagination, late failure, exact identity and restart cac
   const next = await restart()
   const n = wire.length
   assert.equal((await next.resolvePeer({name:friend.name,context})).id,friend.fish_id)
-  assert.equal(wire.length,n)
-  assert.equal(await next.resolvePeer({name:'秋天',context}),null)
-  assert.equal(wire.filter(w => w.method === 'POST').length,1)
+  assert.deepEqual(wire.slice(n).map(r=>r.key),['bonds','lobby']) // no repeat transcript fetch
+  assert.equal((await next.resolvePeer({name:'秋天',context})).id,friend.fish_id)
+  await next.invoke(dm('秋天'))
+  const writes = wire.filter(w => w.method === 'POST')
+  assert.equal(writes.length,2)
+  assert.deepEqual(writes[1].body,{to:friend.fish_id,text:msg})
+  assert.deepEqual(writes[1].context.recipients,[{fish_id:friend.fish_id,name:'秋天',source:'visitLines'}])
 })
 
-test('ambiguous, third-party mention, self, resident, hidden and invalid visit cannot authorize an outbound DM',async t => {
+test('an actual resident speaker resolves while ambiguity, self, mentions and non-speech do not',async t => {
   const {host,wire} = await room(t,{read:({key},json) => {
     if (key === 'visits') return json({visits:[{visit_id:'v1',state:'ended'}]})
     if (key === 'visits/v1') return json({visit:{visit_id:'v1',state:'ended'},dialogue:[
@@ -158,11 +163,13 @@ test('ambiguous, third-party mention, self, resident, hidden and invalid visit c
       {fish_id:'out',name:'阿明',kind:'outcome',text:'在呢'},
     ]})
   }})
-  for (const who of [friend.name,'阿明','夜灯','小蓝']) {
+  for (const who of [friend.name,'阿明','小蓝']) {
     const {text} = await host.invoke(dm(who))
     assert.match(text,/同名|没有找到/)
   }
   assert.equal(wire.filter(x => x.method === 'POST').length,0)
+  await host.invoke(dm('夜灯'))
+  assert.deepEqual(wire.filter(x => x.method === 'POST').map(w=>w.body),[{to:'town',text:msg}])
 })
 
 test('sync only, then active, one poller, durable cursor and cancellation',async t => {
@@ -397,4 +404,105 @@ test('optional owner cancellation uses a unique current accepted meeting, never 
   const result=await host.invoke(cmd)
   assert.match(result.text,/确认约见已取消/)
   assert.deepEqual(list('phone').filter(w=>w.body).map(w=>w.body),[{to:friend.fish_id,cancel_meet:'m1'}])
+})
+
+
+test('real official resolution wins over stale visits and fuzzy alternatives for gifts, song and DM', async t=>{
+  let updated=false
+  const prior={...friend,fish_id:'f_prior'}
+  const current={...friend,fish_id:'npc:外岛.42',resident:true}
+  const {host,wire,list}=await room(t,{read:({key},json)=>{
+    if(key==='bonds')return json({friends:updated?[current]:[]})
+    if(key==='lobby')return json({fish:updated?[{name:'秋天',fish_id:'f_short'}]:[]})
+    if(key==='visits')return json({visits:[{visit_id:'v1',state:'ended',with:prior}],more:false})
+  }})
+  assert.deepEqual(await host.resolvePeer({name:prior.name,context}),{id:prior.fish_id,name:prior.name})
+  updated=true
+  // An exact lobby result and a stale cached exact spelling must not change
+  // the original DSH resolver's choice of a partial match in bonds.
+  await host.invoke(dm('秋天'))
+  await host.invoke({...dm(),args:{do:'gift',to:friend.name,item:'鲜花'}})
+  await host.invoke({...dm(),args:{do:'song',to:friend.name,song:'小镇'}})
+  const writes=wire.filter(w=>w.method==='POST')
+  assert.deepEqual(writes.map(w=>[w.key,w.body.to]),['phone','social','song'].map(k=>[k,current.fish_id]))
+  assert.deepEqual(writes[0].context.recipients,[{fish_id:current.fish_id,name:'秋天',source:'bonds'}])
+  assert.equal(list('visits').length,1)
+  assert.equal(list('record').length,1)
+  assert.equal(list('bonds').length,4)
+  assert.equal(list('lobby').length,4)
+})
+
+test('only real duplicate identities in the current official lookup need an id',async t=>{
+  let stale=false
+  const {host,list}=await room(t,{read:({key},json)=>{
+    if(key==='bonds')return json({friends:[friend]})
+    if(key==='lobby')return json({stale,fish:[friend,{...friend,fish_id:'npc:42'}]})
+  }})
+  const same=await host.invoke(dm(friend.name))
+  assert.match(same.text,/同名/)
+  assert.equal(list('phone').length,0)
+  await host.invoke(dm('npc:42'))
+  assert.deepEqual(list('phone').map(r=>r.body),[{to:'npc:42',text:msg}])
+  stale=true
+  await host.invoke(dm(friend.name))
+  assert.deepEqual(list('phone').at(-1).body,{to:friend.fish_id,text:msg})
+})
+
+test('official unlisted ID shapes work without App extensions or an extra permission lookup',async t=>{
+  const {host,list}=await room(t,{config:{extendContacts:false},read:({key},json)=>
+    key==='lobby'?json({fish:[{fish_id:23,name:'云杉',resident:true}]}):null})
+  await host.invoke(dm('云杉'))
+  assert.deepEqual(list('phone').map(w=>w.body),[{to:'23',text:msg}])
+  assert.deepEqual(list('phone')[0].context.recipients,[{fish_id:'23',name:'云杉',source:'lobby'}])
+  await host.invoke(dm('未列出的访客'))
+  assert.equal(list('visits').length,0)
+})
+
+
+const ruleTool = args => ({name:'fishbowl_town_rules',context,args})
+
+test('rules read back the original journal and use its actual text limit across restarts',async t=>{
+  const {RULES_MAX} = await import(join(vendorDir,'lib/journal.js'))
+  const {host,state,restart,wire}=await room(t)
+  const note='想去就去。'.repeat(RULES_MAX)
+  assert.equal((await host.invoke(ruleTool({}))).journalSaved,undefined)
+  assert.equal((await host.invoke(ruleTool({text:' '+note+' '}))).journalSaved,true)
+  assert.equal(state().townRules.text,note.slice(0,RULES_MAX))
+  assert.equal(state().townHold,undefined)
+  const next = await restart()
+  assert.ok((await next.invoke(ruleTool({}))).text.includes(note.slice(0,RULES_MAX)))
+  assert.equal((await next.invoke(ruleTool({hold:['spend']}))).journalSaved,true)
+  assert.equal((await next.invoke(ruleTool({clear:true}))).journalSaved,true)
+  assert.deepEqual(state().townHold,['spend'])
+  assert.equal(state().townRules,undefined)
+  assert.equal((await next.invoke(ruleTool({hold:[]}))).journalSaved,true)
+  assert.equal(state().townHold,undefined)
+  assert.equal((await next.invoke(ruleTool({hold:['not_an_official_hold']}))).journalSaved,undefined)
+  assert.equal(wire.length,0)
+})
+
+test('only an actual journal hold notifies the host, and failed diagnostics leave official dispatch intact',async t=>{
+  const notifications=[]
+  const {host,list,tasks,state}=await room(t,{
+    model:()=>({text:JSON.stringify({say:'请收下',act:{kind:'gift',item:'礼物暗号'}})}),
+    onHeld(data,context) {
+      notifications.push({data,owner:context.owner})
+      throw Error('diagnostic consumer offline')
+    },
+  })
+  await host.invoke(ruleTool({text:'可以多交朋友'}))
+  tasks.push(turn('visit','speech'))
+  await host.setMode('active')
+  await until(()=>list('turns/speech').length)
+  assert.equal(JSON.parse(list('turns/speech')[0].body.answer).act.kind,'gift')
+  assert.deepEqual(notifications,[])
+  await host.setMode('passive')
+  await host.invoke(ruleTool({hold:['spend']}))
+  tasks.push(turn('visit','hold'))
+  await host.setMode('active')
+  await until(()=>list('turns/hold').length)
+  assert.equal(JSON.parse(list('turns/hold')[0].body.answer).act,null)
+  assert.equal(state().held.length,1)
+  assert.match(state().held[0].text,/礼物暗号/)
+  assert.deepEqual(notifications,[{data:{},owner:false}])
 })

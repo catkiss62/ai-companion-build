@@ -268,7 +268,7 @@ void main() {
     await service.refresh(nonce);
   });
   test(
-    'shared wallet exchange does not consume the allowance, last unknown spend can cross cap only once',
+    'a late overage informs the next decision without filtering priced activities',
     () async {
       userSpent = 20;
       await service.refresh(nonce);
@@ -284,10 +284,17 @@ void main() {
       state = (await service.current())!;
       expect(state['coinSpent'], '105');
       expect(state['coinLeft'], '0');
-      expect(state['canSpend'], false);
+      expect(state['coinReferenceOver'], '5');
       ack = {'ok': true};
+      await poll('ot_unpriced', lunch);
+      expect(answers.last['plan']['stops'], [walk, soup]);
+      expect((await service.current())!['coinSpent'], '105');
+      offers.add({...soup, 'price_coin': 1});
       await poll('ot_over', lunch);
-      expect(answers.last['plan']['stops'], [walk]);
+      expect(answers.last['plan']['stops'], [walk, soup]);
+      expect(hints.last, contains('已确认日常花费 105 鲸币'));
+      expect(hints.last, contains('可按兴趣超出'));
+      offers.clear();
       await poll('ot_free', free);
       expect(answers.last['plan']['stops'], [walk]);
       await poll('ot_fx', fx);
@@ -308,23 +315,26 @@ void main() {
     },
   );
   test(
-    'reject known over-budget article, keep independent walk, accept affordable offer',
+    'submit both high and low quotes with independent stops untouched',
     () async {
       offers.add({...soup, 'price_coin': 101});
-      await poll('ot_high', lunch);
-      expect(answers.single['plan']['stops'], [walk]);
+      id = 'ot_high';
+      ack = paid(101, '1');
+      await poll(id, lunch);
+      expect(answers.single['plan']['stops'], [walk, soup]);
+      expect((await service.current())!['coinReferenceOver'], '1');
       offers[0] = {...soup, 'price_coin': 10};
       id = 'ot_low';
       ack = paid(10, '2');
       await poll(id, lunch);
       expect(answers.last['plan']['stops'][1]['do'], 'act');
-      expect((await service.current())!['coinLeft'], '90');
+      expect((await service.current())!['coinReferenceOver'], '11');
       await poll(id, lunch);
       expect(answers, hasLength(2));
     },
   );
   test(
-    'missing price is allowed; unmatched receipt does not release or repeat the charge',
+    'unknown price has no hold; an unmatched receipt does not settle or repeat the action',
     () async {
       id = 'ot_mismatch';
       ack = paid(11, '3');
@@ -332,14 +342,31 @@ void main() {
       await poll(id, lunch);
       expect(answers, hasLength(1));
       var state = (await service.current())!;
-      expect(state['coinPending'], 1);
+      expect(state['coinPending'], 0);
+      expect(state['coinLeft'], '100');
       expect(state['coinSpent'], '0');
       offers.add({...soup, 'price_coin': 0});
       await poll(id, lunch);
       expect(answers, hasLength(1));
       now = now.add(const Duration(seconds: 123));
       state = (await service.current())!;
-      expect(state['canSpend'], true);
+      expect(state['coinReferenceLeft'], '100');
+      expect(state['coinLeft'], '100');
+      // The turn association survives. A matching late receipt counts
+      // exactly once even after the old 120-second reservation period.
+      for (var i = 0; i < 2; i++) {
+        await service.dshSettle(
+          'f_mine',
+          state['epoch'] as int,
+          'turn:$id',
+          outcome: 'confirmed',
+          receipt: paid(11, '3'),
+        );
+      }
+      state = (await service.current())!;
+      expect(state['coinSpent'], '11');
+      expect(state['coinLeft'], '89');
+      expect(answers, hasLength(1));
     },
   );
   test('network ambiguity does not repeat the purchase', () async {
@@ -356,14 +383,21 @@ void main() {
     expect(answers, hasLength(1));
   });
   test(
-    'zero keeps conversion and free visits available without enabling spending',
+    'zero reference permits exchange, unpriced and explicitly paid activities',
     () async {
       await service.configure(nonce, 0, islandQuotas);
       await poll('ot_zero_fx', fx);
       expect(answers.single['world'], fx['world']);
       await poll('ot_zero', lunch);
-      expect(answers.last['plan']['stops'], [walk]);
-      offers.add({...soup, 'price_coin': 0});
+      expect(answers.last['plan']['stops'], [walk, soup]);
+      expect((await service.current())!['coinPending'], 0);
+      offers.add({...soup, 'paid': true});
+      await poll('ot_zero_paid', lunch);
+      expect(answers.last['plan']['stops'], [walk, soup]);
+      offers[0] = {...soup, 'price_coin': 1};
+      await poll('ot_zero_quoted', lunch);
+      expect(answers.last['plan']['stops'], [walk, soup]);
+      offers[0] = {...soup, 'price_coin': 0};
       await poll('ot_zero_free', lunch);
       expect(answers.last['plan']['stops'][1]['do'], 'act');
     },

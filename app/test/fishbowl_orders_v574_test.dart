@@ -107,9 +107,14 @@ void main() {
       } else {
         await db.update('island_media_requests', {'phase': 'cancelled'});
       }
+      final before = await epoch();
+      final reports = await db.query('island_media_reports');
+      final requests = await db.query('island_media_requests');
       await service.configure('n', 50, islandQuotas);
       expect(await reportEpoch(), original);
-      expect(await epoch(), greaterThan(original));
+      expect(await epoch(), before);
+      expect(await db.query('island_media_reports'), reports);
+      expect(await db.query('island_media_requests'), requests);
     });
   }
 }

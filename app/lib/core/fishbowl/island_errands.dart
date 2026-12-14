@@ -84,7 +84,7 @@ String _errandPerson(_ErrandRow row) =>
     (row['name'] as String).isEmpty ? '这位朋友' : row['name'] as String;
 
 String _errandWhen(_ErrandRow row) {
-  if (row['schedule'] == 'meet') return '七天内下次确认见面后';
+  if (row['schedule'] == 'meet') return '下次确认见面后';
   final t = DateTime.fromMillisecondsSinceEpoch(
     row['due'] as int,
     isUtc: true,
@@ -110,13 +110,22 @@ Future<void> _metForErrand(
   }
   await txn.rawUpdate(
     """
-    UPDATE island_errand_people SET met=? WHERE peer=? AND peer<>'' AND met=0
+    UPDATE island_errand_people SET met=?,source_stamp=?,retry=0
+      WHERE (peer=? OR (peer='' AND name=?)) AND met=0
       AND stage='waiting' AND ref IN (SELECT e.ref FROM island_errands e
       JOIN fish f ON f.id=e.fish AND f.epoch=e.epoch WHERE e.fish=? AND f.enabled=1
-      AND f.autonomous=1 AND e.schedule='meet' AND e.phase='open'
+      AND e.schedule='meet' AND e.phase='open'
       AND e.born<? AND e.expires>?)
   """,
-    [at, peer['fish_id'], fish, at, at],
+    [
+      at,
+      peer['fish_id'],
+      peer['fish_id'],
+      visit['with_name'] ?? peer['name'] ?? '',
+      fish,
+      at,
+      at,
+    ],
   );
 }
 
@@ -149,7 +158,12 @@ class IslandErrandFact {
     final name = _errandPerson(row);
     final stamp = '登记于${_stamp(row['born'] as int)}';
     if (row['phase'] == 'open') {
-      return '$name（$stamp），${_errandWhen(row)}。${row['stage'] == 'sending' ? '结果待核实' : '尚未发送'}。';
+      final pending = row['stage'] == 'sending'
+          ? '结果待核实'
+          : row['note'] == ''
+          ? '尚未发送'
+          : row['note'];
+      return '$name（$stamp），${_errandWhen(row)}。$pending。';
     }
     if (row['phase'] == 'cancelled') return '$name（$stamp）的委托已撤回。';
     final when = _stamp(row['result_at'] as int);
@@ -160,6 +174,28 @@ class IslandErrandFact {
 const _confirmedPhone = '岛服确认已发出私信。';
 
 extension DshErrands on IslandService {
+  /// Bind once the official address book can resolve a name. A temporary
+  /// miss is not a withdrawal and never authorizes delivery to a guess.
+  Future<({String id, String name})?> _errandPeer(
+    String nonce,
+    String name,
+    Future<bool> Function() stopped,
+  ) async {
+    try {
+      final peer = await dshResolvePeer(nonce, name, cancelled: stopped);
+      final id = peer?['id'], display = peer?['name'];
+      if (id is String &&
+          id.isNotEmpty &&
+          display is String &&
+          display.isNotEmpty) {
+        return (id: id, name: display);
+      }
+    } catch (_) {
+      // The original name remains available for a later official lookup.
+    }
+    return null;
+  }
+
   /// A scheduled DM originates in the same registered tool selection as a
   /// direct DM. Resolve the identity now and dispatch by immutable ID later.
   Future<Map<String, dynamic>> dshQueueErrand(
@@ -184,10 +220,7 @@ extension DshErrands on IslandService {
     final fish = b['id'] as String;
     final profile = await store.profile(fish, at: clock());
     final epoch = profile['epoch'] as int;
-    if (await cancelled() ||
-        profile['autonomous'] != true ||
-        messageId.isEmpty ||
-        effectId.isEmpty) {
+    if (await cancelled() || messageId.isEmpty || effectId.isEmpty) {
       return result('当前没有登记委托。');
     }
     final decision = IslandPolicy.evaluate(
@@ -208,15 +241,9 @@ extension DshErrands on IslandService {
         payload['do'] != 'phone') {
       return result('还缺收件人或私信正文。');
     }
-    final peer = await dshResolvePeer(nonce, to, cancelled: cancelled);
-    if (peer == null ||
-        peer['id'] == fish ||
-        peer['id'] is! String ||
-        (peer['id'] as String).isEmpty ||
-        peer['name'] is! String ||
-        (peer['name'] as String).isEmpty) {
-      return result('未能唯一核实这位收件人，未登记委托。');
-    }
+    final peer = await _errandPeer(nonce, to, cancelled);
+    if (peer?.id == fish || to == fish) return result('收件人是自己，未登记。');
+    final target = peer?.name ?? to;
     final date = at.toUtc().add(const Duration(hours: 8));
     final start = DateTime.utc(
       date.year,
@@ -230,7 +257,7 @@ extension DshErrands on IslandService {
         ? now
         : start.add(Duration(minutes: schedule.minute)).millisecondsSinceEpoch;
     final expires = meet
-        ? now + 7 * 86400000
+        ? 253402300799999 // The next verified encounter, or explicit withdrawal.
         : start.add(const Duration(days: 1)).millisecondsSinceEpoch;
     if (now >= expires ||
         await cancelled() ||
@@ -240,7 +267,7 @@ extension DshErrands on IslandService {
     final db = await store.db;
     final saved = await db.transaction((tx) async {
       final active = await tx.rawQuery(
-        "SELECT id FROM fish WHERE id=? AND epoch=? AND enabled=1 AND autonomous=1",
+        "SELECT id FROM fish WHERE id=? AND epoch=? AND enabled=1",
         [fish, epoch],
       );
       if (active.isEmpty) return false;
@@ -261,15 +288,16 @@ extension DshErrands on IslandService {
         'expires': expires,
         'schedule': meet ? 'meet' : 'date',
         'task': jsonEncode({
-          'args': {...payload, 'to': peer['id']},
+          'args': {...payload, 'to': peer?.id ?? to},
           'authorized': authorized,
           'messageId': messageId,
         }),
       });
       await tx.insert('island_errand_people', {
         'ref': effectId,
-        'peer': peer['id'],
-        'name': peer['name'],
+        'peer': peer?.id ?? '',
+        'name': target,
+        if (peer == null) 'note': '待核实收件人，尚未发送',
         'kind': 'dsh_phone',
         'incoming': 0,
       });
@@ -277,7 +305,7 @@ extension DshErrands on IslandService {
     });
     if (!saved) return result('原委托已结束或绑定已变化，没有再次登记。');
     return result(
-      "已登记给${peer['name']}的委托，${_errandWhen({'schedule': meet ? 'meet' : 'date', 'due': due})}办理。还没有发出。",
+      "已登记给$target的委托，${peer == null ? '收件人暂未能唯一核实，将再查询。' : ''}${_errandWhen({'schedule': meet ? 'meet' : 'date', 'due': due})}办理。还没有发出。",
       queued: true,
     );
   }
@@ -346,7 +374,7 @@ extension DshErrands on IslandService {
         await tx.rawUpdate(
           "UPDATE island_errands SET report='sent' WHERE fish=? AND binding=? AND ref=? "
           "AND phase='closed' AND report='pending' AND result_at=? "
-          "AND epoch=(SELECT epoch FROM fish WHERE id=island_errands.fish AND enabled=1 AND autonomous=1) "
+          "AND epoch=(SELECT epoch FROM fish WHERE id=island_errands.fish AND enabled=1) "
           "AND EXISTS(SELECT 1 FROM island_errand_people p WHERE p.ref=island_errands.ref "
           "AND p.stage='closed' AND p.kind='dsh_phone' AND p.note=?)",
           [b['id'], nonce, fact.ref, fact.resultAt, fact.note],
@@ -405,7 +433,8 @@ extension DshErrands on IslandService {
     final profile = await current();
     if (profile == null ||
         profile['enabled'] != true ||
-        profile['autonomous'] != true) {
+        profile['websitePaused'] == true ||
+        profile['state'] == 'paused') {
       return;
     }
     final fish = profile['id'] as String,
@@ -418,10 +447,11 @@ extension DshErrands on IslandService {
         """
         $_errandPeople WHERE $_errandScope AND (
           (p.stage='sending' AND p.retry<=?) OR
-          (p.stage='waiting' AND (e.expires<=? OR (e.due<=? AND (e.schedule='date' OR p.met>0)))))
+          (p.stage='waiting' AND (e.expires<=? OR
+            (p.retry<=? AND e.due<=? AND (e.schedule='date' OR p.met>0)))))
         ORDER BY e.expires,e.born LIMIT 1
       """,
-        [fish, nonce, epoch, ms, ms, ms],
+        [fish, nonce, epoch, ms, ms, ms, ms],
       );
       if (rows.isEmpty) return null;
       final item = rows.single;
@@ -437,6 +467,31 @@ extension DshErrands on IslandService {
         await cancelled() ||
         !await sameIslandOwner(nonce, epoch) ||
         clock().millisecondsSinceEpoch >= (row['expires'] as int);
+    // Only an outcome known to precede submission, or an explicit retry
+    // time from the island, may go back to waiting. An uncertain POST may
+    // have succeeded, so never automatically send that one again.
+    Future<void> waitFor(
+      String note, {
+      int? until,
+      bool nextEncounter = false,
+    }) async {
+      final gap = Duration(minutes: 1 << (row['tries'] as int).clamp(0, 4));
+      await db.rawUpdate(
+        "UPDATE island_errand_people SET stage='waiting',retry=?,tries=tries+1,note=?,"
+        "met=CASE WHEN ? THEN 0 ELSE met END WHERE ref=? AND stage='sending' "
+        "AND EXISTS(SELECT 1 FROM island_errands WHERE ref=? AND binding=? AND epoch=? AND phase='open')",
+        [
+          until ?? clock().add(gap).millisecondsSinceEpoch,
+          note,
+          nextEncounter ? 1 : 0,
+          ref,
+          ref,
+          nonce,
+          epoch,
+        ],
+      );
+    }
+
     var result = '发送结果待核实，未重复发送。';
     if (row['stage'] == 'waiting') {
       if (await stop()) {
@@ -445,8 +500,38 @@ extension DshErrands on IslandService {
         try {
           final order = jsonDecode(row['task'] as String) as Map;
           final args = Map<String, dynamic>.from(order['args'] as Map);
-          if (args['to'] != row['peer'] || args['do'] != 'phone') {
+          final unresolved = row['peer'] == '';
+          if (args['to'] != (unresolved ? row['name'] : row['peer']) ||
+              args['do'] != 'phone') {
             throw const FormatException();
+          }
+          if (unresolved) {
+            final found = await _errandPeer(nonce, row['name'] as String, stop);
+            if (found == null || found.id == fish) {
+              await waitFor('待核实收件人，尚未发送');
+              return;
+            }
+            if (row['schedule'] == 'meet' && found.id != row['source_stamp']) {
+              await waitFor('见面对象与收件人不同，尚未发送', nextEncounter: true);
+              return;
+            }
+            args['to'] = found.id;
+            order['args'] = args;
+            // Persist the resolved fish id before dispatch; if a cooldown
+            // follows, a subsequent rename must not move the order.
+            final bound = await db.transaction((tx) async {
+              final ok = await tx.rawUpdate(
+                "UPDATE island_errands SET task=? WHERE ref=? AND binding=? AND epoch=? AND phase='open'",
+                [jsonEncode(order), ref, nonce, epoch],
+              );
+              if (ok != 1) return false;
+              await tx.rawUpdate(
+                "UPDATE island_errand_people SET peer=? WHERE ref=? AND stage='sending'",
+                [found.id, ref],
+              );
+              return true;
+            });
+            if (!bound) return;
           }
           final reply = await dshInvoke(
             nonce,
@@ -461,6 +546,22 @@ extension DshErrands on IslandService {
             result = _confirmedPhone;
           } else if (reply['submitted'] == false ||
               reply['status'] == 'failed') {
+            final receipt = reply['receipt'];
+            final retryAt = receipt is Map
+                ? islandEpoch(receipt['retry_at'])
+                : null;
+            if (retryAt != null &&
+                retryAt > ms &&
+                reply['status'] == 'failed') {
+              await waitFor('岛服暂未接受，待冷却结束后再办', until: retryAt);
+              return;
+            }
+            if (reply['submitted'] == false &&
+                (reply['status'] == 'no_result' ||
+                    reply['status'] == 'failed')) {
+              await waitFor('插件尚未提交，等待重试');
+              return;
+            }
             result = '未发出。${islandText(reply['reason'] ?? reply['text'], 140)}';
           }
         } catch (_) {

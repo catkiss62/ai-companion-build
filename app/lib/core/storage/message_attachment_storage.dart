@@ -109,12 +109,13 @@ class MessageAttachmentStorage {
     required Uint8List bytes,
     required String source,
     required String mimeType,
+    bool previewFromOriginal = false,
   }) async {
     if (bytes.isEmpty) throw const FormatException('图片数据为空');
     if (bytes.length > maxImageBytes) {
       throw const FormatException('图片超过 25 MB，请先缩小后再发送');
     }
-    final decoded = await _decodeThumbnail(bytes);
+    final decoded = await _decodeThumbnail(bytes, encode: !previewFromOriginal);
     final id = _uuid.v4();
     final extension = _safeImageExtension('image', mimeType);
     final temp = await getTemporaryDirectory();
@@ -123,10 +124,10 @@ class MessageAttachmentStorage {
     );
     await draftDirectory.create(recursive: true);
     final original = File(p.join(draftDirectory.path, 'original$extension'));
-    final thumbnail = File(p.join(draftDirectory.path, 'thumbnail.png'));
+    final thumbnail = previewFromOriginal ? original : File(p.join(draftDirectory.path, 'thumbnail.png'));
     try {
       await original.writeAsBytes(bytes, flush: true);
-      await thumbnail.writeAsBytes(decoded.thumbnail, flush: true);
+      if (!previewFromOriginal) await thumbnail.writeAsBytes(decoded.thumbnail, flush: true);
       return PreparedImageAttachment(
         id: id,
         originalFile: original,
@@ -401,7 +402,7 @@ class MessageAttachmentStorage {
     };
   }
 
-  static Future<_DecodedThumbnail> _decodeThumbnail(Uint8List bytes) async {
+  static Future<_DecodedThumbnail> _decodeThumbnail(Uint8List bytes, {bool encode = true}) async {
     final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
     ui.ImageDescriptor? descriptor;
     ui.Codec? codec;
@@ -424,6 +425,11 @@ class MessageAttachmentStorage {
             );
       final frame = await codec.getNextFrame();
       image = frame.image;
+      // Still decode a bounded frame to validate the image, but never
+      // generate a second full-size PNG for an island chat attachment.
+      if (!encode) return _DecodedThumbnail(
+        width: width, height: height, thumbnail: Uint8List(0),
+      );
       final encoded = await image.toByteData(format: ui.ImageByteFormat.png);
       if (encoded == null) throw const FormatException('无法生成图片缩略图');
       return _DecodedThumbnail(

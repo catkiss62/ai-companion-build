@@ -121,7 +121,7 @@ void main() {
       await statement(first.reversed.toList());
       expect((await budget())['coinSpent'], '101');
       expect((await budget())['coinLeft'], '0');
-      expect(await stage('again', coins: '1'), isFalse);
+      expect(await stage('again', coins: '1'), isTrue);
       now = now.add(const Duration(days: 1));
       await statement(second);
       expect((await budget())['coinSpent'], '0');
@@ -324,8 +324,8 @@ void main() {
       await send(id);
       await observe({'state': 'done', 'ok': true, 'ref': id, 'spent_coin': 93});
       expect((await budget())['coinSpent'], '101');
-      expect((await budget())['canSpend'], isFalse);
-      expect(await stage('extra'), isFalse);
+      expect((await budget())['coinReferenceOver'], '1');
+      expect(await stage('extra'), isTrue);
     },
   );
 

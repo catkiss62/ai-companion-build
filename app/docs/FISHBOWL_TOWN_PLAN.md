@@ -7,7 +7,7 @@
 >
 > **消费认知只提供信息。车辆只在购买主人指定的车时核对授权。** 上牌、购置税、驾驶、停车和日常使用交给官方。任何新增硬限制都要能指出主人明确要求的那条底线。
 
-这是鱼缸岛唯一的现行维护入口。上框是维护要求，**尚未全部实现**。本次审查以已交付的 +582 和本地 +583 为界，[任务 6](#task6)列出仍要拆掉的限制。已发布版本以[当前总账](ledger/AI_Companion_总账_v4.md)和仓库代码为准。早期自主实现的方案和旧限额只在[历史文档](https://github.com/catkiss62/ai-companion-build/blob/1a01d252ad33dbc8a23fbcaade61593a42c62633/app/docs/FISHBOWL_TOWN_PLAN.md)留档。
+这是鱼缸岛唯一的现行维护入口。+584 合并了 +583 的上牌修正和[任务 6](#task6)的权限调整。下文分开列出原先的问题、当前做法与离线证据。已发布版本以[当前总账](ledger/AI_Companion_总账_v4.md)和仓库代码为准。早期自主实现的方案和旧限额只在[历史文档](https://github.com/catkiss62/ai-companion-build/blob/1a01d252ad33dbc8a23fbcaade61593a42c62633/app/docs/FISHBOWL_TOWN_PLAN.md)留档。
 
 ## 方案 A 怎样运行
 
@@ -43,7 +43,7 @@
 <a id="boundaries"></a>
 ## 底线写在哪里
 
-**底线集中在 App 的 [policy 目录](../lib/core/fishbowl/policy/)。** [island_policy.dart](../lib/core/fishbowl/policy/island_policy.dart) 识别可执行动作及其位置，[boundaries.dart](../lib/core/fishbowl/policy/boundaries.dart) 定义底线，[limits.dart](../lib/core/fishbowl/policy/limits.dart) 现有金额和媒体次数判断需要按下表收窄。工具、回合和发包复用同一判定，账本不另立一套准入规则。
+**底线集中在 App 的 [policy 目录](../lib/core/fishbowl/policy/)。** [island_policy.dart](../lib/core/fishbowl/policy/island_policy.dart) 识别可执行动作及其位置，[boundaries.dart](../lib/core/fishbowl/policy/boundaries.dart) 定义底线，[limits.dart](../lib/core/fishbowl/policy/limits.dart) 记录金额依据和明确的制作次数。金额不参与准入。工具、回合和发包复用同一判定，账本不另立一套准入规则。
 
 | 对象 | 维护目标 |
 | --- | --- |
@@ -61,19 +61,27 @@
 **不要把偏好变成官方的硬暂停。** `hold` 中的 `spend` 和 `promise` 会暂停部分后台消费和承诺。只写偏好时不传 `hold`。清正文 `clear: true` 不会清暂停，清暂停需显式 `hold: []`。未读取前不能推定账号已开启，不能替主人自动开关。
 
 <a id="task6"></a>
-## 任务 6 · 本地 +583 审查，尚未修改运行逻辑
+## 任务 6 · +584 的实现与验收
 
-| 发现 | 处理与验收 |
+| 反复出现的问题 | 当前处理与复查入口 |
 | --- | --- |
-| 整轮只读 | [入口判定](../lib/core/agent/dsh_owner.dart)和[写权限](../lib/core/agent/island_private_agent.dart)把局部否定、部分条件句、自主开关及 15 分钟时效绑定到整轮。区分暂停整轮和只暂停一个动作，检查主聊路由、混合任务与恢复。让“如果能上牌就办”可先查再办，让“先别提交”仍然生效。 |
-| 消费被拒两次 | `limits.dart` 的 B01/B02 会拒绝或删掉分项。[鲸币账本](../lib/core/fishbowl/island_coin_ledger.dart)和请求账本发包前再查。未报价采购在途的前 120 秒可能令参考余量归零。两处都撤掉金额否决，保留结算、退款和同一请求去重。[消费提示](../lib/core/fishbowl/island_spending.dart)、[钱包](../lib/core/fishbowl/island_wallet.dart)、活动窗、设置和帮助统一用参考口径。已识别上牌和获授权购车跳过通用限额，不能据此归因旧上牌失败。 |
-| 车辆 | 购车会话仍会因句式、多个报价、车行、独立换币等拒绝。将授权缩到真正买车的动作。核验 `build` 携带 `car` 的上牌预览与确认、缴税、开走、停车及官方同一 `ref` 重试，参数不改写。 |
-| 联系人与私信 | 当前宿主替代官方查人，可能过滤镇民或特殊标识。先保留官方成功结果，找不到再补串门等来源。按官方结果关联鱼号，真同名再澄清。检查 [发送前复核](../lib/core/fishbowl/island_dsh_wire.dart)及同轮缓存，防止明确拒绝后新调用继续拿旧结果。区分对方冷却与本机未发。 |
-| 计时与委托 | [本机工具](../lib/core/agent/dsh_app_tools.dart)、[行程](../lib/core/fishbowl/island_session.dart)和[预约私信](../lib/core/fishbowl/island_errands.dart)会接管部分指令。计时失败不应吞掉现在就去的行程。约好未来才做的事不得提前执行，也不能仅因一时查不到对象而丢失。 |
-| 媒体与立绘 | M01 与账本重复查次数，[存储层](../lib/core/fishbowl/island_store.dart)会把未知类别占到多类。[立绘](../lib/core/fishbowl/island_sprite.dart)还查固定句、时效和价格。只执行明确的分类次数和主人底线，其他确认沿用官方，照片附项不能吞整段行程。 |
-| 守则本地成功却记成无结果 | 原插件可直接落日志。App 对写操作只认网络结果，可能记录成 `no_result`。通过插件读回核实本地完成，不得伪造岛服回执。分别标明模型没选、本机底线、插件暂停、岛服拒绝与结果未知。 |
+| 局部否定使整轮只读 | [指令](../lib/core/agent/dsh_owner.dart)按分句判断全轮暂停，局部暂缓只影响对应操作。主人在当前有效聊天中提出的要求与后台自主分开，去掉首次规划的十五分钟门槛。已撤销、读档前、已换绑的行动和重生成正文不能重发。 |
+| 金额在规划和提交时各被否决一次 | 取消 B01/B02 的金额拒绝及强制查价。[鲸币账本](../lib/core/fishbowl/island_coin_ledger.dart)负责关联回执、结算与退款。按汇价把设置的元折为鲸币，缺少实价标为估算。填零表示不提示金额参考。待核账不挤占新操作。更改参考值不重置会话。可查[钱包](../lib/core/fishbowl/island_wallet.dart)和[提示](../lib/core/fishbowl/island_spending.dart)。 |
+| 购车和上牌混在一起 | 授权只属于指定的一辆车。明确未付款的报价不能抢占授权或对应的正式回执编号。按官方区分个人车务与经营。检查扁平参数、嵌套、JSON 字符串、同一请求重试及旧版在途订单。顶层 `owner_words` 只在官方确实会移除它的工具参数中视为本机资料，真正外发仍受隐私底线约束。 |
+| 联系人与私信 | 先查官方对象，未命中再补串门等来源，保留官方解析的实际鱼号。真同名再澄清。明确失败后的新请求可再次执行，原调用、结果未知及已送达的请求不能重复提交。 |
+| 计时与预约 | [本机工具](../lib/core/agent/dsh_app_tools.dart)的计时冲突不能吞掉即时出行。只说“明天”而没有具体钟点时按北京时间次日 08:00 处理。[预约私信](../lib/core/fishbowl/island_errands.dart)一时找不到对象先待核，依官方冷却时间再查。见面委托不再七天自动作废，需遇到目标或主人撤回。 |
+| 媒体与立绘 | 只有本人独立发起、类型明确的制作订单按主人设置计次。别人请客、行程附拍、手作收成不整单拦截。立绘和试画沿用官方的主人原话与确认机制，撤掉本机固定句、价格一致和十分钟报价要求。 |
+| 守则写了却记成无结果 | 通过官方 journal 回读核实，明确标记插件已保存。根据插件真实暂停事件及模型原始选择区分暂停和主动略过，不能只看最后的空动作。[精简检查包](../lib/core/sync/island_check_summary.dart)可附最近 30 条脱敏摘要，不能作为执行条件。 |
 
-### 离线复现证据
+### 照片与备份
+
+新岛照不自动加入本机相册，保留查询索引。她决定分享后按需取图，聊天中的原图可离线恢复。尚未取到的岛照依赖岛服。保留原来已保存的图、用户手动保存、委托画签收和普通用户附件。完整备份对共享原图去重，岛照缩略图可从原图派生。见[照片](../lib/core/fishbowl/island_photo_library.dart)和[备份恢复](../test/portable_snapshot_v04256_test.dart)。
+
+### +584 对照结果
+
+固定工具实测，直接要求上牌、局部暂缓发信、条件式上牌各送达模拟岛服一次，明确暂缓提交为零次。在 +582 测试库留有未决车务的条件下，新确认能送达，首次登记和购置税独立结算，随后驾驶到达。金额参考为 4 鲸币、报价 5 鲸币，以及零参考购买面包时均不因金额被拒。守则可读回并标记为本地完成。以上均为离线验证。
+
+### +583 旧问题的离线复现证据
 
 用独立测试绑定和模拟岛服，工具选择固定，运行实际 Dart、Node 与锁定插件。以下是 +583 本地观察，不推定真机旧记录的具体原因。
 
@@ -109,6 +117,6 @@
 <a id="regression"></a>
 ## 回归入口
 
-- **先改错误预期。** [车主指令测试](../test/fishbowl_vehicle_owner_v580_test.dart)曾把条件上牌判为整轮只读。本地 `fishbowl_allowance_v583_test.dart` 仍断言 B01 应挡下超额购买。原测试通过不代表符合本页要求。新增普通未知动作、混合指令、零参考、高价、未报价、旧在途及附带动作对照用例。
+- **先改错误预期。** [车主指令测试](../test/fishbowl_vehicle_owner_v580_test.dart)曾把条件上牌判为整轮只读。[消费参考测试](../test/fishbowl_allowance_v583_test.dart)曾断言 B01 应挡下超额购买。+584 已纠正这些预期。升级时保留普通未知动作、混合指令、零参考、高价、未报价、旧在途及附带动作对照用例。
 - **看真实请求。** 对同一官方输入，比较工具是否可见、执行函数是否进入、最终请求数量和完整内容、官方回执、App 记录与正文。允许时要发出，明确命中底线只影响对应动作。不要只验 HTTP 成功、手填数据库或数工具调用。见 [Node 宿主](../tools/fishbowl/host.test.mjs)、[进程联调](../test/fishbowl_dsh_process_test.dart)、[车辆](../test/fishbowl_vehicle_wire_test.dart)和[回合](../test/fishbowl_dsh_turns_a_test.dart)。
 - **看后续交付。** 覆盖串门非好友、同名、引号、取消、过期、错站、迟到回执、跨日账单、相同金额不同订单、重启和回档。见[聊天](../test/fishbowl_chat_continuity_a_test.dart)、[行程](../test/fishbowl_trip_integration_a_test.dart)、[核账](../test/fishbowl_wallet_sync_v576_test.dart)、[同步](../test/fishbowl_result_sync_a_test.dart)、[分享与补图](../test/fishbowl_media_delivery_a_test.dart)、[事件记忆](../test/fishbowl_event_memory_v570_test.dart)和[正文重试](../test/fishbowl_routing_v574_test.dart)。

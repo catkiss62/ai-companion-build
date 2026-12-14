@@ -10,15 +10,21 @@ import 'fishbowl_dsh_chat_test.dart' show IslandFixture, call;
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
-  final now = DateTime.utc(2026, 12, 14, 4);
   const text = '去鱼缸岛买一辆「星海 GT」，买回来自己开吧。';
   const buy = {'do': 'buy', 'what': 'car', 'name': '星海 GT'};
   const plate = {'do': 'build', 'car': '星海 GT', 'plate': 'yes'};
   IslandVehicleSession? admit(String s) =>
-      IslandVehicleSession.fromOwner(s, messageId: 'owner', at: now);
+      IslandVehicleSession.fromOwner(s, messageId: 'owner');
   IslandVehicleSession ready() => admit(text)!
     ..observe('我的', {'ok': true, 'text': '鲸币 2500'})
     ..observe('店', {'ok': true, 'text': '车型：星海 GT  售价 1,680 鲸币\n首次上牌费：免费'});
+  test('travel instructions do not look like a request to hold a message', () {
+    expect(DshOwner.parse('鱼缸岛，不用回家了，直接开车去广场').hold, isFalse);
+    expect(DshOwner.parse('鱼缸岛，别发动汽车了，走路过去').hold, isFalse);
+    expect(DshOwner.parse('鱼缸岛，先不要回复对方，等我看完。').holdMessages, isTrue);
+    expect(DshOwner.parse('鱼缸岛，先别发，等我同意。').holdMessages, isTrue);
+  });
+
   test(
     'plain and quoted exact owner model. The island route remains scoped',
     () {
@@ -69,26 +75,47 @@ void main() {
         '去岛上买辆“星海 GT”或“白鸥”',
         '去岛上买一辆你喜欢的车',
         '好，就这么办',
-        '去鱼缸岛买一辆「星海 GT」，预算 1500 鲸币',
+        '去鱼缸岛买一辆「星海 GT」。先别下单',
+        '去鱼缸岛买一辆「星海 GT」，还是「白鸥」？',
+        '去鱼缸岛买一辆「星海 GT」，再买一辆「白鸥」',
+        '帮我私信她说「去鱼缸岛买一辆星海 GT」',
+        '在鱼缸岛告诉她「先回家。去鱼缸岛买一辆星海 GT。买完去开」',
         '明天去鱼缸岛买一辆星海 GT',
       ]) {
         expect(admit(s), isNull, reason: s);
       }
       final s = ready();
-      expect(s.matches('nonce', 'other', now), isFalse);
-      expect(s.matches('nonce', 'owner', now), isTrue);
-      expect(s.matches('n2', 'owner', now), isFalse);
-      expect(
-        s.matches('nonce', 'owner', now.add(const Duration(minutes: 16))),
-        isFalse,
-      );
+      expect(s.matches('nonce', 'other'), isFalse);
+      expect(s.matches('nonce', 'owner'), isTrue);
+      expect(s.matches('n2', 'owner'), isFalse);
     },
   );
+  test('separate preferences and errands do not revoke a named purchase', () {
+    for (final line in [
+      '去鱼缸岛买一辆「星海 GT」，预算 1500 鲸币',
+      '去鱼缸岛买一辆星海 GT，之后再给小澄发私信',
+      '去鱼缸岛买一辆星海 GT。明天来接我。',
+      '先别发消息。去鱼缸岛买一辆「星海 GT」，然后上牌。',
+      '今天活动预算自己看着办，去鱼缸岛买一辆星海 GT',
+      '先别发消息，去鱼缸岛买一辆星海 GT',
+      '先别发私信，去鱼缸岛买一辆星海 GT',
+      '给小澄发私信说「明天见」。去鱼缸岛买一辆星海 GT',
+      '去鱼缸岛买一辆‘星海 GT’，买来开',
+      '去鱼缸岛买一辆＂星海 GT＂，买来开',
+      '我授权你买一辆「星海 GT」，报价不同也行',
+    ]) {
+      expect(admit(line)?.model, '星海 GT', reason: line);
+    }
+  });
   test(
     'a purchase grant checks identity independently of registration and wallet refresh',
     () {
       final s = ready();
       expect(s.review(buy)?.matches(buy), isTrue);
+      expect(
+        s.review({...buy, 'world': 'invalid wrapper'})?.matches(buy),
+        isTrue,
+      );
       expect(s.review(plate), isNull);
       expect(islandPlateKey(plate), '星海 gt');
       expect(s.review({'world': jsonEncode(buy)})?.matches(buy), isTrue);
@@ -100,16 +127,11 @@ void main() {
             ?.matches(buy),
         isTrue,
       );
+      expect(s.review({...buy, 'price_coin': 1})?.error, isNull);
+      expect(s.review({'do': 'fx_buy', 'yuan': 1}), isNull);
       for (final row in [
-        {...buy, 'price_coin': 1},
         {...buy, 'count': 2},
         {...buy, 'name': '星海'},
-        {
-          ...buy,
-          'actions': [
-            {'do': 'loan'},
-          ],
-        },
       ]) {
         expect(s.review(row)?.error, isNotNull, reason: row.toString());
       }
@@ -124,33 +146,27 @@ void main() {
           {'name': '星海 GT', 'price_coin': 2200},
         ],
       });
-      expect(s.review(buy)?.error, isNotNull);
+      expect(s.review(buy)?.matches(buy), isTrue);
     },
   );
-  test(
-    'official listing keys can select one car, but not ambiguous car or seller ids',
-    () {
-      final s = admit(text)!..observe('我的', {'balance_coin': 2000});
-      const one = {
-        'id': 'M1',
-        'good': '星海 GT',
-        'spot': 'S1',
-        'price_coin': 860,
-      };
-      s.observe('价', one);
-      const order = {'do': 'buy_car', 'model_id': 'M1', 'spot': 'S1'};
-      expect(s.review(order)?.matches(order), isTrue);
-      expect(s.review({...order, 'model_id': 'M2'})?.error, isNotNull);
-      expect(s.review({...order, 'spot': 'S2'})?.error, isNotNull);
-      s.observe('店', {
-        'items': [
-          one,
-          {...one, 'id': 'M2'},
-        ],
-      });
-      expect(s.review(buy)?.error, isNotNull);
-    },
-  );
+  test('only the named model matters, not which shop or quote offers it', () {
+    final s = admit(text)!..observe('我的', {'balance_coin': 2000});
+    const one = {'id': 'M1', 'good': '星海 GT', 'spot': 'S1', 'price_coin': 860};
+    s.observe('价', one);
+    const order = {'do': 'buy_car', 'model_id': 'M1', 'spot': 'S1'};
+    expect(s.review(order)?.matches(order), isTrue);
+    expect(s.review({...order, 'model_id': 'M2'})?.error, isNotNull);
+    expect(s.review({...order, 'spot': 'S2'})?.error, isNull);
+    s.observe('店', {
+      'items': [
+        one,
+        {...one, 'id': 'M2', 'spot': 'S2', 'price_coin': 990},
+      ],
+    });
+    expect(s.review(buy)?.matches(buy), isTrue);
+    expect(s.review({...order, 'model_id': 'M2'})?.error, isNull);
+    expect(s.review({'do': 'buy', 'what': '面包', 'spot': 'S1'}), isNull);
+  });
   test(
     'the grant is a single checked step, not an owner or daily quota switch',
     () {
@@ -165,6 +181,8 @@ void main() {
         buy,
         {'do': 'buy', 'car': '星海 GT'},
         {'do': 'buy_vehicle', 'model': '星海 GT'},
+        {'do': 'shop_buy_car', 'model': '星海 GT'},
+        {'do': 'act', 'what': 'buy', 'asset': 'car', 'name': '星海 GT'},
       ]) {
         final args = {'world': world};
         final approved = IslandPolicy.evaluate(
@@ -198,18 +216,9 @@ void main() {
       }
       for (final row in [
         {...plate, 'lot': 'B1'},
-        {...plate, 'what': '造车'},
-        {...plate, 'what': '车型'},
         {...plate, 'asset': 'land'},
-        {...plate, 'car': ''},
-        {
-          ...plate,
-          'actions': [
-            {'do': 'loan'},
-          ],
-        },
         {...plate, 'what': 'shop'},
-        {'do': 'demolish', 'car': '星海 GT'},
+        {'do': 'demolish', 'lot': 'B1'},
       ]) {
         expect(
           IslandPolicy.evaluate('wire', 'isle/act', {'world': row}).blocked,
@@ -242,6 +251,33 @@ void main() {
       );
     },
   );
+  test('auxiliary operations never inherit or revoke the named car grant', () {
+    final session = ready();
+    const drive = {'do': 'walk', 'how': '开车', 'to': '广场'};
+    final request = {
+      'world': {
+        ...buy,
+        'actions': [
+          {'do': 'loan'},
+          {'do': 'buy_car', 'model': '星海 GT'},
+          drive,
+        ],
+      },
+    };
+    final result = IslandPolicy.evaluate(
+      'wire',
+      'isle/act',
+      request,
+      vehicle: session.review(request),
+    );
+    expect(result.blocked, false);
+    expect(result.reasons, hasLength(2));
+    expect(result.payload['world'], {
+      ...buy,
+      'actions': [drive],
+    });
+  });
+
   test(
     'registration is an upstream action, independent from daily funds and purchase grants',
     () {
@@ -283,10 +319,12 @@ void main() {
       expect(admit(instruction), isNull);
       for (final text in [
         '如果能上牌，去车管所办牌照吧',
-        '只是讨论，先别提交',
-        '先不要操作。那就去上牌吧',
+        '先别发消息，去鱼缸岛给车上牌',
         '去市场吧。如果她出现，给小澄发私信说「你好」',
       ]) {
+        expect(DshOwner.parse(text).hold, isFalse, reason: text);
+      }
+      for (final text in ['只是讨论，先别提交', '先不要操作。那就去上牌吧']) {
         expect(DshOwner.parse(text).hold, isTrue, reason: text);
       }
     },

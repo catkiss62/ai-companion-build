@@ -8,7 +8,8 @@ const rows = a => Array.isArray(a) ? a : [a]
 const live = r => r && typeof r === 'object' && r.ok !== false && r.on !== false &&
   !r.stale && !r._staleRead && !r.hidden && !r.deleted && !r.refused && !r.system &&
   !['failed', 'refused', 'blocked', 'deleted', 'cancelled', 'declined', 'not_home', 'invited'].includes(r.state)
-const validId = s => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(s) && !/^(fbo_|isk_|sk-)/.test(s)
+// Fish IDs are opaque. The same person can be a resident or a visitor.
+const validId = s => typeof s === 'string' && !!s.trim() && !/[\x00-\x1f]/.test(s)
 const norm = s => String(s ?? '').trim().normalize('NFC')
 const quotation = new Map([['“','”'],['「','」'],['『','』'],['‘','’'],['"','"'],['＂','＂'],["'","'"]])
 // Mirrors islandNickname in Dart. Keep one index and one lookup; if two
@@ -19,6 +20,9 @@ export function nickname(value) {
   if (!end || text.length < 2 || text.indexOf(end,1) !== text.length-1) return text
   return text.slice(1,-1).trim() || text
 }
+// Same spelling equivalence as DSH extras.fishByName. Retain the original
+// spelling for the owner-side authorization and the real ID for dispatch.
+const folded = value => nickname(value).toLowerCase().replace(/[\s·・\-_]/g,'')
 const completed = v => live(v) && validId(v.visit_id) && ['ended','done','finished','completed'].includes(v.state)
 const fresh = at => at <= Date.now() && at >= Date.now() - 7 * 86400000
 
@@ -29,11 +33,12 @@ const one = fields => {
   if (!values.length || values.some(v => typeof v !== 'string')) return null
   return values.every(v => norm(v) === norm(values[0])) ? norm(values[0]) : null
 }
-const present = row => live(row) && !row.resident && !row.is_resident &&
+const identity = fields => one(fields.map(v => Number.isSafeInteger(v) ? String(v) : v))
+const present = row => live(row) &&
   !row.group && !row.is_group && !row.group_id && !row.blocked &&
   row.attended !== false && row.joined !== false &&
   ![row.role,row.kind,row.state].some(x =>
-    ['system','resident','group','spectator','absent','invited','declined','no_show'].includes(x))
+    ['system','group','spectator','absent','invited','declined','no_show'].includes(x))
 
 // DSH phone messages use from:fish_id, name. Inbox variants have a typed
 // from object, or a display name beside an explicit fish_id. Conflicting
@@ -48,9 +53,10 @@ function sender(m, fishId) {
   if (typed && !present(peer)) return
   const ids = [m.from_id,m.fish_id,m.鱼号,peer?.fish_id,peer?.鱼号]
   const names = [m.name,m.名字,m.from_name,peer?.name,peer?.名字]
+  if (Number.isSafeInteger(peer)) ids.push(peer)
   if (typeof peer === 'string') {
     if (ids.some(v => v != null)) {
-      if (peer !== one(ids)) {
+      if (peer !== identity(ids)) {
         if (/^f(?:_|[0-9])/.test(peer)) return
         if (names.some(v => v != null && norm(v) !== norm(peer))) return
         names.push(peer)
@@ -61,7 +67,7 @@ function sender(m, fishId) {
       ids.push(peer)
     }
   }
-  const fish_id = one(ids), name = one(names)
+  const fish_id = identity(ids), name = one(names)
   if (validId(fish_id) && name && fish_id !== fishId) return {fish_id,name}
 }
 
@@ -75,16 +81,29 @@ export function contacts({ dir, fishId, scope }) {
     for (const p of array(saved.people)) {
       if (validId(p?.fish_id) && p.fish_id !== fishId && p.name && p.source && fresh(p.at)) known.set(p.fish_id, p)
     }
-    for (const v of array(saved.details)) if (validId(v?.id) && fresh(v.at)) visited.set(v.id, v)
+    // Older versions discarded residents while marking the visit complete.
+    if (saved.directoryVersion === 2) {
+      for (const v of array(saved.details)) if (validId(v?.id) && fresh(v.at)) visited.set(v.id, v)
+    }
   }
   // Index only typed slots, never text, summaries, quoted names or a thread id.
   function observe(method, page, args) {
     if (!own(page)) return
+    // Track only this official query, not unrelated hits in an older cache.
+    // A prior namesake must never veto a current authoritative match.
+    const directory = scope.getStore()?.directory
+    if (directory && (method === 'bonds' || method === 'lobby')) {
+      for (const row of array(method === 'bonds' ? page?.friends : page?.fish)) {
+        if (row?.fish_id && live(row)) {
+          directory.push({id:String(row.fish_id),name:nickname(row.name),source:method})
+        }
+      }
+    }
     let changed = false
     const add = (list, source = method) => {
       for (const raw of rows(list)) {
         if (!present(raw)) continue
-        const p = {fish_id:one([raw.fish_id,raw.鱼号]), name:one([raw.name,raw.名字])}
+        const p = {fish_id:identity([raw.fish_id,raw.鱼号]), name:one([raw.name,raw.名字])}
         if (!validId(p.fish_id) || p.fish_id === fishId || !p.name) continue
         const prev = known.get(p.fish_id)
         // An old transcript cannot rename a fish in the current directory.
@@ -119,7 +138,7 @@ export function contacts({ dir, fishId, scope }) {
             const who = sender(message,fishId)
             if (!who) continue
             const listed = peers[0]
-            if (!listed || (one([listed.fish_id,listed.鱼号]) === who.fish_id &&
+            if (!listed || (identity([listed.fish_id,listed.鱼号]) === who.fish_id &&
                 !listed.name && !listed.名字)) add(who)
           }
         }
@@ -161,29 +180,64 @@ export function contacts({ dir, fishId, scope }) {
     if (changed) {
       for (const [id, p] of known) if (!fresh(p.at)) known.delete(id)
       for (const [id, v] of visited) if (!fresh(v.at)) visited.delete(id)
-      writeState(file, {fishId, people:[...known.values()], details:[...visited.values()]})
+      // This is an optional index. A failed cache write must not turn a
+      // successful plugin lookup or an accepted server response into a miss.
+      try {
+        writeState(file, {fishId, directoryVersion:2, people:[...known.values()], details:[...visited.values()]})
+      } catch { /* in-memory contacts still work */ }
     }
   }
 
-  async function find(client, name) {
+  async function find(client, name, official, extend = true) {
     const target = nickname(name)
     const ctx = scope.getStore()
-    if (!target || target === fishId || !client || !ctx?.context?.owner) return null
-    const matches = () => [...known.values()].filter(p => fresh(p.at) &&
-      (p.fish_id === target || nickname(p.name) === target))
-    const deadline = AbortSignal.timeout(8500)
-    const signal = AbortSignal.any([ctx.signal, deadline])
+    if (!target || !client || !ctx?.context?.owner) return null
+    const resolved = ({fish_id, name:fullName}, source) => {
+      ctx.context.recipients ??= []
+      ctx.context.recipients.push({fish_id, name:name === fish_id ? fullName : name, source})
+      return { fish_id, name:fullName }
+    }
+    if (official) {
+      const directory = []
+      const peer = await scope.run({...ctx, directory}, () => official(target))
+      ctx.signal.throwIfAborted()
+      if (peer?.fish_id) {
+        const id = peer.fish_id
+        const sameName = nickname(peer.name)
+        if (target !== id && directory.some(p => p.id !== id && p.name && p.name === sameName)) {
+          ctx.lookupFailure = '当前有同名对象，请指定鱼号。'
+          return null
+        }
+        return resolved(peer,directory.find(p => p.id === id)?.source ?? 'official')
+      }
+      if (!extend) return null
+    }
+    if (target === fishId) return null
+    const key = folded(name)
+    const candidates = () => [...known.values()].filter(p => fresh(p.at))
+    const matches = (strict = false) => {
+      const people = candidates()
+      const exact = people.filter(p => p.fish_id === target || nickname(p.name) === target)
+      if (strict || exact.length || !key) return exact
+      return people.filter(p => folded(p.fish_id) === key || folded(p.name) === key)
+    }
+    // The caller's lifecycle and the plugin's own network timeouts apply.
+    const signal = ctx.signal
     let partial = false
     async function read(key, ...args) {
-      ctx.signal.throwIfAborted()
-      if (signal.aborted) { partial = true; return }
+      signal.throwIfAborted()
       try {
-        const value = await scope.run({...ctx, signal}, () => client[key](...args))
+        const value = await client[key](...args)
         if (own(value)) return value
       } catch { ctx.signal.throwIfAborted() }
       partial = true
     }
-    if (!matches().length) await Promise.all(['bonds','phone','lobby','record'].map(k => read(k)))
+    // A near spelling found only in an old visit must not outrank an
+    // exact full name on the live friends, inbox or lobby page.
+    if (!matches(true).length) {
+      const sources = official ? ['phone','record'] : ['bonds','phone','lobby','record']
+      await Promise.all(sources.map(k => read(k)))
+    }
     let before
     const seen = new Set()
     while (!matches().length && !signal.aborted) {
@@ -206,16 +260,16 @@ export function contacts({ dir, fishId, scope }) {
       before = cursor
     }
     ctx.signal.throwIfAborted()
-    const peers = matches()
+    let peers = matches()
+    // DSH also accepts a substring of a name (never a partial ID). Resolve
+    // only after full-name lookup, retaining all matches to detect ambiguity.
+    if (!peers.length && key) peers = candidates().filter(p => folded(p.name).includes(key))
     if (peers.length !== 1) {
-      ctx.lookupFailure = peers.length ? '同名鱼有多条，请提供鱼号。' :
-        partial || deadline.aborted ? '部分记录暂时读不到，尚未核实收件人鱼号。' : '没有找到与完整昵称对应的可靠鱼号。'
+      ctx.lookupFailure = peers.length ? '同名或相近昵称有多条，请提供完整昵称或鱼号。' :
+        partial ? '部分记录暂时读不到，尚未核实收件人鱼号。' : '没有找到与完整昵称对应的可靠鱼号。'
       return null
     }
-    const { fish_id, name:fullName, source } = peers[0]
-    ctx.context.recipients ??= []
-    ctx.context.recipients.push({fish_id, name:target === fish_id ? fullName : name, source})
-    return { fish_id, name:fullName }
+    return resolved(peers[0],peers[0].source)
   }
   return { observe, find }
 }

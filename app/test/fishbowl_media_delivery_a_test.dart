@@ -61,6 +61,7 @@ void main() {
   late IslandStore store;
   late IslandPhotoLibrary photos;
   late IslandReports reports;
+  var offlineImage = false;
   late IslandStories stories;
   late OfflineNode node;
   late DateTime now;
@@ -151,6 +152,7 @@ void main() {
         events = [];
         posts = [];
         calls = 0;
+        offlineImage = false;
         earlyEvent = false;
         draft = '拍好了，给你看看。';
         await store.save(source, {
@@ -189,6 +191,7 @@ void main() {
             open: () => MockClient((req) async {
               final p = req.url.pathSegments.last;
               if (p == 'file') {
+                if (offlineImage) throw http.ClientException('offline');
                 expect(req.headers.containsKey('Authorization'), isFalse);
                 return http.Response.bytes(
                   await _photoBytes(),
@@ -236,6 +239,26 @@ void main() {
         stories = IslandStories(app, service: service);
       });
 
+      test(
+        'failed original retry sends one photo and does not order twice',
+        () async {
+          await ownerPhoto();
+          await event();
+          await service.syncIslandPhotos(library: photos);
+          offlineImage = true;
+          expect(await reports.deliverOne(), isNull);
+          expect((await queue()).single['report'], 'pending');
+          expect(calls, 0);
+          offlineImage = false;
+          now = now.add(const Duration(minutes: 2));
+          final message = await reports.deliverOne();
+          expect(message?.attachments, hasLength(1));
+          expect((await queue()).single['report'], 'sent');
+          expect(await reports.deliverOne(), isNull);
+          expect(await app.companionAlbumItems(), isEmpty);
+          expect(posts, ['photo']);
+        },
+      );
       for (final delivery in ['event', 'album', 'event before ACK']) {
         test(
           '$delivery completes the order with exactly one original, no second story or charge',
@@ -420,7 +443,10 @@ void main() {
           );
           await service.syncIslandPhotos(library: photos);
           expect(await queue(), isEmpty);
-          expect((await app.companionAlbumItems()).single.hasOriginal, true);
+          expect(await app.companionAlbumItems(), isEmpty);
+          final id =
+              (await db.query('island_album_inbox')).single['album'] as String;
+          expect(IslandPhotoLibrary.remote(id), isTrue);
           expect(await reports.deliverOne(), isNull);
           await event();
           expect(await stories.offer(now), isNotNull);

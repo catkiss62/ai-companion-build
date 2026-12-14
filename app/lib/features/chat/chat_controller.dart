@@ -183,6 +183,11 @@ class ChatController extends ChangeNotifier {
   bool recoveringGeneration = false;
   bool cancellingGeneration = false;
   String streamingReasoning = '';
+
+  // Changes only after a new ordinary user message has been committed.
+  // Notifications, typing, failed submissions and replayed IDs don't count.
+  int _acceptedTurn = 0;
+  int get acceptedTurn => _acceptedTurn;
   String streamingContent = '';
   AgentToolActivity? agentActivity;
   List<AgentToolActivity> agentActivities = <AgentToolActivity>[];
@@ -921,6 +926,7 @@ class ChatController extends ChangeNotifier {
         return message;
       }, db: db);
       _visionFallbackMessageId = null;
+      _acceptedTurn++;
       messages = [...messages, message];
       _safeNotify();
       unawaited(_analyzeImageMessage(message.id));
@@ -1549,6 +1555,7 @@ class ChatController extends ChangeNotifier {
           : await commitUserTurn();
       final user = committedTurn.user;
       final job = committedTurn.job;
+      _acceptedTurn++;
       durableTurnCreated = true;
       _activeGenerationJobId = job.id;
       onAccepted?.call();

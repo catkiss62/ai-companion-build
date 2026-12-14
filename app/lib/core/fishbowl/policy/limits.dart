@@ -154,6 +154,9 @@ class _Prices {
 
   static const _selectors = {
     'go',
+    'to',
+    'how',
+    'car',
     'what',
     'id',
     'spot',
@@ -228,8 +231,14 @@ class _Prices {
 
   _Price? _extract(_Fields row, {int units = 1}) {
     final values = <String, BigInt>{};
+    final currencyName = _word(row['unit'] ?? row['currency'] ?? row['币种']);
+    // Bare amount/total may just describe how many seats or items exist.
+    // Only totals identified as money override a unit price.
     final total = row.keys.any(
-      (k) => k == '总价' || k == 'total' || k.startsWith('total_'),
+      (k) =>
+          k == '总价' ||
+          k == 'total' && currencyName.isNotEmpty ||
+          k.startsWith('total_') && _qualified.hasMatch(k),
     );
     for (final key in row.keys) {
       if (total && key != '总价' && key != 'total' && !key.startsWith('total_')) {
@@ -237,9 +246,11 @@ class _Prices {
       }
       final label = _qualified.firstMatch(key)?.group(1);
       if (label == null && !_plain.contains(key)) continue;
+      if (row[key] == null || row[key] == '') continue;
+      final unit = label ?? currencyName;
+      if ((key == 'amount' || key == 'total') && unit.isEmpty) continue;
       final value = _micros(row[key]);
       if (value == null) return _Price(open: true);
-      final unit = label ?? _word(row['unit'] ?? row['currency'] ?? row['币种']);
       final currency = switch (unit) {
         'coin' || 'coins' || '鲸币' => 'coin',
         'yuan' || 'cny' || '人民币' || '元' || 'cents' => 'yuan',
@@ -268,9 +279,6 @@ class _Prices {
   }
 
   _Price? lookup(String op, _Fields row, {int units = 1}) {
-    if (op == 'sprite_set' && context['quoteCents'] is int) {
-      return _extract({'price_cents': context['quoteCents']});
-    }
     final matches = offers.where((e) => _matches(op, row, e));
     _Price? price;
     for (final e in matches) {
@@ -341,33 +349,27 @@ class _Limits {
   var _coin = BigInt.zero;
   var _yuan = BigInt.zero;
   var _open = false;
-  bool needsQuote = false;
-  Map<String, Object?>? get charge => _parts.isEmpty
-      ? null
-      : {
-          'kind': _open ? 'open' : 'known',
-          ..._Price(coin: _coin, yuan: _yuan).amounts,
-          'parts': List.unmodifiable(_parts),
-        };
-
-  bool _fits(BigInt coin, BigInt yuan, bool open) {
-    if (profile['canSpend'] == false) return false;
-    final left = _micros(profile['coinLeft']);
-    final available = BigInt.tryParse(profile['localLeftMicros'].toString());
-    if (left != null && (coin > left || (open && coin == left))) return false;
-    if (available != null && yuan > available) return false;
-    final rate = _micros(profile['coinRateDay'] ?? profile['coinRateEstimate']);
-    if (available == null) return true;
-    var cap = available * _scale;
-    if (left != null && rate != null && left * rate > cap) cap = left * rate;
-    final used = coin * (rate ?? BigInt.zero) + yuan * _scale;
-    return open ? used < cap : used <= cap;
+  Map<String, Object?>? get charge {
+    if (_parts.isEmpty) return null;
+    final observed = !_open && _coin == BigInt.zero && _yuan == BigInt.zero;
+    return {
+      'kind': _open || observed ? 'open' : 'known',
+      if (observed) 'receiptOnly': true,
+      ..._Price(coin: _coin, yuan: _yuan).amounts,
+      'parts': List.unmodifiable(_parts),
+    };
   }
 
-  String? _generation(String op, _Fields row, String slot) {
+  String? _generation(String op, _Fields row) {
     final photo = row['photo'];
-    if (op == 'photo' || op == 'harvest' && slot == 'make') {
-      return row['style'] == 'art' ? 'art' : 'photo';
+    // DSH treats collecting a completed craft (harvest) separately
+    // from ordering a new photo of it. Only the latter is generation.
+    if (op == 'photo') {
+      return switch (row['style']) {
+        'art' => 'art',
+        null || '' || 'plain' => 'photo',
+        _ => null,
+      };
     }
     if (op == 'song') return 'song';
     if (const {
@@ -389,9 +391,39 @@ class _Limits {
     return null;
   }
 
-  // Only known free operations skip reservation. An unrecognised ordinary
-  // purchase uses an open reservation and is settled at the receipt price.
-  static const _unmetered = {
+  // DSH prompt.js identifies purchases by the operation, e.g. treating
+  // a visitor vs simply inviting one, playing a machine vs an ordinary
+  // game turn, or starting a craft vs collecting it. Never use title,
+  // speech, a destination, or a model-supplied price to infer payment.
+  static bool _purchase(String op, String slot, _Fields row) {
+    if (op == 'invite') return const {true, 'true', 1}.contains(row['treat']);
+    if (op == 'play') return slot == 'arcade' || slot == 'turn';
+    if (op == 'start') return slot == 'make' || slot == 'turn';
+    return const {
+      'buy',
+      'purchase',
+      'acquire',
+      'pay',
+      'payment',
+      'treat_self',
+      'cafe',
+      'gift',
+      'trip',
+      'party',
+      'paper_note',
+      'meal',
+      'arcade',
+      'fish',
+      'swim',
+      'cook',
+      'sprite_set',
+    }.contains(op);
+  }
+
+  // Skip creating an order record for pure navigation and speech. This
+  // list never grants or denies permission. New actions are forwarded and
+  // linked for late receipts regardless of price or spending reference.
+  static const _noOrder = {
     '',
     'none',
     'agency',
@@ -456,7 +488,13 @@ class _Limits {
         const {'fx_buy', 'fx_sell', 'fx_cancel'}.contains(op)) {
       return null;
     }
-    final category = _generation(op, row, slot);
+    // Only a standalone generation request consumes the owner's weekly
+    // slots. Keep an outing or post (and its options) intact, and account
+    // for any incidental debit separately in the receipt ledger.
+    final generation = _generation(op, row);
+    final category = const {'trip', 'party', 'post'}.contains(op)
+        ? null
+        : generation;
     if (category != null) {
       final left = _map(profile['mediaLeft'])[category];
       if (left is int && media.where((c) => c == category).length >= left) {
@@ -469,6 +507,7 @@ class _Limits {
       if (!p.free) pending.add((verb, p));
     }
 
+    var receiptOnly = false;
     final units =
         op == 'trip' &&
             (turn == 'visit' ||
@@ -482,42 +521,32 @@ class _Limits {
       add(op, prices._extract(event) ?? _Price());
     } else if (op == 'reply' && !guestPurchase) {
       // Declining or answering a customer question makes no purchase.
-    } else if (op == 'invite' && row['treat'] != true && quote == null) {
-      // Only an explicit treat or a seat quote implies a paid invitation.
     } else if (quote != null) {
       add(op, quote);
-    } else if (!_unmetered.contains(op) || guestPurchase) {
+    } else if (guestPurchase ||
+        _purchase(op, slot, row) ||
+        category != null && op != 'post') {
       add(op, _Price(open: true));
+    } else if (!_noOrder.contains(op) && op != 'invite') {
+      receiptOnly = true;
     }
-    if (category != null && const {'post', 'party', 'trip'}.contains(op)) {
-      final style = category == 'art' ? 'art' : 'plain';
+    if (generation != null && category == null) {
+      final style = generation == 'art' ? 'art' : 'plain';
       add(
         'photo',
         prices.lookup('photo', {'style': style}) ?? _Price(open: true),
       );
     }
 
-    // A clip, gift or trip and its attached required photo are atomic.
-    var coin = _coin, yuan = _yuan;
-    for (final (_, p) in pending) {
-      coin += p.coin;
-      yuan += p.yuan;
-      if (coin > BigInt.zero && profile['coinRateDay'] == null) {
-        needsQuote = true;
-        if (profile['coinRateMissing'] == true &&
-            _micros(profile['coinRateEstimate']) == null) {
-          return 'B02 缺少鲸币换算价，暂时无法核实这笔报价是否在日限内';
-        }
-      }
-      if (!_fits(coin, yuan, p.open)) return 'B01 今日可消费额度不足';
-    }
+    // Prices describe the order. Only the island decides whether to accept it.
     if (category != null) media.add(category);
+    if (receiptOnly) _parts.add({'op': op, 'receiptOnly': true});
     for (final (verb, p) in pending) {
-      _parts.add({'op': verb, ...p.amounts});
       _open |= p.open;
+      _coin += p.coin;
+      _yuan += p.yuan;
+      _parts.add({'op': verb, ...p.amounts});
     }
-    _coin = coin;
-    _yuan = yuan;
     return null;
   }
 }

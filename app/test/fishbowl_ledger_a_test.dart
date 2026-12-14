@@ -96,8 +96,9 @@ void main() {
     await settle('A私聊原话', 'pending');
     expect(await reserve('A私聊原话'), startsWith('重复提交'));
     expect(await reserve('same-price', charge: known), isNull);
-    expect(await reserve('over', charge: known), isNotNull);
-    expect((await profile())['coinPending'], 2);
+    expect(await reserve('over', charge: known), isNull);
+    expect((await profile())['coinReferenceUsed'], '0');
+    expect((await profile())['coinPending'], 3);
     expect(await db.query('island_turns'), isEmpty);
   });
 
@@ -133,7 +134,8 @@ void main() {
       final f = await profile();
       expect(f['coinSpent'], '270');
       expect(f['coinLeft'], '0');
-      expect(await reserve('another', charge: open), isNotNull);
+      expect(await reserve('another', charge: open), isNull);
+      expect(f['coinReferenceOver'], '20');
       expect(await reserve('free'), isNull);
       await IslandCoinLedger.observe(db, 'f', now, {
         'kind': 'refund',
@@ -250,6 +252,14 @@ void main() {
     () async {
       await store.configure('f', 100, {...islandQuotas, 'photo': 2, 'song': 0});
       epoch = (await profile())['epoch'];
+      await db.insert('island_media_requests', {
+        'fish': 'f',
+        'ref': 'old_request',
+        'oid': 'old',
+        'category': 'photo',
+        'phase': 'done',
+        'week': islandWeek(now),
+      });
       await db.insert('media_orders', {
         'fish': 'f',
         'oid': 'old',

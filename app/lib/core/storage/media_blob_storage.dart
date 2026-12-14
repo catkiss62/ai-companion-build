@@ -51,12 +51,15 @@ class MediaBlobStorage {
       throw const FormatException('待保存媒体文件为空');
     }
     final originalSha = await contentSha256(original);
-    final thumbnailSha = await contentSha256(thumbnail);
+    final sharedPreview = thumbnail.path == original.path;
+    final thumbnailSha = sharedPreview ? originalSha : await contentSha256(thumbnail);
     final extension = _extensionFor(mimeType, original.path);
     final originalPath = p.posix.join('originals', '$originalSha$extension');
-    final thumbnailPath = p.posix.join('thumbnails', '$thumbnailSha.png');
+    final thumbnailPath = sharedPreview
+        ? originalPath
+        : p.posix.join('thumbnails', '$thumbnailSha.png');
     await _install(original, originalPath, originalSha);
-    await _install(thumbnail, thumbnailPath, thumbnailSha);
+    if (!sharedPreview) await _install(thumbnail, thumbnailPath, thumbnailSha);
     return MediaBlob(
       id: originalSha,
       originalPath: originalPath,
@@ -65,7 +68,7 @@ class MediaBlobStorage {
       thumbnailSha256: thumbnailSha,
       mimeType: mimeType.trim().isEmpty ? _mimeFor(extension) : mimeType.trim(),
       byteSize: originalSize,
-      thumbnailByteSize: thumbnailSize,
+      thumbnailByteSize: sharedPreview ? 0 : thumbnailSize,
       width: width,
       height: height,
       messageRefCount: 0,

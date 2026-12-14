@@ -60,13 +60,15 @@ class FishbowlTools {
     return data;
   }
 
-  // Object field order and provider call IDs can change across retries.
-  // Preserve array order, scalar types, case and whitespace in values.
+  // A new DSH action may intentionally use the same arguments. Preserve
+  // the native invocation identity when available. Object field order is
+  // irrelevant, but array order, scalar types and exact text are not.
   static String effect(
     String messageId,
     String name,
-    Map<String, dynamic> args,
-  ) {
+    Map<String, dynamic> args, {
+    String? invocationId,
+  }) {
     Object? canonical(Object? value) {
       if (value is List) return value.map(canonical).toList();
       if (value is Map<String, dynamic>) {
@@ -78,7 +80,14 @@ class FishbowlTools {
       return value;
     }
 
-    final bytes = utf8.encode(jsonEncode([messageId, name, canonical(args)]));
+    final bytes = utf8.encode(
+      jsonEncode([
+        messageId,
+        name,
+        if (invocationId != null && invocationId.isNotEmpty) invocationId,
+        canonical(args),
+      ]),
+    );
     return 'dsh_${sha256.convert(bytes)}';
   }
 }

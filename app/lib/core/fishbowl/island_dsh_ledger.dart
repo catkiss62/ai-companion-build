@@ -48,7 +48,8 @@ Future<void> _linkDsh(
 
 extension IslandDshLedger on IslandService {
   /// The last write before handing the request to HTTP is also the claim.
-  /// A crash from here on means "pending", never permission to retransmit.
+  /// New operations reserve once. The official client's own same-ref
+  /// transport retry stays on this reservation in the same invocation.
   Future<String?> dshReserve(
     String fish,
     int epoch,
@@ -134,12 +135,11 @@ extension IslandDshLedger on IslandService {
         );
         if (legacy.isNotEmpty) return '重复提交：此请求已在旧账中。';
       }
-      // A replay can have different tool and server IDs. Claim the vehicle
-      // step itself within the dispatch transaction before touching HTTP.
-      final claims = <_DshId>{};
+      // A model name identifies neither a transaction nor a unique car.
+      // The existing effect + official ref above cover exact replays. Keep
+      // the local one-purchase grant separate from registration accounting.
       final registration = verdict.plateKey;
-      // A purchase consumes a one-message owner grant. Registration belongs
-      // to the car, equally in a later chat and in an autonomous island turn.
+      String? ownerKey;
       if (vehicle != null) {
         final session = vehicle.session;
         final world = IslandVehicleSession.world(verdict.payload);
@@ -147,50 +147,23 @@ extension IslandDshLedger on IslandService {
             path != 'isle/act' ||
             ownerBinding == null ||
             messageId == null ||
-            !session.matches(ownerBinding, messageId, now) ||
+            !session.matches(ownerBinding, messageId) ||
             world == null ||
-            !vehicle.matches(world) ||
-            session.review(world)?.matches(world) != true ||
-            registration != null ||
-            verdict.charge != null ||
-            verdict.media.isNotEmpty) {
-          return '购车授权或报价已变化，请重新核对。';
+            !vehicle.matches(world)) {
+          return '购车内容与本次主人指定的车型或授权不符。';
+        }
+        ownerKey = _dshHash(messageId);
+        if ((await txn.rawQuery(
+          "SELECT 1 FROM island_dsh_ids i JOIN island_dsh_effects e "
+          "ON e.fish=i.fish AND e.request=i.request WHERE i.fish=? "
+          "AND i.scope='vehicle_owner' AND i.value=? "
+          "AND e.phase NOT IN ('refused','cancelled') LIMIT 1",
+          [fish, ownerKey],
+        )).isNotEmpty) {
+          return '重复提交：本条购车授权已使用。';
         }
       }
       final asset = registration != null ? 'plate' : vehicle?.kind;
-      if (asset != null) {
-        final model = _dshHash(registration ?? vehicle!.session.key);
-        final phase = <String, String>{};
-        for (final r in await txn.rawQuery(
-          "SELECT i.scope, e.phase FROM island_dsh_ids i JOIN island_dsh_effects e "
-          "ON e.fish=i.fish AND e.request=i.request WHERE i.fish=? AND "
-          "i.value=? AND i.scope IN ('vehicle_car','vehicle_plate')",
-          [fish, model],
-        )) {
-          phase[r['scope'] as String] = r['phase'] as String;
-        }
-        final scope = 'vehicle_$asset';
-        if (phase[scope] == 'pending') return '重复提交：此车上一次操作待核对，请勿重发。';
-        if (phase[scope] == 'confirmed') {
-          return asset == 'car' ? '重复提交：已购该车型，只需核对是否还要上牌。' : '重复提交：该车已办过上牌。';
-        }
-        if (asset == 'car') {
-          final ownerKey = _dshHash(messageId!);
-          // A quote or explicit refusal did not consume the grant. A
-          // settled or unresolved attempt still owns it across model turns.
-          if ((await txn.rawQuery(
-            "SELECT 1 FROM island_dsh_ids i JOIN island_dsh_effects e "
-            "ON e.fish=i.fish AND e.request=i.request WHERE i.fish=? "
-            "AND i.scope='vehicle_owner' AND i.value=? "
-            "AND e.phase NOT IN ('refused','cancelled') LIMIT 1",
-            [fish, ownerKey],
-          )).isNotEmpty) {
-            return '重复提交：本条购车授权已使用。';
-          }
-          claims.add(('vehicle_owner', ownerKey));
-        }
-        claims.add((scope, model));
-      }
       final media = verdict.media;
       if (media.isNotEmpty) {
         await IslandStore.expireMediaReservations(txn, fish, now);
@@ -225,7 +198,7 @@ extension IslandDshLedger on IslandService {
             autonomous: autonomous,
             dispatch: true,
           )) {
-        return '每日消费：可用额度不足或已被其他订单预留。';
+        return '本次请求已失效或已有对应记录。';
       }
       if (messageId != null && messageId.isNotEmpty) {
         await txn.insert('island_private_effects', {
@@ -254,11 +227,11 @@ extension IslandDshLedger on IslandService {
       }
       await _linkDsh(txn, fish, request, ids);
       if (asset != null) {
-        for (final (scope, value) in claims) {
+        if (ownerKey != null) {
           await txn.insert('island_dsh_ids', {
             'fish': fish,
-            'scope': scope,
-            'value': value,
+            'scope': 'vehicle_owner',
+            'value': ownerKey,
             'request': request,
           }, conflictAlgorithm: ConflictAlgorithm.replace);
         }
@@ -447,8 +420,8 @@ Future<void> _observeDshReceipt(
   if (linked.length != 1) return;
   final key = linked.single;
   final previous = await db.rawQuery(
-    "SELECT phase, EXISTS(SELECT 1 FROM island_dsh_ids i WHERE "
-    "i.fish=e.fish AND i.request=e.request AND scope='vehicle_plate') AS plate, "
+    "SELECT phase, EXISTS(SELECT 1 FROM island_asset_refs i WHERE "
+    "i.fish=e.fish AND i.request=e.request AND i.scope='turn' AND i.asset='plate') AS plate, "
     "EXISTS(SELECT 1 FROM island_coin_orders c WHERE c.fish=e.fish AND c.turn=e.request) AS daily "
     "FROM island_dsh_effects e WHERE fish=? AND request=?",
     [fish, key],
@@ -465,10 +438,6 @@ Future<void> _observeDshReceipt(
     );
     if (existing.isNotEmpty) return;
   }
-  // Do not mistake a conversation/session ref in an event for an
-  // idempotency key. Only register wire refs at dispatch and new receipts.
-  await _linkDsh(db, fish, key, ids.where((e) => e.$1 != 'wire'));
-  await IslandCoinLedger.linkAsset(db, fish, key, now);
   final pending =
       outcome == 'pending' ||
       layers.any((m) => m['receipt_pending'] == true) ||
@@ -482,16 +451,27 @@ Future<void> _observeDshReceipt(
   // A quoted price is not a debit. Only a final refusal or an explicit
   // quote without any pending order can release a reservation. A bare ACK
   // or a timeout must keep the original effect until it is reconciled.
-  bool paidEvidence(Map part) =>
-      part['paid'] == true ||
-      const [
-        'spent_coin',
-        'amount_coin',
-        'spent_yuan',
-        'amount_yuan',
-      ].any((k) => part[k] != null && islandMicros(part[k]) != 0);
+  bool paidEvidence(Map part) {
+    bool hasValue(String key) =>
+        part[key] != null && islandMicros(part[key]) != 0;
+    if (part['paid'] == true ||
+        hasValue('spent_coin') ||
+        hasValue('spent_yuan')) {
+      return true;
+    }
+    // A quoted amount is the proposed price. Reserving it as a debit would
+    // consume the sole owner grant before the actual purchase was submitted.
+    return islandReceiptStage(part) != '待确认' &&
+        (hasValue('amount_coin') || hasValue('amount_yuan'));
+  }
+
   bool populated(Object? value) =>
       value is Map && value.isNotEmpty || value is List && value.isNotEmpty;
+  // Some quotes include the number that the final confirmation will use.
+  // An explicitly unpaid quote does not indicate an accepted order.
+  bool acceptedOrderId(Map part) =>
+      part['order_id'] != null &&
+      !(part['paid'] == false && islandReceiptStage(part) == '待确认');
   final parts = row['receipts'];
   final noOrdersInParts =
       parts is List &&
@@ -500,7 +480,7 @@ Future<void> _observeDshReceipt(
         (part) =>
             part is Map &&
             (part['fish_id'] == null || part['fish_id'] == fish) &&
-            part['order_id'] == null &&
+            !acceptedOrderId(part) &&
             !populated(part['order']) &&
             !populated(part['orders']) &&
             part['stale'] != true &&
@@ -528,7 +508,7 @@ Future<void> _observeDshReceipt(
       row['ok'] != true && (state == 'refused' || row['code'] == 'refused');
   final paid = layers.any(paidEvidence);
   final hasOrder =
-      row['order_id'] != null ||
+      acceptedOrderId(row) ||
       [
         'order',
         'photo',
@@ -536,6 +516,12 @@ Future<void> _observeDshReceipt(
         'orders',
         if (!allRefused && !allQuoted) 'receipts',
       ].any((k) => populated(row[k]));
+  // Keep the dispatch ref for the quote. Link reusable order/receipt IDs
+  // only when the island actually accepts or settles the request.
+  if (!quote || pending || paid || hasOrder) {
+    await _linkDsh(db, fish, key, ids.where((e) => e.$1 != 'wire'));
+    await IslandCoinLedger.linkAsset(db, fish, key, now);
+  }
   if (outcome == null && !child && !pending) {
     await _reconcileDshDecision(db, fish, key, row, observedAt: now);
   }

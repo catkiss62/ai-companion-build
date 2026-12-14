@@ -261,9 +261,10 @@ void main() {
     await _show(tester, trip, scale: 1.5);
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(find.text('本机消费预算与周次数'), 140);
-    await _tap(tester, '本机消费预算与周次数');
-    expect(find.textContaining('确认退款后释放'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('消费参考与每周次数'), 140);
+    await _tap(tester, '消费参考与每周次数');
+    expect(find.textContaining('确认退款或拒单后释放'), findsOneWidget);
+    expect(find.textContaining('仍可自主消费'), findsOneWidget);
     final inputs = find.byType(TextField);
     await tester.enterText(inputs.at(0), '1.50');
     await tester.ensureVisible(inputs.at(1));

@@ -160,7 +160,7 @@ void main() {
       );
 
       test(
-        'unpriced admission may exhaust the day without stranding the car',
+        'an overspent daily reference permits another purchase and driving',
         () async {
           await service.store.save(fish, {
             'id': fish,
@@ -191,16 +191,18 @@ void main() {
             'action': 'isle:arcade',
             'spent_coin': 5,
           });
-          expect(next['submitted'], false);
+          expect(next['submitted'], true, reason: '$next');
+          expect(next['confirmed'], true, reason: '$next');
           expect(writes.map((r) => r['world']), [
             activity,
             registration,
             drive,
             walk,
+            activity,
           ]);
           final profile = (await service.current())!;
           expect(profile['assetSpent'], '412');
-          expect(profile['coinSpent'], '11');
+          expect(profile['coinSpent'], '16');
         },
       );
 
@@ -278,15 +280,35 @@ void main() {
         {'spent_coin': 412},
         {'receipt_pending': true},
       ]) {
-        test('contradictory evidence keeps a reservation: $evidence', () async {
-          await act(
-            {'do': 'build', 'car': car},
-            {'code': 'WORLD_REFUSED', ...evidence},
-          );
-          final second = await act(registration, {'spent_coin': 412});
-          expect(second['submitted'], false, reason: '$second');
-          expect(writes, hasLength(1));
-        });
+        test(
+          'an unresolved receipt keeps its own identity, not a claim on the vehicle: $evidence',
+          () async {
+            await act(
+              {'do': 'build', 'car': car},
+              {'code': 'WORLD_REFUSED', ...evidence},
+            );
+            final old = (await (await service.store.db).query(
+              'island_dsh_effects',
+            )).single;
+            expect(old['phase'], 'pending');
+            final second = await act(registration, {
+              'ok': false,
+              'code': 'WORLD_REFUSED',
+              'state': 'refused',
+            });
+            expect(second['submitted'], true, reason: '$second');
+            expect(writes, hasLength(2));
+            expect(writes.last['ref'], isNot(writes.first['ref']));
+            expect(
+              (await (await service.store.db).query(
+                'island_dsh_effects',
+                where: 'request=?',
+                whereArgs: [old['request']],
+              )).single['phase'],
+              'pending',
+            );
+          },
+        );
       }
 
       test(

@@ -121,11 +121,10 @@ class IslandBackground {
     Future<void> errands() async {
       final guard = currentGuard;
       if (guard == null) return;
-      // A timed outing may borrow sleep only for its own explicit aim.
+      // An owner-scheduled delivery may also run under the sync-only
+      // lease. It never starts autonomous polling or borrowing sleep.
       Future<bool> cancelled() async =>
-          !service.dshOnline ||
-          await guard() ||
-          await islandNeedsRest(db, service.clock());
+          await guard() || await islandNeedsRest(db, service.clock());
       if (await cancelled()) return;
       await service.followIslandErrands(
         cancelled: cancelled,

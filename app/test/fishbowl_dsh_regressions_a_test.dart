@@ -235,7 +235,8 @@ void main() {
           packet: packet({...event, 'coin': 1}),
           profile: _none,
         );
-        expect(limited.payload, yes ? {'phone': _dm} : draft);
+        expect(limited.payload, same(draft));
+        expect(limited.charge?['coin'], yes ? '1' : null);
       },
     );
   }
@@ -274,7 +275,8 @@ void main() {
           packet: quoted({'price_coin': '3.4'}),
           profile: _none,
         );
-        expect(disabled.payload, {'phone': _dm});
+        expect(disabled.payload, same(draft));
+        expect(disabled.charge, paid.charge);
         final free = _check(
           draft,
           packet: quoted({'free': true}),
@@ -289,7 +291,13 @@ void main() {
           }),
           profile: _none,
         );
-        expect(mismatch.payload, {'phone': _dm});
+        expect(mismatch.payload, same(draft));
+        expect(mismatch.reasons, isEmpty);
+        if (const {'arcade', 'treat_self'}.contains(op['do'])) {
+          expect(mismatch.charge?['kind'], 'open');
+        } else {
+          expect(mismatch.charge?['receiptOnly'], isTrue);
+        }
       },
     );
   }
@@ -358,21 +366,12 @@ void main() {
           profile: {'coinLeft': 2},
           packet: packet,
         );
-        expect(
-          result.payload,
-          draft({
-            ...draftPlan,
-            'stops': [_bread, _look, _bread],
-          }),
-        );
-        expect(result.charge?['coin'], '2');
-        expect(result.charge?['parts'], hasLength(2));
+        expect(result.payload, same(request));
+        expect(result.charge?['coin'], '5');
+        expect(result.charge?['parts'], hasLength(3));
         expect(
           _check(request, profile: _none, packet: packet).payload,
-          draft({
-            ...draftPlan,
-            'stops': [_look],
-          }),
+          same(request),
         );
       },
     );
@@ -459,9 +458,10 @@ void main() {
       });
       final result = _check(draft, packet: packet);
       expect(result.charge?[price is Map ? 'coin' : 'yuan'], expected);
-      expect(_check(draft, packet: packet, profile: _none).payload, {
-        'phone': _dm,
-      });
+      expect(
+        _check(draft, packet: packet, profile: _none).payload,
+        same(draft),
+      );
     });
   }
   test(
@@ -482,7 +482,7 @@ void main() {
       );
       expect(
         _check(draft, kind: 'visit', packet: packet, profile: _none).payload,
-        {'say': '很高兴见到你。'},
+        same(draft),
       );
     },
   );

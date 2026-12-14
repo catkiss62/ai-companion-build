@@ -46,7 +46,6 @@ void main() {
   late DateTime at;
   late IslandVehicleSession? session;
   late int wallet;
-  late int serial;
   late bool pending;
   late bool previouslyOwned;
   late bool refusePlate;
@@ -160,13 +159,13 @@ void main() {
   }
 
   IslandVehicleSession grant([String text = owner]) =>
-      IslandVehicleSession.fromOwner(text, messageId: messageId, at: at)!;
+      IslandVehicleSession.fromOwner(text, messageId: messageId)!;
   Future<_Row> invoke(String tool, _Row args) => service.dshInvoke(
     binding,
     tool,
     args,
     messageId: messageId,
-    effectId: 'e${++serial}',
+    effectId: FishbowlTools.effect(messageId, tool, args),
     vehicle: session,
     cancelled: () async => false,
   );
@@ -211,7 +210,6 @@ void main() {
       setUp(() async {
         writes.clear();
         unexpected.clear();
-        serial = 0;
         pending = false;
         previouslyOwned = false;
         withBid = false;
@@ -387,10 +385,10 @@ void main() {
           await inspect();
           await deny(buy);
           messageId = 'm2';
-          session = grant();
+          previouslyOwned = true;
+          session = null;
           await inspect();
           await deny(buy);
-          session = null;
           await confirm(drive);
           await look('我的');
           await budget(385, 5, 610);
@@ -404,9 +402,7 @@ void main() {
           await inspect();
           await deny({...buy, 'name': '星海 GT Pro'});
           await deny({...buy, 'quantity': 2});
-          await deny({...buy, 'price_coin': 1});
           await deny({'do': 'build', 'what': '车型', 'name': car});
-          await deny({'do': 'fx_buy', 'yuan': 1});
           await deny({...plate, 'lot': 'B1'});
           messageId = 'unrelated';
           await deny(buy);
@@ -414,7 +410,7 @@ void main() {
           await deny(buy);
           await deny({'do': 'buy', 'car': car});
           await deny({'do': 'buy', 'what': '私家车', 'name': car});
-          await deny({...plate, 'what': '造车'});
+          await deny({'do': 'build', 'what': '造车'});
           expect(writes, isEmpty);
         },
       );
@@ -458,13 +454,33 @@ void main() {
         },
       );
 
+      test('exchange is independent of the one authorized purchase', () async {
+        const exchange = {'do': 'fx_buy', 'yuan': 20};
+        await confirm(exchange);
+        await confirm(buy);
+        await deny(buy);
+        expect(writes.map((r) => r['world']), [exchange, buy]);
+      });
+
       test(
-        'one explicit purchase needs no machine-readable quote and never authorizes exchange',
+        'a dealer quote, cached garage and registration cost cannot refuse the purchase or drive',
         () async {
-          await deny({'do': 'fx_buy', 'yuan': 20});
-          await confirm(buy);
-          await deny(buy);
-          expect(writes, hasLength(1));
+          previouslyOwned = true;
+          registrationCost = 723;
+          wallet = 2504;
+          await inspect();
+          const offered = {...buy, 'price_coin': 1901, 'spot': 'S2'};
+          await confirm(offered);
+          await confirm(plate);
+          await confirm(drive);
+          await confirm({'do': 'demolish', 'car': car});
+          await deny({...buy, 'spot': 'S3'});
+          expect(writes.map((r) => r['world']), [
+            offered,
+            plate,
+            drive,
+            {'do': 'demolish', 'car': car},
+          ]);
         },
       );
 
@@ -477,7 +493,7 @@ void main() {
             itemReceipts = separate == 2;
             session = null;
             await confirm(plate);
-            messageId = 'new';
+            // Re-delivery of this exact tool invocation, not another owner instruction.
             await deny(plate);
             await look('我的');
             await budget(277, 0, 723);
@@ -501,9 +517,11 @@ void main() {
           await deny(buy);
           session = null;
           await act(plate);
-          messageId = 'new';
           await deny(plate);
-          expect(writes.map((r) => r['world']), [buy, plate]);
+          messageId = 'new';
+          pending = false;
+          await confirm(plate);
+          expect(writes.map((r) => r['world']), [buy, plate, plate]);
         },
       );
 
@@ -547,7 +565,7 @@ void main() {
           await confirm(next);
           await look('我的');
           await budget(1781, 0, 723);
-          await deny({...plate, 'plate': true});
+          await deny(plate);
           messageId = 'continue';
           await confirm(drive);
           await look('我的');
@@ -629,7 +647,7 @@ void main() {
                   args = {'world': drive};
                 case 2:
                   expect(jsonDecode(body)['status'], 'failed');
-                  // No state change yet. Do not resubmit even if asked twice.
+                  // A redelivery of the identical tool call has the same ID.
                   args = {'world': drive};
                 case 3:
                   final reply = jsonDecode(body);
@@ -654,7 +672,12 @@ void main() {
                 reasoning: '',
                 calls: [
                   DeepSeekToolCall(
-                    id: 'try_$step',
+                    id:
+                        'try_${switch (step) {
+                          3 => 2,
+                          6 => 5,
+                          _ => step,
+                        }}',
                     name: args.containsKey('world')
                         ? 'fishbowl_isle_act'
                         : 'fishbowl_isle_look',
@@ -674,7 +697,11 @@ void main() {
           await budget(1776, 5, 723);
           expect(writes.map((w) => w['ref']).toSet(), hasLength(3));
           final db = await service.store.db;
-          final trip = (await db.query('island_wishes')).single;
+          final trip = (await db.query(
+            'island_wishes',
+            where: 'turn_ref=?',
+            whereArgs: [writes.last['ref']],
+          )).single;
           expect(trip['turn_ref'], writes.last['ref']);
           expect(trip['phase'], 'closed');
           expect(trip['result'], contains('车行'));
@@ -687,7 +714,7 @@ void main() {
             messageId: 'try',
             effectId: FishbowlTools.effect('try', 'fishbowl_isle_act', {
               'world': drive,
-            }),
+            }, invocationId: 'try_5'),
             cancelled: () async => false,
           );
           expect(replay['submitted'], false);
@@ -705,6 +732,24 @@ void main() {
           await look('我的');
           await budget(397, 3, 600);
           expect(writes.map((e) => e['world']), [snack, buy]);
+        },
+      );
+
+      test(
+        'new dealer metadata survives the approved single-car request',
+        () async {
+          await deny({...buy, 'loan': true});
+          await deny({...buy, 'qty': '2'});
+          final order = <String, dynamic>{
+            ...buy,
+            'qty': '1',
+            'confirm': 'yes',
+            'options': {'interior': 'blue'},
+          };
+          await confirm(order);
+          await look('我的');
+          await budget(400, 0, 600);
+          expect(writes.single['world'], order);
         },
       );
 

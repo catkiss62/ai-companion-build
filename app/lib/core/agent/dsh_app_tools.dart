@@ -45,7 +45,9 @@ class DshAppTools {
   // A timed request has one launch even when a model calls both tools.
   // The official go (including a separate suggestion) runs in that window.
   bool handlesTrip(String name, Map<String, dynamic> args) =>
-      timer?.action == 'start' &&
+      (timer?.action == 'start' ||
+          timer?.action == 'clarify' &&
+              IslandTimeRequest.futureDeparture(owner.header)) &&
       (name == 'fishbowl_town_go' ||
           name == 'fishbowl_isle_act' &&
               IslandTimeRequest.walkDestination(args) != null);
@@ -248,6 +250,7 @@ class DshAppTools {
             request: owner.referenceText,
             hint: args['destination'] as String? ?? '',
           );
+      var unavailable = false;
       final text = await service.changeIslandSession(
         nonce,
         t.action,
@@ -264,7 +267,14 @@ class DshAppTools {
             : '去$destination',
         destination: destination,
         goArgs: upstreamGo ? args : null,
+        onClockUnavailable: () => unavailable = true,
       );
+      if (unavailable) {
+        return {
+          ...result(text, status: 'no_result'),
+          if (upstreamGo && !(t.start?.isAfter(at) ?? false)) 'launchNow': true,
+        };
+      }
       return result(text);
     }
     return result('当前会话未提供该功能。', status: 'blocked');

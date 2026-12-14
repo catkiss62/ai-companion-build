@@ -78,7 +78,7 @@ class _IslandSessionsState extends State<_IslandSessionsView>
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 10),
               child: Text(
-                extend ? '单次活动最多 6 小时，沿用原消费预算。' : '恢复日常作息。已提交到岛上的行动仍以回执为准。',
+                extend ? '单次活动最多 6 小时，沿用原消费参考。' : '恢复日常作息。已提交到岛上的行动仍以回执为准。',
               ),
             ),
             if (extend)

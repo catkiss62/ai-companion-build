@@ -84,6 +84,7 @@ import kotlin.math.hypot
 class OverlayBubbleService : Service() {
     private lateinit var windowManager: WindowManager
     private val lifetime = OverlayWindowSession()
+    private var chatDiagnostics: OverlayChatDiagnostics? = null
     private val submissions = OverlaySubmissionState()
     private val submissionIo = Executors.newSingleThreadExecutor()
     private var generationPollRequest = 0L
@@ -597,6 +598,7 @@ class OverlayBubbleService : Service() {
     }
 
     override fun onDestroy() {
+        chatDiagnostics?.stopping(destroyReason, chatInputMode, submissionLogExecutor)
         lifetime.destroy()
         mainHandler.removeCallbacksAndMessages(null)
         thumbnailExecutor.shutdownNow()
@@ -826,11 +828,15 @@ class OverlayBubbleService : Service() {
         )
     }
 
+    // addView registers the root before the first traversal attaches it.
+    // A pending attachment still owns a WindowManager slot and must be removed.
+    private fun ownsChatRoot(view: View?): Boolean =
+        view != null && (view.isAttachedToWindow || view.parent != null)
+
     private fun createChatWindow(): Boolean {
         if (!lifetime.alive || !Settings.canDrawOverlays(this)) return false
-        if (!lifetime.alive) return false
         chatRoot?.let {
-            if (it.isAttachedToWindow && !chatRemovalPending) return true
+            if (ownsChatRoot(it) && !chatRemovalPending) return true
             if (!removeChatWindow()) return false
         }
         lifetime.invalidateWindow()
@@ -985,7 +991,7 @@ class OverlayBubbleService : Service() {
             background = CompanionNativeStyle.field(this)
             setPadding(dp(12), dp(8), dp(12), dp(8))
             setOnTouchListener { _, event ->
-                if (event.actionMasked == MotionEvent.ACTION_DOWN && !chatInputMode) {
+                if (event.actionMasked == MotionEvent.ACTION_DOWN && chatInput === this) {
                     enterChatInputMode()
                 }
                 false
@@ -993,12 +999,15 @@ class OverlayBubbleService : Service() {
             submissions.retryText?.let { setText(it) }
             onImeBack = {
                 val input = this
-                val epoch = lifetime.windowEpoch
-                mainHandler.postDelayed({
-                    if (isCurrentChatWindow(epoch) && chatInput === input && input.isAttachedToWindow) {
-                        exitChatInputMode()
-                    }
-                }, 80L)
+                if (chatInput === input && chatInputMode) {
+                    val ticket = lifetime.invalidateInput()
+                    mainHandler.postDelayed({
+                        if (lifetime.matchesInput(ticket) && chatInput === input &&
+                            input.isAttachedToWindow && chatInputMode) {
+                            exitChatInputMode()
+                        }
+                    }, 80L)
+                }
             }
         }
         row.addView(
@@ -1057,7 +1066,9 @@ class OverlayBubbleService : Service() {
             )
             return
         }
+        val reusing = chatExpanded && !chatRemovalPending && ownsChatRoot(chatRoot)
         if (!createChatWindow()) return
+        if (!reusing) chatDiagnostics = OverlayChatDiagnostics.install(this, reason)
         CompanionNotification.acknowledgeMessages(this, "overlay_chat_opened")
         closeBubbleOptions()
         pendingShowAfterUnlock = false
@@ -1069,13 +1080,17 @@ class OverlayBubbleService : Service() {
         }
         chatRoot?.visibility = View.VISIBLE
         scrollChatToBottom()
-        chatInputMode = false
-        chatParams?.let { params ->
-            params.flags = readModeFlags()
-            runCatching { windowManager.updateViewLayout(chatRoot, params) }
-                .onFailure { logChatWindowFailure("show", it) }
+        // A second notification / pet tap may target an already focused
+        // editor. Preserve its IME connection, draft and pet surface.
+        if (!reusing) {
+            chatInputMode = false
+            chatParams?.let { params ->
+                params.flags = readModeFlags()
+                runCatching { windowManager.updateViewLayout(chatRoot, params) }
+                    .onFailure { logChatWindowFailure("show", it) }
+            }
+            keepPetAboveChat("chat_open")
         }
-        keepPetAboveChat("chat_open")
         CompanionRuntimeState.setOverlayVisible(true)
         updateOverlayTouchHealth()
         refreshOverlayMessages(opened = true, attempt = 0)
@@ -1115,31 +1130,60 @@ class OverlayBubbleService : Service() {
     }
 
     private fun enterChatInputMode() {
-        if (!chatExpanded || chatInputMode) return
+        if (!lifetime.alive || !chatExpanded || chatRemovalPending) return
         val root = chatRoot ?: return
-        val params = chatParams ?: return
-        chatInputMode = true
-        params.flags = inputModeFlags()
-        runCatching { windowManager.updateViewLayout(root, params) }
-            .onFailure { logChatWindowFailure("update", it) }
         val input = chatInput ?: return
-        val epoch = lifetime.windowEpoch
+        val params = chatParams ?: return
+        if (!input.isAttachedToWindow || !root.isAttachedToWindow) return
+        // Re-tapping also cancels a delayed back callback on this editor.
+        val ticket = lifetime.invalidateInput()
+        if (chatInputMode && input.hasFocus()) return
+        chatDiagnostics?.stage("ime_enter", true)
+        val oldFlags = params.flags
+        params.flags = inputModeFlags()
+        try {
+            windowManager.updateViewLayout(root, params)
+        } catch (error: RuntimeException) {
+            params.flags = oldFlags
+            chatDiagnostics?.stage("layout_failed", false)
+            logChatWindowFailure("ime_layout", error)
+            return
+        }
+        chatInputMode = true
         input.post {
-            if (!isCurrentChatWindow(epoch) || chatInput !== input ||
-                !input.isAttachedToWindow || !chatInputMode) return@post
-            input.requestFocus()
-            runCatching {
-                getSystemService(InputMethodManager::class.java)
+            if (!lifetime.matchesInput(ticket) || chatInput !== input || !chatInputMode ||
+                !input.isAttachedToWindow || !root.isAttachedToWindow) return@post
+            try {
+                if (!input.requestFocus()) {
+                    exitChatInputMode()
+                    return@post
+                }
+                val shown = getSystemService(InputMethodManager::class.java)
                     .showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
-            }.onFailure { logChatWindowFailure("ime_show", it) }
+                chatDiagnostics?.stage(if (shown) "ime_requested" else "ime_unconfirmed", true)
+            } catch (error: RuntimeException) {
+                logChatWindowFailure("ime_show", error)
+                exitChatInputMode()
+                return@post
+            }
             petOverlayWindow?.setVisible(true)
+        }
+    }
+
+    private fun clearInputFocus() {
+        try {
+            chatInput?.clearFocus()
+        } catch (error: RuntimeException) {
+            logChatWindowFailure("ime_clear_focus", error)
         }
     }
 
     private fun exitChatInputMode(updateWindow: Boolean = true) {
         if (!chatInputMode && updateWindow) return
+        lifetime.invalidateInput()
         chatInputMode = false
-        chatInput?.clearFocus()
+        chatDiagnostics?.stage("ime_exit", false)
+        clearInputFocus()
         if (updateWindow) {
             val root = chatRoot ?: return
             val params = chatParams ?: return
@@ -2677,7 +2721,7 @@ class OverlayBubbleService : Service() {
         if (!lifetime.alive || !Settings.canDrawOverlays(this)) return
         val keyguard = getSystemService(KeyguardManager::class.java)
         if (chatExpanded) {
-            if (chatRoot?.isAttachedToWindow != true && !keyguard.isDeviceLocked &&
+            if (!ownsChatRoot(chatRoot) && !keyguard.isDeviceLocked &&
                 chatHealthRecoveryAttempts < 3) {
                 chatHealthRecoveryAttempts++
                 val draft = chatInput?.text?.toString().orEmpty()
@@ -3248,12 +3292,14 @@ class OverlayBubbleService : Service() {
             chatRoot?.isAttachedToWindow == true
 
     private fun logChatWindowFailure(stage: String, error: Throwable? = null) {
-        runCatching {
-            NativeEventStore.addDeviceEvent(this, source = "system",
-                eventType = "overlay_chat_window_failure", appPackage = packageName,
-                summary = "stage=$stage; window=${lifetime.windowEpoch}; " +
-                    "alive=${lifetime.alive}; attached=${chatRoot?.isAttachedToWindow}; " +
-                    "error=${error?.javaClass?.simpleName ?: "none"}")
+        val app = applicationContext
+        val summary = "stage=$stage; window=${lifetime.windowEpoch}; " +
+            "alive=${lifetime.alive}; attached=${chatRoot?.isAttachedToWindow}; " +
+            "error=${error?.javaClass?.simpleName ?: "none"}"
+        submissionLogExecutor.execute {
+            NativeEventStore.addDeviceEvent(app, source = "system",
+                eventType = "overlay_chat_window_failure", appPackage = app.packageName,
+                summary = summary)
         }
     }
 
@@ -3273,24 +3319,25 @@ class OverlayBubbleService : Service() {
     }
 
     private fun removeChatWindow(): Boolean {
+        if (chatInputMode) exitChatInputMode(updateWindow = false)
         lifetime.invalidateWindow()
         lastRenderedGeneration = null
         chatExpanded = false
         CompanionRuntimeState.setOverlayChatExpanded(false)
         chatInputMode = false
         val root = chatRoot
-        var removed = root == null || !root.isAttachedToWindow
+        var removed = !ownsChatRoot(root)
         if (!removed && (chatRemovalAttempts < 3 || !lifetime.alive)) {
             chatRemovalAttempts++
             runCatching { windowManager.removeViewImmediate(root) }
                 .onFailure { logChatWindowFailure("remove", it) }
-            removed = root?.isAttachedToWindow != true
+            removed = !ownsChatRoot(root)
         }
         if (removed) clearChatWindowReferences() else {
             // Retain a single owner and inert hidden surface for bounded retry.
             chatRemovalPending = true
             root?.visibility = View.GONE
-            chatInput?.clearFocus()
+            clearInputFocus()
             chatParams?.let { params ->
                 params.flags = readModeFlags() or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                 runCatching { windowManager.updateViewLayout(root, params) }
@@ -3302,6 +3349,8 @@ class OverlayBubbleService : Service() {
             (overlayTtsPhase == "idle" && !chatSending)) stopTtsPolling()
         updatePetConversationCue()
         updateOverlayTouchHealth()
+        if (lifetime.alive) chatDiagnostics?.detach()
+        chatDiagnostics = null
         return removed
     }
 

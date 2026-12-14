@@ -409,9 +409,9 @@ class DurableGenerationRunner {
             '${m.isAssistant ? "小鲸鱼" : "用户"}：${String.fromCharCodes(m.content.runes.take(220))}').toList();
       final islandCandidate = !songOnly && (islandSpriteTurn || islandOwner.explicitTopic ||
           islandOwner.messages.isNotEmpty && islandOwner.direct(recentIslandContext, false));
-      var allowIslandWrite = job.assistantSourceRevision == 0 &&
-          !user.createdAt.isBefore(DateTime.now().subtract(const Duration(minutes:15))) &&
-          !user.createdAt.isAfter(DateTime.now().add(const Duration(minutes:1)));
+      // Regeneration uses the original effects. A long first planning pass
+      // remains valid while this generation and its owner binding are current.
+      var allowIslandWrite = job.assistantSourceRevision == 0;
       var mayWaitForSongSource = songOnly;
       final canUseCedar = !songOnly && !islandCandidate &&
           (await db.getSetting('cedar_toy_enabled')) != '0' &&
@@ -1524,12 +1524,6 @@ class DurableGenerationRunner {
             }
             return answer;
           }
-          // The live approval marker and exact upper bound must be displayed
-          // byte for byte and are never supplied by the chat model.
-          if (session.exactOffer != null) {
-            return (reasoning:'',content:session.exactOffer!,
-                toolCalls:<DeepSeekToolCall>[],finishReason:'stop');
-          }
           var text = await express(messages);
           if (session.ungrounded(text.content)) {
             text = await express([...messages, {'role':'system','content':
@@ -1747,8 +1741,7 @@ $finalGenerationReminder
            (AgentTaskLoopPolicy.containsProposal(localPlan) &&
               TurnGoalVerification.missing(turnGoals,agentToolResults,localReceipts).isEmpty) ||
            AgentTaskLoopPolicy.hasCommitPendingMedia(agentToolResults));
-      final allowIsland = islandDirect && !promptBuild.worldBookContext.hasRoleplay &&
-          turnGoals.isEmpty;
+      final allowIsland = islandDirect && !promptBuild.worldBookContext.hasRoleplay;
       if (allowIsland && !effectiveCancellation.isCancelled &&
           await db.brainWorkFenceCurrent(originalAttempt.brainFence)) {
         try {
@@ -1763,16 +1756,12 @@ $finalGenerationReminder
         privateIsland = IslandPrivateAgent(
           service:islandService, user:user.content, recent:recentIslandContext,
           owner:islandOwner, messageId:user.id, messageAt:user.createdAt,
-          sprite:islandSpriteIntent, allowWrites:allowIslandWrite,
+          allowWrites:allowIslandWrite,
           photoLibrary:islandPhotos,
           attach:(albumId) async {
             preparedAgentAttachments.add(await islandPhotos.prepare(
               albumId,job.assistantMessageId,pendingMediaOwner));
           },
-          restoreEpoch:originalAttempt.brainFence.identity['runtime_state_epoch_v1']??'',
-          previousAssistant:previous.reversed.where((m)=>m.isAssistant &&
-              user.createdAt.difference(m.createdAt)<const Duration(minutes:10) &&
-              IslandSprites.shownRef(m.content)!=null).firstOrNull?.content??'',
           cancelled:() async => effectiveCancellation.isCancelled ||
               !await db.brainWorkFenceCurrent(originalAttempt.brainFence) ||
               !await db.isGenerationRunCurrent(job.id,runToken:job.runToken),
@@ -2769,9 +2758,7 @@ $finalGenerationReminder
       try {
         await db.setSetting('generation_final_route_v1', jsonEncode({
           'jobId': job.id,
-          'reason': expressingIsland && privateIsland?.exactOffer != null
-              ? 'island_confirmation'
-              : finalTextFromThird ? 'third_channel' : finalTextFromGemini ? 'second_channel'
+          'reason': finalTextFromThird ? 'third_channel' : finalTextFromGemini ? 'second_channel'
               : takeover.requested ? 'manual_deepseek'
               : finalProvider.isGeminiRelay ? 'api_failure_fallback' : 'first_channel',
           'model': assistant.model, 'contentIncluded': false,

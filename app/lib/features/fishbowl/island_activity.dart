@@ -220,7 +220,6 @@ class _BalanceCard extends StatelessWidget {
         const SizedBox(height: 8),
         _DailyAllowance(f),
         if (needsCheck) Text('$unconfirmed 笔待核对', style: muted?.copyWith(color: c.primary)),
-        if (f['canSpend'] == false) Text('本机暂缓新的付费活动', style: muted),
         if (showGhost)
           Padding(
             padding: const EdgeInsets.only(top: 6),
@@ -281,7 +280,9 @@ class _DailyAllowance extends StatelessWidget {
     final limit = islandAmount(fish['coinLimit']);
     final used = IslandService.verifiedUsage(fish, DateTime.now());
     final qualifier = fish['coinRateEstimated'] == true ? '约 ' : '';
-    final left = islandAmount(fish['coinLeft']);
+    final left = islandAmount(fish['coinReferenceLeft']);
+    final over = islandAmount(fish['coinReferenceOver']);
+    final tickets = islandAmount(fish['coinDirectEquivalent']);
     final cents = fish['cents'];
     final assets = [
       for (final field in const {'assetSpent':'今日支出','assetRefunded':'今日退款','assetFrozen':'冻结中'}.entries)
@@ -296,7 +297,7 @@ class _DailyAllowance extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '本机今日额度  ${displayLimit.isEmpty ? "待核实" : displayLimit}',
+          cents == 0 ? '今日未设消费参考' : '今日消费参考  ${displayLimit.isEmpty ? "待核实" : displayLimit}',
           style: theme.textTheme.bodyMedium,
         ),
         const SizedBox(height: 3),
@@ -304,15 +305,19 @@ class _DailyAllowance extends StatelessWidget {
           spacing: 12,
           children: [
             Text('已用 ${used.isEmpty ? "待核实" : "$used 鲸币"}', style: theme.textTheme.bodySmall),
-            Text(
-              '剩余 ${left.isEmpty ? "待核实" : "$qualifier$left 鲸币"}',
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary),
-            ),
+            if (tickets.isNotEmpty)
+              Text('另付饭票折合约 $tickets 鲸币', style: theme.textTheme.bodySmall),
+            if (cents != 0 && (used.isNotEmpty || tickets.isNotEmpty))
+              Text(
+                over.isNotEmpty ? '超出参考 $qualifier$over 鲸币' :
+                    '参考余量 ${left.isEmpty ? "待核实" : "$qualifier$left 鲸币"}',
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary),
+              ),
           ],
         ),
         if (assets.isNotEmpty) ...[
           const SizedBox(height: 4),
-          Text('车辆与房产（不占日常额度）  ${assets.join(' · ')}',
+          Text('车辆与房产（单独记账）  ${assets.join(' · ')}',
               style: theme.textTheme.bodySmall),
         ],
       ],
@@ -331,7 +336,6 @@ class _WalletDetails extends StatelessWidget {
   Widget build(BuildContext context) {
     final fixed = islandAmount(fish['coinRateDay']);
     final last = islandAmount(fish['coinRate']);
-    final localLeft = fish['localLeftMicros'];
     final sync = fish['coinBalanceAt'] ?? fish['synced'];
     final cap = fish['websiteDayCents'];
     final notes = [
@@ -342,16 +346,15 @@ class _WalletDetails extends StatelessWidget {
         '暂按上次核实的汇价估算，1 鲸币折 ¥${islandAmount(fish['coinRateEstimate'])}',
       if (last.isNotEmpty && islandMicros(last)! > 0) '上次同步汇价  1 鲸币折 ¥$last',
       if (sync is int && sync > 0 && fish['coinWalletStale'] != true) '同步时间  ${time(sync)}（北京时间）',
-      if (localLeft is int && localLeft >= 0) '本机剩余额度  ¥${_heldAmount(localLeft)}',
       if ((fish['coinAwaitingReceipt'] ?? 0) > 0)
-        '还有 ${fish['coinAwaitingReceipt']} 笔未返回完整金额，已解除临时预留，收到回执后补记。'
+        '还有 ${fish['coinAwaitingReceipt']} 笔未返回完整金额，收到回执后补记。'
       else if (fish['coinPending'] == 0)
         '暂无待核对的鲸币消费',
-      '本机按北京时间零点重置。已用仅统计本机确认的鲸币支出，直接付费和预留也会占用额度。普通活动未提前报价时，最后一笔可能超出日限。',
+      '本机按北京时间零点换日。已用只统计确认的鲸币支出，直接支付的饭票另折算。待核实的订单不算作实付，超出参考也能继续消费。',
     ];
     return Column(
       children: [
-        ListTile(title: const Text('本机预算'), subtitle: Text(notes.join('\n'))),
+        ListTile(title: const Text('本机消费参考'), subtitle: Text(notes.join('\n'))),
         ListTile(
           title: Text(cached ? '上次同步的岛服账单' : '岛服今日账单'),
           subtitle: Text(

@@ -44,6 +44,104 @@ void main() {
     },
   );
 
+  test('an occupied timer cannot swallow an immediate official trip', () async {
+    await f.chat('去鱼缸岛玩两小时', [
+      [
+        call('timer', 'app_island_timer', {'aim': '书店'}),
+      ],
+    ], id: 'timer');
+    const walk = {
+      'world': {'do': 'walk', 'to': '市场', 'how': '开车', 'extraField': 1},
+    };
+    final facts = await f.chat('现在去鱼缸岛玩一小时', [
+      [call('walk', 'fishbowl_isle_act', walk)],
+    ], id: 'now');
+    expect(f.host.invoked.single['args'], walk, reason: facts);
+    expect(f.host.sent.single['world'], walk['world']);
+    expect(facts, contains('已有活动'));
+  });
+  test(
+    'invalid future windows and overlapping reservations never run early',
+    () async {
+      const walk = {
+        'world': {'do': 'walk', 'to': '市场', 'how': '开车', 'extraField': 1},
+      };
+      for (final (id, words) in [
+        ('first', '明天上午10点去鱼缸岛市场玩两小时'),
+        ('overlap', '明天上午11点去鱼缸岛市场逛一小时'),
+        ('invalid', '明天上午9点去鱼缸岛玩八小时'),
+      ]) {
+        await f.chat(words, [
+          [call(id, 'fishbowl_isle_act', walk)],
+        ], id: id);
+        expect(f.host.invoked, isEmpty, reason: words);
+      }
+      final db = await f.store.db;
+      expect(
+        (await db.query('island_sessions')).single['go_args'],
+        contains('extraField'),
+      );
+    },
+  );
+  test(
+    'a confirmed id supports a delayed relay without losing the time condition',
+    () async {
+      await f.chat('鱼缸岛，明天给小澄发私信说「晚安」', [
+        [phone('f_one')],
+      ]);
+      expect(f.host.sent, isEmpty);
+      f.now = f.now.add(const Duration(days: 1));
+      await tick();
+      expect(f.host.sent, [
+        {'to': 'f_one', 'text': '晚安'},
+      ]);
+    },
+  );
+  for (final enabledAtSend in [false, true]) {
+    test(
+      'owner schedules delivery while autonomous play is off (later enabled: $enabledAtSend)',
+      () async {
+        await f.store.autonomy('me', false);
+        final facts = await f.chat('鱼缸岛，明天给小澄发私信说「晚安」', [
+          [phone('小澄')],
+        ]);
+        expect(facts, contains('"queued":true'));
+        if (enabledAtSend) await f.store.autonomy('me', true);
+        await tick();
+        expect(f.host.sent, isEmpty);
+        f.now = f.now.add(const Duration(days: 1));
+        await tick();
+        expect(f.host.sent, [
+          {'to': 'f_one', 'text': '晚安'},
+        ]);
+      },
+    );
+  }
+  test(
+    'scheduled retry observes the official retry_at and binds the original id',
+    () async {
+      await f.chat('鱼缸岛，明天给小澄发私信说「晚安」', [
+        [phone('小澄')],
+      ]);
+      f.now = f.now.add(const Duration(days: 1));
+      final retry = f.now.add(const Duration(minutes: 10));
+      f.host.answers.add({
+        'ok': false,
+        'state': 'refused',
+        'retry_at': retry.millisecondsSinceEpoch ~/ 1000,
+      });
+      await tick();
+      expect(f.host.sent, hasLength(1));
+      f.now = retry.subtract(const Duration(seconds: 1));
+      await tick();
+      expect(f.host.sent, hasLength(1));
+      f.host.peers['小澄'] = 'other_fish';
+      f.now = retry;
+      await tick();
+      expect(f.host.sent, hasLength(2));
+      expect(f.host.sent.last['to'], 'f_one');
+    },
+  );
   test(
     'authorized future DM uses the bound ID even after a display-name change and cannot be replayed',
     () async {
@@ -69,7 +167,7 @@ void main() {
   );
 
   test(
-    'unverified recipients, withdrawals and pre-DSH queue rows stay inactive',
+    'unknown names await a verified peer while withdrawals and pre-DSH rows stay inactive',
     () async {
       final facts = await f.chat('鱼缸岛，明天给小新发消息，就说“你好”', [
         [phone('小新')],
@@ -80,7 +178,10 @@ void main() {
       ], id: 'new');
       await f.chat('鱼缸岛，撤回给小舟的委托', [], id: 'cancel');
       final db = await f.store.db;
-      final item = (await db.query('island_errands')).single;
+      final item = (await db.query(
+        'island_errands',
+        where: "phase='cancelled'",
+      )).single;
       expect(item['phase'], 'cancelled');
       await db.insert('island_errands', {
         ...item,
@@ -98,6 +199,20 @@ void main() {
       f.now = f.now.add(const Duration(days: 1));
       await tick();
       expect(f.host.sent, isEmpty);
+      expect(
+        (await db.query(
+          'island_errands',
+          where: "phase='open' AND ref!='legacy'",
+        )),
+        hasLength(1),
+      );
+      f.host.peers['小新'] = 'f_new';
+      f.now = f.now.add(const Duration(minutes: 2));
+      await tick();
+      await tick();
+      expect(f.host.sent, [
+        {'to': 'f_new', 'text': '你好'},
+      ]);
     },
   );
 

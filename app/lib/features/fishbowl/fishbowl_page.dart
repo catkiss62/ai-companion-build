@@ -453,8 +453,10 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                       if ((f['heldMicros'] as int? ?? 0) > 0) _heldTile(f),
                       ListTile(
                         leading: const Icon(Icons.account_balance_wallet_outlined),
-                        title: const Text('本机消费预算与周次数'),
-                        subtitle: Text('每日 ${islandYuan(f['cents'] as int)} 元 · 鲸币与饭票共用'),
+                        title: const Text('消费参考与每周次数'),
+                        subtitle: Text(f['cents'] == 0
+                            ? '未设金额参考 · 可自主消费'
+                            : '每天参考 ${islandYuan(f['cents'] as int)} 元 · 可超出'),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: busy ? null : _limits,
                       ),
@@ -723,7 +725,7 @@ class _LimitsDialogState extends State<_LimitsDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('本机消费预算'),
+    title: const Text('消费参考与制作次数'),
     content: SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -732,25 +734,25 @@ class _LimitsDialogState extends State<_LimitsDialog> {
             controller: budget,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(
-              labelText: '每日预算（元）',
-              helperText: '0 表示只允许免费活动',
+              labelText: '每日参考金额（元）',
+              helperText: '填 0 不提示参考金额，仍可自主消费',
               helperMaxLines: 2,
             ),
           ),
           const SizedBox(height: 12),
           Text(
-            '每天北京时间零点重置。鲸币消费按当日换算价折成元，和直接用饭票支付的活动共用这笔预算。换币会扣饭票，不计入本机消费。'
+            '本机按当天汇价折算成鲸币告诉她，缺少汇价时标明是估算。参考金额仅供她安排开销，超出也能继续消费。'
             '官网限额由岛服另行执行，修改这里不会改动官网设置。',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 8),
           Text(
-            '普通活动有时不提前报价，最后一笔可能超出预算。耗尽额度后仍可换币，设为 0 时停用自主换币。',
+            '花费按北京时间零点换日。换币扣饭票，换币本身不算日常消费。',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.primary),
           ),
           const SizedBox(height: 12),
           Text(
-            '媒体订单每周一北京时间零点换周。填 0 停用该类。已受理和待核实的订单也占次数，确认退款后释放。',
+            '她自己单独下单的制作次数每周一北京时间零点重置。填 0 停用该类独立订单。确认退款或拒单后释放次数。',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           for (final e in counts.entries)
@@ -767,7 +769,7 @@ class _LimitsDialogState extends State<_LimitsDialog> {
               ),
             ),
           const SizedBox(height: 12),
-          Text('媒体订单另受每周次数限制。她自主下单前还会核对报价。', style: Theme.of(context).textTheme.bodySmall),
+          Text('朋友请客、活动附拍和聊天分享不占独立制作次数。', style: Theme.of(context).textTheme.bodySmall),
           if (error != null)
             Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
         ],

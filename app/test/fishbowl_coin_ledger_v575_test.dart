@@ -152,7 +152,7 @@ void main() {
       expect(result['coinSpent'], '0.000002');
       expect(result['coinLeft'], '246.913578');
       expect(result['localLeftMicros'], 999999);
-      expect(await stage('overflow', coins: '246.913579'), isFalse);
+      expect(await stage('overflow', coins: '246.913579'), isTrue);
       expect(await stage('exact', coins: '246.913578'), isTrue);
     },
   );
@@ -166,7 +166,7 @@ void main() {
       await IslandCoinLedger.sync(db, 'f', now, {'coinBalance': '1.2'});
       expect((await budget())['coinLeft'], '250');
       await oldHold('one', 100);
-      expect(await stage('two', coins: '1'), isFalse);
+      expect(await stage('two', coins: '1'), isTrue);
     },
   );
 
@@ -176,6 +176,14 @@ void main() {
       await price();
       await oldHold('a', 20);
       expect((await budget())['coinLeft'], '200');
+      // A v12 direct gift needs the matching historical turn to settle.
+      await db.insert('island_turns', {
+        'fish': 'f',
+        'turn': 'a',
+        'answer': '{}',
+        'expires': now.millisecondsSinceEpoch,
+        'sent': 1,
+      });
       await store.settleHold('f', 'a', {
         'action': 'gift',
         'state': 'done',
@@ -188,10 +196,12 @@ void main() {
       expect(await send('b'), isTrue);
       await settle('b', coins: '100', yuan: '0.40');
       expect((await budget())['coinLeft'], '100');
-      expect(await stage('too_much', yuan: '0.41'), isFalse);
+      expect(await stage('too_much', yuan: '0.41'), isTrue);
       expect(await stage('ok', yuan: '0.40'), isTrue);
       expect((await budget())['coinLeft'], '0');
-      expect((await budget())['canSpend'], isFalse);
+      expect((await budget())['coinDirectEquivalent'], '50');
+      expect((await budget())['coinReferenceUsed'], '150');
+      expect((await budget())['coinReferenceLeft'], '100');
     },
   );
 
@@ -263,20 +273,22 @@ void main() {
   );
 
   test(
-    'at most one unknown price, 120 second wait then reconcile without replay',
+    'concurrent unpriced orders never freeze another purchase; only exact repeats fail',
     () async {
       await price();
       final wins = await Future.wait([stage('a'), stage('b')]);
-      expect(wins.where((v) => v), hasLength(1));
-      final id = wins.first ? 'a' : 'b';
+      expect(wins, [true, true]);
+      const id = 'a';
+      await IslandCoinLedger.cancelReserved(db, 'f', turn: 'b');
       expect(await send(id), isTrue);
       await IslandCoinLedger.cancelReserved(db, 'f', turn: id);
       expect((await budget())['coinPending'], 1);
       expect(await send(id), isFalse);
       now = now.add(const Duration(seconds: 119));
-      expect(await stage('next'), isFalse);
-      now = now.add(const Duration(seconds: 1));
+      expect((await budget())['coinLeft'], '250');
       expect(await stage('next'), isTrue);
+      now = now.add(const Duration(seconds: 1));
+      expect(await stage('next'), isFalse);
       expect(await send(id), isFalse);
       await IslandCoinLedger.cancelReserved(db, 'f', turn: 'next');
       await settle(id, coins: '25');
@@ -292,26 +304,31 @@ void main() {
       expect(await stage('a', coins: '200'), isTrue);
       expect(await send('a'), isTrue);
       now = now.add(const Duration(hours: 2));
-      expect(await stage('b', coins: '51'), isFalse);
+      expect(await stage('b', coins: '51'), isTrue);
       now = DateTime.utc(2026, 12, 13, 16, 1);
       await price();
       expect((await budget())['coinLeft'], '250');
       await settle('a', coins: '205', at: old);
       expect((await budget())['coinLeft'], '250');
-      expect((await IslandCoinLedger.summary(db, 'f', old))['coinLeft'], '45');
+      final past = await IslandCoinLedger.summary(db, 'f', old);
+      expect(past['coinLeft'], '0'); // the pending 51 is only projected
+      expect(past['coinReferenceLeft'], '45');
+      expect(past['coinReferenceUsed'], '205');
       expect(await stage('a'), isFalse);
     },
   );
 
   test(
-    'a missing first exchange rate permits small purchases and still enforces the limit',
+    'a missing first exchange rate displays a provisional reference, never a veto',
     () async {
       await store.configure('f', 150, islandQuotas);
       final provisional = await budget();
       expect(provisional['coinRateDay'], isNull);
       expect(provisional['coinRateMissing'], true);
       expect(provisional['coinLimit'], '375');
-      expect(await stage('large', coins: '376'), isFalse);
+      expect(await stage('large', coins: '376'), isTrue);
+      expect((await budget())['coinReferenceLeft'], '375');
+      await IslandCoinLedger.cancelReserved(db, 'f', turn: 'large');
       expect(await stage('small', coins: '7'), isTrue);
       expect((await budget())['coinLeft'], '368');
       await price('0.005');
@@ -324,12 +341,15 @@ void main() {
     'known coin amount never costs zero when an exchange quote is missing',
     () async {
       expect((await budget())['coinRateMissing'], true);
-      expect(await stage('known', coins: '50000'), isFalse);
+      expect(await stage('known', coins: '50000'), isTrue);
       expect(await stage('yuan', yuan: '0.01'), isTrue);
       expect(await stage('unknown', kind: 'open'), isTrue);
       expect(
-        (await db.query('island_coin_orders', where: "turn='known'")),
-        isEmpty,
+        (await db.query(
+          'island_coin_orders',
+          where: "turn='known'",
+        )).single['coins'],
+        50000 * 1000000,
       );
     },
   );
@@ -347,8 +367,8 @@ void main() {
       expect(provisional['coinLeft'], '0');
       await price();
       expect((await budget())['coinLeft'], '0');
-      expect(await stage('b'), isFalse);
-      expect(await stage('gift', yuan: '0.01'), isFalse);
+      expect(await stage('b'), isTrue);
+      expect(await stage('gift', yuan: '0.01'), isTrue);
     },
   );
 
@@ -372,7 +392,8 @@ void main() {
       expect(await send('t'), isTrue);
       await store.configure('f', 20, islandQuotas);
       expect(await send('t'), isFalse);
-      expect(await stage('a', coins: '2'), isFalse);
+      expect(await stage('a', coins: '2'), isTrue);
+      await IslandCoinLedger.cancelReserved(db, 'f', turn: 'a');
       await settle('t', coins: '60');
       expect((await budget())['coinSpent'], '60');
       expect((await budget())['coinLeft'], '0');

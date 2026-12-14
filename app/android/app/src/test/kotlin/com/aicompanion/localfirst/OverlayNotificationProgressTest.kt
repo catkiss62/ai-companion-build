@@ -33,6 +33,36 @@ class OverlayNotificationProgressTest {
         packageName, summary, category, ongoing, hasMessages, group, current, max, indeterminate, channelId,
     )
 
+    @Test fun chatSkipsOnlyDiagnosticRootReadsWithoutConsumingTheNextProbe() {
+        val gate = AccessibilityEventLoadShedder()
+        for (now in 0L..5_000L step 500L) {
+            assertFalse(gate.shouldProbeRoot(now, windowChanged = false, chatExpanded = true))
+            assertFalse(gate.shouldProbeRoot(now, windowChanged = true, chatExpanded = true))
+            assertTrue(gate.shouldProbeWindows(now))
+        }
+        assertTrue(gate.shouldProbeRoot(5_001L, windowChanged = false))
+    }
+
+    @Test fun sampledProgressCannotStealTheWakeForOrdinaryMessages() {
+        val f = ClockedWriter()
+        val wake = mutableListOf<String>()
+        fun post(id: String, active: Boolean, ms: Long, label: String) {
+            f.events.offer(id, active, ms) { intermediate ->
+                f.writes.add(label)
+                if (!intermediate) wake.add(label)
+            }
+        }
+        post("d", true, 0, "start")
+        repeat(2_999) { post("d", true, it + 1L, "suppressed") }
+        post("d", true, 3_000, "progress")
+        post("m", false, 3_001, "message")
+        post("d", false, 3_002, "done")
+        post("d", true, 3_003, "restart")
+        f.flush()
+        assertEquals(listOf("start", "progress", "message", "done", "restart"), f.writes)
+        assertEquals(listOf("start", "message", "done", "restart"), wake)
+    }
+
     @Test fun onlyStructuredOngoingDownloadsAreSamples() {
         assertTrue(active())
         assertTrue(active("Downloading file", category = null))

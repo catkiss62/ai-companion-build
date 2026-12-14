@@ -58,7 +58,9 @@ class IslandStories {
     String albumId,
     String messageId,
     PendingMediaOwner owner,
-  ) => IslandPhotoLibrary(database: db).prepare(albumId, messageId, owner);
+  ) => IslandPhotoLibrary(
+    database: db,
+  ).prepare(albumId, messageId, owner, resolve: island.resolveChatPhoto);
 
   static String _date(int ms) => DateTime.fromMillisecondsSinceEpoch(
     ms,
@@ -510,15 +512,6 @@ class IslandStories {
     PendingMediaOwner? owner;
     final attached = <MessageAttachment>[];
     try {
-      if (albumId.isNotEmpty) {
-        owner = PendingMediaOwner.proactive(messageId: story.id, fence: fence);
-        try {
-          attached.add(await prepareIslandPhoto(albumId, story.id, owner));
-        } catch (_) {
-          await db.releasePendingMedia(owner);
-          owner = null;
-        }
-      }
       if (await cancelled()) return null;
       // The proactive worker owns the global lease. Check the individual
       // story as well, since an earlier candidate may be reused after restart.
@@ -568,10 +561,6 @@ class IslandStories {
         });
       }
 
-      if (parent != null && attached.isEmpty) {
-        await defer();
-        return null;
-      }
       final self = IslandIdentity.fromProfile(
         await island.store.profile(story.fish, withBudget: false),
         fish: story.fish,
@@ -599,7 +588,7 @@ class IslandStories {
                 '岛上事实': story.fact,
                 if (attempts > 0 && self.name.isNotEmpty)
                   '重写提示': '核对参与者，讲到自己用我，保留他人引语的原意。',
-                '随附图片': attached.isNotEmpty,
+                '随附图片': albumId.isNotEmpty,
                 '今日已分享': count,
                 '最近私聊': [
                   for (final m in recent)
@@ -633,6 +622,21 @@ class IslandStories {
       if (reply['share'] != true ||
           (parent == null && count >= _ordinary && reply['rich'] != true)) {
         await finish(-1);
+        return null;
+      }
+      // Do not fetch a photo if she decided not to share. A transient
+      // download failure cannot count as a sent photo or a consumed slot.
+      if (albumId.isNotEmpty) {
+        owner = PendingMediaOwner.proactive(messageId: story.id, fence: fence);
+        try {
+          attached.add(await prepareIslandPhoto(albumId, story.id, owner));
+        } catch (_) {
+          await defer();
+          return null;
+        }
+        if (await cancelled()) return null;
+      } else if (parent != null) {
+        await defer();
         return null;
       }
       // Admission and the share budget are settled by the first channel.

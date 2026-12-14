@@ -136,7 +136,8 @@ export function createHost({vendorDir,stateDir,scope,request}) {
       const value = await def.execute(args,exec)
       const parts = await def.output.render(args,value)
       const text = parts.filter(p => p.type === 'text').map(p => p.text).join('\n')
-      return {text:call.lookupFailure ?? text}
+      const local = name === 'fishbowl_town_rules' && runtime.rulesSaved(args, loaded.rulesMax)
+      return {text:call.lookupFailure ?? text, ...(local ? {journalSaved:true} : {})}
     })
   }
   function close() {

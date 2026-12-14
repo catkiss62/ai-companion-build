@@ -241,30 +241,35 @@ void main() {
   }
 
   for (final type in ['trip', 'party']) {
-    test(
-      '$type photo and direct media consume one shared device quota',
-      () async {
-        await visit.store.configure(_name, 300, {...islandQuotas, 'art': 1});
-        final order = {
-          type: {
-            'photo': 'art',
-            if (type == 'trip') 'place': 'pier',
-            if (type == 'party') 'guests': ['f1', 'f2'],
-          },
-          'phone': [_dm],
-        };
-        await visit.run('agency', order);
-        expect(visit.sent, [order]);
-        visit.id = 'ot_02';
-        await visit.run('visit', {
-          ..._speech,
-          'act': {'kind': 'photo', 'style': 'art'},
-        });
-        expect(visit.sent, [order, _speech]);
-        expect(await visit.db.query('media_orders'), hasLength(1));
-        expect(jsonDecode(visit.modelAnswers.last['text']), _speech);
-      },
-    );
+    test('$type photo cannot exhaust a separate direct media quota', () async {
+      await visit.store.configure(_name, 300, {...islandQuotas, 'art': 1});
+      final order = {
+        type: {
+          'photo': 'art',
+          if (type == 'trip') 'place': 'pier',
+          if (type == 'party') 'guests': ['f1', 'f2'],
+        },
+        'phone': [_dm],
+      };
+      await visit.run('agency', order);
+      expect(visit.sent, [order]);
+      visit.id = 'ot_02';
+      await visit.run('visit', {
+        ..._speech,
+        'act': {'kind': 'photo', 'style': 'art'},
+      });
+      final direct = {
+        ..._speech,
+        'act': {'kind': 'photo', 'style': 'art'},
+      };
+      expect(visit.sent, [order, direct]);
+      expect(await visit.db.query('media_orders'), hasLength(1));
+      expect(jsonDecode(visit.modelAnswers.last['text']), direct);
+      visit.id = 'ot_03';
+      await visit.run('agency', order);
+      expect(visit.sent.last, order);
+      expect(await visit.db.query('media_orders'), hasLength(1));
+    });
   }
 
   test(
@@ -282,10 +287,7 @@ void main() {
       await visit.run('jingyu', proposal);
       expect(jsonDecode(visit.modelAnswers.single['text']), allowed);
       expect(visit.sent, [allowed]);
-      expect(
-        (await visit.db.query('media_orders')).single['category'],
-        'photo',
-      );
+      expect(await visit.db.query('media_orders'), isEmpty);
       expect(
         jsonEncode(await visit.service.decisions(_binding)),
         isNot(contains(_dm['text'])),
@@ -294,7 +296,7 @@ void main() {
   );
 
   test(
-    'autonomous registration survives the turn envelope and is claimed only once',
+    'a new autonomous turn goes to the server even for a previously registered name',
     () async {
       const draft = {
         'action': 'world',
@@ -322,14 +324,23 @@ void main() {
       expect(profile!['assetSpent'], '723');
       expect(profile['coinSpent'], '0');
       visit.id = 'ot_02';
+      visit.ack = {
+        'ok': true,
+        'receipt': {
+          'code': 'WORLD_REFUSED',
+          'ok': false,
+          'reason': '已登记，无需再办。',
+        },
+      };
       await visit.run('agency', draft);
-      expect(visit.sent, [draft]);
+      expect(visit.sent, [draft, draft]);
+      expect((await visit.service.current())!['assetSpent'], '723');
       visit.id = 'ot_03';
       await visit.run('agency', {
         'action': 'world',
         'world': {'do': 'buy', 'what': 'car', 'name': '新车'},
       });
-      expect(visit.sent, [draft]);
+      expect(visit.sent, [draft, draft]);
     },
   );
 
@@ -364,21 +375,31 @@ void main() {
     },
   );
 
-  test(
-    'an unpriced registration ACK is pending, never a charge or a second POST',
-    () async {
-      const draft = {
-        'world': {'do': 'build', 'car': '星海 GT', 'plate': true},
-      };
-      visit.ack = {'ok': true, 'plate_fee_coin': 30, 'purchase_tax_coin': 693};
-      await visit.run('agency', draft);
-      expect(visit.sent, [draft]);
-      expect((await visit.service.current())!['assetSpent'], '0');
-      visit.id = 'ot_02';
-      await visit.run('agency', draft);
-      expect(visit.sent, [draft]);
-    },
-  );
+  test('an ACK is not a charge or a veto on a later autonomous turn', () async {
+    const draft = {
+      'world': {'do': 'build', 'car': '星海 GT', 'plate': true},
+    };
+    visit.ack = {'ok': true, 'plate_fee_coin': 30, 'purchase_tax_coin': 693};
+    await visit.run('agency', draft);
+    expect(visit.sent, [draft]);
+    expect((await visit.service.current())!['assetSpent'], '0');
+    visit.id = 'ot_02';
+    visit.ack = {
+      'ok': true,
+      'receipt': {
+        'state': 'done',
+        'ok': true,
+        'spent_coin': 723,
+        'receipt_id': 'second',
+      },
+    };
+    const confirmation = {
+      'world': {'do': 'build', 'car': '星海 GT', 'plate': 'yes'},
+    };
+    await visit.run('agency', confirmation);
+    expect(visit.sent, [draft, confirmation]);
+    expect((await visit.service.current())!['assetSpent'], '723');
+  });
 
   test(
     'independent registration and meal in the same turn keep separate receipts',
@@ -451,7 +472,7 @@ void main() {
 
   for (final fresh in [false, true]) {
     test(
-      'whale price refresh before reserving preserves speech and DM, rate available=$fresh',
+      'a turn does not wait for a wallet request, rate available=$fresh',
       () async {
         await visit.db.delete('island_coin_days');
         visit.wallet = {
@@ -485,58 +506,53 @@ void main() {
             'stops': [item, walk],
           },
         });
-        expect(visit.paths, ['turns', 'look', visit.id]);
+        expect(visit.paths, ['turns', visit.id]);
         expect(visit.calls, 1);
         final p = await visit.service.current();
-        expect(p!['coinRateDay'], fresh ? '0.02' : null);
-        if (!fresh) {
-          expect(p['coinRateMissing'], true);
-          expect(p['coinRateEstimate'], '0.004');
-        }
+        expect(p!['coinRateDay'], isNull);
+        expect(p['coinRateMissing'], true);
+        expect(p['coinRateEstimate'], '0.004');
       },
     );
   }
 
-  test(
-    'the device budget preserves free actions and a valid DM with just the affordable paid stops',
-    () async {
-      await visit.store.configure(_name, 1, islandQuotas);
-      const a = {'do': 'act', 'go': '海边', 'what': '买可颂'};
-      const b = {'do': 'act', 'go': '港口', 'what': '喝茶'};
-      const walk = {'do': 'look', 'go': '镜湖'};
-      visit.packet = [
-        {
-          'isle': {
-            'ask': {
-              'type': 'plan',
-              'offers': [
-                {...a, 'coin': 1},
-                {...b, 'coin': 1},
-              ],
-            },
+  test('a low reference preserves every paid stop, walk and DM', () async {
+    await visit.store.configure(_name, 1, islandQuotas);
+    const a = {'do': 'act', 'go': '海边', 'what': '买可颂'};
+    const b = {'do': 'act', 'go': '港口', 'what': '喝茶'};
+    const walk = {'do': 'look', 'go': '镜湖'};
+    visit.packet = [
+      {
+        'isle': {
+          'ask': {
+            'type': 'plan',
+            'offers': [
+              {...a, 'coin': 1},
+              {...b, 'coin': 1},
+            ],
           },
         },
-      ];
-      await visit.run('agency', {
+      },
+    ];
+    await visit.run('agency', {
+      'phone': _dm,
+      'plan': {
+        'stops': [a, b, walk],
+      },
+    });
+    expect(visit.sent, [
+      {
         'phone': _dm,
         'plan': {
           'stops': [a, b, walk],
         },
-      });
-      expect(visit.sent, [
-        {
-          'phone': _dm,
-          'plan': {
-            'stops': [a, walk],
-          },
-        },
-      ]);
-      expect(visit.calls, 1);
-    },
-  );
+      },
+    ]);
+    expect(visit.calls, 1);
+  });
 
   test(
-    'zero budget preserves speech, phone and a previously published image',
+    'no reference preserves messages, new and previously published images',
     () async {
       await visit.store.configure(_name, 0, islandQuotas);
       const old = {'do': 'post', 'photo': 'al_08', 'text': '天晴'};
@@ -547,11 +563,11 @@ void main() {
       expect(visit.sent, [
         {
           'phone': [_dm],
-          'jy': [old],
+          'jy': [_new, old],
         },
       ]);
       expect(await visit.db.query('media_orders'), isEmpty);
-      expect(await visit.db.query('island_coin_orders'), isEmpty);
+      expect(await visit.db.query('island_coin_orders'), hasLength(1));
     },
   );
 
@@ -588,16 +604,16 @@ void main() {
   );
 
   test(
-    'another ordinary destination cannot replace the selected destination',
+    'official normalization is not overridden by a stale destination draft',
     () async {
       visit.override = {
-        'world': {'do': 'walk', 'to': '书店'},
+        'world': {'do': 'walk', 'to': 'B-0012', 'how': '开车'},
       };
       await visit.run('agency', {
-        'world': {'do': 'walk', 'to': '码头'},
+        'world': {'do': 'walk', 'to': 'B-12', 'how': '开车'},
       });
-      expect(visit.sent, isEmpty);
-      expect(visit.results, [409]);
+      expect(visit.sent, [visit.override]);
+      expect(visit.results, [200]);
     },
   );
   test('a duplicate answer cannot create another generation', () async {

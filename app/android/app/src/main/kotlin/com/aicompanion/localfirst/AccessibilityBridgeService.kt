@@ -81,7 +81,9 @@ class AccessibilityBridgeService : AccessibilityService() {
         val windowChanged = e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         // A pending final-window read takes precedence over another root-only probe.
-        val shouldProbeRoot = !windowProbePending && eventLoadShedder.shouldProbeRoot(elapsedNow, windowChanged)
+        val shouldProbeRoot = !windowProbePending && eventLoadShedder.shouldProbeRoot(
+            elapsedNow, windowChanged, CompanionRuntimeState.overlayChatExpanded,
+        )
         val rootStarted = SystemClock.elapsedRealtime()
         val hasReadableRoot = shouldProbeRoot && runCatching {
             val root = rootInActiveWindow

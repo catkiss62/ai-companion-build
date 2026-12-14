@@ -12,9 +12,9 @@ function tripTag(state) {
 // Keep the real runner's scheduling, polling, prompts, retries and answers.
 // Each new run gets a fresh AbortController because upstream stop is terminal.
 export function lifecycle({scope, lifetime, peers, config, request}) {
-  let mode = 'passive', runner, build, current, syncTimer, syncing, live
+  let mode = 'passive', runner, build, current, syncTimer, syncing, live, findPeer
   const turns = new Map()
-  let journalState
+  let journalState, journal
   const calls = new Set()
   // The runner advances its own cursor before processing individual events.
   // Acknowledge the device page only after the final synchronous journal pass.
@@ -26,6 +26,23 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
     const done = () => calls.delete(task)
     task.then(done,done)
     return task
+  }
+  function notify(method,data,signal) {
+    queueMicrotask(() => {
+      if (!signal.aborted) track(request(method,data,signal).catch(()=>{}))
+    })
+  }
+  function observedJournal(original, signal) {
+    if (typeof original?.held !== 'function') return original
+    // Only the official runner decides whether a hold was applied. Keep
+    // its own journal and notification text private to the plugin.
+    return Object.create(original, {
+      held:{value(...args) {
+        const result = original.held(...args)
+        notify('journalHeld',{},signal)
+        return result
+      }},
+    })
   }
   function callForTurn(turnId,slot) {
     const prev = scope.getStore()
@@ -82,8 +99,11 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
     createExtras: make => options => {
       const extras = make(options)
       live = options.live
-      if (config.extendContacts !== false)
-        extras.fishByName = name => peers.find(options.live()?.client, name)
+      // The plugin's resolver remains authoritative. Record its result for
+      // the owner dispatch, then consult local visit/inbox evidence on a miss.
+      const original = extras.fishByName.bind(extras)
+      findPeer = name => peers.find(options.live()?.client, name, original, config.extendContacts !== false)
+      extras.fishByName = findPeer
       return extras
     },
     createDshBrain: make => options => {
@@ -98,8 +118,10 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
     },
     createRunner: make => options => {
       journalState = options.state
+      journal = options.journal
       build = () => make({
         ...options,
+        journal:observedJournal(journal,current.signal),
         // Android stages the picture manifest with the event cursor and
         // imports via client.paintFile. Do not also write a desktop copy.
         savePicture: null,
@@ -108,10 +130,7 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
           if (lastEvent.has(item)) {
             const cursor = lastEvent.get(item)
             lastEvent.delete(item)
-            const signal = current.signal
-            queueMicrotask(() => {
-              if (!signal.aborted) track(request('eventsCommitted',{cursor},signal).catch(()=>{}))
-            })
+            notify('eventsCommitted',{cursor},current.signal)
           }
         },
         onTurn(t) {
@@ -182,9 +201,30 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
   }
   return {
     hooks,setMode,ready:() => !!build,
+    // Read the official journal after a local write. No rule text or owner
+    // words are copied into the transport diagnostics.
+    rulesSaved(args,rulesMax) {
+      if (!journal || !args) return false
+      let wrote = false
+      const text = typeof args.text === 'string' ? args.text.trim() : ''
+      if (args.clear === true || text) {
+        const actual = journal.rules?.()
+        if (args.clear === true ? actual !== '' :
+            !actual || actual !== text.slice(0, rulesMax)) return false
+        wrote = true
+      }
+      if (Array.isArray(args.hold)) {
+        if (typeof journal.holds !== 'function') return false
+        const actual = new Set(journal.holds())
+        if (actual.size !== new Set(args.hold).size ||
+            !args.hold.every(kind => actual.has(kind))) return false
+        wrote = true
+      }
+      return wrote
+    },
     phone:() => live().client.phone(),
     cancelMeeting:(to,cancel_meet) => live().client.phoneSend({to,cancel_meet}),
-    resolvePeer:name => peers.find(live()?.client,name),
+    resolvePeer:name => findPeer(name),
     photoRate:({orderId,score}) => live().client.photoRate({orderId,score}),
     paintFile:({orderId,n,part}) => live().client.paintFile(orderId,n,part),
   }

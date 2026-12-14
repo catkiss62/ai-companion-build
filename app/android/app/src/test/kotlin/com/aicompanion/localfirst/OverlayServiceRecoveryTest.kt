@@ -5,6 +5,8 @@ import android.os.Looper
 import android.os.Handler
 import android.widget.FrameLayout
 import android.widget.Button
+import android.view.WindowManager
+import java.lang.reflect.Proxy
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.nio.ByteBuffer
@@ -58,6 +60,30 @@ class OverlayServiceRecoveryTest {
         set(service, "chatSending", true)
         return service
     }
+    @Test fun windowRegisteredBeforeFirstTraversalStillHasToBeRemoved() {
+        val service = service(Channel())
+        try {
+            val parent = FrameLayout(service)
+            val pending = FrameLayout(service)
+            parent.addView(pending)
+            assertFalse(pending.isAttachedToWindow)
+            var removed = 0
+            val manager = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(WindowManager::class.java)) { _, method, args ->
+                if (method.name == "removeViewImmediate" && args?.firstOrNull() === pending) {
+                    removed++
+                    parent.removeView(pending)
+                }
+                null
+            }
+            set(service, "windowManager", manager)
+            set(service, "chatRoot", pending)
+            assertEquals(true, invoke(service, "removeChatWindow"))
+            assertEquals(1, removed)
+            assertNull(pending.parent)
+            assertNull(get(service, "chatRoot"))
+        } finally { cleanup(service) }
+    }
+
     @Test fun lostWakeReplyRetriesFreshAndOldSuccessCannotAcknowledgeTheNewRequest() {
         val channel = Channel(); val service = service(channel)
         try {

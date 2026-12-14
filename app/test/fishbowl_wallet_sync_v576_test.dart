@@ -61,7 +61,7 @@ void main() {
       'coinBalance': '0',
       'coinSpent': '4',
       'coinLimit': '200',
-      'coinLeft': '196',
+      'coinReferenceLeft': '196',
       'coinRateEstimated': true,
       'coinRateEstimate': '0.01',
     });
@@ -69,7 +69,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('0 枚'), findsOneWidget);
     expect(find.text('已用 4 鲸币'), findsOneWidget);
-    expect(find.text('剩余 约 196 鲸币'), findsOneWidget);
+    expect(find.text('参考余量 约 196 鲸币'), findsOneWidget);
     expect(service.refreshes, 1);
     service.data['coinBalance'] = '23';
     await tester.pump(const Duration(hours: 24));
@@ -191,7 +191,7 @@ void main() {
           'phase': 'sent',
           'sent_at': stamp,
         });
-        expect((await service.current())!['canSpend'], false);
+        expect((await service.current())!['coinPending'], 1);
         mine.remove('yuan_per_coin');
         await Future.wait([
           service.syncIslandWallet(),

@@ -19,7 +19,7 @@ void main() {
         final wallet = IslandWallet.snapshot({
           'topic': '我的',
           'text':
-              '${prefix}鲸币 2,504（一个主人的鱼共用），住在民宿\n'
+              '$prefix鲸币 2,504（一个主人的鱼共用），住在民宿\n'
               '饭票 ¥9.99\n兑换所现在买一枚鲸币 ¥0.005\n'
               '我的：\n鲸币 998\n兑换所现在买一枚鲸币 ¥0.090',
         }, null);
@@ -58,7 +58,7 @@ void main() {
       Future<String> hint() async =>
           IslandWallet.allowanceText((await f.service.current())!);
       expect((await diagnostics())['budgetRate'], 'reference');
-      expect(await hint(), contains('按岛服起步价暂估上限 375 鲸币'));
+      expect(await hint(), contains('消费参考按岛服起步价暂估 375 鲸币'));
       expect((await f.service.current())!['coinRateDay'], isNull);
       expect(await hint(), isNot(contains('1.50')));
       await IslandCoinLedger.sync(
@@ -72,7 +72,7 @@ void main() {
       expect(await hint(), contains('300 鲸币'));
       await IslandCoinLedger.sync(db, 'me', f.now, {'coinRate': '0.006'});
       final text = await hint();
-      expect(text, contains('上限 250 鲸币，当前可用 250 鲸币'));
+      expect(text, contains('参考 250 鲸币，可按兴趣超出'));
       expect(text, contains('首次上牌和购置税单独结算'));
       expect(text, isNot(contains('元')));
       expect(text, isNot(contains('估算')));
@@ -86,20 +86,28 @@ void main() {
     },
   );
 
-  test(
-    'the remaining daily allowance never equals a copied household balance',
-    () {
-      const values = {
-        'coinLimit': '300',
-        'coinLeft': '215',
-        'coinBalance': '985',
-      };
-      expect(IslandWallet.allowanceText(values), contains('当前可用 215 鲸币'));
-      expect(IslandWallet.allowanceText(values), contains('共享钱包有 985 鲸币'));
-      expect(
-        IslandWallet.allowanceText({...values, 'coinWalletStale': true}),
-        isNot(contains('985')),
-      );
-    },
-  );
+  test('the reference is distinct from spending and a shared wallet', () {
+    const values = {
+      'coinLimit': '300',
+      'coinLeft': '0',
+      'coinReferenceUsed': '385',
+      'coinPending': 1,
+      'canSpend': false,
+      'coinBalance': '985',
+    };
+    final text = IslandWallet.allowanceText(values);
+    expect(text, contains('已确认日常花费 385 鲸币'));
+    expect(text, contains('参考 300 鲸币，可按兴趣超出'));
+    expect(text, contains('另有订单等岛服核实'));
+    expect(text, isNot(matches('上限|已用完|余额不足|暂缓|禁止|仅限')));
+    expect(
+      IslandWallet.allowanceText({...values, 'coinLimit': '0'}),
+      contains('自主决定花费'),
+    );
+    expect(IslandWallet.allowanceText(values), contains('共享钱包有 985 鲸币'));
+    expect(
+      IslandWallet.allowanceText({...values, 'coinWalletStale': true}),
+      isNot(contains('985')),
+    );
+  });
 }

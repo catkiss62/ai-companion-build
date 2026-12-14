@@ -34,6 +34,7 @@ class _TransferPageState extends State<TransferPage> {
   final _log = <({String text, _LogKind kind})>[];
   bool busy = false;
   bool importedStandby = false;
+  bool includeIslandSummary = true;
   String _restoreStatus = '';
   static const _stages = {
     'prepare': '准备恢复', 'picker': '选择备份文件', 'copy': '复制所选备份',
@@ -567,7 +568,7 @@ class _TransferPageState extends State<TransferPage> {
   Future<void> _exportCheckPack() async {
     setState(() => busy = true);
     try {
-      final saved = await CheckPackExport(db).save();
+      final saved = await CheckPackExport(db).save(includeIsland: includeIslandSummary);
       _append(saved ? '精简检查包已保存，包含近期记录和图片索引。' : '已取消保存检查包。',
           kind: saved ? _LogKind.success : _LogKind.info);
     } on FormatException catch (error) {
@@ -749,7 +750,14 @@ class _TransferPageState extends State<TransferPage> {
             label: const Text('导出精简检查包'),
           ),
         ),
-        const Text('含私人记忆：包括最近五轮普通聊天的实际召回、近期聊天、日记和相册索引。'),
+        const Text('检查包包含私人记忆、最近五轮普通聊天召回、近期聊天、日记和相册索引。'),
+        CheckboxListTile(
+          value: includeIslandSummary,
+          onChanged: busy ? null : (v) => setState(() => includeIslandSummary = v ?? false),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('附上鱼缸岛脱敏摘要'),
+          subtitle: const Text('仅列最近 30 条行动的时间、类别与结果，不含鱼号、私信、图片和请求原文。'),
+        ),
         const SizedBox(height: 22),
         Text('换机与旧接管包', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 4),

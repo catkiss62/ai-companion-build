@@ -29,6 +29,8 @@ String _outcome(int status, Map row, {bool turn = false}) {
       row['receipt'] == null)
     return 'pending';
   if (status >= 500 ||
+      row['code'] == 'unavailable' ||
+      row['error'] == 'NETWORK' ||
       status == 408 ||
       status == 425 ||
       status == 202 ||
@@ -203,42 +205,42 @@ extension _DshHttp on IslandService {
       at: clock(),
       withBudget: method == 'POST',
     );
+    // DSH may repeat a POST inside isleAct with exactly the same ref and
+    // world after a transport failure. Consume only that invocation's last
+    // failed attempt. Both official hosts above may serve the same order
+    // during failover. Re-evaluating would reserve its quota/hold twice.
+    final fingerprint =
+        call.owner &&
+            path == 'isle/act' &&
+            method == 'POST' &&
+            _dshLedgerId(input['ref']) != null
+        ? _dshHash(jsonEncode([url.path, url.query, _orderedDsh(input)]))
+        : null;
+    final retry =
+        fingerprint != null && call.transportRetry?.fingerprint == fingerprint
+        ? call.transportRetry!.decision
+        : null;
+    if (fingerprint != null) call.transportRetry = null;
     final vehicle = path == 'isle/act' ? call.vehicle?.review(input) : null;
-    if (method == 'POST' &&
-        path == 'isle/act' &&
-        (call.vehicleStep != null || vehicle != null) &&
-        (call.vehicleStep?.matches(
-                  IslandVehicleSession.world(input) ?? const {},
-                ) !=
-                true ||
-            vehicle == null ||
-            vehicle.error != null)) {
-      final reason = vehicle?.error ?? '本次购车内容已变化，请重新核对。';
-      call.reasons.add(reason);
-      return _wireError(reason);
-    }
-    final decision = await _reviewPrice(
-      call,
-      profile,
-      (budget) => IslandPolicy.evaluate(
-        'wire',
-        path,
-        input,
-        kind: kind,
-        vehicle: vehicle,
-        profile: budget,
-        context: {
-          ...call.context,
-          'method': method,
-          'packet': turn?.packet,
-          'social': _dsh.social,
-          'recipients': ctx['recipients'],
-        },
-        authorized: call.authorized,
-        privateLines: call.privateLines,
-      ),
-      window: turn?.window,
-    );
+    final decision =
+        retry ??
+        IslandPolicy.evaluate(
+          'wire',
+          path,
+          input,
+          kind: kind,
+          vehicle: vehicle,
+          profile: profile,
+          context: {
+            ...call.context,
+            'method': method,
+            'packet': turn?.packet,
+            'social': _dsh.social,
+            'recipients': ctx['recipients'],
+          },
+          authorized: call.authorized,
+          privateLines: call.privateLines,
+        );
     final write = decision.write;
     final automatic = !call.owner;
     final now = clock();
@@ -250,12 +252,14 @@ extension _DshHttp on IslandService {
     final key = pushing ? 'turn:$turnId' : 'dsh:${_dshHash(id)}';
     Future<Map<String, dynamic>> declined(String reason) async {
       call.reasons.add(reason);
-      if (!reason.startsWith('重复提交') &&
-          write &&
+      // A second delivery of a background turn already has its own
+      // receiver replay counter. It must not replace the real decision.
+      if (write &&
+          !(pushing && reason.startsWith('重复提交')) &&
           await sameIslandOwner(call.nonce, call.epoch)) {
         await store.decision(
           call.fish,
-          key,
+          reason.startsWith('重复提交') ? 'replay:${_dshHash(id)}' : key,
           clock(),
           '岛上操作',
           reason,
@@ -285,14 +289,18 @@ extension _DshHttp on IslandService {
       return declined('回合不存在、已过期或已切换。');
     }
     if (write && !automatic && path == 'phone' && call.approved.isNotEmpty) {
-      final intended = call.approved['to'];
+      // DSH trims "to" before resolving a nickname. Keep its own mapping,
+      // even for resident IDs that do not look like an App-side fish number.
+      final intended = call.approved['to']?.toString().trim();
       final actual = input['to'];
       final verified = ctx['recipients'];
-      if (intended is String &&
+      if (intended != null &&
           intended != actual &&
           (verified is! List ||
               !verified.whereType<Map>().any(
-                (p) => p['name'] == intended && p['fish_id'] == actual,
+                (p) =>
+                    p['name']?.toString().trim() == intended &&
+                    p['fish_id'] == actual,
               ))) {
         return declined('收件鱼号与本次工具核实的对象不一致。');
       }
@@ -303,14 +311,9 @@ extension _DshHttp on IslandService {
       }
     }
     if (decision.blocked) return declined(decision.reasons.join('、'));
-    if (pushing && turn != null && turn.approved.isNotEmpty) {
-      final answer = decision.payload['answer'];
-      final parsed = answer is String
-          ? _wireObject(utf8.encode(answer))
-          : _dshMap(answer);
-      if (!_issuedByTurn(turn.approved, parsed))
-        return declined('本次提交的对象或内容不属于本回合已核实的决定。');
-    }
+    // DSH owns its final turn payload, including address resolution,
+    // optional fields and fallback choices. Apply the user's policy to the
+    // actual outgoing body above; do not compare it with a draft.
     if (decision.reasons.isNotEmpty) {
       // The model/tool projection already reached upstream. If the payload
       // changed at the last instant, report partial execution explicitly.
@@ -319,7 +322,7 @@ extension _DshHttp on IslandService {
       req.bodyBytes = utf8.encode(jsonEncode(decision.payload));
     }
     if (await stop()) throw const IslandError('已取消岛上调用。');
-    if (write) {
+    if (write && retry == null) {
       final reason = await dshReserve(
         call.fish,
         call.epoch,
@@ -350,7 +353,7 @@ extension _DshHttp on IslandService {
     var sent = false, settled = false, ended = false;
     Timer? timer;
     try {
-      if (write) {
+      if (write && retry == null) {
         if ((call.owner && (path == 'agency' || path == 'isle/act')) ||
             pushing && kind == 'agency') {
           await _prepareDshTrip(call, path, decision.payload, ctx, turn);
@@ -376,7 +379,12 @@ extension _DshHttp on IslandService {
           moving
               ? IslandTravel.title(world)
               : pushing
-              ? _turnTitle(kind, _dshMap(turn?.packet['ask']), payload)
+              ? _turnTitle(
+                  kind,
+                  _dshMap(turn?.packet['ask']),
+                  payload,
+                  modelSkipped: turn?.onlySkipped == true,
+                )
               : _wireTitle(path),
           '正在提交，实际结果待核对。',
           jingyuCheck: marks.encoded(null),
@@ -441,6 +449,12 @@ extension _DshHttp on IslandService {
         response.headers['retry-after'] ?? '${row['retry_after'] ?? ''}',
       );
       if (write) {
+        if (fingerprint != null &&
+            (status >= 500 ||
+                row['code'] == 'unavailable' ||
+                row['error'] == 'NETWORK')) {
+          call.transportRetry = (fingerprint: fingerprint, decision: decision);
+        }
         final responseOutcome = match
             ? _outcome(status, row, turn: pushing)
             : 'pending';
@@ -458,7 +472,8 @@ extension _DshHttp on IslandService {
             ? 'pending'
             : responseOutcome;
         final stage =
-            !match ||
+            call.transportRetry != null ||
+                !match ||
                 status < 200 ||
                 status == 202 ||
                 status >= 300 ||
@@ -688,12 +703,17 @@ extension _DshHttp on IslandService {
         );
       }
       if (write && !settled) {
-        call.uncertain = sent;
+        if (sent && fingerprint != null) {
+          call.transportRetry = (fingerprint: fingerprint, decision: decision);
+        }
+        // If the second transport was interrupted before sending, the
+        // original POST may still have reached the island.
+        call.uncertain = sent || retry != null;
         await dshSettle(
           call.fish,
           call.epoch,
           id,
-          outcome: sent ? 'pending' : 'cancelled',
+          outcome: call.uncertain ? 'pending' : 'cancelled',
         );
         if (!await call.stopped()) {
           final saved = await (await store.db).transaction(
@@ -702,7 +722,7 @@ extension _DshHttp on IslandService {
               call.fish,
               key,
               const {},
-              sent ? '待核对' : '未提交',
+              call.uncertain ? '待核对' : '未提交',
             ),
           );
           if (call.owner && sent && _terminalStages.contains(saved)) {
@@ -738,54 +758,4 @@ Object? _orderedDsh(Object? v) {
   if (v is Map<String, dynamic>)
     return {for (final k in v.keys.toList()..sort()) k: _orderedDsh(v[k])};
   return v;
-}
-
-// Upstream may omit failed subactions and add scheduling metadata. Check
-// stable fields shared with the model's decision, without reconstructing the
-// payload or rejecting new verbs and optional fields introduced upstream.
-bool _issuedByTurn(
-  List<Map<String, dynamic>> approved,
-  Map<String, dynamic> sent,
-) {
-  if (sent.isEmpty) return true;
-  const identity = {
-    'do',
-    'to',
-    'fish_id',
-    'meet_id',
-    'order_id',
-    'post',
-    'spot',
-    'venue_id',
-    'work_id',
-    'text',
-  };
-  bool matches(Object? before, Object? after) {
-    if (after is List) {
-      final candidates = before is List ? before : [before];
-      return after.every((item) => candidates.any((b) => matches(b, item)));
-    }
-    if (before is List) return before.any((b) => matches(b, after));
-    if (before is! Map || after is! Map) return true;
-    for (final k in identity) {
-      if (!before.containsKey(k) || !after.containsKey(k)) continue;
-      final first = before[k], last = after[k];
-      if (first is String && last is String && first.trim() != last.trim())
-        return false;
-    }
-    return true;
-  }
-
-  final source = approved.last;
-  for (final key in ['world', 'phone', 'jy', 'act', 'social']) {
-    final actual = sent[key];
-    if (actual == null) continue;
-    if (source[key] != null && !matches(source[key], actual)) return false;
-    if (key == 'phone' &&
-        source[key] == null &&
-        actual is List &&
-        actual.isNotEmpty)
-      return false;
-  }
-  return true;
 }

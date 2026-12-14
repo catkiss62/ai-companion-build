@@ -6,6 +6,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../database/app_database.dart';
+import '../fishbowl/island_service.dart';
+import 'island_check_summary.dart';
 import '../illustration/illustration_job.dart';
 import '../platform/android_bridge.dart';
 
@@ -15,7 +17,7 @@ class CheckPackExport {
   const CheckPackExport(this.db);
   final AppDatabase db;
 
-  Future<bool> save() async {
+  Future<bool> save({bool includeIsland = false}) async {
     final sql = await db.database;
     final state = await sql.transaction((txn) async {
       final diary = await txn.query(
@@ -125,6 +127,9 @@ class CheckPackExport {
         'illustrations': illustrations.take(400).toList(growable: false),
       };
     });
+    if (includeIsland) {
+      state['fishbowl'] = await islandCheckSummary(IslandService.instance.diagnostics);
+    }
     final stamp = DateTime.now().toUtc().toIso8601String().replaceAll(':', '-');
     final directory = await getTemporaryDirectory();
     final name = 'ai_companion_check_$stamp.txt';

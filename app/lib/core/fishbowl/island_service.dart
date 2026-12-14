@@ -182,6 +182,8 @@ class IslandService {
     final f = await store.profile(b['id'] as String, at: clock());
     final rows = await decisions(b['nonce'] as String);
     String kind(String title) {
+      if (title == '岛上守则') return 'rules';
+      if (title == '岛上决定 · 主动略过') return 'skip';
       if (title.contains('行程')) return 'plan';
       if (title.contains('上岛')) return 'agency';
       if (title.contains('唤醒')) return 'wake';
@@ -200,6 +202,8 @@ class IslandService {
     }
 
     const safeStates = {
+      '插件暂停',
+      '插件已保存',
       '本机未执行',
       '制作中',
       '查找中',
@@ -319,7 +323,8 @@ class IslandService {
     try {
       final b = await _binding();
       if (b == null) return '';
-      final f = await store.profile(b['id'] as String, withBudget: false);
+      final aboutSpending = RegExp('鲸币|饭票|兑换|花钱|消费|预算|花了多少').hasMatch(userText);
+      final f = await store.profile(b['id'] as String, at: clock(), withBudget: aboutSpending);
       if (f['enabled'] != true) return '';
       final self = IslandIdentity.fromProfile(f, fish: b['id'] as String);
       if (!followUp &&
@@ -354,8 +359,8 @@ class IslandService {
       final facts = <String, Object?>{
         ...self.fields,
         '自主上岛': f['autonomous'] == true,
-        if (RegExp('鲸币|饭票|兑换|花钱|消费|预算|花了多少').hasMatch(userText))
-          '岛上花费规则': '换鲸币不需要走到兑换所，部分日常消费会自动补差。换币不增加本机可用额度。实际余额、成交与扣款以最新查询和回执为准。',
+        if (aboutSpending)
+          '岛上花费规则': '${IslandWallet.allowanceText(f)}换鲸币不需要走到兑换所，部分日常消费会自动补差。实际余额、成交与扣款以最新查询和回执为准。',
         if (f['isleHere'] is bool && fresh) '上次核验在岛': f['isleHere'],
         if (stamp is int)
           '岛服近况时间': DateTime.fromMillisecondsSinceEpoch(

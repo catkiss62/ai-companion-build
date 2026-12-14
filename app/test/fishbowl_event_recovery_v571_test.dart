@@ -278,6 +278,35 @@ void main() {
     await service.synchronizeLineage(epoch);
   }
 
+  // Seed a real pre-upgrade original. New synchronization only indexes the
+  // authenticated album, so restore tests must explicitly create old owners.
+  Future<void> legacySaved({String fish = 'f1'}) async {
+    for (final item in items) {
+      final album = await library.importPhoto(
+        fish: fish,
+        item: item,
+        download: service.client.albumFile,
+        current: () async => true,
+      );
+      final hash = IslandPhotoLibrary.key(fish, item['item_id'] as String);
+      await local.update(
+        'island_album_inbox',
+        {'album': album},
+        where: 'fish=? AND identity_hash=?',
+        whereArgs: [fish, hash],
+      );
+    }
+  }
+
+  Future<void> indexed(int count) async {
+    final rows = await local.query('island_album_inbox', where: "album!=''");
+    final keys = rows.map((row) => row['album'] as String).toSet();
+    expect(keys, hasLength(count));
+    expect(keys.every(IslandPhotoLibrary.remote), isTrue);
+    expect(files, isEmpty);
+    expect(await app.companionAlbumItems(), isEmpty);
+  }
+
   Future<Map<String, dynamic>> beforePhoto({bool remember = true}) async {
     await service.synchronizeLineage(
       await app.getSetting('runtime_state_epoch_v1') ?? '',
@@ -287,6 +316,8 @@ void main() {
     await service.syncEventsOnce();
     if (remember) await stories.remember();
     await service.syncIslandPhotos(library: library);
+    await indexed(1);
+    await legacySaved();
     expect(files, [imageId]);
     return before;
   }
@@ -353,7 +384,7 @@ void main() {
       await other.syncEventsOnce();
       expect(requests.where((v) => v == 'events'), hasLength(2));
       await other.syncIslandPhotos(library: library);
-      expect(files, [imageId]);
+      await indexed(1);
       now = now.add(const Duration(seconds: 1));
       await other.syncEventsOnce();
       expect(requests.where((v) => v == 'events'), hasLength(3));
@@ -366,6 +397,12 @@ void main() {
       () async {
         events = [event(1, 'media', photo)];
         await service.syncEventsOnce();
+        // File cooldown is exercised on an artwork delivery. Normal photos
+        // cannot trigger a file download during background sync.
+        if (endpoint == 'file')
+          items = [
+            {...entry, 'kind': 'paint'},
+          ];
         limited = endpoint;
         retryAfter = 150;
         await service.syncIslandPhotos(library: library);
@@ -387,7 +424,11 @@ void main() {
         expect(requests.where((v) => v == 'album'), hasLength(1));
         now = now.add(const Duration(seconds: 1));
         await other.syncIslandPhotos(library: library);
-        expect(files, [imageId]);
+        if (endpoint == 'file') {
+          expect(files, [imageId]);
+        } else {
+          await indexed(1);
+        }
       },
     );
   }
@@ -622,6 +663,8 @@ void main() {
     ];
     await service.syncEventsOnce();
     await service.syncIslandPhotos(library: library);
+    await indexed(4);
+    await legacySaved();
     final count = (await app.companionAlbumItems()).length;
     expect(count, 4);
     await restore(before, 'after');
@@ -635,7 +678,7 @@ void main() {
   });
 
   test(
-    'art retry after reordering retains the lead and respects a deleted sibling',
+    'painting retry after reordering retains the lead and respects a deleted sibling',
     () async {
       variableFiles = true;
       await service.synchronizeLineage(
@@ -645,7 +688,7 @@ void main() {
       events = [event(1, 'media', photo)];
       items = [
         for (var i = 1; i <= 4; i++)
-          {...entry, 'item_id': 'al_00000000000000a$i'},
+          {...entry, 'item_id': 'al_00000000000000a$i', 'kind': 'paint'},
       ];
       await service.syncEventsOnce();
       limited = 'file';
@@ -689,8 +732,12 @@ void main() {
       ];
       await service.syncEventsOnce();
       await service.syncIslandPhotos(library: library);
-      expect(files.first, imageId);
-      expect(files.toSet(), hasLength(4));
+      await indexed(4);
+      final lead = (await local.query(
+        'island_album_inbox',
+        where: "oid='sm_9'",
+      )).single;
+      expect(lead['identity_hash'], IslandPhotoLibrary.key('f1', imageId));
       expect(await local.query('island_stories'), hasLength(1));
       expect(
         await local.query('island_album_inbox', where: "oid='sm_9'"),
@@ -753,7 +800,7 @@ void main() {
         now = now.add(const Duration(hours: 1));
       }
       await service.syncIslandPhotos(library: library);
-      expect(files, hasLength(1));
+      await indexed(1);
     },
   );
   test(
@@ -910,7 +957,7 @@ void main() {
         'island_media_requests',
       )).single['phase'];
       expect(state, 'done');
-      expect(files, hasLength(1));
+      await indexed(1);
     },
   );
   test('receipts remain reachable when events temporarily throttled', () async {
@@ -957,7 +1004,7 @@ void main() {
         'island_media_requests',
       )).single['phase'];
       expect(state, 'done');
-      expect(files, hasLength(1));
+      await indexed(1);
     },
   );
   test(
@@ -1003,7 +1050,7 @@ void main() {
       await service.syncEventsOnce();
       await service.syncIslandPhotos(library: library);
       expect(await local.query('island_stories'), hasLength(2));
-      expect(files, hasLength(1));
+      await indexed(1);
       expect(await stories.offer(now), isNull);
     },
   );

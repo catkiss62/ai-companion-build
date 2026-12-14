@@ -89,7 +89,7 @@ class _IslandOrderReviewSheetState extends State<IslandOrderReviewSheet> {
               ],
             ),
             const SizedBox(height: 6),
-            const Text('这里只查订单和回执，不会重新购买。预留金额会暂时占用本机预算，实际费用以岛服结算为准。'),
+            const Text('这里只查订单和回执，不会重新购买。待核实的金额只作记录，实际费用以岛服结算为准。'),
             const SizedBox(height: 16),
             if (_message != null)
               Semantics(

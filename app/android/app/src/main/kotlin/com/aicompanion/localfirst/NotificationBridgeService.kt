@@ -22,8 +22,13 @@ class NotificationBridgeService : NotificationListenerService() {
         )
 
         private const val HEX = "0123456789abcdef"
+        // The listener and its writer run on separate threads. Reuse only
+        // the digest engine, never a notification key, text or hash input.
+        private val digests = object : ThreadLocal<MessageDigest>() {
+            override fun initialValue(): MessageDigest = MessageDigest.getInstance("SHA-256")
+        }
         private fun digest(value: String): String {
-            val bytes = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+            val bytes = checkNotNull(digests.get()).digest(value.toByteArray(Charsets.UTF_8))
             return buildString(64) {
                 for (b in bytes) {
                     append(HEX[(b.toInt() ushr 4) and 15])
@@ -82,19 +87,28 @@ class NotificationBridgeService : NotificationListenerService() {
         )
         // Detach from Android's live objects. Never enqueue an SBN, Bundle,
         // raw message body, unfiltered title or original notification key.
-        val metadata = mapOf(
-            "notification_id" to item.id,
-            "notification_key_hash" to keyHash,
-            "category" to (notification.category ?: ""),
-            "ongoing" to item.isOngoing,
-            "foreground_service" to (notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0),
-            "group_summary" to groupSummary,
-            "messaging_style" to (latestMessage != null),
-            "message_time" to (latestMessage?.getLong("time", 0L) ?: 0L),
-            "message_digest" to digest(latestMessage?.getCharSequence("text")?.toString() ?: summary),
-        )
+        val notificationId = item.id
+        val category = notification.category ?: ""
+        val ongoing = item.isOngoing
+        val foreground = notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0
+        val messaging = latestMessage != null
+        val messageTime = latestMessage?.getLong("time", 0L) ?: 0L
+        val messageHash = latestMessage?.getCharSequence("text")?.toString()?.let { digest(it) }
         val context = applicationContext
-        events.offer(keyHash, progress, SystemClock.elapsedRealtime()) {
+        events.offer(keyHash, progress, SystemClock.elapsedRealtime()) { intermediate ->
+            // Progress updates that have been coalesced never hash the text,
+            // allocate metadata or do any work against the device database.
+            val metadata = mapOf(
+                "notification_id" to notificationId,
+                "notification_key_hash" to keyHash,
+                "category" to category,
+                "ongoing" to ongoing,
+                "foreground_service" to foreground,
+                "group_summary" to groupSummary,
+                "messaging_style" to messaging,
+                "message_time" to messageTime,
+                "message_digest" to (messageHash ?: digest(summary)),
+            )
             NativeEventStore.addDeviceEvent(
                 context,
                 source = "notification",
@@ -103,8 +117,12 @@ class NotificationBridgeService : NotificationListenerService() {
                 summary = summary,
                 metadata = metadata,
             )
-            // Keep DB ownership checks and the coarse wake on the same worker.
-            context.run { OverlayBubbleService.requestSignalBrainWake(this, "notification") }
+            // Intermediate samples should not take the shared wake slot
+            // from an incoming message. First, terminal and other events
+            // retain the normal coarse wake on the same worker.
+            if (!intermediate) {
+                context.run { OverlayBubbleService.requestSignalBrainWake(this, "notification") }
+            }
         }
     }
 

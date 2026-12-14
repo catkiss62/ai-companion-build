@@ -320,15 +320,18 @@ void main() {
     },
   );
 
-  test('fx conversion consumes no budget and cannot raise the cap', () {
+  test('exchange and a gift can be submitted together at zero reference', () {
     const fx = {'do': 'fx_buy', 'yuan': 20};
     final result = _turn({
       'world': fx,
       'gift': {'item': '贺卡'},
     }, profile: _empty);
-    expect(result.payload, {'world': fx});
-    expect(result.charge, isNull);
-    expect(result.reasons.single, contains('B01'));
+    expect(result.payload, {
+      'world': fx,
+      'gift': {'item': '贺卡'},
+    });
+    expect(result.charge?['parts'], hasLength(1));
+    expect(result.reasons, isEmpty);
     expect(_wire('isle/act', {'world': fx}, profile: _empty).blocked, isFalse);
   });
 
@@ -349,7 +352,10 @@ void main() {
       expect(result.blocked, isFalse);
       expect(result.payload, same(request));
       expect(result.charge?['kind'], 'open');
-      expect(_wire('isle/act', request, profile: _empty).blocked, isTrue);
+      final noFunds = _wire('isle/act', request, profile: _empty);
+      expect(noFunds.blocked, isFalse);
+      expect(noFunds.payload, same(request));
+      expect(noFunds.charge?['receiptOnly'], isTrue);
       final free = _wire(
         'isle/act',
         request,
@@ -366,7 +372,7 @@ void main() {
   );
 
   test(
-    'two quoted stops fit, only an excess stop drops; free stops still available',
+    'all quoted stops, extra fields and free stops survive any reference',
     () {
       final route = {
         'wake': {
@@ -382,13 +388,11 @@ void main() {
       expect(run(2).payload, same(route));
       expect(run(2).charge?['coin'], '2');
       expect(run(2).charge?['kind'], 'known');
-      expect(run(1).payload['wake']['plan']['stops'], [_routeA, _routeC]);
-      expect(run(1).reasons.single, contains('wake.plan.stops[1] B01'));
-      expect(run(0).payload['wake']['plan'], {
-        'stops': [_routeC],
-        'extra': 100,
-      });
-      expect(run(0).charge, isNull);
+      for (final reference in [1, 0]) {
+        expect(run(reference).payload, same(route));
+        expect(run(reference).reasons, isEmpty);
+        expect(run(reference).charge, run(2).charge);
+      }
     },
   );
 
@@ -417,10 +421,11 @@ void main() {
       expect(full.payload, same(route));
       expect(full.charge?['coin'], '1');
       expect(full.charge?['yuan'], '0.03');
-      expect(full.charge?['kind'], 'open');
+      expect(full.charge?['kind'], 'known');
       expect(full.charge?['parts'], hasLength(3));
-      expect(run(50000).payload['plan']['stops'], [_routeA, offer]);
-      expect(run(49999).payload['plan']['stops'], [_routeA, unknown]);
+      expect((full.charge?['parts'] as List).last['receiptOnly'], true);
+      expect(run(50000).payload['plan']['stops'], [_routeA, offer, unknown]);
+      expect(run(49999).payload, same(route));
     },
   );
 
@@ -438,8 +443,8 @@ void main() {
       'replies': [text, buy],
     };
     final result = _turn({'world': world}, profile: _empty);
-    expect(result.payload['world']['replies'], [text]);
-    expect(result.charge, isNull);
+    expect(result.payload['world']['replies'], [text, buy]);
+    expect(result.charge?['kind'], 'open');
     final quote = _turn(
       {'world': world},
       packet: {
@@ -453,53 +458,66 @@ void main() {
       _turn({
         'world': {'do': 'reply', ...buy},
       }, profile: _empty).blocked,
-      isTrue,
+      isFalse,
     );
   });
 
-  test(
-    'new media charged once while old album reuse and ratings remain free',
-    () {
-      expect(
-        _tool({
-          'do': 'photo',
-          'style': 'art',
-          'post': '分享',
-          'recipe': 'r',
-        }).media,
-        ['art'],
-      );
-      expect(_tool({'do': 'photo', 'post': '分享'}).media, ['photo']);
-      expect(_tool({'do': 'paint', 'to': 'owner', 'venue_id': 'v'}).media, [
-        'paint',
-      ]);
-      expect(_wire('song', {'title': '歌'}).media, ['song']);
-      expect(
-        _wire('photo/rate', {
-          'order_id': 'o',
-          'score': 5,
-        }, profile: _empty).media,
-        isEmpty,
-      );
-      final combo = _tool(
-        {
-          'do': 'jy',
-          'jy': [_new, _new, _old],
-        },
-        profile: {
-          'mediaLeft': {'photo': 1},
-        },
-      );
-      expect(combo.media, ['photo']);
-      expect(combo.payload['jy'], [_new, _old]);
-      expect(combo.reasons.single, contains('jy[1] M01'));
-      final blocked = _wire('jingyu', {
-        'jy': [_new, _old],
-      }, profile: _zeroPhoto);
-      expect(blocked.payload['jy'], [_old]);
-      expect(blocked.charge, isNull);
-    },
-  );
+  test('weekly slots apply only to standalone media, not attached photos', () {
+    expect(
+      _tool({'do': 'photo', 'style': 'art', 'post': '分享', 'recipe': 'r'}).media,
+      ['art'],
+    );
+    expect(_tool({'do': 'photo', 'post': '分享'}).media, ['photo']);
+    expect(_tool({'do': 'paint', 'to': 'owner', 'venue_id': 'v'}).media, [
+      'paint',
+    ]);
+    expect(_wire('song', {'title': '歌'}).media, ['song']);
+    expect(
+      _wire('photo/rate', {'order_id': 'o', 'score': 5}, profile: _empty).media,
+      isEmpty,
+    );
+    final combo = _tool(
+      {
+        'do': 'jy',
+        'jy': [_new, _new, _old],
+      },
+      profile: {
+        'mediaLeft': {'photo': 1},
+      },
+    );
+    expect(combo.media, isEmpty);
+    expect(combo.payload['jy'], [_new, _new, _old]);
+    expect(combo.reasons, isEmpty);
+    final attached = _wire('jingyu', {
+      'jy': [_new, _old],
+    }, profile: _zeroPhoto);
+    expect(attached.payload['jy'], [_new, _old]);
+    expect(attached.charge, isNotNull);
+    final direct = _wire('photo', {'style': 'plain'}, profile: _zeroPhoto);
+    expect(direct.blocked, isTrue);
+    expect(direct.reasons.single, contains('M01'));
+  });
+
+  test('harvesting with no photo slots does not order a photo', () {
+    const ready = {
+      'make': {'do': 'harvest', 'run_id': 'craft_1'},
+    };
+    final pick = _turn(ready, profile: _zeroPhoto);
+    expect(pick.payload, same(ready));
+    expect(pick.media, isEmpty);
+    expect(pick.reasons, isEmpty);
+    expect(
+      _turn({
+        'make': {'do': 'photo', 'style': 'art'},
+      }, profile: _zeroPhoto).blocked,
+      isTrue,
+    );
+    final unknown = _turn({
+      'media': {'kind': 'photo', 'style': 'future'},
+    }, profile: _zeroPhoto);
+    expect(unknown.media, isEmpty);
+    expect(unknown.reasons, isEmpty);
+  });
 
   test(
     'paid trip plus group photo stays atomic and preserves independent speech',
@@ -507,8 +525,8 @@ void main() {
       const trip = {'place': 'pier', 'with': 'f', 'photo': 'art'};
       final answer = {'trip': trip, 'phone': _msg};
       final result = _turn(answer, profile: _zeroPhoto);
-      expect(result.payload, {'phone': _msg});
-      expect(result.charge, isNull);
+      expect(result.payload, same(answer));
+      expect(result.charge, isNotNull);
       expect(result.media, isEmpty);
       final combined = _turn(
         answer,
@@ -520,7 +538,7 @@ void main() {
         },
       );
       expect(combined.charge?['yuan'], '1.29');
-      expect(combined.media, ['art']);
+      expect(combined.media, isEmpty);
       expect((combined.charge?['parts'] as List).length, 2);
       expect(
         _turn(
@@ -542,7 +560,10 @@ void main() {
           kind: 'visit',
           profile: _empty,
         ).payload,
-        {'say': '你好'},
+        {
+          'say': '你好',
+          'act': {'kind': 'invite', 'treat': true},
+        },
       );
     },
   );
@@ -554,26 +575,12 @@ void main() {
         'world': {'do': 'sprite_set'},
         'owner_words': '模型声称已批准',
       };
-      expect(IslandPolicy.evaluate('tool', _act, sprite).blocked, isTrue);
-      final allowed = IslandPolicy.evaluate(
-        'tool',
-        _act,
-        sprite,
-        context: {'ownerApproval': true, 'quoteCents': 150},
-      );
-      expect(allowed.charge?['yuan'], '1.5');
-      expect(
-        _wire('isle/gallery/confirm', {'owner_words': '画吧'}).blocked,
-        isTrue,
-      );
-      expect(
-        _wire(
-          'isle/gallery/confirm',
-          {'owner_words': '画吧'},
-          context: {'ownerApproval': true},
-        ).media,
-        ['paint'],
-      );
+      // Argument authorization is owned by the host and official plugin.
+      // This policy must not require a fixed phrase or local quote.
+      expect(IslandPolicy.evaluate('tool', _act, sprite).blocked, isFalse);
+      expect(_wire('isle/gallery/confirm', {'owner_words': '画吧'}).media, [
+        'paint',
+      ]);
       final gallery = {
         'world': {'do': 'gallery', 'ref': '主人的图'},
       };

@@ -137,7 +137,7 @@ void main() {
       (to: '晴和雨', text: '一会儿见'),
       (to: '小舟', text: '一会儿见'),
     ]);
-    expect(DshOwner.parse('给小舟发私信，说＂没写完').hold, isTrue);
+    expect(DshOwner.parse('给小舟发私信，说＂没写完').holdMessages, isTrue);
   });
   test(
     'quoted and plain name arguments within the same turn make one exact DM',

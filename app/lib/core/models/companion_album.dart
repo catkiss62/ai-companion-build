@@ -98,7 +98,9 @@ class CompanionAlbumItem {
       title: row['title'] as String? ?? '',
       summary: row['vision_summary'] as String? ?? '',
       reason: row['ai_reason'] as String? ?? '',
-      category: row['category'] as String? ?? 'other',
+      category: row['category'] == 'fishbowl'
+          ? _decodeAlbumTags(row['user_tags_json'], fallback: 'other').first
+          : row['category'] as String? ?? 'other',
       tags: _decodeAlbumTags(
         row['user_tags_json'],
         fallback: row['category'] as String? ?? 'other',
@@ -145,7 +147,6 @@ class CompanionAlbumItem {
 
 const Set<String> companionAlbumTagKeys = <String>{
   'memory',
-  'fishbowl',
   'self_image',
   'anime',
   'landscape',

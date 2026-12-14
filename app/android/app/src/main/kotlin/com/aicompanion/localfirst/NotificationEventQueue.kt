@@ -47,7 +47,7 @@ internal class NotificationEventQueue(
     private var draining = false
 
     @Synchronized
-    fun offer(keyHash: String?, progress: Boolean, elapsedMs: Long, write: () -> Unit): Boolean {
+    fun offer(keyHash: String?, progress: Boolean, elapsedMs: Long, write: (intermediate: Boolean) -> Unit): Boolean {
         if (frozen.isNotEmpty()) return false
         val key = keyHash?.takeIf { it.isNotEmpty() }
         val previous = when {
@@ -74,7 +74,7 @@ internal class NotificationEventQueue(
             if (last.size >= capacity) last.remove(last.keys.first())
             last[key] = elapsedMs
         }
-        pending.addLast(Entry(progress, sample, write))
+        pending.addLast(Entry(progress, sample) { write(sample != null) })
         if (!draining) {
             draining = true
             executor.execute(::drain)

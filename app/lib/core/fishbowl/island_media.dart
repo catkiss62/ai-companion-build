@@ -29,7 +29,7 @@ String _mediaSummary(String kind, String phase) {
     'refused' => '岛服没有接受这笔$name订单。',
     'cancelled' => '我停止了这笔$name订单，没有提交。',
     'making' => '岛服已接收$name订单，${kind == 'song' ? '还在找歌或制作中' : '正在制作中'}。',
-    _ => '这笔$name订单的结果还没核实，我先保留额度，不重复下单。',
+    _ => '这笔$name订单的结果还没核实，我先保留记录，不重复下单。',
   };
 }
 

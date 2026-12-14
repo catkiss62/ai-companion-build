@@ -61,6 +61,9 @@ class IslandTimeRequest {
   static final _trip = RegExp(
     '去|出门|出发|上岛|逛|玩|待|呆|留在|参加|赴约|跨年|活动|限时|计时|在线|陪大家|在岛上|到鱼缸岛|上鱼缸岛|集合',
   );
+  static final _futureDay = RegExp(
+    r'(?:明天|明晚|明早|后天)(?:下午|晚上|上午|中午|傍晚|早上)?(?=[，,]?(?:你|请|要|记得|再|才|帮我|去|到|出发|上岛|上鱼缸岛|在岛上|逛|玩))',
+  );
   static final _vague = RegExp(
     '$_period|今夜|明夜|深夜|半夜|午夜|零点|周[一二三四五六日天]|星期|[0-9]+月[0-9]|'
     '$_num(?:点(?!歌)|小时|分钟|[:：][0-9])|半个?小时|计时|限时',
@@ -92,7 +95,8 @@ class IslandTimeRequest {
       return true;
     }
     return _trip.hasMatch(text) &&
-        (_clock.hasMatch(text) ||
+        (_futureDay.hasMatch(text) ||
+            _clock.hasMatch(text) ||
             _vague.hasMatch(text) ||
             _length.hasMatch(text));
   }
@@ -382,35 +386,32 @@ class IslandTimeRequest {
         : null;
   }
 
-  /// DSH uses walk for movement, including driving. A scalar how describes
-  /// this one trip. Other actions (e.g. a purchase) stay on the original tool.
-  static String? walkDestination(Map args, {bool requireHow = false}) {
-    Object? value = args;
-    if (args.length == 1 && args.containsKey('world')) {
-      value = args['world'];
-      if (value is String) {
-        try {
-          value = jsonDecode(value);
-        } on FormatException {
-          return null;
-        }
-      }
-      if (value is Map && value.length == 1 && value['world'] is Map) {
-        value = value['world'];
-      }
-    }
-    if (value is! Map || value['do'] != 'walk') return null;
-    if (value.containsKey('how')) {
-      final how = value['how'];
-      if (value.length != 3 ||
-          !(how is String || how is bool || how is num && how.isFinite)) {
+  /// Match only the official action and destination. Future plugin fields
+  /// travel with the original request, including on a scheduled departure.
+  static String? walkDestination(Map args) {
+    Object? value = args['world'] ?? args;
+    if (value is String) {
+      try {
+        value = jsonDecode(value);
+      } on FormatException {
         return null;
       }
-    } else if (requireHow || value.length != 2) {
-      return null;
     }
+    if (value is Map && value['world'] is Map) value = value['world'];
+    if (value is! Map || value['do']?.toString().trim() != 'walk') return null;
     final place = value['to'];
     return place is String && place.trim().isNotEmpty ? place.trim() : null;
+  }
+
+  /// If the clock cannot represent a clearly future departure, don't turn
+  /// the user's request into an immediate walk. An invalid duration on its
+  /// own, however, does not invalidate an explicit request to leave now.
+  static bool futureDeparture(String text) {
+    final s = text.replaceAll(RegExp(r'\s+'), '');
+    return _clock.hasMatch(s) ||
+        RegExp(
+          '明天|后天|次日|明早|明晚|今夜|今晚|稍后|下周|下星期|过一会|一会儿?后|(?:小时|分钟|刻钟)之?后(?:再)?(?:去|出发|上岛)',
+        ).hasMatch(s);
   }
 
   /// Only used to match official receipts. The selected trip and the
@@ -479,7 +480,10 @@ class IslandTimeRequest {
       if (lengths.isNotEmpty) return invalid;
       return _change(s, now, clocks, true, null);
     }
-    final tail = rest.replaceAll(_length, ' ').replaceAll(RegExp('计时|限时'), '');
+    final day = clocks.isEmpty ? _futureDay.firstMatch(s)?.group(0) : null;
+    final tail = (day == null ? rest : rest.replaceFirst(_futureDay, ' '))
+        .replaceAll(_length, ' ')
+        .replaceAll(RegExp('计时|限时'), '');
     if (!_extend.hasMatch(s) &&
         (_vague.hasMatch(tail) ||
             RegExp(
@@ -538,6 +542,22 @@ class IslandTimeRequest {
       }
     }
     if (clocks.isEmpty) {
+      if (day != null) {
+        // Interpret the named Beijing day as for scheduled messages. A
+        // duration on that day must never become a trip starting right now.
+        final local = deliveryTime(day);
+        return IslandTimeRequest(
+          'start',
+          start: DateTime.utc(
+            now.year,
+            now.month,
+            now.day + local.day,
+            0,
+            local.minute,
+          ).subtract(_offset),
+          minutes: minutes ?? 15,
+        );
+      }
       if (minutes == null) return invalid;
       return IslandTimeRequest('start', minutes: minutes);
     }

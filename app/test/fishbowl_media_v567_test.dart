@@ -146,13 +146,18 @@ void main() {
     expect((await db.query('media_orders')).single['oid'], 'maybeSent');
   });
   test(
-    'budget changes release reserved media only, never uncertain charges',
+    'changing a reference cannot cancel media or invalidate the binding',
     () async {
       await pending('notSent', 'reserved');
       await pending('maybeSent', 'unknown');
+      final epoch = (await store.profile('me'))['epoch'];
       await store.configure('me', 45, islandQuotas);
-      expect(await store.heldMicros('me'), 250000);
-      expect((await db.query('media_orders')).single['oid'], 'maybeSent');
+      expect((await store.profile('me'))['epoch'], epoch);
+      expect(await store.heldMicros('me'), 500000);
+      expect(
+        (await db.query('media_orders')).map((item) => item['oid']),
+        unorderedEquals(['notSent', 'maybeSent']),
+      );
       await store.setEnabled('me', false);
       expect(await store.heldMicros('me'), 250000);
     },
@@ -180,6 +185,39 @@ void main() {
 
       await merge(album);
       expect((await store.orderCounts('me', now)).single['n'], 1);
+      expect((await store.profile('me', at: now))['mediaLeft'], islandQuotas);
+    },
+  );
+  test(
+    'only an initiated request of a known category counts in its own week',
+    () async {
+      for (final kind in ['unknown', 'photo_unspecified', 'photo']) {
+        await db.insert('island_media_requests', {
+          'fish': 'me',
+          'ref': 'request_$kind',
+          'category': kind,
+          'phase': 'making',
+          'week': islandWeek(now),
+        });
+        await db.insert('media_orders', {
+          'fish': 'me',
+          'oid': 'request_$kind',
+          'category': kind,
+          'state': 'making',
+          'week': islandWeek(now),
+        });
+      }
+      expect((await store.profile('me', at: now))['mediaLeft'], {
+        ...islandQuotas,
+        'photo': 4,
+      });
+      expect(
+        (await store.profile(
+          'me',
+          at: now.add(const Duration(days: 8)),
+        ))['mediaLeft'],
+        islandQuotas,
+      );
     },
   );
   test(

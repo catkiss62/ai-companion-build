@@ -176,10 +176,10 @@ extension IslandMediaReview on IslandService {
       });
       if (held == null || !await activeBinding(nonce)) return '岛上状态已变化，已停止核对。';
       if (held['confirmed'] == 1) {
-        return held['micros'] == 0 ? '已核实本单没有费用，预留已释放。' : '已核实本单实付金额，并更新本机预算。';
+        return held['micros'] == 0 ? '已核实本单没有费用，预留已释放。' : '已核实本单实付金额，并更新本机账单。';
       }
     }
-    return checked ? '还没有匹配的最终结算记录。保留本单额度，未重新下单。' : '暂时无法核实岛服记录。保留原额度，未重新下单。';
+    return checked ? '还没有匹配的最终结算记录。保留本单记录，未重新下单。' : '暂时无法核实岛服记录。保留原记录，未重新下单。';
   }
 }
 

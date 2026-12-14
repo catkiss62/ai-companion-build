@@ -18,9 +18,11 @@ object PrivacyFilter {
         return blockedFragments.none { p.contains(it) }
     }
 
+    private val whitespace = Regex("\\s+")
+
     fun sanitize(text: CharSequence?, max: Int = 500): String {
         val compact = text?.toString()
-            ?.replace(Regex("\\s+"), " ")
+            ?.replace(whitespace, " ")
             ?.trim()
             .orEmpty()
         return if (compact.length <= max) compact else compact.take(max) + "…"

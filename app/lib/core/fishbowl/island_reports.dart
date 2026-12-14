@@ -406,6 +406,20 @@ class IslandReports {
         } catch (_) {
           await db.releasePendingMedia(owner);
           owner = null;
+          // Keep the existing receipt grace period. A failed first download
+          // must not permanently close an order with just a text message.
+          if (IslandPhotoLibrary.remote(album) &&
+              (last.isEmpty ||
+                  ms - (r['stamp'] as int) <
+                      const Duration(minutes: 15).inMilliseconds)) {
+            if (!await stop()) {
+              await local.rawInsert(
+                'INSERT OR REPLACE INTO island_report_attempts(fish,ref,n,retry_at) VALUES(?,?,?,?)',
+                [fish, key, attempts, ms + 60000],
+              );
+            }
+            return null;
+          }
         }
       }
       if (await stop()) return null;

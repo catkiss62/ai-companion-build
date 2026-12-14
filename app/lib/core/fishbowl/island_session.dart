@@ -350,6 +350,7 @@ extension IslandSessions on IslandService {
     String aim = '',
     String destination = '',
     Map<String, dynamic>? goArgs,
+    void Function()? onClockUnavailable,
     String? expectedRef,
     ({int from, int until})? target,
   }) async {
@@ -380,8 +381,7 @@ extension IslandSessions on IslandService {
         if (action == 'start' &&
             goArgs != null &&
             place.isNotEmpty &&
-            IslandTimeRequest.walkDestination(goArgs, requireHow: true) ==
-                place) {
+            IslandTimeRequest.walkDestination(goArgs) == place) {
           await tx.rawUpdate(
             "UPDATE island_sessions SET go_args=? WHERE ref=? AND fish=? "
             "AND binding=? AND destination=? AND state='scheduled' "
@@ -404,7 +404,10 @@ extension IslandSessions on IslandService {
         'SELECT epoch,status FROM fish WHERE id=? AND enabled=1 AND autonomous=1',
         [id],
       );
-      if (account.isEmpty) return '请先开启同步和自主上岛。';
+      if (account.isEmpty) {
+        onClockUnavailable?.call();
+        return '当前未开启后台自主上岛，未安排计时。';
+      }
       final status = jsonDecode(account.single['status'] as String) as Map;
       if (action != 'stop' &&
           (status['websitePaused'] == true || status['state'] == 'paused')) {
@@ -428,6 +431,7 @@ extension IslandSessions on IslandService {
 
       if (action == 'start') {
         if (goal.isEmpty) {
+          onClockUnavailable?.call();
           return '这次没有安排限时活动。';
         }
         final start = startAt?.millisecondsSinceEpoch ?? now;
@@ -440,9 +444,11 @@ extension IslandSessions on IslandService {
             end <= start ||
             end - start > _sessionMax ||
             endAt == null && (length < _minute || length > _sessionMax)) {
+          onClockUnavailable?.call();
           return '请指定有效起止时间，单次最多 6 小时。';
         }
         if (all.any((s) => s.end > start && s.start < end)) {
+          onClockUnavailable?.call();
           return '这段时间已有活动，不会重复开启。可以延长或先结束原来的安排。';
         }
         await tx.insert('island_sessions', {
@@ -455,15 +461,7 @@ extension IslandSessions on IslandService {
           'duration_ms': length,
           'aim': goal,
           'destination': place,
-          if (goArgs != null)
-            'go_args': jsonEncode(
-              IslandTimeRequest.walkDestination(goArgs) != null
-                  ? goArgs
-                  : {
-                      for (final k in ['plan', 'wish'])
-                        if (goArgs[k] is String) k: islandText(goArgs[k], 200),
-                    },
-            ),
+          if (goArgs != null) 'go_args': jsonEncode(goArgs),
         });
         final timing = length == 0
             ? '到 ${islandSessionTime(end)} 结束'

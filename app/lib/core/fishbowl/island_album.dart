@@ -184,6 +184,55 @@ extension IslandAlbum on IslandService {
     }
   }
 
+  IslandChatPhoto _photoSource(
+    String fish,
+    Map item,
+    Future<bool> Function() current,
+  ) => IslandChatPhoto(IslandPhotoLibrary.caption(item), () async {
+    if (!await current()) throw const IslandError('照片分享已停止。');
+    final bytes = await _readIslandFile(fish, item['item_id'] as String);
+    if (!await current()) throw const IslandError('照片分享已停止。');
+    return bytes;
+  });
+
+  /// Resolve the opaque receipt against this binding's current island album.
+  /// Only a selected chat share needs the original, never a sync or a restore.
+  Future<IslandChatPhoto> resolveChatPhoto(String albumId) async {
+    final b = await _binding();
+    if (b == null || !IslandPhotoLibrary.remote(albumId)) {
+      throw const IslandError('岛照分享已停止。');
+    }
+    final fish = b['id'] as String, nonce = b['nonce'] as String;
+    final epoch = (await store.profile(fish, withBudget: false))['epoch'];
+    final identity = albumId.substring(IslandPhotoLibrary.remotePrefix.length);
+    Future<bool> valid() async =>
+        await activeBinding(nonce) &&
+        (await store.profile(fish, withBudget: false))['epoch'] == epoch &&
+        !await _imageVetoed(await store.db, fish, identity) &&
+        (await (await store.db).query(
+          'island_album_inbox',
+          columns: ['rid'],
+          where: 'fish=? AND identity_hash=? AND album=?',
+          whereArgs: [fish, identity, albumId],
+          limit: 1,
+        )).isNotEmpty;
+    if (!await valid()) throw const IslandError('岛照已经切换。');
+    final items = _islandImages(
+      await _readIslandAlbum(fish, b['token'] as String),
+      fish,
+    );
+    final item = items
+        .where(
+          (row) =>
+              row['kind'] == 'photo' &&
+              IslandPhotoLibrary.key(fish, row['item_id'] as String) ==
+                  identity,
+        )
+        .firstOrNull;
+    if (item == null) throw const IslandError('暂时没能找到对应的岛照。');
+    return _photoSource(fish, item, valid);
+  }
+
   Future<String> queueIslandPhoto(
     String nonce,
     String query, {
@@ -255,6 +304,8 @@ extension IslandAlbum on IslandService {
       if (commission != null) {
         albumId = await _commissionAlbumId(fish, commission, photos, valid);
         if (albumId.isEmpty) return '画已完成，原图暂时还没收齐。';
+      } else if (item['kind'] == 'photo') {
+        albumId = await photos.photoId(identity);
       } else {
         albumId = await photos.importPhoto(
           fish: fish,
@@ -272,11 +323,19 @@ extension IslandAlbum on IslandService {
       await _indexRequestedOrder(fish, nonce, identity, albumId, item);
     }
     if (!await valid()) throw const IslandError('本次照片分享已停止。');
-    if (attach == null) return '已保存到手机相册，这里还没有附上原图。';
+    if (attach == null) return '岛上有这份作品，这次没有附上原图。';
     try {
-      await attach(albumId);
+      if (IslandPhotoLibrary.remote(albumId)) {
+        await photos.attachPhoto(
+          albumId,
+          _photoSource(fish, item, current),
+          attach,
+        );
+      } else {
+        await attach(albumId);
+      }
     } catch (_) {
-      return '已经放进相册了，这次没能把图片附到消息里。';
+      return '岛上有这份作品，这次没能把图片附到消息里。';
     }
     return '给你看，${IslandPhotoLibrary.caption(item)}。';
   }
@@ -307,6 +366,8 @@ extension IslandAlbum on IslandService {
     for (final row in rows) {
       final hash = row['identity_hash'] as String;
       final album = row['album'] as String;
+      // Remote references have no album ownership to re-create or veto.
+      if (IslandPhotoLibrary.remote(album)) continue;
       final oldScope = hash.startsWith(from)
           ? hash
           : row['restore_fallback'] as String;
@@ -593,14 +654,18 @@ extension IslandAlbum on IslandService {
           );
           continue;
         }
-        final album = await photos.importPhoto(
-          fish: fish,
-          item: first,
-          download: (id) => isCommission
-              ? _downloadPainting(fish, nonce, first, current)
-              : _readIslandFile(fish, id),
-          current: current,
-        );
+        // A restore marker is possible only for a previously saved legacy
+        // original. Purchased paintings use their own delivery protocol.
+        final album = !repair && first['kind'] == 'photo'
+            ? await photos.photoId(lead)
+            : await photos.importPhoto(
+                fish: fish,
+                item: first,
+                download: (id) => isCommission
+                    ? _downloadPainting(fish, nonce, first, current)
+                    : _readIslandFile(fish, id),
+                current: current,
+              );
         if (!await current()) return;
         final partial =
             oid.isNotEmpty &&

@@ -27,6 +27,7 @@ void main() {
   var receiveBeforeReply = false;
   var lost = false;
   var writes = 0;
+  final receivedRefs = <Object?>[];
   Future<bool> live() async => false;
 
   IslandService create(DshTransport transport) => IslandService(
@@ -68,6 +69,7 @@ void main() {
             jsonDecode(utf8.decode(r.bodyBytes)),
           );
           if (receiveBeforeReply) {
+            receivedRefs.add(last['ref']);
             ledger = [
               {
                 'action': 'isle:walk',
@@ -125,6 +127,7 @@ void main() {
     epoch = (await store.profile(fish))['epoch'] as int;
     stale = false;
     receiveBeforeReply = false;
+    receivedRefs.clear();
     lost = false;
     ledger = [];
     writes = 0;
@@ -577,7 +580,10 @@ void main() {
             if (!lost) expect(result['text'], contains('较早的插件返回'));
             expect(result['text'], contains('最新岛服回执为已到达'));
             expect((await decision())['state'], '已到达');
-            expect(writes, 1);
+            expect(writes, lost ? 2 : 1);
+            expect(receivedRefs, hasLength(writes));
+            expect(receivedRefs.toSet(), hasLength(1));
+            expect(receivedRefs.first, isNotEmpty);
           },
         );
       }

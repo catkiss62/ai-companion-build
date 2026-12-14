@@ -99,8 +99,7 @@ class IslandStore {
     );
   }
 
-  // Distinct from the configuration epoch. A budget edit invalidates the
-  // current call but must not wipe the plugin's diary or start a new runner.
+  // The DSH workspace survives changes to local preferences and quotas.
   static Future<void> _createDshGeneration(DatabaseExecutor db) => db.execute(
     'CREATE TABLE IF NOT EXISTS island_dsh_generation ('
     'fish TEXT PRIMARY KEY, generation TEXT NOT NULL)',
@@ -329,65 +328,6 @@ class IslandStore {
     );
   }
 
-  Future<Map<String, Object?>?> spriteOrder(String fish, String ref) async {
-    final rows = await (await db).query(
-      'island_sprite_orders',
-      where: 'fish=? AND ref=?',
-      whereArgs: [fish, ref],
-      limit: 1,
-    );
-    return rows.isEmpty ? null : rows.first;
-  }
-
-  Future<Map<String, Object?>> offerSprite(
-    String fish,
-    String ref,
-    String nonce,
-    int epoch,
-    int cents,
-    double height,
-    DateTime now,
-  ) async => (await db).transaction((txn) async {
-    final at = now.millisecondsSinceEpoch;
-    final rows = await txn.rawQuery(
-      "SELECT * FROM island_sprite_orders WHERE fish=? AND (ref=? OR phase IN ('sending','unknown') OR (phase='offered' AND nonce=? AND epoch=? AND expires>?)) ORDER BY CASE WHEN ref=? THEN 0 ELSE 1 END LIMIT 1",
-      [fish, ref, nonce, epoch, at, ref],
-    );
-    if (rows.isNotEmpty) {
-      final old = rows.first;
-      if (old['ref'] != ref &&
-          {'sending', 'unknown'}.contains(old['phase']) &&
-          old['cents'] == cents) {
-        final authorization = {
-          'nonce': nonce,
-          'epoch': epoch,
-          'expires': at + const Duration(minutes: 10).inMilliseconds,
-        };
-        await txn.update(
-          'island_sprite_orders',
-          authorization,
-          where: 'fish=? AND ref=?',
-          whereArgs: [fish, old['ref']],
-        );
-        return {...old, ...authorization};
-      }
-      return old;
-    }
-    final row = <String, Object?>{
-      'fish': fish,
-      'ref': ref,
-      'nonce': nonce,
-      'epoch': epoch,
-      'cents': cents,
-      'height': height,
-      'expires': at + const Duration(minutes: 10).inMilliseconds,
-      'phase': 'offered',
-      'result': '',
-    };
-    await txn.insert('island_sprite_orders', row);
-    return row;
-  });
-
   static Future<void> _createStream(Database db) async {
     await db.execute(
       "CREATE TABLE island_stream(fish TEXT PRIMARY KEY,cursor TEXT NOT NULL DEFAULT '',owner TEXT NOT NULL DEFAULT '',until_ms INTEGER NOT NULL DEFAULT 0,synced INTEGER NOT NULL DEFAULT 0)",
@@ -543,6 +483,16 @@ class IslandStore {
   Future<void> autonomy(String id, bool on) async {
     await (await db).transaction((txn) async {
       if (!on) await _rotateDshGeneration(txn, id, autonomousOnly: true);
+      if (on) {
+        // An explicit owner errand queued while automatic play was off
+        // belongs to this same binding. Never promote older restored tasks.
+        await txn.rawUpdate(
+          "UPDATE island_errands SET epoch=epoch+1 WHERE fish=? AND phase='open' "
+          "AND epoch=(SELECT epoch FROM fish WHERE id=? AND enabled=1) "
+          "AND ref IN (SELECT ref FROM island_errand_people WHERE kind='dsh_phone')",
+          [id, id],
+        );
+      }
       await txn.rawUpdate(
         'UPDATE fish SET autonomous=?, epoch=epoch+1 WHERE id=? AND enabled=1',
         [on ? 1 : 0, id],
@@ -861,8 +811,9 @@ class IslandStore {
     });
   }
 
-  /// Existing +578 media orders and all new generation paths share one
-  /// weekly counter. In-flight orders survive week changes until reconciled.
+  /// Count initiated requests in their own week. The album also contains
+  /// gifts and outing photos. A self-paid album row alone does not prove
+  /// this fish placed a separate generation order.
   static Future<Map<String, int>> mediaLeft(
     DatabaseExecutor db,
     String fish,
@@ -874,22 +825,16 @@ class IslandStore {
       ...Map<String, int>.from(jsonDecode(quotas) as Map),
     };
     final counts = await db.rawQuery(
-      'SELECT category, count(*) AS n FROM media_orders '
-      "WHERE fish=? AND (week=? OR state='making' OR week IS NULL) "
-      "AND state NOT IN ('refunded','refused') GROUP BY category",
+      'SELECT category, count(*) AS n FROM island_media_requests '
+      'WHERE fish=? AND week=? '
+      "AND phase IN ('reserved','sending','unknown','making','done') GROUP BY category",
       [fish, islandWeek(now)],
     );
     for (final row in counts) {
       final kind = row['category'];
-      for (final category in islandQuotas.keys) {
-        if (kind == category ||
-            kind == 'unknown' ||
-            kind == 'photo_unspecified' &&
-                (category == 'photo' || category == 'art')) {
-          final n = left[category]! - (row['n'] as int);
-          left[category] = n > 0 ? n : 0;
-        }
-      }
+      if (kind is! String || !islandQuotas.containsKey(kind)) continue;
+      final n = left[kind]! - (row['n'] as int);
+      left[kind] = n > 0 ? n : 0;
     }
     return left;
   }
@@ -985,38 +930,11 @@ class IslandStore {
           islandQuotas.keys.every((k) => old[k] == limits[k])) {
         return;
       }
-      await IslandCoinLedger.cancelReserved(txn, id);
-      await expireMediaReservations(txn, id, null);
-      // Only this transition may advance existing owner reports. A restore,
-      // disable or rebind breaks the epoch chain and cannot revive a report.
-      if (binding != null && binding.isNotEmpty) {
-        await txn.rawUpdate(
-          '''
-          UPDATE island_media_reports SET epoch=epoch+1
-          WHERE fish=? AND binding=? AND report='pending'
-          AND epoch=(SELECT epoch FROM fish WHERE id=? AND enabled=1)
-          AND EXISTS (SELECT 1 FROM island_media_requests m
-            WHERE m.fish=island_media_reports.fish AND m.ref=island_media_reports.ref
-            AND m.phase IN ('sending','unknown','making','done','refunded','refused'))
-        ''',
-          [id, binding, id],
-        );
-      }
-      // Invalidate in-flight priced decisions, but preserve outstanding
-      // free requests. Revalidate the new limits when their turns arrive.
-      for (final table in [
-        'island_sessions',
-        'island_errands',
-        'island_wishes',
-      ]) {
-        await txn.rawUpdate(
-          'UPDATE $table SET epoch=epoch+1 WHERE fish=? AND epoch=(SELECT epoch FROM fish WHERE id=?)',
-          [id, id],
-        );
-      }
-      await _retireUnsentTurns(txn, id);
+      // A reference change is not a new binding. Keep ongoing actions,
+      // wishes and receipts alive. Standalone media slots are checked in
+      // the dispatch transaction against the latest weekly setting.
       await txn.rawUpdate(
-        'UPDATE fish SET cents=?,quotas=?,epoch=epoch+1 WHERE id=?',
+        'UPDATE fish SET cents=?,quotas=? WHERE id=?',
         [
           cents,
           jsonEncode({for (final key in islandQuotas.keys) key: limits[key]}),

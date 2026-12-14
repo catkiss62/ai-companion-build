@@ -23,8 +23,11 @@ class AccessibilityEventLoadShedder(
 
     /** Gate the Binder queries themselves, before event persistence is considered. */
     @Synchronized
-    fun shouldProbeRoot(nowElapsedMs: Long, windowChanged: Boolean): Boolean {
-        if (nowElapsedMs < probeBackoffUntil) return false
+    fun shouldProbeRoot(nowElapsedMs: Long, windowChanged: Boolean, chatExpanded: Boolean = false): Boolean {
+        // This probe only updates the timestamp in diagnostics. Reading the
+        // foreground browser's tree via Binder can block the IME/UI thread.
+        // Independent foreground-window tracking must continue as usual.
+        if (chatExpanded || nowElapsedMs < probeBackoffUntil) return false
         val interval = if (windowChanged) 500L else ordinaryMinIntervalMs
         if (elapsedSince(nowElapsedMs, lastRootProbeAt) < interval) return false
         lastRootProbeAt = nowElapsedMs

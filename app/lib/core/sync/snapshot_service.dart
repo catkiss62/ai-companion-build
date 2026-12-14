@@ -232,6 +232,7 @@ class SnapshotService {
       final exported = await db.exportAll();
       final filtered=_collectionSettings(exported,{},false);
       final tables=exported['tables'] as Map;
+      _compactIslandPreviews(tables);
       tables['settings']=[for(final row in tables['settings'] as List)
         if(filtered.containsKey(row['key'])) {...row as Map,'value':filtered[row['key']]} else row];
       if (!isTakeover) _normalizeBackupRuntimeSettings(exported);
@@ -1484,6 +1485,86 @@ class SnapshotService {
     final declaredBytes = (manifest['media_bytes'] as num?)?.toInt();
     if (actualBytes != observedMediaBytes || declaredBytes != actualBytes) {
       throw const FormatException('共享媒体总大小与清单不一致');
+    }
+  }
+
+  // Pre-584 island sources can have a 1000px PNG several times larger than
+  // the original. Project both sides of those references in the exported
+  // snapshot only. A different owner (including a normal user attachment)
+  // keeps its original preview. SQL result rows are read-only.
+  static void _compactIslandPreviews(Map tables) {
+    List<Map> rows(String table) =>
+        (tables[table] as List? ?? const []).cast<Map>();
+    final albums = rows('companion_album_candidates');
+    final attachments = rows('message_attachments');
+    final owners = <String, List<Map>>{};
+    final other = <String>{};
+    final savedHashes = <String, Object?>{};
+    void record(Map row, bool island) {
+      final id = row['blob_id'];
+      if (id is! String || id.isEmpty) return;
+      if (island) {
+        (owners[id] ??= []).add(row);
+      } else {
+        other.add(id);
+      }
+    }
+    bool retained(Map row) => row['lifecycle_state'] == 'saved' ||
+        row['lifecycle_state'] == 'soft_deleted';
+    for (final row in albums) {
+      if (!retained(row)) continue;
+      savedHashes[row['content_sha256'] as String? ?? ''] = row['blob_id'];
+      record(row, row['source_kind'] == 'fishbowl_photo');
+    }
+    for (final row in attachments) {
+      final source = row['source'];
+      record(row, source is String &&
+          source.startsWith('assistant_album_image:island-'));
+    }
+    if (owners.isEmpty) return;
+    for (final row in rows(CedarMediaSchema.table)) {
+      record(row, false);
+    }
+    for (final row in rows('settings')) {
+      if (row['key'] == RoomBackgroundConfig.blobKey) {
+        other.add(row['value'].toString());
+      }
+    }
+    final blobs = rows('media_blobs');
+    final compact = <String>{};
+    for (final blob in blobs) {
+      final id = blob['id'];
+      final refs = owners[id];
+      if (refs == null || other.contains(id) ||
+          (savedHashes.containsKey(id) && savedHashes[id] != id) ||
+          blob['original_path'] == blob['thumbnail_path']) continue;
+      if (refs.every((row) =>
+          row['original_path'] == 'media/${blob['original_path']}' &&
+          row['thumbnail_path'] == 'media/${blob['thumbnail_path']}')) {
+        compact.add(id as String);
+      }
+    }
+    if (compact.isEmpty) return;
+    tables['media_blobs'] = [
+      for (final blob in blobs)
+        if (compact.contains(blob['id'])) {
+          ...blob,
+          'thumbnail_path': blob['original_path'],
+          'thumbnail_sha256': blob['original_sha256'],
+          'thumbnail_byte_size': 0,
+        } else blob,
+    ];
+    for (final name in ['message_attachments', 'companion_album_candidates']) {
+      tables[name] = [
+        for (final row in rows(name))
+          if (compact.contains(row['blob_id']) &&
+              (name == 'message_attachments' || retained(row))) {
+            ...row,
+            'thumbnail_path': row['original_path'],
+            if (name == 'companion_album_candidates')
+              'content_sha256': row['blob_id'],
+          } else row,
+      ];
     }
   }
 

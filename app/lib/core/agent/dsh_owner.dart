@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import '../fishbowl/island_nickname.dart';
 import '../fishbowl/island_time_request.dart';
 
@@ -13,9 +11,11 @@ class DshOwner {
     this.literals,
     this.messages,
     this.hold,
+    this.holdMessages,
+    this._waitingFor,
     this._times,
     this.withdraw,
-    this.galleryApproval,
+    this._trialFollowUp,
     this._caption,
     this.addressedBody,
   );
@@ -29,7 +29,22 @@ class DshOwner {
   static String nickname(String value) => islandNickname(value);
   final List<String> literals;
   final List<({String to, String text})> messages;
+
+  /// Only an instruction to suspend *everything* may make the turn read-only.
+  /// A draft, relay condition or incomplete quote belongs to that speech act.
   final bool hold;
+  final bool holdMessages;
+  final Set<String> _waitingFor;
+  bool deferMessage(Object? to) =>
+      holdMessages || _waitingFor.contains(to is String ? nickname(to) : to);
+  bool blocksPublication(Map<String, dynamic> args) {
+    if (args['do'] == 'photo') return args['post'] is String;
+    final jy = args['jy'];
+    return args['do'] == 'jy' &&
+        jy is List &&
+        jy.whereType<Map>().any((item) => item['do'] == 'post');
+  }
+
   final Map<String, IslandDeliveryTime> _times;
   final ({String to, int? day})? withdraw;
   IslandDeliveryTime? scheduledFor(Object? to) =>
@@ -40,7 +55,7 @@ class DshOwner {
           ? '下次见面'
           : {'相隔天数': e.value.day, '北京时间分钟': e.value.minute},
   };
-  final String? galleryApproval;
+  final bool _trialFollowUp;
   final String? _caption;
   // The addressee of an explicit, singular relay may come from the current
   // island thread. Only its current body can accompany the resolved peer.
@@ -65,7 +80,7 @@ class DshOwner {
     '串门|小手机|私信|打招呼|出门|动身|出发|鱼号|朋友列表|打工|见面|委托|报名|'
     '活动|计时|预约|刚才那|去书店|去那家|回复|回个消息|问好|饭票|进度|回执|'
     '还有多久|还剩|延长|提前结束|取消|续时|贺卡|鲸遇|读书|回家|合影|合照|'
-    '遇到|见过|见到|碰到|认识|普通照|艺术照|买(?:一?辆|车)|购车|车行|上牌|办(?:理)?(?:车牌|牌照)|开车|租床位',
+    '遇到|见过|见到|碰到|认识|普通照|艺术照|买(?:一?辆|车)|购车|车行|车管所|车牌|牌照|(?:上|挂)(?:个|个车|车)?牌|开车|租床位',
   );
   static final _personal = RegExp(
     '^(?:我|咱们|我们)(?:今天|刚|刚才|准备|现在|要|刚刚|已经|打算|快要)*(?:出门|到家|在路上|回家)',
@@ -77,14 +92,19 @@ class DshOwner {
     r'你(?:刚才|以前|之前|昨天|今天|最近|刚|还|在)?(?:遇到|碰到|见过|见到|认识)[^，,。！？!?]{1,32}',
   );
 
+  static final _clause = RegExp(r'[，,。；;！？!?\n]|然后|接着|顺便');
   bool get _switchesTopic =>
-      _other.hasMatch(header) ||
-      (!_island.hasMatch(header) &&
-          (_outside.hasMatch(header) || _personal.hasMatch(header)));
+      !explicitTopic &&
+      (_other.hasMatch(header) ||
+          _outside.hasMatch(header) ||
+          _personal.hasMatch(header));
 
-  /// An explicit request in the current turn outranks a contextual guess.
-  /// Protect relays: their quoted contents cannot change the tool domain.
-  bool get explicitTopic => !_switchesTopic && _island.hasMatch(header);
+  /// Only typed clauses participate in routing. A request in another app
+  /// cannot swallow an independent island request or inject a recipient.
+  late final bool explicitTopic = header.split(_clause).any((line) {
+    final clause = line.trim();
+    return _island.hasMatch(clause) && !_other.hasMatch(clause);
+  });
 
   /// Limit historical references to a contiguous island conversation. Do
   /// not include quoted outgoing instructions or unrelated older messages.
@@ -131,14 +151,14 @@ class DshOwner {
     if (explicitTopic) return true;
     if (routed) return true;
     if (recent.isEmpty ||
-        anotherDomain && messages.isEmpty && galleryApproval == null) {
+        anotherDomain && messages.isEmpty && !_trialFollowUp) {
       return false;
     }
     final stars = RegExp(
       r'^(?:[1-5一二三四五]星|⭐{1,5})[。!！]?$',
     ).hasMatch(header.trim());
     if (!stars &&
-        galleryApproval == null &&
+        !_trialFollowUp &&
         messages.isEmpty &&
         !_following.hasMatch(header)) {
       return false;
@@ -212,9 +232,21 @@ class DshOwner {
 
   // Only owner control clauses outside quotations. Do not blacklist arbitrary
   // wording in the background, or infer a hold from a previous failed send.
+  // Match a complete stop instruction, never a prefix such as “别提交订单”.
+  // A named object after the verb scopes it to that object, not the turn.
+  static final _pauseAll = RegExp(
+    r'^(?:鱼缸岛|岛上|你|这次|这轮|这一轮|本轮|现在|请|先|暂时|还是|今天|就|都|全部)*'
+    r'(?:(?:别|不(?:要|用|必)?)(?:真的|再|马上|直接|立刻)?(?:执行|提交|操作)(?:任何(?:任务|操作|事情)|全部操作)?|'
+    r'只(?:是|要)?(?:问问|讨论|举例)|撤回(?:要求|指令)|(?:全部|全都)?(?:暂停|暂缓)(?:所有操作)?)'
+    r'(?:了|吧|啊|呀|哦|哈)*$',
+  );
+  static final _standaloneWait = RegExp(
+    r'^(?:先|请|你|现在)*(?:等一等|等等|等我确认)(?:吧|啊|呀|哦)?[。！!？?\s]*$',
+  );
   static final _pause = RegExp(
     r'(?:^|[，,：:。！!；;\n])\s*(?:你|这次|现在|请|这条|先|暂时|还是|今天|就)*'
-    r'(?:(?:别|不(?:要|用|必)?)(?:真的|再|马上|直接|立刻)?(?:发|回|执行|发送|提交|操作|转发)|'
+    r'(?:(?:别|不(?:要|用|必)?)(?:真的|再|马上|直接|立刻)?'
+    r'(?:(?:执行|提交|操作)(?=私信|消息|带话|发信|回信|回复)|发送|转发|回复|回信|回话|[发回](?=给|对方|她|他|我|私信|消息|个消息|信息|去信|这|那|了|吧|啊|呀|哦|[，,：:。！!；;\s]|$))|'
     r'等一等|等等|暂缓|只(?:是|要)?(?:拟|草拟|起草|写草稿|写个草稿|看草稿|问问|举例|讨论)|'
     r'(?:帮我|给我|替我)?(?:草拟|拟(?:定|好|个|一|下)|起草|写(?:个|份|一份)?草稿)|'
     r'(?:写好|写完|发之前|发前|先)(?:给我看看|让我把把关|拿来我瞧瞧|问我)|等我确认|'
@@ -304,6 +336,8 @@ class DshOwner {
         : literal(masked.substring(post.end), post.end);
     String? addressedBody;
     final times = <String, IslandDeliveryTime>{};
+    final waitingFor = <String>{};
+    var externalRelay = false;
     final cancel = _withdraw.firstMatch(masked);
     final withdrawal =
         cancel != null && (cancel[2] != null || cancel[4] != null)
@@ -321,19 +355,28 @@ class DshOwner {
         : null;
     for (final (index, request) in requests.indexed) {
       final target = request.groups([1, 2, 3]).whereType<String>().single;
-      final time = _deliveryTime
-          .firstMatch(
-            masked.substring(
-              index == 0 ? 0 : requests[index - 1].end,
-              request.start,
-            ),
-          )
-          ?.group(1);
+      final lead = masked.substring(
+        index == 0 ? 0 : requests[index - 1].end,
+        request.start,
+      );
+      final time = _deliveryTime.firstMatch(lead)?.group(1);
+      final clause = lead.split(RegExp(r'[。！？!?\n]')).last;
+      final wait =
+          _conditional.hasMatch(clause) ||
+          RegExp(r'(?:先|暂时)?(?:别|不要|不用|不必)\s*$').hasMatch(clause);
       final end = index + 1 < requests.length
           ? requests[index + 1].start
           : masked.length;
       final tail = masked.substring(request.end, end);
       final text = literal(tail, request.end) ?? '';
+      final control = lead.split(_clause).last + request[0]!;
+      // A paused task or a draft is not a request to send, even if its
+      // description starts with the verb 私信 followed by a noun.
+      if (_pause.hasMatch(control)) continue;
+      if (_other.hasMatch(control)) {
+        externalRelay = true;
+        continue;
+      }
       if (requests.length == 1 &&
           text.isNotEmpty &&
           const {
@@ -356,43 +399,31 @@ class DshOwner {
       final targets = plural ? target.split(RegExp('、|和|以及|与')) : [target];
       for (final part in targets) {
         final to = _name(part, literals);
+        if (wait) waitingFor.add(to ?? '');
         if (time != null) {
           times[to ?? ''] = IslandTimeRequest.deliveryTime(time);
         }
         if (to != null && to.isNotEmpty) messages.add((to: to, text: text));
       }
     }
-    final start = requests.lastOrNull?.start ?? masked.length;
-    final lead = masked.substring(0, start);
-    // A new explicit instruction after a full stop replaces mere reported
-    // speech. Draft / hold / change-recipient instructions remain in force.
-    final clauses = lead.split(RegExp(r'[。！？!?\n]'));
-    final context = clauses.last;
-    // A later hypothetical about e.g. future trips does not turn a separate
-    // imperative into a draft. For a relay keep checking its own lead-in.
-    late final hasInstruction =
-        requests.isEmpty &&
-        clauses
-            .take(clauses.length - 1)
-            .any(
-              (sentence) =>
-                  !_conditional.hasMatch(sentence) &&
-                  RegExp(
-                    r'^\s*(?:那就|请|现在|你|直接|帮我|那你|就|可以|先)*(?:去|把|给|出发|办理|买|到|开车)[^？?]*$',
-                  ).hasMatch(sentence) &&
-                  !RegExp(
-                    r'吗|能否|是不是|要不要|才能|别|不要|不去|只是|假如|如果',
-                  ).hasMatch(sentence),
-            );
     final incomplete =
         requests.isNotEmpty &&
         RegExp(
           r'''(?:说|发|写|原话|内容|正文|私信|消息)[是为，,：:\s]*[“「『‘"＂']''',
         ).hasMatch(masked);
     final hold =
+        masked
+            .split(_clause)
+            .any(
+              (part) => _pauseAll.hasMatch(part.replaceAll(RegExp(r'\s+'), '')),
+            ) ||
+        _standaloneWait.hasMatch(masked.trim());
+    final holdMessages =
         incomplete ||
+        (externalRelay && messages.isEmpty) ||
         _pause.hasMatch(masked) ||
-        _conditional.hasMatch(context) && !hasInstruction;
+        waitingFor.contains('') ||
+        (requests.isEmpty && _conditional.hasMatch(masked));
     if (requests.isEmpty) {
       final time = _delegatedTime.firstMatch(masked)?.group(1);
       if (time != null) times[''] = IslandTimeRequest.deliveryTime(time);
@@ -415,43 +446,14 @@ class DshOwner {
       literals,
       messages,
       hold,
+      holdMessages,
+      waitingFor,
       times,
       withdrawal,
-      _trialConfirmation.hasMatch(masked.trim()) ? user.trim() : null,
+      _trialConfirmation.hasMatch(masked.trim()),
       caption,
       addressedBody,
     );
-  }
-
-  String? galleryWords(
-    String name,
-    Map<String, dynamic> args,
-    List<String> recent,
-  ) {
-    if (name != 'fishbowl_isle_act' ||
-        galleryApproval == null ||
-        hold ||
-        !recent.reversed
-            .take(3)
-            .any(
-              (s) =>
-                  s.startsWith('小鲸鱼：') &&
-                  s.contains('试画') &&
-                  RegExp('报价|价格|鲸币|费用').hasMatch(s),
-            )) {
-      return null;
-    }
-    Object? world = args['world'] ?? args;
-    if (world is String) {
-      try {
-        world = jsonDecode(world);
-      } on FormatException {
-        return null;
-      }
-    }
-    return world is Map && world['do'] == 'gallery_confirm'
-        ? galleryApproval
-        : null;
   }
 
   /// Names are typed arguments. In particular, a social message or a post

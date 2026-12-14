@@ -28,8 +28,10 @@ class _DshTurn {
   final DateTime received;
   final IslandModelWindow? window;
   final reading = IslandReading();
+  // Never infer the model's intention from a post-processed plugin reply.
+  // Null also covers an automatic wake without a model call.
+  bool? onlySkipped;
   final reasons = <String>{};
-  final approved = <Map<String, dynamic>>[];
   Map get packet => raw['packet'] is Map ? raw['packet'] as Map : const {};
 }
 
@@ -51,8 +53,10 @@ class _DshCall {
   int get epoch => profile['epoch'] as int;
   String mode = 'passive', effect = '', message = '';
   String stage = '';
+  // Valid for one in-flight official tool only. The model never sees this
+  // token and cannot initiate a retry via request arguments.
+  ({String fingerprint, IslandVerdict decision})? transportRetry;
   IslandVehicleSession? vehicle;
-  IslandVehicleStep? vehicleStep;
   Map<String, Object>? vehicleEvidence;
   bool staleRead = false, newerReceipt = false;
   ({String effect, String key, bool cancellation})? decision;
@@ -140,6 +144,19 @@ class _DshCall {
     Future<bool> stop() async => await abort() || await stopped();
     if (data['__key'] != key || await stop()) {
       throw const IslandError('岛上会话已失效。');
+    }
+    if (method == 'journalHeld' && !owner && mode == 'active') {
+      // No action content accompanies this signal; do not guess which
+      // outbound request or person the plugin's own hold applied to.
+      await service.store.decision(
+        fish,
+        'held:${const Uuid().v4()}',
+        service.clock(),
+        '岛上守则',
+        '官方插件按已设置的守则暂停了一项操作。',
+        state: '插件暂停',
+      );
+      return {};
     }
     if (method == 'eventsCommitted' && !owner && mode != 'passive') {
       await service._finishEventPage(this, data['cursor']);
@@ -320,18 +337,14 @@ extension IslandDsh on IslandService {
     bool ownerApproval = false,
     bool ownerPhoto = false,
     IslandVehicleSession? vehicle,
-    int? quoteCents,
     DateTime? ownerAt,
   }) async {
     final call = await _dshStart(nonce, cancelled);
-    if (writes &&
-        vehicle != null &&
-        vehicle.matches(nonce, messageId, clock())) {
+    if (writes && vehicle != null && vehicle.matches(nonce, messageId)) {
       call.vehicle = vehicle;
       if (name == 'fishbowl_isle_look' && (args['topic'] ?? '我的') == '我的') {
         vehicle.invalidateWallet();
       }
-      if (name == 'fishbowl_isle_act') call.vehicleStep = vehicle.review(args);
     }
     call
       ..owner = true
@@ -346,25 +359,20 @@ extension IslandDsh on IslandService {
         'ownerApproval': ownerApproval,
         'messageId': messageId,
         'effectId': effectId,
-        'quoteCents': ?quoteCents,
         if (ownerApproval && ownerAt != null)
           'ownerAt': ownerAt.millisecondsSinceEpoch,
         if (ownerApproval && authorized.isNotEmpty)
           'ownerWords': authorized.first,
       };
-    final verdict = await _reviewPrice(
-      call,
-      await store.profile(call.fish, at: clock()),
-      (budget) => IslandPolicy.evaluate(
-        'tool',
-        name,
-        args,
-        profile: budget,
-        vehicle: call.vehicleStep,
-        authorized: authorized,
-        privateLines: privateLines,
-        context: {...call.context, 'social': _dsh.social},
-      ),
+    final verdict = IslandPolicy.evaluate(
+      'tool',
+      name,
+      args,
+      profile: await store.profile(call.fish, at: clock()),
+      vehicle: name == 'fishbowl_isle_act' ? call.vehicle?.review(args) : null,
+      authorized: authorized,
+      privateLines: privateLines,
+      context: {...call.context, 'social': _dsh.social},
     );
     call.writes = writes && verdict.write;
     call.approved = verdict.payload;
@@ -374,6 +382,7 @@ extension IslandDsh on IslandService {
         verdict.write && (!writes || effectId.isEmpty || messageId.isEmpty);
     var text = '';
     bool error = false;
+    var journalSaved = false;
     if (!denied) {
       try {
         final result = _dshMap(
@@ -384,6 +393,11 @@ extension IslandDsh on IslandService {
           }),
         );
         await call.check();
+        journalSaved =
+            name == 'fishbowl_town_rules' &&
+            verdict.write &&
+            !call.submitted &&
+            result['journalSaved'] == true;
         text = islandText(result['text'], 8000);
       } catch (_) {
         error = true;
@@ -400,7 +414,9 @@ extension IslandDsh on IslandService {
         call.uncertain ||
             (error && call.submitted && !call.confirmed && !call.refused)
         ? 'pending'
-        : call.confirmed || call.stage.isNotEmpty && !call.refused
+        : journalSaved ||
+              call.confirmed ||
+              call.stage.isNotEmpty && !call.refused
         ? 'succeeded'
         : call.refused
         ? 'failed'
@@ -428,7 +444,7 @@ extension IslandDsh on IslandService {
       final note = islandText(report['text'] ?? report['reason'], 1500);
       final phase = _unresolvedPhase(report);
       text = [
-        '已提交，暂未取得明确回执。请先核对岛上记录，勿重发。',
+        '已提交，暂未取得明确回执。请查岛上最新状态，核实后按岛服指示继续。',
         if (phase.isNotEmpty) '岛服状态（待核实）$phase',
         if (note.isNotEmpty) '岛服原话（待核实）$note',
       ].join(' ');
@@ -443,17 +459,25 @@ extension IslandDsh on IslandService {
       text = call.refused ? '岛服未接受本次操作。' : '鱼缸岛宿主暂未完成调用。';
     }
     if (status == 'no_result' && text.isEmpty) text = '没有取得操作结果。';
-    if (verdict.write &&
-        !call.submitted &&
-        !call.reasons.any((s) => s.startsWith('重复提交')) &&
-        !await call.stopped()) {
+    if (verdict.write && !call.submitted && !await call.stopped()) {
+      // A suppressed replay must not overwrite the original operation's
+      // real receipt. Use a distinct diagnostic row for this attempt.
+      final replay = call.reasons.any((s) => s.startsWith('重复提交'));
       await store.decision(
         call.fish,
-        'dsh:${_dshHash(effectId)}',
+        replay ? 'replay:${_dshHash(effectId)}' : 'dsh:${_dshHash(effectId)}',
         clock(),
-        '鱼缸岛工具',
-        reason.isEmpty ? '没有提交写入请求。' : reason,
-        state: denied ? '本机未执行' : '未提交',
+        journalSaved ? '岛上守则' : '鱼缸岛工具',
+        journalSaved
+            ? '官方插件已保存并读回，未请求岛服。'
+            : reason.isEmpty
+            ? '没有提交写入请求。'
+            : reason,
+        state: journalSaved
+            ? '插件已保存'
+            : denied
+            ? '本机未执行'
+            : '未提交',
       );
     }
     return {
@@ -464,6 +488,7 @@ extension IslandDsh on IslandService {
           !call.submitted &&
           call.vehicleEvidence != null)
         'vehicleEvidence': call.vehicleEvidence,
+      if (journalSaved) 'journalSaved': true,
       'submitted': call.submitted,
       'confirmed': call.confirmed,
       if (call.stage.isNotEmpty) 'stage': call.stage,
@@ -527,20 +552,20 @@ extension IslandDsh on IslandService {
     final proposal = plain
         ? {'answer': output['text'] ?? output['answer'] ?? ''}
         : output;
-    final verdict = await _reviewPrice(
-      call,
-      await store.profile(call.fish, at: clock()),
-      (budget) => IslandPolicy.evaluate(
-        'turn',
-        kind,
-        proposal,
-        kind: kind,
-        profile: budget,
-        context: {...ctx, 'packet': turn?.packet, 'social': _dsh.social},
-        authorized: call.authorized,
-        privateLines: call.privateLines,
-      ),
-      window: turn?.window,
+    if (kind == 'agency' && turn != null) {
+      // A hold can remove a purchase and request a corrected answer of
+      // "none". Keep the original attempt visible in this classification.
+      turn.onlySkipped = turn.onlySkipped != false && _agencySkip(proposal);
+    }
+    final verdict = IslandPolicy.evaluate(
+      'turn',
+      kind,
+      proposal,
+      kind: kind,
+      profile: await store.profile(call.fish, at: clock()),
+      context: {...ctx, 'packet': turn?.packet, 'social': _dsh.social},
+      authorized: call.authorized,
+      privateLines: call.privateLines,
     );
     turn?.reasons.addAll(verdict.reasons);
     if (verdict.blocked) {
@@ -554,7 +579,6 @@ extension IslandDsh on IslandService {
       );
       return {'blocked': true, 'reason': verdict.reasons.join('、'), 'text': ''};
     }
-    turn?.approved.add(verdict.payload);
     return {
       'text': plain ? verdict.payload['answer'] : jsonEncode(verdict.payload),
     };

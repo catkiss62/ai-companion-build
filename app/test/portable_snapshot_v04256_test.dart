@@ -1,3 +1,4 @@
+import 'package:ai_companion_localfirst/core/fishbowl/island_photo_library.dart';
 import 'package:ai_companion_localfirst/features/video/video_records.dart';
 import 'package:ai_companion_localfirst/core/sync/snapshot_restore_coordinator.dart';
 import 'package:ai_companion_localfirst/core/stickers/collected_sticker_archive.dart';
@@ -295,6 +296,96 @@ void main() {
     for(final d in [paired,previous,other]) {expect(await d.exists(),true);}
     expect(await File(p.join(rootDir.path,'live')).readAsBytes(),[9]);
   });
+
+  const islandImage = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAIAAAAUMWhjAAAAJElEQVR4nGP8z0BbwERj80ctGLVg1IJRC0YtGLVg1IJRC6gEAPHIAS8Wxt4fAAAAAElFTkSuQmCC';
+  test('island ZIP restores repeated chat-only photos from one original', () async {
+    await db.setSetting('transfer_lock', '0');
+    final storage = service.attachmentStorage;
+    final image = base64Decode(islandImage);
+    for (final id in ['a', 'b']) {
+      final draft = await storage.prepareImageBytes(
+        bytes: image,
+        source: 'assistant_album_image:island-photo-test',
+        mimeType: 'image/png',
+        previewFromOriginal: true,
+      );
+      final ref = await storage.commitDraft(draft, messageId: id);
+      await db.insertMessageWithAttachments(
+        ChatMessage(id: id, role: 'assistant', content: '照片', createdAt: DateTime.now()),
+        [ref],
+      );
+    }
+    await db.setSetting('transfer_lock', '1');
+    final bundle = await service.exportBackupBundle();
+    final zip = await decode(bundle.filePath);
+    expect(object(zip, 'manifest.json')['media_files'], hasLength(1));
+    final original = (await db.allMessageAttachments()).first.originalPath;
+    expect(zip.findFile(original), isNotNull);
+    await (await storage.fileFor(original)).delete();
+    await service.restoreBackupBundle(bundle.filePath);
+    expect(await db.companionAlbumItems(), isEmpty);
+    expect((await db.allMediaBlobs()).single.messageRefCount, 2);
+    for (final row in await db.allMessageAttachments()) {
+      expect(row.thumbnailPath, original);
+      expect(await (await storage.fileFor(row.originalPath)).readAsBytes(), image);
+    }
+  });
+
+  for (final ordinaryOwner in [false, true]) {
+    test('island ZIP keeps shared history and album, ordinary owner=$ordinaryOwner', () async {
+      await db.setSetting('transfer_lock', '0');
+      final image = base64Decode(islandImage);
+      final library = IslandPhotoLibrary(database: db);
+      final album = await library.importPhoto(
+        fish: 'test',
+        item: {'item_id': 'al_00000000000000a1', 'kind': 'photo'},
+        download: (_) async => image,
+        current: () async => true,
+      );
+      final old = (await db.companionAlbumItems()).single;
+      expect(old.originalPath, isNot(old.thumbnailPath));
+      final storage = service.attachmentStorage;
+      final original = await storage.fileFor(old.originalPath);
+      final file = await storage.fileFor(old.thumbnailPath);
+      for (final id in ['a', 'b', if (ordinaryOwner) 'ordinary']) {
+        final ref = await storage.referenceSharedImage(
+          original,
+          messageId: id,
+          source: id == 'ordinary' ? 'file' : 'assistant_album_image:$album',
+          database: db,
+        );
+        await db.insertMessageWithAttachments(ChatMessage(
+          id: id,
+          role: id == 'ordinary' ? 'user' : 'assistant',
+          content: '照片',
+          createdAt: DateTime.now(),
+        ), [ref]);
+      }
+      await db.setSetting('transfer_lock', '1');
+      final bundle = await service.exportBackupBundle();
+      final zip = await decode(bundle.filePath);
+      final paths = object(zip, 'manifest.json')['media_files'] as Map;
+      expect(paths, hasLength(ordinaryOwner ? 2 : 1));
+      expect(zip.findFile(old.originalPath), isNotNull);
+      expect(zip.findFile(old.thumbnailPath) != null, ordinaryOwner);
+      expect((await db.companionAlbumItems()).single.thumbnailPath, old.thumbnailPath);
+      await original.delete();
+      await file.delete();
+      await service.restoreBackupBundle(bundle.filePath);
+      final rows = await db.allMessageAttachments();
+      expect(rows, hasLength(ordinaryOwner ? 3 : 2));
+      final saved = (await db.companionAlbumItems()).single;
+      expect(saved.id, old.id);
+      expect(saved.thumbnailPath, ordinaryOwner ? old.thumbnailPath : old.originalPath);
+      for (final row in rows) {
+        expect(row.thumbnailPath, saved.thumbnailPath);
+        expect(await (await storage.fileFor(row.originalPath)).readAsBytes(), image);
+      }
+      expect(await (await storage.fileFor(saved.thumbnailPath)).exists(), true);
+      expect((await db.allMediaBlobs()).single.albumRefCount, 1);
+      expect(await db.takeUnreferencedMediaBlobs(), isEmpty);
+    });
+  }
 
   test('real ZIP restores event-owned game pictures without a chat attachment owner',() async {
     await db.setSetting('transfer_lock','0');

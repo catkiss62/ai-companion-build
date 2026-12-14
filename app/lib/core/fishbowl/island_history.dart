@@ -85,8 +85,8 @@ class JingyuIssue {
     'verb': '动作名缺失、冲突或不在本轮支持的范围内',
     'missing': '动作缺少必要字段',
     'owner_only': '头像只由主人设置',
-    'budget': '暂时没有可用的消费额度',
-    'photo': '可用本轮可见的已有相片，现拍配图需有拍摄次数和消费额度',
+    'budget': '当时记录为消费额度不足',
+    'photo': '可用本轮可见的已有相片，现拍配图按岛服规则处理',
     'length': '内容过长，评论和招呼最多40字、动态80字、签名20字',
     'activity': '邀约活动只能选拍照、吃饭或逛店',
     'feed': '请核对本轮动态号和评论内容',
@@ -99,8 +99,37 @@ class JingyuIssue {
       jsonEncode({'action': op, 'issue': why, 'fields': keys});
 }
 
-String _turnTitle(Object? kind, Map ask, Map? payload) {
+// DSH may add next_wake to any answer, including its own scheduled skip.
+// This classification is only for display; it never changes the action.
+bool _agencySkip(Map? payload) {
+  if (payload == null || payload['wish'] == 'blocked') return false;
+  const metadata = {'do', 'action', 'note', 'reason', 'wish', 'next_wake'};
+  final world = payload['world'];
+  if (world != null && world is! Map) return false;
+  var explicit = false;
+  for (final row in [payload, if (world is Map) world]) {
+    for (final entry in row.entries) {
+      if (entry.key == 'world' && identical(row, payload)) continue;
+      if (!metadata.contains(entry.key)) return false;
+      if (entry.key == 'do' || entry.key == 'action') {
+        if (entry.value != 'none') return false;
+        explicit = true;
+      }
+    }
+  }
+  return explicit;
+}
+
+String _turnTitle(
+  Object? kind,
+  Map ask,
+  Map? payload, {
+  required bool modelSkipped,
+}) {
   final world = payload?['world'];
+  if (kind == 'agency' && modelSkipped && _agencySkip(payload)) {
+    return '岛上决定 · 主动略过';
+  }
   final wake = payload?['wake'];
   final plan = wake is Map ? wake['plan'] : payload?['plan'];
   final stops = plan is Map ? plan['stops'] : null;
@@ -428,11 +457,13 @@ Future<String> _updateDecision(
 String? _reasonCode(Object? raw) {
   if (raw is! String) return null;
   // Retain the local policy code, never the request, target or message.
+  // B01/B02 are legacy records. New orders have no local amount veto.
   final policy = RegExp(
-    r'(?:^| )(A01|A02|P01|P02|R01|R02|B01|B02) ',
+    r'(?:^| )(A01|A02|P01|P02|R01|R02|B01|B02|M01) ',
   ).firstMatch(raw);
   if (policy != null) return 'local_${policy[1]}';
   for (final pair in const {
+    '重复提交': 'duplicate',
     '防止重复提交': 'duplicate',
     '额度或次数': 'limit',
     '指令、目标': 'parameters',

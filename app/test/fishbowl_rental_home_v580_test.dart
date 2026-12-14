@@ -49,16 +49,13 @@ void main() {
     }
   });
 
-  test('only the matching official bed quote uses the normal allowance', () {
+  test('bed quotes inform spending without rejecting a rental', () {
     const world = {'do': 'rent_unit', 'unit': 2, 'days': 7, 'free': true};
     final exact = _submit(world, profile: {'coinLeft': 14});
     expect(exact.blocked, isFalse);
     expect(exact.charge?['coin'], '14');
-    expect(
-      _submit(world, profile: {'coinLeft': 13}).reasons.single,
-      contains('B01'),
-    );
-    expect(_submit(world, profile: _zero).blocked, isTrue);
+    expect(_submit(world, profile: {'coinLeft': 13}).charge, exact.charge);
+    expect(_submit(world, profile: _zero).blocked, isFalse);
     final unknown = _submit({'do': 'rent_unit', 'unit': 4, 'kind': 'bed'});
     expect(unknown.blocked, isFalse);
     expect(unknown.charge?['kind'], 'open');

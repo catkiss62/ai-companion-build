@@ -71,21 +71,29 @@ abstract final class IslandWallet {
   /// separate from the family's balance. A missing quote is not zero.
   static String allowanceText(Map profile) {
     final limit = islandAmount(profile['coinLimit']);
-    final left = islandAmount(profile['coinLeft']);
+    final used = islandAmount(
+      profile['coinReferenceUsed'] ?? profile['coinSpent'],
+    );
     final balance = islandAmount(profile['coinBalance']);
     final estimate = profile['coinRateMissing'] == true
         ? '按岛服起步价暂估'
         : profile['coinRateEstimated'] == true
         ? '按上次汇价估算'
         : '';
+    final pending =
+        (profile['coinPending'] ?? 0) > 0 ||
+        (profile['coinAwaitingReceipt'] ?? 0) > 0;
     return [
-      if (limit.isNotEmpty && left.isNotEmpty)
-        '今天日常消费$estimate上限 $limit 鲸币，当前可用 $left 鲸币。'
-      else if (profile['canSpend'] != false)
-        '日常消费的鲸币额度待查汇价，提交时由本机核算。',
+      if (limit.isNotEmpty && (islandMicros(limit) ?? 0) > 0)
+        '今天日常消费参考$estimate $limit 鲸币，可按兴趣超出。'
+      else
+        '今天没有日常消费参考，自主决定花费。',
+      if ((islandMicros(used) ?? 0) > 0)
+        '本机今日已确认日常花费${profile['coinDirectEquivalent'] != null ? '折合约' : ''} $used 鲸币。',
+      if (pending) '另有订单等岛服核实。',
       if (balance.isNotEmpty && profile['coinWalletStale'] != true)
         '上次同步的共享钱包有 $balance 鲸币。',
-      '换币只增加持币，不增加日常额度。购车、首次上牌和购置税单独结算。',
+      '换币不算消费。购车、首次上牌和购置税单独结算。',
     ].join();
   }
 

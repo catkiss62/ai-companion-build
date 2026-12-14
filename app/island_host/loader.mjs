@@ -59,11 +59,12 @@ export async function loadPlugin(vendorDir, hooks) {
     },
   })
   try {
-    const [plugin, isle, cobuild] = await Promise.all([
+    const [plugin, isle, cobuild, journal] = await Promise.all([
       import(index), import(new URL('isle-tools.js',lib)), import(new URL('cobuild.js',lib)),
+      import(new URL('journal.js',lib)),
     ])
     if (Object.keys(hooks).some(name => !wrapped.has(name))) throw Error('DSH_HOST_HOOK_MISSING')
-    return { plugin, isle, cobuild, release:() => registration.deregister() }
+    return { plugin, isle, cobuild, rulesMax:journal.RULES_MAX, release:() => registration.deregister() }
   } catch (e) {
     registration.deregister()
     throw e

@@ -16,6 +16,12 @@ import '../storage/shared_media_lock.dart';
 import 'island_client.dart';
 import 'island_nickname.dart';
 
+class IslandChatPhoto {
+  const IslandChatPhoto(this.description, this.load);
+  final String description;
+  final Future<List<int>> Function() load;
+}
+
 /// An album URL is a capability. Do not put the URL, access code or raw item
 /// number in the main DB, conversation, photo caption, or a transferred backup.
 class IslandPhotoLibrary {
@@ -23,7 +29,36 @@ class IslandPhotoLibrary {
     : db = database ?? AppDatabase.instance;
   final AppDatabase db;
   static const source = 'fishbowl_photo';
-  static const tags = ['fishbowl', 'self_image', 'anime'];
+  static const tags = ['self_image', 'anime'];
+
+  // The island inbox holds a stable opaque key. There is no app album row
+  // for this image. A capability is live only during this attachment call.
+  static const remotePrefix = 'island-photo-';
+  static bool remote(String id) => id.startsWith(remotePrefix);
+
+  Future<String> photoId(String identity) async {
+    final legacy = await db.companionAlbumItemForSource(source, identity);
+    if (legacy != null) {
+      _check(legacy);
+      return legacy.id;
+    }
+    return '$remotePrefix$identity';
+  }
+
+  final _sources = <String, IslandChatPhoto>{};
+
+  Future<void> attachPhoto(
+    String id,
+    IslandChatPhoto photo,
+    Future<void> Function(String) attach,
+  ) async {
+    _sources[id] = photo;
+    try {
+      await attach(id);
+    } finally {
+      _sources.remove(id);
+    }
+  }
 
   static String key(String fish, String item) =>
       sha256.convert(utf8.encode('$fish/$item')).toString();
@@ -363,7 +398,7 @@ class IslandPhotoLibrary {
       'vision_summary': '岛上相册说明（未识图）· ${safeText(description)}',
       'vision_model': '',
       'ai_reason': '鱼缸岛相册中已完成的作品。',
-      'category': 'fishbowl',
+      'category': tags.first,
       'user_tags_json': jsonEncode(normalizeAlbumTags(tags)),
       'category_source': 'fishbowl',
       'lifecycle_state': 'saved',
@@ -395,8 +430,32 @@ class IslandPhotoLibrary {
   Future<MessageAttachment> prepare(
     String albumId,
     String messageId,
-    PendingMediaOwner pending,
-  ) async {
+    PendingMediaOwner pending, {
+    Future<IslandChatPhoto> Function(String)? resolve,
+  }) async {
+    if (remote(albumId)) {
+      final photo = _sources[albumId] ?? await resolve?.call(albumId);
+      if (photo == null) throw const IslandError('这张岛照的分享已结束。');
+      final bytes = await photo.load();
+      final storage = MessageAttachmentStorage(db: db);
+      final draft = await storage.prepareImageBytes(
+        bytes: bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
+        source: 'assistant_album_image:$albumId',
+        mimeType: mime(bytes),
+        previewFromOriginal: true,
+      );
+      final attachment = await storage.commitDraft(
+        draft,
+        messageId: messageId,
+        pendingOwner: pending,
+      );
+      return attachment.copyWith(
+        visionStatus: MessageAttachment.visionCompletedStatus,
+        visionSummary: '岛上相册说明（未识图）· ${safeText(photo.description)}',
+        visionModel: 'album_index',
+        visionUpdatedAt: DateTime.now(),
+      );
+    }
     final rows = await (await db.database).query(
       'companion_album_candidates',
       where: 'id=?',

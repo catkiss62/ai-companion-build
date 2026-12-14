@@ -46,6 +46,7 @@ object RuntimeDiagnosticStore {
                 when (key) {
                     "generation", "sourceGeneration", "targetActivationGeneration",
                     "payloadBytes", "totalBytes", "sdk", "count", "inputChars",
+                    "windowAgeMs", "inputAgeMs", "afterStopMs",
                     "pssKb", "rssKb", "threads", "segmentIndex", "wavBytes",
                     "phoneCount", "phoneMin", "phoneMax", "semanticCount",
                     "validPhoneCount", "decoderIterations", "pcmDurationMs" ->

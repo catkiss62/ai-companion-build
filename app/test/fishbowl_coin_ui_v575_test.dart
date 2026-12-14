@@ -27,6 +27,7 @@ Map<String, dynamic> _wallet() => {
   'coinRateDay': '0.02',
   'coinLimit': '100',
   'coinLeft': '72.5',
+  'coinReferenceLeft': '88',
   'coinSpent': '12',
   'coinPending': 1,
   'localLeftMicros': 1450000,
@@ -136,16 +137,16 @@ void main() {
       expect(find.text('¥ 9.50'), findsOneWidget);
       expect(find.textContaining('¥2.00 · 100 鲸币'), findsOneWidget);
       expect(find.text('已用 12 鲸币'), findsOneWidget);
-      expect(find.text('剩余 72.5 鲸币'), findsOneWidget);
+      expect(find.text('参考余量 88 鲸币'), findsOneWidget);
       expect(find.text('1 笔待核对'), findsOneWidget);
       await _expand(tester);
       expect(find.textContaining('1 鲸币折 ¥0.02\n'), findsOneWidget);
       expect(find.textContaining('1 鲸币折 ¥0.021'), findsOneWidget);
-      expect(find.textContaining('最后一笔可能超出日限'), findsOneWidget);
+      expect(find.textContaining('最后一笔可能超出日限'), findsNothing);
       expect(find.textContaining('¥1.62'), findsOneWidget);
       expect(find.textContaining('可能包括手动兑换'), findsOneWidget);
       expect(find.textContaining('官网每日上限  ¥5.00'), findsOneWidget);
-      expect(find.textContaining('本机剩余额度  ¥1.45'), findsOneWidget);
+      expect(find.textContaining('超出参考也能继续消费'), findsOneWidget);
       expect(find.textContaining('4 鲸币   其中补兑 ¥0.03'), findsOneWidget);
       expect(find.text('75 鲸币   ¥1.50'), findsOneWidget);
       expect(find.text('2 鲸币'), findsOneWidget);
@@ -155,6 +156,21 @@ void main() {
     },
   );
 
+  testWidgets('over-reference spending remains visible without a device veto', (
+    tester,
+  ) async {
+    final profile = _wallet()
+      ..remove('coinReferenceLeft')
+      ..['coinReferenceOver'] = '17'
+      ..['coinSpent'] = '117'
+      ..['canSpend'] = false;
+    await _show(tester, profile);
+    expect(find.text('已用 117 鲸币'), findsOneWidget);
+    expect(find.text('超出参考 17 鲸币'), findsOneWidget);
+    expect(find.textContaining('暂缓'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'unavailable quotes stay unknown and cached wallet records are labelled',
     (tester) async {
@@ -163,6 +179,7 @@ void main() {
         ..remove('coinRateDay')
         ..remove('coinLimit')
         ..remove('coinLeft')
+        ..remove('coinReferenceLeft')
         ..remove('localLeftMicros')
         ..remove('piggy')
         ..remove('spent')
@@ -171,8 +188,8 @@ void main() {
         ..['canSpend'] = false;
       await _show(tester, profile);
       expect(find.text('鲸币余额（旧记录）'), findsOneWidget);
-      expect(find.text('剩余 待核实'), findsOneWidget);
-      expect(find.text('本机暂缓新的付费活动'), findsOneWidget);
+      expect(find.text('参考余量 待核实'), findsOneWidget);
+      expect(find.text('本机暂缓新的付费活动'), findsNothing);
       await _expand(tester);
       expect(find.text('最近交易（旧记录）'), findsOneWidget);
       expect(find.textContaining('今日换算价待核实'), findsOneWidget);

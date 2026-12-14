@@ -24,13 +24,8 @@ Future<void> _observeIslandSpend(
 String _ordinaryLimitText(Map profile) {
   return [
     IslandWallet.allowanceText(profile),
-    if (profile['canSpend'] == false)
-      (profile['coinPending'] ?? 0) > 0
-          ? '日常消费还在核账，可参加免费活动，已有车辆仍可首次上牌。'
-          : '今天日常额度已用完，可参加免费活动，已有车辆仍可首次上牌。'
-    else
-      '吃饭、购物、普通娱乐由你决定。一次可以安排多站消费，有报价按总额选择，普通活动暂时没有报价也可以交给岛服，按实际回执记账。',
-    '实际成交与扣款以岛服回执为准。拍照、绘画、点歌走独立订单，受每周次数限制。',
+    '按兴趣决定是否消费，喜欢的活动可以超出参考。实际成交与扣款以岛服回执为准。'
+        '自己单独下单拍照、绘画和点歌按每周次数设置执行。',
   ].join();
 }
 
@@ -154,25 +149,5 @@ extension IslandWalletSync on IslandService {
     } on FormatException {
       // No wallet fields are derived from an invalid response.
     }
-  }
-
-  // Re-evaluate the unchanged action after a quote, without asking the model
-  // again. Never delay free social actions, or a turn near its deadline.
-  Future<IslandVerdict> _reviewPrice(
-    _DshCall call,
-    Map<String, dynamic> initial,
-    IslandVerdict Function(Map<String, dynamic>) evaluate, {
-    IslandModelWindow? window,
-  }) async {
-    final first = evaluate(initial);
-    if (!first.needsQuote ||
-        !call.writes && call.owner ||
-        window != null && window.modelTime < const Duration(seconds: 4)) {
-      return first;
-    }
-    await call.check();
-    await _walletRead(call.binding, call.epoch, IslandRead.myIsland);
-    await call.check();
-    return evaluate(await store.profile(call.fish, at: clock()));
   }
 }

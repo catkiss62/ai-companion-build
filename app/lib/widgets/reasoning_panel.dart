@@ -8,6 +8,7 @@ class ReasoningPanel extends StatefulWidget {
     super.key,
     required this.reasoning,
     this.streaming = false,
+    this.collapseOnTurn = 0,
     this.messageId = '',
     this.translationScope,
     this.translationService,
@@ -15,6 +16,7 @@ class ReasoningPanel extends StatefulWidget {
 
   final String reasoning;
   final bool streaming;
+  final int collapseOnTurn;
   final String messageId;
   final ReasoningTranslationScope? translationScope;
   final ReasoningTranslationService? translationService;
@@ -57,6 +59,9 @@ class _ReasoningPanelState extends State<ReasoningPanel> {
       _translationError = null;
       _translating = false;
       _loadCachedTranslation();
+    }
+    if (!widget.streaming && oldWidget.collapseOnTurn != widget.collapseOnTurn) {
+      _expanded = false;
     }
     if (!oldWidget.streaming && widget.streaming && !_expanded) {
       _expanded = true;
@@ -119,6 +124,8 @@ class _ReasoningPanelState extends State<ReasoningPanel> {
         borderRadius: BorderRadius.circular(12),
       ),
       child: ExpansionTile(
+        // Recreate only the fold control, preserving translation and bubble state.
+        key: ValueKey((widget.messageId, widget.streaming ? -1 : widget.collapseOnTurn)),
         dense: true,
         initiallyExpanded: widget.streaming,
         tilePadding: const EdgeInsets.symmetric(horizontal: 10),

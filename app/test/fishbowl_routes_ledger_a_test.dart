@@ -134,14 +134,14 @@ void main() {
       },
     );
     test(
-      'combined direct ticket fees and coin costs check the same daily budget',
+      'combined direct fees and coin costs can exceed the reference',
       () async {
         expect(
           await reserve('tooMuch', [
             {...first, 'price_coin': 99},
             cash,
           ]),
-          false,
+          true,
         );
         expect(
           await reserve('fits', [
@@ -157,11 +157,26 @@ void main() {
       'known portions still count for an unpriced route; late receipts are counted',
       () async {
         await send([first]);
-        expect((await budget())['canSpend'], false);
+        expect((await budget())['coinReferenceUsed'], '0');
+        expect((await budget())['coinLeft'], '99');
+        expect((await budget())['coinPending'], 1);
+        expect(
+          await reserve('excess', [
+            {...first, 'price_coin': 99},
+            second,
+          ]),
+          true,
+        );
+        expect((await budget())['coinReferenceLeft'], '100');
+        await db.update('island_coin_orders', {
+          'phase': 'cancelled',
+        }, where: "turn='excess'");
         now = now.add(const Duration(seconds: 121));
         expect((await budget())['coinLeft'], '99');
         await result({'receipt_id': 'paid1', 'spent_coin': 1});
         await result({'receipt_id': 'paid2', 'spent_coin': 110});
+        await result({'receipt_id': 'paid2', 'spent_coin': 110});
+        expect((await budget())['coinPending'], 0);
         expect((await budget())['coinSpent'], '111');
         expect((await budget())['coinLeft'], '0');
       },
@@ -244,7 +259,7 @@ void main() {
     });
 
     test(
-      'a combined coin quote and photo fee cannot spend separate budgets',
+      'a combined coin quote and photo fee remains a single charge even over reference',
       () async {
         Future<bool> hold(String id, String amount) => db.transaction(
           (txn) => IslandCoinLedger.reserve(
@@ -263,7 +278,7 @@ void main() {
             dispatch: true,
           ),
         );
-        expect(await hold('over', '99'), false);
+        expect(await hold('over', '99'), true);
         expect(await hold('fits', '98'), true);
         expect((await budget())['coinLeft'], '0');
       },

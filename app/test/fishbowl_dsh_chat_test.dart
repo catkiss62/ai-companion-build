@@ -395,7 +395,7 @@ void main() {
     },
   );
   test(
-    'explicit controls, malformed calls, stale attempts and owner changes cannot cause writes',
+    'explicit controls, malformed calls, regeneration and owner changes cannot cause writes',
     () async {
       const send = '给小澄发私信，说“晚安”';
       for (final raw in [
@@ -411,9 +411,6 @@ void main() {
         ], id: 'ctl_$raw');
         expect(f.host.sent, isEmpty, reason: raw);
       }
-      await f.chat('鱼缸岛，$send', [
-        [phone('小澄')],
-      ], at: f.now.subtract(const Duration(minutes: 16)));
       await f.chat('鱼缸岛，$send', [
         [phone('小澄')],
       ], writes: false);
@@ -466,28 +463,67 @@ void main() {
           isNull,
         );
       }
-      expect(DshOwner.parse('鱼缸岛，先帮我拟一条给小澄的私信').hold, isTrue);
+      expect(DshOwner.parse('鱼缸岛，先帮我拟一条给小澄的私信').holdMessages, isTrue);
     },
   );
   test(
-    'gallery consent is scoped to the current owner sentence following a real offer',
-    () {
+    'the plugin receives the current gallery approval without a local fixed phrase or price',
+    () async {
+      const text = '鱼缸岛刚才那张试画就按她说的来，现在开始吧。';
       const args = {'world': '{"do":"gallery_confirm","quote":"q-1"}'};
-      const last = ['小鲸鱼：鱼缸岛试画报价是 20 鲸币。'];
-      final owner = DshOwner.parse('画吧！');
-      expect(owner.relevant(last, false), isTrue);
-      expect(owner.galleryWords('fishbowl_isle_act', args, last), '画吧！');
-      expect(owner.galleryWords('fishbowl_isle_act', args, []), isNull);
       expect(
-        owner.galleryWords('fishbowl_isle_act', {
-          'world': {'do': 'sprite_set'},
-        }, last),
-        isNull,
+        DshOwner.parse('画吧！').relevant(['小鲸鱼：鱼缸岛试画报价是 20 鲸币。'], false),
+        isTrue,
       );
-      expect(
-        DshOwner.parse('她说“画吧！”').galleryWords('fishbowl_isle_act', args, last),
-        isNull,
-      );
+      await f.chat(text, [
+        [call('trial', 'fishbowl_isle_act', args)],
+      ]);
+      final context = f.host.invoked.single['context'] as Map;
+      expect(context['ownerWords'], text);
+      expect(context['ownerApproval'], true);
+    },
+  );
+  test(
+    'owner delivery survives a long first pass with background autonomy off',
+    () async {
+      await f.store.autonomy('me', false);
+      const send = '鱼缸岛，给小澄发私信，说“晚安”';
+      await f.chat(send, [
+        [phone('小澄')],
+      ], at: f.now.subtract(const Duration(minutes: 16)));
+      expect(f.host.sent.single['text'], '晚安');
+    },
+  );
+  test(
+    'conditional relay waits without holding travel or a separate recipient',
+    () async {
+      const send = '去市场吧。如果她出现，给小澄发私信说「你好」。现在给小舟发私信说「晚上好」';
+      await f.chat(send, [
+        [phone('小澄')],
+        [phone('小舟')],
+        [
+          call('go', 'fishbowl_town_go', {'plan': '去市场'}),
+        ],
+      ]);
+      expect(f.host.sent, [
+        {'to': 'f_two', 'text': '晚上好'},
+      ]);
+      expect(f.host.invoked.last['name'], 'fishbowl_town_go');
+    },
+  );
+  test(
+    'a refused DM can be requested again with a new call id while successful sends stay deduplicated',
+    () async {
+      f.host.answers.addAll([
+        {'ok': false, 'state': 'refused', 'reason': '暂时不能发'},
+        {'ok': true, 'outcome': 'sent'},
+      ]);
+      final facts = await f.chat('给小澄发私信说「你好」', [
+        for (final id in ['try1', 'try1', 'try2', 'try3'])
+          [phone('小澄', id: id)],
+      ]);
+      expect(f.host.sent, hasLength(2), reason: facts);
+      expect(facts, contains('"confirmed":true'));
     },
   );
   test(

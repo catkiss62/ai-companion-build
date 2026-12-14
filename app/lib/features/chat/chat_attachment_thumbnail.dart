@@ -54,6 +54,9 @@ class _ChatAttachmentThumbnailState extends State<ChatAttachmentThumbnail> {
     final sticker =
         attachment.source.startsWith('assistant_sticker:') ||
         attachment.source.startsWith('user_sticker:');
+    final islandPreview =
+        attachment.thumbnailPath == attachment.originalPath &&
+        attachment.source.startsWith('assistant_album_image:island-');
     final ratio = attachment.width > 0 && attachment.height > 0
         ? attachment.width / attachment.height
         : 220 / 150;
@@ -86,6 +89,14 @@ class _ChatAttachmentThumbnailState extends State<ChatAttachmentThumbnail> {
                   borderRadius: BorderRadius.circular(16),
                   child: Image.file(
                     snapshot.data!,
+                    cacheWidth:
+                        islandPreview && ratio >= 1 && attachment.width > 480
+                        ? 480
+                        : null,
+                    cacheHeight:
+                        islandPreview && ratio < 1 && attachment.height > 480
+                        ? 480
+                        : null,
                     fit: BoxFit.contain,
                     errorBuilder: (_, __, ___) => const MissingChatAttachment(),
                   ),

@@ -129,13 +129,15 @@ extension IslandAlbumRecovery on IslandService {
     String albumId,
     IslandPhotoLibrary photos,
   ) async {
-    final saved = await photos.restoreItem(identity, albumId);
-    if (saved == null ||
-        saved.id != albumId ||
-        !IslandPhotoLibrary.restorable(saved) ||
-        !await activeBinding(nonce)) {
-      return;
+    if (!IslandPhotoLibrary.remote(albumId)) {
+      final saved = await photos.restoreItem(identity, albumId);
+      if (saved == null ||
+          saved.id != albumId ||
+          !IslandPhotoLibrary.restorable(saved)) {
+        return;
+      }
     }
+    if (!await activeBinding(nonce)) return;
     final db = await store.db;
     await db.transaction((txn) async {
       if (await _imageVetoed(txn, fish, identity)) return;

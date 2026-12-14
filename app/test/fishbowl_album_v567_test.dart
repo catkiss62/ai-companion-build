@@ -14,7 +14,7 @@ import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_stories.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
-import 'package:ai_companion_localfirst/core/phone/companion_album_search_policy.dart';
+import 'package:ai_companion_localfirst/core/models/companion_album.dart';
 import 'package:ai_companion_localfirst/core/storage/pending_media_owner.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -86,6 +86,7 @@ void main() {
     ],
     'url': 'https://not-an-island.invalid/file',
   };
+  var choose = true;
   const photo = {
     'what': 'photo_done',
     'order_id': 'sm_9',
@@ -124,6 +125,7 @@ void main() {
     body = await _photoBytes();
     stale = false;
     rich = false;
+    choose = true;
     account = 'f1';
     await store.save('f1', {'id': 'f1'}, now);
     await store.setEnabled('f1', true);
@@ -171,7 +173,7 @@ void main() {
             expect(lane, 'fishbowl_event_share');
             expect(jsonEncode(messages), isNot(contains(imageId)));
             expect(jsonEncode(messages), isNot(contains('f_peer')));
-            return {'share': true, 'rich': rich, 'text': '桥边这张好喜欢。'};
+            return {'share': choose, 'rich': rich, 'text': '桥边这张好喜欢。'};
           },
     );
     library = IslandPhotoLibrary(database: app);
@@ -420,7 +422,7 @@ void main() {
   }
 
   test(
-    'confirmed event joins on order id, real bytes go to three tags and share a single blob with proactive message',
+    'sync indexes one receipt without downloading or saving, a chosen share owns only the original',
     () async {
       events = [event(1, 'media', photo), event(2, 'media', photo)];
       items.insert(0, {
@@ -431,25 +433,17 @@ void main() {
       await service.syncEventsOnce();
       expect(await stories.offer(now), isNull);
       await service.syncIslandPhotos(library: library);
-      expect(files, [imageId]);
+      expect(files, isEmpty);
       expect(await local.query('island_stories'), hasLength(1));
-      final albums = await app.companionAlbumItems();
+      expect(await app.companionAlbumItems(), isEmpty);
+      expect(await app.allMediaBlobs(), isEmpty);
+      expect(companionAlbumTagKeys, isNot(contains('fishbowl')));
+      expect(normalizeAlbumTags(['fishbowl', 'self_image', 'anime']), [
+        'self_image',
+        'anime',
+      ]);
       expect(
-        albums.single.tags,
-        containsAll(['fishbowl', 'self_image', 'anime']),
-      );
-      expect(
-        CompanionAlbumSearchPolicy.rank(query: '鱼缸岛', items: albums),
-        hasLength(1),
-      );
-      expect(albums.single.hasOriginal, isTrue);
-      expect(albums.single.width, 24);
-      expect(albums.single.height, 32);
-      expect(albums.single.summary, contains('同伴'));
-      expect(
-        jsonEncode(
-          await (await app.database).query('companion_album_candidates'),
-        ),
+        jsonEncode(await local.query('island_album_inbox')),
         isNot(contains(imageId)),
       );
       expect(await app.tryAcquireProactiveLease(), isTrue);
@@ -458,18 +452,43 @@ void main() {
       ))!;
       final story = (await stories.offer(now))!;
       final message = await stories.share(story, now, fence);
-      expect(message?.attachments.single.blobId, albums.single.blobId);
+      final image = message!.attachments.single;
+      expect(files, [imageId]);
+      expect(image.thumbnailPath, image.originalPath);
+      expect(image.width, 24);
+      expect(image.height, 32);
+      expect(image.visionSummary, contains('同伴'));
+      expect(image.source, isNot(contains(imageId)));
+      expect(await app.companionAlbumItems(), isEmpty);
       final saved = await app.messageById(story.id);
-      expect(saved?.attachments.single.blobId, albums.single.blobId);
-      expect((await app.mediaBlobById(albums.single.blobId))?.albumRefCount, 1);
-      expect(
-        (await app.mediaBlobById(albums.single.blobId))?.messageRefCount,
-        1,
-      );
+      expect(saved?.attachments.single.blobId, image.blobId);
+      final blob = (await app.mediaBlobById(image.blobId))!;
+      expect(blob.albumRefCount, 0);
+      expect(blob.messageRefCount, 1);
+      expect(blob.thumbnailPath, blob.originalPath);
+      expect(blob.thumbnailSha256, blob.originalSha256);
       expect(await stories.offer(now), isNull);
       await app.releaseProactiveLease();
     },
   );
+  test('declining a story never downloads or reserves an original', () async {
+    choose = false;
+    events = [event(1, 'media', photo)];
+    await service.syncEventsOnce();
+    await service.syncIslandPhotos(library: library);
+    expect(await app.tryAcquireProactiveLease(), isTrue);
+    final fence = (await app.captureBrainWorkFence(
+      leaseKey: 'proactive_lease_until',
+    ))!;
+    final story = (await stories.offer(now))!;
+    expect(await stories.share(story, now, fence), isNull);
+    expect(files, isEmpty);
+    expect(await app.messageById(story.id), isNull);
+    expect(await app.allMediaBlobs(), isEmpty);
+    expect(await app.companionAlbumItems(), isEmpty);
+    await app.releaseProactiveLease();
+  });
+
   test('turning sync off and back on cancels a prepared photo share', () async {
     events = [event(1, 'media', photo)];
     await service.syncEventsOnce();
@@ -594,7 +613,7 @@ void main() {
       await app.releaseProactiveLease();
       await service.queueIslandPhoto('n', '最新', library: library);
       expect(files, hasLength(1));
-      expect(await app.companionAlbumItems(), hasLength(1));
+      expect(await app.companionAlbumItems(), isEmpty);
     },
   );
 
@@ -623,9 +642,9 @@ void main() {
       );
       expect(files, isEmpty);
       await service.queueIslandPhoto('n', '最新', library: library);
-      expect(files, [imageId]);
+      expect(files, isEmpty);
       await service.queueIslandPhoto('n', '最新的定制绘画', library: library);
-      expect(files, [imageId, painting]);
+      expect(files, [painting]);
       expect(await app.companionAlbumItems(), hasLength(1));
     },
   );
@@ -650,10 +669,24 @@ void main() {
       );
       expect(files, isEmpty);
       body = utf8.encode('<html>Sorry not an image</html>');
+      expect(await app.tryAcquireProactiveLease(), isTrue);
+      final fence = (await app.captureBrainWorkFence(
+        leaseKey: 'proactive_lease_until',
+      ))!;
+      final owner = PendingMediaOwner.proactive(messageId: 'bad', fence: fence);
       expect(
-        await service.queueIslandPhoto('n', '最新', library: library),
+        await service.queueIslandPhoto(
+          'n',
+          '最新',
+          library: library,
+          attach: (id) async {
+            await library.prepare(id, 'bad', owner);
+          },
+        ),
         contains('没能'),
       );
+      await app.releasePendingMedia(owner);
+      await app.releaseProactiveLease();
       expect(await app.companionAlbumItems(), isEmpty);
       await service.enable('n', false);
       await expectLater(

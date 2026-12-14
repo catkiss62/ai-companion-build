@@ -1534,6 +1534,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                       _MessageBubble(
                         key: ValueKey(item.message!.id),
                         message: item.message!,
+                        acceptedTurn: controller.acceptedTurn,
                         toolOutcomes: controller.toolOutcomesForMessage(
                           item.message!.id,
                         ),
@@ -3196,6 +3197,7 @@ class _InterruptionMarker extends StatelessWidget {
 class _MessageBubble extends StatelessWidget {
   const _MessageBubble({
     super.key,
+    required this.acceptedTurn,
     required this.message,
     required this.toolOutcomes,
     required this.showForeignReplies,
@@ -3216,6 +3218,7 @@ class _MessageBubble extends StatelessWidget {
     this.onDelete,
     this.onRetryVision,
   });
+  final int acceptedTurn;
   final ChatMessage message;
   final List<AgentToolOutcomeRecord> toolOutcomes;
   final bool showForeignReplies;
@@ -3327,6 +3330,7 @@ class _MessageBubble extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 5),
               child: ReasoningPanel(
+                collapseOnTurn: acceptedTurn,
                 reasoning: message.reasoningContent,
                 messageId: message.id,
                 translationScope: ReasoningTranslationScope.chat,
@@ -3424,6 +3428,7 @@ class _MessageBubble extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 5),
             child: ReasoningPanel(
+              collapseOnTurn: acceptedTurn,
               reasoning: message.reasoningContent,
               messageId: message.id,
               translationScope: ReasoningTranslationScope.chat,

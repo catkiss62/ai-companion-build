@@ -4,7 +4,7 @@ import 'island_client.dart';
 
 part 'island_asset_ledger.dart';
 
-/// Local purchasing power. The service's ticket bill is a different limit:
+/// Daily spending reference. The service handles its own limits:
 /// converting tickets into coins is not another purchase. Never infer our
 /// spending from changes to a wallet shared by several fish.
 class IslandCoinLedger {
@@ -12,7 +12,7 @@ class IslandCoinLedger {
 
   static const _unit = 1000000;
   // Official DSH guide.js FX_RULE starting price, in micro-yuan. This is
-  // only a provisional conversion for local limits, never a wallet quote,
+  // only a provisional conversion for the daily reference, never a wallet quote,
   // an instruction to exchange currency, or a stored daily rate.
   static const _startingPrice = 4000;
   static const _waitMs = 120000;
@@ -240,7 +240,7 @@ class IslandCoinLedger {
       [day, fish],
     );
     final fixed = profile.firstOrNull?['rate'] as int?;
-    // An earlier confirmed quote can guide reservations while today's
+    // An earlier confirmed quote can guide estimates while today's
     // endpoint is unavailable. Never pin this estimate as today's rate.
     final rate =
         fixed ??
@@ -254,12 +254,15 @@ class IslandCoinLedger {
     // Confirmed direct debits for this day plus open holds (including those
     // from previous days). Do not also add the website's aggregate spending.
     final rows = await txn.rawQuery(
-      'SELECT COALESCE(SUM(micros),0) AS direct FROM island_spend_holds '
+      'SELECT COALESCE(SUM(micros),0) AS direct, '
+      'COALESCE(SUM(CASE WHEN confirmed=0 THEN micros ELSE 0 END),0) AS outstanding '
+      'FROM island_spend_holds '
       'WHERE fish=? AND (day=? OR confirmed=0) '
       '${except == null ? '' : 'AND turn<>?'}',
       [fish, day, ?except],
     );
     var direct = BigInt.from(rows.single['direct'] as int);
+    var pendingYuan = BigInt.from(rows.single['outstanding'] as int);
     var held = BigInt.zero;
     final rowsForDay = await txn.rawQuery(
       'SELECT day,kind,turn,receipt,stamp,coins,yuan FROM island_coin_entries '
@@ -338,7 +341,6 @@ class IslandCoinLedger {
       }
     }
     var pending = 0, lateResults = 0;
-    var unpriced = false;
     final ms = now.millisecondsSinceEpoch;
     final orders = await txn.rawQuery(
       'SELECT turn,receipt,kind,phase,expires,sent_at,coins,yuan,paid_coins,paid_yuan '
@@ -388,6 +390,14 @@ class IslandCoinLedger {
         }
         continue;
       }
+      // A correlation for a possible incidental debit is never a hold.
+      // Once settled, it follows the normal paid/refund paths above.
+      if (order['kind'] == 'observe' ||
+          order['kind'] == 'route' &&
+              order['coins'] == null &&
+              order['yuan'] == null) {
+        continue;
+      }
       if (order['phase'] == 'reserved' && (order['expires'] as int) <= ms) {
         continue;
       }
@@ -404,14 +414,12 @@ class IslandCoinLedger {
       if (coins == null && yuan == null ||
           order['kind'] == 'route_open' ||
           order['kind'] == 'open') {
-        // Unknown cost: only serialize the immediate attempts. The durable
-        // identity survives both this wait and midnight for late settlement.
+        // The age only changes the "waiting for receipt" label. An unknown
+        // amount has no bearing on the daily reference or any further order.
         final sent = order['sent_at'] as int?;
         if (sent != null && ms >= sent + _waitMs) {
           lateResults++;
           if ((coins ?? 0) == 0 && (yuan ?? 0) == 0) continue;
-        } else {
-          unpriced = true;
         }
       }
       pending++;
@@ -431,6 +439,7 @@ class IslandCoinLedger {
       }
       held += BigInt.from(coins ?? 0);
       direct += BigInt.from(yuan ?? 0);
+      pendingYuan += BigInt.from(yuan ?? 0);
     }
     // Local orders and named statements share stable references. Unlinked
     // statement rows can overlap local charges. Count the larger multiplicity
@@ -496,7 +505,12 @@ class IslandCoinLedger {
     final cap = BigInt.from(limit);
     final unitRate = BigInt.from(rate ?? _startingPrice);
     final value = ((cap - direct) * _scale - charged * unitRate);
-    final left = value.isNegative || unpriced ? BigInt.zero : value;
+    // Keep the projected remainder for old views. Only actual payments
+    // inform the agent. A quote, pending order or hold isn't money spent.
+    final left = value.isNegative ? BigInt.zero : value;
+    final tickets = direct - pendingYuan;
+    final actual = spent + tickets * _scale ~/ unitRate;
+    final reference = cap * _scale ~/ unitRate;
     return <String, dynamic>{
       if (fixed != null)
         'coinRateDay': _amount(unitRate)
@@ -504,49 +518,23 @@ class IslandCoinLedger {
         'coinRateEstimated': true,
         'coinRateEstimate': _amount(unitRate),
       },
-      'coinLimit': _amount((cap * _scale) ~/ unitRate),
+      'coinLimit': _amount(reference),
+      'coinReferenceUsed': _amount(actual),
+      if (tickets > BigInt.zero)
+        'coinDirectEquivalent': _amount(actual - spent),
+      if (actual > reference)
+        'coinReferenceOver': _amount(actual - reference)
+      else
+        'coinReferenceLeft': _amount(reference - actual),
       'coinLeft': _amount(left ~/ unitRate),
       if (rate == null) 'coinRateMissing': true,
       'coinSpent': _amount(spent),
       ...await _AssetLedger.summary(txn, fish, day),
       'coinPending': pending,
       'coinAwaitingReceipt': lateResults,
-      'canSpend': left > BigInt.zero,
       'localLeftMicros': (left ~/ _scale).toInt(),
     };
   });
-
-  static Future<bool> _fits(
-    DatabaseExecutor db,
-    String fish,
-    DateTime now,
-    int? coins,
-    int? yuan, {
-    required bool open,
-  }) async {
-    final values = await summary(db, fish, now);
-    if (values['canSpend'] != true) return false;
-    final remaining = islandMicros(values['coinLeft']);
-    final rate = islandMicros(
-      values['coinRateDay'] ?? values['coinRateEstimate'],
-    );
-    // A quoted whale-coin amount cannot be priced at zero. Free actions,
-    // yuan-only prices and ordinary unquoted actions need no conversion.
-    if ((coins ?? 0) > 0 && (rate == null || rate <= 0)) return false;
-    var available = BigInt.from(values['localLeftMicros'] as int) * _scale;
-    if (remaining != null && rate != null) {
-      // coinLeft can retain a fraction of a micro-yuan lost rounding the
-      // direct-ticket display. Keep the more precise lower bound.
-      final exact = BigInt.from(remaining) * BigInt.from(rate);
-      if (available < exact) available = exact;
-    }
-    final needed =
-        BigInt.from(coins ?? 0) * BigInt.from(rate ?? 0) +
-        BigInt.from(yuan ?? 0) * _scale;
-    // An unpriced station may exceed the last available fraction, but
-    // cannot follow a station that has already exhausted the budget.
-    return open ? needed < available : needed <= available;
-  }
 
   static const _routeKinds = {'route', 'route_open'};
 
@@ -575,20 +563,27 @@ class IslandCoinLedger {
     // the server's vocabulary of games, shops or activities to account for it.
     final parts = intent['parts'];
     final route = parts is List && parts.length > 1;
-    final open = intent['kind'] == 'open' || intent['kind'] == 'route_open';
     final combine = route || intent['additiveYuan'] == true;
     final coins = islandMicros(intent['coin']);
     final yuan = combine || coins == null ? islandMicros(intent['yuan']) : null;
     if (parts != null && (parts is! List || parts.any((p) => p is! Map))) {
       return false;
     }
-    if (intent['coin'] != null && coins == null ||
-        (combine || coins == null) && intent['yuan'] != null && yuan == null ||
-        coins == 0 ||
-        yuan == 0) {
-      return false;
-    }
-    if (!await _fits(txn, fish, now, coins, yuan, open: open)) return false;
+    // A total outside the fixed-point format is an unknown quote, not
+    // authority to cancel the action. Reconcile it from the receipt.
+    final open =
+        intent['kind'] == 'open' ||
+        intent['kind'] == 'route_open' ||
+        intent['coin'] != null && coins == null ||
+        (combine || coins == null) && intent['yuan'] != null && yuan == null;
+    final observe =
+        dispatch &&
+        intent['receiptOnly'] == true &&
+        coins == null &&
+        yuan == null &&
+        parts is List &&
+        parts.isNotEmpty &&
+        parts.every((p) => p['receiptOnly'] == true);
     await txn.insert('island_coin_orders', {
       'fish': fish,
       'turn': turn,
@@ -599,7 +594,9 @@ class IslandCoinLedger {
       'phase': dispatch ? 'sent' : 'reserved',
       if (dispatch) 'sent_at': now.millisecondsSinceEpoch,
       'kind': route
-          ? (open ? 'route_open' : 'route')
+          ? (open && !observe ? 'route_open' : 'route')
+          : observe
+          ? 'observe'
           : dispatch
           ? (open ? 'open' : 'known')
           : intent['kind'] ?? 'known',
@@ -888,6 +885,7 @@ class IslandCoinLedger {
         // by price, including an open purchase charged entirely in tickets.
         const {
           'open',
+          'observe',
           'known',
           'trip',
           'party',

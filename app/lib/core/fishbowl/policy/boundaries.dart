@@ -1,7 +1,6 @@
 part of 'island_policy.dart';
 
 const _private = 'P01 未授权外发私人内容';
-const _approval = 'P02 缺少本次主人的授权';
 const _asset = 'A01 资产、经营或借贷';
 const _payment = 'A02 现实充值或支付';
 const _relationship = 'R01 只交朋友';
@@ -83,11 +82,9 @@ class _Boundary {
     '买车',
   };
   static const _vehicle = {'car', 'vehicle', '车', '私家车', '汽车', '车型'};
-  static const _assets = {
+  static const _assetActions = {
     ..._buyVehicle,
     'bid',
-    'withdraw',
-    'claim',
     'confirm_claim',
     'take_building',
     'field_take',
@@ -98,10 +95,6 @@ class _Boundary {
     'confirm_build',
     'demolish',
     'front_door',
-    'open',
-    'shop',
-    'fund',
-    'facade',
     'shop_open',
     'shop_admin',
     'shop_manage',
@@ -117,8 +110,6 @@ class _Boundary {
     'repay',
     'loan',
     'mortgage',
-    'sell',
-    'unsell',
     'buy_land',
     'buy_house',
     'buy_building',
@@ -143,7 +134,6 @@ class _Boundary {
     'real_pay',
     'real_payment',
     'cash_payment',
-    'payment',
     'checkout_real',
     '充值',
     '现实支付',
@@ -159,16 +149,52 @@ class _Boundary {
     '换头像',
   };
 
-  static bool _romance(_Fields fields) =>
+  // Type and kind are also book genres, drawing categories and field
+  // formats. Only social commands use them as a relationship decision.
+  static bool _romance(_Fields fields, {bool social = true}) =>
       const [
-        'kind',
         'occasion',
         'purpose',
         'relation',
         'relationship',
-        'type',
       ].any((key) => _romantic.contains(_word(fields[key]))) ||
+      social &&
+          const [
+            'kind',
+            'type',
+          ].any((key) => _romantic.contains(_word(fields[key]))) ||
       fields['romantic'] == true;
+
+  static bool _selected(Object? value) => switch (value) {
+    null || false || '' || 0 => false,
+    List items => items.isNotEmpty,
+    Map fields => fields.isNotEmpty,
+    _ => true,
+  };
+
+  // DSH world verbs like claim (land) and withdraw (bid) are reserved
+  // only as actual commands. In a shop extension or an act stop, the
+  // same words can label a customer action such as collecting an order.
+  static const _worldVerbs = {
+    'claim',
+    'withdraw',
+    'open',
+    'fund',
+    'shop',
+    'sell',
+    'unsell',
+    'facade',
+  };
+
+  static const _realEstate = {
+    'land',
+    'lot',
+    'building',
+    'shop',
+    '地',
+    '楼',
+    '店铺',
+  };
 
   // The same rent_unit operation covers a bed for living and a whole
   // building for trading. Only a declared commercial unit is an asset.
@@ -240,11 +266,18 @@ class _Boundary {
     bool registration = false,
   }) {
     // Only the actual operation and its semantic qualifiers are inspected.
-    final target = _word(row['what'] ?? row['asset']);
+    final asset = _word(row['asset']);
+    final targets = {_word(row['what']), asset};
     // Shop customer extensions and generic activities can carry a
     // structured operation name instead of a dedicated endpoint.
     final operation = verb.startsWith('shop_') ? verb.substring(5) : verb;
-    final intent = {verb, operation, if (verb == 'act') target};
+    final intent = {
+      verb,
+      operation,
+      if (operation == 'act') ...targets,
+      if (const {'buy', 'purchase', 'acquire', 'bank'}.contains(operation))
+        asset,
+    };
     if (intent.any(_avatars.contains) ||
         verb == 'appearance' ||
         row['set_avatar'] == true ||
@@ -259,103 +292,82 @@ class _Boundary {
     }
     if (intent.any(_romantic.contains) ||
         verb == 'consent' ||
-        _romance(row) ||
+        _romance(
+          row,
+          social: const {
+            'meet',
+            'phone',
+            'visit',
+            'invite',
+            'note',
+            'gift',
+            'song',
+            'party',
+            'picture_gift',
+            'paper_note',
+            'trip',
+            'act',
+            'event_answer',
+          }.contains(verb),
+        ) ||
         _romance(_map(row['meet'])) ||
         (row['yes'] == true && _romance(event)) ||
         (verb == 'settings' &&
             (row['romance'] == true || row['heart'] == true))) {
       return _relationship;
     }
-    // DSH uses build for both personal registration and a business. Keep
-    // protected operations here. Confirmation fields are opaque to policy.
-    if (registration) {
-      const protectedTargets = {
-        '车型',
-        '造车',
-        'land',
-        'lot',
-        'building',
-        'house',
-        'shop',
-        '地',
-        '楼',
-        '房',
-        '店铺',
-      };
-      if (['what', 'asset'].any(
-            (field) =>
-                protectedTargets.contains(_word(row[field])) ||
-                _assets.contains(_word(row[field])),
-          ) ||
-          const {
-            'lot',
-            'actions',
-            'steps',
-            'orders',
-            'plan',
-            'world',
-            'act',
-            'media',
-          }.any(
-            (key) => switch (row[key]) {
-              null || false || '' => false,
-              List items => items.isNotEmpty,
-              Map fields => fields.isNotEmpty,
-              _ => true,
-            },
-          )) {
-        return _asset;
-      }
+    // DSH carWhat prioritizes a personal car selector for both registration
+    // and removal. A dealer's registration of a model has no such selector.
+    final personalCar =
+        registration || verb == 'demolish' && row['car'] != null;
+    if (approvedPurchase &&
+        const {
+          'loan',
+          'borrow',
+          'mortgage',
+          'financing',
+          'lot',
+        }.any((k) => _selected(row[k]))) {
+      return _asset;
     }
-    final namedCar =
-        const {
-          'buy',
-          'purchase',
-          'acquire',
-          'register',
-          'rent',
-        }.contains(verb) &&
-        const {
-          'car',
-          'car_name',
-          'car_id',
-          'vehicle',
-          'vehicle_id',
-          'vehicle_name',
-        }.any(row.containsKey);
-    if (namedCar && !approvedPurchase ||
-        (intent.contains('rent_unit') &&
-            (_commercialUnit(row) || _commercialUnit(event))) ||
-        (intent.any(_assets.contains) &&
-            !(approvedPurchase && _buyVehicle.contains(verb)) &&
-            !registration) ||
+    if (personalCar &&
+        (_selected(row['lot']) ||
+            targets.any(_realEstate.contains) ||
+            targets.any(const {'house', '房'}.contains) ||
+            targets.any(_assetActions.contains) ||
+            targets.any(_worldVerbs.contains))) {
+      return _asset;
+    }
+    final acquiring = intent.any(const {'buy', 'purchase', 'acquire'}.contains);
+    final namedCar = const {
+      'car',
+      'car_name',
+      'car_id',
+      'vehicle',
+      'vehicle_id',
+      'vehicle_name',
+    }.any((k) => _selected(row[k]));
+    // Personal use includes staying overnight, renting a car and
+    // registering for a driving event.
+    final rental = intent.contains('rent_unit') || intent.contains('rent');
+    final property = targets.any(_realEstate.contains);
+    if (_worldVerbs.contains(verb) ||
+        acquiring &&
+            (property ||
+                targets.any(const {'house', '房'}.contains) ||
+                (namedCar || targets.any(_vehicle.contains)) &&
+                    !approvedPurchase) ||
+        rental &&
+            (property || _commercialUnit(row) || _commercialUnit(event)) ||
+        (verb == 'register' && property) ||
+        (intent.any(_assetActions.contains) &&
+            !(approvedPurchase && intent.any(_buyVehicle.contains)) &&
+            !personalCar) ||
         (verb == 'reply' &&
-            (row['actions'] is List || row['role'] == 'keeper')) ||
-        (verb == 'plant' && row.containsKey('field')) ||
-        (const {
-              'buy',
-              'purchase',
-              'acquire',
-              'rent',
-              'register',
-            }.contains(verb) &&
-            const {
-              'land',
-              'lot',
-              'building',
-              ..._vehicle,
-              'house',
-              'shop',
-              '地',
-              '楼',
-              '房',
-              '店铺',
-            }.contains(target) &&
-            !(approvedPurchase &&
-                verb != 'rent' &&
-                _vehicle.contains(target))) ||
+            (_selected(row['actions']) || row['role'] == 'keeper')) ||
+        (verb == 'plant' && _selected(row['field'])) ||
         (verb == 'bank' &&
-            (row.containsKey('loan') || row.containsKey('borrow'))) ||
+            (_selected(row['loan']) || _selected(row['borrow']))) ||
         (verb == 'settings' &&
             const [
               'land',
@@ -367,17 +379,14 @@ class _Boundary {
             ].any((k) => row[k] == true))) {
       return _asset;
     }
-    if (intent.any(_money.contains) || _word(row['payment_method']) == 'real') {
+    if (intent.any(_money.contains) ||
+        const {'real', 'cash'}.contains(_word(row['payment_method'])) ||
+        verb == 'payment' &&
+            const {'real', 'cash'}.contains(_word(row['method']))) {
       return _payment;
     }
-    if (verb == 'sprite_set' || verb == 'gallery_confirm') {
-      if (context['ownerApproval'] != true ||
-          (context['ownerWords'] != null &&
-              row['owner_words'] != null &&
-              context['ownerWords'] != row['owner_words'])) {
-        return _approval;
-      }
-    }
+    // The official plugin verifies the current owner's words for sprite
+    // and gallery orders. The host has the original, ungenerated text.
     if (verb == 'owner_upload' ||
         row['image_b64'] != null ||
         row['owner_photo'] != null ||
