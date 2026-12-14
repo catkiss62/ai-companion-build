@@ -2,6 +2,7 @@
 
 - [唯一当前总账 v4](ledger/AI_Companion_总账_v4.md)：版本、已完成、待真机、下一步与失败路线。
 - [模块维护目录](maintenance/INDEX.md)：按功能找到源码、改动边界和测试。
+- [鱼缸岛方案 A](FISHBOWL_TOWN_PLAN.md)说明原件范围、手机适配、底线、已有拦截和更新验收。
 - [持续更新规则](maintenance/CHANGE_GUIDE.md)与[验证导航](maintenance/VERIFICATION.md)。
 - [回归经验索引](maintenance/REGRESSIONS.md)：由历史证据提炼，不能替代原记录。
 - [整理前分析及文档清单](audits/maintenance_20261117/REPORT.md)：2026-11-17 分析快照，具体问题是否已处理看总账。

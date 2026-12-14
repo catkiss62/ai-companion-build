@@ -6,7 +6,7 @@
 
 | 功能领域 | 维护卡 |
 | --- | --- |
-| 鱼缸岛身份、活动与消费 | [协议、边界与验证入口](../FISHBOWL_TOWN_PLAN.md) |
+| 鱼缸岛 · 方案 A | [官方原件与 App 适配](../FISHBOWL_TOWN_PLAN.md) · [底线位置](../FISHBOWL_TOWN_PLAN.md#boundaries) · **除主人底线外，禁止内部拦截** |
 | 聊天、模型路由与上下文 | [CHAT](CHAT.md) |
 | Agent 工具与联网 | [AGENT](AGENT.md) |
 | 主动消息、欲望与感知 | [AUTONOMY](AUTONOMY.md) |

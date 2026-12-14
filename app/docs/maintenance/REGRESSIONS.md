@@ -34,24 +34,13 @@
 
 +456：第二组测试入口为 mcp_transport_boundary_test、qq_recovery_v042148_test、creative_delivery_test、calendar_reminder_delivery_test 和 reply_revision_ownership_test。
 
-### +574 回归入口
+### +574 浏览器下载与悬浮窗
 
-- 岛内操作只执行一次。前台正文重试、手动接管、订单核对、代发权限、旧回合重放、相册限定与后台回报分别看 fishbowl_*_v574_test.dart。对照 FISHBOWL_TOWN_PLAN.md 最后一节。
 - 浏览器持续下载时，检查通知权限开关、同一下载的进度与结束状态、普通消息及时性和恢复存档的隔离。NotificationEventQueue 的后台串行处理及同键合并见 OverlayNotificationProgressTest。仍需真机对照悬浮窗和主界面的帧耗时。
-
-### +575 岛内自由消费与头像边界
-
-- app/test/fishbowl_*_v575_test.dart 覆盖金额、退款、变价、隔日、旧资料、付费行程、直接订单、私聊交接、服务端拒绝和窄屏。设备库 v12，主库 schema 67。旧版 v8 至 v12 恢复还需执行 fishbowl_snapshot_v570_test.dart。
-- 无报价活动由岛服结算。遇到收费结果不明，先核对是否有对应回合或同鱼当日账单。赠币或换汇不能恢复日限，纯鲸币消费也不能按零元当作免费。换头像保持关闭，发动态的配图权限独立验证。
-
-### +576 主动分享、鲸遇格式和钱包
-
-- fishbowl_identity_v576_test 覆盖三人见面、本人简称、引语、换名与隔离，注意私聊和主动分享使用不同提示。主库不迁移历史正文。用管理员明确设为未开放的头像和一条可执行动态做混合对照。
-- fishbowl_life_v575_test 新增明确拒单与含扣费证据的错误、混合动作、空操作和脱敏纠错。fishbowl_dsh_chat_test 核对即时请求以同一消息去重。注意回合 deadline 使用秒，本机数据库使用毫秒。
-- fishbowl_ledger_v576_test、fishbowl_wallet_sync_v576_test 覆盖滚动明细、同秒同价、部分退款、补兑与跨日估算。fishbowl_snapshot_v570_test 从旧库升到 v13，恢复不重发。模拟服务和事务用例不能替代真机回执和实际账户上限。
-- fishbowl_dsh_regressions_a_test、fishbowl_dsh_turns_a_test、fishbowl_media_v576_test 覆盖普通活动、可选项来源、私信、串门、约见、媒体名额和歌曲。岛上歌曲不得写入本地唱歌作品库，需真机检查中途切歌、音频焦点和退出。
 
 ### 鱼缸岛方案 A 的接口复查
 
-- [回归入口](../FISHBOWL_TOWN_PLAN.md)列出原件调用、回执、聊天、分享、记忆和钱包的对应测试。每次替换官方版本后都要核对工具确实登记了任务，以及最终消息和附件确实提交。保留模拟收件箱、串门无好友、迟到及重复回执、重启和切换绑定场景。
-- 避免三种会掩盖问题的测试做法。只验证 HTTP 成功会错过实际阶段。手工插入报告行会漏掉发起时没有登记。只检查“调用了一次”会漏掉收到旧进度或没有交付原图。
+**除主人明确设定的底线外，不允许任何 App 内部拦截。** 旧版金额和权限断言是历史行为。请先读[方案 A 维护指南](../FISHBOWL_TOWN_PLAN.md)与[已定位的拦截](../FISHBOWL_TOWN_PLAN.md#task6)，再按[回归入口](../FISHBOWL_TOWN_PLAN.md#regression)比较原件、发包、回执和最终交付。
+
+- 历史订单与恢复测试见 `fishbowl_*_v574_test.dart`、`fishbowl_*_v575_test.dart`、`fishbowl_ledger_v576_test.dart` 和 `fishbowl_snapshot_v570_test.dart`。回合截止时间用秒，设备库用毫秒。
+- 岛上歌曲和本机唱歌作品分开，另验切歌、音频焦点和退出。旧版试验过程保留在总账和 Git 历史。
