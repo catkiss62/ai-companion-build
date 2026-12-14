@@ -137,6 +137,9 @@ extension IslandDshLedger on IslandService {
       // A replay can have different tool and server IDs. Claim the vehicle
       // step itself within the dispatch transaction before touching HTTP.
       final claims = <_DshId>{};
+      final registration = verdict.plateKey;
+      // A purchase consumes a one-message owner grant. Registration belongs
+      // to the car, equally in a later chat and in an autonomous island turn.
       if (vehicle != null) {
         final session = vehicle.session;
         final world = IslandVehicleSession.world(verdict.payload);
@@ -148,11 +151,15 @@ extension IslandDshLedger on IslandService {
             world == null ||
             !vehicle.matches(world) ||
             session.review(world)?.matches(world) != true ||
+            registration != null ||
             verdict.charge != null ||
             verdict.media.isNotEmpty) {
           return '购车授权或报价已变化，请重新核对。';
         }
-        final model = _dshHash(session.key);
+      }
+      final asset = registration != null ? 'plate' : vehicle?.kind;
+      if (asset != null) {
+        final model = _dshHash(registration ?? vehicle!.session.key);
         final phase = <String, String>{};
         for (final r in await txn.rawQuery(
           "SELECT i.scope, e.phase FROM island_dsh_ids i JOIN island_dsh_effects e "
@@ -162,22 +169,13 @@ extension IslandDshLedger on IslandService {
         )) {
           phase[r['scope'] as String] = r['phase'] as String;
         }
-        final scope = 'vehicle_${vehicle.kind}';
+        final scope = 'vehicle_$asset';
         if (phase[scope] == 'pending') return '重复提交：此车上一次操作待核对，请勿重发。';
         if (phase[scope] == 'confirmed') {
-          return vehicle.kind == 'car'
-              ? '重复提交：已购该车型，只需核对是否还要上牌。'
-              : '重复提交：该车已办过上牌。';
+          return asset == 'car' ? '重复提交：已购该车型，只需核对是否还要上牌。' : '重复提交：该车已办过上牌。';
         }
-        if (vehicle.kind == 'plate' &&
-            phase['vehicle_car'] != 'confirmed' &&
-            !(session.plateOnly &&
-                session.verifiedUnplated &&
-                phase['vehicle_car'] != 'pending')) {
-          return '购车尚未确认，不能先上牌。请核对车辆归属。';
-        }
-        if (vehicle.kind == 'car') {
-          final ownerKey = _dshHash(messageId);
+        if (asset == 'car') {
+          final ownerKey = _dshHash(messageId!);
           if ((await _dshLinked(txn, fish, {
             ('vehicle_owner', ownerKey),
           })).isNotEmpty) {
@@ -249,7 +247,7 @@ extension IslandDshLedger on IslandService {
         );
       }
       await _linkDsh(txn, fish, request, ids);
-      if (vehicle != null) {
+      if (asset != null) {
         for (final (scope, value) in claims) {
           await txn.insert('island_dsh_ids', {
             'fish': fish,
@@ -258,13 +256,7 @@ extension IslandDshLedger on IslandService {
             'request': request,
           }, conflictAlgorithm: ConflictAlgorithm.replace);
         }
-        await IslandCoinLedger.registerAsset(
-          txn,
-          fish,
-          request,
-          vehicle.kind,
-          now,
-        );
+        await IslandCoinLedger.registerAsset(txn, fish, request, asset, now);
       }
       if (decisionKey != null && decisionKey.isNotEmpty) {
         // A plugin fallback may reuse an effect after an explicit refusal.
@@ -449,7 +441,10 @@ Future<void> _observeDshReceipt(
   if (linked.length != 1) return;
   final key = linked.single;
   final previous = await db.rawQuery(
-    'SELECT phase FROM island_dsh_effects WHERE fish=? AND request=?',
+    "SELECT phase, EXISTS(SELECT 1 FROM island_dsh_ids i WHERE "
+    "i.fish=e.fish AND i.request=e.request AND scope='vehicle_plate') AS plate, "
+    "EXISTS(SELECT 1 FROM island_coin_orders c WHERE c.fish=e.fish AND c.turn=e.request) AS daily "
+    "FROM island_dsh_effects e WHERE fish=? AND request=?",
     [fish, key],
   );
   if (previous.isEmpty ||
@@ -538,6 +533,33 @@ Future<void> _observeDshReceipt(
           state == 'making' ||
           state == 'finding' ||
           row['code'] == 'done');
+  // Prefer the settled total. Only combine itemized amounts from a
+  // confirmed registration receipt, never a price preview or a drive.
+  final mixed = previous.single['plate'] == 1 && previous.single['daily'] == 1;
+  final plateAction = const {
+    'isle:build',
+    'build',
+    'plate',
+    'isle:plate',
+  }.contains(row['action'] ?? row['do']);
+  // The turn total may cover an unrelated meal or media order. In that
+  // case the individual receipts below are authoritative for each ledger.
+  final parts = row['receipts'];
+  final combined = mixed && parts is List && parts.isNotEmpty;
+  var itemized = false;
+  if (confirmed &&
+      !combined &&
+      previous.single['plate'] == 1 &&
+      state != 'refunded' &&
+      row['spent_coin'] == null &&
+      row['amount_coin'] == null &&
+      row['coin'] == null) {
+    final settled = islandPlateAmount(row, fish);
+    if (settled != null) {
+      row['spent_coin'] = settled;
+      itemized = true;
+    }
+  }
   if (confirmed) {
     await db.rawUpdate(
       "UPDATE island_dsh_effects SET phase='confirmed' WHERE fish=? AND request=?",
@@ -551,8 +573,9 @@ Future<void> _observeDshReceipt(
       "SELECT 1 FROM island_dsh_ids WHERE fish=? AND request=? AND scope='standalone'",
       [fish, key],
     )).isNotEmpty;
-    if (!album ||
-        standalone && (row['paid_by'] != null || state == 'refunded')) {
+    if (!combined &&
+        (!album ||
+            standalone && (row['paid_by'] != null || state == 'refunded'))) {
       final order = row['order'] is Map ? row['order'] as Map : row;
       final option = row['studio'] ?? row['recipe'];
       final fee = standalone && option is Map
@@ -581,12 +604,13 @@ Future<void> _observeDshReceipt(
       });
       final movement = completeRefund
           ? <String, dynamic>{'kind': 'refund', 'finalState': 'refund'}
-          : pricedMedia || state == null && outcome == 'confirmed'
+          : pricedMedia || itemized || state == null && outcome == 'confirmed'
           ? normalized ?? typed
           : typed ?? normalized;
       if (movement != null) {
         await IslandCoinLedger.observe(db, fish, now, {
           ...movement,
+          if (mixed && (plateAction || itemized)) 'plateComponent': true,
           'turn': key,
           // An immediate, authenticated reply can report incidental costs
           // without a prior reservation, fish ID or timestamp. Do not infer

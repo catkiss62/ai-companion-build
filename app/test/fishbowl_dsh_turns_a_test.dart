@@ -294,6 +294,92 @@ void main() {
   );
 
   test(
+    'autonomous registration survives the turn envelope and is claimed only once',
+    () async {
+      const draft = {
+        'action': 'world',
+        'world': {'do': 'build', 'car': '星海 GT', 'plate': true},
+      };
+      visit.ack = {
+        'ok': true,
+        'receipt': {
+          'ok': true,
+          'state': 'done',
+          'code': 'done',
+          'action': 'isle:build',
+          'spent_coin': 723,
+          'receipt_id': 'r_plate_1',
+        },
+      };
+      await visit.run('agency', draft);
+      expect(visit.prompts.single, contains('自主首次上牌'));
+      expect(visit.sent, [draft], reason: visit.modelAnswers.toString());
+      final profile = await visit.service.current();
+      expect(profile!['assetSpent'], '723');
+      expect(profile['coinSpent'], '0');
+      visit.id = 'ot_02';
+      await visit.run('agency', draft);
+      expect(visit.sent, [draft]);
+      visit.id = 'ot_03';
+      await visit.run('agency', {
+        'action': 'world',
+        'world': {'do': 'buy', 'what': 'car', 'name': '新车'},
+      });
+      expect(visit.sent, [draft]);
+    },
+  );
+
+  test(
+    'an unpriced registration ACK is pending, never a charge or a second POST',
+    () async {
+      const draft = {
+        'world': {'do': 'build', 'car': '星海 GT', 'plate': true},
+      };
+      visit.ack = {'ok': true, 'plate_fee_coin': 30, 'purchase_tax_coin': 693};
+      await visit.run('agency', draft);
+      expect(visit.sent, [draft]);
+      expect((await visit.service.current())!['assetSpent'], '0');
+      visit.id = 'ot_02';
+      await visit.run('agency', draft);
+      expect(visit.sent, [draft]);
+    },
+  );
+
+  test(
+    'independent registration and meal in the same turn keep separate receipts',
+    () async {
+      const draft = {
+        'world': {'do': 'build', 'car': '星海 GT', 'plate': true},
+        'act': {'kind': 'meal', 'item': '鱼面'},
+      };
+      visit.ack = {
+        'ok': true,
+        'receipts': [
+          {
+            'ok': true,
+            'state': 'done',
+            'action': 'isle:build',
+            'spent_coin': 723,
+            'receipt_id': 'r_plate_1',
+          },
+          {
+            'ok': true,
+            'state': 'done',
+            'action': 'meal',
+            'spent_coin': 5,
+            'receipt_id': 'r_meal_1',
+          },
+        ],
+      };
+      await visit.run('agency', draft);
+      expect(visit.sent, [draft], reason: visit.modelAnswers.toString());
+      final profile = await visit.service.current();
+      expect(profile!['assetSpent'], '723');
+      expect(profile['coinSpent'], '5');
+    },
+  );
+
+  test(
     'only agency receives a soft App preference, no extra decision request',
     () async {
       visit.cue = '现在比较想探索。';

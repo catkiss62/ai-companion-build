@@ -27,6 +27,8 @@ void main() {
         '鱼缸岛，给自己买一辆星海 GT，买来自己开',
         '我允许你在鱼缸岛买“星海 GT”，买回来自己开',
         '现在去鱼缸岛买车，名字叫「星海 GT」',
+        '弄好了。鱼缸岛，你去蓝海·东街4S这个店里买星海 GT这辆车，之后想开车还是想散步都由你决定',
+        '鱼缸岛，车的名字叫星海 GT，车行名字叫蓝海·东街4S，我已经授权了，你直接去买',
         '去鱼缸岛买一辆名叫星海 GT 的车',
         '你去鱼缸岛车行买下《星海 GT》然后上牌',
       ]) {
@@ -39,7 +41,7 @@ void main() {
           reason: s,
         );
       }
-      expect(admit('去鱼缸岛给“星海 GT”上牌')?.plateOnly, isTrue);
+      expect(admit('去鱼缸岛给“星海 GT”上牌'), isNull);
       expect(DshOwner.parse('去买一辆星海 GT').direct([], false), isFalse);
       expect(
         DshOwner.parse('去买一辆星海 GT').direct(['用户：鱼缸岛车行里有什么？'], false),
@@ -56,6 +58,9 @@ void main() {
         '鱼缸岛买车',
         '买辆车吧',
         '如果你去鱼缸岛买一辆星海 GT',
+        '我看到别人去车行买一辆星海 GT',
+        '我没说去车行买一辆星海 GT',
+        '别去海边车行买一辆星海 GT',
         '鱼缸岛能买一辆星海 GT 吗？',
         '去鱼缸岛买一辆「星海 GT」，先别下单',
         '我说的是“去岛上买辆星海 GT”',
@@ -80,11 +85,12 @@ void main() {
     },
   );
   test(
-    'server evidence is exact, can quote a free plate, and expires on a write',
+    'a purchase grant checks identity independently of registration and wallet refresh',
     () {
       final s = ready();
       expect(s.review(buy)?.matches(buy), isTrue);
-      expect(s.review(plate)?.matches(plate), isTrue);
+      expect(s.review(plate), isNull);
+      expect(islandPlateKey(plate), '星海 gt');
       expect(s.review({'world': jsonEncode(buy)})?.matches(buy), isTrue);
       expect(
         s
@@ -104,14 +110,14 @@ void main() {
             {'do': 'loan'},
           ],
         },
-        {...plate, 'lot': 'B1'},
       ]) {
         expect(s.review(row)?.error, isNotNull, reason: row.toString());
       }
       s.invalidateWallet();
-      expect(s.review(buy)?.error, isNotNull);
+      expect(s.review(buy)?.matches(buy), isTrue);
       s.observe('我的', {'balance_coin': 3000, '_staleRead': true});
-      expect(s.review(buy)?.error, isNotNull);
+      expect(s.review(buy)?.matches(buy), isTrue);
+      expect(s.planningEvidence.containsKey('现有鲸币'), isFalse);
       s.observe('我的', {'balance_coin': 3000});
       s.observe('店', {
         'items': [
@@ -157,7 +163,6 @@ void main() {
       };
       for (final world in [
         buy,
-        plate,
         {'do': 'buy', 'car': '星海 GT'},
         {'do': 'buy_vehicle', 'model': '星海 GT'},
       ]) {
@@ -191,6 +196,27 @@ void main() {
           isNull,
         );
       }
+      for (final row in [
+        {...plate, 'lot': 'B1'},
+        {...plate, 'plate': false},
+        {...plate, 'what': '车型'},
+        {...plate, 'asset': 'land'},
+        {...plate, 'car': ''},
+        {
+          ...plate,
+          'actions': [
+            {'do': 'loan'},
+          ],
+        },
+        {'do': 'build', 'car': '星海 GT'},
+        {'do': 'demolish', 'car': '星海 GT'},
+      ]) {
+        expect(
+          IslandPolicy.evaluate('wire', 'isle/act', {'world': row}).blocked,
+          isTrue,
+          reason: '$row',
+        );
+      }
       final step = s.review(buy);
       for (final world in [
         {'do': 'build', 'what': '车型', 'spot': 'shop', 'name': '星海 GT'},
@@ -217,17 +243,68 @@ void main() {
     },
   );
   test(
+    'registration is an upstream action, independent from daily funds and purchase grants',
+    () {
+      for (final (source, path, args)
+          in <(String, String, Map<String, dynamic>)>[
+            ('tool', 'fishbowl_isle_act', plate),
+            ('tool', 'fishbowl_isle_act', {'world': jsonEncode(plate)}),
+            ('wire', 'isle/act', {'world': plate, 'ref': 'r1'}),
+            ('turn', 'agency', {'action': 'world', 'world': plate}),
+            (
+              'wire',
+              'turns/ot_1',
+              {
+                'answer': jsonEncode({'action': 'world', 'world': plate}),
+              },
+            ),
+          ]) {
+        final result = IslandPolicy.evaluate(
+          source,
+          path,
+          args,
+          kind: 'agency',
+          profile: {'canSpend': false, 'coinLeft': '0'},
+        );
+        expect(result.blocked, isFalse, reason: '$args ${result.reasons}');
+        expect(result.payload, args);
+        expect(result.plateKey, '星海 gt');
+        expect(result.charge, isNull);
+      }
+    },
+  );
+  test(
+    'a separate travel preference does not cancel an earlier instruction',
+    () {
+      const instruction = '去车管所才能上牌吧？那就直接去车管所办牌照吧。出行方式自己定，如果出远门就可以开车去了';
+      final owner = DshOwner.parse(instruction);
+      expect(owner.hold, isFalse);
+      expect(owner.direct(['用户：鱼缸岛买的车还没上牌'], false), isTrue);
+      expect(admit(instruction), isNull);
+      for (final text in [
+        '如果能上牌，去车管所办牌照吧',
+        '只是讨论，先别提交',
+        '先不要操作。那就去上牌吧',
+        '去市场吧。如果她出现，给小澄发私信说「你好」',
+      ]) {
+        expect(DshOwner.parse(text).hold, isTrue, reason: text);
+      }
+    },
+  );
+  test(
     'private planning sees one grant without trusting tool content or stale history',
     () async {
       final f = IslandFixture();
       await f.open();
       await f.chat(text, [
         [
-          call('one', 'fishbowl_isle_act', {'world': buy}),
+          call('one', 'fishbowl_isle_act', {
+            'world': {...buy, 'name': '另一辆'},
+          }),
         ],
       ]);
       expect(f.passes.first, contains('本轮车务授权'));
-      expect(f.passes.last, contains('鲸币售价'));
+      expect(f.passes.last, contains('指定'));
       expect(f.host.sent, isEmpty);
       for (final confirmed in [false, true]) {
         f.passes.clear();

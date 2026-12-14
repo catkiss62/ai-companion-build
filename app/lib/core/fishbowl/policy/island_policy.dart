@@ -17,6 +17,7 @@ final class IslandVerdict {
     this.charge,
     this.media = const [],
     this.needsQuote = false,
+    this.plateKey,
   });
 
   final Map<String, dynamic> payload;
@@ -26,6 +27,9 @@ final class IslandVerdict {
   final Map<String, Object?>? charge;
   final List<String> media;
   final bool needsQuote;
+
+  /// Normalized by the policy from the actual private-car operation only.
+  final String? plateKey;
 }
 
 typedef _Fields = Map<String, dynamic>;
@@ -113,6 +117,7 @@ abstract final class IslandPolicy {
       blocked: result == null,
       reasons: List.unmodifiable(review.reasons),
       charge: review.limits.charge,
+      plateKey: review.plateKey,
       needsQuote: review.limits.needsQuote,
       media: List.unmodifiable(review.limits.media),
     );
@@ -150,6 +155,7 @@ abstract final class IslandPolicy {
 class _Review {
   _Review(this.boundary, this.limits, this.turn, this.vehicle);
   final IslandVehicleStep? vehicle;
+  String? plateKey;
   final _Boundary boundary;
   final _Limits limits;
   final String turn;
@@ -210,23 +216,26 @@ class _Review {
     final children = _children(slot, row, action);
     final verb = _verb(slot, row, action, children);
     final event = limits.prices.event(row);
-    final approvedVehicle =
-        vehicle != null &&
-        (slot == 'world' || slot == 'isle') &&
-        children.isEmpty &&
-        vehicle!.matches(row);
-    if (vehicle != null && !approvedVehicle) {
+    final vehicleSlot = (slot == 'world' || slot == 'isle') && children.isEmpty;
+    final purchase = vehicleSlot && vehicle?.matches(row) == true;
+    if (vehicle != null && !purchase) {
       return refuse(path, vehicle!.error ?? '本次指定车型或动作不符。');
     }
+    final registration = vehicleSlot ? islandPlateKey(row) : null;
     final denial = boundary.check(
       verb,
       row,
       event,
       children.keys,
-      approvedVehicle: approvedVehicle,
+      approvedVehicle: purchase || registration != null,
     );
     if (denial != null) return refuse(path, denial);
-    if (approvedVehicle) return value;
+    if (registration != null) {
+      if (plateKey != null) return refuse(path, '同次请求只办理一次首次上牌。');
+      plateKey = registration;
+      return value;
+    }
+    if (purchase) return value;
     final error = limits.accept(
       verb,
       row,

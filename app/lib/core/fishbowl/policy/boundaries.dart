@@ -265,12 +265,6 @@ class _Boundary {
             (row['romance'] == true || row['heart'] == true))) {
       return _relationship;
     }
-    final plate =
-        verb == 'build' &&
-        row['plate'] == true &&
-        _word(row['car']).isNotEmpty &&
-        !row.containsKey('lot') &&
-        (target.isEmpty || _vehicle.contains(target));
     final namedCar =
         const {
           'buy',
@@ -291,7 +285,8 @@ class _Boundary {
         (intent.contains('rent_unit') &&
             (_commercialUnit(row) || _commercialUnit(event))) ||
         (intent.any(_assets.contains) &&
-            !(approvedVehicle && (_buyVehicle.contains(verb) || plate))) ||
+            !(approvedVehicle &&
+                (_buyVehicle.contains(verb) || verb == 'build'))) ||
         (verb == 'reply' &&
             (row['actions'] is List || row['role'] == 'keeper')) ||
         (verb == 'plant' && row.containsKey('field')) ||

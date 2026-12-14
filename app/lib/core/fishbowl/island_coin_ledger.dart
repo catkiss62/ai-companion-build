@@ -94,7 +94,7 @@ class IslandCoinLedger {
     await _AssetLedger.create(db);
   }
 
-  /// Called from the same transaction as the single-use owner authorization.
+  /// Called in the same transaction as the purchase or registration claim.
   /// This never reserves any of the fish's ordinary daily allowance.
   static Future<void> registerAsset(
     DatabaseExecutor db,
@@ -777,8 +777,8 @@ class IslandCoinLedger {
         [fish, fish, receipt],
       );
     }
-    if (orders.isEmpty) {
-      String? candidate;
+    String? candidate;
+    if (orders.isEmpty || movement['plateComponent'] == true) {
       if (!fee &&
           movement['ordinaryUse'] != true &&
           (statement || counts == null) &&
@@ -807,6 +807,8 @@ class IslandCoinLedger {
           return;
         }
       }
+    }
+    if (orders.isEmpty) {
       // A fish-scoped spending page or a seat event is independent evidence.
       // A household balance or an unscoped feed cannot identify the buyer.
       final reliable =

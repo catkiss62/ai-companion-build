@@ -65,7 +65,7 @@ class DshOwner {
     '串门|小手机|私信|打招呼|出门|动身|出发|鱼号|朋友列表|打工|见面|委托|报名|'
     '活动|计时|预约|刚才那|去书店|去那家|回复|回个消息|问好|饭票|进度|回执|'
     '还有多久|还剩|延长|提前结束|取消|续时|贺卡|鲸遇|读书|回家|合影|合照|'
-    '遇到|见过|见到|碰到|认识|普通照|艺术照|买(?:一?辆|车)|购车|上牌|开车|租床位',
+    '遇到|见过|见到|碰到|认识|普通照|艺术照|买(?:一?辆|车)|购车|车行|上牌|办(?:理)?(?:车牌|牌照)|开车|租床位',
   );
   static final _personal = RegExp(
     '^(?:我|咱们|我们)(?:今天|刚|刚才|准备|现在|要|刚刚|已经|打算|快要)*(?:出门|到家|在路上|回家)',
@@ -366,14 +366,33 @@ class DshOwner {
     final lead = masked.substring(0, start);
     // A new explicit instruction after a full stop replaces mere reported
     // speech. Draft / hold / change-recipient instructions remain in force.
-    final context = lead.split(RegExp(r'[。！？!\n]')).last;
+    final clauses = lead.split(RegExp(r'[。！？!?\n]'));
+    final context = clauses.last;
+    // A later hypothetical about e.g. future trips does not turn a separate
+    // imperative into a draft. For a relay keep checking its own lead-in.
+    late final hasInstruction =
+        requests.isEmpty &&
+        clauses
+            .take(clauses.length - 1)
+            .any(
+              (sentence) =>
+                  !_conditional.hasMatch(sentence) &&
+                  RegExp(
+                    r'^\s*(?:那就|请|现在|你|直接|帮我|那你|就|可以|先)*(?:去|把|给|出发|办理|买|到|开车)[^？?]*$',
+                  ).hasMatch(sentence) &&
+                  !RegExp(
+                    r'吗|能否|是不是|要不要|才能|别|不要|不去|只是|假如|如果',
+                  ).hasMatch(sentence),
+            );
     final incomplete =
         requests.isNotEmpty &&
         RegExp(
           r'''(?:说|发|写|原话|内容|正文|私信|消息)[是为，,：:\s]*[“「『‘"＂']''',
         ).hasMatch(masked);
     final hold =
-        incomplete || _pause.hasMatch(masked) || _conditional.hasMatch(context);
+        incomplete ||
+        _pause.hasMatch(masked) ||
+        _conditional.hasMatch(context) && !hasInstruction;
     if (requests.isEmpty) {
       final time = _delegatedTime.firstMatch(masked)?.group(1);
       if (time != null) times[''] = IslandTimeRequest.deliveryTime(time);

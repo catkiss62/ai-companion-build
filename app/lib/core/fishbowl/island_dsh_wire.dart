@@ -196,7 +196,7 @@ extension _DshHttp on IslandService {
                 true ||
             vehicle == null ||
             vehicle.error != null)) {
-      final reason = vehicle?.error ?? '本次购车或上牌内容已变化，请重新核对。';
+      final reason = vehicle?.error ?? '本次购车内容已变化，请重新核对。';
       call.reasons.add(reason);
       return _wireError(reason);
     }
@@ -434,7 +434,7 @@ extension _DshHttp on IslandService {
           turn: pushing,
         );
         final outcome =
-            vehicle != null &&
+            (vehicle != null || decision.plateKey != null) &&
                 responseOutcome == 'confirmed' &&
                 !_successfulStages.contains(action)
             ? 'pending'
@@ -601,8 +601,17 @@ extension _DshHttp on IslandService {
       if (valid && match && (path == 'isle/look' || path == 'isle/read')) {
         final read = _dshMap(input['read']);
         if (path == 'isle/look' && status == 200) {
-          call.vehicle?.observe(read['topic']?.toString() ?? '我的', row);
-          call.vehicleEvidence = call.vehicle?.planningEvidence;
+          final topic = read['topic']?.toString() ?? '我的';
+          call.vehicle?.observe(topic, row);
+          final garage = call.owner && topic == '我的'
+              ? islandGarage(row)
+              : const [];
+          if (garage.isNotEmpty || call.vehicle != null) {
+            call.vehicleEvidence = {
+              ...?call.vehicle?.planningEvidence,
+              if (garage.isNotEmpty) '名下车辆': garage,
+            };
+          }
         }
         if (read['topic'] == '我的')
           await _cacheWallet(call.fish, call.epoch, started, row, null);

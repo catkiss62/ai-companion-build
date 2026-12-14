@@ -510,7 +510,7 @@ extension IslandDsh on IslandService {
       }
     }
     final living = kind == 'agency'
-        ? '可按需租个人床位，第一次可先短租，现住处按岛服资料决定。有自己的车可按岛服提示自主开车、停车。出行方式自己选，赶时间可参考岛服给出的全程预计时间，别只按车速判断。普通用车费用计日常，不能自行买车或办理车务。'
+        ? '可按需租个人床位，第一次可先短租，现住处按岛服资料决定。$islandDrivingHint出行方式自己选，赶时间可参考岛服给出的全程预计时间，别只按车速判断。普通用车费用计日常，不能自行买车。'
         : '';
     final instructions =
         '岛上你的鱼号是 ${call.fish}，昵称是${profile["name"]}。只交朋友，不更换头像，不参与借贷、买地、经营与现实支付。$living${_ordinaryLimitText(profile)}$preferenceHint'

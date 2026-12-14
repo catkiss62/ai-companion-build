@@ -23,13 +23,15 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
   const owner = '去鱼缸岛买一辆「星海 GT」，买回来自己开吧。';
-  const plateOnly = '去鱼缸岛给「星海 GT」上牌';
   const car = '星海 GT';
   const buy = {'do': 'buy', 'what': 'car', 'name': car};
   const plate = {'do': 'build', 'car': car, 'plate': true};
   const drive = {'do': 'walk', 'to': '车行', 'how': '开车'};
   const fish = 'f_self';
   var withBid = false;
+  var registrationCost = 10;
+  var splitTax = false;
+  var itemReceipts = false;
   const token = 'fbo_vehicle_fixture';
   late IslandService service;
   late OfflineNode node;
@@ -104,7 +106,7 @@ void main() {
         }
         final cost = switch (op) {
           'buy' => 600,
-          'build' => 10,
+          'build' => registrationCost,
           'walk' => 5,
           _ => 0,
         };
@@ -114,7 +116,21 @@ void main() {
           'state': 'done',
           'code': 'done',
           'action': 'isle:$op',
-          'spent_coin': cost,
+          if (!splitTax || op != 'build') 'spent_coin': cost,
+          if (op == 'build' && itemReceipts)
+            'receipts': [
+              for (final (id, n) in [('a', 30), ('b', 693), ('a', 30)])
+                {
+                  'ok': true,
+                  'state': 'done',
+                  'receipt_id': id,
+                  'spent_coin': n,
+                },
+            ]
+          else if (op == 'build' && registrationCost == 723) ...{
+            'plate_fee_coin': 30,
+            'purchase_tax_coin': 693,
+          },
           'ref': data['ref'],
           'receipt_id': 'r_${writes.length}',
         });
@@ -180,6 +196,9 @@ void main() {
         pending = false;
         previouslyOwned = false;
         withBid = false;
+        registrationCost = 10;
+        splitTax = false;
+        itemReceipts = false;
         refusePlate = false;
         wallet = 1000;
         messageId = 'm1';
@@ -244,15 +263,16 @@ void main() {
             rounds: 10,
             calls: 10,
             plan: (messages, tools) async {
-              if (calls.isEmpty)
+              if (calls.isEmpty) {
                 return (reasoning: '', calls: <DeepSeekToolCall>[]);
+              }
               // The fixture returns no rendered prose in either look. A
               // planner must still see both values before it can elect to buy.
               if (calls.length == 3 || calls.length == 1) {
                 final data =
                     jsonDecode(messages.last['content'] as String) as Map;
                 expect(data['本轮车务核对']['售价鲸币'], '600');
-                expect(data['本轮车务核对']['首次上牌鲸币'], '10');
+                expect(data['本轮车务核对']['上牌费鲸币'], '10');
                 expect(
                   data['本轮车务核对']['现有鲸币'],
                   calls.length == 3 ? '1000' : '400',
@@ -366,26 +386,22 @@ void main() {
           await deny({...buy, 'price_coin': 1});
           await deny({'do': 'build', 'what': '车型', 'name': car});
           await deny({'do': 'fx_buy', 'yuan': 1});
-          await deny(plate);
+          await deny({...plate, 'lot': 'B1'});
           messageId = 'unrelated';
           await deny(buy);
           session = null;
           await deny(buy);
           await deny({'do': 'buy', 'car': car});
           await deny({'do': 'buy', 'what': '私家车', 'name': car});
-          await deny(plate);
+          await deny({...plate, 'plate': false});
           expect(writes, isEmpty);
         },
       );
 
       test(
-        'an owner request to plate an existing car never grants a purchase',
+        'first plate needs neither a new grant nor structured ownership or price',
         () async {
-          session = grant(plateOnly);
-          await inspect();
-          await deny(plate);
-          previouslyOwned = true;
-          await inspect();
+          session = null;
           await deny(buy);
           await confirm(plate);
           await look('我的');
@@ -395,7 +411,7 @@ void main() {
       );
 
       test(
-        'after a refused plate a fresh owner message can only finish registration',
+        'after a refused plate the next turn can finish registration without a grant',
         () async {
           await inspect();
           await confirm(buy);
@@ -409,7 +425,7 @@ void main() {
           refusePlate = false;
           previouslyOwned = true;
           messageId = 'm2';
-          session = grant(plateOnly);
+          session = null;
           await inspect();
           await deny(buy);
           await confirm(plate);
@@ -422,39 +438,38 @@ void main() {
       );
 
       test(
-        'neither missing quotes nor insufficient coins can trigger a top-up',
+        'one explicit purchase needs no machine-readable quote and never authorizes exchange',
         () async {
-          await look('我的');
-          await deny(buy);
-          wallet = 599;
-          await inspect();
-          await deny(buy);
-          expect(writes, isEmpty);
-          // A fresh wallet result can make the same request viable before
-          // dispatch. A rejected local check did not consume the grant.
-          wallet = 1000;
-          await look('我的');
+          await deny({'do': 'fx_buy', 'yuan': 20});
           await confirm(buy);
+          await deny(buy);
           expect(writes, hasLength(1));
         },
       );
 
-      test(
-        'a shared wallet change between purchase and registration is respected',
-        () async {
-          await inspect();
-          await confirm(buy);
-          wallet = 9;
-          await deny(plate);
-          await look('我的');
-          await deny(plate);
-          await budget(9, 0, 600);
-          expect(writes, hasLength(1));
-        },
-      );
+      for (final separate in [0, 1, 2]) {
+        test(
+          'registration includes the tax exactly once, split=$separate',
+          () async {
+            registrationCost = 723;
+            splitTax = separate != 0;
+            itemReceipts = separate == 2;
+            session = null;
+            await confirm(plate);
+            messageId = 'new';
+            await deny(plate);
+            await look('我的');
+            await budget(277, 0, 723);
+            await confirm(drive);
+            await look('我的');
+            await budget(272, 5, 723);
+            expect(writes.map((r) => r['world']), [plate, drive]);
+          },
+        );
+      }
 
       test(
-        'a purchase acknowledgement cannot authorize plating or a retry',
+        'pending dispatch blocks only replay of the same operation',
         () async {
           pending = true;
           await inspect();
@@ -462,8 +477,88 @@ void main() {
           expect(writes.single['world'], buy);
           session = grant();
           await inspect();
-          await deny(plate);
           await deny(buy);
+          session = null;
+          await act(plate);
+          messageId = 'new';
+          await deny(plate);
+          expect(writes.map((r) => r['world']), [buy, plate]);
+        },
+      );
+
+      test(
+        'a structured garage reaches the private planner without a purchase grant',
+        () async {
+          previouslyOwned = true;
+          session = null;
+          final result = await invoke('fishbowl_isle_look', {'topic': '我的'});
+          expect(result['vehicleEvidence'], {
+            '名下车辆': [
+              {'车名': car, '已上牌': false},
+            ],
+          });
+          await deny(buy);
+          expect(writes, isEmpty);
+        },
+      );
+
+      test('concurrent private requests only send one registration', () async {
+        session = null;
+        final results = await Future.wait([act(plate), act(plate)]);
+        expect(results.where((r) => r['submitted'] == true), hasLength(1));
+        expect(writes, hasLength(1));
+        expect(writes.single['world'], plate);
+      });
+
+      test(
+        'after a purchase a natural follow-up can register and drive without a new grant',
+        () async {
+          await confirm(buy);
+          const line = '去车管所才能上牌吧？那就直接去车管所办牌照吧。出行你自己决定，如果出远门就可以开车去了';
+          final agent = IslandPrivateAgent(
+            service: service,
+            user: line,
+            owner: DshOwner.parse(line),
+            recent: const ['用户：鱼缸岛的车买到了吗？', '小鲸鱼：买到星海 GT 啦。'],
+            messageId: 'later',
+            messageAt: DateTime.now(),
+            cancelled: () async => false,
+            allowWrites: true,
+            restoreEpoch: 'fixture',
+          );
+          final actions = [plate, drive];
+          final facts = await agent.run(
+            rounds: 5,
+            calls: 5,
+            plan: (messages, tools) async {
+              expect(messages.first['content'], contains('自主首次上牌'));
+              expect(messages[1]['content'], isNot(contains('本轮只查资料')));
+              expect(messages[1]['content'], isNot(contains('本轮车务授权')));
+              if (actions.isEmpty) {
+                return (reasoning: '', calls: <DeepSeekToolCall>[]);
+              }
+              final world = actions.removeAt(0);
+              return (
+                reasoning: '',
+                calls: [
+                  DeepSeekToolCall(
+                    id: 'step_${actions.length}',
+                    name: 'fishbowl_isle_act',
+                    arguments: jsonEncode({'world': world}),
+                  ),
+                ],
+              );
+            },
+            execute: (task, execute) => Future.wait(task.calls.map(execute)),
+          );
+          expect(writes.map((r) => r['world']), [
+            buy,
+            plate,
+            drive,
+          ], reason: facts);
+          expect(facts, contains('plate'));
+          await look('我的');
+          await budget(385, 5, 610);
         },
       );
     },
