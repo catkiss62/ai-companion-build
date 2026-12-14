@@ -382,9 +382,9 @@ class IslandTimeRequest {
         : null;
   }
 
-  /// Recognize only an unaccompanied walk for the local timer. Leave
-  /// actions with other fields (such as purchases) on the original tool.
-  static String? walkDestination(Map args) {
+  /// DSH uses walk for movement, including driving. A scalar how describes
+  /// this one trip. Other actions (e.g. a purchase) stay on the original tool.
+  static String? walkDestination(Map args, {bool requireHow = false}) {
     Object? value = args;
     if (args.length == 1 && args.containsKey('world')) {
       value = args['world'];
@@ -399,7 +399,14 @@ class IslandTimeRequest {
         value = value['world'];
       }
     }
-    if (value is! Map || value.length != 2 || value['do'] != 'walk') {
+    if (value is! Map || value['do'] != 'walk') return null;
+    if (value.containsKey('how')) {
+      final how = value['how'];
+      if (value.length != 3 ||
+          !(how is String || how is bool || how is num && how.isFinite)) {
+        return null;
+      }
+    } else if (requireHow || value.length != 2) {
       return null;
     }
     final place = value['to'];

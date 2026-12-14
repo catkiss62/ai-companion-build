@@ -341,6 +341,12 @@ extension _DshHttp on IslandService {
         final payload = pushing
             ? _wireObject(utf8.encode('${decision.payload["answer"]}'))
             : decision.payload;
+        final world = _dshMap(payload['world']);
+        final moving =
+            (path == 'isle/act' || pushing) &&
+            IslandTravel.movement(world['do']) &&
+            payload['plan'] == null &&
+            payload['wake'] == null;
         final marks = _IslandInteractions(kind)
           ..proposal(payload)
           ..sent(payload);
@@ -350,11 +356,16 @@ extension _DshHttp on IslandService {
           call.fish,
           key,
           now,
-          pushing
+          moving
+              ? IslandTravel.title(world)
+              : pushing
               ? _turnTitle(kind, _dshMap(turn?.packet['ask']), payload)
               : _wireTitle(path),
           '正在提交，实际结果待核对。',
           jingyuCheck: marks.encoded(null),
+          travel: moving
+              ? jsonEncode({'mode': ?IslandTravel.mode(world)})
+              : null,
         );
       }
       if (await stop()) throw const IslandError('岛上请求已取消。');
@@ -491,6 +502,7 @@ extension _DshHttp on IslandService {
               match ? row : const {},
               stage,
               reasons: {...call.reasons, ...?turn?.reasons},
+              observedAt: clock(),
             ),
           );
           if (call.owner &&

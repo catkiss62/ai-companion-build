@@ -16,6 +16,40 @@ void main() {
   sqfliteFfiInit();
 
   test(
+    'the trip clock recognizes scalar how without absorbing other actions',
+    () {
+      const move = {'do': 'walk', 'to': '书店'};
+      for (final how in ['开车', '步行', '岛上的新方式', 2, false]) {
+        final world = {...move, 'how': how};
+        for (final args in [
+          world,
+          {'world': world},
+          {'world': jsonEncode(world)},
+          {
+            'world': {'world': world},
+          },
+        ]) {
+          expect(IslandTimeRequest.walkDestination(args), '书店');
+        }
+        expect(
+          IslandTimeRequest.walkDestination({...world, 'photo': true}),
+          isNull,
+        );
+      }
+      for (final how in [
+        null,
+        {'do': 'buy'},
+        ['开车'],
+      ]) {
+        expect(
+          IslandTimeRequest.walkDestination({...move, 'how': how}),
+          isNull,
+        );
+      }
+    },
+  );
+
+  test(
     'only an immediate owner invitation borrows fifteen minutes of rest',
     () {
       final now = DateTime.utc(2026, 12, 14, 17);
@@ -405,13 +439,19 @@ void main() {
           },
         );
       }
-      for (final first in [true, false]) {
+      for (final (first, how) in const [
+        (true, null),
+        (false, null),
+        (true, '开车'),
+        (false, '开车'),
+      ]) {
         test(
-          'scheduled walk first=$first uses exactly one official launch at owner time',
+          'scheduled walk first=$first how=$how uses exactly one official launch at owner time',
           () async {
             const act = 'fishbowl_isle_act';
+            final direct = first || how != null;
             final args = {
-              'world': {'do': 'walk', 'to': '书店'},
+              'world': {'do': 'walk', 'to': '书店', 'how': ?how},
             };
             final tool = local('明天上午10点去鱼缸岛书店玩两小时');
             expect(tool.handlesTrip(act, args), true);
@@ -440,6 +480,13 @@ void main() {
             final b = await (first ? timer() : walk());
             expect(a['text'], b['text']);
             expect((await query('island_sessions')), hasLength(1));
+            if (how != null) {
+              await tool.run(act, {
+                'world': {'do': 'walk', 'to': '书店', 'how': '步行'},
+              }, true);
+              final saved = (await query('island_sessions')).single['go_args'];
+              expect(jsonDecode(saved as String), args);
+            }
             expect(await service.readActiveSession(), isNull);
             expect(posts, isEmpty);
             final start =
@@ -449,7 +496,7 @@ void main() {
             await service.acquireDshLease(nonce, epoch, 'active');
             await service.recordDshPoll(fish, epoch, status: 200);
             await service.tickIslandSession(online: true);
-            if (!first) {
+            if (!direct) {
               await service.dshBackground(nonce, 'active', cancelled: live);
             }
             Future<void> run() => service.startDshSession(
@@ -466,8 +513,8 @@ void main() {
               hasLength(1),
             );
             final w = (await query('island_wishes')).single;
-            expect(w['kind'], first ? 'walk' : 'go');
-            if (first) {
+            expect(w['kind'], direct ? 'walk' : 'go');
+            if (direct) {
               expect(posts.single.$2['world'], args['world']);
               await sync([
                 arrival('书店', ref: posts.single.$2['ref'] as String),

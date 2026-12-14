@@ -498,7 +498,7 @@ Future<void> _observeDshReceipt(
         'receipts',
       ].any((k) => row[k] is Map || row[k] is List);
   if (outcome == null && !child && !pending) {
-    await _reconcileDshDecision(db, fish, key, row);
+    await _reconcileDshDecision(db, fish, key, row, observedAt: now);
   }
   if (refused && !pending && !paid && !hasOrder && row['ok'] != true) {
     // A failed station must not cancel its siblings. Keep the original

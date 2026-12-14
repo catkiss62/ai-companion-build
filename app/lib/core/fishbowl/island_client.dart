@@ -5,6 +5,8 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+part 'island_travel.dart';
+
 class IslandError implements Exception {
   final String message;
   final Duration? retryAfter;
@@ -824,7 +826,9 @@ Map<String, Object?>? islandReceipt(Object? raw, String fish) {
           .where((s) => s.isNotEmpty)
           .firstOrNull ??
       '';
+  final travel = IslandTravel.receiptInfo(raw, stage);
   final detail = [
+    if (travel.isNotEmpty && !line.contains(travel)) travel,
     if (line.isNotEmpty) line,
     if (place != null && !line.contains(place)) '地点：$place',
     if (label == '没办成' &&

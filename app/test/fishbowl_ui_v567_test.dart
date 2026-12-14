@@ -75,6 +75,7 @@ class _Trip extends Fake implements IslandService {
         {
           'at': at - i * 60000,
           'title': '第${i + 1}条 · 去镜湖',
+          if (i == 0) 'travelTime': '岛服预计 5 分钟 · 提交后已过 3 分钟',
           'state': i == 0 ? '已交回合' : '未办成',
           'detail': i == 0 ? detail : '原来的店已经打烊了。',
         },
@@ -146,6 +147,7 @@ void main() {
     await _tap(tester, '她的决定');
     expect(find.text('已交回合'), findsOneWidget);
     expect(find.text('12/12 18:41'), findsOneWidget);
+    expect(find.text('岛服预计 5 分钟 · 提交后已过 3 分钟'),findsOneWidget);
     expect(find.textContaining('实际到达'), findsOneWidget);
     expect(find.text('在店里喝茶'), findsNothing);
     await tester.scrollUntilVisible(find.text('第30条 · 去镜湖'), 260, maxScrolls: 60);

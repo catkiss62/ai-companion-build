@@ -115,7 +115,21 @@ class IslandService {
     final b = await _require(nonce);
     final rows = await store.decisions(b['id'] as String);
     await _require(nonce);
-    return rows;
+    final now = clock().millisecondsSinceEpoch;
+    return rows.map((r) {
+      final row = Map<String, Object?>.of(r);
+      final travel = IslandTravel.decode(row.remove('travel'));
+      if (travel != null) {
+        final label = IslandTravel.timing(
+          travel,
+          row['state'] as String,
+          submitted: row['at'] as int,
+          now: now,
+        );
+        if (label.isNotEmpty) row['travelTime'] = label;
+      }
+      return row;
+    }).toList();
   }
 
   /// False when the turn worker can sleep without querying desires or the model.
@@ -179,6 +193,8 @@ class IslandService {
       if (title.contains('照片') || title.contains('拍照')) return 'photo';
       if (title.contains('同步')) return 'sync';
       if (title.contains('打算')) return 'intent';
+      if (title.startsWith('驾车')) return 'drive';
+      if (title.startsWith('前往 ·')) return 'travel';
       if (title.contains('步行') || title.contains('出发')) return 'walk';
       return 'other';
     }
@@ -891,8 +907,8 @@ class IslandService {
             if (islandReceipt(row, fish) == null) continue;
             await _observeDshReceipt(txn, fish, row, clock());
             await _observeIslandSpend(txn, fish, row, clock());
-            await reconcileIslandWish(txn, fish, row);
-            await reconcileIslandTurn(txn, fish, row);
+            await reconcileIslandWish(txn, fish, row, observedAt: clock());
+            await reconcileIslandTurn(txn, fish, row, observedAt: clock());
             await recordIslandMediaReceipt(txn, fish, row);
             final turn = row['turn_id'];
             if (turn is String) {

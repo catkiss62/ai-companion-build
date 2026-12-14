@@ -144,6 +144,10 @@ class _DecisionCard extends StatelessWidget {
             ),
             const SizedBox(height: 9),
             Text(title.isEmpty ? '岛上决定' : title, style: theme.textTheme.titleMedium),
+            if (row['travelTime'] case final String timing) ...[
+              const SizedBox(height: 5),
+              Text(timing, style: theme.textTheme.bodySmall?.copyWith(color: c.primary)),
+            ],
             if (detail.isNotEmpty && detail != title) ...[
               const SizedBox(height: 5),
               Text(

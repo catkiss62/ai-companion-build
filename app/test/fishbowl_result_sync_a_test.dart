@@ -142,6 +142,65 @@ void main() {
   );
   Future<Map> decision() async => (await store.decisions(fish)).single;
 
+  test(
+    'travel display metadata can be added to a live v13 timeline twice',
+    () async {
+      await store.decision(fish, 'old', now, '前往 · 旧港', '旧记录');
+      await db.execute('ALTER TABLE island_decisions DROP COLUMN travel');
+      await IslandStore.prepareDsh(db);
+      await IslandStore.prepareDsh(db);
+      expect((await decision())['detail'], '旧记录');
+      expect((await decision())['travel'], isNull);
+    },
+  );
+
+  test(
+    'mode, estimate and actual time are independent and use no speed assumptions',
+    () {
+      expect(IslandTravel.title({'do': 'walk', 'to': '湖区'}), '前往 · 湖区');
+      expect(
+        IslandTravel.title({'do': 'walk', 'to': '湖区', 'how': '步行'}),
+        '步行 · 湖区',
+      );
+      expect(
+        IslandTravel.title({'do': 'walk', 'to': '湖区', 'how': '乘船'}),
+        '前往 · 湖区',
+      );
+      final ts = now.millisecondsSinceEpoch;
+      final data = IslandTravel.merge({}, {
+        'eta_at': ts + 180000,
+        'how': '开车',
+      }, '在路上');
+      expect(IslandTravel.timing(data, '在路上'), contains('预计'));
+      expect(IslandTravel.timing(data, '未办成'), isEmpty);
+      expect(IslandTravel.timing(data, '已到达'), isEmpty);
+      expect(
+        IslandTravel.receiptInfo({
+          'action': 'walk',
+          'how': '步行',
+          'elapsed_seconds': 87,
+        }, '已到达'),
+        '步行 · 实际用时 1 分钟 27 秒',
+      );
+      expect(
+        IslandTravel.receiptInfo({
+          'action': 'walk',
+          'started_at': ts,
+          'arrived_at': ts - 6000,
+        }, '已到达'),
+        isEmpty,
+      );
+      expect(
+        IslandTravel.receiptInfo({
+          'action': 'isle:buy',
+          'how': '驾车',
+          'elapsed_seconds': 80,
+        }, '已完成'),
+        isEmpty,
+      );
+    },
+  );
+
   test('additive timeline stage preserves existing v13 receipts', () async {
     await db.execute('ALTER TABLE receipts DROP COLUMN stage');
     await db.insert('receipts', {
@@ -168,6 +227,102 @@ void main() {
         addTearDown(node.dispose);
         service = create(node);
       });
+      test(
+        'first trip shows ETA and time since submit, then actual time and receipt mode',
+        () async {
+          final start = now.millisecondsSinceEpoch ~/ 1000;
+          ack = {
+            'ok': true,
+            'code': 'queued',
+            'receipt': {
+              'receipt_id': 'new1',
+              'action': 'walk',
+              'state': 'queued',
+              'eta_minutes': 5,
+            },
+          };
+          final result = await act({'do': 'walk', 'how': '开车', 'to': '山顶'});
+          expect(result['stage'], '在路上');
+          expect((last['world'] as Map)['how'], '开车');
+          Future<Map> current() async =>
+              (await service.decisions(owner)).single;
+          expect((await current())['title'], '驾车 · 山顶');
+          expect((await current())['travelTime'], contains('岛服预计 5 分钟'));
+          expect((await db.query('island_wishes')).single['aim'], '驾车去山顶');
+          now = now.add(const Duration(minutes: 2));
+          expect((await current())['travelTime'], contains('提交后已过 2 分钟'));
+          expect(writes, 1);
+          now = now.add(const Duration(minutes: 6));
+          ledger = [
+            {
+              'receipt_id': 'new1',
+              'ref': last['ref'],
+              'ok': true,
+              'state': 'done',
+              'action': 'isle:walk',
+              'ts': start + 300,
+              'how': '步行',
+              'departed_at': start + 20,
+              'arrived_at': start + 260,
+              'facts': '已抵达山顶',
+            },
+          ];
+          await service.syncReceiptsOnce();
+          final done = await current();
+          expect(done['state'], '已到达');
+          expect(done['title'], '步行 · 山顶');
+          expect(done['travelTime'], '实际用时 4 分钟');
+          expect(
+            (await store.day(fish, now, 0)).single['detail'],
+            contains('步行 · 实际用时 4 分钟'),
+          );
+          now = now.add(const Duration(minutes: 8));
+          ledger = [
+            {...ledger.single, 'state': 'queued', 'how': '开车', 'facts': '还在路上'},
+          ];
+          await service.syncReceiptsOnce();
+          expect(await current(), done);
+        },
+      );
+
+      test(
+        'no mode or ETA still gives first-time elapsed time without claiming a duration',
+        () async {
+          ack = {
+            'ok': true,
+            'code': 'queued',
+            'receipt': {
+              'receipt_id': 'new2',
+              'state': 'queued',
+              'action': 'isle:walk',
+            },
+          };
+          await act();
+          final when = now;
+          now = now.add(const Duration(minutes: 3));
+          final active = (await service.decisions(owner)).single;
+          expect(active['title'], '前往 · 书店');
+          expect(active['travelTime'], '提交后已过 3 分钟');
+          ledger = [
+            {
+              'receipt_id': 'new2',
+              'action': 'isle:walk',
+              'ref': last['ref'],
+              'ok': true,
+              'state': 'done',
+              'ts': when.millisecondsSinceEpoch ~/ 1000,
+              'facts': '已抵达书店',
+            },
+          ];
+          await service.syncReceiptsOnce();
+          now = now.add(const Duration(minutes: 3));
+          expect(
+            (await service.decisions(owner)).single['travelTime'],
+            '提交至回执 3 分钟',
+          );
+        },
+      );
+
       test(
         'queued walk stays in transit until its own receipt, including replays',
         () async {

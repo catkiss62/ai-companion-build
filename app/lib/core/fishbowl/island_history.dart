@@ -117,7 +117,7 @@ String _turnTitle(Object? kind, Map ask, Map? payload) {
     if (world['do'] == 'treat_self') return '去小店吃喝';
     if (world['do'] == 'arcade') return '玩电玩城';
     if (world['do'] == 'sign_up') return '报名岛上活动';
-    if (world['do'] == 'walk') return '步行 · ${islandText(world['to'], 40)}';
+    if (IslandTravel.movement(world['do'])) return IslandTravel.title(world);
     if (world['do'] == 'go') return '前往鱼缸岛';
     if (const {'reply', 'replies'}.contains(world['do'])) return '回应店里的提问';
     if (const {'door', 'door_join', 'door_step'}.contains(world['do'])) {
@@ -291,8 +291,9 @@ Future<void> _reconcileDshDecision(
   DatabaseExecutor db,
   String fish,
   String request,
-  Map row,
-) async {
+  Map row, {
+  DateTime? observedAt,
+}) async {
   final links = await db.rawQuery(
     "SELECT value FROM island_dsh_ids WHERE fish=? AND request=? AND scope='decision'",
     [fish, request],
@@ -305,14 +306,15 @@ Future<void> _reconcileDshDecision(
   }
   final state = _decisionState(row);
   if (state == '待核对') return;
-  await _updateDecision(db, fish, id, row, state);
+  await _updateDecision(db, fish, id, row, state, observedAt: observedAt);
 }
 
 Future<void> reconcileIslandTurn(
   DatabaseExecutor txn,
   String fish,
-  Map row,
-) async {
+  Map row, {
+  DateTime? observedAt,
+}) async {
   final id = row['turn_id'];
   if (id is! String ||
       id.isEmpty ||
@@ -322,7 +324,14 @@ Future<void> reconcileIslandTurn(
   }
   final state = _decisionState(row);
   if (state == '待核对') return;
-  await _updateDecision(txn, fish, 'turn:$id', row, state);
+  await _updateDecision(
+    txn,
+    fish,
+    'turn:$id',
+    row,
+    state,
+    observedAt: observedAt,
+  );
 }
 
 Future<String> _updateDecision(
@@ -332,10 +341,11 @@ Future<String> _updateDecision(
   Map row,
   String state, {
   Iterable<String> reasons = const [],
+  DateTime? observedAt,
 }) async {
   final original = (await txn.query(
     'island_decisions',
-    columns: ['jy_check', 'state'],
+    columns: ['jy_check', 'state', 'title', 'travel'],
     where: 'fish=? AND key=?',
     whereArgs: [fish, key],
     limit: 1,
@@ -352,6 +362,15 @@ Future<String> _updateDecision(
           !const {'待核对', '已交回合'}.contains(prior)) {
     return prior;
   }
+  final previousTravel = IslandTravel.decode(original['travel']);
+  final travel = previousTravel == null
+      ? null
+      : IslandTravel.merge(
+          previousTravel,
+          row,
+          state,
+          observedAt: observedAt?.millisecondsSinceEpoch,
+        );
   final saved = original['jy_check'];
   final evidence = _IslandInteractions.resume(saved);
   evidence?.confirm(row);
@@ -374,6 +393,12 @@ Future<String> _updateDecision(
     {
       'state': state,
       'detail': islandText(detail, 240),
+      if (travel != null) 'travel': jsonEncode(travel),
+      if (travel?['mode'] != null)
+        'title': (original['title'] as String).replaceFirst(
+          RegExp(r'^(步行|驾车|前往)(?= · |$)'),
+          travel!['mode'] as String,
+        ),
       if (evidence != null) 'jy_check': evidence.encoded(check),
     },
     where: 'fish=? AND key=? AND state=?',

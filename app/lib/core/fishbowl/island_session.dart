@@ -374,7 +374,32 @@ extension IslandSessions on IslandService {
         where: 'id=?',
         whereArgs: [ref],
       );
-      if (known.isNotEmpty) return known.single['result'] as String;
+      if (known.isNotEmpty) {
+        // The planner can book the timer first and then specify how to get
+        // there. Fill only this message's unclaimed trip to the same place.
+        if (action == 'start' &&
+            goArgs != null &&
+            place.isNotEmpty &&
+            IslandTimeRequest.walkDestination(goArgs, requireHow: true) ==
+                place) {
+          await tx.rawUpdate(
+            "UPDATE island_sessions SET go_args=? WHERE ref=? AND fish=? "
+            "AND binding=? AND destination=? AND state='scheduled' "
+            "AND go_args='' AND end_ms>? AND epoch=(SELECT epoch FROM fish "
+            "WHERE id=? AND enabled=1 AND autonomous=1)",
+            [
+              jsonEncode(goArgs),
+              ref.replaceFirst('time_', 'time_dsh_'),
+              id,
+              nonce,
+              place,
+              now,
+              id,
+            ],
+          );
+        }
+        return known.single['result'] as String;
+      }
       final account = await tx.rawQuery(
         'SELECT epoch,status FROM fish WHERE id=? AND enabled=1 AND autonomous=1',
         [id],

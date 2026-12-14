@@ -69,6 +69,10 @@ class IslandStore {
     if (columns.isNotEmpty && !columns.any((row) => row['name'] == 'stage')) {
       await txn.execute('ALTER TABLE receipts ADD COLUMN stage TEXT');
     }
+    final decisions = await txn.rawQuery('PRAGMA table_info(island_decisions)');
+    if (decisions.isNotEmpty && !decisions.any((c) => c['name'] == 'travel')) {
+      await txn.execute('ALTER TABLE island_decisions ADD COLUMN travel TEXT');
+    }
     await prepareIslandSessions(txn);
     await createIslandCommissions(txn);
     final stale = await txn.rawQuery("""
@@ -225,7 +229,7 @@ class IslandStore {
     await db.execute(
       'CREATE TABLE island_decisions (fish TEXT NOT NULL, key TEXT NOT NULL, '
       'at INTEGER NOT NULL, state TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, '
-      'jy_check TEXT, PRIMARY KEY(fish,key))',
+      'jy_check TEXT, travel TEXT, PRIMARY KEY(fish,key))',
     );
     await db.execute(
       'CREATE INDEX island_decision_time ON island_decisions(fish,at DESC)',
@@ -281,6 +285,7 @@ class IslandStore {
     String detail, {
     String state = '处理中',
     String? jingyuCheck,
+    String? travel,
   }) async {
     if (key.isEmpty || fish.isEmpty) return;
     final sql = await db;
@@ -293,6 +298,7 @@ class IslandStore {
         'detail': _display(detail, 240),
         'state': _display(state, 28),
         'jy_check': ?jingyuCheck,
+        'travel': ?travel,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
       await txn.rawDelete(
         'DELETE FROM island_decisions WHERE rowid IN '
@@ -307,7 +313,7 @@ class IslandStore {
     int limit = 30,
   }) async => (await db).query(
     'island_decisions',
-    columns: ['at', 'title', 'state', 'detail', 'jy_check'],
+    columns: ['at', 'title', 'state', 'detail', 'jy_check', 'travel'],
     where: 'fish=?',
     whereArgs: [fish],
     orderBy: 'at DESC, rowid DESC',

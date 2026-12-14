@@ -163,9 +163,17 @@ extension IslandWishes on IslandService {
         final remote = _islandId(input['ref']) ?? tag;
         if (_timedGo(call)) {
           await tx.rawUpdate(
-            "UPDATE island_wishes SET turn_ref=?,kind=?,phase='submitting' "
+            "UPDATE island_wishes SET turn_ref=?,kind=?,phase='submitting',aim=COALESCE(?,aim) "
             "WHERE ref=? AND fish=? AND binding=? AND epoch=? AND phase='dsh_started'",
-            [remote, walk ? 'walk' : 'go', ownerRef, ...scope],
+            [
+              remote,
+              walk ? 'walk' : 'go',
+              walk
+                  ? IslandTravel.goal(world, _wishText(world['to'], 60))
+                  : null,
+              ownerRef,
+              ...scope,
+            ],
           );
           return;
         }
@@ -177,7 +185,7 @@ extension IslandWishes on IslandService {
                 request: _wishText(call.approved['wish'], 200),
               );
         final goal = walk
-            ? '步行去$place'
+            ? IslandTravel.goal(world, place)
             : plan.isNotEmpty
             ? plan
             : '已记录上岛提议';
@@ -275,7 +283,12 @@ extension IslandWishes on IslandService {
             if (item['turn_id'] == null && (turnId ?? tid) != null)
               'turn_id': turnId ?? tid,
           };
-          await reconcileIslandWish(tx, call.fish, attached);
+          await reconcileIslandWish(
+            tx,
+            call.fish,
+            attached,
+            observedAt: clock(),
+          );
         }
         if (stale || !call.owner || path != 'isle/act') return;
         // A direct walk may finish synchronously with no separate timestamped
@@ -546,7 +559,12 @@ Future<bool> _foreignTripStop(DatabaseExecutor tx, String fish, Map row) async {
 
 /// Strict attribution by receipt, private idempotency ref, or the exact
 /// decision turn/packet reference. Never infer identity from matching text.
-Future<bool> reconcileIslandWish(Transaction txn, String fish, Map raw) async {
+Future<bool> reconcileIslandWish(
+  Transaction txn,
+  String fish,
+  Map raw, {
+  DateTime? observedAt,
+}) async {
   final r = islandReceipt(raw, fish);
   if (r == null ||
       !_movementActions.contains(r['action']) ||
@@ -652,7 +670,14 @@ Future<bool> reconcileIslandWish(Transaction txn, String fish, Map raw) async {
       ? 'dsh:${_dshHash('timed:$ownerRef')}'
       : ownerRef;
   final stage = arrived ? '已到达' : islandReceiptStage(raw);
-  await _updateDecision(txn, fish, decision, raw, stage);
+  await _updateDecision(
+    txn,
+    fish,
+    decision,
+    raw,
+    stage,
+    observedAt: observedAt,
+  );
   if (confirmed) {
     await txn.rawUpdate(
       "UPDATE island_stories SET shared=-1 WHERE fish=? AND rid=? AND shared=0",

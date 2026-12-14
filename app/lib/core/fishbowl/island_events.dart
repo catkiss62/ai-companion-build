@@ -355,14 +355,17 @@ Future<void> _recordIslandReceipt(
     ...row,
   }, conflictAlgorithm: ConflictAlgorithm.replace);
   await IslandStore.spriteReceipt(txn, fish, r);
-  final requested = await reconcileIslandWish(txn, fish, r);
-  await reconcileIslandTurn(txn, fish, r);
+  final requested = await reconcileIslandWish(txn, fish, r, observedAt: now);
+  await reconcileIslandTurn(txn, fish, r, observedAt: now);
   await recordIslandMediaReceipt(txn, fish, r);
   // The service's decision acknowledgment is not proof of having arrived.
   // Only grounded, completed experiences belong in memories or story offers.
   final action = row['action']?.toString() ?? '';
   final fact = IslandPhotoLibrary.safeText(
-    r['facts'] ?? r['summary'] ?? row['detail'],
+    IslandTravel.movement(action) &&
+            IslandTravel.receiptInfo(r, islandReceiptStage(r)).isNotEmpty
+        ? row['detail']
+        : r['facts'] ?? r['summary'] ?? row['detail'],
     240,
   );
   if (row['label'] == '已完成' &&
@@ -507,6 +510,7 @@ Future<void> _recordIslandEvent(
       'ts': event['ts'],
       for (final key in const [
         'facts',
+        ...IslandTravel.fields,
         'ref',
         'turn_id',
         'source',
