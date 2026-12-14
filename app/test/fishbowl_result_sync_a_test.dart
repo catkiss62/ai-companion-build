@@ -227,6 +227,144 @@ void main() {
         addTearDown(node.dispose);
         service = create(node);
       });
+      for (final drive in ['drive', 'isle:drive']) {
+        test(
+          'official walk accepts a direct $drive arrival without a second report',
+          () async {
+            ack = {
+              'ok': true,
+              'receipt': {'state': 'arrived', 'action': drive, 'where': '书店'},
+            };
+            final result = await act({'do': 'walk', 'to': '书店', 'how': '开车'});
+            expect(result['stage'], '已到达');
+            expect((await decision())['state'], '已到达');
+            expect((await db.query('island_wishes')).single['phase'], 'closed');
+            expect(writes, 1);
+          },
+        );
+
+        test(
+          'queued $drive waits for a matched destination and a real arrival',
+          () async {
+            ack = {
+              'ok': true,
+              'receipt': {
+                'state': 'queued',
+                'action': drive,
+                'receipt_id': 'going',
+              },
+            };
+            final result = await act({'do': 'walk', 'to': '书店', 'how': '开车'});
+            expect(result['stage'], '在路上');
+            final trip = {
+              'receipt_id': 'going',
+              'ref': last['ref'],
+              'action': drive,
+              'ok': true,
+              'state': 'done',
+              'ts': now.millisecondsSinceEpoch ~/ 1000,
+              'where': '书店',
+            };
+            Future<void> sync(Map extra) async {
+              ledger = [
+                {...trip, ...extra},
+              ];
+              now = now.add(const Duration(minutes: 6));
+              await service.syncReceiptsOnce();
+            }
+
+            Future<Map> wish() async =>
+                (await db.query('island_wishes')).single;
+            await sync({'facts': '还在路上，车还没到。'});
+            expect((await wish())['phase'], isNot('closed'));
+            expect((await decision())['state'], isNot('已到达'));
+            await sync({'facts': '停车已扣费。', 'spent_coin': 5});
+            expect((await wish())['phase'], isNot('closed'));
+            expect((await decision())['state'], isNot('已到达'));
+            expect(await db.query('island_stories'), isEmpty);
+            await sync({'facts': '已抵达书店', 'spent_coin': 5});
+            expect((await wish())['phase'], 'closed');
+            expect((await decision())['state'], '已到达');
+            expect((await db.query('island_stories')).single['shared'], -1);
+            expect(writes, 1);
+          },
+        );
+      }
+
+      test(
+        'an immediate arrival at a different stop does not close this drive',
+        () async {
+          ack = {
+            'receipt': {'action': 'drive', 'state': 'arrived', 'where': '广场'},
+            'ok': true,
+          };
+          final result = await act({'do': 'walk', 'to': '书店', 'how': '开车'});
+          expect(result['stage'], '待核对');
+          expect((await decision())['state'], isNot('已到达'));
+          expect(
+            (await db.query('island_wishes')).single['phase'],
+            isNot('closed'),
+          );
+        },
+      );
+
+      test(
+        'a stop at another destination cannot close the requested drive',
+        () async {
+          ack = {'ok': true, 'code': 'queued'};
+          await act({'do': 'walk', 'to': '书店', 'how': '开车'});
+          ledger = [
+            {
+              'receipt_id': 'other_place',
+              'action': 'isle:drive',
+              'ref': last['ref'],
+              'where': '广场',
+              'ok': true,
+              'state': 'arrived',
+              'ts': now.millisecondsSinceEpoch ~/ 1000,
+            },
+          ];
+          now = now.add(const Duration(minutes: 6));
+          await service.syncReceiptsOnce();
+          expect(
+            (await db.query('island_wishes')).single['phase'],
+            isNot('closed'),
+          );
+          expect((await decision())['state'], isNot('已到达'));
+        },
+      );
+
+      test(
+        'a direct drive ACK and parking payment do not prove arrival',
+        () async {
+          final result = await act({'do': 'drive', 'to': '书店'});
+          expect(result['stage'], '已受理');
+          expect(
+            (await db.query('island_wishes')).single['phase'],
+            isNot('closed'),
+          );
+          ledger = [
+            {
+              'receipt_id': 'parking_fee',
+              'action': 'isle:parking',
+              'ref': last['ref'],
+              'ok': true,
+              'state': 'done',
+              'ts': now.millisecondsSinceEpoch ~/ 1000,
+              'spent_coin': 5,
+            },
+          ];
+          now = now.add(const Duration(minutes: 6));
+          await service.syncReceiptsOnce();
+          expect(
+            (await db.query('island_wishes')).single['phase'],
+            isNot('closed'),
+          );
+          expect((await decision())['state'], isNot('已到达'));
+          expect(writes, 1);
+        },
+      );
+
       test(
         'first trip shows ETA and time since submit, then actual time and receipt mode',
         () async {

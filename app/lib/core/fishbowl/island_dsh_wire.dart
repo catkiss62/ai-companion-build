@@ -35,6 +35,7 @@ String _outcome(int status, Map row, {bool turn = false}) {
       row['_staleRead'] == true)
     return 'pending';
   if (status >= 400 ||
+      islandWorldRefused(row) ||
       row['ok'] == false ||
       row['refused'] == true ||
       row['accepted'] == false ||
@@ -49,13 +50,29 @@ String _outcome(int status, Map row, {bool turn = false}) {
     return 'refused';
   if (status < 200 || status >= 300 || row.isEmpty) return 'pending';
   final single = row['receipt'];
-  if (single is Map && single['ok'] == false && row['receipts'] is! List) {
+  final receipts = row['receipts'];
+  if (single is Map &&
+      (single['ok'] == false || islandWorldRefused(single)) &&
+      (receipts is! List || receipts.isEmpty)) {
     return 'refused';
   }
-  final receipts = row['receipts'];
   if (receipts is List && receipts.isNotEmpty) {
-    if (receipts.every((r) => r is Map && r['ok'] == false)) return 'refused';
-    if (receipts.any((r) => r is! Map || r['ok'] != true)) return 'pending';
+    if (receipts.every(
+      (r) => r is Map && (r['ok'] == false || islandWorldRefused(r)),
+    )) {
+      return 'refused';
+    }
+    if (receipts.every((r) => r is Map && islandReceiptStage(r) == '待确认')) {
+      return 'quoted';
+    }
+    if (receipts.any(
+      (r) => r is! Map || r['ok'] != true || islandWorldRefused(r),
+    )) {
+      return 'pending';
+    }
+  } else if (islandReceiptStage(single is Map ? single : row) == '待确认') {
+    // A quote with no debit does not require an additional ok flag.
+    return 'quoted';
   }
   // A turn acknowledgement confirms protocol delivery only. A receipt,
   // order or event can subsequently confirm the actual island action.
@@ -436,6 +453,7 @@ extension _DshHttp on IslandService {
         final outcome =
             (vehicle != null || decision.plateKey != null) &&
                 responseOutcome == 'confirmed' &&
+                action != '待确认' &&
                 !_successfulStages.contains(action)
             ? 'pending'
             : responseOutcome;

@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-import 'island_client.dart' show islandAmount, islandMicros;
+import 'island_client.dart' show islandAmount, islandMicros, islandWorldRefused;
 
 part 'island_asset_movement.dart';
 
@@ -10,12 +10,16 @@ part 'island_asset_movement.dart';
 /// Neither a change in balance nor an advertised price proves a purchase.
 abstract final class IslandWallet {
   static const _number = r'\d{1,12}(?:\.\d{1,6})?';
+  static const _grouped = r'\d{1,3}(?:,\d{3}){1,3}(?:\.\d{1,6})?';
   static final _balance = RegExp(
-    '^(?:共享)?鲸币(?:余额)?\\s*[：:]?\\s*($_number)'
-    r'\s*(?:枚)?\s*(?:[（(](?:一个主人的鱼共用|同一主人的鱼共用|一家共用|共享)[）)]|[，,]住在[^，,。；;]+)?[。]?$',
+    '^(?:共享)?鲸币(?:余额)?\\s*[：:]?\\s*($_number|$_grouped)'
+    r'\s*枚?\s*(?:[（(](?:一个主人的鱼共用|同一主人的鱼共用|一家共用|共享)[）)])?'
+    r'(?:\s*[，,]\s*住在[^，,。；;]+)?[。]?$',
   );
+  static const _tickets = '饭票(?:余额)?\\s*[：:]?\\s*[¥￥]\\s*$_number';
+  static final _ticketLine = RegExp('^$_tickets[；;。]?\$');
   static final _rate = RegExp(
-    '^(?:饭票(?:余额)?\\s*[：:]?\\s*[¥￥]\\s*$_number\\s*[；;]\\s*)?'
+    '^(?:$_tickets\\s*[；;，,]\\s*)?'
     '兑换所(?:现在)?买(?:一|1)枚鲸币\\s*[：:]?\\s*[¥￥]\\s*($_number)[。]?\$',
   );
 
@@ -63,6 +67,28 @@ abstract final class IslandWallet {
     return found;
   }
 
+  /// The setting is in yuan. The planner gets the ledger's own conversion,
+  /// separate from the family's balance. A missing quote is not zero.
+  static String allowanceText(Map profile) {
+    final limit = islandAmount(profile['coinLimit']);
+    final left = islandAmount(profile['coinLeft']);
+    final balance = islandAmount(profile['coinBalance']);
+    final estimate = profile['coinRateMissing'] == true
+        ? '按岛服起步价暂估'
+        : profile['coinRateEstimated'] == true
+        ? '按上次汇价估算'
+        : '';
+    return [
+      if (limit.isNotEmpty && left.isNotEmpty)
+        '今天日常消费$estimate上限 $limit 鲸币，当前可用 $left 鲸币。'
+      else if (profile['canSpend'] != false)
+        '日常消费的鲸币额度待查汇价，提交时由本机核算。',
+      if (balance.isNotEmpty && profile['coinWalletStale'] != true)
+        '上次同步的共享钱包有 $balance 鲸币。',
+      '换币只增加持币，不增加日常额度。购车、首次上牌和购置税单独结算。',
+    ].join();
+  }
+
   static Map<String, dynamic> snapshot(Map? mine, Map? bill) {
     final out = <String, dynamic>{};
     if (mine != null &&
@@ -78,7 +104,7 @@ abstract final class IslandWallet {
                 .split(RegExp(r'[\r\n]+'))
                 .map((l) => l.trim())
                 .where((l) => l.isNotEmpty)
-                .take(3)
+                .take(4)
                 .toList()
           : <String>[];
       if (lines.isNotEmpty &&
@@ -88,14 +114,17 @@ abstract final class IslandWallet {
       final header = lines.isEmpty
           ? null
           : _balance.firstMatch(lines.first.trim());
+      // The ticket balance and the exchange quote can be separate lines.
+      // Never scan past the account header into listings or other text.
+      final split = lines.length >= 3 && _ticketLine.hasMatch(lines[1]);
       final price = header == null || lines.length < 2
           ? null
-          : _rate.firstMatch(lines[1].trim());
+          : _rate.firstMatch(lines[split ? 2 : 1]);
       final balance = _same([
         mine['balance_coin'],
         mine['coin_balance'],
         mine['balance_coins'],
-        header?[1],
+        header?[1]?.replaceAll(',', ''),
       ]);
       final rate = _same([
         mine['yuan_per_coin'],
@@ -251,11 +280,14 @@ abstract final class IslandWallet {
         (state == 'refunded' || refund && (state == null || state == 'done'))) {
       return 'refund';
     }
-    if (state == 'refused' || state == null && code == 'refused') {
+    if (islandWorldRefused(row) ||
+        state == 'refused' ||
+        state == null && code == 'refused') {
       return ok != true && !paid ? 'refused' : 'pending';
     }
     if (ok == false) return 'pending';
-    if (state == 'done' && (ok == true || posted && ok == null) ||
+    if (const {'done', 'completed', 'arrived'}.contains(state) &&
+            (ok == true || posted && ok == null) ||
         state == null && (posted || ok == true && code == 'done')) {
       return 'done';
     }

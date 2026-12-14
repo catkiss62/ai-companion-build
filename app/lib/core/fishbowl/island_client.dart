@@ -693,7 +693,7 @@ String islandMovementEvidence(Map receipt) => [
 ].join(' ');
 
 bool islandMovementUnverified(Map receipt) => RegExp(
-  r'什么[也都]没做|没有做任何事|什么都不做|尚未|还没|未到|没到|没有到|未能到|未抵达|没有抵达|没抵达|不能抵达|尚在路上|正在前往|预计|计划交给|计划已提交|未走完|没有走完',
+  r'什么[也都]没做|没有做任何事|什么都不做|尚未|还没|未到|没到|没有到|未能到|未抵达|没有抵达|没抵达|不能抵达|(?:尚|还|仍)在路上|正在前往|预计|计划交给|计划已提交|未走完|没有走完',
 ).hasMatch(islandMovementEvidence(receipt));
 
 bool islandArrivalStated(Map receipt) =>
@@ -704,6 +704,11 @@ bool islandArrivalStated(Map receipt) =>
 bool islandMovementRefused(Map raw) => RegExp(
   r'没收下|没找到|找不到|去不了|办不了|不收|不认|没办成|去掉了',
 ).hasMatch(islandText(raw['reason'], 240));
+
+/// This is a final refusal of the world operation, even when its enclosing
+/// turn was delivered successfully. No inference from human-readable text.
+bool islandWorldRefused(Map row) =>
+    row['code'] == 'WORLD_REFUSED' || row['error'] == 'WORLD_REFUSED';
 
 /// Shared evidence for immediate tool results, the decision window and the
 /// receipt timeline. HTTP acceptance alone is never a completed order or trip.
@@ -718,18 +723,14 @@ String islandReceiptStage(Map raw, {bool immediate = false}) {
   if (const {'default', 'platform_default'}.contains(raw['source'])) {
     return '平台代走';
   }
-  final movement = const {
-    'walk',
-    'isle:walk',
-    'plan',
-    'isle:plan',
-  }.contains(action);
+  final movement = IslandTravel.itinerary(action);
   final step = state.isNotEmpty ? state : code;
   if (step == 'refunded') return '已退款';
   if (const {'cancelled', 'canceled'}.contains(step)) return '已取消';
   if (raw['ok'] == false ||
       raw['refused'] == true ||
       raw['accepted'] == false ||
+      islandWorldRefused(raw) ||
       movement && islandMovementRefused(raw) ||
       const {
         'declined',
@@ -773,7 +774,7 @@ String islandReceiptStage(Map raw, {bool immediate = false}) {
         !islandArrivalStated(raw)) {
       return '已受理';
     }
-    if (movement && (step == 'arrived' || islandArrivalStated(raw))) {
+    if (movement && (step == 'arrived' || IslandTravel.arrived(raw))) {
       return '已到达';
     }
     return '已完成';

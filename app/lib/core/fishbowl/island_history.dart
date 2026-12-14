@@ -230,6 +230,16 @@ String _decisionState(
     immediate:
         path.isNotEmpty || data['order_id'] != null && data['state'] == 'done',
   );
+  if (world is Map &&
+      IslandTravel.movement(world['do']) &&
+      world['to'] is String &&
+      (actual == '已到达' || actual == '已完成')) {
+    final places = islandReceiptPlaces(data).map(_canonicalAddress);
+    if (places.isNotEmpty &&
+        !places.contains(_canonicalAddress(world['to'] as String))) {
+      return '待核对';
+    }
+  }
   if (const {'未办成', '已取消', '已退款', '平台代走', '平台代写'}.contains(actual)) {
     return actual;
   }
@@ -257,7 +267,8 @@ String _decisionState(
     if (path == 'agency' ||
         const {'photo', 'paint_social', 'song'}.contains(path) ||
         (world is Map &&
-            const {'walk', 'plan', 'sprite_set'}.contains(world['do']))) {
+            (IslandTravel.itinerary(world['do']) ||
+                world['do'] == 'sprite_set'))) {
       return '已受理';
     }
     if (nested is Map) return '待核对';
@@ -352,7 +363,14 @@ Future<String> _updateDecision(
   )).firstOrNull;
   if (original == null) return state;
   final prior = original['state'] as String;
+  // A charge may be confirmed before the actual movement receipt.
+  final reached =
+      prior == '已完成' &&
+      state == '已到达' &&
+      original['travel'] != null &&
+      IslandTravel.movement(row['action']);
   if (_terminalStages.contains(prior) &&
+          !reached &&
           state != '已退款' &&
           !(prior == '已发送' && state == '已读') ||
       prior == '已退款' ||
@@ -409,6 +427,11 @@ Future<String> _updateDecision(
 
 String? _reasonCode(Object? raw) {
   if (raw is! String) return null;
+  // Retain the local policy code, never the request, target or message.
+  final policy = RegExp(
+    r'(?:^| )(A01|A02|P01|P02|R01|R02|B01|B02) ',
+  ).firstMatch(raw);
+  if (policy != null) return 'local_${policy[1]}';
   for (final pair in const {
     '防止重复提交': 'duplicate',
     '额度或次数': 'limit',

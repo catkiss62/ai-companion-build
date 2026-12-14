@@ -118,7 +118,7 @@ extension IslandWishes on IslandService {
         call.owner &&
         path == 'isle/act' &&
         world is Map &&
-        world['do'] == 'walk';
+        IslandTravel.movement(world['do']);
     final turnId = _islandId(turn?.raw['turn_id']);
     final tag = _tripTag(ctx);
     if (!walk && !go && (call.owner || turnId == null)) return;
@@ -189,6 +189,15 @@ extension IslandWishes on IslandService {
             : plan.isNotEmpty
             ? plan
             : '已记录上岛提议';
+        // dshReserve only allows this same logical action through again
+        // after a terminal negative result. A closed trip must not swallow
+        // the new ref, arrival and report. Keep the original billing links.
+        await tx.delete(
+          'island_wishes',
+          where:
+              "ref=? AND fish=? AND binding=? AND epoch=? AND phase='closed'",
+          whereArgs: [ownerRef, ...scope],
+        );
         await tx.insert('island_wishes', {
           'ref': ownerRef,
           'fish': call.fish,
@@ -220,7 +229,8 @@ extension IslandWishes on IslandService {
   ) async {
     if (call.owner &&
         path != 'agency' &&
-        (path != 'isle/act' || _dshMap(input['world'])['do'] != 'walk')) {
+        (path != 'isle/act' ||
+            !IslandTravel.movement(_dshMap(input['world'])['do']))) {
       return;
     }
     final turnId = _islandId(turn?.raw['turn_id']);
@@ -301,9 +311,7 @@ extension IslandWishes on IslandService {
         }
         final arrived =
             call.stage == '已到达' ||
-            call.stage == '已完成' &&
-                const {'done', 'completed'}.contains(rc['state']) &&
-                !islandMovementUnverified(rc);
+            call.stage == '已完成' && IslandTravel.completedTrip(rc);
         if (!arrived && outcome != 'refused' && !call.refused) return;
         final written = await tx.rawUpdate(
           "UPDATE island_wishes SET phase='closed',result=?,result_at=?,report='pending' "
@@ -534,14 +542,35 @@ extension IslandWishes on IslandService {
   }
 }
 
-const _movementActions = {'isle:walk', 'walk', 'plan', 'isle:plan'};
-
 /// A stop's arrival is evidence about that stop, not the whole outing. The
 /// activity overview may retain the stop's receipt in the timeline without
 /// promoting the owner's request for a *different* stop to "arrived".
 Future<bool> _foreignTripStop(DatabaseExecutor tx, String fish, Map row) async {
+  if (!IslandTravel.itinerary(row['action'])) return false;
+  final places = islandReceiptPlaces(row).map(_canonicalAddress);
+  if (places.isNotEmpty && IslandTravel.movement(row['action'])) {
+    // A direct drive can also share its ref with an intermediate stop.
+    // Keep this check in sync with the destination check on the wish.
+    final ref = _islandId(row['ref']);
+    final rid = _islandId(row['receipt_id']);
+    if (ref != null || rid != null) {
+      final direct = await tx.rawQuery(
+        "SELECT destination FROM island_wishes WHERE fish=? AND kind='walk' "
+        "AND (ref=? OR turn_ref=? OR receipt=?)",
+        [fish, ref, ref, rid],
+      );
+      if (direct.any(
+        (r) =>
+            r['destination'] is String &&
+            r['destination'] != '' &&
+            !places.contains(_canonicalAddress(r['destination'] as String)),
+      )) {
+        return true;
+      }
+    }
+  }
   final tid = _islandId(row['turn_id']);
-  if (tid == null || !_movementActions.contains(row['action'])) return false;
+  if (tid == null) return false;
   final wishes = await tx.rawQuery(
     "SELECT target,destination FROM island_wishes WHERE fish=? AND turn_id=? AND kind='go'",
     [fish, tid],
@@ -550,10 +579,9 @@ Future<bool> _foreignTripStop(DatabaseExecutor tx, String fish, Map row) async {
   if (wishes.length != 1) return true;
   final wish = wishes.single;
   final to = wish['target'] != '' ? wish['target'] : wish['destination'];
-  final places = islandReceiptPlaces(row).map(_canonicalAddress);
   if (to is! String || to.isEmpty) return places.isNotEmpty;
   if (places.isNotEmpty) return !places.contains(_canonicalAddress(to));
-  return (row['action'] == 'walk' || row['action'] == 'isle:walk') &&
+  return IslandTravel.movement(row['action']) &&
       !islandMovementEvidence(row).contains(to);
 }
 
@@ -567,7 +595,7 @@ Future<bool> reconcileIslandWish(
 }) async {
   final r = islandReceipt(raw, fish);
   if (r == null ||
-      !_movementActions.contains(r['action']) ||
+      !IslandTravel.itinerary(r['action']) ||
       {'平台代写', '平台代走'}.contains(r['label'])) {
     return false;
   }
@@ -596,7 +624,7 @@ Future<bool> reconcileIslandWish(
   final where = islandReceiptPlaces(raw).map(_canonicalAddress).toList();
   final details = islandText(r['detail'], 140);
   final exact = target.isNotEmpty && where.contains(_canonicalAddress(target));
-  final walk = r['action'] == 'walk' || r['action'] == 'isle:walk';
+  final walk = IslandTravel.movement(r['action']);
   // A multi-stop decision shares one turn_id. Completing a different stop
   // does not prove that this target was reached or refused.
   if (!exact &&
@@ -635,7 +663,7 @@ Future<bool> reconcileIslandWish(
       label == '已完成' &&
       !islandMovementUnverified(raw) &&
       (walk
-          ? (direct || exact || named)
+          ? (direct || exact || named) && IslandTravel.completedTrip(raw)
           : (islandArrivalStated(raw) && (exact || named)));
   if (arrived && (row['ref'] as String).startsWith('time_')) {
     await txn.rawUpdate(

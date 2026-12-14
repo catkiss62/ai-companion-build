@@ -11,6 +11,10 @@ class IslandCoinLedger {
   IslandCoinLedger._();
 
   static const _unit = 1000000;
+  // Official DSH guide.js FX_RULE starting price, in micro-yuan. This is
+  // only a provisional conversion for local limits, never a wallet quote,
+  // an instruction to exchange currency, or a stored daily rate.
+  static const _startingPrice = 4000;
   static const _waitMs = 120000;
   static final _scale = BigInt.from(_unit);
 
@@ -490,20 +494,18 @@ class IslandCoinLedger {
     if (spent < legacy) spent = legacy;
     final charged = spent + held;
     final cap = BigInt.from(limit);
-    final unitRate = BigInt.from(rate ?? 0);
+    final unitRate = BigInt.from(rate ?? _startingPrice);
     final value = ((cap - direct) * _scale - charged * unitRate);
     final left = value.isNegative || unpriced ? BigInt.zero : value;
     return <String, dynamic>{
-      if (rate != null) ...{
-        if (fixed != null)
-          'coinRateDay': _amount(unitRate)
-        else ...{
-          'coinRateEstimated': true,
-          'coinRateEstimate': _amount(unitRate),
-        },
-        'coinLimit': _amount((cap * _scale) ~/ unitRate),
-        'coinLeft': _amount(left ~/ unitRate),
+      if (fixed != null)
+        'coinRateDay': _amount(unitRate)
+      else ...{
+        'coinRateEstimated': true,
+        'coinRateEstimate': _amount(unitRate),
       },
+      'coinLimit': _amount((cap * _scale) ~/ unitRate),
+      'coinLeft': _amount(left ~/ unitRate),
       if (rate == null) 'coinRateMissing': true,
       'coinSpent': _amount(spent),
       ...await _AssetLedger.summary(txn, fish, day),

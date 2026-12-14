@@ -179,7 +179,7 @@ class IslandService {
   Future<Map<String, Object?>> diagnostics() async {
     final b = await _binding();
     if (b == null) return const {'bound': false};
-    final f = await store.profile(b['id'] as String, withBudget: false);
+    final f = await store.profile(b['id'] as String, at: clock());
     final rows = await decisions(b['nonce'] as String);
     String kind(String title) {
       if (title.contains('行程')) return 'plan';
@@ -271,6 +271,15 @@ class IslandService {
             ? 'cached'
             : 'read',
         'quote': f['coinRate'] != null,
+        'budgetRate': f['coinRateDay'] != null
+            ? 'today'
+            : f['coinRateMissing'] == true && f['coinRateEstimate'] != null
+            ? 'reference'
+            : f['coinRateEstimated'] == true
+            ? 'previous'
+            : 'unknown',
+        'dailyPending': (f['coinPending'] ?? 0) > 0,
+        'hasAssetSpend': (islandMicros(f['assetSpent']) ?? 0) > 0,
         'personalStatement':
             f['coinStatementKnown'] == true &&
             f['coinStatementDay'] == _islandSpendDay(clock()),

@@ -229,6 +229,25 @@ test('in-flight model cancelled by mode change never submits answer',async t => 
   assert.equal(list('turns/x').length,0)
 })
 
+test('private registration follows DSH operation identity, not a confirmation schema',async t => {
+  const {worldOf,isCarBuild,carWhat} = await import(join(vendorDir,'lib/isle-tools.js'))
+  const {host,list} = await room(t)
+  const emitted = []
+  for (const extra of [{},{plate:'yes'},{plate:true},{plate:false},{plate:'future',option:42}]) {
+    const world = {do:'build',car:'星海 GT',...extra}
+    for (const args of [world,{world},{world:JSON.stringify(world)},{world:{world}}]) {
+      const op = worldOf(args)
+      assert.equal(isCarBuild(op),true)
+      assert.equal(carWhat(op),'给车上牌')
+      await host.invoke({name:'fishbowl_isle_act',args,context:{...context,effectId:'reg-'+emitted.length}})
+      emitted.push(world)
+    }
+  }
+  assert.deepEqual(list('isle/act').map(r => r.body.world),emitted)
+  assert.equal(isCarBuild({do:'build',lot:'A'}),false)
+  assert.equal(carWhat({do:'build',what:'车型'}),'在车行登记车型')
+})
+
 test('owner quote is scoped to the authorized gallery action, only after the offer; no model supplied sprite consent',async t => {
   const quote = 'G-1234567890'
   const {host,list} = await room(t,{read:({body,key},json) => {

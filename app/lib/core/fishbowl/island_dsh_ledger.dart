@@ -176,9 +176,15 @@ extension IslandDshLedger on IslandService {
         }
         if (asset == 'car') {
           final ownerKey = _dshHash(messageId!);
-          if ((await _dshLinked(txn, fish, {
-            ('vehicle_owner', ownerKey),
-          })).isNotEmpty) {
+          // A quote or explicit refusal did not consume the grant. A
+          // settled or unresolved attempt still owns it across model turns.
+          if ((await txn.rawQuery(
+            "SELECT 1 FROM island_dsh_ids i JOIN island_dsh_effects e "
+            "ON e.fish=i.fish AND e.request=i.request WHERE i.fish=? "
+            "AND i.scope='vehicle_owner' AND i.value=? "
+            "AND e.phase NOT IN ('refused','cancelled') LIMIT 1",
+            [fish, ownerKey],
+          )).isNotEmpty) {
             return '重复提交：本条购车授权已使用。';
           }
           claims.add(('vehicle_owner', ownerKey));
@@ -473,16 +479,54 @@ Future<void> _observeDshReceipt(
         'duplicate',
       }.contains(row['code']);
   final state = row['state'];
+  // A quoted price is not a debit. Only a final refusal or an explicit
+  // quote without any pending order can release a reservation. A bare ACK
+  // or a timeout must keep the original effect until it is reconciled.
+  bool paidEvidence(Map part) =>
+      part['paid'] == true ||
+      const [
+        'spent_coin',
+        'amount_coin',
+        'spent_yuan',
+        'amount_yuan',
+      ].any((k) => part[k] != null && islandMicros(part[k]) != 0);
+  bool populated(Object? value) =>
+      value is Map && value.isNotEmpty || value is List && value.isNotEmpty;
+  final parts = row['receipts'];
+  final noOrdersInParts =
+      parts is List &&
+      parts.isNotEmpty &&
+      parts.every(
+        (part) =>
+            part is Map &&
+            (part['fish_id'] == null || part['fish_id'] == fish) &&
+            part['order_id'] == null &&
+            !populated(part['order']) &&
+            !populated(part['orders']) &&
+            part['stale'] != true &&
+            part['_staleRead'] != true &&
+            part['receipt_pending'] != true &&
+            !paidEvidence(part),
+      );
+  final allRefused =
+      noOrdersInParts &&
+      parts.every((part) => islandWorldRefused(part) || part['ok'] == false);
+  final allQuoted =
+      noOrdersInParts &&
+      parts.every((part) => islandReceiptStage(part) == '待确认');
+  final worldRefused = islandWorldRefused(row) || allRefused;
+  final quote =
+      !child &&
+      (allQuoted ||
+          (row['code'] == 'quoted' || state == 'quoted') &&
+              islandReceiptStage(row) == '待确认');
   final refused =
+      worldRefused ||
+      quote ||
       outcome == 'refused' ||
       outcome == 'cancelled' ||
       row['ok'] != true && (state == 'refused' || row['code'] == 'refused');
-  final paid = [
-    'spent_coin',
-    'amount_coin',
-    'spent_yuan',
-    'amount_yuan',
-  ].any((k) => row[k] != null && islandMicros(row[k]) != 0);
+  final paid = layers.any(paidEvidence);
   final hasOrder =
       row['order_id'] != null ||
       [
@@ -490,12 +534,16 @@ Future<void> _observeDshReceipt(
         'photo',
         'media',
         'orders',
-        'receipts',
-      ].any((k) => row[k] is Map || row[k] is List);
+        if (!allRefused && !allQuoted) 'receipts',
+      ].any((k) => populated(row[k]));
   if (outcome == null && !child && !pending) {
     await _reconcileDshDecision(db, fish, key, row, observedAt: now);
   }
-  if (refused && !pending && !paid && !hasOrder && row['ok'] != true) {
+  if (refused &&
+      !pending &&
+      !paid &&
+      !hasOrder &&
+      (row['ok'] != true || worldRefused || quote)) {
     // A failed station must not cancel its siblings. Keep the original
     // receipt number, and close only this one route component at zero.
     if (child) {
@@ -518,7 +566,7 @@ Future<void> _observeDshReceipt(
       db,
       fish,
       key,
-      outcome == 'cancelled' ? 'cancelled' : 'refused',
+      outcome == 'cancelled' || quote ? 'cancelled' : 'refused',
       immediate: outcome != null,
     );
     return;
@@ -528,7 +576,7 @@ Future<void> _observeDshReceipt(
       !refused &&
       row['ok'] != false &&
       (outcome == 'confirmed' ||
-          state == 'done' ||
+          const {'done', 'completed', 'arrived'}.contains(state) ||
           state == 'refunded' ||
           state == 'making' ||
           state == 'finding' ||
@@ -544,7 +592,6 @@ Future<void> _observeDshReceipt(
   }.contains(row['action'] ?? row['do']);
   // The turn total may cover an unrelated meal or media order. In that
   // case the individual receipts below are authoritative for each ledger.
-  final parts = row['receipts'];
   final combined = mixed && parts is List && parts.isNotEmpty;
   var itemized = false;
   if (confirmed &&

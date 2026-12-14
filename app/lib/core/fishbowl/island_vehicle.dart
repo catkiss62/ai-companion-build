@@ -7,34 +7,12 @@ String _modelKey(Object? value) => value is String
     ? value.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase()
     : '';
 
-/// The official private-car action registers a car the island already knows.
-/// It cannot acquire a car. The island checks ownership, plate state and tax.
-/// Only this world action (never construction or a dealership) is an asset
-/// expense independent of both the purchase grant and the daily allowance.
+/// Mirrors the named-car branch of DSH isCarBuild / carWhat. This is a
+/// correlation key for the car, never validation of the island's confirmation
+/// protocol. DSH forwards the complete world. Only the island can interpret
+/// its options, verify ownership and settle a fee.
 String? islandPlateKey(Map row) {
-  if (_modelKey(row['do']) != 'build' ||
-      row['plate'] != true ||
-      row.containsKey('lot') ||
-      row.containsKey('asset') ||
-      row.containsKey('what') &&
-          !const {
-            'car',
-            '车',
-            'vehicle',
-            '私家车',
-            '汽车',
-          }.contains(_modelKey(row['what'])) ||
-      const {
-        'actions',
-        'steps',
-        'orders',
-        'plan',
-        'world',
-        'act',
-        'media',
-      }.any(row.containsKey)) {
-    return null;
-  }
+  if (_modelKey(row['do']) != 'build') return null;
   final key = _modelKey(row['car']);
   return key.isEmpty ? null : key;
 }
@@ -106,7 +84,7 @@ List<Map<String, Object>> islandGarage(Map page) {
 
 const islandDrivingHint =
     '自己的车可自主首次上牌、开车或停车，无需再次征求主人同意。'
-    '按岛服资料确认车名，需上牌时直接用 {"do":"build","car":"实际车名","plate":true}，上牌费和购置税单独结算。'
+    '按岛服资料确认车名，首次上牌按岛服最新示例原样填写，保留确认值的类型，例如 {"do":"build","car":"实际车名","plate":"yes"}。报价不代表已扣款，上牌费和购置税单独结算。'
     '若开车提示需先上牌，可直接办，核实上牌后再出行。同一项已在途或待核对时勿重发。';
 
 /// Created only from the current private turn. Never sent to the plugin or
@@ -492,6 +470,26 @@ final class IslandVehicleSession {
       for (final k in ['spot', 'shop', 'shop_id', 'store'])
         if (w.containsKey(k)) '${w[k]}',
     ];
+    // The grant scopes the specified car only. A normal shop purchase in
+    // the same conversation still belongs to the ordinary allowance.
+    final ordinaryVerb = const {'buy', 'purchase', 'acquire'}.contains(op);
+    final carSelector =
+        carTypes.contains(target) ||
+        const {
+          'car',
+          'car_id',
+          'car_name',
+          'vehicle',
+          'vehicle_id',
+          'vehicle_name',
+          'model',
+          'model_id',
+          'model_name',
+        }.any(w.containsKey) ||
+        names.contains(key) ||
+        identifiers.any(_listings.contains) ||
+        sites.any(_shops.contains);
+    if (ordinaryVerb && !carSelector) return null;
     const kind = 'car';
     IslandVehicleStep fail(String why) =>
         IslandVehicleStep._(this, w, kind, why);

@@ -336,7 +336,9 @@ class _WalletDetails extends StatelessWidget {
     final cap = fish['websiteDayCents'];
     final notes = [
       if (fixed.isNotEmpty && islandMicros(fixed)! > 0) '今日换算价  1 鲸币折 ¥$fixed' else '今日换算价待核实',
-      if (fish['coinRateEstimated'] == true)
+      if (fish['coinRateEstimated'] == true && fish['coinRateMissing'] == true)
+        '未取得汇价，暂按岛服起步价估算，1 鲸币折 ¥${islandAmount(fish['coinRateEstimate'])}'
+      else if (fish['coinRateEstimated'] == true)
         '暂按上次核实的汇价估算，1 鲸币折 ¥${islandAmount(fish['coinRateEstimate'])}',
       if (last.isNotEmpty && islandMicros(last)! > 0) '上次同步汇价  1 鲸币折 ¥$last',
       if (sync is int && sync > 0 && fish['coinWalletStale'] != true) '同步时间  ${time(sync)}（北京时间）',

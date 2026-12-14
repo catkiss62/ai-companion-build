@@ -13,7 +13,7 @@ void main() {
   final now = DateTime.utc(2026, 12, 14, 4);
   const text = '去鱼缸岛买一辆「星海 GT」，买回来自己开吧。';
   const buy = {'do': 'buy', 'what': 'car', 'name': '星海 GT'};
-  const plate = {'do': 'build', 'car': '星海 GT', 'plate': true};
+  const plate = {'do': 'build', 'car': '星海 GT', 'plate': 'yes'};
   IslandVehicleSession? admit(String s) =>
       IslandVehicleSession.fromOwner(s, messageId: 'owner', at: now);
   IslandVehicleSession ready() => admit(text)!
@@ -198,7 +198,7 @@ void main() {
       }
       for (final row in [
         {...plate, 'lot': 'B1'},
-        {...plate, 'plate': false},
+        {...plate, 'what': '造车'},
         {...plate, 'what': '车型'},
         {...plate, 'asset': 'land'},
         {...plate, 'car': ''},
@@ -208,7 +208,7 @@ void main() {
             {'do': 'loan'},
           ],
         },
-        {'do': 'build', 'car': '星海 GT'},
+        {...plate, 'what': 'shop'},
         {'do': 'demolish', 'car': '星海 GT'},
       ]) {
         expect(

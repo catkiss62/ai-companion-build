@@ -227,7 +227,8 @@ class _Review {
       row,
       event,
       children.keys,
-      approvedVehicle: purchase || registration != null,
+      approvedPurchase: purchase,
+      registration: registration != null,
     );
     if (denial != null) return refuse(path, denial);
     if (registration != null) {

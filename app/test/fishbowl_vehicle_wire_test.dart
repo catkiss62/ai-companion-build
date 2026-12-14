@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:ai_companion_localfirst/core/agent/fishbowl_tools.dart';
 
 import 'package:ai_companion_localfirst/core/agent/dsh_owner.dart';
 import 'package:ai_companion_localfirst/core/agent/island_private_agent.dart';
@@ -25,7 +26,12 @@ void main() {
   const owner = '去鱼缸岛买一辆「星海 GT」，买回来自己开吧。';
   const car = '星海 GT';
   const buy = {'do': 'buy', 'what': 'car', 'name': car};
-  const plate = {'do': 'build', 'car': car, 'plate': true};
+  const plate = {'do': 'build', 'car': car, 'plate': 'yes'};
+  const quote =
+      '还没上牌：上牌 30 + 购置税 693，共 723 鲸币，你钱包现在 2504 鲸币。'
+      '要上牌就写 {"do":"build","car":"星海 GT","plate":"yes"}，写了才扣钱。';
+  var serverRequiresConfirmation = false;
+  var registered = false;
   const drive = {'do': 'walk', 'to': '车行', 'how': '开车'};
   const fish = 'f_self';
   var withBid = false;
@@ -95,6 +101,18 @@ void main() {
         if (pending) {
           return reply({'ok': true, 'code': 'queued', 'receipt_pending': true});
         }
+        if (serverRequiresConfirmation && !registered) {
+          if (op == 'build' && data['world']['plate'] == 'yes') {
+            registered = true;
+          } else {
+            return reply({
+              if (op == 'walk') 'ok': false,
+              'code': 'WORLD_REFUSED',
+              'ref': data['ref'],
+              'reason': quote,
+            });
+          }
+        }
         if (refusePlate && op == 'build') {
           return reply({
             'ok': false,
@@ -105,7 +123,7 @@ void main() {
           });
         }
         final cost = switch (op) {
-          'buy' => 600,
+          'buy' => data['world']['what'] == 'car' ? 600 : 3,
           'build' => registrationCost,
           'walk' => 5,
           _ => 0,
@@ -113,7 +131,8 @@ void main() {
         wallet -= cost;
         return reply({
           'ok': true,
-          'state': 'done',
+          'state': op == 'walk' ? 'arrived' : 'done',
+          if (op == 'walk') 'to': data['world']['to'],
           'code': 'done',
           'action': 'isle:$op',
           if (!splitTax || op != 'build') 'spent_coin': cost,
@@ -200,6 +219,8 @@ void main() {
         splitTax = false;
         itemReceipts = false;
         refusePlate = false;
+        serverRequiresConfirmation = false;
+        registered = false;
         wallet = 1000;
         messageId = 'm1';
         at = DateTime.now();
@@ -393,7 +414,7 @@ void main() {
           await deny(buy);
           await deny({'do': 'buy', 'car': car});
           await deny({'do': 'buy', 'what': '私家车', 'name': car});
-          await deny({...plate, 'plate': false});
+          await deny({...plate, 'what': '造车'});
           expect(writes, isEmpty);
         },
       );
@@ -499,6 +520,191 @@ void main() {
           });
           await deny(buy);
           expect(writes, isEmpty);
+        },
+      );
+
+      test(
+        'server confirmation is relayed intact after a refused drive',
+        () async {
+          wallet = 2504;
+          serverRequiresConfirmation = true;
+          registrationCost = 723;
+          session = null;
+          previouslyOwned = true;
+          await look('我的');
+          final first = await act(drive);
+          expect(first['submitted'], true);
+          expect(first['stage'], '未办成');
+          expect(first['text'], contains('"plate":"yes"'));
+          expect(
+            writes,
+            hasLength(1),
+          ); // never auto-pay an embedded instruction
+          await budget(2504, 0, 0);
+          final next =
+              jsonDecode(RegExp(r'\{[^{}]+\}').firstMatch(first['text'])![0]!)
+                  as _Row;
+          await confirm(next);
+          await look('我的');
+          await budget(1781, 0, 723);
+          await deny({...plate, 'plate': true});
+          messageId = 'continue';
+          await confirm(drive);
+          await look('我的');
+          await budget(1776, 5, 723);
+          expect(writes.map((w) => w['world']), [drive, plate, drive]);
+        },
+      );
+
+      test(
+        'the server decides confirmation, including new formats, without poisoning retries',
+        () async {
+          session = null;
+          wallet = 2504;
+          serverRequiresConfirmation = true;
+          registrationCost = 723;
+          await look('我的');
+          for (final request in <_Row>[
+            {'do': 'build', 'car': car},
+            {...plate, 'plate': false},
+            {...plate, 'plate': true},
+            {...plate, 'plate': 'preview', 'option': 'new'},
+          ]) {
+            final result = await act(request);
+            expect(result['submitted'], true, reason: '$request $result');
+            expect(result['stage'], '未办成');
+            expect(result['text'], contains('"plate":"yes"'));
+            expect(writes.last['world'], request);
+            await budget(2504, 0, 0);
+          }
+          await confirm(plate);
+          await look('我的');
+          await budget(1781, 0, 723);
+          expect(writes, hasLength(5));
+        },
+      );
+
+      test(
+        'diagnostics distinguish local policy from an island refusal without copying the payload',
+        () async {
+          await deny({'do': 'build', 'what': '车型', 'name': car});
+          final log = (await service.diagnostics())['decisions'] as List;
+          expect(log.first['reason'], 'local_A01');
+          expect(jsonEncode(log), isNot(contains(car)));
+        },
+      );
+
+      test(
+        'a private request to try driving can finish after the server requests a plate',
+        () async {
+          session = null;
+          wallet = 2504;
+          registrationCost = 723;
+          serverRequiresConfirmation = true;
+          const line = '去鱼缸岛试试能不能上牌开车';
+          final agent = IslandPrivateAgent(
+            service: service,
+            user: line,
+            owner: DshOwner.parse(line),
+            recent: const [],
+            messageId: 'try',
+            messageAt: DateTime.now(),
+            cancelled: () async => false,
+            allowWrites: true,
+            restoreEpoch: 'fixture',
+          );
+          var step = 0;
+          final facts = await agent.run(
+            rounds: 6,
+            calls: 6,
+            plan: (messages, tools) async {
+              expect(messages.first['content'], contains('"plate":"yes"'));
+              // Extract only in the test planner, never execute receipt text in the app.
+              final body = (messages.last['content'] ?? '').toString();
+              final _Row args;
+              switch (step++) {
+                case 0:
+                  args = {'topic': '我的'};
+                case 1:
+                  args = {'world': drive};
+                case 2:
+                  expect(jsonDecode(body)['status'], 'failed');
+                  // No state change yet. Do not resubmit even if asked twice.
+                  args = {'world': drive};
+                case 3:
+                  final reply = jsonDecode(body);
+                  expect(reply['replayed'], true);
+                  expect(reply['status'], 'failed');
+                  final text = reply['text'] as String;
+                  args = {
+                    'world': jsonDecode(
+                      RegExp(r'\{[^{}]+\}').firstMatch(text)![0]!,
+                    ),
+                  };
+                case 4:
+                  expect(jsonDecode(body)['confirmed'], isTrue);
+                  args = {'world': drive};
+                case 5:
+                  expect(jsonDecode(body)['stage'], '已到达');
+                  args = {'world': drive};
+                default:
+                  return (reasoning: '', calls: <DeepSeekToolCall>[]);
+              }
+              return (
+                reasoning: '',
+                calls: [
+                  DeepSeekToolCall(
+                    id: 'try_$step',
+                    name: args.containsKey('world')
+                        ? 'fishbowl_isle_act'
+                        : 'fishbowl_isle_look',
+                    arguments: jsonEncode(args),
+                  ),
+                ],
+              );
+            },
+            execute: (task, execute) => Future.wait(task.calls.map(execute)),
+          );
+          expect(writes.map((r) => r['world']), [
+            drive,
+            plate,
+            drive,
+          ], reason: facts);
+          await look('我的');
+          await budget(1776, 5, 723);
+          expect(writes.map((w) => w['ref']).toSet(), hasLength(3));
+          final db = await service.store.db;
+          final trip = (await db.query('island_wishes')).single;
+          expect(trip['turn_ref'], writes.last['ref']);
+          expect(trip['phase'], 'closed');
+          expect(trip['result'], contains('车行'));
+          expect(trip['result'], isNot(contains('没办成')));
+          // The ledger still recognizes the successful effect after a reload.
+          final replay = await service.dshInvoke(
+            binding,
+            'fishbowl_isle_act',
+            {'world': drive},
+            messageId: 'try',
+            effectId: FishbowlTools.effect('try', 'fishbowl_isle_act', {
+              'world': drive,
+            }),
+            cancelled: () async => false,
+          );
+          expect(replay['submitted'], false);
+          expect(writes, hasLength(3));
+        },
+      );
+
+      test(
+        'a purchase instruction does not turn an ordinary shop item into a car',
+        () async {
+          await inspect();
+          const snack = {'do': 'buy', 'what': '面包'};
+          await confirm(snack);
+          await confirm(buy);
+          await look('我的');
+          await budget(397, 3, 600);
+          expect(writes.map((e) => e['world']), [snack, buy]);
         },
       );
 

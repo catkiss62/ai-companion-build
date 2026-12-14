@@ -236,7 +236,8 @@ class _Boundary {
     _Fields row,
     _Fields event,
     Iterable<String> children, {
-    bool approvedVehicle = false,
+    bool approvedPurchase = false,
+    bool registration = false,
   }) {
     // Only the actual operation and its semantic qualifiers are inspected.
     final target = _word(row['what'] ?? row['asset']);
@@ -265,6 +266,47 @@ class _Boundary {
             (row['romance'] == true || row['heart'] == true))) {
       return _relationship;
     }
+    // DSH uses build for both personal registration and a business. Keep
+    // protected operations here. Confirmation fields are opaque to policy.
+    if (registration) {
+      const protectedTargets = {
+        '车型',
+        '造车',
+        'land',
+        'lot',
+        'building',
+        'house',
+        'shop',
+        '地',
+        '楼',
+        '房',
+        '店铺',
+      };
+      if (['what', 'asset'].any(
+            (field) =>
+                protectedTargets.contains(_word(row[field])) ||
+                _assets.contains(_word(row[field])),
+          ) ||
+          const {
+            'lot',
+            'actions',
+            'steps',
+            'orders',
+            'plan',
+            'world',
+            'act',
+            'media',
+          }.any(
+            (key) => switch (row[key]) {
+              null || false || '' => false,
+              List items => items.isNotEmpty,
+              Map fields => fields.isNotEmpty,
+              _ => true,
+            },
+          )) {
+        return _asset;
+      }
+    }
     final namedCar =
         const {
           'buy',
@@ -281,12 +323,12 @@ class _Boundary {
           'vehicle_id',
           'vehicle_name',
         }.any(row.containsKey);
-    if (namedCar && !approvedVehicle ||
+    if (namedCar && !approvedPurchase ||
         (intent.contains('rent_unit') &&
             (_commercialUnit(row) || _commercialUnit(event))) ||
         (intent.any(_assets.contains) &&
-            !(approvedVehicle &&
-                (_buyVehicle.contains(verb) || verb == 'build'))) ||
+            !(approvedPurchase && _buyVehicle.contains(verb)) &&
+            !registration) ||
         (verb == 'reply' &&
             (row['actions'] is List || row['role'] == 'keeper')) ||
         (verb == 'plant' && row.containsKey('field')) ||
@@ -309,7 +351,7 @@ class _Boundary {
               '房',
               '店铺',
             }.contains(target) &&
-            !(approvedVehicle &&
+            !(approvedPurchase &&
                 verb != 'rent' &&
                 _vehicle.contains(target))) ||
         (verb == 'bank' &&

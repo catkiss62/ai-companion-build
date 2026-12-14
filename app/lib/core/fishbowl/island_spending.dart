@@ -22,26 +22,14 @@ Future<void> _observeIslandSpend(
 }
 
 String _ordinaryLimitText(Map profile) {
-  final budget = islandYuan(profile['cents'] as int);
-  final left = profile['coinLeft'];
-  final balance = profile['coinBalance'];
   return [
-    '今天日常消费额度按 $budget 元折算。你和主人换币只增加持币，不增加今天额度。',
-    if (balance != null && profile['coinWalletStale'] != true)
-      '上次同步的共享钱包有 $balance 鲸币。',
+    IslandWallet.allowanceText(profile),
     if (profile['canSpend'] == false)
       (profile['coinPending'] ?? 0) > 0
-          ? '上一笔还在核账，先安排免费活动。'
-          : '今天可花额度已用完，先安排免费活动。'
-    else ...[
-      if (left != null)
-        profile['coinRateEstimated'] == true
-            ? '按上次汇价估算，今天还可以花约 $left 鲸币。'
-            : '今天还可以花 $left 鲸币。'
-      else if (profile['coinRateMissing'] == true)
-        '尚未取到换算价，鲸币额度待核实。',
+          ? '日常消费还在核账，可参加免费活动，已有车辆仍可首次上牌。'
+          : '今天日常额度已用完，可参加免费活动，已有车辆仍可首次上牌。'
+    else
       '吃饭、购物、普通娱乐由你决定。一次可以安排多站消费，有报价按总额选择，普通活动暂时没有报价也可以交给岛服，按实际回执记账。',
-    ],
     '实际成交与扣款以岛服回执为准。拍照、绘画、点歌走独立订单，受每周次数限制。',
   ].join();
 }

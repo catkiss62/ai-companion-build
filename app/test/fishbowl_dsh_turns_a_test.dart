@@ -298,7 +298,7 @@ void main() {
     () async {
       const draft = {
         'action': 'world',
-        'world': {'do': 'build', 'car': '星海 GT', 'plate': true},
+        'world': {'do': 'build', 'car': '星海 GT', 'plate': 'yes'},
       };
       visit.ack = {
         'ok': true,
@@ -313,6 +313,10 @@ void main() {
       };
       await visit.run('agency', draft);
       expect(visit.prompts.single, contains('自主首次上牌'));
+      expect(
+        jsonDecode(visit.prompts.single)[0]['content'],
+        contains('"plate":"yes"'),
+      );
       expect(visit.sent, [draft], reason: visit.modelAnswers.toString());
       final profile = await visit.service.current();
       expect(profile!['assetSpent'], '723');
@@ -326,6 +330,37 @@ void main() {
         'world': {'do': 'buy', 'what': 'car', 'name': '新车'},
       });
       expect(visit.sent, [draft]);
+    },
+  );
+
+  test(
+    'a delivered turn with a refused registration permits a corrected reply',
+    () async {
+      const old = {
+        'world': {'do': 'build', 'car': '星海 GT', 'plate': true},
+      };
+      const draft = {
+        'world': {'do': 'build', 'car': '星海 GT', 'plate': 'yes'},
+      };
+      visit.ack = {
+        'ok': true,
+        'receipt': {'code': 'WORLD_REFUSED', 'reason': '请确认上牌。'},
+      };
+      await visit.run('agency', old);
+      expect((await visit.service.current())!['assetSpent'], '0');
+      visit.id = 'ot_02';
+      visit.ack = {
+        'ok': true,
+        'receipt': {
+          'ok': true,
+          'state': 'done',
+          'spent_coin': 723,
+          'receipt_id': 'r_plate_2',
+        },
+      };
+      await visit.run('agency', draft);
+      expect(visit.sent, [old, draft]);
+      expect((await visit.service.current())!['assetSpent'], '723');
     },
   );
 
@@ -447,13 +482,17 @@ void main() {
         expect(visit.sent.single, {
           'phone': _dm,
           'plan': {
-            'stops': [if (fresh) item, walk],
+            'stops': [item, walk],
           },
         });
         expect(visit.paths, ['turns', 'look', visit.id]);
         expect(visit.calls, 1);
         final p = await visit.service.current();
         expect(p!['coinRateDay'], fresh ? '0.02' : null);
+        if (!fresh) {
+          expect(p['coinRateMissing'], true);
+          expect(p['coinRateEstimate'], '0.004');
+        }
       },
     );
   }

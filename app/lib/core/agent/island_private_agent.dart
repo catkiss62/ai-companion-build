@@ -61,6 +61,7 @@ class IslandPrivateAgent {
   late final FishbowlTools _catalog;
   final _facts = <Map<String, dynamic>>[];
   final _outcomes = <String, Map<String, dynamic>>{};
+  final _refusedActions = <String>{};
   late final _reference = owner.referenceContext(recent);
   String? _replyPeer;
 
@@ -348,7 +349,20 @@ ${_self.prompt}''',
             result['local'] == true && name != 'app_island_status')) {
       _outcomes[key] = result;
       if (result['submitted'] == true &&
+          result['replayed'] != true &&
           (name == 'fishbowl_isle_act' || name == 'fishbowl_town_go')) {
+        // A later confirmed change can satisfy a failed prerequisite. Drop
+        // only explicit island refusals, and let the planner elect to act
+        // again. Same logical effect, fresh DSH ref; durable accounting still
+        // protects successful, partially paid and uncertain submissions.
+        if (result['confirmed'] == true) {
+          for (final failed in _refusedActions) {
+            _outcomes.remove(failed);
+          }
+          _refusedActions.clear();
+        } else if (result['status'] == 'failed' && result['stage'] == '未办成') {
+          _refusedActions.add(key);
+        }
         _local!.observeTrip(key);
       }
     }

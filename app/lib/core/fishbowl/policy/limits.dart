@@ -403,6 +403,7 @@ class _Limits {
     'report',
     'sprite_tall',
     'walk',
+    'drive',
     'look',
     'read',
     'field_quote',
@@ -503,7 +504,8 @@ class _Limits {
       yuan += p.yuan;
       if (coin > BigInt.zero && profile['coinRateDay'] == null) {
         needsQuote = true;
-        if (profile['coinRateMissing'] == true) {
+        if (profile['coinRateMissing'] == true &&
+            _micros(profile['coinRateEstimate']) == null) {
           return 'B02 缺少鲸币换算价，暂时无法核实这笔报价是否在日限内';
         }
       }

@@ -34,6 +34,32 @@ abstract final class IslandTravel {
   static bool movement(Object? action) =>
       const {'walk', 'isle:walk', 'drive', 'isle:drive'}.contains(action);
 
+  static bool itinerary(Object? action) =>
+      movement(action) || const {'plan', 'isle:plan'}.contains(action);
+
+  /// A completed movement can be reported without prose. A charge on its
+  /// own, e.g. parking on the same ref, is not evidence of arrival.
+  static bool arrived(Map row) =>
+      !islandMovementUnverified(row) &&
+      (row['state'] == 'arrived' ||
+          row['code'] == 'arrived' ||
+          islandArrivalStated(row) ||
+          _epoch(row, ['arrived_at', 'arrived_ts', 'arrival_ts']) != null);
+
+  static bool completedTrip(Map row) {
+    if (row['action'] != null && !movement(row['action'])) return false;
+    if (arrived(row)) return true;
+    return const {'done', 'completed'}.contains(row['state'] ?? row['code']) &&
+        !islandMovementUnverified(row) &&
+        row['paid'] != true &&
+        !const [
+          'spent_coin',
+          'amount_coin',
+          'spent_yuan',
+          'amount_yuan',
+        ].any((k) => row[k] != null && islandMicros(row[k]) != 0);
+  }
+
   static String? mode(Map row) {
     for (final key in ['how', 'travel_mode', 'transport', 'mode']) {
       final v = row[key];
@@ -154,7 +180,7 @@ abstract final class IslandTravel {
       ['eta_sec', 'eta_seconds', 'estimated_seconds'],
       ['eta_min', 'eta_minutes'],
     );
-    final done = stage == '已到达' || stage == '已完成';
+    final done = stage == '已到达' || stage == '已完成' && completedTrip(row);
     final end = done
         ? _epoch(row, ['arrived_at', 'arrived_ts', 'arrival_ts', 'ts'])
         : null;

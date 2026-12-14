@@ -370,15 +370,15 @@ Future<void> _recordIslandReceipt(
   );
   if (row['label'] == '已完成' &&
       fact.isNotEmpty &&
-      const {
-        'isle:walk',
-        'isle:door',
-        'isle:treat_self',
-        'isle:arcade',
-        'isle:sign_up',
-        'isle:craft',
-        'isle:harvest',
-      }.contains(action)) {
+      (IslandTravel.movement(action) && IslandTravel.completedTrip(r) ||
+          const {
+            'isle:door',
+            'isle:treat_self',
+            'isle:arcade',
+            'isle:sign_up',
+            'isle:craft',
+            'isle:harvest',
+          }.contains(action))) {
     await txn.insert('island_stories', {
       'fish': fish,
       'rid': 'confirmed:${row['rid']}',

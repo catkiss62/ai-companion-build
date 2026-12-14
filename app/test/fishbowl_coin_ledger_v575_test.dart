@@ -113,7 +113,11 @@ void main() {
         'coinWalletStale': true,
       }, now);
       expect(await IslandCoinLedger.active(db, 'f', now), isFalse);
-      expect((await budget()).containsKey('coinLimit'), isFalse);
+      final provisional = await budget();
+      expect(provisional['coinRateDay'], isNull);
+      expect(provisional['coinRateMissing'], true);
+      expect(provisional['coinRateEstimate'], '0.004');
+      expect(provisional['coinLimit'], '250');
       await store.save('f', {
         'id': 'f',
         'coinRate': '0.0040',
@@ -300,6 +304,23 @@ void main() {
   );
 
   test(
+    'a missing first exchange rate permits small purchases and still enforces the limit',
+    () async {
+      await store.configure('f', 150, islandQuotas);
+      final provisional = await budget();
+      expect(provisional['coinRateDay'], isNull);
+      expect(provisional['coinRateMissing'], true);
+      expect(provisional['coinLimit'], '375');
+      expect(await stage('large', coins: '376'), isFalse);
+      expect(await stage('small', coins: '7'), isTrue);
+      expect((await budget())['coinLeft'], '368');
+      await price('0.005');
+      expect((await budget())['coinLeft'], '293');
+      expect((await budget())['coinRateEstimated'], isNull);
+    },
+  );
+
+  test(
     'known coin amount never costs zero when an exchange quote is missing',
     () async {
       expect((await budget())['coinRateMissing'], true);
@@ -320,7 +341,10 @@ void main() {
       expect(await send('t'), isTrue);
       await settle('t', coins: '251');
       expect((await budget())['coinSpent'], '251');
-      expect((await budget()).containsKey('coinLeft'), isFalse);
+      final provisional = await budget();
+      expect(provisional['coinRateMissing'], true);
+      expect(provisional['coinRateEstimated'], true);
+      expect(provisional['coinLeft'], '0');
       await price();
       expect((await budget())['coinLeft'], '0');
       expect(await stage('b'), isFalse);
