@@ -75,7 +75,16 @@ class _Boundary {
     '情侣约会',
     '恋爱约会',
   };
+  static const _buyVehicle = {
+    'buy_car',
+    'car_buy',
+    'vehicle_buy',
+    'buy_vehicle',
+    '买车',
+  };
+  static const _vehicle = {'car', 'vehicle', '车', '私家车', '汽车', '车型'};
   static const _assets = {
+    ..._buyVehicle,
     'bid',
     'withdraw',
     'claim',
@@ -84,7 +93,6 @@ class _Boundary {
     'field_take',
     'field_release',
     'lease_building',
-    'rent_unit',
     'offer_unit',
     'build',
     'confirm_build',
@@ -111,19 +119,14 @@ class _Boundary {
     'mortgage',
     'sell',
     'unsell',
-    'buy_car',
     'buy_land',
     'buy_house',
     'buy_building',
-    'car_buy',
     'land_buy',
     'asset_buy',
-    'vehicle_buy',
-    'buy_vehicle',
     'buy_lot',
     'buy_property',
     '买地',
-    '买车',
     '盖楼',
     '建房',
     '开店',
@@ -167,6 +170,30 @@ class _Boundary {
       ].any((key) => _romantic.contains(_word(fields[key]))) ||
       fields['romantic'] == true;
 
+  // The same rent_unit operation covers a bed for living and a whole
+  // building for trading. Only a declared commercial unit is an asset.
+  static bool _commercialUnit(_Fields fields) {
+    const commercial = {
+      'stall',
+      'shop',
+      'whole_building',
+      '整栋',
+      '整栋楼',
+      '铺位',
+      '商铺',
+      '经营',
+    };
+    return const [
+      'kind',
+      'unit_kind',
+      'unit_type',
+      'type',
+      'purpose',
+      'asset',
+      'what',
+    ].any((key) => commercial.contains(_word(fields[key])));
+  }
+
   static final _ownerPic = RegExp(
     r'^(?:主人|owner|(?:他|你)(?:发|给)的?(?:那张)?(?:图|照片|图片))',
     caseSensitive: false,
@@ -208,8 +235,9 @@ class _Boundary {
     String verb,
     _Fields row,
     _Fields event,
-    Iterable<String> children,
-  ) {
+    Iterable<String> children, {
+    bool approvedVehicle = false,
+  }) {
     // Only the actual operation and its semantic qualifiers are inspected.
     final target = _word(row['what'] ?? row['asset']);
     // Shop customer extensions and generic activities can carry a
@@ -237,7 +265,33 @@ class _Boundary {
             (row['romance'] == true || row['heart'] == true))) {
       return _relationship;
     }
-    if (intent.any(_assets.contains) ||
+    final plate =
+        verb == 'build' &&
+        row['plate'] == true &&
+        _word(row['car']).isNotEmpty &&
+        !row.containsKey('lot') &&
+        (target.isEmpty || _vehicle.contains(target));
+    final namedCar =
+        const {
+          'buy',
+          'purchase',
+          'acquire',
+          'register',
+          'rent',
+        }.contains(verb) &&
+        const {
+          'car',
+          'car_name',
+          'car_id',
+          'vehicle',
+          'vehicle_id',
+          'vehicle_name',
+        }.any(row.containsKey);
+    if (namedCar && !approvedVehicle ||
+        (intent.contains('rent_unit') &&
+            (_commercialUnit(row) || _commercialUnit(event))) ||
+        (intent.any(_assets.contains) &&
+            !(approvedVehicle && (_buyVehicle.contains(verb) || plate))) ||
         (verb == 'reply' &&
             (row['actions'] is List || row['role'] == 'keeper')) ||
         (verb == 'plant' && row.containsKey('field')) ||
@@ -252,16 +306,17 @@ class _Boundary {
               'land',
               'lot',
               'building',
-              'car',
-              'vehicle',
+              ..._vehicle,
               'house',
               'shop',
               '地',
-              '车',
               '楼',
               '房',
               '店铺',
-            }.contains(target)) ||
+            }.contains(target) &&
+            !(approvedVehicle &&
+                verb != 'rent' &&
+                _vehicle.contains(target))) ||
         (verb == 'bank' &&
             (row.containsKey('loan') || row.containsKey('borrow'))) ||
         (verb == 'settings' &&

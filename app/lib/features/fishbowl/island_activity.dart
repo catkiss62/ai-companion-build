@@ -283,6 +283,11 @@ class _DailyAllowance extends StatelessWidget {
     final qualifier = fish['coinRateEstimated'] == true ? '约 ' : '';
     final left = islandAmount(fish['coinLeft']);
     final cents = fish['cents'];
+    final assets = [
+      for (final field in const {'assetSpent':'今日支出','assetRefunded':'今日退款','assetFrozen':'冻结中'}.entries)
+        if ((islandMicros(fish[field.key]) ?? 0) > 0)
+          '${field.value} ${islandAmount(fish[field.key])} 鲸币',
+    ];
     final displayLimit = [
       if (cents is int && cents >= 0) '¥${islandYuan(cents)}',
       if (limit.isNotEmpty) '$qualifier$limit 鲸币',
@@ -305,6 +310,11 @@ class _DailyAllowance extends StatelessWidget {
             ),
           ],
         ),
+        if (assets.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Text('车辆与房产（不占日常额度）  ${assets.join(' · ')}',
+              style: theme.textTheme.bodySmall),
+        ],
       ],
     );
   }
@@ -371,7 +381,10 @@ class _WalletEntry extends StatelessWidget {
     final label = islandText(entry['label'], 90);
     final coins = islandAmount(entry['coins']);
     final yuan = islandAmount(entry['yuan']);
-    final category = switch (kind) {
+    final category = switch (entry['auctionPhase'] ?? kind) {
+      'frozen' => '竞拍冻结',
+      'released' => '竞拍解冻',
+      'paid' => '竞拍成交',
       'exchange' => '兑换',
       'purchase' => '消费',
       'refund' => '退款',

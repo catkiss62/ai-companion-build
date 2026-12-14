@@ -2,6 +2,8 @@ import 'package:sqflite/sqflite.dart';
 
 import 'island_client.dart';
 
+part 'island_asset_ledger.dart';
+
 /// Local purchasing power. The service's ticket bill is a different limit:
 /// converting tickets into coins is not another purchase. Never infer our
 /// spending from changes to a wallet shared by several fish.
@@ -89,7 +91,37 @@ class IslandCoinLedger {
       CREATE INDEX IF NOT EXISTS island_dsh_ids_request
       ON island_dsh_ids(fish,request,scope)
     ''');
+    await _AssetLedger.create(db);
   }
+
+  /// Called from the same transaction as the single-use owner authorization.
+  /// This never reserves any of the fish's ordinary daily allowance.
+  static Future<void> registerAsset(
+    DatabaseExecutor db,
+    String fish,
+    String request,
+    String kind,
+    DateTime now,
+  ) => _atomic(db, (txn) async {
+    if (!const {'car', 'plate'}.contains(kind) || _id(request) == null) {
+      throw ArgumentError('Invalid island asset dispatch');
+    }
+    await _AssetLedger.link(txn, fish, request, now, kind: kind);
+  });
+
+  /// Bind the server identities even when an acknowledgement has no price.
+  static Future<void> linkAsset(
+    DatabaseExecutor db,
+    String fish,
+    String request,
+    DateTime now,
+  ) => _atomic(db, (txn) => _AssetLedger.link(txn, fish, request, now));
+
+  static Future<List<Map<String, dynamic>>> assetHistory(
+    DatabaseExecutor db,
+    String fish,
+    DateTime now,
+  ) => _AssetLedger.history(db, fish, _day(now));
 
   static bool _valid(String fish, Map source) =>
       source['_staleRead'] != true &&
@@ -131,6 +163,16 @@ class IslandCoinLedger {
           'UPDATE island_coin_days SET rate=? WHERE fish=? AND day=? AND rate IS NULL',
           [rate, fish, day],
         );
+      }
+    }
+    final ownerBids = wallet['ownerAuctionIds'];
+    if (ownerBids is List &&
+        wallet['ownerAuctionFish'] == fish &&
+        wallet['coinWalletStale'] != true) {
+      for (final id in ownerBids.whereType<String>()) {
+        if (RegExp(r'^A-[0-9]{1,20}$').hasMatch(id)) {
+          await _AssetLedger.ownerBid(txn, fish, id);
+        }
       }
     }
     final history = wallet['coinHistory'];
@@ -464,6 +506,7 @@ class IslandCoinLedger {
       },
       if (rate == null) 'coinRateMissing': true,
       'coinSpent': _amount(spent),
+      ...await _AssetLedger.summary(txn, fish, day),
       'coinPending': pending,
       'coinAwaitingReceipt': lateResults,
       'canSpend': left > BigInt.zero,
@@ -694,6 +737,7 @@ class IslandCoinLedger {
     final credit = kind == 'refund' && state == 'refund';
     final named = turn != null || receipt != null;
     final entryId = _id(movement['entryId']);
+    final orderId = _id(movement['orderId']);
     final scope = statement
         ? 'bill'
         : fee
@@ -707,6 +751,7 @@ class IslandCoinLedger {
     String entryKey(String type) {
       if (entryId != null) return '$scope:$type:id:$entryId';
       if (reference != null && !credit) return '$scope:$type:$reference';
+      if (orderId != null && !credit) return '$scope:$type:o:$orderId';
       final signature =
           '$type:${reference ?? ""}:$at:$coins:${yuan ?? 0}:${reference == null ? lineHash : ""}';
       final index =
@@ -733,6 +778,35 @@ class IslandCoinLedger {
       );
     }
     if (orders.isEmpty) {
+      String? candidate;
+      if (!fee &&
+          movement['ordinaryUse'] != true &&
+          (statement || counts == null) &&
+          (credit || state == 'done' && kind == 'purchase') &&
+          (dated || counts == null)) {
+        final type = credit
+            ? 'credit'
+            : statement
+            ? 'bill'
+            : 'receipt';
+        candidate = entryKey(type);
+        if (await _AssetLedger.observe(
+          txn,
+          fish,
+          movement,
+          turn,
+          receipt,
+          entryId,
+          statement: statement,
+          day: day,
+          stamp: stamp.millisecondsSinceEpoch,
+          coins: coins,
+          credit: credit,
+          entry: candidate,
+        )) {
+          return;
+        }
+      }
       // A fish-scoped spending page or a seat event is independent evidence.
       // A household balance or an unscoped feed cannot identify the buyer.
       final reliable =
@@ -756,7 +830,7 @@ class IslandCoinLedger {
         txn,
         fish,
         day,
-        entryKey(type),
+        candidate ?? entryKey(type),
         type,
         turn,
         receipt,

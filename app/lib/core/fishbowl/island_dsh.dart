@@ -51,6 +51,9 @@ class _DshCall {
   int get epoch => profile['epoch'] as int;
   String mode = 'passive', effect = '', message = '';
   String stage = '';
+  IslandVehicleSession? vehicle;
+  IslandVehicleStep? vehicleStep;
+  Map<String, Object>? vehicleEvidence;
   bool staleRead = false, newerReceipt = false;
   ({String effect, String key, bool cancellation})? decision;
   // A single tool can make several reads and fall back after a rejected
@@ -316,10 +319,20 @@ extension IslandDsh on IslandService {
     bool writes = true,
     bool ownerApproval = false,
     bool ownerPhoto = false,
+    IslandVehicleSession? vehicle,
     int? quoteCents,
     DateTime? ownerAt,
   }) async {
     final call = await _dshStart(nonce, cancelled);
+    if (writes &&
+        vehicle != null &&
+        vehicle.matches(nonce, messageId, clock())) {
+      call.vehicle = vehicle;
+      if (name == 'fishbowl_isle_look' && (args['topic'] ?? '我的') == '我的') {
+        vehicle.invalidateWallet();
+      }
+      if (name == 'fishbowl_isle_act') call.vehicleStep = vehicle.review(args);
+    }
     call
       ..owner = true
       ..effect = effectId
@@ -347,6 +360,7 @@ extension IslandDsh on IslandService {
         name,
         args,
         profile: budget,
+        vehicle: call.vehicleStep,
         authorized: authorized,
         privateLines: privateLines,
         context: {...call.context, 'social': _dsh.social},
@@ -445,6 +459,11 @@ extension IslandDsh on IslandService {
     return {
       'status': status,
       'text': text,
+      if (status == 'succeeded' &&
+          !call.staleRead &&
+          !call.submitted &&
+          call.vehicleEvidence != null)
+        'vehicleEvidence': call.vehicleEvidence,
       'submitted': call.submitted,
       'confirmed': call.confirmed,
       if (call.stage.isNotEmpty) 'stage': call.stage,
@@ -479,16 +498,22 @@ extension IslandDsh on IslandService {
     var preferenceHint = '';
     if (kind == 'agency' && preference != null) {
       try {
-        final cue = await preference!().timeout(
-          const Duration(milliseconds: 250),
-        );
+        final cue = await (() async {
+          if (await islandSession(call.nonce, activeOnly: true) != null) {
+            return '';
+          }
+          return preference!();
+        })().timeout(const Duration(milliseconds: 250));
         if (cue.isNotEmpty) preferenceHint = '仅作轻度偏好，按自己喜好决定，不向外转述。$cue';
       } catch (_) {
         // Optional App context must never interrupt an official turn.
       }
     }
+    final living = kind == 'agency'
+        ? '可按需租个人床位，第一次可先短租，现住处按岛服资料决定。有自己的车可按岛服提示自主开车、停车，普通用车费用计日常，不能自行买车或办理车务。'
+        : '';
     final instructions =
-        '岛上你的鱼号是 ${call.fish}，昵称是${profile["name"]}。只交朋友，不更换头像，不参与借贷、买地、经营与现实支付。${_ordinaryLimitText(profile)}$preferenceHint'
+        '岛上你的鱼号是 ${call.fish}，昵称是${profile["name"]}。只交朋友，不更换头像，不参与借贷、买地、经营与现实支付。$living${_ordinaryLimitText(profile)}$preferenceHint'
         '${plain ? "本次只返回 JSON 对象，text 字段为你按要求给出的完整原文。" : ""}';
     messages.insert(0, {'role': 'system', 'content': instructions});
     final output = await decide(

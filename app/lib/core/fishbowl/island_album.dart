@@ -608,18 +608,36 @@ extension IslandAlbum on IslandService {
             matching.length + 1 < _islandArtFrames &&
             _artOrder(first) &&
             task['art_retry_at'] == 0;
-        await db.update(
-          'island_album_inbox',
-          {
-            'album': album,
-            'identity_hash': lead,
-            'restore_fallback': '',
-            if (partial) 'art_retry_at': now + 60000,
-          },
-          where:
-              "fish=? AND rid=? AND album='' AND identity_hash=? AND attempts=?",
-          whereArgs: [fish, task['rid'], hash, tries + 1],
-        );
+        await db.transaction((txn) async {
+          final changed = await txn.update(
+            'island_album_inbox',
+            {
+              'album': album,
+              'identity_hash': lead,
+              'restore_fallback': '',
+              if (partial) 'art_retry_at': now + 60000,
+            },
+            where:
+                "fish=? AND rid=? AND album='' AND identity_hash=? AND attempts=?",
+            whereArgs: [fish, task['rid'], hash, tries + 1],
+          );
+          if (changed != 1 || !rid.startsWith('event:media:')) return;
+          // A friend's order often supplies the peer only in /album. Merge
+          // the authenticated lead once, atomically with its ready state.
+          final peer = first['kind'] == 'photo' && first['order_id'] == oid
+              ? _photoPeer(fish, [first['with']])
+              : '!';
+          final visit = _islandId(first['visit_id']) ?? '';
+          await txn.rawUpdate(
+            """
+            UPDATE island_story_photos SET
+              peer=CASE WHEN peer='' THEN ? WHEN ?='' OR peer=? THEN peer ELSE '!' END,
+              visit=CASE WHEN visit='' THEN ? WHEN ?='' OR visit=? THEN visit ELSE '!' END
+            WHERE fish=? AND rid=? AND oid=? AND parent=''
+          """,
+            [peer, peer, peer, visit, visit, visit, fish, rid, oid],
+          );
+        });
       } catch (e) {
         if (e is IslandError &&
             e.code == 'LOCAL_PHOTO_UNAVAILABLE' &&

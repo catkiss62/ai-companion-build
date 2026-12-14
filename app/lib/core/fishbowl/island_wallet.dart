@@ -4,6 +4,8 @@ import 'package:crypto/crypto.dart';
 
 import 'island_client.dart' show islandAmount, islandMicros;
 
+part 'island_asset_movement.dart';
+
 /// Read-only projections. A balance belongs to the family, not to this fish.
 /// Neither a change in balance nor an advertised price proves a purchase.
 abstract final class IslandWallet {
@@ -112,6 +114,22 @@ abstract final class IslandWallet {
           mine['rate_stale'] != true) {
         out['coinRate'] = rate;
       }
+      final account =
+          mine['fish_id'] ??
+          (bill != null && _usable(bill) && bill['ok'] != false
+              ? bill['fish_id']
+              : null);
+      if (header != null &&
+          text is String &&
+          account is String &&
+          mine['topic'] == '我的' &&
+          mine['coin_stale'] != true) {
+        final ids = _ownerBidLine.allMatches(text).map((m) => m[1]!).toSet();
+        if (ids.isNotEmpty) {
+          out['ownerAuctionFish'] = account;
+          out['ownerAuctionIds'] = ids.toList();
+        }
+      }
     }
     if (bill == null ||
         !_usable(bill) ||
@@ -128,8 +146,12 @@ abstract final class IslandWallet {
     // Keep separate anonymous rows with the same millisecond and price.
     // Hash the label to avoid caching names or shop details in the profile.
     for (final row in items.whereType<Map>()) {
-      if (row['fish_id'] != null &&
-          row['fish_id'] != (bill['fish_id'] ?? mine?['fish_id'])) {
+      final payer = row['paid_by'];
+      final account = bill['fish_id'] ?? mine?['fish_id'];
+      if (row['fish_id'] != null && row['fish_id'] != account ||
+          payer is Map &&
+              payer['fish_id'] != null &&
+              payer['fish_id'] != account) {
         continue;
       }
       if (!_bills.contains(row['kind']) ||
@@ -168,6 +190,7 @@ abstract final class IslandWallet {
   static const _bills = {
     'isle_coin',
     'isle',
+    'auction',
     'seat',
     'places',
     'visit',
@@ -262,7 +285,23 @@ abstract final class IslandWallet {
     final row = data['receipt'] ?? data;
     if (row is! Map || !_usable(row)) return null;
     final parts = [raw, data, row];
-    for (final field in ['fish_id', 'turn_id', 'receipt_id', 'ref']) {
+    for (final part in parts) {
+      final payer = part['paid_by'];
+      if (payer is Map &&
+          payer['fish_id'] != null &&
+          parts.any(
+            (p) => p['fish_id'] != null && p['fish_id'] != payer['fish_id'],
+          )) {
+        return null;
+      }
+    }
+    for (final field in [
+      'fish_id',
+      'turn_id',
+      'receipt_id',
+      'order_id',
+      'ref',
+    ]) {
       final ids = parts
           .map((m) => m[field])
           .where((v) => v != null)
@@ -272,6 +311,7 @@ abstract final class IslandWallet {
     }
     Object? field(String key) => row[key] ?? data[key] ?? raw[key];
     final action = field('action') ?? field('do');
+    final asset = _assetContext(field, tag, action);
     // Some /isle/act responses contain only ok/code/text. In that case
     // accept only the complete, fixed success sentence from the island.
     final plainExchange =
@@ -330,7 +370,8 @@ abstract final class IslandWallet {
     final rawCoins = [
       row['amount_coin'],
       if (!fee) row['spent_coin'],
-      if (tag == 'isle_coin' || tag == 'isle' || exchange) row['coin'],
+      if (tag == 'isle_coin' || tag == 'isle' || tag == 'auction' || exchange)
+        row['coin'],
     ];
     bool negative(Object? x) =>
         bill && (x is String && x.startsWith('-') || x is num && x < 0);
@@ -384,11 +425,14 @@ abstract final class IslandWallet {
     }
     if (tag == 'isle_coin' && coins == null) return null;
     final positiveYuan = yuan != null && islandMicros(yuan)! > 0;
+    final auctionPhase = asset['auctionPhase'];
     final finalState = _state(
-      row,
+      auctionPhase == null || _auctionPhase(row['state']) == null
+          ? row
+          : {...row, 'state': 'done'},
       pending: parts.any((m) => m['receipt_pending'] == true),
       posted: fee || bill || automatic || service,
-      refund: refund,
+      refund: refund || auctionPhase == 'refund' || auctionPhase == 'released',
       paid: positiveYuan || coins != null && islandMicros(coins)! > 0,
     );
     final direct =
@@ -420,8 +464,14 @@ abstract final class IslandWallet {
       'yuan': ?yuan,
       'turn': ?turn,
       'receipt': ?receipt,
-      if (const {'plan', 'wake', 'isle:plan', 'isle:wake', 'replies'}
-          .contains(action))
+      ...asset,
+      if (const {
+        'plan',
+        'wake',
+        'isle:plan',
+        'isle:wake',
+        'replies',
+      }.contains(action))
         'routeTotal': true,
       'finalState': finalState,
     };

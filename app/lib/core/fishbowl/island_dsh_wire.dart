@@ -186,6 +186,20 @@ extension _DshHttp on IslandService {
       at: clock(),
       withBudget: method == 'POST',
     );
+    final vehicle = path == 'isle/act' ? call.vehicle?.review(input) : null;
+    if (method == 'POST' &&
+        path == 'isle/act' &&
+        (call.vehicleStep != null || vehicle != null) &&
+        (call.vehicleStep?.matches(
+                  IslandVehicleSession.world(input) ?? const {},
+                ) !=
+                true ||
+            vehicle == null ||
+            vehicle.error != null)) {
+      final reason = vehicle?.error ?? '本次购车或上牌内容已变化，请重新核对。';
+      call.reasons.add(reason);
+      return _wireError(reason);
+    }
     final decision = await _reviewPrice(
       call,
       profile,
@@ -194,6 +208,7 @@ extension _DshHttp on IslandService {
         path,
         input,
         kind: kind,
+        vehicle: vehicle,
         profile: budget,
         context: {
           ...call.context,
@@ -294,6 +309,7 @@ extension _DshHttp on IslandService {
         id,
         decision,
         path: path,
+        vehicle: vehicle,
         turnId: pushing ? turnId : null,
         messageId: automatic ? null : call.message,
         decisionKey: key,
@@ -303,6 +319,7 @@ extension _DshHttp on IslandService {
         autonomous: automatic,
       );
       if (reason != null) return declined(reason);
+      call.vehicle?.invalidateWallet();
       if (call.owner) {
         call.decision = (
           effect: _dshEffectKey(id),
@@ -396,7 +413,7 @@ extension _DshHttp on IslandService {
         response.headers['retry-after'] ?? '${row['retry_after'] ?? ''}',
       );
       if (write) {
-        final outcome = match
+        final responseOutcome = match
             ? _outcome(status, row, turn: pushing)
             : 'pending';
         final action = _decisionState(
@@ -405,6 +422,12 @@ extension _DshHttp on IslandService {
           input: input,
           turn: pushing,
         );
+        final outcome =
+            vehicle != null &&
+                responseOutcome == 'confirmed' &&
+                !_successfulStages.contains(action)
+            ? 'pending'
+            : responseOutcome;
         final stage =
             !match ||
                 status < 200 ||
@@ -565,6 +588,10 @@ extension _DshHttp on IslandService {
         _dsh.social = row;
       if (valid && match && (path == 'isle/look' || path == 'isle/read')) {
         final read = _dshMap(input['read']);
+        if (path == 'isle/look' && status == 200) {
+          call.vehicle?.observe(read['topic']?.toString() ?? '我的', row);
+          call.vehicleEvidence = call.vehicle?.planningEvidence;
+        }
         if (read['topic'] == '我的')
           await _cacheWallet(call.fish, call.epoch, started, row, null);
         final text = row['text'];

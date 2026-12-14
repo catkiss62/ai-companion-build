@@ -62,6 +62,7 @@ class IslandStore {
   static Future<void> prepareDsh(Database db) => db.transaction((txn) async {
     await IslandCoinLedger.createEffects(txn);
     await _createDshGeneration(txn);
+    await _createStoryPhotos(txn);
     // Keep the old label for grouping and memory queries. Newer versions
     // display the precise stage supplied by the official receipt.
     final columns = await txn.rawQuery('PRAGMA table_info(receipts)');
@@ -114,8 +115,25 @@ class IslandStore {
     );
   }
 
+  // Keep photo matching local. A parent is recorded only when the attached
+  // image was delivered. Later album repair cannot change historical counts.
+  static Future<void> _createStoryPhotos(DatabaseExecutor db) async {
+    await db.execute("""
+      CREATE TABLE IF NOT EXISTS island_story_photos(
+        fish TEXT NOT NULL, rid TEXT NOT NULL, at INTEGER NOT NULL,
+        visit TEXT NOT NULL, oid TEXT NOT NULL, peer TEXT NOT NULL, joint INTEGER NOT NULL,
+        scope TEXT NOT NULL DEFAULT '', parent TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY(fish,rid))
+    """);
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS island_photo_time '
+      'ON island_story_photos(fish,at)',
+    );
+  }
+
   static Future<void> upgrade(Database db, int old, int next) async {
     await _createDshGeneration(db);
+    await _createStoryPhotos(db);
     if (old < 2) await _createOrders(db);
     if (old < 3) await _createIslandRuntime(db);
     if (old < 4) await _createStream(db);
@@ -166,6 +184,7 @@ class IslandStore {
 
   static Future<void> create(Database db) async {
     await _createDshGeneration(db);
+    await _createStoryPhotos(db);
     await db.execute(
       'CREATE TABLE fish (id TEXT PRIMARY KEY, status TEXT NOT NULL, synced INTEGER NOT NULL, '
       'enabled INTEGER NOT NULL DEFAULT 0, cents INTEGER NOT NULL DEFAULT 100, quotas TEXT NOT NULL DEFAULT "{}")',

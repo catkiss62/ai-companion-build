@@ -106,9 +106,50 @@ class _Prices {
   final scenes = <_Fields>[];
 
   _Fields event(_Fields row) {
+    // A rental may name only the listing. Use its published kind even if
+    // the proposed action omits or misstates that field.
+    if (_word(row['do'] ?? row['action']) == 'rent_unit') {
+      for (final offer in offers) {
+        if (_Boundary._commercialUnit(offer) && _sameRental(row, offer)) {
+          return offer;
+        }
+      }
+      return const {};
+    }
     final ref = row['ref'];
     if (ref == null) return const {};
     return offers.where((e) => e['ref'] == ref).firstOrNull ?? const {};
+  }
+
+  // Do not reuse a different unit's quote. The two island plugins leave
+  // listing selectors up to the server. An unknown listing stays unquoted.
+  static bool _sameRental(_Fields row, _Fields offer) {
+    final op = _word(offer['do'] ?? offer['action'] ?? offer['kind']);
+    if (!const {'rent_unit', 'bed', 'stall'}.contains(op)) return false;
+    const selectors = [
+      'unit_id',
+      'unit',
+      'offer_id',
+      'offer',
+      'id',
+      'ref',
+      'building_id',
+      'building',
+      'go',
+    ];
+    for (final key in selectors) {
+      final id = offer[key];
+      if (id is! num && (id is! String || id.trim().isEmpty)) continue;
+      if (key == 'unit' &&
+          const {'coin', 'coins', 'yuan', '鲸币', '元'}.contains(id)) {
+        continue;
+      }
+      if (row[key] != null) return row[key].toString() == id.toString();
+    }
+    // A generic bed option with no address may itself carry the tariff.
+    return _word(row['kind']) == 'bed' &&
+        _word(offer['kind']) == 'bed' &&
+        !selectors.any((key) => offer.containsKey(key) || row.containsKey(key));
   }
 
   static const _selectors = {
@@ -147,6 +188,11 @@ class _Prices {
     'event_id',
   };
   bool _matches(String op, _Fields row, _Fields offer) {
+    if (op == 'rent_unit') {
+      return _sameRental(row, offer) &&
+          (offer['days'] == null ||
+              offer['days'].toString() == row['days'].toString());
+    }
     if (op == 'reply' && row['q'] != null) {
       return (offer['q'] ?? offer['id']) == row['q'];
     }
@@ -383,6 +429,9 @@ class _Limits {
     'speech',
     'event_answer',
     'home',
+    'live',
+    'rest',
+    'sleep',
     'wait',
     'return',
     'message',

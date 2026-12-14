@@ -18,6 +18,7 @@ import 'island_time_request.dart';
 import 'island_store.dart';
 import 'island_coin_ledger.dart';
 import 'island_wallet.dart';
+import 'island_vehicle.dart';
 import 'island_model.dart';
 import 'island_guide.dart';
 import 'island_photo_library.dart';
@@ -593,7 +594,13 @@ class IslandService {
     Map? mine,
     Map? bill,
   ) {
-    final data = IslandWallet.snapshot(mine, bill);
+    // Both the "我的" lookup and the background wallet read are already
+    // bound to this fish. The server need not echo the topic and fish ID.
+    // Never infer the payer of an unscoped shared statement this way.
+    final data = IslandWallet.snapshot(
+      mine == null ? null : {'fish_id': fish, 'topic': '我的', ...mine},
+      bill,
+    );
     if (data['coinBalance'] != null) {
       data['coinBalanceAt'] = started.millisecondsSinceEpoch;
     }

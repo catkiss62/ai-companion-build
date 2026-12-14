@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../island_vehicle.dart';
+
 part 'limits.dart';
 part 'boundaries.dart';
 
@@ -51,6 +53,7 @@ abstract final class IslandPolicy {
     String op,
     Map<String, dynamic> data, {
     String? kind,
+    IslandVehicleStep? vehicle,
     List<String> authorized = const [],
     List<String> privateLines = const [],
     Map<String, dynamic> profile = const {},
@@ -75,6 +78,7 @@ abstract final class IslandPolicy {
         ),
       ),
       turn,
+      vehicle,
     );
     final slot = switch (source) {
       'turn' => 'turn',
@@ -144,7 +148,8 @@ abstract final class IslandPolicy {
 }
 
 class _Review {
-  _Review(this.boundary, this.limits, this.turn);
+  _Review(this.boundary, this.limits, this.turn, this.vehicle);
+  final IslandVehicleStep? vehicle;
   final _Boundary boundary;
   final _Limits limits;
   final String turn;
@@ -205,8 +210,23 @@ class _Review {
     final children = _children(slot, row, action);
     final verb = _verb(slot, row, action, children);
     final event = limits.prices.event(row);
-    final denial = boundary.check(verb, row, event, children.keys);
+    final approvedVehicle =
+        vehicle != null &&
+        (slot == 'world' || slot == 'isle') &&
+        children.isEmpty &&
+        vehicle!.matches(row);
+    if (vehicle != null && !approvedVehicle) {
+      return refuse(path, vehicle!.error ?? '本次指定车型或动作不符。');
+    }
+    final denial = boundary.check(
+      verb,
+      row,
+      event,
+      children.keys,
+      approvedVehicle: approvedVehicle,
+    );
     if (denial != null) return refuse(path, denial);
+    if (approvedVehicle) return value;
     final error = limits.accept(
       verb,
       row,

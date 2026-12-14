@@ -16,12 +16,25 @@ Future<bool> companionNeedsRest() =>
 
 /// The island receives just this soft cue. No chat, drive scores, or pending
 /// tasks from an earlier chat or save are passed to other fish.
-String islandDriveCue(Map<DriveKey, num> drives) {
+String islandDriveCue(Map<DriveKey, num> drives, {DateTime? now}) {
+  // Use the same local clock as the sleep gate. This only shapes an existing
+  // plan, without starting an extra turn or changing the wake schedule.
+  final fatigue = drives[DriveKey.fatigue] ?? 0;
+  if (now != null &&
+      (now.hour >= 22 ||
+          (now.hour >= 20 &&
+              fatigue >= DesireCorePolicy.fatigueCompetitionFloor))) {
+    return '临近休息，先顾已有约定、行程和限时任务。若这轮能自由安排且还没计划回家，'
+        '可把回现住处睡觉（sleep）作为最后一站。住处以岛服当前给出的家、民宿或已租床位为准，'
+        '不清楚就先确认，不为回家另租房或续租。';
+  }
   final social = drives[DriveKey.social] ?? 0;
   final explore = drives[DriveKey.curiosity] ?? 0;
   if (social == explore) return '';
   return social > explore ? '现在比较想和朋友聊聊。' : '现在比较想探索。';
 }
 
-Future<String> companionIslandPreference() async =>
-    islandDriveCue((await AppDatabase.instance.loadDesire()).drives);
+Future<String> companionIslandPreference() async => islandDriveCue(
+  (await AppDatabase.instance.loadDesire()).drives,
+  now: DateTime.now(),
+);

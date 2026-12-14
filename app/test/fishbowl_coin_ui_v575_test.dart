@@ -96,6 +96,39 @@ Future<void> _expand(WidgetTester tester) async {
 
 void main() {
   testWidgets(
+    'vehicle, property and auction holds are distinct from daily spending',
+    (tester) async {
+      await _show(tester, {
+        ..._wallet(),
+        'assetSpent': '610',
+        'assetRefunded': '16',
+        'assetFrozen': '1500',
+        'coinHistory': [
+          {
+            'kind': 'purchase',
+            'auctionPhase': 'frozen',
+            'coins': '1500',
+            'label': '拍卖',
+          },
+          {
+            'kind': 'refund',
+            'auctionPhase': 'released',
+            'coins': '1500',
+            'label': '拍卖',
+          },
+        ],
+      });
+      expect(find.textContaining('今日支出 610 鲸币'), findsOneWidget);
+      expect(find.textContaining('今日退款 16 鲸币'), findsOneWidget);
+      expect(find.textContaining('冻结中 1500 鲸币'), findsOneWidget);
+      expect(find.text('已用 12 鲸币'), findsOneWidget);
+      await _expand(tester);
+      expect(find.textContaining('竞拍冻结'), findsOneWidget);
+      expect(find.textContaining('竞拍解冻'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
     'shared balance, actual debits and local allowance differ on narrow screens',
     (tester) async {
       final service = await _show(tester, _wallet());

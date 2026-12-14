@@ -6,6 +6,95 @@ String? _islandId(Object? value) {
   return RegExp(r'^[a-zA-Z0-9_.:-]{1,128}$').hasMatch(s) ? s : null;
 }
 
+// Match one other fish, never a display name. Multiple subjects, conflicting
+// identifiers and broken records cannot establish a two-person photo.
+String _photoPeer(String fish, Iterable<Object?> sources) {
+  final ids = <String>{};
+  for (final group in sources) {
+    if (group == null) continue;
+    if (group is List && group.length > 2) return '!';
+    for (final person in group is List ? group : [group]) {
+      if (person is! Map || person['fish_id'] == null) continue;
+      final id = person['fish_id'];
+      if (!_isVisitId(id)) return '!';
+      if (id != fish) ids.add(id as String);
+    }
+  }
+  if (ids.isEmpty) return '';
+  return ids.length == 1 ? IslandPhotoLibrary.key(fish, ids.single) : '!';
+}
+
+final _jointPhoto = RegExp(
+  r'合影了|拍(?:了|完|好|下|过)[^，。！？]{0,12}(?:合照|合影)|(?:合照|合影)拍(?:好|完)|合了影|合影留念|'
+  r'(?:一起|一同|两人|两鱼|[和跟与].{1,16})拍(?:了|完|好|下)[^，。！？]{0,8}照',
+);
+final _notJointPhoto = RegExp(
+  r'没(?:有)?拍|没(?:有)?合影|没拍成|拒绝|取消|打算|计划|下次|改天|想拍|约好|准备拍|要是|如果|自拍|独照|单人照|以前|上次|昨天',
+);
+
+// The visit and the finished photo are separate official events. Retain
+// only the linkage evidence, never dialogue, album URLs or raw peer IDs.
+Future<void> _recordPhotoEvidence(
+  Transaction txn,
+  String fish,
+  String rid,
+  int at,
+  String kind,
+  String? entity,
+  Map data,
+  Map order,
+) async {
+  if (entity == null ||
+      order['ok'] == false ||
+      order['_staleRead'] == true ||
+      order['fish_id'] != null && order['fish_id'] != fish) {
+    return;
+  }
+  final visit = kind == 'visit';
+  final summary = islandText(data['summary'] ?? data['facts'], 600);
+  final tookPhoto =
+      visit &&
+      summary
+          .split(RegExp(r'[。！？；\n]'))
+          .any(
+            (text) =>
+                _jointPhoto.hasMatch(text) && !_notJointPhoto.hasMatch(text),
+          );
+  final photoOrder =
+      data['photo_order_id'] ??
+      (order['kind'] == 'photo' || tookPhoto
+          ? data['order_id'] ?? order['order_id']
+          : null);
+  final oid = visit ? _islandId(photoOrder) ?? '' : entity;
+  final visitId = visit
+      ? entity
+      : _islandId(data['visit_id'] ?? order['visit_id']) ?? '';
+  if ((oid.isNotEmpty &&
+          order['order_id'] != null &&
+          _islandId(order['order_id']) != oid) ||
+      (visitId.isNotEmpty &&
+          order['visit_id'] != null &&
+          _islandId(order['visit_id']) != visitId)) {
+    return;
+  }
+  final peer = _photoPeer(fish, [
+    data['with'],
+    order['with'],
+    order['subjects'],
+  ]);
+  // No caption-only joins. Without an explicit cross-reference a visit
+  // must attest to a completed photo as well as a named fish ID.
+  await txn.insert('island_story_photos', {
+    'fish': fish,
+    'rid': rid,
+    'at': at,
+    'visit': visitId,
+    'oid': oid,
+    'peer': peer,
+    'joint': tookPhoto ? 1 : 0,
+  }, conflictAlgorithm: ConflictAlgorithm.ignore);
+}
+
 // A server-specified pause covers all readers of the same endpoint, including
 // owner queries and refresh. It is independent of the background poll lease.
 extension _IslandReadLimits on IslandService {
@@ -823,5 +912,11 @@ Future<void> _recordIslandEvent(
       // conversation or get repeated as a nudge to go back to the island.
       if (kind == 'missed_you') 'shared': -1,
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    if (kind == 'visit' ||
+        kind == 'media' &&
+            image &&
+            (what.startsWith('photo_') || order['kind'] == 'photo')) {
+      await _recordPhotoEvidence(txn, fish, rid, at, kind, entity, data, order);
+    }
   }
 }

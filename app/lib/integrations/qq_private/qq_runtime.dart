@@ -32,6 +32,7 @@ import '../../core/illustration/illustration_client.dart';
 import '../../core/illustration/illustration_cue.dart';
 import '../../core/storage/secure_config.dart';
 import 'qq_archive_reader.dart';
+import 'qq_group_recall.dart';
 import 'qq_semantic_recall.dart';
 import 'qq_display_names.dart';
 import 'qq_group_judge.dart';
@@ -566,17 +567,13 @@ class QqRuntime {
           final explicit = drawingAddressed && (judge.publicLookup == 'requested' ||
               QqPublicWeb.requested(focus) || QqPublicWeb.requestedPage(focus) != null);
           if (explicit || judge.publicLookup == 'useful') {
-            final rows = await sql.query('qq_archive',
-              where: "conversation_id=? AND role='user' AND seq<=? AND observed_at>=?",
-              whereArgs: [cid, b.through, reset], orderBy: 'seq DESC', limit: 5);
-            webStamp = [for (final row in rows)
-              {'table': 'qq_archive', 'id': row['id'], 'version': row['version']}];
+            final comments = await QqGroupRecall(sql).webComments(cid,
+              focus: replyRow['seq'] as int, resetAt: reset, stamp: webStamp);
             releaseSlot?.call();
             try {
               webEvidence = await publicWeb.lookup(
                 conversation: '$cid:${QqStore.ingressIdentity(fence)}', focus: focus, explicit: explicit,
-                comments: [for (final row in rows.reversed)
-                  QqMentionTargets.withoutLeadingMentions(row['content'] as String)],
+                comments: comments,
                 configuredDomains: await store.db.getSetting('public_web_extra_sources') ?? '',
                 secure: secure, planner: client, model: model, current: current, now: now(),
               );
@@ -595,6 +592,7 @@ class QqRuntime {
           includeDeliveredAfterThrough: true,
           semanticRecall: wakingGroup || reusedDraft != null ? null : _semanticRecall,
           recallQuery: QqMentionTargets.withoutLeadingMentions(replyRow['content'] as String),
+          recallThrough: replyRow['seq'] as int,
         );
         final expression=await QqGroupLearning(store).projection(cid);styleStamp=expression.stamp;
         final boundOwnerSeqs = [for (final row in b.rows) if (isBoundOwner(row)) row['seq'] as int];

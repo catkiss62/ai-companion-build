@@ -10,6 +10,8 @@ import 'qq_display_names.dart';
 import 'qq_message_text.dart';
 import 'qq_failure.dart';
 import 'qq_semantic_recall.dart';
+import 'qq_group_recall.dart';
+import 'qq_group_topic.dart';
 
 /// Shared read projection. Group callers MUST supply a single conversation;
 /// private callers may relate permitted sources, preserving their provenance.
@@ -17,13 +19,13 @@ class QqArchiveReader {
   QqArchiveReader(this.sql);
   final DatabaseExecutor sql;
   static String bound(String s,int n)=>s.length<=n?s:s.substring(0,n);
-  static String relevantNoteExcerpt(String content, String query, {int limit = 900}) {
+  static String relevantNoteExcerpt(String content, String query, {int limit = 900, bool preferLatest = false}) {
     if (content.length <= limit) return content;
     final terms = ConversationRecallPolicy.searchTerms(query);
-    var hit = -1;
+    var hit = preferLatest ? content.toLowerCase().lastIndexOf(query.toLowerCase()) : -1;
     for (final term in terms) {
-      hit = content.toLowerCase().indexOf(term.toLowerCase());
       if (hit >= 0) break;
+      hit = content.toLowerCase().indexOf(term.toLowerCase());
     }
     const marker = '〔省略〕';
     final edge = limit ~/ 5;
@@ -409,6 +411,7 @@ class QqArchiveReader {
     bool includeDeliveredAfterThrough = false,
     QqSemanticRecall? semanticRecall,
     String recallQuery = '',
+    int? recallThrough,
   }) async {
     final rows = await _contextRows(cid, through, resetAt, limit, includeDeliveredAfterThrough);
     final summaries = <String>[];
@@ -418,32 +421,72 @@ class QqArchiveReader {
         where: 'conversation_id=? AND valid=1 AND through_seq<=? AND range_start>=?',
         whereArgs: [cid, through, resetAt], orderBy: 'created_at DESC, id', limit: 3);
       var recalled = <Map<String, Object?>>[];
+      var topic = '';
+      final topical = <Map<String, Object?>>[];
+      final topicTerms = <Object?,String>{};
+      final anchors = <Map<String, Object?>>[];
       if (semanticRecall != null && recallQuery.trim().runes.length >= 2) {
         final oldestRecent = rows.isEmpty ? through : rows.last['seq'] as int;
+        final local = QqGroupRecall(sql);
+        final subject = await local.subject(cid, recallQuery, recallThrough ?? through, resetAt);
+        if (subject != null) {
+          topic = QqGroupTopic.base(subject.title);
+          anchors.addAll(subject.stamp);
+          final original = await local.original(cid, subject.title, oldestRecent, resetAt);
+          // One existing summary slot, inside the same character allowance.
+          if (original != null && original.piece.length + 1 <= maxChars ~/ 4) {
+            summaries.add(original.piece);
+            noteChars += original.piece.length + 1;
+            stamp?.addAll([...anchors, ...original.stamp]);
+          }
+        }
         final older = await sql.query('qq_notes',
           where: 'conversation_id=? AND valid=1 AND through_seq<? AND through_seq<=? AND range_start>=?',
           whereArgs: [cid, oldestRecent, through, resetAt],
           orderBy: 'through_seq DESC, id', limit: 120);
-        // Index a stable window, even if an old note is also among the recent
-        // three. Exclude duplicates when assembling this turn's context.
-        recalled = await semanticRecall.rank(cid, recallQuery, older);
+        // Keep the same local 120-note window for lexical and semantic recall.
+        if (topic.isNotEmpty) {
+          final short = QqGroupTopic.abbreviated(topic);
+          for (final note in [...notes, ...older]) {
+            if (topicTerms.containsKey(note['id'])) continue;
+            final text = QqGroupTopic.normalized(note['content'] as String);
+            final match = text.contains(topic) ? topic :
+                short != null && text.contains(short) && QqGroupTopic.releaseCue(text) ? short : null;
+            if (match != null) {
+              topical.add(note);
+              topicTerms[note['id']] = match;
+            }
+          }
+          // A newer correction outranks old, highly similar assistant denials.
+          topical.sort((a,b) => (b['through_seq'] as int).compareTo(a['through_seq'] as int));
+        }
+        if (topical.isEmpty && summaries.isEmpty) {
+          recalled = await semanticRecall.rank(cid, topic.isEmpty ? recallQuery : topic, older);
+        }
       }
+      var addedTopic = false;
       final recentIds = notes.map((note) => note['id']).toSet();
       final seenText = <String>{};
       var addedRecall = false;
       for (final note in [
+        ...topical,
         ...notes.take(2),
         ...recalled.where((note) => !recentIds.contains(note['id'])),
         ...notes.skip(2),
       ]) {
         final isRecall = !recentIds.contains(note['id']);
+        final topicTerm = topicTerms[note['id']];
+        final isTopic = topicTerm != null;
+        if (isTopic && addedTopic) continue;
         if (isRecall && addedRecall) continue;
         if (!await noteCurrent(note)) continue;
         final full = (note['content'] as String).trim();
-        final content = isRecall ? relevantNoteExcerpt(full, recallQuery) : bound(full, 900);
+        final content = isTopic ? relevantNoteExcerpt(full, topicTerm, preferLatest: true) :
+            isRecall ? relevantNoteExcerpt(full, recallQuery) : bound(full, 900);
         if (content.isEmpty || !seenText.add(content)) continue;
         final piece = jsonEncode({
-          'source': isRecall ? '本群较早的相关摘要' : '本群历史摘要',
+          'source': isTopic ? '本群相关摘要，旧判断可能过时，优先看群友后续纠正和查证结果' :
+              isRecall ? '本群较早的相关摘要' : '本群历史摘要',
           'edited_by_owner': (note['edited_at'] as int? ?? 0) > 0,
           'from': note['range_start'],
           'to': note['range_end'],
@@ -454,6 +497,10 @@ class QqArchiveReader {
         summaries.add(piece);
         noteChars += piece.length + 1;
         stamp?.add({'table': 'qq_notes', 'id': note['id'], 'token': noteToken(note)});
+        if (isTopic) {
+          if (summaries.length == 1) stamp?.addAll(anchors);
+          addedTopic = true;
+        }
         if (isRecall) addedRecall = true;
         if (summaries.length == 3) break;
       }

@@ -55,6 +55,7 @@ extension IslandDshLedger on IslandService {
     String effectId,
     IslandVerdict verdict, {
     required String path,
+    IslandVehicleStep? vehicle,
     String? turnId,
     String? messageId,
     String? ownerBinding,
@@ -133,6 +134,59 @@ extension IslandDshLedger on IslandService {
         );
         if (legacy.isNotEmpty) return '重复提交：此请求已在旧账中。';
       }
+      // A replay can have different tool and server IDs. Claim the vehicle
+      // step itself within the dispatch transaction before touching HTTP.
+      final claims = <_DshId>{};
+      if (vehicle != null) {
+        final session = vehicle.session;
+        final world = IslandVehicleSession.world(verdict.payload);
+        if (autonomous ||
+            path != 'isle/act' ||
+            ownerBinding == null ||
+            messageId == null ||
+            !session.matches(ownerBinding, messageId, now) ||
+            world == null ||
+            !vehicle.matches(world) ||
+            session.review(world)?.matches(world) != true ||
+            verdict.charge != null ||
+            verdict.media.isNotEmpty) {
+          return '购车授权或报价已变化，请重新核对。';
+        }
+        final model = _dshHash(session.key);
+        final phase = <String, String>{};
+        for (final r in await txn.rawQuery(
+          "SELECT i.scope, e.phase FROM island_dsh_ids i JOIN island_dsh_effects e "
+          "ON e.fish=i.fish AND e.request=i.request WHERE i.fish=? AND "
+          "i.value=? AND i.scope IN ('vehicle_car','vehicle_plate')",
+          [fish, model],
+        )) {
+          phase[r['scope'] as String] = r['phase'] as String;
+        }
+        final scope = 'vehicle_${vehicle.kind}';
+        if (phase[scope] == 'pending') return '重复提交：此车上一次操作待核对，请勿重发。';
+        if (phase[scope] == 'confirmed') {
+          return vehicle.kind == 'car'
+              ? '重复提交：已购该车型，只需核对是否还要上牌。'
+              : '重复提交：该车已办过上牌。';
+        }
+        if (vehicle.kind == 'plate' &&
+            phase['vehicle_car'] != 'confirmed' &&
+            !(session.plateOnly &&
+                session.verifiedUnplated &&
+                phase['vehicle_car'] != 'pending')) {
+          return '购车尚未确认，不能先上牌。请核对车辆归属。';
+        }
+        if (vehicle.kind == 'car') {
+          final ownerKey = _dshHash(messageId);
+          if ((await _dshLinked(txn, fish, {
+            ('vehicle_owner', ownerKey),
+          })).isNotEmpty) {
+            return '重复提交：本条购车授权已使用。';
+          }
+          claims.add(('vehicle_owner', ownerKey));
+        }
+        claims.add((scope, model));
+      }
       final media = verdict.media;
       if (media.isNotEmpty) {
         await IslandStore.expireMediaReservations(txn, fish, now);
@@ -195,6 +249,23 @@ extension IslandDshLedger on IslandService {
         );
       }
       await _linkDsh(txn, fish, request, ids);
+      if (vehicle != null) {
+        for (final (scope, value) in claims) {
+          await txn.insert('island_dsh_ids', {
+            'fish': fish,
+            'scope': scope,
+            'value': value,
+            'request': request,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+        await IslandCoinLedger.registerAsset(
+          txn,
+          fish,
+          request,
+          vehicle.kind,
+          now,
+        );
+      }
       if (decisionKey != null && decisionKey.isNotEmpty) {
         // A plugin fallback may reuse an effect after an explicit refusal.
         // Only the live attempt owns the activity-window entry.
@@ -396,6 +467,7 @@ Future<void> _observeDshReceipt(
   // Do not mistake a conversation/session ref in an event for an
   // idempotency key. Only register wire refs at dispatch and new receipts.
   await _linkDsh(db, fish, key, ids.where((e) => e.$1 != 'wire'));
+  await IslandCoinLedger.linkAsset(db, fish, key, now);
   final pending =
       outcome == 'pending' ||
       layers.any((m) => m['receipt_pending'] == true) ||
@@ -516,6 +588,14 @@ Future<void> _observeDshReceipt(
         await IslandCoinLedger.observe(db, fish, now, {
           ...movement,
           'turn': key,
+          // An immediate, authenticated reply can report incidental costs
+          // without a prior reservation, fish ID or timestamp. Do not infer
+          // these for album pages or asynchronous public events.
+          if (confirmed && outcome == 'confirmed' && request != null) ...{
+            'fish_id': fish,
+            if (row['ts'] == null && (movement['at'] ?? 0) == 0)
+              'at': now.millisecondsSinceEpoch,
+          },
           if (pricedMedia && fee != null) 'additiveYuan': true,
         });
       }

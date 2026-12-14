@@ -12,6 +12,8 @@ import 'package:ai_companion_localfirst/core/fishbowl/island_photo_library.dart'
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_stories.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
 import 'package:ai_companion_localfirst/core/phone/companion_album_search_policy.dart';
 import 'package:ai_companion_localfirst/core/storage/pending_media_owner.dart';
 import 'package:flutter/services.dart';
@@ -30,6 +32,17 @@ class _Paths extends PathProviderPlatform {
   Future<String?> getApplicationSupportPath() async => root.path;
   @override
   Future<String?> getTemporaryPath() async => root.path;
+}
+
+class _UnavailablePhoto extends IslandStories {
+  _UnavailablePhoto(super.db, {required super.service});
+
+  @override
+  Future<MessageAttachment> prepareIslandPhoto(
+    String albumId,
+    String messageId,
+    PendingMediaOwner owner,
+  ) async => throw const IslandError('读取原图失败');
 }
 
 Future<List<int>> _photoBytes() async {
@@ -58,6 +71,7 @@ void main() {
   late List<String> files;
   late List<int> body;
   late bool stale;
+  late bool rich;
   late String account;
   const channel = MethodChannel('ai_companion/system');
   const imageId = 'al_00000000000000a1';
@@ -109,6 +123,7 @@ void main() {
     files = [];
     body = await _photoBytes();
     stale = false;
+    rich = false;
     account = 'f1';
     await store.save('f1', {'id': 'f1'}, now);
     await store.setEnabled('f1', true);
@@ -155,7 +170,8 @@ void main() {
           }) async {
             expect(lane, 'fishbowl_event_share');
             expect(jsonEncode(messages), isNot(contains(imageId)));
-            return {'share': true, 'text': '桥边这张好喜欢。'};
+            expect(jsonEncode(messages), isNot(contains('f_peer')));
+            return {'share': true, 'rich': rich, 'text': '桥边这张好喜欢。'};
           },
     );
     library = IslandPhotoLibrary(database: app);
@@ -170,6 +186,238 @@ void main() {
     PathProviderPlatform.instance = old;
     await root.delete(recursive: true);
   });
+
+  Future<void> seedShares(int n) async {
+    for (var i = 0; i < n; i++) {
+      await local.insert('island_stories', {
+        'fish': 'f1',
+        'rid': 'seed:$i',
+        'at': now.millisecondsSinceEpoch,
+        'kind': 'highlight',
+        'detail': '不同的经历$i',
+        'shared': now.millisecondsSinceEpoch,
+      });
+    }
+  }
+
+  test(
+    'upgrading an existing device preserves shares and stale offers cannot exceed the cap',
+    () async {
+      await local.execute('DROP TABLE island_story_photos');
+      await seedShares(14);
+      await IslandStore.prepareDsh(local);
+      await IslandStore.prepareDsh(local);
+      events = [
+        event(1, 'highlight', {'facts': '在桥边赢了象棋。'}),
+      ];
+      await service.syncEventsOnce();
+      final candidate = (await stories.offer(now))!;
+      expect(candidate.count, 14);
+      await local.insert('island_stories', {
+        'fish': 'f1',
+        'rid': 'last',
+        'kind': 'highlight',
+        'at': now.millisecondsSinceEpoch,
+        'shared': now.millisecondsSinceEpoch,
+        'detail': '最后一件',
+      });
+      rich = true;
+      final fence = (await app.captureBrainWorkFence())!;
+      expect(await stories.share(candidate, now, fence), isNull);
+      expect(await app.messageById(candidate.id), isNull);
+    },
+  );
+
+  for (final (used, special, delivered) in const [
+    (9, false, true),
+    (10, false, false),
+    (10, true, true),
+    (14, true, true),
+    (15, true, false),
+  ]) {
+    test(
+      'island quota used=$used rich=$special delivered=$delivered',
+      () async {
+        rich = special;
+        await seedShares(used);
+        events = [
+          event(1, 'highlight', {'facts': '在桥边赢了象棋。'}),
+        ];
+        await service.syncEventsOnce();
+        final candidate = await stories.offer(now);
+        if (used == 15) {
+          expect(candidate, isNull);
+          return;
+        }
+        expect(candidate?.count, used);
+        final fence = (await app.captureBrainWorkFence())!;
+        expect(
+          await stories.share(candidate!, now, fence),
+          delivered ? isNotNull : isNull,
+        );
+      },
+    );
+  }
+
+  for (final mode in [
+    'unique',
+    'explicit visit',
+    'explicit order',
+    'names only',
+    'wrong fish',
+    'conflicting visit',
+    'solo',
+    'unavailable',
+    'ambiguous visit',
+    'ambiguous order',
+    'only planned',
+    'late',
+    'other restore',
+  ]) {
+    test(
+      'at 15 only a proven follow-up photo can be offered ($mode)',
+      () async {
+        const peer = {'fish_id': 'f_peer', 'name': '同伴'};
+        final visit = {
+          'state': 'done',
+          'with': peer,
+          'summary': switch (mode) {
+            'only planned' => '约好下次拍合照。',
+            'solo' => '同伴拍了自己的照片。',
+            _ => '和同伴一起拍了合照。',
+          },
+          'dialogue': [
+            {'fish_id': 'f1', 'text': '桥边吧。'},
+          ],
+          if (mode == 'explicit order') 'photo_order_id': 'sm_9',
+        };
+        final ago = Duration(minutes: mode == 'late' ? 16 : 4);
+        events = [
+          {
+            ...event(1, 'visit', {...visit, 'visit_id': 'v1'}),
+            'ts': now.subtract(ago).millisecondsSinceEpoch / 1000,
+          },
+          event(2, 'media', {
+            ...photo,
+            'paid_by': peer,
+            if (mode == 'explicit visit') 'visit_id': 'v1',
+            if (mode == 'conflicting visit') 'visit_id': 'v4',
+          }),
+          if (mode == 'ambiguous visit')
+            {
+              ...event(3, 'visit', {...visit, 'visit_id': 'v2'}),
+              'ts':
+                  now
+                      .subtract(const Duration(minutes: 7))
+                      .millisecondsSinceEpoch /
+                  1000,
+            },
+          if (mode == 'ambiguous order')
+            event(4, 'media', {
+              ...photo,
+              'order_id': 'sm_10',
+              'with': [peer],
+            }),
+        ];
+        if (!{
+          'names only',
+          'explicit visit',
+          'explicit order',
+        }.contains(mode)) {
+          items = [
+            {
+              ...entry,
+              'with': [
+                mode == 'wrong fish' ? {...peer, 'fish_id': 'f_other'} : peer,
+              ],
+            },
+          ];
+        }
+        await service.syncEventsOnce();
+        final first = (await stories.offer(now))!;
+        expect(first.row['rid'], 'event:visit:v1');
+        final fence = (await app.captureBrainWorkFence())!;
+        expect(await stories.share(first, now, fence), isNotNull);
+        await seedShares(14);
+        await service.syncIslandPhotos(library: library);
+        if (mode == 'other restore') {
+          await local.update('island_story_photos', {'scope': 'old'});
+        }
+        stories = IslandStories(app, service: service);
+        final follow = await stories.offer(now);
+        if (!{
+          'unique',
+          'explicit visit',
+          'explicit order',
+          'unavailable',
+        }.contains(mode)) {
+          expect(follow, isNull);
+          return;
+        }
+        expect(follow?.count, 15);
+        expect(await app.tryAcquireProactiveLease(), isTrue);
+        final photoFence = (await app.captureBrainWorkFence(
+          leaseKey: 'proactive_lease_until',
+        ))!;
+        if (mode == 'unavailable') {
+          final broken = _UnavailablePhoto(app, service: service);
+          expect(await broken.share(follow!, now, photoFence), isNull);
+          expect(await app.messageById(follow.id), isNull);
+          expect(
+            await local.query('island_story_photos', where: "parent!=''"),
+            isEmpty,
+          );
+          expect(
+            await local.query(
+              'island_report_attempts',
+              where: "ref LIKE 'share:%'",
+            ),
+            hasLength(1),
+          );
+          await app.releaseProactiveLease();
+          return;
+        }
+        final sent = await stories.share(follow!, now, photoFence);
+        expect(sent?.attachments, hasLength(1));
+        // Simulate a process death between app commit and device bookkeeping.
+        await local.update('island_stories', {
+          'shared': 0,
+        }, where: "kind='media'");
+        await local.update('island_story_photos', {'parent': ''});
+        expect(await stories.share(follow, now, photoFence), isNull);
+        final links = await local.query(
+          'island_story_photos',
+          where: "parent!=''",
+        );
+        expect(links.single['parent'], 'event:visit:v1');
+        expect(links.single['rid'], 'event:media:sm_9');
+        expect(jsonEncode(links), isNot(contains('f_peer')));
+        expect(await stories.offer(now), isNull);
+        await app.releaseProactiveLease();
+        // Leave one regular slot, re-open conversation. Only the visit
+        // should count, not the photo that followed it.
+        await app.insertMessage(
+          ChatMessage(
+            id: 'ack',
+            role: 'user',
+            content: '收到。',
+            createdAt: now.add(const Duration(seconds: 1)),
+          ),
+        );
+        await local.delete('island_stories', where: "rid='seed:0'");
+        await local.insert('island_stories', {
+          'fish': 'f1',
+          'rid': 'new',
+          'kind': 'highlight',
+          'at': now.millisecondsSinceEpoch,
+          'detail': '全新的独立活动',
+        });
+        final next = await stories.offer(now);
+        expect(next?.count, 14);
+        expect(next?.row['rid'], 'new');
+      },
+    );
+  }
 
   test(
     'confirmed event joins on order id, real bytes go to three tags and share a single blob with proactive message',

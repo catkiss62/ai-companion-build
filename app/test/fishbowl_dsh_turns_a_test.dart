@@ -306,6 +306,28 @@ void main() {
     },
   );
 
+  test(
+    'a current timed island outing takes priority over the bedtime cue',
+    () async {
+      final now = visit.now.millisecondsSinceEpoch;
+      visit.cue = '回当前住处休息。';
+      await visit.db.insert('island_sessions', {
+        'ref': 'time_dsh_bedtime',
+        'fish': _name,
+        'binding': _binding,
+        'epoch': (await visit.service.current())!['epoch'],
+        'begin_ms': now - 1000,
+        'end_ms': now + 120000,
+        'duration_ms': 0,
+        'aim': '看展',
+        'destination': '广场',
+      });
+      await visit.run('agency', {'action': 'none'});
+      expect(visit.prompts.single, isNot(contains(visit.cue)));
+      expect(visit.calls, 1);
+    },
+  );
+
   for (final fresh in [false, true]) {
     test(
       'whale price refresh before reserving preserves speech and DM, rate available=$fresh',
