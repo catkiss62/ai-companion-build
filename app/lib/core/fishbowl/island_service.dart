@@ -175,6 +175,11 @@ class IslandService {
     }
   }
 
+  Future<({String text, bool spend, bool promise})> islandRules(
+    String nonce, {
+    required Future<bool> Function() cancelled,
+  }) => _dshRulesSnapshot(nonce, cancelled: cancelled);
+
   // Export stable categories only. Never export IDs, whereabouts, notes or chat.
   Future<Map<String, Object?>> diagnostics() async {
     final b = await _binding();
@@ -266,6 +271,11 @@ class IslandService {
     return {
       'bound': true,
       'receiver': await receiverDiagnostics(b['id'] as String),
+      'trips': await _tripDiagnostics(
+        b['id'] as String,
+        b['nonce'] as String,
+        f['epoch'] as int,
+      ),
       'sync': f['enabled'] == true,
       'autonomous': f['autonomous'] == true,
       'wallet': {
@@ -324,7 +334,11 @@ class IslandService {
       final b = await _binding();
       if (b == null) return '';
       final aboutSpending = RegExp('鲸币|饭票|兑换|花钱|消费|预算|花了多少').hasMatch(userText);
-      final f = await store.profile(b['id'] as String, at: clock(), withBudget: aboutSpending);
+      final f = await store.profile(
+        b['id'] as String,
+        at: clock(),
+        withBudget: aboutSpending,
+      );
       if (f['enabled'] != true) return '';
       final self = IslandIdentity.fromProfile(f, fish: b['id'] as String);
       if (!followUp &&
@@ -360,7 +374,8 @@ class IslandService {
         ...self.fields,
         '自主上岛': f['autonomous'] == true,
         if (aboutSpending)
-          '岛上花费规则': '${IslandWallet.allowanceText(f)}换鲸币不需要走到兑换所，部分日常消费会自动补差。实际余额、成交与扣款以最新查询和回执为准。',
+          '岛上花费规则':
+              '${IslandWallet.allowanceText(f)}换鲸币不需要走到兑换所，部分日常消费会自动补差。实际余额、成交与扣款以最新查询和回执为准。',
         if (f['isleHere'] is bool && fresh) '上次核验在岛': f['isleHere'],
         if (stamp is int)
           '岛服近况时间': DateTime.fromMillisecondsSinceEpoch(

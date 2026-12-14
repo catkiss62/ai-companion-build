@@ -94,6 +94,8 @@ class _HarborCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 6),
+                  if (f['divisionLine'] case final String division)
+                    Text(fresh ? division : '上次记录 · $division', style: muted),
                   if (hint.isNotEmpty && hint != now && (open == false || here != true))
                     Text(hint, style: muted),
                   if (connection != null || now != location || enabled)
@@ -168,6 +170,94 @@ class _Appointment extends StatelessWidget {
       ),
     );
   }
+}
+
+class _IslandRulesCard extends StatefulWidget {
+  const _IslandRulesCard({
+    super.key,
+    required this.service,
+    required this.nonce,
+    required this.enabled,
+  });
+  final IslandService service;
+  final String nonce;
+  final bool enabled;
+
+  @override
+  State<_IslandRulesCard> createState() => _IslandRulesCardState();
+}
+
+class _IslandRulesCardState extends State<_IslandRulesCard> {
+  Future<({String text, bool spend, bool promise})?>? _read;
+  int _revision = 0;
+
+  Future<({String text, bool spend, bool promise})?> _load(int revision) async {
+    try {
+      return await widget.service.islandRules(
+        widget.nonce,
+        cancelled: () async => !mounted || revision != _revision,
+      );
+    } catch (_) {
+      // Even an immediate failure can precede the expansion's first frame.
+      return null;
+    }
+  }
+
+  void _toggle(bool open) {
+    final rev = ++_revision;
+    setState(() {
+      _read = open && widget.enabled ? _load(rev) : null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Card(
+    margin: const EdgeInsets.only(top: 4, bottom: 4),
+    child: ExpansionTile(
+      shape: const Border(),
+      collapsedShape: const Border(),
+      title: const Text('岛上守则'),
+      enabled: widget.enabled,
+      subtitle: widget.enabled ? null : const Text('开启同步后可查看'),
+      onExpansionChanged: _toggle,
+      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+      children: [
+        if (_read != null)
+          FutureBuilder(
+            future: _read,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const LinearProgressIndicator();
+              }
+              final data = snapshot.data;
+              if (data == null) {
+                return TextButton(
+                  onPressed: () => _toggle(true),
+                  child: const Text('暂时读不到守则，点此重试'),
+                );
+              }
+              final holds = [
+                if (data.spend) '请客、送礼等小额消费',
+                if (data.promise) '赴约和许诺',
+              ];
+              return SizedBox(
+                width: double.infinity,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SelectableText(data.text.isEmpty ? '当前没有记录文字守则' : data.text),
+                    const SizedBox(height: 8),
+                    Text(holds.isEmpty ? '未设置需要先确认的事项' : '需要先确认的事项有${holds.join('、')}',
+                        style: Theme.of(context).textTheme.bodySmall),
+                  ],
+                ),
+              );
+            },
+          ),
+      ],
+    ),
+  );
 }
 
 class _BalanceCard extends StatelessWidget {

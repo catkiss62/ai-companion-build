@@ -459,20 +459,34 @@ test('official unlisted ID shapes work without App extensions or an extra permis
 })
 
 
+test('official district look preserves both topics on the wire',async t=>{
+  const pkg = JSON.parse(await (await import('node:fs/promises')).readFile(join(vendorDir,'package.json'),'utf8'))
+  if (pkg.version==='0.9.33') return t.skip('prior to districts')
+  const {host,list}=await room(t,{read:({key},json)=>key==='isle/look'?json({ok:true,text:'岛上地区'}):null})
+  for (const topic of ['本区','各区']) {
+    await host.invoke({name:'fishbowl_isle_look',args:{topic},context:{...context,effectId:'look-'+topic}})
+  }
+  assert.deepEqual(list('isle/look').map(w=>w.body.read.topic),['本区','各区'])
+})
+
 const ruleTool = args => ({name:'fishbowl_town_rules',context,args})
 
 test('rules read back the original journal and use its actual text limit across restarts',async t=>{
   const {RULES_MAX} = await import(join(vendorDir,'lib/journal.js'))
   const {host,state,restart,wire}=await room(t)
+  await assert.rejects(host.rulesSnapshot({context:{}}), /DSH_NOT_OWNER/)
+  assert.deepEqual(await host.rulesSnapshot({context}),{text:'',hold:[]})
   const note='想去就去。'.repeat(RULES_MAX)
   assert.equal((await host.invoke(ruleTool({}))).journalSaved,undefined)
   assert.equal((await host.invoke(ruleTool({text:' '+note+' '}))).journalSaved,true)
   assert.equal(state().townRules.text,note.slice(0,RULES_MAX))
   assert.equal(state().townHold,undefined)
   const next = await restart()
+  assert.deepEqual(await next.rulesSnapshot({context}),{text:note.slice(0,RULES_MAX),hold:[]})
   assert.ok((await next.invoke(ruleTool({}))).text.includes(note.slice(0,RULES_MAX)))
   assert.equal((await next.invoke(ruleTool({hold:['spend']}))).journalSaved,true)
   assert.equal((await next.invoke(ruleTool({clear:true}))).journalSaved,true)
+  assert.deepEqual(await next.rulesSnapshot({context}),{text:'',hold:['spend']})
   assert.deepEqual(state().townHold,['spend'])
   assert.equal(state().townRules,undefined)
   assert.equal((await next.invoke(ruleTool({hold:[]}))).journalSaved,true)

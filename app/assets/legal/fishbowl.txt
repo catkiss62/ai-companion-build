@@ -1,5 +1,5 @@
 Fishbowl town plugin behavior and test cases adapted for Flutter.
-https://github.com/Ornn8/dsh-fishbowl-town (de81d57)
+https://github.com/Ornn8/dsh-fishbowl-town (06e03d2)
 https://github.com/Ornn8/astrbot_plugin_fishbowl_town (ca4a76f)
 
 MIT License

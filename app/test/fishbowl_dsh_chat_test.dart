@@ -152,7 +152,7 @@ class IslandFixture {
   final passes = <String>[],
       shapes = <List<Map<String, Object?>>>[],
       results = <AgentToolResult>[];
-  Future<void> open() async {
+  Future<void> open({bool resting = false}) async {
     FlutterSecureStorage.setMockInitialValues({});
     final app = await AppDatabase.createForTesting(databaseFactoryFfi);
     addTearDown(app.closeForTesting);
@@ -174,6 +174,7 @@ class IslandFixture {
       store: store,
       clock: () => now,
       dshTransport: host,
+      resting: () async => resting,
       readCredential: () async => '{"id":"me","nonce":"n","token":"offline"}',
       writeCredential: (_) async {},
       eraseCredential: () async {},

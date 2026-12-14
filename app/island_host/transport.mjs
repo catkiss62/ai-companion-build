@@ -108,6 +108,7 @@ export function attach(reader, writer, {vendorDir, stateDir, factory, onEnd = ()
       case 'tools': return {tools:await host.tools()}
       case 'invoke': return await host.invoke(data,signal)
       case 'paintFile': return await host.paintFile(data,signal)
+      case 'rulesSnapshot': return await host.rulesSnapshot(data,signal)
       case 'photoRate': return await host.photoRate(data,signal)
       case 'resolvePeer': return await host.resolvePeer(data,signal)
       case 'setMode':
@@ -133,7 +134,7 @@ export function attach(reader, writer, {vendorDir, stateDir, factory, onEnd = ()
     if (type !== 'request' || active.has(id) || !data) throw fault()
     const ac = new AbortController()
     active.set(id,ac)
-    const context = ['invoke','resolvePeer','paintFile','photoRate'].includes(method) ? data.context : {source:method}
+    const context = ['invoke','resolvePeer','paintFile','photoRate','rulesSnapshot'].includes(method) ? data.context : {source:method}
     const scoped = {context,__origin:data.__origin,signal:ac.signal}
     scope.run(scoped,() => dispatch(method,data,ac.signal))
       .then(result => send({type:'response',id,ok:true,data:result ?? {}}))

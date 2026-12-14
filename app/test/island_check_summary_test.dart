@@ -11,6 +11,24 @@ void main() {
         () async => {
           'bound': true,
           'receiver': secret,
+          'trips': [
+            {
+              'path': 'direct',
+              'phase': 'walking',
+              'outcome': 'unconfirmed',
+              'report': 'pending',
+              'receipt': true,
+              'target': secret,
+            },
+            for (var i = 0; i < 12; i++)
+              {
+                'path': secret,
+                'phase': secret,
+                'receipt': secret,
+                'report': secret,
+                'at': secret,
+              },
+          ],
           'decisions': [
             for (final state in [
               '主动略过',
@@ -39,6 +57,15 @@ void main() {
       );
       final recent = (out['recent'] as List).cast<Map>();
       expect(recent, hasLength(30));
+      expect(out['trips'], hasLength(10));
+      expect((out['trips'] as List).first, {
+        'path': 'direct',
+        'phase': 'walking',
+        'outcome': 'unconfirmed',
+        'report': 'pending',
+        'receipt': true,
+      });
+      expect(recent[7]['stage'], 'awaiting_check');
       expect(recent.take(9).map((r) => r['result']), [
         'agent_skipped',
         'app_blocked',

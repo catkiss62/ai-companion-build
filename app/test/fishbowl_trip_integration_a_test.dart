@@ -278,6 +278,13 @@ void main() {
           await sync([done, done]);
           final result = (await query('island_wishes')).single;
           expect(result['report'], 'pending', reason: '$result');
+          final stats =
+              ((await service.diagnostics())['trips'] as List).single as Map;
+          expect(stats['path'], 'direct');
+          expect(stats['outcome'], 'arrived');
+          expect(stats['receipt'], true);
+          expect(stats['report'], 'pending');
+          expect(jsonEncode(stats), isNot(contains('书店')));
           expect((await query('island_decisions')).single['state'], '已到达');
           final matching = (await query(
             'island_stories',

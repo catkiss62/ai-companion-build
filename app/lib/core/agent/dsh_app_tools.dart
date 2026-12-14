@@ -50,6 +50,7 @@ class DshAppTools {
               IslandTimeRequest.futureDeparture(owner.header)) &&
       (name == 'fishbowl_town_go' ||
           name == 'fishbowl_isle_act' &&
+              timer?.borrowed != true &&
               IslandTimeRequest.walkDestination(args) != null);
 
   bool tripCovered(String answer, String fact) {
@@ -124,6 +125,7 @@ class DshAppTools {
       ),
     if (_rate) _tool('app_island_rate_photo', '按本人指定星数给最近的岛上照片评分。'),
     if (timer != null &&
+        !timer!.borrowed &&
         timer!.action != 'status' &&
         timer!.action != 'discuss')
       _tool(
@@ -275,7 +277,10 @@ class DshAppTools {
           if (upstreamGo && !(t.start?.isAfter(at) ?? false)) 'launchNow': true,
         };
       }
-      return result(text);
+      final booked =
+          t.action == 'start' &&
+          (text.startsWith('已开启限时上岛') || text.startsWith('已预约'));
+      return {...result(text), if (booked) 'tripBooked': true};
     }
     return result('当前会话未提供该功能。', status: 'blocked');
   }

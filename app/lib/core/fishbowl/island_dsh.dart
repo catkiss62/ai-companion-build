@@ -307,6 +307,30 @@ extension IslandDsh on IslandService {
     return answer.whereType<Map>().map(_dshMap).toList();
   }
 
+  // Read only the current official journal. Never ask the model to paraphrase it.
+  Future<({String text, bool spend, bool promise})> _dshRulesSnapshot(
+    String nonce, {
+    required Future<bool> Function() cancelled,
+  }) async {
+    final call = await _dshStart(nonce, cancelled);
+    call.owner = true;
+    final raw = _dshMap(
+      await call.send('rulesSnapshot', {
+        'context': {'owner': true},
+      }),
+    );
+    await call.check();
+    final text = raw['text'], hold = raw['hold'];
+    if (text is! String || hold is! List) {
+      throw const IslandError('暂时读不到岛上守则。');
+    }
+    return (
+      text: text,
+      spend: hold.contains('spend'),
+      promise: hold.contains('promise'),
+    );
+  }
+
   Future<Map<String, dynamic>?> dshResolvePeer(
     String nonce,
     String name, {

@@ -103,6 +103,57 @@ String? _submittedDestination(Map wish, Map submitted) {
 }
 
 extension IslandWishes on IslandService {
+  // Read the existing tracker without acknowledging, extending or rechecking a trip.
+  Future<List<Map<String, Object>>> _tripDiagnostics(
+    String fish,
+    String nonce,
+    int epoch,
+  ) async {
+    final rows = await (await store.db).rawQuery(
+      """
+      SELECT born, kind, phase, report, expires, ref GLOB 'time_dsh_*' AS timed,
+        receipt <> '' AS linked, turn_id <> '' AS has_turn,
+        CASE
+          WHEN result LIKE '岛服确认了这趟路程。%' THEN 'arrived'
+          WHEN result LIKE '岛服回执：%' AND phase='closed' THEN 'negative'
+          WHEN result LIKE '已出发，%' THEN 'departed'
+          WHEN result LIKE '打算已提交，%' THEN 'accepted'
+          WHEN phase='closed' THEN 'closed'
+          ELSE 'unconfirmed' END AS outcome
+      FROM island_wishes WHERE fish=? AND binding=? AND epoch=? AND kind IN ('walk','go')
+      ORDER BY born DESC LIMIT 10
+    """,
+      [fish, nonce, epoch],
+    );
+    final now = clock().millisecondsSinceEpoch;
+    return [
+      for (final row in rows)
+        {
+          'at': row['born'] as int,
+          'path': row['kind'] == 'walk' ? 'direct' : 'agency',
+          'timed': row['timed'] == 1,
+          'turn': row['has_turn'] == 1,
+          'receipt': row['linked'] == 1,
+          'expired': (row['expires'] as int) <= now,
+          'phase':
+              const {
+                'dsh_pending',
+                'dsh_started',
+                'submitting',
+                'walking',
+                'uncertain',
+                'closed',
+              }.contains(row['phase'])
+              ? row['phase'] as String
+              : 'unknown',
+          'outcome': row['outcome'] as String,
+          'report': const {'pending', 'sent', 'failed'}.contains(row['report'])
+              ? row['report'] as String
+              : 'none',
+        },
+    ];
+  }
+
   /// A local receipt subscription. Nothing here starts a turn or replays it.
   /// Reserve before POST so a concurrently delivered event can win.
   Future<void> _prepareDshTrip(

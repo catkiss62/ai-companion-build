@@ -203,6 +203,10 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
     hooks,setMode,ready:() => !!build,
     // Read the official journal after a local write. No rule text or owner
     // words are copied into the transport diagnostics.
+    rulesSnapshot() {
+      if (!journal) throw Error('DSH_INCOMPLETE')
+      return {text:journal.rules(),hold:journal.holds()}
+    },
     rulesSaved(args,rulesMax) {
       if (!journal || !args) return false
       let wrote = false

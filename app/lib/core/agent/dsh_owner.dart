@@ -77,7 +77,7 @@ class DshOwner {
   );
   static final _topic = RegExp(r'串门|镇民|小手机|鱼号|饭票|岛照|岛服');
   static final _following = RegExp(
-    '串门|小手机|私信|打招呼|出门|动身|出发|鱼号|朋友列表|打工|见面|委托|报名|'
+    '本区|各区|落户区|串门|小手机|私信|打招呼|出门|动身|出发|鱼号|朋友列表|打工|见面|委托|报名|'
     '活动|计时|预约|刚才那|去书店|去那家|回复|回个消息|问好|饭票|进度|回执|'
     '还有多久|还剩|延长|提前结束|取消|续时|贺卡|鲸遇|读书|回家|合影|合照|'
     '遇到|见过|见到|碰到|认识|普通照|艺术照|买(?:一?辆|车)|购车|车行|车管所|车牌|牌照|(?:上|挂)(?:个|个车|车)?牌|开车|租床位',
@@ -160,7 +160,8 @@ class DshOwner {
     if (!stars &&
         !_trialFollowUp &&
         messages.isEmpty &&
-        !_following.hasMatch(header)) {
+        !_following.hasMatch(header) &&
+        !IslandTimeRequest.immediateInvitation(header)) {
       return false;
     }
     final thread = _thread(recent);

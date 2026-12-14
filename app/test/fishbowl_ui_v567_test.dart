@@ -17,6 +17,17 @@ class _Trip extends Fake implements IslandService {
   bool? here = true;
   bool? open = true;
   bool failed = false;
+  String? division;
+  String? rules;
+  int journalReads = 0;
+  @override
+  Future<({String text, bool spend, bool promise})> islandRules(
+    String nonce, {required Future<bool> Function() cancelled}
+  ) async {
+    journalReads++;
+    if (rules == null) throw const IslandError('unavailable');
+    return (text: rules!, spend: true, promise: false);
+  }
   int refreshes = 0;
   int reads = 0;
   int? savedCents;
@@ -39,6 +50,7 @@ class _Trip extends Fake implements IslandService {
     'synced': at,
     'nowAt': at,
     'now': line,
+    'divisionLine': ?division,
     'isleHere': here,
     'isleOpen': open,
     'isleHint': '仍可查看最近的回执',
@@ -107,6 +119,26 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('district caption and local rules are independent, lazy and refresh on reopen', (tester) async {
+    final trip = _Trip()..division = '南港坊住户 · 在东滩镇串门';
+    await _show(tester, trip);
+    expect(find.text(trip.division!), findsOneWidget);
+    expect(trip.journalReads, 0);
+    await _tap(tester, '岛上守则');
+    expect(find.text('当前没有记录文字守则'), findsNothing);
+    trip.rules = '平常多去环岛看看。';
+    await _tap(tester, '暂时读不到守则，点此重试');
+    expect(find.text(trip.rules!), findsOneWidget);
+    expect(find.textContaining('请客、送礼'), findsOneWidget);
+    await _tap(tester, '岛上守则');
+    trip.rules = '';
+    await _tap(tester, '岛上守则');
+    expect(find.text('当前没有记录文字守则'), findsOneWidget);
+    expect(find.textContaining('请客、送礼'), findsOneWidget);
+    expect(trip.journalReads, 3);
+    expect(trip.refreshes, 1);
+  });
+
   for (final lines in [1, 100]) {
     testWidgets('asset card stays selectable across repeated expansion ($lines lines)', (
       tester,

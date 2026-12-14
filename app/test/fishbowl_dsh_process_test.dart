@@ -286,7 +286,17 @@ void main() {
           await run({
             'hold': ['spend'],
           });
+          expect(await service.islandRules(n, cancelled: live), (
+            text: pref,
+            spend: true,
+            promise: false,
+          ));
           await run({'clear': true});
+          expect(await service.islandRules(n, cancelled: live), (
+            text: '',
+            spend: true,
+            promise: false,
+          ));
           expect((await run({}))['text'], contains('先停住再确认的'));
           await run({'hold': []});
           expect((await run({}))['text'], contains('没有设置先停住的事'));

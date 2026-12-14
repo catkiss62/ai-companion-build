@@ -578,6 +578,12 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                   _time,
                   cached: _confirmedBinding != nonce || message != null,
                 ),
+                _IslandRulesCard(
+                  key: ValueKey((nonce, f['epoch'], f['enabled'])),
+                  service: service,
+                  nonce: nonce,
+                  enabled: f['enabled'] == true,
+                ),
                 const SizedBox(height: 9),
                 Row(
                   children: [

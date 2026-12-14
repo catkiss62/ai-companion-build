@@ -162,6 +162,7 @@ export function createHost({vendorDir,stateDir,scope,request}) {
     start:config => files.run(() => start(config)),
     close:() => files.run(close),
     setMode(mode) {check(); return files.run(() => runtime.setMode(mode))},
+    rulesSnapshot:(data,signal) => withOwner(data,signal,() => runtime.rulesSnapshot()),
     photoRate:(data,signal) => withOwner(data,signal,() => runtime.photoRate(data)),
     paintFile:(data,signal) => withOwner(data,signal,() => runtime.paintFile(data)),
   }

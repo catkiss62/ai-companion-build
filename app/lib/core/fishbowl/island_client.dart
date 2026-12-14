@@ -620,6 +620,33 @@ String _ghostSummary(Object? raw) {
   return '平台代写 $n 次 · 已扣 ¥$paid${unpaid == 0 ? '' : ' · $unpaid 次未扣款'}';
 }
 
+// Status can use a visit flag or a literal place name. Do not stringify objects.
+String _divisionLine(Map raw) {
+  String name(Object? v) {
+    if (v is! String ||
+        v.length > 40 ||
+        v.contains(RegExp(r'[\r\n]')) ||
+        RegExp(
+          r'^(?:\d+|true|false)$',
+          caseSensitive: false,
+        ).hasMatch(v.trim())) {
+      return '';
+    }
+    return _islandVisible(v, 40);
+  }
+
+  for (final row in [raw, raw['isle'], raw['card']].whereType<Map>()) {
+    final home = name(row['home_division']);
+    if (home.isEmpty) continue;
+    final visit = row['visiting_div'];
+    final away = name(
+      visit == 1 || visit == true || visit == '1' ? row['division'] : visit,
+    );
+    return away.isNotEmpty && home != away ? '$home住户 · 在$away串门' : '$home住户';
+  }
+  return '';
+}
+
 Map<String, dynamic> islandStatus(Map<String, dynamic> raw) {
   final id = raw['fish_id'];
   if (id is! String || !RegExp(r'^[a-zA-Z0-9_-]{1,128}$').hasMatch(id)) {
@@ -630,6 +657,7 @@ Map<String, dynamic> islandStatus(Map<String, dynamic> raw) {
   final here = isle['here'];
   final line = _islandVisible(raw['now_line'], 160);
   final ghost = _ghostSummary(raw['ghost_today']);
+  final division = _divisionLine(raw);
   return {
     'id': id,
     'name': islandText(
@@ -640,6 +668,7 @@ Map<String, dynamic> islandStatus(Map<String, dynamic> raw) {
     'isleHere': here is bool ? here : null,
     'isleOpen': isle['open'] is bool ? isle['open'] : null,
     'isleHint': _islandVisible(isle['hint'], 240),
+    if (division.isNotEmpty) 'divisionLine': division,
     'now': here == true && (line.isEmpty || line.startsWith('在家歇着'))
         ? '在鱼缸岛上'
         : line,

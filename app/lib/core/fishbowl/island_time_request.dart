@@ -12,11 +12,13 @@ class IslandTimeRequest {
     this.start,
     this.end,
     this.minutes,
+    this.borrowed = false,
     this.target,
   });
   final String action;
   final DateTime? start, end;
   final int? minutes;
+  final bool borrowed;
   // Half-open UTC range for the *existing* reservation's start. It is not
   // a delay, a new start time or an instruction to run this change later.
   final ({int from, int until})? target;
@@ -368,22 +370,64 @@ class IslandTimeRequest {
   }) {
     final explicit = parse(header, at);
     if (explicit != null || !resting) return explicit;
-    final s = header.replaceAll(RegExp(r'\s+'), '');
-    if (_other.hasMatch(s) ||
-        _discuss.hasMatch(s) ||
-        RegExp(
-          '不要|先别|等会|稍后|一会儿?后|明天|后天|改天|下次|已经|是不是|去了|去过|昨天|刚才',
-        ).hasMatch(s)) {
-      return null;
-    }
-    final invitation = RegExp(
-      r'(?:^|[，,。！!；;]|鱼缸岛[，,]?)(?:小鲸鱼|你|现在|快|请|那就|就|先|马上|去|帮我|起来|醒醒|再|也|自己|到)*'
-      r'(?:上(?:鱼缸|鲸鱼)?岛|去(?:鱼缸岛|鲸鱼岛|岛上)|到(?:鱼缸岛|鲸鱼岛|岛上)|'
-      r'去[^，,。！!；;]{0,18}?(?:逛|玩|坐坐|转转|散步|走走)|出门|出发|逛逛)',
-    );
-    return invitation.hasMatch(s)
-        ? const IslandTimeRequest('start', minutes: 15)
+    return immediateInvitation(header)
+        ? const IslandTimeRequest('start', minutes: 15, borrowed: true)
         : null;
+  }
+
+  // Only typed, unquoted owner clauses are candidates. A question about the
+  // scenery must not turn a preceding imperative into a question about leaving.
+  static final _laterOrConditional = RegExp(
+    r'假如|假设|如果|要是|等到|到时候|比如|举例|转述|引用|说过|[他她人]说|我说|'
+    r'先别|不要|不用|别去|别开|别走|不去|不走|不开车|别出|算了|取消|先不|暂时不|暂缓|不着急|不要再|改天|稍后|'
+    r'下次|等会|等下|过会|一会儿?后|明天|明早|明晚|后天|以后再|有空|晚点|待会',
+  );
+  static final _invite = RegExp(
+    r'^(?:鱼缸岛|鲸鱼岛|岛上|小鲸鱼|你|我们|咱们|咱俩|一起|现在|快|请|'
+    r'那就|那|就|先|马上|直接|帮我|起来|醒醒|再|也|自己|带我|陪我)*'
+    r'(?:上(?:鱼缸|鲸鱼)?岛|去(?:鱼缸岛|鲸鱼岛|岛上)|到(?:鱼缸岛|鲸鱼岛|岛上)|'
+    r'(?:开车|驾车|坐车|步行|走路)?(?:去|前往|到).{0,30}?(?:逛|玩|坐坐|转转|散步|走走|看看|看风景|看夜景)|'
+    r'(?:开车|驾车|步行|走路)(?:去|到|前往)|(?:开车|发车|动身|出发|出门|逛逛|走着)(?:吧|呀|啊|咯|啦|喽|嘛)?$)',
+  );
+  static final _destination = RegExp(
+    r'^(?:(?:鱼缸岛|鲸鱼岛|岛上|你|咱们|我们|现在|请|一起|直接|带我|陪我|马上|那就)+'
+    r'(?:去|前往)(?!哪|不|没|吗|了|过|做|问|想|搜|查|说|写|买|给|发|拿|点|看一下|看看|工作|帮|吃饭|睡觉|玩游戏)[^，。]{1,20}|'
+    r'去(?:港口|书店|海边|广场|码头|船坞|车行|车管所|公园|那里|那边)(?:吧|啊|呀)?)$',
+  );
+  static final _reportToMe = RegExp(
+    r'(?:到了|到达|抵达)(?:目的地)?(?:以后|之后|后)?(?:记得|再)?(?:回复我|告诉我|跟我说|给我发消息)(?:一声|一下)?',
+  );
+  static bool immediateInvitation(String header) {
+    final s = header.replaceAll(RegExp(r'\s+'), '');
+    final request = s.replaceAll(_reportToMe, '');
+    if (_laterOrConditional.hasMatch(request) ||
+        _other.hasMatch(request) ||
+        _vague.hasMatch(request) ||
+        request.contains('…')) {
+      return false;
+    }
+    for (final m in RegExp(
+      r'([^，,。！!；;？?]+)([，,。！!；;？?]|$)',
+    ).allMatches(request)) {
+      final part = m[1]!;
+      if (_discuss.hasMatch(part) ||
+          m[2] == '？' ||
+          m[2] == '?' ||
+          RegExp(
+            r'了吗|了没|已经|刚才|是不是|去过|去了|去哪|去不去|上岛没|到没|多远|昨天|还没|没有|能去|为什么|怎么|多少|多久|到哪|在哪|好不好|行不行|要不|想不想|的时候|的话',
+          ).hasMatch(part)) {
+        continue;
+      }
+      if (_invite.hasMatch(part) ||
+          _destination.hasMatch(part) ||
+          (_reportToMe.hasMatch(s) &&
+              RegExp(
+                r'^(?:鱼缸岛|鲸鱼岛|岛上)?(?:你|咱们|我们|现在|请|一起|直接|带我|陪我)*(?:去|前往).{1,20}$',
+              ).hasMatch(part))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Match only the official action and destination. Future plugin fields
@@ -398,7 +442,10 @@ class IslandTimeRequest {
       }
     }
     if (value is Map && value['world'] is Map) value = value['world'];
-    if (value is! Map || value['do']?.toString().trim() != 'walk') return null;
+    if (value is! Map ||
+        !const {'walk', 'drive'}.contains(value['do']?.toString().trim())) {
+      return null;
+    }
     final place = value['to'];
     return place is String && place.trim().isNotEmpty ? place.trim() : null;
   }

@@ -7,8 +7,13 @@ Future<Map<String, Object>> islandCheckSummary(
     final data = await load().timeout(const Duration(seconds: 3));
     if (data['bound'] != true) return {'bound': false};
     final rows = data['decisions'];
+    final trips = data['trips'];
     return {
       'bound': true,
+      if (trips is List)
+        'trips': [
+          for (final trip in trips.whereType<Map>().take(10)) _trip(trip),
+        ],
       'recent': [
         if (rows is List)
           for (final row in rows.whereType<Map>().take(30)) _entry(row),
@@ -18,6 +23,37 @@ Future<Map<String, Object>> islandCheckSummary(
     // An unavailable island database must not prevent a regular export.
     return {'available': false};
   }
+}
+
+Map<String, Object> _trip(Map row) {
+  const values = {
+    'path': {'direct', 'agency'},
+    'phase': {
+      'dsh_pending',
+      'dsh_started',
+      'submitting',
+      'walking',
+      'uncertain',
+      'closed',
+      'unknown',
+    },
+    'outcome': {
+      'arrived',
+      'negative',
+      'departed',
+      'accepted',
+      'closed',
+      'unconfirmed',
+    },
+    'report': {'none', 'pending', 'sent', 'failed'},
+  };
+  return {
+    if (row['at'] is int) 'at': row['at'] as int,
+    for (final key in const ['timed', 'turn', 'receipt', 'expired'])
+      if (row[key] is bool) key: row[key] as bool,
+    for (final e in values.entries)
+      if (e.value.contains(row[e.key])) e.key: row[e.key] as String,
+  };
 }
 
 Map<String, Object> _entry(Map row) {
@@ -69,6 +105,13 @@ Map<String, Object> _entry(Map row) {
     if (row['at'] is int) 'at': row['at'] as int,
     'kind': kind,
     'result': result,
+    if (result == 'unconfirmed')
+      'stage': switch (row['state']) {
+        '处理中断' => 'interrupted',
+        '超时' => 'timeout',
+        '待核对' => 'awaiting_check',
+        _ => 'unverified',
+      },
     if (reason is String &&
         const {
           'local_P01',
