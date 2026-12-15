@@ -71,6 +71,36 @@ function sender(m, fishId) {
   if (validId(fish_id) && name && fish_id !== fishId) return {fish_id,name}
 }
 
+// Evidence for one owner-requested inbox read. A conversation partner alone
+// is not an incoming sender. Never inspect message text or trust quoted IDs.
+function inboxPeer(page, fishId) {
+  let peer
+  for (const thread of array(page.threads)) {
+    if (!present(thread) || thread.kind && thread.kind !== 'dm') continue
+    const others = rows(thread.with).filter(p => p && p.fish_id !== fishId)
+    if (others.length > 1) continue
+    const other = others[0]
+    let found = false
+    for (const m of array(thread.messages)) {
+      if (!present(m) || m.outgoing || m.direction === 'out' ||
+          (m.from?.fish_id ?? m.from ?? m.from_id) === fishId) continue
+      const from = sender(m,fishId)
+      if (!from || peer && peer.fish_id !== from.fish_id) return
+      if (other) {
+        if (typeof other === 'object' && !present(other)) return
+        const id = identity([other.fish_id,other.鱼号])
+        const name = other.name ?? other.名字 ?? (typeof other === 'string' ? other : '')
+        if ((other.fish_id != null || other.鱼号 != null) && id !== from.fish_id) return
+        if (name && nickname(name) !== nickname(from.name)) return
+      }
+      peer = from
+      found = true
+    }
+    if (thread.unread && !found) return
+  }
+  return peer
+}
+
 export function contacts({ dir, fishId, scope }) {
   const file = join(dir, 'peers.json')
   const saved = readState(file,true)
@@ -129,6 +159,7 @@ export function contacts({ dir, fishId, scope }) {
       case 'bonds': add(page.friends); break // friend:false is a known peer.
       case 'lobby': add(page.fish); break
       case 'phone':
+        if (scope.getStore()?.readingInbox) scope.getStore().inboxPeer = inboxPeer(page,fishId)
         for (const t of array(page.threads)) {
           if (!present(t) || t.kind && t.kind !== 'dm') continue
           const peers = rows(t.with).filter(p => p && p.fish_id !== fishId)
@@ -193,6 +224,22 @@ export function contacts({ dir, fishId, scope }) {
     const ctx = scope.getStore()
     if (!target || !client || !ctx?.context?.owner) return null
     const resolved = ({fish_id, name:fullName}, source) => {
+      // Only an owner's singular pronoun relay carries this ephemeral list.
+      // The official resolver has already observed the current directory.
+      if (ctx.replyRefs) {
+        const name = nickname(fullName)
+        const cited = value => value && ctx.replyRefs.some(line => line.includes(value))
+        const other = p => {
+          if (p.fish_id === fish_id || !fresh(p.at)) return false
+          const alias = nickname(p.name)
+          if (!alias || !cited(alias)) return false
+          return ctx.replyRefs.some(line => line.replaceAll(name,' ').includes(alias))
+        }
+        if (!cited(name) && !cited(fish_id) || [...known.values()].some(other)) {
+          ctx.lookupFailure = '还不能唯一确认要回复的对象，请主人指定昵称。'
+          return null
+        }
+      }
       ctx.context.recipients ??= []
       ctx.context.recipients.push({fish_id, name:name === fish_id ? fullName : name, source})
       return { fish_id, name:fullName }

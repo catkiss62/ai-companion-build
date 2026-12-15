@@ -27,13 +27,35 @@ function fixture(t,pages={}) {
   let peers = load()
   const reads = []
   const observe = (...args) => files.run(()=>peers.observe(...args))
+  const sender = page => {
+    const call = {readingInbox:true}
+    scope.run(call,()=>observe('phone',page))
+    return call.inboxPeer
+  }
   const client = Object.fromEntries(['bonds','phone','record','lobby','visitList'].map(k=>
     [k,async()=>{reads.push(k);const page=pages[k] ?? {}; observe(k,page);return page}]))
   const find = async (name,owner=true,context={owner}) => files.run(()=>scope.run(
     {signal:new AbortController().signal,context},()=>peers.find(client,name)))
-  return {observe,find,reads,reload:fishId=>{peers=load(fishId)},
+  return {observe,find,reads,sender,reload:fishId=>{peers=load(fishId)},
     saved:()=>readFileSync(join(dir,'peers.json'),'utf8')}
 }
+
+test('single-read inbox proof excludes quoted text, self, groups and conflicting IDs',t=>{
+  const f=fixture(t)
+  const row={...dm,with:[p],messages:[from,{from:self}]}
+  const page={threads:[row]}
+  assert.deepEqual(f.sender(page),p)
+  assert.equal(f.sender({threads:[]}),undefined)
+  assert.equal(f.sender({...page,stale:true}),undefined)
+  assert.equal(f.sender({...page,fish_id:'other'}),undefined)
+  for (const change of [
+    {with:[q]}, {with:[p,q]}, {kind:'group'}, {messages:[{from:self}]},
+    {messages:[{...from,to:q.fish_id}]}, {messages:[{...from,stale:true}]},
+    {messages:[{name:p.name,text:from.text}]}, {messages:[from,{from:q}]},
+  ]) {
+    assert.equal(f.sender({threads:[{...row,...change}]}),undefined)
+  }
+})
 
 for (const [label,row] of [
   ['DSH numeric sender',{from:p.fish_id,name:p.name}],

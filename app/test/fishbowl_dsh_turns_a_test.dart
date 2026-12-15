@@ -23,7 +23,7 @@ const _like = {'do': 'like', 'post': 'p1'};
 const _avatar = {'do': 'avatar', 'photo': 'al_07'};
 
 class _Turn {
-  final now = DateTime.utc(2026, 12, 13, 7);
+  var now = DateTime.utc(2026, 12, 13, 7);
   late final Database db;
   late final IslandService service;
   late final IslandStore store;
@@ -39,6 +39,7 @@ class _Turn {
   var plain = false;
   var poll = true;
   var deadline = 60;
+  var ackStatus = 200;
   var ack = <String, dynamic>{'ok': true};
   var packet = <_Row>[];
   final sent = <Object?>[];
@@ -130,7 +131,7 @@ class _Turn {
     }
     return http.Response.bytes(
       utf8.encode(jsonEncode(response)),
-      200,
+      path == id ? ackStatus : 200,
       headers: {'content-type': 'application/json'},
     );
   }
@@ -630,6 +631,60 @@ void main() {
     expect(visit.sent, [order]);
     expect(await visit.db.query('media_orders'), hasLength(1));
   });
+
+  const photo = {
+    ..._speech,
+    'act': {'kind': 'photo'},
+  };
+  const restart = {'error': 'TOWN_RESTARTING', 'retry_after': 3};
+  test('explicit restart reuses just one turn and media reservation', () async {
+    visit.ackStatus = 503;
+    visit.ack = restart;
+    await visit.run('visit', photo);
+    await visit.run('visit', photo);
+    visit.ackStatus = 200;
+    visit.ack = {'ok': true};
+    await visit.run('visit', photo);
+    await visit.run('visit', photo);
+    expect(visit.results, [503, 503, 200, 409]);
+    expect(visit.sent, [photo, photo, photo]);
+    expect(await visit.db.query('island_dsh_effects'), hasLength(1));
+    expect(await visit.db.query('media_orders'), hasLength(1));
+    expect((await visit.db.query('island_decisions')).single['state'], '已交回合');
+  });
+
+  for (final (why, body) in <(String, _Row)>[
+    ('unknown 503', {}),
+    ('stale', {...restart, 'stale': true}),
+    ('accepted', {...restart, 'accepted': true}),
+    (
+      'receipt',
+      {
+        ...restart,
+        'receipt': {'ok': true},
+      },
+    ),
+    ('different answer', restart),
+    ('expired', restart),
+    ('settled', restart),
+  ]) {
+    test('a $why reply cannot authorize a second delivery', () async {
+      visit.ackStatus = 503;
+      visit.ack = body;
+      await visit.run('visit', photo);
+      if (why == 'expired') {
+        visit.now = visit.now.add(const Duration(minutes: 2));
+      } else if (why == 'settled') {
+        await visit.db.update('island_dsh_effects', {'phase': 'confirmed'});
+      }
+      visit.ackStatus = 200;
+      visit.ack = {'ok': true};
+      await visit.run('visit', why == 'different answer' ? _speech : photo);
+      expect(visit.sent, [photo]);
+      expect(visit.results, [503, 409]);
+      expect(await visit.db.query('media_orders'), hasLength(1));
+    });
+  }
 
   test(
     'a lost reply is not retried or reported as a successful photo',

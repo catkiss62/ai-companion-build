@@ -69,6 +69,16 @@ class IslandPrivateAgent {
   final _rejectedCalls = <(String, String), Map<String, dynamic>>{};
   late final _reference = owner.referenceContext(recent);
   String? _replyPeer;
+  ({String id, String name})? _inboxPeer;
+  late final _replyRefs = [
+    for (final line in [owner.referenceText, ..._reference])
+      line.replaceFirst(RegExp(r'^(?:用户|小鲸鱼)：'), ''),
+  ];
+  late final _asksForSender = owner.addressedBody != null &&
+      RegExp(
+        r'谁.{0,12}(?:私信|给你发|发了消息|来信)|(?:私信|消息|来信).{0,10}谁|'
+        r'(?:看|查|读|打开).{0,8}(?:收件箱|私信|来信|新消息|小手机)',
+      ).hasMatch(owner.header);
   late final bool _immediate = IslandTimeRequest.immediateInvitation(
     owner.header,
   );
@@ -234,20 +244,14 @@ class IslandPrivateAgent {
     final to = bound.args['to'];
     if (to is! String || to.isEmpty) return null;
     if (_replyPeer != null && _replyPeer != to) return null;
-    final fromThread = [owner.referenceText, ..._reference].any(
-      (line) => line.replaceFirst(RegExp(r'^(?:用户|小鲸鱼)：'), '').contains(to),
-    );
-    final fromLookup = _facts.any(
-      (f) =>
-          f['status'] == 'succeeded' &&
-          f['submitted'] != true &&
-          f['to'] == to &&
-          f['text'] is String &&
-          (f['text'] as String).contains(to),
-    );
-    // A pronoun is not permission to pick an arbitrary recipient. The
-    // official nickname resolver still verifies the final delivery ID.
-    if (!fromThread && !fromLookup) return null;
+    // Only the current, structured inbox result may bind an inbox reply.
+    // Do not recover a recipient from prior turns after an ambiguous read.
+    if (_asksForSender) {
+      final peer = _inboxPeer;
+      if (peer == null || to != peer.name && to != peer.id) return null;
+    } else if (!_replyRefs.any((line) => line.contains(to))) {
+      return null;
+    }
     if (text.isEmpty) return bound;
     return (args: {...bound.args, 'text': text}, authorized: [text]);
   }
@@ -360,6 +364,8 @@ ${_self.prompt}''',
         'role': 'user',
         'content': jsonEncode({
           '本轮用户': user,
+          if (owner.addressedBody != null)
+            '代回私信': '按主人的指代确认唯一对象。让你查来信再回复时先查 fishbowl_town_phone，不能确定是谁就问主人。',
           if (local.canLook) '岛照': '问照片里有什么时用 app_island_look 查原图，不能拿相册说明当画面。只有明确要收到原图才附图。',
           if (_immediate) '出行提示': '结合本人当前的出行邀请理解地点，优先直接出行。只查询旧行程或没有答应时不要发起行动。',
           if (local.timer?.borrowed == true)
@@ -451,6 +457,9 @@ ${_self.prompt}''',
           ? owner.orderWords(verb!, args['owner_words'], recent)
           : null;
       final bound = rules == null ? null : await _delivery(name, rules);
+      final relay = owner.addressedBody != null && social && args['do'] == 'phone';
+      final replyId = relay ? _inboxPeer?.id : null;
+      final replyRefs = relay && replyId == null ? _replyRefs : null;
       if (await _stopped()) {
         result = {'status': 'stopped', 'text': '本轮已停止。'};
       } else if (paidArt && approval == null) {
@@ -477,7 +486,9 @@ ${_self.prompt}''',
       } else if (bound == null) {
         result = {
           'status': 'blocked',
-          'text': '收件人或指定原文不符，未发送。',
+          'text': relay
+              ? '尚未核实唯一收件人，未发送。查信后仍有歧义时请主人指定昵称。'
+              : '收件人或指定原文不符，未发送。',
           'reason': 'owner_target',
         };
       } else {
@@ -523,6 +534,8 @@ ${_self.prompt}''',
             effectId: key,
             at: messageAt,
             schedule: owner.scheduledFor(args['to'])!,
+            replyId: replyId,
+            replyRefs: replyRefs,
             authorized: bound.authorized,
             privateLines: [...recent, user, ...owner.literals],
             cancelled: _stopped,
@@ -542,6 +555,8 @@ ${_self.prompt}''',
               effectId: key,
               cancelled: _stopped,
               writes: _canWrite,
+              replyId: replyId,
+              replyRefs: replyRefs,
               vehicle: _canWrite ? _vehicle : null,
               ownerApproval: approval != null && _canWrite,
               ownerAt: approval == null ? null : messageAt,
@@ -563,6 +578,12 @@ ${_self.prompt}''',
           }
         }
       }
+    } on IslandRulesTooLong {
+      result = {
+        'status': 'failed',
+        'text': '合并后超过守则的 500 字上限，原守则和暂停项都已保留。请先确认要精简哪一条。',
+        'reason': 'rules_too_long',
+      };
     } on FormatException {
       result = {
         'status': 'blocked',
@@ -597,6 +618,18 @@ ${_self.prompt}''',
           result['replayed'] != true &&
           (name == 'fishbowl_isle_act' || name == 'fishbowl_town_go')) {
         _local!.observeTrip(key);
+      }
+    }
+    if (name == 'fishbowl_town_phone' && _asksForSender) {
+      final peer = result['inboxPeer'];
+      _inboxPeer = null;
+      if (result['status'] == 'succeeded' && result['stale'] != true &&
+          peer is Map && peer['fish_id'] is String && peer['name'] is String) {
+        final id = (peer['fish_id'] as String).trim();
+        final display = DshOwner.nickname(peer['name'] as String);
+        if (id.isNotEmpty && display.isNotEmpty) {
+          _inboxPeer = (id: id, name: display);
+        }
       }
     }
     if (owner.addressedBody != null &&
@@ -690,6 +723,10 @@ ${_self.prompt}''',
               : '鱼缸岛 · ${result['stage'] ?? "已核对"}',
         AgentToolStatus.blocked => '鱼缸岛 · 未执行',
         AgentToolStatus.stopped => '鱼缸岛 · 已停止',
+        AgentToolStatus.failed when result['stage'] == '查询失败' =>
+          '鱼缸岛 · 查询失败',
+        AgentToolStatus.noResult when result['stage'] == '缓存资料' =>
+          '鱼缸岛 · 缓存资料',
         _ => '鱼缸岛 · 未核实',
       },
       errorCode: status == AgentToolStatus.succeeded ? '' : 'dsh_${status.key}',
@@ -709,6 +746,9 @@ ${_self.prompt}''',
 
   static final _claimsSent = RegExp(
     '(?:已(?:经)?|刚才|刚刚|我|都|全|成功|替你|帮你|私信|消息)(?:已经|给.{1,24}?)?(?:发出|发了|发过去|发给|发完|回复了|回了|回过|送达)|发出去了|私信成功|发了(?:条|一条)?(?:私信|消息)',
+  );
+  static final _incomingMessage = RegExp(
+    r'(?:给我|向我)(?:刚刚|刚才|已经)?(?:发来|发过来|发|回复|回)了?(?:一?条)?(?:私信|消息|信息)',
   );
   static final _photoClaim = RegExp(
     '已经附上|(?:照片|图片|原图|合照|合影|相片|画).{0,8}(?:发给你|发过去|附上|传给你)|'
@@ -928,7 +968,10 @@ ${_self.prompt}''',
     }
     final sent = _sent;
     final pending = owner.messages.map((m) => m.to).toSet().difference(sent);
-    for (final line in text.split(_pieces)) {
+    for (final clause in text.split(_pieces)) {
+      // An incoming report is not a new outbound claim. Still check any
+      // separate claim in the very same clause.
+      final line = clause.replaceAll(_incomingMessage, '');
       if (!_claimsSent.hasMatch(line) ||
           _negative.hasMatch(line) ||
           _uncertain.hasMatch(line)) {

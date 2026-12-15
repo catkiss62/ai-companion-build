@@ -92,7 +92,50 @@ String _outcome(int status, Map row, {bool turn = false}) {
       : 'pending';
 }
 
+// Only the official "draining for restart" rejection means the answer was
+// not accepted. Never infer this from a timeout, an arbitrary 503, a cached
+// response or a response that could already contain an order or receipt.
+bool _restartRejection(int status, Map row, String? turnId) =>
+    status == 503 &&
+    (row['error'] ?? row['code']) == 'TOWN_RESTARTING' &&
+    (row['code'] == null || row['code'] == 'TOWN_RESTARTING') &&
+    (row['turn_id'] == null || row['turn_id'] == turnId) &&
+    (row['ok'] == null || row['ok'] == false) &&
+    (row['accepted'] == null || row['accepted'] == false) &&
+    row.keys.every(
+      const {
+        'error',
+        'code',
+        'turn_id',
+        'fish_id',
+        'ok',
+        'accepted',
+        'retry_after',
+        'reason',
+        'message',
+        'text',
+      }.contains,
+    );
+
 extension _DshHttp on IslandService {
+  Future<bool> _pendingTurnAnswer(
+    _DshCall call,
+    String turnId,
+    String effectId,
+  ) async {
+    final rows = await (await store.db).rawQuery(
+      '''
+      SELECT 1 FROM island_dsh_effects e JOIN island_dsh_ids i
+        ON i.fish=e.fish AND i.request=e.request
+      JOIN island_decisions d ON d.fish=e.fish AND d.key=?
+      WHERE e.fish=? AND e.epoch=? AND e.effect=? AND e.phase='pending'
+        AND i.scope='wire' AND i.value=? AND d.state='待核对' LIMIT 1
+      ''',
+      [effectId, call.fish, call.epoch, _dshEffectKey(effectId), turnId],
+    );
+    return rows.isNotEmpty;
+  }
+
   Future<Map<String, dynamic>> _dshFetch(
     _DshCall call,
     Map<String, dynamic> data,
@@ -293,6 +336,9 @@ extension _DshHttp on IslandService {
       // even for resident IDs that do not look like an App-side fish number.
       final intended = call.approved['to']?.toString().trim();
       final actual = input['to'];
+      if (call.replyId != null && call.replyId != actual) {
+        return declined('实际收件鱼号与刚查到的来信人不同，没有发送。');
+      }
       final verified = ctx['recipients'];
       if (intended != null &&
           intended != actual &&
@@ -322,7 +368,32 @@ extension _DshHttp on IslandService {
       req.bodyBytes = utf8.encode(jsonEncode(decision.payload));
     }
     if (await stop()) throw const IslandError('已取消岛上调用。');
-    if (write && retry == null) {
+    // The runner, not the app, decides when to resubmit. Consume the
+    // permission before awaiting anything so two callbacks cannot share it.
+    final answerKey =
+        pushing &&
+            automatic &&
+            write &&
+            method == 'POST' &&
+            input['answer'] is String &&
+            turn?.window != null
+        ? _dshHash(
+            jsonEncode([
+              call.nonce,
+              call.epoch,
+              call.generation,
+              turnId,
+              url.path,
+              url.query,
+              data['body'],
+              base64Encode(req.bodyBytes),
+            ]),
+          )
+        : null;
+    final restart = answerKey != null && turn?.restartAnswer == answerKey;
+    if (pushing && turn != null) turn.restartAnswer = null;
+    final reuse = retry != null || restart;
+    if (write && !reuse) {
       final reason = await dshReserve(
         call.fish,
         call.epoch,
@@ -353,7 +424,7 @@ extension _DshHttp on IslandService {
     var sent = false, settled = false, ended = false;
     Timer? timer;
     try {
-      if (write && retry == null) {
+      if (write && !reuse) {
         if ((call.owner && (path == 'agency' || path == 'isle/act')) ||
             pushing && kind == 'agency') {
           await _prepareDshTrip(call, path, decision.payload, ctx, turn);
@@ -393,7 +464,20 @@ extension _DshHttp on IslandService {
               : null,
         );
       }
-      if (await stop()) throw const IslandError('岛上请求已取消。');
+      if (restart) {
+        final deadline = islandEpoch(turn!.raw['deadline'])!;
+        if (!await _pendingTurnAnswer(call, turnId!, id) ||
+            await stop() ||
+            _dsh.turns[turnId] != turn ||
+            clock().millisecondsSinceEpoch >= deadline ||
+            turn.received.millisecondsSinceEpoch +
+                    turn.window!.elapsed().inMilliseconds >=
+                deadline) {
+          return declined('重复提交：本次补交已失效或已有回执。');
+        }
+      } else if (await stop()) {
+        throw const IslandError('岛上请求已取消。');
+      }
       var checking = false;
       timer = Timer.periodic(Duration(milliseconds: poll ? 2500 : 500), (
         t,
@@ -425,23 +509,60 @@ extension _DshHttp on IslandService {
       final status = response.statusCode;
       var raw = bytes.takeBytes();
       final row = public ? <String, dynamic>{} : _wireObject(raw);
-      if (response.headers['x-town-stale']?.trim() == '1' && row.isNotEmpty ||
+      final stale =
+          response.headers['x-town-stale']?.trim() == '1' ||
           row['stale'] == true ||
-          row['_staleRead'] == true) {
+          row['_staleRead'] == true;
+      if (stale && row.isNotEmpty) {
         row['_staleRead'] = true;
         call.staleRead = true;
         // The official contacts/meetings adapters receive the same cache
         // signal as Dart, including after the binary bridge strips headers.
         raw = utf8.encode(jsonEncode(row));
       }
-      final match = [row, row['receipt'], row['order']].whereType<Map>().every(
-        (item) =>
-            (item['fish_id'] == null || item['fish_id'] == call.fish) &&
-            item['_staleRead'] != true &&
-            item['stale'] != true,
+      final layers = [row, row['receipt'], row['order']].whereType<Map>();
+      final foreign = layers.any(
+        (item) => item['fish_id'] != null && item['fish_id'] != call.fish,
       );
+      final cached =
+          stale ||
+          layers.any(
+            (item) => item['_staleRead'] == true || item['stale'] == true,
+          );
+      final match = !foreign && !cached;
+      // Keep the final data query's result. Optional thumbnail requests
+      // neither upgrade nor invalidate the associated album lookup.
+      if (call.owner && !write && !public) {
+        call.read = foreign
+            ? _DshRead.foreign
+            : status < 200 ||
+                  status >= 300 ||
+                  row['ok'] == false ||
+                  row['error'] is String && (row['error'] as String).isNotEmpty
+            ? _DshRead.failed
+            : status == 202 || row.isEmpty
+            ? _DshRead.incomplete
+            : cached
+            ? _DshRead.cached
+            : _DshRead.fresh;
+        call.staleRead = call.read == _DshRead.cached;
+        call.readFailure = call.read == _DshRead.failed
+            ? islandText(row['reason'] ?? row['text'], 500)
+            : '';
+        // A 200 response with ok:false can otherwise be rendered as "no
+        // messages" even though the inbox was never successfully read.
+        if (call.read == _DshRead.failed &&
+            status == 200 &&
+            call.readFailure.isEmpty) {
+          call.readFailure = '岛服没有返回可用的查询结果。';
+        }
+      }
       final valid =
-          status >= 200 && status < 300 && row['ok'] != false && match;
+          status >= 200 &&
+          status < 300 &&
+          row['ok'] != false &&
+          match &&
+          (!call.owner || write || public || call.read == _DshRead.fresh);
       if (path == 'paint_file' && !match) {
         throw const IslandError('画作暂时无法核实，待下一次查看。');
       }
@@ -541,6 +662,12 @@ extension _DshHttp on IslandService {
               observedAt: clock(),
             ),
           );
+          if (answerKey != null &&
+              match &&
+              current == '待核对' &&
+              _restartRejection(status, row, turnId)) {
+            turn!.restartAnswer = answerKey;
+          }
           if (call.owner &&
               current != stage &&
               _terminalStages.contains(current)) {
@@ -692,6 +819,11 @@ extension _DshHttp on IslandService {
         ...call.encodeBody(raw),
       };
     } catch (e) {
+      if (call.owner && !write && !public) {
+        call.read = _DshRead.failed;
+        call.staleRead = false;
+        call.readFailure = '暂时无法取得岛服回应。';
+      }
       if ((poll || pushing && !settled) && !await call.stopped()) {
         await recordDshPoll(
           call.fish,

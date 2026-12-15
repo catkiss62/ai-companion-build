@@ -1,9 +1,11 @@
+import '../fishbowl/island_photo_library.dart';
+import '../fishbowl/island_service.dart';
 import 'dsh_owner.dart';
 
 /// A photo pointer belongs to one private turn. No model-supplied message id
 /// or file path can override the attachment selected by the conversation.
 class IslandPhotoQuestion {
-  const IslandPhotoQuestion._(
+  IslandPhotoQuestion._(
     this.fromChat,
     this.messageId,
     this.inspect,
@@ -12,6 +14,28 @@ class IslandPhotoQuestion {
   );
   final bool fromChat, inspect, send, mixed;
   final String? messageId;
+
+  // Sharing and inspection must resolve to one original even if the album
+  // changes between the two tools. The reference dies at the end of the turn.
+  Future<IslandPhotoOriginal>? _original;
+  Future<IslandPhotoOriginal> original(
+    IslandService service,
+    String nonce,
+    String query, {
+    required String ownerRequest,
+    required IslandPhotoLibrary library,
+    required DateTime beforeAt,
+    required Future<bool> Function() cancelled,
+  }) => _original ??= service.photoForVision(
+    nonce,
+    query,
+    ownerRequest: ownerRequest,
+    library: library,
+    beforeAt: beforeAt,
+    fromChat: fromChat,
+    messageId: messageId,
+    cancelled: cancelled,
+  );
 
   static final _source = RegExp(
     r'^assistant_album_image:island-(?:photo-)?[0-9a-f]{64}$',
@@ -22,21 +46,12 @@ class IslandPhotoQuestion {
     r'照片|合影|合照|相片|岛照|艺术照|普通照|自拍|画像|画作|图片|相册|[这那]张(?!卡|票|纸|表|券)|[图照画][里上中]|al_[0-9a-f]{16}',
   );
   static bool mentionsPhoto(String text) => _image.hasMatch(text);
-  static final _choice = RegExp(
-    r'相册|第\s*(?:\d+|[一二三四五六七八九十]+)\s*张|al_[0-9a-f]{16}|最新|最近拍的|和.{1,20}(?:合照|合影)',
-  );
-  static final _sent = RegExp(
-    r'你.{0,5}(?:发|分享|晒)(?:过|来|的|给|出|我)|(?:刚才|上次|刚刚|之前|刚).{0,5}(?:发|分享|晒)',
-  );
-  static final _point = RegExp(
-    r'^(?:小鲸鱼|鱼缸岛|鲸鱼岛|[，,。！! ]|你|看看|看下|刚才|刚刚|之前|上次)*(?:这张|那张|图片|照片|[图照画][里上中])',
-  );
   static final _detail = RegExp(
-    r'图[上里中]|描述|看到了什么|看见什么|看清|有什么|画面|识[图别]|穿[的着了]|背景|颜色|好看吗|好不好看|评价|说说|觉得|是谁|有谁|什么|怎么样|啥样|在哪里|几个人',
+    r'图[上里中]|描述|看到了什么|看见什么|看清|有什么|画面|识[图别]|穿[的着了]|背景|颜色|好看吗|好不好看|评价|说说|觉得|是谁|有谁|什么|怎么样|啥样|在哪里|几个人|在干嘛|是.{1,18}吗',
   );
   static final _look = RegExp('你.{0,5}看|帮我看|能看|看得[到见清]|看不看得|认出|研究|观察|看看');
   static final _send = RegExp(
-    '给我看|让我看|我想看|我要看|发(?:给我|我|来|过来|一下|一张|张)|再发|传(?:来|给我|过来)|给我发|分享给我',
+    '给我看|让我看|我想看|我要看|发(?:给我|我|来|过来|一下|一张|张)|再发|重发|传(?:来|给我|过来)|给我发|分享给我',
   );
 
   static IslandPhotoQuestion? detect(
@@ -75,15 +90,10 @@ class IslandPhotoQuestion {
         _send.hasMatch(request) && !RegExp('(?:不用|不必|不要|别)再?发').hasMatch(text);
     final inspect =
         _detail.hasMatch(question) || !send && _look.hasMatch(question);
-    if (send && !inspect) return null;
-    final chat =
-        !_choice.hasMatch(text) &&
-        (_sent.hasMatch(text) ||
-            (_point.hasMatch(text) &&
-                !RegExp(
-                  r'[这那]张(?!照片|图片|合照|合影)[^，。！？?]{1,16}(?:照片|合照|合影)',
-                ).hasMatch(text)));
-    if (!explicit && !inIslandThread && !inspect) return null;
+    final chat = IslandPhotoLibrary.chatPointer(owner.albumRequest, send: send);
+    if (send && !inspect && !chat && !IslandPhotoLibrary.hasPhotoTarget(text))
+      return null;
+    if (!explicit && !inIslandThread && !inspect && !send) return null;
     final mixed = RegExp(
       '然后|顺便|同时|另外|还要|再去|也去|去一趟|开车|私信|打招呼|约.{0,6}见面',
     ).hasMatch(text);

@@ -97,6 +97,21 @@ final class IslandVehicleSession {
   int? _balance;
   final _prices = <int>{}, _fees = <int>{};
   final _listings = <String>{}, _shops = <String>{};
+  // A model, a car and a store item can share a numeric ID without being
+  // the same listing. Only associate aliases found together on a fresh row.
+  static const _idFields = [
+    'model_id',
+    'car_id',
+    'vehicle_id',
+    'item_id',
+    'product_id',
+  ];
+  final _catalog = <(String, String), Set<String>>{};
+  static String _id(Object? value) =>
+      value is String || value is int ? '$value'.trim() : '';
+
+  Set<String> _modelsFor(String field, String id) =>
+      _catalog[(field, id)] ?? _catalog[('id', id)] ?? const {};
   bool _owned = false, _plated = false;
   String? _binding;
   bool get verifiedUnplated => _owned && !_plated && _unplated;
@@ -344,7 +359,21 @@ final class IslandVehicleSession {
           row['name'] ??
           row['item'] ??
           row['good'];
-      if (_modelKey(name) == key) {
+      final rowModel = _modelKey(name);
+      if (!mine && rowModel.isNotEmpty) {
+        final ids = {
+          for (final field in _idFields)
+            if (_id(row[field]).isNotEmpty) field: _id(row[field]),
+        };
+        if (ids.isEmpty && _id(row['id']).isNotEmpty) {
+          ids['id'] = _id(row['id']);
+        }
+        for (final e in ids.entries) {
+          (_catalog[(e.key, e.value)] ??= <String>{}).add(rowModel);
+        }
+        if (rowModel == key && ids.isNotEmpty) _listings.add(ids.values.first);
+      }
+      if (rowModel == key) {
         if (mine && (owned || row['owned'] == true)) {
           _owned = true;
           _unplated |= row['plated'] == false || row['plate'] == false;
@@ -367,9 +396,6 @@ final class IslandVehicleSession {
           if (const {'coin', '鲸币'}.contains(row['unit'] ?? row['currency'])) {
             amount(_prices, row['price']);
           }
-          final id =
-              row['model_id'] ?? row['car_id'] ?? row['item_id'] ?? row['id'];
-          if (id != null) _listings.add('$id');
           if ('$here'.isNotEmpty) _shops.add('$here');
         }
       }
@@ -505,14 +531,8 @@ final class IslandVehicleSession {
       if (target.isNotEmpty && !carTypes.contains(target)) target,
     ];
     final identifiers = [
-      for (final k in [
-        'model_id',
-        'car_id',
-        'vehicle_id',
-        'item_id',
-        'product_id',
-      ])
-        if (w.containsKey(k)) '${w[k]}',
+      for (final k in _idFields)
+        if (_id(w[k]).isNotEmpty) _modelsFor(k, _id(w[k])),
     ];
     // A dealer can sell ordinary items too. Quote amounts, multiple shops
     // selling the same model, or a cached garage never grant or veto a buy.
@@ -528,13 +548,16 @@ final class IslandVehicleSession {
           'vehicle_name',
         }.any((k) => w[k] != null && w[k] != '') ||
         names.contains(key) ||
-        identifiers.any(_listings.contains);
+        identifiers.any((models) => models.contains(key));
     if (ordinaryVerb && !carSelector) return null;
     const kind = 'car';
     IslandVehicleStep fail(String why) => IslandVehicleStep._(this, kind, why);
+    if (identifiers.any((models) => models.any((model) => model != key))) {
+      return fail('车行返回的编号与指定车型有冲突。请重新核对「$model」的在售记录，再用对应车名或编号购买。');
+    }
     if (names.isNotEmpty
         ? names.any((n) => n != key)
-        : identifiers.isEmpty || !identifiers.every(_listings.contains)) {
+        : identifiers.isEmpty || identifiers.any((models) => models.isEmpty)) {
       return fail('本次只授权购买主人指定的「$model」。请按车名或岛服给出的对应编号购买。');
     }
     // An owner grant covers one car. Do not prescribe the dealer's

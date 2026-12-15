@@ -129,11 +129,12 @@ class _Appointment extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = Theme.of(context).colorScheme;
-    final when = data['when']?.toString().isNotEmpty == true
-        ? data['when']
-        : data['due'] is int
-        ? time(data['due'] as int)
-        : '时间待定';
+    final when = islandMeetingNoticeTime(
+      data['due'],
+      promise: data['state'] == '约定',
+      label: data['when']?.toString() ?? '',
+      format: time,
+    );
     return Container(
       margin: const EdgeInsets.only(top: 11),
       padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 15),
@@ -161,7 +162,7 @@ class _Appointment extends StatelessWidget {
           const SizedBox(width: 9),
           Expanded(
             child: Text(
-              '$when',
+              when.isEmpty ? '时间待定' : when,
               textAlign: TextAlign.right,
               style: TextStyle(color: c.primary),
             ),

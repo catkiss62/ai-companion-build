@@ -28,6 +28,9 @@ class _DshTurn {
   final DateTime received;
   final IslandModelWindow? window;
   final reading = IslandReading();
+  // Single-use permission for the original runner's next answer attempt.
+  // Discarded with this turn on shutdown, rebinding and restore.
+  String? restartAnswer;
   String? appointmentHint;
   // Never infer the model's intention from a post-processed plugin reply.
   // Null also covers an automatic wake without a model call.
@@ -39,6 +42,8 @@ class _DshTurn {
 Map<String, dynamic> _dshMap(Object? value) =>
     value is Map ? Map<String, dynamic>.from(value) : {};
 String _dshHash(String value) => sha256.convert(utf8.encode(value)).toString();
+
+enum _DshRead { fresh, cached, failed, foreign, incomplete }
 
 class _DshCall {
   _DshCall(this.service, this.binding, this.profile, this.key, this.cancelled)
@@ -60,6 +65,8 @@ class _DshCall {
   IslandVehicleSession? vehicle;
   Map<String, Object>? vehicleEvidence;
   bool staleRead = false, newerReceipt = false;
+  _DshRead? read;
+  String readFailure = '';
   ({String effect, String key, bool cancellation})? decision;
   // A single tool can make several reads and fall back after a rejected
   // attempt. Only the linked effect of its last actual write can supersede
@@ -106,6 +113,7 @@ class _DshCall {
   List<String> authorized = const [], privateLines = const [];
   final reading = IslandReading();
   Map<String, dynamic> approved = {};
+  String? replyId;
   Future<bool> stopped() async =>
       generation != service._dsh.generation ||
       key != service._dsh.key ||
@@ -382,12 +390,14 @@ extension IslandDsh on IslandService {
     String nonce,
     String name, {
     required Future<bool> Function() cancelled,
+    List<String>? replyRefs,
   }) async {
     final call = await _dshStart(nonce, cancelled);
     call.owner = true;
     final peer = _dshMap(
       await call.send('resolvePeer', {
         'name': name,
+        if (replyRefs != null) 'replyRefs': replyRefs,
         'context': {'owner': true},
       }),
     );
@@ -407,6 +417,8 @@ extension IslandDsh on IslandService {
     bool writes = true,
     bool ownerApproval = false,
     bool ownerPhoto = false,
+    String? replyId,
+    List<String>? replyRefs,
     IslandVehicleSession? vehicle,
     DateTime? ownerAt,
   }) async {
@@ -447,6 +459,7 @@ extension IslandDsh on IslandService {
     );
     call.writes = writes && verdict.write;
     call.approved = verdict.payload;
+    call.replyId = replyId;
     call.reasons.addAll(verdict.reasons);
     final denied =
         verdict.blocked ||
@@ -454,16 +467,21 @@ extension IslandDsh on IslandService {
     var text = '';
     bool error = false;
     var journalSaved = false;
+    Map<String, dynamic>? inboxPeer;
     if (!denied) {
       try {
         final result = _dshMap(
           await call.send('invoke', {
             'name': name,
             'args': verdict.payload,
+            if (replyRefs != null) 'replyRefs': replyRefs,
             'context': call.context,
           }),
         );
         await call.check();
+        if (name == 'fishbowl_town_phone' && result['inboxPeer'] is Map) {
+          inboxPeer = _dshMap(result['inboxPeer']);
+        }
         journalSaved =
             name == 'fishbowl_town_rules' &&
             verdict.write &&
@@ -481,6 +499,26 @@ extension IslandDsh on IslandService {
         // The wire result remains valid even when local history is unavailable.
       }
     }
+    // Some official tools render both errors and successful reads as text.
+    // A local log/rules lookup needs no island response. For online tools
+    // even an explicit "not available" can be returned without a new GET.
+    final read =
+        !verdict.write &&
+            !call.submitted &&
+            !denied &&
+            call.reasons.isEmpty &&
+            name != 'fishbowl_town_rules' &&
+            name != 'fishbowl_my_log'
+        ? error
+              ? _DshRead.failed
+              : call.read ?? _DshRead.incomplete
+        : null;
+    final readStage = switch (read) {
+      _DshRead.failed => '查询失败',
+      _DshRead.cached => '缓存资料',
+      _DshRead.incomplete || _DshRead.foreign => '未核实',
+      _ => null,
+    };
     final status =
         call.uncertain ||
             (error && call.submitted && !call.confirmed && !call.refused)
@@ -493,9 +531,9 @@ extension IslandDsh on IslandService {
         ? 'failed'
         : denied || call.reasons.isNotEmpty
         ? 'blocked'
-        : error
+        : error || read == _DshRead.failed
         ? 'failed'
-        : verdict.write || text.isEmpty
+        : verdict.write || text.isEmpty || readStage != null
         ? 'no_result'
         : 'succeeded';
     if (call.newerReceipt) {
@@ -520,8 +558,14 @@ extension IslandDsh on IslandService {
         if (note.isNotEmpty) '岛服原话（待核实）$note',
       ].join(' ');
     }
-    if (call.staleRead && !call.submitted) {
+    if (read == _DshRead.foreign) {
+      text = '本次返回的资料与当前绑定不符，未核实。';
+    } else if (read == _DshRead.failed) {
+      text = '本次查询失败，未核实。${call.readFailure.isEmpty ? text : call.readFailure}';
+    } else if (call.staleRead && !call.submitted) {
       text = '本次包含岛服缓存资料，无法确认当前状态。$text';
+    } else if (read == _DshRead.incomplete) {
+      text = '未取得可核实的岛服资料。$text';
     }
     if (status == 'blocked') {
       text = '本机未执行。${reason.isEmpty ? "本次没有写入授权。" : reason}';
@@ -554,6 +598,9 @@ extension IslandDsh on IslandService {
     return {
       'status': status,
       'text': text,
+      if (status == 'succeeded' && !call.staleRead && !call.submitted &&
+          inboxPeer != null && inboxPeer['fish_id'] != call.fish)
+        'inboxPeer': inboxPeer,
       if (status == 'succeeded' &&
           !call.staleRead &&
           !call.submitted &&
@@ -562,7 +609,10 @@ extension IslandDsh on IslandService {
       if (journalSaved) 'journalSaved': true,
       'submitted': call.submitted,
       'confirmed': call.confirmed,
-      if (call.stage.isNotEmpty) 'stage': call.stage,
+      if (call.stage.isNotEmpty)
+        'stage': call.stage
+      else if (readStage != null)
+        'stage': readStage,
       if (call.staleRead) 'stale': true,
       if (reason.isNotEmpty) 'reason': reason,
       if (call.receipt.isNotEmpty) 'receipt': call.receipt,

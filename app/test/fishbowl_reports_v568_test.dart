@@ -286,6 +286,31 @@ void main() {
     expect((await service.current())?['autonomous'], false);
   });
 
+  for (final boundary in ['restore', 'rebind', 'sync off']) {
+    test(
+      'switches never promote a media report from before $boundary',
+      () async {
+        await order(state: 'refunded');
+        final store = service.store;
+        if (boundary == 'restore') {
+          await service.synchronizeLineage('original');
+          await service.synchronizeLineage('reloaded');
+        } else if (boundary == 'rebind') {
+          await local.update('island_media_reports', {'binding': 'another'});
+        } else {
+          await store.setEnabled('f1', false);
+          await store.setEnabled('f1', true);
+        }
+        await store.autonomy('f1', false, binding: 'n');
+        await store.autonomy('f1', true, binding: 'n');
+        final row = (await local.query('island_media_reports')).single;
+        expect(row['epoch'], epoch);
+        expect(await reports.deliverOne(), isNull);
+        expect(calls, 0);
+      },
+    );
+  }
+
   test('automatic mode retains the order of eligible reports', () async {
     await wish();
     now = now.add(const Duration(minutes: 1));

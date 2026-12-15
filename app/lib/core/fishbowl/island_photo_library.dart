@@ -22,6 +22,16 @@ class IslandChatPhoto {
   final Future<List<int>> Function() load;
 }
 
+/// A verified original for one private turn. The album key is opaque and
+/// stays local. Even when the bytes are reused the ownership check is live.
+typedef IslandPhotoOriginal = ({
+  String fish,
+  String albumId,
+  String description,
+  List<int> bytes,
+  Future<bool> Function() current,
+});
+
 /// The source is always revalidated against the current fish by IslandAlbum.
 /// Do not substitute a newer album entry for a missing chat attachment.
 extension IslandChatReadback on IslandPhotoLibrary {
@@ -191,6 +201,18 @@ class IslandPhotoLibrary {
     if (items.isEmpty) return null;
     final owner = islandNameMentions(islandText(ownerRequest, 2000));
     final plan = islandNameMentions(islandText(query, 120));
+    if (requireUnique && owner.isNotEmpty && plan.isNotEmpty) {
+      // The model may have looked at a newer page. A guessed ordinal or ID
+      // cannot turn an ambiguous owner request into a unique match.
+      final target = selectExisting(
+        items,
+        '',
+        ownerRequest: ownerRequest,
+        requireUnique: true,
+      );
+      final combined = selectExisting(items, query, ownerRequest: ownerRequest);
+      return identical(target, combined) ? target : null;
+    }
     final text = '$owner $plan';
     final ids = _itemId.allMatches(text).map((m) => m[0]!).toSet();
     if (ids.length > 1 || text.replaceAll(_itemId, '').contains('al_')) {
@@ -286,42 +308,75 @@ class IslandPhotoLibrary {
     return matches.firstOrNull;
   }
 
-  /// Strip the question about pixels only for readback. Both the owner's
-  /// identifying terms and the tool query must still match the same item.
-  static Map? selectForVision(List<Map> items, String query, String owner) {
-    String selection(String text) {
-      final value = text
-          .trim()
-          .replaceAll(RegExp(r'(?:鱼缸岛|鲸鱼岛)(?:里|上|内)'), ' ')
-          .replaceFirst(RegExp(r'吗[？?。!！]*$'), '')
-          .replaceAll(
-            RegExp(
-              r'(?:能不能|可不可以|可以|你能|请|帮我|麻烦你|你)?(?:去|再)?'
-              r'(?:看一下|看一看|看看|瞧瞧|读一下|识别|分析|描述|评价|欣赏)(?:一下|下)?'
-              r'|(?:照片|图片)?(?:编号|ID)[：:\s]*(?=al_)',
-              caseSensitive: false,
-            ),
-            ' ',
-          );
-      // Keep the named subject, kind and ordinal. A question about clothing
-      // or scenery after “照片里” is not another title filter.
-      final end = RegExp(
-        r'(?:(?:照片|合影|合照|原图|图片|艺术照|普通照|自拍|画像|画作|那张|这张)'
-        r'(?=里|中|上|[，,。！？!?]|好看|好不好看|怎么样|的内容|的画面)'
-        r'|al_[0-9a-f]{16}(?=[^0-9a-zA-Z_]|$))',
-      ).firstMatch(value);
-      if (end != null) {
-        final tail = value.substring(end.end);
-        if (!_itemId.hasMatch(tail) && !_ordinal.hasMatch(tail)) {
-          return value.substring(0, end.end);
-        }
-      }
-      return value;
-    }
+  /// Only an unnamed pointer can refer to the last chat attachment.
+  /// Keep any named location, person or ordinal ahead of the photo noun.
+  static final _choice = RegExp(
+    r'相册|第\s*(?:\d+|[一二三四五六七八九十]+)\s*张|al_[0-9a-f]{16}|最新|最近拍的|和.{1,20}(?:合照|合影)',
+  );
+  static final _sent = RegExp(
+    r'你.{0,5}(?:发|分享|晒)(?:过|来的|的|给我(?:的|这张|那张)|出的)|(?:刚才|上次|刚刚|之前|刚).{0,5}(?:发|分享|晒)',
+  );
+  static final _noun = RegExp(
+    r'[这那]张(?:照片|图片|相片|岛照|图|合照|合影|自拍|艺术照|普通照|(?=里|上|中|再发|重发|发给|发我|[，。！?？]|$))'
+    r'|照片|图片|合照|合影|岛照|自拍|相片|[图照画][里上中]',
+  );
+  static final _intro = RegExp(
+    r'小鲸鱼|鲸鱼岛|鱼缸岛|刚刚|刚才|刚|之前|上次|分享|重发|再发|'
+    r'能不能|可不可以|可以|能否|能|觉得|描述|评价|给我|看下|看一看|看一下|'
+    r'说说|说一下|再来|一下|一遍|一次|过来|帮我|麻烦|'
+    r'[你我把将的发来过给晒看请再也呢啊，,。！!？?\s]',
+  );
 
-    final requested = selection(owner);
-    final plan = selection(query);
-    final latest = RegExp('最新|最近|刚刚|刚才').hasMatch(requested);
+  static bool hasPhotoTarget(String text) =>
+      _sent.hasMatch(text) || RegExp('这张|那张|再发|重发').hasMatch(text);
+
+  static bool chatPointer(String text, {required bool send}) {
+    if (_choice.hasMatch(text) || send && !hasPhotoTarget(text)) return false;
+    final noun = _noun.firstMatch(text);
+    if (noun == null) return false;
+    return text.substring(0, noun.start).replaceAll(_intro, '').isEmpty;
+  }
+
+  /// Remove the request verbs and questions about pixels while preserving
+  /// the owner's identifying terms for both inspection and resending.
+  static String photoSelection(String text) {
+    final value = text
+        .trim()
+        .replaceAll(RegExp(r'(?:鱼缸岛|鲸鱼岛)(?:里|上|内)'), ' ')
+        .replaceFirst(RegExp(r'吗[？?。!！]*$'), '')
+        .replaceAll(
+          RegExp(r'刚(?=发|晒|分享)|说说|(?:重发|再发)(?:给我|我)?(?:一次|一遍)?|再(?=给我|传)'),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(
+            r'(?:能不能|可不可以|可以|你能|请|帮我|麻烦你|你)?(?:去|再)?'
+            r'(?:看一下|看一看|看看|瞧瞧|读一下|识别|分析|描述|评价|欣赏)(?:一下|下)?'
+            r'|(?:照片|图片)?(?:编号|ID)[：:\s]*(?=al_)',
+            caseSensitive: false,
+          ),
+          ' ',
+        );
+    // Keep the named subject, kind and ordinal. A question about clothing
+    // or scenery after “照片里” is not another title filter.
+    final end = RegExp(
+      r'(?:(?:照片|合影|合照|原图|图片|艺术照|普通照|自拍|画像|画作|那张|这张)'
+      r'(?=里|中|上|[，,。！？!?]|好看|好不好看|怎么样|是什么|的内容|的画面)'
+      r'|al_[0-9a-f]{16}(?=[^0-9a-zA-Z_]|$))',
+    ).firstMatch(value);
+    if (end != null) {
+      final tail = value.substring(end.end);
+      if (!_itemId.hasMatch(tail) && !_ordinal.hasMatch(tail)) {
+        return value.substring(0, end.end);
+      }
+    }
+    return value;
+  }
+
+  static Map? selectForVision(List<Map> items, String query, String owner) {
+    final requested = photoSelection(owner);
+    final plan = photoSelection(query);
+    final latest = RegExp('最新|最近').hasMatch(requested);
     return selectExisting(
       items,
       plan,
@@ -584,7 +639,7 @@ class IslandPhotoLibrary {
     PendingMediaOwner pending, {
     Future<IslandChatPhoto> Function(String)? resolve,
   }) async {
-    if (remote(albumId)) {
+    if (remote(albumId) || _sources.containsKey(albumId)) {
       final photo = _sources[albumId] ?? await resolve?.call(albumId);
       if (photo == null) throw const IslandError('这张岛照的分享已结束。');
       final bytes = await photo.load();

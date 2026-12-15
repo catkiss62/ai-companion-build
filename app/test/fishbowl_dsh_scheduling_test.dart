@@ -114,9 +114,50 @@ void main() {
         expect(f.host.sent, [
           {'to': 'f_one', 'text': '晚安'},
         ]);
+        if (!enabledAtSend) {
+          await f.store.autonomy('me', true, binding: 'n');
+          expect(await f.service.dshErrandStatus('n'), contains('岛服确认已发出'));
+          await tick();
+          expect(f.host.sent, hasLength(1));
+        }
       },
     );
   }
+  test(
+    'switching off cancels only waiting messages and keeps sent evidence',
+    () async {
+      await f.service.synchronizeLineage('before');
+      await f.chat('鱼缸岛，明天给小澄发私信说「早安」', [
+        [phone('小澄')],
+      ], id: 'sent');
+      f.now = f.now.add(const Duration(days: 1));
+      await tick();
+      expect(f.host.sent, hasLength(1));
+      await f.chat('鱼缸岛，明天给小舟发私信说「晚安」', [
+        [phone('小舟')],
+      ], id: 'waiting');
+      expect(await f.service.setAutonomous('n', false), 1);
+      final facts = await f.service.dshErrandFacts('n');
+      expect(facts.singleWhere((e) => e.name == '小澄').sent, isTrue);
+      expect(facts.singleWhere((e) => e.name == '小舟').line, contains('已撤回'));
+      await f.service.consumeErrandReports('n', facts.where((e) => e.sent));
+      await f.store.autonomy('me', true, binding: 'n');
+      f.now = f.now.add(const Duration(days: 1));
+      await tick();
+      expect(f.host.sent, hasLength(1));
+      final sent = (await f.service.dshErrandFacts('n', to: '小澄')).single;
+      expect(sent.sent, isTrue);
+      expect(sent.pendingReport, isFalse);
+      final db = await f.store.db;
+      expect(await db.query('island_errands', where: "task<>''"), isEmpty);
+      await f.service.synchronizeLineage('restored');
+      await f.store.autonomy('me', false, binding: 'n');
+      await f.store.autonomy('me', true, binding: 'n');
+      expect(await f.service.dshErrandFacts('n'), isEmpty);
+      await tick();
+      expect(f.host.sent, hasLength(1));
+    },
+  );
   test(
     'scheduled retry observes the official retry_at and binds the original id',
     () async {

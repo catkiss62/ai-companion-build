@@ -1,5 +1,11 @@
 part of 'dsh_owner.dart';
 
+/// DSH slices the replacement string to 500 UTF-16 units. Preserve the
+/// previous journal until the owner can decide what to shorten.
+final class IslandRulesTooLong implements Exception {
+  const IslandRulesTooLong();
+}
+
 /// Consent comes from this turn only. The official plugin still owns the quote,
 /// its timestamp, the price, the final wording check, and the actual request.
 extension DshOwnerConsent on DshOwner {
@@ -160,6 +166,22 @@ extension DshOwnerConsent on DshOwner {
     r'(?:不要|先别|别|不用|暂不|不许|没让).{0,8}(?:清|删|改|写|保存|记录|记住|加|设置|暂停|取消|重置|解除)|'
     r'[？?]|吗|能否|要不要|如果|假如|假设|比如|举例|怎么|有没有|是否|现在有|是什么|有哪些|问问|问一下',
   );
+  static final _rewrite = RegExp(
+    r'改成|改为|换成|换为|替换|覆盖|重写|重新写|只保留|只留下|删去|删掉|移除|删除|'
+    r'(?:修改|调整|更改).{0,10}(?:守则|规则|偏好|行为设定|那条|这一条)',
+  );
+
+  // The tool replaces the whole journal. A planner may supply either the
+  // merged text or just the additional preference. Keep old wording intact.
+  static String _appendPreference(String old, String proposed) {
+    if (old.isEmpty || proposed.contains(old)) return proposed;
+    final boundary = RegExp(r'(?<=[。；！？])|[\r\n]+');
+    final seen = old.split(boundary).map((s) => s.trim()).toSet();
+    final added = proposed.split(boundary).map((s) => s.trim()).where(
+      (s) => s.isNotEmpty && seen.add(s),
+    );
+    return [old, ...added].join('\n');
+  }
 
   /// Official journal.hold is a replacement list. Only change named switches
   /// and preserve any other current pause. Reading never authorizes writing.
@@ -177,12 +199,19 @@ extension DshOwnerConsent on DshOwner {
     final request = header.trim();
     if (_readOnly.hasMatch(request)) return null;
     final safe = <String, dynamic>{};
+    ({String text, bool spend, bool promise})? snapshot;
     if (clear && _rulesClear.hasMatch(request)) safe['clear'] = true;
     if (!clear &&
         text is String &&
         text.trim().isNotEmpty &&
         _preference.hasMatch(request)) {
-      safe['text'] = text;
+      var next = text.trim();
+      if (!_rewrite.hasMatch(request)) {
+        snapshot = await read();
+        next = _appendPreference(snapshot.text.trim(), next);
+      }
+      if (next.length > 500) throw const IslandRulesTooLong();
+      safe['text'] = next;
     }
     if (hold is List) {
       final release = RegExp(
@@ -198,7 +227,7 @@ extension DshOwnerConsent on DshOwner {
           (spend ||
               promise ||
               (all && RegExp('暂停|暂缓|停住|拦住').hasMatch(request)))) {
-        final old = await read();
+        final old = snapshot ?? await read();
         final next = {if (old.spend) 'spend', if (old.promise) 'promise'};
         for (final key in ['spend', 'promise']) {
           if (!(key == 'spend' ? spend : promise) &&

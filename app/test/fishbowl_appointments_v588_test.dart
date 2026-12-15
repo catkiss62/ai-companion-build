@@ -167,6 +167,198 @@ void main() {
   });
   tearDown(() async => db.close());
 
+  const lunch = {
+    'kind': 'promise',
+    'who_name': '邻居',
+    'what': '中午一起去海湾餐厅吃饭',
+    'when_zh': '今天（12月15日）',
+  };
+  Future<void> atLunch() async {
+    meets = [];
+    ties = [
+      {...lunch},
+    ];
+    await online(20 * 60 + 30); // Beijing 11:50 the following day.
+  }
+
+  for (final midnight in [false, true]) {
+    test(
+      'lunch promise, midnight marker $midnight, asks for one decision',
+      () async {
+        await atLunch();
+        if (midnight) {
+          ties.first['due'] =
+              DateTime.utc(2026, 12, 14, 16).millisecondsSinceEpoch ~/ 1000;
+        }
+        await check();
+        final note = await cue();
+        expect(note, contains('海湾餐厅'));
+        expect(note, contains('未约定具体钟点'));
+        expect(note, isNot(contains('12:00')));
+        expect(note, isNot(contains('00:00')));
+        expect(calls, containsAll(['phone', 'bonds', 'status', 'agency']));
+        expect(host.attempts, 1);
+        expect(await count('confirmed'), 0);
+        expect(await count('arrived'), 0);
+        await online(10);
+        await check();
+        expect(host.attempts, 1);
+        await online(95);
+        await check();
+        expect(await cue(), isEmpty);
+      },
+    );
+  }
+  test(
+    'vague, past, canceled and changed promises cannot schedule lunch',
+    () async {
+      await atLunch();
+      ties = [
+        {...lunch, 'when_zh': '今天（12月14日）'},
+        {...lunch, 'when_zh': ''},
+        {...lunch, 'state': 'cancelled'},
+        {...lunch, 'what': '一起去海湾餐厅吃饭'},
+        {
+          ...lunch,
+          'due': now.add(const Duration(hours: 3)).millisecondsSinceEpoch,
+        },
+      ];
+      await check();
+      expect(await cue(), isEmpty);
+      expect(host.attempts, 0);
+    },
+  );
+  test(
+    'only a scheduled time in the current Beijing day can refine a date',
+    () async {
+      await atLunch();
+      ties = [
+        {...lunch, 'when_zh': '今天 12:15'},
+      ];
+      await check();
+      expect(await cue(), contains('12:15'));
+      expect(host.attempts, 0);
+      await online(10);
+      line = '在海湾餐厅';
+      await check();
+      expect(calls, contains('status'));
+      expect(host.attempts, 0);
+      await online(10);
+      line = '在港口';
+      ties.clear();
+      await check();
+      expect(await cue(), isEmpty);
+      expect(host.attempts, 0);
+    },
+  );
+  test('a formal meeting replaces the same informal lunch reminder', () async {
+    await atLunch();
+    due = now.add(const Duration(minutes: 10)).millisecondsSinceEpoch;
+    meets = [
+      {...meet(), 'with': '邻居', 'place_name': '海湾餐厅', 'what': '吃饭'},
+    ];
+    await check();
+    final note = await cue();
+    expect(note, contains('小手机已确认'));
+    expect(note, isNot(contains('关系约定')));
+    expect(host.attempts, 1);
+    await online(20);
+    await check();
+    expect(await cue(), isEmpty);
+    expect(host.attempts, 1);
+  });
+  test(
+    'a submitted social outing plan already covers the lunch wake',
+    () async {
+      await atLunch();
+      busy = true;
+      await check();
+      await service.recordAppointmentPlan('fish', epoch, {
+        'answer': jsonEncode({
+          'world': {'do': 'walk', 'to': '海湾餐厅'},
+        }),
+      });
+      busy = false;
+      await online(10);
+      await check();
+      expect(await count('planned'), 1);
+      expect(await count('confirmed'), 0);
+      expect(host.attempts, 0);
+    },
+  );
+  test(
+    'relationship event accepts both timestamp units and hides date anchors',
+    () async {
+      final localMidnight = DateTime.utc(2026, 12, 14, 16);
+      expect(
+        islandMeetingNoticeTime(localMidnight.millisecondsSinceEpoch),
+        '2026-12-15',
+      );
+      final lunchTime = localMidnight
+          .add(const Duration(hours: 12))
+          .millisecondsSinceEpoch;
+      expect(islandMeetingNoticeTime(lunchTime), '2026-12-15 12:00');
+      expect(islandMeetingNoticeTime(lunchTime ~/ 1000), '2026-12-15 12:00');
+    },
+  );
+  for (final kind in ['go', 'walk']) {
+    test(
+      'only a newer confirmed arrival supersedes an open $kind trip',
+      () async {
+        final at = now.millisecondsSinceEpoch;
+        final record = {
+          'fish': 'fish',
+          'binding': nonce,
+          'epoch': epoch,
+          'born': at - 20 * 60000,
+          'expires': at + 3600000,
+          'kind': kind,
+          'phase': 'submitting',
+          'aim': '去港口',
+          'destination': '港口',
+        };
+        await db.insert('island_wishes', {...record, 'ref': 'old'});
+        await store.decision(
+          'fish',
+          'old',
+          now.subtract(const Duration(minutes: 20)),
+          '驾车 · 港口',
+          '原单未核对',
+          state: '待核对',
+          travel: '{}',
+        );
+        await db.insert('island_wishes', {
+          ...record,
+          'ref': 'new',
+          'born': at - 8 * 60000,
+          'kind': 'walk',
+          'phase': 'closed',
+          'aim': '去公园',
+          'destination': '公园',
+          'result': '岛服回执：没办成。',
+        });
+        await check();
+        expect(calls, isNot(contains('status')));
+        await db.update('island_wishes', {
+          'result': '岛服确认了这趟路程。所在地点：公园。',
+        }, where: "ref='new'");
+        await online(1);
+        line = '正在前往别处';
+        await check();
+        expect(calls, contains('status'));
+        expect(host.attempts, 0);
+        await online(1);
+        line = '在公园';
+        await check();
+        expect(host.attempts, 1);
+        expect(
+          (await db.query('island_wishes', where: "ref='old'")).single['phase'],
+          'submitting',
+        );
+      },
+    );
+  }
+
   test(
     '15:30 accepted meeting gives one decision request, not a move or arrival',
     () async {

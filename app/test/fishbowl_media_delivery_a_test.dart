@@ -375,6 +375,32 @@ void main() {
       );
 
       test(
+        'switching off autonomy keeps a pending refund but never reorders',
+        () async {
+          await ownerPhoto();
+          await service.setAutonomous(nonce, false);
+          expect(await reports.deliverOne(), isNull);
+          await store.save(
+            source,
+            {'id': source},
+            now,
+            album: {
+              'given_back': [
+                {'order_id': oid, 'kind': 'photo', 'state': 'refunded'},
+              ],
+            },
+          );
+          draft = '这次拍照的钱退回来了。';
+          expect((await reports.deliverOne())?.content, draft);
+          await store.autonomy(source, true, binding: nonce);
+          expect(await reports.deliverOne(), isNull);
+          expect((await queue()).single['report'], 'sent');
+          expect(posts, ['photo']);
+          expect(calls, 1);
+        },
+      );
+
+      test(
         'a refund supersedes delivery without reporting either stage twice',
         () async {
           await ownerPhoto();

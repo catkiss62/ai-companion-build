@@ -19,6 +19,8 @@ void main() {
       Map? select(String text, [String query = '照片']) =>
           IslandPhotoLibrary.selectForVision(shots, query, text);
       expect(select('鱼缸岛你看看第二张照片里有什么', ''), shots[1]);
+      expect(select('鱼缸岛相册里第二张照片是什么样？', ''), shots[1]);
+      expect(select('你刚才发的花园那张照片里有什么'), shots.first);
       expect(select('你能看一下鱼缸岛里第二张照片吗？', ''), shots[1]);
       expect(select('你看看鱼缸岛里港口那张照片', ''), shots[1]);
       expect(select('鱼缸岛里最新的照片里有什么', ''), shots[0]);
@@ -33,6 +35,11 @@ void main() {
       expect(select('鱼缸岛相册里和阿晶的合照好看吗'), isNull);
       expect(select('鱼缸岛 al_0000000000000004 里有什么'), isNull);
       expect(() => select('看看鱼缸岛相册里的照片'), throwsA(isA<IslandError>()));
+      shots.add({...shots.first, 'item_id': 'al_0000000000000004'});
+      expect(
+        () => select('你刚才发的花园那张照片里有什么', '第一张'),
+        throwsA(isA<IslandError>()),
+      );
     },
   );
 

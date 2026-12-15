@@ -165,7 +165,12 @@ class IslandErrandFact {
           : row['note'];
       return '$name（$stamp），${_errandWhen(row)}。$pending。';
     }
-    if (row['phase'] == 'cancelled') return '$name（$stamp）的委托已撤回。';
+    if (row['phase'] == 'cancelled') {
+      if (row['stage'] == 'sending') {
+        return '$name（$stamp）的委托停止时正在处理，结果待核实，不会重复发送。';
+      }
+      return '$name（$stamp）的委托已撤回。';
+    }
     final when = _stamp(row['result_at'] as int);
     return '$name（$stamp，$when 核对）：${islandText(row['note'], 180)}';
   }
@@ -179,10 +184,13 @@ extension DshErrands on IslandService {
   Future<({String id, String name})?> _errandPeer(
     String nonce,
     String name,
-    Future<bool> Function() stopped,
-  ) async {
+    Future<bool> Function() stopped, {
+    List<String>? replyRefs,
+  }) async {
     try {
-      final peer = await dshResolvePeer(nonce, name, cancelled: stopped);
+      final peer = await dshResolvePeer(
+        nonce, name, cancelled: stopped, replyRefs: replyRefs,
+      );
       final id = peer?['id'], display = peer?['name'];
       if (id is String &&
           id.isNotEmpty &&
@@ -208,6 +216,8 @@ extension DshErrands on IslandService {
     required List<String> authorized,
     required List<String> privateLines,
     required Future<bool> Function() cancelled,
+    String? replyId,
+    List<String>? replyRefs,
   }) async {
     Map<String, dynamic> result(String message, {bool queued = false}) => {
       'status': queued ? 'succeeded' : 'blocked',
@@ -241,7 +251,12 @@ extension DshErrands on IslandService {
         payload['do'] != 'phone') {
       return result('还缺收件人或私信正文。');
     }
-    final peer = await _errandPeer(nonce, to, cancelled);
+    final peer = replyId != null
+        ? (id: replyId, name: to)
+        : await _errandPeer(nonce, to, cancelled, replyRefs: replyRefs);
+    if (replyRefs != null && peer == null) {
+      return result('还不能确定“对方”指谁，请指定昵称再登记。');
+    }
     if (peer?.id == fish || to == fish) return result('收件人是自己，未登记。');
     final target = peer?.name ?? to;
     final date = at.toUtc().add(const Duration(hours: 8));

@@ -553,7 +553,7 @@ class IslandService {
     await store.setHigh(b['id'] as String, on);
   });
 
-  Future<void> setAutonomous(String nonce, bool on) async {
+  Future<int> setAutonomous(String nonce, bool on) async {
     if (on) {
       // Some rounds (including first contact, visits and games) are complete
       // without /isle/static. Do not make that optional endpoint a login gate.
@@ -576,10 +576,10 @@ class IslandService {
         );
       }
     }
-    await _write(() async {
+    return _write(() async {
       final b = await _require(nonce, enabled: true);
       if (!on) await dshStop(currentBinding: true, nonce: nonce);
-      await store.autonomy(b['id'] as String, on);
+      return store.autonomy(b['id'] as String, on, binding: nonce);
     });
   }
 

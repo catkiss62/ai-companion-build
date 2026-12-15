@@ -54,6 +54,26 @@ void main() {
       );
     },
   );
+  test('only an unnamed pointer follows the posted attachment on a resend', () {
+    for (final text in [
+      '把刚才那张照片发给我',
+      '你能不能把刚才那张照片再发给我',
+      '你刚才分享的那张照片再发一次',
+      '鱼缸岛再发一下你刚发的照片',
+      '刚才那张再发我',
+    ]) {
+      final q = question(text)!;
+      expect(q.messageId, 'last_image', reason: text);
+      expect(q.send, isTrue);
+      expect(q.inspect, isFalse);
+    }
+    expect(question('你看一下这张照片里有什么')!.messageId, 'last_image');
+    expect(question('你刚发的那张照片是港口吗？')!.messageId, 'last_image');
+    expect(question('你刚才发的花园那张照片里有什么')!.fromChat, isFalse);
+    expect(question('把刚才那张港口照片发给我')!.fromChat, isFalse);
+    expect(question('你刚刚发的那张照片再发我', newImage: true), isNull);
+    expect(question('刚才那张再发我', id: null), isNull);
+  });
   test(
     'album filters take priority. A resend, creation or rating alone never triggers vision',
     () {

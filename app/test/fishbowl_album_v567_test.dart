@@ -2,7 +2,9 @@ import 'support/dsh_events.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
+import 'package:ai_companion_localfirst/core/agent/dsh_app_tools.dart';
 import 'package:ai_companion_localfirst/core/agent/dsh_owner.dart';
+import 'package:ai_companion_localfirst/core/agent/island_photo_question.dart';
 import 'package:ai_companion_localfirst/core/agent/island_private_agent.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -469,6 +471,88 @@ void main() {
       expect(blob.thumbnailSha256, blob.originalSha256);
       expect(await stories.offer(now), isNull);
       await app.releaseProactiveLease();
+    },
+  );
+  test(
+    'inspect and resend pin the same chat original despite a different tool query',
+    () async {
+      events = [event(1, 'media', photo)];
+      await service.syncEventsOnce();
+      await service.syncIslandPhotos(library: library);
+      expect(await app.tryAcquireProactiveLease(), isTrue);
+      final fence = (await app.captureBrainWorkFence(
+        leaseKey: 'proactive_lease_until',
+      ))!;
+      final message = (await stories.share(
+        (await stories.offer(now))!,
+        now,
+        fence,
+      ))!;
+      final at = message.createdAt.add(const Duration(seconds: 1));
+      final pending = PendingMediaOwner.proactive(
+        messageId: 'repeat',
+        fence: fence,
+      );
+      addTearDown(() async {
+        await app.releasePendingMedia(pending);
+        await app.releaseProactiveLease();
+      });
+      files.clear();
+      items = [
+        {...entry, 'item_id': 'al_00000000000000b1', 'what': '花园'},
+      ];
+      final owner = DshOwner.parse('刚才那张照片里有什么，再发给我');
+      final pointer = IslandPhotoQuestion.detect(
+        owner,
+        recentPhotoId: message.id,
+        hasNewImage: false,
+        inIslandThread: true,
+      )!;
+      var count = 0;
+      final tools = DshAppTools(
+        service: service,
+        owner: owner,
+        nonce: 'n',
+        messageId: 'ask',
+        at: at,
+        stopped: () async => false,
+        recent: const [],
+        photoLibrary: library,
+        photoQuestion: pointer,
+        readPhoto: (nonce, q, query, stopped) async {
+          final source = await q.original(
+            service,
+            nonce,
+            query,
+            ownerRequest: owner.albumRequest,
+            library: library,
+            beforeAt: at,
+            cancelled: stopped,
+          );
+          expect(source.bytes, body);
+          return '海边';
+        },
+        attach: (id) async {
+          final sent = await library.prepare(id, 'repeat', pending);
+          expect(sent.source, message.attachments.single.source);
+          expect(sent.blobId, message.attachments.single.blobId);
+          count++;
+        },
+      );
+      expect((await tools.inspectPhoto())['text'], contains('海边'));
+      Future<Map> resend() =>
+          tools.run('app_island_attach', {'query': '花园'}, false);
+      expect((await resend())['attached'], isTrue);
+      expect((await resend())['attached'], isTrue);
+      expect(count, 1);
+      expect(files, isEmpty);
+      expect(await app.companionAlbumItems(), isEmpty);
+      await app.setSetting(
+        'conversation_context_reset_at',
+        at.millisecondsSinceEpoch.toString(),
+      );
+      expect((await resend())['attached'], isFalse);
+      expect(count, 1);
     },
   );
   test(

@@ -37,7 +37,10 @@ class DshAppTools {
   final IslandPhotoReader? readPhoto;
   Future<Map<String, dynamic>>? _reading;
 
-  bool get canLook => readPhoto != null && photoQuestion != null;
+  bool get canLook =>
+      readPhoto != null &&
+      photoQuestion != null &&
+      (!photoQuestion!.send || photoQuestion!.inspect);
   bool get hasLooked => _reading != null;
 
   // One private observation per turn, shared across repeated planner calls.
@@ -272,21 +275,46 @@ class DshAppTools {
     }
     if (name == 'app_island_attach' && attach != null) {
       var attached = false;
-      final text = await service.queueIslandPhoto(
-        nonce,
-        args['query'] as String? ?? '',
-        ownerRequest: owner.albumRequest,
-        library: photoLibrary,
-        cancelled: stopped,
-        attach: (id) async {
-          if (await stopped()) return;
-          if (!_albums.contains(id)) {
-            await attach!(id);
-            _albums.add(id);
-          }
-          attached = true;
-        },
-      );
+      final question = photoQuestion;
+      final library = photoLibrary;
+      final query = args['query'] as String? ?? '';
+      final request = owner.albumRequest;
+      final reuse = question != null && (question.fromChat || question.inspect);
+      if (reuse && library == null) {
+        return result('暂时无法核实这张聊天原图。', status: 'no_result');
+      }
+      late String text;
+      try {
+        text = await service.queueIslandPhoto(
+          nonce,
+          query,
+          ownerRequest: request,
+          library: library,
+          cancelled: stopped,
+          original: !reuse
+              ? null
+              : () => question.original(
+                  service,
+                  nonce,
+                  query,
+                  ownerRequest: request,
+                  library: library!,
+                  beforeAt: at,
+                  cancelled: stopped,
+                ),
+          attach: (id) async {
+            if (await stopped()) return;
+            if (!_albums.contains(id)) {
+              await attach!(id);
+              _albums.add(id);
+            }
+            attached = true;
+          },
+        );
+      } on IslandError catch (e) {
+        if (e.code != 'photo_selection') rethrow;
+        text = islandText(e.message, 180);
+      }
       return {
         ...result(text, status: attached ? 'succeeded' : 'no_result'),
         'attached': attached,

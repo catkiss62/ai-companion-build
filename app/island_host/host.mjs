@@ -134,7 +134,8 @@ export function createHost({vendorDir,stateDir,scope,request}) {
     } finally { active.delete(task) }
   }
   function resolvePeer(data,signal) {
-    return withOwner(data,signal,async () => {
+    return withOwner(data,signal,async call => {
+      call.replyRefs = data.replyRefs
       const peer = await runtime.resolvePeer(data.name)
       return peer ? {id:peer.fish_id,name:peer.name} : null
     })
@@ -143,6 +144,11 @@ export function createHost({vendorDir,stateDir,scope,request}) {
     return withOwner(data,signal,async call => {
       const {name} = data
       let args = data.args ?? {}
+      // These are private call-local inputs, never tool arguments or HTTP context.
+      call.readingInbox = name === 'fishbowl_town_phone'
+      if (name === 'fishbowl_town_friends' && args.do === 'phone') {
+        call.replyRefs = data.replyRefs
+      }
       const def = dsh.tools.get(name)
       if (!def || name === reserved) throw Error('DSH_UNKNOWN_TOOL')
       if (name === loaded.isle.ISLE_ACT) {
@@ -163,7 +169,8 @@ export function createHost({vendorDir,stateDir,scope,request}) {
       const parts = await def.output.render(args,value)
       const text = parts.filter(p => p.type === 'text').map(p => p.text).join('\n')
       const local = name === 'fishbowl_town_rules' && runtime.rulesSaved(args, loaded.rulesMax)
-      return {text:call.lookupFailure ?? text, ...(local ? {journalSaved:true} : {})}
+      return {text:call.lookupFailure ?? text, ...(local ? {journalSaved:true} : {}),
+        ...(call.inboxPeer ? {inboxPeer:call.inboxPeer} : {})}
     })
   }
   function close() {

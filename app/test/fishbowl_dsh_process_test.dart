@@ -29,15 +29,19 @@ void main() {
   final tasks = <Map>[];
   Map<String, dynamic>? agencyReply;
   var lost = false;
+  http.Response Function()? lookReply;
   int ownerSeq = 0;
   var events = <Map>[];
+  final inboxThreads = <Map>[];
   Future<bool> live() async => false;
   group(
     'real DSH process and device bridge (offline)',
     () {
       setUp(() async {
         lost = false;
+        lookReply = null;
         events.clear();
+        inboxThreads.clear();
         writes.clear();
         actionReplies.clear();
         routes.clear();
@@ -93,6 +97,7 @@ void main() {
                 200,
                 headers: {'content-type': 'application/json'},
               );
+              if (p == 'isle/look' && lookReply != null) return lookReply!();
               if (p == 'status') {
                 return ok({
                   'fish_id': 'f_self',
@@ -137,7 +142,7 @@ void main() {
                 });
               }
               if (p == 'phone' && req.method == 'GET') {
-                return ok({'on': true, 'threads': []});
+                return ok({'on': true, 'threads': inboxThreads});
               }
               if (p == 'events') return ok({'items': events, 'next': 411});
               if (p == 'turns') {
@@ -150,6 +155,10 @@ void main() {
               }
               if (req.method == 'POST') {
                 writes.add((p, jsonDecode(utf8.decode(req.bodyBytes)) as Map));
+                if (p == 'turns/t_retry' &&
+                    writes.where((w) => w.$1 == p).length == 1) {
+                  return http.Response('{"error":"TOWN_RESTARTING"}', 503);
+                }
                 if (p == 'isle/act' &&
                     (writes.last.$2['world'] as Map?)?['do'] == 'gallery') {
                   return ok({
@@ -193,6 +202,7 @@ void main() {
         Map<String, dynamic> args, {
         List<String> recent = const [],
         List<Map<String, dynamic>> more = const [],
+        bool readInbox = false,
       }) async {
         final agent = IslandPrivateAgent(
           service: service,
@@ -206,10 +216,16 @@ void main() {
         );
         return agent.run(
           rounds: 1,
-          calls: 1 + more.length,
+          calls: 1 + more.length + (readInbox ? 1 : 0),
           plan: (history, tools) async => (
             reasoning: '',
             calls: [
+              if (readInbox)
+                DeepSeekToolCall(
+                  id: 'check-inbox',
+                  name: 'fishbowl_town_phone',
+                  arguments: '{}',
+                ),
               DeepSeekToolCall(
                 id: 'step',
                 name: tool,
@@ -226,6 +242,74 @@ void main() {
           execute: (plan, run) async => [await run(plan.calls.single)],
         );
       }
+
+      const reply = {'do': 'phone', 'to': '海螺', 'text': '模拟规划的错误原文'};
+      const inboxRequest = '鱼缸岛，看看谁给你发了私信，回复她「好啊」';
+      const past = ['小鲸鱼：刚和小松在鱼缸岛散步。'];
+      Map inbound(String id, String name) => {
+        'with': [{'fish_id': id, 'name': name}],
+        'messages': [
+          {'from': id, 'name': name, 'to': 'f_self', 'text': '明天去书店吗？'},
+        ],
+      };
+
+      test('owner reply binds only the sender in the current inbox', () async {
+        inboxThreads.add(inbound('npc:042.A', '海螺'));
+        // The planner cannot redirect an ordinary reply by opening an
+        // unrelated inbox on its own.
+        await direct('鱼缸岛，回复她「好啊」', upstream, reply,
+            recent: past, readInbox: true);
+        expect(writes, isEmpty);
+        await direct(inboxRequest, upstream, {...reply, 'to': '小松'},
+            recent: past, readInbox: true);
+        expect(writes, isEmpty);
+        final result = await direct(inboxRequest, upstream, reply,
+            recent: past, readInbox: true);
+        expect(result, contains('书店吗'));
+        expect(result, isNot(contains('inboxPeer')));
+        expect(writes.single.$2['to'], 'npc:042.A');
+        expect(writes.single.$2['text'], '好啊');
+        expect(writes.single.$2, isNot(contains('replyRefs')));
+      });
+
+      test('a missing, ambiguous or conflicting sender cannot grant a DM', () async {
+        const recent = ['小鲸鱼：鱼缸岛的海螺发来消息。'];
+        await direct(inboxRequest, upstream, reply, recent: recent);
+        await direct(inboxRequest, upstream, reply, recent: recent, readInbox: true);
+        inboxThreads.add(inbound('different-id', '海螺'));
+        await direct(inboxRequest, upstream, reply, recent: recent, readInbox: true);
+        inboxThreads.add(inbound('88', '小松'));
+        await direct(inboxRequest, upstream, {...reply, 'to': '小松'},
+            recent: past, readInbox: true);
+        expect(writes, isEmpty);
+      });
+
+      test('two referenced people need clarification only for a pronoun', () async {
+        const recent = [...past, '小鲸鱼：海螺发私信问我去不去书店。'];
+        for (final name in ['小松', '海螺']) {
+          await direct('鱼缸岛，回复她「好啊」', upstream, {...reply, 'to': name},
+              recent: recent);
+        }
+        expect(writes, isEmpty);
+        await direct('鱼缸岛，回复海螺「好啊」', upstream, reply, recent: recent);
+        expect(writes.single.$2['to'], 'npc:042.A');
+        await direct('鱼缸岛，回复她「可以」', upstream, reply,
+            recent: ['小鲸鱼：鱼缸岛的海螺问我去不去书店。']);
+        expect(writes, hasLength(2));
+        expect(writes.last.$2['text'], '可以');
+      });
+
+      test('scheduled replies pin the sender without queueing a guess', () async {
+        await direct('鱼缸岛，明天回复她「好啊」', upstream, reply,
+            recent: [...past, '小鲸鱼：海螺刚发私信。']);
+        expect(await db.query('island_errands'), isEmpty);
+        inboxThreads.add(inbound('npc:042.A', '海螺'));
+        await direct('鱼缸岛，看看谁给你发了私信，明天回复她「好啊」',
+            upstream, reply, recent: past, readInbox: true);
+        final queued = await db.query('island_errand_people');
+        expect(queued.single['peer'], 'npc:042.A');
+        expect(writes, isEmpty);
+      });
 
       test(
         'owner travel sends only the requested walk even after an upgrade',
@@ -686,6 +770,34 @@ void main() {
           expect(writes, hasLength(4));
         },
       );
+
+      test('a preference append keeps the old journal and its holds', () async {
+        const rules = 'fishbowl_town_rules';
+        Future<String> snapshot() async =>
+            (await service.islandRules(await nonce(), cancelled: live)).text;
+        await direct('鱼缸岛，以后可以多去环岛看看', rules, {'text': '有空多去环岛。'});
+        await direct('鱼缸岛，暂停消费。', rules, {'hold': ['spend']});
+        await direct('鱼缸岛的行为设定再加一条，以后多去书店看看', rules, {
+          'text': '多去书店。',
+          'hold': [],
+        });
+        final merged = await snapshot();
+        expect(merged, '有空多去环岛。\n多去书店。');
+        await direct('鱼缸岛，再加一条守则，以后多去书店', rules, {
+          'text': '有空多去环岛。多去书店。',
+        });
+        expect(RegExp('多去环岛').allMatches(await snapshot()), hasLength(1));
+        final before = await snapshot();
+        final report = await direct('鱼缸岛，以后多去港口看看', rules, {
+          'text': '海' * 499,
+        });
+        expect(report, contains('500'));
+        expect(await snapshot(), before);
+        await direct('鱼缸岛，把守则改成以后多去港口', rules, {'text': '多去港口。'});
+        expect(await service.islandRules(await nonce(), cancelled: live),
+            (text: '多去港口。', spend: true, promise: false));
+        expect(writes, isEmpty);
+      });
 
       test(
         'only explicit preference, pause or reset updates the corresponding journal field',
@@ -1212,6 +1324,86 @@ void main() {
           },
         );
       }
+      test('read status follows the wire even when DSH renders text', () async {
+        var serial = 0;
+        Future<Map> lookup(http.Response Function() response) async {
+          lookReply = response;
+          return service.dshInvoke(
+            await nonce(),
+            'fishbowl_isle_look',
+            {'topic': '我的'},
+            messageId: 'query',
+            effectId: 'query-${serial++}',
+            cancelled: live,
+          );
+        }
+
+        for (final fault in <http.Response Function()>[
+          () => http.Response('{"ok":false,"code":"off"}', 200),
+          () => http.Response('{"error":"HTTP_404"}', 404),
+          () => throw http.ClientException('offline'),
+        ]) {
+          final result = await lookup(fault);
+          expect(result['status'], 'failed', reason: '$result');
+          expect(result['stage'], '查询失败');
+          expect(result['submitted'], false);
+        }
+        final old = await lookup(
+          () => http.Response('{"ok":true,"text":"old","stale":true}', 200),
+        );
+        expect(old['stage'], '缓存资料');
+        expect(old['status'], 'no_result');
+        expect(old['text'], contains('old'));
+        final other = await lookup(
+          () => http.Response('{"fish_id":"other","text":"foreign"}', 200),
+        );
+        expect(other['status'], 'no_result');
+        expect(other['text'], isNot(contains('foreign')));
+        final livePage = await lookup(
+          () => http.Response('{"ok":true,"text":"current"}', 200),
+        );
+        expect(livePage['status'], 'succeeded');
+        expect(livePage['text'], contains('current'));
+      });
+
+      test('original runner answers through a confirmed town restart', () async {
+        tasks.add({
+          'turn_id': 't_retry',
+          'kind': 'jingyu',
+          'deadline': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 90,
+          'packet': {
+            'as': '丶小蓝',
+            'ref': 'test:retry',
+            'game': 'jingyu',
+            'isle': {'within_s': 90},
+            'messages': [
+              {'role': 'system', 'content': '材料'},
+              {'role': 'user', 'content': '鲸遇'},
+            ],
+            'reply': {'format': 'json', 'max_chars': 800},
+          },
+        });
+        final n = await nonce();
+        final answers = writes.where((w) => w.$1 == 'turns/t_retry');
+        await service.dshBackground(n, 'active', cancelled: live);
+        for (var i = 0; i < 240 && answers.length < 2; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+        }
+        await service.dshBackground(n, 'sync', cancelled: live);
+        expect(answers, hasLength(2));
+        expect(answers.last.$2, answers.first.$2);
+        // The runner can also request its unrelated startup wake.
+        expect(
+          await db.rawQuery(
+            'SELECT e.request FROM island_dsh_effects e JOIN island_dsh_ids i '
+            'ON i.fish=e.fish AND i.request=e.request '
+            "WHERE i.scope='wire' AND i.value='t_retry'",
+          ),
+          hasLength(1),
+        );
+        await service.dshStop();
+      });
+
       test(
         'active → original runner and model → modified nested answer, sync cannot submit',
         () async {

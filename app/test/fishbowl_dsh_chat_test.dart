@@ -281,6 +281,14 @@ void main() {
     await f.open();
   });
 
+  test('reporting incoming mail does not claim a new send', () async {
+    await f.chat('鱼缸岛，看看小澄给你发的私信。', []);
+    expect(f.session.ungrounded('小澄给我发了消息，问我去不去书店。'), isFalse);
+    expect(f.session.ungrounded('她给我发了一条私信。'), isFalse);
+    expect(f.session.ungrounded('小澄给我发了消息我已经回了她。'), isTrue);
+    expect(f.session.ungrounded('我已经给小澄发了消息。'), isTrue);
+  });
+
   test(
     'registered schemas stay native and private, never enumerated by generic agent',
     () async {

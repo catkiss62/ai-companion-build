@@ -75,7 +75,11 @@ void main() {
           return reply({
             'ok': true,
             'items': [
-              {'name': car, 'price_coin': 600, 'plate_fee_coin': 10},
+              {
+                'name': car, 'price_coin': 600, 'plate_fee_coin': 10,
+                'model_id': 'A', 'car_id': 'a1', 'item_id': 42,
+              },
+              {'name': '星海 GT Pro', 'model_id': 'B', 'car_id': 'b1', 'item_id': 43},
             ],
           });
         }
@@ -255,6 +259,22 @@ void main() {
         expect(unexpected, isEmpty);
         expect(node.errors, isEmpty);
       });
+
+      for (final entry in [
+        {'model_id': 'A'},
+        {'car_id': 'a1'},
+        {'item_id': 42},
+        {'model_id': 'A', 'car_id': 'a1'},
+      ]) {
+        test('purchase accepts verified alias $entry and rejects conflicts', () async {
+          await inspect();
+          await deny({...buy, 'model_id': 'B'});
+          await deny({...buy, 'car_id': 'b1'});
+          await deny({...buy, 'model_id': 'A', 'item_id': 43});
+          await confirm({'do': 'buy', 'what': 'car', ...entry});
+          expect(writes, hasLength(1));
+        });
+      }
 
       test(
         'one private message drives the whole chain and reports only completed steps',

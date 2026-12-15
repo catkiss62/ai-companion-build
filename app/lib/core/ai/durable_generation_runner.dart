@@ -427,7 +427,7 @@ class DurableGenerationRunner {
         inIslandThread: islandOwner.referenceContext(recentIslandContext).isNotEmpty,
       );
       final islandCandidate = !songOnly && (islandSpriteTurn || islandOwner.explicitTopic ||
-          photoQuestion != null && photoQuestion.inspect ||
+          photoQuestion != null && (photoQuestion.inspect || photoQuestion.send) ||
           islandOwner.messages.isNotEmpty && islandOwner.direct(recentIslandContext, false));
       // Regeneration uses the original effects. A long first planning pass
       // remains valid while this generation and its owner binding are current.
@@ -1780,10 +1780,10 @@ $finalGenerationReminder
           photoLibrary:islandPhotos,
           photoQuestion:photoQuestion,
           readPhoto:(nonce, question, query, stopped) async {
-            final source = await islandService.photoForVision(
-              nonce, query, ownerRequest: islandOwner.albumRequest,
+            final source = await question.original(
+              islandService, nonce, query, ownerRequest: islandOwner.albumRequest,
               library: islandPhotos, beforeAt: user.createdAt,
-              fromChat: question.fromChat, messageId: question.messageId, cancelled: stopped,
+              cancelled: stopped,
             );
             if (!await source.current()) return '';
             final observed = await IslandPhotoVision(db, store: islandService.store).read(

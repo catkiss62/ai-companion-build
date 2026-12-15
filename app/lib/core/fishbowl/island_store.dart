@@ -482,7 +482,11 @@ class IslandStore {
     );
   }
 
-  static Future<void> _cancelPending(Transaction txn, String id) async {
+  static Future<void> _cancelPending(
+    Transaction txn,
+    String id, {
+    bool keepClosedErrands = false,
+  }) async {
     await IslandCoinLedger.cancelReserved(txn, id);
     await expireMediaReservations(txn, id, null);
     await txn.rawUpdate(
@@ -490,8 +494,9 @@ class IslandStore {
       [id],
     );
     await txn.rawUpdate(
-      "UPDATE island_errands SET phase='cancelled',task='',report='' WHERE fish=? AND (phase='open' OR report='pending')",
-      [id],
+      "UPDATE island_errands SET phase='cancelled',task='',report='' "
+      "WHERE fish=? AND (phase='open' OR (?=0 AND report='pending'))",
+      [id, keepClosedErrands ? 1 : 0],
     );
     await txn.rawUpdate(
       "UPDATE island_wishes SET phase='closed',aim='',destination='',"
@@ -510,24 +515,42 @@ class IslandStore {
     );
   }
 
-  Future<void> autonomy(String id, bool on) async {
-    await (await db).transaction((txn) async {
+  /// Returns the number of waiting owner messages cancelled by switching off.
+  Future<int> autonomy(String id, bool on, {String? binding}) async {
+    return (await db).transaction((txn) async {
       if (!on) await _rotateDshGeneration(txn, id, autonomousOnly: true);
-      if (on) {
-        // An explicit owner errand queued while automatic play was off
-        // belongs to this same binding. Never promote older restored tasks.
-        await txn.rawUpdate(
-          "UPDATE island_errands SET epoch=epoch+1 WHERE fish=? AND phase='open' "
-          "AND epoch=(SELECT epoch FROM fish WHERE id=? AND enabled=1) "
-          "AND ref IN (SELECT ref FROM island_errand_people WHERE kind='dsh_phone')",
-          [id, id],
+      // Stop old workers, but keep owner receipts and their consumption state.
+      // This handoff is exclusive to autonomy, never restore, rebind or sync off.
+      final scope =
+          'fish=? AND epoch=(SELECT epoch FROM fish WHERE id=? AND enabled=1)'
+          '${binding == null ? '' : ' AND binding=?'}';
+      final args = [id, id, if (binding != null) binding];
+      await txn.rawUpdate(
+        'UPDATE island_media_reports SET epoch=epoch+1 WHERE $scope',
+        args,
+      );
+      var cancelled = 0;
+      if (!on) {
+        cancelled = await txn.rawUpdate(
+          "UPDATE island_errands SET phase='cancelled',task='',report='' "
+          "WHERE $scope AND phase='open' AND ref IN (SELECT ref FROM "
+          "island_errand_people WHERE kind='dsh_phone' AND stage='waiting')",
+          args,
         );
       }
+      // Closed and cancelled rows remain queryable, never become dispatchable.
+      // An owner task queued in sync-only mode can continue when enabled.
+      await txn.rawUpdate(
+        'UPDATE island_errands SET epoch=epoch+1 WHERE $scope '
+        "AND ref IN (SELECT ref FROM island_errand_people WHERE kind='dsh_phone')",
+        args,
+      );
       await txn.rawUpdate(
         'UPDATE fish SET autonomous=?, epoch=epoch+1 WHERE id=? AND enabled=1',
         [on ? 1 : 0, id],
       );
-      if (!on) await _cancelPending(txn, id);
+      if (!on) await _cancelPending(txn, id, keepClosedErrands: true);
+      return cancelled;
     });
   }
 

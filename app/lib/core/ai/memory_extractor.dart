@@ -1693,12 +1693,16 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
           !QqHistoryContextPolicy.allowThread(
             title: title, detail: item['detail'] as String? ?? '',
             userText: userText, qqReference: qqReference))) continue;
-      final sameProtectedThread = proactiveFeedback != null &&
-          ((protectedThreadId != null &&
-                  protectedThreadId.isNotEmpty &&
-                  (target?.id ?? threadId) == protectedThreadId) ||
-              (protectedTopic.isNotEmpty && (target?.topicKey ?? topicKey) == protectedTopic) ||
-              (protectedTitle.isNotEmpty && (target?.title ?? title) == protectedTitle));
+      // A deferred follow-up protects its own thread, not a different one
+      // that happens to have the same display title.
+      final incomingId = target?.id ?? threadId;
+      final incomingTopic = target?.topicKey ?? topicKey;
+      final sameProtectedThread =
+          protectedThreadId != null && protectedThreadId.isNotEmpty && incomingId.isNotEmpty
+          ? incomingId == protectedThreadId
+          : protectedTopic.isNotEmpty && incomingTopic.isNotEmpty
+              ? incomingTopic == protectedTopic
+              : protectedTitle.isNotEmpty && (target?.title ?? title) == protectedTitle;
 
       // The semantic proactive outcome is authoritative for the originating
       // topic. A contradictory thread proposal must not close a deferred topic,

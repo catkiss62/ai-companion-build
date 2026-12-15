@@ -417,14 +417,7 @@ String _tieSummary(Map data) {
     'rematch' => '再战邀约',
     _ => '岛上约定',
   };
-  final due = islandEpoch(data['due']);
-  final time = due == null
-      ? ''
-      : DateTime.fromMillisecondsSinceEpoch(due, isUtc: true)
-            .add(const Duration(hours: 8))
-            .toIso8601String()
-            .substring(0, 16)
-            .replaceFirst('T', ' ');
+  final time = islandMeetingNoticeTime(data['due'], promise: data['kind'] == 'promise');
   return [
     activity,
     who,

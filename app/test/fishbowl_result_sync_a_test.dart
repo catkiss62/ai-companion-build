@@ -35,6 +35,8 @@ void main() {
       open: () => MockClient((r) async {
         final path = r.url.path.split('/outside/').last;
         Map data;
+        if (path == 'missing')
+          return http.Response('{"error":"HTTP_404"}', 404);
         if (path == 'turns') {
           data = {
             'turns': [
@@ -782,6 +784,38 @@ void main() {
     },
   );
 
+  test('a fresh retry supersedes earlier failed or stale reads', () async {
+    service = create(
+      DshTestTransport(
+        dispatch: (k, method, data, callback) async {
+          if (method != 'invoke') return {};
+          for (final path in ['missing', 'bonds', 'phone']) {
+            stale = path == 'bonds';
+            await callback('fetch', {
+              '__key': k,
+              'url': 'https://api.fishbowltown.com/town/api/outside/$path',
+              'credential': true,
+              'method': 'GET',
+            }, live);
+          }
+          return {'text': '小手机没有新消息。'};
+        },
+      ),
+    );
+    final response = await service.dshInvoke(
+      owner,
+      'fishbowl_town_phone',
+      {},
+      messageId: 'm',
+      effectId: 'lookup',
+      cancelled: live,
+    );
+    expect(response['status'], 'succeeded');
+    expect(response['stale'], isNull);
+    expect(response['text'], '小手机没有新消息。');
+    expect(writes, 0);
+  });
+
   test(
     'stale reads carry the same flag to the plugin, planner and body',
     () async {
@@ -815,6 +849,8 @@ void main() {
       );
       expect(body['_staleRead'], true);
       expect(response['stale'], true);
+      expect(response['stage'], '缓存资料');
+      expect(response['status'], 'no_result');
       expect(response['text'], contains('缓存'));
       expect(writes, 0);
     },

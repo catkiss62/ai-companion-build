@@ -237,8 +237,7 @@ extension IslandAlbum on IslandService {
 
   /// Read-only access for an explicit visual question. Do not import, attach,
   /// generate a story or create an order. Never trust a tool-supplied file ID.
-  Future<({String fish, List<int> bytes, Future<bool> Function() current})>
-  photoForVision(
+  Future<IslandPhotoOriginal> photoForVision(
     String nonce,
     String query, {
     required String ownerRequest,
@@ -274,6 +273,8 @@ extension IslandAlbum on IslandService {
     }
 
     late final String identity;
+    late final String albumId;
+    late final String description;
     late final Future<List<int>> Function() load;
     Future<bool> Function()? shared;
     if (fromChat) {
@@ -283,6 +284,8 @@ extension IslandAlbum on IslandService {
         resetAt: int.tryParse(fence.expectedSettings[reset] ?? '') ?? 0,
       );
       identity = photo.identity;
+      albumId = photo.albumId;
+      description = '聊天中已分享的岛照';
       load = photo.read;
       shared = photo.current;
       // The inbox expires after seven days and is local to this installation.
@@ -317,6 +320,8 @@ extension IslandAlbum on IslandService {
         throw const IslandError('岛上相册当前没有找到指定的成片。', code: 'photo_selection');
       final id = item['item_id'] as String;
       identity = IslandPhotoLibrary.key(fish, id);
+      albumId = '${IslandPhotoLibrary.remotePrefix}$identity';
+      description = IslandPhotoLibrary.caption(item);
       load = () => _readIslandFile(fish, id);
     }
     Future<bool> current() async {
@@ -335,7 +340,13 @@ extension IslandAlbum on IslandService {
     final bytes = await load();
     IslandPhotoLibrary.mime(bytes);
     if (!await current()) throw stopped;
-    return (fish: fish, bytes: bytes, current: current);
+    return (
+      fish: fish,
+      albumId: albumId,
+      description: description,
+      bytes: bytes,
+      current: current,
+    );
   }
 
   Future<String> queueIslandPhoto(
@@ -345,6 +356,7 @@ extension IslandAlbum on IslandService {
     Future<void> Function(String albumId)? attach,
     Future<bool> Function()? cancelled,
     IslandPhotoLibrary? library,
+    Future<IslandPhotoOriginal> Function()? original,
   }) async {
     final b = await _require(nonce, enabled: true);
     final fish = b['id'] as String;
@@ -354,11 +366,50 @@ extension IslandAlbum on IslandService {
         await activeBinding(nonce) &&
         (await store.profile(fish))['epoch'] == epoch;
     if (!await current()) throw const IslandError('本次照片分享已停止。');
+    final chat = IslandPhotoLibrary.chatPointer(ownerRequest, send: true);
+    if (original != null || chat) {
+      // A missing or ambiguous chat attachment must never fall through to
+      // the first image on the server. A tool's query cannot replace it.
+      if (library == null || attach == null) return '这次没有可核实的聊天原图。';
+      final source = original != null
+          ? await original()
+          : await photoForVision(
+              nonce,
+              '',
+              ownerRequest: ownerRequest,
+              library: library,
+              beforeAt: clock(),
+              fromChat: true,
+              cancelled: cancelled,
+            );
+      Future<void> validate() async {
+        if (source.fish != fish ||
+            !await current() ||
+            !await source.current()) {
+          throw const IslandError('这张岛照当前无法核实。', code: 'photo_selection');
+        }
+      }
+
+      await validate();
+      await library.attachPhoto(
+        source.albumId,
+        IslandChatPhoto(source.description, () async {
+          await validate();
+          return source.bytes;
+        }),
+        attach,
+      );
+      return '给你看，${source.description}。';
+    }
+    final specific = IslandPhotoLibrary.hasPhotoTarget(ownerRequest);
+    if (specific)
+      ownerRequest = IslandPhotoLibrary.photoSelection(ownerRequest);
     final paintings = await _commissionIndex(fish, ownerRequest, query);
     Map? select(List<Map> items) => IslandPhotoLibrary.selectExisting(
       items,
       query,
       ownerRequest: ownerRequest,
+      requireUnique: specific && !RegExp('最新|最近').hasMatch(ownerRequest),
     );
     Map? item = select(paintings.keys.toList());
     Map result = const {};

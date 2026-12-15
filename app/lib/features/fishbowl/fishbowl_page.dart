@@ -380,7 +380,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                     children: [
                       SwitchListTile(
                         title: const Text('同步岛上活动'),
-                        subtitle: const Text('同步近况和回执。关闭后，自主上岛也会关闭。'),
+                        subtitle: const Text('同步近况和回执。关闭后会停止自主上岛，并取消尚未执行的预约私信。'),
                         value: f['enabled'] == true,
                         onChanged: busy
                             ? null
@@ -431,11 +431,17 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                       ),
                       SwitchListTile(
                         title: const Text('自主上岛'),
-                        subtitle: const Text('清醒时由第一通道接回合，自动核对岛规。同一接入码只由一个程序接管。夜间明确叫她上岛可临时开启 15 分钟。在聊天中指定时长或预约，活动窗可延长和结束。'),
+                        subtitle: const Text('清醒时由第一通道接回合、核对岛规。一个接入码只用一个程序接管。夜间叫她上岛可临时活动 15 分钟。聊天可定时或预约，活动窗可延长或结束。\n关闭会取消尚未执行的预约私信，已发结果仍可查。'),
                         value: f['autonomous'] == true,
                         onChanged: busy || f['enabled'] != true
                             ? null
-                            : (on) => _run(() => service.setAutonomous(nonce, on)),
+                            : (on) => _run(() async {
+                                final cancelled = await service.setAutonomous(nonce, on);
+                                if (!context.mounted || cancelled == 0) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('已取消 $cancelled 条尚未执行的预约私信。重新开启后也不会补发。')),
+                                );
+                              }),
                       ),
                       SwitchListTile(
                         title: const Text('固定使用 High 思考'),
