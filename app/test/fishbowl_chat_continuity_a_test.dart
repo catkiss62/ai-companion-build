@@ -145,6 +145,8 @@ void main() {
               : [],
         );
         expect(jsonEncode(f.host.invoked), isNot(contains('串门遇到')));
+        expect(jsonEncode(f.host.invoked), isNot(contains('replyRefs')));
+        expect(jsonEncode(f.host.invoked), isNot(contains('私人句子')));
       },
     );
   }

@@ -336,6 +336,9 @@ extension _DshHttp on IslandService {
       // even for resident IDs that do not look like an App-side fish number.
       final intended = call.approved['to']?.toString().trim();
       final actual = input['to'];
+      if (call.ambiguousReply(intended ?? '', ctx['otherNicknames'])) {
+        return declined('还不能唯一确认要回复的对象，请主人指定昵称。');
+      }
       if (call.replyId != null && call.replyId != actual) {
         return declined('实际收件鱼号与刚查到的来信人不同，没有发送。');
       }

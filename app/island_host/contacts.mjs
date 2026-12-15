@@ -224,21 +224,12 @@ export function contacts({ dir, fishId, scope }) {
     const ctx = scope.getStore()
     if (!target || !client || !ctx?.context?.owner) return null
     const resolved = ({fish_id, name:fullName}, source) => {
-      // Only an owner's singular pronoun relay carries this ephemeral list.
-      // The official resolver has already observed the current directory.
-      if (ctx.replyRefs) {
-        const name = nickname(fullName)
-        const cited = value => value && ctx.replyRefs.some(line => line.includes(value))
-        const other = p => {
-          if (p.fish_id === fish_id || !fresh(p.at)) return false
-          const alias = nickname(p.name)
-          if (!alias || !cited(alias)) return false
-          return ctx.replyRefs.some(line => line.replaceAll(name,' ').includes(alias))
-        }
-        if (!cited(name) && !cited(fish_id) || [...known.values()].some(other)) {
-          ctx.lookupFailure = '还不能唯一确认要回复的对象，请主人指定昵称。'
-          return null
-        }
+      // Return local directory evidence to the owner adapter. The private
+      // chat and its recent turns never enter the plugin host.
+      if (ctx.checkReply) {
+        ctx.context.otherNicknames = [...new Set([...known.values()]
+          .filter(p => p.fish_id !== fish_id && fresh(p.at))
+          .map(p => nickname(p.name)).filter(Boolean))]
       }
       ctx.context.recipients ??= []
       ctx.context.recipients.push({fish_id, name:name === fish_id ? fullName : name, source})

@@ -40,7 +40,7 @@ jobs:
           test/fishbowl_dsh_scheduling_test.dart test/fishbowl_media_delivery_a_test.dart
           test/fishbowl_reports_v568_test.dart test/fishbowl_appointments_v588_test.dart
           test/fishbowl_photo_question_v590_test.dart test/fishbowl_photo_selection_v574_test.dart
-          test/fishbowl_ui_v567_test.dart
+          test/fishbowl_ui_v567_test.dart test/fishbowl_chat_continuity_a_test.dart
       - name: Thread closure, daily context and relationship refresh
         working-directory: app
         run: >-

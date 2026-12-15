@@ -135,9 +135,10 @@ export function createHost({vendorDir,stateDir,scope,request}) {
   }
   function resolvePeer(data,signal) {
     return withOwner(data,signal,async call => {
-      call.replyRefs = data.replyRefs
+      call.checkReply = data.checkReply === true
       const peer = await runtime.resolvePeer(data.name)
-      return peer ? {id:peer.fish_id,name:peer.name} : null
+      return peer ? {id:peer.fish_id,name:peer.name,
+        ...(call.checkReply ? {otherNicknames:call.context.otherNicknames} : {})} : null
     })
   }
   function invoke(data,signal) {
@@ -147,7 +148,7 @@ export function createHost({vendorDir,stateDir,scope,request}) {
       // These are private call-local inputs, never tool arguments or HTTP context.
       call.readingInbox = name === 'fishbowl_town_phone'
       if (name === 'fishbowl_town_friends' && args.do === 'phone') {
-        call.replyRefs = data.replyRefs
+        call.checkReply = data.checkReply === true
       }
       const def = dsh.tools.get(name)
       if (!def || name === reserved) throw Error('DSH_UNKNOWN_TOOL')

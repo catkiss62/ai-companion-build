@@ -114,6 +114,18 @@ class _DshCall {
   final reading = IslandReading();
   Map<String, dynamic> approved = {};
   String? replyId;
+  // Confine private context to this Dart call. The adapter sends just a
+  // boolean to the plugin and compares its candidate nicknames locally.
+  List<String>? replyRefs;
+  bool ambiguousReply(String intended, Object? alternatives) {
+    final lines = replyRefs;
+    if (lines == null || alternatives is! List || intended.isEmpty) return false;
+    final rest = [for (final line in lines) line.replaceAll(intended, ' ')];
+    return alternatives.whereType<String>().any(
+      (name) => name.isNotEmpty && rest.any((line) => line.contains(name)),
+    );
+  }
+
   Future<bool> stopped() async =>
       generation != service._dsh.generation ||
       key != service._dsh.key ||
@@ -397,12 +409,17 @@ extension IslandDsh on IslandService {
     final peer = _dshMap(
       await call.send('resolvePeer', {
         'name': name,
-        if (replyRefs != null) 'replyRefs': replyRefs,
+        if (replyRefs != null) 'checkReply': true,
         'context': {'owner': true},
       }),
     );
     await call.check();
-    return peer['id'] != null && peer['name'] != null ? peer : null;
+    call.replyRefs = replyRefs;
+    if (peer['id'] == null || peer['name'] == null ||
+        call.ambiguousReply(name, peer['otherNicknames'])) {
+      return null;
+    }
+    return {'id': peer['id'], 'name': peer['name']};
   }
 
   Future<Map<String, dynamic>> dshInvoke(
@@ -460,6 +477,7 @@ extension IslandDsh on IslandService {
     call.writes = writes && verdict.write;
     call.approved = verdict.payload;
     call.replyId = replyId;
+    call.replyRefs = replyRefs;
     call.reasons.addAll(verdict.reasons);
     final denied =
         verdict.blocked ||
@@ -474,7 +492,7 @@ extension IslandDsh on IslandService {
           await call.send('invoke', {
             'name': name,
             'args': verdict.payload,
-            if (replyRefs != null) 'replyRefs': replyRefs,
+            if (replyRefs != null) 'checkReply': true,
             'context': call.context,
           }),
         );
