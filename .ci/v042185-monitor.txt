@@ -1,7 +1,550 @@
-status=success
-run_id=49442866008
-run_url=https://github.com/catkiss62/ai-companion-build/actions/runs/49442866008
-head_sha=e12a4a65229834a7fe2b5d8180e0cfdfe29f485f
-signer_sha256=30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
-29aa5336fecc90173e40a3983d0fcaf00bf562f0cf4bbf0ed868fab907028d74  AI-Companion-v0.42.342-586-Companion-APK.apk
-release_url=https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-f05f723696bb3f0ae2ba
+status=failure
+build_result=cancelled
+run_id=49478740886
+run_url=https://github.com/catkiss62/ai-companion-build/actions/runs/49478740886
+head_sha=845f3c14f6c9b8f14efd844a4b43de65ed5bd1dd
+
+=== failed or cancelled job logs ===
+
+--- job=caicai-native-smoke conclusion=cancelled id=152316757470 ---
+﻿2026-12-15T06:23:02.0382660Z Current runner version: '2.338.2'
+2026-12-15T06:23:02.0407362Z ##[group]Runner Image Provisioner
+2026-12-15T06:23:02.0408247Z Hosted Compute Agent
+2026-12-15T06:23:02.0408886Z Version: 20261111.635
+2026-12-15T06:23:02.0409490Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-15T06:23:02.0410263Z Build Date: 2026-11-11T01:49:01Z
+2026-12-15T06:23:02.0411140Z Worker ID: {d528dad1-e638-40da-9890-1af3ed8961bc}
+2026-12-15T06:23:02.0411835Z Region: westus2
+2026-12-15T06:23:02.0412395Z Cloud: Azure
+2026-12-15T06:23:02.0412917Z ##[endgroup]
+2026-12-15T06:23:02.0414260Z ##[group]Operating System
+2026-12-15T06:23:02.0414861Z Ubuntu
+2026-12-15T06:23:02.0415378Z 26.04.1
+2026-12-15T06:23:02.0415897Z LTS
+2026-12-15T06:23:02.0416394Z ##[endgroup]
+2026-12-15T06:23:02.0416956Z ##[group]Runner Image
+2026-12-15T06:23:02.0417542Z Image: ubuntu-26.04
+2026-12-15T06:23:02.0418096Z Version: 20261129.15.1
+2026-12-15T06:23:02.0419664Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-15T06:23:02.0421276Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-15T06:23:02.0422204Z ##[endgroup]
+2026-12-15T06:23:02.0423329Z ##[group]GITHUB_TOKEN Permissions
+2026-12-15T06:23:02.0425614Z Actions: read
+2026-12-15T06:23:02.0426177Z Contents: write
+2026-12-15T06:23:02.0426746Z Metadata: read
+2026-12-15T06:23:02.0427299Z ##[endgroup]
+2026-12-15T06:23:02.0429407Z Secret source: Actions
+2026-12-15T06:23:02.0430608Z Cache mode: write
+2026-12-15T06:23:02.0431283Z Prepare workflow directory
+2026-12-15T06:23:02.0746485Z Prepare all required actions
+2026-12-15T06:23:02.0802391Z Getting action download info
+2026-12-15T06:23:02.5369386Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-15T06:23:02.6500821Z Download action repository 'actions/setup-java@v4' (SHA:cf277c60eb25467037889841efdb72551f06f6c3)
+2026-12-15T06:23:02.9898613Z Download action repository 'reactivecircus/android-emulator-runner@v2' (SHA:a421e43855164a8197daf9d8d40fe71c6996bb0d)
+2026-12-15T06:23:03.1860145Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-15T06:23:03.5124247Z Complete job name: caicai-native-smoke
+2026-12-15T06:23:03.6104298Z ##[group]Run actions/checkout@v4
+2026-12-15T06:23:03.6105818Z with:
+2026-12-15T06:23:03.6106865Z   repository: catkiss62/ai-companion-build
+2026-12-15T06:23:03.6117004Z   token: ***
+2026-12-15T06:23:03.6118339Z   ssh-strict: true
+2026-12-15T06:23:03.6119372Z   ssh-user: git
+2026-12-15T06:23:03.6120607Z   persist-credentials: true
+2026-12-15T06:23:03.6121803Z   clean: true
+2026-12-15T06:23:03.6122898Z   sparse-checkout-cone-mode: true
+2026-12-15T06:23:03.6124072Z   fetch-depth: 1
+2026-12-15T06:23:03.6125073Z   fetch-tags: false
+2026-12-15T06:23:03.6126067Z   show-progress: true
+2026-12-15T06:23:03.6127068Z   lfs: false
+2026-12-15T06:23:03.6128092Z   submodules: false
+2026-12-15T06:23:03.6129087Z   set-safe-directory: true
+2026-12-15T06:23:03.6130230Z   allow-unsafe-pr-checkout: false
+2026-12-15T06:23:03.6132174Z ##[endgroup]
+2026-12-15T06:23:03.9242713Z Syncing repository: catkiss62/ai-companion-build
+2026-12-15T06:23:03.9247889Z ##[group]Getting Git version info
+2026-12-15T06:23:03.9250950Z Working directory is '/home/runner/work/ai-companion-build/ai-companion-build'
+2026-12-15T06:23:03.9254574Z [command]/usr/bin/git version
+2026-12-15T06:23:03.9257367Z git version 2.56.1
+2026-12-15T06:23:03.9281841Z ##[endgroup]
+2026-12-15T06:23:03.9297625Z Temporarily overriding HOME='/home/runner/work/_temp/3ef98529-6724-4af0-a85f-5253b322ed3a' before making global git config changes
+2026-12-15T06:23:03.9301009Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-15T06:23:03.9304617Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-15T06:23:03.9379896Z Deleting the contents of '/home/runner/work/ai-companion-build/ai-companion-build'
+2026-12-15T06:23:03.9383663Z ##[group]Initializing the repository
+2026-12-15T06:23:03.9388392Z [command]/usr/bin/git init /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-15T06:23:03.9505425Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-15T06:23:03.9508265Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-15T06:23:03.9511097Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-15T06:23:03.9513064Z hint: call:
+2026-12-15T06:23:03.9514504Z hint:
+2026-12-15T06:23:03.9516262Z hint: 	git config --global init.defaultBranch <name>
+2026-12-15T06:23:03.9517933Z hint:
+2026-12-15T06:23:03.9519855Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-15T06:23:03.9523280Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-15T06:23:03.9525947Z hint:
+2026-12-15T06:23:03.9527614Z hint: 	git branch -m <name>
+2026-12-15T06:23:03.9529564Z hint:
+2026-12-15T06:23:03.9532152Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-15T06:23:03.9535828Z Initialized empty Git repository in /home/runner/work/ai-companion-build/ai-companion-build/.git/
+2026-12-15T06:23:03.9542405Z [command]/usr/bin/git remote add origin https://github.com/catkiss62/ai-companion-build
+2026-12-15T06:23:03.9604263Z ##[endgroup]
+2026-12-15T06:23:03.9606551Z ##[group]Disabling automatic garbage collection
+2026-12-15T06:23:03.9608585Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-15T06:23:03.9647513Z ##[endgroup]
+2026-12-15T06:23:03.9649928Z ##[group]Setting up auth
+2026-12-15T06:23:03.9654710Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-15T06:23:03.9688460Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-15T06:23:04.0187541Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-15T06:23:04.0225964Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-15T06:23:04.0458259Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-15T06:23:04.0489727Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-15T06:23:04.0719561Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-15T06:23:04.0761484Z ##[endgroup]
+2026-12-15T06:23:04.0763364Z ##[group]Fetching the repository
+2026-12-15T06:23:04.0773302Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +845f3c14f6c9b8f14efd844a4b43de65ed5bd1dd:refs/remotes/origin/agent/v042107-review-recovery
+2026-12-15T06:23:09.1429481Z From https://github.com/catkiss62/ai-companion-build
+2026-12-15T06:23:09.1431368Z  * [new ref]         845f3c14f6c9b8f14efd844a4b43de65ed5bd1dd -> origin/agent/v042107-review-recovery
+2026-12-15T06:23:09.1434675Z ##[endgroup]
+2026-12-15T06:23:09.1436544Z ##[group]Determining the checkout info
+2026-12-15T06:23:09.1437662Z ##[endgroup]
+2026-12-15T06:23:09.1442208Z [command]/usr/bin/git sparse-checkout disable
+2026-12-15T06:23:09.1503409Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-15T06:23:09.1534608Z ##[group]Checking out the ref
+2026-12-15T06:23:09.1541430Z [command]/usr/bin/git checkout --progress --force -B agent/v042107-review-recovery refs/remotes/origin/agent/v042107-review-recovery
+2026-12-15T06:23:09.6479997Z Switched to a new branch 'agent/v042107-review-recovery'
+2026-12-15T06:23:09.6486186Z branch 'agent/v042107-review-recovery' set up to track 'origin/agent/v042107-review-recovery'.
+2026-12-15T06:23:09.6516263Z ##[endgroup]
+2026-12-15T06:23:09.6566810Z [command]/usr/bin/git log -1 --format=%H
+2026-12-15T06:23:09.6590010Z 845f3c14f6c9b8f14efd844a4b43de65ed5bd1dd
+2026-12-15T06:23:09.6813897Z ##[group]Run install -D -m 0644 app/tools/ci/maven-central.gradle ~/.gradle/init.d/companion-maven-central.gradle
+2026-12-15T06:23:09.6814798Z [36;1minstall -D -m 0644 app/tools/ci/maven-central.gradle ~/.gradle/init.d/companion-maven-central.gradle[0m
+2026-12-15T06:23:09.6843688Z shell: /usr/bin/bash -e {0}
+2026-12-15T06:23:09.6844007Z ##[endgroup]
+2026-12-15T06:23:09.7069753Z ##[group]Run actions/setup-java@v4
+2026-12-15T06:23:09.7070063Z with:
+2026-12-15T06:23:09.7070281Z   distribution: temurin
+2026-12-15T06:23:09.7070965Z   java-version: 17
+2026-12-15T06:23:09.7071206Z   java-package: jdk
+2026-12-15T06:23:09.7071507Z   check-latest: false
+2026-12-15T06:23:09.7071908Z   server-id: github
+2026-12-15T06:23:09.7072149Z   server-username: GITHUB_ACTOR
+2026-12-15T06:23:09.7072419Z   server-password: GITHUB_TOKEN
+2026-12-15T06:23:09.7072706Z   overwrite-settings: true
+2026-12-15T06:23:09.7072965Z   job-status: success
+2026-12-15T06:23:09.7076050Z   token: ***
+2026-12-15T06:23:09.7076348Z ##[endgroup]
+2026-12-15T06:23:09.8853382Z ##[warning]setup-java v4 is deprecated and will no longer receive updates. Please migrate to actions/setup-java@v5.
+2026-12-15T06:23:09.8865173Z ##[group]Installed distributions
+2026-12-15T06:23:09.9042033Z Resolved Java 17.0.21+2 from tool-cache
+2026-12-15T06:23:09.9042585Z Setting Java 17.0.21+2 as the default
+2026-12-15T06:23:09.9043609Z (node:2863) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-15T06:23:09.9044583Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-15T06:23:09.9048035Z Creating toolchains.xml for JDK version 17 from temurin
+2026-12-15T06:23:09.9118549Z Writing to /home/runner/.m2/toolchains.xml
+2026-12-15T06:23:09.9118988Z 
+2026-12-15T06:23:09.9119188Z Java configuration:
+2026-12-15T06:23:09.9119548Z   Distribution: temurin
+2026-12-15T06:23:09.9119896Z   Version: 17.0.21+2
+2026-12-15T06:23:09.9120557Z   Path: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T06:23:09.9121023Z 
+2026-12-15T06:23:09.9121663Z ##[endgroup]
+2026-12-15T06:23:09.9150264Z Creating settings.xml with server-id: github
+2026-12-15T06:23:09.9171315Z Writing to /home/runner/.m2/settings.xml
+2026-12-15T06:23:09.9315548Z ##[group]Run echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+2026-12-15T06:23:09.9316349Z [36;1mecho 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules[0m
+2026-12-15T06:23:09.9316880Z [36;1msudo udevadm control --reload-rules[0m
+2026-12-15T06:23:09.9317200Z [36;1msudo udevadm trigger --name-match=kvm[0m
+2026-12-15T06:23:09.9345997Z shell: /usr/bin/bash -e {0}
+2026-12-15T06:23:09.9346312Z env:
+2026-12-15T06:23:09.9346657Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T06:23:09.9347132Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T06:23:09.9347496Z ##[endgroup]
+2026-12-15T06:23:09.9518722Z KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"
+2026-12-15T06:23:10.0017612Z ##[group]Run dest=app/tools/caicai_smoke/src/androidTest/assets/work-quiz
+2026-12-15T06:23:10.0018165Z [36;1mdest=app/tools/caicai_smoke/src/androidTest/assets/work-quiz[0m
+2026-12-15T06:23:10.0018538Z [36;1mmkdir -p "$dest"[0m
+2026-12-15T06:23:10.0019012Z [36;1mif ! curl -fsSL --max-time 20 https://uwakihantei.com/zh-cn/dere-type/ -o "$dest/dere.html" ||[0m
+2026-12-15T06:23:10.0019523Z [36;1m   ! grep -q 'id="dere-data"' "$dest/dere.html"; then[0m
+2026-12-15T06:23:10.0019857Z [36;1m  rm -f "$dest/dere.html"[0m
+2026-12-15T06:23:10.0020114Z [36;1mfi[0m
+2026-12-15T06:23:10.0020746Z [36;1mif curl -fsSL --max-time 20 https://zodiacgalore.com/quizzes/which-element/ -o "$dest/page.html" &&[0m
+2026-12-15T06:23:10.0021647Z [36;1m   curl -fsSL --max-time 20 https://zodiacgalore.com/wp-content/themes/zodiac/assets/js/portal-tools.js -o "$dest/portal.js" &&[0m
+2026-12-15T06:23:10.0022259Z [36;1m   grep -q 'id="zdc-quiz-data"' "$dest/page.html"; then[0m
+2026-12-15T06:23:10.0022764Z [36;1m  echo 'Five-question website snapshot available for Android WebView.'[0m
+2026-12-15T06:23:10.0023147Z [36;1melse[0m
+2026-12-15T06:23:10.0023397Z [36;1m  rm -f "$dest/page.html" "$dest/portal.js"[0m
+2026-12-15T06:23:10.0023844Z [36;1m  echo '::notice::External quiz unavailable. The deterministic WebView test still runs.'[0m
+2026-12-15T06:23:10.0024256Z [36;1mfi[0m
+2026-12-15T06:23:10.0049654Z shell: /usr/bin/bash -e {0}
+2026-12-15T06:23:10.0050057Z env:
+2026-12-15T06:23:10.0050659Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T06:23:10.0051370Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T06:23:10.0051912Z ##[endgroup]
+2026-12-15T06:23:10.8905276Z Five-question website snapshot available for Android WebView.
+2026-12-15T06:23:10.9024708Z ##[group]Run reactivecircus/android-emulator-runner@v2
+2026-12-15T06:23:10.9025066Z with:
+2026-12-15T06:23:10.9025276Z   api-level: 35
+2026-12-15T06:23:10.9025495Z   arch: x86_64
+2026-12-15T06:23:10.9025714Z   target: google_apis
+2026-12-15T06:23:10.9025949Z   disable-animations: true
+2026-12-15T06:23:10.9026412Z   emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+2026-12-15T06:23:10.9026907Z   script: bash app/tools/run_native_smoke_v04257.sh
+2026-12-15T06:23:10.9027209Z   cores: 2
+2026-12-15T06:23:10.9027410Z   avd-name: test
+2026-12-15T06:23:10.9027639Z   force-avd-creation: true
+2026-12-15T06:23:10.9027892Z   emulator-boot-timeout: 600
+2026-12-15T06:23:10.9028142Z   emulator-port: 5554
+2026-12-15T06:23:10.9028381Z   disable-spellchecker: false
+2026-12-15T06:23:10.9028644Z   disable-linux-hw-accel: auto
+2026-12-15T06:23:10.9028919Z   enable-hw-keyboard: false
+2026-12-15T06:23:10.9029158Z   channel: stable
+2026-12-15T06:23:10.9029412Z env:
+2026-12-15T06:23:10.9029714Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T06:23:10.9030189Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T06:23:10.9030722Z ##[endgroup]
+2026-12-15T06:23:10.9654891Z ##[group]Configure emulator
+2026-12-15T06:23:10.9656683Z API level: 35
+2026-12-15T06:23:10.9657033Z System image API level: 35
+2026-12-15T06:23:10.9668973Z target: google_apis
+2026-12-15T06:23:10.9669283Z CPU architecture: x86_64
+2026-12-15T06:23:10.9669569Z Hardware profile: 
+2026-12-15T06:23:10.9669792Z Cores: 2
+2026-12-15T06:23:10.9669983Z RAM size: 
+2026-12-15T06:23:10.9670181Z Heap size: 
+2026-12-15T06:23:10.9670604Z SD card path or size: 
+2026-12-15T06:23:10.9670853Z Disk size: 
+2026-12-15T06:23:10.9671050Z AVD name: test
+2026-12-15T06:23:10.9671271Z force avd creation: true
+2026-12-15T06:23:10.9671553Z Emulator boot timeout: 600
+2026-12-15T06:23:10.9671798Z emulator port: 5554
+2026-12-15T06:23:10.9672230Z emulator options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+2026-12-15T06:23:10.9672686Z disable animations: true
+2026-12-15T06:23:10.9673287Z disable spellchecker: false
+2026-12-15T06:23:10.9673569Z disable Linux hardware acceleration: false
+2026-12-15T06:23:10.9673872Z enable hardware keyboard: false
+2026-12-15T06:23:10.9674120Z Channel: 0 (stable)
+2026-12-15T06:23:10.9674329Z Script:
+2026-12-15T06:23:10.9674554Z bash app/tools/run_native_smoke_v04257.sh
+2026-12-15T06:23:10.9674835Z Pre emulator launch script:
+2026-12-15T06:23:10.9675317Z ##[endgroup]
+2026-12-15T06:23:10.9675683Z ##[group]Install Android SDK
+2026-12-15T06:23:10.9958840Z [command]/usr/bin/sh -c \yes | sdkmanager --licenses > /dev/null
+2026-12-15T06:23:19.0749653Z Installing latest build tools, platform tools, and platform.
+2026-12-15T06:23:19.0762553Z [command]/usr/bin/sh -c \sdkmanager --install 'build-tools;37.0.0' platform-tools 'platforms;android-35'> /dev/null
+2026-12-15T06:23:20.6559786Z Installing latest emulator.
+2026-12-15T06:23:20.6572573Z [command]/usr/bin/sh -c \sdkmanager --install emulator --channel=0 > /dev/null
+2026-12-15T06:23:32.5466465Z Installing system images.
+2026-12-15T06:23:32.5478317Z [command]/usr/bin/sh -c \sdkmanager --install 'system-images;android-35;google_apis;x86_64' --channel=0 > /dev/null
+2026-12-15T06:24:09.9651699Z ##[endgroup]
+2026-12-15T06:24:09.9654848Z ##[group]Create AVD
+2026-12-15T06:24:09.9655978Z Creating AVD.
+2026-12-15T06:24:09.9674293Z [command]/usr/bin/sh -c \echo no | avdmanager create avd --force -n test --package 'system-images;android-35;google_apis;x86_64'
+2026-12-15T06:24:10.8719562Z Loading local repository...                                                     
+2026-12-15T06:24:11.0580677Z [=========                              ] 25% Loading local repository...       
+2026-12-15T06:24:11.0581214Z Auto-selecting single ABI x86_64
+2026-12-15T06:24:11.1251500Z Do you wish to create a custom hardware profile? [no] [command]/usr/bin/sh -c \printf 'hw.cpu.ncore=2\n' >> /home/runner/.android/avd/test.avd/config.ini
+2026-12-15T06:24:11.1273115Z ##[endgroup]
+2026-12-15T06:24:11.1275143Z ##[group]Launch Emulator
+2026-12-15T06:24:11.1275537Z Starting emulator.
+2026-12-15T06:24:11.1288851Z [command]/usr/bin/sh -c \/usr/local/lib/android/sdk/emulator/emulator -port 5554 -avd test -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none &
+2026-12-15T06:24:11.1396733Z INFO         | Android emulator version 37.3.10.0 (build_id 16970787) (CL:N/A)
+2026-12-15T06:24:11.1397561Z INFO         | Graphics backend: gfxstream
+2026-12-15T06:24:11.1398382Z INFO         | Found systemPath /usr/local/lib/android/sdk/system-images/android-35/google_apis/x86_64/
+2026-12-15T06:24:11.1893365Z INFO         | Saving last run QEMU version for the AVD to 2
+2026-12-15T06:24:11.1894290Z INFO         | Increasing RAM size to 2560MB
+2026-12-15T06:24:11.1895065Z ##############################################################################
+2026-12-15T06:24:11.1895853Z ##                        WARNING - ACTION REQUIRED                         ##
+2026-12-15T06:24:11.1896804Z ##  Consider using the '-metrics-collection' flag to help improve the       ##
+2026-12-15T06:24:11.1897690Z ##  emulator by sending anonymized usage data. Or use the '-no-metrics'     ##
+2026-12-15T06:24:11.1898667Z ##  flag to bypass this warning and turn off the metrics collection.        ##
+2026-12-15T06:24:11.1899963Z ##  In a future release this warning will turn into a one-time blocking     ##
+2026-12-15T06:24:11.1901094Z ##  prompt to ask for explicit user input regarding metrics collection.     ##
+2026-12-15T06:24:11.1901896Z ##                                                                          ##
+2026-12-15T06:24:11.1902719Z ##  Please see '-help-metrics-collection' for more details. You can use     ##
+2026-12-15T06:24:11.1903822Z ##  '-metrics-to-file' or '-metrics-to-console' flags to see what type of   ##
+2026-12-15T06:24:11.1904762Z ##  data is being collected by emulator as part of usage statistics.        ##
+2026-12-15T06:24:11.1905474Z ##############################################################################
+2026-12-15T06:24:11.1906637Z INFO         | Guest GLES Driver: Auto (ext controls)
+2026-12-15T06:24:11.1907383Z INFO         | emuglConfig_init: vulkan_mode_selected:swiftshader gles_mode_selected:swiftshader
+2026-12-15T06:24:11.1908121Z INFO         | Checking system compatibility:
+2026-12-15T06:24:11.1908560Z INFO         |   Checking: hasSufficientDiskSpace
+2026-12-15T06:24:11.1909103Z INFO         |      Ok: Disk space requirements to run avd: `test` are met
+2026-12-15T06:24:11.1909639Z INFO         |   Checking: hasSufficientHwGpu
+2026-12-15T06:24:11.1910179Z INFO         |      Ok: Hardware GPU compatibility checks are not required
+2026-12-15T06:24:11.1910997Z INFO         |   Checking: hasSufficientSystem
+2026-12-15T06:24:11.1911673Z INFO         |      Ok: System requirements to run avd: `test` are met
+2026-12-15T06:24:11.1913079Z WARNING      | Feature QuickbootFileBacked is disabled due to stability issues, if you really want that, the environment variable ANDROID_EMU_FORCE_QUICKBOOT_FILE_BACKED need to set to 1
+2026-12-15T06:24:11.7092051Z ERROR        | Unable to connect to adb daemon on port: 5037
+2026-12-15T06:24:11.7094344Z INFO         | Storing crashdata in: /tmp/android-runner/emu-crash-37.3.10.db, detection is enabled for process: 3316
+2026-12-15T06:24:11.7095175Z INFO         | Initializing gfxstream backend
+2026-12-15T06:24:11.7107084Z INFO         | startOpenglesRendererImpl: gpu info
+2026-12-15T06:24:11.7107617Z INFO         | 
+2026-12-15T06:24:11.7110227Z INFO         | initIcdPaths: ICD set to 'swiftshader', using Swiftshader ICD
+2026-12-15T06:24:11.7111707Z INFO         | Setting ICD filenames for the loader = /usr/local/lib/android/sdk/emulator/lib64/vulkan/vk_swiftshader_icd.json
+2026-12-15T06:24:11.7112631Z INFO         | SharedLibrary::open for [/usr/local/lib/android/sdk/emulator/qemu/linux-x86_64/lib64/vulkan/libvulkan.so]
+2026-12-15T06:24:11.7113692Z INFO         | SharedLibrary::open for [/usr/local/lib/android/sdk/emulator/qemu/linux-x86_64/lib64/vulkan/libvulkan.so.1]
+2026-12-15T06:24:11.7114590Z INFO         | SharedLibrary::open for [/usr/local/lib/android/sdk/emulator/lib64/vulkan/libvulkan.so]
+2026-12-15T06:24:11.7115349Z INFO         | Added library: /usr/local/lib/android/sdk/emulator/lib64/vulkan/libvulkan.so
+2026-12-15T06:24:11.7174861Z INFO         | Selecting Vulkan device: SwiftShader Device (Subzero), Version: 1.3.0
+2026-12-15T06:24:11.7175606Z INFO         | Using Vulkan externalMemoryMode: OpaqueFd for VkEmulation
+2026-12-15T06:24:11.7731452Z INFO         | Format VK_FORMAT_G10X6_B10X6R10X6_2PLANE_422_UNORM_3PACK16 does not support YCbCr sampler conversion
+2026-12-15T06:24:11.7764270Z INFO         | SharedLibrary::open for [libX11]
+2026-12-15T06:24:11.7765207Z WARNING      | Could not open libX11.so, try libX11.so.6
+2026-12-15T06:24:11.7765697Z INFO         | SharedLibrary::open for [libX11.so.6]
+2026-12-15T06:24:11.7766045Z INFO         | SharedLibrary::open for [libX11-xcb]
+2026-12-15T06:24:11.7766403Z WARNING      | Could not open libX11-xcb.so, try libX11-xcb.so.1
+2026-12-15T06:24:11.7766771Z INFO         | SharedLibrary::open for [libX11-xcb.so.1]
+2026-12-15T06:24:11.7838432Z INFO         | queryConfigs: Host EGL config 0x10 was not added
+2026-12-15T06:24:11.7839126Z INFO         | queryConfigs: Host EGL config 0x11 was not added
+2026-12-15T06:24:11.7839725Z INFO         | queryConfigs: Host EGL config 0x12 was not added
+2026-12-15T06:24:11.7840459Z INFO         | queryConfigs: Host EGL config 0x13 was not added
+2026-12-15T06:24:11.7841087Z INFO         | queryConfigs: Host EGL config 0x14 was not added
+2026-12-15T06:24:11.7841690Z INFO         | queryConfigs: Host EGL config 0x15 was not added
+2026-12-15T06:24:11.7842291Z INFO         | queryConfigs: Host EGL config 0x17 was not added
+2026-12-15T06:24:11.7842889Z INFO         | queryConfigs: Host EGL config 0x18 was not added
+2026-12-15T06:24:11.7843551Z INFO         | queryConfigs: Host EGL config 0x19 was not added
+2026-12-15T06:24:11.7844169Z INFO         | queryConfigs: Host EGL config 0x1a was not added
+2026-12-15T06:24:11.7844745Z INFO         | queryConfigs: Host EGL config 0x1b was not added
+2026-12-15T06:24:11.7845329Z INFO         | queryConfigs: Host EGL config 0x1c was not added
+2026-12-15T06:24:11.7845847Z INFO         | queryConfigs: Host EGL config 0x1d was not added
+2026-12-15T06:24:11.7846356Z INFO         | queryConfigs: Host EGL config 0x1e was not added
+2026-12-15T06:24:11.7846812Z INFO         | queryConfigs: Host EGL config 0x1f was not added
+2026-12-15T06:24:11.7847303Z INFO         | queryConfigs: Host EGL config 0x21 was not added
+2026-12-15T06:24:11.7847838Z INFO         | queryConfigs: Host EGL config 0x22 was not added
+2026-12-15T06:24:11.7848501Z INFO         | queryConfigs: Host EGL config 0x23 was not added
+2026-12-15T06:24:11.7849106Z INFO         | queryConfigs: Host EGL config 0x24 was not added
+2026-12-15T06:24:11.7850017Z INFO         | queryConfigs: Host EGL config 0x25 was not added
+2026-12-15T06:24:11.7850656Z INFO         | queryConfigs: Host EGL config 0x26 was not added
+2026-12-15T06:24:11.7851160Z INFO         | queryConfigs: Host EGL config 0x27 was not added
+2026-12-15T06:24:11.7851744Z INFO         | queryConfigs: Host EGL config 0x28 was not added
+2026-12-15T06:24:11.7852240Z INFO         | queryConfigs: Host EGL config 0x29 was not added
+2026-12-15T06:24:11.7852768Z INFO         | queryConfigs: Host EGL config 0x2a was not added
+2026-12-15T06:24:11.7853275Z INFO         | queryConfigs: Host EGL config 0x2b was not added
+2026-12-15T06:24:11.7853790Z INFO         | queryConfigs: Host EGL config 0x2c was not added
+2026-12-15T06:24:11.7854293Z INFO         | queryConfigs: Host EGL config 0x2d was not added
+2026-12-15T06:24:11.7854797Z INFO         | queryConfigs: Host EGL config 0x2e was not added
+2026-12-15T06:24:11.7855308Z INFO         | queryConfigs: Host EGL config 0x2f was not added
+2026-12-15T06:24:11.7856023Z INFO         | queryConfigs: Host EGL config 0x30 was not added
+2026-12-15T06:24:11.7856553Z INFO         | queryConfigs: Host EGL config 0x31 was not added
+2026-12-15T06:24:11.7857081Z INFO         | queryConfigs: Host EGL config 0x32 was not added
+2026-12-15T06:24:11.7857581Z INFO         | queryConfigs: Host EGL config 0x33 was not added
+2026-12-15T06:24:11.7858090Z INFO         | queryConfigs: Host EGL config 0x35 was not added
+2026-12-15T06:24:11.7858597Z INFO         | queryConfigs: Host EGL config 0x36 was not added
+2026-12-15T06:24:11.7859128Z INFO         | queryConfigs: Host EGL config 0x37 was not added
+2026-12-15T06:24:11.7859675Z INFO         | queryConfigs: Host EGL config 0x38 was not added
+2026-12-15T06:24:11.7860232Z INFO         | queryConfigs: Host EGL config 0x39 was not added
+2026-12-15T06:24:11.7860947Z INFO         | queryConfigs: Host EGL config 0x3a was not added
+2026-12-15T06:24:11.7861509Z INFO         | queryConfigs: Host EGL config 0x3b was not added
+2026-12-15T06:24:11.7862090Z INFO         | queryConfigs: Host EGL config 0x3c was not added
+2026-12-15T06:24:11.7862630Z INFO         | queryConfigs: Host EGL config 0x3d was not added
+2026-12-15T06:24:11.7863148Z INFO         | queryConfigs: Host EGL config 0x3f was not added
+2026-12-15T06:24:11.7863724Z INFO         | queryConfigs: Host EGL config 0x40 was not added
+2026-12-15T06:24:11.7864448Z INFO         | queryConfigs: Host EGL config 0x41 was not added
+2026-12-15T06:24:11.7865304Z INFO         | queryConfigs: Host EGL config 0x42 was not added
+2026-12-15T06:24:11.7865843Z INFO         | queryConfigs: Host EGL config 0x43 was not added
+2026-12-15T06:24:11.7866380Z INFO         | queryConfigs: Host EGL config 0x44 was not added
+2026-12-15T06:24:11.7866872Z INFO         | queryConfigs: Host EGL config 0x45 was not added
+2026-12-15T06:24:11.7867396Z INFO         | queryConfigs: Host EGL config 0x46 was not added
+2026-12-15T06:24:11.7867980Z INFO         | queryConfigs: Host EGL config 0x47 was not added
+2026-12-15T06:24:11.7868663Z INFO         | queryConfigs: Host EGL config 0x48 was not added
+2026-12-15T06:24:11.7869199Z INFO         | queryConfigs: Host EGL config 0x49 was not added
+2026-12-15T06:24:11.7869727Z INFO         | queryConfigs: Host EGL config 0x4a was not added
+2026-12-15T06:24:11.7870277Z INFO         | queryConfigs: Host EGL config 0x4b was not added
+2026-12-15T06:24:11.7871022Z INFO         | queryConfigs: Host EGL config 0x1 was not added
+2026-12-15T06:24:11.7871504Z INFO         | queryConfigs: Host EGL config 0x2 was not added
+2026-12-15T06:24:11.7871986Z INFO         | queryConfigs: Host EGL config 0x3 was not added
+2026-12-15T06:24:11.7872498Z INFO         | queryConfigs: Host EGL config 0x5 was not added
+2026-12-15T06:24:11.7873128Z INFO         | queryConfigs: Host EGL config 0x6 was not added
+2026-12-15T06:24:11.7873646Z INFO         | queryConfigs: Host EGL config 0x7 was not added
+2026-12-15T06:24:11.7874162Z INFO         | queryConfigs: Host EGL config 0x8 was not added
+2026-12-15T06:24:11.7874914Z INFO         | queryConfigs: Host EGL config 0xa was not added
+2026-12-15T06:24:11.7875492Z INFO         | queryConfigs: Host EGL config 0xb was not added
+2026-12-15T06:24:11.7876002Z INFO         | queryConfigs: Host EGL config 0xc was not added
+2026-12-15T06:24:11.7876518Z INFO         | queryConfigs: Host EGL config 0xd was not added
+2026-12-15T06:24:11.7877038Z INFO         | queryConfigs: Host EGL config 0xe was not added
+2026-12-15T06:24:11.7877549Z INFO         | queryConfigs: Host EGL config 0xf was not added
+2026-12-15T06:24:11.7931411Z INFO         | Initializing VkEmulation features:
+2026-12-15T06:24:11.7931821Z INFO         |     glInteropSupported: false
+2026-12-15T06:24:11.7932137Z INFO         |     useDeferredCommands: true
+2026-12-15T06:24:11.7932461Z INFO         |     createResourceWithRequirements: true
+2026-12-15T06:24:11.7932798Z INFO         |     useVulkanComposition: false
+2026-12-15T06:24:11.7933113Z INFO         |     useVulkanNativeSwapchain: false
+2026-12-15T06:24:11.7933442Z INFO         |     enable guestRenderDoc: false
+2026-12-15T06:24:11.7933963Z INFO         |     enable Ycbcr emulation: false
+2026-12-15T06:24:11.7934270Z INFO         |     guestVulkanOnly: false
+2026-12-15T06:24:11.7934566Z INFO         |     useDedicatedAllocations: false
+2026-12-15T06:24:11.7934888Z INFO         |     guestVulkanMaxApiVersion: 1.3.0
+2026-12-15T06:24:11.7935221Z INFO         |     enableProtectedMemoryEmulation: false
+2026-12-15T06:24:11.7936292Z INFO         |     VulkanDisableShaderFloatControls2: disabled ((vk_util::extensionSupported(mDeviceInfo.extensions, VK_KHR_SHADER_FLOAT_CONTROLS_2_EXTENSION_NAME) || mDeviceInfo.physdevProps.apiVersion >= VK_API_VERSION_1_4) && mDeviceInfo.physdevProps.vendorID == 0x1010)
+2026-12-15T06:24:11.7943158Z INFO         | Graphics Adapter Vendor Google (Google Inc.)
+2026-12-15T06:24:11.7943876Z INFO         | Graphics Adapter Android Emulator OpenGL ES Translator (Google SwiftShader)
+2026-12-15T06:24:11.7944654Z INFO         | Graphics API Version OpenGL ES 3.0 (OpenGL ES 3.0 SwiftShader 4.0.0.1)
+2026-12-15T06:24:11.7946922Z INFO         | Graphics API Extensions GL_OES_EGL_sync GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_depth24 GL_OES_depth32 GL_OES_element_index_uint GL_OES_texture_float GL_OES_texture_float_linear GL_OES_compressed_paletted_texture GL_OES_compressed_ETC1_RGB8_texture GL_OES_depth_texture GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_OES_packed_depth_stencil GL_OES_vertex_half_float GL_OES_standard_derivatives GL_OES_texture_npot GL_OES_rgb8_rgba8 GL_EXT_color_buffer_float GL_EXT_color_buffer_half_float GL_EXT_texture_format_BGRA8888 GL_APPLE_texture_format_BGRA8888 
+2026-12-15T06:24:11.7948839Z INFO         | Graphics Device Extensions N/A
+2026-12-15T06:24:11.7949215Z INFO         | Disabling sparse binding feature support
+2026-12-15T06:24:11.8043966Z INFO         | Sending adb public key [QAAAAO/Wf17x55s0uI+vhveQoqj959k5bQp/FZDbKqNTLQWbqPk9OWD9n/SSPrD1oLo8Gemsp1KqiR5ENGhc+8xTfZvuFfhVvIBLZbeGciyAJp8OCTXNNRWuw/WHtm0axAgijoUqoUjKLfj6VjoP0GINbiF3cSkHtOftXOKnOCln4QLh8nW+fc0izyOOinGkbqNLuHlhBBJEDp1+dcZE9liHxIByjhyfj3ASHoWJ9BNiss7cVh75zZlbAIlWtzAOxIlnza/AIITLtd7aSdSn8kn4KfXMP6GvuGnHprQK/LeUDVS0Hw85Cv4bODe50TgLs3/Ng32pJvE/024ATgJdDrpyl3Mz+yO17LNV+u5pwTJe3f8fB+o0oFoTeUjUSDQ1FvD7dv63Tvkua4yh+c1L+h8WR5wpV42NpOPhRabsp4nMxtiNizC6UT7zukGXnfLmca0oEJWoY5q4qtuHimWu+Tn0toYhSdkfx9L3F3LkuY2nV1rHBMcyhEVuMrUzCrKslwWRNF+2b3FqfhKG9yBNmHG0g3EENuZJHyAApLMYG9HM1qQgDwdAxxTKj3BE+HB4FuJvlqut7oroPVnGxn31zTFJTyww3McxZmGL3e2CLFBQRYoGl7XZvpbxB8jfFD1lR+9yVFsHJaV3AEMIEW8xBD8+cIuQWWRDFfqfgtyPdY8R4emv6BhJEQEAAQA= runner@unknown]
+2026-12-15T06:24:11.8048841Z INFO         | Userspace boot properties:
+2026-12-15T06:24:11.8049952Z INFO         |   androidboot.boot_devices=pci0000:00/0000:00:03.0 pci0000:00/0000:00:06.0
+2026-12-15T06:24:11.8050778Z INFO         |   androidboot.dalvik.vm.heapsize=576m
+2026-12-15T06:24:11.8051281Z INFO         |   androidboot.debug.hwui.renderer=skiagl
+2026-12-15T06:24:11.8051904Z INFO         |   androidboot.debug.sf.nobootanimation=1
+2026-12-15T06:24:11.8052248Z INFO         |   androidboot.hardware=ranchu
+2026-12-15T06:24:11.8052581Z INFO         |   androidboot.hardware.gltransport=pipe
+2026-12-15T06:24:11.8052924Z INFO         |   androidboot.hardware.vulkan=ranchu
+2026-12-15T06:24:11.8053236Z INFO         |   androidboot.logcat=*:V
+2026-12-15T06:24:11.8053545Z INFO         |   androidboot.opengles.version=196608
+2026-12-15T06:24:11.8053853Z INFO         |   androidboot.qemu=1
+2026-12-15T06:24:11.8057775Z INFO         |   androidboot.qemu.adb.pubkey=QAAAAO/Wf17x55s0uI+vhveQoqj959k5bQp/FZDbKqNTLQWbqPk9OWD9n/SSPrD1oLo8Gemsp1KqiR5ENGhc+8xTfZvuFfhVvIBLZbeGciyAJp8OCTXNNRWuw/WHtm0axAgijoUqoUjKLfj6VjoP0GINbiF3cSkHtOftXOKnOCln4QLh8nW+fc0izyOOinGkbqNLuHlhBBJEDp1+dcZE9liHxIByjhyfj3ASHoWJ9BNiss7cVh75zZlbAIlWtzAOxIlnza/AIITLtd7aSdSn8kn4KfXMP6GvuGnHprQK/LeUDVS0Hw85Cv4bODe50TgLs3/Ng32pJvE/024ATgJdDrpyl3Mz+yO17LNV+u5pwTJe3f8fB+o0oFoTeUjUSDQ1FvD7dv63Tvkua4yh+c1L+h8WR5wpV42NpOPhRabsp4nMxtiNizC6UT7zukGXnfLmca0oEJWoY5q4qtuHimWu+Tn0toYhSdkfx9L3F3LkuY2nV1rHBMcyhEVuMrUzCrKslwWRNF+2b3FqfhKG9yBNmHG0g3EENuZJHyAApLMYG9HM1qQgDwdAxxTKj3BE+HB4FuJvlqut7oroPVnGxn31zTFJTyww3McxZmGL3e2CLFBQRYoGl7XZvpbxB8jfFD1lR+9yVFsHJaV3AEMIEW8xBD8+cIuQWWRDFfqfgtyPdY8R4emv6BhJEQEAAQA= runner@unknown
+2026-12-15T06:24:11.8061585Z INFO         |   androidboot.qemu.avd_name=test
+2026-12-15T06:24:11.8061936Z INFO         |   androidboot.qemu.camera_hq_edge_processing=0
+2026-12-15T06:24:11.8062293Z INFO         |   androidboot.qemu.camera_protocol_ver=1
+2026-12-15T06:24:11.8062639Z INFO         |   androidboot.qemu.cpuvulkan.version=4206592
+2026-12-15T06:24:11.8063037Z INFO         |   androidboot.qemu.gltransport.drawFlushInterval=800
+2026-12-15T06:24:11.8063428Z INFO         |   androidboot.qemu.gltransport.name=pipe
+2026-12-15T06:24:11.8063765Z INFO         |   androidboot.qemu.hwcodec.avcdec=2
+2026-12-15T06:24:11.8064095Z INFO         |   androidboot.qemu.hwcodec.hevcdec=2
+2026-12-15T06:24:11.8064424Z INFO         |   androidboot.qemu.hwcodec.vpxdec=2
+2026-12-15T06:24:11.8064830Z INFO         |   androidboot.qemu.settings.system.screen_off_timeout=2147483647
+2026-12-15T06:24:11.8065223Z INFO         |   androidboot.qemu.skin=320x640
+2026-12-15T06:24:11.8065535Z INFO         |   androidboot.qemu.virtiowifi=1
+2026-12-15T06:24:11.8065835Z INFO         |   androidboot.qemu.vsync=60
+2026-12-15T06:24:11.8066141Z INFO         |   androidboot.serialno=EMULATOR37X3X10X0
+2026-12-15T06:24:11.8066620Z INFO         |   androidboot.vbmeta.digest=b3271ba499104f4631ae3723913d5c12574e01715fce5b82d60beed097ead264
+2026-12-15T06:24:11.8067135Z INFO         |   androidboot.vbmeta.hash_alg=sha256
+2026-12-15T06:24:11.8067445Z INFO         |   androidboot.vbmeta.size=6720
+2026-12-15T06:24:11.8067758Z INFO         |   androidboot.veritymode=enforcing
+2026-12-15T06:24:11.8260521Z WARNING: cannnot unmap ptr 0x7be8ea601000 as it is in the protected range from 0x7be84a600000 to 0x7be8ea800000
+2026-12-15T06:24:11.8543138Z INFO         | Monitoring duration of emulator setup.
+2026-12-15T06:24:12.8360142Z INFO         | Activated packet streamer for bluetooth emulation
+2026-12-15T06:24:12.8362552Z INFO         | Successfully initialized netsim WiFi
+2026-12-15T06:24:12.8422191Z INFO         | Setting display: 0 configuration to: 320x640, dpi: 160x160 
+2026-12-15T06:24:12.8422837Z INFO         | setDisplayActiveConfig: id:0, 320x640
+2026-12-15T06:24:12.8423568Z INFO         | emulatorSetupEnvironment: Environment scene is not required
+2026-12-15T06:24:12.8507169Z INFO         | Loading snapshot 'default_boot'...
+2026-12-15T06:24:12.8508542Z WARNING      | Failed to process .ini file /home/runner/.android/emu-update-last-check.ini for reading.
+2026-12-15T06:24:12.8691671Z WARNING      | Device 'cache' does not have the requested snapshot 'default_boot'
+2026-12-15T06:24:12.8692195Z 
+2026-12-15T06:24:12.8692412Z WARNING      | Failed to load snapshot 'default_boot'
+2026-12-15T06:24:12.8693334Z USER_INFO    | The emulator is performing a cold boot without a saved state because there's no snapshot and you have configured it not to save on exit.
+2026-12-15T06:24:12.9696012Z WARNING      | Failed to process .ini file /home/runner/.android/emu-update-last-check.ini for reading.
+2026-12-15T06:24:21.1336625Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-15T06:24:21.1373324Z * daemon not running; starting now at tcp:5037
+2026-12-15T06:24:21.2303967Z * daemon started successfully
+2026-12-15T06:24:21.2311428Z adb: device offline
+2026-12-15T06:24:21.2316961Z The process '/usr/local/lib/android/sdk/platform-tools/adb' failed with exit code 1
+2026-12-15T06:24:23.2372286Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-15T06:24:23.2410024Z The process '/usr/local/lib/android/sdk/platform-tools/adb' failed with exit code 1
+2026-12-15T06:24:23.2410912Z adb: device offline
+2026-12-15T06:24:25.2440470Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-15T06:24:25.2675967Z 
+2026-12-15T06:24:27.2736398Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-15T06:24:27.2971180Z 
+2026-12-15T06:24:29.3066399Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-15T06:24:29.3322697Z 
+2026-12-15T06:24:31.3374649Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-15T06:24:31.3623543Z 
+2026-12-15T06:24:33.3722026Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-15T06:24:33.3986606Z 
+2026-12-15T06:24:35.4049829Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-15T06:24:35.4243117Z 
+2026-12-15T06:24:37.4332260Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-15T06:24:37.4673519Z 
+2026-12-15T06:24:39.4792087Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-15T06:24:39.5041780Z 
+2026-12-15T06:24:41.5095163Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-15T06:24:41.5317390Z 
+2026-12-15T06:24:43.5361895Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-15T06:24:43.5616150Z 
+2026-12-15T06:24:45.5682735Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-15T06:24:45.5853141Z 
+2026-12-15T06:24:47.5905572Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-15T06:24:47.6178083Z 
+2026-12-15T06:24:48.7620768Z INFO         | Boot completed in 37591 ms
+2026-12-15T06:24:48.7627337Z INFO         | Increasing screen off timeout, logcat buffer size to 2M.
+2026-12-15T06:24:49.6205118Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+2026-12-15T06:24:49.6431273Z 1
+2026-12-15T06:24:49.6452087Z Emulator booted.
+2026-12-15T06:24:49.6479314Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell input keyevent 82
+2026-12-15T06:24:57.0387431Z Disabling animations.
+2026-12-15T06:24:57.0405596Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell settings put global window_animation_scale 0.0
+2026-12-15T06:24:57.1254354Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell settings put global transition_animation_scale 0.0
+2026-12-15T06:24:57.1822172Z [command]/usr/local/lib/android/sdk/platform-tools/adb -s emulator-5554 shell settings put global animator_duration_scale 0.0
+2026-12-15T06:24:57.2855618Z ##[endgroup]
+2026-12-15T06:24:57.2875510Z [command]/usr/bin/sh -c bash app/tools/run_native_smoke_v04257.sh
+2026-12-15T06:24:57.6014658Z Downloading https://services.gradle.org/distributions/gradle-8.12-all.zip
+2026-12-15T06:25:00.3463326Z ................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................
+2026-12-15T06:25:00.3490269Z Unzipping /home/runner/.gradle/wrapper/dists/gradle-8.12-all/ejduaidbjup3bmmkhw3rie4zb/gradle-8.12-all.zip to /home/runner/.gradle/wrapper/dists/gradle-8.12-all/ejduaidbjup3bmmkhw3rie4zb
+2026-12-15T06:25:03.6864565Z Set executable permissions for: /home/runner/.gradle/wrapper/dists/gradle-8.12-all/ejduaidbjup3bmmkhw3rie4zb/gradle-8.12/bin/gradle
+2026-12-15T06:25:04.3713449Z 
+2026-12-15T06:25:04.3721897Z Welcome to Gradle 8.12!
+2026-12-15T06:25:04.3722579Z 
+2026-12-15T06:25:04.3723005Z Here are the highlights of this release:
+2026-12-15T06:25:04.3723872Z  - Enhanced error and warning reporting with the Problems API
+2026-12-15T06:25:04.3724635Z  - File-system watching support on Alpine Linux
+2026-12-15T06:25:04.3726041Z  - Build and test Swift 6 libraries and apps
+2026-12-15T06:25:04.3726512Z 
+2026-12-15T06:25:04.3726948Z For more details see https://docs.gradle.org/8.12/release-notes.html
+2026-12-15T06:25:04.3727850Z 
+2026-12-15T06:25:04.5678698Z Starting a Gradle Daemon (subsequent builds will be faster)
+2026-12-15T06:25:34.2672569Z ##[error]The operation was canceled.
+2026-12-15T06:25:34.2895352Z ##[group]Run actions/upload-artifact@v4
+2026-12-15T06:25:34.2895879Z with:
+2026-12-15T06:25:34.2896196Z   name: Caicai-v04243-native-smoke-results
+2026-12-15T06:25:34.2896687Z   path: app/tools/caicai_smoke/build/outputs/androidTest-results/
+2026-12-15T06:25:34.2897181Z   retention-days: 14
+2026-12-15T06:25:34.2897484Z   if-no-files-found: warn
+2026-12-15T06:25:34.2897792Z   compression-level: 6
+2026-12-15T06:25:34.2898110Z   overwrite: false
+2026-12-15T06:25:34.2898454Z   include-hidden-files: false
+2026-12-15T06:25:34.2898785Z env:
+2026-12-15T06:25:34.2899216Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T06:25:34.2899884Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T06:25:34.2900570Z   ANDROID_AVD_HOME: /home/runner/.android/avd
+2026-12-15T06:25:34.2900949Z ##[endgroup]
+2026-12-15T06:25:34.6592122Z (node:3792) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-15T06:25:34.6623966Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-15T06:25:34.6923070Z ##[warning]No files were found with the provided path: app/tools/caicai_smoke/build/outputs/androidTest-results/. No artifacts will be uploaded.
+2026-12-15T06:25:34.7197369Z Post job cleanup.
+2026-12-15T06:25:35.0932181Z (node:3804) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-15T06:25:35.0961689Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-15T06:25:35.1461502Z Post job cleanup.
+2026-12-15T06:25:35.3531800Z [command]/usr/bin/git version
+2026-12-15T06:25:35.3620207Z git version 2.56.1
+2026-12-15T06:25:35.3783836Z Temporarily overriding HOME='/home/runner/work/_temp/85931f55-0f1b-4df2-9250-1e7b73d1d59a' before making global git config changes
+2026-12-15T06:25:35.3825563Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-15T06:25:35.3882083Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/ai-companion-build/ai-companion-build
+2026-12-15T06:25:35.4011756Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-15T06:25:35.4105777Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-15T06:25:35.4821803Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-15T06:25:35.4918715Z http.https://github.com/.extraheader
+2026-12-15T06:25:35.5011413Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-15T06:25:35.5132181Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-15T06:25:35.5911074Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-15T06:25:35.5997225Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-15T06:25:35.7096901Z Cleaning up orphan processes
+2026-12-15T06:25:35.7559894Z Terminate orphan process: pid (3316) (qemu-system-x86_64-headless)
+2026-12-15T06:25:35.7725201Z Terminate orphan process: pid (3320) (crashpad_handler)
+2026-12-15T06:25:35.7870161Z Terminate orphan process: pid (3381) (netsimd)
+2026-12-15T06:25:35.8030516Z Terminate orphan process: pid (3480) (adb)
+2026-12-15T06:25:35.8228320Z Terminate orphan process: pid (3589) (sh)
+2026-12-15T06:25:35.8368598Z Terminate orphan process: pid (3590) (bash)
+2026-12-15T06:25:35.8511419Z Terminate orphan process: pid (3596) (java)
+2026-12-15T06:25:35.8686840Z Terminate orphan process: pid (3671) (java)
+2026-12-15T06:25:35.8775433Z Terminate orphan process: pid (3766) (sh)
+2026-12-15T06:25:35.8869626Z Terminate orphan process: pid (3773) (sh)
+2026-12-15T06:25:35.8962231Z Terminate orphan process: pid (3776) (sh)
+2026-12-15T06:25:35.9055631Z Terminate orphan process: pid (3778) (sh)
+2026-12-15T06:25:35.9147655Z Terminate orphan process: pid (3781) (sh)
+2026-12-15T06:25:35.9240580Z Terminate orphan process: pid (3783) (sh)
+2026-12-15T06:25:35.9331942Z Terminate orphan process: pid (3785) (sh)
+2026-12-15T06:25:35.9428480Z Terminate orphan process: pid (3788) (sh)
+2026-12-15T06:25:35.9525803Z Terminate orphan process: pid (3790) (sh)
+2026-12-15T06:25:35.9617450Z Terminate orphan process: pid (3818) (sh)
+2026-12-15T06:25:35.9680911Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-java@v4, actions/upload-artifact@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+
+--- job=build-apk conclusion=cancelled id=152318025893 ---
+Unable to download this completed job log.
+﻿<?xml version="1.0" encoding="utf-8"?><Error><Code>BlobNotFound</Code><Message>The specified blob does not exist.
+RequestId:d0627324-e01e-001e-495d-8c42cc000000
+Time:2026-12-15T06:25:42.7189255Z</Message></Error>gh: HTTP 404
+release_url=https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-c653bf7ea87b244f905c
