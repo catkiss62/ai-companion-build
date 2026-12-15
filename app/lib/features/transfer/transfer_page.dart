@@ -712,8 +712,8 @@ class _TransferPageState extends State<TransferPage> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        if (_restoreStatus.isNotEmpty)
-          _TransferProgress(key: ValueKey(_restoreStatus), label: _restoreStatus),
+        Text('备份与恢复', style: Theme.of(context).textTheme.headlineSmall),
+        _TransferProgress(key: ValueKey(_restoreStatus), label: _restoreStatus),
         if (importedStandby) ...[
           const SizedBox(height: 10),
           OutlinedButton.icon(
@@ -722,8 +722,13 @@ class _TransferPageState extends State<TransferPage> {
             label: const Text('确认另一台已下线，手动接管本机'),
           ),
         ],
+        const SizedBox(height: 22),
+        const Divider(),
+        const SizedBox(height: 10),
+        Text('备份', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 4),
         const Text('备份会自动校验，恢复时直接选择保存的文件。'),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
         Row(
           children: [
             Expanded(
@@ -883,29 +888,48 @@ class _TransferProgress extends StatefulWidget {
 
 class _TransferProgressState extends State<_TransferProgress> {
   final _clock = Stopwatch();
-  late final Timer _timer;
+  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
+    if (widget.label.isEmpty) return;
     _clock.start();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
   }
 
   @override
   void dispose() {
-    _timer.cancel();
+    _timer?.cancel();
     _clock.stop();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 16),
-    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('${widget.label} · ${_clock.elapsed.inSeconds} 秒'),
-      const SizedBox(height: 8),
-      const LinearProgressIndicator(),
-    ]),
-  );
+  Widget build(BuildContext context) {
+    final active = widget.label.isNotEmpty;
+    // Keep a single text line at the user's font scale even between stages.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Flexible(
+              child: Text(
+                active ? widget.label : '　',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (active) Text(' · ${_clock.elapsed.inSeconds} 秒'),
+          ],
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          height: 4,
+          child: active ? const LinearProgressIndicator() : null,
+        ),
+      ],
+    );
+  }
 }

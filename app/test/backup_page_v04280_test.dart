@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -25,6 +26,7 @@ void main() {
   late Directory root;
   late PathProviderPlatform previousPaths;
   final calls = <String>[];
+  Completer<void>? filePicker;
   var attempts = '[]';
   String? checkPack;
   const channel = MethodChannel('ai_companion/system');
@@ -36,12 +38,16 @@ void main() {
     await db.setSetting('active_brain', '1');
     await db.setSetting('transfer_lock', '0');
     calls.clear();
+    filePicker = null;
     attempts = '[]';
     checkPack = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
       calls.add(call.method);
-      if (call.method == 'openPlainBackup') return null;
+      if (call.method == 'openPlainBackup') {
+        await filePicker?.future;
+        return null;
+      }
       if (call.method == 'backupRestoreRecent') return attempts;
       if (call.method == 'saveDiagnosticReport') {
         checkPack = await File(call.arguments['sourcePath'] as String).readAsString();
@@ -76,6 +82,41 @@ void main() {
     }
     await tester.pumpAndSettle();
   }
+  testWidgets('backup actions stay in place while picking and after cancel',
+      (tester) async {
+    await tester.runAsync(() async {
+      await show(tester);
+      final title = find.text('备份与恢复');
+      expect(tester.widget<Text>(title).style,
+          Theme.of(tester.element(title)).textTheme.headlineSmall);
+      final save = find.text('保存备份');
+      final restore = find.text('恢复备份');
+      final saveAt = tester.getTopLeft(save);
+      final restoreAt = tester.getTopLeft(restore);
+      final bar = find.byType(LinearProgressIndicator);
+      expect(bar, findsNothing);
+      expect(find.textContaining(' 秒'), findsNothing);
+      final picker = Completer<void>();
+      filePicker = picker;
+      try {
+        await tester.tap(restore);
+        await waitForUi(tester, find.text('选择备份文件'));
+        expect(bar, findsOneWidget);
+        expect(find.textContaining(' 秒'), findsOneWidget);
+        expect(tester.getTopLeft(save), saveAt);
+        expect(tester.getTopLeft(restore), restoreAt);
+      } finally {
+        picker.complete();
+      }
+      await waitForUi(tester, find.textContaining('已取消选择备份文件。'));
+      await tester.pumpAndSettle();
+      expect(bar, findsNothing);
+      expect(tester.getTopLeft(save), saveAt);
+      expect(tester.getTopLeft(restore), restoreAt);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+
   testWidgets('backup entry retains file restore and never starts nearby', (tester) async {
     await tester.runAsync(() async {
       await show(tester);
@@ -83,6 +124,8 @@ void main() {
       expect(find.text('保存备份'), findsOneWidget);
       expect(find.text('恢复备份'), findsOneWidget);
       expect(find.text('恢复旧版文件夹备份'), findsNothing);
+      await tester.ensureVisible(find.text('旧版备份与换机'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('旧版备份与换机'));
       await tester.pumpAndSettle();
       expect(find.text('恢复旧版文件夹备份'), findsOneWidget);
@@ -91,6 +134,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('从本机发送'), findsNothing);
       expect(find.text('本机接收'), findsNothing);
+      await tester.ensureVisible(find.text('恢复备份'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('恢复备份'));
       await waitForUi(tester, find.textContaining('已取消选择备份文件。'));
       expect(calls, contains('openPlainBackup'));
