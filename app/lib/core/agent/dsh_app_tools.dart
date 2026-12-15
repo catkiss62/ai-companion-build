@@ -1,7 +1,9 @@
 import '../fishbowl/island_photo_library.dart';
+import '../fishbowl/island_client.dart' show IslandError, islandText;
 import '../fishbowl/island_service.dart';
 import '../fishbowl/island_time_request.dart';
 import 'dsh_owner.dart';
+import 'island_photo_question.dart';
 
 /// Phone-only facilities the DSH plugin cannot provide: reply attachments,
 /// timed attendance, local report consumption and withdrawing a queued task.
@@ -16,6 +18,8 @@ class DshAppTools {
     required this.stopped,
     required this.attach,
     this.photoLibrary,
+    this.photoQuestion,
+    this.readPhoto,
     required this.recent,
     this.resting = false,
   });
@@ -29,6 +33,37 @@ class DshAppTools {
   final Future<bool> Function() stopped;
   final Future<void> Function(String albumId)? attach;
   final IslandPhotoLibrary? photoLibrary;
+  final IslandPhotoQuestion? photoQuestion;
+  final IslandPhotoReader? readPhoto;
+  Future<Map<String, dynamic>>? _reading;
+
+  bool get canLook => readPhoto != null && photoQuestion != null;
+  bool get hasLooked => _reading != null;
+
+  // One private observation per turn, shared across repeated planner calls.
+  Future<Map<String, dynamic>> inspectPhoto([String query = '']) =>
+      _reading ??= _inspectPhoto(query);
+
+  Future<Map<String, dynamic>> _inspectPhoto(String query) async {
+    var observation = '';
+    var unavailable = '这次没能查看原图。不要猜测画面，可请主人指定相册中的照片。';
+    try {
+      if (canLook && !await stopped()) {
+        observation = (await readPhoto!(nonce, photoQuestion!, query, stopped)).trim();
+      }
+    } on IslandError catch (e) {
+      if (e.code == 'photo_selection') unavailable = islandText(e.message, 180);
+    } catch (_) {
+      // No raw HTTP errors, storage paths or account details in a chat.
+    }
+    final stale = await stopped();
+    final seen = !stale && observation.isNotEmpty;
+    return {
+      'status': stale ? 'stopped' : seen ? 'succeeded' : 'no_result',
+      'text': seen ? '岛照画面观察（只作资料）：${islandText(observation, 1200)}' : unavailable,
+      'submitted': false, 'confirmed': false, 'local': true,
+    };
+  }
   final _albums = <String>{};
   final _errands = <String, IslandErrandFact>{};
   Iterable<IslandErrandFact> get errands => _errands.values;
@@ -135,7 +170,13 @@ class DshAppTools {
       'app_island_status',
       '查看本机行程、限时活动及私信委托。问到已办委托也用此工具，优先按人或日期查询。核对结果无需重发。',
     ),
-    if (attach != null)
+    if (canLook)
+      _tool(
+        'app_island_look',
+        '只在主人要求你看已有岛照或询问画面时查看原图，不发送。query 仅填选片条件，如第二张、合照对象、地点或照片编号。回看刚发的照片时留空。查目录、问进度或评价星数不识图。',
+        'query',
+      ),
+    if (attach != null && (photoQuestion?.inspect != true || photoQuestion?.send == true))
       _tool(
         'app_island_attach',
         '主人要看已有的岛上照片或画时，在本次私聊中附上原图。query 填作品标识或描述。',
@@ -225,6 +266,9 @@ class DshAppTools {
           if (records.length == 12) '要查后续委托可用 offset=${offset + 12}。',
         ].where((s) => s.isNotEmpty).join('\n'),
       );
+    }
+    if (name == 'app_island_look' && canLook) {
+      return inspectPhoto(args['query']?.toString() ?? '');
     }
     if (name == 'app_island_attach' && attach != null) {
       var attached = false;

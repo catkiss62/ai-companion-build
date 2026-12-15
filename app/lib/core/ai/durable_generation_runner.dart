@@ -1,5 +1,7 @@
 import '../reference/world_book_history_policy.dart';
 import '../fishbowl/island_photo_library.dart';
+import '../fishbowl/island_photo_vision.dart';
+import '../agent/island_photo_question.dart';
 import '../agent/dsh_owner.dart';
 import '../fishbowl/island_service.dart';
 import '../../features/singing/singing_chat_records.dart';
@@ -402,12 +404,30 @@ class DurableGenerationRunner {
       final islandOwner = DshOwner.parse(user.content);
       final islandSpriteIntent = IslandSprites.intent(islandOwner.header);
       final islandSpriteTurn = !songOnly && islandSpriteIntent != null;
-      final recentIslandContext = WorldBookHistoryPolicy.withoutRoleplayTurns(previous)
+      final islandHistory = WorldBookHistoryPolicy.withoutRoleplayTurns(previous);
+      final recentIslandContext = islandHistory
           .reversed.where((m) => (m.isUser || m.isAssistant) && !m.createdAt.isAfter(user.createdAt)
               && user.createdAt.difference(m.createdAt) < const Duration(hours: 2))
           .take(8).toList().reversed.map((m) =>
             '${m.isAssistant ? "小鲸鱼" : "用户"}：${String.fromCharCodes(m.content.runes.take(220))}').toList();
+      // Anchor a follow-up to the latest *actual image*, never to an
+      // older island image behind an unrelated user or assistant photo.
+      final mayAskAboutPhoto = !songOnly && !islandSpriteTurn &&
+          IslandPhotoQuestion.mentionsPhoto(islandOwner.header);
+      final recentImage = !mayAskAboutPhoto ? null : islandHistory.reversed.take(8).where((m) =>
+          user.createdAt.difference(m.createdAt) < const Duration(hours: 2) &&
+          m.attachments.any((a) => a.isImage && !a.source.contains('sticker:'))).firstOrNull;
+      final recentPhotoId = recentImage != null && recentImage.isAssistant &&
+          recentImage.attachments.any((a) => a.isImage && IslandPhotoQuestion.isIslandImage(a.source))
+          ? recentImage.id : null;
+      final photoQuestion = !mayAskAboutPhoto ? null : IslandPhotoQuestion.detect(
+        islandOwner, recentPhotoId: recentPhotoId,
+        hasNewImage: user.attachments.any((a) => a.isImage),
+        hasOtherRecentImage: recentImage != null && recentPhotoId == null,
+        inIslandThread: islandOwner.referenceContext(recentIslandContext).isNotEmpty,
+      );
       final islandCandidate = !songOnly && (islandSpriteTurn || islandOwner.explicitTopic ||
+          photoQuestion != null && photoQuestion.inspect ||
           islandOwner.messages.isNotEmpty && islandOwner.direct(recentIslandContext, false));
       // Regeneration uses the original effects. A long first planning pass
       // remains valid while this generation and its owner binding are current.
@@ -1758,6 +1778,19 @@ $finalGenerationReminder
           owner:islandOwner, messageId:user.id, messageAt:user.createdAt,
           allowWrites:allowIslandWrite,
           photoLibrary:islandPhotos,
+          photoQuestion:photoQuestion,
+          readPhoto:(nonce, question, query, stopped) async {
+            final source = await islandService.photoForVision(
+              nonce, query, ownerRequest: islandOwner.albumRequest,
+              library: islandPhotos, beforeAt: user.createdAt,
+              fromChat: question.fromChat, messageId: question.messageId, cancelled: stopped,
+            );
+            if (!await source.current()) return '';
+            final observed = await IslandPhotoVision(db, store: islandService.store).read(
+              bytes: source.bytes, fish: source.fish, current: source.current,
+            );
+            return await source.current() ? observed : '';
+          },
           attach:(albumId) async {
             preparedAgentAttachments.add(await islandPhotos.prepare(
               albumId,job.assistantMessageId,pendingMediaOwner));

@@ -20,7 +20,6 @@ import 'creative_contract.dart';
 import 'creative_illustration.dart';
 import 'creative_autonomy_policy.dart';
 import 'creative_delivery.dart';
-import 'creative_migration_v589.dart';
 import 'creative_recheck.dart';
 import 'creative_release.dart';
 import 'creative_store.dart';
@@ -48,6 +47,7 @@ class CreativeWorker {
     var delivering = false;
     final worker = CreativeWorker(db, triggerSource: triggerSource);
     final delivery = CreativeDelivery(db);
+    final recovery = triggerSource == 'foreground_poll' ? CreativeRecheck(db) : null;
     var maintaining = false;
     DateTime? lastMaintenance;
     DateTime? lastSweep;
@@ -60,13 +60,12 @@ class CreativeWorker {
       try {
         if (!await db.brainWorkAllowed()) return;
         final sql = await db.database;
-        if (!await const CreativeMigrationV589().run(sql, at, cleanup: CreativeStore(db).collectUnusedSources)) return;
         if (at.hour >= 22) await delivery.deliverGift();
         if (lastSweep == null || at.difference(lastSweep!).abs() >= const Duration(minutes: 15) ||
             CreativeRelease.day(lastSweep!) != CreativeRelease.day(at)) {
           await CreativeRelease.shelveExpired(sql, at);
           lastSweep = at;
-          if (triggerSource == 'foreground_poll') await CreativeRecheck(db).runOnce();
+          await recovery?.resumeInterrupted();
         }
       } catch (_) {
         // The next poll retries a locked restore or unavailable platform.

@@ -208,8 +208,11 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
   Future<List<CedarGameNote>> _items(DatabaseExecutor txn) async {
     final rows=await txn.query('settings',columns:['value'],where:'key >= ? AND key < ?',
       whereArgs:[notePrefix,'$notePrefix\uffff']);
-    final notes=[for(final row in rows) if(_json(row['value'] as String)['id'] is String)
-      CedarGameNote(_json(row['value'] as String))];
+    final notes=<CedarGameNote>[];
+    for(final row in rows) {
+      final value=_json(row['value'] as String);
+      if(value['id'] is String) notes.add(CedarGameNote(value));
+    }
     notes.sort((a,b)=>((b.metadata['formed_at'] as num?)??0).compareTo((a.metadata['formed_at'] as num?)??0));
     return notes;
   }
@@ -225,41 +228,72 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
     await txn.insert('settings',{'key':planningRevisionKey,'value':'${revision+1}'},conflictAlgorithm:ConflictAlgorithm.replace);
   }
 
-  /// Safe on foreground/background reads and after importing an older archive.
-  /// Never synthesizes notes from old game Outcomes or already deleted memories.
+  // Stored tags use the same pipe delimiters as MemoryItem.fromDb. Index
+  // just the active rows that could be old game entries. SQLite maintains
+  // these candidates on insert, restore, tag change and reactivation.
+  static const _legacyRows =
+      "status = 'active' AND instr('|' || tags || '|', '|$tag|') > 0";
+
+  Future<List<Map<String, Object?>>> _pendingLegacy(
+      DatabaseExecutor txn, {required bool ensureIndex}) async {
+    try {
+      // Foreground and background startup prepare the index. Ordinary reads
+      // need no DDL, and still work before the first successful startup pass.
+      if(ensureIndex) {
+        await txn.execute('CREATE INDEX IF NOT EXISTS idx_cedar_pending_legacy_v1 '
+            'ON memory_items(id) WHERE $_legacyRows');
+      }
+      return await txn.query('memory_items',where:_legacyRows);
+    } on DatabaseException {
+      // An optional index must never become a prerequisite for startup.
+      // Keep the original query and the exact Dart tag and source checks.
+      return txn.query('memory_items',where:"status = 'active' AND tags LIKE ?",whereArgs:['%$tag%']);
+    }
+  }
+
+  /// Caller owns a transaction and has checked the active brain/restore fence.
+  /// Do not use a permanent completion flag. A later import may add old entries.
+  Future<({int count, List<CedarGameNote> notes})> _prepareNotebook(
+      DatabaseExecutor txn, {bool ensureIndex=false}) async {
+    final rows=await _pendingLegacy(txn,ensureIndex:ensureIndex);
+    var count=0;
+    for(final row in rows) {
+      final old=MemoryItem.fromDb(row);
+      if(!isArrangement(old))continue;
+      if(old.sourceValid&&await _validMetadata(txn,metadata(old))&&await _get(txn,old.id)==null) {
+        await _put(txn,CedarGameNote({'id':old.id,'text':old.content,'actor':old.actorKey,
+          'state':old.factState,'topic':old.subjectKey.split('.').skip(2).join('.'),
+          'lifetime':'once','metadata':metadata(old),'version':old.factVersion,'legacy':true}));
+        count++;
+      }
+      // Archive the original instead of rewriting its fact/completion claims.
+      await txn.update('memory_items',{'status':'archived','lifecycle_source':'game_notebook_migration_v1'},
+        where:'id = ?',whereArgs:[old.id]);
+    }
+    final notes=await _items(txn);
+    // Older snapshots can contain pre-review notebook entries without
+    // containing any legacy memory rows. Audit those independently.
+    final reviewed=await _auditImportedNotes(txn,notes);
+    if(count>0 || reviewed>0)await _advancePlanningRevision(txn);
+    return (count:count,notes:reviewed>0 ? await _items(txn) : notes);
+  }
+
   Future<int> migrateLegacy() async {
     final sql=await db.database;
     return sql.transaction((txn) async {
       if(!await BrainWorkFence.workAllowed(txn))return 0;
-      final rows=await txn.query('memory_items',where:"status = 'active' AND tags LIKE ?",whereArgs:['%$tag%']);
-      var count=0;
-      for(final row in rows) {
-        final old=MemoryItem.fromDb(row);
-        if(!isArrangement(old))continue;
-        if(old.sourceValid&&await _validMetadata(txn,metadata(old))&&await _get(txn,old.id)==null) {
-          await _put(txn,CedarGameNote({'id':old.id,'text':old.content,'actor':old.actorKey,
-            'state':old.factState,'topic':old.subjectKey.split('.').skip(2).join('.'),
-            'lifetime':'once','metadata':metadata(old),'version':old.factVersion,'legacy':true}));
-          count++;
-        }
-        // Archive the original instead of rewriting its fact/completion claims.
-        await txn.update('memory_items',{'status':'archived','lifecycle_source':'game_notebook_migration_v1'},
-          where:'id = ?',whereArgs:[old.id]);
-      }
-      final reviewed=await _auditImportedNotes(txn);
-      if(count>0 || reviewed>0)await _advancePlanningRevision(txn);
-      return count;
+      return (await _prepareNotebook(txn,ensureIndex:true)).count;
     });
   }
+
   Future<List<CedarGameNote>> notes({bool includeArchived=false}) async =>
       (await notebookSnapshot(includeArchived:includeArchived)).notes;
 
   Future<String> globalPreferencePrompt() async {
-    await migrateLegacy();
     final sql=await db.database;
     return sql.transaction((txn) async {
       if(!await BrainWorkFence.workAllowed(txn))return '';
-      return _preferences(txn,await _items(txn));
+      return _preferences(txn,(await _prepareNotebook(txn)).notes);
     });
   }
 
@@ -269,13 +303,14 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
   ]);
 
   Future<({List<CedarGameNote> notes,int isolatedCount})> notebookSnapshot({bool includeArchived=false}) async {
-    await migrateLegacy();
     final sql=await db.database;
     return sql.transaction((txn) async {
       final out=<CedarGameNote>[];
       var isolated=0;
       final identity=await _viewIdentity(txn);
-      for(final note in await _items(txn)) {
+      final notes=await BrainWorkFence.workAllowed(txn)
+          ? (await _prepareNotebook(txn)).notes : await _items(txn);
+      for(final note in notes) {
         if(note.factState=='quarantined'){isolated++;continue;}
         if(note.factState=='deleted'||(!includeArchived&&note.factState!='ongoing'))continue;
         if(note.factState=='ongoing' && note.data['scope_review']!=1){isolated++;continue;}
@@ -308,12 +343,13 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
   }
 
   Future<CedarArrangementExtraction?> captureExtraction(BrainWorkFence fence, DateTime at) async {
-    await migrateLegacy();
-    return db.readSourceSnapshot(workFence:fence,read:(txn) async {
+    return db.readSourceSnapshot<CedarArrangementExtraction?>(workFence:fence,read:(txn) async {
+      final notes=(await _prepareNotebook(txn)).notes;
+      if(fence.expectedSettings.containsKey(planningRevisionKey) && !await fence.matches(txn))return null;
       final state=await _state(txn);
       final scopes=state.sessions.values.map((s)=>CedarArrangementScope.current(s,at:at)).whereType<CedarArrangementScope>().toList();
       final items=<CedarGameNote>[];
-      for(final item in await _items(txn)) {
+      for(final item in notes) {
         if(item.factState=='ongoing'&&item.data['scope_review']==1&&(item.isGlobal||scopes.any((s)=>item.metadata['scope_id']==s.id))&&await _validNote(txn,item))items.add(item);
       }
       final active=scopes.where((s)=>s.game==state.activeGameId).firstOrNull;
@@ -424,16 +460,20 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
     return CedarGameResultPolicy.succeeded(event.summary);
   }
   Future<CedarArrangementReviewBundle> captureReview(CedarGameSession session) async {
-    await migrateLegacy();
-    final fence=await db.captureBrainWorkFence(settingKeys:const ['conversation_context_reset_at','conversation_context_reset_count',
-      CedarToyActivityStore.controlRevisionKey,CedarToyActivityStore.userControlRevisionKey,deletionRevisionKey,planningRevisionKey]);
-    if(fence==null)return const CedarArrangementReviewBundle();
-    return await db.readSourceSnapshot(workFence:fence,read:(txn) async {
+    final sql=await db.database;
+    return sql.transaction((txn) async {
+      if(!await BrainWorkFence.workAllowed(txn))return const CedarArrangementReviewBundle();
+      final notes=(await _prepareNotebook(txn)).notes;
+      // A repair may have advanced the planning revision. Capture the
+      // post-repair fence together with the entries that informed this turn.
+      final fence=await db.captureBrainWorkFenceInTransaction(txn,settingKeys:const [
+        'conversation_context_reset_at','conversation_context_reset_count',
+        CedarToyActivityStore.controlRevisionKey,CedarToyActivityStore.userControlRevisionKey,deletionRevisionKey,planningRevisionKey]);
+      if(fence==null)return const CedarArrangementReviewBundle();
       final state=await _state(txn);
       final live=state.activeGameId==session.gameId?state.sessions[session.gameId]:null;
       final scope=live==null?null:CedarArrangementScope.current(live);
       if(live==null||live.id!=session.id)return const CedarArrangementReviewBundle();
-      final notes=await _items(txn);
       final preferencePrompt=await _preferences(txn,notes);
       if(scope==null)return CedarArrangementReviewBundle(fence:fence,preferencePrompt:preferencePrompt);
       final items=<CedarGameNote>[];
@@ -457,7 +497,7 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
       if(pending.isNotEmpty)await txn.insert('settings',{'key':cursorKey,
         'value':pending[(start+selected.length)%pending.length].id},conflictAlgorithm:ConflictAlgorithm.replace);
       return CedarArrangementReviewBundle(scope:scope,preferencePrompt:preferencePrompt,items:[...items.where((m)=>m.persistent),...selected],events:events.take(8).toList(),fence:fence);
-    }) ?? const CedarArrangementReviewBundle();
+    });
   }
   Future<int> completeReviewed(CedarArrangementReviewBundle bundle, Object? reviews) async {
     if(reviews is! List||bundle.fence==null||bundle.scope==null)return 0;

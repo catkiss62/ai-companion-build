@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/creative/creative_contract.dart';
-import 'package:ai_companion_localfirst/core/creative/creative_migration_v589.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_release.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_share.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_workspace.dart';
@@ -59,128 +58,19 @@ void main() {
       CreativeContract.decode(await db.getSetting(key(id)));
 
   test(
-    'upgrade archives verified work, retires only unchanged private imports and marks two replays',
+    'a pre-upgrade archive retains paused drafts without creating fresh preview jobs',
     () async {
-      final old = ready('old')..['preempt'] = 'import';
-      final broken = ready('broken')..['current'] = 'a' * 64;
-      final skip = draft('changed');
-      final a = draft('a'), b = draft('b');
-      final plan = CreativeMigrationV589(
-        archive: {
-          for (final w in [old, broken]) CreativeMigrationV589.fingerprint(w),
-        },
-        retire: {
-          for (final id in [
-            'discard',
-            'changed',
-            'kept',
-            'sent',
-            'manual',
-            'playing',
-            'commission',
-          ])
-            CreativeMigrationV589.fingerprint(draft(id)),
-        },
-        preview: {
-          CreativeMigrationV589.fingerprint(a),
-          CreativeMigrationV589.fingerprint(b),
-        },
-      );
-      for (final w in [
-        old,
-        broken,
-        a,
-        b,
-        draft('discard'),
-        skip..['agent_step'] = 1,
-        draft('kept')..['visibility'] = 'shared',
-        draft('sent'),
-        draft('manual')..['preempt'] = 'user_stop',
-        draft('playing'),
-        draft('commission')..['origin'] = 'commission',
-        draft('new'),
-      ]) {
-        await save(w);
-      }
-      await CreativeRelease.put(
-        sql,
-        CreativeWorkspace.key('discard'),
-        jsonEncode({'request_id': 'rdiscard'}),
-      );
-      await CreativeRelease.put(
-        sql,
-        '${CreativeContract.playPrefix}playing',
-        '{}',
-      );
-      await CreativeRelease.put(
-        sql,
-        '${CreativeContract.receiptPrefix}msg',
-        jsonEncode({'work_id': 'sent'}),
-      );
-      var cleaned = 0;
-      Future<void> clean() async {
-        cleaned++;
-      }
-
-      await db.setSetting('transfer_lock', '1');
-      expect(await plan.run(sql, clock, cleanup: clean), isFalse);
-      expect((await read('discard'))['status'], 'paused');
-      await db.setSetting('transfer_lock', '0');
-      expect(await plan.run(sql, clock, cleanup: clean), isTrue);
-      expect((await read('old'))['visibility'], 'shared');
-      expect((await read('old'))['shared_at'], isNull);
-      expect((await read('old'))['completion_message_id'], isNull);
-      expect((await read('broken'))['visibility'], 'private');
-      expect((await read('discard'))['status'], 'deleted');
-      expect(await db.getSetting(CreativeWorkspace.key('discard')), isNull);
-      for (final id in [
-        'changed',
-        'kept',
-        'sent',
-        'manual',
-        'playing',
-        'commission',
-        'new',
-      ]) {
-        expect((await read(id))['status'], 'paused');
-      }
-      for (final id in ['a', 'b']) {
-        expect((await read(id))['recheck_v589'], isTrue);
-        expect((await read(id))['status'], 'paused');
-      }
-      await save(a);
-      expect(await plan.run(sql, clock, cleanup: clean), isTrue);
-      expect((await read('a'))['recheck_v589'], isNull);
-      expect(cleaned, 1);
+      final unfinished = draft('imported');
+      await save(unfinished);
+      await CreativeRelease.put(sql, CreativeWorkspace.key('imported'), '{}');
+      await save(ready('recent'));
+      expect(await CreativeRelease.shelveExpired(sql, clock), 0);
+      expect(await read('imported'), unfinished);
+      expect(await db.getSetting(CreativeWorkspace.key('imported')), '{}');
+      expect(await read('recent'), ready('recent'));
       expect(await sql.query('messages'), isEmpty);
     },
   );
-
-  test('interrupted housekeeping retries only the collector', () async {
-    final w = draft('retire');
-    await save(w);
-    final plan = CreativeMigrationV589(
-      retire: {CreativeMigrationV589.fingerprint(w)},
-    );
-    try {
-      await plan.run(
-        sql,
-        clock,
-        cleanup: () async {
-          throw StateError('interrupted');
-        },
-      );
-      fail('collector did not run');
-    } on StateError catch (e) {
-      expect(e.message, 'interrupted');
-    }
-    expect((await read('retire'))['status'], 'deleted');
-    expect(await db.getSetting(CreativeMigrationV589.marker), 'cleanup');
-    await save(w);
-    await plan.run(sql, clock, cleanup: () async {});
-    expect((await read('retire'))['status'], 'paused');
-    expect(await db.getSetting(CreativeMigrationV589.marker), 'done');
-  });
 
   test(
     'aging is measured from completion, capped at two choices and one ordinary delivery',

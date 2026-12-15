@@ -1,0 +1,254 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:ai_companion_localfirst/core/ai/routed_vision_client.dart';
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/diagnostics/daily_spend.dart';
+import 'package:ai_companion_localfirst/core/diagnostics/island_usage.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_photo_vision.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+
+  final png = base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAK0lEQVR42u3NQQEAQAQAMC6hYNJJdCX4bQWW1ROXXhwTCAQCgUAgEAgEWz7rPQHu8hmbmAAAAABJRU5ErkJggg==',
+  );
+  late AppDatabase db;
+  late Database island;
+  late IslandStore store;
+  late List<http.Request> calls;
+  late bool bound;
+  late Future<http.Response> Function() answer;
+
+  http.Response result(String summary) => http.Response(
+    jsonEncode({
+      'choices': [
+        {
+          'finish_reason': 'stop',
+          'message': {
+            'content': jsonEncode({'summary': summary}),
+          },
+        },
+      ],
+      'usage': {
+        'prompt_cache_hit_tokens': 12,
+        'prompt_cache_miss_tokens': 200,
+        'completion_tokens': 24,
+      },
+    }),
+    200,
+    headers: const {'content-type': 'application/json; charset=utf-8'},
+  );
+
+  Future<String> read({String fish = 'private-identity', List<int>? bytes}) =>
+      IslandPhotoVision(
+        db,
+        store: store,
+        clientFactory: () => MockClient((request) async {
+          calls.add(request);
+          return answer();
+        }),
+      ).read(fish: fish, bytes: bytes ?? png, current: () async => bound);
+
+  setUp(() async {
+    db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    island = await databaseFactoryFfi.openDatabase(
+      inMemoryDatabasePath,
+      options: OpenDatabaseOptions(singleInstance: false),
+    );
+    addTearDown(island.close);
+    store = IslandStore(open: () async => island);
+    calls = [];
+    bound = true;
+    answer = () async => result('预览中是蓝色的屋顶。');
+    FlutterSecureStorage.setMockInitialValues({
+      'deepseek_api_key': 'test-first-key',
+      'qwen_vision_api_key': 'test-other-key',
+    });
+    await db.setSetting(RoutedVisionClient.qwenEnabledKey, '1');
+    await db.setSetting('deepseek_model', 'deepseek-v4-flash');
+  });
+
+  test(
+    'island photo uses one first-channel receipt, no raw metadata, private content cache',
+    () async {
+      final source = Uint8List.fromList([
+        ...png,
+        ...utf8.encode('not-part-of-the-pixels'),
+      ]);
+      expect(await read(bytes: source), '预览中是蓝色的屋顶。');
+      expect(await read(bytes: source.toList()), '预览中是蓝色的屋顶。');
+      final first = calls.single;
+      expect(first.url.host, 'api.deepseek.com');
+      expect(first.headers['Authorization'], 'Bearer test-first-key');
+      expect(first.body, isNot(contains('private-identity')));
+      final body = jsonDecode(first.body);
+      expect(body['model'], 'deepseek-v4-flash');
+      final content = body['messages'][1]['content'] as List;
+      final image =
+          content.singleWhere(
+                (m) => m['type'] == 'image_url',
+              )['image_url']['url']
+              as String;
+      expect(image, startsWith('data:image/png;base64,'));
+      expect(
+        latin1.decode(base64Decode(image.split(',').last)),
+        isNot(contains('not-part-of-the-pixels')),
+      );
+      final ledger = await (await db.database).query(
+        'settings',
+        where: 'key GLOB ?',
+        whereArgs: ['${DailySpend.prefix}*'],
+      );
+      final receipt = jsonDecode(ledger.single['value'] as String);
+      expect(receipt['lane'], IslandUsage.photoVisionLane);
+      expect(receipt['known'], true);
+      expect(jsonEncode(ledger), isNot(contains('蓝色')));
+      final today = await IslandUsage.today(
+        db,
+        now: DateTime.fromMillisecondsSinceEpoch(receipt['at']),
+      );
+      expect(
+        ((today['byLane'] as Map)[IslandUsage.photoVisionLane]
+            as Map)['tokenSamples'],
+        1,
+      );
+      expect(await db.getSetting(RoutedVisionClient.qwenEnabledKey), '1');
+      expect(await (await db.database).query('messages'), isEmpty);
+      final entries = await island.query('island_photo_vision_v1');
+      expect(entries, hasLength(1));
+      expect(jsonEncode(entries), isNot(contains('private-identity')));
+      expect(jsonEncode(entries), isNot(contains('base64')));
+      bound = false;
+      expect(await read(bytes: source), '');
+      bound = true;
+      expect(await read(fish: 'other', bytes: source), '预览中是蓝色的屋顶。');
+      expect(await read(), '预览中是蓝色的屋顶。');
+      expect(calls, hasLength(3));
+    },
+  );
+
+  test(
+    'read failure, unsafe summary, missing image and stale binding never become observations',
+    () async {
+      expect(await read(bytes: [1, 2, 3]), '');
+      bound = false;
+      expect(await read(), '');
+      expect(calls, isEmpty);
+      bound = true;
+      answer = () async => http.Response('failure', 503);
+      expect(await read(), '');
+      answer = () async => result('地址 https://example.com/hidden');
+      expect(await read(), '');
+      answer = () async {
+        bound = false;
+        return result('过期照片');
+      };
+      expect(await read(), '');
+      expect(await island.query('island_photo_vision_v1'), isEmpty);
+      bound = true;
+      answer = () async => result('灯塔');
+      expect(await read(), '灯塔');
+      expect(calls, hasLength(4));
+    },
+  );
+
+  test(
+    'only one owner may send the image while an earlier inspection is running',
+    () async {
+      final started = Completer<void>(), release = Completer<void>();
+      answer = () async {
+        started.complete();
+        await release.future;
+        return result('海边');
+      };
+      final pending = read();
+      await started.future.timeout(const Duration(seconds: 10));
+      try {
+        expect(await read(), '');
+      } finally {
+        release.complete();
+      }
+      expect(await pending, '海边');
+      expect(await read(), '海边');
+      expect(calls, hasLength(1));
+    },
+  );
+
+  test(
+    'an aborted reservation expires and old cached summaries are bounded',
+    () async {
+      expect(await read(), '预览中是蓝色的屋顶。');
+      await island.update('island_photo_vision_v1', {
+        'owner': 'interrupted',
+        'at': 0,
+        'summary': '',
+      });
+      await island.transaction((txn) async {
+        final batch = txn.batch();
+        for (var i = 0; i < 130; i++) {
+          batch.insert('island_photo_vision_v1', {
+            'owner': '',
+            'at': i,
+            'id': 'old-$i',
+            'summary': '旧图片',
+          });
+        }
+        await batch.commit(noResult: true);
+      });
+      expect(await read(), '预览中是蓝色的屋顶。');
+      expect(await read(), '预览中是蓝色的屋顶。');
+      expect(calls, hasLength(2));
+      expect(await island.query('island_photo_vision_v1'), hasLength(128));
+    },
+  );
+
+  test(
+    'optional first-channel receipt leaves the normal Qwen route and fallback unchanged',
+    () async {
+      final receipts = <Object?>[];
+      var rejectPrimary = false;
+      final vision = RoutedVisionClient(
+        db: db,
+        clientFactory: () => MockClient((request) async {
+          calls.add(request);
+          if (rejectPrimary && request.url.host != 'api.deepseek.com')
+            return http.Response('', 502);
+          return result('树');
+        }),
+        onFirstReceipt:
+            ({
+              required at,
+              required model,
+              required endpoint,
+              required usage,
+            }) async {
+              receipts.add(usage);
+              throw StateError('no accounting database');
+            },
+      );
+      addTearDown(vision.close);
+      Future<String> route() async => (await vision.observeBytes(
+        apiKey: '',
+        endpoint: 'https://unused.invalid',
+        model: '',
+        imageBytes: png,
+      )).provider;
+      expect(await route(), 'qwen_vision');
+      expect(receipts, isEmpty);
+      rejectPrimary = true;
+      expect(await route(), 'deepseek');
+      expect(calls, hasLength(3));
+      expect((receipts.single as Map)['completion_tokens'], 24);
+    },
+  );
+}

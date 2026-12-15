@@ -1,0 +1,206 @@
+import 'package:ai_companion_localfirst/core/agent/dsh_owner.dart';
+import 'package:ai_companion_localfirst/core/agent/dsh_app_tools.dart';
+import 'package:ai_companion_localfirst/core/agent/island_photo_question.dart';
+import 'package:ai_companion_localfirst/core/agent/island_private_agent.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  final now = DateTime(2026, 12, 16, 15);
+  IslandPhotoQuestion? question(
+    String input, {
+    String? id = 'last_image',
+    bool newImage = false,
+  }) => IslandPhotoQuestion.detect(
+    DshOwner.parse(input),
+    recentPhotoId: id,
+    hasNewImage: newImage,
+    inIslandThread: false,
+  );
+  test(
+    'anaphora uses the last posted chat attachment rather than album order',
+    () {
+      for (final text in [
+        '刚才你发的那张照片里有什么？',
+        '你刚刚分享的照片里穿的什么',
+        '你发给我的那张图里有什么',
+        '这张图好看吗',
+        '这张照片怎么样',
+        '你刚分享的那张照片怎么样',
+        '你刚发给我那张照片里是什么',
+        '看看你刚发的那张照片',
+      ]) {
+        final q = question(text)!;
+        expect(q.inspect, isTrue);
+        expect(q.messageId, 'last_image');
+        expect(q.send, isFalse);
+      }
+      expect(question('这张图片有什么', id: null), isNull);
+      expect(question('这张图片有什么', newImage: true), isNull);
+      expect(
+        IslandPhotoQuestion.isIslandImage(
+          'assistant_album_image:island-photo-${'a' * 64}',
+        ),
+        isTrue,
+      );
+      expect(
+        IslandPhotoQuestion.isIslandImage('assistant_album_image:favorite'),
+        isFalse,
+      );
+    },
+  );
+  test(
+    'album filters take priority. A resend, creation or rating alone never triggers vision',
+    () {
+      for (final text in [
+        '鱼缸岛你看看第二张照片里有什么',
+        '港口那张照片里有什么',
+        '鱼缸岛那张港口照片里有什么',
+        '鱼缸岛相册里和阿晴的合照好看吗',
+        '鱼缸岛港口那张照片，图里是什么',
+        '你看看鱼缸岛相册里最新的照片',
+        '鱼缸岛 al_0000000000000001 里有什么',
+      ]) {
+        final q = question(text)!;
+        expect(q.inspect, isTrue);
+        expect(q.fromChat, isFalse);
+      }
+      for (final text in [
+        '把鱼缸岛最近的照片发给我看看',
+        '鱼缸岛拍张照片',
+        'QQ 群里这张照片里有什么',
+        '鱼缸岛这张照片打五星',
+        '鱼缸岛别看照片',
+        '鱼缸岛去书店',
+      ]) {
+        expect(question(text), isNull);
+      }
+    },
+  );
+
+  test(
+    'listing an album stays a normal island task. Recent island photos can anchor an ordinal',
+    () {
+      expect(question('鱼缸岛相册里有什么照片'), isNull);
+      expect(question('你看看鱼缸岛里照片列表'), isNull);
+      expect(question('你觉得这张卡片怎么样'), isNull);
+      expect(question('第二张照片里有什么')!.fromChat, isFalse);
+      expect(question('第二张照片里有什么', id: null), isNull);
+    },
+  );
+
+  test(
+    'an intervening non-island photo takes precedence over an older island topic',
+    () {
+      expect(
+        IslandPhotoQuestion.detect(
+          DshOwner.parse('图里是什么'),
+          recentPhotoId: null,
+          hasNewImage: false,
+          hasOtherRecentImage: true,
+          inIslandThread: true,
+        ),
+        isNull,
+      );
+      expect(question('鱼缸岛相册里有什么'), isNull);
+    },
+  );
+
+  late IslandService service;
+  setUp(() async {
+    final sql = await databaseFactoryFfi.openDatabase(
+      inMemoryDatabasePath,
+      options: OpenDatabaseOptions(
+        singleInstance: false,
+        version: 13,
+        onCreate: (db, _) => IslandStore.create(db),
+      ),
+    );
+    addTearDown(sql.close);
+    final store = IslandStore(open: () async => sql);
+    await store.save('me', {'id': 'me', 'name': '小蓝'}, now);
+    await store.setEnabled('me', true);
+    service = IslandService(
+      store: store,
+      client: IslandClient(),
+      clock: () => now,
+      readCredential: () async => '{"id":"me","nonce":"n","token":"offline"}',
+      writeCredential: (_) async {},
+      eraseCredential: () async {},
+    );
+  });
+  test(
+    'direct inspection reaches the private answer with no publish, catalog or second request',
+    () async {
+      const input = '你刚才发给我的那张照片里有什么？';
+      var reads = 0;
+      final session = IslandPrivateAgent(
+        service: service,
+        owner: DshOwner.parse(input),
+        user: input,
+        recent: const [],
+        messageId: 'turn',
+        messageAt: now,
+        allowWrites: false,
+        cancelled: () async => false,
+        attach: (_) async => fail('unexpected attachment'),
+        photoQuestion: question(input),
+        readPhoto: (nonce, q, query, stopped) async {
+          reads++;
+          expect(q.messageId, 'last_image');
+          expect(await stopped(), isFalse);
+          return '海边有两棵树';
+        },
+      );
+      final facts = await session.run(
+        rounds: 2,
+        calls: 2,
+        plan: (_, __) async => throw StateError('unnecessary tool request'),
+        execute: (_, __) async => throw StateError('unnecessary action'),
+      );
+      expect(reads, 1);
+      expect(await session.expressionForChat(facts!), contains('海边有两棵树'));
+      expect(session.ungrounded('照片已经发给你了。'), isTrue);
+    },
+  );
+
+  test(
+    'optional lookup is turn-local and a failure is never an invented caption',
+    () async {
+      const input = '鱼缸岛相册里第二张照片是什么样？';
+      var reads = 0;
+      final local = DshAppTools(
+        service: service,
+        owner: DshOwner.parse(input),
+        nonce: 'n',
+        messageId: 'm',
+        at: now,
+        stopped: () async => false,
+        attach: (_) async => fail('unexpected send'),
+        recent: const [],
+        photoQuestion: question(input),
+        readPhoto: (_, q, query, stopped) async {
+          expect(q.fromChat, isFalse);
+          reads++;
+          throw StateError('private local path');
+        },
+      );
+      expect(local.contains('app_island_attach'), isFalse);
+      expect(local.contains('app_island_look'), isTrue);
+      for (final _ in [1, 2]) {
+        final result = await local.run('app_island_look', {
+          'query': '第二张',
+        }, false);
+        expect(result['status'], 'no_result');
+        expect(result['text'], isNot(contains('private local path')));
+      }
+      expect(reads, 1);
+      expect(local.hasPhoto, isFalse);
+    },
+  );
+}

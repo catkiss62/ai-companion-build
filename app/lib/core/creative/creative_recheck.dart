@@ -15,17 +15,39 @@ import 'creative_store.dart';
 import 'creative_worker.dart';
 import 'creative_workspace.dart';
 
-/// Foreground, one-off replay of two local previews explicitly marked by the
-/// +589 migration. Never resume a model job or execute tools from history.
+/// Only finish work explicitly left pending in an interrupted backup. There
+/// is no longer any selection by snapshot, work age or embedded identity list.
+/// Never resume a model job or execute tools taken from history.
 class CreativeRecheck {
   CreativeRecheck(this.db);
   final AppDatabase db;
+  String? _settledEpoch;
+
+  /// The foreground poller owns this object. An import changes the epoch even
+  /// within the same process. A settled save needs no more workspace scans.
+  Future<void> resumeInterrupted() async {
+    const marker = 'creative_migration_v589_v1';
+    const epochKey = 'runtime_state_epoch_v1';
+    final epoch = await db.getSetting(epochKey) ?? '';
+    if (_settledEpoch == epoch) return;
+    final fence = await db.captureBrainWorkFence(settingKeys: const [marker]);
+    if (fence == null || (fence.identity[epochKey] ?? '') != epoch) return;
+    final state = fence.expectedSettings[marker];
+    if (state == 'cleanup') {
+      await CreativeStore(db).collectUnusedSources(workFence: fence);
+      if (!await db.setSettingsAtomically(const {marker: 'done'}, workFence: fence)) return;
+    }
+    if (state == 'cleanup' || state == 'done') {
+      if (!await _drain(epoch)) return;
+    }
+    _settledEpoch = epoch;
+  }
 
   static String identity(Map work) =>
       CreativeContract.hash(jsonEncode([work['id'], work['request_id'], work['draft']]));
 
-  Future<void> runOnce() async {
-    if (!await db.brainWorkAllowed()) return;
+  Future<bool> _drain(String epoch) async {
+    if (!await db.brainWorkAllowed()) return false;
     final pending = await (await db.database).query(
       'settings',
       columns: ['key'],
@@ -35,29 +57,32 @@ class CreativeRecheck {
     );
     // Two serial native previews, each with a 25 s watchdog. The normal
     // worker uses the same lease in the foreground and background engines.
-    if (pending.isEmpty ||
-        !await db.tryAcquireLocalLease(CreativeWorker.lease, holdFor: const Duration(seconds: 90))) {
-      return;
+    if (pending.isEmpty) return true;
+    if (!await db.tryAcquireLocalLease(CreativeWorker.lease, holdFor: const Duration(seconds: 90))) {
+      return false;
     }
     try {
       final fence = await db.captureBrainWorkFence(leaseKey: CreativeWorker.lease);
-      if (fence == null) return;
+      if (fence == null || (fence.identity['runtime_state_epoch_v1'] ?? '') != epoch) return false;
       for (final row in pending) {
-        if (!await db.brainWorkFenceCurrent(fence)) return;
+        if (!await db.brainWorkFenceCurrent(fence)) return false;
         final id = (row['key'] as String).substring(CreativeContract.metaPrefix.length);
         try {
           await _replay(id, fence);
         } on MissingPluginException {
-          return; // The engine was not ready. Leave both checkpoints intact.
+          return false; // The engine was not ready. Leave both checkpoints intact.
         } on PlatformException {
-          return;
+          return false;
         } on TimeoutException {
-          return;
+          return false;
         } on FormatException {
           // An unreadable work record is not permission to replace it.
           continue;
         }
       }
+      // Recheck next sweep after a CAS race or a busy native preview. On
+      // success the persisted markers have been removed.
+      return false;
     } finally {
       await db.releaseLocalLease(CreativeWorker.lease);
     }

@@ -1,3 +1,5 @@
+import 'package:crypto/crypto.dart' show sha256;
+import 'qq_outgoing_stickers.dart';
 import 'qq_sticker_collection.dart';
 import '../../core/stickers/collected_sticker_storage.dart';
 import '../../core/rules/user_address_policy.dart';
@@ -6,7 +8,7 @@ import 'qq_reply_recovery.dart';
 import 'qq_ingress_buffer.dart';
 import 'dart:async';
 import 'dart:io';
-import 'package:sqflite/sqflite.dart' show DatabaseExecutor, ConflictAlgorithm;
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor, DatabaseException, ConflictAlgorithm;
 import '../../features/singing/qq_singing_requests.dart';
 import '../../features/singing/singing_request.dart';
 import 'qq_singing_intent.dart';
@@ -106,6 +108,7 @@ class QqRuntime {
   final QqIllustrationService illustrations;
   final QqPublicWeb publicWeb;
   final QqEchoService echoes;
+  final _outgoingStickers = QqOutgoingStickers();
   final JevDecisionGateway groupDecisions;
   final Future<String> Function(String,Map<String,Object?>,String,int)? privatePrompt;
   final Future<bool> Function(Object?)? privateCurrent;
@@ -276,7 +279,7 @@ class QqRuntime {
     if (group && urls.isNotEmpty) {
       final row = (await (await store.db.database).query('qq_archive',
           columns: ['id','seq','version','conversation_id','platform_id','received_at','observed_at',
-            'accepted_identity','accepted_policy','context_meta','sender'],
+            'accepted_identity','accepted_policy','context_meta','sender','role','content','owner'],
           where:'seq=? AND conversation_id=? AND platform_id=?',whereArgs:[seq,cid,id],limit:1)).firstOrNull;
       if (row != null && !_stopped) {
         _visionReview.remember(row,urls,now().millisecondsSinceEpoch,group:true);
@@ -415,6 +418,15 @@ class QqRuntime {
       var followupObserved = false;
       var viewed=0;
       QqCollectCandidate? collection;
+      final addressing = QqAddressing(store,api);
+      Future<bool> canCollect(Map<String,Object?> source,String digest) async {
+        try {
+          return await addressing.canCollect(b,source,digest,_outgoingStickers);
+        } on DatabaseException {
+          // Missing ownership evidence only disables collecting this image.
+          return false;
+        }
+      }
       final collectEnabled=await CollectedStickerStorage(db:store.db).enabled();
       // Resolve before scanning the images: a later bystander's attachment
       // must not overwrite the group member's requested candidate.
@@ -453,15 +465,16 @@ class QqRuntime {
               originalObserver:(collectEnabled || b.group) && ordinal<origins.length && origins[ordinal]=='outer'?
                 (bytes,mime,hash) async {
                   if(b.group && o.echoEnabled) echoes.remember(b,row,image,bytes,mime,hash,now().millisecondsSinceEpoch);
+                  if (!await canCollect(row,hash)) return;
                   if (b.group) _visionReview.rememberOriginal(cid,seq,ordinal,hash);
                   if(collectEnabled && bytes.length<=CollectedStickerStorage.maxBytes &&
                       (collectRequest == null || collectTarget?.source.row['seq'] == seq && collectTarget?.ordinal == ordinal)) {
-                    observedCollection=QqCollectCandidate(bytes:bytes,imageId:image['id'] as String,hash:hash,description:'');
+                    observedCollection=QqCollectCandidate(source:row,bytes:bytes,imageId:image['id'] as String,hash:hash,description:'');
                   }
                 }:null);
             await store.observation(fence,image['id'] as String,'viewed',result.text,result.fingerprint);
             final candidate=observedCollection;
-            if(candidate!=null) collection=QqCollectCandidate(bytes:candidate.bytes,imageId:candidate.imageId,hash:candidate.hash,description:result.text);
+            if(candidate!=null) collection=QqCollectCandidate(source:row,bytes:candidate.bytes,imageId:candidate.imageId,hash:candidate.hash,description:result.text);
           } catch(error) {
             if(!await current()) rethrow;
             await store.recordFailure(fence,'vision',error,elapsedMs:operationClock.elapsedMilliseconds,operation:b.id,conversation:b.cid);
@@ -756,7 +769,7 @@ class QqRuntime {
           if (collection == null && !b.rows.any((row) => row['seq'] == collectTarget.source.row['seq']) &&
               reusedDraft == null && recovered == null) {
             try {
-              collection = await QqCollectCandidate.recall(target:collectTarget,review:_visionReview,
+              collection = await QqCollectCandidate.recall(target:collectTarget,review:_visionReview,canCollect:canCollect,
                   store:store,vision:vision,model:model,current:current);
             } catch (_) {
               if (!await current()) throw StateError('context_invalidated');
@@ -792,10 +805,11 @@ class QqRuntime {
       raw=QqCollectCandidate.visible(raw);
       bool collected=false, existing=false;
       if(collectCaption!=null && collection!=null && reusedDraft==null && recovered==null &&
-          (collectRequest==null || !QqCollectionRequest.refuses(raw)) && await current()) {
+          (collectRequest==null || !QqCollectionRequest.refuses(raw)) && await current() &&
+          await canCollect(collection.source, collection.hash)) {
         collectionFact = '本轮尝试收藏没有成功，未保存。';
         try {
-          collected=await collection.save(store,b,current,collectCaption);
+          collected=await collection.save(store,b,current,collectCaption,canCollect:canCollect);
           existing=!collected;
           if (collected) {
             final after=await stickers.stamp();
@@ -979,6 +993,7 @@ class QqRuntime {
         return illustrationCurrent();
       }
       String fileInfo='';
+      String? stickerDigest;
       phase='media_upload';
       if(illustration!=null) {
         try {
@@ -1010,6 +1025,7 @@ class QqRuntime {
         try {
           final bytes=await stickers.bytes(selected);
           fileInfo=await api.uploadImage(group:b.group,target:b.target,bytes:bytes.bytes,filename:bytes.filename,current:current);
+          if (b.group) stickerDigest=sha256.convert(bytes.bytes).toString();
         } catch(error) {if(!await current()) rethrow;await store.recordFailure(fence,phase,error,elapsedMs:operationClock.elapsedMilliseconds,operation:b.id,conversation:b.cid);
           status('media_failed');if(text.isEmpty) {await store.mark(b,'media_failed');return;}}
       }
@@ -1030,10 +1046,21 @@ class QqRuntime {
       await store.mark(b,'generated',text:text,sticker:stickerKey);
       phase='send';
       await store.mentioned(b);
+      var partStartedAt=0;
       await QqReplyDelivery(api).send(group:b.group,target:b.target,messageId:replyRow['platform_id'] as String,
-        text:text,messages:parts,fileInfo:fileInfo,current:current,beforeSend:()=>store.mark(b,'sending'),
+        text:text,messages:parts,fileInfo:fileInfo,current:current,beforeSend:() async {
+          await store.mark(b,'sending');
+          if(stickerDigest!=null)partStartedAt=now().millisecondsSinceEpoch;
+        },
         planned:(count)=>tasks.plan(b,count),
         confirmedPart:(sequence,content,image,language) async {
+          // The actual image part can be captioned or sent separately on
+          // platform rejection. Upload alone is never a sending receipt.
+          final digest=stickerDigest;
+          if(image && digest!=null) {
+            _outgoingStickers.confirmed(cid:b.cid,identity:b.rows.last['accepted_identity'] as String,
+              digest:digest,text:content,startedAt:partStartedAt);
+          }
           if(image && illustration!=null)await store.illustrationAudit(b,'sent',now().millisecondsSinceEpoch,{});
           await tasks.confirmed(b,sequence,content,image,language);
         },
@@ -1300,6 +1327,7 @@ class QqRuntime {
   }
   Future<void> stop() async {
     _songMenus.clear();
+    _outgoingStickers.clear();
     _stopped=true;_presenceTimer?.cancel();_replyRecoveryTimer?.cancel();for(final t in [..._timers.values,..._summaryTimers.values,..._maintenanceTimers.values]) {t.cancel();}
     _timers.clear();_summaryTimers.clear();_maintenanceTimers.clear();_imageUrls.clear();_imageExpires.clear();_visionReview.clear();_activeDecision?.cancel();
     for(final client in _clients.toList()) {client.close();}vision.close();voice.close();echoes.clear();publicWeb.clear();

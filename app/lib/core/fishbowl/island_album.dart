@@ -148,13 +148,15 @@ extension IslandAlbum on IslandService {
 
   Future<Map<String, dynamic>> _readIslandAlbum(
     String fish,
-    String token,
-  ) async {
+    String token, {
+    bool index = true,
+  }) async {
     await _readReady(fish, _albumReadLimit);
     try {
       final b = await _binding();
       final result = await client.read(IslandRead.album, token);
-      if (b != null &&
+      if (index &&
+          b != null &&
           b['id'] == fish &&
           b['token'] == token &&
           result['_staleRead'] != true &&
@@ -231,6 +233,109 @@ extension IslandAlbum on IslandService {
         .firstOrNull;
     if (item == null) throw const IslandError('暂时没能找到对应的岛照。');
     return _photoSource(fish, item, valid);
+  }
+
+  /// Read-only access for an explicit visual question. Do not import, attach,
+  /// generate a story or create an order. Never trust a tool-supplied file ID.
+  Future<({String fish, List<int> bytes, Future<bool> Function() current})>
+  photoForVision(
+    String nonce,
+    String query, {
+    required String ownerRequest,
+    required IslandPhotoLibrary library,
+    required DateTime beforeAt,
+    required bool fromChat,
+    String? messageId,
+    Future<bool> Function()? cancelled,
+  }) async {
+    final b = await _require(nonce, enabled: true);
+    final fish = b['id'] as String;
+    final epoch = (await store.profile(fish, withBudget: false))['epoch'];
+    const stopped = IslandError('这次查看岛照已停止，或照片已不可用。');
+    const reset = 'conversation_context_reset_at';
+    final fence = await library.db.captureBrainWorkFence(
+      settingKeys: const [reset, 'conversation_context_reset_count'],
+    );
+    if (fence == null) throw stopped;
+    Future<bool> valid() async =>
+        !(await cancelled?.call() ?? false) &&
+        await activeBinding(nonce) &&
+        (await store.profile(fish, withBudget: false))['epoch'] == epoch &&
+        await library.db.brainWorkFenceCurrent(fence);
+    Future<List<Map>> album() async {
+      if (!await valid()) throw stopped;
+      final response = await _readIslandAlbum(
+        fish,
+        b['token'] as String,
+        index: false,
+      );
+      if (!await valid()) throw stopped;
+      return _islandImages(response, fish);
+    }
+
+    late final String identity;
+    late final Future<List<int>> Function() load;
+    Future<bool> Function()? shared;
+    if (fromChat) {
+      final photo = await library.sentPhotoForVision(
+        messageId: messageId,
+        beforeAt: beforeAt,
+        resetAt: int.tryParse(fence.expectedSettings[reset] ?? '') ?? 0,
+      );
+      identity = photo.identity;
+      load = photo.read;
+      shared = photo.current;
+      // The inbox expires after seven days and is local to this installation.
+      // If absent, re-establish ownership from this fish's authenticated page,
+      // never from the caption, the latest item or an arbitrary URL.
+      if (!await valid() ||
+          !await shared() ||
+          await _imageVetoed(await store.db, fish, identity))
+        throw stopped;
+      final known = await (await store.db).query(
+        'island_album_inbox',
+        columns: ['rid'],
+        where: 'fish=? AND identity_hash=? AND album=?',
+        whereArgs: [fish, identity, photo.albumId],
+        limit: 1,
+      );
+      if (known.isEmpty &&
+          !(await album()).any(
+            (item) =>
+                IslandPhotoLibrary.key(fish, item['item_id'] as String) ==
+                identity,
+          )) {
+        throw const IslandError('当前鱼缸岛账号下无法核实这张照片。');
+      }
+    } else {
+      final item = IslandPhotoLibrary.selectForVision(
+        await album(),
+        query,
+        ownerRequest,
+      );
+      if (item == null)
+        throw const IslandError('岛上相册当前没有找到指定的成片。', code: 'photo_selection');
+      final id = item['item_id'] as String;
+      identity = IslandPhotoLibrary.key(fish, id);
+      load = () => _readIslandFile(fish, id);
+    }
+    Future<bool> current() async {
+      if (!await valid() ||
+          await _imageVetoed(await store.db, fish, identity) ||
+          (shared != null && !await shared()))
+        return false;
+      final local = await library.db.companionAlbumItemForSource(
+        IslandPhotoLibrary.source,
+        identity,
+      );
+      return local == null || IslandPhotoLibrary.restorable(local);
+    }
+
+    if (!await current()) throw stopped;
+    final bytes = await load();
+    IslandPhotoLibrary.mime(bytes);
+    if (!await current()) throw stopped;
+    return (fish: fish, bytes: bytes, current: current);
   }
 
   Future<String> queueIslandPhoto(

@@ -1,7 +1,41 @@
+import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_photo_library.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'visual questions retain explicit owner conditions and relative order',
+    () {
+      final shots = [
+        {'kind': 'photo', 'item_id': 'al_0000000000000001', 'what': '花园'},
+        {'kind': 'photo', 'item_id': 'al_0000000000000002', 'what': '港口'},
+        {
+          'kind': 'photo',
+          'item_id': 'al_0000000000000003',
+          'what': '合照',
+          'with': ['阿晴'],
+        },
+      ];
+      Map? select(String text, [String query = '照片']) =>
+          IslandPhotoLibrary.selectForVision(shots, query, text);
+      expect(select('鱼缸岛你看看第二张照片里有什么', ''), shots[1]);
+      expect(select('你能看一下鱼缸岛里第二张照片吗？', ''), shots[1]);
+      expect(select('你看看鱼缸岛里港口那张照片', ''), shots[1]);
+      expect(select('鱼缸岛里最新的照片里有什么', ''), shots[0]);
+      expect(select('你看看鱼缸岛里和阿晴的合照怎么样', ''), shots[2]);
+      expect(select('鱼缸岛第二张照片里面穿的衣服是什么颜色？', ''), shots[1]);
+      expect(select('鱼缸岛相册里和阿晴的合照好看吗'), shots[2]);
+      expect(select('你去看看鱼缸岛港口那张照片，图里是什么'), shots[1]);
+      expect(select('你看看鱼缸岛相册里最新的照片'), shots.first);
+      expect(select('鱼缸岛 al_0000000000000001 里有什么'), shots.first);
+      expect(select('鱼缸岛第二张照片里有什么', '第一张照片'), isNull);
+      expect(select('看看鱼缸岛港口的照片，里面有什么', '花园的照片'), isNull);
+      expect(select('鱼缸岛相册里和阿晶的合照好看吗'), isNull);
+      expect(select('鱼缸岛 al_0000000000000004 里有什么'), isNull);
+      expect(() => select('看看鱼缸岛相册里的照片'), throwsA(isA<IslandError>()));
+    },
+  );
+
   const white = 'al_00000000000000a1';
   const whale = 'al_00000000000000a2';
   const whaleOld = 'al_00000000000000a3';

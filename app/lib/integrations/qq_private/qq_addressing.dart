@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:qq_private_bridge/qq_private_bridge.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 import 'qq_store.dart';
+import 'qq_outgoing_stickers.dart';
 import '../../core/database/brain_work_fence.dart';
 import '../../core/qq/qq_mention_targets.dart';
 
@@ -35,6 +37,40 @@ class QqAddressing {
     return rows.reversed.toList();
   }
 
+  static Future<String> _member(DatabaseExecutor sql, String key) async {
+    final raw = await BrainWorkFence.value(sql, key);
+    if (raw.isEmpty) return '';
+    try {
+      final value = jsonDecode(raw);
+      if (QqMentionTargets.valid(value)) return value as String;
+    } on FormatException { /* Unusable legacy cache. */ }
+    return '';
+  }
+
+  Future<bool> _sent(DatabaseExecutor sql, String cid, String group, String id) async {
+    if (id.isEmpty) return false;
+    final own = await sql.query('qq_archive', columns: ['id'],
+      where: "conversation_id=? AND role='assistant' AND platform_id=?", whereArgs: [cid, id], limit: 1);
+    return own.isNotEmpty || api.confirmedMessage(group: true, target: group, platformId: id);
+  }
+
+  // Apply only to collection. Ordinary conversation, quoting and observation
+  // must still work when a group member posts images alongside text.
+  Future<bool> canCollect(QqBatch batch, Map<String, Object?> source,
+      String digest, QqOutgoingStickers recent) async {
+    if (!batch.group) return true;
+    if (source['role'] != 'user' || source['conversation_id'] != batch.cid) return false;
+    final sql = await store.db.database;
+    final key = 'qq_self_group_openid_v1:${QqStore.hash([batch.conversation['scope'], batch.target])}';
+    final self = await _member(sql, key);
+    if (self.isNotEmpty && source['sender'] == self) return false;
+    // A receipt may have arrived since the gateway push was accepted.
+    if (await _sent(sql, batch.cid, batch.target, source['platform_id'] as String)) return false;
+    if (self.isNotEmpty || source['owner'] == 1) return true;
+    return !recent.matches(cid: batch.cid, identity: source['accepted_identity'] as String,
+        digest: digest, text: source['content'] as String, receivedAt: source['received_at'] as int);
+  }
+
   Future<({bool mentioned, bool selfEcho})> inspect(Map<String, dynamic> event,
       BrainWorkFence fence, {required String scope, required String group,
       String? outerText}) => store.write(fence, (sql) async {
@@ -50,11 +86,7 @@ class QqAddressing {
     final mentions = rawMentions is List ? rawMentions.whereType<Map>().take(64).toList() : <Map>[];
     final individuals = mentions.where(QqMentionTargets.individual).toList();
     final everyone = mentions.where((m) => m['scope'] == 'all').length;
-    String self = '';
-    try {
-      final value = jsonDecode(await BrainWorkFence.value(sql, key) ?? '""');
-      if (QqMentionTargets.valid(value)) self = value as String;
-    } catch (_) { /* A missing/invalid legacy cache is not an addressing fact. */ }
+    final self = await _member(sql, key);
 
     Future<({bool mentioned, bool selfEcho})> finish(bool mentioned, String source,
         {bool selfEcho = false, String? learn, bool clear = false}) async {
@@ -64,7 +96,7 @@ class QqAddressing {
         await sql.delete('settings', where: 'key=?', whereArgs: [key]);
       }
       if (type == 'GROUP_AT_MESSAGE_CREATE' || mentions.isNotEmpty || targets.isNotEmpty || selfEcho) {
-        final rows = auditRows(await BrainWorkFence.value(sql, diagnosticKey) ?? '[]');
+        final rows = auditRows(await BrainWorkFence.value(sql, diagnosticKey));
         rows.add({'at': DateTime.now().millisecondsSinceEpoch, 'source': source,
           'event': trusted ? type : 'unknown', 'mentioned': mentioned,
           'cache_known': learn != null || self.isNotEmpty && !clear,
@@ -80,9 +112,7 @@ class QqAddressing {
     final id = event['id'], author = event['author'];
     final sender = author is Map ? author['member_openid'] : null;
     if (id is String && id.isNotEmpty && sender is String && sender.isNotEmpty) {
-      final own = (await sql.query('qq_archive', columns: ['id'],
-        where: "conversation_id=? AND role='assistant' AND platform_id=?", whereArgs: [cid, id], limit: 1)).isNotEmpty;
-      if (own || api.confirmedMessage(group: true, target: group, platformId: id)) {
+      if (await _sent(sql, cid, group, id)) {
         return finish(false, 'self_echo', selfEcho: true,
           learn: QqMentionTargets.valid(sender) ? sender : null);
       }

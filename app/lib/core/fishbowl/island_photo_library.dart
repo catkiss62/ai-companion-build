@@ -22,6 +22,106 @@ class IslandChatPhoto {
   final Future<List<int>> Function() load;
 }
 
+/// The source is always revalidated against the current fish by IslandAlbum.
+/// Do not substitute a newer album entry for a missing chat attachment.
+extension IslandChatReadback on IslandPhotoLibrary {
+  Future<
+    ({
+      String albumId,
+      String identity,
+      Future<List<int>> Function() read,
+      Future<bool> Function() current,
+    })
+  >
+  sentPhotoForVision({
+    required DateTime beforeAt,
+    required int resetAt,
+    String? messageId,
+  }) async {
+    const prefix = 'assistant_album_image:';
+    final sql = await db.database;
+    final scope = messageId == null ? '' : 'AND m.id=? ';
+    final rows = await sql.rawQuery(
+      'SELECT a.* FROM messages m JOIN message_attachments a ON a.message_id=m.id '
+      "WHERE m.role='assistant' AND m.created_at>=? AND m.created_at<? "
+      "AND a.kind='image' AND a.source GLOB 'assistant_album_image:island-*' "
+      '$scope'
+      'ORDER BY m.created_at DESC,m.rowid DESC,a.created_at DESC LIMIT 2',
+      [
+        resetAt,
+        beforeAt.millisecondsSinceEpoch,
+        if (messageId != null) messageId,
+      ],
+    );
+    if (rows.isEmpty)
+      throw const IslandError('这段聊天里没有找到对应的已发岛照。', code: 'photo_selection');
+    if (rows.length > 1 &&
+        rows.first['message_id'] == rows.last['message_id']) {
+      throw const IslandError('那条消息里有多张岛照，需要再指定哪一张。', code: 'photo_selection');
+    }
+    final photo = MessageAttachment.fromDb(rows.first);
+    final album = photo.source.substring(prefix.length);
+    final identity = album.substring(
+      IslandPhotoLibrary.remote(album)
+          ? IslandPhotoLibrary.remotePrefix.length
+          : 'island-'.length,
+    );
+    final hash = RegExp(r'^[0-9a-f]{64}$');
+    if (!hash.hasMatch(identity) ||
+        !hash.hasMatch(photo.blobId) ||
+        !MediaBlobStorage.isMediaReference(photo.originalPath) ||
+        photo.byteSize < 12 ||
+        photo.byteSize > 8 * 1024 * 1024) {
+      throw const IslandError('这张岛照没有可核实的聊天原图。', code: 'photo_selection');
+    }
+    // Verify the original's ownership and digest; never pass a thumbnail or a
+    // path taken verbatim from the transcript to the vision service.
+    Future<bool> current() async {
+      final found = await (await db.database).rawQuery(
+        'SELECT 1 FROM message_attachments a JOIN messages m ON m.id=a.message_id '
+        'JOIN media_blobs b ON b.id=a.blob_id '
+        "WHERE a.id=? AND a.message_id=? AND a.kind='image' AND m.role='assistant' "
+        'AND m.created_at>=? AND m.created_at<? AND a.source=? AND a.blob_id=? '
+        'AND a.original_path=? AND b.original_sha256=a.blob_id AND b.message_ref_count>0 '
+        'AND b.byte_size=? AND b.original_path=? LIMIT 1',
+        [
+          photo.id,
+          photo.messageId,
+          resetAt,
+          beforeAt.millisecondsSinceEpoch,
+          photo.source,
+          photo.blobId,
+          photo.originalPath,
+          photo.byteSize,
+          MediaBlobStorage.requireMediaReferencePath(photo.originalPath),
+        ],
+      );
+      return found.isNotEmpty;
+    }
+
+    Future<List<int>> read() async {
+      try {
+        final file = await MessageAttachmentStorage(
+          db: db,
+        ).fileFor(photo.originalPath);
+        if (await file.length() == photo.byteSize) {
+          final bytes = await file.readAsBytes();
+          if (bytes.length == photo.byteSize &&
+              sha256.convert(bytes).toString() == photo.blobId &&
+              IslandPhotoLibrary.mime(bytes) == photo.mimeType) {
+            return bytes;
+          }
+        }
+      } catch (_) {
+        // Never leak the local file path into model context or a chat.
+      }
+      throw const IslandError('没有找到完整可读的岛照原图。', code: 'photo_selection');
+    }
+
+    return (albumId: album, identity: identity, read: read, current: current);
+  }
+}
+
 /// An album URL is a capability. Do not put the URL, access code or raw item
 /// number in the main DB, conversation, photo caption, or a transferred backup.
 class IslandPhotoLibrary {
@@ -86,6 +186,7 @@ class IslandPhotoLibrary {
     List<Map> items,
     String query, {
     String ownerRequest = '',
+    bool requireUnique = false,
   }) {
     if (items.isEmpty) return null;
     final owner = islandNameMentions(islandText(ownerRequest, 2000));
@@ -176,7 +277,57 @@ class IslandPhotoLibrary {
     if (ids.isNotEmpty) {
       return matches.where((item) => item['item_id'] == ids.single).firstOrNull;
     }
+    if (requireUnique && matches.skip(1).isNotEmpty) {
+      throw const IslandError(
+        '找到了多张符合条件的岛照，需要再指定第几张或哪一张。',
+        code: 'photo_selection',
+      );
+    }
     return matches.firstOrNull;
+  }
+
+  /// Strip the question about pixels only for readback. Both the owner's
+  /// identifying terms and the tool query must still match the same item.
+  static Map? selectForVision(List<Map> items, String query, String owner) {
+    String selection(String text) {
+      final value = text
+          .trim()
+          .replaceAll(RegExp(r'(?:鱼缸岛|鲸鱼岛)(?:里|上|内)'), ' ')
+          .replaceFirst(RegExp(r'吗[？?。!！]*$'), '')
+          .replaceAll(
+            RegExp(
+              r'(?:能不能|可不可以|可以|你能|请|帮我|麻烦你|你)?(?:去|再)?'
+              r'(?:看一下|看一看|看看|瞧瞧|读一下|识别|分析|描述|评价|欣赏)(?:一下|下)?'
+              r'|(?:照片|图片)?(?:编号|ID)[：:\s]*(?=al_)',
+              caseSensitive: false,
+            ),
+            ' ',
+          );
+      // Keep the named subject, kind and ordinal. A question about clothing
+      // or scenery after “照片里” is not another title filter.
+      final end = RegExp(
+        r'(?:(?:照片|合影|合照|原图|图片|艺术照|普通照|自拍|画像|画作|那张|这张)'
+        r'(?=里|中|上|[，,。！？!?]|好看|好不好看|怎么样|的内容|的画面)'
+        r'|al_[0-9a-f]{16}(?=[^0-9a-zA-Z_]|$))',
+      ).firstMatch(value);
+      if (end != null) {
+        final tail = value.substring(end.end);
+        if (!_itemId.hasMatch(tail) && !_ordinal.hasMatch(tail)) {
+          return value.substring(0, end.end);
+        }
+      }
+      return value;
+    }
+
+    final requested = selection(owner);
+    final plan = selection(query);
+    final latest = RegExp('最新|最近|刚刚|刚才').hasMatch(requested);
+    return selectExisting(
+      items,
+      plan,
+      ownerRequest: requested,
+      requireUnique: !latest,
+    );
   }
 
   static Set<String> _people(Map item) {

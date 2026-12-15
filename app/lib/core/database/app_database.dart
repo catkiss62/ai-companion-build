@@ -111,7 +111,6 @@ import '../rules/rule_layer_content_immersive.dart';
 import '../rules/rule_layer_content_v0353.dart';
 import '../rules/rule_layer_content_v0400.dart';
 import '../rules/rule_layer_content_v0417.dart';
-import '../rules/rule_layer_content_v0418.dart';
 import '../rules/rule_layer_content_v04125.dart';
 import '../rules/rule_layer_defaults.dart';
 import '../relationship/relationship_age.dart';
@@ -477,7 +476,6 @@ class AppDatabase {
           whereArgs: [sourceName],
         );
       }
-      await _seedRuleLayers(db);
       await db.insert(
         'settings',
         {'key': 'rule_layers_enabled', 'value': '1'},
@@ -1118,7 +1116,6 @@ class AppDatabase {
     }
     if (oldVersion < 36) {
       await _createV36Tables(db);
-      await _seedRuleLayers(db);
     }
     if (oldVersion < 37) {
       final roomColumns = (await db.rawQuery('PRAGMA table_info(immersive_rooms)'))
@@ -1147,7 +1144,6 @@ class AppDatabase {
           "ALTER TABLE post_turn_jobs ADD COLUMN special_style_key TEXT NOT NULL DEFAULT ''",
         );
       }
-      await _seedRuleLayers(db);
     }
     if (oldVersion < 38) {
       final albumColumns =
@@ -1231,6 +1227,8 @@ class AppDatabase {
         "ON self_review_candidates(source_kind, source_ref) "
         "WHERE status IN ('pending', 'selected')",
       );
+      // Rule cleanup also retires style trials, a table added in v26.
+      // A direct upgrade from pre-v7 builds must create those tables first.
       await _seedRuleLayers(db);
     }
     if (oldVersion < 45) {
@@ -3681,8 +3679,8 @@ class AppDatabase {
             'content': ruleContentV0400_07_special_uncanny,
             'updated_at': DateTime.now().millisecondsSinceEpoch,
           },
-          where: 'key = ?',
-          whereArgs: const ['07_special_uncanny'],
+          where: 'key = ? AND content = ?',
+          whereArgs: ['07_special_uncanny', current],
         );
       }
     }
@@ -3716,8 +3714,8 @@ class AppDatabase {
         'raw_content': content,
         'updated_at': DateTime.now().millisecondsSinceEpoch,
       },
-      where: 'id = ?',
-      whereArgs: const ['builtin.worldbook.special.uncanny'],
+      where: 'id = ? AND raw_content = ?',
+      whereArgs: ['builtin.worldbook.special.uncanny', worldBookCurrent],
     );
   }
 
@@ -3981,107 +3979,28 @@ class AppDatabase {
   }
 
   Future<void> _seedRuleLayers(Database db) async {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    for (final layer in defaultRuleLayers) {
-      await db.insert(
-        'rule_layers',
-        {
-          'key': layer.key,
-          'title': layer.title,
-          'content': layer.content,
-          'load_policy': layer.loadPolicy,
-          'enabled': 1,
-          'locked': layer.locked ? 1 : 0,
-          'updated_at': now,
-        },
-        conflictAlgorithm: ConflictAlgorithm.ignore,
-      );
-      // `locked` now means protected/always enabled, not hidden or
-      // application-overwritten. Manual edits survive every seed pass; a
-      // user can explicitly restore the current bundled default from the UI.
-    }
-    // The older bundled wording named the intense form even when it was not
-    // active. Update only that byte-identical default, never user edits.
-    final intimacyRows = await db.query(
-      'rule_layers',
-      columns: const ['content'],
-      where: 'key = ?',
-      whereArgs: const ['04_intimacy_core'],
-      limit: 1,
-    );
-    if (intimacyRows.isNotEmpty &&
-        sha256.convert(utf8.encode(intimacyRows.first['content'] as String)).toString() ==
-            '72e00c89469b14f1c3312182b3c1a46728594a51569f43b77743238584a36ec4') {
-      await db.update('rule_layers', {
-        'content': defaultRuleLayers.firstWhere((layer) => layer.key == '04_intimacy_core').content,
-        'updated_at': now,
-      }, where: 'key = ?', whereArgs: const ['04_intimacy_core']);
-    }
-    // Stable layer titles are code-owned and are included in the system
-    // prompt. Remove the old age-category label even when the body was edited.
-    await db.update(
-      'rule_layers',
-      {
-        'title': 'Immersive Intimacy Reference',
-        'updated_at': now,
-      },
-      where: 'key = ?',
-      whereArgs: const ['immersive_07_nsfw_source'],
-    );
-    final migrationRows = await db.query(
+    await _readRuleLayers(db);
+    // v0.41.25 originally reset multiple sections unconditionally. Older
+    // snapshots can lack this marker after custom edits. Only recognized
+    // bundled bodies are replaced now, including when importing such a save.
+    await db.insert(
       'settings',
-      columns: const ['value'],
-      where: 'key = ?',
-      whereArgs: const ['minimal_rule_architecture_v04125_applied'],
-      limit: 1,
+      {'key': 'minimal_rule_architecture_v04125_applied', 'value': '1'},
+      conflictAlgorithm: ConflictAlgorithm.replace,
     );
-    if (migrationRows.isEmpty || migrationRows.first['value'] != '1') {
-      // v0.41.25 is an intentional architecture reset requested after an A/B
-      // test: identity stays thin; v0.41.26 subsequently moves optional
-      // personality and expression behavior into explicit world-book modules.
-      // Intimacy rules 04/05/06 and all special-style templates are untouched.
-      for (final entry in ruleContentsV04125.entries) {
-        await db.update(
-          'rule_layers',
-          {'content': entry.value, 'updated_at': now},
-          where: 'key = ?',
-          whereArgs: [entry.key],
-        );
-      }
-      await db.update(
-        'rule_layers',
-        {'content': ruleContentV04125_09_action, 'updated_at': now},
-        where: 'key = ?',
-        whereArgs: const ['09_action_expression_experiment'],
-      );
-      await db.insert(
-        'settings',
-        {'key': 'minimal_rule_architecture_v04125_applied', 'value': '1'},
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
-    }
-    await db.update('rule_layers', {'content': whaleAppearanceRule, 'updated_at': now},
-      where: 'key = ? AND content = ?', whereArgs: ['03_appearance_identity', ruleContentV04125_03_appearance]);
-    final currentPersonality = defaultRuleLayers
-        .firstWhere((layer) => layer.key == '03_personality_seed');
+    final now = DateTime.now().millisecondsSinceEpoch;
     await db.update(
-      'rule_layers',
-      {
-        'content': currentPersonality.content,
-        'updated_at': now,
-      },
-      where: 'key = ? AND content = ?',
-      whereArgs: [currentPersonality.key, legacyPersonalitySeedV1],
+      'special_style_trials',
+      {'status': 'retired', 'ended_at': now, 'updated_at': now},
+      where: "status = 'active' AND style_key IN ('zealot','hunter','double','accomplice')",
     );
-    await db.update(
-      'rule_layers',
-      {
-        'content': currentPersonality.content,
-        'updated_at': now,
-      },
-      where: 'key = ? AND content = ?',
-      whereArgs: [currentPersonality.key, legacyPersonalitySeedV0349],
-    );
+  }
+
+  static final _legacyRuleHashes = _indexRuleHashes();
+
+  // Several revisions have the same keys. Compute the content digest at most
+  // once per changed row, and never issue queries for individual revisions.
+  static Map<String, Set<String>> _indexRuleHashes() {
     final legacyEditableHashes = [
       ...legacyEditableRuleLayerSha256V0342.entries,
       ...legacyEditableRuleLayerSha256V0350.entries,
@@ -4117,119 +4036,117 @@ class AppDatabase {
       ...legacyEditableRuleLayerSha256V0413InstalledSeedDraft.entries,
       ...legacyEditableRuleLayerSha256V0413RejectedCoreEmphasis.entries,
     ];
+    final hashes = <String, Set<String>>{
+      '04_intimacy_core': {'72e00c89469b14f1c3312182b3c1a46728594a51569f43b77743238584a36ec4'},
+    };
     for (final entry in legacyEditableHashes) {
-      final rows = await db.query(
-        'rule_layers',
-        columns: const ['content'],
-        where: 'key = ?',
-        whereArgs: [entry.key],
-        limit: 1,
-      );
-      if (rows.isEmpty) continue;
-      final stored = rows.first['content'] as String? ?? '';
-      if (sha256.convert(utf8.encode(stored)).toString() != entry.value) {
+      (hashes[entry.key] ??= <String>{}).add(entry.value);
+    }
+    return hashes;
+  }
+
+  static const _previousSpecialContents = <String, String>{
+    '07_special_yandere': ruleContentV0353_07_special_yandere,
+    '07_special_seductress': ruleContentV0353_07_special_seductress,
+    '07_special_doll': ruleContentV0353_07_special_doll,
+    '07_special_sharp': ruleContentV0353_07_special_sharp,
+    '07_special_shared': ruleContentV0353_07_special_shared,
+    '07_special_zealot': ruleContentV0353_07_special_zealot,
+    '07_special_hunter': ruleContentV0353_07_special_hunter,
+    '07_special_double': ruleContentV0353_07_special_double,
+    '07_special_accomplice': ruleContentV0353_07_special_accomplice,
+  };
+
+  static bool _isBundledRule(String key, String stored) {
+    if (stored == legacyRuleLayerContentsV0352[key] ||
+        stored == _previousSpecialContents[key] ||
+        stored == ruleContentsV04125[key] ||
+        (key == '09_action_expression_experiment' && stored == ruleContentV04125_09_action) ||
+        (key == '07_base_forthright' && stored == ruleContentV0417_07_base_forthright) ||
+        (key == '03_personality_seed' &&
+            (stored == legacyPersonalitySeedV1 || stored == legacyPersonalitySeedV0349))) {
+      return true;
+    }
+    final hashes = _legacyRuleHashes[key];
+    return hashes != null && hashes.contains(sha256.convert(utf8.encode(stored)).toString());
+  }
+
+  // The initial read is also the result on the normal chat path. Retain
+  // exact-match upgrades even when a previous default is pasted at runtime.
+  // A concurrent edit wins: write only against the snapshot that was checked.
+  Future<List<Map<String, Object?>>> _readRuleLayers(Database db) async {
+    final rows = await db.query('rule_layers', orderBy: 'key ASC');
+    final byKey = {for (final row in rows) row['key'] as String: row};
+    final now = DateTime.now().millisecondsSinceEpoch;
+    var reread = false;
+    for (final layer in defaultRuleLayers) {
+      final key = layer.key;
+      final row = byKey[key];
+      if (row == null) {
+        await db.insert(
+          'rule_layers',
+          {
+            'key': key,
+            'title': layer.title,
+            'content': layer.content,
+            'load_policy': layer.loadPolicy,
+            'enabled': 1,
+            'locked': layer.locked ? 1 : 0,
+            'updated_at': now,
+          },
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+        reread = true;
         continue;
       }
-      final matches = defaultRuleLayers.where((layer) => layer.key == entry.key);
-      if (matches.isEmpty) continue;
-      final current = matches.first;
+
+      final stored = row['content'] as String;
+      // `locked` now means protected/always enabled. Hand edits are still
+      // preserved unless the stored body is exactly an old bundled default.
+      final updateBody = stored != layer.content && _isBundledRule(key, stored);
+      // Only the old category label is replaced independently of body edits.
+      final updateTitle = row['title'] != layer.title &&
+          (key == 'immersive_07_nsfw_source' || stored == _previousSpecialContents[key]);
+      if (!updateBody && !updateTitle) continue;
       await db.update(
         'rule_layers',
         {
-          'content': current.content,
+          if (updateBody) 'content': layer.content,
+          if (updateTitle) 'title': layer.title,
           'updated_at': now,
         },
-        where: 'key = ?',
-        whereArgs: [entry.key],
+        where: 'key = ? AND content = ? AND title = ?',
+        whereArgs: [key, stored, row['title']],
       );
+      reread = true;
     }
-    for (final entry in legacyRuleLayerContentsV0352.entries) {
-      final matches = defaultRuleLayers.where((layer) => layer.key == entry.key);
-      if (matches.isEmpty) continue;
-      await db.update(
-        'rule_layers',
-        {
-          'content': matches.first.content,
-          'updated_at': now,
-        },
-        where: 'key = ? AND content = ?',
-        whereArgs: [entry.key, entry.value],
-      );
-    }
-    const previousSpecialContents = <String, String>{
-      '07_special_yandere': ruleContentV0353_07_special_yandere,
-      '07_special_seductress': ruleContentV0353_07_special_seductress,
-      '07_special_doll': ruleContentV0353_07_special_doll,
-      '07_special_sharp': ruleContentV0353_07_special_sharp,
-      '07_special_shared': ruleContentV0353_07_special_shared,
-    };
-    for (final entry in previousSpecialContents.entries) {
-      final current = defaultRuleLayers.firstWhere((layer) => layer.key == entry.key);
-      await db.update(
-        'rule_layers',
-        {'content': current.content, 'title': current.title, 'updated_at': now},
-        where: 'key = ? AND content = ?',
-        whereArgs: [entry.key, entry.value],
-      );
-    }
-    // v0.41.8 strengthens only the untouched v0.41.7 Forthright & Fiery
-    // template. Any user edit, however small, continues to win.
-    await db.update(
-      'rule_layers',
-      {
-        'content': ruleContentV0418_07_base_forthright,
-        'updated_at': now,
-      },
-      where: 'key = ? AND content = ?',
-      whereArgs: const [
-        '07_base_forthright',
-        ruleContentV0417_07_base_forthright,
-      ],
-    );
     for (final key in retiredSpecialStyleKeysV0400) {
-      final previous = <String>{
-        if (legacyRuleLayerContentsV0352[key] != null)
-          legacyRuleLayerContentsV0352[key]!,
-        switch (key) {
-          '07_special_zealot' => ruleContentV0353_07_special_zealot,
-          '07_special_hunter' => ruleContentV0353_07_special_hunter,
-          '07_special_double' => ruleContentV0353_07_special_double,
-          '07_special_accomplice' => ruleContentV0353_07_special_accomplice,
-          _ => '',
-        },
-      }..remove('');
-      for (final content in previous) {
-        await db.delete(
-          'rule_layers',
-          where: 'key = ? AND content = ?',
-          whereArgs: [key, content],
-        );
+      final stored = byKey[key]?['content'];
+      if (stored is! String || stored.isEmpty ||
+          (stored != legacyRuleLayerContentsV0352[key] && stored != _previousSpecialContents[key])) {
+        continue;
       }
+      await db.delete('rule_layers', where: 'key = ? AND content = ?', whereArgs: [key, stored]);
+      reread = true;
     }
-    await db.update(
-      'special_style_trials',
-      {'status': 'retired', 'ended_at': now, 'updated_at': now},
-      where: "status = 'active' AND style_key IN ('zealot','hunter','double','accomplice')",
-    );
+    return reread ? await db.query('rule_layers', orderBy: 'key ASC') : rows;
   }
 
   Future<void> _migrateUntouchedImmersiveRoomNovelRules(Database db) async {
-    for (final legacy in const <String>[
-      legacyImmersiveDefaultRoomNovelRulesV0397,
-      legacyImmersiveDefaultRoomNovelRulesV04126,
-      legacyImmersiveDefaultRoomNovelRulesV04127,
-      legacyImmersiveDefaultRoomNovelRulesV04155CurvedQuotes,
-    ]) {
-      await db.update(
-        'immersive_rooms',
-        {
-          'novel_rules': immersiveDefaultRoomNovelRules,
-          'updated_at': DateTime.now().millisecondsSinceEpoch,
-        },
-        where: 'novel_rules = ?',
-        whereArgs: [legacy],
-      );
-    }
+    await db.update(
+      'immersive_rooms',
+      {
+        'novel_rules': immersiveDefaultRoomNovelRules,
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      where: 'novel_rules IN (?, ?, ?, ?)',
+      whereArgs: const [
+        legacyImmersiveDefaultRoomNovelRulesV0397,
+        legacyImmersiveDefaultRoomNovelRulesV04126,
+        legacyImmersiveDefaultRoomNovelRulesV04127,
+        legacyImmersiveDefaultRoomNovelRulesV04155CurvedQuotes,
+      ],
+    );
   }
 
   Future<void> _migrateUntouchedPersonalitySpectrum(Database db) async {
@@ -4259,14 +4176,26 @@ class AppDatabase {
           'raw_content': worldBookPersonalitySpectrumV04154,
           'updated_at': now,
         },
-        where: 'id = ?',
-        whereArgs: [row['id']],
+        where: 'id = ? AND raw_content = ?',
+        whereArgs: [row['id'], content],
       );
     }
   }
 
   Future<void> _seedWorldBookPresets(Database db) async {
     final now = DateTime.now().millisecondsSinceEpoch;
+    // Read only preset identities. A user-created behavior with the same
+    // name already supplies a preset, even if its ID is not the bundled ID.
+    final labels = [for (final preset in worldBookSystemPresets) preset.name];
+    final existing = await db.query(
+      'reference_documents',
+      columns: const ['id', 'entry_type', 'name'],
+      where: "id GLOB 'builtin.worldbook.*' OR "
+          "(entry_type = 'behavior' AND name IN (${labels.map((_) => '?').join(',')}))",
+      whereArgs: labels,
+    );
+    final ids = {for (final row in existing) row['id']};
+    final names = {for (final row in existing) if (row['entry_type'] == 'behavior') row['name']};
     Future<void> insert({
       required String id,
       required String name,
@@ -4280,7 +4209,7 @@ class AppDatabase {
       String exclusiveGroup = '',
       String scope = 'all',
     }) async {
-      if (content.trim().isEmpty) return;
+      if (ids.contains(id) || content.trim().isEmpty) return;
       await db.insert(
         'reference_documents',
         {
@@ -4309,14 +4238,7 @@ class AppDatabase {
       // Restored backups may already contain one of today's bundled defaults
       // as a user-authored row. Keep that stable row instead of injecting a
       // second copy of the same module under a new built-in ID.
-      final existing = await db.query(
-        'reference_documents',
-        columns: const ['id'],
-        where: 'id = ? OR (name = ? AND entry_type = ?)',
-        whereArgs: [preset.id, preset.name, 'behavior'],
-        limit: 1,
-      );
-      if (existing.isNotEmpty) continue;
+      if (ids.contains(preset.id) || names.contains(preset.name)) continue;
       await insert(
         id: preset.id,
         name: preset.name,
@@ -4333,6 +4255,7 @@ class AppDatabase {
 
     final templates = await _promptTemplateContents(db);
     for (final option in PersonalityCatalog.bases) {
+      if (ids.contains('builtin.worldbook.personality.${option.key}')) continue;
       final content = PersonalityCatalog.compileProfile(
         option.key,
         PersonalityCatalog.noneKey,
@@ -4351,6 +4274,7 @@ class AppDatabase {
       );
     }
     for (final option in PersonalityCatalog.postures) {
+      if (option.key != 'younger' && ids.contains('builtin.worldbook.posture.${option.key}')) continue;
       final content = PersonalityCatalog.compileProfile(
         PersonalityCatalog.noneKey,
         option.key,
@@ -4375,8 +4299,8 @@ class AppDatabase {
           await db.update(
             'reference_documents',
             {'raw_content': content, 'updated_at': now},
-            where: 'id = ?',
-            whereArgs: const ['builtin.worldbook.posture.younger'],
+            where: 'id = ? AND raw_content = ?',
+            whereArgs: ['builtin.worldbook.posture.younger', existingRaw],
           );
         }
       }
@@ -4390,6 +4314,7 @@ class AppDatabase {
       );
     }
     for (final option in PersonalityCatalog.specialStyles) {
+      if (ids.contains('builtin.worldbook.special.${option.key}')) continue;
       final content = PersonalityCatalog.compileSpecial(
         option.key,
         intimacyActive: false,
@@ -4479,224 +4404,345 @@ class AppDatabase {
       where: 'key = ? AND value = ?',
       whereArgs: const ['tts_replacements_json', '{"Yuki":"有希"}'],
     );
-    final minimalPersonaMigration =
-        await getSetting('minimal_persona_default_v04125_applied');
-    if (minimalPersonaMigration != '1') {
-      await setSetting('personality_base_key', 'none');
-      await setSetting('personality_posture_key', 'none');
-      // Dynamic Moe is another personality prompt layer. Keep its state and
-      // UI intact, but default this minimal-persona build to no injection.
-      await setSetting('moe_expression_enabled', '0');
-      final now = DateTime.now().millisecondsSinceEpoch;
-      await db.update(
-        'personality_trials',
-        {'status': 'ended', 'ended_at': now, 'updated_at': now},
-        where: "status = 'active' AND base_key = ? AND posture_key = ?",
-        whereArgs: const ['neutral', 'equal'],
-      );
-      await db.update(
-        'personality_profile_versions',
-        {'active': 0, 'retired_at': now},
-        where: 'active = 1',
-      );
-      await setSetting('minimal_persona_default_v04125_applied', '1');
+    await _upgradePromptDefaults(db);
+    // Exact-value migration only: preserve every custom alias edit while also
+    // accepting the user's literal slash spelling in the reviewed default.
+    await db.update(
+      'reference_documents',
+      {
+        'aliases': '造梗|玩梗|造梗/玩梗',
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      where: 'builtin = 0 AND entry_type = ? AND name = ? AND aliases = ?',
+      whereArgs: const ['behavior', '造梗能力', '造梗|玩梗'],
+    );
+    await ensureDeviceId();
+  }
+
+  /// The marker snapshot belongs to the current database, not a process
+  /// cache. Importing an older backup can put any of these revisions back.
+  Future<void> _upgradePromptDefaults(Database handle) async {
+    const minimal = 'minimal_persona_default_v04125_applied';
+    const runtime = 'worldbook_runtime_v04126_applied';
+    const bundle = 'worldbook_daily_bundle_v04127_applied';
+    const rendering = 'worldbook_daily_rendering_v04128_applied';
+    const cleanup = 'worldbook_humor_cleanup_v04128_applied';
+    const humorRestore = 'worldbook_humor_restore_v04149_applied';
+    const humorDefault = 'worldbook_humor_user_default_v04155_applied';
+    const defaults = 'worldbook_user_defaults_v04156_applied';
+    const expression = 'worldbook_natural_user_default_v04157_applied';
+    const volume = 'emotion_sound_volume_default_v0381_applied';
+    const classic = [
+      minimal, runtime, bundle, rendering, cleanup, humorRestore, humorDefault, defaults, expression,
+    ];
+    const keys = {
+      ...classic, volume, MoeExpressionDefaultPolicy.markerKey,
+      spokenDialogueDefaultMarkerV042108, spokenDialogueDefaultMarkerV042120,
+      naturalChatV115Marker, naturalChatV116Marker, naturalChatV134Marker,
+      autonomyPromptRevisionMarker,
+    };
+
+    Future<Set<String>> applied(DatabaseExecutor sql) async {
+      final rows = await sql.query('settings', columns: ['key'],
+        where: "value = '1' AND key IN (${List.filled(keys.length, '?').join(',')})",
+        whereArgs: keys.toList());
+      return {for (final row in rows) row['key'] as String};
     }
-    final worldBookMigration =
-        await getSetting('worldbook_runtime_v04126_applied');
-    if (worldBookMigration != '1') {
-      final now = DateTime.now().millisecondsSinceEpoch;
-      await db.update(
-        'personality_trials',
-        {'status': 'ended', 'ended_at': now, 'updated_at': now},
-        where: "status = 'active'",
-      );
-      await db.update(
-        'special_style_trials',
-        {'status': 'ended', 'ended_at': now, 'updated_at': now},
-        where: "status = 'active'",
-      );
-      await db.update(
-        'rule_layers',
-        {'content': '', 'updated_at': now},
-        where: 'key IN (?, ?, ?, ?)',
-        whereArgs: const [
-          '02_daily',
-          '03_behavior',
-          '03_personality_seed',
-          '09_action_expression_experiment',
-        ],
-      );
-      await setSetting('personality_base_key', 'none');
-      await setSetting('personality_posture_key', 'none');
-      await setSetting('moe_expression_enabled', '0');
-      await setSetting('worldbook_runtime_v04126_applied', '1');
-    }
-    final dailyWorldBookBundleMigration =
-        await getSetting('worldbook_daily_bundle_v04127_applied');
-    if (dailyWorldBookBundleMigration != '1') {
-      await db.delete(
-        'reference_documents',
-        where: 'builtin = 1 AND id IN (?, ?, ?, ?, ?)',
-        whereArgs: const [
-          'builtin.worldbook.action_expression',
-          'builtin.worldbook.anti_template',
-          'builtin.worldbook.no_mind_reading',
-          'builtin.worldbook.crisp_colloquial',
-          'builtin.worldbook.humor_experiment',
-        ],
-      );
-      await setSetting('worldbook_daily_bundle_v04127_applied', '1');
-    }
-    final dailyRenderingMigration =
-        await getSetting('worldbook_daily_rendering_v04128_applied');
-    if (dailyRenderingMigration != '1') {
-      const reviewedDailyWorldBookSha256 =
-          'dcc56ad0a68b0b872a321af0ffcdc6bdd65135bae6d74143233a664d513f94fc';
-      final rows = await db.query(
-        'reference_documents',
-        columns: const ['id', 'raw_content'],
-        where: 'id = ? AND builtin = 1',
-        whereArgs: const ['builtin.worldbook.daily_conversation'],
-      );
-      for (final row in rows) {
-        final raw = row['raw_content'] as String? ?? '';
-        if (sha256.convert(utf8.encode(raw)).toString() !=
-            reviewedDailyWorldBookSha256) {
-          continue;
-        }
-        await db.update(
-          'reference_documents',
-          {
-            'raw_content': worldBookDailyConversationV04128,
-            'updated_at': DateTime.now().millisecondsSinceEpoch,
-          },
-          where: 'id = ?',
-          whereArgs: [row['id']],
-        );
+
+    final completed = await applied(handle);
+    if (completed.length == keys.length) return;
+    final done = await handle.transaction((db) async {
+      // A second engine can finish the upgrade while we acquire the lock.
+      final done = await applied(db);
+      Future<void> setSetting(String key, String value) => _writeControlledSetting(db, key, value);
+
+      // These stages always used to run in order. A later one proves that
+      // an earlier missing marker is a gap, not permission to reset again.
+      final recent = done.any((key) => const {
+        spokenDialogueDefaultMarkerV042108, spokenDialogueDefaultMarkerV042120,
+        naturalChatV115Marker, naturalChatV116Marker, naturalChatV134Marker,
+        autonomyPromptRevisionMarker,
+      }.contains(key));
+      var last = recent ? classic.length - 1 : classic.lastIndexWhere(done.contains);
+      if (done.contains(MoeExpressionDefaultPolicy.markerKey) && last < classic.indexOf(cleanup)) {
+        last = classic.indexOf(cleanup);
       }
-      await setSetting('worldbook_daily_rendering_v04128_applied', '1');
-    }
-    final humorWorldBookCleanup =
-        await getSetting('worldbook_humor_cleanup_v04128_applied');
-    if (humorWorldBookCleanup != '1') {
-      const reviewedChaosEngineSha256 =
-          'a2954d02b1c30059021955498a82baa1b7baff00139cae9e3cb20a84cd1c3249';
-      final rows = await db.query(
-        'reference_documents',
-        columns: const ['id', 'raw_content'],
-        where: 'builtin = 0 AND entry_type = ? AND name = ?',
-        whereArgs: const ['behavior', '造梗能力'],
-      );
-      for (final row in rows) {
-        final raw = row['raw_content'] as String? ?? '';
-        if (sha256.convert(utf8.encode(raw)).toString() !=
-            reviewedChaosEngineSha256) {
-          continue;
+      // Later releases predate the new grouped check. Keep an explicit
+      // manual off when the old V130 marker alone was omitted in a backup.
+      if (!done.contains(MoeExpressionDefaultPolicy.markerKey) &&
+          last >= classic.indexOf(humorRestore) &&
+          await SqliteSettingsReader.read(db, 'moe_expression_enabled') != null) {
+        await setSetting(MoeExpressionDefaultPolicy.markerKey, '1');
+        done.add(MoeExpressionDefaultPolicy.markerKey);
+      }
+      for (final key in classic.take(last + 1)) {
+        if (done.add(key)) await setSetting(key, '1');
+      }
+      if (done.contains(spokenDialogueDefaultMarkerV042120) &&
+          done.add(spokenDialogueDefaultMarkerV042108)) {
+        await setSetting(spokenDialogueDefaultMarkerV042108, '1');
+      }
+      if (!done.contains(minimal)) {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        await db.update('personality_profile_versions',
+          {'active': 0, 'retired_at': now}, where: 'active = 1');
+        await setSetting(minimal, '1');
+      }
+      if (!done.contains(runtime)) {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        for (final table in ['personality_trials', 'special_style_trials']) {
+          await db.update(table, {'status': 'ended', 'ended_at': now, 'updated_at': now},
+            where: "status = 'active'");
         }
+        // The other two v0.41.25 defaults were empty already. Only clear
+        // literal untouched templates, never an edited or imported body.
+        await db.update('rule_layers', {'content': '', 'updated_at': now},
+          where: '(key = ? AND content = ?) OR (key = ? AND content = ?)',
+          whereArgs: const [
+            '02_daily', ruleContentV04125_02_daily,
+            '09_action_expression_experiment', ruleContentV04125_09_action,
+          ]);
+        await setSetting('personality_base_key', 'none');
+        await setSetting('personality_posture_key', 'none');
+        if (!done.contains(MoeExpressionDefaultPolicy.markerKey)) {
+          await setSetting('moe_expression_enabled', '0');
+        }
+        await setSetting(runtime, '1');
+      }
+      if (!done.contains(bundle)) {
+        await db.delete(
+          'reference_documents',
+          where: 'builtin = 1 AND id IN (?, ?, ?, ?, ?)',
+          whereArgs: const [
+            'builtin.worldbook.action_expression',
+            'builtin.worldbook.anti_template',
+            'builtin.worldbook.no_mind_reading',
+            'builtin.worldbook.crisp_colloquial',
+            'builtin.worldbook.humor_experiment',
+          ],
+        );
+        await setSetting(bundle, '1');
+      }
+      if (!done.contains(rendering)) {
+        const reviewedDailyWorldBookSha256 =
+            'dcc56ad0a68b0b872a321af0ffcdc6bdd65135bae6d74143233a664d513f94fc';
+        final rows = await db.query(
+          'reference_documents',
+          columns: const ['id', 'raw_content'],
+          where: 'id = ? AND builtin = 1',
+          whereArgs: const ['builtin.worldbook.daily_conversation'],
+        );
+        for (final row in rows) {
+          final raw = row['raw_content'] as String? ?? '';
+          if (sha256.convert(utf8.encode(raw)).toString() !=
+              reviewedDailyWorldBookSha256) {
+            continue;
+          }
+          await db.update(
+            'reference_documents',
+            {
+              'raw_content': worldBookDailyConversationV04128,
+              'updated_at': DateTime.now().millisecondsSinceEpoch,
+            },
+            where: 'id = ?',
+            whereArgs: [row['id']],
+          );
+        }
+        await setSetting(rendering, '1');
+      }
+      if (!done.contains(cleanup)) {
+        const reviewedChaosEngineSha256 =
+            'a2954d02b1c30059021955498a82baa1b7baff00139cae9e3cb20a84cd1c3249';
+        final rows = await db.query(
+          'reference_documents',
+          columns: const ['id', 'raw_content'],
+          where: 'builtin = 0 AND entry_type = ? AND name = ?',
+          whereArgs: const ['behavior', '造梗能力'],
+        );
+        for (final row in rows) {
+          final raw = row['raw_content'] as String? ?? '';
+          if (sha256.convert(utf8.encode(raw)).toString() !=
+              reviewedChaosEngineSha256) {
+            continue;
+          }
+          await db.update(
+            'reference_documents',
+            {
+              'raw_content': worldBookOptimizedHumorV04128,
+              // Daily banter remains available, while identity-hijack examples
+              // can no longer leak into long-form immersive reasoning.
+              'scope': 'chat|proactive',
+              'updated_at': DateTime.now().millisecondsSinceEpoch,
+            },
+            where: 'id = ?',
+            whereArgs: [row['id']],
+          );
+        }
+        await setSetting(cleanup, '1');
+      }
+      if (!done.contains(humorRestore)) {
+        const reviewedNarrowHumorSha256 =
+            '6824849b04965f021bbbc1856fb009c598ede4ce5dc442fe14f44d57b4789900';
+        final rows = await db.query(
+          'reference_documents',
+          columns: const ['id', 'raw_content'],
+          where: 'entry_type = ? AND name = ?',
+          whereArgs: const ['behavior', '造梗能力'],
+        );
+        for (final row in rows) {
+          final raw = row['raw_content'] as String? ?? '';
+          if (sha256.convert(utf8.encode(raw)).toString() !=
+              reviewedNarrowHumorSha256) {
+            continue;
+          }
+          await db.update(
+            'reference_documents',
+            {
+              'raw_content': worldBookHumorV04149,
+              'scope': 'chat|proactive',
+              'updated_at': DateTime.now().millisecondsSinceEpoch,
+            },
+            where: 'id = ?',
+            whereArgs: [row['id']],
+          );
+        }
+        await setSetting(humorRestore, '1');
+      }
+      if (!done.contains(humorDefault)) {
+        // Replace only the untouched bundled v0.41.49 body. The user's backup
+        // already contains the requested body/probability and every unrelated
+        // manual edit remains authoritative.
         await db.update(
           'reference_documents',
           {
-            'raw_content': worldBookOptimizedHumorV04128,
-            // Daily banter remains available, while identity-hijack examples
-            // can no longer leak into long-form immersive reasoning.
+            'raw_content': worldBookHumorV04155User,
+            'activation_probability': 50,
             'scope': 'chat|proactive',
             'updated_at': DateTime.now().millisecondsSinceEpoch,
           },
-          where: 'id = ?',
-          whereArgs: [row['id']],
+          where: 'entry_type = ? AND name = ? AND raw_content = ?',
+          whereArgs: const ['behavior', '造梗能力', worldBookHumorV04149],
         );
+        await setSetting(humorDefault, '1');
       }
-      await setSetting('worldbook_humor_cleanup_v04128_applied', '1');
-    }
-    final humorWorldBookRestore =
-        await getSetting('worldbook_humor_restore_v04149_applied');
-    if (humorWorldBookRestore != '1') {
-      const reviewedNarrowHumorSha256 =
-          '6824849b04965f021bbbc1856fb009c598ede4ce5dc442fe14f44d57b4789900';
-      final rows = await db.query(
-        'reference_documents',
-        columns: const ['id', 'raw_content'],
-        where: 'entry_type = ? AND name = ?',
-        whereArgs: const ['behavior', '造梗能力'],
-      );
-      for (final row in rows) {
-        final raw = row['raw_content'] as String? ?? '';
-        if (sha256.convert(utf8.encode(raw)).toString() !=
-            reviewedNarrowHumorSha256) {
-          continue;
-        }
-        await db.update(
+      if (!done.contains(defaults)) {
+        final rows = await db.query(
           'reference_documents',
-          {
-            'raw_content': worldBookHumorV04149,
-            'scope': 'chat|proactive',
-            'updated_at': DateTime.now().millisecondsSinceEpoch,
-          },
-          where: 'id = ?',
-          whereArgs: [row['id']],
+          columns: const ['id', 'name', 'raw_content'],
+          where: 'entry_type = ? AND name IN (?, ?, ?, ?)',
+          whereArgs: const [
+            'behavior',
+            '角色表达自然化',
+            '推演思维引擎',
+            '日常对话规则',
+            '造梗能力',
+          ],
         );
+        const acceptedNaturalHashes = <String>{
+          // Untouched v0.41.54 English bundle.
+          '0af88f096e3b50d4d1c10574982400c18d17465d02a1202259a42fcc9a4d8697',
+          // User's exact 2026-09-10 03:04 Chinese body.
+          '399dbcade44c15ce4af3f215df27ed193de04991644371dbbd79f2caabed8f11',
+        };
+        const acceptedInferenceHashes = <String>{
+          '4d833705025b8f07ab8723d11c398109b581979a8e5f7111bc9d277724588c19',
+        };
+        const acceptedHumorHashes = <String>{
+          // v0.41.55 bundled body after the age wording cleanup.
+          '829c17a037400319c9c5519b71803d9dba38e438f27b6a7fa17bad7500aa4bb5',
+          // Exact body in the user's 2026-09-10 03:04 backup.
+          '7c03990e70066285f5ac8dfe2793437d777503c7ebcfa02cb395ee1e1bb34268',
+          // Current single-layer-frequency body, for idempotent metadata repair.
+          '187507db7ab3a59e817656c0b695a63e661460a34a083f99b73a4d4c276ddb0b',
+        };
+        final now = DateTime.now().millisecondsSinceEpoch;
+        for (final row in rows) {
+          final id = row['id'] as String;
+          final name = row['name'] as String? ?? '';
+          final raw = row['raw_content'] as String? ?? '';
+          final hash = sha256.convert(utf8.encode(raw)).toString();
+          if (name == '角色表达自然化' &&
+              acceptedNaturalHashes.contains(hash)) {
+            await db.update(
+              'reference_documents',
+              {
+                'raw_content': worldBookNaturalDialogueV04157,
+                'activation_mode': 'always',
+                'priority': 1000,
+                'activation_probability': 100,
+                'scope': 'all',
+                'manual_active': 0,
+                'updated_at': now,
+              },
+              where: 'id = ?',
+              whereArgs: [id],
+            );
+          } else if (name == '推演思维引擎' &&
+              acceptedInferenceHashes.contains(hash)) {
+            await db.update(
+              'reference_documents',
+              {
+                'raw_content': worldBookInferenceEngineV04156,
+                'activation_mode': 'always',
+                'priority': 950,
+                'activation_probability': 100,
+                'scope': 'immersive',
+                'manual_active': 0,
+                'updated_at': now,
+              },
+              where: 'id = ?',
+              whereArgs: [id],
+            );
+          } else if (name == '日常对话规则' &&
+              raw == worldBookDailyConversationV04128) {
+            await db.update(
+              'reference_documents',
+              {
+                'priority': 900,
+                'activation_probability': 100,
+                'scope': 'chat|proactive',
+                'updated_at': now,
+              },
+              where: 'id = ?',
+              whereArgs: [id],
+            );
+          } else if (name == '造梗能力' &&
+              acceptedHumorHashes.contains(hash)) {
+            await db.update(
+              'reference_documents',
+              {
+                'raw_content': worldBookHumorV04156User,
+                'activation_probability': 30,
+                'priority': 650,
+                'scope': 'chat|proactive',
+                'updated_at': now,
+              },
+              where: 'id = ?',
+              whereArgs: [id],
+            );
+          }
+        }
+        await setSetting(defaults, '1');
       }
-      await setSetting('worldbook_humor_restore_v04149_applied', '1');
-    }
-    final humorUserDefaultRefresh =
-        await getSetting('worldbook_humor_user_default_v04155_applied');
-    if (humorUserDefaultRefresh != '1') {
-      // Replace only the untouched bundled v0.41.49 body. The user's backup
-      // already contains the requested body/probability and every unrelated
-      // manual edit remains authoritative.
-      await db.update(
-        'reference_documents',
-        {
-          'raw_content': worldBookHumorV04155User,
-          'activation_probability': 50,
-          'scope': 'chat|proactive',
-          'updated_at': DateTime.now().millisecondsSinceEpoch,
-        },
-        where: 'entry_type = ? AND name = ? AND raw_content = ?',
-        whereArgs: const ['behavior', '造梗能力', worldBookHumorV04149],
-      );
-      await setSetting('worldbook_humor_user_default_v04155_applied', '1');
-    }
-    final userWorldBookDefaultsV04156 =
-        await getSetting('worldbook_user_defaults_v04156_applied');
-    if (userWorldBookDefaultsV04156 != '1') {
-      final rows = await db.query(
-        'reference_documents',
-        columns: const ['id', 'name', 'raw_content'],
-        where: 'entry_type = ? AND name IN (?, ?, ?, ?)',
-        whereArgs: const [
-          'behavior',
-          '角色表达自然化',
-          '推演思维引擎',
-          '日常对话规则',
-          '造梗能力',
-        ],
-      );
-      const acceptedNaturalHashes = <String>{
-        // Untouched v0.41.54 English bundle.
-        '0af88f096e3b50d4d1c10574982400c18d17465d02a1202259a42fcc9a4d8697',
-        // User's exact 2026-09-10 03:04 Chinese body.
-        '399dbcade44c15ce4af3f215df27ed193de04991644371dbbd79f2caabed8f11',
-      };
-      const acceptedInferenceHashes = <String>{
-        '4d833705025b8f07ab8723d11c398109b581979a8e5f7111bc9d277724588c19',
-      };
-      const acceptedHumorHashes = <String>{
-        // v0.41.55 bundled body after the age wording cleanup.
-        '829c17a037400319c9c5519b71803d9dba38e438f27b6a7fa17bad7500aa4bb5',
-        // Exact body in the user's 2026-09-10 03:04 backup.
-        '7c03990e70066285f5ac8dfe2793437d777503c7ebcfa02cb395ee1e1bb34268',
-        // Current single-layer-frequency body, for idempotent metadata repair.
-        '187507db7ab3a59e817656c0b695a63e661460a34a083f99b73a4d4c276ddb0b',
-      };
-      final now = DateTime.now().millisecondsSinceEpoch;
-      for (final row in rows) {
-        final id = row['id'] as String;
-        final name = row['name'] as String? ?? '';
-        final raw = row['raw_content'] as String? ?? '';
-        final hash = sha256.convert(utf8.encode(raw)).toString();
-        if (name == '角色表达自然化' &&
-            acceptedNaturalHashes.contains(hash)) {
+      if (!done.contains(expression)) {
+        final rows = await db.query(
+          'reference_documents',
+          columns: const ['id', 'raw_content'],
+          where: 'entry_type = ? AND name = ?',
+          whereArgs: const ['behavior', '角色表达自然化'],
+        );
+        const acceptedNaturalHashes = <String>{
+          // v0.41.56 body from the user's earlier backup, including the extra
+          // "角色思考方式真人化" preface that the new exact file replaces.
+          '399dbcade44c15ce4af3f215df27ed193de04991644371dbbd79f2caabed8f11',
+          // Exact v0.41.57 user file, retained for idempotent metadata repair.
+          '13189a1fcb24f10eb071f455356ffd902d3eafa1abb8466a28580b768bf9a393',
+        };
+        final now = DateTime.now().millisecondsSinceEpoch;
+        for (final row in rows) {
+          final raw = row['raw_content'] as String? ?? '';
+          final hash = sha256.convert(utf8.encode(raw)).toString();
+          if (!acceptedNaturalHashes.contains(hash)) continue;
           await db.update(
             'reference_documents',
             {
@@ -4709,146 +4755,52 @@ class AppDatabase {
               'updated_at': now,
             },
             where: 'id = ?',
-            whereArgs: [id],
-          );
-        } else if (name == '推演思维引擎' &&
-            acceptedInferenceHashes.contains(hash)) {
-          await db.update(
-            'reference_documents',
-            {
-              'raw_content': worldBookInferenceEngineV04156,
-              'activation_mode': 'always',
-              'priority': 950,
-              'activation_probability': 100,
-              'scope': 'immersive',
-              'manual_active': 0,
-              'updated_at': now,
-            },
-            where: 'id = ?',
-            whereArgs: [id],
-          );
-        } else if (name == '日常对话规则' &&
-            raw == worldBookDailyConversationV04128) {
-          await db.update(
-            'reference_documents',
-            {
-              'priority': 900,
-              'activation_probability': 100,
-              'scope': 'chat|proactive',
-              'updated_at': now,
-            },
-            where: 'id = ?',
-            whereArgs: [id],
-          );
-        } else if (name == '造梗能力' &&
-            acceptedHumorHashes.contains(hash)) {
-          await db.update(
-            'reference_documents',
-            {
-              'raw_content': worldBookHumorV04156User,
-              'activation_probability': 30,
-              'priority': 650,
-              'scope': 'chat|proactive',
-              'updated_at': now,
-            },
-            where: 'id = ?',
-            whereArgs: [id],
+            whereArgs: [row['id']],
           );
         }
+        await setSetting(expression, '1');
       }
-      await setSetting('worldbook_user_defaults_v04156_applied', '1');
-    }
-    final naturalWorldBookRefreshV04157 =
-        await getSetting('worldbook_natural_user_default_v04157_applied');
-    if (naturalWorldBookRefreshV04157 != '1') {
-      final rows = await db.query(
-        'reference_documents',
-        columns: const ['id', 'raw_content'],
-        where: 'entry_type = ? AND name = ?',
-        whereArgs: const ['behavior', '角色表达自然化'],
-      );
-      const acceptedNaturalHashes = <String>{
-        // v0.41.56 body from the user's earlier backup, including the extra
-        // "角色思考方式真人化" preface that the new exact file replaces.
-        '399dbcade44c15ce4af3f215df27ed193de04991644371dbbd79f2caabed8f11',
-        // Exact v0.41.57 user file, retained for idempotent metadata repair.
-        '13189a1fcb24f10eb071f455356ffd902d3eafa1abb8466a28580b768bf9a393',
-      };
-      final now = DateTime.now().millisecondsSinceEpoch;
-      for (final row in rows) {
-        final raw = row['raw_content'] as String? ?? '';
-        final hash = sha256.convert(utf8.encode(raw)).toString();
-        if (!acceptedNaturalHashes.contains(hash)) continue;
-        await db.update(
-          'reference_documents',
-          {
-            'raw_content': worldBookNaturalDialogueV04157,
-            'activation_mode': 'always',
-            'priority': 1000,
-            'activation_probability': 100,
-            'scope': 'all',
-            'manual_active': 0,
-            'updated_at': now,
-          },
-          where: 'id = ?',
-          whereArgs: [row['id']],
+      if (MoeExpressionDefaultPolicy.shouldApply(
+        await SqliteSettingsReader.read(db, MoeExpressionDefaultPolicy.markerKey),
+      )) {
+        // v0.41.25/26 intentionally disabled this optional prompt layer while
+        // establishing the minimal-persona baseline. That observation is now
+        // complete: enable it once in the explicit "obvious" mode requested for
+        // the next comparison. The marker ensures a later user-off choice is
+        // never overwritten by normal startup.
+        await setSetting(
+          'moe_expression_enabled',
+          MoeExpressionDefaultPolicy.enabledValue,
         );
+        await db.update(
+          'moe_config',
+          {
+            'expression_mode': MoeExpressionDefaultPolicy.expressionMode,
+            'updated_at': DateTime.now().millisecondsSinceEpoch,
+          },
+          where: 'id = 1',
+        );
+        await setSetting(MoeExpressionDefaultPolicy.markerKey, '1');
       }
-      await setSetting('worldbook_natural_user_default_v04157_applied', '1');
-    }
-    await migrateSpokenDialogueDefaultV042108(db);
-    await migrateSpokenDialogueDefaultV042120(db);
-    await migrateNaturalChatV042115(db);
-    await migrateNaturalChatV042116(db);
-    await migrateNaturalChatV042134(db);
-    await migrateAutonomyPromptsV042127(db);
-    // Exact-value migration only: preserve every custom alias edit while also
-    // accepting the user's literal slash spelling in the reviewed default.
-    await db.update(
-      'reference_documents',
-      {
-        'aliases': '造梗|玩梗|造梗/玩梗',
-        'updated_at': DateTime.now().millisecondsSinceEpoch,
-      },
-      where: 'builtin = 0 AND entry_type = ? AND name = ? AND aliases = ?',
-      whereArgs: const ['behavior', '造梗能力', '造梗|玩梗'],
-    );
-    final moeExpressionDefaultMigration =
-        await getSetting(MoeExpressionDefaultPolicy.markerKey);
-    if (MoeExpressionDefaultPolicy.shouldApply(
-      moeExpressionDefaultMigration,
-    )) {
-      // v0.41.25/26 intentionally disabled this optional prompt layer while
-      // establishing the minimal-persona baseline. That observation is now
-      // complete: enable it once in the explicit "obvious" mode requested for
-      // the next comparison. The marker ensures a later user-off choice is
-      // never overwritten by normal startup.
-      await setSetting(
-        'moe_expression_enabled',
-        MoeExpressionDefaultPolicy.enabledValue,
-      );
-      await db.update(
-        'moe_config',
-        {
-          'expression_mode': MoeExpressionDefaultPolicy.expressionMode,
-          'updated_at': DateTime.now().millisecondsSinceEpoch,
-        },
-        where: 'id = 1',
-      );
-      await setSetting(MoeExpressionDefaultPolicy.markerKey, '1');
-    }
-    final emotionVolumeMigration =
-        await getSetting('emotion_sound_volume_default_v0381_applied');
-    if (emotionVolumeMigration != '1') {
-      final storedEmotionVolume = await getSetting('emotion_sound_volume');
-      if (storedEmotionVolume == null ||
-          storedEmotionVolume.trim().isEmpty ||
-          storedEmotionVolume == '1.0') {
-        await setSetting('emotion_sound_volume', '0.15');
+      if (!done.contains(volume)) {
+        final storedEmotionVolume = await SqliteSettingsReader.read(db, 'emotion_sound_volume');
+        if (storedEmotionVolume == null ||
+            storedEmotionVolume.trim().isEmpty ||
+            storedEmotionVolume == '1.0') {
+          await setSetting('emotion_sound_volume', '0.15');
+        }
+        await setSetting(volume, '1');
       }
-      await setSetting('emotion_sound_volume_default_v0381_applied', '1');
+      return done;
+    });
+
+    // Each helper rechecks its own marker in its own atomic transaction.
+    if (!done.contains(spokenDialogueDefaultMarkerV042108)) await migrateSpokenDialogueDefaultV042108(handle);
+    if (!done.contains(spokenDialogueDefaultMarkerV042120)) await migrateSpokenDialogueDefaultV042120(handle);
+    if (!done.containsAll(const [naturalChatV115Marker, naturalChatV116Marker, naturalChatV134Marker])) {
+      await migrateNaturalChatV042134(handle);
     }
-    await ensureDeviceId();
+    if (!done.contains(autonomyPromptRevisionMarker)) await migrateAutonomyPromptsV042127(handle);
   }
 
   Future<void> _refreshAiInterestFreshness(
@@ -17921,9 +17873,7 @@ class AppDatabase {
   }
 
   Future<List<RuleLayer>> listRuleLayers() async {
-    final db = await database;
-    await _seedRuleLayers(db);
-    final rows = await db.query('rule_layers', orderBy: 'key ASC');
+    final rows = await _readRuleLayers(await database);
     return rows.map(RuleLayer.fromDb).toList();
   }
 

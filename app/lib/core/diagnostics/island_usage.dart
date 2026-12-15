@@ -11,7 +11,9 @@ import 'daily_spend.dart';
 /// Local estimates from the existing per-attempt ledger, never the island wallet.
 /// Do not export arbitrary keys, execution IDs, response bodies or request data.
 class IslandUsage {
+  static const photoVisionLane = 'fishbowl_photo_vision';
   static const _lanes = {
+    photoVisionLane,
     'fishbowl_chat_plan',
     'fishbowl_chat_summary',
     'fishbowl_chat_answer',

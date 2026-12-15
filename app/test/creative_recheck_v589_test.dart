@@ -20,8 +20,11 @@ void main() {
   final calls = <Map>[];
   Future<Map<String, Object?>> Function(Map)? override;
 
+  late CreativeRecheck recovery;
   setUp(() async {
     db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    recovery = CreativeRecheck(db);
+    await db.setSetting('creative_migration_v589_v1', 'done');
     store = CreativeStore(db);
     calls.clear();
     override = null;
@@ -110,8 +113,8 @@ void main() {
     final hashes = {'a': await seed('a'), 'b': await seed('b', restore: true)};
     await seed('other', marked: false);
     final untouched = await store.get('other');
-    await CreativeRecheck(db).runOnce();
-    await CreativeRecheck(db).runOnce();
+    await recovery.resumeInterrupted();
+    await recovery.resumeInterrupted();
     expect(calls, hasLength(2));
     expect(calls.map((a) => (a['restore_assertions'] as List).length), unorderedEquals([0, 1]));
     for (final call in calls) {
@@ -142,8 +145,8 @@ void main() {
     final hash = await seed('a', restore: true);
     await seed('b');
     override = (args) async => {'restore_verified': false};
-    await CreativeRecheck(db).runOnce();
-    await CreativeRecheck(db).runOnce();
+    await recovery.resumeInterrupted();
+    await recovery.resumeInterrupted();
     expect(calls, hasLength(2));
     final failed = await store.get('a');
     expect(failed['status'], 'paused');
@@ -157,7 +160,7 @@ void main() {
     await seed('a', staleReceipt: true);
     final hash = await seed('b');
     await db.setSetting(CreativeContract.sourcePrefix + hash, 'changed');
-    await CreativeRecheck(db).runOnce();
+    await recovery.resumeInterrupted();
     expect(calls, isEmpty);
     for (final id in ['a', 'b']) {
       final work = await store.get(id);
@@ -170,18 +173,18 @@ void main() {
   test('busy worker and unavailable WebView defer until a later launch', () async {
     await seed('a');
     expect(await db.tryAcquireLocalLease(CreativeWorker.lease), isTrue);
-    await CreativeRecheck(db).runOnce();
+    await recovery.resumeInterrupted();
     expect(calls, isEmpty);
     await db.releaseLocalLease(CreativeWorker.lease);
     override = (_) async => {
       'ok': false,
       'errors': ['独立预览不可用：设备未就绪'],
     };
-    await CreativeRecheck(db).runOnce();
+    await recovery.resumeInterrupted();
     expect(calls, hasLength(1));
     expect((await store.get('a'))['recheck_v589'], isTrue);
     override = null;
-    await CreativeRecheck(db).runOnce();
+    await recovery.resumeInterrupted();
     expect((await store.get('a'))['status'], 'ready');
   });
 
@@ -192,8 +195,8 @@ void main() {
     await db.setSetting(CreativeStore.key('a'), jsonEncode(edited));
     await seed('b');
     override = (_) async => {'checks': []};
-    await CreativeRecheck(db).runOnce();
-    await CreativeRecheck(db).runOnce();
+    await recovery.resumeInterrupted();
+    await recovery.resumeInterrupted();
     expect(calls, hasLength(1));
     for (final id in ['a', 'b']) {
       final work = await store.get(id);
@@ -209,7 +212,7 @@ void main() {
       await db.setSetting('runtime_state_epoch_v1', 'new');
       return {};
     };
-    await CreativeRecheck(db).runOnce();
+    await recovery.resumeInterrupted();
     expect((await store.get('a'))['status'], 'paused');
     override = (_) async {
       final key = CreativeWorkspace.key('a');
@@ -217,8 +220,44 @@ void main() {
       await db.setSetting(key, jsonEncode({...agent, 'edited': true}));
       return {};
     };
-    await CreativeRecheck(db).runOnce();
+    await recovery.resumeInterrupted();
     expect((await store.get('a'))['status'], 'paused');
     expect(calls, hasLength(2));
+  });
+
+  test('a restored epoch can finish a pending replay after a settled foreground session', () async {
+    await recovery.resumeInterrupted();
+    await seed('a');
+    await recovery.resumeInterrupted();
+    expect(calls, isEmpty);
+    await db.setSetting('runtime_state_epoch_v1', 'import_2');
+    await recovery.resumeInterrupted();
+    expect(calls, hasLength(1));
+    expect((await store.get('a'))['visibility'],'shared');
+  });
+
+  test('interrupted cleanup keeps live drafts, forestalls transfer and settles once', () async {
+    await seed('a', marked: false);
+    const key = 'creative_migration_v589_v1';
+    final w = await store.get('a');
+    await db.setSetting(key,'cleanup');
+    await db.setSetting('transfer_lock','1');
+    await recovery.resumeInterrupted();
+    expect(await db.getSetting(key),'cleanup');
+    await db.setSetting('transfer_lock','0');
+    await recovery.resumeInterrupted();
+    expect(await db.getSetting(key),'done');
+    expect(await store.get('a'),w);
+    expect(calls,isEmpty);
+  });
+
+  test('pending collector cannot touch a replacement save', () async {
+    final fence = (await db.captureBrainWorkFence())!;
+    await db.setSetting('runtime_state_epoch_v1', 'restored');
+    const source = 'new work between checkpoints';
+    final key = '${CreativeContract.sourcePrefix}${CreativeContract.hash(source)}';
+    await db.setSetting(key,source);
+    await store.collectUnusedSources(workFence: fence);
+    expect(await db.getSetting(key),source);
   });
 }

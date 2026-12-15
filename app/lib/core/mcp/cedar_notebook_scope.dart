@@ -240,8 +240,8 @@ class _NotebookTargets {
 /// leaves the original text and proofs in the same save, never in a prompt.
 /// The raw previous evidence remains available for non-destructive recovery.
 extension _NotebookMaintenance on CedarGameArrangementStore {
-  Future<int> _auditImportedNotes(DatabaseExecutor txn) async {
-    final legacy = (await _items(txn))
+  Future<int> _auditImportedNotes(DatabaseExecutor txn, List<CedarGameNote> notes) async {
+    final legacy = notes
         .where(
           (item) =>
               item.factState == 'ongoing' && item.data['scope_review'] != 1,

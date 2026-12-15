@@ -471,6 +471,103 @@ void main() {
       await app.releaseProactiveLease();
     },
   );
+  test(
+    'island readback uses the sent image instead of the newest album item',
+    () async {
+      events = [event(1, 'media', photo)];
+      await service.syncEventsOnce();
+      await service.syncIslandPhotos(library: library);
+      expect(await app.tryAcquireProactiveLease(), isTrue);
+      final fence = (await app.captureBrainWorkFence(
+        leaseKey: 'proactive_lease_until',
+      ))!;
+      final message = (await stories.share(
+        (await stories.offer(now))!,
+        now,
+        fence,
+      ))!;
+      await app.releaseProactiveLease();
+      expect(files, [imageId]);
+      files.clear();
+      items = [
+        {...entry, 'item_id': 'al_00000000000000b1', 'what': '另一张'},
+      ];
+      stale = true;
+      final at = message.createdAt.add(const Duration(seconds: 1));
+      read({String? id, DateTime? beforeAt}) => service.photoForVision(
+        'n',
+        '',
+        library: library,
+        beforeAt: beforeAt ?? at,
+        messageId: id,
+        ownerRequest: '刚才发的那张照片里穿的什么',
+        fromChat: true,
+      );
+      final original = await read();
+      expect(original.fish, 'f1');
+      expect(original.bytes, body);
+      expect((await read(id: message.id)).bytes, body);
+      expect(await original.current(), isTrue);
+      await expectLater(read(id: 'other'), throwsA(isA<IslandError>()));
+      await expectLater(
+        read(beforeAt: message.createdAt),
+        throwsA(isA<IslandError>()),
+      );
+      expect(files, isEmpty);
+      expect(await app.companionAlbumItems(), isEmpty);
+      expect(await app.allMediaBlobs(), hasLength(1));
+      await app.setSetting(
+        'conversation_context_reset_at',
+        at.millisecondsSinceEpoch.toString(),
+      );
+      expect(await original.current(), isFalse);
+      await expectLater(read(), throwsA(isA<IslandError>()));
+    },
+  );
+
+  test(
+    'requested vision only reads the selected authenticated original',
+    () async {
+      items.insert(0, {
+        ...entry,
+        'item_id': 'al_00000000000000b1',
+        'order_id': 'sm_other',
+      });
+      read() => service.photoForVision(
+        'n',
+        '第二张照片',
+        library: library,
+        beforeAt: now,
+        ownerRequest: '鱼缸岛你看看第二张照片里有什么',
+        fromChat: false,
+      );
+      account = 'f2';
+      await expectLater(read(), throwsA(isA<IslandError>()));
+      account = 'f1';
+      stale = true;
+      await expectLater(read(), throwsA(isA<IslandError>()));
+      stale = false;
+      items[1] = {...entry, 'private': true};
+      await expectLater(read(), throwsA(isA<IslandError>()));
+      expect(files, isEmpty);
+      items[1] = entry;
+      final picked = await read();
+      expect(picked.bytes, body);
+      expect(await picked.current(), isTrue);
+      expect(files, [imageId]);
+      expect(await app.companionAlbumItems(), isEmpty);
+      expect(await app.allMediaBlobs(), isEmpty);
+      expect(await local.query('island_album_inbox'), isEmpty);
+      await local.insert('island_album_veto', {
+        'fish': 'f1',
+        'identity_hash': IslandPhotoLibrary.key('f1', imageId),
+      });
+      expect(await picked.current(), isFalse);
+      await expectLater(read(), throwsA(isA<IslandError>()));
+      expect(files, [imageId]);
+    },
+  );
+
   test('declining a story never downloads or reserves an original', () async {
     choose = false;
     events = [event(1, 'media', photo)];

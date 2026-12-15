@@ -75,7 +75,9 @@ abstract final class QqCollectionRequest {
 }
 
 class QqCollectCandidate {
-  QqCollectCandidate({required this.bytes,required this.imageId,required this.hash,required this.description});
+  QqCollectCandidate({required this.bytes,required this.imageId,required this.hash,required this.description,
+    required this.source});
+  final Map<String,Object?> source;
   final Uint8List bytes;
   final String imageId,hash,description;
   List get _types {
@@ -101,10 +103,11 @@ class QqCollectCandidate {
     required QqCollectionTarget target, required QqVisionReview review,
     required QqStore store, required QqVision vision, required DeepSeekModelProfile model,
     required Future<bool> Function() current,
+    required Future<bool> Function(Map<String,Object?> source, String digest) canCollect,
   }) async {
     final row = target.source.row;
     final hash = review.originalHash(target), url = target.source.urls[target.ordinal];
-    if (hash == null || url == null) return null;
+    if (hash == null || url == null || !await canCollect(row, hash)) return null;
     final images = await store.images(row['seq'] as int);
     final image = images.where((i) => i['ordinal'] == target.ordinal && i['state'] == 'viewed').firstOrNull;
     if (image == null) return null;
@@ -126,7 +129,7 @@ class QqCollectCandidate {
       cached:(_) async => description,
       originalObserver:(bytes,mime,digest) async {
         if (digest == hash && bytes.length <= CollectedStickerStorage.maxBytes) {
-          candidate = QqCollectCandidate(bytes:bytes,imageId:image['id'] as String,
+          candidate = QqCollectCandidate(source:row,bytes:bytes,imageId:image['id'] as String,
               hash:hash,description:description);
         }
       });
@@ -149,9 +152,10 @@ class QqCollectCandidate {
   }
   static String visible(String raw)=>raw.replaceAll(tag,'')
     .replaceAll(RegExp(r'<qq_collect\b[\s\S]*?(?:</qq_collect>|$)',caseSensitive:false),'').trim();
-  Future<bool> save(QqStore store,QqBatch batch,Future<bool> Function() current,String caption) async {
+  Future<bool> save(QqStore store,QqBatch batch,Future<bool> Function() current,String caption,
+      {required Future<bool> Function(Map<String,Object?> source, String digest) canCollect}) async {
     Future<bool> valid() async {
-      if(!await current())return false;
+      if(!await current() || !await canCollect(source,hash))return false;
       final rows=await (await store.db.database).query('qq_images',where:"id=? AND state='viewed'",whereArgs:[imageId],limit:1);
       return rows.isNotEmpty && rows.single['description']==description;
     }

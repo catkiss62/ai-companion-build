@@ -619,11 +619,12 @@ class CreativeStore {
     }).toList()};
   }
 
-  Future<void> collectUnusedSources() async {
+  Future<void> collectUnusedSources({BrainWorkFence? workFence}) async {
     // Same transaction as the reference scan, so a concurrent publish cannot
     // lose its source. Tombstones fence network completions after deletion.
     final handle = await db.database;
     await handle.transaction((txn) async {
+      if (workFence != null && !await workFence.matches(txn)) return;
       if (!await BrainWorkFence.workAllowed(txn)) return;
       final rows = await txn.query('settings', columns: ['key', 'value'],
         where: 'key LIKE ? OR key LIKE ?', whereArgs: [

@@ -271,7 +271,8 @@ void main(){
   });
   for(final scenario in ['same sender','quote','inline','autonomous','disabled','revoked','ambiguous','duplicate','status',
       'wrong quote','replaced','refusal','unsuitable','malformed','negative','twice false',
-      'forbid','forbid without tag','pronoun','ordinal','money','past claim']) {
+      'forbid','forbid without tag','pronoun','ordinal','money','past claim',
+      'self inline','self quoted','self learned late','self at save','other group member']) {
     test('QQ collection verifies actual result: $scenario',() async {
       const one='https://fixture.test/one.png',two='https://fixture.test/two.gif';
       const tag='<qq_collect>{"candidate":"c1","caption":"小猫抱头，表示头疼"}</qq_collect>';
@@ -295,11 +296,17 @@ void main(){
         await runtime.process(cid());
         clock=clock.add(const Duration(seconds:3));
       }
-      final inline=scenario=='inline' || scenario=='autonomous';
+      Future<void> identify(String group) => db.setSetting(
+          'qq_self_group_openid_v1:${QqStore.hash([QqRuntime.scope(config),group])}',jsonEncode('sender-a'));
+      if (scenario=='self inline' || scenario=='self quoted') await identify('group-a');
+      if (scenario=='other group member') await identify('group-b');
+      final inline=const {'inline','autonomous','self inline','self at save','other group member'}.contains(scenario);
+      final quoted=const {'quote','self quoted','self learned late'}.contains(scenario);
       if (!inline) {
         await receive('a','sender-a','看看这张',image:one);
         await receive('b',scenario=='ambiguous'?'sender-a':'sender-b','看看那张',image:two);
       }
+      if (scenario=='self learned late') await identify('group-a');
       if (scenario=='replaced') vision.originals[one]=gif;
       final replies=<String>[];
       final correction=scenario=='duplicate'?'我之前就收过了':'没存上呀';
@@ -307,6 +314,7 @@ void main(){
         if (b['stream']!=true) return _json(b['max_tokens']==60?{'safe':true}:{'participation':'direct'});
         replies.add(jsonEncode(b['messages']));
         if (scenario=='revoked') await db.setSetting(CollectedStickerStorage.autoSetting,'false');
+        if (scenario=='self at save') await identify('group-a');
         if (replies.length>1 && scenario!='twice false') return _sse(correction);
         if (scenario=='refusal') return _sse('这张我不收了$tag');
         if (scenario=='forbid without tag') return _sse('收了！');
@@ -321,10 +329,14 @@ void main(){
         'forbid'=>'没让你存图','forbid without tag'=>'别再帮我存图了','pronoun'=>'存他刚发的图',
         'ordinal'=>'第一张有点糊，存第二张','money'=>'我已经存了500块钱','past claim'=>'这图你存过没',_=>'存图',
       };
-      await receive('request',scenario=='quote'?'sender-b':'sender-a',text,direct:true,
-        image:inline?one:null,quote:scenario=='quote'?'a':scenario=='wrong quote'?'nonexistent':null);
+      await receive('request',quoted?'sender-b':'sender-a',text,direct:true,
+        image:inline?one:null,quote:quoted?'a':scenario=='wrong quote'?'nonexistent':null);
       final saved=await storage.sources();
-      final success=inline || scenario=='same sender' || scenario=='quote' || scenario=='ordinal';
+      if (scenario.startsWith('self ')) {
+        expect(replies.first.contains('【可选收藏候选c1'),scenario=='self at save');
+        expect(statuses,isNot(contains('sticker_collected')));
+      }
+      final success=!scenario.startsWith('self ') && (inline || scenario=='same sender' || scenario=='quote' || scenario=='ordinal');
       expect(vision.calls,inline?1:2,reason:'no second vision inference');
       expect(saved.keys,success || scenario=='duplicate'?['memes/${sha256.convert(png)}.png']:isEmpty,reason:statuses.toString());
       if (scenario=='duplicate') {

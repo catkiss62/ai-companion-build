@@ -37,6 +37,27 @@ class AvatarDefaultsTest {
         assertEquals(2f, deep.getFloat("scale", 0f), 0f)
     }
 
+    @Test fun petCoordinatesAndTouchMigrationSurviveWithOrWithoutRetiredMarkers() {
+        val position = mapOf<String, Any>(
+            "pet_x" to -72, "pet_y" to 484, "pet_size" to "medium",
+            "pet_standing_touch_window_v280" to true,
+        )
+        val retired = mapOf(
+            "pet_wide_window_position_migrated" to true,
+            "pet_visual_width_restored_v278" to true,
+            "pet_square_window_position_restored" to false,
+        )
+        val current = position + ("pet_alpha_wide_window_v281" to true)
+        for (overlay in listOf(position + retired, current + retired, current)) {
+            val restored = PortableCompanionState.validatedPreferences(mapOf(
+                "caicai_stage" to emptyMap<String, Any>(),
+                "companion_runtime" to emptyMap<String, Any>(),
+                "overlay_state" to overlay,
+            ))
+            assertEquals(overlay, restored.getValue("overlay_state"))
+        }
+    }
+
     @Test fun highScoreSurvivesReentryAndPortableRoundTrip() {
         val app: Application = RuntimeEnvironment.getApplication()
         assertEquals(80, recordWordSliceBest(app, 80))

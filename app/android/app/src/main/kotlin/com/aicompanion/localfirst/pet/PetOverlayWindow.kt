@@ -357,8 +357,7 @@ class PetOverlayWindow(
             handler.removeCallbacks(autonomyTick)
             handler.postDelayed(autonomyTick, AUTONOMY_TICK_MS)
             lastMotionArea = activeArea(layout)
-            prefs.edit().putBoolean(KEY_ALPHA_WIDE_WINDOW_RESTORED, true)
-                .putBoolean(KEY_VISUAL_WIDTH_RESTORED, true).apply()
+            prefs.edit().putBoolean(KEY_ALPHA_WIDE_WINDOW_RESTORED, true).apply()
             updateTouchRegionStatus(layout)
             persistPosition()
             true
@@ -1742,11 +1741,8 @@ class PetOverlayWindow(
         const val KEY_PET_SIZE = "pet_size"
         private const val KEY_PET_X = "pet_x"
         private const val KEY_PET_Y = "pet_y"
-        private const val KEY_WIDE_WINDOW_POSITION_MIGRATED = "pet_wide_window_position_migrated"
-        private const val KEY_VISUAL_WIDTH_RESTORED = "pet_visual_width_restored_v278"
         private const val KEY_STANDING_TOUCH_WINDOW_RESTORED = "pet_standing_touch_window_v280"
         private const val KEY_ALPHA_WIDE_WINDOW_RESTORED = "pet_alpha_wide_window_v281"
-        private const val KEY_SQUARE_WINDOW_POSITION_RESTORED = "pet_square_window_position_restored"
         private const val KEY_PET_MOTION_MODE = "pet_motion_mode"
         private const val KEY_PET_MOBILITY_MODE = "pet_mobility_mode"
         private const val KEY_PET_DOCK_EDGE = "pet_dock_edge"

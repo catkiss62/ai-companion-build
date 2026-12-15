@@ -170,7 +170,12 @@ class IslandStore {
     }
     if (old < 8 && next >= 8) await createIslandErrands(db);
     if (old < 9 && next >= 9) await _createActivity(db);
-    if (old < 10 && next >= 10) await _createV10(db);
+    if (old < 10 && next >= 10) {
+      // A new errands table (created just above for pre-v8 databases)
+      // already includes source_stamp and the phone limits table.
+      if (old >= 8) await upgradeIslandErrandSources(db);
+      await _createV10(db);
+    }
     if (old < 11 && next >= 11) await createIslandAlbumRecovery(db);
     if (next >= 13) await createIslandCommissions(db);
     if (old < 13 && next >= 12) await IslandCoinLedger.create(db);
@@ -185,7 +190,6 @@ class IslandStore {
   }
 
   static Future<void> _createV10(Database db) async {
-    await upgradeIslandErrandSources(db);
     await createIslandRestoreFallbacks(db);
     await db.execute(
       'CREATE INDEX IF NOT EXISTS island_private_message ON island_private_effects(message)',

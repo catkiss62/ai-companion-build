@@ -360,4 +360,110 @@ void main() {
       },
     );
   }
+
+  Future<void> addLegacy({
+    String id = 'old-slot',
+    String tags = 'before|${CedarGameArrangementStore.tag}|after',
+    String status = 'active',
+  }) async {
+    final scope = context.scopes.singleWhere((s) => s.game == 'arcade');
+    final sql = await db.database;
+    await sql.insert('memory_items', {
+      'id': id,
+      'kind': 'shared_experience',
+      'content': '街机厅下次查兑换额度。',
+      'subject_key': 'game_plan.scope.exchange',
+      'source': 'game_arrangement:legacy',
+      'status': status,
+      'tags': tags,
+      'fact_state': 'ongoing',
+      'created_at': assistant.createdAt.millisecondsSinceEpoch,
+      'updated_at': assistant.createdAt.millisecondsSinceEpoch,
+      'source_context_json': jsonEncode({
+        CedarGameArrangementStore.metadataKey: {
+          'version': 1,
+          'scope_id': scope.id,
+          'scope': scope.toJson(),
+          'condition': '下次',
+          'executor': 'ai',
+          'completion_basis': 'state',
+          'formed_at': assistant.createdAt.millisecondsSinceEpoch,
+          'user_source': sources['user'],
+          'assistant_source': sources['assistant'],
+        },
+      }),
+    });
+  }
+
+  test('new legacy rows join a live notebook and its post-repair fence', () async {
+    await turn('街机厅下次查兑换额度。');
+    expect(await store.migrateLegacy(), 0);
+    final prior = await store.captureReview(arcade);
+    expect(prior.items, isEmpty);
+    await addLegacy();
+    final accepted = await store.captureReview(arcade);
+    final sql = await db.database;
+    expect(accepted.items.single.id, 'old-slot');
+    expect(accepted.items.single.data['scope_review'], 1);
+    expect(await prior.fence!.matches(sql), isFalse);
+    expect(await accepted.fence!.matches(sql), isTrue);
+    expect(await store.migrateLegacy(), 0);
+    expect(await accepted.fence!.matches(sql), isTrue);
+    expect(await store.deleteNote('old-slot'), isTrue);
+    await sql.update('memory_items', {'status': 'active'},
+        where: 'id=?', whereArgs: ['old-slot']);
+    expect((await store.captureReview(arcade)).items, isEmpty);
+    expect(await store.notes(includeArchived: true), isEmpty);
+  });
+
+  test('only exact tags join migration and restores can add old rows', () async {
+    await turn('街机厅下次查兑换额度。');
+    await addLegacy(tags: '${CedarGameArrangementStore.tag}_extra');
+    await addLegacy(id: 'later', status: 'archived');
+    expect(await store.migrateLegacy(), 0);
+    final sql = await db.database;
+    await sql.update('memory_items', {'tags': CedarGameArrangementStore.tag},
+        where: 'id=?', whereArgs: ['old-slot']);
+    await db.setSetting('transfer_lock','1');
+    expect(await store.migrateLegacy(), 0);
+    expect(await store.notes(), isEmpty);
+    await db.setSetting('transfer_lock','0');
+    expect(await store.migrateLegacy(), 1);
+    expect((await store.notes()).single.id, 'old-slot');
+    await sql.update('memory_items', {'status': 'active'},
+        where: 'id=?', whereArgs: ['later']);
+    await db.setSetting('runtime_state_epoch_v1', 'restored');
+    expect(await store.globalPreferencePrompt(), isEmpty);
+    expect((await store.notes()).map((item) => item.id),
+        unorderedEquals(['later', 'old-slot']));
+    expect(await store.migrateLegacy(), 0);
+    final rows = await sql.query('memory_items', columns: ['status']);
+    expect(rows.every((row) => row['status'] == 'archived'), isTrue);
+  });
+
+  test('active candidate index replaces ordinary memory scan', () async {
+    await store.migrateLegacy();
+    final sql = await db.database;
+    final rows = await sql.rawQuery(
+      "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_cedar_pending_legacy_v1'",
+    );
+    final selection = (rows.single['sql'] as String).split(' WHERE ').last;
+    final queryPlan = await sql.rawQuery(
+      'EXPLAIN QUERY PLAN SELECT * FROM memory_items WHERE $selection',
+    );
+    expect(queryPlan.map((row) => row['detail']).join(' '),
+        contains('idx_cedar_pending_legacy_v1'));
+  });
+
+  test('an unavailable optional index cannot prevent legacy recovery', () async {
+    await turn('街机厅下次查兑换额度。');
+    await addLegacy();
+    final sql = await db.database;
+    await sql.execute('DROP INDEX IF EXISTS idx_cedar_pending_legacy_v1');
+    // An existing table name makes CREATE INDEX fail even with IF NOT EXISTS.
+    await sql.execute('CREATE TABLE idx_cedar_pending_legacy_v1(id TEXT)');
+    expect(await store.migrateLegacy(), 1);
+    expect((await store.notes()).single.id, 'old-slot');
+    expect(await store.migrateLegacy(), 0);
+  });
 }
