@@ -234,6 +234,11 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
   static const _legacyRows =
       "status = 'active' AND instr('|' || tags || '|', '|$tag|') > 0";
 
+  // The normal recall index starts with status. Without explicit selection,
+  // SQLite may prefer it and visit every active memory on each notebook read.
+  static const legacyCandidateQuery =
+      'SELECT * FROM memory_items INDEXED BY idx_cedar_pending_legacy_v1 WHERE $_legacyRows';
+
   Future<List<Map<String, Object?>>> _pendingLegacy(
       DatabaseExecutor txn, {required bool ensureIndex}) async {
     try {
@@ -243,7 +248,7 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
         await txn.execute('CREATE INDEX IF NOT EXISTS idx_cedar_pending_legacy_v1 '
             'ON memory_items(id) WHERE $_legacyRows');
       }
-      return await txn.query('memory_items',where:_legacyRows);
+      return await txn.rawQuery(legacyCandidateQuery);
     } on DatabaseException {
       // An optional index must never become a prerequisite for startup.
       // Keep the original query and the exact Dart tag and source checks.

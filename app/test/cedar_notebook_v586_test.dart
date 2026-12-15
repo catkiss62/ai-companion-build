@@ -444,12 +444,12 @@ void main() {
   test('active candidate index replaces ordinary memory scan', () async {
     await store.migrateLegacy();
     final sql = await db.database;
-    final rows = await sql.rawQuery(
-      "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_cedar_pending_legacy_v1'",
-    );
-    final selection = (rows.single['sql'] as String).split(' WHERE ').last;
+    final indexes = await sql.rawQuery("PRAGMA index_list('memory_items')");
+    final names = indexes.map((row) => row['name']).toSet();
+    expect(names, contains('idx_memory_spontaneous_recall'));
+    expect(names, contains('idx_cedar_pending_legacy_v1'));
     final queryPlan = await sql.rawQuery(
-      'EXPLAIN QUERY PLAN SELECT * FROM memory_items WHERE $selection',
+      'EXPLAIN QUERY PLAN ${CedarGameArrangementStore.legacyCandidateQuery}',
     );
     expect(queryPlan.map((row) => row['detail']).join(' '),
         contains('idx_cedar_pending_legacy_v1'));
