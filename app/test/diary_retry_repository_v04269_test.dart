@@ -52,7 +52,8 @@ void main() {
     await DailyContinuityEngine(db).maybeRefresh(now: next, force: true);
     final record = (await db.dailyContinuityForDay('2026-10-03'))!;
     expect(record.isFinalized, true);
-    expect(record.carriedThreads.single.updatedOnDay, false);
+    expect(record.carriedThreads.single.id, 't13');
+    expect(record.carriedThreads.single.updatedOnDay, true);
     expect(record.diaryThreads.map((thread) => thread.id), ['t13']);
   });
 

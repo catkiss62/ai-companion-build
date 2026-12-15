@@ -114,15 +114,25 @@ class DailyContinuityEngine {
     }
   }
 
-  Future<List<UnfinishedThread>> _diaryThreads(
+  // A follow-up timer can touch updated_at without any new conversation.
+  // Prefer dated evidence over activity metadata. Older, source-less rows
+  // can contribute on the day they were created, never on a later touch.
+  Future<List<UnfinishedThread>> _datedThreads(
     DateTime start, DateTime end,
   ) async {
     final sql = await db.database;
-    final rows = await sql.query('unfinished_threads',
-      where: 'status = ? AND created_at < ? AND updated_at >= ? AND updated_at < ?',
-      whereArgs: ['active', end.millisecondsSinceEpoch, start.millisecondsSinceEpoch, end.millisecondsSinceEpoch],
-      orderBy: 'importance DESC, updated_at DESC, id ASC', limit: 1,
-    );
+    final from = start.millisecondsSinceEpoch, until = end.millisecondsSinceEpoch;
+    final rows = await sql.rawQuery('''
+      SELECT t.* FROM unfinished_threads t
+      WHERE t.status = 'active' AND t.created_at < ?
+        AND t.updated_at >= ? AND t.updated_at < ?
+        AND (t.created_at >= ? OR EXISTS (
+          SELECT 1 FROM messages m
+          WHERE m.id IN (t.source_message_id, t.proactive_outcome_message_id)
+            AND m.created_at >= ? AND m.created_at < ?
+        ))
+      ORDER BY t.importance DESC, t.updated_at DESC, t.id ASC LIMIT 1
+    ''', [until, from, until, from, from, until]);
     return rows.map(UnfinishedThread.fromDb).toList();
   }
 
@@ -161,62 +171,20 @@ class DailyContinuityEngine {
       limit: 2,
     );
 
-    final recentRecords = await db.dailyContinuityBefore(
-      dayStart,
-      limit: 2,
-    );
-    final seenTopics = <String>{};
-    final seenThreadIds = <String>{};
-    for (final record in recentRecords) {
-      for (final thread in record.carriedThreads) {
-        if (thread.topicKey.trim().isNotEmpty) {
-          seenTopics.add(thread.topicKey.trim().toLowerCase());
-        }
-        seenThreadIds.add(thread.id);
-      }
-    }
-
-    final activeThreads = await db.activeUnfinishedThreads(limit: 12);
-    activeThreads.sort((a, b) {
-      final byImportance = b.importance.compareTo(a.importance);
-      if (byImportance != 0) return byImportance;
-      return b.updatedAt.compareTo(a.updatedAt);
-    });
-    final carriedThreads = <DailyContinuityThread>[];
-    for (final thread in activeThreads) {
-      if (!thread.createdAt.isBefore(dayEnd)) continue;
-      final updatedToday = !thread.updatedAt.isBefore(dayStart) &&
-          thread.updatedAt.isBefore(dayEnd);
-      final key = thread.topicKey.trim().toLowerCase();
-      final seenRecently = key.isNotEmpty
-          ? seenTopics.contains(key)
-          : seenThreadIds.contains(thread.id);
-      if (!updatedToday && seenRecently) continue;
-      carriedThreads.add(
+    // The card and diary use the same day-bounded selection. Rank only
+    // after filtering, so old high-importance promises cannot crowd it out.
+    final carriedThreads = [
+      for (final thread in await _datedThreads(dayStart, dayEnd))
         DailyContinuityThread(
           id: thread.id,
           title: thread.title,
           detail: _compact(thread.detail, 220),
           topicKey: thread.topicKey,
-          updatedOnDay: updatedToday,
+          updatedOnDay: true,
         ),
-      );
-      break;
-    }
-
-    // Freeze a dated diary source even when the continuity card carries an older topic.
-    final datedThreads = await _diaryThreads(dayStart, dayEnd);
-    final storedThreads = [
-      for (final thread in carriedThreads) thread.toJson(),
-      for (final thread in datedThreads)
-        if (!carriedThreads.any((item) => item.id == thread.id))
-          {...DailyContinuityThread(id: thread.id, title: thread.title,
-            detail: _compact(thread.detail, 220), topicKey: thread.topicKey,
-            updatedOnDay: true).toJson(), 'diary_only': true},
     ];
-    final careTopic = carriedThreads.isEmpty || !carriedThreads.first.updatedOnDay
-        ? ''
-        : carriedThreads.first.topicKey.trim().toLowerCase();
+    final storedThreads = [for (final thread in carriedThreads) thread.toJson()];
+    final careTopic = carriedThreads.firstOrNull?.topicKey.trim().toLowerCase() ?? '';
     final cares = dayCares
         .where(
           (care) => careTopic.isEmpty ||

@@ -32,6 +32,13 @@ jobs:
         working-directory: app
       - name: Verify both original 1.0 papers and upstream scoring
         run: python3 app/tools/test_chat_memory_exam.py
+      - name: Thread closure, daily context and relationship refresh
+        working-directory: app
+        run: >-
+          flutter test --timeout 120s --reporter expanded
+          test/thread_closure_v592_test.dart test/daily_continuity_v17_test.dart
+          test/diary_retry_repository_v04269_test.dart test/relationship_refresh_v042164_test.dart
+          test/proactive_feedback_v10_test.dart
       - name: Isolated memory benchmark, Live2D preferences and backup page
         working-directory: app
         run: flutter test --timeout 120s --reporter expanded test/memory_benchmark_test.dart test/live2d_settings_page_test.dart test/portable_live2d_refresh_v04258_test.dart test/backup_page_v04280_test.dart

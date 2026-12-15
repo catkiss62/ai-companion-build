@@ -16062,15 +16062,17 @@ class AppDatabase {
     final existing = await db.query(
       'unfinished_threads',
       where: id != null
-          ? 'id = ? AND status = ?'
+          ? 'id = ?'
           : lookupByTopic
               ? 'topic_key = ? AND status = ?'
               : 'title = ? AND status = ?',
-      whereArgs: [id ?? (lookupByTopic ? normalizedTopic : normalizedTitle), 'active'],
+      whereArgs: id != null ? [id] : [lookupByTopic ? normalizedTopic : normalizedTitle, 'active'],
       limit: 1,
     );
     final now = DateTime.now().millisecondsSinceEpoch;
     if (existing.isNotEmpty) {
+      // A delayed response cannot reinsert an ID finished in the meantime.
+      if (existing.first['status'] != 'active') return;
       final existingSource = existing.first['source_message_id'] as String?;
       final existingTitle = (existing.first['title'] as String? ?? '').trim();
       final existingDetail = (existing.first['detail'] as String? ?? '').trim();
@@ -16099,7 +16101,7 @@ class AppDatabase {
           'followup_claimed_at': null,
           'updated_at': now,
         },
-        where: 'id = ?',
+        where: "id = ? AND status = 'active'",
         whereArgs: [existing.first['id']],
       );
       return;
@@ -16127,26 +16129,78 @@ class AppDatabase {
     });
   }
 
-  Future<void> resolveUnfinishedThread(String title) async {
-    final normalized = title.trim();
-    if (normalized.isEmpty) return;
+  /// Prefer the durable ID. Replaying a completed action must not close a
+  /// newer thread with the same topic. A plain title is a legacy last resort.
+  Future<UnfinishedThread?> threadForClosure({
+    String id = '',
+    String topicKey = '',
+    String title = '',
+  }) async {
+    if (id.trim().isNotEmpty) {
+      final current = await unfinishedThreadById(id.trim());
+      if (current != null) return current.isActive ? current : null;
+    }
+    final topic = topicKey.trim().toLowerCase();
+    if (topic.isEmpty && title.trim().isEmpty) return null;
     final db = await database;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    await db.update(
+    final rows = await db.query(
       'unfinished_threads',
-      {
+      where: topic.isNotEmpty
+          ? "status = 'active' AND topic_key = ?"
+          : "status = 'active' AND title = ?",
+      whereArgs: [topic.isNotEmpty ? topic : title.trim()],
+      limit: 2,
+    );
+    return rows.length == 1 ? UnfinishedThread.fromDb(rows.single) : null;
+  }
+
+  Future<void> resolveUnfinishedThread(String title) async {
+    final thread = await threadForClosure(title: title);
+    if (thread != null) await resolveUnfinishedThreadById(thread.id);
+  }
+
+  /// Mark just the reviewed entry as finished. Do not infer a real-world
+  /// outcome or modify chat history, memories, reminders or other promises.
+  Future<bool> finishReviewedThread(UnfinishedThread thread) async {
+    final db = await database;
+    return db.transaction((txn) async {
+      if (!await BrainWorkFence.workAllowed(txn)) return false;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final changed = await txn.update('unfinished_threads', {
         'status': 'resolved',
         'followup_due_at': null,
         'followup_seeded_at': null,
         'followup_run_token': '',
         'followup_claimed_at': null,
         'resolved_at': now,
-        'resolution_reason': 'extractor_resolve_v49',
+        'resolution_reason': 'user_finished',
         'updated_at': now,
-      },
-      where: 'title = ? AND status = ?',
-      whereArgs: [normalized, 'active'],
-    );
+      }, where: "id = ? AND status = 'active' AND updated_at = ? AND title = ? AND topic_key = ?",
+        whereArgs: [thread.id, thread.updatedAt.millisecondsSinceEpoch, thread.title, thread.topicKey]);
+      if (changed != 1) return false;
+      await txn.update('self_review_candidates', {
+        'status': 'discarded',
+        'completed_at': now,
+        'updated_at': now,
+      }, where: "source_kind = 'unfinished_thread' AND source_ref = ? AND status IN ('pending','selected')",
+        whereArgs: [thread.id]);
+      // Only silence follow-ups derived from this thread, never unrelated
+      // interests sharing a keyword or a still-live sibling thread.
+      if (thread.topicKey.isNotEmpty) {
+        await txn.update('thoughts', {
+          'lifecycle_state': 'dormant',
+          'strength': 0.08,
+          'residual_strength': 0.08,
+          'last_satisfied_at': now,
+          'last_outbound_message_id': null,
+          'snoozed_until': null,
+          'updated_at': now,
+        }, where: "topic_key = ? AND source IN ('deferred_followup','self_drive/thread') "
+            "AND NOT EXISTS (SELECT 1 FROM unfinished_threads WHERE status='active' AND topic_key=?)",
+          whereArgs: [thread.topicKey, thread.topicKey]);
+      }
+      return true;
+    });
   }
 
   Future<void> resolveUnfinishedThreadById(String id) async {
@@ -16171,7 +16225,7 @@ class AppDatabase {
     );
   }
 
-  Future<List<UnfinishedThread>> activeUnfinishedThreads({int limit = 8}) async {
+  Future<List<UnfinishedThread>> activeUnfinishedThreads({int? limit = 8}) async {
     final db = await database;
     final rows = await db.query(
       'unfinished_threads',
@@ -19890,7 +19944,24 @@ class AppDatabase {
       orderBy: 'window_start DESC',
       limit: limit.clamp(1, 14).toInt(),
     );
-    return rows.map(DailyContinuityRecord.fromDb).toList();
+    final records = rows.map(DailyContinuityRecord.fromDb).toList();
+    // One small, bounded lookup for all visible days. Never rewrite a
+    // finalized snapshot, even when the user closes a thread by hand.
+    final ids = {
+      for (final record in records)
+        ...record.carriedThreads.map((t) => t.id),
+      for (final record in records)
+        ...record.additionalDiaryThreads.map((t) => t.id),
+    };
+    if (ids.isEmpty) return records;
+    final active = await db.query(
+      'unfinished_threads',
+      columns: ['id'],
+      where: "status = 'active' AND id IN (${List.filled(ids.length, '?').join(',')})",
+      whereArgs: ids.toList(),
+    );
+    final activeIds = active.map((row) => row['id'] as String).toSet();
+    return [for (final record in records) record.forCurrentContext(activeIds)];
   }
 
   Future<List<DailyContinuityRecord>> dailyContinuityBefore(

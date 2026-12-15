@@ -60,6 +60,9 @@ class RelationshipCompanionRepository {
 
   final AppDatabase db;
 
+  Future<bool> finishThread(UnfinishedThread thread) =>
+      db.finishReviewedThread(thread);
+
   Future<RelationshipCompanionSnapshot> load() async {
     await db.ensureReady();
     final activeBrain = (await db.getSetting('active_brain')) != '0';
@@ -69,7 +72,7 @@ class RelationshipCompanionRepository {
     );
     final thoughts = await db.currentThoughtsForPresentation(limit: 30);
     final events = await db.recentRelationshipEvents(limit: 80);
-    final threads = await db.activeUnfinishedThreads(limit: 6);
+    final threads = await db.activeUnfinishedThreads(limit: null);
     return RelationshipCompanionSnapshot(
       activeBrain: activeBrain,
       transferLocked: transferLocked,

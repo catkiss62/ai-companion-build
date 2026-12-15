@@ -353,7 +353,7 @@ class MemoryExtractor {
       final ordinaryDesireContext = previousAssistant == null
           ? '无。本轮没有边界内可供判断的上一条普通 AI 回复。'
           : '''
-上一条普通 AI 回复（仅用于判断它是否表达了自己的需要）：
+上一条普通 AI 回复（可核对话题结论、表达和需要，不单独作为用户事实）：
 ${previousAssistant.content}
 手机落库后的终态行为核验：${previousConversationPlan == null ? '无可用记录，按正文保守判断' : 'planned_speech_act=${previousConversationPlan.plannedSpeechAct} | expressed_speech_act=${previousConversationPlan.speechAct} | topic_move=${previousConversationPlan.topicMove} | drive=${previousConversationPlan.drive} | action=${previousConversationPlan.action} | ask_authorized=${previousConversationPlan.askAuthorized} | had_ai_bid=${previousConversationPlan.hadAiBid} | source_thought_expressed=${previousConversationPlan.sourceThoughtExpressed} | match=${previousConversationPlan.expressionMatchReason}'}
 '''.trim();
@@ -476,6 +476,7 @@ ${UserAddressPolicy.memory}
 ${CedarGameArrangementStore.instruction}
 5. unfinished_threads 只记录确实需要以后继续的话题、承诺、等待结果或用户明确说“之后再说”的事项。每个长期主题尽量给稳定的 topic_key，例如 user.return_tonight / user.project.result；同一主题必须复用已有 topic_key。topic_key 要短、稳定、语义化，不要包含时间戳、随机数或消息 ID。
 5.1 可以保留双方真实感兴趣、以后仍值得发展的聊天线索，不限于待办；但不能因 AI 单方面想聊、用户只说“嗯”或 AI 复述旧事就创建。每轮最多新增两条这类线索，优先更新已有主题；detail 简要写清已聊到哪、新增了什么、还真正期待什么，区分谁的想法。没有真实悬念就不要留，已聊完就 resolve；普通兴趣线索不安排定时追问，不把它变成催问用户的任务。
+5.2 对照【当前未完成话题】、上一条普通回复和本轮双方原话，核对本轮确实涉及的疑问是否已说通。双方已经接受同一个结论，哪怕还在嘴硬、打趣或解释先前分歧，也要对原问题给 resolve，勿用旧疑点重开或更新。搜索成功、AI 单方面断言、暂时岔开均不足以结题。仍在等实际结果、有具体承诺或约好继续的作品要保留，有真实进展才 update。不要把同轮已解决的问题再写成等待或追问的念头。
 6. thoughts 也尽量给稳定 topic_key。使用具体问题或经历的主题，不用presence:phone_activity等感知来源作对话问题的主题。已解决主题只有相关新信息形成新疑问时才用revised明确说明变化；continued不重开已回答问题。若它来自某个未完成话题，复用该话题的 topic_key。念头正文必须反映本轮后的最新理解：用户已回答的问题不能继续写成尚未讨论或没有答案。喜欢回味一个共同经历不等于还有待解问题。游戏中不同问题使用各自稳定子主题，不把同一游戏的所有新进展反复强化为最早那个谜题。已有问题被回答时关闭对应 thread；若出现新问题，写清新问题及已知结论。每个thought附continuity：continued表示同一个具体未解意图得到新证据；revised表示理解/目标已经变化或只是回味；resolved表示原疑问已经得到回答。不能因同属一个游戏就使用continued。
 7. desire_pulses 只是这一轮尚未被其他结构表达的轻微、瞬时变化。普通聊天本身不默认增加 attachment；如果同一变化已经写进 relationship_events，不要再用 desire_pulses 重复计算。单轴建议 -0.02 到 0.02，全部轴绝对值之和不要超过 0.05。
 8. memory 必须区分 semantic：current_fact / inference / shared_experience。
@@ -546,7 +547,7 @@ ${CedarGameArrangementStore.instruction}
 
 允许的 memory kind：user_profile / shared_experience / ai_self / preference。
 允许的 drive：attachment / curiosity / reflection / duty / social / libido / stress / fatigue。
-thread action：open / update / resolve / dismiss。update/resolve/dismiss 已有事项时尽量返回它的 thread_id；open 时 thread_id 留空。dismiss 表示用户明确不希望继续该事项。
+thread action：open / update / resolve / dismiss。update/resolve/dismiss 必须复用已有事项的 thread_id，resolve/dismiss 可省略 title 和 detail；open 时 thread_id 留空。dismiss 表示用户明确不希望继续该事项。
 
 必须输出严格 JSON，例如：
 {
@@ -715,7 +716,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           specialStyleKey: specialStyleKey,
         );
         await _guardPostTurnJob(job);
-        await _applyThreads(
+        final settledTopics = await _applyThreads(
           result['threads'],
           user.id,
           proactiveFeedback: proactiveFeedback,
@@ -723,7 +724,9 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           userText:user.content,qqReference:usedQqReference,
         );
         await _guardPostTurnJob(job);
-        if(!usedQqReference) await _applyThoughts(result['thoughts'], assistant.id);
+        if (!usedQqReference) {
+          await _applyThoughts(result['thoughts'], assistant.id, settledTopics);
+        }
         await _guardPostTurnJob(job);
         if(!usedQqReference) await _applyRelationshipEvents(result['relationship_events'], user.id);
         await _guardPostTurnJob(job);
@@ -1620,7 +1623,11 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     }
   }
 
-  Future<void> _applyThoughts(Object? rawThoughts, String sourceMessageId) async {
+  Future<void> _applyThoughts(
+    Object? rawThoughts,
+    String sourceMessageId,
+    Set<String> settledTopics,
+  ) async {
     if (rawThoughts is! List) return;
     var ordinal = 0;
     for (final raw in rawThoughts.take(4)) {
@@ -1632,6 +1639,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       if (drive == null || text == null || text.trim().isEmpty) continue;
       final strength = (item['strength'] as num?)?.toDouble() ?? 0.22;
       final topicKey = (item['topic_key'] as String? ?? '').trim().toLowerCase();
+      if (settledTopics.contains(topicKey) && item['continuity'] != 'resolved') continue;
       final applied = await db.applyPostTurnThoughtEvidenceAtomic(
         sourceMessageId: sourceMessageId,
         evidenceKey: '$ordinal|${drive.name}|$topicKey|${text.trim()}',
@@ -1648,14 +1656,15 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     }
   }
 
-  Future<void> _applyThreads(
+  Future<Set<String>> _applyThreads(
     Object? rawThreads,
     String sourceMessageId, {
     ProactiveFeedback? proactiveFeedback,
     String? proactiveOutcome,
     String userText='',bool qqReference=false,
   }) async {
-    if (rawThreads is! List) return;
+    final settledTopics = <String>{};
+    if (rawThreads is! List) return settledTopics;
     final protectedThreadId = proactiveFeedback?.threadId?.trim();
     final protectedTopic = proactiveFeedback?.topicKey.trim().toLowerCase() ?? '';
     final protectedThread = protectedThreadId == null || protectedThreadId.isEmpty
@@ -1670,19 +1679,26 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     for (final raw in rawThreads.take(4)) {
       if (raw is! Map) continue;
       final item = raw.cast<String, dynamic>();
-      final action = item['action'] as String?;
-      final title = item['title'] as String?;
-      if (action == null || title == null || title.trim().isEmpty) continue;
-      final threadId = item['thread_id'] as String?;
+      final action = item['action'];
+      final closing = action == 'resolve' || action == 'dismiss';
+      if (!closing && action != 'open' && action != 'update') continue;
+      final title = (item['title'] as String? ?? '').trim();
+      final threadId = (item['thread_id'] as String? ?? '').trim();
       final topicKey = (item['topic_key'] as String? ?? '').trim().toLowerCase();
-      if(action!='resolve' && action!='dismiss' && !QqHistoryContextPolicy.allowThread(
-          title:title,detail:item['detail'] as String? ?? '',userText:userText,qqReference:qqReference)) continue;
+      final target = closing
+          ? await db.threadForClosure(id: threadId, topicKey: topicKey, title: title)
+          : null;
+      if (closing && target == null) continue;
+      if (!closing && (title.isEmpty || settledTopics.contains(topicKey) ||
+          !QqHistoryContextPolicy.allowThread(
+            title: title, detail: item['detail'] as String? ?? '',
+            userText: userText, qqReference: qqReference))) continue;
       final sameProtectedThread = proactiveFeedback != null &&
           ((protectedThreadId != null &&
                   protectedThreadId.isNotEmpty &&
-                  threadId?.trim() == protectedThreadId) ||
-              (protectedTopic.isNotEmpty && topicKey == protectedTopic) ||
-              (protectedTitle.isNotEmpty && title.trim() == protectedTitle));
+                  (target?.id ?? threadId) == protectedThreadId) ||
+              (protectedTopic.isNotEmpty && (target?.topicKey ?? topicKey) == protectedTopic) ||
+              (protectedTitle.isNotEmpty && (target?.title ?? title) == protectedTitle));
 
       // The semantic proactive outcome is authoritative for the originating
       // topic. A contradictory thread proposal must not close a deferred topic,
@@ -1697,51 +1713,30 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         continue;
       }
 
-      if (action == 'resolve' || action == 'dismiss') {
-        var targetThread = threadId == null || threadId.trim().isEmpty
-            ? null
-            : await db.unfinishedThreadById(threadId);
-        targetThread ??= topicKey.isEmpty ? null : await db.activeUnfinishedThreadByTopic(topicKey);
-        if (targetThread == null && sameProtectedThread && protectedThreadId != null && protectedThreadId.isNotEmpty) {
-          targetThread = await db.unfinishedThreadById(protectedThreadId);
-        }
-        final resolvedTopic = topicKey.isNotEmpty ? topicKey : targetThread?.topicKey ?? '';
+      if (target != null) {
+        final resolvedTopic = target.topicKey.trim().toLowerCase();
         if (action == 'resolve') {
-          if (targetThread != null) {
-            await db.resolveUnfinishedThreadById(targetThread.id);
-          } else {
-            await db.resolveUnfinishedThread(title);
-          }
-          if (resolvedTopic.isNotEmpty) {
-            await _settleTopicThoughts(
-              resolvedTopic,
-              outcome: 'resolved',
-              resolution: 0.86,
-              responseMessageId: sourceMessageId,
-              excludeThoughtId: sameProtectedThread ? proactiveFeedback?.thoughtId : null,
-            );
-          }
+          await db.resolveUnfinishedThreadById(target.id);
         } else {
-          if (targetThread != null) {
-            await db.closeUnfinishedThreadById(targetThread.id, status: 'dismissed');
-          }
-          if (resolvedTopic.isNotEmpty) {
-            await _settleTopicThoughts(
-              resolvedTopic,
-              outcome: 'dismissed',
-              resolution: 0.15,
-              responseMessageId: sourceMessageId,
-              excludeThoughtId: sameProtectedThread ? proactiveFeedback?.thoughtId : null,
-            );
-          }
+          await db.closeUnfinishedThreadById(target.id, status: 'dismissed');
+        }
+        if (resolvedTopic.isNotEmpty &&
+            await db.activeUnfinishedThreadByTopic(resolvedTopic) == null) {
+          settledTopics.add(resolvedTopic);
+          await _settleTopicThoughts(
+            resolvedTopic,
+            outcome: action == 'resolve' ? 'resolved' : 'dismissed',
+            resolution: action == 'resolve' ? 0.86 : 0.15,
+            responseMessageId: sourceMessageId,
+            excludeThoughtId: sameProtectedThread ? proactiveFeedback?.thoughtId : null,
+          );
         }
         continue;
       }
-      if (action != 'open' && action != 'update') continue;
       final detail = item['detail'] as String?;
       if (detail == null || detail.trim().isEmpty) continue;
       await db.upsertUnfinishedThread(
-        id: threadId == null || threadId.trim().isEmpty ? null : threadId,
+        id: threadId.isEmpty ? null : threadId,
         title: title,
         detail: detail,
         importance: (item['importance'] as num?)?.toDouble() ?? 0.58,
@@ -1749,6 +1744,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         topicKey: topicKey,
       );
     }
+    return settledTopics;
   }
 
   Future<void> _settleTopicThoughts(

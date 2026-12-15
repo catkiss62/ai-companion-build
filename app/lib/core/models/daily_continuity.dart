@@ -145,6 +145,40 @@ class DailyContinuityRecord {
   bool get hasSharedContent =>
       sharedMoments.isNotEmpty || carriedThreads.isNotEmpty || cares.isNotEmpty;
 
+  /// Project archived evidence onto the topics that are still open now.
+  /// Keep the original dated material available to delayed diary generation.
+  DailyContinuityRecord forCurrentContext(Set<String> activeIds) {
+    final dated = diaryThreads.toList(growable: false);
+    final visible = dated.where((t) => activeIds.contains(t.id)).toList();
+    final hidden = dated.where((t) => !activeIds.contains(t.id)).toList();
+    final settled = {
+      for (final thread in [...carriedThreads, ...additionalDiaryThreads])
+        if (!activeIds.contains(thread.id) && thread.topicKey.isNotEmpty)
+          thread.topicKey.trim().toLowerCase(),
+    };
+    final remaining = cares
+        .where((c) => !settled.contains(c.topicKey.trim().toLowerCase()))
+        .toList();
+    return DailyContinuityRecord(
+      id: id,
+      localDay: localDay,
+      windowStart: windowStart,
+      windowEnd: windowEnd,
+      sharedMoments: sharedMoments,
+      carriedThreads: visible,
+      additionalDiaryThreads: hidden,
+      cares: remaining,
+      awarenessSummaries: awarenessSummaries,
+      messageCount: messageCount,
+      relationshipEventCount: relationshipEventCount,
+      quietDay: sharedMoments.isEmpty && visible.isEmpty && remaining.isEmpty,
+      sourceFingerprint: sourceFingerprint,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+      finalizedAt: finalizedAt,
+    );
+  }
+
   factory DailyContinuityRecord.fromDb(Map<String, Object?> row) {
     List<T> decodeList<T>(
       Object? raw,

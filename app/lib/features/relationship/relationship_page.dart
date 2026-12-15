@@ -26,6 +26,8 @@ class _RelationshipPageState extends State<RelationshipPage> with WidgetsBinding
   RelationshipCompanionSnapshot? snapshot;
   bool loading = true;
   bool refreshing = false;
+  bool reloadAfterWrite = false;
+  bool showAllThreads = false;
   String? error;
 
   @override
@@ -86,6 +88,51 @@ class _RelationshipPageState extends State<RelationshipPage> with WidgetsBinding
       });
     } finally {
       refreshing = false;
+      if (reloadAfterWrite && mounted) {
+        reloadAfterWrite = false;
+        unawaited(_load(silent: true));
+      }
+    }
+  }
+
+  Future<void> _finishThread(UnfinishedThread thread) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('这件事说完了？'),
+        scrollable: true,
+        content: Text('「${thread.title}」将从未完话题中移除，保留原来的聊天和记忆。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('说完了'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    try {
+      final changed = await repository.finishThread(thread);
+      if (!mounted) return;
+      if (!changed) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('记录或设备状态已变化，请刷新后再确认。')),
+        );
+      }
+      if (refreshing) {
+        reloadAfterWrite = true;
+      } else {
+        await _load(silent: true);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('这次没能保存，请稍后再试。')),
+      );
     }
   }
 
@@ -169,7 +216,19 @@ class _RelationshipPageState extends State<RelationshipPage> with WidgetsBinding
                   subtitle: '她以后可以自然把这些话题重新接起来。',
                 ),
                 const SizedBox(height: 9),
-                _ThreadsCard(threads: data.unfinishedThreads.take(4).toList()),
+                _ThreadsCard(
+                  threads: showAllThreads
+                      ? data.unfinishedThreads
+                      : data.unfinishedThreads.take(4).toList(),
+                  onFinish: data.activeBrain && !data.transferLocked
+                      ? _finishThread
+                      : null,
+                ),
+                if (data.unfinishedThreads.length > 4)
+                  TextButton(
+                    onPressed: () => setState(() => showAllThreads = !showAllThreads),
+                    child: Text(showAllThreads ? '收起' : '查看全部 ${data.unfinishedThreads.length} 件'),
+                  ),
               ],
               const SizedBox(height: 20),
               _SectionHeader(
@@ -431,9 +490,10 @@ class _SessionCard extends StatelessWidget {
 }
 
 class _ThreadsCard extends StatelessWidget {
-  const _ThreadsCard({required this.threads});
+  const _ThreadsCard({required this.threads, required this.onFinish});
 
   final List<UnfinishedThread> threads;
+  final ValueChanged<UnfinishedThread>? onFinish;
 
   @override
   Widget build(BuildContext context) {
@@ -445,6 +505,13 @@ class _ThreadsCard extends StatelessWidget {
             ListTile(
               leading: const Icon(Icons.bookmark_border_rounded),
               title: Text(threads[i].title),
+              trailing: onFinish == null
+                  ? null
+                  : IconButton(
+                      tooltip: '这件事说完了',
+                      onPressed: () => onFinish!(threads[i]),
+                      icon: const Icon(Icons.check_circle_outline_rounded),
+                    ),
               subtitle: threads[i].detail.trim().isEmpty
                   ? null
                   : Text(

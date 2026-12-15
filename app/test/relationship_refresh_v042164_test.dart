@@ -23,6 +23,14 @@ class FakeRepository extends RelationshipCompanionRepository {
   RelationshipCompanionSnapshot value = sample('旧念头');
   Completer<RelationshipCompanionSnapshot>? pending;
   bool fail = false;
+  String? finished;
+  @override
+  Future<bool> finishThread(UnfinishedThread thread) async {
+    finished = thread.id;
+    value = sample('已收尾', thread: false);
+    return true;
+  }
+
   @override
   Future<RelationshipCompanionSnapshot> load() async {
     calls++;
@@ -32,6 +40,28 @@ class FakeRepository extends RelationshipCompanionRepository {
 }
 
 void main() {
+  testWidgets('manual closure requires confirmation then refreshes the list', (t) async {
+    final repo = FakeRepository();
+    await t.pumpWidget(MaterialApp(home: RelationshipPage(repository: repo)));
+    await t.pumpAndSettle();
+    final button = find.byTooltip('这件事说完了');
+    await t.ensureVisible(button);
+    await t.pumpAndSettle();
+    await t.tap(button);
+    await t.pumpAndSettle();
+    await t.tap(find.text('取消'));
+    await t.pumpAndSettle();
+    expect(repo.finished, isNull);
+    await t.tap(button);
+    await t.pumpAndSettle();
+    await t.tap(find.text('说完了'));
+    await t.pumpAndSettle();
+    expect(repo.finished, 'thread');
+    expect(find.text('待续的话题'), findsNothing);
+    expect(button, findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('detail refreshes changed cares and removes resolved thread without reopening', (t) async {
     final repo = FakeRepository();
     await t.pumpWidget(MaterialApp(home: RelationshipPage(repository: repo)));
