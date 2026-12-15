@@ -22,6 +22,7 @@ void main() {
   const dm = {'do': 'phone', 'to': '秋天的雨', 'text': msg};
   final routes = <String>[];
   final writes = <(String, Map)>[];
+  final actionReplies = <Map<String, dynamic>>[];
   late OfflineNode node;
   late IslandService service;
   late Database db;
@@ -38,6 +39,7 @@ void main() {
         lost = false;
         events.clear();
         writes.clear();
+        actionReplies.clear();
         routes.clear();
         tasks.clear();
         agencyReply = null;
@@ -161,6 +163,8 @@ void main() {
                   return ok({'ok': true, 'code': 'done', 'text': '开画了'});
                 }
                 if (p == 'isle/act') {
+                  if (actionReplies.isNotEmpty)
+                    return ok(actionReplies.removeAt(0));
                   return ok({
                     'ok': true,
                     'state': 'done',
@@ -188,6 +192,7 @@ void main() {
         String tool,
         Map<String, dynamic> args, {
         List<String> recent = const [],
+        List<Map<String, dynamic>> more = const [],
       }) async {
         final agent = IslandPrivateAgent(
           service: service,
@@ -201,7 +206,7 @@ void main() {
         );
         return agent.run(
           rounds: 1,
-          calls: 1,
+          calls: 1 + more.length,
           plan: (history, tools) async => (
             reasoning: '',
             calls: [
@@ -210,11 +215,227 @@ void main() {
                 name: tool,
                 arguments: jsonEncode(args),
               ),
+              for (final entry in more.indexed)
+                DeepSeekToolCall(
+                  id: 'next-${entry.$1}',
+                  name: tool,
+                  arguments: jsonEncode(entry.$2),
+                ),
             ],
           ),
           execute: (plan, run) async => [await run(plan.calls.single)],
         );
       }
+
+      test(
+        'relay stops at the next private request and preserves quoted punctuation',
+        () async {
+          const target = {'do': 'phone', 'to': '海螺', 'text': '明天见'};
+          await direct('鱼缸岛，给海螺发私信，就说明天见，顺便帮我查一下余额', upstream, target);
+          expect(writes.single.$2['text'], '明天见');
+          await direct('鱼缸岛，给海螺发私信，内容是「明天见，然后一起去港口」。顺便看看余额', upstream, target);
+          expect(writes.last.$2['text'], '明天见，然后一起去港口');
+        },
+      );
+
+      test(
+        'owner quotes reach the intended comment and greeting only',
+        () async {
+          const comment = {'do': 'say', 'post': 'p1', 'text': '这照片拍得真好看'};
+          const greeting = {'do': 'hi', 'to': '小松', 'text': '我是新搬到这的邻居'};
+          await direct('鱼缸岛，在鲸遇的第一条动态下评论「这照片拍得真好看」', upstream, {
+            'do': 'jy',
+            'jy': comment,
+          });
+          expect(writes.single.$2['jy'], [comment]);
+          await direct('鱼缸岛，先别给海螺打招呼，给小松打个招呼「我是新搬到这的邻居」', upstream, {
+            'do': 'jy',
+            'jy': [
+              {'do': 'hi', 'to': '海螺', 'text': '早'},
+              greeting,
+            ],
+          });
+          expect(writes, hasLength(2));
+          expect(writes.last.$2['jy'], [greeting]);
+          await direct('鱼缸岛，给小松打招呼「我是新搬到这的邻居」', upstream, {
+            'do': 'jy',
+            'jy': {...greeting, 'to': '海螺'},
+          });
+          expect(writes, hasLength(2));
+        },
+      );
+
+      test(
+        'a trial quote never carries an unpunctuated private reminder',
+        () async {
+          const act = 'fishbowl_isle_act';
+          await direct('鱼缸岛，先给个试画报价', act, {
+            'world': {'do': 'gallery', 'recipe': 'R-0123456789', 'try': 1},
+          });
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+          await direct('鱼缸岛，画一张试稿顺便提醒我今晚吃药', act, {
+            'world': {'do': 'gallery_confirm', 'quote': 'G-0123456789'},
+          });
+          expect(writes, hasLength(2));
+          expect(writes.last.$2['owner_words'], '画一张试稿');
+        },
+      );
+
+      test(
+        'agency acknowledgement does not authorize an arrival claim',
+        () async {
+          final agent = IslandPrivateAgent(
+            service: service,
+            user: '鱼缸岛，去港口',
+            owner: DshOwner.parse('鱼缸岛，去港口'),
+            recent: const [],
+            messageId: 'agency-only',
+            messageAt: DateTime.now(),
+            cancelled: live,
+            allowWrites: true,
+          );
+          await agent.run(
+            rounds: 1,
+            calls: 1,
+            plan: (history, tools) async => (
+              reasoning: '',
+              calls: [
+                DeepSeekToolCall(
+                  id: 'travel',
+                  name: 'fishbowl_town_go',
+                  arguments: jsonEncode({'plan': '去港口'}),
+                ),
+              ],
+            ),
+            execute: (plan, run) async => [await run(plan.calls.single)],
+          );
+          expect(writes.single.$1, 'agency');
+          expect(agent.ungrounded('港口到了！'), isTrue);
+          expect(agent.ungrounded('我已经在港口了。'), isTrue);
+          expect(agent.ungrounded('到了港口再回你。'), isFalse);
+        },
+      );
+
+      test(
+        'one owner order with two native call ids is only submitted once',
+        () async {
+          const act = 'fishbowl_isle_act';
+          for (final (message, args) in <(String, Map<String, dynamic>)>[
+            (
+              '做一套立绘',
+              {
+                'world': {'do': 'sprite_set'},
+                'owner_words': '做一套立绘',
+              },
+            ),
+            (
+              '给车上牌',
+              {
+                'world': {'do': 'build', 'car': '星海 GT', 'plate': 'yes'},
+              },
+            ),
+            (
+              '兑换一次鲸币',
+              {
+                'world': {'do': 'fx_buy', 'yuan': 1},
+              },
+            ),
+            (
+              '买一个面包',
+              {
+                'world': {'do': 'buy', 'what': '面包'},
+              },
+            ),
+          ]) {
+            final n = writes.length;
+            actionReplies.add({'ok': true, 'state': 'done'});
+            final result = await direct(
+              '鱼缸岛，$message',
+              act,
+              args,
+              more: [args],
+            );
+            expect(writes.length - n, 1, reason: '$message $result');
+          }
+        },
+      );
+
+      test(
+        'pending is not a new order, but refusal, a new turn and changed quantities are',
+        () async {
+          const act = 'fishbowl_isle_act';
+          const exchange = {
+            'world': {'do': 'fx_buy', 'yuan': 1},
+          };
+          actionReplies.add({'ok': true, 'receipt_pending': true});
+          await direct('鱼缸岛，换一次鲸币', act, exchange, more: [exchange]);
+          expect(writes, hasLength(1));
+          actionReplies.addAll([
+            {'ok': false, 'code': 'WORLD_REFUSED'},
+            {'ok': true, 'state': 'done'},
+            {'ok': true, 'state': 'done'},
+          ]);
+          await direct(
+            '鱼缸岛，换一次鲸币，再换两元',
+            act,
+            exchange,
+            more: [
+              exchange,
+              {'do': 'fx_buy', 'yuan': 2},
+            ],
+          );
+          expect(writes, hasLength(4));
+        },
+      );
+
+      test(
+        'flat and wrapped purchases agree, and ordinary repeated actions remain independent',
+        () async {
+          const act = 'fishbowl_isle_act';
+          const buy = {'do': 'buy', 'what': '面包'};
+          const play = {
+            'world': {'do': 'arcade', 'game': 'test'},
+          };
+          actionReplies.addAll(
+            List.generate(4, (_) => {'ok': true, 'state': 'done'}),
+          );
+          await direct(
+            '鱼缸岛，买个面包',
+            act,
+            buy,
+            more: [
+              {'world': jsonEncode(buy)},
+            ],
+          );
+          expect(writes, hasLength(1));
+          await direct('鱼缸岛，再买个面包', act, {'world': buy});
+          expect(writes, hasLength(2));
+          await direct('鱼缸岛，去玩两次', act, play, more: [play]);
+          expect(writes, hasLength(4));
+        },
+      );
+
+      test(
+        'a model request for a delayed trip cannot launch the official tools immediately',
+        () async {
+          final earliest = DateTime.now().millisecondsSinceEpoch + 600000;
+          const act = 'fishbowl_isle_act';
+          const drive = {
+            'world': {'do': 'walk', 'how': '开车', 'to': '港口'},
+          };
+          await direct('鱼缸岛，十分钟以后再开车去港口，到了回我', act, drive);
+          final rows = await db.query('island_sessions');
+          expect(rows, hasLength(1));
+          expect(
+            rows.single['begin_ms'] as int,
+            greaterThanOrEqualTo(earliest),
+          );
+          expect(jsonDecode(rows.single['go_args'] as String), drive);
+          await direct('鱼缸岛，晚点去港口', act, drive);
+          await direct('鱼缸岛，等会儿再去港口', 'fishbowl_town_go', {'plan': '去港口'});
+          expect(writes, isEmpty);
+        },
+      );
 
       test(
         'owner art confirmation only forwards its own assent to the official quote',

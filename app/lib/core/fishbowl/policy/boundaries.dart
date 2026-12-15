@@ -11,6 +11,8 @@ const _avatar = 'R02 不更换头像';
 abstract final class IslandPublicText {
   static String grant(String verb, String field, String text) =>
       jsonEncode([verb, field, text]);
+  static String addressed(String verb, String target, String text) =>
+      jsonEncode([verb, 'text', target, text]);
 }
 
 /// Rules are expressed in protocol terms. None receives the owner's request,
@@ -52,10 +54,16 @@ class _Boundary {
     }
   }
 
-  bool leaks(String text, {String? verb, String? field}) {
+  bool leaks(String text, {String? verb, String? field, Object? target}) {
     if (_credential.hasMatch(text)) return true;
     if (private.isEmpty) return false;
     if (verb == 'phone' && field == 'text' && allowed.contains(text)) {
+      return false;
+    }
+    if (target is String &&
+        verb != null &&
+        field == 'text' &&
+        allowed.contains(IslandPublicText.addressed(verb, target, text))) {
       return false;
     }
     if (verb != null &&
@@ -451,7 +459,16 @@ class _Boundary {
           (e.key == 'meet' && e.value is Map);
       if (speech &&
           (e.value is String
-              ? leaks(e.value, verb: verb, field: e.key)
+              ? leaks(
+                  e.value,
+                  verb: verb,
+                  field: e.key,
+                  target: switch (verb) {
+                    'hi' => row['to'],
+                    'say' => row['post'],
+                    _ => null,
+                  },
+                )
               : _leakingText(e.value))) {
         return _private;
       }

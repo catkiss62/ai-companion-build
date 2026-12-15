@@ -90,7 +90,8 @@ class IslandPrivateAgent {
     final receipt = result['receipt'];
     // DSH's remote errands return code=queued when travelling to do
     // something on arrival. A generic order queue or /agency ACK is not that.
-    final remote = world != null &&
+    final remote =
+        world != null &&
         !direct &&
         !go &&
         stage == '在路上' &&
@@ -106,8 +107,10 @@ class IslandPrivateAgent {
             (args['plan'] ?? args['aim'] ?? args['wish'] ?? '').toString(),
           );
     _tripPlaces.addAll(
-      [place, IslandTimeRequest.spokenDestination(owner.header)]
-          .where((v) => v.isNotEmpty && v.length <= 64),
+      [
+        place,
+        IslandTimeRequest.spokenDestination(owner.header),
+      ].where((v) => v.isNotEmpty && v.length <= 64),
     );
     final arrived =
         stage == '已到达' ||
@@ -143,7 +146,9 @@ class IslandPrivateAgent {
         : null;
     final direct = world != null && IslandTravel.movement(world['do']);
     final timer = _local?.timer;
-    if (!direct && world?['do'] != 'plan' && name != 'fishbowl_town_go' &&
+    if (!direct &&
+        world?['do'] != 'plan' &&
+        name != 'fishbowl_town_go' &&
         !(name == 'app_island_timer' && timer?.action == 'start')) {
       return null;
     }
@@ -411,7 +416,9 @@ ${_self.prompt}''',
       final partial = dispatched != null && !identical(dispatched, args);
       final rules = name == 'fishbowl_town_rules' && _canWrite
           ? await owner.reviewRules(
-              args, () => service.islandRules(_nonce!, cancelled: _stopped))
+              args,
+              () => service.islandRules(_nonce!, cancelled: _stopped),
+            )
           : dispatched;
       final world = name == 'fishbowl_isle_act'
           ? IslandVehicleSession.world(args)
@@ -436,9 +443,10 @@ ${_self.prompt}''',
           'reason': 'owner_rules',
           'text': '未核实本轮要求修改对应守则或暂停项，未更改。可以用空参数查看。',
         };
-      } else if (social && (dispatched == null ||
-          args['do'] == 'phone' &&
-              owner.deferMessage(bound?.args['to'] ?? args['to']))) {
+      } else if (social &&
+          (dispatched == null ||
+              args['do'] == 'phone' &&
+                  owner.deferMessage(bound?.args['to'] ?? args['to']))) {
         result = {
           'status': 'blocked',
           'text': '主人要求暂缓或指定发送条件，这条消息没有发出。其他事项照常办理。',
@@ -451,13 +459,15 @@ ${_self.prompt}''',
           'reason': 'owner_target',
         };
       } else {
+        final order = FishbowlTools.orderIdentity(args, world);
         args = bound.args;
         key = FishbowlTools.effect(
           messageId,
           name,
-          args,
+          order ?? args,
           invocationId:
-              name == 'fishbowl_isle_act' || name == 'fishbowl_town_go'
+              (name == 'fishbowl_isle_act' && order == null) ||
+                  name == 'fishbowl_town_go'
               ? call.nativeCallId
               : null,
         );
@@ -545,11 +555,11 @@ ${_self.prompt}''',
             result['status'] == 'pending' ||
             result['queued'] == true ||
             result['local'] == true && name != 'app_island_status')) {
-      // A definite rejection has no live effect. A new call may try again,
-      // but duplicate call ids, uncertain and successful sends stay deduplicated.
+      // A refusal or a price quote is not a completed purchase. Only a new
+      // invocation may continue it. Pending and successful sends stay bound.
       final retryable =
-          result['status'] == 'failed' &&
-          result['stage'] == '未办成' &&
+          (result['status'] == 'failed' && result['stage'] == '未办成' ||
+              result['stage'] == '待确认' && result['status'] == 'succeeded') &&
           result['confirmed'] != true &&
           call.nativeCallId.isNotEmpty;
       if (retryable) {
@@ -786,13 +796,17 @@ ${_self.prompt}''',
         _facts.any((f) => f['attached'] == true || f['queued'] == true)) {
       return null;
     }
-    if (op['stage'] == '在路上' && _departed && !_arrived &&
+    if (op['stage'] == '在路上' &&
+        _departed &&
+        !_arrived &&
         _unverifiedTrip(text)) {
       return _autoTransit ? '已经出发了，到了再办。' : '已经出发了，还在路上。';
     }
     final (claim, progress) = switch (op['stage']) {
-      '在路上' when _autoTransit =>
-        ('已(?:经)?.{0,6}(?:办完|办好|办成|租到|租好|买到|买好)|(?:租好|办好|办完|买好)了', '已经出发了，到了再办。'),
+      '在路上' when _autoTransit => (
+        '已(?:经)?.{0,6}(?:办完|办好|办成|租到|租好|买到|买好)|(?:租好|办好|办完|买好)了',
+        '已经出发了，到了再办。',
+      ),
       '待确认' => ('已经?(?:扣款|扣了|支付|下单|付款|付了|买下)|付完钱了', '现在只拿到了报价，还需要确认。'),
       '制作中' => ('已经?(?:洗好|画好|做好|完成|制作完|出片)|拿到成品了', '还在制作中。'),
       '查找中' => ('已经?(?:找到|唱好|唱完|完成)|点歌成功', '还在查找中。'),
@@ -826,8 +840,10 @@ ${_self.prompt}''',
   bool _claimsArrival(String piece) {
     if (_reached.hasMatch(piece)) return true;
     for (final place in _tripPlaces) {
+      final target = RegExp.escape(place);
       final pattern = RegExp(
-        '(?:到|抵达|到达)${RegExp.escape(place)}(?:了|啦|喽|咯)(?!就|再|之后|以后)',
+        '(?:(?:到|抵达|到达|我(?:已经|现在)?在)$target(?:了|啦|喽|咯)|'
+        '${target}到了)(?!就|再|之后|以后)',
       );
       if (pattern.hasMatch(piece)) return true;
     }

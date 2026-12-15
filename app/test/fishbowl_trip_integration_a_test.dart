@@ -320,6 +320,35 @@ void main() {
           final item = (await query('island_wishes')).single;
           expect(item['report'], 'pending', reason: '$out $item');
           final t = local('去书店')..observeTrip('walk_B');
+          for (final answer in [
+            '等我到了书店再回你。',
+            '等到了书店会告诉你。',
+            '我到了书店之后就告诉你。',
+            '我还没到书店。',
+            '书店到了吗？',
+            '我快到书店了。',
+            '我到了码头，书店还远。',
+          ]) {
+            await t.committed(answer, []);
+            expect(
+              (await query('island_wishes')).single['report'],
+              'pending',
+              reason: answer,
+            );
+          }
+          for (final answer in [
+            '我到书店啦！',
+            '我到了书店，没看到那本书。',
+            '我到了书店。你想看哪本？',
+            '我已经在书店了。',
+            '书店到了！',
+          ]) {
+            expect(
+              t.tripCovered(answer, item['result'] as String),
+              isTrue,
+              reason: answer,
+            );
+          }
           await t.committed('我到了广场。', []);
           expect((await query('island_wishes')).single['report'], 'pending');
           await t.committed('我已经到达书店了。', []);

@@ -3,16 +3,22 @@ part of 'dsh_owner.dart';
 /// Owner speech controls apply only to the current private turn. This is
 /// intentionally outside IslandPolicy, which also handles autonomous turns.
 class _Dispatch {
-  _Dispatch(this.waitingFor, this.paused, this.photograph);
+  _Dispatch(
+    this.waitingFor,
+    this.paused,
+    this.photograph,
+    this.pausedGreetings,
+  );
   final Set<String> waitingFor;
   final Set<String> paused;
   final bool photograph;
+  final Set<String> pausedGreetings;
 
   bool held(String action) => paused.contains('*') || paused.contains(action);
 
   static final _stop = RegExp(
     r'(?:(?<!分)别|不(?:要|用|必|许)?|暂停|暂缓)(?:真的|再|马上|直接|立刻)?'
-    r'(?:发|登|投稿|回|评论|给|私信|转发|打招呼|操作|提交|执行)',
+    r'(?:发|登|投稿|回|评论|给|向|跟|私信|转发|打个?招呼|操作|提交|执行)',
   );
   static final _to = RegExp(
     r'(?:(?<!分)别|不(?:要|用|必|许)?|暂停|暂缓)(?:再|马上|直接|立刻)?'
@@ -23,9 +29,10 @@ class _Dispatch {
     'post': RegExp('动态|帖子|发帖'),
     'note': RegExp('日报|登报|投稿'),
     'say': RegExp('评论|留言|跟帖'),
-    'hi': RegExp('打招呼'),
+    'hi': RegExp('打个?招呼'),
     'phone': RegExp('私信|回信|回话|带话'),
   };
+  static final _greet = RegExp(r'(?:给|向|跟|和)([^，,。；;！？!?：:\n]{1,64}?)打个?招呼');
 
   factory _Dispatch.parse(
     String masked,
@@ -33,6 +40,7 @@ class _Dispatch {
     Set<String> waiting,
   ) {
     final paused = <String>{};
+    final greetings = <String>{};
     for (final item in masked.split(RegExp(r'[，,。；;！？!?\n]|然后|接着|但是|不过|但'))) {
       final part = item.replaceFirst(DshOwner._placePrefix, '').trim();
       if (part.isEmpty) continue;
@@ -42,6 +50,15 @@ class _Dispatch {
           .where((entry) => entry.value.hasMatch(part))
           .map((e) => e.key)
           .toSet();
+      if (matched.contains('hi')) {
+        final who = _greet.firstMatch(part)?[1];
+        final peer = who == null ? null : DshOwner._name(who, literals);
+        if (peer != null) {
+          greetings.add(peer);
+          matched.remove('hi');
+          if (matched.isEmpty) continue;
+        }
+      }
       // A named addressee takes precedence over a generic DM pause.
       final name = _to.firstMatch(part)?[1];
       if (scoped &&
@@ -73,11 +90,12 @@ class _Dispatch {
       waiting,
       paused,
       RegExp(r'拍(?:一|个|张|照|下|合|摄)|合照|合影').hasMatch(masked),
+      greetings,
     );
   }
 
   Map<String, dynamic>? filter(Map<String, dynamic> args) {
-    if (paused.isEmpty) return args;
+    if (paused.isEmpty && pausedGreetings.isEmpty) return args;
     switch (args['do']) {
       case 'note':
         return held('note') ? null : args;
@@ -93,7 +111,12 @@ class _Dispatch {
         bool skip(Object? item) =>
             item is Map &&
             const {'post', 'say', 'hi'}.contains(item['do']) &&
-            held(item['do'] as String);
+            (held(item['do'] as String) ||
+                item['do'] == 'hi' &&
+                    item['to'] is String &&
+                    pausedGreetings.contains(
+                      DshOwner.nickname(item['to'] as String),
+                    ));
         if (raw is! List) return skip(raw) ? null : args;
         final kept = raw.where((item) => !skip(item)).toList();
         if (kept.length == raw.length) return args;
@@ -105,6 +128,39 @@ class _Dispatch {
 }
 
 extension _PublicDelivery on DshOwner {
+  // A quote may be delegated to a single comment or a named greeting.
+  // Match the exact original in this invocation; never grant the entire
+  // batch an exemption for the same string.
+  static final _say = RegExp(r'(?:评论|留言|跟帖)(?:一句|一下|一条)?');
+
+  Iterable<String> _jyGrants(List items) sync* {
+    for (final row in items.whereType<Map>()) {
+      final verb = row['do'], text = row['text'];
+      if ((verb != 'hi' && verb != 'say') || text is! String || text.isEmpty)
+        continue;
+      final target = row[verb == 'say' ? 'post' : 'to'];
+      if (target is! String || target.trim().isEmpty) continue;
+      final quotes = (verb == 'say' ? _say : _Dispatch._greet).allMatches(
+        _masked,
+      );
+      for (final hit in quotes) {
+        final index = DshOwner._body.firstMatch(_masked.substring(hit.end))?[1];
+        if (index == null || literals[int.parse(index)] != text) continue;
+        if (verb == 'hi') {
+          if (DshOwner._name(hit[1]!, literals) != DshOwner.nickname(target))
+            continue;
+        } else {
+          final posts = items.whereType<Map>().where(
+            (e) => e['do'] == 'say' && e['text'] == text,
+          );
+          if (posts.length != 1) continue;
+        }
+        yield IslandPublicText.addressed(verb as String, target, text);
+        break;
+      }
+    }
+  }
+
   // Matching a gift dedication must not authorize that string as a post,
   // a message, or a description on another order.
   static final _gift = RegExp(
@@ -146,6 +202,7 @@ extension _PublicDelivery on DshOwner {
       case 'jy':
         final raw = args['jy'];
         final items = raw is List ? raw : [raw];
+        grants.addAll(_jyGrants(items));
         final post = items
             .whereType<Map>()
             .where((e) => e['do'] == 'post')

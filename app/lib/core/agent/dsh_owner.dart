@@ -44,7 +44,8 @@ class DshOwner {
   final String _masked;
   Iterable<String> get waitingNames =>
       _dispatch.waitingFor.where((name) => name.isNotEmpty);
-  bool deferMessage(Object? to) => holdMessages ||
+  bool deferMessage(Object? to) =>
+      holdMessages ||
       _dispatch.waitingFor.contains(to is String ? nickname(to) : to);
 
   /// The planner can submit several independent actions in one DSH tool.
@@ -244,7 +245,13 @@ class DshOwner {
     r'(?:内容|原话|正文|文字|消息|信息|如下)(?:是|为|如下)?)*\uE000(\d+)\uE001',
   );
   static final _plain = RegExp(
-    r'^[吧哦呀啊\s，,：:]*(?:就说|内容是|原话是|正文是|内容为|配文|只写|(?:帮我)?(?:告诉|转告|转达给?)[他她])[\s：:]*([^\n]+)$',
+    r'^[吧哦呀啊\s，,：:]*(?:就说|内容是|原话是|正文是|内容为|配文|只写|(?:帮我)?(?:告诉|转告|转达给?)[他她])[\s：:]*([^\n]+)',
+  );
+  // Quoted text is already opaque. A plain relay ends before a separate
+  // instruction. A comma inside a normal greeting is still part of the text.
+  static final _afterRelay = RegExp(
+    r'[。！？!?；;](?=\s*\S)|[，,]\s*(?=然后|接着|顺便|另外|还有|发完|再帮我|帮我|后面.{0,5}别发|这句别发)|'
+    r'(?=顺便(?:帮我|再|查|看看|问|提醒|告诉我|去))',
   );
 
   // Only owner control clauses outside quotations. Do not blacklist arbitrary
@@ -339,10 +346,13 @@ class DshOwner {
         outgoing.add((start, start + body.end));
         return literals[int.parse(body[1]!)];
       }
-      final plain = _plain.firstMatch(tail)?.group(1);
-      if (plain == null) return null;
-      outgoing.add((start, start + tail.length));
-      return plain
+      final match = _plain.firstMatch(tail);
+      if (match == null) return null;
+      final bodyText = match[1]!;
+      final end = _afterRelay.firstMatch(bodyText)?.start ?? bodyText.length;
+      outgoing.add((start, start + match.end - bodyText.length + end));
+      return bodyText
+          .substring(0, end)
           .replaceAllMapped(_mark, (m) => originals[int.parse(m[1]!)])
           .trim();
     }

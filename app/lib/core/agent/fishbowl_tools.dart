@@ -60,9 +60,34 @@ class FishbowlTools {
     return data;
   }
 
-  // A new DSH action may intentionally use the same arguments. Preserve
-  // the native invocation identity when available. Object field order is
-  // irrelevant, but array order, scalar types and exact text are not.
+  // One full-set consent belongs to this owner message. For ordinary
+  // purchases compare the actual DSH world, never the price or car alone.
+  // Flattened calls omit the two envelope fields just like DSH worldOf.
+  static Map<String, dynamic>? orderIdentity(
+    Map<String, dynamic> args,
+    Map? world,
+  ) {
+    if (world == null) return null;
+    final verb = world['do']?.toString().trim();
+    if (verb == 'sprite_set') return {'do': verb};
+    if (!const {
+          'fx_buy',
+          'buy',
+          'purchase',
+          'gallery_confirm',
+        }.contains(verb) &&
+        !(verb == 'build' && world['car'] != null))
+      return null;
+    final effective = Map<String, dynamic>.from(world);
+    if (identical(args, world)) {
+      effective.remove('world');
+      effective.remove('owner_words');
+    }
+    effective['do'] = verb;
+    return {'world': effective};
+  }
+
+  // Repeated game moves and other independent tasks keep their native id.
   static String effect(
     String messageId,
     String name,

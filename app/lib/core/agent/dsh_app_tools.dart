@@ -61,14 +61,36 @@ class DshAppTools {
           failed.hasMatch(answer) &&
           RegExp('出门|出发|行程|走|到|去').hasMatch(answer);
     }
-    if (!fact.startsWith('岛服确认了这趟路程。') ||
-        failed.hasMatch(answer) ||
-        RegExp('没|未到|还在路上|不确定|可能|准备|预计|就要|[?？]').hasMatch(answer)) {
-      return false;
-    }
+    if (!fact.startsWith('岛服确认了这趟路程。')) return false;
     final place = RegExp(r'^岛服确认了这趟路程。所在地点：([^。]+)。').firstMatch(fact)?[1];
-    return (place == null || answer.contains(place)) &&
-        RegExp('到了|到达|抵达|走到|已经到|我现在在|走完').hasMatch(answer);
+    // A receipt can land between drafting a promise and committing it. Only
+    // a past/present statement about this stop acknowledges the report.
+    final target = place == null ? null : RegExp.escape(place);
+    final reached = target == null
+        ? RegExp(r'到了|到达|抵达|走到|到啦|到站了|走完了')
+        : RegExp(
+            '(?:到达了?|抵达了?|到了|到啦|走到|已(?:经)?到)(?:鱼缸岛的?)?$target|'
+            '(?:到|我在)$target(?:了|啦|喽|咯)|'
+            '$target(?:已经?|终于)?(?:到(?:了|啦)|抵达)|'
+            '(?:我现在|现在|已经)在$target',
+          );
+    for (final match in RegExp(r'[^，,。；;！？!?\n]+[？?]?').allMatches(answer)) {
+      final clause = match[0]!;
+      final hit = reached.firstMatch(clause);
+      if (hit == null || clause.endsWith('？') || clause.endsWith('?')) continue;
+      final before = clause.substring(0, hit.start);
+      final after = clause.substring(hit.end);
+      if (RegExp(
+            r'等我|等到|等咱|如果|要是|没|未|不确定|可能|准备|预计|就要|快要?|马上|将要|还在路上|才能|正在前往|上次|昨天|(?:等|要|会|打算)$',
+          ).hasMatch(before) ||
+          RegExp(
+            r'^(?:了)?(?:以前|之前|以后|之后|后|时|再|就(?:给|告诉|发|回|拍|联系)|才|吗|没)',
+          ).hasMatch(after)) {
+        continue;
+      }
+      return true;
+    }
+    return false;
   }
 
   bool get hasPhoto => _albums.isNotEmpty;

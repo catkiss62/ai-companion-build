@@ -37,7 +37,9 @@ extension DshOwnerConsent on DshOwner {
     final clauses = _clause.allMatches(_masked);
     // The gallery receives this text over HTTP. Keep the original approval
     // only, even if a personal aside follows without punctuation.
-    final standalone = RegExp(r'(?:开画吧?|画了?吧|可以画|就画吧|试试吧?|试吧)');
+    final standalone = RegExp(
+      r'开画吧?|画了?吧|可以画|就画吧|试试吧?|试吧|画一(?:张|幅|下)(?:试稿|试画)?|就画|去画(?!廊)|试一下|试一次|就试',
+    );
     final selected = <RegExpMatch>[];
     var confirmed = false;
     var named = false;
@@ -107,6 +109,13 @@ extension DshOwnerConsent on DshOwner {
             ? phrase
             : direct[0];
       }
+      // Nothing except an actual short assent should ever become the
+      // owner_words sent to the gallery. Other prose stays in private chat.
+      final assent = phrase.replaceFirst(RegExp(r'[。！!～~\s]+$'), '');
+      if (_affirm.hasMatch(assent)) return phrase;
+      return RegExp(
+        r'^(?:我)?(?:确认|同意)(?:这次)?试画|^试画(?:我)?(?:同意|没问题|确认)',
+      ).firstMatch(assent)?[0];
     }
     if (sprite) {
       final words = (claimed as String).trim();
@@ -119,9 +128,15 @@ extension DshOwnerConsent on DshOwner {
     return phrase;
   }
 
+  // The DSH clear flag always wipes the entire text. A reference to one
+  // entry or a qualification after the command cannot authorize that.
+  static const _wholeRules =
+      r'(?:(?:鱼缸岛|鲸鱼岛|岛上|岛内|我|你|之前|原来|所有|全部)的?)*(?:行为设定|规则|(?:行为)?守则|偏好)';
+  static const _erase = r'(?:清除|清空|清掉|删掉|删除|重置|撤销|取消)';
   static final _rulesClear = RegExp(
-    r'(?:清除|清空|清掉|删掉|删除|重置|撤销|取消).{0,8}(?:规则|守则|偏好|行为设定)|'
-    r'(?:规则|守则|偏好|行为设定).{0,8}(?:清除|清空|清掉|删掉|删除|重置|撤销|取消)',
+    r'^(?:(?:鱼缸岛|鲸鱼岛|岛上|请|你|帮我|麻烦|现在|直接|把|将|先|全部)[，,\s]*)*'
+    '(?:$_erase$_wholeRules|$_wholeRules(?:全部|全都|都)?$_erase)'
+    r'(?:一下|了|吧|掉|干净)*[。！!\s]*$',
   );
   static final _preference = RegExp(
     r'(?:记|写|加|放|存)(?:住|下|到|进|入|着|在)?.{0,8}(?:守则|规则|偏好|行为设定)|'

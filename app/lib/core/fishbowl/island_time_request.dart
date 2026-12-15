@@ -424,10 +424,19 @@ class IslandTimeRequest {
         : '步行';
   }
 
+  // Only normalize elapsed durations. "以后多去" remains a preference.
+  static String _clockWords(String text) => text
+      .replaceAll(RegExp(r'\s+'), '')
+      .replaceAll(RegExp(r'(?<=分钟|小时|刻钟)以后'), '后');
+  static final _deferredDeparture = RegExp(
+    r'(?:等会儿?|待会儿?|过一?会儿?|晚点|稍后)[，,]?(?:你|请|再|才|就|帮我|记得|要|先)*'
+    r'(?:开车|驾车|步行|走路)?(?:去|前往|上(?:鱼缸)?岛|到鱼缸岛|出发|出门)',
+  );
+
   // Strip adjuncts only for the local clock. The planner still receives the
   // full request, and this does not grant a separate photo or message action.
   static String _outingWords(String text) {
-    final s = text.replaceAll(RegExp(r'\s+'), '');
+    final s = _clockWords(text);
     if (!_trip.hasMatch(s)) return s;
     var request = s.replaceAll(_reportToMe, '').replaceAll(_photoFollowup, '');
     if (_noDrive.hasMatch(request) &&
@@ -554,8 +563,9 @@ class IslandTimeRequest {
   /// the user's request into an immediate walk. An invalid duration on its
   /// own, however, does not invalidate an explicit request to leave now.
   static bool futureDeparture(String text) {
-    final s = text.replaceAll(RegExp(r'\s+'), '');
-    return _clock.hasMatch(s) ||
+    final s = _clockWords(text);
+    return _deferredDeparture.hasMatch(s) ||
+        _clock.hasMatch(s) ||
         RegExp(
           '明天|后天|次日|明早|明晚|今夜|今晚|稍后|下周|下星期|过一会|一会儿?后|(?:小时|分钟|刻钟)之?后(?:再)?(?:开车|驾车|走路|步行)?(?:去|到|前往|出发|上岛)',
         ).hasMatch(s);
@@ -564,7 +574,8 @@ class IslandTimeRequest {
   // A clear “十点开车去…” must never become a go-now command if an
   // unsupported, unrelated clause prevented parsing the whole reservation.
   static bool timedDepartureClause(String header) {
-    final s = header.replaceAll(RegExp(r'\s+'), '');
+    final s = _clockWords(header);
+    if (_deferredDeparture.hasMatch(s)) return true;
     for (final time in [
       ..._clock.allMatches(s),
       ..._futureDay.allMatches(s),
@@ -632,6 +643,14 @@ class IslandTimeRequest {
 
   static IslandTimeRequest? parse(String text, DateTime at) {
     final s = _outingWords(text);
+    if (_deferredDeparture.hasMatch(s) &&
+        !_clock.hasMatch(s) &&
+        !_length.hasMatch(s) &&
+        !_discuss.hasMatch(s) &&
+        !_stop.hasMatch(s) &&
+        !_status.hasMatch(s)) {
+      return invalid;
+    }
     if (!_candidate(s)) return null;
     if (_status.hasMatch(s)) return const IslandTimeRequest('status');
     if (_discuss.hasMatch(s) || _keepsTiming(s)) {
