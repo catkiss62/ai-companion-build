@@ -43,6 +43,7 @@ class ChatBridge implements DshTransport {
   final answers = <Map<String, dynamic>>[];
   final actRefs = <String>[];
   final sent = <Map>[];
+  bool readInbox = true;
   String guide = '整套地图立绘：固定总价 0.78 元';
   final peers = {'小澄': 'f_one', '小舟': 'f_two', '小桃': 'f_three'};
   @override
@@ -138,7 +139,19 @@ class ChatBridge implements DshTransport {
               as Map;
       return {'text': raw['ok'] == true ? '办了' : '未办成'};
     }
-    if (data['name'] == 'fishbowl_town_phone') return {'text': '私密原文，仅供摘要'};
+    if (data['name'] == 'fishbowl_town_phone') {
+      if (readInbox) {
+        await callback('fetch', {
+          '__key': key,
+          'url': 'https://api.fishbowltown.com/town/api/outside/phone',
+          'credential': true,
+          'method': 'GET',
+          'headers': <String, String>{},
+          'context': data['context'],
+        }, () async => false);
+      }
+      return {'text': '私密原文，仅供摘要'};
+    }
     return {'text': '官方工具的原始资料'};
   }
 }
@@ -192,6 +205,9 @@ class IslandFixture {
           },
       client: IslandClient(
         open: () => MockClient((request) async {
+          if (request.method == 'GET' && request.url.pathSegments.last == 'phone') {
+            return http.Response('{"ok":true,"on":true,"threads":[]}', 200);
+          }
           if (request.url.pathSegments.last == 'look') {
             return http.Response.bytes(
               utf8.encode(
@@ -387,6 +403,17 @@ void main() {
       expect(f.session.verifiedBody('已经给小舟发了'), contains('还没能确认发给小舟'));
     },
   );
+  test('an unverified inbox never exposes raw text to final channels', () async {
+    f.host.readInbox = false;
+    final facts = await f.chat('鱼缸岛，看看刚才的私信', [
+      [call('inbox', 'fishbowl_town_phone')],
+    ]);
+    final summary = await f.session.expressionForChat(facts);
+    expect(summary, contains('未核实'));
+    expect(summary, isNot(contains('查询过小手机')));
+    expect(summary, isNot(contains('私密原文')));
+    expect(f.host.sent, isEmpty);
+  });
   test(
     'failed identity or planning is distinct from a read, which is summarized for final channels',
     () async {

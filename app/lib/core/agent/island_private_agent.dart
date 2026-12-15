@@ -1028,14 +1028,15 @@ ${_self.prompt}''',
     for (final f in _facts) {
       final text = f['text']?.toString() ?? '';
       final metadata = {...f}..remove('text');
-      if (f['status'] == 'succeeded' &&
-          (const {
-                'fishbowl_town_phone',
-                'fishbowl_town_chats',
-                'fishbowl_town_jingyu',
-              }.contains(f['tool']) ||
-              _privateFields.hasMatch(text))) {
-        privateReads.add(f);
+      if (const {
+            'fishbowl_town_phone',
+            'fishbowl_town_chats',
+            'fishbowl_town_jingyu',
+          }.contains(f['tool']) ||
+          _privateFields.hasMatch(text)) {
+        // Failure and cache results may still contain private messages.
+        // Only current, verified reads may contribute to the summary.
+        if (f['status'] == 'succeeded') privateReads.add(f);
         external.add(metadata);
       } else {
         external.add({...metadata, 'text': _visibleFact(text)});
