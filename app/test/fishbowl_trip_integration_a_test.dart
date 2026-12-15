@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:ai_companion_localfirst/core/agent/dsh_app_tools.dart';
 import 'package:ai_companion_localfirst/core/agent/dsh_owner.dart';
+import 'package:ai_companion_localfirst/core/agent/island_private_agent.dart';
+import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
@@ -251,6 +253,51 @@ void main() {
         epoch = profile['epoch'] as int;
       });
       test(
+        'an unseen arrival between planning and committing cannot be acknowledged',
+        () async {
+          const user = '鱼缸岛，去书店，到了回复我';
+          final agent = IslandPrivateAgent(
+            service: service,
+            owner: DshOwner.parse(user),
+            user: user,
+            recent: const [],
+            messageId: 'arrival-race',
+            messageAt: now,
+            cancelled: live,
+            allowWrites: true,
+          );
+          await agent.run(
+            rounds: 1,
+            calls: 1,
+            plan: (history, tools) async => (
+              reasoning: '',
+              calls: [
+                DeepSeekToolCall(
+                  id: 'one',
+                  name: 'fishbowl_isle_act',
+                  arguments: jsonEncode({
+                    'world': {'do': 'walk', 'to': '书店'},
+                  }),
+                ),
+              ],
+            ),
+            execute: (plan, run) async => [await run(plan.calls.single)],
+          );
+          final ref = posts.single.$2['ref'] as String;
+          expect(
+            (await query('island_wishes')).single['phase'],
+            isNot('closed'),
+          );
+          await sync([arrival('书店', ref: ref)]);
+          await agent.committed('我还在路上，到了书店给你消息。');
+          expect((await query('island_wishes')).single['report'], 'pending');
+          // Even a draft reusing the name cannot acknowledge a receipt
+          // that was never visible to the generation.
+          await agent.committed('我已经到书店了。');
+          expect((await query('island_wishes')).single['report'], 'pending');
+        },
+      );
+      test(
         'an official walk remains open until a matching receipt; report only once',
         () async {
           final out = await service.dshInvoke(
@@ -323,6 +370,7 @@ void main() {
           for (final answer in [
             '等我到了书店再回你。',
             '等到了书店会告诉你。',
+            '我还在路上，到了书店给你消息。',
             '我到了书店之后就告诉你。',
             '我还没到书店。',
             '书店到了吗？',

@@ -567,7 +567,11 @@ ${_self.prompt}''',
       } else {
         _outcomes[key] = result;
       }
-      if (result['submitted'] == true &&
+      // Only acknowledge results that were available to this reply.
+      // An arrival between planning and commit belongs to the report queue.
+      // A later explicit status read carries its own receipt snapshot.
+      if ((result['confirmed'] == true || result['status'] == 'failed') &&
+          result['submitted'] == true &&
           result['replayed'] != true &&
           (name == 'fishbowl_isle_act' || name == 'fishbowl_town_go')) {
         _local!.observeTrip(key);
