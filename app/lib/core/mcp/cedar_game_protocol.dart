@@ -708,15 +708,39 @@ class CedarGameAdvicePolicy {
   static const maxNotes = 3;
   static const maxNoteChars = 500;
 
-  static bool isLikelyAdvice(String text) {
+  // A current game alone is not evidence that an ordinary chat message
+  // concerns it. Also filter the legacy three-item cache on deserialization.
+  static final _other = RegExp(
+    r'鱼缸岛|鱼缸小镇|鲸鱼岛|岛服|上岛|鲸遇|鲸币|上牌|车牌|买车|购车|车行|下班|上班|'
+    r'午休|吃饭|睡觉|晚安|改代码|跑代码|修改代码|工作模式|QQ群|群聊|GPT',
+    caseSensitive: false,
+  );
+  static final _play = RegExp(
+    r'游戏|规则|指南|这一局|这局|回合|玩法|攻略|棋|棋盘|下一手|落子|走中间|守中间|'
+    r'选项|机台|兑换|筹码|点数|发牌|停牌|要牌|下注|转盘|轮盘|扭蛋|街机|'
+    r'线索|关卡|谜题|存档|升级|技能|道具|装备|副本|血量|客人|酒馆|鱼饵|钓鱼|'
+    r'种子|浇水|施肥|收获|花园|(?:守|走|下|放|落|选|点)(?:在|到)?(?:中间|这里|那边|左上|左下|右上|右下|第[一二三四五六七八九十0-9]+[格项个])',
+  );
+  static final _advice = RegExp(
+    r'建议|主意|策略|思路|试试|不如|可以|记得|别忘了|先|然后|(?:下|落|走|放|选|用|买|卖|种).{0,12}(?:这里|那边|中间|左|右|上|下|这个|那个|张|格|列|行)',
+  );
+
+  /// Keep only the piece explicitly tied to this game in mixed messages.
+  /// Never use an island instruction as a switch, correction or a hint.
+  static String scoped(String text, {String gameId = '', String title = ''}) {
     final clean = text.trim();
-    if (clean.isEmpty) return false;
-    return RegExp(
-      r'(建议|主意|策略|思路|试试|不如|可以.{0,12}(下|走|选|用|买|卖|种|做)|'
-      r'(先|再|然后|记得|别忘了).{0,18}(下|走|选|用|买|卖|种|做)|'
-      r'(下|落|走|放|选|用|买|卖|种).{0,12}(这里|那边|中间|左|右|上|下|这个|那个|张|格|列|行))',
-      caseSensitive: false,
-    ).hasMatch(clean);
+    if (!_other.hasMatch(clean)) return clean;
+    return clean.split(RegExp(r'[，,。！？!?；;\n]'))
+        .where((part) => !_other.hasMatch(part) &&
+            (title.isNotEmpty && part.contains(title) ||
+             gameId.isNotEmpty && part.toLowerCase().contains(gameId.toLowerCase())))
+        .join('，').trim();
+  }
+
+  static bool isLikelyAdvice(String text, {bool named = false}) {
+    final clean = text.trim();
+    if (clean.isEmpty || _other.hasMatch(clean)) return false;
+    return _advice.hasMatch(clean) && (named || _play.hasMatch(clean));
   }
 
   static String bounded(String text) {

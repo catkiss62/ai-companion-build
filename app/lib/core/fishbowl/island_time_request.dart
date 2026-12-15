@@ -61,10 +61,10 @@ class IslandTimeRequest {
     '(?:查|看).{0,6}(?:计时|限时|上岛预约)',
   );
   static final _trip = RegExp(
-    '去|出门|出发|上岛|逛|玩|待|呆|留在|参加|赴约|跨年|活动|限时|计时|在线|陪大家|在岛上|到鱼缸岛|上鱼缸岛|集合',
+    '去|出门|出发|前往|(?:开车|驾车|走路|步行)到|上岛|逛|玩|待|呆|留在|参加|赴约|跨年|活动|限时|计时|在线|陪大家|在岛上|到鱼缸岛|上鱼缸岛|集合',
   );
   static final _futureDay = RegExp(
-    r'(?:明天|明晚|明早|后天)(?:下午|晚上|上午|中午|傍晚|早上)?(?=[，,]?(?:你|请|要|记得|再|才|帮我|去|到|出发|上岛|上鱼缸岛|在岛上|逛|玩))',
+    r'(?:明天|明晚|明早|后天)(?:下午|晚上|上午|中午|傍晚|早上)?(?=[，,]?(?:你|请|要|记得|再|才|帮我|去|到|前往|开车|驾车|步行|走路|出发|上岛|上鱼缸岛|在岛上|逛|玩))',
   );
   static final _vague = RegExp(
     '$_period|今夜|明夜|深夜|半夜|午夜|零点|周[一二三四五六日天]|星期|[0-9]+月[0-9]|'
@@ -89,7 +89,8 @@ class IslandTimeRequest {
           _length.hasMatch(text));
 
   /// Caller has already established recent island context and excluded errands.
-  static bool candidate(String text) {
+  static bool candidate(String text) => _candidate(_outingWords(text));
+  static bool _candidate(String text) {
     if (_other.hasMatch(text)) return false;
     if (_status.hasMatch(text) || _stop.hasMatch(text)) return true;
     if (_extend.hasMatch(text) &&
@@ -395,11 +396,110 @@ class IslandTimeRequest {
     r'去(?:港口|书店|海边|广场|码头|船坞|车行|车管所|公园|那里|那边)(?:吧|啊|呀)?)$',
   );
   static final _reportToMe = RegExp(
-    r'(?:到了|到达|抵达)(?:目的地)?(?:以后|之后|后)?(?:记得|再)?(?:回复我|告诉我|跟我说|给我发消息)(?:一声|一下)?',
+    r'(?:到了?|到达|抵达)(?:目的地|地方|那边|那里)?了?(?:以后|之后|后|时)?[，,]?'
+    r'(?:记得|就|再|请|要)*(?:回复我|回我|告诉我|跟我说|给我(?:发(?:一?[条个])?消息|回复|说)|'
+    r'(?:回|发)(?:一?[个条])?消息给我|回个消息)(?:一声|一下)?',
   );
+  static final _photoFollowup = RegExp(
+    r'(?:顺便|记得|然后|再|帮我|给我)*(?:拍(?:张|一张|个|一个)?照(?:片)?|合影)(?:给我看看|给我|吧)?',
+  );
+  static final _routeQuestion = RegExp(
+    r'(?:多久|多长时间|多远|多少(?:钱|分钟|公里)|几分钟|怎么走|什么路线|路线|路程|要花|大概.{0,7}分钟)',
+  );
+  static final _noDrive = RegExp(r'(?:别|不要|不用|不许|禁止|先不|不必)(?:再)?(?:开车|驾车|自驾)');
+  static final _noWalk = RegExp(r'(?:别|不要|不用|不许|禁止|先不|不必)(?:再)?(?:走路|步行|徒步)');
+  static final _noTrip = RegExp(
+    r'(?:别|不要|不用|不许|禁止|不必|无需|先不|暂时不|没让你|没有让你|不是让你)'
+    r'(?:再|现在|真的|直接|马上|立刻|急着)*(?:出门|出发|动身|上岛|去|前往|离开|发车)',
+  );
+
+  static String? planMode(String aim) {
+    final words = aim.replaceAll(_noDrive, '').replaceAll(_noWalk, '');
+    final drive = RegExp('开车|驾车|自驾').hasMatch(words);
+    final walk = RegExp('步行|走路|徒步').hasMatch(words);
+    return drive == walk
+        ? null
+        : drive
+        ? '驾车'
+        : '步行';
+  }
+
+  // Strip adjuncts only for the local clock. The planner still receives the
+  // full request, and this does not grant a separate photo or message action.
+  static String _outingWords(String text) {
+    final s = text.replaceAll(RegExp(r'\s+'), '');
+    if (!_trip.hasMatch(s)) return s;
+    var request = s.replaceAll(_reportToMe, '').replaceAll(_photoFollowup, '');
+    if (_noDrive.hasMatch(request) &&
+        RegExp(r'(?:走路|步行|徒步)(?:去|到|前往|过去)').hasMatch(request)) {
+      request = request.replaceAll(_noDrive, '');
+    }
+    if (_noWalk.hasMatch(request) &&
+        RegExp(r'(?:开车|驾车|自驾)(?:去|到|前往|过去)').hasMatch(request)) {
+      request = request.replaceAll(_noWalk, '');
+    }
+    // A separate question ("开车要十分钟吗？") is not the duration of an
+    // earlier imperative. Retain all clauses that can modify the trip.
+    final tail = RegExp(r'[，,。；;]([^，,。；;！？!?]+)([？?]?)$').firstMatch(request);
+    if (tail != null &&
+        (_routeQuestion.hasMatch(tail[1]!) ||
+            tail[2] != '' && RegExp('那里|那边|风景|夜景|天气').hasMatch(tail[1]!)) &&
+        !RegExp(
+          '去|出发|出门|前往|上岛|取消|别|不要|不用|算了|回来|回家|延长|结束|玩|待',
+        ).hasMatch(tail[1]!) &&
+        RegExp('去|出发|出门|前往|上岛').hasMatch(request.substring(0, tail.start))) {
+      request = request.substring(0, tail.start);
+    }
+    return request;
+  }
+
+  /// Block only a movement tool contradicting the current owner instruction.
+  /// A different destination after a local refusal can still be requested.
+  static String? conflict(String header, {String? destination, String? mode}) {
+    final s = header.replaceAll(RegExp(r'\s+'), '');
+    if (RegExp(r'(?:^|[，,。；;])(?:还是)?算了[吧啊。！!]*$').hasMatch(s)) {
+      return '主人已经收回了这次出行。';
+    }
+    final refused = _noTrip.firstMatch(s);
+    if (refused != null) {
+      final rest = s.substring(refused.end);
+      final cut = rest.indexOf(RegExp(r'[，,。；;！!]'));
+      if (cut < 0 ||
+          !immediateInvitation(rest.substring(cut + 1)) ||
+          destination != null &&
+              destination.isNotEmpty &&
+              rest.substring(0, cut).contains(destination)) {
+        return '主人明确暂缓了这次出行，仍可查询或办理其他事项。';
+      }
+    }
+    final outing = _outingWords(s);
+    final requestedMode = planMode(outing);
+    final specific = RegExp(
+      r'(?:步行|开车|驾车|走路|自驾|徒步)(?:过去|前往|去|到|出发|吧[。！!，,]?$)',
+    ).hasMatch(outing);
+    if (mode == '驾车' && _noDrive.hasMatch(s) ||
+        mode == '步行' && _noWalk.hasMatch(s) ||
+        mode != null &&
+            specific &&
+            requestedMode != null &&
+            mode != requestedMode) {
+      return '这次出行方式与主人要求冲突，请按本轮要求选择交通方式。';
+    }
+    if (RegExp(
+          r'(?:只|仅)(?:想|要|是)?(?:查|看|问|了解|确认).{0,12}(?:路线|路程|路况|怎么走|多久|多远|需要|费用)',
+        ).hasMatch(s) ||
+        !immediateInvitation(s) &&
+            (_routeQuestion.hasMatch(outing) &&
+                    RegExp(r'想知道|[?？]|问问|请问|查一下|吗').hasMatch(outing) ||
+                RegExp(r'假如|假设|如果我说|打个比方|举个例子').hasMatch(s))) {
+      return '当前只是在询问或讨论行程，没有提交出行。';
+    }
+    return null;
+  }
+
   static bool immediateInvitation(String header) {
     final s = header.replaceAll(RegExp(r'\s+'), '');
-    final request = s.replaceAll(_reportToMe, '');
+    final request = _outingWords(s);
     if (_laterOrConditional.hasMatch(request) ||
         _other.hasMatch(request) ||
         _vague.hasMatch(request) ||
@@ -457,8 +557,26 @@ class IslandTimeRequest {
     final s = text.replaceAll(RegExp(r'\s+'), '');
     return _clock.hasMatch(s) ||
         RegExp(
-          '明天|后天|次日|明早|明晚|今夜|今晚|稍后|下周|下星期|过一会|一会儿?后|(?:小时|分钟|刻钟)之?后(?:再)?(?:去|出发|上岛)',
+          '明天|后天|次日|明早|明晚|今夜|今晚|稍后|下周|下星期|过一会|一会儿?后|(?:小时|分钟|刻钟)之?后(?:再)?(?:开车|驾车|走路|步行)?(?:去|到|前往|出发|上岛)',
         ).hasMatch(s);
+  }
+
+  // A clear “十点开车去…” must never become a go-now command if an
+  // unsupported, unrelated clause prevented parsing the whole reservation.
+  static bool timedDepartureClause(String header) {
+    final s = header.replaceAll(RegExp(r'\s+'), '');
+    for (final time in [
+      ..._clock.allMatches(s),
+      ..._futureDay.allMatches(s),
+      ..._length.allMatches(s),
+    ]) {
+      if (RegExp(
+        r'^(?:之?后)?[，,]?(?:请|你|再|才|就|帮我|记得|要|先)*(?:开车|驾车|步行|走路)?(?:去|前往|上(?:鱼缸)?岛|到鱼缸岛|出发|出门)',
+      ).hasMatch(s.substring(time.end))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Only used to match official receipts. The selected trip and the
@@ -506,9 +624,15 @@ class IslandTimeRequest {
     return '';
   }
 
+  // A hint solely for checking "我到港口了" in a reply. It is not an
+  // alternative receipt key and must never close a trip or issue a command.
+  static String spokenDestination(String words) => destinationOf(
+    _outingWords(words).replaceAll(RegExp(r'看夜景|看风景|租(?:个|一张)?床位'), ''),
+  );
+
   static IslandTimeRequest? parse(String text, DateTime at) {
-    final s = text.replaceAll(RegExp(r'\s+'), '');
-    if (!candidate(s)) return null;
+    final s = _outingWords(text);
+    if (!_candidate(s)) return null;
     if (_status.hasMatch(s)) return const IslandTimeRequest('status');
     if (_discuss.hasMatch(s) || _keepsTiming(s)) {
       return const IslandTimeRequest('discuss');
@@ -570,14 +694,16 @@ class IslandTimeRequest {
       final prefix = rest.substring(0, lengths.first.start);
       final suffix = rest.substring(lengths.last.end);
       final waiting = RegExp(r'等(?:上)?$|(?<!超|玩|待|逛)过$|隔$').hasMatch(prefix);
-      final later = RegExp(r'^(?:之?后|再(?:去|出发|出门|上岛|到鱼缸岛))').hasMatch(suffix);
+      final later = RegExp(
+        r'^(?:之?后|再(?:开车|驾车|走路|步行)?(?:去|出发|出门|上岛|前往|到鱼缸岛))',
+      ).hasMatch(suffix);
       final returning =
           RegExp(r'(?:玩|待|逛|在线|活动)$').hasMatch(prefix) &&
           RegExp(r'^之?后[，,]?(?:再|就)?(?:回来|回家|结束|下岛|休息)').hasMatch(suffix);
       if (waiting || later && !returning) {
         if (clocks.isNotEmpty ||
             !RegExp(
-              r'^(?:之?后)?[，,]?(?:请|你|再|才|就|帮我|记得|要|先)*(?:去|上(?:鱼缸)?岛|到鱼缸岛|出发|出门|开始|逛|参加|集合|玩)',
+              r'^(?:之?后)?[，,]?(?:请|你|再|才|就|帮我|记得|要|先)*(?:开车|驾车|步行|走路)?(?:去|前往|上(?:鱼缸)?岛|到鱼缸岛|出发|出门|开始|逛|参加|集合|玩)',
             ).hasMatch(suffix)) {
           return invalid;
         }

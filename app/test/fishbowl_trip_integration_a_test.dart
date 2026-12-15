@@ -377,6 +377,11 @@ void main() {
               await service.tickIslandSession(online: true);
             }
             await service.dshBackground(nonce, 'active', cancelled: live);
+            final mode = node.frames
+                .map(jsonDecode)
+                .where((f) => f['method'] == 'setMode')
+                .last;
+            expect(mode['data']['ownerWakePending'] == true, timed);
             final active = await service.readActiveSession();
             Future<void> execute() async {
               if (timed) {

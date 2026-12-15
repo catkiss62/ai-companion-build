@@ -72,11 +72,7 @@ class DshAppTools {
   }
 
   bool get hasPhoto => _albums.isNotEmpty;
-  static final _photoContext = RegExp('照片|合照|相片|岛照|普通照|艺术照');
-  bool get _rate =>
-      islandPhotoScore(owner.header) != null &&
-      (_photoContext.hasMatch(owner.header) ||
-          recent.isNotEmpty && _photoContext.hasMatch(recent.last));
+  bool get _rate => owner.ratesPhoto(recent);
 
   Map<String, dynamic> _tool(
     String name,

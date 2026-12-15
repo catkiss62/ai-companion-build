@@ -3,7 +3,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -349,6 +350,63 @@ test('owner go keeps the wish separate; one agency read, same-session followup, 
   assert.ok((await op).text)
 })
 
+for (const timed of [false, true]) {
+  test('first connect yields to one slow owner go, timed=' + timed, async t => {
+    // Connect first, keep the second poll open. Make the first /agency
+    // response slower than the runner's one-second startup check.
+    let polls = 0, requested = false
+    const {host,list,model} = await room(t,{
+      read:async ({key,signal,context},json) => {
+        if (key === 'turns') {
+          if (++polls === 1) return json({turns:[]})
+          if (polls !== 2) return park(signal)
+          while (!requested) await wait(15,undefined,{signal})
+          return json({turns:[turn('agency','one')]})
+        }
+        if (key === 'agency' && context.owner) {
+          await wait(1400,undefined,{signal})
+          requested = true
+          return json({ok:true})
+        }
+      },
+      model:() => ({text:JSON.stringify({action:'none',wish:'done',next_wake:20})}),
+    })
+    await host.setMode('active',timed)
+    await until(() => polls === 2)
+    // Timed worker can wake after the runner's first pull was already due.
+    if (timed) await wait(1150)
+    const wish = '去书店坐坐'
+    await host.invoke({name:'fishbowl_town_go',args:{wish},context,__origin:'owner'})
+    assert.equal(list('agency').length,1)
+    assert.equal(list('agency')[0].__origin,'owner')
+    assert.ok(model[0].messages.at(-1).content.includes(wish))
+    assert.equal(list('turns/one').length,1)
+    assert.equal(list('turns/one')[0].context.tripTag,list('agency')[0].context.tripTag)
+  })
+}
+
+test('startup still requests a turn with no pending go or after a disconnected go',async t=>{
+  let first = true
+  const {host,list} = await room(t,{
+    read:({key,context},json) => {
+      if (key === 'turns' && first) {
+        first = false
+        return json({turns:[]})
+      }
+      if (key === 'agency' && context.owner) return json({code:'TOWN_OUTSIDE_NOT_CONNECTED'},409)
+    },
+  })
+  await host.invoke({name:'fishbowl_town_go',args:{wish:'等我上线'},context,__origin:'owner'})
+  await host.setMode('active')
+  await until(() => list('agency').length === 2)
+  assert.deepEqual(list('agency').map(w => w.context.owner),[true,false])
+  await host.setMode('sync')
+  first = true
+  await host.setMode('active')
+  await until(() => list('agency').length === 3)
+  assert.equal(list('agency')[2].context.owner,false)
+})
+
 test('photo score and old painting download use the original endpoints with no new order',async t => {
   const {host,list,wire} = await room(t)
   await assert.rejects(host.photoRate({orderId:'abc',score:4,context:{owner:false}}))
@@ -470,6 +528,51 @@ test('official district look preserves both topics on the wire',async t=>{
 })
 
 const ruleTool = args => ({name:'fishbowl_town_rules',context,args})
+
+test('Android directory rotation copies only the official rules, never old work',async t=>{
+  const root = mkdtempSync(join(tmpdir(),'dsh-switch-'))
+  const label = key => createHash('sha256').update(key).digest('hex')
+  const file = key => join(root,label(key),'fishbowl-town','state.json')
+  const scope = new AsyncLocalStorage()
+  const request = async () => assert.fail('passive migration must be offline')
+  const session = key => createHost({vendorDir,stateDir:join(root,label(key)),scope,request})
+  installBridge(request,scope)
+  let host = session('initial')
+  t.after(async () => {
+    await host.close()
+    rmSync(root,{recursive:true,force:true})
+  })
+  await host.start({...config,__key:'initial'})
+  const rules = {text:'多去环岛看看',hold:['spend','promise']}
+  await host.invoke(ruleTool(rules))
+  await host.close()
+  const old = JSON.parse(readFileSync(file('initial'),'utf8'))
+  writeFileSync(file('initial'), JSON.stringify({...old,eventsAfter:999,
+    ownerWish:{text:'不应重新出发',ts:Date.now()},phoneWants:[{to:'ignored'}],
+    galleryQuote:{id:'expired'},townHold:[...rules.hold,'unknown']}))
+  const next = {...config,__key:'next',ruleSource:label('initial')}
+  host = session('next')
+  await host.start(next)
+  assert.deepEqual(await host.rulesSnapshot({context}),rules)
+  const state = JSON.parse(readFileSync(file('next'),'utf8'))
+  assert.equal(state.eventsAfter,config.eventsAfter)
+  assert.equal(state.ownerWish,undefined)
+  assert.equal(state.galleryQuote,undefined)
+  assert.ok(!JSON.stringify(state).includes('ignored'))
+  await host.invoke(ruleTool({clear:true,hold:[]}))
+  await host.close()
+  // A lost acknowledgement must never reapply a now-cleared old rule.
+  host = session('next')
+  await host.start(next)
+  assert.deepEqual(await host.rulesSnapshot({context}),{text:'',hold:[]})
+  await host.close()
+  host = session('another')
+  await host.start({...next,__key:'another',code:'fbo_other_binding'})
+  assert.deepEqual(await host.rulesSnapshot({context}),{text:'',hold:[]})
+  await host.close()
+  host = session('unsafe')
+  await assert.rejects(host.start({...next,__key:'unsafe',ruleSource:'../initial'}),/DSH_RULE_WORKSPACE/)
+})
 
 test('rules read back the original journal and use its actual text limit across restarts',async t=>{
   const {RULES_MAX} = await import(join(vendorDir,'lib/journal.js'))

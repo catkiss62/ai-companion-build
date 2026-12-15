@@ -6,6 +6,13 @@ const _payment = 'A02 现实充值或支付';
 const _relationship = 'R01 只交朋友';
 const _avatar = 'R02 不更换头像';
 
+/// A one-call grant checked against both DSH arguments and the final
+/// request. It never becomes a general exemption for matching private text.
+abstract final class IslandPublicText {
+  static String grant(String verb, String field, String text) =>
+      jsonEncode([verb, field, text]);
+}
+
 /// Rules are expressed in protocol terms. None receives the owner's request,
 /// the contact list, the name of a store or the title of a book as intent.
 class _Boundary {
@@ -45,9 +52,18 @@ class _Boundary {
     }
   }
 
-  bool leaks(String text) {
+  bool leaks(String text, {String? verb, String? field}) {
     if (_credential.hasMatch(text)) return true;
-    if (allowed.contains(text) || private.isEmpty) return false;
+    if (private.isEmpty) return false;
+    if (verb == 'phone' && field == 'text' && allowed.contains(text)) {
+      return false;
+    }
+    if (verb != null &&
+        field != null &&
+        allowed.isNotEmpty &&
+        allowed.contains(IslandPublicText.grant(verb, field, text))) {
+      return false;
+    }
     return _grams(text).any(private.contains);
   }
 
@@ -417,9 +433,14 @@ class _Boundary {
         if (e.value is! String || _credential.hasMatch(e.value)) {
           return _private;
         }
-        if (verb != 'gallery_confirm' &&
-            verb != 'sprite_set' &&
-            leaks(e.value)) {
+        // DSH consumes sprite authorization locally. An extra owner_words
+        // field nested in world, unlike that metadata, reaches the island.
+        if (verb == 'gallery_confirm') {
+          if (context['ownerWords'] != null &&
+              context['ownerWords'] != e.value) {
+            return _private;
+          }
+        } else if (leaks(e.value)) {
           return _private;
         }
       }
@@ -428,7 +449,12 @@ class _Boundary {
           (e.key == 'post' && verb == 'photo') ||
           (e.key == 'title' && verb == 'party') ||
           (e.key == 'meet' && e.value is Map);
-      if (speech && _leakingText(e.value)) return _private;
+      if (speech &&
+          (e.value is String
+              ? leaks(e.value, verb: verb, field: e.key)
+              : _leakingText(e.value))) {
+        return _private;
+      }
     }
     return null;
   }

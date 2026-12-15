@@ -16,6 +16,29 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
   const turns = new Map()
   let journalState, journal
   const calls = new Set()
+  // An owner go writes the journal before asking for an agency turn. The
+  // upstream runner also asks once on first connection. Only that optional
+  // startup pull can yield here; never fabricate a receipt, merge two owner
+  // actions, or swallow the plugin's separate wish/reconnect retries.
+  const ownerGoes = new Set()
+  let ownerWakeUntil = 0
+  async function ownerGo(execute) {
+    const work = execute()
+    ownerGoes.add(work)
+    try { return await work } finally { ownerGoes.delete(work) }
+  }
+  function runnerClient(client, pending, signal) {
+    if (typeof client.agency !== 'function') return client
+    return Object.create(client, {agency:{value: async () => {
+      if (pending || Date.now() < ownerWakeUntil) return
+      // A status lookup may still be running before journal.wish(). Let
+      // owner dispatch finish first. Failed/disconnected calls leave the
+      // first-connect request available, including the official retry.
+      while (ownerGoes.size) await Promise.allSettled([...ownerGoes])
+      if (signal.aborted || Date.now() < ownerWakeUntil) return
+      return client.agency()
+    }}})
+  }
   // The runner advances its own cursor before processing individual events.
   // Acknowledge the device page only after the final synchronous journal pass.
   const lastEvent = new WeakMap()
@@ -91,6 +114,19 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
             peers.observe(method,response,args)
             return response
           })
+          if (owner && method === 'agency') {
+            // Town accepts at most one wake per minute. Respect an explicit
+            // retry-after instead when the owner's request was rate limited.
+            try {
+              const response = await operation
+              if (response?.ok) ownerWakeUntil = Date.now() + 60_000
+              return response
+            } catch (error) {
+              if (error?.code === 'TOWN_RATE_LIMITED')
+                ownerWakeUntil = Date.now() + (Number(error.retryAfter) || 60) * 1000
+              throw error
+            }
+          }
           return owner ? operation : track(operation)
         }
       }
@@ -119,8 +155,9 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
     createRunner: make => options => {
       journalState = options.state
       journal = options.journal
-      build = () => make({
+      build = pending => make({
         ...options,
+        client:runnerClient(options.client, pending, current.signal),
         journal:observedJournal(journal,current.signal),
         // Android stages the picture manifest with the event cursor and
         // imports via client.paintFile. Do not also write a desktop copy.
@@ -163,7 +200,7 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
         '\n【本机私信设置】本回合可直接回复鲸遇私信，覆盖上面留给主聊天回复的默认设置。只在岛服提供了相应对象和字段、且你想回复时按材料填写 phone。只交本回合一次，不重复委托。' : prompt
     }
   }
-  function setMode(next) {
+  function setMode(next, ownerWakePending = false) {
     async function transition() {
       if (!['active','passive','sync'].includes(next)) throw Error('DSH_MODE')
       if (mode === next) return
@@ -182,7 +219,7 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
       const task = background()
       lifetime.addEventListener('abort', () => current?.abort(), {once:true, signal:current.signal})
       scope.run(task, () => {
-        runner = build()
+        runner = build(ownerWakePending)
         if (next === 'active') runner.start()
         else {
           const sync = async () => {
@@ -200,7 +237,7 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
     return change
   }
   return {
-    hooks,setMode,ready:() => !!build,
+    hooks,setMode,ownerGo,ready:() => !!build,
     // Read the official journal after a local write. No rule text or owner
     // words are copied into the transport diagnostics.
     rulesSnapshot() {

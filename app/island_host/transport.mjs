@@ -116,7 +116,7 @@ export function attach(reader, writer, {vendorDir, stateDir, factory, onEnd = ()
         const work = tail.then(() => scope.run({}, async () => {
           signal.throwIfAborted()
           if (method === 'close') await host.close()
-          else if (['active','sync','passive'].includes(data.mode)) await host.setMode(data.mode)
+          else if (['active','sync','passive'].includes(data.mode)) await host.setMode(data.mode,data.ownerWakePending === true)
           else throw fault()
         }))
         tail = work.catch(() => {})

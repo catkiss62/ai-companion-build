@@ -1,6 +1,6 @@
 # Cedar 游戏厅与定时陪玩
 
-核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
+核对基线：2026-12-15 / +586。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
 ## 入口与职责
 
@@ -19,7 +19,17 @@
 
 按通用协议定位，不为单个棋局堆特判。保留恢复时“不确定已执行”的处理与回执去重；用户恢复的 3 次/30 分钟设计见历史证据，勿凭旧候选覆盖。
 
+## 记事本和自主游玩
+
+- 活动窗与设置页共用 [游戏记事本](../../lib/features/cedar/game_notebook.dart)。展开时读取 [同一份本地数据](../../lib/core/mcp/cedar_game_arrangements.dart)，不通过模型生成展示文案。总数为生效条数。删除前确认，再对照展示时的存档身份与笔记快照。已删除条目保留删除标记，避免导入旧数据时误复活。
+- 游戏厅通用偏好只接收有明确原话依据的选游习惯，不能给单次动作授权。具体游戏的安排、经验和印象仍按真实游戏、会话、存档槽和存档世代处理。判断依据见[笔记归属与旧记录核验](../../lib/core/mcp/cedar_notebook_scope.dart)。旧笔记按条审核。若原话、资格、配对或目标存档不符，保留原始资料并排除出规划。仅符合旧版本相邻回复重复排队特征、能重建双边证据的非操作类记录可重新绑定。不得放松正常读取时的校验。
+- [单人游戏选择](../../lib/core/mcp/cedar_solo_choice.dart)复用原来的规划请求，从近期真实成功动作汇总玩法，独立于笔记。普通单人游戏在有结算依据时可继续、尝试其他玩法、暂缓或回目录。选择本机暂离时不发送退出或重开。尚需操作的牌局、多人、解谜、用户指定的计时、远端续步和未明确的写入不能被自主换游戏打断。保留原有次数、时间、疲劳和防沉迷检查。
+
 ## 回归入口
+
+- [旧记录、通用偏好和删除](../../test/cedar_notebook_v586_test.dart)
+- [窄屏展示、归档和删除确认](../../test/cedar_notebook_window_v586_test.dart)
+- [单人暂离和重选](../../test/cedar_solo_choice_v042342_test.dart)
 
 - [cedar_end_to_end_state_machine_v04182_test.dart](../../test/cedar_end_to_end_state_machine_v04182_test.dart)
 - [cedar_request_recovery_v042129_test.dart](../../test/cedar_request_recovery_v042129_test.dart)

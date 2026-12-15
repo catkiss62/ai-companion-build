@@ -18,6 +18,7 @@ import 'cedar_game_protocol.dart';
 import 'cedar_play_session_policy.dart';
 import 'cedar_play_transition_log.dart';
 import 'cedar_solo_episode_policy.dart';
+import 'cedar_solo_choice.dart';
 import 'cedar_state_merge.dart';
 import 'cedar_duel_observer_resolver.dart';
 import 'cedar_toy_client.dart';
@@ -392,9 +393,25 @@ class CedarGameSession {
        phase == CedarActivityPhase.waitingRemote || hasContinuationCall && phase == CedarActivityPhase.waitingUser);
   bool get needsContinuation => companionCanContinue || companionCanObserve || needsGuideRetry;
   bool get isParkedUnresolvedWrite => phase==CedarActivityPhase.paused && pauseSource=='blocked_unresolved_write';
-  bool get canRevisitAfterBudget => phase==CedarActivityPhase.paused &&
-    const {'budget_complete', 'solo_variety'}.contains(pauseSource) &&
-    mode.playsAlone && nextActor=='companion' && !hasContinuationCall && !hasPendingTerminalDelivery;
+  bool get canRevisitAfterBudget {
+    if (phase != CedarActivityPhase.paused || nextActor != 'companion' ||
+        hasContinuationCall || hasPendingTerminalDelivery ||
+        hasPendingRoomMessage || ownRoomAliases.isNotEmpty) {
+      return false;
+    }
+    final autonomousBreak = const {CedarSoloChoice.nextCatalog,
+        CedarSoloChoice.localRest}.contains(pauseSource);
+    // A refreshed guide may no longer declare the mode. The original choice
+    // was made in a verified solo game. Let the next planner classify it like
+    // a fresh guide, without carrying over consent for shared play.
+    if (autonomousBreak && guideComplete && useRevisedGuide &&
+        mode == CedarParticipationMode.unknown) {
+      return true;
+    }
+    return mode.playsAlone && (autonomousBreak ||
+        const {'budget_complete', 'solo_variety'}.contains(pauseSource));
+  }
+
   /// New queries may supply missing facts. Only reuse evidence since the last
   /// accepted mutation; failures never invalidate an already-read snapshot.
   bool repeatsUnchangedRead(String action, Map<String,Object?> params) {
@@ -590,7 +607,9 @@ class CedarGameSession {
           : const <String, String>{},
       ruleCorrections: CedarGameCorrection.decode(json['rule_corrections']),
       adviceNotes: (json['advice_notes'] as List?)
-              ?.map((item) => item.toString())
+              ?.map((item) => CedarGameAdvicePolicy.scoped(item.toString(),
+                  gameId: json['game_id']?.toString() ?? '',
+                  title: json['game_title']?.toString() ?? ''))
               .where((item) => item.trim().isNotEmpty)
               .take(CedarGameAdvicePolicy.maxNotes)
               .toList(growable: false) ??
@@ -774,6 +793,22 @@ class CedarToyActivityState {
   final BrainWorkFence? sourceFence;
 
   CedarGameSession? get activeSession => sessions[activeGameId];
+
+  // Retain the normal eight recent records plus one additional bank for
+  // unfinished sessions. At capacity the autonomous picker can still revisit
+  // existing games. Explicit foreground requests retain their own authority.
+  bool hasAutonomousSlotFor(String gameId) =>
+      sessions.containsKey(gameId) ||
+      sessions.length < CedarToyActivityStore.maxAutonomousSessions ||
+      sessions.values.any(_mayRetire);
+
+  bool _mayRetire(CedarGameSession game) =>
+      game.gameId != activeGameId &&
+      !game.phase.continuable &&
+      !game.hasContinuationCall && !game.hasPendingRoomMessage &&
+      !game.hasPendingTerminalDelivery && game.ownRoomAliases.isEmpty &&
+      !queuedSwitches.any((item) => item.targetGameId == game.gameId);
+
   bool get hasUserTurnContinuation {
     final session = activeSession;
     if (session == null) return false;
@@ -902,6 +937,7 @@ class CedarToyActivityStore {
   static const maxEventSummaryChars = 6000;
   static const maxEvents = 24;
   static const maxSessions = 8;
+  static const maxAutonomousSessions = 2 * maxSessions;
   static const maxNotices = 24;
   static const continuationGap = Duration(minutes: 2);
   static const realtimeContinuationGap = Duration(seconds: 1);
@@ -1303,7 +1339,7 @@ class CedarToyActivityStore {
       ..[gameId] = session;
     state = state.copyWith(
       activeGameId: gameId,
-      sessions: _boundedSessions(sessions),
+      sessions: sessions,
       queuedSwitches: state.queuedSwitches
           .where((item) => item.targetGameId != gameId)
           .toList(growable: false),
@@ -2184,7 +2220,7 @@ class CedarToyActivityStore {
         final period = CedarPlaySession.decode(await BrainWorkFence.value(txn, CedarPlaySessionStore.key));
         final endsTask = task != null && ((!resuming && task['gameId'] == targetId &&
             task['sessionId'] == target.id) || (switching && task['gameId'] != targetId));
-        if (endsTask && task != null) {
+        if (endsTask) {
           final taskUsed = (task['usedMs'] as num?)?.toInt() ?? 0;
           final periodUsed = period?.taskId == task['id'] ? period?.usedMs ?? 0 : 0;
           final used = periodUsed > taskUsed ? periodUsed : taskUsed;
@@ -2280,8 +2316,10 @@ class CedarToyActivityStore {
       final state=await readStateInTransaction(txn),session=state.activeSession;
       if(session==null || session.gameId!=gameId || !session.canRevisitAfterBudget)return false;
       final now=DateTime.now();
+      final resumed = resumedSession(session, now).copyWith(
+        invitationApproved: session.mode == CedarParticipationMode.unknown ? false : null);
       await writeSettingsInTransaction(txn,stateSettingValues(state.copyWith(
-        sessions:Map<String,CedarGameSession>.from(state.sessions)..[gameId]=resumedSession(session,now),updatedAt:now)));
+        sessions:{...state.sessions,gameId:resumed},updatedAt:now)));
       return true;
     });
   }
@@ -2342,27 +2380,31 @@ class CedarToyActivityStore {
     String sourceId = '',
     DateTime? sourceAt,
   }) async {
-    final switchGame = _switchGameAdvice.hasMatch(text) &&
-        !RegExp(r'(?:不用|不必|不要)换|别换|不想换').hasMatch(text);
+    final original = text;
     // Multiple catalog targets must not silently fall back to the active game.
-    if (!allowSessionAdvice && gameId.isEmpty && !switchGame) return;
     final state = await loadState();
     final session = gameId.isEmpty ? state.activeSession : state.sessions[gameId];
     if (session == null) return;
+    text = CedarGameAdvicePolicy.scoped(text, gameId: session.gameId, title: session.gameTitle);
+    final switchGame = _switchGameAdvice.hasMatch(text) &&
+        !RegExp(r'(?:不用|不必|不要)换|别换|不想换').hasMatch(text);
     final scoped = allowSessionAdvice || gameId.isNotEmpty;
+    if (!scoped && !switchGame) return;
     final correction = scoped && CedarGameCorrection.accepts(text);
     final retract = scoped && CedarGameCorrection.retracts(text,
         gameNames: [session.gameId, session.gameTitle]);
     final replied = answeredQuestion.isNotEmpty && answeredQuestion == session.puzzle.questionId && session.phase == CedarActivityPhase.waitingUser;
     if (!replied && !switchGame && !correction && !retract &&
-        !CedarGameAdvicePolicy.isLikelyAdvice(text)) return;
+        !CedarGameAdvicePolicy.isLikelyAdvice(text, named: gameId.isNotEmpty)) {
+      return;
+    }
     final avoid = switchGame && gameId.isEmpty &&
         session.mode.playsAlone ? session.gameId : null;
     if (!session.continuable && avoid == null && !correction && !retract) return;
     final now = DateTime.now();
-    final note = CedarGameAdvicePolicy.bounded(text);
+    final note = CedarGameAdvicePolicy.bounded(replied ? original : text);
     final values = [...session.adviceNotes.where((item) => item != note), note];
-    final notes = correction || retract ? session.adviceNotes : values.skip(
+    final notes = correction || retract || replied ? session.adviceNotes : values.skip(
         (values.length - CedarGameAdvicePolicy.maxNotes)
             .clamp(0, values.length).toInt()).toList();
     final corrections = retract ? <CedarGameCorrection>[] : correction
@@ -2392,6 +2434,8 @@ class CedarToyActivityStore {
       final session = state.activeSession;
       if (session == null || state.execution != null ||
           !state.defersAutonomousGame(session.gameId, now) ||
+          (session.phase == CedarActivityPhase.active &&
+              CedarSoloChoice.needsResolution(session)) ||
           !session.mode.playsAlone ||
           session.hasContinuationCall || session.hasPendingTerminalDelivery ||
           session.hasPendingRoomMessage || session.ownRoomAliases.isNotEmpty ||
@@ -2591,7 +2635,17 @@ ${CedarSaveSlotPolicy.promptGuidance(session.guide, session.lastOutcome)}
       if(requireIdle && current.execution!=null)return false;
       final merged=CedarStateMerge.merge(base,state.toJson(),current.toJson());
       if(merged==null)return false;
-      final next=CedarToyActivityState.fromJson(merged);
+      final joined = CedarToyActivityState.fromJson(merged);
+      final next = joined.sessions.length > maxSessions &&
+              joined.sessions.keys.any((id) => !current.sessions.containsKey(id))
+          ? await _boundedSessions(txn, joined) : joined;
+      // Even a terminal-looking record may still own an unresolved write.
+      // Recheck the actual number of retained slots under the write fence.
+      if (executionId.isNotEmpty && current.execution?.gameId == 'catalog' &&
+          next.sessions.length > maxAutonomousSessions &&
+          next.sessions.length > current.sessions.length) {
+        return false;
+      }
       await writeSettingsInTransaction(txn,{...stateSettingValues(next),...extra});
       return true;
     });
@@ -2906,14 +2960,20 @@ ${CedarSaveSlotPolicy.promptGuidance(session.guide, session.lastOutcome)}
         RegExp(r'^(?:去)?玩\S+').hasMatch(clean);
   }
 
-  static Map<String, CedarGameSession> _boundedSessions(
-      Map<String, CedarGameSession> sessions) {
-    if (sessions.length <= maxSessions) return sessions;
-    final sorted = sessions.values.toList()
-      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    return <String, CedarGameSession>{
-      for (final session in sorted.take(maxSessions)) session.gameId: session,
-    };
+  // Trim only after the three-way merge. A stale caller must not remove a
+  // concurrently resumed session or one that owes a response to the owner.
+  static Future<CedarToyActivityState> _boundedSessions(
+      DatabaseExecutor txn, CedarToyActivityState state) async {
+    final kept = Map<String, CedarGameSession>.from(state.sessions);
+    final oldest = kept.values.where(state._mayRetire).toList()
+      ..sort((a,b) => a.updatedAt.compareTo(b.updatedAt));
+    for (final item in oldest) {
+      if (kept.length <= maxSessions) break;
+      if ((await BrainWorkFence.value(txn, '$uncertainWritePrefix${item.gameId}')).isEmpty) {
+        kept.remove(item.gameId);
+      }
+    }
+    return state.copyWith(sessions: kept);
   }
 
   static List<CedarGameEvent> _append(

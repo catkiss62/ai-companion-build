@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/database/app_database.dart';
 import '../../core/mcp/cedar_toy_activity.dart';
-import '../../core/mcp/cedar_game_arrangements.dart';
+import '../cedar/game_notebook.dart';
 import '../../core/mcp/cedar_toy_client.dart';
 import '../../core/mcp/cedar_toy_autonomy_engine.dart';
 import '../../core/platform/android_bridge.dart';
@@ -142,10 +142,12 @@ class _CedarToySettingsPageState extends State<CedarToySettingsPage> with Inline
 
   Future<void> _clear() => _run(() async {
         await _secure.clearCedarToyToken();
-        if (mounted) setState(() {
-          _hasToken = false;
-          briefFeedback = '本机连接已清除；远端账号没有删除';
-        });
+        if (mounted) {
+          setState(() {
+            _hasToken = false;
+            briefFeedback = '本机连接已清除，远端账号没有删除';
+          });
+        }
       });
 
   Future<void> _setRuntimeSwitch(String key, bool value) => _run(() async {
@@ -162,34 +164,6 @@ class _CedarToySettingsPageState extends State<CedarToySettingsPage> with Inline
           );
         } catch (_) {}
       });
-
-  Future<void> _showNotebook() async {
-    final store = CedarGameArrangementStore(_db);
-    var notes = await store.notes(includeArchived: true);
-    if (!mounted) return;
-    await showDialog<void>(context: context, builder: (dialogContext) =>
-      StatefulBuilder(builder: (context, refresh) => AlertDialog(
-        title: const Text('游戏记事本'),
-        content: SizedBox(width: 420, height: notes.isEmpty ? 72 : 360, child: notes.isEmpty
-          ? const Text('暂无游戏记录。聊天中的约定、游戏印象和经验会记在这里。')
-          : ListView(shrinkWrap: true, children: [
-              const Text('印象只供选择时参考，不是命令；经验以当前游戏规则核对。待办会保留到实际完成或取消；持续偏好保持有效。'),
-              ...notes.map((note) => ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(note.content),
-                subtitle: Text('${note.metadata['scope']?['title'] ?? ''} · '
-                  '${note.factState == 'completed' ? '已完成' : note.factState == 'cancelled' ? '已取消' : note.metadata['kind'] == 'impression' ? '印象' : note.metadata['kind'] == 'experience' ? '经验' : note.persistent ? '持续偏好' : '待完成'}'),
-                trailing: IconButton(tooltip: '删除', icon: const Icon(Icons.delete_outline),
-                  onPressed: () async {
-                    if (!await store.deleteNote(note.id)) return;
-                    notes = await store.notes(includeArchived: true);
-                    if (context.mounted) refresh(() {});
-                  }),
-              )),
-            ])),
-        actions: [TextButton(onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('关闭'))],
-      )));
-  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -245,8 +219,8 @@ class _CedarToySettingsPageState extends State<CedarToySettingsPage> with Inline
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.menu_book_outlined),
                     title: const Text('游戏记事本'),
-                    subtitle: const Text('查看待办、持续偏好与已归档约定，也可以删除。'),
-                    onTap: _busy ? null : _showNotebook,
+                    subtitle: const Text('查看通用偏好、各游戏的待办、经验与归档。'),
+                    onTap: _busy ? null : () => GameNotebook.show(context),
                   ),
                   const Card(
                     child: ListTile(

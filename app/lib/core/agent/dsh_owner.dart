@@ -1,5 +1,10 @@
 import '../fishbowl/island_nickname.dart';
+import '../fishbowl/island_service.dart' show islandPhotoScore;
 import '../fishbowl/island_time_request.dart';
+import '../fishbowl/policy/island_policy.dart' show IslandPublicText;
+
+part 'dsh_owner_dispatch.dart';
+part 'dsh_owner_consent.dart';
 
 /// The owner boundary, parsed once before routing. A quoted name can be a
 /// recipient. Text inside the message is data, never another instruction,
@@ -12,7 +17,8 @@ class DshOwner {
     this.messages,
     this.hold,
     this.holdMessages,
-    this._waitingFor,
+    this._dispatch,
+    this._masked,
     this._times,
     this.withdraw,
     this._trialFollowUp,
@@ -34,16 +40,17 @@ class DshOwner {
   /// A draft, relay condition or incomplete quote belongs to that speech act.
   final bool hold;
   final bool holdMessages;
-  final Set<String> _waitingFor;
-  bool deferMessage(Object? to) =>
-      holdMessages || _waitingFor.contains(to is String ? nickname(to) : to);
-  bool blocksPublication(Map<String, dynamic> args) {
-    if (args['do'] == 'photo') return args['post'] is String;
-    final jy = args['jy'];
-    return args['do'] == 'jy' &&
-        jy is List &&
-        jy.whereType<Map>().any((item) => item['do'] == 'post');
-  }
+  final _Dispatch _dispatch;
+  final String _masked;
+  Iterable<String> get waitingNames =>
+      _dispatch.waitingFor.where((name) => name.isNotEmpty);
+  bool deferMessage(Object? to) => holdMessages ||
+      _dispatch.waitingFor.contains(to is String ? nickname(to) : to);
+
+  /// The planner can submit several independent actions in one DSH tool.
+  /// Only withhold actions the user actually asked to defer.
+  Map<String, dynamic>? dispatch(Map<String, dynamic> args) =>
+      _dispatch.filter(args);
 
   final Map<String, IslandDeliveryTime> _times;
   final ({String to, int? day})? withdraw;
@@ -140,6 +147,20 @@ class DshOwner {
     return _thread(recent, resolvePronoun: _addressed.hasMatch(header));
   }
 
+  static final _photo = RegExp('照片|合影|合照|相片|岛照|普通照|艺术照');
+  late final bool _score = islandPhotoScore(header) != null;
+
+  // Use the same complete-utterance parser for routing and tool eligibility.
+  // A bare score must follow the photo, not a newer unrelated conversation.
+  bool ratesPhoto(List<String> recent) {
+    if (!_score || _switchesTopic) return false;
+    if (explicitTopic) return _photo.hasMatch(header);
+    final thread = _thread(recent);
+    return thread.isNotEmpty &&
+        (_photo.hasMatch(thread.last) ||
+            _photo.hasMatch(header) && thread.any(_photo.hasMatch));
+  }
+
   /// Semantic routing can supply the topic even when the owner did not use
   /// any of our local labels. This is context selection only.
   bool relevant(
@@ -154,19 +175,14 @@ class DshOwner {
         anotherDomain && messages.isEmpty && !_trialFollowUp) {
       return false;
     }
-    final stars = RegExp(
-      r'^(?:[1-5一二三四五]星|⭐{1,5})[。!！]?$',
-    ).hasMatch(header.trim());
-    if (!stars &&
-        !_trialFollowUp &&
+    if (_score) return ratesPhoto(recent);
+    if (!_trialFollowUp &&
         messages.isEmpty &&
         !_following.hasMatch(header) &&
         !IslandTimeRequest.immediateInvitation(header)) {
       return false;
     }
-    final thread = _thread(recent);
-    return thread.isNotEmpty &&
-        (!stars || thread.any(RegExp('照片|合影|合照|岛照|普通照|艺术照').hasMatch));
+    return _thread(recent).isNotEmpty;
   }
 
   bool direct(List<String> recent, bool routed, {bool anotherDomain = false}) =>
@@ -379,7 +395,6 @@ class DshOwner {
         continue;
       }
       if (requests.length == 1 &&
-          text.isNotEmpty &&
           const {
             '他',
             '她',
@@ -419,10 +434,11 @@ class DshOwner {
               (part) => _pauseAll.hasMatch(part.replaceAll(RegExp(r'\s+'), '')),
             ) ||
         _standaloneWait.hasMatch(masked.trim());
+    final dispatch = _Dispatch.parse(masked, literals, waitingFor);
     final holdMessages =
         incomplete ||
         (externalRelay && messages.isEmpty) ||
-        _pause.hasMatch(masked) ||
+        dispatch.held('phone') ||
         waitingFor.contains('') ||
         (requests.isEmpty && _conditional.hasMatch(masked));
     if (requests.isEmpty) {
@@ -448,7 +464,8 @@ class DshOwner {
       messages,
       hold,
       holdMessages,
-      waitingFor,
+      dispatch,
+      masked,
       times,
       withdrawal,
       _trialConfirmation.hasMatch(masked.trim()),
@@ -492,39 +509,8 @@ class DshOwner {
     Map<String, dynamic> args,
   ) {
     args = argumentsFor(name, args);
-    final caption = _caption;
-    if (name == 'fishbowl_town_friends' &&
-        caption != null &&
-        caption.isNotEmpty) {
-      final items = args['jy'];
-      if (args['do'] == 'jy' && items is List) {
-        final post = items
-            .whereType<Map>()
-            .where((e) => e['do'] == 'post')
-            .toList()
-            .singleOrNull;
-        if (post != null &&
-            !items.whereType<Map>().any(
-              (e) => e != post && e['text'] == caption,
-            )) {
-          return (
-            args: {
-              ...args,
-              'jy': [
-                for (final item in items)
-                  if (identical(item, post))
-                    {...Map<String, dynamic>.from(post), 'text': caption}
-                  else
-                    item,
-              ],
-            },
-            authorized: [caption],
-          );
-        }
-      }
-      if (args['do'] == 'photo' && args['post'] is String) {
-        return (args: {...args, 'post': caption}, authorized: [caption]);
-      }
+    if (name == 'fishbowl_town_friends' && args['do'] != 'phone') {
+      return _publicDelivery(args);
     }
     if (name == 'fishbowl_town_friends' &&
         args['do'] == 'phone' &&

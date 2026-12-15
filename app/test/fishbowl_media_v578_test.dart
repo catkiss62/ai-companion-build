@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:ai_companion_localfirst/core/agent/dsh_app_tools.dart';
+import 'package:ai_companion_localfirst/core/agent/dsh_owner.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_coin_ledger.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
@@ -166,6 +168,63 @@ void main() {
 
   Future<String> rate(String text) =>
       service.rateIslandPhoto('n', text, now, () async => false);
+  const photoThread = ['用户：鱼缸岛那张照片呢？', '小鲸鱼：岛上的照片洗好啦。'];
+  const tool = 'app_island_rate_photo';
+  DshAppTools tools(DshOwner owner, List<String> recent) => DshAppTools(
+    service: service,
+    owner: owner,
+    nonce: 'n',
+    messageId: 'rating',
+    at: now,
+    stopped: () async => false,
+    attach: null,
+    recent: recent,
+  );
+
+  for (final (words, stars) in [
+    ('4 星', 4),
+    ('四颗星', 4),
+    ('这张照片我给五星', 5),
+    ('给这张合影打四星', 4),
+    ('⭐⭐⭐', 3),
+  ]) {
+    test(
+      'a local photo follow-up exposes the exact score for $words',
+      () async {
+        final owner = DshOwner.parse(words);
+        expect(owner.direct(photoThread, false), true);
+        expect(owner.direct(photoThread, false, anotherDomain: true), false);
+        final local = tools(owner, photoThread);
+        expect(local.contains(tool), true);
+        await completed('sm_current', 3);
+        await local.run(tool, const {}, true);
+        expect(sent.single, {
+          'op': 'rate',
+          'score': stars,
+          'order_id': 'sm_current',
+        });
+      },
+    );
+  }
+  test('a score needs both a complete utterance and island photo context', () {
+    for (final thread in <List<String>>[
+      [],
+      ['小鲸鱼：给你看看手机里的照片。'],
+      ['小鲸鱼：我在鱼缸岛看了一部电影。'],
+      [...photoThread, '用户：换个话题，评价这部电影吧。'],
+      [...photoThread, '小鲸鱼：刚才的电影打几分呀？'],
+    ]) {
+      final owner = DshOwner.parse('4 星');
+      expect(owner.direct(thread, false), false, reason: '$thread');
+      expect(tools(owner, thread).contains(tool), false, reason: '$thread');
+    }
+    for (final words in ['4 星吗？', '“4 星”', '要等4分钟', '电影我给五星', '五颗星的酒店']) {
+      final owner = DshOwner.parse(words);
+      expect(owner.direct(photoThread, false), false, reason: words);
+      expect(tools(owner, photoThread).contains(tool), false, reason: words);
+    }
+  });
+
   for (final kind in ['photo_done', 'photo_for_you', 'paint_done', 'other']) {
     test('only a personal photo_done event can stand alone: $kind', () async {
       events.add({

@@ -1,4 +1,5 @@
 import '../../core/database/cedar_media_schema.dart';
+import '../cedar/game_notebook.dart';
 import '../../core/storage/media_blob_storage.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -333,14 +334,15 @@ class _CedarToyActivityWindowState extends State<CedarToyActivityWindow> {
     final session = _session;
     final state = _state;
     if (session == null) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text(
-            '还没有正在进行的游戏。\n在聊天里说“去游戏厅看看”就可以开始。',
-            textAlign: TextAlign.center,
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
+        children: const [
+          GameNotebook(),
+          Padding(
+            padding: EdgeInsets.all(12),
+            child: Text('还没有正在进行的游戏。\n在聊天里说“去游戏厅看看”就可以开始。', textAlign: TextAlign.center),
           ),
-        ),
+        ],
       );
     }
     return ListView(
@@ -406,6 +408,7 @@ class _CedarToyActivityWindowState extends State<CedarToyActivityWindow> {
           ),
           const SizedBox(height: 8),
         ],
+        GameNotebook(viewingGame: session.gameId),
         if (state?.execution != null) ...[
           Card(
             child: ListTile(

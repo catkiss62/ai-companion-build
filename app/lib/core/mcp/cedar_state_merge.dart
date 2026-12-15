@@ -43,11 +43,10 @@ abstract final class CedarStateMerge {
           next.containsKey(id)?next[id]:_missing,live.containsKey(id)?live[id]:_missing,field=='sessions'?'session':'entry');
         if(!identical(value,_missing))result.add(value);
       }
-      final limit=field=='sessions'||field=='queued_switches'?8:24;
-      if(field=='sessions') {
-        result.sort((a,b)=>(((b as Map)['updated_at'] as num?)??0).compareTo(((a as Map)['updated_at'] as num?)??0));
-        return result.take(limit).toList();
-      }
+      // Only the store can check unresolved writes and pending delivery
+      // before evicting a session. Do not silently truncate concurrent saves.
+      if(field=='sessions') return result;
+      final limit=field=='queued_switches'?8:24;
       return result.length<=limit?result:result.sublist(result.length-limit);
     }
     throw const _StateConflict();

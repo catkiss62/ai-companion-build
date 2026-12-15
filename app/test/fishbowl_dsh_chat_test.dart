@@ -41,6 +41,7 @@ class ChatBridge implements DshTransport {
   final invoked = <Map<String, dynamic>>[];
   final queries = <String>[];
   final answers = <Map<String, dynamic>>[];
+  final actRefs = <String>[];
   final sent = <Map>[];
   String guide = '整套地图立绘：固定总价 0.78 元';
   final peers = {'小澄': 'f_one', '小舟': 'f_two', '小桃': 'f_three'};
@@ -97,7 +98,7 @@ class ChatBridge implements DshTransport {
             jsonEncode({
               'world': body,
               'owner_words': args['owner_words'],
-              'ref': 'sprite_42',
+              'ref': actRefs.isEmpty ? 'sprite_42' : actRefs.removeAt(0),
             }),
           ),
         ),

@@ -68,7 +68,10 @@ class IslandPrivateAgent {
     owner.header,
   );
   final _sentDestinations = <String>{};
+  final _tripPlaces = <String>{};
   bool _planSent = false;
+  bool _booked = false;
+  bool _autoTransit = false;
   bool _travelRequested = false;
   bool _departed = false;
   bool _arrived = false;
@@ -83,11 +86,29 @@ class IslandPrivateAgent {
     final direct = world != null && IslandTravel.movement(world['do']);
     final go = name == 'fishbowl_town_go' || world?['do'] == 'plan';
     final booked = result['tripBooked'] == true;
-    if (!direct && !go && !booked) return;
-    _travelRequested = true;
-    if (result['replayed'] == true) return;
     final stage = result['stage'];
     final receipt = result['receipt'];
+    // DSH's remote errands return code=queued when travelling to do
+    // something on arrival. A generic order queue or /agency ACK is not that.
+    final remote = world != null &&
+        !direct &&
+        !go &&
+        stage == '在路上' &&
+        receipt is Map &&
+        receipt['code'] == 'queued' &&
+        receipt['order_id'] == null;
+    if (!direct && !go && !booked && !remote) return;
+    _travelRequested = true;
+    if (result['replayed'] == true) return;
+    final place = direct
+        ? IslandTimeRequest.walkDestination(args) ?? ''
+        : IslandTimeRequest.spokenDestination(
+            (args['plan'] ?? args['aim'] ?? args['wish'] ?? '').toString(),
+          );
+    _tripPlaces.addAll(
+      [place, IslandTimeRequest.spokenDestination(owner.header)]
+          .where((v) => v.isNotEmpty && v.length <= 64),
+    );
     final arrived =
         stage == '已到达' ||
         direct &&
@@ -97,26 +118,56 @@ class IslandPrivateAgent {
     final moved =
         result['submitted'] == true &&
         result['status'] == 'succeeded' &&
-        (arrived || direct && (stage == '在路上' || stage == '已出发'));
+        (arrived || remote || direct && (stage == '在路上' || stage == '已出发'));
     if (moved) {
       _mode =
           (receipt is Map ? IslandTravel.mode(receipt) : null) ??
           (direct ? IslandTravel.mode(world) : null);
       _departed = true;
       _arrived = arrived;
+      _autoTransit = remote;
     }
-    if (!_immediate || result['status'] == 'failed' || stage == '待确认') return;
+    if (result['status'] == 'failed' || stage == '待确认') return;
     if (booked ||
         result['submitted'] == true ||
         result['status'] == 'pending') {
-      if (go || booked) _planSent = true;
-      if (direct) _sentDestinations.add(world['to']?.toString().trim() ?? '');
+      if (booked) _booked = true;
+      if (go || booked || remote) _planSent = true;
+      if (direct) _sentDestinations.add(place);
     }
   }
 
+  String? _tripConflict(String name, Map<String, dynamic> args) {
+    final world = name == 'fishbowl_isle_act'
+        ? IslandVehicleSession.world(args)
+        : null;
+    final direct = world != null && IslandTravel.movement(world['do']);
+    final timer = _local?.timer;
+    if (!direct && world?['do'] != 'plan' && name != 'fishbowl_town_go' &&
+        !(name == 'app_island_timer' && timer?.action == 'start')) {
+      return null;
+    }
+    if (name != 'app_island_timer' &&
+        _local?.handlesTrip(name, args) != true &&
+        (timer?.start?.isAfter(messageAt) == true ||
+            IslandTimeRequest.timedDepartureClause(owner.header))) {
+      return '没有立即出发。请核对出发时间，预约时用正式移动工具或上岛计时。';
+    }
+    final aim = (args['plan'] ?? args['aim'] ?? args['wish'] ?? '').toString();
+    return IslandTimeRequest.conflict(
+      owner.header,
+      destination: direct
+          ? IslandTimeRequest.walkDestination(args)
+          : IslandTimeRequest.destinationOf(aim),
+      mode: direct ? IslandTravel.mode(world) : IslandTimeRequest.planMode(aim),
+    );
+  }
+
   bool _alreadyLaunched(String name, Map<String, dynamic> args) {
-    if (!_immediate || _local?.timer?.borrowed == false) return false;
-    if (name == 'fishbowl_town_go') {
+    // De-duplication depends on actual submissions, not whether a wording
+    // heuristic also happened to offer a short night window.
+    if (name == 'fishbowl_town_go' ||
+        name == 'app_island_timer' && _local?.timer?.action == 'start') {
       return _planSent || _sentDestinations.isNotEmpty;
     }
     if (name != 'fishbowl_isle_act') return false;
@@ -124,6 +175,9 @@ class IslandPrivateAgent {
       return _planSent || _sentDestinations.isNotEmpty;
     }
     final place = IslandTimeRequest.walkDestination(args);
+    // A timer booked first may still receive the original, same-destination
+    // travel arguments. changeIslandSession only fills an unclaimed booking.
+    if (_booked && _local?.handlesTrip(name, args) == true) return false;
     return place != null && (_planSent || _sentDestinations.contains(place));
   }
 
@@ -140,10 +194,10 @@ class IslandPrivateAgent {
     if (tool == 'fishbowl_town_friends' &&
         args['do'] == 'phone' &&
         _canWrite &&
-        owner.messages.isNotEmpty &&
+        (owner.messages.isNotEmpty || owner.waitingNames.isNotEmpty) &&
         args['to'] is String) {
       final target = DshOwner.nickname(args['to'] as String);
-      final names = owner.messages.map((m) => m.to).toSet();
+      final names = {...owner.messages.map((m) => m.to), ...owner.waitingNames};
       if (!names.contains(target)) {
         for (final name in names) {
           final peer = await service.dshResolvePeer(
@@ -168,7 +222,7 @@ class IslandPrivateAgent {
       return bound;
     }
     final to = bound.args['to'];
-    if (to is! String || to.isEmpty) return bound;
+    if (to is! String || to.isEmpty) return null;
     if (_replyPeer != null && _replyPeer != to) return null;
     final fromThread = [owner.referenceText, ..._reference].any(
       (line) => line.replaceFirst(RegExp(r'^(?:用户|小鲸鱼)：'), '').contains(to),
@@ -177,10 +231,14 @@ class IslandPrivateAgent {
       (f) =>
           f['status'] == 'succeeded' &&
           f['submitted'] != true &&
+          f['to'] == to &&
           f['text'] is String &&
           (f['text'] as String).contains(to),
     );
-    if (!fromThread && !fromLookup) return bound;
+    // A pronoun is not permission to pick an arbitrary recipient. The
+    // official nickname resolver still verifies the final delivery ID.
+    if (!fromThread && !fromLookup) return null;
+    if (text.isEmpty) return bound;
     return (args: {...bound.args, 'text': text}, authorized: [text]);
   }
 
@@ -198,20 +256,6 @@ class IslandPrivateAgent {
   // Cancellation, restore and regenerated answers are guarded by the caller.
   bool get _ownerTurn => allowWrites && messageId.isNotEmpty;
   bool get _canWrite => _ownerTurn && !owner.hold && owner.withdraw == null;
-
-  String? _ownerWords(String name, Map<String, dynamic> args) {
-    if (!_canWrite || name != 'fishbowl_isle_act') return null;
-    final verb = IslandVehicleSession.world(args)?['do']?.toString().trim();
-    if (verb == 'gallery_confirm') return user.trim();
-    final words = args['owner_words'];
-    if (verb == 'sprite_set' &&
-        words is String &&
-        words.trim().isNotEmpty &&
-        user.contains(words.trim())) {
-      return words.trim();
-    }
-    return null;
-  }
 
   Future<String?> run({
     required IslandPlanningPass plan,
@@ -294,6 +338,8 @@ ${_self.prompt}''',
           if (_immediate) '出行提示': '结合本人当前的出行邀请理解地点，优先直接出行。只查询旧行程或没有答应时不要发起行动。',
           if (local.timer?.borrowed == true)
             '临时活动': '选择岛上自主安排时本机会处理临时活动，直接移动可照常提交。',
+          if (local.timer?.start?.isAfter(messageAt) == true)
+            '预约出行': '本轮指定的是以后出发。用正式移动工具保留目的地和交通方式，本机会登记预约。到后再办的事不要现在提交。',
           if (_vehicle != null) '本轮车务授权': _vehicle!.hint,
           if (_reference.isNotEmpty) '用于指代的近况': _reference,
           if (!_canWrite) '本机状态': '本轮只查资料',
@@ -360,13 +406,39 @@ ${_self.prompt}''',
     String? key;
     try {
       args = _catalog.arguments(call);
-      final bound = await _delivery(name, args);
+      final social = name == 'fishbowl_town_friends';
+      final dispatched = social ? owner.dispatch(args) : args;
+      final partial = dispatched != null && !identical(dispatched, args);
+      final rules = name == 'fishbowl_town_rules' && _canWrite
+          ? await owner.reviewRules(
+              args, () => service.islandRules(_nonce!, cancelled: _stopped))
+          : dispatched;
+      final world = name == 'fishbowl_isle_act'
+          ? IslandVehicleSession.world(args)
+          : null;
+      final verb = world?['do']?.toString().trim();
+      final paidArt = verb == 'sprite_set' || verb == 'gallery_confirm';
+      final approval = paidArt && _canWrite
+          ? owner.orderWords(verb!, args['owner_words'], recent)
+          : null;
+      final bound = rules == null ? null : await _delivery(name, rules);
       if (await _stopped()) {
         result = {'status': 'stopped', 'text': '本轮已停止。'};
-      } else if (name == 'fishbowl_town_friends' &&
-          (args['do'] == 'phone' &&
-                  owner.deferMessage(bound?.args['to'] ?? args['to']) ||
-              owner.holdMessages && owner.blocksPublication(args))) {
+      } else if (paidArt && approval == null) {
+        result = {
+          'status': 'blocked',
+          'reason': 'owner_consent',
+          'text': '本轮未核实主人同意这项绘制，未下单。请先确认具体项目。',
+        };
+      } else if (name == 'fishbowl_town_rules' && rules == null) {
+        result = {
+          'status': 'blocked',
+          'reason': 'owner_rules',
+          'text': '未核实本轮要求修改对应守则或暂停项，未更改。可以用空参数查看。',
+        };
+      } else if (social && (dispatched == null ||
+          args['do'] == 'phone' &&
+              owner.deferMessage(bound?.args['to'] ?? args['to']))) {
         result = {
           'status': 'blocked',
           'text': '主人要求暂缓或指定发送条件，这条消息没有发出。其他事项照常办理。',
@@ -394,6 +466,12 @@ ${_self.prompt}''',
         } else if (_rejectedCalls[(key, call.nativeCallId)]
             case final previous?) {
           result = {...previous, 'replayed': true};
+        } else if (_tripConflict(name, args) case final conflict?) {
+          result = {
+            'status': 'blocked',
+            'reason': 'trip_instruction',
+            'text': conflict,
+          };
         } else if (_alreadyLaunched(name, args)) {
           result = {
             'status': 'no_result',
@@ -424,7 +502,6 @@ ${_self.prompt}''',
           if (timer != null && timer['launchNow'] != true) {
             result = timer;
           } else {
-            final approval = _ownerWords(name, args);
             result = await service.dshInvoke(
               _nonce!,
               name,
@@ -439,6 +516,12 @@ ${_self.prompt}''',
               authorized: approval == null ? bound.authorized : [approval],
               privateLines: [...recent, user, ...owner.literals],
             );
+            if (partial) {
+              result = {
+                ...result,
+                'text': "按主人要求暂缓的发布没有提交。其余操作：${result['text'] ?? ''}",
+              };
+            }
             if (timer != null) {
               result = {
                 ...result,
@@ -703,8 +786,13 @@ ${_self.prompt}''',
         _facts.any((f) => f['attached'] == true || f['queued'] == true)) {
       return null;
     }
+    if (op['stage'] == '在路上' && _departed && !_arrived &&
+        _unverifiedTrip(text)) {
+      return _autoTransit ? '已经出发了，到了再办。' : '已经出发了，还在路上。';
+    }
     final (claim, progress) = switch (op['stage']) {
-      '在路上' => ('已经?(?:到达|抵达|赶到|走到|到了)|我(?:到啦|到了|到达了|抵达了)', '已经出发了，还在路上。'),
+      '在路上' when _autoTransit =>
+        ('已(?:经)?.{0,6}(?:办完|办好|办成|租到|租好|买到|买好)|(?:租好|办好|办完|买好)了', '已经出发了，到了再办。'),
       '待确认' => ('已经?(?:扣款|扣了|支付|下单|付款|付了|买下)|付完钱了', '现在只拿到了报价，还需要确认。'),
       '制作中' => ('已经?(?:洗好|画好|做好|完成|制作完|出片)|拿到成品了', '还在制作中。'),
       '查找中' => ('已经?(?:找到|唱好|唱完|完成)|点歌成功', '还在查找中。'),
@@ -712,6 +800,7 @@ ${_self.prompt}''',
     };
     if (claim.isEmpty) return null;
     for (final line in text.split(_pieces)) {
+      if (op['stage'] == '在路上' && _futureArrival.hasMatch(line)) continue;
       if (RegExp(claim).hasMatch(line) &&
           !RegExp('还没|并没|尚未|没说|不能说|如果|等我|等到|以为|不确定').hasMatch(line)) {
         return progress;
@@ -724,21 +813,40 @@ ${_self.prompt}''',
     r'发车(?:啦|了|咯|喽|！|[」”）)]|$)|(?:已经?|正式|正在|正|刚刚)(?:发车|前往|驶向|开车上路)|油门(?:已经|都|可)?踩(?:下|上|了|到底)|踩(?:下|上|了|到底).{0,3}油门|'
     r'(?:已经?|正式|正在|这就|刚刚|刚)(?:开车|驾车)?(?:出发|动身|上路|开出|开往|往.{1,18}开)|'
     r'(?:我|车|咱们|我们|现在|已经?|还|正)在路上|(?:开车|开着|正开着|正|已经|正在)往.{1,16}(?:开|走|赶|去)|'
-    r'(?:出发|上路|开出去|开动|开起来|动身|开车出门)(?:啦|了|咯|喽)|[掉调]头往.{1,16}开|(?:正|已经?)开着车',
+    r'(?:出发|上路|开出去|开动|开起来|动身|开车出门)(?:啦|了|咯|喽)|[掉调]头往.{1,16}开|(?:正|已经?)开着车|'
+    r'(?:一脚油门|车子|座驾|小车).{0,8}(?:冲出|驶出|飞驰|直奔)|(?:冲出|驶出)(?:了)?(?:船坞|车库|停车场|家门)',
   );
   static final _reached = RegExp(
-    r'(?:已经?|刚刚|终于|现在|我|车)(?:开)?(?:抵达|到达|到了|到站|开到了)|到(?:站|地方|目的地)了|(?:^|「)到啦',
+    r'(?:已经?|刚刚|终于|现在|我|车)(?:开)?(?:抵达|到达|到了|到啦|到站|开到了|赶到|走到)|到(?:站|地方|目的地)了|(?:^|「)到啦',
   );
+  static final _futureArrival = RegExp(
+    r'(?<!已经|刚刚|终于|现在|已|刚)(?:到了?|抵达|到达)(?:目的地|地方)?了?[，,]?(?:以后|之后|后|再|就|时|才|立刻|马上)(?=.{0,8}(?:回|说|发|告诉|联系|办|去|拍|通知|报|聊|找|看))',
+  );
+
+  bool _claimsArrival(String piece) {
+    if (_reached.hasMatch(piece)) return true;
+    for (final place in _tripPlaces) {
+      final pattern = RegExp(
+        '(?:到|抵达|到达)${RegExp.escape(place)}(?:了|啦|喽|咯)(?!就|再|之后|以后)',
+      );
+      if (pattern.hasMatch(piece)) return true;
+    }
+    return false;
+  }
+
   bool _unverifiedTrip(String text) {
     if (!_travelRequested && !_immediate) return false;
-    for (final piece in text.split(RegExp(r'[，,。！!；;\n]'))) {
+    // Strip only the future arrival predicate. Other claims in this sentence
+    // still have to be justified by an actual departure/arrival receipt.
+    final claims = text.replaceAll(_futureArrival, '');
+    for (final piece in claims.split(RegExp(r'[，,。！!；;\n]'))) {
       if (RegExp(
         r'还没|没有|未能|尚未|并没|没能|没法|没出发|没发车|未出发|不能说|没确认|不确定|等我|等到|等咱们|如果|要是|假如|以为|才能|再出发|还不能|能不能|是否|[?？]|准备|打算|预计|上次|昨天',
       ).hasMatch(piece)) {
         continue;
       }
       if (!_departed && _departure.hasMatch(piece)) return true;
-      if (!_arrived && _reached.hasMatch(piece)) return true;
+      if (!_arrived && _claimsArrival(piece)) return true;
       if (_mode == '步行' && RegExp(r'发车|油门|开着车|正在开车').hasMatch(piece)) {
         return true;
       }

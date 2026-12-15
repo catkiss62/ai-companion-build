@@ -100,16 +100,33 @@ class IslandStore {
   }
 
   // The DSH workspace survives changes to local preferences and quotas.
-  static Future<void> _createDshGeneration(DatabaseExecutor db) => db.execute(
-    'CREATE TABLE IF NOT EXISTS island_dsh_generation ('
-    'fish TEXT PRIMARY KEY, generation TEXT NOT NULL)',
-  );
+  static Future<void> _createDshGeneration(DatabaseExecutor db) async {
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS island_dsh_generation ('
+      'fish TEXT PRIMARY KEY, generation TEXT NOT NULL)',
+    );
+    // A one-time pointer, not a second copy of the rules. NULL is the
+    // original directory before the very first switch rotation.
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS island_dsh_rule_handoff ('
+      'fish TEXT PRIMARY KEY, source TEXT)',
+    );
+  }
 
   static Future<void> _rotateDshGeneration(
     Transaction txn,
     String fish, {
     required bool autonomousOnly,
   }) async {
+    // Multiple switches may happen before Node starts again. Keep the
+    // last live workspace until the successor has booted successfully.
+    await txn.rawInsert(
+      'INSERT OR IGNORE INTO island_dsh_rule_handoff(fish,source) '
+      'SELECT f.id,g.generation FROM fish f '
+      'LEFT JOIN island_dsh_generation g ON g.fish=f.id '
+      'WHERE f.id=? AND f.enabled=1 AND (?=0 OR f.autonomous=1)',
+      [fish, autonomousOnly ? 1 : 0],
+    );
     await txn.rawInsert(
       'INSERT OR REPLACE INTO island_dsh_generation(fish,generation) '
       'SELECT id, lower(hex(randomblob(16))) FROM fish '
@@ -259,6 +276,10 @@ class IslandStore {
           'fish': fish,
           'lineage': lineage,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
+        await txn.rawDelete(
+          'DELETE FROM island_dsh_rule_handoff WHERE fish=?',
+          [fish],
+        );
         if (previous.isEmpty) return false;
         await txn.rawUpdate('UPDATE fish SET epoch=epoch+1 WHERE id=?', [fish]);
         await _cancelPending(txn, fish);
@@ -780,6 +801,10 @@ class IslandStore {
         whereArgs: [id],
       );
       if (resetSwitch) {
+        await txn.rawDelete(
+          'DELETE FROM island_dsh_rule_handoff WHERE fish=?',
+          [id],
+        );
         await txn.rawUpdate(
           'UPDATE island_stories SET memory=-1 WHERE fish=? AND memory=0',
           [id],

@@ -209,16 +209,26 @@ extension IslandDsh on IslandService {
 
   // Both Flutter engines derive exactly the same identity. The UI may
   // have never opened this host when it disables or restores the binding.
-  Future<String> _dshBindingKey(String fish, String nonce) async {
+  Future<({String key, String? from, String? generation})> _dshWorkspace(
+    String fish,
+    String nonce,
+  ) async {
     final rows = await (await store.db).rawQuery(
-      'SELECT r.lineage,g.generation FROM fish f '
+      'SELECT r.lineage,g.generation,h.fish AS migrate,h.source FROM fish f '
       'LEFT JOIN island_runtime r ON r.fish=f.id '
+      'LEFT JOIN island_dsh_rule_handoff h ON h.fish=f.id '
       'LEFT JOIN island_dsh_generation g ON g.fish=f.id WHERE f.id=?',
       [fish],
     );
     final row = rows.single;
-    return _dshHash(
-      jsonEncode([fish, nonce, row['lineage'] ?? '', ?row['generation']]),
+    // Derive BOTH labels using the current credential and save lineage.
+    // A generation marker alone never grants access to a different binding.
+    String key(Object? generation) =>
+        _dshHash(jsonEncode([fish, nonce, row['lineage'] ?? '', ?generation]));
+    return (
+      key: key(row['generation']),
+      from: row['migrate'] != null ? key(row['source']) : null,
+      generation: row['generation'] as String?,
     );
   }
 
@@ -229,7 +239,8 @@ extension IslandDsh on IslandService {
     final b = await _require(nonce, enabled: true);
     final fish = b['id'] as String;
     final profile = await store.profile(fish, withBudget: false);
-    final key = await _dshBindingKey(fish, nonce);
+    final workspace = await _dshWorkspace(fish, nonce);
+    final key = workspace.key;
     if (await cancelled() ||
         !await sameIslandOwner(nonce, profile['epoch'] as int)) {
       throw const IslandError('鱼缸岛会话已切换。');
@@ -242,6 +253,7 @@ extension IslandDsh on IslandService {
     final cursor = await _dshCursor(fish);
     await call.send('start', {
       'ownerSid': 'companion-${key.substring(0, 24)}',
+      if (workspace.from != null) 'ruleSource': _dshHash(workspace.from!),
       'fishId': fish,
       'code': 'fbo_${_dshHash("dsh:$nonce")}',
       'name': profile['name'] ?? fish,
@@ -251,6 +263,15 @@ extension IslandDsh on IslandService {
       if (cursor.isNotEmpty) 'eventsAfter': cursor,
       'agencyDirectReply': true,
     });
+    if (workspace.from != null) {
+      await call.check();
+      // An overlapping off/on cycle must retain its own handoff.
+      await (await store.db).rawDelete(
+        'DELETE FROM island_dsh_rule_handoff WHERE fish=? AND EXISTS '
+        '(SELECT 1 FROM island_dsh_generation WHERE fish=? AND generation=?)',
+        [fish, fish, workspace.generation],
+      );
+    }
     return call;
   }
 
@@ -267,7 +288,33 @@ extension IslandDsh on IslandService {
       mode = 'passive';
     }
     call.mode = mode;
-    await call.send('setMode', {'mode': mode});
+    // On the first online poll the timed worker may still be waiting for
+    // its five-second tick. Reserve the wake only for a due official go.
+    // An ordinary direct walk never needs an agency turn.
+    var pending = false;
+    if (mode == 'active') {
+      final rows = await (await store.db).rawQuery(
+        '''
+        SELECT s.go_args FROM island_sessions s JOIN island_wishes w
+          ON w.ref=s.ref AND w.fish=s.fish AND w.binding=s.binding AND w.epoch=s.epoch
+        WHERE s.fish=? AND s.binding=? AND s.epoch=? AND s.state='running'
+          AND w.kind='go' AND w.phase IN ('dsh_pending','dsh_started')
+          AND s.end_ms>? LIMIT 1
+        ''',
+        [call.fish, nonce, call.epoch, clock().millisecondsSinceEpoch],
+      );
+      if (rows.isNotEmpty) {
+        final args = rows.single['go_args'] as String;
+        final saved = _wireObject(utf8.encode(args));
+        pending =
+            args.isEmpty ||
+            saved.isNotEmpty && IslandTimeRequest.walkDestination(saved) == null;
+      }
+    }
+    await call.send('setMode', {
+      'mode': mode,
+      if (pending) 'ownerWakePending': true,
+    });
   }
 
   Future<void> dshStop({bool currentBinding = false, String? nonce}) async {
@@ -279,7 +326,7 @@ extension IslandDsh on IslandService {
         final b = await _binding();
         if (b != null && (nonce == null || b['nonce'] == nonce)) {
           keys.add(
-            await _dshBindingKey(b['id'] as String, b['nonce'] as String),
+            (await _dshWorkspace(b['id'] as String, b['nonce'] as String)).key,
           );
         }
       } catch (_) {

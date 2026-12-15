@@ -1,6 +1,6 @@
 import { registerMeetings } from './meetings.mjs'
 import { createHash, randomUUID } from 'node:crypto'
-import { isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { contacts } from './contacts.mjs'
 import { mkdirSync, workspaceFiles, readFileSync } from './files.mjs'
 import { loadPlugin } from './loader.mjs'
@@ -29,6 +29,29 @@ function installPersonaPreset(ctx, vendorDir) {
   }]})
 }
 
+// On Android the host's private workspace is state/sha256(__key). This
+// bootstrap runs before loading any plugin code. The old root is scoped to
+// one synchronous read and is never granted to the plugin itself.
+function inheritRules(stateDir, vendorDir, config, state, tag) {
+  const source = config.ruleSource
+  if (source == null || state.codeTag || state.herFishId) return
+  const current = createHash('sha256').update(config.__key).digest('hex')
+  if (basename(stateDir) !== current || !/^[a-f0-9]{64}$/.test(source) ||
+      typeof source !== 'string' || source === current) throw Error('DSH_RULE_WORKSPACE')
+  const oldHome = join(dirname(stateDir), source)
+  const previous = workspaceFiles(oldHome, vendorDir)
+  try {
+    const old = previous.run(() => readState(join(oldHome,'fishbowl-town','state.json')))
+    if (old.codeTag !== tag || old.herFishId !== config.fishId) return
+    if (typeof old.townRules?.text === 'string' && old.townRules.text) {
+      state.townRules = {text:old.townRules.text, ts:Number(old.townRules.ts) || 0}
+    }
+    if (Array.isArray(old.townHold)) {
+      state.townHold = old.townHold.filter(name => name === 'spend' || name === 'promise')
+    }
+  } finally { previous.dispose() }
+}
+
 // One generation per Node service. The transport has already installed fetch
 // before this module loads. No real credential or owner's chat is needed.
 export function createHost({vendorDir,stateDir,scope,request}) {
@@ -52,6 +75,7 @@ export function createHost({vendorDir,stateDir,scope,request}) {
     const file = join(dir,'state.json')
     const state = readState(file)
     const tag = createHash('sha256').update(code).digest('hex').slice(0,12)
+    inheritRules(stateDir, vendorDir, config, state, tag)
     if ((state.codeTag && state.codeTag !== tag) || (state.herFishId && state.herFishId !== fishId))
       throw Error('DSH_CROSS_BINDING')
     state.codeTag = tag
@@ -133,7 +157,9 @@ export function createHost({vendorDir,stateDir,scope,request}) {
       }
       const exec = {agent:dsh.owner, signal:call.signal, name, arguments:args,
         callId:call.context.effectId || randomUUID()}
-      const value = await def.execute(args,exec)
+      const value = name === 'fishbowl_town_go'
+        ? await runtime.ownerGo(() => def.execute(args,exec))
+        : await def.execute(args,exec)
       const parts = await def.output.render(args,value)
       const text = parts.filter(p => p.type === 'text').map(p => p.text).join('\n')
       const local = name === 'fishbowl_town_rules' && runtime.rulesSaved(args, loaded.rulesMax)
@@ -161,7 +187,7 @@ export function createHost({vendorDir,stateDir,scope,request}) {
     tools,resolvePeer,invoke,
     start:config => files.run(() => start(config)),
     close:() => files.run(close),
-    setMode(mode) {check(); return files.run(() => runtime.setMode(mode))},
+    setMode(mode,pending) {check(); return files.run(() => runtime.setMode(mode,pending))},
     rulesSnapshot:(data,signal) => withOwner(data,signal,() => runtime.rulesSnapshot()),
     photoRate:(data,signal) => withOwner(data,signal,() => runtime.photoRate(data)),
     paintFile:(data,signal) => withOwner(data,signal,() => runtime.paintFile(data)),

@@ -103,6 +103,8 @@ class IslandClient {
     '我的店',
     '田',
     '样子',
+    '本区',
+    '各区',
   };
   // Carry only lookup filters. Supplying a model's entire world object must
   // never promote an operation, identifier, or URL to a different endpoint.

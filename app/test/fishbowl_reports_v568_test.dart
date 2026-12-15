@@ -268,6 +268,34 @@ void main() {
     },
   );
 
+  test('a sync-only trip cannot block a newer media refund', () async {
+    await service.store.autonomy('f1', false);
+    epoch = (await service.store.profile('f1'))['epoch'] as int;
+    await wish();
+    now = now.add(const Duration(minutes: 1));
+    await order(state: 'refunded');
+    answer = {'text': '刚才点歌的钱退回来了。'};
+    expect((await reports.deliverOne())?.content, answer['text']);
+    expect(await reports.deliverOne(), isNull);
+    expect(calls, 1);
+    expect((await local.query('island_wishes')).single['report'], 'pending');
+    expect(
+      (await local.query('island_media_reports')).single['report'],
+      'sent',
+    );
+    expect((await service.current())?['autonomous'], false);
+  });
+
+  test('automatic mode retains the order of eligible reports', () async {
+    await wish();
+    now = now.add(const Duration(minutes: 1));
+    await order(state: 'refunded');
+    expect((await reports.deliverOne())?.content, '我到公园了。');
+    answer = {'text': '刚才点歌的钱退回来了。'};
+    expect((await reports.deliverOne())?.content, answer['text']);
+    expect(calls, 2);
+  });
+
   for (final state in ['refused', 'refunded', 'done']) {
     test('media receipt $state governs what can be reported to chat', () async {
       await order(state: state);

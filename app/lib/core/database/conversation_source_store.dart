@@ -363,6 +363,59 @@ class ConversationSourceStore {
         jobId, jobStatus, provenance(user), provenance(assistant)]));
   }
 
+  /// One-time notebook migration only. Older commits requeued the unchanged
+  /// assistant immediately preceding a new durable turn. Reconstruct both old
+  /// qualifications, including the original job, roles, QQ usage, hashes,
+  /// revisions and attachment material. Never relax matches() for live work.
+  static Future<({QualifiedConversationSource user, QualifiedConversationSource assistant})?>
+      recoverNotebookPair(DatabaseExecutor db, QualifiedConversationSource u,
+          QualifiedConversationSource a) async {
+    final uid = u.stamp.id, aid = a.stamp.id;
+    if (!u.isOrdinary || !a.isOrdinary || u.reason != 'durable_pair' ||
+        u.stamp.role != 'user' || a.stamp.role != 'assistant' ||
+        u.stamp.ingestSeq <= 0 || a.stamp.ingestSeq <= 0) return null;
+    final rows = await db.query('messages', columns: messageColumns,
+      where: 'id IN (?, ?)', whereArgs: [uid,aid]);
+    if (rows.length != 2) return null;
+    final user = rows.singleWhere((m) => m['id'] == uid);
+    final assistant = rows.singleWhere((m) => m['id'] == aid);
+    final seq = assistant['source_ingest_seq'] as int;
+    if (seq <= a.stamp.ingestSeq) return null;
+    final relations = await _relations(db, [uid,aid]);
+    final ur = relations[uid], ar = relations[aid];
+    if (ur == null || ar == null || ur['peer_id'] != aid || ar['peer_id'] != uid ||
+        ur['job_id'] == null || ur['job_id'] != ar['job_id'] || ur['job_status'] != 'completed') {
+      return null;
+    }
+    final files = await _attachments(db, [uid,aid]);
+    QualifiedConversationSource asUser(Map<String,Object?> relation) =>
+        _qualified(user, files[uid] ?? const [], relation, includeSequenceInToken:true);
+    QualifiedConversationSource asAssistant(Map<String,Object?> row) =>
+        _qualified(row, files[aid] ?? const [], ar, includeSequenceInToken:true);
+    final oldUser = asUser({...ur, 'source_ingest_seq':a.stamp.ingestSeq});
+    final oldAssistant = asAssistant({...assistant, 'source_ingest_seq':a.stamp.ingestSeq});
+    if (_hash(oldUser.toJson()) != _hash(u.toJson()) ||
+        _hash(oldAssistant.toJson()) != _hash(a.toJson())) return null;
+
+    // Require the specific earlier requeue signature. The next ordinary
+    // message must be a completed turn's user, and the relative order of
+    // the three consecutive sequence numbers must match _requeue's ID sort.
+    final next = await db.rawQuery('''
+      SELECT m.id,m.source_ingest_seq,j.assistant_message_id,j.status
+      FROM messages m LEFT JOIN generation_jobs j ON j.user_message_id=m.id
+      WHERE m.is_proactive=0 AND m.role IN ('user','assistant') AND m.created_at>?
+      ORDER BY m.created_at,m.id LIMIT 1
+    ''', [assistant['created_at']]);
+    if (next.isEmpty || next.single['status']!='completed') return null;
+    final nextUser = next.single['id'] as String;
+    final nextReply = next.single['assistant_message_id'];
+    if (nextReply is! String || nextReply == aid) return null;
+    final order = [aid,nextUser,nextReply]..sort();
+    if (seq - (next.single['source_ingest_seq'] as int) !=
+        order.indexOf(aid) - order.indexOf(nextUser)) return null;
+    return (user:asUser(ur), assistant:asAssistant(assistant));
+  }
+
   static Future<QualifiedConversationBatch> scanAfter(DatabaseExecutor db,
       {required int afterSeq, int limit = 64}) async {
     final rows = await db.query('messages', columns: ['id', 'source_ingest_seq'],
@@ -449,8 +502,24 @@ class ConversationSourceStore {
     final rows = await db.query('messages', columns: messageColumns, where: 'id = ?',
       whereArgs: [messageId], limit: 1);
     if (rows.isEmpty) return;
-    await _requeue(db, {messageId,
-      if (qualificationChanged) ...await _affectedSources(db, rows.single)});
+    final affected = {messageId};
+    if (qualificationChanged) {
+      // Commit/restart changes the qualification of this durable pair. Its
+      // previous neighbour has not changed. Inserts/deletes handle actual
+      // adjacency changes separately (including legacy conversations).
+      final pair = await db.query('generation_jobs',
+        columns: ['user_message_id','assistant_message_id'],
+        where: 'user_message_id=? OR assistant_message_id=?',
+        whereArgs: [messageId, messageId]);
+      if (pair.isEmpty) {
+        affected.addAll(await _affectedSources(db, rows.single));
+      } else {
+        for (final job in pair) {
+          affected.addAll(job.values.whereType<String>());
+        }
+      }
+    }
+    await _requeue(db, affected);
   }
 
   static Future<Map<String, String?>> _qualificationTokens(DatabaseExecutor db, Set<String> ids) async => {

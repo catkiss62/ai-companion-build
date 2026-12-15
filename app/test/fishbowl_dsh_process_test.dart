@@ -28,6 +28,7 @@ void main() {
   final tasks = <Map>[];
   Map<String, dynamic>? agencyReply;
   var lost = false;
+  int ownerSeq = 0;
   var events = <Map>[];
   Future<bool> live() async => false;
   group(
@@ -90,12 +91,13 @@ void main() {
                 200,
                 headers: {'content-type': 'application/json'},
               );
-              if (p == 'status')
+              if (p == 'status') {
                 return ok({
                   'fish_id': 'f_self',
                   'town_name': '丶小蓝',
                   'state': 'ready',
                 });
+              }
               if (p == 'lobby') {
                 return ok({
                   'fish': [
@@ -120,7 +122,7 @@ void main() {
                         'visits': [row(1), row(2), row(3)],
                       });
               }
-              if (p.startsWith('visits/'))
+              if (p.startsWith('visits/')) {
                 return ok({
                   'visit': {'visit_id': p.split('/').last, 'state': 'ended'},
                   'dialogue': p.endsWith('4')
@@ -131,19 +133,34 @@ void main() {
                           {'name': '夜灯', 'resident': true, 'text': '秋天的雨来啦。'},
                         ],
                 });
-              if (p == 'phone' && req.method == 'GET')
+              }
+              if (p == 'phone' && req.method == 'GET') {
                 return ok({'on': true, 'threads': []});
+              }
               if (p == 'events') return ok({'items': events, 'next': 411});
               if (p == 'turns') {
                 final current = List.of(tasks);
                 tasks.clear();
-                if (current.isEmpty)
+                if (current.isEmpty) {
                   await Future<void>.delayed(const Duration(milliseconds: 200));
+                }
                 return ok({'turns': current});
               }
               if (req.method == 'POST') {
                 writes.add((p, jsonDecode(utf8.decode(req.bodyBytes)) as Map));
-                if (p == 'isle/act')
+                if (p == 'isle/act' &&
+                    (writes.last.$2['world'] as Map?)?['do'] == 'gallery') {
+                  return ok({
+                    'ok': true,
+                    'code': 'quoted',
+                    'quote': 'G-0123456789',
+                    'text': '报价',
+                  });
+                }
+                if (p == 'isle/gallery/confirm') {
+                  return ok({'ok': true, 'code': 'done', 'text': '开画了'});
+                }
+                if (p == 'isle/act') {
                   return ok({
                     'ok': true,
                     'state': 'done',
@@ -152,6 +169,7 @@ void main() {
                     'receipt_id': 'test-plate',
                     'spent_coin': 723,
                   });
+                }
                 if (p == 'phone' && lost) throw http.ClientException('lost');
                 if (p == 'phone') return ok({'ok': true, 'outcome': 'sent'});
               }
@@ -165,6 +183,241 @@ void main() {
       });
       Future<String> nonce() async =>
           (await service.dshProfile())!['binding'] as String;
+      Future<String?> direct(
+        String text,
+        String tool,
+        Map<String, dynamic> args, {
+        List<String> recent = const [],
+      }) async {
+        final agent = IslandPrivateAgent(
+          service: service,
+          user: text,
+          owner: DshOwner.parse(text),
+          recent: recent,
+          messageId: 'owner-${++ownerSeq}',
+          messageAt: DateTime.now(),
+          cancelled: live,
+          allowWrites: true,
+        );
+        return agent.run(
+          rounds: 1,
+          calls: 1,
+          plan: (history, tools) async => (
+            reasoning: '',
+            calls: [
+              DeepSeekToolCall(
+                id: 'step',
+                name: tool,
+                arguments: jsonEncode(args),
+              ),
+            ],
+          ),
+          execute: (plan, run) async => [await run(plan.calls.single)],
+        );
+      }
+
+      test(
+        'owner art confirmation only forwards its own assent to the official quote',
+        () async {
+          const act = 'fishbowl_isle_act';
+          const confirm = {
+            'world': {'do': 'gallery_confirm', 'quote': 'G-0123456789'},
+          };
+          await direct('鱼缸岛，我想看看试画报价。', act, {
+            'world': {'do': 'gallery', 'recipe': 'R-0123456789', 'try': 1},
+          });
+          expect(writes.single.$1, 'isle/act');
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+          await direct('不要画这张。', act, confirm);
+          await direct('画吧？我再想想。', act, confirm);
+          expect(writes, hasLength(1));
+          final result = await direct('画吧。顺便说一句，私下的小名叫蓝鲸饼干。', act, confirm);
+          expect(writes, hasLength(2), reason: result);
+          expect(writes.last.$1, 'isle/gallery/confirm');
+          expect(writes.last.$2['owner_words'], '画吧。');
+          expect(
+            jsonEncode(writes.map((item) => item.$2).toList()),
+            isNot(contains('蓝鲸饼干')),
+          );
+        },
+      );
+
+      test(
+        'the full-set tool cannot turn a negation, price inquiry, or quotation into approval',
+        () async {
+          Future<String?> order(String text, String words) =>
+              direct(text, 'fishbowl_isle_act', {
+                'world': {'do': 'sprite_set'},
+                'owner_words': words,
+              });
+          for (final words in ['不要画整套立绘', '画整套立绘']) {
+            expect(
+              await order('鱼缸岛，不要画整套立绘', words),
+              contains('owner_consent'),
+            );
+          }
+          await order('鱼缸岛，先别画整套立绘', '先别画整套立绘');
+          await order('鱼缸岛，画整套立绘要多少钱？', '画整套立绘');
+          await order('鱼缸岛，她说「画整套立绘」', '画整套立绘');
+          expect(writes, isEmpty);
+          final result = await order('鱼缸岛，给自己画整套立绘吧', '给自己画整套立绘吧');
+          expect(writes.single.$2['world'], {
+            'do': 'sprite_set',
+          }, reason: result);
+        },
+      );
+
+      test(
+        'deferred publishing is scoped to the requested recipient or action',
+        () async {
+          for (final args in [
+            {'do': 'note', 'text': '今日好天气'},
+            {
+              'do': 'jy',
+              'jy': {'do': 'post', 'text': '今日好天气'},
+            },
+            {
+              'do': 'jy',
+              'jy': [
+                {'do': 'say', 'post': 'p1', 'text': '今日好天气'},
+              ],
+            },
+          ]) {
+            expect(
+              await direct('鱼缸岛，只拟稿，先别发。', upstream, args),
+              contains('owner_deferred'),
+            );
+          }
+          expect(writes, isEmpty);
+          const like = {'do': 'like', 'post': 'p1'};
+          const post = {'do': 'post', 'text': '晴天'};
+          const combined = {
+            'do': 'jy',
+            'jy': [like, post],
+          };
+          await direct('鱼缸岛，给海螺点个赞，不要发动态', upstream, combined);
+          expect(writes.single.$2['jy'], [like]);
+          await direct('鱼缸岛，先别发私信，点赞后发一条动态「晴天」', upstream, combined);
+          expect(writes.last.$2['jy'], [like, post]);
+          await direct('鱼缸岛，暂时别发动态，拍张照片就行', upstream, {
+            'do': 'photo',
+            'post': '晴天',
+            'post_to': 'shop',
+          });
+          expect(writes.last.$1, 'photo');
+          expect(writes.last.$2, isNot(contains('post')));
+          expect(writes.last.$2, isNot(contains('to')));
+          const relay = {'do': 'phone', 'to': '海螺', 'text': '早安'};
+          await direct('鱼缸岛，给海螺发私信「早安」，先别发给小松', upstream, relay);
+          expect(writes.last.$2['to'], 'npc:042.A');
+          expect(
+            await direct(
+              '鱼缸岛，回复她「晚安」',
+              upstream,
+              relay,
+              recent: ['用户：刚才鱼缸岛上的小松在吗？', '小鲸鱼：小松还在。'],
+            ),
+            contains('owner_target'),
+          );
+          expect(writes, hasLength(4));
+        },
+      );
+
+      test(
+        'only named public fields get a literal grant through both checks',
+        () async {
+          const words = '这次从海边寄来一点夏天';
+          await direct('鱼缸岛，在日报发一行祝福，内容是「$words」', upstream, {
+            'do': 'note',
+            'text': '草稿',
+          });
+          expect(writes.single.$2['text'], words);
+          await direct('鱼缸岛，给海螺送一朵花，赠言写「$words」', upstream, {
+            'do': 'gift',
+            'to': '海螺',
+            'item': '花',
+            'words': '草稿',
+          });
+          expect(writes.last.$2['words'], words);
+          await direct('鱼缸岛，拍一张海边落日和晚霞的照片', upstream, {
+            'do': 'photo',
+            'scene': '海边落日和晚霞',
+          });
+          expect(writes.last.$2['scene'], '海边落日和晚霞');
+          await direct('鱼缸岛，拍一张照发动态「海边落日和晚霞  真美」', upstream, {
+            'do': 'photo',
+            'post': '草稿',
+          });
+          expect(writes.last.$2['post'], '海边落日和晚霞 真美');
+          expect(writes, hasLength(4));
+          await direct('鱼缸岛，给海螺送一朵花，赠言写「$words」', upstream, {
+            'do': 'gift',
+            'to': '小松',
+            'item': '花',
+            'words': words,
+          });
+          await direct('鱼缸岛，给海螺发私信「$words」', upstream, {
+            'do': 'note',
+            'text': words,
+          });
+          expect(writes, hasLength(4));
+        },
+      );
+
+      test(
+        'only explicit preference, pause or reset updates the corresponding journal field',
+        () async {
+          const rules = 'fishbowl_town_rules';
+          Future<({String text, bool spend, bool promise})> snapshot() async =>
+              service.islandRules(await nonce(), cancelled: live);
+          await direct('鱼缸岛，先看一下守则', rules, {
+            'text': '随便改',
+            'hold': ['spend'],
+          });
+          expect(await snapshot(), (text: '', spend: false, promise: false));
+          await direct('鱼缸岛，你以后可以多去环岛看看', rules, {
+            'text': '有空多去环岛。',
+            'hold': ['spend'],
+          });
+          expect(await snapshot(), (
+            text: '有空多去环岛。',
+            spend: false,
+            promise: false,
+          ));
+          await direct('鱼缸岛，暂停消费。', rules, {
+            'hold': ['spend', 'promise'],
+          });
+          expect(await snapshot(), (
+            text: '有空多去环岛。',
+            spend: true,
+            promise: false,
+          ));
+          await direct('鱼缸岛，承诺也要先问我。', rules, {
+            'hold': ['promise'],
+          });
+          expect(await snapshot(), (
+            text: '有空多去环岛。',
+            spend: true,
+            promise: true,
+          ));
+          await direct('鱼缸岛，看看本区然后去港口', rules, {'hold': [], 'clear': true});
+          expect(await snapshot(), (
+            text: '有空多去环岛。',
+            spend: true,
+            promise: true,
+          ));
+          await direct('鱼缸岛，解除消费暂停。', rules, {'hold': []});
+          expect(await snapshot(), (
+            text: '有空多去环岛。',
+            spend: false,
+            promise: true,
+          ));
+          await direct('鱼缸岛，清空守则。', rules, {'clear': true, 'hold': []});
+          expect(await snapshot(), (text: '', spend: false, promise: true));
+          expect(writes, isEmpty);
+        },
+      );
+
       Future<Map> send(String effect) async => service.dshInvoke(
         await nonce(),
         upstream,

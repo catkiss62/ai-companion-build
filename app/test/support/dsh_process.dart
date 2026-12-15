@@ -27,8 +27,11 @@ class OfflineNode implements DshTransport {
     }
   }
 
-  Future<void> open() async {
-    home = await Directory.systemTemp.createTemp('dsh-');
+  bool _ownsHome = true;
+  Future<void> open({Directory? workspace}) async {
+    _ownsHome = workspace == null;
+    home = workspace ?? await Directory.systemTemp.createTemp('dsh-');
+    if (workspace != null) await workspace.create(recursive: true);
     _node = await Process.start('node', [
       'tools/fishbowl/desktop.mjs',
       home.path,
@@ -39,10 +42,11 @@ class OfflineNode implements DshTransport {
         final frame = jsonDecode(line);
         final id = frame['id'] as String;
         if (frame['type'] == 'response') {
-          if (frame['ok'] == true)
+          if (frame['ok'] == true) {
             _waiting[id]?.complete(frame['data']);
-          else
+          } else {
             _waiting[id]?.completeError(StateError(frame['error']));
+          }
         } else if (frame['type'] == 'cancel') {
           _cancelled.add(id);
         } else {
@@ -56,8 +60,9 @@ class OfflineNode implements DshTransport {
               data,
               () async => _closing || _cancelled.contains(id),
             );
-            if (!_closing)
+            if (!_closing) {
               _send({'type': 'response', 'ok': true, 'data': result, 'id': id});
+            }
           } catch (e, st) {
             if (!_closing && !_cancelled.contains(id)) {
               errors.add('$e ${st.toString().split("\n").take(4).join("\n")}');
@@ -119,6 +124,6 @@ class OfflineNode implements DshTransport {
         return -1;
       },
     );
-    await home.delete(recursive: true);
+    if (_ownsHome) await home.delete(recursive: true);
   }
 }

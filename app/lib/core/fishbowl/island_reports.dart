@@ -222,6 +222,8 @@ class IslandReports {
     final scope = [fish, nonce, epoch, after];
     // No network on this path until a terminal receipt exists. The event
     // reader can still be importing the actual file when its receipt lands.
+    // In sync-only mode a direct trip can finish before a media refund.
+    // Exclude undeliverable rows before LIMIT so they cannot starve media.
     // Deprioritize replies in backoff but still reconcile already-written IDs
     // after a crash between the chat commit and the local queue update.
     final rows = await local.rawQuery(
@@ -250,6 +252,7 @@ class IslandReports {
       LEFT JOIN island_report_attempts t ON t.fish=?
         AND t.ref=(CASE WHEN q.src='errand' THEN 'errand:'||q.ref
           WHEN q.src='media' AND q.state='refunded' THEN 'refund:'||q.ref ELSE q.ref END)
+      WHERE (?=1 OR q.src='media')
       ORDER BY CASE WHEN t.retry_at>? THEN 1 ELSE 0 END, q.stamp LIMIT 1
       """,
       [
@@ -259,6 +262,7 @@ class IslandReports {
         ...scope,
         ms - const Duration(minutes: 15).inMilliseconds,
         fish,
+        p['autonomous'] == true ? 1 : 0,
         ms,
       ],
     );

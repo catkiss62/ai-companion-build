@@ -2,18 +2,59 @@
 // delivery queues and retries. These belong to the official JS runner now.
 // Exercise only the app's lease, mode and online evidence against real SQLite.
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:ai_companion_localfirst/core/fishbowl/dsh/transport.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'support/dsh_process.dart';
+
+// Match PrivateNodeService.connect: one process at a time, persistent
+// state/sha256(key) directories, fresh process after every close.
+class _RotatingNode implements DshTransport {
+  _RotatingNode(this.root);
+  final Directory root;
+  OfflineNode? node;
+  String? current;
+  @override
+  Future<Object?> request(
+    String key,
+    String method,
+    Map<String, dynamic> data, {
+    required DshCallback callback,
+    Future<bool> Function()? cancelled,
+    Duration? timeout,
+  }) async {
+    if (key != current) {
+      expect(method, 'start');
+      await node?.dispose();
+      final label = sha256.convert(utf8.encode(key));
+      node = OfflineNode();
+      await node!.open(workspace: Directory('${root.path}/state/$label'));
+      current = key;
+    }
+    return node!.request(key, method, data, callback: callback);
+  }
+
+  @override
+  Future<void> close(String key) async {
+    if (current != key) return;
+    await node!.close(key);
+    current = null;
+    node = null;
+  }
+}
 
 class _Transport implements DshTransport {
   final requests = <String>[];
   final closes = <String>[];
   final started = <String>[];
+  final ruleSources = <Object?>[];
+  bool failStart = false;
   late DshCallback current;
   @override
   Future<Object?> request(
@@ -24,7 +65,11 @@ class _Transport implements DshTransport {
     Future<bool> Function()? cancelled,
     Duration? timeout,
   }) async {
-    if (method == 'start') started.add(key);
+    if (method == 'start') {
+      started.add(key);
+      ruleSources.add(data['ruleSource']);
+      if (failStart) throw StateError('offline startup failure');
+    }
     if (method == 'setMode') current = callback;
     requests.add(method == 'setMode' ? "mode:${data['mode']}" : method);
     return null;
@@ -45,11 +90,11 @@ void main() {
   late int epoch;
   late String nonce;
 
-  IslandService engine() => IslandService(
+  IslandService engine([DshTransport? transport]) => IslandService(
     client: IslandClient(open: () => throw StateError('unexpected HTTP')),
     clock: () => now,
     store: store,
-    dshTransport: host,
+    dshTransport: transport ?? host,
     readCredential: () async =>
         jsonEncode({'nonce': nonce, 'id': 'fish', 'token': 'fbo_testfixture'}),
     writeCredential: (_) async {},
@@ -267,6 +312,107 @@ void main() {
       await IslandStore.prepareDsh(db);
       expect(await start(), fresh);
     },
+  );
+
+  test(
+    'rules transfer once across consecutive switches, never after a restore or rebind',
+    () async {
+      Future<void> start() =>
+          engine().dshBackground(nonce, 'sync', cancelled: () async => false);
+      String label(String key) => sha256.convert(utf8.encode(key)).toString();
+      await start();
+      final initial = host.started.last;
+      expect(host.ruleSources.last, isNull);
+      await service.setAutonomous(nonce, false);
+      await service.enable(nonce, false);
+      await service.enable(nonce, true);
+      await IslandStore.prepareDsh(db);
+      host.failStart = true;
+      await expectLater(start(), throwsStateError);
+      expect(host.ruleSources.last, label(initial));
+      host.failStart = false;
+      await start();
+      final after = host.started.last;
+      expect(after, isNot(initial));
+      expect(host.ruleSources.last, label(initial));
+      await start();
+      expect(host.ruleSources.last, isNull);
+      await service.enable(nonce, false);
+      await service.enable(nonce, true);
+      await start();
+      expect(host.ruleSources.last, label(after));
+      await service.enable(nonce, false);
+      await service.enable(nonce, true);
+      await service.synchronizeLineage('restored');
+      await start();
+      expect(host.ruleSources.last, isNull);
+      await service.enable(nonce, false);
+      nonce = 'B';
+      await store.save('fish', {'id': 'fish'}, now, resetSwitch: true);
+      await service.enable(nonce, true);
+      await start();
+      expect(host.ruleSources.last, isNull);
+    },
+  );
+
+  test(
+    'official journal survives switch rotations, clear, and process restart but not restore',
+    () async {
+      final root = await Directory.systemTemp.createTemp('town-control-');
+      final node = _RotatingNode(root);
+      addTearDown(() async {
+        await node.node?.dispose();
+        await root.delete(recursive: true);
+      });
+      final ui = engine(node);
+      Future<bool> live() async => false;
+      var seq = 0;
+      Future<void> write(Map<String, dynamic> args) async {
+        final result = await ui.dshInvoke(
+          nonce,
+          'fishbowl_town_rules',
+          args,
+          messageId: 'test-${++seq}',
+          effectId: 'rules-$seq',
+          cancelled: live,
+        );
+        expect(result['journalSaved'], true);
+      }
+
+      const both = (text: '常去环岛', spend: true, promise: true);
+      await write({
+        'text': both.text,
+        'hold': ['spend', 'promise'],
+      });
+      final key = node.current;
+      await ui.setAutonomous(nonce, false);
+      expect(await ui.islandRules(nonce, cancelled: live), both);
+      expect(node.current, isNot(key));
+      await store.autonomy('fish', true);
+      await ui.setAutonomous(nonce, false);
+      await ui.enable(nonce, false);
+      await ui.enable(nonce, true);
+      expect(await ui.islandRules(nonce, cancelled: live), both);
+      await write({
+        'clear': true,
+        'hold': ['promise'],
+      });
+      await ui.dshStop(currentBinding: true);
+      await ui.enable(nonce, false);
+      await ui.enable(nonce, true);
+      expect(await ui.islandRules(nonce, cancelled: live), (
+        text: '',
+        spend: false,
+        promise: true,
+      ));
+      await ui.synchronizeLineage('different-save');
+      expect(await ui.islandRules(nonce, cancelled: live), (
+        text: '',
+        spend: false,
+        promise: false,
+      ));
+    },
+    skip: !OfflineNode.available(),
   );
 
   test(

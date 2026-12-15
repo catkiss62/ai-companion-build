@@ -31,6 +31,7 @@ class IslandReading {
   );
 
   final _fetched = <String, Map<String, dynamic>>{};
+  final _localKeys = <String, String>{};
   final _presented = <String>{};
   final _passages = <_Passage>[];
   final _prior = <String, int>{};
@@ -47,6 +48,7 @@ class IslandReading {
   ) async {
     if (request['topic'] == '续读') return {};
     final key = jsonEncode(IslandClient.canonicalLook(request));
+    _localKeys[_wireKey(request)] = key;
     final previous = _fetched[key];
     if (previous != null) return previous;
     final data = await fetch();
@@ -59,6 +61,21 @@ class IslandReading {
     return data;
   }
 
+  // Local lookups already have a transport key. The official runner instead
+  // sends the actual wire read with its response. Preserve new filters, topics
+  // and page numbers without reapplying the local outgoing allowlist.
+  static String _wireKey(Map request) {
+    final keys = request.keys.whereType<String>().toList()..sort();
+    final page = int.tryParse('${request['page']}') ?? request['page'];
+    return jsonEncode({
+      'topic': request['topic'],
+      if (page != null && page != 1) 'page': page,
+      for (final k in keys)
+        if (k != 'topic' && k != 'page' && !(k == 'do' && request[k] == 'look'))
+          k: request[k],
+    });
+  }
+
   String page(Map data, Map request, {bool owner = false}) {
     final topic = request['topic'];
     if (topic == '续读') {
@@ -66,7 +83,8 @@ class IslandReading {
       if (id < 1 || id > _passages.length) return '没有这个本轮片段。';
       return _next(_passages[id - 1], id);
     }
-    final key = owner ? '' : jsonEncode(IslandClient.canonicalLook(request));
+    final wire = owner ? '' : _wireKey(request);
+    final key = _localKeys[wire] ?? wire;
     if (!owner && !_presented.add(key)) return '本轮已查过这一页。请用原结果或按片段提示续读。';
     final limit = owner && topic == '怎么做' ? 8000 : 5000;
     if (const {'怎么做', '我的', '镇规', '价', '订单', '我的店'}.contains(topic)) {

@@ -35,6 +35,7 @@ import 'cedar_toy_client.dart';
 import 'cedar_game_protocol.dart';
 import 'cedar_play_outcome_bookkeeper.dart';
 import 'cedar_solo_episode_policy.dart';
+import 'cedar_solo_choice.dart';
 import 'cedar_play_session_policy.dart';
 import 'cedar_play_transition_log.dart';
 import 'cedar_timed_play_task.dart';
@@ -233,6 +234,7 @@ class CedarAgentActionPlanner {
     bool Function(CedarAgentActionDecision decision)? acceptsDecision,
     String Function(CedarAgentActionDecision decision)? decisionProblem,
     bool puzzleChoices = false,
+    bool soloChoices = false,
     GenerationCancellationToken? cancellationToken,
     Duration requestTimeout = const Duration(seconds: 45),
   }) async {
@@ -251,6 +253,7 @@ class CedarAgentActionPlanner {
               : '上一方案未形成可执行调用（可能为空、缺少必填参数、重复只读查询、动作不在指南、会直接揭底或游戏 ID 错误）。'
                   '不要解释，不要重复已有查询；现在调用一次 cedar_toy_play，选择指南允许且能补齐缺失事实或推进目标的调用，并补全全部必填参数。$problem',
           puzzleChoices: puzzleChoices,
+          soloChoices: soloChoices,
           thinking: attempt == 1,
           cancellationToken: cancellationToken,
           requestTimeout: attempt == 1
@@ -261,7 +264,10 @@ class CedarAgentActionPlanner {
                 ),
         );
         final decision = _parse(call, expectedGameId: gameId);
-        if (puzzleChoices && decision.localChoice.isNotEmpty) return decision;
+        if (puzzleChoices && const {'ask', 'keep'}.contains(decision.localChoice)) return decision;
+        if (soloChoices && const {CedarSoloChoice.switchGame, CedarSoloChoice.rest}.contains(decision.localChoice)) {
+          return decision;
+        }
         if (decision.localChoice.isNotEmpty || !acceptsAction(decision.action)) {
           throw const CedarAgentActionPlanningException(
             'non_executable_action',
@@ -293,6 +299,7 @@ class CedarAgentActionPlanner {
     required List<String> contextSections,
     required String correction,
     required bool puzzleChoices,
+    required bool soloChoices,
     required bool thinking,
     GenerationCancellationToken? cancellationToken,
     required Duration requestTimeout,
@@ -343,7 +350,7 @@ class CedarAgentActionPlanner {
       thinking: thinking,
       effort: thinking ? ReasoningEffort.high : ReasoningEffort.low,
       maxTokens: thinking ? null : 1400,
-      tools: <Map<String, Object?>>[tool, if (puzzleChoices) {
+      tools: <Map<String, Object?>>[tool, if (soloChoices) CedarSoloChoice.tool, if (puzzleChoices) {
         'type':'function', 'function':{'name':'puzzle_pause_or_ask',
           'description':'自己的本地决定。ask 向主人发送具体求助，可问方向或本题答案。keep 留下排除过的思路，稍后再试。询问游戏主持人请使用游戏动作。',
           'parameters':{'type':'object','properties':{'choice':{'type':'string','enum':['ask','keep']},
@@ -391,6 +398,15 @@ class CedarAgentActionPlanner {
   }) {
     // Local review metadata must never consume one of the six executable
     // argument slots, regardless of JSON property order.
+    if (call.name == CedarSoloChoice.toolName) {
+      final args = jsonDecode(call.arguments);
+      if (args is! Map || args.length != 1 ||
+          !const {CedarSoloChoice.switchGame, CedarSoloChoice.rest}.contains(args['choice'])) {
+        throw const CedarAgentActionPlanningException('invalid_solo_choice');
+      }
+      return CedarAgentActionDecision(gameId: expectedGameId, action: '', params: const {},
+          mode: CedarParticipationMode.solo, invitationApproved: false, localChoice: args['choice'] as String);
+    }
     if (call.name == 'puzzle_pause_or_ask') {
       final data = jsonDecode(call.arguments);
       if (data is! Map || !const {'ask','keep'}.contains(data['choice']) || data['text'] is! String ||
@@ -978,9 +994,6 @@ class CedarToyAutonomyEngine {
   Future<void> _saveSoloEpisode(CedarSoloEpisodeState state) =>
       CedarPlayOutcomeBookkeeper(db).saveSoloEpisode(state);
 
-  Future<void> _clearSoloEpisode() =>
-      CedarPlayOutcomeBookkeeper(db).clearSoloEpisode();
-
   Future<CedarSoloEpisodeState> _currentSoloEpisode({
     required CedarGameSession session,
     required DateTime now,
@@ -1195,6 +1208,9 @@ class CedarToyAutonomyEngine {
     // would keep every resumed checkpoint permanently in not_due.
     await store.deferContinuation(gameId: session.gameId, delay: Duration.zero, now: now);
     final progress = await continueDue(now: now, episodeAuthorized: true);
+    if (const {'solo_browse', 'solo_rest', 'solo_choice_changed'}.contains(progress.state)) {
+      return progress;
+    }
     if (progress.state != 'played_one_step') {
       await _saveSoloEpisode(episode);
       await store.deferContinuation(
@@ -1488,7 +1504,7 @@ class CedarToyAutonomyEngine {
       );
       await _saveSoloEpisode(episode);
       if (episode.antiAddictionPresent && sustained) {
-        await playPeriods.end('anti_addiction', expectedClockId: period?.clockId); sustained = false;
+        await playPeriods.end('anti_addiction', expectedClockId: period.clockId); sustained = false;
       }
       if (!episodeAuthorized && !sustained && episode.checkpointPending) {
         // Leave the due clock intact until this wake's Desire competition has
@@ -1751,6 +1767,7 @@ class CedarToyAutonomyEngine {
           );
           final state=await store.loadState();
           bool selectable(String id) {
+            if (!state.hasAutonomousSlotFor(id)) return false;
             if (state.defersAutonomousGame(id, now)) return false;
             final existing=state.sessions[id];
             return existing==null || existing.phase==CedarActivityPhase.completed || existing.phase==CedarActivityPhase.failed || existing.canRevisitAfterBudget;
@@ -1760,6 +1777,13 @@ class CedarToyAutonomyEngine {
             if(selectable(entry.id) && await store.unresolvedWrite(entry.id)==null)available.add(entry);
           }
           if(parsed.isNotEmpty && available.isEmpty)return const CedarAutonomyProgress('no_available_game');
+          // Browsing only changes what she considers. The original game can
+          // be picked again, including when the real catalogue has no alternative.
+          final latest = state.sessions.values.toList()
+            ..sort((a,b) => b.updatedAt.compareTo(a.updatedAt));
+          final last = latest.firstOrNull;
+          final browse = last?.pauseSource == CedarSoloChoice.nextCatalog
+              ? '你刚才暂离了 ${last!.gameId}，想看看别的玩法。可以尝试其他游戏，也可以回去。' : '';
           final selectionCatalog=parsed.isEmpty?catalog:available.map((e)=>'${e.id}·${e.description}·目录').join('\n');
           final recent = await db.recentMessages(limit: 12);
           final recentSuggestions = <CedarCatalogEntry>[];
@@ -1781,12 +1805,17 @@ class CedarToyAutonomyEngine {
                   .map((item) => '${item.id}·${item.title}')
                   .join(' | ');
           final dreamContext = await DreamStore(db).prompt(game: true);
+          final recentPlay = CedarSoloChoice.recentPlay(state, now);
+          final preferences = await CedarGameArrangementStore(db).globalPreferencePrompt();
           final picked = await _judge(
             apiKey: apiKey,
             endpoint: endpoint,
             cancellationToken: scope.cancellation,
             instruction: '''从真实 Cedar Toy 游戏列表中，按她此刻想找一点轻松新鲜感的动机选择一个游戏。只返回 JSON：{"game":"精确ID","title":"显示名"}。不得发明列表外 ID。用户近期提到的游戏只是可参考的弱信号，不是命令，也不覆盖她自己的重复度、未完成进度和此刻意愿。
 【近期建议候选】$suggestionContext
+$recentPlay
+结合近况自主决定想探索什么或重访什么。无需按顺序轮换。$browse
+$preferences
 $dreamContext
 
 $selectionCatalog''',
@@ -1796,6 +1825,8 @@ $selectionCatalog''',
           final freshState = await store.loadState();
           final fresh = freshState.sessions[game];
           if (game.isEmpty || !_containsIdentifier(catalog, game) ||
+              (parsed.isNotEmpty && !available.any((item) => item.id == game)) ||
+              !freshState.hasAutonomousSlotFor(game) ||
               !selectable(game) || freshState.defersAutonomousGame(game, now) ||
               await store.unresolvedWrite(game)!=null ||
               (fresh!=null && fresh.phase!=CedarActivityPhase.completed && fresh.phase!=CedarActivityPhase.failed && !fresh.canRevisitAfterBudget)) {
@@ -1825,7 +1856,7 @@ $selectionCatalog''',
       );
     }
 
-    final activeSession = session!;
+    final activeSession = session;
     if (!activeSession.guideComplete && !activeSession.needsGuideRetry) {
       return const CedarAutonomyProgress('guide_incomplete');
     }
@@ -2080,6 +2111,8 @@ $selectionCatalog''',
     final arrangementStore = CedarGameArrangementStore(db);
     final arrangements = await arrangementStore.captureReview(session);
     if(arrangements.fence==null)return const CedarAutonomyProgress('notebook_snapshot_unavailable');
+    final soloChoice = readOnlyRecovery || session.id != state.activeSession?.id
+        ? null : await CedarSoloChoice.offer(store, state, scope.executionId);
     await CedarTimedPlayTaskStore(db).recordWork(gameId:session.gameId,
       executionId:scope.executionId,planningRounds:1);
     final decision = await CedarAgentActionPlanner(
@@ -2095,6 +2128,7 @@ $selectionCatalog''',
       endpoint: endpoint,
       gameId: session.gameId,
       cancellationToken: scope.cancellation,
+      soloChoices: soloChoice != null,
       puzzleChoices: session.mode == CedarParticipationMode.puzzle && !readOnlyRecovery && !session.hasContinuationCall,
       acceptsAction: (candidate) {
         final platform =
@@ -2139,6 +2173,9 @@ $selectionCatalog''',
 平台公共 action `rest / announcements / vote` 由 Cedar play schema 授权，不要求在单个游戏指南重复出现；`rest` 只在真实防沉迷提醒/锁定需要重置时使用。若 next_actor=companion，可为缺失事实调用不同的必要查询；局面未变化时不得重复已有的同参数查询。事实足够后选择真实推进动作。优先处理服务端 next_call。解谜时人类攻略和直接揭底的动作留给主人；玩家调查、向主持人提问和提交自己的猜测可正常进行。近期用户建议只是参考，不是逐步命令。''',
       contextSections: [
         store.guidePrompt(session, playProtocol),
+        if (soloChoice != null) '''
+${CedarSoloChoice.recentPlay(state, now)}
+本段单人游玩可暂离。依据实际进展和自己的兴趣重新选择。想继续或试试同款游戏里的别的玩法，就用 cedar_toy_play 执行当前指南里的动作。喜欢的玩法可以再玩，不必照搬上一步。想另选游戏或休息就用 cedar_solo_break。遇到一手未完、待结算或有后续承诺，先完成它。''',
         '''
 ${readOnlyRecovery ? '当前定时任务仍有效，但远端等待未给next_call或唤醒时间。只从真实指南选择一次只读状态/规则查询，查清究竟应由谁行动及如何继续；不下注、不重开、不重放之前操作。' : ''}
 ${store.sessionPrompt(session, state: state, includeRuleCorrections: true)}
@@ -2151,6 +2188,14 @@ ${arrangements.prompt}'''.trim(),
       ],
     );
     scope.throwIfPreempted();
+    if (soloChoice != null && decision.localChoice.isNotEmpty) {
+      final saved = await CedarSoloChoice.commit(store: store, shown: state,
+        executionId: scope.executionId, fence: soloChoice, now: now,
+        choice: decision.localChoice, lastProgressKey: lastProgressKey);
+      if (!saved) return const CedarAutonomyProgress('solo_choice_changed');
+      return CedarAutonomyProgress(decision.localChoice == CedarSoloChoice.switchGame
+          ? CedarSoloChoice.nextCatalog : CedarSoloChoice.localRest);
+    }
     if (decision.localChoice.isNotEmpty) {
       final ask = decision.localChoice == 'ask';
       final intent = decision.params['text'] as String;
@@ -2200,9 +2245,11 @@ ${arrangements.prompt}'''.trim(),
     // Once Cedar has issued a continuation or created server-side room state,
     // that server state is the authority. A later local classifier may not
     // revoke an already-running session and strand its next_call.
+    final requiresNewMode = session.useRevisedGuide &&
+        session.mode == CedarParticipationMode.unknown && !session.invitationApproved;
     final serverSessionStarted = session.hasContinuationCall ||
         session.ownRoomAliases.isNotEmpty ||
-        session.events.any((event) => event.kind == 'outcome' &&
+        !requiresNewMode && session.events.any((event) => event.kind == 'outcome' &&
             event.isReadOnly == false && CedarGameResultPolicy.succeeded(event.summary) &&
             !CedarPlatformActionPolicy.isPlatformAction(event.action));
     if (!platformAction &&

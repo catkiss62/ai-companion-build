@@ -88,6 +88,38 @@ void main() {
   });
 
   test(
+    'new official topics and filters survive a long reply without weakening local transport',
+    () {
+      for (final topic in ['本区', '各区']) {
+        expect(IslandClient.canonicalLook({'topic': topic}), {'topic': topic});
+      }
+      final reader = IslandReading();
+      const future = {'topic': '新的岛上主题', 'page': 31, 'division': 'A'};
+      expect(
+        () => IslandClient.canonicalLook(future),
+        throwsA(isA<IslandError>()),
+      );
+      expect(
+        () => IslandClient.canonicalLook({'topic': '店', 'page': 31}),
+        throwsA(isA<IslandError>()),
+      );
+      final data = {
+        'text': '本区 fbo_hidden https://example.invalid ${"蓝" * 1700}',
+      };
+      final first = reader.page(data, future);
+      expect(first, contains('本区'));
+      expect(first, isNot(contains('hidden')));
+      expect(first, isNot(contains('https')));
+      expect(reader.page(data, {...future, 'division': 'B'}), first);
+      expect(
+        reader.page(data, {'division': 'A', 'topic': '新的岛上主题', 'page': 31}),
+        contains('已查过'),
+      );
+      expect(reader.page(data, {'topic': '店', 'page': 31}), contains('续读'));
+    },
+  );
+
+  test(
     'deduplicate the actual request, not arbitrary model-only fields',
     () async {
       final reader = IslandReading();

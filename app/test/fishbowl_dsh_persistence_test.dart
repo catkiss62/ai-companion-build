@@ -167,6 +167,43 @@ void main() {
       expect(requests, isEmpty);
     },
   );
+  test('the official runner can present long district replies', () async {
+    response = {
+      'turns': [
+        {
+          'turn_id': 't',
+          'kind': 'agency',
+          'packet': {
+            'messages': [
+              {'role': 'user', 'content': '查看本区和各区。'},
+            ],
+          },
+        },
+      ],
+    };
+    await expand(await fetch('turns'));
+    for (final topic in ['本区', '各区']) {
+      for (final size in [1500, 1501, 1757]) {
+        final source = '区域资料${"海" * (size - 4)}';
+        response = {'ok': true, 'text': source};
+        final result = await expand(
+          await fetch(
+            'isle/read',
+            turn: 't',
+            body: {
+              'turn': 't',
+              'read': {'do': 'look', 'topic': topic, 'division': size},
+            },
+          ),
+        );
+        expect(result['text'], source, reason: '$topic/$size');
+      }
+    }
+    expect(
+      requests.where((r) => r.url.path.endsWith('isle/read')),
+      hasLength(6),
+    );
+  });
   test(
     'literary chapters resume locally and preserve the nonliterary packet',
     () async {

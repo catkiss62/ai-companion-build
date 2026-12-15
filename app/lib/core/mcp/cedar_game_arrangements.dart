@@ -12,6 +12,8 @@ import '../models/memory_item.dart';
 import 'cedar_game_protocol.dart';
 import 'cedar_toy_activity.dart';
 
+part 'cedar_notebook_scope.dart';
+
 String _digest(Object? value) => sha256.convert(utf8.encode(jsonEncode(value))).toString();
 Map<String, dynamic> _map(Object? value) => value is Map ? Map<String, dynamic>.from(value) : {};
 Map<String, dynamic> _json(String value) {
@@ -63,13 +65,16 @@ class CedarArrangementScope {
 /// Separate from ordinary memories/Thoughts. One bounded settings row per note
 /// participates in the existing full archive; a deleted row retains a tombstone.
 class CedarGameNote {
-  CedarGameNote(this.data);
+  CedarGameNote(this.data,{this.viewIdentity});
+  // The view identity is local-only and never serialized into an archive.
+  final String? viewIdentity;
   final Map<String, dynamic> data;
   String get id => data['id'] as String;
   String get content => data['text'] as String? ?? '';
   String get actorKey => data['actor'] as String? ?? 'ai';
   String get factState => data['state'] as String? ?? 'ongoing';
   String get topic => data['topic'] as String? ?? '';
+  bool get isGlobal => metadata['scope_id']==_hallId;
   bool get persistent => data['lifetime'] == 'persistent';
   String get snapshot => _digest(data);
   Map<String, dynamic> get metadata => _map(data['metadata']);
@@ -93,7 +98,8 @@ class CedarArrangementExtraction {
     }
     final words=tokens(query);
     final revisionCue=const ['取消','改成','改到','不用','不种','不弄','不要','上次','那个','约定','计划','记住'].any(query.contains);
-    final candidates=items.where((m)=>m.metadata['scope_id']==activeScopeId ||
+    final candidates=items.where((m)=> (m.isGlobal && (_hallContext.hasMatch(query)||query.contains('偏好'))) ||
+      m.metadata['scope_id']==activeScopeId ||
       scopes.any((scope)=>scope.id==m.metadata['scope_id'] &&
         (query.toLowerCase().contains(scope.game.toLowerCase()) || query.contains(scope.title)))).toList();
     int score(CedarGameNote note) => tokens(note.content).intersection(words).length;
@@ -121,12 +127,15 @@ class CedarArrangementExtraction {
 }
 
 class CedarArrangementReviewBundle {
-  const CedarArrangementReviewBundle({this.scope, this.items = const [], this.events = const [], this.fence});
+  const CedarArrangementReviewBundle({this.scope, this.items = const [], this.events = const [], this.fence,
+    this.preferencePrompt = ''});
+  final String preferencePrompt;
   final CedarArrangementScope? scope;
   final List<CedarGameNote> items;
   final List<CedarGameEvent> events;
   final BrainWorkFence? fence;
-  String get prompt => items.isEmpty ? '' : '''【本存档游戏记事本 · 待办与持续偏好】
+  String get prompt => [if(preferencePrompt.isNotEmpty)preferencePrompt,if(items.isNotEmpty)_localPrompt].join('\n');
+  String get _localPrompt => '''【本存档游戏记事本 · 待办与持续偏好】
 ${jsonEncode({'scope':scope!.toJson(),'arrangements':items.map((m)=>{'id':m.id,'text':m.content,
   'lifetime':m.persistent?'persistent':'once','kind':m.metadata['kind']??'arrangement','condition':m.metadata['condition'],
   'completion_basis':m.metadata['completion_basis'],'actor':m.actorKey,'executor':m.metadata['executor']}).toList(),
@@ -149,6 +158,7 @@ class CedarGameArrangementStore {
   static const deletionRevisionKey = 'cedar_game_notebook_delete_revision_v1';
   static const planningRevisionKey = 'cedar_game_notebook_planning_revision_v1';
   static const instruction = '''
+游戏记事本分两种范围。主人明确说以后整个游戏厅希望怎么玩、怎样选游戏，返回 scope="hall"、actor="user"、lifetime="persistent"、game=""，user_quote 和 text 填本轮主人表达该偏好的完整原句。更新与取消沿用原条目 ID。通用偏好只作参考，不接受授权、单次任务或别的功能设置。单款游戏、特定存档、一次安排用 scope="save" 并标明真实游戏。仅限下次执行的动作使用 lifetime="once"。普通聊天、鱼缸岛及其他功能不写入游戏记事本。
 游戏记事本：除了明确约定，也可记下本轮与游戏有关的印象（例如“最近没玩某游戏”，不推断必须去玩）和明确纠正的游戏经验，分别标记kind=impression/experience；约定为kind=arrangement。印象和经验用persistent，后续同主题更新原条目，不将好奇询问改写成命令。
 在同一次整理中返回 game_arrangements 数组，和 memories 分开处理。只根据【刚发生的对话】提取本轮新增/改约/取消的游戏打算、双方约定、用户要求或有原话依据的印象/经验，包括AI明确提出的计划和持续游戏偏好/限制。玩笑、假设、已发生操作的复述不创建待办；不从旧经历补造约定，不猜坐标、存档或盆号。
 每项字段：action=remember/update/cancel，target_id（改约、取消或同一计划再次提及时复用目标索引中的ID；新计划为空），game（本轮明确提及的游戏名称或ID，没有则空字符串；手机只在能唯一匹配真实当前存档时接受），topic_key（稳定英文小写主题，1～60字符，a-z、0-9、下划线、点、连字符），text（具体内容），condition（条件，可空），lifetime=once/persistent（一次目标/持续偏好或限制），completion_basis=action/state，actor=user/ai/shared，executor=ai/user/shared/unknown，user_quote，assistant_quote。改约/取消优先绑定原条目target_id；topic_key只给新计划命名，旧主题无需重新猜测。无法确定对应哪条不猜测。
@@ -172,6 +182,28 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
     if(origin.isEmpty)return true;
     final ou=QualifiedConversationSource.fromJson(origin['user_source']), oa=QualifiedConversationSource.fromJson(origin['assistant_source']);
     return ou?.isOrdinary==true&&oa?.isOrdinary==true&&await ou!.matches(txn)&&await oa!.matches(txn);
+  }
+  Future<bool> _validNote(DatabaseExecutor txn,CedarGameNote note) async {
+    if(!await _validMetadata(txn,note.metadata))return false;
+    if(!note.isGlobal || note.factState!='ongoing')return true;
+    // Imported hall entries carry a verbatim quote. Check it at each read
+    // against the verified user message, not just the model-generated topic.
+    final source=QualifiedConversationSource.fromJson(note.metadata['user_source']);
+    if(source==null || source.stamp.role!='user' || note.actorKey!='user' ||
+        !note.persistent || note.metadata['kind']!='preference')return false;
+    final rows=await txn.query('messages',columns:['content'],where:'id=?',whereArgs:[source.stamp.id]);
+    return rows.length==1 && _userPreference(note.content,rows.single['content'] as String? ?? '',cancel:false);
+  }
+
+  Future<String> _preferences(DatabaseExecutor txn, List<CedarGameNote> notes) async {
+    final preferences=<CedarGameNote>[];
+    for(final note in notes){
+      if(note.isGlobal && note.data['scope_review']==1 && note.factState=='ongoing' &&
+          await _validNote(txn,note)){
+        preferences.add(note);
+      }
+    }
+    return _preferenceText(preferences);
   }
   Future<List<CedarGameNote>> _items(DatabaseExecutor txn) async {
     final rows=await txn.query('settings',columns:['value'],where:'key >= ? AND key < ?',
@@ -214,23 +246,48 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
         await txn.update('memory_items',{'status':'archived','lifecycle_source':'game_notebook_migration_v1'},
           where:'id = ?',whereArgs:[old.id]);
       }
-      if(count>0)await _advancePlanningRevision(txn);
+      final reviewed=await _auditImportedNotes(txn);
+      if(count>0 || reviewed>0)await _advancePlanningRevision(txn);
       return count;
     });
   }
-  Future<List<CedarGameNote>> notes({bool includeArchived=false}) async {
+  Future<List<CedarGameNote>> notes({bool includeArchived=false}) async =>
+      (await notebookSnapshot(includeArchived:includeArchived)).notes;
+
+  Future<String> globalPreferencePrompt() async {
+    await migrateLegacy();
+    final sql=await db.database;
+    return sql.transaction((txn) async {
+      if(!await BrainWorkFence.workAllowed(txn))return '';
+      return _preferences(txn,await _items(txn));
+    });
+  }
+
+  Future<String> _viewIdentity(DatabaseExecutor txn) async => _digest([
+    for(final key in const ['state_lineage_id','state_generation','runtime_state_epoch_v1'])
+      await BrainWorkFence.value(txn,key),
+  ]);
+
+  Future<({List<CedarGameNote> notes,int isolatedCount})> notebookSnapshot({bool includeArchived=false}) async {
     await migrateLegacy();
     final sql=await db.database;
     return sql.transaction((txn) async {
       final out=<CedarGameNote>[];
+      var isolated=0;
+      final identity=await _viewIdentity(txn);
       for(final note in await _items(txn)) {
+        if(note.factState=='quarantined'){isolated++;continue;}
         if(note.factState=='deleted'||(!includeArchived&&note.factState!='ongoing'))continue;
-        if(await _validMetadata(txn,note.metadata))out.add(note);
+        if(note.factState=='ongoing' && note.data['scope_review']!=1){isolated++;continue;}
+        if(await _validNote(txn,note)){out.add(CedarGameNote(note.data,viewIdentity:identity));}
+        else if(note.factState=='ongoing'){isolated++;}
       }
-      return out;
+      return (notes:out,isolatedCount:isolated);
     });
   }
-  Future<bool> deleteNote(String id) async {
+  Future<bool> deleteNote(String id) => _delete(id);
+  Future<bool> deleteSnapshot(CedarGameNote note) => _delete(note.id,expected:note);
+  Future<bool> _delete(String id,{CedarGameNote? expected}) async {
     final sql=await db.database;
     return sql.transaction((txn) async {
       // A user can delete while the companion is paused; transfer/recovery
@@ -238,7 +295,9 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
       if(await BrainWorkFence.value(txn,'transfer_lock')=='1'||
         (await BrainWorkFence.value(txn,'snapshot_recovery_pending_v1')).isNotEmpty)return false;
       final note=await _get(txn,id);
-      if(note==null)return false;
+      if(note==null||note.factState=='deleted')return false;
+      if(expected!=null && (expected.viewIdentity!=await _viewIdentity(txn)||
+          expected.snapshot!=note.snapshot||!await _validMetadata(txn,note.metadata)))return false;
       // Tombstone blocks cached extraction and legacy migration resurrection.
       await _put(txn,CedarGameNote({'id':id,'state':'deleted','version':(note.data['version'] as num? ?? 0).toInt()+1}));
       final revision=int.tryParse(await BrainWorkFence.value(txn,deletionRevisionKey))??0;
@@ -255,7 +314,7 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
       final scopes=state.sessions.values.map((s)=>CedarArrangementScope.current(s,at:at)).whereType<CedarArrangementScope>().toList();
       final items=<CedarGameNote>[];
       for(final item in await _items(txn)) {
-        if(item.factState=='ongoing'&&scopes.any((s)=>item.metadata['scope_id']==s.id)&&await _validMetadata(txn,item.metadata))items.add(item);
+        if(item.factState=='ongoing'&&item.data['scope_review']==1&&(item.isGlobal||scopes.any((s)=>item.metadata['scope_id']==s.id))&&await _validNote(txn,item))items.add(item);
       }
       final active=scopes.where((s)=>s.game==state.activeGameId).firstOrNull;
       final noteFence=BrainWorkFence(identity:fence.identity,leaseKey:fence.leaseKey,leaseToken:fence.leaseToken,
@@ -280,31 +339,42 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
     return sql.transaction((txn) async {
       if(!await fence.matches(txn) || !await u.matches(txn) || !await a.matches(txn))return 0;
       final live=await _state(txn);var accepted=0;
+      final names=_NotebookTargets(live, await BrainWorkFence.value(txn,CedarToyActivityStore.catalogSettingKey));
       for(final raw in proposals.take(2)) {
         final p=_map(raw), action=p['action'], actor=p['actor'];
         if(!const {'remember','update','cancel'}.contains(action) || !const {'user','ai','shared'}.contains(actor))continue;
         final named=_text(p['game'],100).toLowerCase();
-        // Name must itself occur in the current source pair; an empty name is
-        // only bound to the captured active save, never to the last arbitrary game.
-        if(named.isNotEmpty&&!('${user.content}\n${assistant.content}'.toLowerCase().contains(named)))continue;
-        final candidates=scopes.where((s)=>p['scope_id']!=null ? s.id==p['scope_id'] :
-          named.isEmpty?s.id==local['active_scope_id']:s.game.toLowerCase()==named||s.title.toLowerCase()==named).toList();
-        if(candidates.length!=1)continue;
-        final scope=candidates.single;
-        if(live.sessions[scope.game]==null || !scope.matchesSession(live.sessions[scope.game]!))continue;
         final uq=_text(p['user_quote'],500), aq=_text(p['assistant_quote'],500);
         final userProof=uq.length>=2 && user.content.contains(uq), aiProof=aq.length>=2 && assistant.content.contains(aq);
         if(knowledgeReferenceActive&&!userProof)continue;
         if((actor=='user'&&!userProof)||(actor=='ai'&&!aiProof)||(actor=='shared'&&(!userProof||!aiProof)))continue;
         final text=_text(p['text'],700), condition=_text(p['condition'],300), topic=_text(p['topic_key'],60).toLowerCase();
         if(text.isEmpty||!RegExp(r'^[a-z0-9_.-]{1,60}$').hasMatch(topic))continue;
+        final global=p['scope']=='hall';
+        if(p['scope']!=null && !global && p['scope']!='save')continue;
+        final evidence=[if(userProof)uq,if(aiProof)aq].join('\n');
+        final target=_text(p['target_id'],100);
+        final scope=global ? null : names.resolve(scopes:scopes,activeId:local['active_scope_id'],
+          scopeId:p['scope_id'],named:named,source:'${user.content}\n${assistant.content}',
+          evidence:evidence,text:'$text\n$condition',topic:topic,
+          modifying:target.isNotEmpty||action!='remember');
+        if(global){
+          if(actor!='user'||!userProof||named.isNotEmpty||p['scope_id']!=null||
+              !_userPreference(uq,user.content,cancel:action=='cancel'))continue;
+        } else if(scope==null||live.sessions[scope.game]==null||
+            !scope.matchesSession(live.sessions[scope.game]!))continue;
+        final scopeId = scope?.id ?? _hallId;
+        final content = global ? uq : text;
+        final lifetime = global ? 'persistent' :
+            (_oneSequence.hasMatch(evidence)||p['completion_basis']=='action'&&_singleUse.hasMatch(evidence)) &&
+            !_recurring.hasMatch(evidence)
+              ? 'once' : p['lifetime'];
         final all=await _items(txn);
         final same=<CedarGameNote>[];
         for(final note in all) {
-          if(note.factState=='ongoing'&&note.metadata['scope_id']==scope.id&&note.topic==topic&&
+          if(note.factState=='ongoing'&&note.metadata['scope_id']==scopeId&&note.topic==topic&&
             await _validMetadata(txn,note.metadata))same.add(note);
         }
-        final target=_text(p['target_id'],100);
         CedarGameNote? old;
         // Chat receives no historical notebook body. A new source may describe
         // the same plan as `remember`; bind a unique current topic as an update
@@ -314,31 +384,31 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
           final choices=target.isNotEmpty?all.where((m)=>m.id==target).toList():same;
           if(choices.length!=1)continue;
           old=choices.single;
-          if(old.factState!='ongoing'||targets[old.id]!=old.snapshot||!await _validMetadata(txn,old.metadata)||old.metadata['scope_id']!=scope.id)continue;
+          if(old.factState!='ongoing'||targets[old.id]!=old.snapshot||!await _validMetadata(txn,old.metadata)||old.metadata['scope_id']!=scopeId)continue;
           if(old.actorKey!='ai'&&!userProof)continue;
           final changeAt=old.actorKey=='ai'?a.stamp.observedAt:u.stamp.observedAt;
           if(changeAt.millisecondsSinceEpoch<=((old.metadata['formed_at'] as num?)?.toInt()??changeAt.millisecondsSinceEpoch))continue;
         } else if(target.isNotEmpty||same.isNotEmpty) {continue;}
         final authority=old!=null&&old.actorKey!='ai'?old.actorKey:actor;
         final formedAt=authority=='user'?u.stamp.observedAt:a.stamp.observedAt;
-        final meta=<String,Object?>{'version':1,'scope_id':scope.id,'scope':scope.toJson(),
-          'condition':condition,'completion_basis':p['completion_basis']=='state'?'state':'action',
-          'executor':const {'ai','user','shared'}.contains(p['executor'])?p['executor']:'unknown',
-          'kind':const {'impression','experience'}.contains(p['kind'])?p['kind']:'arrangement',
+        final meta=<String,Object?>{'version':1,'scope_id':scopeId,'scope':scope?.toJson()??_hallScope,
+          'condition':global?'':condition,'completion_basis':global?'state':p['completion_basis']=='state'?'state':'action',
+          'executor':global?'unknown':const {'ai','user','shared'}.contains(p['executor'])?p['executor']:'unknown',
+          'kind':global?'preference':const {'impression','experience'}.contains(p['kind'])?p['kind']:'arrangement',
           'formed_at':formedAt.millisecondsSinceEpoch,'user_source':u.toJson(),'assistant_source':a.toJson()};
         if(old==null) {
-          final receipt='cedar_game_arrangement_applied_v1:${_digest([assistant.id,a.stamp.revision,scope.id,topic])}';
+          final receipt='cedar_game_arrangement_applied_v1:${_digest([assistant.id,a.stamp.revision,scopeId,topic])}';
           if((await BrainWorkFence.value(txn,receipt)).isNotEmpty)continue;
-          final id=_digest([assistant.id,a.stamp.revision,scope.id,topic]);
+          final id=_digest([assistant.id,a.stamp.revision,scopeId,topic]);
           if(await _get(txn,id)!=null)continue;
-          await _put(txn,CedarGameNote({'id':id,'text':text,'actor':actor,'topic':topic,'state':'ongoing',
-            'lifetime':p['lifetime']=='persistent'?'persistent':'once','metadata':meta,'version':1}));
+          await _put(txn,CedarGameNote({'id':id,'text':content,'scope_review':1,'actor':actor,'topic':topic,'state':'ongoing',
+            'lifetime':lifetime=='persistent'?'persistent':'once','metadata':meta,'version':1}));
           await txn.insert('settings',{'key':receipt,'value':'1'},conflictAlgorithm:ConflictAlgorithm.replace);
         } else {
           meta['origin_sources']=old.metadata['origin_sources']??{'user_source':old.metadata['user_source'],'assistant_source':old.metadata['assistant_source']};
-          await _put(txn,CedarGameNote({...old.data,'text':operation=='cancel'?old.content:text,
+          await _put(txn,CedarGameNote({...old.data,'text':operation=='cancel'?old.content:content,
             'state':operation=='cancel'?'cancelled':'ongoing','actor':authority,'metadata':meta,
-            'lifetime':p['lifetime']=='persistent'?'persistent':p['lifetime']=='once'?'once':old.data['lifetime'],
+            'lifetime':lifetime=='persistent'?'persistent':lifetime=='once'?'once':old.data['lifetime'],
             'version':(old.data['version'] as num).toInt()+1}));
         }
         accepted++;
@@ -363,10 +433,12 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
       final live=state.activeGameId==session.gameId?state.sessions[session.gameId]:null;
       final scope=live==null?null:CedarArrangementScope.current(live);
       if(live==null||live.id!=session.id)return const CedarArrangementReviewBundle();
-      if(scope==null)return CedarArrangementReviewBundle(fence:fence);
+      final notes=await _items(txn);
+      final preferencePrompt=await _preferences(txn,notes);
+      if(scope==null)return CedarArrangementReviewBundle(fence:fence,preferencePrompt:preferencePrompt);
       final items=<CedarGameNote>[];
-      for(final m in await _items(txn)) {
-        if(m.factState=='ongoing'&&m.metadata['scope_id']==scope.id&&await _validMetadata(txn,m.metadata)) {
+      for(final m in notes) {
+        if(m.factState=='ongoing'&&m.data['scope_review']==1&&m.metadata['scope_id']==scope.id&&await _validMetadata(txn,m.metadata)) {
           final formed = (m.metadata['formed_at'] as num?)?.toInt() ?? 0;
           if (m.metadata['kind'] == 'impression' && DateTime.now().millisecondsSinceEpoch - formed > const Duration(days: 14).inMilliseconds) continue;
           items.add(m);
@@ -384,7 +456,7 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
       final selected=[for(var n=0;n<pending.length&&n<8;n++)pending[(start+n)%pending.length]];
       if(pending.isNotEmpty)await txn.insert('settings',{'key':cursorKey,
         'value':pending[(start+selected.length)%pending.length].id},conflictAlgorithm:ConflictAlgorithm.replace);
-      return CedarArrangementReviewBundle(scope:scope,items:[...items.where((m)=>m.persistent),...selected],events:events.take(8).toList(),fence:fence);
+      return CedarArrangementReviewBundle(scope:scope,preferencePrompt:preferencePrompt,items:[...items.where((m)=>m.persistent),...selected],events:events.take(8).toList(),fence:fence);
     }) ?? const CedarArrangementReviewBundle();
   }
   Future<int> completeReviewed(CedarArrangementReviewBundle bundle, Object? reviews) async {
