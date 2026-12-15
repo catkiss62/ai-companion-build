@@ -22,6 +22,10 @@ import 'island_vehicle.dart';
 import 'island_model.dart';
 import 'island_guide.dart';
 import 'island_photo_library.dart';
+import 'island_scene_vision.dart';
+part 'island_life.dart';
+part 'island_scene.dart';
+part 'island_appointments.dart';
 part 'island_dsh.dart';
 part 'island_dsh_wire.dart';
 part 'island_dsh_ledger.dart';
@@ -60,6 +64,7 @@ class IslandService {
     this.resting,
     this.preference,
     this.dshTransport,
+    this.sceneReader,
     this.recap = IslandModel.recap,
     this.decide = IslandModel.complete,
     DateTime Function()? clock,
@@ -68,6 +73,7 @@ class IslandService {
     client: IslandClient(),
     resting: companionNeedsRest,
     preference: companionIslandPreference,
+    sceneReader: IslandSceneVision().read,
     store: IslandStore(),
     readCredential: SecureConfig.instance.readIslandBinding,
     writeCredential: SecureConfig.instance.writeIslandBinding,
@@ -79,6 +85,25 @@ class IslandService {
   final _walletReads = <(String, int, IslandRead), Future<void>>{};
   final IslandReceiver receiver = IslandReceiver();
   final DshTransport? dshTransport;
+  final IslandSceneReader? sceneReader;
+
+  /// Best effort only. Diagnostics must never decide whether an action runs.
+  Future<void> islandMetric(String fish, String key, {int amount = 1}) async {
+    if (!_islandCounters.contains(key) || amount < 1) return;
+    try {
+      final day = _counterDate(clock());
+      await (await store.db).rawInsert(
+        'INSERT OR REPLACE INTO island_daily_counts(fish,metric,day,n) '
+        'SELECT ?,?,?,?+COALESCE((SELECT n FROM island_daily_counts '
+        'WHERE fish=? AND metric=? AND day=?),0) '
+        'WHERE EXISTS(SELECT 1 FROM fish WHERE id=? AND enabled=1)',
+        [fish, key, day, amount, fish, key, day, fish],
+      );
+    } catch (_) {
+      // A closed database, failed migration or interrupted save is non-fatal.
+    }
+  }
+
   final _dsh = _DshState();
   final IslandClient client;
   final IslandStore store;
@@ -271,6 +296,7 @@ class IslandService {
     return {
       'bound': true,
       'receiver': await receiverDiagnostics(b['id'] as String),
+      'daily': await _dailyCounters(b['id'] as String),
       'trips': await _tripDiagnostics(
         b['id'] as String,
         b['nonce'] as String,
@@ -807,7 +833,6 @@ class IslandService {
       }
       status['coinHistoryStale'] = true;
     }
-    final ties = sections[2]?['ties'];
     if (rawRows is! List && !missing.contains('回执')) missing.add('回执');
     final amount = islandAmount(spending?['today']);
     if (amount.isNotEmpty) status['spent'] = amount;
@@ -824,86 +849,16 @@ class IslandService {
         status[key] = previous[key];
       }
     }
-    if (ties is! List && !missing.contains('约定')) missing.add('约定');
-    status['bondsAt'] = ties is List ? stamp : previous['bondsAt'];
-    status['promises'] = ties is List
-        ? [
-            for (final t
-                in ties
-                    .whereType<Map>()
-                    .where(
-                      (t) => t['kind'] == 'promise' || t['kind'] == 'rematch',
-                    )
-                    .take(100))
-              {
-                'who': islandText(t['who_name'], 60),
-                'fish_id': islandText(t['who'], 128),
-                'what': islandText(t['what'], 100),
-                'due': islandEpoch(t['due']),
-                'when': islandText(t['when_zh'], 50),
-                'state': '约定',
-              },
-          ]
-        : previous['promises'] ?? [];
-    final meets = sections[7]?['meets'];
-    String otherFish(Map m) {
-      final withPeer = m['with'];
-      final ids = <Object?>{
-        if (withPeer is Map) withPeer['fish_id'],
-        m['with_id'],
-      }..remove(null);
-      // GET phone may provide only a display name in "with". Resolve the
-      // counterparty in either direction, never adopting our own fish ID.
-      if (m['from'] != null && m['to'] != null) {
-        if (m['from'] == b['id']) {
-          ids.add(m['to']);
-        } else if (m['to'] == b['id']) {
-          ids.add(m['from']);
-        } else {
-          return '';
-        }
-      }
-      return ids.length == 1 && ids.single is String && ids.single != b['id']
-          ? islandText(ids.single, 100)
-          : '';
-    }
-
-    if (meets is! List && !missing.contains('小手机约见')) missing.add('小手机约见');
-    status['phoneAt'] = meets is List ? stamp : previous['phoneAt'];
-    status['meets'] = meets is List
-        ? [
-            for (final m
-                in meets
-                    .whereType<Map>()
-                    .where(
-                      (m) => {
-                        'proposed',
-                        'accepted',
-                        'started',
-                      }.contains(m['state']),
-                    )
-                    .take(100))
-              {
-                'id': islandText(m['meet_id'] ?? m['id'], 100),
-                'who': islandText(
-                  m['with'] is Map ? m['with']['name'] : m['with'],
-                  60,
-                ),
-                'fish_id': otherFish(m),
-                'what': {
-                  islandText(m['place_name'] ?? m['place'], 60),
-                  islandText(m['what'], 100),
-                }.where((s) => s.isNotEmpty).join(' · '),
-                'due': islandEpoch(m['due'] ?? m['at']),
-                'when': islandText(m['when_zh'], 50),
-                'state': {
-                  'accepted': '约好见面',
-                  'started': '已开始见面',
-                  'proposed': '等回话',
-                }[m['state']],
-              },
-          ]
-        : previous['meets'] ?? [];
+    _meetingSnapshot(
+      status,
+      previous,
+      b['id'] as String,
+      nonce,
+      stamp,
+      sections[7],
+      sections[2],
+      missing,
+    );
     status['missing'] = missing;
     final rows = rawRows is List
         ? rawRows

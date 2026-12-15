@@ -62,6 +62,7 @@ class IslandStore {
   static Future<void> prepareDsh(Database db) => db.transaction((txn) async {
     await IslandCoinLedger.createEffects(txn);
     await _createDshGeneration(txn);
+    await createIslandWishes(txn);
     await _createStoryPhotos(txn);
     // Keep the old label for grouping and memory queries. Newer versions
     // display the precise stage supplied by the official receipt.
@@ -101,6 +102,11 @@ class IslandStore {
 
   // The DSH workspace survives changes to local preferences and quotas.
   static Future<void> _createDshGeneration(DatabaseExecutor db) async {
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS island_daily_counts ('
+      'fish TEXT NOT NULL,metric TEXT NOT NULL,day TEXT NOT NULL,n INTEGER NOT NULL,'
+      'PRIMARY KEY(fish,metric))',
+    );
     await db.execute(
       'CREATE TABLE IF NOT EXISTS island_dsh_generation ('
       'fish TEXT PRIMARY KEY, generation TEXT NOT NULL)',
@@ -958,14 +964,11 @@ class IslandStore {
       // A reference change is not a new binding. Keep ongoing actions,
       // wishes and receipts alive. Standalone media slots are checked in
       // the dispatch transaction against the latest weekly setting.
-      await txn.rawUpdate(
-        'UPDATE fish SET cents=?,quotas=? WHERE id=?',
-        [
-          cents,
-          jsonEncode({for (final key in islandQuotas.keys) key: limits[key]}),
-          id,
-        ],
-      );
+      await txn.rawUpdate('UPDATE fish SET cents=?,quotas=? WHERE id=?', [
+        cents,
+        jsonEncode({for (final key in islandQuotas.keys) key: limits[key]}),
+        id,
+      ]);
     });
   }
 

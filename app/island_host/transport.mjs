@@ -111,6 +111,7 @@ export function attach(reader, writer, {vendorDir, stateDir, factory, onEnd = ()
       case 'rulesSnapshot': return await host.rulesSnapshot(data,signal)
       case 'photoRate': return await host.photoRate(data,signal)
       case 'resolvePeer': return await host.resolvePeer(data,signal)
+      case 'meetingWake': return await host.meetingWake()
       case 'setMode':
       case 'close': {
         const work = tail.then(() => scope.run({}, async () => {

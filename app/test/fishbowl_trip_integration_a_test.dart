@@ -95,12 +95,33 @@ void main() {
   final turns = <Map>[];
   var immediate = false;
   Map? response;
+  Map? appearance;
   final receipts = <Map>[];
   Future<bool> live() async => false;
   const fish = 'f_test';
   final go = {'plan': '去书店坐坐', 'wish': '想请你去书店看看'};
   const goTool = 'fishbowl_town_go';
   Future<List<Map>> query(String table) async => db.query(table);
+  const castle = '西峰城堡';
+  const number = 'B-0837';
+  Future<Map> look(String spot) => service.dshInvoke(
+    nonce,
+    'fishbowl_isle_look',
+    {'topic': '样子', 'spot': spot},
+    messageId: 'm',
+    effectId: 'look_$spot',
+    cancelled: live,
+  );
+  Future<Map> visit(String to) => service.dshInvoke(
+    nonce,
+    'fishbowl_isle_act',
+    {
+      'world': {'do': 'walk', 'to': to},
+    },
+    messageId: 'm',
+    effectId: 'walk_A',
+    cancelled: live,
+  );
   DshAppTools local(String text, {bool resting = false, String id = 'm'}) =>
       DshAppTools(
         service: service,
@@ -140,6 +161,7 @@ void main() {
         now = DateTime.now();
         immediate = false;
         response = null;
+        appearance = null;
         posts.clear();
         turns.clear();
         events.clear();
@@ -211,6 +233,8 @@ void main() {
               if (req.method == 'POST') {
                 final b = jsonDecode(utf8.decode(req.bodyBytes)) as Map;
                 posts.add((p, b));
+                if (p == 'isle/look' && appearance != null)
+                  return ok(appearance!);
                 if (p == 'isle/act' && response != null) return ok(response!);
                 if (p == 'isle/act' && immediate) {
                   return ok({
@@ -405,6 +429,101 @@ void main() {
         },
       );
 
+      test(
+        'confirmed building alias covers a later receipt and a mixed address',
+        () async {
+          appearance = {
+            'ok': true,
+            'where': {'building_id': number, 'building_name': castle},
+          };
+          await look(number);
+          await visit('镜湖村的西峰城堡 B-0837');
+          final ref = posts.last.$2['ref'] as String;
+          final tripRef =
+              (await query('island_wishes')).single['ref'] as String;
+          await service.rememberTripScene(nonce, epoch, 'walk_A', '拱门');
+          Future<String> scene() =>
+              service.reportScene(fish, nonce, epoch, tripRef);
+          expect(await scene(), isEmpty);
+          final wrong = arrival(castle, ref: ref, rid: 'wrong');
+          wrong['where'] = {'building_id': 'B-0912', 'building_name': castle};
+          await sync([wrong]);
+          expect(
+            (await query('island_wishes')).single['phase'],
+            isNot('closed'),
+          );
+          await sync([arrival(castle, ref: ref)]);
+          final trip = (await query('island_wishes')).single;
+          expect(trip['report'], 'pending');
+          expect(trip['result'], contains(castle));
+          expect(await scene(), '拱门');
+          expect(
+            await service.reportScene(fish, nonce, epoch + 1, tripRef),
+            isEmpty,
+          );
+          expect((await query('island_decisions')).last['state'], '已到达');
+        },
+      );
+      test('a lookup after departure cannot itself prove arrival', () async {
+        await visit(castle);
+        final ref = posts.last.$2['ref'] as String;
+        appearance = {'ok': true, 'text': '西峰城堡 · B-0837'};
+        await look(castle);
+        expect((await query('island_wishes')).single['report'], '');
+        await sync([arrival(number, ref: ref)]);
+        expect((await query('island_wishes')).single['report'], 'pending');
+      });
+      test('a same-named building needs its exact number', () async {
+        appearance = {'ok': true, 'text': '西峰城堡 · B-0837'};
+        await look(number);
+        await visit(number);
+        final ref = posts.last.$2['ref'] as String;
+        appearance = {'ok': true, 'text': '西峰城堡 · B-0912'};
+        await look('B-0912');
+        await sync([arrival(castle, ref: ref, rid: 'which')]);
+        expect((await query('island_wishes')).single['phase'], isNot('closed'));
+        await sync([arrival(number, ref: ref)]);
+        expect((await query('island_wishes')).single['report'], 'pending');
+      });
+      test(
+        'a verified name matches an immediate building number receipt',
+        () async {
+          appearance = {
+            'ok': true,
+            'building': {'id': number, 'name': castle},
+          };
+          await look(castle);
+          response = {'ok': true, 'receipt': arrival(number)};
+          final out = await visit(castle);
+          expect(out['stage'], '已到达');
+          expect((await query('island_wishes')).single['report'], 'pending');
+          final localTool = local('去西峰城堡')..observeTrip('walk_A');
+          await localTool.committed('已经到达B-0912了。', []);
+          expect((await query('island_wishes')).single['report'], 'pending');
+          await localTool.committed('已经到达B-0837了。', []);
+          expect((await query('island_wishes')).single['report'], 'sent');
+        },
+      );
+      test(
+        'a picture caption and adjacent plot cannot verify a building',
+        () async {
+          appearance = {
+            'ok': true,
+            'text': '西峰城堡附近有 B-0837 的商店',
+            'pics': [
+              {'alt': '西峰城堡 · B-0837'},
+            ],
+            'where': {'name': castle, 'lot': 'L-1773'},
+          };
+          await look(number);
+          await visit(number);
+          await sync([arrival(castle, ref: posts.last.$2['ref'] as String)]);
+          expect(
+            (await query('island_wishes')).single['phase'],
+            isNot('closed'),
+          );
+        },
+      );
       for (final state in ['completed', 'rejected', 'accepted']) {
         test(
           'direct walk with $state and no receipt ID preserves only the server status',

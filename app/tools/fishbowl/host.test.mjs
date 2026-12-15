@@ -79,13 +79,30 @@ async function room(t,opts = {}) {
     rmSync(stateDir,{recursive:true,force:true})
   })
   await host.start({...config,...opts.config})
-  return {host,stateDir,wire,list,model,state,tasks,restart:async () => {
+  return {host,stateDir,wire,list,model,state,tasks,scope,restart:async () => {
     await host.close()
     next = create(process.env.ISLAND_TEST_RESTART || vendorDir)
     await next.start(config)
     return next
   }}
 }
+
+test('appointment requests an empty non-owner agency only on a quiet active host',async t => {
+  const {host,list,scope} = await room(t)
+  assert.equal((await host.meetingWake()).ok,false)
+  await host.setMode('sync')
+  assert.equal((await host.meetingWake()).ok,false)
+  await host.setMode('active',true)
+  await until(() => list('turns').length > 0)
+  const request = {__origin:'worker',signal:new AbortController().signal,context:{source:'meetingWake'}}
+  assert.equal((await scope.run(request,() => host.meetingWake())).ok,true)
+  assert.equal((await host.meetingWake()).skipped,true)
+  assert.equal(list('agency').length,1)
+  assert.deepEqual(list('agency')[0].body,{})
+  assert.equal(list('agency')[0].context.owner,false)
+  assert.equal(list('agency')[0].__origin,'worker')
+  assert.equal(list('phone').length + list('isle/act').length,0)
+})
 
 test('passive uses the live upstream tool registry, verified id, rendered output and no startup traffic',async t => {
   const {host,wire,list} = await room(t,{read:({key},json) =>

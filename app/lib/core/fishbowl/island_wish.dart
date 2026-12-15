@@ -2,7 +2,7 @@ part of 'island_service.dart';
 
 /// Only a compact task summary is stored. Like the island receipts these are
 /// device-local and remain keyed by fish, binding, epoch and source message.
-Future<void> createIslandWishes(Database db) async {
+Future<void> createIslandWishes(DatabaseExecutor db) async {
   await db.execute('''
     CREATE TABLE IF NOT EXISTS island_wishes (
       ref TEXT PRIMARY KEY, fish TEXT NOT NULL, binding TEXT NOT NULL,
@@ -22,6 +22,8 @@ Future<void> createIslandWishes(Database db) async {
     'turn_id': "TEXT NOT NULL DEFAULT ''",
     'turn_ref': "TEXT NOT NULL DEFAULT ''",
     'target': "TEXT NOT NULL DEFAULT ''",
+    'place_alias': "TEXT NOT NULL DEFAULT ''",
+    'scene': "TEXT NOT NULL DEFAULT ''",
     'pulled': 'INTEGER NOT NULL DEFAULT 0',
     'result_at': 'INTEGER NOT NULL DEFAULT 0',
     'report': "TEXT NOT NULL DEFAULT ''",
@@ -64,6 +66,165 @@ String _canonicalAddress(String place) {
   return place.toLowerCase();
 }
 
+// A building number in a compound address identifies the requested stop. It
+// does not prove that the other words in the request are its registered name.
+String _tripPlace(String value) {
+  final number = _isleNumber.allMatches(value).singleOrNull?[0];
+  return number != null && number.toUpperCase().startsWith('B-')
+      ? _canonicalAddress(number)
+      : value.trim();
+}
+
+final _buildingId = RegExp(
+  r'^B-\d{2,5}(?:[-_][0-9A-Za-z]{1,4})?$',
+  caseSensitive: false,
+);
+
+// A short-lived directory scoped to this DSH binding. Only the verified
+// counterpart of this particular stop survives with a pending trip.
+class _TripAliases {
+  final _rows = <String, ({String name, DateTime at, int epoch})>{};
+  void clear() => _rows.clear();
+
+  String spot(_DshCall call, String place) {
+    final original = _tripPlace(place);
+    if (_buildingId.hasMatch(original)) return original;
+    return other(call, original) ?? original;
+  }
+
+  String? other(_DshCall call, String place) {
+    final now = call.service.clock();
+    _rows.removeWhere(
+      (_, row) =>
+          row.epoch != call.epoch ||
+          row.at.isAfter(now) ||
+          now.difference(row.at) >= const Duration(minutes: 15),
+    );
+    final key = _canonicalAddress(_tripPlace(place));
+    final name = _rows[key]?.name;
+    final byName = name == null ? key : _canonicalAddress(name);
+    final matching = _rows.entries
+        .where((p) => _canonicalAddress(p.value.name) == byName)
+        .singleOrNull;
+    if (matching == null) return null;
+    return name ?? matching.key;
+  }
+
+  // Do not infer a pair from an area map, a plot, neighboring shops,
+  // captions/vision output, or a name accompanying a number in owner prose.
+  Future<void> observe(_DshCall call, Map read, Map row) async {
+    if (read['topic'] != '样子' ||
+        row['ok'] != true ||
+        row['_staleRead'] == true ||
+        row['stale'] == true)
+      return;
+    final requested = _canonicalAddress(
+      _tripPlace(islandText(read['spot'], 80)),
+    );
+    if (requested.isEmpty) return;
+    final matches = <(String, String)>{};
+    void pair(Object? rawId, Object? rawName) {
+      if (rawId is! String || rawName is! String) return;
+      final id = _canonicalAddress(rawId.trim()), name = rawName.trim();
+      if (!_buildingId.hasMatch(id) ||
+          name.isEmpty ||
+          name != islandText(name, 60) ||
+          _isleNumber.hasMatch(name) ||
+          name.contains('://'))
+        return;
+      matches.add((id, name));
+    }
+
+    for (final item in [
+      row,
+      row['building'],
+      row['where'],
+      row['spot'],
+    ].whereType<Map>()) {
+      pair(item['building_id'] ?? item['building'], item['building_name']);
+      pair(item['id'], item['name']);
+      pair(item['spot_id'], item['spot_name']);
+      pair(item['place_id'], item['place_name']);
+    }
+    // The text-only protocol may return a title like “西峰城堡 · B-0837”.
+    // Only an exact title qualifies, never a free-text mention or a caption.
+    final text = row['text'];
+    if (text is String) {
+      final title = text.trim().split('\n').first;
+      final parts = title.split(RegExp(r'\s+·\s+|[（(]'));
+      if (parts.length == 2) {
+        final right = parts.last.replaceFirst(RegExp(r'[）)]$'), '');
+        pair(right, parts.first);
+        pair(parts.first, right);
+      }
+    }
+    final hit = matches.singleOrNull;
+    if (hit == null ||
+        requested != hit.$1 && requested != _canonicalAddress(hit.$2) ||
+        await call.stopped())
+      return;
+    final now = call.service.clock();
+    _rows[hit.$1] = (name: hit.$2, at: now, epoch: call.epoch);
+    while (_rows.length > 64) {
+      _rows.remove(_rows.keys.first);
+    }
+    // The appearance read can finish after dispatch. It can only attach an
+    // alias to an already tracked stop, never close a trip or start another.
+    // A conflicting number or rename invalidates previous aliases too.
+    try {
+      final db = await call.service.store.db;
+      final alias = other(call, hit.$1);
+      await db.rawUpdate(
+        '''
+        UPDATE island_wishes SET place_alias=CASE
+          WHEN ? IS NULL THEN ''
+          WHEN destination=? COLLATE NOCASE THEN ?
+          WHEN destination=? COLLATE NOCASE THEN ? ELSE '' END
+        WHERE fish=? AND binding=? AND epoch=? AND phase<>'closed' AND expires>?
+          AND (destination COLLATE NOCASE IN (?,?) OR place_alias COLLATE NOCASE IN (?,?))
+      ''',
+        [
+          alias,
+          hit.$1,
+          hit.$2,
+          hit.$2,
+          hit.$1,
+          call.fish,
+          call.nonce,
+          call.epoch,
+          now.millisecondsSinceEpoch,
+          hit.$1,
+          hit.$2,
+          hit.$1,
+          hit.$2,
+        ],
+      );
+    } catch (_) {
+      // A local bookkeeping failure must not consume the read or replay a walk.
+    }
+  }
+}
+
+bool _tripPlaceMatches(Iterable<String> places, String target, String? alias) {
+  final expected = {
+    _canonicalAddress(_tripPlace(target)),
+    if (alias != null && alias.isNotEmpty) _canonicalAddress(alias),
+  };
+  final ids = expected.where(_buildingId.hasMatch);
+  final actual = places.map((p) => _canonicalAddress(_tripPlace(p))).toSet();
+  if (ids.isNotEmpty && actual.any(_buildingId.hasMatch)) {
+    return actual.where(_buildingId.hasMatch).every(expected.contains);
+  }
+  return actual.any(expected.contains);
+}
+
+String _tripDisplay(String target, String? alias) =>
+    alias != null &&
+        alias.isNotEmpty &&
+        _buildingId.hasMatch(_tripPlace(target))
+    ? alias
+    : target;
+
 bool _timedGo(_DshCall call) =>
     call.message.startsWith('time_dsh_') &&
     call.effect == 'timed:${call.message}';
@@ -92,9 +253,11 @@ String? _submittedDestination(Map wish, Map submitted) {
   }..remove('');
   final named = wish['destination'] as String;
   if (named.isNotEmpty) {
-    return destinations
-        .where((p) => _canonicalAddress(p) == _canonicalAddress(named))
-        .firstOrNull;
+    return destinations.any(
+          (p) => _tripPlaceMatches([p], named, wish['place_alias'] as String?),
+        )
+        ? named
+        : null;
   }
   final mentioned = destinations.where(
     (p) => (wish['aim'] as String).contains(p),
@@ -213,8 +376,15 @@ extension IslandWishes on IslandService {
         final ownerRef = _tripRef(call);
         final remote = _islandId(input['ref']) ?? tag;
         if (_timedGo(call)) {
+          final destination = walk
+              ? _wishText(world['to'], 60)
+              : _wishText(call.approved['plan'], 110);
+          final alias = _dsh.tripAliases.other(
+            call,
+            walk ? destination : IslandTimeRequest.destinationOf(destination),
+          );
           await tx.rawUpdate(
-            "UPDATE island_wishes SET turn_ref=?,kind=?,phase='submitting',aim=COALESCE(?,aim) "
+            "UPDATE island_wishes SET turn_ref=?,kind=?,phase='submitting',aim=COALESCE(?,aim),place_alias=COALESCE(?,place_alias) "
             "WHERE ref=? AND fish=? AND binding=? AND epoch=? AND phase='dsh_started'",
             [
               remote,
@@ -222,6 +392,7 @@ extension IslandWishes on IslandService {
               walk
                   ? IslandTravel.goal(world, _wishText(world['to'], 60))
                   : null,
+              alias,
               ownerRef,
               ...scope,
             ],
@@ -229,12 +400,14 @@ extension IslandWishes on IslandService {
           return;
         }
         final plan = _wishText(call.approved['plan'], 110);
-        final place = walk
-            ? _wishText(world['to'], 60)
-            : IslandTimeRequest.destinationOf(
-                plan,
-                request: _wishText(call.approved['wish'], 200),
-              );
+        final place = _tripPlace(
+          walk
+              ? _wishText(world['to'], 60)
+              : IslandTimeRequest.destinationOf(
+                  plan,
+                  request: _wishText(call.approved['wish'], 200),
+                ),
+        );
         final goal = walk
             ? IslandTravel.goal(world, place)
             : plan.isNotEmpty
@@ -260,6 +433,7 @@ extension IslandWishes on IslandService {
           'phase': 'submitting',
           'aim': goal,
           'destination': place,
+          'place_alias': _dsh.tripAliases.other(call, place) ?? '',
           'turn_ref': remote,
           'result': '正在提交行程，尚未确认出发。',
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
@@ -356,8 +530,9 @@ extension IslandWishes on IslandService {
         // receipt. The HTTP operation itself identifies this one destination.
         // No ID or event is invented; a bare 'ok' is still just an ACK.
         final place = w['destination'] as String;
-        final where = islandReceiptPlaces(rc).map(_canonicalAddress);
-        if (where.isNotEmpty && !where.contains(_canonicalAddress(place))) {
+        final alias = w['place_alias'] as String?;
+        final where = islandReceiptPlaces(rc);
+        if (where.isNotEmpty && !_tripPlaceMatches(where, place, alias)) {
           return;
         }
         final arrived =
@@ -369,7 +544,7 @@ extension IslandWishes on IslandService {
           "WHERE ref=? AND phase<>'closed'",
           [
             arrived
-                ? '岛服确认了这趟路程。所在地点：$place。'
+                ? '岛服确认了这趟路程。所在地点：${_tripDisplay(place, alias)}。'
                 : '岛服回执：没办成。${_decisionReason(rc)}',
             now,
             ref,
@@ -395,6 +570,8 @@ extension IslandWishes on IslandService {
       'result': '读档后，旧打算不再发起。',
       'aim': '',
       'destination': '',
+      'place_alias': '',
+      'scene': '',
       'report': 'sent',
     }, where: "phase <> 'closed' OR report='pending'");
   }
@@ -453,7 +630,7 @@ extension IslandWishes on IslandService {
     if (b == null || b['nonce'] != nonce) return;
     await (await store.db).rawUpdate(
       '''
-      UPDATE island_wishes SET report='sent' WHERE fish=? AND binding=? AND ref=?
+      UPDATE island_wishes SET report='sent',scene='' WHERE fish=? AND binding=? AND ref=?
       AND phase='closed' AND report='pending' AND epoch=(SELECT epoch FROM fish
       WHERE id=island_wishes.fish AND enabled=1 AND autonomous=1)
     ''',
@@ -475,14 +652,24 @@ extension IslandWishes on IslandService {
       for (final id in effects) {
         final ref = 'go_${_dshHash(id)}';
         final rows = await txn.rawQuery(
-          "SELECT result FROM island_wishes w JOIN fish f ON w.fish=f.id "
+          "SELECT result,destination,place_alias FROM island_wishes w JOIN fish f ON w.fish=f.id "
           "WHERE w.ref=? AND w.fish=? AND w.binding=? AND w.epoch=f.epoch "
           "AND w.phase='closed' AND w.report='pending' AND f.enabled=1 AND f.autonomous=1",
           [ref, b['id'], nonce],
         );
-        if (rows.length == 1 && covered(rows.single['result'] as String)) {
+        if (rows.length != 1) continue;
+        final result = rows.single['result'] as String;
+        final alias = rows.single['place_alias'] as String;
+        final destination = rows.single['destination'] as String;
+        final placeId = _buildingId.hasMatch(destination) ? destination : alias;
+        // A chat can confirm the same verified destination by its number.
+        if (covered(result) ||
+            (alias.isNotEmpty &&
+                _buildingId.hasMatch(placeId) &&
+                result.startsWith('岛服确认了这趟路程。所在地点：') &&
+                covered('岛服确认了这趟路程。所在地点：$placeId。'))) {
           await txn.rawUpdate(
-            "UPDATE island_wishes SET report='sent' WHERE ref=?",
+            "UPDATE island_wishes SET report='sent',scene='' WHERE ref=?",
             [ref],
           );
         }
@@ -598,7 +785,7 @@ extension IslandWishes on IslandService {
 /// promoting the owner's request for a *different* stop to "arrived".
 Future<bool> _foreignTripStop(DatabaseExecutor tx, String fish, Map row) async {
   if (!IslandTravel.itinerary(row['action'])) return false;
-  final places = islandReceiptPlaces(row).map(_canonicalAddress);
+  final places = islandReceiptPlaces(row);
   if (places.isNotEmpty && IslandTravel.movement(row['action'])) {
     // A direct drive can also share its ref with an intermediate stop.
     // Keep this check in sync with the destination check on the wish.
@@ -606,7 +793,7 @@ Future<bool> _foreignTripStop(DatabaseExecutor tx, String fish, Map row) async {
     final rid = _islandId(row['receipt_id']);
     if (ref != null || rid != null) {
       final direct = await tx.rawQuery(
-        "SELECT destination FROM island_wishes WHERE fish=? AND kind='walk' "
+        "SELECT destination,place_alias FROM island_wishes WHERE fish=? AND kind='walk' "
         "AND (ref=? OR turn_ref=? OR receipt=?)",
         [fish, ref, ref, rid],
       );
@@ -614,7 +801,11 @@ Future<bool> _foreignTripStop(DatabaseExecutor tx, String fish, Map row) async {
         (r) =>
             r['destination'] is String &&
             r['destination'] != '' &&
-            !places.contains(_canonicalAddress(r['destination'] as String)),
+            !_tripPlaceMatches(
+              places,
+              r['destination'] as String,
+              r['place_alias'] as String?,
+            ),
       )) {
         return true;
       }
@@ -623,7 +814,7 @@ Future<bool> _foreignTripStop(DatabaseExecutor tx, String fish, Map row) async {
   final tid = _islandId(row['turn_id']);
   if (tid == null) return false;
   final wishes = await tx.rawQuery(
-    "SELECT target,destination FROM island_wishes WHERE fish=? AND turn_id=? AND kind='go'",
+    "SELECT target,destination,place_alias FROM island_wishes WHERE fish=? AND turn_id=? AND kind='go'",
     [fish, tid],
   );
   if (wishes.isEmpty) return false;
@@ -631,9 +822,13 @@ Future<bool> _foreignTripStop(DatabaseExecutor tx, String fish, Map row) async {
   final wish = wishes.single;
   final to = wish['target'] != '' ? wish['target'] : wish['destination'];
   if (to is! String || to.isEmpty) return places.isNotEmpty;
-  if (places.isNotEmpty) return !places.contains(_canonicalAddress(to));
+  final alias = wish['place_alias'] as String?;
+  if (places.isNotEmpty) return !_tripPlaceMatches(places, to, alias);
   return IslandTravel.movement(row['action']) &&
-      !islandMovementEvidence(row).contains(to);
+      !islandMovementEvidence(row).contains(to) &&
+      (alias == null ||
+          alias.isEmpty ||
+          !islandMovementEvidence(row).contains(alias));
 }
 
 /// Strict attribution by receipt, private idempotency ref, or the exact
@@ -672,9 +867,10 @@ Future<bool> reconcileIslandWish(
         80,
       );
   final failed = label == '没办成' || label == '已取消';
-  final where = islandReceiptPlaces(raw).map(_canonicalAddress).toList();
+  final where = islandReceiptPlaces(raw);
+  final alias = row['place_alias'] as String?;
   final details = islandText(r['detail'], 140);
-  final exact = target.isNotEmpty && where.contains(_canonicalAddress(target));
+  final exact = target.isNotEmpty && _tripPlaceMatches(where, target, alias);
   final walk = IslandTravel.movement(r['action']);
   // A multi-stop decision shares one turn_id. Completing a different stop
   // does not prove that this target was reached or refused.
@@ -699,13 +895,17 @@ Future<bool> reconcileIslandWish(
       target.isNotEmpty &&
       where.isEmpty &&
       islandArrivalStated(raw) &&
-      (_isleNumber.hasMatch(target)
-          ? _isleNumber
-                .allMatches(said)
-                .any(
-                  (m) => _canonicalAddress(m[0]!) == _canonicalAddress(target),
-                )
-          : said.contains(target));
+      [target, if (alias != null && alias.isNotEmpty) alias].any(
+        (p) => _isleNumber.hasMatch(p)
+            ? _isleNumber
+                  .allMatches(said)
+                  .any(
+                    (m) =>
+                        _canonicalAddress(m[0]!) ==
+                        _canonicalAddress(_tripPlace(p)),
+                  )
+            : said.contains(p),
+      );
   // A turn id covers all stops. A walk without a target is sufficient only
   // for a single direct order carrying its original receipt/ref. A plan's
   // "where" can describe a destination that has only been queued.
@@ -726,7 +926,7 @@ Future<bool> reconcileIslandWish(
   final reason = failed
       ? '岛服回执：$label。$details'
       : arrived
-      ? '岛服确认了这趟路程。${exact || named || direct && target.isNotEmpty ? '所在地点：$target。' : ''}$details'
+      ? '岛服确认了这趟路程。${exact || named || direct && target.isNotEmpty ? '所在地点：${_tripDisplay(target, alias)}。' : ''}$details'
       : label == '进行中'
       ? '岛上的行程进行中，尚未确认到达。'
       : '岛服已接收行程，实际位置仍待核对。';

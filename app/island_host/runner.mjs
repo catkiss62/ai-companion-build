@@ -22,6 +22,7 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
   // actions, or swallow the plugin's separate wish/reconnect retries.
   const ownerGoes = new Set()
   let ownerWakeUntil = 0
+  let lastAgency = 0
   async function ownerGo(execute) {
     const work = execute()
     ownerGoes.add(work)
@@ -102,7 +103,13 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
           if (!owner && (method === 'settings' || (mode !== 'active' && !isEvent))) {
             throw Object.assign(Error('DSH_NOT_RUNNING'), {code:'ABORTED'})
           }
-          const job = owner ? caller : (method === 'answer' || method === 'isleRead') ? callForTurn(args[0]) : background()
+          // An appointment check is an optional, cancellable request from
+          // the background lease. It has no owner privileges or trip tag.
+          const meeting = method === 'agency' && caller?.context?.source === 'meetingWake'
+          const job = owner ? caller : meeting ? {...background(),__origin:caller.__origin,
+            signal:AbortSignal.any([current.signal,caller.signal])} :
+            (method === 'answer' || method === 'isleRead') ? callForTurn(args[0]) : background()
+          if (method === 'agency') lastAgency = Date.now()
           if (owner && method === 'agency') job.context.tripTag = tripTag(journalState)
           const operation = scope.run(job, async () => {
             const response = await fn(...args)
@@ -238,6 +245,13 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
   }
   return {
     hooks,setMode,ownerGo,ready:() => !!build,
+    async meetingWake() {
+      if (mode !== 'active' || !current || current.signal.aborted ||
+          ownerGoes.size || Date.now() < Math.max(ownerWakeUntil,lastAgency + 60_000) ||
+          journal?.pendingWish()) return {ok:false,skipped:true}
+      const response = await live().client.agency()
+      return {ok:response?.ok === true}
+    },
     // Read the official journal after a local write. No rule text or owner
     // words are copied into the transport diagnostics.
     rulesSnapshot() {

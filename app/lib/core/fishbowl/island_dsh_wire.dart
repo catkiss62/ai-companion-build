@@ -460,6 +460,7 @@ extension _DshHttp on IslandService {
             : 'pending';
         final action = _decisionState(
           row,
+          call: call,
           path: path,
           input: input,
           turn: pushing,
@@ -499,6 +500,14 @@ extension _DshHttp on IslandService {
         call.recordStage(stage, cancellation: input['cancel_meet'] != null);
         if (match) call.receipt = row;
         if (!await call.stopped()) {
+          final acceptedTurn =
+              pushing &&
+              valid &&
+              row.isNotEmpty &&
+              status != 202 &&
+              row['accepted'] != false &&
+              row['error'] == null &&
+              row['refused'] != true;
           if (pushing) {
             // Acknowledgement of the turn is independent from the outcome
             // of any activity the fish requested in that reply.
@@ -513,19 +522,14 @@ extension _DshHttp on IslandService {
                   : row.isEmpty
                   ? 'malformed'
                   : null,
-              error:
-                  valid &&
-                      row.isNotEmpty &&
-                      status != 202 &&
-                      row['accepted'] != false &&
-                      row['error'] == null &&
-                      row['refused'] != true
-                  ? null
-                  : const IslandError('未确认收到回合'),
+              error: acceptedTurn ? null : const IslandError('未确认收到回合'),
             );
           }
           if (match && (call.owner || pushing && kind == 'agency')) {
             await _trackDshTrip(call, path, input, row, outcome, ctx, turn);
+            if (acceptedTurn && kind == 'agency' && outcome != 'refused') {
+              await recordAppointmentPlan(call.fish, call.epoch, input);
+            }
           }
           final current = await (await store.db).transaction(
             (tx) => _updateDecision(
@@ -633,6 +637,15 @@ extension _DshHttp on IslandService {
         _dsh.social = row;
       if (valid && match && (path == 'isle/look' || path == 'isle/read')) {
         final read = _dshMap(input['read']);
+        if (read['topic'] == '样子' || read['topic'] == '地图') {
+          final scene = _IslandScenePage(read['topic'] as String, row);
+          if (call.owner && path == 'isle/look') {
+            call.scene = scene;
+          } else if (!call.owner && path == 'isle/read' && turn != null) {
+            turn.scene = scene;
+          }
+          await _dsh.tripAliases.observe(call, read, row);
+        }
         if (path == 'isle/look' && status == 200) {
           final topic = read['topic']?.toString() ?? '我的';
           call.vehicle?.observe(topic, row);

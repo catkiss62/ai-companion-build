@@ -7,11 +7,13 @@ class _DshState {
   int generation = 0;
   final chunks = <String, (Uint8List, int)>{};
   final turns = <String, _DshTurn>{};
+  final tripAliases = _TripAliases();
   Map<String, dynamic> social = {};
   void clear() {
     generation++;
     key = null;
     turns.clear();
+    tripAliases.clear();
     chunks.clear();
     social = {};
   }
@@ -27,6 +29,8 @@ class _DshTurn {
   final int epoch;
   final DateTime received;
   final IslandModelWindow? window;
+  String? appointmentHint;
+  _IslandScenePage? scene;
   final reading = IslandReading();
   // Never infer the model's intention from a post-processed plugin reply.
   // Null also covers an automatic wake without a model call.
@@ -57,6 +61,7 @@ class _DshCall {
   // token and cannot initiate a retry via request arguments.
   ({String fingerprint, IslandVerdict decision})? transportRetry;
   IslandVehicleSession? vehicle;
+  _IslandScenePage? scene;
   Map<String, Object>? vehicleEvidence;
   bool staleRead = false, newerReceipt = false;
   ({String effect, String key, bool cancellation})? decision;
@@ -258,8 +263,7 @@ extension IslandDsh on IslandService {
       'code': 'fbo_${_dshHash("dsh:$nonce")}',
       'name': profile['name'] ?? fish,
       'mode': 'passive',
-      'persona':
-          '你是小鲸鱼，在鱼缸岛的名字是${profile['name'] ?? fish}，鱼号 $fish。岛上昵称和鱼号都指你自己。岛上只交朋友。',
+      'persona': _islandPersona(islandText(profile['name'] ?? fish, 32), fish),
       if (cursor.isNotEmpty) 'eventsAfter': cursor,
       'agencyDirectReply': true,
     });
@@ -308,7 +312,8 @@ extension IslandDsh on IslandService {
         final saved = _wireObject(utf8.encode(args));
         pending =
             args.isEmpty ||
-            saved.isNotEmpty && IslandTimeRequest.walkDestination(saved) == null;
+            saved.isNotEmpty &&
+                IslandTimeRequest.walkDestination(saved) == null;
       }
     }
     await call.send('setMode', {
@@ -411,6 +416,14 @@ extension IslandDsh on IslandService {
     DateTime? ownerAt,
   }) async {
     final call = await _dshStart(nonce, cancelled);
+    if (name == 'fishbowl_isle_look' &&
+        args['topic'] == '样子' &&
+        args['spot'] is String) {
+      args = {
+        ...args,
+        'spot': _dsh.tripAliases.spot(call, args['spot'] as String),
+      };
+    }
     if (writes && vehicle != null && vehicle.matches(nonce, messageId)) {
       call.vehicle = vehicle;
       if (name == 'fishbowl_isle_look' && (args['topic'] ?? '我的') == '我的') {
@@ -551,9 +564,17 @@ extension IslandDsh on IslandService {
             : '未提交',
       );
     }
+    final scene = call.scene;
+    if (scene != null && status == 'succeeded' && !call.staleRead) {
+      final note = await _observeScene(call, scene, call.stopped);
+      await call.check();
+      text = scene.describe(text, note);
+    }
     return {
       'status': status,
       'text': text,
+      if (scene != null && !call.staleRead && scene.summary.isNotEmpty)
+        'sceneObservation': scene.summary,
       if (status == 'succeeded' &&
           !call.staleRead &&
           !call.submitted &&
@@ -589,8 +610,29 @@ extension IslandDsh on IslandService {
     final plain = data['format'] == 'text';
     final messages = [
       for (final row in (data['messages'] as List).whereType<Map>())
-        {'role': row['role'], 'content': row['content']},
+        <String, Object?>{'role': row['role'], 'content': row['content']},
     ];
+    final scene = turn?.scene;
+    if (turn != null && scene != null && kind == 'agency') {
+      turn.scene = null;
+      final note = await _observeScene(call, scene, stop, window: turn.window);
+      if (await stop()) throw const IslandError('岛上回合已停止。');
+      final last = messages.lastWhere(
+        (m) => m['role'] == 'user',
+        orElse: () => {},
+      );
+      if (last['content'] case final String content) {
+        last['content'] = scene.describe(content, note);
+      }
+    }
+    final appointment = turn != null && (kind == 'agency' || kind == 'visit')
+        ? (turn.appointmentHint ??= await appointmentCue(
+            call.fish,
+            call.nonce,
+            call.epoch,
+            turn.packet,
+          ))
+        : '';
     var preferenceHint = '';
     if (kind == 'agency' && preference != null) {
       try {
@@ -606,10 +648,10 @@ extension IslandDsh on IslandService {
       }
     }
     final living = kind == 'agency'
-        ? '可按需租个人床位，第一次可先短租，现住处按岛服资料决定。$islandDrivingHint出行方式自己选，赶时间可参考岛服给出的全程预计时间，别只按车速判断。普通用车费用计日常，不能自行买车。'
+        ? '可按需租个人床位，第一次可先短租，现住处按岛服资料决定。$islandDrivingHint出行方式自己选，赶时间可参考岛服给出的全程预计时间，别只按车速判断。普通用车费用计日常，不能自行买车。\n$_outingGuide\n'
         : '';
     final instructions =
-        '岛上你的鱼号是 ${call.fish}，昵称是${profile["name"]}。只交朋友，不更换头像，不参与借贷、买地、经营与现实支付。$living${_ordinaryLimitText(profile)}$preferenceHint'
+        '岛上你的鱼号是 ${call.fish}，昵称是${profile["name"]}。只交朋友，不更换头像，不参与借贷、买地、经营与现实支付。$living${_ordinaryLimitText(profile)}$preferenceHint$appointment'
         '${plain ? "本次只返回 JSON 对象，text 字段为你按要求给出的完整原文。" : ""}';
     messages.insert(0, {'role': 'system', 'content': instructions});
     final output = await decide(

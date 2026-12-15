@@ -137,6 +137,16 @@ class IslandBackground {
       repeat('岛上连接', 5, reconcile, heartbeat: true),
       repeat('限时活动', 5, timedSession),
       repeat('岛上委托', 30, errands),
+      repeat('岛上约见', 30, () async {
+        final guard = currentGuard;
+        if (guard == null || !service.dshOnline) return;
+        await service.checkAppointments(
+          cancelled: guard,
+          chatBusy: () async =>
+              (await db.localLeaseDiagnostic('chat_turn_lease'))['held'] ==
+              true,
+        );
+      }),
       repeat('官网暂停状态', 60, service.checkActivityPause),
       repeat('岛上记忆', 15, stories.remember),
       repeat('回执核对', 60, service.syncReceiptsOnce),
