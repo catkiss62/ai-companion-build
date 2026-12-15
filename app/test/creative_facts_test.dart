@@ -102,17 +102,17 @@ void main() {
   });
 
   test('autonomous share is a delivered announcement and survives archive restore', () async {
-    final w = await work('树叶小灯');
+    final now = DateTime.now();
+    final w = await work('树叶小灯', updated: now.millisecondsSinceEpoch);
     await store.write(w, {...w, 'origin': 'autonomous', 'visibility': 'private',
       'idea_id': 'leaf-idea', 'motive': '想留下这个颜色'});
     await store.setAutonomyEnabled(true);
-    final now = DateTime.now();
     final share = await store.claimShare(w['id'] as String, now);
     expect(share, isNotNull);
     expect(projection(await store.chatContext())['visible_count'], 0);
     expect(await db.commitProactiveMessageIfCurrent(
       message: ChatMessage(id: 'leaf-gift', role: 'assistant', content: '给你做了一盏树叶小灯。',
-        createdAt: now, isProactive: true), evaluationStartedAt: now, creativeShare: share), isNull);
+        createdAt: now, isProactive: true), evaluationStartedAt: now, deliveryAt: now, creativeShare: share), isNull);
     expect(await db.getSetting(CreativeDelivery.key(w['id'] as String)), '');
     var fact = (projection(await store.chatContext())['works'] as List).single;
     expect(fact['announcement'], 'delivered');

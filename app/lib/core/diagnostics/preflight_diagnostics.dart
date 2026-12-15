@@ -1,4 +1,5 @@
 import 'island_usage.dart';
+import 'daily_spend.dart';
 import '../fishbowl/island_service.dart';
 import 'chat_display_trace.dart';
 import 'jev_usage_log.dart';
@@ -660,6 +661,12 @@ class PreflightDiagnosticsService {
       report['modelUsage'] = _modelUsageSummary(
         await db.getSetting('deepseek_usage_telemetry_v1') ?? '',
       );
+      try {
+        report['deepseekDaily'] = await DailySpend.diagnostics(db, now: now)
+            .timeout(const Duration(seconds: 2));
+      } catch (_) {
+        report['deepseekDaily'] = {'status': 'unavailable'};
+      }
       report['qqOperations'] = _qqOperationFailures(
         await db.getSetting('qq_operation_failures_v1') ?? '[]',
       );

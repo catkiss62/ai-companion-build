@@ -3,7 +3,6 @@ import 'package:ai_companion_localfirst/core/agent/dsh_owner.dart';
 import 'package:ai_companion_localfirst/core/agent/island_private_agent.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
-import 'package:ai_companion_localfirst/core/fishbowl/island_scene_vision.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,9 +28,6 @@ void main() {
   late Database db;
   final tasks = <Map>[];
   Map<String, dynamic>? agencyReply;
-  final sceneQuestions = <String>[];
-  final sceneReads = <Map>[];
-  final seen = <String>[];
   var lost = false;
   int ownerSeq = 0;
   var events = <Map>[];
@@ -40,9 +36,6 @@ void main() {
     'real DSH process and device bridge (offline)',
     () {
       setUp(() async {
-        sceneQuestions.clear();
-        sceneReads.clear();
-        seen.clear();
         lost = false;
         events.clear();
         writes.clear();
@@ -155,29 +148,6 @@ void main() {
                 }
                 return ok({'turns': current});
               }
-              if (p == 'isle/static') {
-                return ok({
-                  'version': '11223344',
-                  'blocks': {'rules': '测例'},
-                });
-              }
-              if (p == 'isle/read' || p == 'isle/look') {
-                final read =
-                    jsonDecode(utf8.decode(req.bodyBytes))['read'] as Map;
-                if (read['topic'] == '样子' || read['topic'] == '地图') {
-                  sceneReads.add(read);
-                  return ok({
-                    'ok': true,
-                    'text': '西峰城堡 · B-0837',
-                    'pics': [
-                      {
-                        'url': 'https://example.org/scene-test.jpg',
-                        'alt': '镜湖村的建筑',
-                      },
-                    ],
-                  });
-                }
-              }
               if (req.method == 'POST') {
                 writes.add((p, jsonDecode(utf8.decode(req.bodyBytes)) as Map));
                 if (p == 'isle/act' &&
@@ -257,148 +227,105 @@ void main() {
         );
       }
 
-      void enableScenes({bool fail = false}) {
-        service = IslandService(
-          store: service.store,
-          client: service.client,
-          dshTransport: node,
-          readCredential: service.readCredential,
-          writeCredential: service.writeCredential,
-          eraseCredential: service.eraseCredential,
-          sceneReader:
-              ({
-                required scope,
-                required topic,
-                required pics,
-                required current,
-                required timeout,
-              }) async {
-                if (fail) throw StateError('image service unavailable');
-                seen.add(topic);
-                return const IslandSceneResult(
-                  status: 'ok',
-                  summary: '蓝色塔尖和拱形门洞',
-                  count: 1,
-                );
-              },
-          decide:
-              ({
-                required lane,
-                required messages,
-                required cancelled,
-                window,
-                fixedHigh = false,
-              }) async {
-                sceneQuestions.add(jsonEncode(messages));
-                return {
-                  'action': 'none',
-                  if (sceneQuestions.length == 1)
-                    'world': {'do': 'look', 'topic': '地图', 'near': '镜湖村'},
-                };
-              },
-        );
-      }
-
       test(
-        'a scene query separates text, caption and vision and makes no trip',
+        'owner travel sends only the requested walk even after an upgrade',
         () async {
-          enableScenes();
-          expect(DshOwner.parse('看看 B-0837 的外观').relevant([], false), isTrue);
-          final result = await direct(
-            '鱼缸岛，查一下 B-0837 的外观，把图注和看到的画面分开说',
-            'fishbowl_isle_look',
-            {'topic': '样子', 'spot': 'B-0837'},
-          );
-          expect(sceneReads.single['spot'], 'B-0837');
-          expect(seen, ['样子']);
-          for (final text in ['西峰城堡', '镜湖村的建筑', '蓝色塔尖', '岛服图注', '岛服原文']) {
-            expect(result, contains(text));
+          // A previous release added two optional columns to the local table.
+          for (final name in ['place_alias', 'scene']) {
+            await db.execute(
+              "ALTER TABLE island_wishes ADD COLUMN $name TEXT NOT NULL DEFAULT ''",
+            );
           }
-          expect(result, isNot(contains('scene-test.jpg')));
-          final daily = (await service.diagnostics())['daily'] as Map;
-          expect(daily['sceneLookups'], 1);
-          expect(daily['sceneWithCaption'], 1);
-          expect(daily['sceneRecognized'], 1);
-          expect(jsonEncode(daily), isNot(contains('蓝色塔尖')));
-          expect(writes, isEmpty);
-          expect(await db.query('island_wishes'), isEmpty);
+          await IslandStore.prepareDsh(db);
+          actionReplies.add({'ok': true, 'code': 'queued', 'text': '正在前往西峰城堡'});
+          const walk = {'do': 'walk', 'to': '西峰城堡'};
+          await direct('鱼缸岛，去西峰城堡看看，到了回复我', 'fishbowl_isle_act', {
+            'world': walk,
+          });
+          expect(writes.single.$1, 'isle/act');
+          expect(writes.single.$2['world'], walk);
+          expect(routes, isNot(contains('isle/look')));
+          expect(routes, isNot(contains('isle/read')));
+          expect(
+            (await db.query('island_wishes')).single['phase'],
+            isNot('closed'),
+          );
         },
       );
 
-      for (final fail in [false, true]) {
-        test(
-          'a requested walk previews the submitted stop independently, error=$fail',
-          () async {
-            enableScenes(fail: fail);
-            actionReplies.add({
-              'ok': true,
-              'code': 'queued',
-              'text': '正在前往西峰城堡',
-            });
-            final result = await direct(
-              '鱼缸岛，去西峰城堡看看，到了回复我',
-              'fishbowl_isle_act',
-              {
-                'world': {'do': 'walk', 'to': '西峰城堡'},
-              },
-            );
-            expect(writes.single.$1, 'isle/act');
-            expect(sceneReads.single['spot'], '西峰城堡');
-            expect(result, contains('目的地预览'));
-            expect(result, contains(fail ? '未取得画面分析' : '蓝色塔尖'));
-            final row = (await db.query('island_wishes')).single;
-            expect(row['phase'], isNot('closed'));
-            expect(row['scene'], fail ? '' : '蓝色塔尖和拱形门洞');
-            expect(jsonEncode(row), isNot(contains('scene-test.jpg')));
-          },
-        );
-      }
-
       test(
-        'an autonomous map lookup reaches the next agency decision',
+        'official persona precedes changing turn reminders and preferences',
         () async {
-          enableScenes();
-          final n = await nonce();
-          tasks.add({
-            'turn_id': 'agency_scene',
-            'kind': 'agency',
-            'deadline': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 90,
-            'packet': {
-              'as': '丶小蓝',
-              'ref': 'test:agency',
-              'game': 'agency',
-              'reasons': ['meet_ask'],
-              'isle': {'within_s': 90, 'static': '11223344'},
-              'messages': [
-                {'role': 'system', 'content': '材料'},
-                {'role': 'user', 'content': '这次想做什么？'},
-              ],
-              'reply': {'format': 'json', 'max_chars': 800},
-            },
-          });
-          await service.dshBackground(n, 'active', cancelled: live);
-          for (
-            var i = 0;
-            i < 150 && !writes.any((w) => w.$1 == 'turns/agency_scene');
-            i++
-          ) {
-            await Future<void>.delayed(const Duration(milliseconds: 30));
-          }
-          await service.dshBackground(n, 'passive', cancelled: live);
-          expect(node.errors, isEmpty);
-          expect(routes, contains('isle/read'));
-          expect(seen, ['地图']);
-          expect(sceneQuestions, hasLength(2));
-          expect(sceneQuestions.first, contains('我有深爱的伴侣'));
-          expect(sceneQuestions.first, contains('偶尔会因为一家店'));
-          expect(sceneQuestions.first, contains('待回复的邀请'));
-          expect(sceneQuestions.last, contains('蓝色塔尖'));
-          expect(sceneQuestions.last, contains('镜湖村的建筑'));
-          expect(sceneQuestions.last, isNot(contains('scene-test.jpg')));
-          expect(
-            writes.where((w) => w.$1 == 'turns/agency_scene'),
-            hasLength(1),
+          final history = <List<Map<String, Object?>>>[];
+          var mood = '先去港口';
+          service = IslandService(
+            store: service.store,
+            client: service.client,
+            dshTransport: node,
+            readCredential: service.readCredential,
+            writeCredential: service.writeCredential,
+            eraseCredential: service.eraseCredential,
+            preference: () async => mood,
+            decide:
+                ({
+                  required lane,
+                  required messages,
+                  required cancelled,
+                  window,
+                  fixedHigh = false,
+                }) async {
+                  history.add(messages);
+                  return {'action': 'none'};
+                },
           );
+          final n = await nonce();
+          for (var turn = 1; turn <= 2; turn++) {
+            final id = 'agency_stable_$turn';
+            if (turn == 2) mood = '想去书店';
+            tasks.add({
+              'turn_id': id,
+              'kind': 'agency',
+              'deadline': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 90,
+              'packet': {
+                'as': '丶小蓝',
+                'ref': 'test:agency',
+                'game': 'agency',
+                'isle': {'within_s': 90},
+                if (turn == 2) 'reasons': ['meet_ask'],
+                'messages': [
+                  {'role': 'system', 'content': '材料'},
+                  {'role': 'user', 'content': '这次想做什么？'},
+                ],
+                'reply': {'format': 'json', 'max_chars': 800},
+              },
+            });
+            await service.dshBackground(n, 'active', cancelled: live);
+            for (
+              var i = 0;
+              i < 150 && !writes.any((w) => w.$1 == 'turns/$id');
+              i++
+            ) {
+              await Future<void>.delayed(const Duration(milliseconds: 30));
+            }
+            await service.dshBackground(n, 'passive', cancelled: live);
+            expect(writes.where((w) => w.$1 == 'turns/$id'), hasLength(1));
+          }
+          expect(node.errors, isEmpty);
+          expect(history, hasLength(2));
+          final prefix = history.first.take(2).toList();
+          expect(prefix, history.last.take(2).toList());
+          expect(jsonEncode(prefix), contains('我有深爱的伴侣'));
+          expect(jsonEncode(prefix), isNot(contains('日常消费参考')));
+          for (final batch in history) {
+            expect(batch[2]['role'], 'system');
+            expect(batch[2]['content'], contains('日常消费参考'));
+            expect(batch[3]['role'], 'user');
+          }
+          expect(history.first[2]['content'], contains('先去港口'));
+          expect(history.first[2]['content'], isNot(contains('待回复的邀请')));
+          expect(history.last[2]['content'], contains('想去书店'));
+          expect(history.last[2]['content'], contains('待回复的邀请'));
+          expect(jsonEncode(history.last), isNot(contains('先去港口')));
         },
       );
 
@@ -1208,9 +1135,6 @@ void main() {
           'pending',
           reason: '$first $routes ${node.errors}',
         );
-        sceneQuestions.clear();
-        sceneReads.clear();
-        seen.clear();
         lost = false;
         final next = await send('a');
         expect(next['confirmed'], isFalse);

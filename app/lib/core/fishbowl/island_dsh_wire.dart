@@ -460,7 +460,6 @@ extension _DshHttp on IslandService {
             : 'pending';
         final action = _decisionState(
           row,
-          call: call,
           path: path,
           input: input,
           turn: pushing,
@@ -637,15 +636,6 @@ extension _DshHttp on IslandService {
         _dsh.social = row;
       if (valid && match && (path == 'isle/look' || path == 'isle/read')) {
         final read = _dshMap(input['read']);
-        if (read['topic'] == '样子' || read['topic'] == '地图') {
-          final scene = _IslandScenePage(read['topic'] as String, row);
-          if (call.owner && path == 'isle/look') {
-            call.scene = scene;
-          } else if (!call.owner && path == 'isle/read' && turn != null) {
-            turn.scene = scene;
-          }
-          await _dsh.tripAliases.observe(call, read, row);
-        }
         if (path == 'isle/look' && status == 200) {
           final topic = read['topic']?.toString() ?? '我的';
           call.vehicle?.observe(topic, row);

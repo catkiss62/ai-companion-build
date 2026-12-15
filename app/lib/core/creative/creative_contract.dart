@@ -211,7 +211,14 @@ class CreativeContract {
         }
         if (key.startsWith(metaPrefix) && CreativeAutonomyPolicy.autonomous(data) &&
             data['visibility'] == 'private' && data['preempt'] != 'self_retired') {
-          data['preempt'] = 'import';
+          // Import pauses unfinished work. A finished private work keeps its
+          // original schedule and cooldown, including on a second restore of
+          // a backup that an older build marked as paused.
+          if (data['status'] != 'ready') {
+            data['preempt'] = 'import';
+          } else if (data['preempt'] == 'import') {
+            data['preempt'] = '';
+          }
           rows[i] = {...row, 'value': jsonEncode(data)};
         }
         if (key.startsWith(metaPrefix) && active.contains(data['status'])) {

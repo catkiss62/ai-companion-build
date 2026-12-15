@@ -304,7 +304,7 @@ class IslandReports {
     Future<void> finish() async {
       await local.update(
         table,
-        {'report': 'sent', if (table == 'island_wishes') 'scene': ''},
+        {'report': 'sent'},
         where: where,
         whereArgs: args,
       );
@@ -432,9 +432,6 @@ class IslandReports {
         [fish, key, attempts + 1, ms + 60000 * (1 << attempts)],
       );
       final self = IslandIdentity.fromProfile(p, fish: fish);
-      final observation = r['src'] == 'wish' && fact.startsWith('岛服确认了这趟路程')
-          ? await island.reportScene(fish, nonce, epoch, ref)
-          : '';
       final answer = await island.decide(
         lane: 'fishbowl_task_result',
         cancelled: stop,
@@ -450,8 +447,6 @@ class IslandReports {
             'content': jsonEncode({
               ...self.fields,
               '本次结果': fact,
-              if (observation.isNotEmpty)
-                '本次目的地预览（可说感受，不当作实时画面或到达证据）': observation,
               if (attempts > 0) '重写提示': '请核实本次状态，沿用你自己的语气，简短报告实际结果。',
               '已附原图': attached.isNotEmpty,
               '最近私聊': [

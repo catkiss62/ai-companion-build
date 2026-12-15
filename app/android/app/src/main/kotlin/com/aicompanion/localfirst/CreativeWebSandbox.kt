@@ -256,44 +256,86 @@ class CreativePreview(private val context: Context) {
      * a replacement button, an async handler, or a stale page cannot manufacture a pass. */
     private fun runStep(view: WebView, step: PreviewStep, current: () -> Boolean,
                         complete: (String?, Int) -> Unit) {
-        val visible = """const exposed = (n, forClick) => {
-            if (!n || !n.getClientRects().length) return false;
+        val visible = """const exposure = (n, forClick) => {
+            if (!n) return 'missing';
+            if (forClick && (n.matches(':disabled') || n.closest('[inert]'))) return 'disabled';
+            if (!n.getClientRects().length || getComputedStyle(n).visibility!=='visible') return 'hidden';
             const rect = n.getBoundingClientRect();
+            if (rect.width<=0 || rect.height<=0) return 'hidden';
             let left = Math.max(0,rect.left), top = Math.max(0,rect.top);
             let right = Math.min(innerWidth,rect.right), bottom = Math.min(innerHeight,rect.bottom);
-            if (getComputedStyle(n).visibility !== 'visible') return false;
             for (let p=n; p; p=p.parentElement) {
                 const css=getComputedStyle(p);
-                if (+css.opacity===0) return false;
+                if (+css.opacity===0 || css.contentVisibility==='hidden') return 'hidden';
                 if (p!==n) {
                     const bounds=p.getBoundingClientRect();
                     if (css.overflowX!=='visible') {left=Math.max(left,bounds.left);right=Math.min(right,bounds.right);}
                     if (css.overflowY!=='visible') {top=Math.max(top,bounds.top);bottom=Math.min(bottom,bounds.bottom);}
                 }
             }
-            if (right<=left || bottom<=top) return false;
+            if (right<=left || bottom<=top) return 'outside';
             const points = [[.5,.5],[.25,.25],[.75,.25],[.25,.75],[.75,.75]];
-            return points.some(([dx,dy]) => {
+            const sample = () => points.some(([dx,dy]) => {
                 const hit=document.elementFromPoint(left+(right-left)*dx,top+(bottom-top)*dy);
-                // Non-interactive captions can pass through to an ancestor. A sibling
-                // covering every sample cannot count as an observed reveal.
-                return hit && (n.contains(hit) || (!forClick && hit.contains(n)));
-            });
+                return hit && n.contains(hit);
+            }) ? 'ok' : 'covered';
+            if (getComputedStyle(n).pointerEvents!=='none') return sample();
+            if (forClick) return 'disabled';
+            // Transparent-to-input captions still paint. Hit-test the caption at its
+            // actual stacking level, without moving it above an occluding sibling.
+            const inline=n.getAttribute('style');
+            try {
+                // Use the content attribute both ways. CSSOM writes can
+                // materialize an empty style attribute after removal.
+                n.setAttribute('style',(inline||'')+';pointer-events:auto!important');
+                return sample();
+            } finally {
+                if (inline===null) n.removeAttribute('style');
+                else n.setAttribute('style',inline);
+            }
+        };
+        const position = n => n.scrollIntoView({block:'nearest',inline:'nearest'});
+        const inspect = (n, text, milestone, scroll) => {
+            if (!n) return 'missing';
+            if (!milestone) return n.textContent.includes(text) ? 'ok' : 'text';
+            let state=exposure(n,false);
+            if (state==='outside' && scroll) {
+                position(n);
+                state=exposure(n,false);
+            }
+            if (state!=='ok') return state;
+            return (typeof n.innerText==='string' ? n.innerText : n.textContent).includes(text) ? 'ok' : 'text';
         };"""
         val selector = JSONObject.quote(step.selector)
         val text = JSONObject.quote(step.text)
-        val match = if (step.milestone) "exposed(n,false) && (typeof n.innerText==='string' ? n.innerText : n.textContent).includes($text)"
-                    else "!!n && n.textContent.includes($text)"
-        val target = "(()=>{try{$visible const n=document.querySelector($selector);return $match;}catch(e){return null}})()"
+        fun match(scroll: Boolean) = "inspect(document.querySelector($selector),$text,${step.milestone},$scroll)"
+        // Apply the same scroll to the baseline so scrolling alone cannot reveal
+        // an existing reward and count as a successful interaction.
+        val target = "(()=>{try{$visible return ${match(true)};}catch(e){return null}})()"
         val click = JSONObject.quote(step.click)
-        val ready = if (step.milestone)
-            """n.scrollIntoView({block:'nearest',inline:'nearest'});
-               if (!exposed(n,true) || n.matches(':disabled') || n.closest('[inert]')) return false;"""
-            else ""
-        val afterPositioning = "(()=>{try{$visible const button=document.querySelector($click);if(button)button.scrollIntoView({block:'nearest',inline:'nearest'});const n=document.querySelector($selector);return $match;}catch(e){return null}})()"
         fun action(checkBeforeClick: Boolean): String {
-            val beforeClick = if (checkBeforeClick) "if(($target)===true)return 'already-visible';" else ""
-            return "(()=>{try{$visible const n=document.querySelector($click);if(!n)return false;$ready $beforeClick if(typeof n.click==='function')n.click();else n.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,view:window}));return true;}catch(e){return null}})()"
+            val beforeClick = if (checkBeforeClick) "if(${match(false)}==='ok')return 'already-visible';" else ""
+            return """(()=>{try{
+                $visible
+                const n=document.querySelector($click);
+                if (!n) return 'missing';
+                position(n);
+                const state=exposure(n,true);
+                if (state!=='ok') return state;
+                $beforeClick
+                if(typeof n.click==='function') n.click();
+                else n.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,view:window}));
+                return true;
+            }catch(e){return null}})()"""
+        }
+        fun reason(code: String?) = when (code) {
+            "\"missing\"" -> "元素未出现，请核对选择器和触发条件"
+            "\"text\"" -> "元素已出现，但文字不匹配"
+            "\"hidden\"" -> "元素仍隐藏、透明或没有可见面积"
+            "\"outside\"" -> "滚动后仍在可见区域外或被容器裁剪"
+            "\"covered\"" -> "元素被其他图层遮挡"
+            "\"disabled\"" -> "控件被禁用或不接收点击"
+            else -> "选择器无效或页面执行出错"
         }
         var delivered = 0
         fun verify(deadline: Long) {
@@ -301,9 +343,10 @@ class CreativePreview(private val context: Context) {
             view.evaluateJavascript(target) { matched ->
                 if (!current()) return@evaluateJavascript
                 when {
-                    matched == "true" -> complete(null, delivered)
-                    matched != "false" -> complete("结果选择器无效", delivered)
-                    SystemClock.uptimeMillis() >= deadline -> complete("未观察到预期结果（${step.selector}）", delivered)
+                    matched == "\"ok\"" -> complete(null, delivered)
+                    matched == null || matched == "null" -> complete("结果选择器无效或页面执行出错", delivered)
+                    SystemClock.uptimeMillis() >= deadline ->
+                        complete("未观察到预期结果（等待 ${step.waitMs}ms）${reason(matched)}，目标 ${step.selector}", delivered)
                     else -> handler.postDelayed({ verify(deadline) }, 200)
                 }
             }
@@ -324,22 +367,22 @@ class CreativePreview(private val context: Context) {
                         if (delivered == step.clicks) verify(now + step.waitMs)
                         else handler.postDelayed({ act(SystemClock.uptimeMillis() + 2000) }, 200)
                     }
-                    outcome == "false" && step.milestone && now < readyUntil ->
+                    outcome != null && outcome != "null" && now < readyUntil ->
                         handler.postDelayed({ act(readyUntil) }, 150)
-                    else -> complete("无法点击 ${step.click}（第${delivered+1}次）", delivered)
+                    else -> complete("无法点击（第${delivered+1}次）${reason(outcome)}，目标 ${step.click}", delivered)
                 }
             }
         }
         if (step.milestone) {
-            view.evaluateJavascript(if (step.click.isEmpty()) target else afterPositioning) { baseline ->
+            view.evaluateJavascript(target) { baseline ->
                 if (!current()) return@evaluateJavascript
                 when (baseline) {
-                    "false" -> act(SystemClock.uptimeMillis() + 2000)
-                    "true" -> complete("目标在本步开始时已经可见，请选取本步真正揭晓的结果", 0)
-                    else -> complete("结果选择器无效", 0)
+                    null, "null" -> complete("结果选择器无效或页面执行出错", 0)
+                    "\"ok\"" -> complete("目标在本步开始时已经可见，请选取本步真正揭晓的结果", 0)
+                    else -> act(SystemClock.uptimeMillis() + 2000)
                 }
             }
-        } else act(SystemClock.uptimeMillis())
+        } else act(SystemClock.uptimeMillis() + 2000)
     }
 
     fun run(html: String, checks: List<Map<String, String>>,

@@ -11,6 +11,7 @@ import 'creative_contract.dart';
 import 'creative_workspace.dart';
 import 'creative_autonomy_policy.dart';
 import 'creative_share.dart';
+import 'creative_release.dart';
 import 'creative_facts.dart';
 import 'creative_illustration.dart';
 
@@ -504,7 +505,7 @@ class CreativeStore {
     for (final work in await list(includePrivate: true)) {
       if (!CreativeAutonomyPolicy.autonomous(work) || work['preempt'] == 'self_retired') continue;
       if (work['status'] == 'ready' && work['preempt'] == 'import') {
-        await write(work, {...work, 'preempt': '', 'share_after': 0});
+        await write(work, {...work, 'preempt': ''});
       } else if (work['status'] == 'paused' || work['status'] == 'failed') {
         await resume(work['id'] as String, privatePermission: true);
       }
@@ -529,13 +530,15 @@ class CreativeStore {
 
   Future<List<Map<String, dynamic>>> shareCandidates(DateTime now) async {
     if (await db.getSetting(CreativeAutonomyPolicy.enabledKey) != '1') return [];
-    return (await list(includePrivate: true)).where((w) => CreativeShare.eligible(w, now)).take(2).toList();
+    return CreativeRelease.candidates(await list(includePrivate: true), now,
+        ordinarySent: await CreativeRelease.sentToday(await db.database, now));
   }
 
   Future<CreativeShare?> claimShare(String id, DateTime now, {BrainWorkFence? workFence}) async {
     if (await db.getSetting(CreativeAutonomyPolicy.enabledKey) != '1') return null;
     final work = await get(id);
-    if (!CreativeShare.eligible(work, now)) return null;
+    if (!CreativeShare.eligible(work, now) ||
+        (CreativeRelease.target(work).isEmpty && await CreativeRelease.sentToday(await db.database, now))) return null;
     const settings = [CreativeAutonomyPolicy.enabledKey, CreativeAutonomyPolicy.epochKey];
     // A proactive selection belongs to its original evaluation. Extending it
     // keeps that reset/lease identity all the way into write's transaction.
@@ -564,7 +567,7 @@ class CreativeStore {
     final works = allWorks.where(CreativeAutonomyPolicy.visible);
     final privateCount = allWorks.where(CreativeAutonomyPolicy.usesPrivateSlot).length;
     final frozenCount = allWorks.where((w) => CreativeAutonomyPolicy.autonomous(w) &&
-        w['visibility']=='private' && w['preempt']=='import').length;
+        w['visibility']=='private' && w['status']!='ready' && w['preempt']=='import').length;
     final delivery = <Object?>[];
     final play = <Object?>[];
     for (final work in works.take(20)) {

@@ -8854,7 +8854,10 @@ class AppDatabase {
       }
 
       final sentAt = deliveryAt ?? DateTime.now();
-      if (!proactiveGameShare && !directVideoShare &&
+      if (creativeShare != null && !await creativeShare.permitsDelivery(txn, sentAt)) {
+        return 'creative_share_changed';
+      }
+      if (creativeShare?.guaranteed != true && !proactiveGameShare && !directVideoShare &&
           (await CalendarReminderStateStore.read(txn)).ordinaryPaused(sentAt)) {
         return 'calendar_reminder_quiet';
       }
@@ -8930,7 +8933,7 @@ class AppDatabase {
       if (backgroundRecall != null) {
         await BackgroundRecallStore.consume(txn, backgroundRecall, message.id, message.content, message.createdAt);
       }
-      if (creativeShare != null) await creativeShare.commit(txn, message.id, message.createdAt);
+      if (creativeShare != null) await creativeShare.commit(txn, message.id, sentAt);
       await DeepReflectionStore.commit(txn, context: reflectionInvitation,
         replyId: message.id, visibleReply: message.content, now: message.createdAt,
         invitation: true, roleplay: WorldBookTurnContext.decode(message.worldBookContextJson).hasRoleplay);

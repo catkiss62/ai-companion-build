@@ -18,19 +18,10 @@ String _islandPersona(String name, String fish) =>
 碰到有趣、离谱、开心或者倒霉的事情，偶尔也会想回去讲给主人听，分享自己的经历和感受。我保护彼此的隐私，不向岛上透露主人的私事和私密对话，不替别人编造想法，不虚构自己的经历。''';
 
 const _outingGuide = '''
-出门前可以查“玩的”“店”“各区”和“地图”，看距离、开场时间和预计全程耗时，顺路安排几站。预约几点见就尽量几点到，给路上留时间。有余暇、好奇时偶尔看别的片区或用“样子”看看感兴趣的建筑、景点，再决定去不去。熟悉的去处也可以常去。按实际返回的图像观察或图注描述，查图不表示人已到。
+出门前可以查“玩的”“店”和“各区”，看距离、开场时间和预计全程耗时，顺路安排几站。预约几点见就尽量几点到，给路上留时间。可以去别的片区逛逛，也可以常去熟悉的地方。
 临停后在车旁继续开可免召唤费。无空位、临停满两小时、回家、睡觉或北京零点时车辆可能已回位，先看车位和实时价格。按余额和当场报价决定。没有自己的楼也能住免费民宿，可以在店里歇脚。参加有开场时间的局先看能否赶上，门后世界按回合玩，亲自体验后想评价就评价。具体规则以本轮岛服资料为准。''';
 
 const _islandCounters = {
-  'sceneLookups',
-  'sceneWithPictures',
-  'sceneImages',
-  'sceneWithCaption',
-  'sceneRecognized',
-  'sceneCached',
-  'sceneTimeout',
-  'sceneFailed',
-  'sceneSkipped',
   'appointment_confirmed',
   'appointment_urgent',
   'appointment_cued',

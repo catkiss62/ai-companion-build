@@ -9,14 +9,19 @@ import '../ai/prompt_builder.dart';
 import '../database/app_database.dart';
 import '../database/conversation_source_store.dart';
 import '../database/brain_work_fence.dart';
+import '../desire/proactive_presentation.dart';
 import '../diagnostics/model_usage_telemetry.dart';
 import '../emotion/emotion_classifier_service.dart';
 import '../emotion/emotion_contract.dart';
 import '../models/chat_message.dart';
 import '../models/chat_segment.dart';
+import '../models/proactive_intent.dart';
+import '../models/proactive_notification_settings.dart';
 import '../platform/android_bridge.dart';
 import 'creative_contract.dart';
 import 'creative_autonomy_policy.dart';
+import 'creative_release.dart';
+import 'creative_share.dart';
 import 'creative_store.dart';
 import 'creative_preview_proof.dart';
 
@@ -67,6 +72,79 @@ class CreativeDelivery {
     if ((int.tryParse(raw.split('|').last) ?? 0) > DateTime.now().millisecondsSinceEpoch) return false;
     return (await sql.rawQuery("SELECT 1 FROM generation_jobs WHERE status IN "
         "('pending','running','retry_wait','awaiting_confirmation') LIMIT 1")).isEmpty;
+  }
+
+  /// A dated gift gets one local delivery opportunity per quiet interval.
+  /// Use the same writer lease as other proactive messages.
+  Future<bool> deliverGift() async {
+    final started = now().toLocal();
+    if (started.hour < 22 || await db.getSetting(CreativeAutonomyPolicy.enabledKey) != '1' ||
+        !await db.brainWorkAllowed()) return false;
+    final sql = await db.database;
+    // Only probe keys here. Read the actual work after acquiring the fence.
+    final candidates = await sql.query('settings', columns: ['key'],
+      where: 'key GLOB ? AND value LIKE ? AND value LIKE ? AND value LIKE ?',
+      whereArgs: ['${CreativeContract.metaPrefix}*', '%"target_day"%', '%"${CreativeRelease.day(started)}"%', '%"private"%']);
+    if (candidates.isEmpty || !await CreativeRelease.quietForGift(sql, started) ||
+        await db.isLocalLeaseHeld('chat_turn_lease') || !await db.tryAcquireProactiveLease()) return false;
+    try {
+      final fence = await db.captureBrainWorkFence(leaseKey: 'proactive_lease_until', settingKeys: const [
+        CreativeAutonomyPolicy.enabledKey, CreativeAutonomyPolicy.epochKey,
+        'conversation_context_reset_at', 'conversation_context_reset_count',
+      ]);
+      if (fence == null || fence.expectedSettings[CreativeAutonomyPolicy.enabledKey] != '1') return false;
+      final epoch = fence.expectedSettings[CreativeAutonomyPolicy.epochKey]!;
+      for (final row in candidates) {
+        final workKey = row['key'] as String;
+        final work = CreativeContract.decode(await db.getSetting(workKey));
+        if (work['id'] is! String || work['request_id'] is! String ||
+            workKey != CreativeStore.key(work['id'] as String) ||
+            !CreativeRelease.dueTonight(work, started) || !await CreativeRelease.validSource(sql, work)) continue;
+        final share = CreativeShare(work, epoch, guaranteed: true);
+        final messageId = CreativeContract.completionMessageId(
+          share.id, work['request_id'] as String, work['current'] as String);
+        if ((await db.getSetting('${CreativeContract.receiptPrefix}$messageId') ?? '').isNotEmpty ||
+            await db.messageById(messageId) != null) continue;
+
+        final title = work['title'] is String
+            ? (work['title'] as String).trim().replaceAll(RegExp(r'\s+'), ' ') : '';
+        final text = title.isEmpty || title == '小作品' || title.length > 50
+            ? '给你做了份小礼物，想在今天送给你。等你有空了，点开看看呀。'
+            : '想把《$title》留到今天送给你。等你有空了，点开看看呀。';
+        final deviceId = await db.ensureDeviceId();
+        final at = now().toLocal();
+        if (!CreativeRelease.dueTonight(work, at)) return false;
+        final message = ChatMessage(id: messageId, role: 'assistant', content: text,
+          createdAt: at, deviceId: deviceId, isProactive: true, expectsReply: false,
+          proactiveIntent: ProactiveIntentKind.socialShare.key, proactiveDelivery: 'quiet',
+          segments: ChatSegmentCodec.parseAssistantText(text));
+        final block = await db.commitProactiveMessageIfCurrent(
+          message: message, evaluationStartedAt: started, deliveryAt: at, workFence: fence,
+          creativeShare: share, proactiveTriggerReason: 'creative_share:${share.id}',
+          enforceProactiveBudget: false);
+        if (block != null) return false;
+        if (await db.brainWorkFenceCurrent(fence)) await _notifyGift(message);
+        return true;
+      }
+      return false;
+    } finally {
+      await db.releaseProactiveLease();
+    }
+  }
+
+  Future<void> _notifyGift(ChatMessage message) async {
+    try {
+      final popup = ProactivePopupMode.fromSetting(await db.getSetting('proactive_popup_mode'));
+      final sound = ProactiveNotificationSound.fromSetting(await db.getSetting('proactive_notification_sound'));
+      final privacy = ProactiveNotificationPrivacy.fromKey(await db.getSetting('proactive_notification_privacy'));
+      const kind = ProactiveIntentKind.socialShare;
+      await AndroidBridge.instance.incrementOverlayUnread();
+      await AndroidBridge.instance.postCompanionNotification(
+        title: kind.notificationTitle,
+        body: ProactivePresentationPolicy.notificationBody(kind: kind, fullText: message.content, privacy: privacy),
+        messageId: message.id, intentKind: message.proactiveIntent,
+        deliveryStyle: popup.effectiveDeliveryStyle(message.proactiveDelivery), soundKey: sound.key);
+    } catch (_) { /* A device notification failure must never duplicate a committed gift. */ }
   }
 
   Future<void> runOnce() async {

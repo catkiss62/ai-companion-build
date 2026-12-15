@@ -14,7 +14,7 @@ class CreativeAutonomyPolicy {
   static const maxPrivateWorks = 8;
   static bool autonomous(Map work) => work['origin'] == 'autonomous';
   static bool usesPrivateSlot(Map work) => autonomous(work) && work['visibility'] == 'private' &&
-      work['preempt'] != 'import' && work['preempt'] != 'self_retired';
+      (work['status'] == 'ready' || work['preempt'] != 'import') && work['preempt'] != 'self_retired';
   static bool visible(Map work) => work.isNotEmpty && work['status'] != 'deleted' &&
       (!autonomous(work) || work['visibility'] == 'shared');
 

@@ -62,7 +62,6 @@ class IslandStore {
   static Future<void> prepareDsh(Database db) => db.transaction((txn) async {
     await IslandCoinLedger.createEffects(txn);
     await _createDshGeneration(txn);
-    await createIslandWishes(txn);
     await _createStoryPhotos(txn);
     // Keep the old label for grouping and memory queries. Newer versions
     // display the precise stage supplied by the official receipt.

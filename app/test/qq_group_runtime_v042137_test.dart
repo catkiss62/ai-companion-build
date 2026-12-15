@@ -417,7 +417,7 @@ void main(){
     }
     await observed('group-a',clock.subtract(const Duration(minutes:9,seconds:59)));
     await observed('group-b',clock);
-    handler=(r,b)async=>b['stream']==true?_sse('来看看[QQ表情]🐳'):_json({'safe':true});
+    handler=(r,b)async=>b['stream']==true?_sse('来看看[QQ表情][旺柴]🐳'):_json({'safe':true});
     await runtime.checkGroupPresence();
     expect(requests,isEmpty);
     expect(await db.getSetting('qq_presence_last_day:$scope'),isNull);
@@ -1335,13 +1335,13 @@ void main(){
   });
   test('group image and text can be semantically mismatched without an extra value gate',()async{
     await runtime.stop();vision=_Vision(secure);runtime=create(stickerService:_Stickers(db));
-    handler=(r,b)async=>b['stream']==true?_sse('突然路过\n<sticker_choice>with_text:s1</sticker_choice>'):_json(b['max_tokens']==60?{'safe':true}:{'participation':'join'});
+    handler=(r,b)async=>b['stream']==true?_sse('突然路过[旺柴]\n<sticker_choice>with_text:s1</sticker_choice>'):_json(b['max_tokens']==60?{'safe':true}:{'participation':'join'});
     await accept('mixed-sticker','刚聊别的也能发图');await runtime.process(cid());
     expect(api.uploads,1);expect(api.sent.length,1);expect(api.sent.single['text'],'突然路过');expect(api.sent.single['fileInfo'],'fixture-image-token');
     expect(api.sent.map((m)=>m['text']).join(),isNot(contains('sticker_choice')));
   });
   test('one writer invocation chooses three complete messages and one reply turn',()async{
-    handler=(r,b)async=>b['stream']==true?_sse('来了\n<qq_next_message/>\n刚想说这个\n<qq_next_message/>\n笑死'):
+    handler=(r,b)async=>b['stream']==true?_sse('来了[旺柴]\n<qq_next_message/>\n刚想说这个\n<qq_next_message/>\n笑死[捂脸]'):
       _json(b['max_tokens']==60?{'safe':true}:{'participation':'join'});
     await accept('three-parts','你也来聊聊');await runtime.process(cid());
     expect(requests.where((r)=>jsonDecode(r.body)['stream']==true),hasLength(1));

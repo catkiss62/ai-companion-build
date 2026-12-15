@@ -119,6 +119,54 @@ class CreativePreviewSmokeTest {
         assertEquals(0,result["milestone_steps"])
     }
 
+    @Test fun captionCanPaintAboveAnotherLayerWithoutTakingInput() {
+        val source = """<style>body{background:#214760;color:white}
+            #stack{position:relative;height:100px}#base,#caption{position:absolute;inset:0;padding:16px}
+            #base{background:#19344b}#caption{pointer-events:none}</style>
+            <button id="go">揭晓</button>
+            <div id="stack"><div id="base">底层</div><div hidden id="caption">月光</div></div>
+            <button id="again">继续</button><p id="status">等候</p>
+            <script>const label=document.querySelector('#caption');
+            document.querySelector('#go').onclick=()=>label.hidden=false;
+            document.querySelector('#again').onclick=()=>{
+              if (!label.hasAttribute('style') && getComputedStyle(label).pointerEvents==='none')
+                document.querySelector('#status').textContent='保持穿透';
+            };</script>"""
+        val result=check(source,listOf(
+            mapOf("click" to "#go", "wait_ms" to "1000", "selector" to "#caption", "text" to "月光"),
+            mapOf("click" to "#again", "selector" to "#status", "text" to "保持穿透")))
+        assertEquals(result["errors"].toString(),true,result["ok"])
+        assertEquals(1,result["milestone_clicks"])
+    }
+
+    @Test fun aNewEndingBelowTheViewportIsScrolledIntoViewButAnOldOneCannotPass() {
+        val source = """<style>body{background:#19344b;color:white}#ending{background:#167b85;padding:20px}</style>
+            <button id="go">揭晓</button><div style="height:220vh">长页面</div>
+            <div hidden id="ending">完成</div>
+            <script>document.querySelector('#go').onclick=()=>document.querySelector('#ending').hidden=false;</script>"""
+        val step=listOf(mapOf("click" to "#go","selector" to "#ending","text" to "完成","wait_ms" to "1000"))
+        val result=check(source,step)
+        assertEquals(result["errors"].toString(),true,result["ok"])
+        assertEquals(1,result["milestone_steps"])
+        val existing=check(source.replace("<div hidden","<div"),step)
+        assertEquals(false,existing["ok"])
+        assertTrue(existing["errors"].toString().contains("已经可见"))
+    }
+
+    @Test fun invisibleCaptionAndMismatchedTextGiveDistinctReasons() {
+        val source = """<button id="go">揭晓</button><p id="caption" style="opacity:0;pointer-events:none">完成</p>"""
+        val step=listOf(mapOf("click" to "#go","selector" to "#caption","text" to "完成","wait_ms" to "400"))
+        val transparent=check(source,step)
+        assertEquals(false,transparent["ok"])
+        assertTrue(transparent["errors"].toString().contains("透明"))
+        val wrongText=check(source.replace("opacity:0","opacity:1").replace("完成","进行中"),step)
+        assertEquals(false,wrongText["ok"])
+        assertTrue(wrongText["errors"].toString().contains("文字不匹配"))
+        val missing=check(source.replace("id=\"caption\"","id=\"other\""),step)
+        assertEquals(false,missing["ok"])
+        assertTrue(missing["errors"].toString().contains("元素未出现"))
+    }
+
     @Test fun coveredControlCannotProvePlayerCanReachTheMilestone() {
         val source = """<style>body{background:#61849a}aside{position:fixed;inset:0;background:white;z-index:2}</style>
             <button id="press" onclick="document.querySelector('#reward').hidden=false">继续</button>
@@ -141,6 +189,11 @@ class CreativePreviewSmokeTest {
         assertEquals(false, result["ok"])
         assertEquals(0, result["milestone_steps"])
         assertTrue(result["errors"].toString().contains("未观察到预期结果"))
+        assertTrue(result["errors"].toString().contains("被其他图层遮挡"))
+        val caption=check("<style>#reward{pointer-events:none}</style>"+source, listOf(
+            mapOf("click" to "#press","wait_ms" to "400","selector" to "#reward","text" to "奖励")))
+        assertEquals(false,caption["ok"])
+        assertTrue(caption["errors"].toString().contains("被其他图层遮挡"))
     }
 
     @Test fun alreadyVisibleTitleCannotProveNewReward() {

@@ -65,6 +65,81 @@ class DailySpend {
     });
   }
 
+  /// Full diagnostic only. Reuse the local ledger's stored estimates, including
+  /// calls that have aged out of the recent model telemetry window.
+  static Future<Map<String, Object?>> diagnostics(
+    AppDatabase db, {
+    DateTime? now,
+  }) async {
+    final localDay = day(now ?? DateTime.now());
+    final rows = await (await db.database).query(
+      'settings',
+      columns: ['value'],
+      where: 'key GLOB ?',
+      whereArgs: ['$prefix$localDay:*'],
+    );
+    final total = _SpendTotals();
+    final groups = <String, _SpendTotals>{};
+    var invalidRows = 0;
+    for (final row in rows) {
+      final value = row['value'];
+      Object? item;
+      try {
+        if (value is String) item = jsonDecode(value);
+      } on FormatException {
+        // A damaged local row must not discard the remaining aggregates.
+      }
+      if (item is! Map) {
+        invalidRows++;
+        continue;
+      }
+      total.add(item);
+      final category = _category(item['lane']);
+      groups.putIfAbsent(category, _SpendTotals.new).add(item);
+    }
+    return {
+      'localDay': localDay,
+      'total': total.summary(),
+      'byCategory': groups.map((key, value) => MapEntry(key, value.summary())),
+      'invalidRows': invalidRows,
+    };
+  }
+
+  // Never export an arbitrary lane, attempt ID, endpoint or stored payload.
+  // Each attempt belongs to one feature, e.g. QQ history extraction is QQ.
+  static String _category(Object? lane) {
+    if (lane is! String) return 'other';
+    if (lane.startsWith('qq_')) return 'qq';
+    if (lane.startsWith('fishbowl_')) return 'fishbowl';
+    if (lane.startsWith('cedar_')) return 'cedar';
+    if (lane.startsWith('creative_')) return 'creative';
+    if (lane.startsWith('memory_') ||
+        lane == 'explicit_memory_query_expansion' ||
+        lane == 'conversation_summary' ||
+        lane == 'personality_evidence_review') {
+      return 'memory';
+    }
+    if (lane.startsWith('vision_') ||
+        lane.startsWith('image_') ||
+        lane.startsWith('illustration_') ||
+        lane == 'vision') {
+      return 'images';
+    }
+    if (lane.startsWith('agent_') ||
+        lane == 'web_question_plan' ||
+        lane == 'web_appraisal') {
+      return 'planning';
+    }
+    if (lane.startsWith('chat_') ||
+        lane == 'final_reply' ||
+        lane == 'proactive_final_reply' ||
+        lane == 'message_translation' ||
+        lane == 'reasoning_translation') {
+      return 'chat';
+    }
+    return 'other';
+  }
+
   static Future<({String label, String detail})> today(AppDatabase db, {DateTime? now}) async {
     final handle = await db.database;
     final rows = await handle.query('settings', columns: ['value'], where: 'key LIKE ?',
@@ -88,4 +163,41 @@ class DailySpend {
         '${hits + misses > 0 ? '已记录输入缓存命中率 ${(hits * 100 / (hits + misses)).toStringAsFixed(1)}%（$measured 次完整用量；升级前未记录的调用不计入）。' : ''}'
         '不是账户账单，不包含其他设备或 App。价格参考 $priceVersion；工作日高峰价未扣除节假日优惠，可能偏高。');
   }
+}
+
+class _SpendTotals {
+  int attempts = 0, unpriced = 0, tokenSamples = 0;
+  int hit = 0, miss = 0, completion = 0;
+  double knownEstimateCny = 0;
+
+  void add(Map item) {
+    attempts++;
+    final amount = item['amount'];
+    if (item['known'] == true && amount is num && amount.isFinite && amount >= 0) {
+      knownEstimateCny += amount;
+    } else {
+      unpriced++;
+    }
+    final tokens = item['tokens'];
+    if (tokens is! Map) return;
+    final h = tokens['prompt_cache_hit_tokens'];
+    final m = tokens['prompt_cache_miss_tokens'];
+    final c = tokens['completion_tokens'];
+    if (h is! int || m is! int || c is! int || h < 0 || m < 0 || c < 0) return;
+    tokenSamples++;
+    hit += h;
+    miss += m;
+    completion += c;
+  }
+
+  Map<String, Object?> summary() => {
+    'attempts': attempts,
+    'unpriced': unpriced,
+    'knownEstimateCny': knownEstimateCny,
+    'tokenSamples': tokenSamples,
+    'hitTokens': hit,
+    'missTokens': miss,
+    'completionTokens': completion,
+    'hitRatio': hit + miss > 0 ? hit / (hit + miss) : null,
+  };
 }

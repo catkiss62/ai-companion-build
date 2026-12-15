@@ -191,7 +191,7 @@ class CreativeWorkspace {
       'creative_brief': work['brief'],
       'required_interaction': work['interaction'] ?? 'unspecified',
     })},
-    {'role': 'user', 'content': jsonEncode({
+    ..._historyWithSnapshot(state, {
       'saved_plan': state['plan'],
       if (state['illustration'] is Map) 'illustration': state['illustration'],
       'files': manifest(state), 'last_feedback': state['feedback'],
@@ -200,9 +200,36 @@ class CreativeWorkspace {
       'recovery': state['recovery'] ?? '',
       if(state['visual_review'] is Map) 'visual_review': {
         for(final k in ['request_id','hash','status'])k:(state['visual_review'] as Map)[k]},
-    })},
-    ...(state['history'] as List).whereType<Map>().map((m) => Map<String, Object?>.from(m)),
+    }),
   ];
+
+  /// Keep the changing file manifest and checks after the stable request and
+  /// completed tool exchanges. Extend only the wire copy of the final receipt,
+  /// so a tool continuation still ends in role=tool and old snapshots are
+  /// never replayed from the checkpoint.
+  static List<Map<String, Object?>> _historyWithSnapshot(
+      Map<String, dynamic> state, Map<String, Object?> snapshot) {
+    final history = [
+      for (final row in (state['history'] as List).whereType<Map>())
+        Map<String, Object?>.from(row),
+    ];
+    if (history.isNotEmpty && (state['pending'] as List).isEmpty &&
+        history.last['role'] == 'tool' && history.last['content'] is String) {
+      try {
+        final result = jsonDecode(history.last['content'] as String);
+        if (result is Map && !result.containsKey('workspace_snapshot')) {
+          history.last['content'] = jsonEncode({...result, 'workspace_snapshot': snapshot});
+          return history;
+        }
+      } on FormatException {
+        // Legacy plain-text receipts retain the original request layout.
+      }
+    }
+    return [
+      {'role': 'user', 'content': jsonEncode(snapshot)},
+      ...history,
+    ];
+  }
 
   static Map<String, Object?> _tool(String name, String description,
       Map<String, Object?> properties, List<String> required) => {
@@ -252,6 +279,7 @@ class CreativeWorkspace {
   ];
 
   static const instruction = '''你是鲸鱼娘的小作品工作 Agent，负责实现作品，不扮演聊天角色。自主选择读写、局部修改、实际试玩和提交工具，根据实际结果继续工作。不要仅描述计划或一次输出整件作品 JSON。
+当前工作区快照在最后一条工具结果的 workspace_snapshot 中，未附带时见创作需求后的独立快照。文件清单、试玩验证和恢复要求以当前快照为准。
 origin=autonomous表示已经由伴侣独立决定的私有创作，以creative_brief和private_motive为目标，不伪造用户委托。完成只会私存，不发送消息或公开作品。origin=commission时，original_request 是用户原始要求，优先于 creative_brief 中额外推断；brief 提供创作心意和风格。不要擅自添加离线、随机对手、固定台词等限制。“我们一起玩”“和她对战”应使用真实伴侣互动，不能伪装成随机电脑。保留相关审美与心意，不需要整套角色设定。作品源码中不放私人聊天、密钥、思考或工程诊断。
 体验设计：先在work_plan的plan里确定最值得看、玩或感受的核心体验及适合的表现形式；内容与体验可以通过动态场景、完整画面、可操作装置或游戏表达，不默认缩成正反卡片。静态作品也可以有完整构图，不必强加互动。
 视觉设计：在work_plan的plan里简短确定贴合主题的风格、主色、视觉重点、字号层级与留白，再制作。保留她的心意和用户偏好，避免不分主题套通用卡片；少量装饰与动效服务主视觉。若交互是核心，让玩家的操作引出能看见的变化，交代进展、惊喜或收束；若是纯观赏作品，用画面、节奏或细节让它本身成立。可用本地SVG/Canvas做程序艺术，不能拿随机结果替代真实伴侣互动。

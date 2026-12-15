@@ -16,6 +16,7 @@ import '../mcp/cedar_delivery_verifier.dart';
 import '../mcp/cedar_delivery_attempt_store.dart';
 import '../creative/creative_inspiration_engine.dart';
 import '../creative/creative_store.dart';
+import '../creative/creative_release.dart';
 import '../phone/calendar_reminder_state.dart';
 import '../self/dream_engine.dart';
 import '../memory/background_recall_store.dart';
@@ -775,7 +776,7 @@ class ProactiveEngine {
             reasonSource: 'deep_reflection:${reflection.topic['id']}'));
         }
         for (final work in await CreativeStore(db).shareCandidates(evaluationStartedAt)) {
-          unifiedCandidates.add(DesireIntent(drive: DriveKey.curiosity, score: .56,
+          unifiedCandidates.add(DesireIntent(drive: DriveKey.curiosity, score: CreativeRelease.score(work, evaluationStartedAt),
             reason: '有一件已检查完成的私存小作品，可以考虑是否分享', wantAction: 'share_thought',
             reasonSource: 'creative_share:${work['id']}'));
         }

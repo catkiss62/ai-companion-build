@@ -27,10 +27,14 @@ void main() {
   });
   tearDown(() async => db.closeForTesting());
 
-  Future<Map<String, dynamic>> privateWork(String ideaId, {bool shared = false}) async {
+  Future<Map<String, dynamic>> privateWork(String ideaId, {bool shared = false, bool unfinished = false}) async {
     final work = store.autonomousWork({
       'id': ideaId, 'brief': '树叶小灯', 'motive': '想留下这个颜色', 'evidence': <Object?>[],
     }, clock, model: 'deepseek-flash', effort: 'max');
+    if (unfinished) {
+      expect(await store.write({}, work), true);
+      return work;
+    }
     final version = CreativeContract.hash(html);
     final ready = {...work, 'status': 'ready', 'visibility': shared ? 'shared' : 'private',
       'current': version, 'versions': [version], 'completed_request': work['request_id'],
@@ -97,7 +101,7 @@ void main() {
     expect(reviewed,true);
   });
 
-  test('restored chat and webpages wait; fresh chat can make a different work without reviving old work', () async {
+  test('restored chat and webpages wait; fresh chat can inspire work without resuming unfinished imports', () async {
     final when = clock.subtract(const Duration(hours:1));
     final oldPage = {'id':'za','fingerprint':'za','title':'旧页','summary':'归档前已读',
       'url':'https://example.org/a','source_domain':'example.org','provider':'fixture','drive_key':'curiosity',
@@ -108,7 +112,7 @@ void main() {
     await sql.insert('public_web_candidates',oldPage);
     await sql.insert('public_web_candidates',{...oldPage,'id':'zb','fingerprint':'zb'});
     for (var i=0;i<CreativeAutonomyPolicy.maxPrivateWorks;i++) {
-      await privateWork('imported-$i');
+      await privateWork('imported-$i', unfinished: true);
     }
     await db.setSetting(CreativeAutonomyPolicy.stateKey,jsonEncode({'schema':1,'ideas':[{
       'id':'frozen','motive':'旧想法','brief':'旧作品','status':'held','evidence':[]}
@@ -135,7 +139,7 @@ void main() {
     expect(await engine.maybeThink(now:clock.add(const Duration(hours:1))),true);
     expect(calls,1);
     final works=await store.list(includePrivate:true);
-    expect(works.where((item)=>item['preempt']=='import'),hasLength(8));
+    expect(works.where((item)=>item['preempt']=='import' && item['status']=='paused'),hasLength(8));
     expect(works.where((item)=>item['status']=='queued'),hasLength(1));
     expect(await store.shareCandidates(clock),isEmpty);
     final finalState=CreativeContract.decode(await db.getSetting(CreativeAutonomyPolicy.stateKey));
@@ -303,11 +307,14 @@ void main() {
 
   test('retirement cannot target a shared gift or a commissioned work', () async {
     final shared = await privateWork('shared-idea', shared: true);
+    final gift = await privateWork('scheduled-idea');
+    final scheduled = {...gift, 'target_day': '2026-10-13'};
+    expect(await store.write(gift, scheduled), isTrue);
     final commission = await store.commission(deepThinking: true, requestId: 'commission',
       messageId: 'commission-card', brief: '灯', requestQuote: '灯', latestText: '灯');
     await store.write(commission, {...commission, 'status': 'paused', 'idea_id': 'commission-idea',
       'visibility': 'private'});
-    for (final ideaId in ['shared-idea', 'commission-idea', 'unknown-idea']) {
+    for (final ideaId in ['shared-idea', 'scheduled-idea', 'commission-idea', 'unknown-idea']) {
       final engine = CreativeInspirationEngine(db, reviewer: (input) async {
         expect((input['private_works'] as List).whereType<Map>().any((w) => w['idea_id'] == ideaId), false);
         return {'action': 'retire', 'idea_id': ideaId};
@@ -315,6 +322,7 @@ void main() {
       expect(await engine.maybeThink(now: clock, manual: true), false);
     }
     expect(await store.get(shared['id'] as String), shared);
+    expect(await store.get(gift['id'] as String), scheduled);
     expect((await store.get(commission['id'] as String))['preempt'], isNot('self_retired'));
   });
 

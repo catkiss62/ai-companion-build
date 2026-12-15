@@ -177,14 +177,39 @@ void main() {
     await store.resumeAutonomous(); expect((await store.get(id))['status'], 'queued');
   });
 
-  test('completed private backup remains private and cannot auto-share after import', () async {
+  test('restored private work can compete for sharing without publishing a card or receipt', () async {
     final w = await privateWork(ready: true); final id = w['id'] as String;
     await db.importAll(await backup());
-    expect((await store.get(id))['visibility'], 'private');
-    expect(await store.claimShare(id, clock), isNull);
+    expect(await store.get(id), w);
+    expect((await store.shareCandidates(clock)).single['id'], id);
     expect(await db.getSetting('${CreativeContract.sourcePrefix}${w['current']}'), fixture.repaired);
-    await store.resumeAutonomous(); expect(await store.claimShare(id, clock), isNotNull);
+    expect(await store.claimShare(id, clock), isNotNull);
+    expect((await store.get(id))['visibility'], 'private');
     expect(await store.list(), isEmpty);
+    final sql = await db.database;
+    expect(await sql.query('settings', where: 'key GLOB ?', whereArgs: ['${CreativeContract.receiptPrefix}*']), isEmpty);
+    expect(await sql.query('messages', where: "role = 'assistant'"), isEmpty);
+  });
+
+  test('repeat imports lift old ready holds but preserve target day, cooldown and unfinished holds', () async {
+    final w = await privateWork(ready: true); final id = w['id'] as String;
+    final unfinished = await privateWork(ideaId: 'unfinished');
+    final tomorrow = DateTime(2026, 10, 13, 12);
+    final scheduled = {...w, 'target_day': '2026-10-13', 'share_after': tomorrow.millisecondsSinceEpoch};
+    final legacy = {...scheduled, 'preempt': 'import'};
+    expect(await store.write(w, legacy), true);
+    expect(CreativeAutonomyPolicy.usesPrivateSlot(legacy), isTrue);
+    expect((await store.diagnostics())['private_imported_paused'], 0);
+    for (var i = 0; i < 2; i++) {
+      await db.importAll(await backup());
+      expect(await store.get(id), scheduled);
+      final paused = await store.get(unfinished['id'] as String);
+      expect(paused['status'], 'paused');
+      expect(paused['preempt'], 'import');
+      expect(await store.list(), isEmpty);
+      expect(await store.shareCandidates(tomorrow.subtract(const Duration(minutes: 1))), isEmpty);
+      expect((await store.shareCandidates(tomorrow)).single['id'], id);
+    }
   });
 
   test('retired private work stays retired after import and continue', () async {

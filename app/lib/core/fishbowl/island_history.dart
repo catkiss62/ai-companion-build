@@ -232,7 +232,6 @@ String _decisionState(
   String path = '',
   Map input = const {},
   bool turn = false,
-  _DshCall? call,
 }) {
   final receipts = ack['receipts'];
   if (receipts is List && receipts.isNotEmpty) {
@@ -264,16 +263,9 @@ String _decisionState(
       IslandTravel.movement(world['do']) &&
       world['to'] is String &&
       (actual == '已到达' || actual == '已完成')) {
-    final places = islandReceiptPlaces(data);
-    final target = world['to'] as String;
+    final places = islandReceiptPlaces(data).map(_canonicalAddress);
     if (places.isNotEmpty &&
-        !_tripPlaceMatches(
-          places,
-          target,
-          call == null
-              ? null
-              : call.service._dsh.tripAliases.other(call, target),
-        )) {
+        !places.contains(_canonicalAddress(world['to'] as String))) {
       return '待核对';
     }
   }

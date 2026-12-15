@@ -22,9 +22,7 @@ import 'island_vehicle.dart';
 import 'island_model.dart';
 import 'island_guide.dart';
 import 'island_photo_library.dart';
-import 'island_scene_vision.dart';
 part 'island_life.dart';
-part 'island_scene.dart';
 part 'island_appointments.dart';
 part 'island_dsh.dart';
 part 'island_dsh_wire.dart';
@@ -64,7 +62,6 @@ class IslandService {
     this.resting,
     this.preference,
     this.dshTransport,
-    this.sceneReader,
     this.recap = IslandModel.recap,
     this.decide = IslandModel.complete,
     DateTime Function()? clock,
@@ -73,7 +70,6 @@ class IslandService {
     client: IslandClient(),
     resting: companionNeedsRest,
     preference: companionIslandPreference,
-    sceneReader: IslandSceneVision().read,
     store: IslandStore(),
     readCredential: SecureConfig.instance.readIslandBinding,
     writeCredential: SecureConfig.instance.writeIslandBinding,
@@ -85,7 +81,6 @@ class IslandService {
   final _walletReads = <(String, int, IslandRead), Future<void>>{};
   final IslandReceiver receiver = IslandReceiver();
   final DshTransport? dshTransport;
-  final IslandSceneReader? sceneReader;
 
   /// Best effort only. Diagnostics must never decide whether an action runs.
   Future<void> islandMetric(String fish, String key, {int amount = 1}) async {

@@ -20,6 +20,9 @@ import 'creative_contract.dart';
 import 'creative_illustration.dart';
 import 'creative_autonomy_policy.dart';
 import 'creative_delivery.dart';
+import 'creative_migration_v589.dart';
+import 'creative_recheck.dart';
+import 'creative_release.dart';
 import 'creative_store.dart';
 import 'creative_workspace.dart';
 import 'creative_preview_proof.dart';
@@ -45,7 +48,36 @@ class CreativeWorker {
     var delivering = false;
     final worker = CreativeWorker(db, triggerSource: triggerSource);
     final delivery = CreativeDelivery(db);
+    var maintaining = false;
+    DateTime? lastMaintenance;
+    DateTime? lastSweep;
+    Future<void> maintain() async {
+      if (maintaining) return;
+      final at = DateTime.now();
+      if (lastMaintenance != null && at.difference(lastMaintenance!).abs() < const Duration(minutes: 1)) return;
+      maintaining = true;
+      lastMaintenance = at;
+      try {
+        if (!await db.brainWorkAllowed()) return;
+        final sql = await db.database;
+        if (!await const CreativeMigrationV589().run(sql, at, cleanup: CreativeStore(db).collectUnusedSources)) return;
+        if (at.hour >= 22) await delivery.deliverGift();
+        if (lastSweep == null || at.difference(lastSweep!).abs() >= const Duration(minutes: 15) ||
+            CreativeRelease.day(lastSweep!) != CreativeRelease.day(at)) {
+          await CreativeRelease.shelveExpired(sql, at);
+          lastSweep = at;
+          if (triggerSource == 'foreground_poll') await CreativeRecheck(db).runOnce();
+        }
+      } catch (_) {
+        // The next poll retries a locked restore or unavailable platform.
+      } finally {
+        maintaining = false;
+      }
+    }
+
+    unawaited(maintain());
     return Timer.periodic(const Duration(seconds: 5), (_) {
+      unawaited(maintain());
       if (!running) {
         running = true;
         unawaited(() async { try { await worker.runOnce(); } catch (_) {} finally { running = false; } }());
@@ -607,6 +639,8 @@ class CreativeWorker {
 
   static String _savedNote(Map<String, dynamic> agent, String reason) =>
       '$reason；${CreativeWorkspace.files(agent).isEmpty ? '尚未生成有效草稿' : '已保存制作进度'}';
+
+  static List<Map<String, String>> previewChecks(Object? raw) => _checks(raw);
 
   static List<Map<String, String>> _checks(Object? raw) {
     if (raw is! List || raw.isEmpty || raw.length > 6) {
