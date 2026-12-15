@@ -267,7 +267,7 @@ void main() {
     expect(await records.complete(scope,second,[],[]),false);
     final stages=<String>[];
     await service.restoreBackupBundle(old.filePath,onStage:(s) async {stages.add(s);});
-    expect(stages,containsAllInOrder(['attachments','album','shared_media','portable','journal','qq','activate','preferences','database']));
+    expect(stages,containsAllInOrder(['attachments','album','shared_media','portable','journal','qq','activate','preferences','secure','island_photos','database']));
     expect(await records.list(),isEmpty);
     expect(await records.complete(scope,first,[],[]),false);
     await service.restoreBackupBundle(kept.filePath);
@@ -613,6 +613,24 @@ void main() {
     expect(native.busy, isFalse);
     expect(native.restoredModels, isFalse);
     expect(await db.getSetting('snapshot_recovery_pending_v1'), '');
+  });
+
+  test('identical saved configuration is rechecked after the native write', () async {
+    await fixture();
+    final bundle = await service.exportBackupBundle();
+    var reachedSecure = false;
+    await service.restoreBackupBundle(bundle.filePath, onStage: (stage) async {
+      if (stage == 'secure') {
+        reachedSecure = true;
+        // The archive and initial snapshot match. A late change cannot make
+        // the restore skip replacement of a value or a missing field.
+        await secure.writeEndpoint('https://late.invalid/v1');
+        await secure.writeJevEnabled(false);
+      }
+    });
+    expect(reachedSecure, isTrue);
+    expect(await secure.readEndpoint(), 'https://example.com/v1/chat/completions');
+    expect(await secure.readJevEnabled(), isTrue);
   });
 
   test('failure after native writes restores files prefs secure config and database', () async {

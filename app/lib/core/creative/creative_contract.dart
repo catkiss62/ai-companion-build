@@ -17,6 +17,7 @@ class CreativeContract {
   static const maxSnapshotBytes = 48000;
   static const maxHtmlBytes = 800000;
   static const active = {'queued', 'building', 'checking'};
+  static const importPauseNote = '从存档恢复；等待你继续';
   static Map<String, dynamic> decode(String? raw) =>
       raw == null || raw.isEmpty ? {} : Map<String, dynamic>.from(jsonDecode(raw) as Map);
   static String hash(String value) => sha256.convert(utf8.encode(value)).toString();
@@ -215,6 +216,16 @@ class CreativeContract {
           // original schedule and cooldown, including on a second restore of
           // a backup that an older build marked as paused.
           if (data['status'] != 'ready') {
+            // All unfinished imports are held outside the private slot budget.
+            // Only work actively interrupted by restore can be offered again.
+            // Preserve the distinction across repeated imports. Older builds
+            // marked only interrupted jobs with the explicit import note.
+            if (active.contains(data['status'])) {
+              data['import_pause_origin'] = 'active';
+            } else if (data['preempt'] != 'import') {
+              data['import_pause_origin'] =
+                  data['preempt'] == 'user_stop' ? 'user_stop' : data['status'];
+            }
             data['preempt'] = 'import';
           } else if (data['preempt'] == 'import') {
             data['preempt'] = '';
@@ -223,7 +234,7 @@ class CreativeContract {
         }
         if (key.startsWith(metaPrefix) && active.contains(data['status'])) {
           data['status'] = 'paused';
-          data['note'] = '从存档恢复；等待你继续';
+          data['note'] = importPauseNote;
           data['retry_at'] = 0;
           data['preempt'] = 'import';
           rows[i] = {...row, 'value': jsonEncode(data)};

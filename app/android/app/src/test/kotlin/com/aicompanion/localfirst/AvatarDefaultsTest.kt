@@ -2,6 +2,8 @@ package com.aicompanion.localfirst
 
 import android.app.Application
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import com.catkiss.senlive2dcompanion.CaicaiModelRepository
 import com.catkiss.senlive2dcompanion.Live2DProfiles
 import org.junit.Assert.*
@@ -10,6 +12,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
@@ -55,6 +59,49 @@ class AvatarDefaultsTest {
                 "overlay_state" to overlay,
             ))
             assertEquals(overlay, restored.getValue("overlay_state"))
+        }
+    }
+
+    @Test fun ordinaryRestoreSkipsIdenticalSettingsAndRollsBackRemovedKeys() {
+        val app: Application = RuntimeEnvironment.getApplication()
+        val real = app.getSharedPreferences("companion_runtime", Context.MODE_PRIVATE)
+        real.edit().putInt("word_slice_best", 73).putString("device_only", "keep").commit()
+        var edits = 0
+        val watched = object : SharedPreferences by real {
+            override fun edit(): SharedPreferences.Editor {
+                edits++
+                return real.edit()
+            }
+        }
+        val context = object : ContextWrapper(app) {
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+                if (name == "companion_runtime") watched else super.getSharedPreferences(name, mode)
+        }
+        val portable = PortableCompanionState(context, CaicaiModelRepository(app)) {
+            fail("settings restore must not release the renderer")
+        }
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            for (remove in listOf(false, true)) {
+                val snapshot = portable.begin()
+                val token = snapshot["token"] as String
+                val input = (snapshot["preferences"] as Map<*, *>).entries
+                    .associate { it.key as String to it.value }.toMutableMap()
+                if (remove) input["companion_runtime"] = emptyMap<String, Any>()
+                edits = 0
+                worker.submit { portable.apply(token, input, restoreModels = false) }
+                    .get(10, TimeUnit.SECONDS)
+                assertTrue(portable.busy)
+                assertEquals(if (remove) 1 else 0, edits)
+                assertEquals(!remove, real.contains("word_slice_best"))
+                portable.finish(token, commit = !remove)
+                assertFalse(portable.busy)
+                assertEquals(73, real.getInt("word_slice_best", 0))
+                assertEquals("keep", real.getString("device_only", null))
+            }
+        } finally {
+            worker.shutdown()
+            portable.dispose()
         }
     }
 

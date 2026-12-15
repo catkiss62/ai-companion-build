@@ -41,6 +41,39 @@ class QqVisionReview {
     }) ?? false;
   }
 
+  /// A wake can consult at most one outer attachment. An explicit reference
+  /// is authoritative. Without one, never borrow a bystander's picture.
+  QqCollectionTarget? wakePicture(Map<String, Object?> focus, int now, int resetAt) {
+    final sources = _groupSources[focus['conversation_id']];
+    if (sources == null) return null;
+    final meta = QqMessageMaterial.fromRow(focus);
+    final seq = focus['seq'] as int;
+    final referenced = meta.kind == 'quote' || meta.reference.isNotEmpty ||
+        (focus['reply_to'] as String? ?? '').isNotEmpty;
+    QqReviewSource? source;
+    if (referenced) {
+      source = resolve(focus, now, resetAt);
+    } else if (meta.imageOrigins.isNotEmpty) {
+      source = sources[seq];
+    } else {
+      final recent = sources.values.where((s) =>
+          s.row['sender'] == focus['sender'] && (s.row['seq'] as int) < seq &&
+          now - (s.row['received_at'] as int) <= _recentMs &&
+          (s.row['observed_at'] as int) >= resetAt).take(2).toList();
+      if (recent.length != 1) return null;
+      source = recent.single;
+    }
+    if (source == null || source.row['role'] != 'user' ||
+        source.row['accepted_identity'] != focus['accepted_identity'] ||
+        source.row['accepted_policy'] != focus['accepted_policy'] ||
+        (source.row['observed_at'] as int) < resetAt) return null;
+    final item = QqMessageMaterial.fromRow(source.row);
+    if (item.partial || item.imageOrigins.length != 1 ||
+        item.imageOrigins.single != 'outer' || source.urls.length != 1 ||
+        source.urls.single == null) return null;
+    return (source:source, ordinal:0);
+  }
+
   // A description of the first picture isn't a request to save it.
   // Do not change the independent ordinal rules for normal vision questions.
   static int? _collectionOrdinal(String text, int count) {

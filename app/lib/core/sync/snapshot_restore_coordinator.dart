@@ -32,7 +32,7 @@ class SnapshotInstallPlan {
       await directory.activate();
     }
     if (portable != null) await onStage?.call('preferences');
-    await portable?.activate();
+    await portable?.activate(onStage: onStage);
   }
 
   Future<void> rollback() async {
@@ -211,7 +211,7 @@ class SnapshotRestoreCoordinator {
         try {await const MethodChannel('ai_companion/qq_private_control').invokeMethod<void>('stop', {'reason':'snapshot_restore'});} on MissingPluginException { /* Native-less tests. */ } on PlatformException { /* DB master flag and restore epoch independently fence QQ. */ }
         await onStage?.call('activate');
         await plan.activate(onStage: onStage);
-        await IslandStories(db).prepareRestore(id);
+        await IslandStories(db).prepareRestore(id, onStage: onStage);
         await commitDatabase({
           commitKey: id, pendingKey: id,
           'runtime_state_epoch_v1': id,

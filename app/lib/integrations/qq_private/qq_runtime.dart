@@ -64,6 +64,10 @@ import 'qq_voice.dart';
 import '../../core/tts/tts_playback_tuning.dart';
 import 'qq_echo.dart';
 
+import 'qq_message_text.dart';
+import '../../core/ai/qq_vision_observation.dart';
+
+part 'qq_group_wake.dart';
 part 'qq_group_presence.dart';
 part 'qq_group_singing.dart';
 
@@ -121,6 +125,7 @@ class QqRuntime {
   final _clients=<DeepSeekClient>{};final _inflight=<Future<void>>{};
   bool _stopped=false,_drawingBusy=false;
   GenerationCancellationToken? _activeDecision;
+  DateTime? _lastNightResultAt;
   static String scope(QqPrivateConfig c)=>QqStore.hash([c.appId,c.namespace,c.owner]);
   static String policy(QqPrivateConfig c,QqOptions o)=>QqStore.hash([c.appId,c.namespace,c.owner,c.replyChannel,o.toJson()]);
   bool _sameDevice(QqPrivateConfig c)=>c.appId==config.appId && c.secret==config.secret && c.namespace==config.namespace;
@@ -361,12 +366,21 @@ class QqRuntime {
     final client=clientFactory(() async=>!await current());_clients.add(client);
     final tasks=QqReplyTasks(store);QqPendingReply? prior;Map<String,dynamic>? reusedDraft;
     var ownsDrawing=false,sentAny=false,imageSent=false,continuedPrior=false;
+    var wakingGroup = false;
+    int? firstWakeReceipt;
+    var wakeCommitted = false;
+    Future<void> commitWake() async {
+      if (!wakingGroup || wakeCommitted || firstWakeReceipt == null) return;
+      await store.confirmGroupWake(b, firstWakeReceipt!);
+      wakeCommitted = true;
+    }
     var illustrationPrepared=false, illustrationRetried=false;var phase='context';final operationClock=Stopwatch()..start();
     try {
       if(!await current()) {await store.mark(b,'context_invalidated');return;}
       final rhythm=await QqCircadianProjection.read(store.db,now());
       final rest=rhythm.resting;
-      final wakingGroup = b.group && rest;
+      wakingGroup = b.group && rest;
+      final direct = <Map<String, Object?>>[];
       final boundMember = b.group ? o.ownerMembers[b.target] : null;
       bool isBoundOwner(Map<String, Object?> row) => boundMember != null &&
           row['role'] == 'user' && row['owner'] == 1 && row['sender'] == boundMember;
@@ -380,13 +394,21 @@ class QqRuntime {
       if(b.group && !o.groups.contains(b.target)) {await store.mark(b,'watching');status('watching');return;}
       if (wakingGroup) {
         final directSeqs = await store.directMentionSeqs(b);
-        final previous = int.tryParse(await store.db.getSetting(QqStore.groupWakeKey(cid)) ?? '');
-        if (directSeqs.isEmpty || (previous != null &&
-            now().millisecondsSinceEpoch - previous < QqStore.groupWakeCooldown.inMilliseconds)) {
-          await store.mark(b, 'watching');status('resting');return;
+        if (directSeqs.isEmpty) {
+          await store.mark(b, 'watching');_nightListening();return;
         }
-        final directRows = b.rows.reversed.where((row) => directSeqs.contains(row['seq']));
-        replyRow = directRows.where(isBoundOwner).firstOrNull ?? directRows.first;
+        final previous = int.tryParse(await store.db.getSetting(QqStore.groupWakeKey(cid)) ?? '');
+        if (previous != null && now().millisecondsSinceEpoch - previous < QqStore.groupWakeCooldown.inMilliseconds) {
+          await store.mark(b, 'watching');_nightResult('night_cooldown');return;
+        }
+        final rows = b.rows.reversed.where((row) => directSeqs.contains(row['seq']));
+        final owner = rows.where(isBoundOwner).firstOrNull;
+        if (owner != null) {
+          direct.add(owner);
+        } else {
+          direct.addAll(rows.take(8));
+        }
+        replyRow = direct.first;
       }
       final boundOwnerReplySeq = isBoundOwner(replyRow) ? replyRow['seq'] as int : null;
       final songIntent = wakingGroup ? null : anchoredSong;
@@ -489,26 +511,26 @@ class QqRuntime {
       var drawingAddressed=!b.group;
       final webAllowed=b.group && !wakingGroup && o.webSearchGroups.contains(b.target);
       var webEvidence='';
+      String wakeContext = '';
       if (wakingGroup) {
         phase = 'participation';
-        if (boundOwnerReplySeq == null) {
-          final focus = await reader.participationFocus([replyRow]);
-          final comment = focus.firstOrNull?['outer_comment'] as String? ?? '';
-          final cancellation = GenerationCancellationToken();
-          _activeDecision = cancellation;
-          try {
-            if (!await judge.wakeQuestion(model: model, outerComment: comment,
-                current: current, cancellationToken: cancellation)) {
-              await store.mark(b, 'watching');status('resting');return;
-            }
-          } finally {
-            cancellation.cancel();
-            if (identical(_activeDecision, cancellation)) _activeDecision = null;
-          }
+        status('night_checking');
+        final focus = await _wakeFocus(direct, boundOwnerReplySeq != null,
+            judge, model, visionAt, reset, current);
+        if (focus == null) {
+          await store.mark(b, 'watching');_nightResult('night_declined');return;
         }
+        replyRow = focus.row;
         if (!await current() ||
             !await store.reserveGroupWake(b, replyRow['seq'] as int, now().millisecondsSinceEpoch)) {
-          await store.mark(b, 'watching');status('resting');return;
+          await store.mark(b, 'watching');_nightResult('night_busy');return;
+        }
+        drawingAddressed = true;
+        if (focus.picture != null) {
+          phase = 'vision';
+          status('night_vision');
+          wakeContext = await _wakeObservation(focus.picture!, b, reader, model, current, qqStamp);
+          if (!await current()) throw const BrainWorkInvalidated();
         }
       } else if(b.group) {
         phase='participation';
@@ -599,7 +621,7 @@ class QqRuntime {
       }
       String prompt;String data;
       if(b.group) {
-        qqStamp=[];
+        if (!wakingGroup) qqStamp=[];
         data = await reader.groupContext(cid,
           through: b.through, stamp: qqStamp, resetAt: reset,
           includeDeliveredAfterThrough: true,
@@ -607,6 +629,7 @@ class QqRuntime {
           recallQuery: QqMentionTargets.withoutLeadingMentions(replyRow['content'] as String),
           recallThrough: replyRow['seq'] as int,
         );
+        if (wakeContext.isNotEmpty) data+='\n$wakeContext';
         final expression=await QqGroupLearning(store).projection(cid);styleStamp=expression.stamp;
         final boundOwnerSeqs = [for (final row in b.rows) if (isBoundOwner(row)) row['seq'] as int];
         final ownerAddress = boundOwnerReplySeq == null
@@ -660,7 +683,7 @@ class QqRuntime {
       prompt+='\n${QqReplyParts.prompt}';
       final sketchService=QqSketchService(store);
       final drawingInputs=[
-        for(final row in b.rows)
+        for(final row in (wakingGroup ? [replyRow] : b.rows))
           (row:row,text:QqMentionTargets.withoutLeadingMentions(row['content'] as String)),
       ];
       final drawingRequest=drawingInputs.map((input)=>input.text).join('\n');
@@ -693,7 +716,7 @@ class QqRuntime {
       final cancelledDrawing=formattedRow!=null && b.rows.any((row)=>
           row['sender']==formattedRow['sender'] && (row['seq'] as int)>(formattedRow['seq'] as int) &&
           IllustrationCue.vetoed(row['content'] as String));
-      final canDraw=!_drawingBusy && !cancelledDrawing;
+      final canDraw=!_drawingBusy && !cancelledDrawing && (!wakingGroup || drawingRequested);
       final drawingAt=now().millisecondsSinceEpoch;
       final canSketch=canDraw && requestedFormat!=QqDrawingFormat.illustration &&
           await sketchService.eligible(b,drawingAt);
@@ -712,8 +735,7 @@ class QqRuntime {
       Future<bool> illustrationCurrent() async {
         if (!await current()) return false;
         final fresh=await secure.readIllustration();
-        return fresh.baseUrl==illustrationConnection.baseUrl &&
-            fresh.apiKey==illustrationConnection.apiKey;
+        return fresh.sameTarget(illustrationConnection);
       }
       if(canSketch)prompt+='\n${QqSketchService.prompt}';
       if(canIllustrate)prompt+='\n${QqIllustrationChoice.prompt}';
@@ -792,7 +814,7 @@ class QqRuntime {
       if(collection!=null)prompt+='\n${collection.prompt}';
       if(echo!=null)prompt+='\n${echo.prompt}';
       if(!await current()) throw StateError('context_invalidated');
-      await store.mark(b,'generating');status('generating');
+      await store.mark(b,'generating');status(wakingGroup?'night_replying':'generating');
       phase='reply_generation';
       final generator=QqReplyGenerator(client:client,secure:secure,current:current,diagnosticDb:store.db,onStatus:status,
         onFailure:(stage,error,attempt)=>store.recordFailure(fence,stage,error,attempt:attempt,operation:b.id,conversation:b.cid));
@@ -1062,10 +1084,19 @@ class QqRuntime {
               digest:digest,text:content,startedAt:partStartedAt);
           }
           if(image && illustration!=null)await store.illustrationAudit(b,'sent',now().millisecondsSinceEpoch,{});
+          await commitWake(); // Retry only the local receipt if its first commit failed.
           await tasks.confirmed(b,sequence,content,image,language);
         },
         received:(sequence,receipt)=>store.received(b,sequence,platformId:receipt.id,platformIndex:receipt.index),
-        confirmed:() async {sentAny=true;await store.mark(b,'sent_archive_pending');},
+        confirmed:() async {
+          sentAny=true;
+          if (wakingGroup && firstWakeReceipt == null) {
+            firstWakeReceipt = now().millisecondsSinceEpoch;
+            await commitWake();
+          } else {
+            await store.mark(b,'sent_archive_pending');
+          }
+        },
         retryImage:illustration!=null?retryIllustration:null,
         requireMedia:illustration!=null || (b.group && drawing!=null),
         mediaCurrent:illustration!=null?illustrationCurrent:echoChoice==null?null:
@@ -1078,7 +1109,12 @@ class QqRuntime {
           sentAny=true;if(image)imageSent=true;await store.sentPart(b,sequence,content,image?caption:'',now().millisecondsSinceEpoch,sketchSvg:image?drawing?.svg??'':'');
         });
       if (sentAny && offeredMenu != null && await current()) _songMenus[menuKey(replyRow)] = offeredMenu;
-      await store.mark(b,sentAny?'sent':'media_failed',sticker:imageSent?stickerKey:'');status(sentAny?'reply_sent':'media_failed');
+      await store.mark(b,sentAny?'sent':'media_failed',sticker:imageSent?stickerKey:'');
+      if (wakingGroup) {
+        _nightResult(sentAny?'night_sent':'night_failed');
+      } else {
+        status(sentAny?'reply_sent':'media_failed');
+      }
     } catch(error) {
       if(error is QqDeliveryFailure && error.archiveFailed)phase='archive';
       try {await tasks.failure(b,phase);}catch(_){}
@@ -1095,7 +1131,12 @@ class QqRuntime {
       } else {
         try {await store.mark(b,state,confirmedParts:error is QqDeliveryFailure?error.confirmed:null);} catch(_) {/* Retain the last durable receipt. */}
       }
-      status(retryScheduled?'reply_retry_wait':state=='failed'?'reply_failed':state);
+      if (wakingGroup) {
+        _nightResult(retryScheduled?'night_retry':state=='send_uncertain'?'night_uncertain':
+            state=='failed'?'night_failed':state);
+      } else {
+        status(retryScheduled?'reply_retry_wait':state=='failed'?'reply_failed':state);
+      }
     } finally {client.close();_clients.remove(client);if(ownsDrawing)_drawingBusy=false;echoes.release(b);
       for(final row in b.rows) {
         final seq=row['seq'];

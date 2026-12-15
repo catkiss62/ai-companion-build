@@ -189,8 +189,12 @@ class PreflightDiagnosticsService {
   Future<PreflightSnapshot> run({bool deep = false}) async {
     final now = DateTime.now();
     final checks = <PreflightCheck>[];
+    // Keep the last native stage available even when opening the database
+    // or building any of its diagnostics fails after an interrupted restore.
+    final restoreAttempts = await android.backupRestoreRecent();
     final report = <String, Object?>{
       'format': 'ai-companion-redacted-preflight-v1',
+      'backupRestoreAttempts': restoreAttempts,
       'chatDisplay': ChatDisplayTrace.snapshot(),
       'createdAt': now.toUtc().toIso8601String(),
       'deep': deep,
@@ -753,7 +757,7 @@ class PreflightDiagnosticsService {
         'generationFinalRoute': await _generationFinalRoute(),
         'proactiveRequest': await _generationRequestState(setting: 'proactive_request_timing_v1'),
         'webPromptReadTiming': await _webPromptReadTiming(),
-        'backupRestoreAttempts': await android.backupRestoreRecent(),
+        'backupRestoreAttempts': restoreAttempts,
         'backupRestoreTiming': {
           for (final entry in _safeJsonObject(await db.getSetting('backup_restore_timing_v1') ?? '').entries)
             if (const ['validationMs', 'prepareFilesMs', 'databaseMs', 'commitFilesMs', 'at'].contains(entry.key) && entry.value is num)

@@ -86,8 +86,9 @@ final class DeepseekAvatarModel extends CubismUserModel {
     private final CaicaiSpeechMouthOwner mouthOwner = new CaicaiSpeechMouthOwner();
     private File source;
     private CubismModelSettingJson setting;
-    private float smallForm=.55f;
-    private boolean small;
+    enum FormPreview { NORMAL, SMALL, CHIBI, CURRENT }
+    private float smallForm=.55f, smallestForm=1f;
+    private boolean chatSmall, small, chibiPreview;
     private float form, targetForm, amplitude, anchorX=.5f, anchorY=.21504237f;
     private float left,right,top,bottom,rootX,rootTilt,legPivotX,legPivotY,morphShiftX,morphShiftY;
     private boolean[] legDrawables,eyeWhiteDrawables;
@@ -135,7 +136,8 @@ final class DeepseekAvatarModel extends CubismUserModel {
         if(sizeIndex==null || model.getParameterMinimumValue(sizeIndex)>0 || model.getParameterMaximumValue(sizeIndex)<.8f)
             throw new IOException("DeepSeek大小参数不支持正常0／小豆丁0.8");
         smallForm=Math.max(model.getParameterMinimumValue(sizeIndex),Math.min(model.getParameterMaximumValue(sizeIndex),smallForm));
-        form(small);
+        smallestForm=Math.min(1f,model.getParameterMaximumValue(sizeIndex));
+        form(chatSmall);
         loadPerformanceClips();
         applyBase(); model.update(); bounds();
         bindLegMeshes();
@@ -209,7 +211,17 @@ final class DeepseekAvatarModel extends CubismUserModel {
     }
     static float mouthStyle(float value) {return Float.isFinite(value) && value>0?1:-1;}
     float mouthStyle() {return appearance.get("MouthPressLipOpen");}
-    void form(boolean small) { this.small=small; targetForm=small?smallForm:0f; }
+    // Only the chat stage supplies the real visual state, including its presentation tail.
+    void form(boolean small) {
+        chatSmall=small;
+        previewForm(FormPreview.CURRENT);
+    }
+    void previewForm(FormPreview mode) {
+        chibiPreview=mode==FormPreview.CHIBI;
+        small=mode==FormPreview.CURRENT ? chatSmall : mode!=FormPreview.NORMAL;
+        if(chibiPreview) targetForm=smallestForm;
+        else targetForm=small?smallForm:0f;
+    }
     void playback(boolean playing) {playback(playing,0);}
     void playback(boolean playing,int previewMode) {
         // 临时对比只跟随当前播放租约，不覆盖保存的开关。
@@ -239,7 +251,7 @@ final class DeepseekAvatarModel extends CubismUserModel {
             Integer i=indices.get("Clothes2");
             if(Float.isFinite(value) && i!=null) {
                 smallForm=Math.max(model.getParameterMinimumValue(i),Math.min(model.getParameterMaximumValue(i),value));
-                if(small) targetForm=smallForm;
+                if(small && !chibiPreview) targetForm=smallForm;
             }
         }
         for(String id:appearance.keySet()) if(values.has(id)) {

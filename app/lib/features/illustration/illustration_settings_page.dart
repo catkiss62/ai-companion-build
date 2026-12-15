@@ -19,6 +19,7 @@ class IllustrationSettingsPage extends StatefulWidget {
 class _IllustrationSettingsPageState extends State<IllustrationSettingsPage> with InlineFeedbackState<IllustrationSettingsPage> {
   final _url = TextEditingController();
   final _key = TextEditingController();
+  final _model = TextEditingController();
   bool _enabled = false;
   bool _autonomous = false;
   bool _diary = false;
@@ -39,6 +40,7 @@ class _IllustrationSettingsPageState extends State<IllustrationSettingsPage> wit
     setState(() {
       _url.text = connection.baseUrl;
       _key.text = connection.apiKey;
+      _model.text = connection.model;
       _enabled = connection.enabled;
       _autonomous = connection.autonomous;
       _diary = connection.diary;
@@ -49,6 +51,7 @@ class _IllustrationSettingsPageState extends State<IllustrationSettingsPage> wit
   IllustrationConnection get _connection => IllustrationConnection(
     baseUrl: _url.text.trim(),
     apiKey: _key.text.trim(),
+    model: _model.text,
     enabled: _enabled,
     autonomous: _autonomous,
     diary: _diary,
@@ -67,7 +70,10 @@ class _IllustrationSettingsPageState extends State<IllustrationSettingsPage> wit
         IllustrationJob.configRevisionKey,
         DateTime.now().microsecondsSinceEpoch.toString(),
       );
-      if (mounted) setState(() => briefFeedback = '生图设置已保存。');
+      if (mounted) {
+        _model.text = value.model;
+        setState(() => briefFeedback = '生图设置已保存。');
+      }
     } catch (_) {
       if (mounted) setState(() => _notice = '生图设置保存失败，请重试。');
     } finally {
@@ -160,6 +166,7 @@ class _IllustrationSettingsPageState extends State<IllustrationSettingsPage> wit
   void dispose() {
     _url.dispose();
     _key.dispose();
+    _model.dispose();
     super.dispose();
   }
 
@@ -186,8 +193,26 @@ class _IllustrationSettingsPageState extends State<IllustrationSettingsPage> wit
           autocorrect: false,
           decoration: const InputDecoration(labelText: '生图 API Key'),
         ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: _model,
+          enabled: !_busy,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: InputDecoration(
+            labelText: '生图模型',
+            hintText: IllustrationConnection.defaultModel,
+            suffixIcon: IconButton(
+              tooltip: '恢复默认模型',
+              onPressed: _busy
+                  ? null
+                  : () => _model.text = IllustrationConnection.defaultModel,
+              icon: const Icon(Icons.restore),
+            ),
+          ),
+        ),
         const SizedBox(height: 12),
-        Text('使用兼容 NovelAI V4.5 Full 的出图服务。内置可爱、成熟和 Q 版插画，由她选择画风和镜头。',
+        Text('留空使用默认模型。服务需兼容 NovelAI 的生图接口和参数。内置可爱、成熟和 Q 版画风。',
             style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.6)),
         const SizedBox(height: 16),
         Card(

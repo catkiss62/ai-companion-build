@@ -15,7 +15,8 @@ internal object BackupRestoreTrace {
     private val timerTokens = mutableMapOf<String, Any>()
     private val stages = setOf("prepare", "picker", "copy", "validate", "confirm", "freeze", "writers",
         "lock", "files", "attachments", "album", "shared_media", "portable", "journal",
-        "qq", "activate", "preferences", "database", "commit", "cleanup", "sync", "release")
+        "qq", "activate", "preferences", "secure", "island_photos", "island_memories",
+        "database", "commit", "cleanup", "sync", "release")
     private val ends = setOf("success", "failed", "canceled", "recovery_pending")
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("local_restore_timing_v1",Context.MODE_PRIVATE)
     private fun records(ctx: Context) = JSONArray(prefs(ctx).getString("recent","[]"))

@@ -38,6 +38,36 @@ class DeepseekAppearanceRestoreTest {
         }
         assertFalse(context.getSharedPreferences("caicai_appearance",0).contains("smallForm"))
     }
+    @Test fun formPreviewTracksRealChangesAndNeverReplacesTheSavedSize() {
+        val prefs = context.getSharedPreferences("deepseek_appearance", 0)
+        for (saved in listOf(0f, .63f, 1f)) {
+            prefs.edit().putFloat("smallForm", saved).commit()
+            val model = DeepseekAvatarModel(context)
+            fun target(expected: Float) {
+                assertTrue(model.trace(), model.trace().contains("target=$expected "))
+            }
+            model.form(false)
+            model.previewForm(DeepseekAvatarModel.FormPreview.SMALL)
+            target(saved)
+            model.previewForm(DeepseekAvatarModel.FormPreview.CHIBI)
+            target(1f)
+            model.previewForm(DeepseekAvatarModel.FormPreview.CURRENT)
+            target(0f)
+            model.previewForm(DeepseekAvatarModel.FormPreview.CHIBI)
+            model.form(true)
+            target(saved)
+            model.previewForm(DeepseekAvatarModel.FormPreview.NORMAL)
+            target(0f)
+            model.previewForm(DeepseekAvatarModel.FormPreview.CURRENT)
+            target(saved)
+            model.previewForm(DeepseekAvatarModel.FormPreview.SMALL)
+            model.form(false)
+            target(0f)
+            model.previewForm(DeepseekAvatarModel.FormPreview.CHIBI)
+            assertEquals(saved, prefs.getFloat("smallForm", -1f), 0f)
+            smallTarget(saved)
+        }
+    }
     @Test fun archiveRoundTripsSizeAnchorAndCaicaiHeadBoxThenNewModelUsesRestoredTarget() {
         context.getSharedPreferences("deepseek_appearance",0).edit().putFloat("smallForm",.63f).commit()
         context.getSharedPreferences("deepseek_stage",0).edit().putFloat("anchorX",.44f).putFloat("anchorY",.31f).commit()

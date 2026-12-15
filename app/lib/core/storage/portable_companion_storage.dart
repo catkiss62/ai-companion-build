@@ -466,12 +466,15 @@ class PreparedPortableState {
   };
   bool _finished = false;
   bool _configTouched = false;
-  Future<void> activate() async {
+  Future<void> activate({Future<void> Function(String)? onStage}) async {
     await live2d?.activate();
     await stickers?.activate();
     await native.apply(snapshot, preferences, restoreModels: restoreModels);
+    final target = secure;
+    if (target == null) return;
+    await onStage?.call('secure');
     _configTouched = true;
-    await secure?.replacePortableSettings(config);
+    await target.replacePortableSettings(config, beforeRestore: previousConfig);
   }
 
   Future<void> rollback() async {

@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:ai_companion_localfirst/core/sync/check_pack_export.dart';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/features/transfer/transfer_page.dart';
@@ -22,6 +25,8 @@ void main() {
   late Directory root;
   late PathProviderPlatform previousPaths;
   final calls = <String>[];
+  var attempts = '[]';
+  String? checkPack;
   const channel = MethodChannel('ai_companion/system');
   setUp(() async {
     root = await Directory.systemTemp.createTemp('backup-page-');
@@ -31,10 +36,17 @@ void main() {
     await db.setSetting('active_brain', '1');
     await db.setSetting('transfer_lock', '0');
     calls.clear();
+    attempts = '[]';
+    checkPack = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
       calls.add(call.method);
       if (call.method == 'openPlainBackup') return null;
+      if (call.method == 'backupRestoreRecent') return attempts;
+      if (call.method == 'saveDiagnosticReport') {
+        checkPack = await File(call.arguments['sourcePath'] as String).readAsString();
+        return true;
+      }
       if (call.method == 'syncCalendarReminders') return true;
       return null;
     });
@@ -67,10 +79,16 @@ void main() {
   testWidgets('backup entry retains file restore and never starts nearby', (tester) async {
     await tester.runAsync(() async {
       await show(tester);
-      expect(find.text('备份与恢复'), findsOneWidget);
+      expect(find.textContaining('备份会自动校验'), findsOneWidget);
       expect(find.text('保存备份'), findsOneWidget);
       expect(find.text('恢复备份'), findsOneWidget);
+      expect(find.text('恢复旧版文件夹备份'), findsNothing);
+      await tester.tap(find.text('旧版备份与换机'));
+      await tester.pumpAndSettle();
       expect(find.text('恢复旧版文件夹备份'), findsOneWidget);
+      expect(find.textContaining('导出加密接管包后本机会进入待机'), findsOneWidget);
+      await tester.tap(find.text('旧版备份与换机'));
+      await tester.pumpAndSettle();
       expect(find.text('从本机发送'), findsNothing);
       expect(find.text('本机接收'), findsNothing);
       await tester.tap(find.text('恢复备份'));
@@ -82,6 +100,28 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   });
+  testWidgets('native interruption survives page recreation and appears in check pack', (tester) async {
+    await tester.runAsync(() async {
+      attempts = jsonEncode([{
+        'status': 'interrupted', 'stage': 'island_photos', 'atLeastMs': 30101,
+        'elapsed': {'preferences': 7, 'secure': 83}, 'path': 'path-not-exported',
+      }]);
+      await show(tester);
+      await waitForUi(tester, find.text('最近恢复记录'));
+      await tester.tap(find.text('最近恢复记录'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('核对鱼缸岛照片'), findsOneWidget);
+      expect(find.textContaining('至少 30 秒'), findsOneWidget);
+      expect(await CheckPackExport(db).save(), isTrue);
+      final pack = jsonDecode(checkPack!) as Map;
+      expect(pack['restorable'], isFalse);
+      final record = (pack['state']['backupRestoreAttempts'] as List).single;
+      expect(record['elapsed']['secure'], 83);
+      expect(record['status'], 'interrupted');
+      expect(checkPack, isNot(contains('path-not-exported')));
+    });
+  });
+
   testWidgets('standby installation can still explicitly recover ownership', (tester) async {
     await tester.runAsync(() async {
       await db.setSetting('active_brain', '0');

@@ -65,7 +65,7 @@ class _Secure extends SecureConfig {
   @override Future<String> readAiWangYouModel()async=>'dynamic-second-name';
   @override Future<ChatApiProvider> readChatProvider()async=>ChatApiProvider.deepSeek;
   @override Future<IllustrationConnection> readIllustration()async=>const IllustrationConnection(
-    baseUrl:'https://illustration.fixture.test',apiKey:'fixture-illustration');
+    baseUrl:'https://illustration.fixture.test',apiKey:'fixture-illustration',model:'qq-image-fixture');
 }
 class _ArchiveFault extends QqStore {
   _ArchiveFault(super.db,{this.failFinal=false});
@@ -627,6 +627,7 @@ void main(){
       runtime=create(illustrationClient:IllustrationClient(clientFactory:()=>MockClient((request) async {
         generated++;
         final body=jsonDecode(request.body) as Map;
+        expect(body['model'],'qq-image-fixture');
         expect((body['input'] as String).split(', '),isNot(contains('nsfw')));
         expect((body['parameters']['negative_prompt'] as String).split(', '),contains('nsfw'));
         if(chibi)expect(body['input'],contains('chibi'));
@@ -1417,6 +1418,131 @@ void main(){
     expect(requests, hasLength(1));
     expect(api.sent, isEmpty);
     expect(await db.getSetting(QqStore.groupWakeKey(cid())), isNull);
+  });
+
+  for (final scenario in ['inline','split','same batch','quoted','different sender',
+      'wrong quote','multiple','intervening','unrelated','no wake','expired']) {
+    test('night wake links only the selected picture: $scenario', () async {
+      clock = DateTime(2026,10,26,2);
+      options = options.copy(illustrationEnabled:true);
+      final view = const {'inline','split','same batch','quoted'}.contains(scenario);
+      handler = (r,b) async {
+        if (b['stream'] == true) return _sse('我先踢一脚');
+        if (b['max_tokens'] == 60) return _json({'safe':true});
+        return _json({'wake':scenario!='no wake','look':scenario!='unrelated'});
+      };
+      if (scenario != 'inline') {
+        await runtime.accept(event('photo','',image:true,
+            sender:const {'different sender','quoted'}.contains(scenario)?'friend':'peer'), group:true);
+        if (scenario=='multiple') await accept('photo2','',image:true);
+        if (scenario=='intervening') await accept('other','今天天气不错');
+        if (scenario!='same batch') await runtime.process(cid());
+        expect(vision.calls,0);expect(requests,isEmpty);
+        if (scenario=='expired') clock=clock.add(const Duration(seconds:91));
+      }
+      final mention=event('question',scenario=='unrelated'?'你几点起床？':'你也来个',
+          mention:true,image:scenario=='inline');
+      if (scenario=='quoted' || scenario=='wrong quote') {
+        mention['message_reference']={'message_id':scenario=='quoted'?'photo':'gone'};
+      }
+      await runtime.accept(mention, group:true);
+      await runtime.process(cid());
+      expect(vision.calls,view?1:0,reason:statuses.toString());
+      expect(api.uploads,0);
+      expect(requests.first.body,isNot(contains('temporary-token')));
+      if (scenario=='no wake') {
+        expect(statuses.last,'night_declined');
+        expect(api.sent,isEmpty);
+        return;
+      }
+      expect(api.sent.single['messageId'],'question');
+      expect(statuses.last,'night_sent');
+      final body=requests.singleWhere((r)=>jsonDecode(r.body)['stream']==true).body;
+      expect(body,isNot(contains('temporary-token')));
+      if (view) {
+        expect(requests.first.body,contains('related_picture'));
+        expect(body,contains('图里是一只猫'));
+        expect(vision.lastFirstChannel,true);
+      } else {
+        expect(body,isNot(contains('图里是一只猫')));
+      }
+    });
+  }
+
+  test('night wake reuses a viewed picture even when explicitly quoted later',()async{
+    clock=DateTime(2026,10,26,1);
+    handler=(r,b)async=>b['stream']==true?_sse('好呀'):
+        _json(b['max_tokens']==60?{'safe':true}:{'wake':true,'look':true});
+    await accept('first-photo','看看这个',image:true,mention:true);
+    await runtime.process(cid());
+    expect(vision.calls,1);
+    clock=clock.add(const Duration(minutes:31));
+    final next=event('revisit','刚才这张是什么',mention:true)
+        ..['message_reference']={'message_id':'first-photo'};
+    await runtime.accept(next,group:true);
+    await runtime.process(cid());
+    expect(api.sent,hasLength(2));expect(vision.calls,1);
+    expect(requests.lastWhere((r)=>jsonDecode(r.body)['stream']==true).body,contains('图里是一只猫'));
+  });
+
+  test('night wake chooses the question before a greeting in one Jev decision',()async{
+    clock=DateTime(2026,10,26,1);
+    await useJev(gateway((r)async{
+      final first=(jsonDecode(r.body)['state']['direct_mentions'] as List)
+          .singleWhere((v)=>v['outer_comment']=='怎么学游泳？');
+      final choice='reply_${first['seq']}';
+      return http.Response(jsonEncode({'answers':{'wake_question':{
+        'type':'choice','choice':choice,'confidence':1,'probabilities':{choice:1}}},
+        'usage':{'input_tokens':300,'output_tokens':0,'cost':0.000015}}),200);
+    }));
+    await accept('question','怎么学游泳？',mention:true);
+    await accept('noise','醒醒',mention:true);
+    await runtime.process(cid());
+    expect(jevRequests,hasLength(1));
+    expect(api.sent.single['messageId'],'question');
+  });
+
+  test('night owner mention wins over another group member in a batch',()async{
+    clock=DateTime(2026,10,26,1);
+    options=options.copy(owners:{'group-a':'bound-member'});
+    handler=(r,b)async=>b['stream']==true?_sse('我在'):_json({'safe':true});
+    await runtime.accept(event('owner','醒醒',sender:'bound-member',mention:true),group:true);
+    await accept('peer','你画张图吧',mention:true,image:true);
+    await runtime.process(cid());
+    expect(api.sent.single['messageId'],'owner');expect(vision.calls,0);
+    expect(api.uploads,0);expect(jsonDecode(requests.first.body)['stream'],true);
+  });
+
+  test('known unsent night reply releases its reservation until a confirmed retry',()async{
+    clock=DateTime(2026,10,26,1);
+    handler=(r,b)async=>b['stream']==true?_sse('听见了'):
+        _json(b['max_tokens']==60?{'safe':true}:{'wake':true});
+    api.nextKnownUnsent=QqApiException('network');
+    await accept('retry-night','你觉得呢？',mention:true);
+    await runtime.process(cid());
+    expect(api.sent,isEmpty);expect(statuses,contains('night_retry'));
+    expect(await db.getSetting(QqStore.groupWakeKey(cid())),isNull);
+    clock=clock.add(const Duration(seconds:16));
+    await runtime.process(cid());
+    expect(api.sent,hasLength(1));
+    expect(await db.getSetting(QqStore.groupWakeKey(cid())),clock.millisecondsSinceEpoch.toString());
+    await accept('cooldown','我也想听听',mention:true);
+    await runtime.process(cid());
+    expect(statuses.last,'night_cooldown');expect(api.sent,hasLength(1));
+  });
+
+  test('uncertain night reply never replays and does not claim a successful wake',()async{
+    clock=DateTime(2026,10,26,1);
+    handler=(r,b)async=>b['stream']==true?_sse('来了'):
+        _json(b['max_tokens']==60?{'safe':true}:{'wake':true});
+    api.uncertain=true;
+    await accept('unknown-night','你觉得呢？',mention:true);
+    await runtime.process(cid());
+    expect(statuses.last,'night_uncertain');
+    expect(await db.getSetting(QqStore.groupWakeKey(cid())),isNull);
+    clock=clock.add(const Duration(seconds:20));
+    await runtime.process(cid());expect(api.sendAttempts,1);
+    expect((await (await db.database).query('qq_deliveries')).single['state'],'send_uncertain');
   });
 
   test('viewed pictures retain descriptions, not temporary URLs; cache is per conversation',()async{

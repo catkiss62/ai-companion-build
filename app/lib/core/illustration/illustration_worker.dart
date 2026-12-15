@@ -186,7 +186,21 @@ class IllustrationWorker {
     var error = state['last_request_error'] as String? ?? 'network';
     final seed =
         (state['seed'] as num?)?.toInt() ?? IllustrationClient.newSeed();
+    final configRevision = fence.expectedSettings[IllustrationJob.configRevisionKey];
     while (!await stage.exists() && attempts < 2) {
+      // A rejected model or request will not be fixed by billing the same job
+      // again. Preserve the existing retry for temporary failures.
+      if (IllustrationFailure(error).requestRejected) break;
+      // A resumed paid request must not silently switch to a newly saved
+      // target. Jobs started on older builds only used the default model.
+      if (attempts > 0 &&
+          (state.containsKey('request_config_revision')
+              ? state['request_config_revision'] != configRevision
+              : connection.model != IllustrationConnection.defaultModel)) {
+        await fail('configuration_changed');
+        return;
+      }
+      state['request_config_revision'] = configRevision;
       state['attempts'] = ++attempts;
       state['seed'] = seed;
       if (!await write() || !await current()) return;

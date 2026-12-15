@@ -219,6 +219,10 @@ class QqIllustrationService {
       appearance: planned.appearance,
       description: planned.description,
     );
+    // Scheduled group posts also use this path, outside the direct reply guard.
+    if (!(await secure.readIllustration()).sameTarget(connection) || !await current()) {
+      throw const BrainWorkInvalidated();
+    }
     final image = await client.generate(
       connection,
       IllustrationPrompt.compose(plan, generalAudience: true),

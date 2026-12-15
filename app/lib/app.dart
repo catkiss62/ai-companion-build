@@ -48,7 +48,7 @@ class AiCompanionApp extends StatelessWidget {
           : null,
       routes: {
         '/transfer': (_) => const _SecondaryScaffold(
-              title: '手机 / 平板接管',
+              title: '备份与恢复',
               child: TransferPage(),
             ),
         '/system': (_) => const _SecondaryScaffold(

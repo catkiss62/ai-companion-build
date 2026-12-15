@@ -356,7 +356,7 @@ class CreativeWorker {
                   if (!await current() || !await db.brainWorkFenceCurrent(imageFence) ||
                       await db.getSetting(CreativeIllustration.enabledKey) != '1') return false;
                   final fresh = await secure.readIllustration();
-                  return fresh.active && fresh.apiKey == connection.apiKey && fresh.baseUrl == connection.baseUrl;
+                  return fresh.active && fresh.sameTarget(connection);
                 }
                 // Persist the paid action before any external call. After
                 // interruption the Agent receives fallback guidance, not a rebill.

@@ -9,6 +9,7 @@ import '../../core/database/app_database.dart';
 import '../../core/platform/android_bridge.dart';
 import '../../core/sync/snapshot_cache_janitor.dart';
 import '../../core/sync/check_pack_export.dart';
+import '../../core/sync/backup_restore_summary.dart';
 import '../../core/sync/snapshot_service.dart';
 import '../../core/sync/snapshot_restore_coordinator.dart';
 import '../../core/phone/calendar_reminder_store.dart';
@@ -36,15 +37,14 @@ class _TransferPageState extends State<TransferPage> {
   bool importedStandby = false;
   bool includeIslandSummary = true;
   String _restoreStatus = '';
-  static const _stages = {
-    'prepare': '准备恢复', 'picker': '选择备份文件', 'copy': '复制所选备份',
-    'validate': '校验并解包', 'confirm': '等待确认恢复', 'freeze': '冻结本机写入',
-    'writers': '等待后台写入结束', 'lock': '等待媒体恢复锁及检查恢复日志', 'files': '准备恢复媒体文件', 'database': '恢复数据库',
-    'attachments':'准备聊天附件', 'album':'准备相册', 'shared_media':'准备共享媒体及本机表情',
-    'portable':'准备可迁移设置和资源', 'journal':'写入恢复日志', 'qq':'暂停 QQ',
-    'activate':'切换媒体目录', 'preferences':'应用本机设置与资源',
-    'commit': '提交媒体文件', 'cleanup': '清理临时文件', 'sync': '同步本机状态', 'release': '结束恢复',
-  };
+  late Future<List<Map<String, Object>>> _history = _recentAttempts();
+
+  Future<List<Map<String, Object>>> _recentAttempts() async =>
+      backupRestoreSummary(await android.backupRestoreRecent());
+
+  void _progress(String label) {
+    if (mounted) setState(() => _restoreStatus = label);
+  }
 
   @override
   void initState() {
@@ -507,11 +507,13 @@ class _TransferPageState extends State<TransferPage> {
 
   Future<void> _backupExport() async {
     setState(() => busy = true);
+    _progress('准备备份');
     SnapshotBundle? bundle;
     String? freezeToken;
     try {
       if (widget.database == null) await SharedVideoTask.instance.initialize();
       await SnapshotCacheJanitor.clean();
+      _progress('等待后台写入结束');
       _append('正在冻结本机写入并等待当前任务安全停下…');
       final acquiredFreeze =
           await db.acquireTransferFreeze(purpose: 'backup_export');
@@ -520,6 +522,7 @@ class _TransferPageState extends State<TransferPage> {
       if (!await db.ownsTransferFreeze(acquiredFreeze)) {
         throw StateError('备份冻结所有权已变化，已拒绝导出不一致状态。');
       }
+      _progress('生成备份文件');
       _append('正在整理聊天、记忆与媒体并生成备份文件…');
       bundle = await snapshots.exportBackupBundle();
       if (!bundle.metadata.isBackup) {
@@ -532,6 +535,7 @@ class _TransferPageState extends State<TransferPage> {
       // integrity boundary.
       await db.releaseTransferFreeze(acquiredFreeze);
       freezeToken = null;
+      _progress('选择保存位置并校验备份');
       _append('备份已经生成，正在打开系统保存位置…');
       final now = DateTime.now().toUtc();
       final stamp = now.toIso8601String().replaceAll(':', '-').split('.').first;
@@ -557,11 +561,17 @@ class _TransferPageState extends State<TransferPage> {
     } catch (e) {
       _append('保存备份失败：$e。本机数据和主设备状态没有改变。', kind: _LogKind.failure);
     } finally {
-      if (bundle != null) await _deleteCachePath(bundle.filePath);
-      if (freezeToken != null) {
-        await db.releaseTransferFreeze(freezeToken);
+      try {
+        try {
+          if (bundle != null) await _deleteCachePath(bundle.filePath);
+        } finally {
+          if (freezeToken != null) await db.releaseTransferFreeze(freezeToken);
+        }
+      } catch (error) {
+        _append('备份收尾未完成 $error', kind: _LogKind.failure);
+      } finally {
+        if (mounted) setState(() { busy = false; _restoreStatus = ''; });
       }
-      if (mounted) setState(() => busy = false);
     }
   }
 
@@ -598,7 +608,7 @@ class _TransferPageState extends State<TransferPage> {
     final attempt = const Uuid().v4();
     var outcome = 'failed';
     void showStage(String code) {
-      if (mounted) setState(() => _restoreStatus = _stages[code] ?? '');
+      _progress(backupRestoreStages[code] ?? '正在恢复');
     }
     Future<void> stage(String code) async {
       showStage(code);
@@ -686,7 +696,13 @@ class _TransferPageState extends State<TransferPage> {
       } finally {
         await android.backupRestoreStage(attempt, outcome);
         await copying.cancel();
-        if (mounted) setState(() { busy = false; _restoreStatus = ''; });
+        if (mounted) {
+          setState(() {
+            busy = false;
+            _restoreStatus = '';
+            _history = _recentAttempts();
+          });
+        }
       }
     }
   }
@@ -696,8 +712,8 @@ class _TransferPageState extends State<TransferPage> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Text('备份与恢复', style: Theme.of(context).textTheme.headlineSmall),
-        if (_restoreStatus.isNotEmpty) Text(_restoreStatus),
+        if (_restoreStatus.isNotEmpty)
+          _TransferProgress(key: ValueKey(_restoreStatus), label: _restoreStatus),
         if (importedStandby) ...[
           const SizedBox(height: 10),
           OutlinedButton.icon(
@@ -706,15 +722,8 @@ class _TransferPageState extends State<TransferPage> {
             label: const Text('确认另一台已下线，手动接管本机'),
           ),
         ],
-        const SizedBox(height: 22),
-        const Divider(),
-        const SizedBox(height: 10),
-        Text('备份', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 4),
-        const Text(
-          '点击保存后会得到一个备份文件，并自动检查是否完整。恢复时直接选择这个文件；不需要口令，也不用处理文件夹或分卷。',
-        ),
-        const SizedBox(height: 10),
+        const Text('备份会自动校验，恢复时直接选择保存的文件。'),
+        const SizedBox(height: 12),
         Row(
           children: [
             Expanded(
@@ -734,57 +743,7 @@ class _TransferPageState extends State<TransferPage> {
             ),
           ],
         ),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton(
-            onPressed: busy ? null : _legacyBackupImport,
-            child: const Text('恢复旧版文件夹备份'),
-          ),
-        ),
-        const SizedBox(height: 22),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: OutlinedButton.icon(
-            onPressed: busy ? null : _exportCheckPack,
-            icon: const Icon(Icons.description_outlined),
-            label: const Text('导出精简检查包'),
-          ),
-        ),
-        const Text('检查包包含私人记忆、最近五轮普通聊天召回、近期聊天、日记和相册索引。'),
-        CheckboxListTile(
-          value: includeIslandSummary,
-          onChanged: busy ? null : (v) => setState(() => includeIslandSummary = v ?? false),
-          contentPadding: EdgeInsets.zero,
-          title: const Text('附上鱼缸岛脱敏摘要'),
-          subtitle: const Text('仅列最近 30 条行动的时间、类别与结果，不含鱼号、私信、图片和请求原文。'),
-        ),
-        const SizedBox(height: 22),
-        Text('换机与旧接管包', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 4),
-        const Text(
-          '保留旧版 .aicomp 加密接管包的导入和换机功能。导出后本机会进入待机；日常保存进度请使用上方“保存备份”。',
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: busy ? null : _manualExport,
-                icon: const Icon(Icons.phonelink_erase),
-                label: const Text('导出加密接管包'),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: busy ? null : _manualImport,
-                icon: const Icon(Icons.phonelink_setup),
-                label: const Text('打开加密接管包'),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 12),
         if (_log.isNotEmpty)
           Container(
             padding: const EdgeInsets.all(12),
@@ -807,11 +766,146 @@ class _TransferPageState extends State<TransferPage> {
               ]),
             ),
           ),
-        const SizedBox(height: 18),
-        const Text(
-          '恢复另一台设备的备份后，确认旧设备已停用，再将本机设为主设备。待机不会删除本机数据。',
+        FutureBuilder<List<Map<String, Object>>>(
+          future: _history,
+          builder: (context, snapshot) {
+            final recent = snapshot.data;
+            if (recent == null || recent.isEmpty || busy) {
+              return const SizedBox.shrink();
+            }
+            return ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('最近恢复记录'),
+              children: [
+                for (final item in recent.reversed)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(_attemptTitle(item)),
+                    subtitle: Text(_attemptDetail(item)),
+                  ),
+              ],
+            );
+          },
+        ),
+        const Divider(height: 28),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: busy ? null : _exportCheckPack,
+            icon: const Icon(Icons.description_outlined),
+            label: const Text('导出精简检查包'),
+          ),
+        ),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: const Text('含私人记忆和近期聊天，分享前请确认。'),
+          children: const [
+            Padding(
+              padding: EdgeInsets.only(bottom: 12),
+              child: Text('还包括近期召回、日记、相册索引和最近三次恢复的阶段与耗时。不含媒体原文件，不能用来读档。'),
+            ),
+          ],
+        ),
+        CheckboxListTile(
+          value: includeIslandSummary,
+          onChanged: busy ? null : (v) => setState(() => includeIslandSummary = v ?? false),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('附上鱼缸岛脱敏摘要'),
+          subtitle: const Text('仅含最近 30 条行动的时间、类别和结果。'),
+        ),
+        const Divider(height: 28),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: const Text('旧版备份与换机'),
+          expandedAlignment: Alignment.centerLeft,
+          expandedCrossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextButton.icon(
+              onPressed: busy ? null : _legacyBackupImport,
+              icon: const Icon(Icons.folder_open),
+              label: const Text('恢复旧版文件夹备份'),
+            ),
+            const SizedBox(height: 8),
+            const Text('导出加密接管包后本机会进入待机。请在旧设备停用后再接管。'),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: busy ? null : _manualExport,
+                  icon: const Icon(Icons.phonelink_erase),
+                  label: const Text('导出加密接管包'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: busy ? null : _manualImport,
+                  icon: const Icon(Icons.phonelink_setup),
+                  label: const Text('打开加密接管包'),
+                ),
+              ],
+            ),
+          ],
         ),
       ],
     );
   }
+
+  String _attemptTitle(Map<String, Object> item) {
+    final result = backupRestoreOutcomes[item['status']]!;
+    final time = item['startedAt'];
+    if (time is! int || time > 8640000000000000) return result;
+    final at = DateTime.fromMillisecondsSinceEpoch(time);
+    final clock = TimeOfDay.fromDateTime(at).format(context);
+    return '${at.month} 月 ${at.day} 日  $clock · $result';
+  }
+
+  String _attemptDetail(Map<String, Object> item) {
+    final stage = backupRestoreStages[item['stage']]!;
+    final total = item['totalMs'];
+    final minimum = item['atLeastMs'];
+    if (total is int) {
+      final duration = '共 ${(total / 1000).toStringAsFixed(1)} 秒';
+      return item['status'] == 'success' ? duration : '$stage · $duration';
+    }
+    final detail = minimum is int && minimum > 0
+        ? ' · 该步骤至少 ${minimum ~/ 1000} 秒' : '';
+    return '最后记录为「$stage」$detail';
+  }
+}
+
+class _TransferProgress extends StatefulWidget {
+  const _TransferProgress({required super.key, required this.label});
+  final String label;
+
+  @override
+  State<_TransferProgress> createState() => _TransferProgressState();
+}
+
+class _TransferProgressState extends State<_TransferProgress> {
+  final _clock = Stopwatch();
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _clock.start();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    _clock.stop();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 16),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text('${widget.label} · ${_clock.elapsed.inSeconds} 秒'),
+      const SizedBox(height: 8),
+      const LinearProgressIndicator(),
+    ]),
+  );
 }

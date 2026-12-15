@@ -210,8 +210,20 @@ void main() {
     await root.delete(recursive: true);
   });
 
-  Future<void> restore(Map<String, dynamic> data, String epoch) async {
-    await stories.prepareRestore(epoch);
+  Future<void> restore(
+    Map<String, dynamic> data,
+    String epoch, {
+    bool failTrace = false,
+  }) async {
+    final stages = <String>[];
+    await stories.prepareRestore(
+      epoch,
+      onStage: (stage) async {
+        stages.add(stage);
+        if (failTrace) throw StateError('progress unavailable');
+      },
+    );
+    expect(stages, ['island_photos', 'island_memories']);
     await app.importAll(
       data,
       runtimeSettingOverrides: {'runtime_state_epoch_v1': epoch},
@@ -387,7 +399,7 @@ void main() {
       final before = await beforePhoto();
       await service.enable('n', false);
       requests.clear();
-      await restore(before, 'second');
+      await restore(before, 'second', failTrace: true);
       await stories.remember();
       await service.syncIslandPhotos(library: library);
       expect(requests, isEmpty);

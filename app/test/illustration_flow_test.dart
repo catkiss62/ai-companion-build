@@ -15,7 +15,9 @@ import 'package:ai_companion_localfirst/core/models/companion_album.dart';
 import 'package:ai_companion_localfirst/core/platform/android_bridge.dart';
 import 'package:ai_companion_localfirst/core/storage/companion_album_storage.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:ai_companion_localfirst/features/illustration/illustration_settings_page.dart';
 import 'package:archive/archive.dart';
+import 'package:flutter/material.dart' show MaterialApp, TextField;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -194,6 +196,91 @@ void main() {
     apiKey: 'fixture-key',
   );
   const testPrompt = IllustrationPrompt('quiet blue ocean', 'watermark');
+  test(
+    'legacy image connections keep credentials and use the original model',
+    () {
+      for (final key in <Object?>[null, ' ', 3]) {
+        final legacy = IllustrationConnection.decode(
+          jsonEncode({
+            'key': connection.apiKey,
+            'url': connection.baseUrl,
+            'enabled': true,
+            'autonomous': true,
+            'diary': true,
+            if (key != null) 'model': key,
+          }),
+        );
+        expect(legacy.model, 'nai-diffusion-4-5-full');
+        expect(legacy.active && legacy.autonomous && legacy.diary, isTrue);
+        expect(legacy.sameTarget(connection), isTrue);
+      }
+    },
+  );
+
+  testWidgets(
+    'image settings load and reset a model without saving the draft',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({
+        'illustration_connection_v1': const IllustrationConnection(
+          model: 'fixture-v2',
+        ).encode(),
+      });
+      await tester.pumpWidget(
+        const MaterialApp(home: IllustrationSettingsPage()),
+      );
+      await tester.pumpAndSettle();
+      final field = find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField && widget.decoration?.labelText == '生图模型',
+      );
+      expect(tester.widget<TextField>(field).controller!.text, 'fixture-v2');
+      await tester.enterText(field, 'draft-model');
+      await tester.tap(find.byTooltip('恢复默认模型'));
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(field).controller!.text,
+        IllustrationConnection.defaultModel,
+      );
+      expect(
+        (await SecureConfig.instance.readIllustration()).model,
+        'fixture-v2',
+      );
+    },
+  );
+
+  test(
+    'custom image model survives save, gets trimmed and has no fallback',
+    () async {
+      const edited = IllustrationConnection(
+        baseUrl: 'https://illustration.fixture.test',
+        apiKey: 'fixture-key',
+        model: '  custom-model/XL  ',
+      );
+      final restored = IllustrationConnection.decode(edited.encode());
+      expect(restored.model, 'custom-model/XL');
+      expect(restored.sameTarget(edited), isTrue);
+      expect(restored.sameTarget(connection), isFalse);
+      final models = <Object?>[];
+      final client = IllustrationClient(
+        clientFactory: () => MockClient((request) async {
+          models.add((jsonDecode(request.body) as Map)['model']);
+          return http.Response('unsupported model', 422);
+        }),
+      );
+      await expectLater(
+        client.generate(restored, testPrompt, seed: 1),
+        throwsA(
+          isA<IllustrationFailure>().having(
+            (e) => e.requestRejected,
+            'requestRejected',
+            true,
+          ),
+        ),
+      );
+      expect(models, ['custom-model/XL']);
+    },
+  );
+
   testWidgets('relay accepts an image after the old 50-second limit', (
     tester,
   ) async {
@@ -343,6 +430,7 @@ void main() {
           const IllustrationConnection(
             baseUrl: 'https://illustration.invalid',
             apiKey: 'fixture',
+            model: 'chat-and-diary',
             enabled: true,
             diary: true,
           ),
@@ -354,7 +442,7 @@ void main() {
           ..addFile(ArchiveFile('picture.png', png.length, png));
         final zipped = ZipEncoder().encode(archive);
         final seeds = <Object?>[];
-        var alwaysFail = false;
+        var status = 200;
         final worker = IllustrationWorker(
           db,
           client: IllustrationClient(
@@ -362,12 +450,13 @@ void main() {
               expect(request.url.path, '/ai/generate-image');
               expect(request.headers['authorization'], 'Bearer fixture');
               final body = jsonDecode(request.body) as Map;
+              expect(body['model'], 'chat-and-diary');
               final parameters = body['parameters'] as Map;
               expect(parameters['n_samples'], 1);
               expect(body['input'], contains('medium shot, from above'));
               seeds.add(parameters['seed']);
-              if (alwaysFail || seeds.length == 1)
-                return http.Response('unavailable', 503);
+              if (status != 200) return http.Response('failed', status);
+              if (seeds.length == 1) return http.Response('unavailable', 503);
               return http.Response.bytes(zipped, 200);
             }),
           ),
@@ -433,6 +522,8 @@ void main() {
           jsonEncode([
             {'id': diary.ownerId, 'body': '我的日记'},
             {'id': 'diary:next', 'body': '下一篇日记'},
+            {'id': 'diary:rejected', 'body': '模型不存在'},
+            {'id': 'diary:changed', 'body': '已切换接口'},
           ]),
         );
         await diary.admit(await db.database);
@@ -465,7 +556,7 @@ void main() {
           intent: '另一张',
           plan: _plan,
         );
-        alwaysFail = true;
+        status = 503;
         await failing.admit(await db.database);
         await worker.drainOne();
         await worker.drainOne();
@@ -473,6 +564,41 @@ void main() {
         expect(failed?['state'], 'failed');
         expect(failed?['attempts'], 2);
         expect(seeds, hasLength(5));
+        const rejected = IllustrationJob(
+          source: IllustrationSource.diary,
+          ownerId: 'diary:rejected',
+          intent: '试用新模型',
+          plan: _plan,
+        );
+        status = 400;
+        await rejected.admit(await db.database);
+        await worker.drainOne();
+        final invalid = IllustrationJob.decode(
+          await db.getSetting(rejected.key),
+        );
+        expect(invalid?['error'], 'http_400');
+        expect(invalid?['attempts'], 1);
+        expect(seeds, hasLength(6));
+        const changed = IllustrationJob(
+          source: IllustrationSource.diary,
+          ownerId: 'diary:changed',
+          intent: '未完成的任务',
+          plan: _plan,
+        );
+        await db.setSetting(
+          changed.key,
+          jsonEncode({
+            ...changed.initial(),
+            'attempts': 1,
+            'request_config_revision': 'previous',
+          }),
+        );
+        await worker.drainOne();
+        final stopped = IllustrationJob.decode(
+          await db.getSetting(changed.key),
+        );
+        expect(stopped?['error'], 'configuration_changed');
+        expect(seeds, hasLength(6));
         expect(
           await db.getSetting(IllustrationJob.diaryEntriesKey),
           contains('下一篇日记'),

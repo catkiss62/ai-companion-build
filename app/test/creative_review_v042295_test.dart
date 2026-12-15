@@ -118,7 +118,11 @@ void main() {
         ),
         hasLength(count),
       );
-      await store.resumeAutonomous();
+      final choices = await store.restoreChoices();
+      expect(choices.length, count);
+      expect(await store.resumeImported(choices.firstWhere((c) => c.id == 'old-0')), true);
+      expect((await store.restoreChoices()).length, count - 1);
+      expect(((await state())['ideas'] as List).where((i) => i['restore_kept'] == true).single['id'], 'old-0');
       expect(
         ((await state())['ideas'] as List).map((i) => i['id']),
         contains('old-0'),

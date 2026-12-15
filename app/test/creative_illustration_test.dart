@@ -49,7 +49,7 @@ void main() {
       try {
         FlutterSecureStorage.setMockInitialValues({'deepseek_api_key': 'fixture'});
         await SecureConfig.instance.writeIllustration(const IllustrationConnection(
-          baseUrl: 'https://illustration.invalid', apiKey: 'fixture', enabled: true,
+          baseUrl: 'https://illustration.invalid', apiKey: 'fixture', model: 'work-image', enabled: true,
         ));
         if (scenario != 'disabled') await db.setSetting(CreativeIllustration.enabledKey, '1');
         final work = await store.commission(deepThinking: true, requestId: 'picture',
@@ -66,7 +66,8 @@ void main() {
         });
         final worker = CreativeWorker(db,
           now: () => DateTime(2026, 11, 12, 12),
-          illustrationClient: IllustrationClient(clientFactory: () => MockClient((_) async {
+          illustrationClient: IllustrationClient(clientFactory: () => MockClient((request) async {
+            expect((jsonDecode(request.body) as Map)['model'], 'work-image');
             generations++;
             return success ? http.Response.bytes(bytes, 200) : http.Response('unavailable', 503);
           })),

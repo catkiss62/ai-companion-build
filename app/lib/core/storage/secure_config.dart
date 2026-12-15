@@ -149,12 +149,21 @@ class SecureConfig {
   Future<void> replacePortableSettings(
     Map<String, String?> values, {
     bool restoringLocal = false,
+    Map<String, String?>? beforeRestore,
   }) async {
     // Local rollback may contain an endpoint with credentials. It remains local
     // and must be restored byte-for-byte, rather than exported or sanitized.
     if (!restoringLocal) validatePortableSettings(values);
     for (final key in portableKeys) {
       final value = values[key];
+      // Only the initial activation may skip a write. Recheck the live value
+      // because the snapshot predates the journal and media directory swaps.
+      // Recovery and rollback always reapply the whole selected configuration.
+      if (!restoringLocal && beforeRestore != null &&
+          beforeRestore.containsKey(key) && beforeRestore[key] == value &&
+          await _storage.read(key: key) == value) {
+        continue;
+      }
       if (value == null) {
         await _storage.delete(key: key);
       } else {

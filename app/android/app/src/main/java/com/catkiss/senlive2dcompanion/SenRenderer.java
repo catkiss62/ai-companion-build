@@ -194,6 +194,9 @@ final class SenRenderer implements GLSurfaceView.Renderer {
         if(deepseek!=null) deepseek.idleContext=flags;
     }
     void previewDeepseekIdle(boolean grass) {if(deepseek!=null) deepseek.previewIdle(grass);}
+    void previewDeepseekForm(DeepseekAvatarModel.FormPreview preview) {
+        if (deepseek != null) deepseek.previewForm(preview);
+    }
 
     // END AI_COMPANION_HOST_EXTENSION
     void setStageTransform(float scale, float translateX, float translateY) {

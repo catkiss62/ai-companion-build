@@ -151,8 +151,20 @@ class IslandStories {
   /// Never infer consent from a missing row after restore. Only stage facts
   /// which are still active, unedited and known to belong to this binding.
   /// An interrupted installation cannot activate its uncommitted epoch.
-  Future<void> prepareRestore(String restoredEpoch) async {
+  Future<void> prepareRestore(
+    String restoredEpoch, {
+    Future<void> Function(String)? onStage,
+  }) async {
     if (restoredEpoch.isEmpty) return;
+    Future<void> trace(String stage) async {
+      try {
+        await onStage?.call(stage);
+      } catch (_) {
+        // A failed progress notification must not suppress local staging.
+      }
+    }
+
+    await trace('island_photos');
     try {
       final profile = await island.current();
       if (profile == null) return;
@@ -172,6 +184,7 @@ class IslandStories {
       } catch (_) {
         // A damaged album must not prevent staging unrelated memories.
       }
+      await trace('island_memories');
       final rows = await local.query(
         'island_stories',
         columns: ['rid', 'at', 'detail', 'memory_restore', 'memory_fallback'],

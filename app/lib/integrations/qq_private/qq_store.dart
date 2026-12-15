@@ -92,8 +92,30 @@ class QqStore {
     final rows = await sql.query('qq_archive', columns: ['seq'],
       where: "conversation_id=? AND seq=? AND role='user' AND mentioned=1", whereArgs: [b.cid, seq]);
     if (rows.isEmpty) return false;
-    await sql.rawInsert('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', [key, '$now']);
+    // Reserve through the existing, fenced reply task. Failed / cancelled /
+    // restored tasks leave these stages automatically. No new portable lease.
+    final active = await sql.query('qq_reply_tasks', columns:['id','draft'],
+      where:"conversation_id=? AND valid=1 AND stage IN ('checking','generating','generated','sending') AND source_at>?",
+      whereArgs:[b.cid, now - const Duration(minutes:4).inMilliseconds]);
+    Map<String, dynamic>? mine;
+    for (final task in active) {
+      final raw = task['draft'] as String;
+      final draft = raw.isEmpty ? <String,dynamic>{} : jsonDecode(raw) as Map<String,dynamic>;
+      if (draft['night_wake'] == true) return false;
+      if (task['id'] == b.id) mine = draft;
+    }
+    if (mine == null) return false;
+    await sql.update('qq_reply_tasks', {'draft':jsonEncode({...mine,'night_wake':true})},
+      where:'id=?',whereArgs:[b.id]);
     return true;
+  });
+
+  /// The first positive platform receipt starts the cooldown. A later local
+  /// archive failure must not make a confirmed reply eligible for resending.
+  Future<void> confirmGroupWake(QqBatch b, int at) => write(b.fence, (sql) async {
+    await markInTransaction(sql, b, 'sent_archive_pending');
+    await sql.rawInsert('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',
+        [groupWakeKey(b.cid), '$at']);
   });
 
   static String hash(Object? o)=>sha256.convert(utf8.encode(jsonEncode(o))).toString();

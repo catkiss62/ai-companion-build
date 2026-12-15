@@ -354,6 +354,13 @@ internal class CaicaiPlatformView(
             }
             "idleContext" -> { companion.setIdleContext((call.arguments as? Number)?.toInt() ?: 0); result.success(true) }
             "setForm" -> { smallForm = call.arguments == true; companion.setSmallForm(smallForm); result.success(true) }
+            "previewDeepseekForm" -> {
+                if (!deepseek || renderStatus != "ready" || !hostActive || editSnapshot != null) return result.success(false)
+                val preview = DeepseekAvatarModel.FormPreview.values().firstOrNull { it.name == call.arguments }
+                    ?: return result.success(false)
+                companion.previewDeepseekForm(preview)
+                result.success(true)
+            }
             "setSceneSize" -> {
                 val a=call.arguments as? Map<*, *>
                 val width=(a?.get("width") as? Number)?.toFloat() ?: 0f
@@ -678,6 +685,8 @@ internal class CaicaiPlatformView(
                 if(!restoredAppearance.containsKey(key)) restoredAppearance[key]=when(key) { "Clothes1" -> 1f; "MouthPressLipOpen" -> -1f; else -> 0f }
             if(!restoredAppearance.containsKey("smallForm")) restoredAppearance["smallForm"]=.55f
             companion.appearanceDeepseek(org.json.JSONObject(restoredAppearance).toString())
+            // A settings-only restore can reuse this stage. Drop any temporary size.
+            companion.setSmallForm(smallForm)
         }
         if (!deepseek) companion.restoreCaicaiAppearance()
         val restored = CaicaiStagePreferences.read(viewPrefs)

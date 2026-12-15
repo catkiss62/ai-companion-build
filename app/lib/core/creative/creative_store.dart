@@ -15,6 +15,16 @@ import 'creative_release.dart';
 import 'creative_facts.dart';
 import 'creative_illustration.dart';
 
+/// An item shown in settings, bound to the save and permission that exposed it.
+class CreativeRestoreChoice {
+  const CreativeRestoreChoice._(this.id, this.label, this.isIdea, this._raw, this._fence);
+  final String id;
+  final String label;
+  final bool isIdea;
+  final String _raw;
+  final BrainWorkFence _fence;
+}
+
 class CreativeStore {
   CreativeStore(this.db, {this.beforeLocalCommit});
   final AppDatabase db;
@@ -351,9 +361,9 @@ class CreativeStore {
       _control(target, 'stop', attemptFence: attemptFence, isCancelled: isCancelled);
 
   Future<CreativeControlResult> resumeTarget(CreativeControlTarget target,
-      {bool privatePermission = false, GenerationAttemptFence? attemptFence,
+      {GenerationAttemptFence? attemptFence,
       bool Function()? isCancelled}) => _control(target, 'resume',
-        privatePermission: privatePermission, attemptFence: attemptFence, isCancelled: isCancelled);
+        attemptFence: attemptFence, isCancelled: isCancelled);
 
   Future<CreativeControlResult> deleteTarget(CreativeControlTarget target,
       {GenerationAttemptFence? attemptFence, bool Function()? isCancelled}) async {
@@ -363,7 +373,7 @@ class CreativeStore {
   }
 
   Future<CreativeControlResult> _control(CreativeControlTarget target, String action,
-      {bool privatePermission = false, GenerationAttemptFence? attemptFence,
+      {CreativeRestoreChoice? restored, GenerationAttemptFence? attemptFence,
       bool Function()? isCancelled}) async {
     final handle = await db.database;
     try {
@@ -401,11 +411,23 @@ class CreativeStore {
             isCancelled?.call() == true) {
           return const CreativeControlResult(CreativeControlStatus.staleTarget);
         }
-        final before = CreativeContract.decode(await BrainWorkFence.value(txn, key(target.workId)));
+        final raw = await BrainWorkFence.value(txn, key(target.workId));
+        final before = CreativeContract.decode(raw);
         if (before['request_id'] != target.requestId || target.requestId.isEmpty) {
           return const CreativeControlResult(CreativeControlStatus.staleTarget);
         }
-        if ((!privatePermission && !CreativeAutonomyPolicy.visible(before)) || before['status'] == 'deleted') {
+        if (restored != null) {
+          if (raw != restored._raw || !_resumableImport(before)) {
+            return const CreativeControlResult(CreativeControlStatus.staleTarget);
+          }
+          final rows = await txn.query('settings', columns: ['value'],
+            where: 'key GLOB ?', whereArgs: ['${CreativeContract.metaPrefix}*']);
+          final used = rows.map((row) => CreativeContract.decode(row['value'] as String?))
+              .where(CreativeAutonomyPolicy.usesPrivateSlot).length;
+          if (used >= CreativeAutonomyPolicy.maxPrivateWorks) {
+            throw const FormatException('自主作品名额已满，等她分享作品后再试。');
+          }
+        } else if (!CreativeAutonomyPolicy.visible(before)) {
           return CreativeControlResult(CreativeControlStatus.unavailable, before);
         }
         final extra = <String, String>{};
@@ -446,6 +468,7 @@ class CreativeStore {
               'model': model.isNotEmpty ? model : before['model'] ?? 'deepseek-flash',
               'effort': effort.isNotEmpty ? effort : before['effort'] ?? 'max',
               'updated': DateTime.now().millisecondsSinceEpoch, 'note': '等待继续制作'};
+            after.remove('import_pause_origin');
           }
         }
         for (final entry in {key(target.workId): jsonEncode(after), ...extra}.entries) {
@@ -468,9 +491,9 @@ class CreativeStore {
     final target = await captureControlTarget(await get(id));
     if (target != null) await stopTarget(target);
   }
-  Future<void> resume(String id, {bool privatePermission = false}) async {
+  Future<void> resume(String id) async {
     final target = await captureControlTarget(await get(id));
-    if (target != null) await resumeTarget(target, privatePermission: privatePermission);
+    if (target != null) await resumeTarget(target);
   }
   Future<void> delete(String id) async {
     final target = await captureControlTarget(await get(id));
@@ -490,26 +513,68 @@ class CreativeStore {
     }
   }
 
-  Future<void> resumeAutonomous() async {
-    if (await db.getSetting(CreativeAutonomyPolicy.enabledKey) != '1') return;
-    final raw = await db.getSetting(CreativeAutonomyPolicy.stateKey) ?? '';
-    final state = CreativeContract.decode(raw);
-    if (state.isNotEmpty) {
-      CreativeAutonomyPolicy.validateState(state);
-      final ideas = [for (final item in (state['ideas'] as List).whereType<Map>())
-        {...item, if (item['restore_frozen'] == true) 'restore_kept':true}..remove('restore_frozen')];
-      if (!await db.setSettingsAtomically({CreativeAutonomyPolicy.stateKey: jsonEncode({...state, 'suspended': false,'ideas':ideas}),
-          CreativeAutonomyPolicy.attemptKey: ''},expectedSettings:{CreativeAutonomyPolicy.stateKey:raw,
-          CreativeAutonomyPolicy.enabledKey:'1'})) return;
-    }
-    for (final work in await list(includePrivate: true)) {
-      if (!CreativeAutonomyPolicy.autonomous(work) || work['preempt'] == 'self_retired') continue;
-      if (work['status'] == 'ready' && work['preempt'] == 'import') {
-        await write(work, {...work, 'preempt': ''});
-      } else if (work['status'] == 'paused' || work['status'] == 'failed') {
-        await resume(work['id'] as String, privatePermission: true);
+  static bool _resumableImport(Map work) =>
+      CreativeAutonomyPolicy.autonomous(work) && work['visibility'] == 'private' &&
+      work['status'] == 'paused' && work['preempt'] == 'import' &&
+      work['request_id'] is String && (work['request_id'] as String).isNotEmpty &&
+      work['recheck_v589'] != true && work['shared_at'] == null &&
+      (work['completion_message_id'] ?? '') == '' &&
+      (work['import_pause_origin'] == 'active' ||
+          (work['import_pause_origin'] == null && work['note'] == CreativeContract.importPauseNote));
+
+  Future<List<CreativeRestoreChoice>> restoreChoices() async {
+    final handle = await db.database;
+    return handle.transaction((txn) async {
+      final fence = await db.captureBrainWorkFenceInTransaction(txn, settingKeys: const [
+        CreativeAutonomyPolicy.enabledKey, CreativeAutonomyPolicy.epochKey,
+      ]);
+      if (fence == null || fence.expectedSettings[CreativeAutonomyPolicy.enabledKey] != '1') return [];
+      final choices = <CreativeRestoreChoice>[];
+      final raw = await BrainWorkFence.value(txn, CreativeAutonomyPolicy.stateKey);
+      final state = CreativeContract.decode(raw);
+      if (state['suspended'] == true && state['restore_bounded'] == true) {
+        CreativeAutonomyPolicy.validateState(state);
+        for (final idea in (state['ideas'] as List).whereType<Map>()) {
+          if (idea['status'] != 'held' || idea['restore_frozen'] != true) continue;
+          final label = CreativeContract.clip(idea['brief'], 80).trim();
+          choices.add(CreativeRestoreChoice._(idea['id'] as String,
+              label.isEmpty ? '未命名构思' : label, true, raw, fence));
+        }
       }
+      final rows = await txn.query('settings', columns: ['key', 'value'],
+          where: 'key GLOB ? AND instr(value, ?) > 0',
+          whereArgs: ['${CreativeContract.metaPrefix}*', '"import"']);
+      for (final row in rows) {
+        final saved = row['value'] as String;
+        final work = CreativeContract.decode(saved);
+        if (!_resumableImport(work) || work['id'] is! String || key(work['id'] as String) != row['key']) continue;
+        final title = work['title']?.toString().trim() ?? '';
+        final label = CreativeContract.clip(
+            title.isEmpty || title == '小作品' ? work['brief'] : title, 80).trim();
+        choices.add(CreativeRestoreChoice._(work['id'] as String,
+            label.isEmpty ? '未命名作品' : label, false, saved, fence));
+      }
+      return choices;
+    });
+  }
+
+  Future<bool> resumeImported(CreativeRestoreChoice choice) async {
+    final record = CreativeContract.decode(choice._raw);
+    if (!choice.isIdea) {
+      final target = await captureControlTarget(record, fence: choice._fence);
+      return target != null && (await _control(target, 'resume', restored: choice)).applied;
     }
+    // Keep the restore cursor, source boundary and every other frozen idea.
+    // Move the chosen idea into the recent window used by the next review.
+    final ideas = (record['ideas'] as List).cast<Map>().toList();
+    final index = ideas.indexWhere((item) => item['id'] == choice.id &&
+        item['restore_frozen'] == true && item['status'] == 'held');
+    if (index < 0) return false;
+    ideas.add({...ideas.removeAt(index), 'restore_kept': true}..remove('restore_frozen'));
+    record['ideas'] = ideas;
+    CreativeAutonomyPolicy.validateState(record);
+    return db.setSettingsAtomically({CreativeAutonomyPolicy.stateKey: jsonEncode(record)},
+        workFence: choice._fence, expectedSettings: {CreativeAutonomyPolicy.stateKey: choice._raw});
   }
 
   /// Only called by the private inspiration owner after grounded review.

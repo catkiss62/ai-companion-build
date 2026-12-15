@@ -62,7 +62,18 @@ class PortableCompanionState(
         val values = validatedPreferences(raw) // Validate the entire input before any write.
         if (restoreModels) releaseModel()
         applied = true // Partial preference/index writes must also roll back.
-        for ((group, keys) in allFields) if(values.containsKey(group)) replace(prefs(group), keys.keys, values.getValue(group))
+        for ((group, keys) in allFields) {
+            val incoming = values[group] ?: continue
+            val target = prefs(group)
+            // Compare only portable keys. Missing portable keys must still
+            // remove old values; unrelated local fields must survive.
+            if (!restoreModels) {
+                val current = target.all
+                if (keys.keys.all { current.containsKey(it) == incoming.containsKey(it) &&
+                        current[it] == incoming[it] }) continue
+            }
+            replace(target, keys.keys, incoming)
+        }
         if(!values.containsKey(Live2DProfiles.REGISTRY) && !prefs(Live2DProfiles.REGISTRY).edit().putString("active",Live2DProfiles.CAICAI).commit()) throw IOException("无法保存恢复后的模型选择")
         if (restoreModels) {
             modelsTouched = true

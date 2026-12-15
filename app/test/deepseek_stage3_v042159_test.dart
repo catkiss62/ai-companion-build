@@ -76,6 +76,25 @@ void main() {
       expect(args['profile'],'deepseek-avatar');
     });
   }
+  testWidgets('DeepSeek size previews and restore do not send chat state or save preferences', (tester) async {
+    final calls = <List<Object?>>[];
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:SingleChildScrollView(child:DeepseekCalibrationControls(
+      status:const {'deepseek_appearance':{'smallForm':.63}}, busy:false,
+      run:(_) async => fail('A preview must never save settings'),
+      preview:(method,[value]) async { calls.add([method,value]); },
+    )))));
+    expect(find.text('恢复正常大小'),findsNothing);
+    for (final label in ['预览正常','预览小豆丁','预览Q版','恢复当前形态']) {
+      await tester.ensureVisible(find.text(label));
+      await tester.tap(find.text(label));
+      await tester.pump();
+    }
+    expect(calls,[
+      ['previewDeepseekForm','NORMAL'],['previewDeepseekForm','SMALL'],
+      ['previewDeepseekForm','CHIBI'],['previewDeepseekForm','CURRENT'],
+    ]);
+    expect(find.text('0.63'),findsOneWidget);
+  });
   testWidgets('DeepSeek exposes its own two pats, local idle previews and freeze commands', (tester) async {
     final calls=<List<Object?>>[];
     await tester.pumpWidget(MaterialApp(home:Scaffold(body:SingleChildScrollView(child:DeepseekCalibrationControls(

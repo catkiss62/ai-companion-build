@@ -316,6 +316,9 @@ public final class CaicaiCompanionView extends GLSurfaceView implements SenCompa
         queueRenderer(() -> callback.accept(renderer.motionParameters()));
     }
     public void setSmallForm(boolean small) { queueRenderer(() -> renderer.setSmallForm(small)); }
+    void previewDeepseekForm(DeepseekAvatarModel.FormPreview preview) {
+        queueRenderer(() -> renderer.previewDeepseekForm(preview));
+    }
     public void startParameterPlan(String json, String face, String action, String wink) {
         queueRenderer(() -> renderer.startParameterPlan(json, face, action, wink));
     }

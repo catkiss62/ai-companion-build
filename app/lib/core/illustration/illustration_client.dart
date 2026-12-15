@@ -9,19 +9,33 @@ import 'package:http/http.dart' as http;
 import 'illustration_prompt.dart';
 
 class IllustrationConnection {
+  static const defaultModel = 'nai-diffusion-4-5-full';
+
   const IllustrationConnection({
     this.baseUrl = '',
     this.apiKey = '',
+    String model = defaultModel,
     this.enabled = false,
     this.autonomous = false,
     this.diary = false,
-  });
+  }) : _model = model;
 
   final String baseUrl;
   final String apiKey;
+  final String _model;
   final bool enabled;
   final bool autonomous;
   final bool diary;
+
+  String get model {
+    final name = _model.trim();
+    return name.isEmpty ? defaultModel : name;
+  }
+
+  bool sameTarget(IllustrationConnection other) =>
+      baseUrl == other.baseUrl &&
+      apiKey == other.apiKey &&
+      model == other.model;
 
   bool get configured => apiKey.trim().isNotEmpty && endpoint != null;
   bool get active => enabled && configured;
@@ -46,6 +60,7 @@ class IllustrationConnection {
   String encode() => jsonEncode({
     'url': baseUrl,
     'key': apiKey,
+    'model': model,
     'enabled': enabled,
     'autonomous': autonomous,
     'diary': diary,
@@ -59,6 +74,9 @@ class IllustrationConnection {
         return IllustrationConnection(
           baseUrl: value['url'] is String ? value['url'] as String : '',
           apiKey: value['key'] is String ? value['key'] as String : '',
+          model: value['model'] is String
+              ? value['model'] as String
+              : defaultModel,
           enabled: value['enabled'] == true,
           autonomous: value['autonomous'] == true,
           diary: value['diary'] == true,
@@ -80,6 +98,7 @@ class IllustrationFailure implements Exception {
 
   String get label => switch (code) {
     'configuration' => '请在「能力 → 生图」检查服务地址和密钥',
+    'configuration_changed' => '生图设置已更改，已停止重试',
     'disabled' => '生图已关闭',
     'authorization' => '生图服务鉴权失败，请检查密钥',
     'quota' => '生图服务额度不足或触发限流',
@@ -89,9 +108,12 @@ class IllustrationFailure implements Exception {
     'storage' => '图片已返回，但本地保存失败',
     'storage_unavailable' => '本地图片存储不可用',
     'restore' => '备份中这次配图尚未完成',
+    _ when requestRejected => '生图服务返回 HTTP $httpStatus，请检查模型名、地址和参数',
     _ when httpStatus != null => '生图服务返回 HTTP $httpStatus',
     _ => '生图服务连接失败，请检查 API',
   };
+
+  bool get requestRejected => const {400, 404, 422}.contains(httpStatus);
 }
 
 class IllustrationBytes {
@@ -109,7 +131,6 @@ class IllustrationClient {
   final http.Client Function() _clientFactory;
   final Duration requestTimeout;
   static const defaultRequestTimeout = Duration(minutes: 2);
-  static const model = 'nai-diffusion-4-5-full';
   static const maxBytes = 25 * 1024 * 1024;
 
   Future<IllustrationBytes> generate(
@@ -127,6 +148,7 @@ class IllustrationClient {
         client,
         endpoint,
         connection.apiKey.trim(),
+        connection.model,
         prompt,
         seed,
       ).timeout(requestTimeout);
@@ -147,6 +169,7 @@ class IllustrationClient {
     http.Client client,
     Uri uri,
     String key,
+    String model,
     IllustrationPrompt prompt,
     int seed,
   ) async {

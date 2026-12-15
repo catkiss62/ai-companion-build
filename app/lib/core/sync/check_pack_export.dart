@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import '../database/app_database.dart';
 import '../fishbowl/island_service.dart';
 import 'island_check_summary.dart';
+import 'backup_restore_summary.dart';
 import '../illustration/illustration_job.dart';
 import '../platform/android_bridge.dart';
 
@@ -127,6 +128,10 @@ class CheckPackExport {
         'illustrations': illustrations.take(400).toList(growable: false),
       };
     });
+    // This history lives on the device, outside any restored relationship.
+    state['backupRestoreAttempts'] = backupRestoreSummary(
+      await AndroidBridge.instance.backupRestoreRecent(),
+    );
     if (includeIsland) {
       state['fishbowl'] = await islandCheckSummary(IslandService.instance.diagnostics);
     }

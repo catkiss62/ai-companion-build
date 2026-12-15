@@ -1,9 +1,12 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/database/natural_chat_migration.dart';
 import 'package:ai_companion_localfirst/core/database/spoken_dialogue_default_migration.dart';
 import 'package:ai_companion_localfirst/core/integration/moe_expression_default_policy.dart';
+import 'package:ai_companion_localfirst/core/reference/world_book_content_v04156_user.dart';
 import 'package:ai_companion_localfirst/core/reference/world_book_natural_chat_v042134.dart';
 import 'package:ai_companion_localfirst/core/rules/rule_layer_content_v04125.dart';
 
@@ -117,6 +120,70 @@ void main() {
         await sql.query('reference_documents', where: "name='对话活人感'"),
         isEmpty,
       );
+    },
+  );
+
+  test(
+    'alternating backups read revision markers from the restored database',
+    () async {
+      await db.ensureReady();
+      await sql.update(
+        'reference_documents',
+        {'raw_content': 'manual after refresh', 'enabled': 0, 'priority': 73},
+        where: 'id=?',
+        whereArgs: [natural],
+      );
+      await db.setSetting('personality_base_key', 'playful');
+      await db.setSetting('moe_expression_enabled', '0');
+      for (final key in [
+        runtime,
+        MoeExpressionDefaultPolicy.markerKey,
+        naturalChatV115Marker,
+        naturalChatV116Marker,
+      ]) {
+        await forget(key);
+      }
+      final edited = jsonEncode(await db.exportAll());
+      await forget(naturalChatV134Marker);
+      await db.setSetting(naturalChatV116Marker, '1');
+      final beforeRefresh = jsonEncode(await db.exportAll());
+      for (final archive in [edited, beforeRefresh, edited]) {
+        await db.importAll(jsonDecode(archive) as Map<String, dynamic>);
+        await db.ensureReady();
+        final entry = await row(natural);
+        expect(
+          entry['raw_content'],
+          archive == edited
+              ? 'manual after refresh'
+              : worldBookNaturalChatV042134,
+        );
+        expect(entry['enabled'], 0);
+        expect(entry['priority'], 73);
+        expect(await db.getSetting('personality_base_key'), 'playful');
+        expect(await db.getSetting('moe_expression_enabled'), '0');
+        expect(await db.getSetting(runtime), '1');
+        expect(await db.getSetting(naturalChatV116Marker), '1');
+        expect(await db.getSetting(naturalChatV134Marker), '1');
+      }
+    },
+  );
+
+  test(
+    'a newer spoken revision protects an old template deliberately pasted back',
+    () async {
+      await db.ensureReady();
+      const id = 'builtin.worldbook.natural_dialogue';
+      await sql.update(
+        'reference_documents',
+        {'raw_content': worldBookNaturalDialogueV04157, 'enabled': 0},
+        where: 'id=?',
+        whereArgs: [id],
+      );
+      final edited = await row(id);
+      await forget(spokenDialogueDefaultMarkerV042108);
+      await db.ensureReady();
+      expect(await db.getSetting(spokenDialogueDefaultMarkerV042108), '1');
+      expect(await row(id), edited);
     },
   );
 

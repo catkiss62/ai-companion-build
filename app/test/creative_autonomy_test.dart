@@ -109,8 +109,16 @@ void main() {
     expect((restored['ideas'] as List).single['brief'], secret);
     expect(restored['suspended'], true);
     expect(await engine.maybeThink(now: clock, manual: true), false); expect(calls, 1);
-    await store.resumeAutonomous();
-    expect(CreativeContract.decode(await db.getSetting(CreativeAutonomyPolicy.stateKey))['suspended'], false);
+    final choice = (await store.restoreChoices()).single;
+    expect(choice.isIdea, true);
+    expect(await store.resumeImported(choice), true);
+    final kept = CreativeContract.decode(await db.getSetting(CreativeAutonomyPolicy.stateKey));
+    expect(kept['suspended'], true);
+    expect(kept['cursor'], restored['cursor']);
+    expect((kept['ideas'] as List).single['restore_kept'], true);
+    expect(await store.restoreChoices(), isEmpty);
+    expect(await engine.maybeThink(now: clock, manual: true), true);
+    expect(calls, 2);
   });
 
   test('a new user turn or toggle roundtrip invalidates in-flight inspiration', () async {
@@ -174,7 +182,70 @@ void main() {
     expect(restored['visibility'], 'private'); expect(agent['files'], prior['files']);
     expect(agent['pending'], prior['pending']); expect(agent['next_tool'], prior['next_tool']);
     expect(agent['verification'], isEmpty); expect(await store.list(), isEmpty);
-    await store.resumeAutonomous(); expect((await store.get(id))['status'], 'queued');
+    final choice = (await store.restoreChoices()).single;
+    expect(choice.id, id);
+    expect(await store.resumeImported(choice), true);
+    expect((await store.get(id))['status'], 'queued');
+  });
+
+  test('restore offers only interrupted work and resumes one confirmed draft', () async {
+    final first = await privateWork(ideaId: 'first');
+    final second = await privateWork(ideaId: 'second');
+    final ignored = <String>[];
+    for (final entry in <String, Map<String, Object>>{
+      'manual': {'status': 'paused', 'preempt': 'user_stop'},
+      'budget': {'status': 'paused'},
+      'failed': {'status': 'failed'},
+      'retired': {'status': 'paused', 'preempt': 'self_retired'},
+      'shared': {'visibility': 'shared'},
+      'proof': {'recheck_v589': true},
+    }.entries) {
+      final work = await privateWork(ideaId: entry.key);
+      expect(await store.write(work, {...work, ...entry.value}), true);
+      ignored.add(work['id'] as String);
+    }
+    await db.importAll(await backup());
+    await db.importAll(await backup());
+    final preserved = [for (final id in ignored) await store.get(id)];
+    final choices = await store.restoreChoices();
+    expect(choices.map((c) => c.id), unorderedEquals([first['id'], second['id']]));
+    final selected = choices.firstWhere((c) => c.id == second['id']);
+    expect(await store.resumeImported(selected), true);
+    expect(await store.resumeImported(selected), false);
+    expect((await store.get(first['id'] as String))['status'], 'paused');
+    expect((await store.get(second['id'] as String))['status'], 'queued');
+    expect([for (final id in ignored) await store.get(id)], preserved);
+  });
+
+  test('a legacy import note is required and stale confirmation cannot resume another save', () async {
+    final work = await privateWork();
+    final id = work['id'] as String;
+    final old = {...work, 'status': 'paused', 'preempt': 'import', 'note': '已暂停'};
+    expect(await store.write(work, old), true);
+    expect(await store.restoreChoices(), isEmpty);
+    expect(await store.write(old, {...old, 'note': CreativeContract.importPauseNote}), true);
+    final stale = (await store.restoreChoices()).single;
+    await store.setAutonomyEnabled(false);
+    expect(await store.restoreChoices(), isEmpty);
+    await store.setAutonomyEnabled(true);
+    expect(await store.resumeImported(stale), false);
+    final replacement = (await store.restoreChoices()).single;
+    await db.setSetting('runtime_state_epoch_v1', 'another-save');
+    expect(await store.resumeImported(replacement), false);
+    expect((await store.get(id))['status'], 'paused');
+    expect(await store.resumeImported((await store.restoreChoices()).single), true);
+  });
+
+  test('resuming a draft respects the current private slot limit', () async {
+    final old = await privateWork(ideaId: 'old');
+    await db.importAll(await backup());
+    for (var i = 0; i < CreativeAutonomyPolicy.maxPrivateWorks; i++) {
+      await privateWork(ideaId: 'new-$i');
+    }
+    final choice = (await store.restoreChoices()).single;
+    expect(choice.id, old['id']);
+    await expectLater(store.resumeImported(choice), throwsFormatException);
+    expect((await store.get(choice.id))['status'], 'paused');
   });
 
   test('restored private work can compete for sharing without publishing a card or receipt', () async {
@@ -216,7 +287,7 @@ void main() {
     final w = await privateWork(ready: true); final id = w['id'] as String;
     await store.write(w, {...w, 'status': 'paused', 'preempt': 'self_retired'});
     await db.importAll(await backup());
-    await store.resumeAutonomous();
+    expect(await store.restoreChoices(), isEmpty);
     expect((await store.get(id))['status'], 'paused');
     expect((await store.get(id))['preempt'], 'self_retired');
     expect(await store.shareCandidates(clock), isEmpty);

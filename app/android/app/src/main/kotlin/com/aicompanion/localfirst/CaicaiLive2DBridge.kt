@@ -28,6 +28,7 @@ class CaicaiLive2DBridge(
     private var pending: MethodChannel.Result? = null
     private var disposed = false
     private var mutating = false
+    private var applyingSettings = false
     private var pendingProfile = Live2DProfiles.CAICAI
 
     init {
@@ -39,6 +40,7 @@ class CaicaiLive2DBridge(
             if (disposed) return@setMethodCallHandler result.error("disposed", "Live2D bridge detached", null)
             if (call.method.startsWith("portable")) {
                 try {
+                    check(!applyingSettings) { "本机显示设置写入中" }
                     val token = call.argument<String>("token").orEmpty()
                     when (call.method) {
                         "portableBegin" -> {
@@ -47,7 +49,16 @@ class CaicaiLive2DBridge(
                         }
                         "portableValidatePreferences" -> { PortableCompanionState.validatedPreferences(call.argument<Map<*, *>>("preferences") ?: emptyMap<Any, Any>()); result.success(null) }
                         "portableValidate" -> { portable.validate(token, call.argument<String>("directory").orEmpty()); result.success(null) }
-                        "portableApply" -> { portable.apply(token, call.argument<Map<*, *>>("preferences") ?: emptyMap<Any, Any>(), call.argument<Boolean>("restoreModels") != false); result.success(null) }
+                        "portableApply" -> {
+                            val values = call.argument<Map<*, *>>("preferences") ?: emptyMap<Any, Any>()
+                            if (call.argument<Boolean>("restoreModels") == false) {
+                                applySettings(token, values, result)
+                            } else {
+                                // Legacy packages also release the renderer and install a model.
+                                portable.apply(token, values, restoreModels = true)
+                                result.success(null)
+                            }
+                        }
                         "portableFinish" -> { portable.finish(token, call.argument<Boolean>("commit") == true)
                             result.success(mapOf("profile" to Live2DProfiles.selected(activity), "profile_generation" to Live2DProfiles.generation)) }
                         else -> result.notImplemented()
@@ -222,16 +233,49 @@ class CaicaiLive2DBridge(
         return true
     }
 
+    // Keep the portable lease until every commit has returned. Only ordinary
+    // settings writes run off UI. Model changes, finish and rollback stay on UI.
+    private fun applySettings(token: String, values: Map<*, *>, result: MethodChannel.Result) {
+        applyingSettings = true
+        try {
+            worker.execute {
+                val failure = runCatching {
+                    portable.apply(token, values, restoreModels = false)
+                }.exceptionOrNull()
+                activity.runOnUiThread {
+                    applyingSettings = false
+                    when {
+                        disposed -> {
+                            portable.dispose()
+                            result.error("disposed", "恢复过程中界面已关闭", null)
+                        }
+                        failure != null -> result.error("portable_state_failed", failure.message, null)
+                        else -> result.success(null)
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            applyingSettings = false
+            throw error
+        }
+    }
+
     fun onResume() = CaicaiRuntime.onHostResume()
     fun onPause() = CaicaiRuntime.onHostPause()
 
     fun dispose() {
-        portable.dispose()
         disposed = true
         pending?.error("cancelled", "模型导入已取消", null)
         pending = null
         channel.setMethodCallHandler(null)
-        worker.shutdownNow()
+        if (applyingSettings) {
+            // Never race a partially written batch with disposal rollback.
+            // The completion callback above releases the lease even on failure.
+            worker.shutdown()
+        } else {
+            portable.dispose()
+            worker.shutdownNow()
+        }
     }
 
     companion object {

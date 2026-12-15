@@ -89,6 +89,8 @@ class _ModelNetworkSettingsPageState
   ReasoningEffort _effort = ReasoningEffort.high;
   bool _creativeAutonomy = false;
   bool _creativeIllustration = false;
+  Future<List<CreativeRestoreChoice>>? _restoreChoices;
+  bool _restoringCreation = false;
   bool _publicWeb = true;
   bool _agnesCompaction = true;
   bool _loading = true;
@@ -183,6 +185,66 @@ class _ModelNetworkSettingsPageState
     }
   }
 
+  Future<void> _resumeCreation(CreativeRestoreChoice choice) async {
+    if (_restoringCreation) return;
+    final label = choice.isIdea ? '恢复构思' : '继续制作';
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('$label？'),
+        content: Text('${choice.label}\n\n${choice.isIdea
+            ? '仅允许她重新考虑这个构思，由她决定是否制作。'
+            : '仅将这件作品加入制作队列，空闲时继续。'}后续调用模型可能产生费用。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(label)),
+        ],
+      ),
+    );
+    if (!mounted || accepted != true || _restoringCreation) return;
+    setState(() => _restoringCreation = true);
+    try {
+      await _sectionAction('work', (feedback) async {
+        final ok = await CreativeStore(_db).resumeImported(choice);
+        if (!mounted) return;
+        setState(() => feedback.brief = !ok
+            ? '创作状态有变化，已刷新列表，请重新选择。'
+            : choice.isIdea ? '已恢复这条构思' : '这件作品已加入制作队列');
+      });
+    } finally {
+      if (mounted) setState(() {
+        _restoringCreation = false;
+        _restoreChoices = null;
+      });
+    }
+  }
+
+  Widget _oldCreations() => FutureBuilder<List<CreativeRestoreChoice>>(
+    future: _restoreChoices ??= CreativeStore(_db).restoreChoices(),
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) return const SizedBox.shrink();
+      if (snapshot.hasError) {
+        return TextButton(onPressed: () => setState(() => _restoreChoices = null),
+            child: const Text('重新读取旧创作'));
+      }
+      final choices = snapshot.data;
+      if (choices == null || choices.isEmpty) return const SizedBox.shrink();
+      return ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        title: Text('恢复旧创作（${choices.length}）'),
+        children: [
+          for (final choice in choices)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(choice.label, maxLines: 2, overflow: TextOverflow.ellipsis),
+              trailing: Text(choice.isIdea ? '恢复构思' : '继续制作'),
+              onTap: _restoringCreation ? null : () => _resumeCreation(choice),
+            ),
+        ],
+      );
+    },
+  );
+
   Widget _sectionFeedback(String section) {
     final message = _feedback.text(section);
     return message == null ? const SizedBox.shrink() : Padding(
@@ -227,6 +289,7 @@ class _ModelNetworkSettingsPageState
     final activeModel = await _db.getSetting('model');
     final storedDeepSeekModel = await _db.getSetting('deepseek_model');
     _creativeAutonomy = await _db.getSetting(CreativeAutonomyPolicy.enabledKey) == '1';
+    _restoreChoices = null;
     _creativeIllustration = await _db.getSetting(CreativeIllustration.enabledKey) == '1';
     final workApi = await _secure.readWorkConfiguration();
     _independentWorkApi = workApi['mode'] == 'independent';
@@ -1085,11 +1148,14 @@ class _ModelNetworkSettingsPageState
                       _sectionFeedback('work'),
                       SwitchListTile(contentPadding: EdgeInsets.zero,
                         title: const Text('自主创作'),
-                        subtitle: const Text('空闲时酝酿和制作，想分享时再送给你。读档后从新经历开始构思，旧任务可在下方继续。关闭会暂停自主制作与分享。'),
+                        subtitle: const Text('空闲时酝酿和制作，想分享时再送给你。读档后从新经历开始构思。关闭会暂停自主制作与分享。'),
                         value: _creativeAutonomy,
                         onChanged: (value) async {
                           await CreativeStore(_db).setAutonomyEnabled(value);
-                          if (mounted) setState(() => _creativeAutonomy = value);
+                          if (mounted) setState(() {
+                            _creativeAutonomy = value;
+                            _restoreChoices = null;
+                          });
                         }),
                       SwitchListTile(contentPadding: EdgeInsets.zero,
                         title: const Text('允许作品生图'),
@@ -1100,10 +1166,7 @@ class _ModelNetworkSettingsPageState
                             CreativeIllustration.enabledKey: value ? '1' : '0',
                           }) && mounted) setState(() => _creativeIllustration = value);
                         }),
-                      TextButton(onPressed: !_creativeAutonomy ? null : () => _sectionAction('work', (feedback) async {
-                        await CreativeStore(_db).resumeAutonomous();
-                        if (mounted) setState(() => feedback.brief = '已允许读档前的构思和暂停作品继续');
-                      }), child: const Text('继续读档前的构思和暂停作品')),
+                      if (_creativeAutonomy) _oldCreations(),
 
                     ],
                   ),

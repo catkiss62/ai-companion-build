@@ -17,6 +17,23 @@ import java.time.Duration
 @Config(sdk = [35], manifest = Config.NONE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class BackupRestoreTraceTest {
+    @Test fun separatesLocalSettingsSecureStoreAndIslandBeforeDatabase() {
+        val ctx: Context = RuntimeEnvironment.getApplication()
+        val stages = listOf("preferences", "secure", "island_photos", "island_memories")
+        BackupRestoreTrace.mark(ctx, "split", "prepare")
+        for (stage in stages) {
+            BackupRestoreTrace.mark(ctx, "split", stage)
+            val active = JSONArray(BackupRestoreTrace.diagnostic(ctx)).getJSONObject(0)
+            assertEquals(stage, active.getString("stage"))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(25))
+        }
+        BackupRestoreTrace.mark(ctx, "split", "database")
+        BackupRestoreTrace.mark(ctx, "split", "success")
+        val complete = JSONArray(BackupRestoreTrace.diagnostic(ctx)).getJSONObject(0)
+        assertEquals("success", complete.getString("status"))
+        for (stage in stages) assertTrue(complete.getJSONObject("elapsed").getLong(stage) >= 25)
+    }
+
     @Test fun interruptedAttemptRetainsLastStageAndBoundedTiming() {
         val ctx: Context = RuntimeEnvironment.getApplication()
         BackupRestoreTrace.mark(ctx, "attempt", "prepare")
