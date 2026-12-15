@@ -11,6 +11,13 @@ extension DshOwnerConsent on DshOwner {
   );
   static final _sprite = RegExp(r'立绘|整套人物图|整套地图形象');
   static final _trial = RegExp(r'画廊|试画|试稿|报价号|画一张|画一幅');
+  // A trial and its go-ahead can span two clauses. Keep both only when
+  // the entire phrase consists of a trial reference and an explicit start.
+  static final _trialStart = RegExp(
+    r'^(?:鱼缸岛|岛上|画廊)?(?:刚才|刚刚)?(?:[这那][次张幅])?的?(?:试画|试稿)[，,\s]*'
+    r'(?:(?:就)?按(?:[你她]说的|这个报价|刚才的报价)来[，,\s]*)?'
+    r'(?:现在|直接|马上|就)?开始(?:了|吧|啦)?[。！!～~\s]*$',
+  );
   static final _start = RegExp(
     r'画(?:吧|了吧|一|整|全|套|立绘|个|张)|做(?:一|整|全|套|立绘|吧)|来(?:一|整|全)套|'
     r'去画|可以画|开画|就画|就试|试一下|试一次|试试|试吧|重画|重新做|生成|下单|开始|'
@@ -112,7 +119,9 @@ extension DshOwnerConsent on DshOwner {
       // Nothing except an actual short assent should ever become the
       // owner_words sent to the gallery. Other prose stays in private chat.
       final assent = phrase.replaceFirst(RegExp(r'[。！!～~\s]+$'), '');
-      if (_affirm.hasMatch(assent)) return phrase;
+      if (_affirm.hasMatch(assent) || _trialStart.hasMatch(phrase)) {
+        return phrase;
+      }
       return RegExp(
         r'^(?:我)?(?:确认|同意)(?:这次)?试画|^试画(?:我)?(?:同意|没问题|确认)',
       ).firstMatch(assent)?[0];

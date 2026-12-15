@@ -4,6 +4,22 @@ import 'package:ai_companion_localfirst/core/fishbowl/policy/island_policy.dart'
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'a complete trial approval can refer to the quote without sharing other words',
+    () {
+      String? proof(String line) =>
+          DshOwner.parse(line).orderWords('gallery_confirm', null, const []);
+      const approval = '鱼缸岛刚才那张试画就按她说的来，现在开始吧。';
+      expect(proof(approval), approval);
+      expect(proof('${approval}顺便说一句，我的小名是蓝鲸。'), approval);
+      expect(proof('这次试画，直接开始吧，顺便查一下余额'), '这次试画，直接开始吧');
+      expect(proof('那张试画就按你说的来，现在开始吗？'), isNull);
+      expect(proof('如果能便宜点，这次试画就按你说的来，现在开始吧。'), isNull);
+      expect(proof('这张试画就按她说的来，先不要开始。'), isNull);
+      expect(proof('刚才那张试画就按我的小名蓝鲸来，现在开始吧。'), isNull);
+    },
+  );
+
   test('plain relays leave tasks for the owner in the current turn', () {
     for (final (raw, text) in [
       ('就说明天见，顺便提醒我吃药', '明天见'),
