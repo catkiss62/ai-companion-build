@@ -857,7 +857,7 @@ class IslandStore {
       for (final receipt in receipts) {
         final known = await txn.query(
           'receipts',
-          columns: ['label'],
+          columns: ['label', 'stage', 'action'],
           where: 'fish=? AND rid=?',
           whereArgs: [id, receipt['rid']],
         );
@@ -867,10 +867,10 @@ class IslandStore {
                     !{'已完成', '没办成', '已取消', '已退款'}.contains(receipt['label']))) {
           continue;
         }
-        await txn.insert('receipts', {
-          'fish': id,
-          ...receipt,
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        final incoming = {'fish': id, ...receipt};
+        IslandTravel.retainHistory(known.firstOrNull, incoming);
+        await txn.insert('receipts', incoming,
+            conflictAlgorithm: ConflictAlgorithm.replace);
       }
     });
   }

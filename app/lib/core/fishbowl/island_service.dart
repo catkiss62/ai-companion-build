@@ -34,6 +34,7 @@ part 'island_embedded_media.dart';
 part 'island_gallery.dart';
 part 'island_errands.dart';
 part 'island_wish.dart';
+part 'island_trip_history.dart';
 part 'island_session.dart';
 part 'island_media.dart';
 part 'island_media_options.dart';
@@ -138,6 +139,7 @@ class IslandService {
 
   Future<List<Map<String, Object?>>> decisions(String nonce) async {
     final b = await _require(nonce);
+    await _repairIslandTravel(b['id'] as String, nonce);
     final rows = await store.decisions(b['id'] as String);
     await _require(nonce);
     final now = clock().millisecondsSinceEpoch;
@@ -210,7 +212,10 @@ class IslandService {
     final b = await _binding();
     if (b == null) return const {'bound': false};
     final f = await store.profile(b['id'] as String, at: clock());
-    final rows = await decisions(b['nonce'] as String);
+    // Export the stored decision as it was. Opening a diagnostic report
+    // must not run the history repair or alter the state under observation.
+    final rows = await store.decisions(b['id'] as String);
+    await _require(b['nonce'] as String);
     String kind(String title) {
       if (title == '岛上守则') return 'rules';
       if (title == '岛上决定 · 主动略过') return 'skip';
@@ -266,6 +271,8 @@ class IslandService {
       '已隔离',
       '已受理',
       '已到达',
+      '已改道',
+      '已结束·未核实',
       '已决定',
       '未执行',
       '已过期',
@@ -446,8 +453,12 @@ class IslandService {
     if (b == null) return null;
     final fish = b['id'] as String;
     final held = await store.heldBySource(fish);
+    final profile = await store.profile(fish, at: clock());
+    final promises = _visiblePromises(profile, clock().millisecondsSinceEpoch);
     return {
-      ...await store.profile(fish, at: clock()),
+      ...profile,
+      'promises': promises.items,
+      if (promises.next != null) 'promiseHideAt': promises.next,
       'binding': b['nonce'],
       'heldMicros': held.values.fold<int>(0, (total, n) => total + n),
       'heldBySource': held,
@@ -598,11 +609,11 @@ class IslandService {
   }) async {
     final b = await _require(nonce, enabled: true);
     if (topic == '近况') {
-      final records = await store.day(b['id'] as String, clock(), 0);
+      final records = await day(nonce, 0);
       await _require(nonce, enabled: true);
       return jsonEncode([
         for (final row in records.take(10))
-          {'结果': row['label'], '内容': row['detail'], '时间': row['at']},
+          {'结果': row['stage'] ?? row['label'], '内容': row['detail'], '时间': row['at']},
       ]);
     }
     if (topic == '约定') {
@@ -610,7 +621,7 @@ class IslandService {
       final current = await store.profile(b['id'] as String, withBudget: false);
       await _require(nonce, enabled: true);
       return jsonEncode({
-        '关系约定': current['promises'],
+        '关系约定': _visiblePromises(current, clock().millisecondsSinceEpoch).items,
         '小手机见面': current['meets'],
         '本次未更新': current['missing'],
         '关系上次核实': current['bondsAt'],
@@ -756,7 +767,11 @@ class IslandService {
     final revision = ++_revision;
     final b = await _require(nonce, enabled: true);
     final token = b['token'] as String;
-    final status = islandStatus(await client.read(IslandRead.status, token));
+    // A trip submitted while the request is in flight must not inherit the
+    // previous position, even if the server omits its own observation time.
+    final travelReadAt = clock().millisecondsSinceEpoch;
+    final rawStatus = await client.read(IslandRead.status, token);
+    final status = islandStatus(rawStatus);
     if (status['id'] != b['id']) throw const IslandError('岛服鱼号和当前绑定不一致，请重新验证。');
     final previous = await store.profile(b['id'] as String, withBudget: false);
     final missing = <String>[];
@@ -910,12 +925,22 @@ class IslandService {
           }
         }
       }
+      await _repairIslandTravel(
+        b['id'] as String,
+        nonce,
+        status: rawStatus,
+        look: sections[4],
+        snapshotAt: travelReadAt,
+      );
     });
   }
 
   Future<List<Map<String, Object?>>> day(String nonce, int daysAgo) async {
     final b = await _require(nonce);
-    return store.day(b['id'] as String, clock(), daysAgo);
+    await _repairIslandTravel(b['id'] as String, nonce);
+    final rows = await store.day(b['id'] as String, clock(), daysAgo);
+    await _require(nonce);
+    return rows;
   }
 
   Future<String> reviewDay(String nonce, int daysAgo) async {

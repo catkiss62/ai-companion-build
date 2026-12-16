@@ -118,6 +118,8 @@ extension IslandWishes on IslandService {
           WHEN result LIKE '岛服回执：%' AND phase='closed' THEN 'negative'
           WHEN result LIKE '已出发，%' THEN 'departed'
           WHEN result LIKE '打算已提交，%' THEN 'accepted'
+          WHEN result='$_rerouteReason' THEN 'rerouted'
+          WHEN result='$_expiryReason' THEN 'expired_unverified'
           WHEN phase='closed' THEN 'closed'
           ELSE 'unconfirmed' END AS outcome
       FROM island_wishes WHERE fish=? AND binding=? AND epoch=? AND kind IN ('walk','go')
@@ -255,7 +257,7 @@ extension IslandWishes on IslandService {
           'binding': call.nonce,
           'epoch': call.epoch,
           'born': now,
-          'expires': now + Duration(hours: walk ? 2 : 6).inMilliseconds,
+          'expires': now + (walk ? _directWindow : _agencyWindow).inMilliseconds,
           'kind': walk ? 'walk' : 'go',
           'phase': 'submitting',
           'aim': goal,
@@ -657,12 +659,14 @@ Future<bool> reconcileIslandWish(
     '''
     SELECT w.*,(w.epoch=f.epoch AND f.enabled=1 AND f.autonomous=1) AS current_wish
     FROM island_wishes w JOIN fish f ON f.id=w.fish
-    WHERE w.fish=? AND w.born<=? AND w.expires>=? AND w.kind IN ('go','walk')
+    WHERE w.fish=? AND w.born<=? AND w.kind IN ('go','walk')
+    AND (w.expires>=? OR (w.receipt<>'' AND w.receipt=?) OR w.ref=? OR
+         (w.turn_ref<>'' AND w.turn_ref=?))
     AND ((w.receipt<>'' AND w.receipt=?) OR w.ref=? OR
         (w.turn_id<>'' AND w.turn_id=?) OR (w.turn_ref<>'' AND w.turn_ref=?))
     AND (?='' OR w.turn_id='' OR w.turn_id=?)
     ''',
-    [fish, at + 1500, at, r['rid'], ref, turn, ref, turn, turn],
+    [fish, at + 1500, at, r['rid'], ref, ref, r['rid'], ref, turn, ref, turn, turn],
   );
   if (rows.length != 1) return false;
   final row = rows.single;
@@ -684,7 +688,11 @@ Future<bool> reconcileIslandWish(
       (walk || row['receipt'] != r['rid'])) {
     return false;
   }
-  if (row['phase'] == 'closed' || row['current_wish'] != 1) {
+  final closedLocally = const {_rerouteReason, _expiryReason}.contains(row['result']);
+  final historical = closedLocally ||
+      (observedAt?.millisecondsSinceEpoch ?? at) >= (row['expires'] as int) ||
+      at > (row['expires'] as int);
+  if ((row['phase'] == 'closed' && !closedLocally) || row['current_wish'] != 1) {
     // Never revive a stale task or tell its result through a second channel.
     // Other detours in this turn keep their normal story eligibility.
     return row['receipt'] == r['rid'] || ref == row['ref'] || exact;
@@ -716,7 +724,8 @@ Future<bool> reconcileIslandWish(
       (walk
           ? (direct || exact || named) && IslandTravel.completedTrip(raw)
           : (islandArrivalStated(raw) && (exact || named)));
-  if (arrived && (row['ref'] as String).startsWith('time_')) {
+  if (historical && !failed && !arrived) return true;
+  if (!historical && arrived && (row['ref'] as String).startsWith('time_')) {
     await txn.rawUpdate(
       "UPDATE island_sessions SET arrived=1 WHERE ref=? AND state='running'",
       [row['ref']],
@@ -736,18 +745,13 @@ Future<bool> reconcileIslandWish(
       'phase': confirmed ? 'closed' : 'walking',
       'result': reason,
       'receipt': r['rid'],
-      if (confirmed) ...{'report': 'pending', 'result_at': at},
+      if (confirmed) ...{'report': historical ? '' : 'pending', 'result_at': at},
       'retry_at': at + 60000,
     },
     where: 'ref=?',
     whereArgs: [row['ref']],
   );
-  final ownerRef = row['ref'] as String;
-  final decision = RegExp(r'^go_[0-9a-f]{64}$').hasMatch(ownerRef)
-      ? 'dsh:${ownerRef.substring(3)}'
-      : ownerRef.startsWith('time_dsh_')
-      ? 'dsh:${_dshHash('timed:$ownerRef')}'
-      : ownerRef;
+  final decision = _ownerDecision(row['ref'] as String);
   final stage = arrived ? '已到达' : islandReceiptStage(raw);
   await _updateDecision(
     txn,

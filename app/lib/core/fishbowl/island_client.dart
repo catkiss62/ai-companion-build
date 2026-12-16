@@ -706,16 +706,22 @@ List<String> islandReceiptPlaces(Map raw) {
             'spot',
             'place',
             'venue',
-            'to',
           ])
             place[key],
         ]
       : [place];
-  return fields
+  final places = fields
       .map((v) => _islandVisible(v, 80))
       .where((s) => s.isNotEmpty)
       .toSet()
       .toList();
+  // Legacy envelopes used only 'to'. A real stop takes precedence over
+  // a different final destination in the same movement envelope.
+  if (places.isEmpty && place is Map) {
+    final fallback = _islandVisible(place['to'], 80);
+    if (fallback.isNotEmpty) places.add(fallback);
+  }
+  return places;
 }
 
 String islandMovementEvidence(Map receipt) => [
@@ -724,7 +730,7 @@ String islandMovementEvidence(Map receipt) => [
 ].join(' ');
 
 bool islandMovementUnverified(Map receipt) => RegExp(
-  r'什么[也都]没做|没有做任何事|什么都不做|尚未|还没|未到|没到|没有到|未能到|未抵达|没有抵达|没抵达|不能抵达|(?:尚|还|仍)在路上|正在前往|预计|计划交给|计划已提交|未走完|没有走完',
+  r'什么[也都]没做|没有做任何事|什么都不做|尚未|还没|未到|没到|没有到|未能到|未抵达|没有抵达|没抵达|不能抵达|(?:尚|还|仍)在路上|正在前往|预计|计划交给|计划已提交|未走完|没有走完|即将到达|即将抵达|快到了|将于|等待到达|等到达|能否到达|能否抵达',
 ).hasMatch(islandMovementEvidence(receipt));
 
 bool islandArrivalStated(Map receipt) =>
@@ -799,6 +805,13 @@ String islandReceiptStage(Map raw, {bool immediate = false}) {
   }
   if (step == 'sent') return '已发送';
   if (movement && islandMovementUnverified(raw)) return '待核对';
+  // A final movement notification may omit the HTTP success flag or state.
+  // Do not promote a bare OK, a future ETA, a spending line or plan prose.
+  if (IslandTravel.movement(action) &&
+      const {'', 'ok', 'arrived', 'done', 'completed'}.contains(step) &&
+      (step == 'arrived' || IslandTravel.hasArrivalEvidence(raw))) {
+    return '已到达';
+  }
   if (const {'done', 'completed', 'arrived'}.contains(step) &&
       (raw['ok'] == true || immediate)) {
     if (const {'plan', 'isle:plan'}.contains(action) &&

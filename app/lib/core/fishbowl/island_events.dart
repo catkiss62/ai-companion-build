@@ -340,7 +340,7 @@ Future<void> _recordIslandReceipt(
   // Preserve a final state against replay of an earlier acknowledgement.
   final older = await txn.query(
     'receipts',
-    columns: ['label'],
+    columns: ['label', 'stage', 'action'],
     where: 'fish=? AND rid=?',
     whereArgs: [fish, row['rid']],
   );
@@ -350,6 +350,7 @@ Future<void> _recordIslandReceipt(
               !{'已完成', '没办成', '已取消', '已退款'}.contains(row['label']))) {
     return;
   }
+  IslandTravel.retainHistory(older.firstOrNull, row);
   await txn.insert('receipts', {
     'fish': fish,
     ...row,
@@ -501,6 +502,11 @@ Future<void> _recordIslandEvent(
     }
     final raw = {
       'ts': event['ts'],
+      // Older envelopes put identity and status next to the movement
+      // payload. Preserve the nested receipt's own values when present.
+      if (IslandTravel.itinerary(receipt['action'] ?? data['action']))
+        for (final key in const ['receipt_id', 'state', 'ok', 'receipt_pending'])
+          if (data[key] != null) key: data[key],
       for (final key in const [
         'facts',
         ...IslandTravel.fields,

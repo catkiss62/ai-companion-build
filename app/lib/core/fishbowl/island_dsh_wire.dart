@@ -464,7 +464,7 @@ extension _DshHttp on IslandService {
           jingyuCheck: marks.encoded(null),
           travel: moving
               ? jsonEncode({'mode': ?IslandTravel.mode(world)})
-              : null,
+              : pushing ? _routeProgress(payload) : null,
         );
       }
       if (restart) {

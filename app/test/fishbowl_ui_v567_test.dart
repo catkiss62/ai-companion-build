@@ -29,6 +29,8 @@ class _Trip extends Fake implements IslandService {
     return (text: rules!, spend: true, promise: false);
   }
   int refreshes = 0;
+  int dayReads = 0;
+  String? action;
   int reads = 0;
   int? savedCents;
   Map<String, int>? savedLimits;
@@ -73,9 +75,13 @@ class _Trip extends Fake implements IslandService {
   }
 
   @override
-  Future<_Rows> day(String nonce, int daysAgo) async => [
-    {'at': at, 'detail': receipt, 'label': '已完成', 'spent': '0.20', 'stage': ?stage},
-  ];
+  Future<_Rows> day(String nonce, int daysAgo) async {
+    dayReads++;
+    return [
+      {'at': at, 'detail': receipt, 'label': '已完成', 'spent': '0.20',
+       'stage': ?stage, 'action': ?action},
+    ];
+  }
 
   @override
   Future<_Rows> decisions(String nonce) async {
@@ -119,6 +125,22 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('pending trip follows local receipt once and stops polling', (tester) async {
+    final trip = _Trip()..action = 'walk'..stage = '待核对'..failed = true;
+    await _show(tester, trip);
+    expect(find.text('待核对　¥0.20'), findsOneWidget);
+    final reads = trip.dayReads;
+    trip.stage = '已到达';
+    await tester.pump(const Duration(seconds: 13));
+    await tester.pumpAndSettle();
+    expect(find.text('已到达　¥0.20'), findsOneWidget);
+    expect(find.text('这次没有连上岛服'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 26));
+    expect(trip.dayReads, reads + 1);
+    expect(trip.refreshes, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('district caption and local rules are independent, lazy and refresh on reopen', (tester) async {
     final trip = _Trip()..division = '南港坊住户 · 在东滩镇串门';
     await _show(tester, trip);

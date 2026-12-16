@@ -273,6 +273,7 @@ String _decisionState(
     return actual;
   }
   if (data['receipt_pending'] == true) return '待核对';
+  if (actual == '已到达' && IslandTravel.movement(data['action'])) return actual;
   if (path == 'phone') {
     final sent = data['outcome'];
     if (sent == 'cancelled' && data['ok'] == true) return '已取消';
@@ -358,9 +359,17 @@ Future<void> reconcileIslandTurn(
   final id = row['turn_id'];
   if (id is! String ||
       id.isEmpty ||
-      (row['fish_id'] != null && row['fish_id'] != fish) ||
-      await _foreignTripStop(txn, fish, row)) {
+      (row['fish_id'] != null && row['fish_id'] != fish)) {
     return;
+  }
+  if (await _foreignTripStop(txn, fish, row)) {
+    // A stop can be foreign to the owner's destination and still be one
+    // of the posted route's stops. Only the route accumulator may see it.
+    final trip = await txn.query('island_decisions',
+        columns: ['travel'], where: 'fish=? AND key=?',
+        whereArgs: [fish, 'turn:$id'], limit: 1);
+    if (IslandTravel.decode(trip.firstOrNull?['travel'])?['stops'] is! List ||
+        islandReceiptStage(row) != '已到达') return;
   }
   final state = _decisionState(row);
   if (state == '待核对') return;
@@ -392,24 +401,49 @@ Future<String> _updateDecision(
   )).firstOrNull;
   if (original == null) return state;
   final prior = original['state'] as String;
+  final previousTravel = IslandTravel.decode(original['travel']);
+  final title = original['title'] as String;
+  // One turn can contain unrelated shop or social receipts. Only its
+  // itinerary or the aggregate turn response can resolve the route.
+  final action = row['action'];
+  if (title.startsWith('上岛行程') &&
+      row['receipts'] is! List && row['receipt'] is! Map &&
+      action is String && action.isNotEmpty && !IslandTravel.itinerary(action)) {
+    return prior;
+  }
+  final route = title.startsWith('上岛行程') &&
+      (previousTravel?['stops'] is List || title.contains(' → '));
+  if (route && (_successfulStages.contains(state) || state == '部分完成')) {
+    state = _routeStage(previousTravel, row, state);
+  }
+  if (_historicalEnds.contains(prior) &&
+      !const {'已到达', '未办成', '已取消', '已退款'}.contains(state)) {
+    // A late stop advances an archived multi-stop route without reviving it.
+    if (route && state == '部分完成' && previousTravel != null) {
+      await txn.update('island_decisions', {'travel': jsonEncode(previousTravel)},
+          where: 'fish=? AND key=?', whereArgs: [fish, key]);
+    }
+    return prior;
+  }
   // A charge may be confirmed before the actual movement receipt.
   final reached =
       prior == '已完成' &&
       state == '已到达' &&
-      original['travel'] != null &&
+      (original['travel'] != null || title.startsWith('上岛行程')) &&
       IslandTravel.movement(row['action']);
   if (_terminalStages.contains(prior) &&
           !reached &&
           state != '已退款' &&
           !(prior == '已发送' && state == '已读') ||
       prior == '已退款' ||
-      const {'部分完成', '部分提交'}.contains(prior) && row['receipts'] is! List ||
+      const {'部分完成', '部分提交'}.contains(prior) &&
+          row['receipts'] is! List &&
+          !(route && const {'部分完成', '已到达'}.contains(state)) ||
       prior != '处理中' &&
           const {'待核对', '已交回合', '已受理'}.contains(state) &&
           !const {'待核对', '已交回合'}.contains(prior)) {
     return prior;
   }
-  final previousTravel = IslandTravel.decode(original['travel']);
   final travel = previousTravel == null
       ? null
       : IslandTravel.merge(

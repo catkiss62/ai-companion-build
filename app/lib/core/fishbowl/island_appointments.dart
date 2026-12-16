@@ -30,6 +30,31 @@ String islandMeetingNoticeTime(
 
 String _meetingOwner(String nonce, int epoch) => _dshHash('$nonce:$epoch');
 
+// Keep the first observation in the existing per-fish snapshot, even after
+// hiding a card. A refresh cannot turn an undated lunch into a new daily one.
+// A different server id or a changed time / agreement gets a new anchor.
+String _promiseIdentity(Map row) => _dshHash(jsonEncode([
+  row['_tie'],
+  islandText(row['fish_id']).isNotEmpty ? row['fish_id'] : row['who'],
+  row['what'],
+  row['due'],
+  row['when'],
+]));
+
+void _anchorPromises(List items, Map previous, int stamp) {
+  final old = previous['promises'];
+  final seen = <String, int>{};
+  if (old is List) {
+    for (final row in old.whereType<Map>()) {
+      final first = row['_first'] ?? previous['bondsAt'];
+      if (first is int) seen[_promiseIdentity(row)] = first;
+    }
+  }
+  for (final row in items.whereType<Map>()) {
+    row['_first'] = seen[_promiseIdentity(row)] ?? stamp;
+  }
+}
+
 /// Keep private messages out of the cache. Only a successful read in this
 /// binding and save generation can supply scheduling evidence.
 void _meetingSnapshot(
@@ -78,7 +103,9 @@ void _meetingSnapshot(
                         }.contains(t['state'] ?? t['status']),
                   )
                   .take(100))
-            {
+            <String, dynamic>{
+              if (islandText(t['tie_id'] ?? t['id']).isNotEmpty)
+                '_tie': _dshHash(islandText(t['tie_id'] ?? t['id'])),
               'who': islandText(t['who_name'], 60),
               'fish_id': islandText(t['who'], 128),
               'what': islandText(t['what'], 100),
@@ -88,6 +115,7 @@ void _meetingSnapshot(
             },
         ]
       : previous['promises'] ?? [];
+  if (ties is List) _anchorPromises(status['promises'], previous, stamp);
 
   String otherFish(Map m) {
     final withPeer = m['with'];
@@ -175,65 +203,116 @@ const _calendarDay = 24 * 60 * _minute;
 int _promiseDay(int ms) =>
     (ms + _beijingOffset) ~/ _calendarDay * _calendarDay - _beijingOffset;
 
-// Only the structured date can anchor a relative phrase. A commitment's
-// free text may be several days old, even when the feed itself is fresh.
-bool _labelIsToday(String when, int observed, int today) {
-  final date = RegExp(r'(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]').firstMatch(when);
+// Resolve relative labels against the first observation, not the last poll.
+// The text of a promise alone never establishes a date for a wake-up.
+final _promiseDate = RegExp(
+  r'(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]|(\d{4})-(\d{2})-(\d{2})',
+);
+
+int? _promiseLabelDay(String when, int observed) {
+  final today = _promiseDay(observed);
+  final date = _promiseDate.firstMatch(when);
   if (date != null) {
     final local = DateTime.fromMillisecondsSinceEpoch(
       today + _beijingOffset,
       isUtc: true,
     );
-    return (date[1] == null || int.parse(date[1]!) == local.year) &&
-        int.parse(date[2]!) == local.month &&
-        int.parse(date[3]!) == local.day;
+    final year = date[1] ?? date[4];
+    final month = int.parse(date[2] ?? date[5]!);
+    final day = int.parse(date[3] ?? date[6]!);
+    var y = year == null ? local.year : int.parse(year);
+    if (year == null && local.month == 12 && month == 1) y++;
+    if (year == null && local.month == 1 && month == 12) y--;
+    final target = DateTime.utc(y, month, day);
+    if (target.month != month || target.day != day) return null;
+    return target.millisecondsSinceEpoch - _beijingOffset;
   }
-  if (when.startsWith('今天') || when.startsWith('今日') || when.startsWith('今晚')) {
-    return _promiseDay(observed) == today;
-  }
-  return when.startsWith('明天') && _promiseDay(observed) + _calendarDay == today;
+  if (RegExp('^今[天日晚早]').hasMatch(when)) return today;
+  if (RegExp('^明[天日晚早]').hasMatch(when)) return today + _calendarDay;
+  if (when.startsWith('后天')) return today + 2 * _calendarDay;
+  if (RegExp('^昨[天日晚早]').hasMatch(when)) return today - _calendarDay;
+  return null;
 }
 
 final _promiseClock = RegExp(
   r'(?:凌晨|早上|上午|中午|下午|傍晚|晚上|今晚)?(?:\d{1,2}[:：]\d{2}|[0-9零一二两三四五六七八九十]{1,3}点(?:半|\d{1,2}分?)?)',
 );
 
-({int start, int end, String label})? _promiseWindow(
-  Map p,
-  int observed,
-  int now,
-) {
-  final stamp = p['due'] as int?;
-  final today = _promiseDay(now);
-  final when = islandText(p['when']);
-  // A non-midnight timestamp takes precedence over old text or relative dates.
+typedef _PromiseWindow = ({int start, int end, String label});
+typedef _PromiseTiming = ({int hideAt, _PromiseWindow? cue});
+
+_PromiseTiming _timedPromise(int at, {required bool dated}) => (
+  hideAt: at + 120 * _minute,
+  cue: dated
+      ? (start: at, end: at + 3 * _minute, label: islandSessionTime(at))
+      : null,
+);
+
+// The display grace period must never extend the reminder or create one.
+// A marker at Beijing midnight represents a day, not a midnight appointment.
+_PromiseTiming? _promiseTiming(Map p, Object? observed) {
+  final stamp = _meetingTime(p['due']);
   if (stamp != null && stamp != _promiseDay(stamp)) {
-    return (
-      start: stamp,
-      end: stamp + 3 * _minute,
-      label: islandSessionTime(stamp),
-    );
+    return _timedPromise(stamp, dated: true);
   }
-  if (stamp == null ? !_labelIsToday(when, observed, today) : stamp != today)
-    return null;
+  final first = p['_first'] ?? observed;
+  if (first is! int) return null;
+  final when = islandText(p['when']);
   final what = islandText(p['what']);
-  final token =
-      _promiseClock.firstMatch(when) ?? _promiseClock.firstMatch(what);
+  final datedDay = stamp ?? _promiseLabelDay(when, first);
+  final dated = datedDay != null;
+  final day = datedDay ?? _promiseDay(first);
+  final words = '$when $what'
+      .replaceAll(RegExp('[今明]晚'), '晚上')
+      .replaceAll(RegExp('[今明]早'), '早上');
+  if (!dated &&
+      RegExp('每[天日周月年晚早]|下次|改天|以后|下个|下月|明年|周[一二三四五六日天末]|星期|礼拜|月[0-9]|明天|后天')
+          .hasMatch(words)) {
+    return null;
+  }
+  final token = _promiseClock.firstMatch(words);
   if (token != null) {
     final clock = IslandTimeRequest.deliveryTime(token[0]!);
-    if (clock.day != 0) return null;
-    final at = today + clock.minute * _minute;
-    return (start: at, end: at + 3 * _minute, label: islandSessionTime(at));
+    if (clock.day == 0) {
+      var at = day + clock.minute * _minute;
+      if (!dated && at < first) at += _calendarDay;
+      return _timedPromise(at, dated: dated);
+    }
   }
-  final words = '$when $what'.replaceAll('今晚', '晚上').replaceAll('今早', '早上');
   final period = _promisePeriods.keys.where(words.contains).singleOrNull;
-  if (period == null) return null;
+  if (period == null) {
+    return dated ? (hideAt: day + _calendarDay, cue: null) : null;
+  }
   final (start, end) = _promisePeriods[period]!;
+  var until = day + end * _minute;
+  if (!dated && until <= first) until += _calendarDay;
   return (
-    start: today + start * _minute,
-    end: today + end * _minute,
-    label: '今天$period（未约定具体钟点）',
+    hideAt: until + 30 * _minute,
+    cue: dated
+        ? (
+            start: day + start * _minute,
+            end: until,
+            label: '今天$period（未约定具体钟点）',
+          )
+        : null,
   );
+}
+
+// Both the activity page and the owner's query see the same projection.
+// Store the unmodified town status; hiding is neither fulfilment nor failure.
+({List<Map> items, int? next}) _visiblePromises(Map profile, int now) {
+  final items = <Map>[];
+  int? next;
+  final rows = profile['promises'];
+  if (rows is List) {
+    for (final p in rows.whereType<Map>()) {
+      final end = _promiseTiming(p, profile['bondsAt'])?.hideAt;
+      if (end != null && end <= now) continue;
+      if (end != null && (next == null || end < next)) next = end;
+      items.add(Map.of(p)..remove('_first')..remove('_tie'));
+    }
+  }
+  return (items: items, next: next);
 }
 
 bool _verifiedMeetings(
@@ -299,7 +378,7 @@ Iterable<Map> _nearbyPromises(Map profile, String owner, int now) sync* {
         )
       : const <Map>[];
   for (final p in (profile['promises'] as List).whereType<Map>()) {
-    final slot = _promiseWindow(p, profile['bondsAt'], now);
+    final slot = _promiseTiming(p, profile['bondsAt'])?.cue;
     if (slot == null || now < slot.start - 30 * _minute || now > slot.end)
       continue;
     final peer = islandText(p['fish_id']);
@@ -386,7 +465,6 @@ extension IslandAppointments on IslandService {
       final urgent = meets.isNotEmpty && meets.first['due'] - now <= _leadTime;
       final cues = <String>[];
       if (invited) cues.add('小手机有待回复的邀请，先核实时间和路程，能做到再答应，未接受不算约好。');
-      if (promised) cues.add('岛服提醒有约定到期，核实本轮具体内容，别直接当成见面或出发指令。');
       if (meets.isNotEmpty) {
         final items = [
           for (final m in meets)
@@ -405,6 +483,7 @@ extension IslandAppointments on IslandService {
       }
       final due = _nearbyPromises(profile, owner, now).take(2);
       if (due.isNotEmpty) {
+        if (promised) cues.add('岛服提醒有约定到期，核实本轮具体内容，别直接当成见面或出发指令。');
         cues.add(
           '关系约定（仅供参考，不等于确认约见）${jsonEncode([
             for (final p in due) {"北京时间": p['timeLabel'], "对象": p['who'], "事项": p['what']},
@@ -540,7 +619,8 @@ extension IslandAppointments on IslandService {
       UNION ALL
       SELECT 1 FROM island_decisions WHERE fish=? AND at>=(SELECT departed FROM arrival) AND (
         (at>=? AND title='自主行动申请') OR
-        (at>=? AND (travel IS NOT NULL OR title LIKE '前往%' OR title LIKE '驾车%' OR title LIKE '步行%')
+        (at>=? AND ((travel IS NOT NULL AND title NOT LIKE '上岛行程%')
+                     OR title LIKE '前往%' OR title LIKE '驾车%' OR title LIKE '步行%')
            AND state NOT IN ('已到达','已完成')
            AND (at>=? OR state IN ('在路上','待核对','进行中','处理中','已受理'))))
       LIMIT 1''',

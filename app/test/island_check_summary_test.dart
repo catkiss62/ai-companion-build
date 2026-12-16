@@ -82,6 +82,21 @@ void main() {
     },
   );
   test(
+    'rerouting and expired history are distinct from a verified arrival',
+    () async {
+      final out = await islandCheckSummary(() async => {
+        'bound': true,
+        'decisions': [
+          for (final state in ['已改道', '已结束·未核实', '已到达'])
+            {'kind': 'travel', 'state': state, 'detail': 'private_destination'},
+        ],
+      });
+      expect((out['recent'] as List).cast<Map>().map((r) => r['result']),
+          ['rerouted', 'ended_unverified', 'completed']);
+      expect(jsonEncode(out), isNot(contains('private_destination')));
+    },
+  );
+  test(
     'absent and unavailable are different and never expose raw errors',
     () async {
       expect(await islandCheckSummary(() async => {'bound': false}), {

@@ -267,7 +267,16 @@ void main() {
     expect(await records.complete(scope,second,[],[]),false);
     final stages=<String>[];
     await service.restoreBackupBundle(old.filePath,onStage:(s) async {stages.add(s);});
-    expect(stages,containsAllInOrder(['attachments','album','shared_media','portable','journal','qq','activate','preferences','secure','island_photos','database']));
+    // This archive has no bound fish. The binding check still runs before
+    // commit, but restoring it must never open an unrelated island inbox.
+    // fishbowl_photo_recovery_v573_test covers the bound photo/memory path.
+    expect(stages, containsAllInOrder([
+      'attachments', 'album', 'shared_media', 'portable', 'journal', 'qq',
+      'activate', 'preferences', 'secure', 'island_binding', 'database',
+      'commit', 'cleanup',
+    ]));
+    expect(stages.where((stage) => stage.startsWith('island_')),
+        orderedEquals(['island_binding']));
     expect(await records.list(),isEmpty);
     expect(await records.complete(scope,first,[],[]),false);
     await service.restoreBackupBundle(kept.filePath);

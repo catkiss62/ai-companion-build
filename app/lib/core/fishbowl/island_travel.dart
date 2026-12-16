@@ -39,12 +39,39 @@ abstract final class IslandTravel {
 
   /// A completed movement can be reported without prose. A charge on its
   /// own, e.g. parking on the same ref, is not evidence of arrival.
+  // A cached ACK must not undo a stronger timeline stage established by a
+  // later snapshot. Monetary values and the original receipt label stay intact.
+  static void retainHistory(Map? prior, Map<String, Object?> incoming) {
+    if (!itinerary(incoming['action']) || !itinerary(prior?['action']) ||
+        movement(incoming['action']) != movement(prior?['action'])) return;
+    if (const {'已到达', '已改道', '已结束·未核实'}.contains(prior?['stage']) &&
+        const {'待核对', '已受理', '在路上', '进行中'}.contains(
+          incoming['stage'] ?? incoming['label'],
+        )) {
+      incoming['stage'] = prior?['stage'];
+    }
+  }
+
+  static bool hasArrivalEvidence(Map row) {
+    if (islandMovementUnverified(row)) return false;
+    final at = _epoch(row, ['arrived_at', 'arrived_ts', 'arrival_ts']);
+    final recorded = islandEpoch(row['ts']);
+    if (at != null && recorded != null && at <= recorded + 1500) return true;
+    // Without a state, only a declarative past-tense statement on a
+    // successful, identified receipt qualifies. A mention of arrival does not.
+    return row['ok'] == true &&
+        row['receipt_id'] != null &&
+        recorded != null &&
+        RegExp(r'(?:^|[\s，。；：])(?:已经|已)(?:抵达|到达|走到)[^？?]*$')
+            .hasMatch(islandMovementEvidence(row));
+  }
+
   static bool arrived(Map row) =>
       !islandMovementUnverified(row) &&
       (row['state'] == 'arrived' ||
           row['code'] == 'arrived' ||
           islandArrivalStated(row) ||
-          _epoch(row, ['arrived_at', 'arrived_ts', 'arrival_ts']) != null);
+          hasArrivalEvidence(row));
 
   static bool completedTrip(Map row) {
     if (row['action'] != null && !movement(row['action'])) return false;

@@ -44,6 +44,8 @@ Map<String, Object> _trip(Map row) {
       'accepted',
       'closed',
       'unconfirmed',
+      'rerouted',
+      'expired_unverified',
     },
     'report': {'none', 'pending', 'sent', 'failed'},
   };
@@ -84,6 +86,8 @@ Map<String, Object> _entry(Map row) {
     '岛服拒绝' || '未办成' => 'server_refused',
     '主动略过' => 'agent_skipped',
     '已取消' || '已撤回' => 'cancelled',
+    '已改道' => 'rerouted',
+    '已结束·未核实' => 'ended_unverified',
     '已退款' => 'refunded',
     '待核对' || '待核实' || '处理中断' || '超时' => 'unconfirmed',
     '待确认' => 'needs_confirmation',

@@ -39,6 +39,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
   int? _readingRevision;
   Timer? _watch;
   Timer? _midnight;
+  Timer? _promiseExpiry;
   DateTime? _lastRefresh;
   List<Map<String, Object?>>? decisions;
   String? decisionError;
@@ -61,6 +62,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
     WidgetsBinding.instance.removeObserver(this);
     _watch?.cancel();
     _midnight?.cancel();
+    _promiseExpiry?.cancel();
     super.dispose();
   }
 
@@ -76,6 +78,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
 
   void _stopWatching() {
     _midnight?.cancel();
+    _promiseExpiry?.cancel();
     _watch?.cancel();
     _watch = null;
     _localRevision++;
@@ -92,6 +95,21 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
       final bj = _beijingNow();
       final next = DateTime.utc(bj.year, bj.month, bj.day + 1);
       _midnight = Timer(next.difference(bj), () => _resumeWallet(newDay: true));
+      // Reread the local snapshot at the next cutoff. No town request, and
+      // no change to the server's meeting status or the balance refresh.
+      final hideAt = fish?['promiseHideAt'];
+      if (hideAt is int) {
+        final wait = hideAt - service.clock().millisecondsSinceEpoch;
+        _promiseExpiry = Timer(Duration(milliseconds: wait), () {
+          if (mounted && !settings && !showingDecisions) _reloadReceipts();
+        });
+      }
+      if (fish?['enabled'] == true && daysAgo == 0 && _tripPending) {
+        _watch = Timer.periodic(
+          const Duration(seconds: 12),
+          (_) => _readTripUpdates(),
+        );
+      }
       return;
     }
     unawaited(_readDecisions());
@@ -101,6 +119,41 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
   }
 
   DateTime _beijingNow() => DateTime.now().toUtc().add(const Duration(hours: 8));
+
+  bool get _tripPending => rows.any((row) =>
+      IslandTravel.itinerary(row['action']) &&
+      const {'待核对', '已受理', '在路上', '进行中', '待处理'}
+          .contains(row['stage'] ?? row['label']));
+
+  // The receiver can finish a trip while this page stays visible. Read
+  // SQLite only, without promoting the cached balance or clearing errors.
+  Future<void> _readTripUpdates() async {
+    if (!mounted || busy || settings || showingDecisions || daysAgo != 0 ||
+        fish == null || ModalRoute.of(context)?.isCurrent == false) return;
+    final revision = _localRevision;
+    if (_readingRevision == revision) return;
+    _readingRevision = revision;
+    final binding = nonce;
+    try {
+      final next = await service.day(binding, 0);
+      if (!mounted || busy || revision != _localRevision ||
+          binding != fish?['binding'] || daysAgo != 0) return;
+      if (next.length == rows.length &&
+          next.indexed.every((item) => mapEquals(item.$2, rows[item.$1]))) return;
+      setState(() {
+        rows = next;
+        summary = null;
+      });
+      if (!_tripPending) {
+        _watch?.cancel();
+        _watch = null;
+      }
+    } catch (_) {
+      // Leave the last valid snapshot visible until the next local read.
+    } finally {
+      if (_readingRevision == revision) _readingRevision = null;
+    }
+  }
 
   void _resumeWallet({bool newDay = false}) {
     if (!mounted ||
