@@ -10,6 +10,7 @@ import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 import 'package:ai_companion_localfirst/features/settings/first_channel_model_list.dart';
 import 'package:ai_companion_localfirst/features/settings/settings_category_pages.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -138,6 +139,11 @@ void main() {
   });
 
   testWidgets('test both draft targets, save cards separately, and roll back a rejected write', (tester) async {
+    const channel = MethodChannel('ai_companion/system');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async =>
+        call.method == 'wakeBackgroundBrain' ? true : null);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     tester.view.physicalSize = const Size(540, 5600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -177,7 +183,19 @@ void main() {
       // frames. Advance the material transitions without requiring idle UI.
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pump();
-      if (finder.hitTestable().evaluate().isEmpty) await tester.ensureVisible(finder);
+      final buttons = find.ancestor(of: finder, matching: find.byWidgetPredicate(
+          (w) => w is ButtonStyleButton));
+      if (buttons.evaluate().isNotEmpty) {
+        for (var i = 0; i < 50 && !tester.widget<ButtonStyleButton>(buttons.first).enabled; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(tester.widget<ButtonStyleButton>(buttons.first).enabled, isTrue,
+            reason: '按钮在上一操作后仍不可用 $finder');
+      }
+      if (finder.hitTestable().evaluate().isEmpty) {
+        await tester.ensureVisible(finder);
+        await tester.pump();
+      }
       await tester.tap(finder);
       await tester.pump();
       for (var i=0; i<8; i++) {
@@ -239,8 +257,8 @@ void main() {
       expect(db.values['reasoning_effort'], 'medium');
 
       final secondReceipt = await probe('second', '连接测试');
-      expect(secondReceipt, contains('正文连接通过'), reason: '实际第二通道测试回执 $secondReceipt');
       expect(calls.last, 'second.example / Bearer second-key / [sale]Other');
+      expect(secondReceipt, contains('正文连接通过'), reason: '实际第二通道测试回执 $secondReceipt');
       expect(calls, hasLength(3));
       await press(action('second', '保存本小节'));
       expect(await secure.readAiWangYouModel(), '[sale]Other');

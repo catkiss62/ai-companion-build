@@ -389,15 +389,22 @@ class _ModelNetworkSettingsPageState
       await _sectionAction(section, (feedback) async {
         final message = await save();
         if (mounted) setState(() => feedback.brief = message);
-        // Once the settings commit, a delayed Android wakeup is not a failed save.
-        try {
-          await _db.wakeRetryableGenerationJobs();
-          await _db.wakeRetryablePostTurnJobs();
-          await _android.wakeBackgroundBrain(reason: 'api_config_saved');
-        } catch (_) {}
+        // Android can delay the wake-up while the profile is already usable.
+        // Never leave the other cards disabled waiting for its acknowledgement.
+        unawaited(_wakeSavedProfile());
       });
     } finally {
       if (mounted) setState(() => _savingModel = false);
+    }
+  }
+
+  Future<void> _wakeSavedProfile() async {
+    try {
+      await _db.wakeRetryableGenerationJobs();
+      await _db.wakeRetryablePostTurnJobs();
+      await _android.wakeBackgroundBrain(reason: 'api_config_saved');
+    } catch (_) {
+      // Pending jobs will also see the updated profile on their next heartbeat.
     }
   }
 
