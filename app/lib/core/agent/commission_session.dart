@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 
 import '../ai/chat_api_provider.dart';
 import '../ai/deepseek_client.dart';
+import '../ai/first_channel_route.dart';
 import '../ai/final_reply_failure_policy.dart';
 import 'work_model.dart';
 import 'work_quiz.dart';
@@ -70,6 +71,7 @@ class CommissionSession {
     if (key == null || key.isEmpty) throw StateError('请先配置第一通道');
     final endpoint = await config.readEndpoint();
     final profile = await WorkModel.read(db);
+    final session = FirstChannelSession();
     final model = profile.model;
     final effort = profile.effort;
     final id = const Uuid().v7();
@@ -208,7 +210,7 @@ class CommissionSession {
       'quizChoices':quizChoices,
       if(quizResult!=null) 'quizResult':quizResult,
       if(htmlDigest!=null) 'htmlDigest':htmlDigest,
-      'workModel': model.apiName, 'workEffort': effort.apiName,
+      'workEffort': effort.apiName,
       if (priorReports.isNotEmpty) 'evidence':priorReports.values.toList(),
       if (revisedFrom != null) 'revisionText': latestInstruction,
       if (revisedFrom != null && (revisedRow?['revisionQuestion'] ?? revisedRow?['question']) != null)
@@ -221,7 +223,15 @@ class CommissionSession {
       'state': 'running',
     };
     final name='会话-${threadId ?? id}.json';
+    void recordSource() {
+      final actual = session.modelName;
+      if (actual == null || actual.isEmpty) return;
+      record['workModel'] = actual;
+      record['workProvider'] = session.provider ?? ChatApiProvider.deepSeek.storageValue;
+      record['workUsedPlan'] = session.usedPlan;
+    }
     Future<void> save() async {
+      recordSource();
       await workspace.mergeTurns(name,[...inheritedTurns,{...record,...activity.snapshot()}]);
       inheritedTurns=[];
       onRecord?.call(Map.of(record));
@@ -240,6 +250,7 @@ class CommissionSession {
         final instruction = StringBuffer();
         final question = WorkQuestion.parse(record['revisionQuestion']);
         final stream = client.streamChat(apiKey:key, endpoint:endpoint, model:model, effort:effort,
+            firstChannelSession: session,
             requestProvider:ChatApiProvider.deepSeek, cancellationToken:cancel,
             usageLane:ResearchCommission.lane, usageExecutionId:id, messages:[
           {'role':'system','content':'把原委托和最新补充合成一份当前执行指令。最新改动优先，保留仍适用的对象、文件位置、范围和限制。原样保留文件名、引文和网址。只输出指令，勿自行增加操作。'},
@@ -343,6 +354,7 @@ class CommissionSession {
             acc = AgentNativeToolCallAccumulator();
         String finish = '';
         final stream = client.streamChat(
+          firstChannelSession: session,
           apiKey: key,
           endpoint: endpoint,
           model: model,
@@ -639,6 +651,7 @@ class CommissionSession {
       });
       activity.finish();
       if (recentContext) {
+        recordSource();
         onRecord?.call(Map.of(record));
       } else {
         await save();

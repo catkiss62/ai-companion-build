@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
+import '../diagnostics/daily_spend.dart';
+import '../diagnostics/model_usage_telemetry.dart';
 import '../database/app_database.dart';
 import '../models/message_attachment.dart';
 import '../storage/secure_config.dart';
 import 'first_channel_model.dart';
+import 'first_channel_route.dart';
 import 'generation_cancellation.dart';
 import 'model_profile.dart';
 import 'qwen_vision_client.dart';
@@ -21,13 +25,13 @@ typedef FirstVisionReceipt = Future<void> Function({
 /// The transport changes only the provider, never the image or business fields.
 class RoutedVisionClient extends QwenVisionClient {
   factory RoutedVisionClient({SecureConfig? secure, AppDatabase? db, bool qq = false, ImageVisionRoute? route,
-    FirstVisionReceipt? onFirstReceipt,
+    FirstVisionReceipt? onFirstReceipt, String? usageLane,
     Future<DeepSeekModelProfile> Function()? firstModel,
     http.Client Function()? clientFactory,
     Future<bool> Function()? current}) => RoutedVisionClient._(VisionRoutingTransport(
       secure: secure ?? SecureConfig.instance, db: db ?? (qq ? null : AppDatabase.instance),
       qq: qq, route: route, firstModel: firstModel, clientFactory: clientFactory, onFirstReceipt: onFirstReceipt,
-      current: current));
+      usageLane: usageLane, current: current));
   RoutedVisionClient._(this.routing) : super(client: routing, requiresApiKey: false, qqObservation: routing.qq);
   final VisionRoutingTransport routing;
 
@@ -41,6 +45,7 @@ class RoutedVisionClient extends QwenVisionClient {
     qq: routing.qq,
     firstModel: routing.firstModel,
     onFirstReceipt: routing.onFirstReceipt,
+    usageLane: routing.usageLane,
     clientFactory: routing.clientFactory,
     current: current,
     route: route,
@@ -57,7 +62,8 @@ class RoutedVisionClient extends QwenVisionClient {
 
 class VisionRoutingTransport extends http.BaseClient {
   VisionRoutingTransport({required this.secure, this.db, required this.qq,
-    this.firstModel, http.Client Function()? clientFactory, this.current, this.route, this.onFirstReceipt})
+    this.firstModel, http.Client Function()? clientFactory, this.current, this.route, this.onFirstReceipt,
+    this.usageLane})
     : clientFactory = clientFactory ?? http.Client.new;
   final SecureConfig secure;
   final AppDatabase? db;
@@ -65,6 +71,7 @@ class VisionRoutingTransport extends http.BaseClient {
   final ImageVisionRoute? route;
   final Future<DeepSeekModelProfile> Function()? firstModel;
   final FirstVisionReceipt? onFirstReceipt;
+  final String? usageLane;
   final http.Client Function() clientFactory;
   Future<bool> Function()? current;
   final Set<http.Client> _active = {};
@@ -76,6 +83,14 @@ class VisionRoutingTransport extends http.BaseClient {
   }
 
   @override Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    // Qwen, subscription attempts and the official fallback share one
+    // deadline. A caller may additionally expire its own source sooner.
+    final clock = Stopwatch()..start();
+    Duration remaining() {
+      final left = const Duration(seconds: 120) - clock.elapsed;
+      if (left <= Duration.zero) throw TimeoutException('vision_timeout');
+      return left;
+    }
     await _check();
     final ownerGuard = current;
     final fence = await db?.captureBrainWorkFence();
@@ -103,59 +118,122 @@ class VisionRoutingTransport extends http.BaseClient {
               .getSetting(RoutedVisionClient.qwenEnabledKey) != '0',
     };
     if (useQwen) {
-      try { return await _legacy(body, first: false, sourceCurrent: sourceCurrent); }
-      on GenerationSuspendedByRuntimeGateException { rethrow; }
+      try {
+        final key = (await secure.readVisionApiKey() ?? '').trim();
+        if (key.isNotEmpty) {
+          return await _post(body, sourceCurrent: sourceCurrent, apiKey: key,
+            endpoint: await secure.readVisionEndpoint(), model: await secure.readVisionModel(),
+            first: false, plan: false, timeout: remaining());
+        }
+      } on GenerationSuspendedByRuntimeGateException { rethrow; }
       on GenerationCancelledByUserException { rethrow; }
       catch (_) { await checkSource(); }
     }
-    return _legacy(body, first: true, sourceCurrent: sourceCurrent);
+    await checkSource();
+    final key = (await secure.readApiKey() ?? '').trim();
+    if (key.isEmpty) throw const QwenVisionException(0, '未配置可用的图片识别接口');
+    final endpoint = await secure.readEndpoint();
+    final model = await (firstModel?.call() ?? FirstChannelModel.read(db ?? AppDatabase.instance));
+    await checkSource();
+    final response = await FirstChannelSession().request<http.StreamedResponse>(
+      secure: secure, apiKey: key, endpoint: endpoint, model: model.apiName,
+      current: sourceCurrent, timeout: remaining(),
+      usageLane: usageLane ?? (qq ? 'qq_vision' : 'vision'),
+      send: (target, budget) {
+        final left = remaining();
+        return _post(body, sourceCurrent: sourceCurrent, apiKey: target.apiKey,
+          endpoint: target.endpoint, model: target.model, first: true, plan: target.isPlan,
+          timeout: budget < left ? budget : left);
+      },
+    );
+    // A receipt can wait for storage after the HTTP response completes.
+    await checkSource();
+    return response;
   }
 
-  Future<http.StreamedResponse> _legacy(Map<String, Object?> original,
-      {required bool first, required Future<bool> Function() sourceCurrent}) async {
+  Future<http.StreamedResponse> _post(Map<String, Object?> original, {
+    required Future<bool> Function() sourceCurrent,
+    required String apiKey, required String endpoint, required String model,
+    required bool first, required bool plan, required Duration timeout,
+  }) async {
+    final clock = Stopwatch()..start();
     Future<void> check() async {
       if (!await sourceCurrent()) throw const GenerationSuspendedByRuntimeGateException();
     }
     await check();
-    final key = first ? await secure.readApiKey() : await secure.readVisionApiKey();
-    if (key == null || key.trim().isEmpty) throw const QwenVisionException(0, '未配置可用的图片识别接口');
-    final endpoint = first ? await secure.readEndpoint() : await secure.readVisionEndpoint();
-    final model = first ? (await (firstModel?.call() ?? FirstChannelModel.read(db ?? AppDatabase.instance))).apiName
-      : await secure.readVisionModel();
+    // Build each payload from the original image envelope. Do not leak
+    // provider-specific fields, credentials or URL into another attempt.
     final body = {...original, 'model': model, if (first) 'thinking': {'type': 'disabled'}};
+    if (plan) {
+      body.remove('response_format');
+      final limit = body.remove('max_tokens');
+      if (limit != null) body['max_completion_tokens'] = limit;
+    }
     final client = clientFactory(); _active.add(client);
-    final receipt = first ? onFirstReceipt : null;
-    DateTime? attempted;
+    final lane = usageLane ?? (qq ? 'qq_vision' : 'vision');
+    final id = const Uuid().v4();
+    final at = DateTime.now();
+    final database = db;
     Object? usage;
+    var attempted = false;
     var checking = false, invalid = false;
     final timer = Timer.periodic(const Duration(milliseconds: 200), (_) async {
       if (checking) return; checking = true;
       try { if (!await sourceCurrent()) { invalid = true; client.close(); } } finally { checking = false; }
     });
+    Future<void> recordPlan() async {
+      if (database == null) return;
+      try {
+        await ModelUsageTelemetry.recordPlanAttempt(database, {
+          'id': id, 'at': at.millisecondsSinceEpoch, 'lane': lane, 'usage': usage,
+        });
+      } catch (_) { /* Local accounting never redirects or repeats a paid call. */ }
+    }
     try {
       await check();
-      if (receipt != null) attempted = DateTime.now();
-      final response = await client.post(Uri.parse(endpoint), headers: {
-        'Content-Type': 'application/json', 'Authorization': 'Bearer ${key.trim()}'}, body: jsonEncode(body))
-        .timeout(const Duration(seconds: 120));
+      final left = timeout - clock.elapsed;
+      if (left <= Duration.zero) throw TimeoutException('vision_timeout');
+      final pending = client.post(Uri.parse(endpoint), headers: {
+        'Content-Type': 'application/json', 'Authorization': 'Bearer ${apiKey.trim()}'}, body: jsonEncode(body))
+        .timeout(left);
+      attempted = true;
+      final initial = plan ? recordPlan() : null;
+      final http.Response response;
+      try {
+        response = await pending;
+      } finally {
+        if (initial != null) await initial;
+      }
       await check();
       if (invalid) throw const GenerationSuspendedByRuntimeGateException();
+      if (plan) FirstChannelFailure.check(response.statusCode, utf8.decode(response.bodyBytes, allowMalformed: true));
       if (response.statusCode < 200 || response.statusCode >= 300) {
         if (first) return _response(response.body, response.statusCode);
         throw QwenVisionException(response.statusCode, 'vision_provider_failed');
       }
-      final decoded = utf8.decode(response.bodyBytes);
-      final result = Map<String, Object?>.from(jsonDecode(decoded) as Map);
+      final result = jsonDecode(utf8.decode(response.bodyBytes));
+      if (result is! Map<String, dynamic>) throw const FormatException('vision_response_shape');
       usage = result['usage'];
       _validate(result);
       return _response(jsonEncode({...result,
-        '_client_provider': first ? 'deepseek' : 'qwen_vision'}), response.statusCode);
+        '_client_model': model,
+        '_client_provider': plan ? FirstChannelPlan.provider : first ? 'deepseek' : 'qwen_vision'}), response.statusCode);
     } catch (_) { await check(); rethrow; }
     finally {
       timer.cancel(); _active.remove(client); client.close();
-      if (receipt != null && attempted != null && await sourceCurrent()) {
+      if (first && attempted && await sourceCurrent()) {
         try {
-          await receipt(at: attempted, model: model, endpoint: endpoint, usage: usage);
+          final receipt = onFirstReceipt;
+          if (plan) {
+            if (usage != null) await recordPlan();
+          } else if (receipt != null) {
+            await receipt(at: at, model: model, endpoint: endpoint, usage: usage);
+          } else if (database != null) {
+            await DailySpend.record(database, {
+              'id': id, 'at': at.millisecondsSinceEpoch, 'lane': lane,
+              'model': model, 'endpoint': endpoint, 'usage': usage,
+            });
+          }
         } catch (_) { /* Diagnostics must not retry a paid request. */ }
       }
     }
@@ -163,10 +241,18 @@ class VisionRoutingTransport extends http.BaseClient {
 
   static void _validate(Map<String, Object?> root) {
     if (root['error'] != null) throw const FormatException('vision_error');
-    final choice = (root['choices'] as List).first as Map;
+    final choices = root['choices'];
+    if (choices is! List || choices.isEmpty || choices.first is! Map) {
+      throw const FormatException('vision_choices_missing');
+    }
+    final choice = choices.first as Map;
     final finish = choice['finish_reason'];
     if (finish != null && finish != '' && finish != 'stop') throw const FormatException('vision_incomplete');
-    var content = ((choice['message'] as Map)['content'] as String).trim();
+    final message = choice['message'];
+    if (message is! Map || message['content'] is! String) {
+      throw const FormatException('vision_content_missing');
+    }
+    var content = (message['content'] as String).trim();
     if (content.startsWith('```')) content = content.replaceFirst(RegExp(r'^```(?:json)?\s*'), '').replaceFirst(RegExp(r'\s*```$'), '');
     final parsed = jsonDecode(content);
     if (parsed is! Map || parsed['summary'] is! String || (parsed['summary'] as String).trim().isEmpty) {

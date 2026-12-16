@@ -108,12 +108,12 @@ class AgentSelfReader {
   // Historical validator token: v0.42.6+250
   // Historical validator token: buildLabel = 'v0.42.13+257'
   // Historical validator token: v0.42.291+535
-  static const buildLabel = 'v0.42.349+593';
+  static const buildLabel = 'v0.42.350+594';
 
   static const systemFacts = <AgentSystemFact>[
     AgentSystemFact(
       id: 'reply_channels', title: '模型通道与房间边界', status: 'implemented_bounded',
-      detail: '第一通道承担内部处理并可回复；第二通道用于正文，已开启且配置的第三通道优先尝试。失败按对应场景处理，不能从能力清单推断当前连接成功。模型对谈固定参与模型，重试不跨模型代答。'),
+      detail: '第一通道承担内部处理并可回复，可选 M Plan 优先或仅官方。第二通道用于正文，普通聊天优先尝试已启用的第三通道。沉浸房间按所选来源写正文。失败按对应场景处理，不能从能力清单推断当前连接成功。模型对谈固定参与模型，重试不跨模型代答。'),
     AgentSystemFact(
       id: 'image_batches_qq', title: '图片与QQ接入', status: 'implemented_bounded',
       detail: 'App每批图片可选DS或千问识图，多图一次回复，App和悬浮聊天同批附件可左右滑动查看；千问需视觉凭据，失败可回退DS。QQ本人绑定、群聊、主动消息、语音和生图各受对应配置约束。QQ图片画面和可辨文字分别记录，不完整时标注，长资料按需追读；引用图片和动图仅在可获取材料与预算内读取，部分帧不代表通用视频理解。'),

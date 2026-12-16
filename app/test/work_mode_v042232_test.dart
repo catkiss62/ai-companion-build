@@ -12,6 +12,7 @@ import 'package:ai_companion_localfirst/core/agent/commission_session.dart';
 import 'package:ai_companion_localfirst/core/agent/commission_thread.dart';
 import 'package:ai_companion_localfirst/core/agent/commission_workspace.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
@@ -168,6 +169,13 @@ void main() {
       });
       final config = SecureConfig.forTesting(const FlutterSecureStorage());
       const id = '00000000-0000-0000-0000-000000000001';
+      await db.setSettingsAtomically({
+        'commission_model': 'ignored-work-override', 'commission_effort': 'max',
+        'deepseek_model': 'first-model', 'deepseek_reasoning_effort': 'low',
+        'creative_work_model': 'art-model', 'creative_work_effort': 'high',
+      });
+      await const FirstChannelPlan(enabled: true, apiKey: 'subscription-fixture',
+          model: 'sub-chat', workModel: 'sub-art').save(config);
       const file = '任务-$id.json';
       await ws.write(
         file,
@@ -198,6 +206,7 @@ void main() {
       addTearDown(client.close);
       var latest = file;
       for (final goal in ['再查一个', '继续看看']) {
+        if (goal == '继续看看') await const FirstChannelPlan().save(config);
         await ws.write('报告-$goal.md', goal);
         await CommissionSession.run(
           workspace: ws,
@@ -214,6 +223,15 @@ void main() {
       }
       final rows = await ws.conversation(file);
       expect(rows.map((r) => r['goal']), ['原问题', '再查一个', '继续看看']);
+      expect(rows[1]['workModel'], 'sub-chat');
+      expect(rows[1]['workProvider'], FirstChannelPlan.provider);
+      expect(rows[1]['workUsedPlan'], isTrue);
+      expect(rows.last['workModel'], 'first-model');
+      expect(rows.last['workUsedPlan'], isFalse);
+      expect(rows.last['workEffort'], 'low');
+      expect(requests.map((r) => jsonDecode(r)['model']),
+          ['sub-chat', 'sub-chat', 'first-model', 'first-model']);
+      expect(requests.map((r) => jsonDecode(r)['reasoning_effort']), everyElement('low'));
       expect(rows.last['steps'], contains('正在整理结果'));
       expect(CommissionThread.history(rows).length, 6);
       // Real serialized requests preserve the previous transcript when the

@@ -283,13 +283,23 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
         return false;
       Map<String, dynamic>? payload;
       try {
-        payload = await reviewer({
+        payload = await BackgroundCostPolicy.deferrable(db, () => reviewer({
           'sources': sources,
           'current_self_understanding': batch.dreamPrompt,
           'current': current,
           'history': state['history'] ?? [],
           'now': instant.toIso8601String(),
-        });
+        }));
+      } on BackgroundCostDeferred catch (deferred) {
+        await db.setSettingsAtomically({
+          attemptKey: '$attempt',
+          attemptStateKey: jsonEncode({...attemptReceipt, 'phase':'deferred',
+            'next_eligible_at':deferred.until.millisecondsSinceEpoch}),
+          DeepReflectionStore.diagnosticKey: jsonEncode(DeepReflectionStore.diagnostic(
+            executionId: execution, source: 'heartbeat', phase: 'deferred')),
+        }, expectedSettings: {DeepReflectionStore.stateKey: raw, attemptStateKey: attemptRecord},
+          workFence: fence);
+        return false;
       } catch (_) {
         payload = null;
       }

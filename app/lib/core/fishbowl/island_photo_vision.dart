@@ -126,6 +126,7 @@ class IslandPhotoVision {
       current: active,
       route: ImageVisionRoute.first,
       clientFactory: clientFactory,
+      usageLane: IslandUsage.photoVisionLane,
       onFirstReceipt:
           ({required at, required endpoint, required model, required usage}) =>
               DailySpend.record(db, {

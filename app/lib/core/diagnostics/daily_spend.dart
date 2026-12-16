@@ -1,6 +1,7 @@
 import 'dart:convert';
 import '../ai/deepseek_client.dart';
 import '../database/app_database.dart';
+import 'model_usage_telemetry.dart';
 
 /// App-local estimate, deliberately independent of balance changes/top-ups.
 class DailySpend {
@@ -10,6 +11,7 @@ class DailySpend {
 
   static void install(AppDatabase db) {
     DeepSeekClient.costRecorder = (attempt) => record(db, attempt);
+    DeepSeekClient.planCostRecorder = (attempt) => ModelUsageTelemetry.recordPlanAttempt(db, attempt);
   }
 
   // Official CNY pricing, checked 2026-11-02:
@@ -36,6 +38,10 @@ class DailySpend {
   }
 
   static Future<void> record(AppDatabase db, Map<String, Object?> attempt) async {
+    // A subscription request cannot become an unpriced DeepSeek request,
+    // even when a legacy visual receipt submits an untagged endpoint.
+    if (attempt['provider'] == 'minimax_plan' ||
+        Uri.tryParse(attempt['endpoint'] as String? ?? '')?.host == 'api.minimax.cn') return;
     // No API key, endpoint query string, prompt, reply or reasoning is stored.
     final at = DateTime.fromMillisecondsSinceEpoch(attempt['at'] as int);
     final amount = estimate(attempt);
@@ -94,7 +100,7 @@ class DailySpend {
         continue;
       }
       total.add(item);
-      final category = _category(item['lane']);
+      final category = DailySpend.category(item['lane']);
       groups.putIfAbsent(category, _SpendTotals.new).add(item);
     }
     return {
@@ -107,7 +113,7 @@ class DailySpend {
 
   // Never export an arbitrary lane, attempt ID, endpoint or stored payload.
   // Each attempt belongs to one feature, e.g. QQ history extraction is QQ.
-  static String _category(Object? lane) {
+  static String category(Object? lane) {
     if (lane is! String) return 'other';
     if (lane.startsWith('qq_')) return 'qq';
     if (lane.startsWith('fishbowl_')) return 'fishbowl';

@@ -1,0 +1,199 @@
+import 'dart:convert';
+
+import 'package:ai_companion_localfirst/core/ai/chat_api_provider.dart';
+import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:ai_companion_localfirst/features/settings/first_channel_model_list.dart';
+import 'package:ai_companion_localfirst/features/settings/settings_category_pages.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+class _Settings extends Fake implements AppDatabase {
+  final values = {
+    'deepseek_model': 'Official-Future',
+    'deepseek_reasoning_effort': 'max',
+    'reasoning_effort': 'medium',
+    'creative_work_model': 'deepseek-flash',
+  };
+  bool reject = false;
+
+  @override
+  Future<void> ensureReady() async {}
+  @override
+  Future<String?> getSetting(String key) async => values[key];
+  @override
+  Future<bool> setSettingsAtomically(Map<String, String> changes, {
+    String? guardKey, String expectedGuardValue = '',
+    Map<String, String> expectedSettings = const {},
+    Object? workFence, Object? sourceGuard, Object? creativeAlbumImage,
+  }) async {
+    if (reject) return false;
+    values.addAll(changes);
+    return true;
+  }
+
+  @override
+  Future<int> wakeRetryableGenerationJobs() async => 0;
+  @override
+  Future<int> wakeRetryablePostTurnJobs() async => 0;
+}
+
+void main() {
+  test('model list preserves the configured prefix, exact case and matching key', () async {
+    final targets = <String>[];
+    final client = MockClient((request) async {
+      targets.add('${request.url} / ${request.headers['authorization']}');
+      return http.Response('{"data":[{"id":"Current"},{"id":"current"},{"id":"Current"}]}', 200);
+    });
+    addTearDown(client.close);
+    for (final entry in const {
+      SecureConfig.defaultEndpoint: 'official',
+      'https://custom.example/prefix/v1/chat/completions/': 'custom',
+      FirstChannelPlan.endpoint: 'plan',
+    }.entries) {
+      final models = await fetchFirstChannelModels(
+        (endpoint: entry.key, apiKey: entry.value, model: 'manual'), client);
+      expect(models, ['Current', 'current']);
+    }
+    await expectLater(fetchFirstChannelModels(
+      (endpoint: 'https://custom.example/other', apiKey: 'invalid', model: 'manual'), client),
+      throwsFormatException);
+    expect(targets, [
+      'https://api.deepseek.com/models / Bearer official',
+      'https://custom.example/prefix/v1/models / Bearer custom',
+      'https://api.minimax.cn/v1/models / Bearer plan',
+    ]);
+  });
+
+  testWidgets('refresh never selects a model, stale choices stay scoped to their key', (tester) async {
+    var key = 'my-key';
+    var selected = 'manual';
+    var offline = false;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: FirstChannelModelList(
+      label: '模型',
+      read: () => (apiKey: key, endpoint: FirstChannelPlan.endpoint, model: selected),
+      clientFactory: () => MockClient((_) async => offline
+          ? http.Response('bad', 503)
+          : http.Response('{"data":[{"id":"New-ID"}]}', 200)),
+      onSelected: (value) => selected = value,
+    ))));
+    Future<void> press(String text) async {
+      await tester.tap(find.text(text));
+      await tester.pumpAndSettle();
+    }
+    await press('从服务器获取模型');
+    expect(selected, 'manual');
+    await press('取消');
+    offline = true;
+    await press('从服务器获取模型');
+    expect(find.textContaining('上次获取'), findsOneWidget);
+    await press('New-ID');
+    expect(selected, 'New-ID');
+    key = 'new-key';
+    await press('从服务器获取模型');
+    expect(find.text('New-ID'), findsNothing);
+    await press('取消');
+    expect(selected, 'New-ID');
+  });
+
+  testWidgets('test both draft targets, save cards separately, and roll back a rejected write', (tester) async {
+    tester.view.physicalSize = const Size(540, 5600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    FlutterSecureStorage.setMockInitialValues({
+      'deepseek_api_key': 'official-key',
+      'chat_api_provider': 'aiwangyou_gemini',
+      'aiwangyou_gemini_api_key': 'second-key',
+      'aiwangyou_final_reply_endpoint': 'https://second.example/v1/chat/completions',
+      'aiwangyou_final_reply_model': '[sale]Claude-opus',
+    });
+    final secure = SecureConfig.forTesting(const FlutterSecureStorage());
+    final db = _Settings();
+    final calls = <String>[];
+    http.Client createClient() => MockClient((request) async {
+      final body = jsonDecode(utf8.decode(request.bodyBytes)) as Map;
+      calls.add('${request.url.host} / ${request.headers['authorization']} / ${body['model']}');
+      if (request.url.host == 'api.minimax.cn') {
+        return http.Response('{"base_resp":{"status_code":2056}}', 429);
+      }
+      return http.Response(
+        'data: {"choices":[{"delta":{"content":"323"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        200, headers: {'content-type': 'text/event-stream'});
+    });
+    await tester.pumpWidget(MaterialApp(home: ModelNetworkSettingsPage(
+      database: db, secureConfig: secure,
+      probeFactory: () => DeepSeekClient(secureConfig: secure, streamClientFactory: createClient),
+    )));
+    await tester.pumpAndSettle();
+    Finder field(String label) => find.byWidgetPredicate(
+        (w) => w is TextField && w.decoration?.labelText == label);
+    Finder action(String card, String label) => find.descendant(
+        of: find.byKey(ValueKey('$card-channel-buttons')), matching: find.text(label));
+    Future<void> press(Finder finder) async {
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    try {
+      expect(find.text('周额度用完后允许使用积分'), findsNothing);
+      await press(find.text('仅 DeepSeek 官方').first);
+      await press(find.text('优先 M Plan，官方兜底').last);
+      final credits = tester.widget<CheckboxListTile>(find.widgetWithText(
+        CheckboxListTile, '周额度用完后允许使用积分'));
+      expect(credits.value, isTrue);
+      expect(tester.widget<TextField>(field('M Plan 作品模型 ID（可选）')).controller!.text, 'DeepSeek-Flash');
+      await tester.enterText(field('MiniMax M Plan 订阅 Key'), 'plan-key');
+      await tester.enterText(field('M Plan 模型 ID'), 'Plan-Future');
+      await tester.enterText(field('第二通道模型 ID'), '[sale]Other');
+      await press(action('first', '分别测试两条接口'));
+      expect(calls, unorderedEquals([
+        'api.deepseek.com / Bearer official-key / Official-Future',
+        'api.minimax.cn / Bearer plan-key / Plan-Future',
+      ]));
+      expect(find.textContaining('DeepSeek　连接通过'), findsOneWidget);
+      expect(find.textContaining('2056'), findsOneWidget);
+      expect(await secure.readFirstPlanRaw(), isNull);
+      await press(action('first', '保存本小节'));
+      final first = await FirstChannelPlan.read(secure);
+      expect(first.active, isTrue);
+      expect(first.model, 'Plan-Future');
+      expect(first.workModel, 'DeepSeek-Flash');
+      expect(await secure.readAiWangYouModel(), '[sale]Claude-opus');
+      expect(db.values['reasoning_effort'], 'medium');
+
+      await press(action('second', '连接测试'));
+      expect(calls.last, 'second.example / Bearer second-key / [sale]Other');
+      expect(calls, hasLength(3));
+      await press(action('second', '保存本小节'));
+      expect(await secure.readAiWangYouModel(), '[sale]Other');
+      expect(db.values['deepseek_reasoning_effort'], 'max');
+      await press(find.text('启用第二通道'));
+      await press(action('second', '保存本小节'));
+      expect(await secure.readChatProvider(), ChatApiProvider.deepSeek);
+      expect(await secure.readAiWangYouModel(), '[sale]Other');
+
+      await tester.enterText(field('M Plan 模型 ID'), 'new-unsaved');
+      await tester.enterText(field('M Plan 作品模型 ID（可选）'), '');
+      await press(action('work', '保存本小节'));
+      final updated = await FirstChannelPlan.read(secure);
+      expect(updated.model, 'Plan-Future');
+      expect(updated.workModel, isEmpty);
+      db.reject = true;
+      await tester.enterText(field('DeepSeek API Key（必填）'), 'must-rollback');
+      await press(action('first', '保存本小节'));
+      expect(await secure.readDeepSeekApiKey(), 'official-key');
+      expect(await secure.readFirstPlanRaw(), updated.encode());
+      db.reject = false;
+      await press(action('first', '保存本小节'));
+      expect((await FirstChannelPlan.read(secure)).workModel, isEmpty);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+}

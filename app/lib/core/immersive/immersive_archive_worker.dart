@@ -2,7 +2,7 @@ import '../rules/user_address_policy.dart';
 import 'dart:convert';
 
 import '../ai/deepseek_client.dart';
-import '../ai/model_profile.dart';
+import '../ai/first_channel_model.dart';
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../diagnostics/model_usage_telemetry.dart';
@@ -90,7 +90,7 @@ class ImmersiveArchiveWorker {
       var shared = <String>[];
       for (final batch in batches) {
         final result = await client.jsonCompletion(apiKey: key,
-          model: DeepSeekModelProfile.fromApiName(await db.getSetting('model')),
+          model: await FirstChannelModel.read(db),
           endpoint: await config.readEndpoint(), thinking: false, maxTokens: 2200,
           requestTimeout: const Duration(seconds: 60),
           usageLane: 'immersive_archive', usageExecutionId: room.id,

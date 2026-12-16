@@ -235,6 +235,7 @@ class CalendarReminderFollowup {
           }
         }
         text ??= await request(finalChannel: false);
+        model = finalRoute.firstModelName ?? model;
         if (finalRoute.usedThirdChannel) {
           model = finalRoute.thirdModelName;
           await db.setSettingsAtomically({'calendar_last_final_provider_notice': ''}, workFence: fence);

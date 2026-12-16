@@ -269,7 +269,7 @@ class MemoryBenchmark {
         try { text = await request(true); } catch (e) { _check(); if (route.thirdChannelIncomplete) rethrow; route.recordFailure(e); }
       }
       text ??= await request(false);
-      return {'text':text,'provider':route.currentProvider,'model':route.usedThirdChannel?route.thirdModelName:writerModel,'third_used':route.usedThirdChannel};
+      return {'text':text,'provider':route.currentProvider,'model':route.usedThirdChannel?route.thirdModelName:(route.firstModelName ?? writerModel),'third_used':route.usedThirdChannel};
     } finally {
       if (route.thirdAttempted) externalCalls.add('第三通道：价格未核实');
     }

@@ -141,6 +141,7 @@ class AppDatabase {
   static const singingAuthorityRevisionKey = 'singing_authority_revision_v1';
   static const pendingSongPrefix = 'local_singing_submit_v1:';
   static const qqSingingLocalPrefix = 'local_qq_singing_v1:';
+  static const planAttemptPrefix = 'minimax_plan_attempt_v1:';
   final _videoRestoreScopes = StreamController<String>.broadcast(sync: true);
   Stream<String> get videoRestoreScopes => _videoRestoreScopes.stream;
 
@@ -7599,6 +7600,8 @@ class AppDatabase {
         cancelled = changed == 1;
       }
       if (!cancelled) return false;
+      await txn.delete('settings', where: 'key = ?',
+          whereArgs: [GenerationReplySource.draftKey(id)]);
 
       // Idempotently clean a prior partial cancellation as well. Completed
       // jobs can never reach this branch, preserving completion-vs-stop order.
@@ -8059,6 +8062,9 @@ class AppDatabase {
     return changed > 0;
   }
 
+  Future<GenerationReplySource?> generationDraftSource(String id) async =>
+      GenerationReplySource.decode(id, await getSetting(GenerationReplySource.draftKey(id)));
+
   /// Parks a visible provider fragment outside the messages table. It remains
   /// a blocking local draft until the user explicitly confirms or regenerates
   /// it, so prompts, memories and post-turn jobs cannot observe it early.
@@ -8067,26 +8073,38 @@ class AppDatabase {
     required String runToken,
     required String partialReasoning,
     required String partialContent,
+    GenerationReplySource? replySource,
   }) async {
     if (runToken.isEmpty || partialContent.trim().isEmpty) return null;
     final db = await database;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final changed = await db.update(
-      'generation_jobs',
-      {
-        'status': 'awaiting_confirmation',
-        'partial_reasoning': partialReasoning,
-        'partial_content': partialContent,
-        'run_token': '',
-        'next_retry_at': null,
-        'last_error': 'gemini_incomplete_reply',
-        'resume_reason': 'awaiting_user_confirmation',
-        'last_checkpoint_at': now,
-        'updated_at': now,
-      },
-      where: 'id = ? AND status = ? AND run_token = ?',
-      whereArgs: [id, 'running', runToken],
-    );
+    final changed = await db.transaction<int>((txn) async {
+      final count = await txn.update(
+        'generation_jobs',
+        {
+          'status': 'awaiting_confirmation',
+          'partial_reasoning': partialReasoning,
+          'partial_content': partialContent,
+          'run_token': '',
+          'next_retry_at': null,
+          'last_error': 'incomplete_reply',
+          'resume_reason': 'awaiting_user_confirmation',
+          'last_checkpoint_at': now,
+          'updated_at': now,
+        },
+        where: 'id = ? AND status = ? AND run_token = ?',
+        whereArgs: [id, 'running', runToken],
+      );
+      // Confirmation may be paused and re-park the same draft. Preserve
+      // its original author until it is consumed, discarded or replaced.
+      if (count == 1 && replySource != null) {
+        await txn.insert('settings', {
+          'key': GenerationReplySource.draftKey(id),
+          'value': replySource.encode(id),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      return count;
+    });
     return changed == 0 ? null : generationJobById(id);
   }
 
@@ -8129,23 +8147,28 @@ class AppDatabase {
 
   Future<bool> restartGenerationDraft(String id) async {
     final db = await database;
-    final changed = await db.update(
-      'generation_jobs',
-      {
-        'status': 'pending',
-        'partial_reasoning': '',
-        'partial_content': '',
-        'form_context_json': '',
-        'run_token': '',
-        'next_retry_at': null,
-        'last_error': '',
-        'resume_reason': 'user_regenerated_incomplete_reply',
-        'updated_at': DateTime.now().millisecondsSinceEpoch,
-      },
-      where: 'id = ? AND status = ?',
-      whereArgs: [id, 'awaiting_confirmation'],
-    );
-    return changed > 0;
+    return db.transaction<bool>((txn) async {
+      final changed = await txn.update(
+        'generation_jobs',
+        {
+          'status': 'pending',
+          'partial_reasoning': '',
+          'partial_content': '',
+          'form_context_json': '',
+          'run_token': '',
+          'next_retry_at': null,
+          'last_error': '',
+          'resume_reason': 'user_regenerated_incomplete_reply',
+          'updated_at': DateTime.now().millisecondsSinceEpoch,
+        },
+        where: 'id = ? AND status = ?',
+        whereArgs: [id, 'awaiting_confirmation'],
+      );
+      if (changed == 0) return false;
+      await txn.delete('settings', where: 'key = ?',
+          whereArgs: [GenerationReplySource.draftKey(id)]);
+      return true;
+    });
   }
 
   /// Removes only the latest completed assistant reply and reopens its durable
@@ -8317,6 +8340,7 @@ class AppDatabase {
     required String jobId,
     required String runToken,
     required ChatMessage assistant,
+    GenerationReplySource? replySource,
     PendingMediaOwner? pendingMediaOwner,
     IllustrationJob? illustration,
     GenerationAttemptFence? generationAttempt,
@@ -8541,6 +8565,16 @@ class AppDatabase {
         // SQLite transaction. Returning false here would incorrectly leave a
         // visible assistant message without a completed generation job.
         throw StateError('generation_commit_ownership_lost');
+      }
+      if (replySource != null) {
+        await txn.insert('settings', {
+          'key': 'generation_final_route_v1',
+          'value': replySource.encode(jobId),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      if (job.resumeReason == 'user_confirmed_incomplete_reply') {
+        await txn.delete('settings', where: 'key = ?',
+            whereArgs: [GenerationReplySource.draftKey(jobId)]);
       }
       // The old user row has just acquired a committed paired provenance.
       await ConversationSourceStore.sourceChanged(txn, job.userMessageId, qualificationChanged: true);
@@ -19213,6 +19247,8 @@ class AppDatabase {
       final removed = await txn.delete('generation_jobs', where: where, whereArgs: args);
       for (final job in jobs) {
         await txn.delete('settings', where: 'key = ?', whereArgs: ['generation_final_effort_v1:${job['id']}']);
+        await txn.delete('settings', where: 'key = ?',
+            whereArgs: [GenerationReplySource.draftKey(job['id'] as String)]);
       }
       // Removing durable pairing changes fallback provenance even when message
       // bodies survive. Re-evaluate each affected source exactly once.
@@ -20770,6 +20806,7 @@ class AppDatabase {
         if (table == 'settings') {
           result[table] = (await SqliteSettingsReader.readAll(txn))
               .where((r) => !const {singingAuthorityRevisionKey, 'qq_master_enabled_v2', 'qq_master_owner_v2', 'bili_video_current_v1', 'video_chat_thread_v1', 'video_share_receipt_v1'}.contains(r['key']) && !(r['key'] as String).startsWith('video_response_v1:')
+                  && !(r['key'] as String).startsWith(planAttemptPrefix)
                   && !(r['key'] as String).startsWith(pendingSongPrefix) && !(r['key'] as String).startsWith(qqSingingLocalPrefix))
               .map(IllustrationJob.forPortableSnapshot).toList();
         } else if (table == 'post_turn_jobs') {
@@ -20913,7 +20950,14 @@ class AppDatabase {
       await txn.delete(CedarMediaSchema.table);
       for(final table in QqArchiveSchema.tables.reversed) { await txn.delete(table); }
       for (final table in ordered) {
-        await txn.delete(table);
+        if (table == 'settings') {
+          // Keep this device's subscription receipts across restore. Use a
+          // literal prefix, since underscores are wildcards in SQL LIKE.
+          await txn.delete(table, where: 'substr(key, 1, ?) <> ?',
+              whereArgs: [planAttemptPrefix.length, planAttemptPrefix]);
+        } else {
+          await txn.delete(table);
+        }
         final rows = (rawTables[table] as List?) ?? const [];
         var batch = txn.batch();
         var batchRows = 0;
@@ -21093,6 +21137,7 @@ class AppDatabase {
           }
           if (table == 'settings' &&
               (row['key'] == singingAuthorityRevisionKey ||
+                  (row['key'] as String? ?? '').startsWith(planAttemptPrefix) ||
                   (row['key'] as String? ?? '').startsWith(qqSingingLocalPrefix) ||
                   (row['key'] as String? ?? '').startsWith(pendingSongPrefix) ||
                   row['key'] == 'chat_temperature' ||

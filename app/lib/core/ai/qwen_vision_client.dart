@@ -242,6 +242,7 @@ class QwenVisionClient {
       throw const FormatException('千问视觉返回缺少 summary');
     }
     final responseModel = root['model']?.toString().trim();
+    final routedModel = root['_client_model']?.toString().trim() ?? '';
     final album = parsed['album'] is Map
         ? Map<String, dynamic>.from(parsed['album'] as Map)
         : const <String, dynamic>{};
@@ -280,7 +281,7 @@ class QwenVisionClient {
           ? QqVisionObservationData.encode(parsed)
           : summary.length > 1800 ? summary.substring(0, 1800) : summary,
       model: responseModel == null || responseModel.isEmpty
-          ? (model.trim().isEmpty ? defaultModel : model.trim())
+          ? (routedModel.isNotEmpty ? routedModel : model.trim().isEmpty ? defaultModel : model.trim())
           : responseModel,
       inputContentSha256: inputContentSha256,
       provider: root['_client_provider']?.toString() ?? 'qwen_vision',

@@ -1,0 +1,203 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:ai_companion_localfirst/core/ai/background_cost_policy.dart';
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
+import 'package:ai_companion_localfirst/core/ai/m_plan_quota.dart';
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/diagnostics/daily_spend.dart';
+import 'package:ai_companion_localfirst/core/diagnostics/model_usage_telemetry.dart';
+import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:ai_companion_localfirst/features/creative/balance_with_spend.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_work_queue.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+Map<String, Object?> _quota({
+  int status = 1,
+  Object? used = '19%',
+  DateTime? reset,
+}) => {
+  'base_resp': {'status_code': 0},
+  'model_remains': [
+    {'model_name': 'not-general', 'current_weekly_status': 2},
+    {'model_name': 'general', 'current_interval_status': 2,
+      'current_weekly_status': status, 'current_weekly_used_percent': used,
+      'weekly_end_time': (reset ?? DateTime.now().add(const Duration(days: 2))).millisecondsSinceEpoch},
+  ],
+};
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  final secure = SecureConfig.forTesting(const FlutterSecureStorage());
+
+  test('use the shared weekly pool, independent of five-hour status and local time', () {
+    final reset = DateTime.fromMillisecondsSinceEpoch(DateTime.now().millisecondsSinceEpoch, isUtc: true).add(const Duration(days: 1));
+    final value = MPlanQuota.parse(_quota(reset: reset))!;
+    expect(value.exhausted, isFalse);
+    expect(value.remainingPercent, 81);
+    expect(value.resetsAt, reset);
+    expect(MPlanQuota.parse(_quota(status: 2, used: null))!.remainingPercent, 0);
+    expect(MPlanQuota.parse(_quota(status: 3))!.unlimited, isTrue);
+    expect(MPlanQuota.parse(_quota(status: 3))!.remainingPercent, isNull);
+    expect(MPlanQuota.parse(_quota(used: '99.8%'))!.remainingPercent, closeTo(.2, .0001));
+    expect(MPlanQuota.parse(_quota(reset: reset), now: reset), isNull);
+    expect(MPlanQuota.parse(_quota(status: 9)), isNull);
+    expect(MPlanQuota.parse(_quota(used: 'unavailable')), isNull);
+    expect(MPlanQuota.parse({..._quota(), 'base_resp': {'status_code': 2062}}), isNull);
+    expect(MPlanQuota.parse({'model_remains': []}), isNull);
+  });
+
+  test('same-key requests coalesce; late responses cannot replace a refreshed/key-isolated value', () async {
+    const a = 'quota-test-key-A', b = 'quota-test-key-B';
+    final ready = Completer<void>();
+    var calls = 0;
+    http.Client factory() => MockClient((request) async {
+      calls++;
+      expect(request.url.toString(), 'https://api.minimax.cn/backend/account/token_plan/remains_percent');
+      expect(request.method, 'GET');
+      expect(request.headers['authorization'], 'Bearer $a');
+      await ready.future;
+      return http.Response(jsonEncode(_quota(status: 2)), 200);
+    });
+    final old = MPlanQuota.read(a, clientFactory: factory);
+    final same = MPlanQuota.read(a, refresh: true, clientFactory: factory);
+    expect(identical(old, same), isTrue);
+    MPlanQuota.invalidate(a);
+    final next = await MPlanQuota.read(a, clientFactory: () => MockClient(
+        (_) async => http.Response(jsonEncode(_quota()), 200)));
+    ready.complete();
+    expect((await old)!.exhausted, isTrue);
+    expect(calls, 1);
+    expect(MPlanQuota.cached(a), next);
+    expect(MPlanQuota.cached(b), isNull);
+    expect(await MPlanQuota.read(a, clientFactory: factory), next);
+    expect(calls, 1);
+    final failed = await MPlanQuota.read(a, refresh: true,
+      clientFactory: () => MockClient((_) async => http.Response('', 429)));
+    expect(failed, isNull);
+    expect(MPlanQuota.cached(a), isNull);
+    expect(await MPlanQuota.read(a, clientFactory: factory), isNull);
+    expect(calls, 1);
+  });
+
+  group('device-local plans', () {
+    late AppDatabase db;
+    final instant = DateTime.parse('2026-11-02T16:00:00+08:00');
+    const official = 'https://api.deepseek.com/chat/completions';
+    const plan = FirstChannelPlan(enabled: true, apiKey: 'plan-quota-test', allowCredits: false);
+    setUp(() async {
+      db = await AppDatabase.createForTesting(databaseFactoryFfi);
+      FlutterSecureStorage.setMockInitialValues({'deepseek_api_key': 'official-test'});
+      await plan.save(secure);
+    });
+    tearDown(() async => db.closeForTesting());
+
+    test('defer only a paid official background leg, not an available plan or manual run', () async {
+      Future<DateTime?> check(String lane) => BackgroundCostPolicy.officialDelay(
+          lane, endpoint: official, model: 'deepseek-flash', now: instant);
+      expect(await BackgroundCostPolicy.deferredUntil(db, instant, config: secure), isNull);
+      expect(await BackgroundCostPolicy.deferredUntil(db, instant, config: secure,
+          role: FirstChannelRole.work), isNotNull); // no subscription work model
+      expect(await BackgroundCostPolicy.deferredUntil(db, instant, config: secure,
+          role: FirstChannelRole.direct), isNotNull);
+      expect(await check('creative_build'), isNull);
+      await BackgroundCostPolicy.deferrable(db, () async {
+        expect(await check('creative_build'), BackgroundCostPolicy.peakEnd(instant));
+        expect(await check('qq_group_reply'), isNull);
+        expect(await BackgroundCostPolicy.deferrable(db, () => check('creative_build'), enabled: false), isNull);
+        expect(await check('conversation_summary'), isNotNull);
+      });
+      await MPlanQuota.read(plan.apiKey,
+        clientFactory: () => MockClient((_) async => http.Response(jsonEncode(_quota(status: 2)), 200)));
+      expect(await BackgroundCostPolicy.deferredUntil(db, instant, config: secure), isNotNull);
+      const credits = FirstChannelPlan(enabled: true, apiKey: 'plan-quota-test', workModel: 'custom');
+      await credits.save(secure);
+      await MPlanQuota.read(plan.apiKey,
+        clientFactory: () => MockClient((_) async => http.Response(jsonEncode(_quota(status: 2)), 200)));
+      expect(await BackgroundCostPolicy.deferredUntil(db, instant, config: secure,
+        role: FirstChannelRole.work), isNull);
+      await secure.writePlanBackoff('work', jsonEncode({'hash': credits.fingerprint, 'reason': 'quota',
+        'until': DateTime.now().add(const Duration(minutes: 1)).millisecondsSinceEpoch}));
+      expect(await BackgroundCostPolicy.deferredUntil(db, instant, config: secure,
+        role: FirstChannelRole.work), isNotNull);
+      expect(await BackgroundCostPolicy.deferredUntil(db, instant, config: secure), isNull);
+      await db.setSetting(BackgroundCostPolicy.enabledKey, '0');
+      expect(await BackgroundCostPolicy.deferrable(db, () => check('creative_build')), isNull);
+    });
+
+    test('record on request and usage report once, never bill the plan as unpriced official', () async {
+      final event = <String,Object?>{
+        'at': DateTime.now().millisecondsSinceEpoch, 'id':'sensitive-id',
+        'endpoint': FirstChannelPlan.endpoint, 'provider':'minimax_plan',
+        'lane':'qq_private_reply', 'prompt':'private text',
+      };
+      final metered = {...event, 'usage': {'prompt_tokens':18, 'completion_tokens':4,
+        'completion_tokens_details': {'reasoning_tokens': 2}}};
+      await DailySpend.record(db, event);
+      await ModelUsageTelemetry.recordPlanAttempt(db, event);
+      await ModelUsageTelemetry.recordPlanAttempt(db, metered);
+      await ModelUsageTelemetry.recordPlanAttempt(db, event);
+      await ModelUsageTelemetry.recordPlanAttempt(db, {...event, 'id':'missing-usage',
+        'lane':'unknown private lane'});
+      final result = await ModelUsageTelemetry.planDaily(db);
+      expect(result['total'], {'attempts':2,'reported':1,'inputTokens':18,'outputTokens':4});
+      expect((result['byCategory'] as Map).keys, unorderedEquals(['qq', 'other']));
+      expect((await DailySpend.diagnostics(db))['byCategory'], isEmpty);
+      final rows = await (await db.database).query('settings', where:'key GLOB ?',
+        whereArgs:['${ModelUsageTelemetry.planPrefix}*']);
+      for (final secret in ['sensitive-id','private text','unknown private lane','api.minimax.cn']) {
+        expect(jsonEncode(rows), isNot(contains(secret)));
+      }
+    });
+
+    test('QQ maintenance deferral preserves retry allowance and ownership', () async {
+      final sql = await db.database;
+      await sql.insert('qq_conversations', {'id':'sample','scope':'test','kind':'group','target':'demo'});
+      final id = await QqWorkQueue.register(sql,kind:'summary',cid:'sample',sources:[2],
+        identity:'test',permit:{},now:1);
+      final token = (await QqWorkQueue.begin(sql,id,2))!;
+      await QqWorkQueue.defer(db,id,'stale',3,instant);
+      expect(await QqWorkQueue.current(sql,id,token),isTrue);
+      await QqWorkQueue.defer(db,id,token,3,instant);
+      await QqWorkQueue.fail(db,id,token,4);
+      expect(await QqWorkQueue.due(sql,'sample','summary',5),isNull);
+      final due = await QqWorkQueue.due(sql,'sample','summary',instant.millisecondsSinceEpoch);
+      expect(due!['attempts'],0);
+    });
+  });
+
+  testWidgets('the plain balance switches without changing first-channel settings', (tester) async {
+    await tester.runAsync(() async {
+      final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+      FlutterSecureStorage.setMockInitialValues({'deepseek_api_key':'official-test'});
+      const plan = FirstChannelPlan(enabled:true, apiKey:'widget-test');
+      await plan.save(secure);
+      const official = 'DeepSeek 余额：¥1.23';
+      try {
+        await tester.pumpWidget(MaterialApp(home: Scaffold(body: BalanceWithSpend(
+          database:db, secure:secure, balance:Future.value(official),
+          readQuota:(key) async => MPlanQuota.parse(_quota()),
+        ))));
+        await tester.pumpAndSettle();
+        expect(find.text(official),findsOneWidget);
+        await tester.tap(find.text(official));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('周剩余 81%'),findsOneWidget);
+        expect(find.text(official),findsNothing);
+        await tester.tap(find.textContaining('周剩余 81%'));
+        await tester.pumpAndSettle();
+        expect(find.text(official),findsOneWidget);
+        expect((await FirstChannelPlan.read(secure)).fingerprint,plan.fingerprint);
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        await db.closeForTesting();
+      }
+    });
+  });
+}

@@ -6,15 +6,12 @@ class WorkModel {
   const WorkModel(this.model, this.effort);
   final DeepSeekModelProfile model;
   final ReasoningEffort effort;
-  static const modelKey = 'commission_model';
-  static const effortKey = 'commission_effort';
-  static const levels = [ReasoningEffort.low, ReasoningEffort.high, ReasoningEffort.max];
+  // Pre-upgrade commission overrides can still be present in a backup.
+  // The work window follows the first channel on every new turn.
   static Future<WorkModel> read(AppDatabase db) async {
-    final name = (await db.getSetting(modelKey) ?? '').trim();
-    final level = await db.getSetting(effortKey);
     return WorkModel(
-      name.isEmpty ? await FirstChannelModel.read(db) : DeepSeekModelProfile.fromApiName(name),
-      levels.where((e) => e.apiName == level).firstOrNull ?? await FirstChannelModel.readEffort(db),
+      await FirstChannelModel.read(db),
+      await FirstChannelModel.readEffort(db),
     );
   }
 }

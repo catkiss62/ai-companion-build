@@ -1,0 +1,44 @@
+"""Detect new transports that bypass the central first-channel policy."""
+from pathlib import Path
+import re
+
+app = Path(__file__).resolve().parents[1]
+lib = app / 'lib'
+def read(path):
+    return (lib / path).read_text(encoding='utf-8')
+
+# New callers of the public methods inherit routing. New direct HTTP paths,
+# fixed-author calls or explicit third-channel calls need an ownership review.
+fixed = {'core/model_dialogue/model_dialogue_gateway.dart',
+         'core/immersive/immersive_room_controller.dart',
+         'features/settings/settings_category_pages.dart',
+         'core/creative/creative_model_binding.dart',
+         'core/ai/deepseek_client.dart', 'core/ai/first_channel_route.dart', 'core/ai/durable_generation_runner.dart',
+         'core/ai/background_cost_policy.dart', 'core/creative/creative_worker.dart'}
+third = {'integrations/qq_private/qq_reply_generator.dart',
+         'core/immersive/immersive_room_controller.dart', 'core/fishbowl/island_outbox.dart'}
+seen = set()
+for path in lib.rglob('*.dart'):
+    name = path.relative_to(lib).as_posix()
+    src = path.read_text(encoding='utf-8')
+    if re.search(r'\.tryThirdChannel\s*\(', src):
+        seen.add(name)
+    if re.search(r'FirstChannelRole\.(?:direct|planTest)\b', src):
+        assert name in fixed, f'Unreviewed direct provider: {name}'
+    if re.search(r'api\.minimax\.cn', src):
+        assert name in {'core/ai/first_channel_route.dart','core/ai/m_plan_quota.dart','core/diagnostics/daily_spend.dart'}, name
+    if re.search(r'api\.deepseek\.com', src) and 'Authorization' in src:
+        assert name in {'core/ai/deepseek_client.dart', 'core/ai/deepseek_balance.dart',
+                        'features/video/video_reader.dart'}, name
+assert seen == third, seen
+for name, markers in {
+    'core/ai/deepseek_client.dart': ('session.stream<DeepSeekDelta>', 'session.request<', 'FirstChannelFailure.checkFrame'),
+    'core/ai/routed_vision_client.dart': ('FirstChannelSession().request', 'first: false'),
+    'core/model_dialogue/model_dialogue_gateway.dart': ('FirstChannelRole.direct',),
+    'core/immersive/immersive_room_controller.dart': ('FirstChannelRole.work','FirstChannelRole.first','FirstChannelRole.direct'),
+    'features/settings/settings_category_pages.dart': ('FirstChannelRole.planTest','FirstChannelRole.direct'),
+    'core/creative/creative_worker.dart': ('firstChannelRole:', 'firstChannelSession:'),
+}.items():
+    for marker in markers:
+        assert marker in read(name), f'{name} lost {marker}'
+print('First-channel routing and explicit provider boundaries checked')

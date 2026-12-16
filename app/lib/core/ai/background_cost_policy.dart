@@ -1,6 +1,19 @@
+import 'dart:async';
+
+import 'first_channel_route.dart';
+import 'm_plan_quota.dart';
 import 'model_profile.dart';
 import '../database/app_database.dart';
 import '../storage/secure_config.dart';
+
+/// A scheduled official fallback is still pending. Never count it as a failed
+/// attempt or silently turn a background job into a peak-price request.
+class BackgroundCostDeferred implements Exception {
+  const BackgroundCostDeferred(this.until);
+  final DateTime until;
+  @override
+  String toString() => 'background_offpeak_deferred';
+}
 
 /// Price scheduling only for work that can safely remain pending. Call before
 /// taking a lease/cursor or recording an attempt. Never wrap interactive work.
@@ -25,16 +38,59 @@ class BackgroundCostPolicy {
       {'deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp',
         'deepseek-v4-pro'}.contains(model);
 
+  // A lane alone is not sufficient: manual creations, manual reviews and
+  // interactive wishes can have the same lane as optional work. Keep the
+  // opt-in local to each async job even when several jobs run concurrently.
+  static final _zoneKey = Object();
+  static const _lanes = {
+    'creative_build', 'creative_inspiration', 'conversation_summary',
+    'nightly_dream', 'deep_reflection', 'companion_wish',
+    'qq_archive_memory', 'qq_group_expression_learning',
+  };
+
+  static Future<T> deferrable<T>(AppDatabase db, Future<T> Function() run,
+      {bool enabled = true}) =>
+      runZoned(run, zoneValues: {_zoneKey: enabled ? db : null});
+
+  static Future<DateTime?> officialDelay(String usageLane, {
+    required String endpoint,
+    required String model,
+    DateTime? now,
+  }) async {
+    final db = Zone.current[_zoneKey];
+    if (db is! AppDatabase || !_lanes.contains(usageLane) ||
+        !paidOfficial(endpoint, model)) return null;
+    final end = peakEnd(now ?? DateTime.now());
+    if (end == null || await db.getSetting(enabledKey) == '0') return null;
+    return end;
+  }
+
   static Future<DateTime?> deferredUntil(AppDatabase db, DateTime now,
-      {String? endpoint, String? model, SecureConfig? config}) async {
+      {String? endpoint, String? model, SecureConfig? config,
+      FirstChannelRole role = FirstChannelRole.first}) async {
     final end = peakEnd(now);
     if (end == null || await db.getSetting(enabledKey) == '0') return null;
     try {
       final secure = config ?? SecureConfig.instance;
       // No configured model call (e.g. a local/injected reviewer) has no price.
       if (endpoint == null && ((await secure.readApiKey())?.trim() ?? '').isEmpty) return null;
-      return paidOfficial(endpoint ?? await secure.readEndpoint(),
-          DeepSeekModelProfile.fromApiName(model ?? await db.getSetting('deepseek_model')).apiName) ? end : null;
+      if (!paidOfficial(endpoint ?? await secure.readEndpoint(),
+          DeepSeekModelProfile.fromApiName(model ?? await db.getSetting('deepseek_model')).apiName)) return null;
+      if (role != FirstChannelRole.direct) {
+        final plan = await FirstChannelPlan.read(secure);
+        final modelId = role == FirstChannelRole.work ? plan.workModel : plan.model;
+        // The heartbeat must not contact the quota service just to decide
+        // whether there is work. Recheck pricing at actual official fallback.
+        if (plan.active && modelId.trim().isNotEmpty &&
+            (plan.allowCredits || MPlanQuota.cached(plan.apiKey)?.exhausted != true)) {
+          final delays = await Future.wait([
+            FirstChannelSession.backoff(secure, plan, 'account'),
+            FirstChannelSession.backoff(secure, plan, role.name),
+          ]);
+          if (delays.every((reason) => reason == null)) return null;
+        }
+      }
+      return end;
     } catch (_) {
       // Pricing is optional; a configuration read failure must not lose work.
       return null;

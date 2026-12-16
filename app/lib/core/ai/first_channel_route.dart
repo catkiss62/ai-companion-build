@@ -1,0 +1,317 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
+
+import '../storage/secure_config.dart';
+import 'background_cost_policy.dart';
+import 'generation_cancellation.dart';
+import 'm_plan_quota.dart';
+
+/// A role describes who owns a call, independent of the wire protocol.
+/// Direct includes the dialogue participants, independent work and tests.
+enum FirstChannelRole { first, work, direct, planTest }
+
+class FirstChannelPlan {
+  const FirstChannelPlan({
+    this.enabled = false,
+    this.apiKey = '',
+    this.model = 'DeepSeek-Flash',
+    this.workModel = '',
+    this.allowCredits = true,
+  });
+
+  static const endpoint = 'https://api.minimax.cn/v1/chat/completions';
+  static const provider = 'minimax_plan';
+  final bool enabled, allowCredits;
+  final String apiKey, model, workModel;
+  bool get active => enabled && apiKey.trim().isNotEmpty && model.trim().isNotEmpty;
+  String get fingerprint => sha256.convert(utf8.encode(encode())).toString();
+
+  String encode() => jsonEncode({
+    'enabled': enabled, 'api_key': apiKey.trim(), 'model': model.trim(),
+    'work_model': workModel.trim(), 'allow_credits': allowCredits,
+  });
+
+  factory FirstChannelPlan.decode(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return const FirstChannelPlan();
+    final data = jsonDecode(raw);
+    if (data is! Map || data.length != 5 || data['enabled'] is! bool ||
+        data['allow_credits'] is! bool) {
+      throw const FormatException('订阅配置格式有误');
+    }
+    String field(String name) {
+      final value = data[name];
+      if (value is! String || value.length > 4096 ||
+          RegExp(r'[\x00-\x1f\x7f]').hasMatch(value)) {
+        throw const FormatException('订阅配置内容有误');
+      }
+      return value.trim();
+    }
+    final plan = FirstChannelPlan(
+      enabled: data['enabled'] as bool, apiKey: field('api_key'),
+      model: field('model'), workModel: field('work_model'),
+      allowCredits: data['allow_credits'] as bool,
+    );
+    if (plan.enabled && !plan.active) throw const FormatException('请填写订阅 Key 和模型名称');
+    return plan;
+  }
+
+  static Future<FirstChannelPlan> read(SecureConfig secure) async {
+    try {
+      return FirstChannelPlan.decode(await secure.readFirstPlanRaw());
+    } catch (_) {
+      // The optional profile cannot take down an existing official connection.
+      return const FirstChannelPlan();
+    }
+  }
+
+  Future<void> save(SecureConfig secure) async {
+    final value = encode();
+    FirstChannelPlan.decode(value);
+    await secure.writeFirstPlanRaw(value);
+    MPlanQuota.invalidate(apiKey);
+  }
+}
+
+class FirstChannelTarget {
+  const FirstChannelTarget(this.apiKey, this.endpoint, this.model, {this.isPlan = false});
+  final String apiKey, endpoint, model;
+  final bool isPlan;
+}
+
+/// Do not propagate provider response bodies (which may echo a credential).
+class FirstChannelFailure implements Exception {
+  const FirstChannelFailure(this.status, [this.code = 0]);
+  final int status, code;
+  static void check(int status, String body) {
+    Object? root;
+    try { root = jsonDecode(body); } on FormatException {
+      if (status >= 200 && status < 300) rethrow;
+    }
+    checkFrame(status, root);
+  }
+
+  static void checkFrame(int status, Object? root) {
+    final base = root is Map ? root['base_resp'] : null;
+    final error = root is Map ? root['error'] : null;
+    final raw = (base is Map ? base['status_code'] : null) ??
+        (error is Map ? error['code'] : null) ??
+        (root is Map ? root['status_code'] ?? root['code'] : null);
+    var code = int.tryParse('$raw') ?? 0;
+    if (code == 0 && error is Map && error['message'] is String) {
+      final m = RegExp(r'\b(2053|2056|2057|2061|2062|2064|2066|2067|2068|2069)\b')
+          .firstMatch(error['message'] as String);
+      code = int.tryParse(m?[1] ?? '') ?? 0;
+    }
+    if (status < 200 || status >= 300 || error != null || code != 0) {
+      throw FirstChannelFailure(status, code);
+    }
+  }
+
+  bool get transient => code == 2064 || code == 2066 ||
+      (code == 0 && (status == 408 || status >= 500));
+  String get category => switch (code) {
+    2053 => '积分不足',
+    2056 => '订阅资源受限',
+    2057 => '请使用订阅 Key',
+    2061 || 2068 => '当前套餐不支持该模型',
+    2062 => '订阅限速',
+    2064 => '服务繁忙',
+    2066 => '处理超时',
+    2067 => '额度已用尽且未开启平台积分扣除',
+    2069 => '模型已下线',
+    _ => switch (status) {
+      401 || 403 => '订阅认证失败',
+      429 => '订阅限速',
+      _ => '订阅接口响应异常',
+    },
+  };
+  @override
+  String toString() => 'M Plan $category（${code == 0 ? 'HTTP $status' : code}）';
+}
+
+/// One model step. A caller may reuse the session for a continuation to lock
+/// the actual author after the first useful delta, including an official retry.
+class FirstChannelSession {
+  FirstChannelSession({this.retryDelay = const Duration(milliseconds: 350), this.expectedPlanFingerprint});
+  final String? expectedPlanFingerprint;
+  final Duration retryDelay;
+  FirstChannelTarget? _pinned;
+  String? _fingerprint;
+  bool get usedPlan => _pinned?.isPlan ?? false;
+  String? get modelName => _pinned?.model;
+  String? get provider => _pinned == null ? null : usedPlan ? FirstChannelPlan.provider : 'deepseek';
+  String? fallbackReason;
+  int planAttempts = 0;
+
+  static bool _network(Object error) => error is SocketException || error is HttpException ||
+      error is TimeoutException || error is http.ClientException ||
+      error is HandshakeException || error is _EarlyDisconnect ||
+      (error is FirstChannelFailure && error.transient);
+
+  static Future<String?> backoff(SecureConfig secure, FirstChannelPlan plan, String slot) async {
+    try {
+      final encoded = await secure.readPlanBackoff(slot);
+      if (encoded == null) return null;
+      final cache = jsonDecode(encoded) as Map;
+      if (cache['hash'] != plan.fingerprint ||
+          (cache['until'] as int) <= DateTime.now().millisecondsSinceEpoch) return null;
+      return cache['reason'] as String;
+    } catch (_) { return null; }
+  }
+
+  static Future<void> _remember(SecureConfig secure, FirstChannelPlan plan,
+      FirstChannelRole role, FirstChannelFailure error) async {
+    final code = error.code;
+    final now = DateTime.now();
+    final isModel = const {2061, 2068, 2069}.contains(code) || error.status == 404;
+    DateTime until;
+    if (isModel || code == 2057 || error.status == 401 || error.status == 403) {
+      until = now.add(const Duration(minutes: 10));
+    } else if (code == 2062 || error.status == 429) {
+      until = now.add(const Duration(seconds: 20));
+    } else if (const {2053, 2056, 2067}.contains(code)) {
+      final quota = MPlanQuota.cached(plan.apiKey);
+      final resets = quota?.resetsAt;
+      until = quota?.exhausted == true && resets != null &&
+          !plan.allowCredits && resets.isAfter(now) ? resets : now.add(const Duration(minutes: 2));
+      MPlanQuota.invalidate(plan.apiKey);
+    } else {
+      return;
+    }
+    try {
+      await secure.writePlanBackoff(isModel ? role.name : 'account', jsonEncode({
+        'hash': plan.fingerprint, 'until': until.millisecondsSinceEpoch,
+        'reason': error.category,
+      }));
+    } catch (_) { /* A failed cache write must not consume a retry. */ }
+  }
+
+  Future<T> request<T>({
+    required SecureConfig secure,
+    required String apiKey, required String endpoint, required String model,
+    required Duration timeout, Future<bool> Function()? current,
+    GenerationCancellationToken? cancellationToken,
+    FirstChannelRole role = FirstChannelRole.first, String usageLane = '',
+    required Future<T> Function(FirstChannelTarget target, Duration remaining) send,
+  }) async {
+    return stream<T>(secure:secure, apiKey:apiKey, endpoint:endpoint, model:model,
+      timeout:timeout, current:current, cancellationToken:cancellationToken,
+      role:role, usageLane:usageLane,
+      send:(target, remaining) async* { yield await send(target, remaining); },
+    ).single;
+  }
+
+  Stream<T> stream<T>({
+    required SecureConfig secure,
+    required String apiKey, required String endpoint, required String model,
+    required Duration timeout, Future<bool> Function()? current,
+    GenerationCancellationToken? cancellationToken,
+    FirstChannelRole role = FirstChannelRole.first, String usageLane = '',
+    required Stream<T> Function(FirstChannelTarget target, Duration remaining) send,
+  }) async* {
+    final clock = Stopwatch()..start();
+    Future<void> valid() async {
+      cancellationToken?.throwIfCancelled();
+      if (current != null && !await current()) {
+        throw const GenerationSuspendedByRuntimeGateException();
+      }
+      cancellationToken?.throwIfCancelled();
+    }
+    final pinned = _pinned;
+    if (pinned != null) {
+      await valid();
+      if (pinned.isPlan && (await FirstChannelPlan.read(secure)).fingerprint != _fingerprint) {
+        throw const GenerationSuspendedByRuntimeGateException();
+      }
+      yield* send(pinned, timeout);
+      return;
+    }
+    if (role == FirstChannelRole.planTest) {
+      if (endpoint != FirstChannelPlan.endpoint) throw const FormatException('订阅测试地址不正确');
+      _pinned = FirstChannelTarget(apiKey, endpoint, model, isPlan:true);
+      yield* send(_pinned!, timeout);
+      return;
+    }
+    final official = FirstChannelTarget(apiKey, endpoint, model);
+    final plan = role == FirstChannelRole.direct ? const FirstChannelPlan() :
+        await FirstChannelPlan.read(secure);
+    final name = role == FirstChannelRole.work ? plan.workModel : plan.model;
+    if (!plan.active || name.trim().isEmpty ||
+        (expectedPlanFingerprint != null && expectedPlanFingerprint != plan.fingerprint)) {
+      if (role != FirstChannelRole.direct) {
+        final delay = await BackgroundCostPolicy.officialDelay(usageLane, endpoint:endpoint, model:model);
+        if (delay != null) throw BackgroundCostDeferred(delay);
+      }
+      _pinned = official;
+      yield* send(official, timeout);
+      return;
+    }
+    await valid();
+    final target = FirstChannelTarget(plan.apiKey, FirstChannelPlan.endpoint, name, isPlan:true);
+    final cooldowns = await Future.wait([
+      backoff(secure,plan,'account'), backoff(secure,plan,role.name),
+    ]);
+    fallbackReason = cooldowns[0] ?? cooldowns[1];
+    if (fallbackReason == null && !plan.allowCredits) {
+      final cached = MPlanQuota.cached(plan.apiKey);
+      final quota = cached ?? await MPlanQuota.read(plan.apiKey)
+          .timeout(Duration(milliseconds:(timeout.inMilliseconds ~/ 6).clamp(1, 3000).toInt()),onTimeout:()=>null);
+      if (quota != null && quota.fresh && quota.exhausted) fallbackReason = '周额度已用尽';
+    }
+
+    if (fallbackReason == null) {
+      for (var attempt=0; attempt<2; attempt++) {
+        if (attempt > 0) {
+          if (timeout-clock.elapsed <= retryDelay + const Duration(milliseconds:200)) break;
+          await cancelWithToken(Future<void>.delayed(retryDelay), cancellationToken);
+        }
+        await valid();
+        if ((await FirstChannelPlan.read(secure)).fingerprint != plan.fingerprint) {
+          throw const GenerationSuspendedByRuntimeGateException();
+        }
+        final left = timeout - clock.elapsed;
+        if (left <= Duration.zero) break;
+        final budget = Duration(microseconds: left.inMicroseconds * (attempt==0 ? 65 : 55) ~/ 100);
+        planAttempts++;
+        try {
+          await for (final value in send(target,budget)) {
+            _fingerprint = plan.fingerprint;
+            _pinned = target;
+            fallbackReason = null;
+            yield value;
+          }
+          if (_pinned != null) return;
+          throw const _EarlyDisconnect();
+        } catch (error) {
+          // Partial text, reasoning or a tool fragment belongs to this author.
+          // Never splice in another provider or replay a half-executed action.
+          if (_pinned != null || error is GenerationCancelledByUserException ||
+              error is GenerationSuspendedByRuntimeGateException ||
+              error is BackgroundCostDeferred || error is Error) rethrow;
+          await valid();
+          if (error is FirstChannelFailure) await _remember(secure,plan,role,error);
+          fallbackReason = error is FirstChannelFailure ? error.category :
+              _network(error) ? '订阅连接中断' : '订阅响应格式异常';
+          if (!_network(error) || attempt != 0) break;
+        }
+      }
+    }
+    await valid();
+    final deferred = await BackgroundCostPolicy.officialDelay(usageLane,
+        endpoint:endpoint, model:model);
+    if (deferred != null) throw BackgroundCostDeferred(deferred);
+    await valid();
+    final remaining = timeout-clock.elapsed;
+    if (remaining <= Duration.zero) throw TimeoutException('本次模型请求已到截止时间');
+    _pinned = official;
+    yield* send(official, remaining);
+  }
+}
+
+class _EarlyDisconnect implements Exception {
+  const _EarlyDisconnect();
+}

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/model_dialogue/model_dialogue_archive_worker.dart';
 import 'package:ai_companion_localfirst/core/model_dialogue/model_dialogue_controller.dart';
@@ -73,6 +74,29 @@ void main() {
     expect(config.gemini.model,'[A]glm-5.3-flash-1');
     expect(config.gemini.label,'GLM');
     expect(config.validateForCreation,returnsNormally);
+  });
+
+  test('first dialogue participant keeps its own identity with a subscription enabled', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    await const FirstChannelPlan(enabled: true, apiKey: 'subscription-only',
+        model: 'not-a-participant').save(SecureConfig.instance);
+    addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+    final config = _configuration('second-participant');
+    final room = await repository.create(title:'固定对谈身份', topic:'',
+        participants: config.snapshot, firstSpeaker:'deepseek');
+    final sent = <http.Request>[];
+    final gateway = ModelDialogueGateway(DeepSeekClient(streamClientFactory: () =>
+        MockClient((r) async {sent.add(r); return _reply('我的观点。');})), retryDelay:Duration.zero);
+    final controller = ModelDialogueController(roomId: room.id, repository: repository,
+        configurationLoader: () async => config, gateway: gateway);
+    controllers.add(controller);
+    await controller.initialize();
+    await controller.advance();
+    expect(controller.error, isEmpty);
+    expect(sent.single.url.host, 'first.example');
+    expect(sent.single.headers['authorization'], 'Bearer first-test-key');
+    expect(jsonDecode(sent.single.body)['model'], 'deepseek-configured');
+    expect(controller.messages.single.model, 'deepseek-configured');
   });
 
   for(final model in ['[A]glm-5.3-flash-1','vendor/custom-model-17']) {

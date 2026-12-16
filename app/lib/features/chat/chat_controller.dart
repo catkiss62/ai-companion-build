@@ -209,9 +209,10 @@ class ChatController extends ChangeNotifier {
   String? notice;
   String? _draftNotice;
   String? _visionFallbackMessageId;
+  bool _visionFallbackUsedPlan = false;
   String? get visionFallbackNotice => _visionFallbackMessageId == null
       ? null
-      : '千问未完成此图，已改用 DS 识图。';
+      : _visionFallbackUsedPlan ? '千问未完成此图，已改用 M Plan 识图。' : '千问未完成此图，已改用 DS 识图。';
 
   void dismissVisionFallbackNotice() {
     _visionFallbackMessageId = null;
@@ -575,6 +576,8 @@ class ChatController extends ChangeNotifier {
     final translated = _translatedDraftOwner;
     final sameRuntime = translated != null && await db.brainWorkFenceCurrent(translated.fence);
     final job = await db.blockingGenerationJob();
+    final source = job?.status == 'awaiting_confirmation'
+        ? await db.generationDraftSource(job!.id) : null;
     if (_disposed || !identical(before, incompleteReplyDraft)) return;
     if (job?.status != 'awaiting_confirmation' ||
         job!.partialContent.trim().isEmpty) {
@@ -599,7 +602,7 @@ class ChatController extends ChangeNotifier {
       formContextJson: job.formContextJson,
       content: visible,
       reasoningContent: job.partialReasoning,
-      model: job.model,
+      model: source?.model ?? job.model,
       createdAt: job.updatedAt,
       segments: ChatSegmentCodec.parseAssistantText(visible),
     );
@@ -1123,8 +1126,9 @@ class ChatController extends ChangeNotifier {
         );
         if (!_discardedImageMessageIds.contains(messageId) &&
             route == ImageVisionRoute.qwen &&
-            observation.provider == 'deepseek') {
+            const {'deepseek', 'minimax_plan'}.contains(observation.provider)) {
           _visionFallbackMessageId = messageId;
+          _visionFallbackUsedPlan = observation.provider == 'minimax_plan';
         }
         if (albumEnabled) {
           try {

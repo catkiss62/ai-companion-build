@@ -4,7 +4,7 @@ import 'package:sqflite/sqflite.dart';
 import '../ai/deepseek_client.dart';
 import '../ai/final_reply_failure_policy.dart';
 import '../ai/app_delivery_writer.dart';
-import '../ai/model_profile.dart';
+import '../ai/first_channel_model.dart';
 import '../ai/prompt_builder.dart';
 import '../database/app_database.dart';
 import '../database/conversation_source_store.dart';
@@ -219,7 +219,7 @@ class CreativeDelivery {
             onUsage: (event) async { if (await db.brainWorkFenceCurrent(fence)) await ModelUsageTelemetry.record(db, event); });
           final result = await writeAppDelivery(
             db: db, client: client, messages: messages, current: current,
-            model: DeepSeekModelProfile.fromApiName(await db.getSetting('deepseek_model')),
+            model: await FirstChannelModel.read(db),
             lane: 'creative_completion', executionId: '${notice['request_id']}:${notice['attempts']}',
             onAttempt: () => save({'model_calls': (notice['model_calls'] as num? ?? 0).toInt() + 1}),
             onSecondaryFailure: (reason) => save({'provider_failure': reason}),

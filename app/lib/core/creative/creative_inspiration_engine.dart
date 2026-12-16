@@ -3,7 +3,7 @@ import '../ai/prompt_cache_layout.dart';
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../ai/deepseek_client.dart';
-import '../ai/model_profile.dart';
+import '../ai/first_channel_model.dart';
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../diagnostics/model_usage_telemetry.dart';
@@ -14,6 +14,7 @@ import '../self/dream_store.dart';
 import '../storage/secure_config.dart';
 import 'creative_autonomy_policy.dart';
 import 'creative_contract.dart';
+import 'creative_model_binding.dart';
 import 'creative_occasion.dart';
 import 'creative_release.dart';
 import 'creative_store.dart';
@@ -91,8 +92,8 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
       onUsage: (event) async { if (await db.brainWorkFenceCurrent(fence)) await ModelUsageTelemetry.record(db, event); });
     try {
       return await client.jsonCompletion(apiKey: key, endpoint: await config.readEndpoint(),
-        model: DeepSeekModelProfile.fromApiName(await db.getSetting('deepseek_model')),
-        effort: ReasoningEffort.fromApiName(await db.getSetting('reasoning_effort')),
+        model: await FirstChannelModel.read(db),
+        effort: await FirstChannelModel.readEffort(db),
         thinking: true, maxTokens: null, requestTimeout: const Duration(seconds: 90),
         usageLane: 'creative_inspiration', usageExecutionId: 'inspiration:${material['fingerprint']}',
         messages: [{'role': 'system', 'content': instruction},
@@ -187,8 +188,16 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
       if (!await db.setSettingsAtomically({CreativeAutonomyPolicy.attemptKey:
           '${instant.add(const Duration(minutes: 30)).millisecondsSinceEpoch}'}, workFence: fence)) return false;
       Map<String, dynamic>? result;
-      try { result = await (reviewer?.call(payload) ?? _review(payload, fence)); }
-      catch (_) {
+      try {
+        result = await BackgroundCostPolicy.deferrable(
+          db, () => reviewer?.call(payload) ?? _review(payload, fence), enabled: !manual,
+        );
+      } on BackgroundCostDeferred catch (deferred) {
+        await db.setSettingsAtomically({
+          CreativeAutonomyPolicy.attemptKey: '${deferred.until.millisecondsSinceEpoch}',
+        }, workFence: fence);
+        return false;
+      } catch (_) {
         // Network failures back off without publishing a thought or consuming sources.
         if (await db.brainWorkFenceCurrent(fence)) {
           await db.setSettingsAtomically({CreativeAutonomyPolicy.stateKey: jsonEncode({
@@ -271,9 +280,13 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
         ideas.add(idea);
         if (action == 'start') {
           if (works.where(CreativeAutonomyPolicy.usesPrivateSlot).length >= CreativeAutonomyPolicy.maxPrivateWorks) return false;
+          final savedModel = (await db.getSetting('creative_work_model'))?.trim() ?? '';
+          final model = savedModel.isEmpty ? 'deepseek-flash' : savedModel;
+          final binding = await CreativeModelBinding.capture();
           newWork = store.autonomousWork(idea, instant,
-            model: await db.getSetting('creative_work_model') ?? 'deepseek-flash',
+            model: model,
             effort: await db.getSetting('creative_work_effort') ?? 'max');
+          newWork.addAll(binding.fields(model));
           if (targetDay != null) newWork['target_day'] = targetDay;
         }
       } else if (action != 'none') { return false; }

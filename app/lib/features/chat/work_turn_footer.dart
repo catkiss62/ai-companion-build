@@ -46,6 +46,7 @@ class WorkTurnFooter extends StatelessWidget {
         : null;
     final elapsed = row['elapsedMs'];
     final answer = row['answer'];
+    final model = row['workModel'];
     const small = TextStyle(fontSize: 12, color: workMuted);
     Widget entry(String label, String value) => Padding(
       padding: const EdgeInsets.symmetric(vertical: 3),
@@ -85,6 +86,15 @@ class WorkTurnFooter extends StatelessWidget {
                         usage.reported ? '${usage.total} tok' : '未回报',
                       ),
                       const Divider(color: workLine),
+                      if (model is String && model.isNotEmpty && row['workProvider'] is String)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            '${row['workUsedPlan'] == true ? '订阅' : '第一通道'} · $model',
+                            style: small.copyWith(color: workInk),
+                            softWrap: true,
+                          ),
+                        ),
                       entry(
                         '输入',
                         usage.reported ? '${usage.input} tok' : '未回报',

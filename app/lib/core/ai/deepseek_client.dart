@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import 'chat_api_provider.dart';
+import 'first_channel_route.dart';
 import 'generation_cancellation.dart';
 import 'model_profile.dart';
 import 'final_reply_route.dart';
@@ -139,6 +140,11 @@ class DeepSeekPromptSegmentShape {
 }
 
 class DeepSeekClient {
+  static Future<void> Function(Map<String, Object?> attempt)? planCostRecorder;
+  Future<void> _planCost(Map<String, Object?> attempt) async {
+    try { await planCostRecorder?.call(attempt); } catch (_) { /* Best effort. */ }
+  }
+
   static Future<void> Function(Map<String, Object?> attempt)? costRecorder;
   final Future<void> Function(Map<String,Object?> attempt)? runCostRecorder;
   Future<void> _cost(Map<String, Object?> attempt) async {
@@ -247,6 +253,8 @@ class DeepSeekClient {
     SecureConfig? thirdChannelSecure,
     GenerationCancellationToken? thirdCancellationToken,
     Future<bool> Function()? thirdChannelCurrent,
+    FirstChannelRole firstChannelRole = FirstChannelRole.first,
+    FirstChannelSession? firstChannelSession,
   }) async* {
     if (finalReplyRoute != null) {
       final third = await tryThirdChannel(messages: messages, route: finalReplyRoute,
@@ -263,15 +271,48 @@ class DeepSeekClient {
         return;
       }
     }
-    if (finalReplyRoute != null) {
-      finalReplyRoute.currentProvider = (requestProvider ?? ChatApiProvider.fromEndpoint(endpoint)).name;
-    }
     final provider = requestProvider ?? ChatApiProvider.fromEndpoint(endpoint);
-    // Historical validator token: provider.effectiveModel(model)
-    final effectiveModel = provider.effectiveModel(
-      model,
-      configuredModel: modelName,
+    // Explicit second, independent and pinned calls can never enter the plan.
+    final role = provider.isGeminiRelay ? FirstChannelRole.direct : firstChannelRole;
+    final session = firstChannelSession ?? FirstChannelSession();
+    final modelId = provider.effectiveModel(model, configuredModel: modelName);
+    yield* session.stream<DeepSeekDelta>(
+      secure: thirdChannelSecure ?? _secureConfig,
+      apiKey: apiKey, endpoint: endpoint, model: modelId, role: role,
+      usageLane: usageLane, timeout: requestTimeout, cancellationToken: cancellationToken,
+      current: () async => !_closed && !((await _abortWhen?.call()) ?? false) &&
+          (thirdChannelCurrent == null || await thirdChannelCurrent()),
+      send: (target, remaining) {
+        if (finalReplyRoute != null) {
+          if (!provider.isGeminiRelay) {
+            finalReplyRoute.firstModelName = target.model;
+            finalReplyRoute.firstFallbackReason = session.fallbackReason;
+          }
+          finalReplyRoute.currentProvider = target.isPlan ? FirstChannelPlan.provider : provider.name;
+        }
+        return _streamOnce(target: target, provider: provider, messages: messages,
+          effort: effort, thinking: thinking, maxTokens: maxTokens,
+          tools: tools, toolChoice: toolChoice, cancellationToken: cancellationToken,
+          requestTimeout: remaining, usageLane: usageLane, usageExecutionId: usageExecutionId,
+          useLatestUsageReport: target.isPlan || useLatestUsageReport);
+      },
     );
+  }
+
+  Stream<DeepSeekDelta> _streamOnce({
+    required FirstChannelTarget target, required ChatApiProvider provider,
+    required List<Map<String, Object?>> messages, required ReasoningEffort effort,
+    required bool thinking, int? maxTokens,
+    List<Map<String, Object?>> tools = const [], String? toolChoice,
+    GenerationCancellationToken? cancellationToken, required Duration requestTimeout,
+    required String usageLane, required String usageExecutionId,
+    required bool useLatestUsageReport,
+  }) async* {
+    final apiKey = target.apiKey;
+    final endpoint = target.endpoint;
+    // Historical validator token: provider.effectiveModel(model)
+    final effectiveModel = target.model;
+    final plan = target.isPlan;
     final offeredTools = _canonicalTools(tools);
     final optionalEntry = OptionalToolCompatibility.isOptionalEntry(offeredTools);
     // Hash configuration identity; API credentials never enter diagnostics.
@@ -287,6 +328,7 @@ class DeepSeekClient {
       thinking: thinking, toolsOffered: canonicalTools.isNotEmpty || workDelivery);
     final promptShape = _promptShape(requestMessages, canonicalTools);
     final request = http.Request('POST', Uri.parse(endpoint))
+      ..followRedirects = !plan
       ..headers.addAll({
         'Content-Type': 'application/json',
         'Accept': 'text/event-stream',
@@ -300,9 +342,10 @@ class DeepSeekClient {
           effort: effort,
           modelName: effectiveModel,
         ),
-        if (maxTokens != null) 'max_tokens': maxTokens,
+        if (maxTokens != null) (plan ? 'max_completion_tokens' : 'max_tokens'): maxTokens,
         if (canonicalTools.isNotEmpty) 'tools': canonicalTools,
-        if (canonicalTools.isNotEmpty) 'tool_choice': toolChoice ?? 'auto',
+        if (canonicalTools.isNotEmpty && (!plan || (toolChoice != null && toolChoice != 'auto')))
+          'tool_choice': toolChoice ?? 'auto',
         'stream': true,
         // DeepSeek documents this OpenAI-compatible accounting option. The
         // third-party Gemini relay is kept byte-for-byte compatible with its
@@ -320,7 +363,7 @@ class DeepSeekClient {
     final costAttempt = <String, Object?>{'id': const Uuid().v4(),
       'at': DateTime.now().millisecondsSinceEpoch, 'model': effectiveModel,
       'endpoint': endpoint, 'lane': usageLane};
-    final billable = !provider.isGeminiRelay;
+    final billable = !plan && !provider.isGeminiRelay;
     DeepSeekUsageEvent? latestUsage;
     Map? latestRawUsage;
     Future<void> recordUsage(DeepSeekUsageEvent? event, Object? raw) async {
@@ -331,7 +374,9 @@ class DeepSeekClient {
           // Accounting is diagnostic-only and must never fail a reply.
         }
       }
-      if ((billable || runCostRecorder != null) && raw is Map) {
+      if (plan && raw is Map) {
+        await _planCost({...costAttempt, 'usage':raw});
+      } else if ((billable || runCostRecorder != null) && raw is Map) {
         await _cost({...costAttempt, 'usage': raw});
       }
     }
@@ -378,13 +423,15 @@ class DeepSeekClient {
 
     try {
       cancellationToken?.throwIfCancelled();
-      if (billable || runCostRecorder != null) await _cost(costAttempt);
+      if (plan) { await _planCost(costAttempt); }
+      else if (billable || runCostRecorder != null) { await _cost(costAttempt); }
       final response = await cancelWithToken(
         streamClient.send(request).timeout(requestTimeout), cancellationToken,
       );
       cancellationToken?.throwIfCancelled();
       if (response.statusCode < 200 || response.statusCode >= 300) {
         final body = await response.stream.bytesToString().timeout(requestTimeout);
+        if (plan) FirstChannelFailure.check(response.statusCode, body);
         if(optionalEntry && canonicalTools.isNotEmpty &&
             OptionalToolCompatibility.explicitlyUnsupported(response.statusCode,body)) {
           cancellationToken?.throwIfCancelled();
@@ -392,8 +439,7 @@ class DeepSeekClient {
           OptionalToolCompatibility.remember(capabilityKey);
           // No deltas have been published. One same-provider retry, with the
           // optional entry removed, cannot duplicate a response or tool action.
-          yield* streamChat(apiKey:apiKey,model:model,effort:effort,messages:messages,
-            endpoint:endpoint,requestProvider:requestProvider,modelName:modelName,
+          yield* _streamOnce(target:target,provider:provider,effort:effort,messages:messages,
             thinking:thinking,maxTokens:maxTokens,cancellationToken:cancellationToken,
             requestTimeout:requestTimeout,usageLane:usageLane,usageExecutionId:usageExecutionId,
             useLatestUsageReport:useLatestUsageReport);
@@ -422,20 +468,26 @@ class DeepSeekClient {
           .asyncMap<DeepSeekDelta?>((rawLine) async {
           cancellationToken?.throwIfCancelled();
           final line = rawLine.trim();
+          if (plan && line.startsWith('{')) {
+            FirstChannelFailure.check(200, line);
+            throw const FormatException('订阅接口未返回流式数据');
+          }
           if (line.isEmpty || !line.startsWith('data:')) return null;
           final payload = line.substring(5).trim();
           if (payload == '[DONE]') {
             return DeepSeekDelta(done: true, streamEndReason:
                 tailDeadline ? 'relay_tail_deadline' : 'done');
           }
-          final json = jsonDecode(payload) as Map<String, dynamic>;
+          final json = jsonDecode(payload);
+          if (json is! Map<String,dynamic>) throw const FormatException('流式响应格式有误');
+          if (plan) FirstChannelFailure.checkFrame(200, json);
           final usage = _usageEvent(
             json['usage'],
             lane: usageLane,
             executionId: usageExecutionId,
             streaming: true,
             promptShape: promptShape,
-            provider: provider.storageValue,
+            provider: plan ? FirstChannelPlan.provider : provider.storageValue,
             modelHash: _shortHash(effectiveModel),
             endpointHash: _endpointHash(endpoint),
             usageLatencyMs: usageClock.elapsedMilliseconds,
@@ -451,8 +503,11 @@ class DeepSeekClient {
           } else if (rawUsage is Map) {
             await recordUsage(usage, rawUsage);
           }
-          final choices = json['choices'] as List?;
-          if (choices == null || choices.isEmpty) return null;
+          final choices = json['choices'];
+          if (choices == null || (choices is List && choices.isEmpty)) return null;
+          if (choices is! List || choices.first is! Map<String,dynamic>) {
+            throw const FormatException('流式结果格式有误');
+          }
           final first = choices.first as Map<String, dynamic>;
           final delta =
               (first['delta'] as Map?)?.cast<String, dynamic>() ?? const {};
@@ -488,7 +543,17 @@ class DeepSeekClient {
           return null;
         }).where((delta) => delta != null).cast<DeepSeekDelta>()
           .timeout(requestTimeout);
+      var received = false;
       await for (final delta in deltas) {
+        if (plan && !received && delta.content.isEmpty && delta.reasoning.isEmpty &&
+            delta.toolCallDeltas.isEmpty) {
+          if (delta.done) break;
+          if (delta.finishReason != null && delta.finishReason != 'stop') {
+            throw IncompleteJsonCompletionException(delta.finishReason!);
+          }
+          continue;
+        }
+        received = true;
         yield delta;
         if (delta.done) break;
       }
@@ -525,13 +590,17 @@ class DeepSeekClient {
     Duration requestTimeout = const Duration(seconds: 120),
     String usageLane = 'unclassified',
     String usageExecutionId = '',
+    FirstChannelRole firstChannelRole = FirstChannelRole.first,
+    FirstChannelSession? firstChannelSession,
   }) async {
-    Future<Map<String, dynamic>> request() async {
-      final provider = requestProvider ?? ChatApiProvider.fromEndpoint(endpoint);
-      final effectiveModel = provider.effectiveModel(
-        model,
-        configuredModel: modelName,
-      );
+    final provider = requestProvider ?? ChatApiProvider.fromEndpoint(endpoint);
+    final role = provider.isGeminiRelay ? FirstChannelRole.direct : firstChannelRole;
+    final session = firstChannelSession ?? FirstChannelSession();
+    Future<Map<String, dynamic>> request(FirstChannelTarget target, Duration requestTimeout) async {
+      final effectiveModel = target.model;
+      final apiKey = target.apiKey;
+      final endpoint = target.endpoint;
+      final plan = target.isPlan;
       final promptShape = _promptShape(
         messages,
         const <Map<String, Object?>>[],
@@ -543,7 +612,7 @@ class DeepSeekClient {
       final costAttempt = <String, Object?>{'id': const Uuid().v4(),
         'at': DateTime.now().millisecondsSinceEpoch, 'model': effectiveModel,
         'endpoint': endpoint, 'lane': usageLane};
-      final billable = !provider.isGeminiRelay;
+      final billable = !plan && !provider.isGeminiRelay;
       var runtimeGateAborted = false;
       var gateCheckRunning = false;
       Timer? runtimeGateTimer;
@@ -576,7 +645,8 @@ class DeepSeekClient {
       }
       try {
         cancellationToken?.throwIfCancelled();
-        if (billable || runCostRecorder != null) await _cost(costAttempt);
+        if (plan) { await _planCost(costAttempt); }
+      else if (billable || runCostRecorder != null) { await _cost(costAttempt); }
         final response = await requestClient
             .post(
               Uri.parse(endpoint),
@@ -592,8 +662,8 @@ class DeepSeekClient {
                   effort: effort,
                   modelName: effectiveModel,
                 ),
-                if (maxTokens != null) 'max_tokens': maxTokens,
-                'response_format': {'type': 'json_object'},
+                if (maxTokens != null) (plan ? 'max_completion_tokens' : 'max_tokens'): maxTokens,
+                if (!plan) 'response_format': {'type': 'json_object'},
                 'stream': false,
               }),
             )
@@ -602,6 +672,7 @@ class DeepSeekClient {
         if (runtimeGateAborted) {
           throw const GenerationSuspendedByRuntimeGateException();
         }
+        if (plan) FirstChannelFailure.check(response.statusCode, utf8.decode(response.bodyBytes, allowMalformed:true));
         if (response.statusCode < 200 || response.statusCode >= 300) {
           throw DeepSeekException(
             response.statusCode,
@@ -610,13 +681,17 @@ class DeepSeekClient {
         }
         Map<String, dynamic> root;
         try {
-          final decoded = jsonDecode(response.body);
+          final decoded = jsonDecode(plan ? utf8.decode(response.bodyBytes) : response.body);
           if (decoded is! Map) throw const FormatException();
           root = decoded.cast<String, dynamic>();
         } on FormatException {
           throw const MalformedJsonCompletionException();
         }
-        if (billable || runCostRecorder != null) await _cost({...costAttempt, 'usage': root['usage']});
+        if (plan) {
+          if (root['usage'] is Map) await _planCost({...costAttempt, 'usage': root['usage']});
+        } else if (billable || runCostRecorder != null) {
+          await _cost({...costAttempt, 'usage': root['usage']});
+        }
         final choices = root['choices'];
         final usage = _usageEvent(
           root['usage'],
@@ -624,7 +699,7 @@ class DeepSeekClient {
           executionId: usageExecutionId,
           streaming: false,
           promptShape: promptShape,
-          provider: provider.storageValue,
+          provider: plan ? FirstChannelPlan.provider : provider.storageValue,
           modelHash: _shortHash(effectiveModel),
           endpointHash: _endpointHash(endpoint),
           usageLatencyMs: usageClock.elapsedMilliseconds,
@@ -681,13 +756,23 @@ class DeepSeekClient {
       }
     }
 
-    try {
-      return await request();
-    } on MalformedJsonCompletionException catch (error) {
-      if (error is IncompleteJsonCompletionException || !retryMalformedJson || (cancellationToken?.isCancelled ?? false) ||
-          (await _abortWhen?.call() ?? false)) rethrow;
-      return request();
-    }
+    return session.request<Map<String,dynamic>>(
+      secure: _secureConfig, apiKey:apiKey, endpoint:endpoint,
+      model:provider.effectiveModel(model, configuredModel: modelName),
+      role:role, usageLane:usageLane, timeout:requestTimeout,
+      current:() async => !_closed && !((await _abortWhen?.call()) ?? false),
+      cancellationToken:cancellationToken,
+      send:(target,remaining) async {
+        try {
+          return await request(target,remaining);
+        } on MalformedJsonCompletionException catch (error) {
+          if (target.isPlan || error is IncompleteJsonCompletionException ||
+              !retryMalformedJson || session.planAttempts != 0 ||
+              (cancellationToken?.isCancelled ?? false) || (await _abortWhen?.call() ?? false)) rethrow;
+          return request(target,remaining);
+        }
+      },
+    );
   }
 
   String _extractError(String body) {
@@ -803,7 +888,9 @@ class DeepSeekClient {
   static String _shortHash(String value) =>
       sha256.convert(utf8.encode(value)).toString().substring(0, 12);
 
+  bool _closed = false;
   void close() {
+    _closed = true;
     for (final client in _thirdClients.toList()) { client.close(); }
     _thirdClients.clear();
     for (final streamClient in _streamClients.toList(growable: false)) {

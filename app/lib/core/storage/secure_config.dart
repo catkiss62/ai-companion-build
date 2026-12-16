@@ -40,6 +40,77 @@ class SecureConfig {
 
   final FlutterSecureStorage _storage;
 
+  // Keep the subscription credentials and routing choice in one device-local
+  // value. Neither this profile nor its cooldowns belongs in portableKeys.
+  static const _firstPlanName = 'minimax_first_plan_v1';
+  static const _planCooldowns = {
+    'account': 'minimax_backoff_v1:account',
+    'first': 'minimax_backoff_v1:first',
+    'work': 'minimax_backoff_v1:work',
+  };
+
+  Future<String?> readFirstPlanRaw() => _storage.read(key: _firstPlanName);
+
+  Future<void> writeFirstPlanRaw(String? raw) async {
+    if (raw != null && raw == await readFirstPlanRaw()) return;
+    for (final key in _planCooldowns.values) {
+      await _storage.delete(key: key);
+    }
+    await _writeRaw(_firstPlanName, raw);
+  }
+
+  static String _planSlot(String slot) =>
+      _planCooldowns[slot] ?? (throw ArgumentError('无效的订阅冷却范围'));
+
+  Future<String?> readPlanBackoff(String fingerprint) =>
+      _storage.read(key: _planSlot(fingerprint));
+
+  Future<void> writePlanBackoff(String fingerprint, String? raw) =>
+      _writeRaw(_planSlot(fingerprint), raw);
+
+  Future<void> _writeRaw(String key, String? value) => value == null
+      ? _storage.delete(key: key)
+      : _storage.write(key: key, value: value);
+
+  // The settings page writes secure values first, and commits all SQLite
+  // settings in a single transaction last. Restore the original *raw* values
+  // (including absence), never computed defaults from the display getters.
+  static bool _modelWriteBusy = false;
+  Future<void> withModelConfigRollback(Future<void> Function() operation) async {
+    if (_modelWriteBusy) throw StateError('模型配置正在保存，请稍后再试。');
+    _modelWriteBusy = true;
+    try {
+      final owned = <String>{
+        ...portableKeys, _apiKeyName, _aiWangYouApiKeyName, _visionApiKeyName,
+        _thirdChannelName, workConnectionKey, _tavilyApiKeyName, _agnesApiKeyName,
+        _openRouterApiKeyName, _weatherApiKeyName, _firstPlanName,
+        ..._planCooldowns.values,
+      };
+      final before = <String, String?>{
+        for (final key in owned) key: await _storage.read(key: key),
+      };
+      try {
+        await operation();
+      } catch (_) {
+        var incomplete = false;
+        for (final key in before.keys.toList().reversed) {
+          try {
+            if (await _storage.read(key: key) != before[key]) {
+              await _writeRaw(key, before[key]);
+            }
+          } catch (_) {
+            // A single damaged entry must not block restoring the others.
+            incomplete = true;
+          }
+        }
+        if (incomplete) throw StateError('保存失败，部分原配置未能恢复，请检查模型设置。');
+        rethrow;
+      }
+    } finally {
+      _modelWriteBusy = false;
+    }
+  }
+
   // One atomic device-local connection, like the independent work profile.
   // Backup snapshots never contain this JSON because it includes credentials.
   static const _thirdChannelName = 'third_channel_connection_v1';
@@ -183,8 +254,8 @@ class SecureConfig {
         value: provider.storageValue,
       );
 
-  /// Internal model lane. Jev may pre-classify the two opt-in short routes;
-  /// all long judgments, maintenance, Agent and fallback remain DeepSeek.
+  // Independent work profiles must remain distinct even if they happen to
+  // use the same endpoint and credentials as the first channel today.
   static const workConnectionKey = 'creative_work_connection_v1';
   static const _workArchivePrefix = 'creative_work_connection_snapshot_v1:';
 
@@ -214,26 +285,42 @@ class SecureConfig {
 
   /// A request uses one atomic credential/endpoint pair. Once captured, recovery
   /// resolves the same device-local profile, never a different lane's key.
-  Future<({String apiKey, String endpoint, String id})?> workConnection({String profileId = '', bool archive = true}) async {
+  Future<({String apiKey, String endpoint, String id, bool followsFirst})?>
+      workConnection({String profileId = '', bool archive = true}) async {
     Map<String,dynamic> pair;
     if (profileId.isNotEmpty) {
       final raw = await _storage.read(key: '$_workArchivePrefix$profileId');
       if (raw == null) return null;
-      pair = Map<String,dynamic>.from(jsonDecode(raw) as Map);
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map || decoded['key'] is! String ||
+            decoded['endpoint'] is! String) return null;
+        pair = Map<String, dynamic>.from(decoded);
+      } on FormatException {
+        return null;
+      }
     } else {
       final config = await readWorkConfiguration();
       pair = config['mode'] == 'independent'
-        ? {'key': config['key'], 'endpoint': config['endpoint']}
-        : {'key': await readApiKey() ?? '', 'endpoint': await readEndpoint()};
+        ? {'mode': 'independent', 'key': config['key'], 'endpoint': config['endpoint']}
+        : {'mode': 'follow', 'key': await readApiKey() ?? '', 'endpoint': await readEndpoint()};
     }
     final key = pair['key'] as String? ?? '';
     final endpoint = pair['endpoint'] as String? ?? '';
-    final id = sha256.convert(utf8.encode(jsonEncode([endpoint, key]))).toString();
+    final mode = pair['mode'];
+    if (mode != null && mode != 'follow' && mode != 'independent') return null;
+    // A legacy snapshot used [endpoint, key]. Its origin cannot be inferred
+    // safely from present settings, so it always remains pinned.
+    final id = sha256.convert(utf8.encode(jsonEncode([
+      if (mode != null) mode, endpoint, key,
+    ]))).toString();
     if (profileId.isNotEmpty && id != profileId) return null;
     if (archive && profileId.isEmpty && key.isNotEmpty) {
       await _storage.write(key: '$_workArchivePrefix$id', value: jsonEncode(pair));
     }
-    return (apiKey:key, endpoint:endpoint, id:id);
+    final followsFirst = mode == 'follow' && (profileId.isEmpty ||
+        (await readApiKey() == key && await readEndpoint() == endpoint));
+    return (apiKey: key, endpoint: endpoint, id: id, followsFirst: followsFirst);
   }
 
   // Island authority belongs to this device and is excluded from portableKeys.
@@ -296,11 +383,12 @@ class SecureConfig {
   Future<void> writeAiWangYouEndpoint(String value) =>
       _writeUrl(_aiWangYouEndpointName, value);
 
+  Future<String> readConfiguredAiWangYouModel() async =>
+      (await _storage.read(key: _aiWangYouModelName))?.trim() ?? '';
+
   Future<String> readAiWangYouModel() async {
-    final value = (await _storage.read(key: _aiWangYouModelName))?.trim();
-    return value == null || value.isEmpty
-        ? ChatApiProvider.aiWangYouModel
-        : value;
+    final value = await readConfiguredAiWangYouModel();
+    return value.isEmpty ? ChatApiProvider.aiWangYouModel : value;
   }
 
   Future<void> writeAiWangYouModel(String value) async {

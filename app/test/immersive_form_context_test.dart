@@ -1,3 +1,4 @@
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/ai/final_reply_route.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 import 'dart:convert';
@@ -186,6 +187,8 @@ class _ReplyClient extends DeepSeekClient {
     SecureConfig? thirdChannelSecure,
     GenerationCancellationToken? thirdCancellationToken,
     Future<bool> Function()? thirdChannelCurrent,
+    FirstChannelRole firstChannelRole = FirstChannelRole.first,
+    FirstChannelSession? firstChannelSession,
   }) async* {
     request = messages;
     yield const DeepSeekDelta(content: '她轻轻点头。');

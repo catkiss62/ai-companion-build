@@ -1,7 +1,8 @@
-import '../../core/ai/third_channel_config.dart';
 import 'dart:convert';
 
 import '../../core/ai/chat_api_provider.dart';
+import '../../core/ai/first_channel_route.dart';
+import '../../core/ai/third_channel_config.dart';
 import '../../core/database/app_database.dart';
 import '../../core/perception/weather_context.dart';
 import '../../core/storage/secure_config.dart';
@@ -21,6 +22,8 @@ class ModelNetworkConfigTransfer {
     'agnes_web_compaction_enabled', 'weather_api_host', 'weather_city',
     'weather_enabled', 'app_qwen_vision_enabled_v1',
   ];
+  // Keep the original v1 schema closed. A v1 file cannot opt into a new
+  // subscription by smuggling additional values into the credentials map.
   static const secureKeys = <String>[
     'third_connection', 'chat_provider', 'deepseek_api_key', 'deepseek_endpoint', 'work_connection',
     'final_api_key', 'final_endpoint', 'final_model',
@@ -28,27 +31,34 @@ class ModelNetworkConfigTransfer {
     'tavily_api_key', 'agnes_api_key', 'agnes_endpoint', 'agnes_model',
     'jev_api_key', 'jev_enabled', 'weather_api_key',
   ];
+  static const secureKeysV2 = <String>[...secureKeys, 'first_plan'];
 
-  Future<Map<String, String>> _readSecure() async => <String, String>{
-    'work_connection': jsonEncode(await secure.readWorkConfiguration()),
-    'third_connection': (await secure.readThirdChannel()).encode(),
-    'chat_provider': (await secure.readChatProvider()).storageValue,
-    'deepseek_api_key': await secure.readDeepSeekApiKey() ?? '',
-    'deepseek_endpoint': await secure.readDeepSeekEndpoint(),
-    'final_api_key': await secure.readAiWangYouApiKey() ?? '',
-    'final_endpoint': await secure.readAiWangYouEndpoint(),
-    'final_model': await secure.readAiWangYouModel(),
-    'vision_api_key': await secure.readVisionApiKey() ?? '',
-    'vision_endpoint': await secure.readVisionEndpoint(),
-    'vision_model': await secure.readVisionModel(),
-    'tavily_api_key': await secure.readTavilyApiKey() ?? '',
-    'agnes_api_key': await secure.readAgnesApiKey() ?? '',
-    'agnes_endpoint': await secure.readAgnesEndpoint(),
-    'agnes_model': await secure.readAgnesModel(),
-    'jev_api_key': await secure.readOpenRouterApiKey() ?? '',
-    'jev_enabled': (await secure.readJevEnabled()) ? '1' : '0',
-    'weather_api_key': await secure.readWeatherApiKey() ?? '',
-  };
+  Future<Map<String, String>> _readSecure() async {
+    final saved = await secure.readPortableSettings();
+    return <String, String>{
+      'first_plan': FirstChannelPlan.decode(await secure.readFirstPlanRaw()).encode(),
+      'work_connection': jsonEncode(await secure.readWorkConfiguration()),
+      'third_connection': (await secure.readThirdChannel()).encode(),
+      'chat_provider': (await secure.readChatProvider()).storageValue,
+      'deepseek_api_key': await secure.readDeepSeekApiKey() ?? '',
+      'deepseek_endpoint': await secure.readDeepSeekEndpoint(),
+      'final_api_key': await secure.readAiWangYouApiKey() ?? '',
+      'final_endpoint': await secure.readAiWangYouEndpoint(),
+      // A prefilled hint is not a saved model. In particular, importing the
+      // second channel must not make an unconfigured immersive option usable.
+      'final_model': saved['aiwangyou_final_reply_model'] ?? '',
+      'vision_api_key': await secure.readVisionApiKey() ?? '',
+      'vision_endpoint': await secure.readVisionEndpoint(),
+      'vision_model': saved['qwen_vision_model'] ?? '',
+      'tavily_api_key': await secure.readTavilyApiKey() ?? '',
+      'agnes_api_key': await secure.readAgnesApiKey() ?? '',
+      'agnes_endpoint': await secure.readAgnesEndpoint(),
+      'agnes_model': saved['agnes_model'] ?? '',
+      'jev_api_key': await secure.readOpenRouterApiKey() ?? '',
+      'jev_enabled': (await secure.readJevEnabled()) ? '1' : '0',
+      'weather_api_key': await secure.readWeatherApiKey() ?? '',
+    };
+  }
 
   Future<Map<String, String>> _readSettings() async => <String, String>{
     for (final key in settingKeys) key: await db.getSetting(key) ?? '',
@@ -57,12 +67,19 @@ class ModelNetworkConfigTransfer {
   Future<String> exportSaved() async {
     await db.ensureReady();
     const encoder = JsonEncoder.withIndent('  ');
+    final Map<String, String> credentials;
+    try {
+      credentials = await _readSecure();
+    } on FormatException {
+      // Never show a corrupt JSON fragment containing credentials in the UI.
+      throw const FormatException('本机接口配置格式有误，请检查并重新保存');
+    }
     return encoder.convert(<String, Object?>{
       'schema': 'ai_companion_model_network_settings',
-      'version': 1,
+      'version': 2,
       'exported_at': DateTime.now().toIso8601String(),
       'contains_api_keys': true,
-      'secure': await _readSecure(),
+      'secure': credentials,
       'settings': await _readSettings(),
     });
   }
@@ -85,17 +102,43 @@ class ModelNetworkConfigTransfer {
 
   static ({Map<String, String> secure, Map<String, String> settings}) parse(
       String text) {
+    try {
+      return _parse(text);
+    } on FormatException catch (error) {
+      // JSON decoder exceptions contain the nearby input, possibly a key.
+      if (error.source != null) throw const FormatException('模型配置文件格式错误');
+      rethrow;
+    } on TypeError {
+      throw const FormatException('模型配置字段类型错误');
+    }
+  }
+
+  static ({Map<String, String> secure, Map<String, String> settings}) _parse(
+      String text) {
     if (text.length > 200000) {
       throw const FormatException('配置文件过大');
     }
     final data = jsonDecode(text);
     if (data is! Map ||
         data['schema'] != 'ai_companion_model_network_settings' ||
-        data['version'] != 1) {
+        !const {1, 2}.contains(data['version'])) {
       throw const FormatException('这不是受支持的模型与联网配置文件');
     }
+    final legacy = data['version'] == 1;
     final rawSecure = data['secure'];
-    final credentials = _validatedMap(rawSecure is Map ? {'third_connection': const ThirdChannelConfig().encode(), 'work_connection': jsonEncode({'mode':'follow'}), ...rawSecure} : rawSecure, secureKeys);
+    final credentials = _validatedMap(
+      legacy && rawSecure is Map ? {
+        'third_connection': const ThirdChannelConfig().encode(),
+        'work_connection': jsonEncode({'mode':'follow'}),
+        ...rawSecure,
+      } : rawSecure,
+      legacy ? secureKeys : secureKeysV2,
+    );
+    if (!legacy) {
+      final raw = credentials['first_plan']!;
+      if (raw.trim().isEmpty) throw const FormatException('缺少订阅接口配置');
+      credentials['first_plan'] = FirstChannelPlan.decode(raw).encode();
+    }
     final third = ThirdChannelConfig.decode(credentials['third_connection']);
     if (third.baseUrl.isNotEmpty) third.endpoint;
     if (third.enabled && !third.configured) throw const FormatException('第三通道配置不完整');
@@ -107,7 +150,7 @@ class ModelNetworkConfigTransfer {
           !const {'http','https'}.contains(uri.scheme) || uri.userInfo.isNotEmpty) throw const FormatException('工作 API 配置无效');
     }
     final rawSettings = data['settings'];
-    final settings = _validatedMap(rawSettings is Map ? {
+    final settings = _validatedMap(legacy && rawSettings is Map ? {
       'app_qwen_vision_enabled_v1': '1',
       'deepseek_reasoning_effort': rawSettings['reasoning_effort'] ?? 'high',
       'creative_work_model': 'deepseek-flash', 'creative_work_effort': 'max',
@@ -137,7 +180,7 @@ class ModelNetworkConfigTransfer {
         throw FormatException('$key 开关值无效');
       }
     }
-    if (settings['creative_work_model']!.trim().isEmpty) settings['creative_work_model'] = 'deepseek-flash';
+    if (legacy && settings['creative_work_model']!.trim().isEmpty) settings['creative_work_model'] = 'deepseek-flash';
     if (settings['creative_work_effort']!.trim().isEmpty) settings['creative_work_effort'] = 'max';
     if (!const <String>['low', 'medium', 'high', 'max'].contains(settings['creative_work_effort'])) {
       throw const FormatException('工作思考档位无效');
@@ -181,26 +224,26 @@ class ModelNetworkConfigTransfer {
     await secure.writeChatProvider(
       ChatApiProvider.fromStorage(values['chat_provider']),
     );
+    // A v1 import replaces this page, including any previous account's
+    // subscription. Never keep using credentials from a different export.
+    final plan = values['first_plan'];
+    if (plan == null) {
+      await secure.writeFirstPlanRaw(null);
+    } else {
+      await FirstChannelPlan.decode(plan).save(secure);
+    }
   }
 
   Future<void> importSaved(String text) async {
     final incoming = parse(text); // Validate the whole file before any write.
     await db.ensureReady();
-    final oldSecure = await _readSecure();
-    final oldSettings = await _readSettings();
-    try {
+    await secure.withModelConfigRollback(() async {
       await _writeSecure(incoming.secure);
+      // One SQLite transaction, last. A failed transaction already preserves
+      // missing settings and must not be followed by a write of empty strings.
       if (!await db.setSettingsAtomically(incoming.settings)) {
         throw StateError('设置事务没有提交');
       }
-    } catch (error) {
-      try {
-        await _writeSecure(oldSecure);
-        await db.setSettingsAtomically(oldSettings);
-      } catch (rollbackError) {
-        throw StateError('导入失败且旧设置未能完全恢复：$error；$rollbackError');
-      }
-      rethrow;
-    }
+    });
   }
 }

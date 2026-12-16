@@ -169,7 +169,9 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
         return store.save(wishes, expected: raw, fence: fence, extra: {upgradeKey: '1'});
       }
       final pendingReview = await db.getSetting(WishStore.pendingReviewKey) ?? '';
-      final freshNote = pendingReview.isNotEmpty && pendingReview != await db.getSetting('companion_wish_reviewed_note_attempt_v21');
+      const reviewedNoteKey = 'companion_wish_reviewed_note_attempt_v21';
+      final priorNote = await db.getSetting(reviewedNoteKey) ?? '';
+      final freshNote = pendingReview.isNotEmpty && pendingReview != priorNote;
       final currentAttemptKey = upgradeOnly ? upgradeAttemptKey : attemptKey;
       final lastAttempt =
           int.tryParse(await db.getSetting(currentAttemptKey) ?? '') ?? 0;
@@ -250,9 +252,11 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
       final reviewView = WishReviewMaterial.forReviewer(wishes, batch.groups, requiredIds: requiredPaused);
       final groupedIds = {for (final row in (reviewView['wishes'] as List).whereType<Map>())
         for (final item in batch.groups[row['id']] ?? <WishEvidence>[]) item.id};
+      Future<Map<String, dynamic>?> review(Map<String, Object?> material) =>
+          BackgroundCostPolicy.deferrable(db, () => reviewer(material), enabled: !upgradeOnly);
       Map<String, dynamic>? payload;
       try {
-        payload = await reviewer({
+        payload = await review({
           'now': instant.toIso8601String(),
           'can_generate': canGenerate,
           ...reviewView,
@@ -266,6 +270,19 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
             'text_location': 'known_game_guides', 'event_time_known': false,
           } : groupedIds.contains(e.id) ? {'id':e.id,'kind':e.kind,'text_location':'wishes.candidate_evidence'} : e.toJson()).toList(),
         });
+      } on BackgroundCostDeferred catch (deferred) {
+        // The official request never ran. Preserve the generation allowance
+        // and any unreviewed note for the next eligible check.
+        await db.setSettingsAtomically({
+          currentAttemptKey: '$lastAttempt',
+          if (freshNote) reviewedNoteKey: priorNote,
+          if (canGenerate) generationKey: '$generationAt',
+          diagnosticKey: jsonEncode({'status':'offpeak_deferred',
+            'next_eligible_at':deferred.until.millisecondsSinceEpoch}),
+        }, expectedSettings: {WishStore.stateKey: raw, currentAttemptKey: '${instant.millisecondsSinceEpoch}',
+          if (freshNote) reviewedNoteKey: pendingReview,
+          if (canGenerate) generationKey: '${instant.millisecondsSinceEpoch}'}, workFence: fence);
+        return false;
       } catch (_) {
         payload = null;
       }
@@ -307,7 +324,7 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
         if (cases.isNotEmpty) {
           Map? audit;
           try {
-            audit = await reviewer({'exchange_review':true,'can_generate':false,
+            audit = await review({'exchange_review':true,'can_generate':false,
               'wishes':[for(final w in cases) WishExchangeReview.material(w,batch.groups[w.id]!)]});
           } catch (_) { /* Each affected wish stays eligible for a retry. */ }
           final auditRows = audit?['decisions'];
@@ -409,7 +426,7 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
           repairedIds.addAll(ids);
           Map<String,dynamic>? repair;
           try {
-            repair = await reviewer({'now':instant.toIso8601String(), 'can_generate':false,
+            repair = await review({'now':instant.toIso8601String(), 'can_generate':false,
               'repair_reason':(subset.any((w) => w.needsParticipationAgreement) ||
                   needsRepair.any((r) => r['closing_reply_id'] != null))
                   ? '主证据 evidence_id 必须引用实际用户交付，不能填她的总结。same_target 填布尔值；按约互动附 agreement 原提议及对方接受的两条来源。主动交付按 closing_continuation 提供旧进展、接续与实际交付三处引文。请核对实际协商、交付及对应回应（相邻、companion_reply 绑定，或本愿望旧交付加普通聊天 closing_followup 的实际追问；延后答复须 closing_quote），给出对应来源与实际进展。证据不足时保持 unchanged。'

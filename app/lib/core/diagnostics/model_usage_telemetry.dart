@@ -1,6 +1,9 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
+
 import '../ai/deepseek_client.dart';
+import 'daily_spend.dart';
 import '../database/app_database.dart';
 
 /// Stores provider accounting only. Prompt text, model output, credentials and
@@ -10,6 +13,72 @@ class ModelUsageTelemetry {
 
   static const settingKey = 'deepseek_usage_telemetry_v1';
   static const maxEvents = 120;
+
+  // Isolate plan counts from the priced official ledger. This device-local
+  // table contains neither the subscription key nor raw prompts/identifiers.
+  static const planPrefix = AppDatabase.planAttemptPrefix;
+
+  static Future<void> recordPlanAttempt(AppDatabase db, Map<String, Object?> attempt) async {
+    final at = attempt['at'];
+    final id = attempt['id'];
+    if (at is! int || id is! String || id.isEmpty) return;
+    final date = DailySpend.day(DateTime.fromMillisecondsSinceEpoch(at));
+    final key = '$planPrefix$date:${sha256.convert(utf8.encode(id))}';
+    final usage = attempt['usage'];
+    int? count(String key, String alternate) {
+      if (usage is! Map) return null;
+      final value = usage[key] ?? usage[alternate];
+      return value is num && value.isFinite && value >= 0 && value == value.truncateToDouble()
+          ? value.toInt() : null;
+    }
+    final input = count('prompt_tokens', 'input_tokens');
+    final output = count('completion_tokens', 'output_tokens');
+    final measured = input != null && output != null;
+    final row = jsonEncode({
+      'category': DailySpend.category(attempt['lane']),
+      if (measured) 'input': input,
+      if (measured) 'output': output,
+    });
+    final handle = await db.database;
+    await handle.transaction((txn) async {
+      // Upsert by attempt, including a late usage update. Never let a delayed
+      // initial notification erase a usage report already received.
+      await txn.rawInsert(measured
+          ? 'INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)'
+          : 'INSERT OR IGNORE INTO settings (key,value) VALUES (?,?)', [key, row]);
+      if (!measured) {
+        final cutoff = '$planPrefix${DailySpend.day(DateTime.now().subtract(const Duration(days: 8)))}';
+        await txn.delete('settings', where: 'key >= ? AND key < ?', whereArgs: [planPrefix, cutoff]);
+      }
+    });
+  }
+
+  static Future<Map<String, Object?>> planDaily(AppDatabase db, {DateTime? now}) async {
+    final day = DailySpend.day(now ?? DateTime.now());
+    final rows = await (await db.database).query('settings', columns: ['value'],
+        where: 'key GLOB ?', whereArgs: ['$planPrefix$day:*']);
+    final byCategory = <String, Map<String, int>>{};
+    final total = <String, int>{'attempts':0, 'reported':0, 'inputTokens':0, 'outputTokens':0};
+    for (final row in rows) {
+      try {
+        final item = jsonDecode(row['value'] as String) as Map;
+        final category = item['category'];
+        if (category is! String || !const {'qq','fishbowl','cedar','creative','memory',
+            'images','planning','chat','other','maintenance'}.contains(category)) continue;
+        final bucket = byCategory.putIfAbsent(category, () =>
+            {'attempts':0, 'reported':0, 'inputTokens':0, 'outputTokens':0});
+        final input = item['input'], output = item['output'];
+        for (final group in [bucket, total]) {
+          group['attempts'] = group['attempts']! + 1;
+          if (input is! int || output is! int || input < 0 || output < 0) continue;
+          group['reported'] = group['reported']! + 1;
+          group['inputTokens'] = group['inputTokens']! + input;
+          group['outputTokens'] = group['outputTokens']! + output;
+        }
+      } catch (_) { /* Ignore a corrupt local sample. */ }
+    }
+    return {'localDay':day, 'total':total, 'byCategory':byCategory};
+  }
 
   /// Gateway-specific visible-output and reasoning counts are disjoint.
   /// Other providers' completion conventions and prices are not applied here.

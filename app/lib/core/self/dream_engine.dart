@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import '../ai/background_cost_policy.dart';
 import '../ai/first_channel_model.dart';
+import '../ai/first_channel_route.dart';
 import '../ai/deepseek_client.dart';
 import '../ai/model_profile.dart';
 import '../database/app_database.dart';
@@ -231,7 +232,9 @@ class DreamEngine {
         }
         // Configuration repair must immediately unlock a previously failed input.
         // Only the one-way digest is persisted, never credentials or prompt text.
-        final config = reviewer == null ? '${await secureConfig.readEndpoint()}|$key' : key;
+        final plan = reviewer == null ? await FirstChannelPlan.read(secureConfig) : const FirstChannelPlan();
+        final config = reviewer == null ? '${await secureConfig.readEndpoint()}|$key'
+            '${plan.active ? '|${plan.fingerprint}' : ''}' : key;
         final hash = sha256.convert(utf8.encode('${reviewModel.apiName}|$config|$inputText')).toString();
         final sameFailures = sameAttemptDay && attempt['input_hash'] == hash ? DreamContract.number(attempt['same_failures']) : 0;
         if (backingOff && (attempt['input_hash'] == hash || attempt['status'] == 'preempted_by_activity')) return false;
@@ -248,8 +251,20 @@ class DreamEngine {
           requestBudgetKey: jsonEncode({'day': day, 'requests': paid + 1}),
           DreamStore.diagnosticKey: jsonEncode({...diagnostic, 'status': 'preparing'}),
         }, expectedSettings: {DreamStore.stateKey: raw}, workFence: fence)) return false;
-        try { payload = await (reviewer == null ? _review(input, fence, reviewModel) : reviewer!(input)); }
-        catch (error) { diagnostic.addAll(DreamReviewDiagnostic.failure(error)); payload = null; }
+        try {
+          payload = await BackgroundCostPolicy.deferrable(db,
+            () => reviewer == null ? _review(input, fence, reviewModel) : reviewer!(input),
+            enabled: !manual);
+        } on BackgroundCostDeferred catch (deferred) {
+          await db.setSettingsAtomically({
+            DreamStore.attemptKey: jsonEncode({...requestAttempt, 'count': attempts,
+              'status':'offpeak_deferred', 'retry_at': deferred.until.millisecondsSinceEpoch}),
+            requestBudgetKey: jsonEncode(budget),
+            DreamStore.diagnosticKey: jsonEncode({...diagnostic, 'status': 'offpeak_deferred'}),
+          }, expectedSettings: {DreamStore.stateKey: raw, DreamStore.attemptKey: jsonEncode(requestAttempt),
+            requestBudgetKey: jsonEncode({'day': day, 'requests': paid + 1})}, workFence: fence);
+          return false;
+        } catch (error) { diagnostic.addAll(DreamReviewDiagnostic.failure(error)); payload = null; }
       }
       if (!await db.brainWorkFenceCurrent(fence) ||
           !await DreamStore.idle(await db.database, DateTime.now(), manual: true)) {

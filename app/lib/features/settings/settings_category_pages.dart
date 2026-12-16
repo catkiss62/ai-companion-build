@@ -20,10 +20,10 @@ import 'package:http/http.dart' as http;
 
 import '../../core/ai/chat_api_provider.dart';
 import '../../core/ai/deepseek_client.dart';
+import '../../core/ai/first_channel_route.dart';
 import '../../core/ai/jev_decision_gateway.dart';
 import '../../core/ai/model_profile.dart';
 import '../../core/ai/qwen_vision_client.dart';
-import '../../core/autonomy/layered_public_web_provider.dart';
 import '../../core/database/app_database.dart';
 import '../../core/diagnostics/conversation_initiative_telemetry.dart';
 import '../../core/diagnostics/provider_health.dart';
@@ -34,11 +34,18 @@ import '../../core/presentation/chat_visuals.dart';
 import '../../core/storage/secure_config.dart';
 import '../../widgets/chat_portrait_stage.dart';
 import '../chat/chat_quick_settings_pages.dart';
+import 'first_channel_model_list.dart';
 import 'media_cache_page.dart';
 import 'model_network_config_transfer.dart';
 
 class ModelNetworkSettingsPage extends StatefulWidget {
-  const ModelNetworkSettingsPage({super.key});
+  const ModelNetworkSettingsPage({
+    super.key, this.database, this.secureConfig, this.probeFactory,
+  });
+
+  final AppDatabase? database;
+  final SecureConfig? secureConfig;
+  final DeepSeekClient Function()? probeFactory;
 
   @override
   State<ModelNetworkSettingsPage> createState() =>
@@ -47,12 +54,18 @@ class ModelNetworkSettingsPage extends StatefulWidget {
 
 class _ModelNetworkSettingsPageState
     extends State<ModelNetworkSettingsPage> {
-  final _db = AppDatabase.instance;
-  final _secure = SecureConfig.instance;
+  late final _db = widget.database ?? AppDatabase.instance;
+  late final _secure = widget.secureConfig ?? SecureConfig.instance;
   final _android = AndroidBridge.instance;
   final _deepSeekKey = TextEditingController();
   final _deepSeekEndpoint = TextEditingController();
   final _customDeepSeekModel = TextEditingController();
+  final _planKey = TextEditingController();
+  final _planModel = TextEditingController();
+  final _planWorkModel = TextEditingController();
+  bool _planEnabled = false, _allowCredits = true, _revealPlan = false;
+  bool _savingModel = false;
+  bool _transferring = false;
   final _workModel = TextEditingController(text: 'deepseek-flash');
   ReasoningEffort _workEffort = ReasoningEffort.max;
   ReasoningEffort _firstEffort = ReasoningEffort.high;
@@ -94,7 +107,8 @@ class _ModelNetworkSettingsPageState
   bool _publicWeb = true;
   bool _agnesCompaction = true;
   bool _loading = true;
-  bool _testingChat = false;
+  bool _testingFirst = false;
+  bool _testingSecond = false;
   bool _testingWork = false;
   bool _testingVision = false;
   bool _testingAgnes = false;
@@ -133,9 +147,9 @@ class _ModelNetworkSettingsPageState
         ],
       ),
     );
-    if (accepted != true || !mounted) return;
+    if (accepted != true || !mounted || _transferring || _savingModel) return;
     final feedback = _feedback.begin('transfer');
-    setState(() {});
+    setState(() => _transferring = true);
     final transfer = ModelNetworkConfigTransfer(_db, _secure);
     try {
       if (exporting) {
@@ -170,6 +184,8 @@ class _ModelNetworkSettingsPageState
       }
     } catch (error) {
       if (mounted) setState(() => feedback.persistent = '配置${exporting ? '导出' : '导入'}失败：$error');
+    } finally {
+      if (mounted) setState(() => _transferring = false);
     }
   }
 
@@ -266,7 +282,7 @@ class _ModelNetworkSettingsPageState
     _deepSeekEndpoint.text = await _secure.readDeepSeekEndpoint();
     _aiWangYouApiKey.text = await _secure.readAiWangYouApiKey() ?? '';
     _aiWangYouEndpoint.text = await _secure.readAiWangYouEndpoint();
-    _aiWangYouModel.text = await _secure.readAiWangYouModel();
+    _aiWangYouModel.text = await _secure.readConfiguredAiWangYouModel();
     final third = await _secure.readThirdChannel();
     _thirdKey.text = third.apiKey; _thirdBase.text = third.baseUrl; _thirdEnabled = third.enabled;
     _thirdEffort=third.reasoningEffort; _thirdModel.text = third.requestedModel;
@@ -299,6 +315,14 @@ class _ModelNetworkSettingsPageState
       await _db.getSetting('deepseek_reasoning_effort') ?? await _db.getSetting('reasoning_effort')));
     _workModel.text = await _db.getSetting('creative_work_model') ?? 'deepseek-flash';
     _workEffort = ReasoningEffort.fromApiName(await _db.getSetting('creative_work_effort') ?? 'max');
+    final plan = await FirstChannelPlan.read(_secure);
+    _planEnabled = plan.enabled;
+    _planKey.text = plan.apiKey;
+    _planModel.text = plan.model;
+    _planWorkModel.text = await _secure.readFirstPlanRaw() == null
+        ? _initialWorkPair(_workModel.text) : plan.workModel;
+    _allowCredits = plan.allowCredits;
+    _revealPlan = false;
     final storedModel = DeepSeekModelProfile.fromApiName(
       storedDeepSeekModel ??
           (activeModel == ChatApiProvider.aiWangYouModel
@@ -311,7 +335,7 @@ class _ModelNetworkSettingsPageState
     } else {
       _model = storedModel;
     }
-    _effort = _chatProvider.normalizeEffort(
+    _effort = ChatApiProvider.aiWangYouGemini.normalizeEffort(
       ReasoningEffort.fromApiName(await _db.getSetting('reasoning_effort')),
     );
     _publicWeb =
@@ -337,68 +361,149 @@ class _ModelNetworkSettingsPageState
     return DeepSeekModelProfile.fromApiName(custom);
   }
 
-  Future<void> _saveChatProvider(InlineFeedback feedback) async {
-    if (!_validHttpEndpoint(_deepSeekEndpoint.text)) {
-      setState(() => feedback.persistent = 'DeepSeek 地址不是有效的 http(s) URL。');
-      return;
-    }
-    if (_deepSeekKey.text.trim().isEmpty) {
-      setState(() => feedback.persistent = 'DeepSeek API Key 是内部工作通道的必填项。');
-      return;
-    }
-    final effectiveModel = _effectiveDeepSeekModel();
-    if (effectiveModel == null) {
-      setState(() => feedback.persistent = '请输入自定义 DeepSeek 模型 ID。');
-      return;
-    }
-    if (_chatProvider.isGeminiRelay &&
-        _aiWangYouApiKey.text.trim().isEmpty) {
-      setState(() => feedback.persistent = '选择双模型最终回复时，请填写第二通道 API Key。');
-      return;
-    }
-    if (_chatProvider.isGeminiRelay &&
-        !_validHttpEndpoint(_aiWangYouEndpoint.text)) {
-      setState(() => feedback.persistent = '第二通道地址不是有效的 http(s) URL。');
-      return;
-    }
-    if (_chatProvider.isGeminiRelay &&
-        _aiWangYouModel.text.trim().isEmpty) {
-      setState(() => feedback.persistent = '请输入第二通道的最终回复模型 ID。');
-      return;
-    }
+  // Only an unconfigured installation with an existing Flash work model
+  // receives a suggested pair. An explicitly cleared ID stays cleared.
+  String _initialWorkPair(String work) =>
+      const {'deepseek-flash', 'deepseek-v4-flash'}.contains(work.trim()) ? 'DeepSeek-Flash' : '';
+
+  bool get _busySaving => _savingModel || _transferring;
+
+  Future<void> _saveChannel(String section, Future<String> Function() save) async {
+    if (_busySaving) return;
+    setState(() => _savingModel = true);
     try {
-      await _secure.writeEndpoint(_deepSeekEndpoint.text);
-      await _secure.writeApiKey(_deepSeekKey.text);
-      await _secure.writeAiWangYouApiKey(_aiWangYouApiKey.text);
-      if (_chatProvider.isGeminiRelay) {
-        await _secure.writeAiWangYouEndpoint(_aiWangYouEndpoint.text);
-        await _secure.writeAiWangYouModel(_aiWangYouModel.text);
-      }
-      await _db.setSetting('deepseek_model', effectiveModel.apiName);
-      final normalizedEffort = _chatProvider.isGeminiRelay ? _chatProvider.normalizeEffort(_effort) : ChatApiProvider.deepSeek.normalizeEffort(_firstEffort);
-      // Generation jobs always persist the internal DeepSeek model. The
-      // independently configured final-reply model stays device-local so
-      // recovery and fallback never mistake it for the internal model.
-      await _db.setSetting('model', effectiveModel.apiName);
-      await _db.setSettingsAtomically({'reasoning_effort': normalizedEffort.apiName,
-        'deepseek_reasoning_effort': ChatApiProvider.deepSeek.normalizeEffort(_firstEffort).apiName});
-      await _secure.writeChatProvider(_chatProvider);
-      await _db.wakeRetryableGenerationJobs();
-      await _db.wakeRetryablePostTurnJobs();
-      try {
-        await _android.wakeBackgroundBrain(reason: 'api_config_saved');
-      } catch (_) {}
-      if (mounted) {
-        setState(() {
-          _effort = normalizedEffort;
-          feedback.brief = _chatProvider.isGeminiRelay
-              ? '双模型配置已保存：DeepSeek 负责内部工作，第二通道负责最终回复。'
-              : 'DeepSeek 单通道配置已保存。';
-        });
-      }
-    } catch (error) {
-      if (mounted) setState(() => feedback.persistent = '聊天提供商保存失败：$error');
+      await _sectionAction(section, (feedback) async {
+        final message = await save();
+        if (mounted) setState(() => feedback.brief = message);
+        // Once the settings commit, a delayed Android wakeup is not a failed save.
+        try {
+          await _db.wakeRetryableGenerationJobs();
+          await _db.wakeRetryablePostTurnJobs();
+          await _android.wakeBackgroundBrain(reason: 'api_config_saved');
+        } catch (_) {}
+      });
+    } finally {
+      if (mounted) setState(() => _savingModel = false);
     }
+  }
+
+  Future<void> _commitSettings(Map<String, String> values) async {
+    if (!await _db.setSettingsAtomically(values)) {
+      throw StateError('模型设置未保存');
+    }
+  }
+
+  Future<String> _saveFirst() async {
+    final endpoint = _deepSeekEndpoint.text.trim();
+    final key = _deepSeekKey.text.trim();
+    final effectiveModel = _effectiveDeepSeekModel();
+    final effort = ChatApiProvider.deepSeek.normalizeEffort(_firstEffort);
+    final enabled = _planEnabled;
+    final planKey = _planKey.text.trim();
+    final planModel = _planModel.text.trim();
+    final credits = _allowCredits;
+    if (!_validHttpEndpoint(endpoint)) throw const FormatException('请填写有效的 DeepSeek API 地址。');
+    if (key.isEmpty) throw const FormatException('请填写第一通道的 DeepSeek API Key。');
+    if (effectiveModel == null) throw const FormatException('请输入自定义 DeepSeek 模型 ID。');
+    if (enabled && planKey.isEmpty) throw const FormatException('请填写 M Plan 订阅 Key。');
+    if (enabled && (planModel.isEmpty || planModel == DeepSeekModelProfile.custom.apiName)) {
+      throw const FormatException('请填写 M Plan 模型 ID。');
+    }
+    await _secure.withModelConfigRollback(() async {
+      final raw = await _secure.readFirstPlanRaw();
+      final saved = FirstChannelPlan.decode(raw);
+      // Do not replace a separately saved work pairing with an unsaved draft.
+      final plan = FirstChannelPlan(
+        enabled: enabled,
+        apiKey: enabled ? planKey : saved.apiKey,
+        model: enabled ? planModel : saved.model,
+        workModel: raw == null
+            ? _initialWorkPair(await _db.getSetting('creative_work_model') ?? 'deepseek-flash')
+            : saved.workModel,
+        allowCredits: enabled ? credits : saved.allowCredits,
+      );
+      await _secure.writeEndpoint(endpoint);
+      await _secure.writeApiKey(key);
+      if (enabled || saved.enabled) await plan.save(_secure);
+      await _commitSettings({
+        'deepseek_model': effectiveModel.apiName,
+        'model': effectiveModel.apiName,
+        'deepseek_reasoning_effort': effort.apiName,
+      });
+    });
+    return enabled ? '已保存第一通道，优先使用 M Plan。' : '已保存第一通道，仅使用 DeepSeek。';
+  }
+
+  Future<String> _saveSecond() async {
+    final provider = _chatProvider;
+    final key = _aiWangYouApiKey.text.trim();
+    final endpoint = _aiWangYouEndpoint.text.trim();
+    final model = _aiWangYouModel.text.trim();
+    final effort = ChatApiProvider.aiWangYouGemini.normalizeEffort(_effort);
+    if (provider.isGeminiRelay) {
+      if (key.isEmpty) throw const FormatException('请填写第二通道 API Key。');
+      if (!_validHttpEndpoint(endpoint)) throw const FormatException('请填写有效的第二通道地址。');
+      if (model.isEmpty) throw const FormatException('请输入第二通道的模型 ID。');
+    }
+    await _secure.withModelConfigRollback(() async {
+      if (!provider.isGeminiRelay) {
+        // Keep the second model accessible to rooms with an explicit selection.
+        await _secure.writeChatProvider(provider);
+        return;
+      }
+      final first = await _db.getSetting('deepseek_reasoning_effort');
+      final legacy = await _db.getSetting('reasoning_effort');
+      await _secure.writeAiWangYouEndpoint(endpoint);
+      await _secure.writeAiWangYouModel(model);
+      await _secure.writeAiWangYouApiKey(key);
+      await _secure.writeChatProvider(provider);
+      await _commitSettings({
+        // On old installations both lanes can still inherit the same value.
+        if (first == null || first.isEmpty)
+          'deepseek_reasoning_effort': ChatApiProvider.deepSeek.normalizeEffort(
+            ReasoningEffort.fromApiName(legacy)).apiName,
+        'reasoning_effort': effort.apiName,
+      });
+    });
+    return provider.isGeminiRelay ? '已保存并启用第二通道。' : '已关闭第二通道，保留原有配置。';
+  }
+
+  Future<String> _saveWork() async {
+    final model = _workModel.text.trim();
+    final effort = _workEffort;
+    final independent = _independentWorkApi;
+    final key = _workKey.text.trim();
+    final endpoint = _workEndpoint.text.trim();
+    final pair = _planWorkModel.text.trim();
+    final editPair = _planEnabled;
+    if (model.isEmpty || model.length > 120 || model == DeepSeekModelProfile.custom.apiName) {
+      throw const FormatException('请输入有效的作品模型名称。');
+    }
+    if (editPair && (pair.length > 120 || pair == DeepSeekModelProfile.custom.apiName)) {
+      throw const FormatException('请填写有效的订阅作品模型 ID，或留空。');
+    }
+    var newProfile = false;
+    await _secure.withModelConfigRollback(() async {
+      final raw = await _secure.readFirstPlanRaw();
+      newProfile = raw == null;
+      await _secure.writeWorkConfiguration(independent: independent, apiKey: key, endpoint: endpoint);
+      final saved = await _secure.readWorkConfiguration();
+      if ((saved['mode'] == 'independent') != independent) {
+        throw const FormatException('作品接口未能保存，请重试。');
+      }
+      if (editPair) {
+        final current = FirstChannelPlan.decode(raw);
+        await FirstChannelPlan(
+          enabled: current.enabled, apiKey: current.apiKey, model: current.model,
+          allowCredits: current.allowCredits, workModel: pair,
+        ).save(_secure);
+      }
+      await _commitSettings({'creative_work_model': model, 'creative_work_effort': effort.apiName});
+    });
+    if (!editPair && newProfile && mounted && _planWorkModel.text.trim() == pair) {
+      _planWorkModel.text = _initialWorkPair(model);
+    }
+    return '作品制作模型已保存，将用于下一次委托。';
   }
 
   Future<void> _pickThirdModel(InlineFeedback feedback) async {
@@ -742,82 +847,61 @@ class _ModelNetworkSettingsPageState
     }
   }
 
-  Future<void> _testChatProvider(InlineFeedback feedback) async {
-    final isGeminiRelay = _chatProvider.isGeminiRelay;
-    final apiKey =
-        (isGeminiRelay ? _aiWangYouApiKey : _deepSeekKey).text.trim();
-    final endpoint = isGeminiRelay
-        ? _aiWangYouEndpoint.text.trim()
-        : _deepSeekEndpoint.text.trim();
-    if (apiKey.isEmpty || !_validHttpEndpoint(endpoint)) {
-      setState(() => feedback.persistent = '请先填写当前提供商的有效 API Key 与地址。');
-      return;
+  final _activeTests = <DeepSeekClient>{};
+
+  Future<void> _checkModels(InlineFeedback feedback, List<ModelConnectionProbe> probes,
+      {bool work = false}) async {
+    final results = [for (final probe in probes) '${probe.label}　测试中…'];
+    void publish() {
+      if (mounted) setState(() => feedback.persistent = [
+        ...results,
+        work ? '使用已保存的配置。' : '使用输入框中的配置，测试会消耗少量额度。',
+      ].join('\n'));
     }
-    if (isGeminiRelay && _aiWangYouModel.text.trim().isEmpty) {
-      setState(() => feedback.persistent = '请输入第二通道的最终回复模型 ID。');
-      return;
-    }
-    final effectiveModel = isGeminiRelay
-        ? DeepSeekModelProfile.fromApiName(_aiWangYouModel.text)
-        : _effectiveDeepSeekModel();
-    if (effectiveModel == null) {
-      setState(() => feedback.persistent = '请输入自定义 DeepSeek 模型 ID。');
-      return;
-    }
-    setState(() {
-      _testingChat = true;
-      feedback.persistent = isGeminiRelay
-          ? '正在测试第二通道的最终回复；不会写入聊天或记忆…'
-          : '正在测试 DeepSeek；不会写入聊天或记忆…';
-    });
-    final client = DeepSeekClient();
+    publish();
+    // Start the two checks independently and publish each result as it arrives.
+    // A timeout on one service must not hide a successful result on the other.
+    await Future.wait([
+      for (final (i, probe) in probes.indexed) () async {
+        final client = widget.probeFactory?.call() ?? DeepSeekClient();
+        _activeTests.add(client);
+        try {
+          final result = await probe.run(client, work: work);
+          results[i] = '${probe.label}　$result';
+          publish();
+        } finally {
+          _activeTests.remove(client);
+          client.close();
+        }
+      }(),
+    ]);
+  }
+
+  Future<void> _testFirst(InlineFeedback feedback) async {
+    if (_testingFirst) return;
+    setState(() => _testingFirst = true);
     try {
-      var sawContent = false;
-      var sawReasoning = false;
-      final stream = client
-          .streamChat(
-            apiKey: apiKey,
-            endpoint: endpoint,
-            requestProvider: _chatProvider,
-            modelName: isGeminiRelay ? _aiWangYouModel.text.trim() : null,
-            model: effectiveModel,
-            effort: _effort,
-            thinking: true,
-            messages: const [
-              {
-                'role': 'user',
-                'content': '请计算 17×19，思考后最终只回复结果数字。',
-              },
-            ],
-            maxTokens: 512,
-            usageLane: 'provider_connection_test',
-          )
-          .timeout(const Duration(seconds: 30));
-      await for (final delta in stream) {
-        if (delta.reasoning.isNotEmpty) sawReasoning = true;
-        if (delta.content.isNotEmpty) sawContent = true;
-      }
-      if (mounted) {
-        setState(() {
-          if (!sawContent) {
-            feedback.persistent = 'API 已连接，但没有收到有效正文。';
-          } else if (isGeminiRelay && !sawReasoning) {
-            feedback.persistent = '第二通道正文连接通过，但本次没有返回可显示的思考摘要；该模型或渠道可能不透传 thoughts。';
-          } else {
-            // Historical validator token: Gemini 正文与思考摘要均连接通过
-            feedback.persistent = isGeminiRelay
-                ? '第二通道正文与思考摘要均连接通过；测试使用了少量 API 额度。'
-                : 'DeepSeek 连接通过；测试使用了少量 API 额度。';
-          }
-        });
-      }
-    } on TimeoutException {
-      if (mounted) setState(() => feedback.persistent = '聊天模型测试超时（30 秒）。');
-    } catch (error) {
-      if (mounted) setState(() => feedback.persistent = '聊天模型测试失败：$error');
+      await _checkModels(feedback, [
+        ModelConnectionProbe('DeepSeek', _deepSeekKey.text.trim(), _deepSeekEndpoint.text.trim(),
+            _effectiveDeepSeekModel()?.apiName ?? '', _firstEffort),
+        if (_planEnabled) ModelConnectionProbe.plan(
+            _planKey.text.trim(), _planModel.text.trim(), _firstEffort),
+      ]);
     } finally {
-      client.close();
-      if (mounted) setState(() => _testingChat = false);
+      if (mounted) setState(() => _testingFirst = false);
+    }
+  }
+
+  Future<void> _testSecond(InlineFeedback feedback) async {
+    if (_testingSecond) return;
+    setState(() => _testingSecond = true);
+    try {
+      await _checkModels(feedback, [
+        ModelConnectionProbe('第二通道', _aiWangYouApiKey.text.trim(), _aiWangYouEndpoint.text.trim(),
+            _aiWangYouModel.text.trim(), _effort, provider: ChatApiProvider.aiWangYouGemini),
+      ]);
+    } finally {
+      if (mounted) setState(() => _testingSecond = false);
     }
   }
 
@@ -853,21 +937,21 @@ class _ModelNetworkSettingsPageState
 
   Future<void> _testWorkProfile(InlineFeedback feedback) async {
     if (_testingWork) return;
-    setState(() { _testingWork = true; feedback.persistent = '正在测试已保存的工作接口…'; });
-    final client = DeepSeekClient();
+    setState(() => _testingWork = true);
     try {
-      final connection = await _secure.workConnection();
-      if (connection == null || connection.apiKey.isEmpty) throw const FormatException('请先保存工作 API 配置');
-      final result = await client.jsonCompletion(apiKey: connection.apiKey, endpoint: connection.endpoint,
-        model: DeepSeekModelProfile.fromApiName(await _db.getSetting('creative_work_model')),
-        effort: ReasoningEffort.fromApiName(await _db.getSetting('creative_work_effort') ?? 'max'),
-        thinking: true, maxTokens: 512, requestTimeout: const Duration(seconds: 45),
-        messages: const [{'role':'user','content':'连接测试，只返回JSON：{"ok":true}'}]);
-      if (mounted) setState(() => feedback.persistent = result['ok'] == true ? '工作接口连接通过；使用了少量 API 额度。' : '已连接，但未收到有效测试结果。');
-    } catch (error) {
-      if (mounted) setState(() => feedback.persistent = '工作接口测试失败：$error');
+      final connection = await _secure.workConnection(archive: false);
+      if (connection == null) throw const FormatException('请先保存作品接口。');
+      final model = await _db.getSetting('creative_work_model') ?? 'deepseek-flash';
+      final effort = ReasoningEffort.fromApiName(await _db.getSetting('creative_work_effort') ?? 'max');
+      final plan = connection.followsFirst ? await FirstChannelPlan.read(_secure) : null;
+      if (!mounted) return;
+      await _checkModels(feedback, [
+        ModelConnectionProbe(connection.followsFirst ? 'DeepSeek' : '独立作品接口',
+            connection.apiKey, connection.endpoint, model, effort),
+        if (plan != null && plan.enabled && plan.workModel.isNotEmpty)
+          ModelConnectionProbe.plan(plan.apiKey, plan.workModel, effort),
+      ], work: true);
     } finally {
-      client.close();
       if (mounted) setState(() => _testingWork = false);
     }
   }
@@ -878,6 +962,10 @@ class _ModelNetworkSettingsPageState
     _deepSeekKey.dispose();
     _deepSeekEndpoint.dispose();
     _customDeepSeekModel.dispose();
+    for (final client in _activeTests) { client.close(); }
+    _planKey.dispose();
+    _planModel.dispose();
+    _planWorkModel.dispose();
     _workModel.dispose();
     _workKey.dispose();
     _workEndpoint.dispose();
@@ -902,12 +990,43 @@ class _ModelNetworkSettingsPageState
     super.dispose();
   }
 
+  Widget _serverModels({bool work = false, bool subscription = false}) {
+    final independent = work && _independentWorkApi && !subscription;
+    final service = subscription ? 'M Plan' : independent ? '独立作品接口' : 'DeepSeek';
+    final target = subscription
+        ? (work ? _planWorkModel : _planModel)
+        : (work ? _workModel : _customDeepSeekModel);
+    final key = subscription ? _planKey : independent ? _workKey : _deepSeekKey;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: FirstChannelModelList(
+        key: ValueKey('$service-$work'),
+        label: '选择$service${work ? '作品' : ''}模型',
+        read: () => (
+          endpoint: subscription ? FirstChannelPlan.endpoint :
+            (independent ? _workEndpoint : _deepSeekEndpoint).text.trim(),
+          apiKey: key.text.trim(),
+          model: !work && !subscription && !_model.isCustom ? _model.apiName : target.text,
+        ),
+        onSelected: (id) => setState(() {
+          target.text = id;
+          if (!work && !subscription) {
+            final next = DeepSeekModelProfile.fromApiName(id);
+            _model = next.isCustom ? DeepSeekModelProfile.custom : next;
+          }
+          _feedback.begin(work ? 'work' : 'first').brief = '已填入模型 ID，保存本小节后生效。';
+        }),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(
           title: const Text('模型与联网'),
           actions: [
             PopupMenuButton<String>(
+              enabled: !_busySaving && !_testingFirst && !_testingSecond && !_testingWork,
               tooltip: '导入或导出本页配置',
               icon: const Icon(Icons.import_export),
               onSelected: _transferConfig,
@@ -925,33 +1044,56 @@ class _ModelNetworkSettingsPageState
                 children: [
                   _sectionFeedback('transfer'),
                   _SettingsSectionCard(
-                    title: '聊天模型',
-                    subtitle: 'DeepSeek 是必填的内部工作通道；也可启用独立的第二通道，只负责用户可见的最终回复。',
+                    title: '第一通道',
+                    subtitle: 'DeepSeek 是必填的内部工作通道。可优先使用 M Plan，订阅不可用时由 DeepSeek 接替。',
                     children: [
-                      DropdownButtonFormField<ChatApiProvider>(
-                        value: _chatProvider,
+                      DropdownButtonFormField<bool>(
+                        initialValue: _planEnabled,
+                        isExpanded: true,
                         decoration: const InputDecoration(
-                          labelText: '最终回复模型',
-                          border: OutlineInputBorder(),
-                        ),
-                        items: ChatApiProvider.values
-                            .map(
-                              (value) => DropdownMenuItem(
-                                value: value,
-                                child: Text(value.label),
-                              ),
-                            )
-                            .toList(growable: false),
+                          labelText: '使用方式', border: OutlineInputBorder()),
+                        items: const [
+                          DropdownMenuItem(value: false, child: Text('仅 DeepSeek 官方')),
+                          DropdownMenuItem(value: true, child: Text('优先 M Plan，官方兜底')),
+                        ],
                         onChanged: (value) {
                           if (value == null) return;
                           setState(() {
-                            _chatProvider = value;
-                            _effort = value.normalizeEffort(_effort);
-                            _feedback.begin('chat');
+                            _planEnabled = value;
+                            _revealPlan = false;
+                            _feedback.begin('first');
                           });
                         },
                       ),
                       const SizedBox(height: 12),
+                      if (_planEnabled) ...[
+                        _SecretField(
+                          controller: _planKey,
+                          label: 'MiniMax M Plan 订阅 Key',
+                          revealed: _revealPlan,
+                          onToggle: () => setState(() => _revealPlan = !_revealPlan),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: _planModel,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          decoration: const InputDecoration(
+                            labelText: 'M Plan 模型 ID',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        _serverModels(subscription: true),
+                        CheckboxListTile(
+                          value: _allowCredits,
+                          onChanged: (v) => setState(() => _allowCredits = v ?? false),
+                          title: const Text('周额度用完后允许使用积分'),
+                          subtitle: const Text('勾选后仍会请求订阅接口，实际扣分取决于平台设置和积分余额。'),
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                        ),
+                        const SizedBox(height: 12),
+                      ],
                       _SecretField(
                         controller: _deepSeekKey,
                         label: 'DeepSeek API Key（必填）',
@@ -971,9 +1113,11 @@ class _ModelNetworkSettingsPageState
                       ),
                       const SizedBox(height: 12),
                       DropdownButtonFormField<DeepSeekModelProfile>(
-                        value: _model,
+                        key: ValueKey(_model.apiName),
+                        initialValue: _model,
+                        isExpanded: true,
                         decoration: const InputDecoration(
-                          labelText: 'DeepSeek 内部模型（第一通道）',
+                          labelText: 'DeepSeek 模型（第一通道）',
                           border: OutlineInputBorder(),
                         ),
                         items: DeepSeekModelProfile.values
@@ -986,14 +1130,6 @@ class _ModelNetworkSettingsPageState
                             .toList(growable: false),
                         onChanged: (value) =>
                             setState(() => _model = value ?? _model),
-                      ),
-                      const SizedBox(height: 12),
-                      DropdownButtonFormField<ReasoningEffort>(
-                        value: _firstEffort,
-                        decoration: const InputDecoration(labelText: '第一通道思考强度', border: OutlineInputBorder()),
-                        items: ChatApiProvider.deepSeek.reasoningEfforts.map((e) =>
-                          DropdownMenuItem(value: e, child: Text(e.label))).toList(),
-                        onChanged: (value) { if (value != null) setState(() => _firstEffort = value); },
                       ),
                       if (_model.isCustom) ...[
                         const SizedBox(height: 12),
@@ -1009,11 +1145,45 @@ class _ModelNetworkSettingsPageState
                           decoration: const InputDecoration(
                             labelText: '自定义模型名称（普通文本）',
                             hintText: '例如：deepseek-v4.1',
-                            helperText: '将原样写入 Chat Completions 请求。',
+                            helperText: '自定义模型 ID 将原样发送。',
                             border: OutlineInputBorder(),
                           ),
                         ),
                       ],
+                      _serverModels(),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<ReasoningEffort>(
+                        initialValue: _firstEffort,
+                        decoration: const InputDecoration(labelText: '第一通道思考强度', border: OutlineInputBorder()),
+                        items: ChatApiProvider.deepSeek.reasoningEfforts.map((e) =>
+                          DropdownMenuItem(value: e, child: Text(e.label))).toList(),
+                        onChanged: (value) { if (value != null) setState(() => _firstEffort = value); },
+                      ),
+                      const SizedBox(height: 12),
+                      _SaveTestButtons(
+                        key: const ValueKey('first-channel-buttons'),
+                        onSave: _busySaving || _testingFirst ? null : () => _saveChannel('first', _saveFirst),
+                        onTest: _busySaving || _testingFirst ? null : () => _sectionAction('first', _testFirst),
+                        testing: _testingFirst,
+                        testLabel: _planEnabled ? '分别测试两条接口' : '连接测试',
+                      ),
+                      _sectionFeedback('first'),
+                    ],
+                  ),
+                  _SettingsSectionCard(
+                    title: '第二通道',
+                    subtitle: '用于生成最终回复。关闭后仍保留已保存的接口和模型。',
+                    children: [
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('启用第二通道'),
+                        value: _chatProvider.isGeminiRelay,
+                        onChanged: (value) => setState(() {
+                          _chatProvider = value ? ChatApiProvider.aiWangYouGemini : ChatApiProvider.deepSeek;
+                          _revealAiWangYou = false;
+                          _feedback.begin('second');
+                        }),
+                      ),
                       if (_chatProvider.isGeminiRelay) ...[
                         const SizedBox(height: 12),
                         _SecretField(
@@ -1039,38 +1209,39 @@ class _ModelNetworkSettingsPageState
                           controller: _aiWangYouModel,
                           autocorrect: false,
                           enableSuggestions: false,
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             labelText: '第二通道模型 ID',
-                            helperText: '预填原 Gemini 模型；可改为该兼容接口支持的其他模型。',
+                            helperText: '可填入中转站提供的完整模型 ID。',
+                            suffixIcon: IconButton(
+                              tooltip: '预填原 Gemini 模型',
+                              icon: const Icon(Icons.restore),
+                              onPressed: () => _aiWangYouModel.text = ChatApiProvider.aiWangYouModel,
+                            ),
+                            border: const OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        DropdownButtonFormField<ReasoningEffort>(
+                          initialValue: _effort,
+                          decoration: const InputDecoration(
+                            labelText: '第二通道思考强度',
                             border: OutlineInputBorder(),
                           ),
+                          items: _chatProvider.reasoningEfforts
+                              .map((value) => DropdownMenuItem(value: value, child: Text(value.label)))
+                              .toList(growable: false),
+                          onChanged: (value) => setState(() => _effort = value ?? _effort),
                         ),
                       ],
                       const SizedBox(height: 12),
-                      if (_chatProvider.isGeminiRelay) DropdownButtonFormField<ReasoningEffort>(
-                        value: _effort,
-                        decoration: const InputDecoration(
-                          labelText: '第二通道思考强度',
-                          border: OutlineInputBorder(),
-                        ),
-                        items: _chatProvider.reasoningEfforts
-                            .map(
-                              (value) => DropdownMenuItem(
-                                value: value,
-                                child: Text(value.label),
-                              ),
-                            )
-                            .toList(growable: false),
-                        onChanged: (value) =>
-                            setState(() => _effort = value ?? _effort),
-                      ),
-                      const SizedBox(height: 12),
                       _SaveTestButtons(
-                        onSave: () => _sectionAction('chat', _saveChatProvider),
-                        onTest: _testingChat ? null : () => _sectionAction('chat', _testChatProvider),
-                        testing: _testingChat,
+                        key: const ValueKey('second-channel-buttons'),
+                        onSave: _busySaving || _testingSecond ? null : () => _saveChannel('second', _saveSecond),
+                        onTest: _busySaving || _testingSecond || !_chatProvider.isGeminiRelay
+                            ? null : () => _sectionAction('second', _testSecond),
+                        testing: _testingSecond,
                       ),
-                      _sectionFeedback('chat'),
+                      _sectionFeedback('second'),
                     ],
                   ),
                   _SettingsSectionCard(
@@ -1107,44 +1278,64 @@ class _ModelNetworkSettingsPageState
                     ],
                   ),
                   _SettingsSectionCard(
-                    title: '工作模型',
-                    subtitle: '专门制作小作品。模型与力度独立；API 可跟随第一通道或单独配置。',
+                    title: '作品制作模型',
+                    subtitle: '用于制作和修改作品。沉浸房间也能选用这套模型和思考力度。',
                     children: [
                       SwitchListTile(contentPadding: EdgeInsets.zero,
-                        title: const Text('独立工作 API'),
-                        subtitle: const Text('关闭时跟随第一通道的 Key 和地址'),
+                        title: const Text('独立作品 API'),
+                        subtitle: const Text('开启后只对作品制作生效，沉浸房间仍用第一通道的接口。'),
                         value: _independentWorkApi,
                         onChanged: (value) => setState(() => _independentWorkApi = value)),
                       if (_independentWorkApi) ...[
                         TextField(controller: _workKey, obscureText: true,
-                          decoration: const InputDecoration(labelText: '工作 API Key')),
+                          decoration: const InputDecoration(labelText: '作品 API Key')),
                         const SizedBox(height: 12),
                         TextField(controller: _workEndpoint,
-                          decoration: const InputDecoration(labelText: '工作 Chat Completions 地址')),
+                          decoration: const InputDecoration(labelText: '作品 Chat Completions 地址')),
                         const SizedBox(height: 12),
                       ],
-                      TextField(controller: _workModel, decoration: const InputDecoration(labelText: '模型名称', hintText: 'deepseek-flash')),
+                      TextField(
+                        controller: _workModel,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        decoration: InputDecoration(
+                          labelText: _independentWorkApi ? '独立作品模型 ID' : 'DeepSeek 作品模型 ID',
+                          hintText: 'deepseek-flash', border: const OutlineInputBorder(),
+                        ),
+                      ),
+                      _serverModels(work: true),
+                      if (_planEnabled) ...[
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: _planWorkModel,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          decoration: InputDecoration(
+                            labelText: 'M Plan 作品模型 ID（可选）',
+                            helperText: _independentWorkApi
+                                ? '仅用于沉浸房间。留空时仅使用上方模型。'
+                                : '可手动指定对应模型，留空时只用上方 DeepSeek 模型。',
+                            helperMaxLines: 2,
+                            border: const OutlineInputBorder(),
+                          ),
+                        ),
+                        _serverModels(work: true, subscription: true),
+                      ],
                       const SizedBox(height: 12),
                       DropdownButtonFormField<ReasoningEffort>(
                         initialValue: _workEffort,
-                        decoration: const InputDecoration(labelText: '工作思考力度'),
+                        decoration: const InputDecoration(labelText: '作品思考力度'),
                         items: ReasoningEffort.values.map((e) => DropdownMenuItem(value: e, child: Text(e.label))).toList(),
                         onChanged: (value) { if (value != null) setState(() => _workEffort = value); },
                       ),
-                      TextButton(onPressed: () => _sectionAction('work', (feedback) async {
-                        final model = _workModel.text.trim();
-                        if (model.isEmpty || model.length > 120) { setState(() => feedback.persistent = '请输入有效的模型名称'); return; }
-                        await _secure.writeWorkConfiguration(independent: _independentWorkApi,
-                          apiKey: _workKey.text, endpoint: _workEndpoint.text);
-                        final saved = await _secure.readWorkConfiguration();
-                        if ((saved['mode'] == 'independent') != _independentWorkApi) {
-                          throw const FormatException('工作接口未能保存，请重试');
-                        }
-                        await _db.setSettingsAtomically({'creative_work_model': model, 'creative_work_effort': _workEffort.apiName});
-                        if (mounted) setState(() => feedback.brief = '工作模型已保存，对下一次委托生效');
-                      }), child: const Text('保存工作模型')),
-                      TextButton(onPressed: _testingWork ? null : () => _sectionAction('work', _testWorkProfile),
-                        child: Text(_testingWork ? '正在测试…' : '测试已保存的工作接口')),
+                      const SizedBox(height: 12),
+                      _SaveTestButtons(
+                        key: const ValueKey('work-channel-buttons'),
+                        onSave: _busySaving || _testingWork ? null : () => _saveChannel('work', _saveWork),
+                        onTest: _busySaving || _testingWork ? null : () => _sectionAction('work', _testWorkProfile),
+                        testing: _testingWork,
+                        testLabel: '测试已保存的作品接口',
+                      ),
                       _sectionFeedback('work'),
                       SwitchListTile(contentPadding: EdgeInsets.zero,
                         title: const Text('自主创作'),
@@ -2103,15 +2294,80 @@ class _SecretField extends StatelessWidget {
       );
 }
 
+/// A connection check pins the draft's exact target. It may not borrow a
+/// fallback, try the third channel, or expose a server's error body to the UI.
+class ModelConnectionProbe {
+  const ModelConnectionProbe(this.label, this.apiKey, this.endpoint, this.model, this.effort,
+      {this.provider = ChatApiProvider.deepSeek}) : role = FirstChannelRole.direct;
+
+  const ModelConnectionProbe.plan(this.apiKey, this.model, this.effort)
+      : label = 'M Plan', endpoint = FirstChannelPlan.endpoint,
+        provider = ChatApiProvider.deepSeek, role = FirstChannelRole.planTest;
+
+  final String label, apiKey, endpoint, model;
+  final ReasoningEffort effort;
+  final ChatApiProvider provider;
+  final FirstChannelRole role;
+
+  Future<String> run(DeepSeekClient client, {bool work = false}) async {
+    final uri = Uri.tryParse(endpoint);
+    if (apiKey.trim().isEmpty) return '请填写 API Key。';
+    if (uri == null || !const {'http', 'https'}.contains(uri.scheme) ||
+        uri.host.isEmpty || uri.userInfo.isNotEmpty) return '请填写有效地址。';
+    if (model.trim().isEmpty || model == DeepSeekModelProfile.custom.apiName) {
+      return '请填写模型 ID。';
+    }
+    final profile = DeepSeekModelProfile.fromApiName(model);
+    try {
+      if (work) {
+        final result = await client.jsonCompletion(
+          apiKey: apiKey, endpoint: endpoint, requestProvider: provider,
+          firstChannelRole: role, modelName: model, model: profile, effort: effort,
+          usageLane: 'provider_connection_test',
+          thinking: true, maxTokens: 512, requestTimeout: const Duration(seconds: 45),
+          messages: const [{'role': 'user', 'content': '连接测试，只返回 JSON {"ok":true}'}],
+        );
+        return result['ok'] == true ? '连接通过' : '已连接，返回内容不符合预期。';
+      }
+      var content = false, reasoning = false, complete = false;
+      await for (final delta in client.streamChat(
+        apiKey: apiKey, endpoint: endpoint, requestProvider: provider,
+        firstChannelRole: role, modelName: model, model: profile, effort: effort,
+        thinking: true, maxTokens: 512, requestTimeout: const Duration(seconds: 30),
+        usageLane: 'provider_connection_test',
+        messages: const [{'role': 'user', 'content': '请计算 17×19，思考后最终只回复结果数字。'}],
+      )) {
+        if (delta.content.trim().isNotEmpty) content = true;
+        if (delta.reasoning.isNotEmpty) reasoning = true;
+        if (delta.done || delta.finishReason != null) complete = true;
+      }
+      if (!content) return '已连接，但没有收到有效正文。';
+      if (!complete) return '响应中断，请重试。';
+      if (provider.isGeminiRelay && !reasoning) return '正文连接通过，未收到思考摘要。';
+      // Historical validator token: Gemini 正文与思考摘要均连接通过
+      return provider.isGeminiRelay ? '正文与思考摘要均连接通过' : '连接通过';
+    } on TimeoutException {
+      return '连接超时。';
+    } on FirstChannelFailure catch (error) {
+      return error.code == 0 ? '连接失败（HTTP ${error.status}）' : '连接失败（错误码 ${error.code}）';
+    } on DeepSeekException catch (error) {
+      return '连接失败（HTTP ${error.statusCode}）';
+    } catch (_) {
+      return '连接未通过，请检查网络、模型和访问权限。';
+    }
+  }
+}
+
 class _SaveTestButtons extends StatelessWidget {
   const _SaveTestButtons({
+    super.key,
     required this.onSave,
     required this.onTest,
     required this.testing,
     this.testLabel = '连接测试',
   });
 
-  final VoidCallback onSave;
+  final VoidCallback? onSave;
   final VoidCallback? onTest;
   final bool testing;
   final String testLabel;

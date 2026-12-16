@@ -168,7 +168,6 @@ class IslandSceneVision {
       }
       final secure = _secure ?? SecureConfig.instance;
       final model = await FirstChannelModel.read(db);
-      final endpoint = await secure.readEndpoint();
       if (!await active()) return cancelled;
       final routed = vision = VisionRoutingTransport(
         secure: secure,
@@ -177,73 +176,61 @@ class IslandSceneVision {
         route: ImageVisionRoute.first,
         firstModel: () async => model,
         current: active,
+        usageLane: IslandUsage.sceneLane,
+        onFirstReceipt: ({required at, required model, required endpoint, required usage}) =>
+            IslandUsage.recordScene(db, id: const Uuid().v4(), at: attempted ?? at,
+              model: model, endpoint: endpoint, usage: usage),
         clientFactory: () {
           attempted = _clock();
           return _openModel();
         },
       );
-      Object? usage;
-      final String summary;
-      try {
-        final response = await routed.post(
-          Uri.parse(endpoint),
-          body: jsonEncode({
-            'response_format': {'type': 'json_object'},
-            'max_tokens': 280,
-            'messages': [
-              {'role': 'system', 'content': _instruction(topic)},
-              {
-                'role': 'user',
-                'content': [
-                  {'type': 'text', 'text': '请观察以下鱼缸岛场景。'},
-                  for (final bytes in images)
-                    {
-                      'type': 'image_url',
-                      'image_url': {
-                        'url':
-                            'data:${IslandPhotoLibrary.mime(bytes)};base64,${base64Encode(bytes)}',
-                      },
+      final response = await routed.post(
+        Uri.parse(SecureConfig.defaultEndpoint),
+        body: jsonEncode({
+          'response_format': {'type': 'json_object'},
+          'max_tokens': 280,
+          'messages': [
+            {'role': 'system', 'content': _instruction(topic)},
+            {
+              'role': 'user',
+              'content': [
+                {'type': 'text', 'text': '请观察以下鱼缸岛场景。'},
+                for (final bytes in images)
+                  {
+                    'type': 'image_url',
+                    'image_url': {
+                      'url':
+                          'data:${IslandPhotoLibrary.mime(bytes)};base64,${base64Encode(bytes)}',
                     },
-                ],
-              },
-            ],
-          }),
-        );
-        if (!await active()) return cancelled;
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          throw DeepSeekException(response.statusCode, 'scene_vision_failed');
-        }
-        final root = jsonDecode(utf8.decode(response.bodyBytes)) as Map;
-        usage = root['usage'];
-        var content = (root['choices'][0]['message']['content'] as String)
-            .trim();
-        if (content.startsWith('```')) {
-          content = content
-              .replaceFirst(RegExp(r'^```(?:json)?\s*'), '')
-              .replaceFirst(RegExp(r'\s*```$'), '');
-        }
-        final raw = (jsonDecode(content)['summary'] as String).trim();
-        summary = String.fromCharCodes(
-          raw.runes.take(270),
-        ).replaceAll(RegExp(r'\s+'), ' ');
-        if (summary.isEmpty ||
-            RegExp(
-              r'https?://|fbo_|data:image/',
-              caseSensitive: false,
-            ).hasMatch(summary)) {
-          throw const FormatException('scene_summary');
-        }
-      } finally {
-        if (attempted != null && await active()) {
-          await IslandUsage.recordScene(
-            db,
-            id: const Uuid().v4(),
-            at: attempted!,
-            model: model.apiName,
-            endpoint: endpoint,
-            usage: usage,
-          );
-        }
+                  },
+              ],
+            },
+          ],
+        }),
+      );
+      if (!await active()) return cancelled;
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw DeepSeekException(response.statusCode, 'scene_vision_failed');
+      }
+      final root = jsonDecode(utf8.decode(response.bodyBytes)) as Map;
+      var content = (root['choices'][0]['message']['content'] as String)
+          .trim();
+      if (content.startsWith('```')) {
+        content = content
+            .replaceFirst(RegExp(r'^```(?:json)?\s*'), '')
+            .replaceFirst(RegExp(r'\s*```$'), '');
+      }
+      final raw = (jsonDecode(content)['summary'] as String).trim();
+      final summary = String.fromCharCodes(
+        raw.runes.take(270),
+      ).replaceAll(RegExp(r'\s+'), ' ');
+      if (summary.isEmpty ||
+          RegExp(
+            r'https?://|fbo_|data:image/',
+            caseSensitive: false,
+          ).hasMatch(summary)) {
+        throw const FormatException('scene_summary');
       }
       // Recording a charge can wait for SQLite, so recheck ownership before
       // the caller or a later cache hit may see the generated description.

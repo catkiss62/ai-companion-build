@@ -1,0 +1,198 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:ai_companion_localfirst/core/ai/chat_api_provider.dart';
+import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/ai/durable_generation_runner.dart';
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
+import 'package:ai_companion_localfirst/core/ai/jev_decision_gateway.dart';
+import 'package:ai_companion_localfirst/core/ai/playful_self_judge.dart';
+import 'package:ai_companion_localfirst/core/ai/third_channel_client.dart';
+import 'package:ai_companion_localfirst/core/ai/third_channel_config.dart';
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/database/conversation_source_store.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/models/generation_job.dart';
+import 'package:ai_companion_localfirst/core/personality/playful_form_state.dart';
+import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _Paths extends PathProviderPlatform {
+  _Paths(this.path);
+  final String path;
+  @override Future<String?> getApplicationSupportPath() async => path;
+  @override Future<String?> getTemporaryPath() async => path;
+}
+
+http.Response _events(Map<String, Object?> delta, {String? finish = 'stop', String? tail}) {
+  final json = jsonEncode({
+    'choices': [{'delta': delta, 'finish_reason': finish}],
+    'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15},
+  });
+  return http.Response.bytes(
+    utf8.encode('data: $json\n\n${tail ?? 'data: [DONE]\n\n'}'),
+    200, headers: {'content-type':'text/event-stream; charset=utf-8'},
+  );
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+
+  for (final scenario in [
+    'manual_plan', 'plan_to_official', 'plan_draft', 'second_draft',
+    'third_after_plan', 'tool_eof', 'tool_bad_tail', 'thought_eof',
+  ]) {
+    test('first-channel durable generation / $scenario', () async {
+      final root = await Directory.systemTemp.createTemp('first-generation-');
+      final paths = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _Paths(root.path);
+      const bridge = MethodChannel('ai_companion/system');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(bridge,
+          (call) async => call.method == 'runtimeProcessEpoch' ? 'fixture-process' : null);
+      final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+      FlutterSecureStorage.setMockInitialValues({});
+      final secure = SecureConfig.forTesting(const FlutterSecureStorage());
+      final third = scenario == 'third_after_plan';
+      final manual = scenario == 'manual_plan';
+      final second = scenario == 'second_draft';
+      final draft = scenario.endsWith('_draft');
+      final interrupted = scenario.startsWith('tool_') || scenario == 'thought_eof';
+      await secure.writeApiKey('official-fixture');
+      await secure.writeEndpoint('https://official.invalid/v1/chat/completions');
+      await const FirstChannelPlan(enabled: true, apiKey: 'plan-fixture', model: 'Plan-Selected').save(secure);
+      if (manual || third) {
+        await secure.writeThirdChannel(const ThirdChannelConfig(enabled: true, modelName: 'third-selected',
+            baseUrl: 'https://third.invalid/v1', apiKey: 'third-fixture'));
+      }
+      if (manual || second) {
+        await secure.writeChatProvider(ChatApiProvider.aiWangYouGemini);
+        await secure.writeAiWangYouApiKey('second-fixture');
+        await secure.writeAiWangYouEndpoint('https://second.invalid/v1/chat/completions');
+        await secure.writeAiWangYouModel('second-selected');
+      }
+
+      final calls = <String>[];
+      Future<http.Response> reply(http.Request request) async {
+        if (request.url.path == '/health') return http.Response('{"status":"ok"}', 200);
+        final body = jsonDecode(request.body) as Map;
+        final host = request.url.host;
+        if (host != 'third.invalid' &&
+            (body.containsKey('max_tokens') || body.containsKey('max_completion_tokens'))) {
+          return _events({'content':'{}'});
+        }
+        calls.add(body['model'] as String);
+        if (host == 'third.invalid') return _events({'content':'「我在听，继续聊。」'});
+        if (third) return _events({'content':'内部规划已经结束。'});
+        if (scenario == 'plan_to_official' && host == 'api.minimax.cn') {
+          return http.Response('{"base_resp":{"status_code":2056}}', 429);
+        }
+        if (draft) {
+          return _events({'content':'「窗外刚刚'}, finish: null, tail: 'data: {bad-json\n\n');
+        }
+        if (scenario == 'thought_eof') {
+          return _events({'reasoning_content':'内部片段'}, finish: null, tail: '');
+        }
+        if (scenario.startsWith('tool_')) {
+          return _events({
+            'content':'不要把这段文字当作可确认的正文。',
+            'tool_calls':[{'index':0, 'id':'partial', 'function':{
+              'name':'agent_request','arguments':'{"goal":"未结束',
+            }}],
+          }, finish: null, tail: scenario == 'tool_eof' ? '' : 'data: {bad-json\n\n');
+        }
+        return _events({'content':'「我想先安静地看看窗外。」'});
+      }
+
+      final client = DeepSeekClient(secureConfig: secure,
+        thirdClientFactory: () => ThirdChannelClient(clientFactory: () => MockClient(reply)),
+        streamClientFactory: () => MockClient(reply),
+        jsonClientFactory: () => MockClient((_) async => http.Response(jsonEncode({
+          'choices': [{'message':{'content':'{}'}, 'finish_reason':'stop'}],
+        }), 200)));
+      final judge = PlayfulSelfJudge(client: client,
+        jevGateway: JevDecisionGateway(enabledReader: () async => false),
+        fallbackClassifier: (_, text) async => PlayfulSelfActivity.none);
+      final runner = DurableGenerationRunner(db: db, client: client, secureConfig: secure, selfJudge: judge);
+      try {
+        await db.setSettingsAtomically({
+          'deepseek_model':'current-official', 'tts_enabled':'0', 'auto_tts':'0',
+          'emotion_sound_enabled':'0', 'cedar_toy_enabled':'0', 'post_turn_queue_enabled':'0',
+          'daily_continuity_enabled':'0', 'memory_fading_enabled':'0', 'memory_consolidation_enabled':'0',
+          'relationship_continuity_enabled':'0', 'personality_learning_enabled':'0',
+        });
+        await db.tryAcquireLocalLease('chat_turn_lease');
+        final job = await db.createGenerationTurn(
+          user: ChatMessage(id: 'u', role: 'user', createdAt: DateTime.now(),
+            content: third ? '帮我上网搜一下 REDMI K80 Ultra 的公开资料' : '继续聊吧'),
+          assistantMessageId: 'a', model: 'job-official', reasoningEffort: 'high');
+        // Keep only the router decision deterministic. All transport and
+        // generation, draft and confirmation code below is production code.
+        final source = (await ConversationSourceStore.captureMessage(await db.database, 'u'))!;
+        await db.setSettingsAtomically({
+          'nsfw_route_turn_id':'u',
+          'nsfw_route_source_key_v2':'${source.contentHash}:${source.revision}',
+        });
+        if (manual) expect(await db.selectDeepSeekForGeneration(job.id), isTrue);
+        final result = await runner.run(job).timeout(const Duration(seconds: 30));
+        if (interrupted) {
+          expect(result.status, 'failed', reason: '${result.error}');
+          expect(calls, ['Plan-Selected']);
+          expect(await db.messageById('a'), isNull);
+          expect(await db.generationDraftSource(job.id), isNull);
+          final failed = (await db.generationJobById(job.id))!;
+          expect(failed.nextRetryAt, isNull);
+          expect(failed.lastError, isNot(contains('未结束')));
+          expect(await db.nextRecoverableGenerationJob(), isNull);
+          return;
+        }
+        final expected = switch (scenario) {
+          'plan_to_official' => 'job-official',
+          'second_draft' => 'second-selected',
+          'third_after_plan' => 'third-selected',
+          _ => 'Plan-Selected',
+        };
+        if (draft) {
+          expect(result.status, 'incomplete', reason: '${result.error}');
+          expect(result.assistant!.model, expected);
+          expect((await db.generationJobById(job.id))!.model, 'job-official');
+          expect((await db.generationDraftSource(job.id))!.model, expected);
+          expect(await db.messageById('a'), isNull);
+          expect(await db.nextRecoverableGenerationJob(), isNull);
+          // New settings must not relabel an earlier answer on confirmation.
+          await const FirstChannelPlan().save(secure);
+          await secure.writeAiWangYouModel('changed-after-draft');
+          final confirmed = await runner.confirmIncompleteDraft(job.id);
+          expect(confirmed.status, 'completed', reason: '${confirmed.error}');
+          expect(await db.getSetting(GenerationReplySource.draftKey(job.id)), isNull);
+        } else {
+          expect(result.status, 'completed', reason: '${result.error}');
+        }
+        expect((await db.messageById('a'))!.model, expected);
+        final route = jsonDecode((await db.getSetting('generation_final_route_v1'))!) as Map;
+        expect(route['model'], expected);
+        expect(route['contentIncluded'], isFalse);
+        expect(jsonEncode(route), isNot(contains('-fixture')));
+        if (manual) expect(route['reason'], 'manual_deepseek');
+        if (expected == 'Plan-Selected') expect(route['provider'], FirstChannelPlan.provider);
+        if (scenario == 'plan_to_official') expect(route['provider'], 'deepseek');
+        expect(calls, [if (third || scenario == 'plan_to_official') 'Plan-Selected', expected]);
+      } finally {
+        client.close();
+        messenger.setMockMethodCallHandler(bridge, null);
+        await db.releaseLocalLease('chat_turn_lease');
+        await db.closeForTesting();
+        FlutterSecureStorage.setMockInitialValues({});
+        PathProviderPlatform.instance = paths;
+        if (await root.exists()) await root.delete(recursive: true);
+      }
+    });
+  }
+}

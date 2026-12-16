@@ -105,6 +105,10 @@ Future<({String text, String model})> writeAppDelivery({
     }
   }
   if (text.isEmpty) text = await request(false);
-  if (route.usedThirdChannel) modelName = route.thirdModelName;
+  if (route.usedThirdChannel) {
+    modelName = route.thirdModelName;
+  } else if (route.firstModelName != null) {
+    modelName = route.firstModelName!;
+  }
   return (text: text, model: modelName);
 }

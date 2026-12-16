@@ -7,6 +7,7 @@ import '../database/generation_attempt_fence.dart';
 import '../agent/turn_execution_store.dart';
 import '../models/chat_message.dart';
 import 'creative_control.dart';
+import 'creative_model_binding.dart';
 import 'creative_contract.dart';
 import 'creative_workspace.dart';
 import 'creative_autonomy_policy.dart';
@@ -149,6 +150,7 @@ class CreativeStore {
     }
     final fence = attemptFence?.brainFence ?? await db.captureBrainWorkFence();
     if (fence == null) return const CreativeCommissionResult(CreativeCommissionStatus.staleAttempt);
+    final binding = await CreativeModelBinding.capture();
     final handle = await db.database;
     try {
       return await handle.transaction((txn) async {
@@ -285,6 +287,7 @@ class CreativeStore {
           'brief': CreativeContract.clip(normalize(brief), 8000), 'title': before['title'] ?? '新的小作品',
           'intro': before['intro'] ?? '', 'status': 'queued', 'attempts': 0, 'updated': now,
           'model': model.isEmpty ? 'deepseek-flash' : model, 'effort': effort.isEmpty ? 'max' : effort,
+          ...binding.fields(model.isEmpty ? 'deepseek-flash' : model),
           'note': '等待后台制作', 'draft': workId.isEmpty ? '' : before['draft'] ?? '', 'errors': <Object?>[],
           'retry_at': 0, 'agent_step': 0, 'agent_trace': <Object?>[], 'model_turns': 0,
           'tool_calls': 0, 'committed_mutations': 0, 'late_result_dropped': 0, 'preempt': '',
@@ -375,6 +378,7 @@ class CreativeStore {
   Future<CreativeControlResult> _control(CreativeControlTarget target, String action,
       {CreativeRestoreChoice? restored, GenerationAttemptFence? attemptFence,
       bool Function()? isCancelled}) async {
+    final binding = action == 'resume' ? await CreativeModelBinding.capture() : null;
     final handle = await db.database;
     try {
       return await handle.transaction((txn) async {
@@ -464,8 +468,10 @@ class CreativeStore {
             }
             final model = await BrainWorkFence.value(txn, 'creative_work_model');
             final effort = await BrainWorkFence.value(txn, 'creative_work_effort');
-            after = {...before, 'status': 'queued', 'attempts': 0, 'retry_at': 0, 'preempt': '', 'api_profile_id': '',
-              'model': model.isNotEmpty ? model : before['model'] ?? 'deepseek-flash',
+            final nextModel = model.isNotEmpty ? model : before['model'] as String? ?? 'deepseek-flash';
+            after = {...before, 'status': 'queued', 'attempts': 0, 'retry_at': 0, 'preempt': '',
+              ...binding!.fields(nextModel),
+              'model': nextModel,
               'effort': effort.isNotEmpty ? effort : before['effort'] ?? 'max',
               'updated': DateTime.now().millisecondsSinceEpoch, 'note': '等待继续制作'};
             after.remove('import_pause_origin');

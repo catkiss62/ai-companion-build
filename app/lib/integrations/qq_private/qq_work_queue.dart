@@ -28,6 +28,14 @@ abstract final class QqWorkQueue {
   static Future<void> complete(DatabaseExecutor sql,String id,String token,int now) async {
     await sql.update('qq_work_items',{'state':'complete','run_token':'','updated_at':now},where:"id=? AND state='running' AND run_token=?",whereArgs:[id,token]);
   }
+  // A scheduled delay is not one of the three network failure attempts.
+  static Future<void> defer(AppDatabase db, String id, String token, int now, DateTime until) async {
+    final sql = await db.database;
+    await sql.rawUpdate(
+      "UPDATE qq_work_items SET state='pending',attempts=MAX(0,attempts-1),next_at=?,"
+      "run_token='',updated_at=? WHERE id=? AND state='running' AND run_token=?",
+      [until.millisecondsSinceEpoch,now,id,token]);
+  }
   static Future<void> fail(AppDatabase db,String id,String token,int now) async {
     final sql=await db.database;
     await sql.rawUpdate("UPDATE qq_work_items SET state=CASE WHEN attempts>=3 THEN 'failed' ELSE 'pending' END,next_at=?+CASE WHEN attempts<2 THEN 120000 ELSE 600000 END,run_token='',updated_at=? WHERE id=? AND state='running' AND run_token=?",[now,now,id,token]);

@@ -1972,6 +1972,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       holdFor: const Duration(minutes: 8),
     );
     if (!acquired) return;
+    BrainWorkFence? summaryFence;
     try {
       if (!await db.brainWorkAllowed()) return;
       final fence = await db.captureBrainWorkFence(
@@ -1979,6 +1980,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         settingKeys: const ['conversation_context_reset_at', 'conversation_context_reset_count',
           'memory_consolidation_enabled', 'memory_consolidation_enabled_permit_version_v1']);
       if (fence == null || fence.expectedSettings['memory_consolidation_enabled'] == '0') return;
+      summaryFence = fence;
       final work = await db.prepareConversationSummary(workFence: fence);
       if (work == null) {
         await (await db.database).transaction((txn) =>
@@ -1992,7 +1994,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         return '[${m.createdAt.toIso8601String()}] $who：${m.promptContent}';
       }).join('\n');
 
-      final result = await client.jsonCompletion(
+      final result = await BackgroundCostPolicy.deferrable(db, () async => client.jsonCompletion(
         apiKey: apiKey,
         model: await FirstChannelModel.read(db),
         endpoint: endpoint,
@@ -2013,7 +2015,7 @@ JSON 格式：
           },
           {'role': 'user', 'content': transcript},
         ],
-      );
+      ));
       if (!await db.brainWorkAllowed() ||
           !await db.renewLocalLease(
             'conversation_summary_lease_until',
@@ -2036,6 +2038,13 @@ JSON 格式：
         summary: summary,
         keyPoints: points,
       );
+    } on BackgroundCostDeferred catch (deferred) {
+      // The subscription failed after admission. Leave the source cursor intact.
+      final current = summaryFence;
+      if (current != null) await db.setSettingsAtomically({
+        'conversation_summary_offpeak_pending':'1',
+        'conversation_summary_offpeak_retry_at':'${deferred.until.millisecondsSinceEpoch}',
+      }, workFence: current);
     } finally {
       await db.releaseLocalLease('conversation_summary_lease_until');
     }

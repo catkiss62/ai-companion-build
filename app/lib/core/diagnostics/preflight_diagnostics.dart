@@ -671,6 +671,12 @@ class PreflightDiagnosticsService {
       } catch (_) {
         report['deepseekDaily'] = {'status': 'unavailable'};
       }
+      try {
+        report['mPlanDaily'] = await ModelUsageTelemetry.planDaily(db, now: now)
+            .timeout(const Duration(seconds: 2));
+      } catch (_) {
+        report['mPlanDaily'] = {'status': 'unavailable'};
+      }
       report['qqOperations'] = _qqOperationFailures(
         await db.getSetting('qq_operation_failures_v1') ?? '[]',
       );

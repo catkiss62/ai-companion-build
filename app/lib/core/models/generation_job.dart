@@ -1,3 +1,51 @@
+import 'dart:convert';
+
+/// The author of one completed candidate. The job's model is still its
+/// first-channel input, including when the user requests a fresh generation.
+class GenerationReplySource {
+  const GenerationReplySource({
+    required this.model,
+    required this.provider,
+    required this.reason,
+    this.thirdAttempted = false,
+    this.thirdFailureCode = '',
+    this.firstFallbackReason,
+  });
+
+  final String model, provider, reason, thirdFailureCode;
+  final String? firstFallbackReason;
+  final bool thirdAttempted;
+
+  static String draftKey(String id) => 'generation_draft_source_v1:$id';
+
+  String encode(String id) => jsonEncode({
+    'jobId': id, 'model': model, 'provider': provider, 'reason': reason,
+    'thirdAttempted': thirdAttempted, 'thirdFailureCode': thirdFailureCode,
+    if (firstFallbackReason != null) 'firstFallbackReason': firstFallbackReason,
+    'contentIncluded': false,
+  });
+
+  static GenerationReplySource? decode(String id, String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final item = jsonDecode(raw);
+      if (item is! Map || item['jobId'] != id || item['model'] is! String ||
+          (item['model'] as String).trim().isEmpty) return null;
+      return GenerationReplySource(
+        model: item['model'] as String,
+        provider: item['provider'] as String,
+        reason: item['reason'] as String,
+        thirdAttempted: item['thirdAttempted'] == true,
+        thirdFailureCode: item['thirdFailureCode'] as String? ?? '',
+        firstFallbackReason: item['firstFallbackReason'] as String?,
+      );
+    } catch (_) {
+      // Older or damaged metadata must not block the user's draft.
+      return null;
+    }
+  }
+}
+
 class GenerationJob {
   const GenerationJob({
     required this.id,

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/ai/third_channel_config.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/immersive/immersive_model_selection.dart';
@@ -196,6 +197,73 @@ void main() {
     });
   }
 
+  const subscription = FirstChannelPlan(enabled: true, apiKey: 'sub-key',
+      model: 'sub-chat', workModel: 'sub-art');
+  for (final source in ['first', 'work']) {
+    for (final rejectAt in [0, 1, 2]) {
+      test('$source continuation keeps the author, subscription rejection at request $rejectAt', () async {
+        await subscription.save(secure);
+        await secure.writeWorkConfiguration(independent: true,
+            endpoint: 'https://independent.example/chat', apiKey: 'private-work-key');
+        await db.setSettingsAtomically({
+          ImmersiveModelSelection.settingKey: source, 'creative_work_model': 'official-art',
+          'deepseek_reasoning_effort': 'low', 'creative_work_effort': 'max',
+        });
+        final repository = ImmersiveRoomRepository(db);
+        final room = await repository.createRoom(title: '同源续写', openingScene: '', inheritCurrentChat: false);
+        await repository.setNsfwManualOverride(room.id, false);
+        final calls = <http.Request>[];
+        final client = DeepSeekClient(streamClientFactory: () => MockClient((request) async {
+          final body = jsonDecode(request.body) as Map;
+          http.Response sse(String text, String finish) =>
+              http.Response.bytes(utf8.encode(_reply(text, finish)), 200,
+                  headers: const {'content-type': 'text/event-stream; charset=utf-8'});
+          if ((body['max_completion_tokens'] ?? body['max_tokens']) == 120) {
+            return sse('{"mode":"daily","climax_event":"none"}', 'stop');
+          }
+          calls.add(request);
+          if (calls.length == rejectAt) {
+            return http.Response('{"base_resp":{"status_code":2053}}', 429);
+          }
+          final firstOutput = calls.length == (rejectAt == 1 ? 2 : 1);
+          return sse(firstOutput ? '她轻声说，' : '这里的风很好。', firstOutput ? 'length' : 'stop');
+        }));
+        final controller = ImmersiveRoomController(roomId: room.id, db: db, secureConfig: secure, client: client);
+        try {
+          await controller.initialize();
+          await controller.send('海风怎么样？');
+          final paired = source == 'work' ? 'sub-art' : 'sub-chat';
+          final original = source == 'work' ? 'official-art' : 'first-configured';
+          expect(calls, hasLength(rejectAt == 1 ? 3 : 2));
+          for (var i = 0; i < calls.length; i++) {
+            final isPlan = rejectAt != 1 || i == 0;
+            final body = jsonDecode(calls[i].body) as Map;
+            expect(calls[i].headers['authorization'], isPlan ? 'Bearer sub-key' : 'Bearer first-key');
+            expect(calls[i].url.host, isPlan ? Uri.parse(FirstChannelPlan.endpoint).host : 'first.example');
+            expect(body['model'], isPlan ? paired : original);
+            expect(body['reasoning_effort'], source == 'work' ? 'max' : 'low');
+          }
+          final messages = (await repository.messagesForRoom(room.id)).where((m) => m.isAssistant);
+          if (rejectAt == 2) {
+            expect(messages, isEmpty);
+            expect(controller.incompleteReplyDraft?.content, contains('她轻声说'));
+          } else {
+            expect(controller.error, isNull);
+            final key = 'immersive_message_model_v1:${room.id}:${messages.single.id}';
+            final recorded = jsonDecode((await db.getSetting(key))!) as Map;
+            expect(recorded['source'], source);
+            expect(recorded['model'], rejectAt == 1 ? original : paired);
+            expect(recorded['provider'], rejectAt == 1 ? 'deepseek' : FirstChannelPlan.provider);
+            expect(jsonEncode(recorded), isNot(contains('-key')));
+          }
+        } finally {
+          controller.dispose();
+          client.close();
+        }
+      });
+    }
+  }
+
   for (final source in ImmersiveModelSource.values) {
     test('normal and regenerated HTTP bodies use selected ${source.key} config', () async {
       FlutterSecureStorage.setMockInitialValues({'deepseek_api_key':'first-key',
@@ -207,6 +275,7 @@ void main() {
         'chat_api_provider':'deepseek'});
       final third = source == ImmersiveModelSource.third;
       final relay = source == ImmersiveModelSource.second;
+      if (third || relay) await subscription.save(secure);
       final gateway = await enableGateway(truncateFirst: third);
       await db.setSettingsAtomically({
         ImmersiveModelSelection.settingKey: source.key,
@@ -235,7 +304,7 @@ void main() {
         final body = jsonDecode(request.body) as Map;
         // Regeneration can run the existing short first-channel route check.
         // Verify it separately from the selected final prose request.
-        if (body['max_tokens'] == 120) {
+        if ((body['max_completion_tokens'] ?? body['max_tokens']) == 120) {
           internalRequests.add({'model':body['model'],'host':request.url.host,
             'authorization':request.headers['authorization']});
           return http.Response.bytes(utf8.encode('data: ${jsonEncode({'choices':[{'delta':{'content':jsonEncode({'mode':'daily','climax_event':'none'})},'finish_reason':'stop'}]})}\n\ndata: [DONE]\n\n'),200,
@@ -292,8 +361,10 @@ void main() {
         }
         expect(controller.error,isNull);
         for(final internal in internalRequests) {
-          expect(internal,{'model':'first-configured','host':'first.example',
-            'authorization':'Bearer first-key'});
+          expect(internal, (third || relay)
+              ? {'model': 'sub-chat', 'host': Uri.parse(FirstChannelPlan.endpoint).host,
+                 'authorization': 'Bearer sub-key'}
+              : {'model':'first-configured','host':'first.example', 'authorization':'Bearer first-key'});
         }
         expect((await repository.messagesForRoom(room.id)).where((m)=>m.isAssistant),hasLength(1));
         expect(await secure.readChatProvider(),isNotNull);

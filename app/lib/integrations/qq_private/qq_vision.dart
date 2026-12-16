@@ -1,4 +1,5 @@
 import '../../core/ai/routed_vision_client.dart';
+import '../../core/ai/first_channel_route.dart';
 import '../../core/ai/qq_vision_observation.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -52,8 +53,13 @@ class QqVision {
       final original=await downloaded.file.readAsBytes();
       final contentHash=sha256.convert(original).toString();
       if(originalObserver!=null && await valid())await originalObserver(original,downloaded.mimeType,contentHash);
-      final thirdConfig=_routed?await secure.readThirdChannel():null;
-      final route=_routed?'qq-first:${firstModel.apiName}:third:${thirdConfig!.enabled}:${thirdConfig.baseUrl}':firstChannel?'first:${firstModel.apiName}':'vision';
+      final plan = _routed ? await FirstChannelPlan.read(secure) : null;
+      // Only the first-channel routing profile contributes to the picture
+      // fingerprint. Third-channel changes affect the final text, not vision.
+      final route = _routed
+          ? jsonEncode(['qq-first-v3', firstModel.apiName, await secure.readEndpoint(),
+              plan != null && plan.active ? plan.fingerprint : 'official'])
+          : firstChannel ? 'first:${firstModel.apiName}' : 'vision';
       final purpose=question.isEmpty?'':':question-v1:$question';
       final fingerprint=sha256.convert(utf8.encode('qq-observation-v2:${QqVisionFrames.cacheVersion}:$route:$contentHash$purpose')).toString();
       final prior=await cached?.call(fingerprint);
@@ -85,6 +91,9 @@ class QqVision {
       }
       QwenVisionObservation result;
       stage='primary';
+      // A subscription session already owns transient retries and fallback.
+      // Keep the historical retry for downloads and official-only mode.
+      if (plan?.active == true) retryAvailable = false;
       try {result=await withRetry(() => attempt(firstChannel));} catch(_) {
         if(_routed || firstChannel || !fallback || !await valid()) rethrow;
         stage='fallback';

@@ -88,9 +88,9 @@ require(
 )
 require(
     "lib/core/immersive/immersive_room_controller.dart",
-    "finalModelName",
-    "requestProvider: finalProvider",
-    "modelName: finalModelName",
+    "ImmersiveModelSelection.resolve",
+    "requestProvider: selected.provider",
+    "modelName: selected.model",
 )
 require(
     "test/cedar_save_slot_autonomy_v04190_test.dart",

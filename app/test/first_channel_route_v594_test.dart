@@ -1,0 +1,183 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:ai_companion_localfirst/core/ai/chat_api_provider.dart';
+import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
+import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
+import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
+import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final secure = SecureConfig.forTesting(const FlutterSecureStorage());
+  const plan = FirstChannelPlan(enabled:true, apiKey:'plan-secret',
+    model:'PlanExact', workModel:'WorkExact');
+  const messages = <Map<String,Object?>>[{'role':'user','content':'请回复测试。'}];
+  const planHost = 'api.minimax.cn', official = 'api.deepseek.com';
+  const okText = 'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+  const okJson = r'{"choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}';
+  http.Response sse([String body = okText]) => http.Response(body,200,
+    headers:{'content-type':'text/event-stream; charset=utf-8'});
+  late List<http.Request> calls;
+  late Future<http.Response> Function(http.Request) responder;
+  late DeepSeekClient client;
+  late FirstChannelSession session;
+  final usage = <DeepSeekUsageEvent>[];
+  final officialCharges = <Map<String,Object?>>[], plans = <Map<String,Object?>>[];
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
+    await plan.save(secure);
+    session = FirstChannelSession(retryDelay:Duration.zero);
+    calls = [];
+    usage.clear(); plans.clear(); officialCharges.clear();
+    responder = (_) async => sse();
+    http.Client mock() => MockClient((req) async {
+      calls.add(req);
+      if (req.url.host == planHost) {
+        expect(req.headers['authorization'],'Bearer plan-secret');
+      } else {
+        expect(req.headers['authorization'],'Bearer official-secret');
+      }
+      return responder(req);
+    });
+    DeepSeekClient.planCostRecorder = (v) async => plans.add(v);
+    client = DeepSeekClient(secureConfig:secure, streamClientFactory:mock,
+      jsonClientFactory:mock,client:mock(),onUsage:(u) async => usage.add(u),
+      runCostRecorder:(v) async => officialCharges.add(v));
+  });
+  tearDown(() {
+    client.close();
+    DeepSeekClient.planCostRecorder = null;
+    FlutterSecureStorage.setMockInitialValues({});
+  });
+  Stream<DeepSeekDelta> send({FirstChannelRole role = FirstChannelRole.first,
+      GenerationCancellationToken? token, ChatApiProvider? provider,
+      List<Map<String,Object?>> tools = const []}) =>
+    client.streamChat(apiKey:'official-secret',model:DeepSeekModelProfile.flash,
+      effort:ReasoningEffort.high,messages:messages,firstChannelRole:role,
+      firstChannelSession:session,cancellationToken:token,requestProvider:provider,
+      tools:tools, maxTokens:500);
+  Future<Map<String,dynamic>> jsonCall() => client.jsonCompletion(
+      apiKey:'official-secret',model:DeepSeekModelProfile.flash,
+      messages:messages, firstChannelSession:session);
+  List<String> hosts() => calls.map((r)=>r.url.host).toList();
+  Map body(int index) => jsonDecode(calls[index].body) as Map;
+
+  test('fresh install, corrupted optional data and disabled mode leave official shape intact',() async {
+    for (final raw in [null,'{',const FirstChannelPlan().encode()]) {
+      FlutterSecureStorage.setMockInitialValues({if(raw!=null)'minimax_first_plan_v1':raw});
+      session=FirstChannelSession();
+      await send().drain<void>();
+      expect(body(calls.length-1)['max_tokens'],500);
+    }
+    expect(hosts(),[official,official,official]);
+    expect(plans,isEmpty);
+    expect(()=>FirstChannelPlan.decode('{"enabled":true}'),throwsFormatException);
+  });
+  test('subscription keeps exact id, thinking, tool history and accounts independently',() async {
+    responder=(_)async=>sse('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
+      'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}\n\n'
+      'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}\n\ndata: [DONE]\n\n');
+    await send(tools:[{'type':'function','function':{'name':'lookup','parameters':{'type':'object'}}}]).drain<void>();
+    expect(hosts(),[planHost]);expect(body(0)['model'],'PlanExact');
+    expect(body(0)['max_completion_tokens'],500);
+    expect(body(0)['tools'],isNotEmpty);
+    expect(body(0)['reasoning_effort'],'high');
+    expect(session.usedPlan,isTrue);
+    expect(session.modelName,'PlanExact');
+    expect(usage.single.provider,FirstChannelPlan.provider);
+    expect(officialCharges,isEmpty);
+    expect(plans.first['id'],plans.last['id']);
+    expect(jsonEncode(plans),isNot(contains('secret')));
+  });
+  test('user-selected work model is independent and never guessed from an id',()async{
+    await send(role:FirstChannelRole.work).drain<void>();
+    expect(body(0)['model'],'WorkExact');
+    await const FirstChannelPlan(enabled:true,apiKey:'plan-secret').save(secure);
+    session=FirstChannelSession();
+    await send(role:FirstChannelRole.work).drain<void>();
+    expect(hosts(),[planHost,official]);
+  });
+  test('direct and second calls are never captured',() async {
+    await send(role:FirstChannelRole.direct).drain<void>();
+    session=FirstChannelSession();
+    await send(provider:ChatApiProvider.aiWangYouGemini).drain<void>();
+    expect(hosts(),[official,official]);
+    expect(plans,isEmpty);
+  });
+  test('empty stream retries subscription before any official request',() async {
+    responder=(_)async=>calls.length==1?sse('data: [DONE]\n\n'):sse();
+    final result=await send().toList();
+    expect(result.first.content,'ok');
+    expect(hosts(),[planHost,planHost]);
+    expect(session.planAttempts,2);
+  });
+  test('two connection drops fall back once and continuation stays on the same author',()async{
+    responder=(req)async{
+      if(req.url.host==planHost)throw const SocketException('signal lost');
+      return sse();
+    };
+    await send().drain<void>();
+    await send().drain<void>();
+    expect(hosts(),[planHost,planHost,official,official]);
+    expect(body(2)['model'],DeepSeekModelProfile.flash.apiName);
+    expect(session.usedPlan,isFalse); expect(session.fallbackReason,isNotNull);
+  });
+  test('200 error frames skip futile retries and respect cooldown',()async{
+    responder=(req)async=>req.url.host==planHost?sse('data: {"base_resp":{"status_code":2067}}\n\n'):sse();
+    await send().drain<void>();
+    expect(session.fallbackReason,contains('积分'));
+    session=FirstChannelSession();
+    await send().drain<void>();
+    expect(hosts(),[planHost,official,official]);
+    expect(jsonEncode(officialCharges),isNot(contains('minimax')));
+  });
+  test('no rerun after text, reasoning or a partial tool',()async{
+    for(final delta in [
+      {'content':'partial'}, {'reasoning_content':'partial'},
+      {'tool_calls':[{'index':0,'id':'id','function':{'name':'buy','arguments':'{'}}]},
+    ]) {
+      session=FirstChannelSession();
+      responder=(_)async=>sse('data: ${jsonEncode({'choices':[{'delta':delta}]})}\n\ndata: {"error":{"code":2064}}\n\n');
+      await expectLater(send().drain<void>(),throwsA(isA<FirstChannelFailure>()));
+      expect(session.usedPlan,isTrue);
+    }
+    expect(hosts(),[planHost,planHost,planHost]);
+  });
+  test('stop signal prevents both retry and failover',()async{
+    final token=GenerationCancellationToken();
+    responder=(_)async {token.cancel();throw http.ClientException('stopped');};
+    await expectLater(send(token:token).drain<void>(),throwsA(isA<GenerationCancelledByUserException>()));
+    expect(hosts(),[planHost]);
+  });
+  test('JSON business error is not mistaken for a valid 200',()async{
+    responder=(req)async=>req.url.host==planHost
+        ?http.Response('{"base_resp":{"status_code":2056}}',200)
+        :http.Response(okJson,200);
+    expect((await jsonCall())['ok'],isTrue);
+    expect(hosts(),[planHost,official]);
+    expect(body(0)['max_completion_tokens'],1400);
+    expect(body(1)['response_format'],{'type':'json_object'});
+  });
+  test('JSON timeout retries same plan then accepts structured result',()async{
+    responder=(_) async{
+      if(calls.length==1)throw TimeoutException('lost');
+      return http.Response(okJson,200);
+    };
+    expect((await jsonCall())['ok'],isTrue);
+    expect(hosts(),[planHost,planHost]);
+    expect(session.usedPlan,isTrue);
+  });
+  test('change of profile cancels the old pinned session',()async{
+    await send().drain<void>();
+    await const FirstChannelPlan().save(secure);
+    await expectLater(send().drain<void>(),throwsA(isA<GenerationSuspendedByRuntimeGateException>()));
+    expect(hosts(),[planHost]);
+  });
+}

@@ -2226,7 +2226,7 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
         await noteAttempts(generated.secondChannelAttempts, generated.failures,
             outcome: 'second_channel_success');
       } else {
-        visibleModelName = model.apiName;
+        visibleModelName = finalRoute.firstModelName ?? model.apiName;
       }
       return generated.candidate;
     }

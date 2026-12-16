@@ -5,7 +5,9 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import '../agent/agent_native_tool_accumulator.dart';
+import '../ai/chat_api_provider.dart';
 import '../ai/deepseek_client.dart';
+import '../ai/first_channel_route.dart';
 import '../ai/model_profile.dart';
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
@@ -20,6 +22,7 @@ import 'creative_contract.dart';
 import 'creative_illustration.dart';
 import 'creative_autonomy_policy.dart';
 import 'creative_delivery.dart';
+import 'creative_model_binding.dart';
 import 'creative_recheck.dart';
 import 'creative_release.dart';
 import 'creative_store.dart';
@@ -107,6 +110,8 @@ class CreativeWorker {
       final connection = await SecureConfig.instance.workConnection(
           profileId: candidate['api_profile_id'] as String? ?? '', archive: false);
       if (connection != null && await BackgroundCostPolicy.deferredUntil(db, now(),
+          role: (await CreativeModelBinding.resolve(db, candidate,
+              followsFirst: connection.followsFirst)).role,
           endpoint: connection.endpoint, model: candidate['model'] as String?) != null) {
         candidates.remove(candidate);
       }
@@ -188,21 +193,29 @@ class CreativeWorker {
             await checkpoint({'status': 'paused', 'note': _savedNote(agent, '本次制作已到自动运行上限'), 'retry_at': 0});
             return;
           }
-          final connection = await SecureConfig.instance.workConnection(
-            profileId: work['api_profile_id'] as String? ?? '');
-          final apiKey = connection?.apiKey ?? '';
-          if (apiKey.isEmpty) {
+          final profile = work['api_profile_id'] as String? ?? '';
+          // A new job admitted without credentials must be resumed explicitly.
+          // Never borrow a subsequently added account for that request.
+          final connection = profile.isEmpty && work.containsKey('work_pair_v1')
+              ? null : await SecureConfig.instance.workConnection(profileId: profile);
+          if (connection == null || connection.apiKey.isEmpty) {
             await checkpoint({'status': 'paused', 'note': '请保存工作接口配置后手动继续制作', 'retry_at': 0});
             return;
           }
-          if ((work['api_profile_id'] as String? ?? '').isEmpty) {
-            await checkpoint({'api_profile_id': connection!.id});
+          final apiKey = connection.apiKey;
+          if (profile.isEmpty) {
+            await checkpoint({'api_profile_id': connection.id});
             if (!await current()) return;
           }
-          final workEndpoint = connection!.endpoint;
+          final workEndpoint = connection.endpoint;
+          final route = await CreativeModelBinding.resolve(db, work,
+              followsFirst: connection.followsFirst);
           if (CreativeAutonomyPolicy.autonomous(work) &&
               await BackgroundCostPolicy.deferredUntil(db, now(), endpoint: workEndpoint,
+                  role: route.role,
                   model: work['model'] as String?) != null) return;
+          final beforeRequest = work;
+          final session = FirstChannelSession(expectedPlanFingerprint: route.fingerprint);
           if (agent['request_inflight'] == true) {
             agent['recovery'] = '上次请求没有完整返回，未执行其不完整工具。请从现有文件继续，不要重写已完成的部分。';
           }
@@ -226,6 +239,8 @@ class CreativeWorker {
           Future<void> collect() async {
             await for (final delta in client!.streamChat(
               apiKey: apiKey, endpoint: workEndpoint,
+              requestProvider: ChatApiProvider.deepSeek,
+              firstChannelRole: route.role, firstChannelSession: session,
               model: DeepSeekModelProfile.fromApiName(work['model'] as String?),
               effort: ReasoningEffort.fromApiName(work['effort'] as String?),
               thinking: true, maxTokens: agent['larger_output'] == true ? 128000 : 64000,
@@ -245,7 +260,24 @@ class CreativeWorker {
               }
             }
           }
-          await collect().timeout(const Duration(minutes: 4));
+          try {
+            await BackgroundCostPolicy.deferrable(db,
+              () => collect().timeout(const Duration(minutes: 4)),
+              enabled: CreativeAutonomyPolicy.autonomous(work));
+          } on BackgroundCostDeferred catch (deferred) {
+            // No model output was accepted. Restore the counters and retain
+            // the workspace, including tool receipts from previous turns.
+            if (!await current()) throw const BrainWorkInvalidated();
+            agent['request_inflight'] = false;
+            if (!await store.write(work, {
+              ...beforeRequest, 'status': 'queued',
+              'retry_at': deferred.until.millisecondsSinceEpoch,
+              'note': '等待低峰时段继续制作',
+            }, fence: fence, extra: {CreativeWorkspace.key(id): jsonEncode(agent)})) {
+              throw const BrainWorkInvalidated();
+            }
+            return;
+          }
           if (!await current()) throw const BrainWorkInvalidated();
           agent['request_inflight'] = false;
           if (finishReason == 'length') {
@@ -273,6 +305,8 @@ class CreativeWorker {
           // without requesting this already completed model turn again.
           await checkpoint({'agent_trace': traces({
             'kind': 'model', 'finish_reason': finishReason,
+            'actual_model': session.modelName ?? work['model'],
+            'used_plan': session.usedPlan,
             'content_characters': contentCharacters, 'reasoning_characters': reasoningCharacters,
             'argument_characters': argumentCharacters, 'tool_count': built.length,
             'elapsed_ms': watch.elapsedMilliseconds,

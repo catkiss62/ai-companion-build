@@ -1,6 +1,7 @@
 import 'package:ai_companion_localfirst/core/presentation/inline_feedback.dart';
 import '../diagnostics/third_channel_diagnostics.dart';
 import '../ai/first_channel_model.dart';
+import '../ai/first_channel_route.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -448,6 +449,7 @@ class ImmersiveRoomController extends ChangeNotifier {
     required GenerationCancellationToken cancellation,
   }) async {
     final source = selected.source;
+    final session = FirstChannelSession();
     var finishReason = '';
     if (source == ImmersiveModelSource.third) {
       final route = FinalReplyRoute(secondChannelEnabled: false,
@@ -475,6 +477,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       for (var attempt = 1; ; attempt++) {
         try {
           finishReason = await _streamRequest(
+            session: session,
             selected: selected, request: request, cancellation: cancellation,
             displayReasoning: true, captureReasoning: true,
           );
@@ -504,6 +507,7 @@ class ImmersiveRoomController extends ChangeNotifier {
         ImmersivePromptBuilder.shouldContinue(streamingContent, finishReason)) {
       streamingContent += ImmersivePromptBuilder.continuationBoundary(streamingContent, finishReason);
       finishReason = await _streamRequest(
+        session: session,
         selected: selected, cancellation: cancellation,
         request: ImmersivePromptBuilder.continuationMessages(request, streamingContent),
         displayReasoning: false, captureReasoning: false,
@@ -518,6 +522,7 @@ class ImmersiveRoomController extends ChangeNotifier {
   }
 
   Future<String> _streamRequest({
+    required FirstChannelSession session,
     required ImmersiveModelChoice selected,
     required List<Map<String, Object?>> request,
     required GenerationCancellationToken cancellation,
@@ -526,7 +531,14 @@ class ImmersiveRoomController extends ChangeNotifier {
   }) async {
     var finishReason = '';
     var sawTerminalSignal = false;
+    var recordedSource = false;
     await for (final delta in client.streamChat(
+      firstChannelRole: switch (selected.source) {
+        ImmersiveModelSource.first => FirstChannelRole.first,
+        ImmersiveModelSource.work => FirstChannelRole.work,
+        _ => FirstChannelRole.direct,
+      },
+      firstChannelSession: session,
       apiKey: selected.apiKey,
       model: DeepSeekModelProfile.fromApiName(selected.model),
       effort: selected.effort,
@@ -539,6 +551,17 @@ class ImmersiveRoomController extends ChangeNotifier {
       usageLane: 'immersive_reply',
     )) {
       cancellation.throwIfCancelled();
+      // Keep the lobby choice, but attribute drafts and saved prose to the
+      // actual model. A continuation uses this same pinned session.
+      if (!recordedSource && session.modelName != null && selected.source != ImmersiveModelSource.second) {
+        recordedSource = true;
+        _finalModelRoute = {
+          ...selected.route,
+          'model': session.modelName,
+          'provider': session.provider ?? selected.provider.storageValue,
+          if (session.usedPlan) 'reason': 'subscription',
+        };
+      }
       if (delta.reasoning.isNotEmpty) {
         _allStreamingReasoning = mergePersistedReasoning(
           _allStreamingReasoning,
@@ -777,8 +800,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       _hint.replace('已确认截断回复；它现在会进入房间上下文与后续摘要。', temporary: true);
       _safeNotify();
       final endpoint = await secureConfig.readEndpoint();
-      final model =
-          DeepSeekModelProfile.fromApiName(await db.getSetting('model'));
+      final model = await FirstChannelModel.read(db);
       unawaited(_maybeRefreshRollingState(
         apiKey: internalApiKey,
         endpoint: endpoint,

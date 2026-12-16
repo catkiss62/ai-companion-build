@@ -6,6 +6,8 @@ class FinalReplyRoute {
   FinalReplyRoute({required this.secondChannelEnabled, this.onThirdDiagnostic});
   final void Function(ThirdChannelEvent)? onThirdDiagnostic;
   String currentProvider = '';
+  String? firstModelName;
+  String? firstFallbackReason;
   bool thirdAttempted = false;
   String thirdFailureCode = '';
   final bool secondChannelEnabled;

@@ -64,7 +64,7 @@ class ProviderHealth {
     'tavily',
     'wikimedia',
     'agnes',
-    'deepseek',
+    'deepseek', 'minimax_plan',
     'qwen_vision', 'vision_route', 'third_channel',
     'local_album',
     'illustration_relay',

@@ -19,6 +19,7 @@ import '../agent/agent_runtime_diagnostic.dart';
 import '../agent/agent_tool_registry.dart';
 import 'final_reply_control.dart';
 import 'first_channel_model.dart';
+import 'first_channel_route.dart';
 import '../agent/tool_provenance_policy.dart';
 import '../database/conversation_source_store.dart';
 import '../mcp/cedar_toy_client.dart';
@@ -141,6 +142,17 @@ class FinalReplyIncompleteException implements Exception {
   String toString() => '回复未完整结束';
 }
 
+/// A model has already produced partial non-prose output. Restarting the
+/// durable job could resend the preceding tool requests. Never publish raw
+/// tool fragments as a draft or put them in the failure log.
+class _InterruptedModelStep implements Exception {
+  const _InterruptedModelStep([this.code = 'incomplete_tool_plan']);
+  final String code;
+
+  @override
+  String toString() => '模型输出中断，本轮未自动重发，请手动重试。($code)';
+}
+
 /// Runs one durable assistant-generation job.
 ///
 /// The caller must own `chat_turn_lease`. The job itself is durable in SQLite,
@@ -236,7 +248,8 @@ class DurableGenerationRunner {
       await db.getSetting('generation_final_effort_v1:${requested.id}') ?? requested.reasoningEffort);
     var finalTextFromGemini = false;
     var finalTextFromThird = false;
-    var thirdModelName = '';
+    GenerationReplySource? replySource;
+    bool mutationStarted = false;
     if (cancellationToken?.isCancelled ?? false) {
       await db.cancelGenerationJobByUser(requested.id);
       return const GenerationRunResult(status: 'cancelled_by_user');
@@ -587,6 +600,7 @@ class DurableGenerationRunner {
       var cedarNoCallRetryUsed = false;
       var visibleEmotionCueSent = false;
       var streamedToolPreamble = '';
+      GenerationReplySource? preambleSource;
       var upstreamReasoningDeltaSeen = false;
       var reasoningDeltaForwardedToSurface = false;
       final cedarActivityStore = CedarToyActivityStore(db);
@@ -662,12 +676,17 @@ class DurableGenerationRunner {
           final key=stamp==null ? null : '$readEpoch:$stamp';
           final cached=key==null ? null : agentProgress.cached(call,key);
           if(cached!=null) { results.add(cached); continue; }
+          final priorMutation = mutationStarted;
+          if (!readOnly) mutationStarted = true;
           final actual=await agentToolRunner.runPlan(AgentToolPlan(calls:[call]),
             onActivity:emitToolActivity,cancellationToken:effectiveCancellation,eventScopeId:job.id,
             pendingMediaOwner:pendingMediaOwner,userMessageId:user.id,assistantMessageId:job.assistantMessageId,
             latestUserText:user.content,requireExplicitRoomTarget:true,deferredToolIds:deferredToolIds,
             deepThinking:job.deepThinking,callIndexOffset: agentToolCalls,maxCalls:1,
             privateIslandExecutor:privateIslandExecutor);
+          if (!readOnly && actual.every((r) => r.status == AgentToolStatus.blocked)) {
+            mutationStarted = priorMutation;
+          }
           agentToolCalls+=actual.length;
           agentToolResults.addAll(actual);
           if (actual.any((r) => r.errorCode == 'creative_target_mismatch')) {
@@ -1061,6 +1080,11 @@ class DurableGenerationRunner {
           throw const GenerationSuspendedException('本轮岛上绑定已切换');
         }
         final allowThird = usageLane == 'final_reply' && !takeover.requested;
+        // A tool planning request and its later answer have separate budgets.
+        // Track the actual author of each response, including a first-channel
+        // planning result reused as a standalone answer.
+        final session = FirstChannelSession();
+        final second = requestProvider?.isGeminiRelay == true;
         var reasoning = '';
         var content = '';
         var emittedVisibleContent = '';
@@ -1078,6 +1102,20 @@ class DurableGenerationRunner {
         var requestProgressSeen = false;
         int? firstProgressAt;
         int? firstContentAt;
+        Never interruptStep() {
+          effectiveCancellation.throwIfCancelled();
+          requestCancellation?.throwIfCancelled();
+          final body = content.trim();
+          if (usageLane == 'final_reply' && !expressingIsland &&
+              toolCallAccumulator.isEmpty && body.isNotEmpty &&
+              !AgentToolTextEnvelope.shouldHoldFromVisibleStream(body) &&
+              !AgentToolTextEnvelope.looksLikeMachinePayload(body)) {
+            throw FinalReplyIncompleteException(
+              reasoning: reasoning.trim(), content: body, finishReason: 'stream_incomplete',
+            );
+          }
+          throw const _InterruptedModelStep('interrupted_model_step');
+        }
         Future<void> recordRequest(String phase, [Object? error]) async {
           try {
             await db.setSetting('generation_request_state_v1', jsonEncode({
@@ -1085,7 +1123,7 @@ class DurableGenerationRunner {
               'lane': usageLane,
               'provider': allowThird ? (phase == 'waiting' || finalRoute.currentProvider.isEmpty
                   ? 'routing' : finalRoute.currentProvider)
-                : (requestProvider ?? ChatApiProvider.fromEndpoint(requestEndpoint)).name,
+                : session.provider ?? (requestProvider ?? ChatApiProvider.deepSeek).name,
               'configuredProvider': (requestProvider ?? ChatApiProvider.fromEndpoint(requestEndpoint)).name,
               if (allowThird) ...{'thirdAttempted': finalRoute.thirdAttempted,
                 'thirdFailureCode': finalRoute.thirdFailureCode},
@@ -1115,7 +1153,9 @@ class DurableGenerationRunner {
             effort: requestEffort ?? ChatApiProvider.deepSeek.normalizeEffort(ReasoningEffort.fromApiName(job.reasoningEffort)),
             messages: messages,
             endpoint: requestEndpoint,
-            requestProvider: requestProvider,
+            requestProvider: requestProvider ?? ChatApiProvider.deepSeek,
+            firstChannelRole: second ? FirstChannelRole.direct : FirstChannelRole.first,
+            firstChannelSession: session,
             modelName: requestModelName,
             thinking: job.thinking,
             tools: tools,
@@ -1129,9 +1169,25 @@ class DurableGenerationRunner {
           )) {
             if (usageLane == 'final_reply') {
               finalTextFromThird = allowThird && finalRoute.usedThirdChannel;
-              if (finalTextFromThird) { thirdModelName = finalRoute.thirdModelName; finalTextFromGemini = true; providerNotice = null; }
+              if (finalTextFromThird) { finalTextFromGemini = true; providerNotice = null; }
             }
             if (!requestProgressSeen) {
+              final third = allowThird && finalRoute.usedThirdChannel;
+              replySource = GenerationReplySource(
+                provider: third ? 'third_channel' : second
+                    ? finalProvider.storageValue
+                    : session.provider ?? ChatApiProvider.deepSeek.storageValue,
+                model: third ? finalRoute.thirdModelName : second
+                    ? finalProvider.effectiveModel(firstModel, configuredModel: requestModelName)
+                    : session.modelName ?? firstModel.apiName,
+                reason: third ? 'third_channel' : second ? 'second_channel'
+                    : takeover.requested ? 'manual_deepseek'
+                    : finalRoute.secondChannelEnabled && !finalRoute.useSecondChannel
+                        ? 'api_failure_fallback' : 'first_channel',
+                thirdAttempted: finalRoute.thirdAttempted,
+                thirdFailureCode: finalRoute.thirdFailureCode,
+                firstFallbackReason: third || second ? null : session.fallbackReason,
+              );
               requestProgressSeen = true;
               firstProgressAt = DateTime.now().millisecondsSinceEpoch;
               await recordRequest('receiving');
@@ -1265,41 +1321,45 @@ class DurableGenerationRunner {
           }
         } catch (error) {
           await recordRequest('failed', error);
+          if (error is GenerationCancelledByUserException ||
+              error is GenerationSuspendedByRuntimeGateException ||
+              error is GenerationSuspendedException) rethrow;
+          effectiveCancellation.throwIfCancelled();
+          requestCancellation?.throwIfCancelled();
+          if (content.isNotEmpty || reasoning.isNotEmpty || !toolCallAccumulator.isEmpty) {
+            interruptStep();
+          }
           rethrow;
         }
 
         if (!sawTerminalSignal) {
-          final partialContent = content.toString().trim();
-          // A natural-language body with no partial native/DSML call is a
-          // confirmable reply draft. Keep machine-shaped fragments on the
-          // ordinary retry/failure path so they can never be user-approved.
-          if (toolCallAccumulator.isEmpty &&
-              partialContent.isNotEmpty &&
-              !AgentToolTextEnvelope.looksLikeMachinePayload(partialContent)) {
-            return (
-              reasoning: reasoning.toString().trim(),
-              content: partialContent,
-              toolCalls: const <DeepSeekToolCall>[],
-              finishReason: 'stream_incomplete',
-            );
+          if (content.isNotEmpty || reasoning.isNotEmpty || !toolCallAccumulator.isEmpty) {
+            interruptStep();
           }
-          throw GenerationStreamIncompleteException(
-            reasoning: reasoning.trim(),
-            content: partialContent,
-          );
+          throw const GenerationStreamIncompleteException();
         }
-        if (!toolCallAccumulator.isEmpty && finishReason.isNotEmpty &&
+        if (!toolCallAccumulator.isEmpty &&
             finishReason != 'stop' && finishReason != 'tool_calls') {
-          throw const FormatException('incomplete_tool_plan');
+          throw const _InterruptedModelStep();
         }
         var toolCalls = toolCallAccumulator.build(limit: 2);
+        // Some gateways terminate a partial function call with [DONE].
+        // Validate the entire batch before the first tool can be executed.
+        for (final call in toolCalls) {
+          if (call.name.trim().isEmpty) throw const _InterruptedModelStep();
+          try {
+            if (jsonDecode(call.arguments) is! Map) throw const _InterruptedModelStep();
+          } on FormatException {
+            throw const _InterruptedModelStep();
+          }
+        }
         var normalizedContent = content.trim();
         if (tools.isNotEmpty) {
           final textEnvelope = AgentToolTextEnvelope.parse(normalizedContent);
           if (toolCalls.isEmpty && textEnvelope.detected) {
             if ((finishReason.isNotEmpty && finishReason != 'stop' && finishReason != 'tool_calls') ||
                 !textEnvelope.valid || textEnvelope.calls.isEmpty) {
-              throw const FormatException('invalid_text_tool_envelope');
+              throw const _InterruptedModelStep('invalid_text_tool_envelope');
             }
             toolCalls = textEnvelope.calls.take(2).toList(growable: false);
             normalizedContent = '';
@@ -1501,7 +1561,8 @@ class DurableGenerationRunner {
             } catch (error) {
               effectiveCancellation.throwIfCancelled();
               if (takeover.requested) break;
-              if (error is GenerationCancelledByUserException ||
+              if (error is _InterruptedModelStep ||
+                  error is GenerationCancelledByUserException ||
                   error is GenerationSuspendedByRuntimeGateException ||
                   error is GenerationSuspendedException) {
                 rethrow;
@@ -1905,7 +1966,16 @@ $finalGenerationReminder
       }
       if (toolsOpen && generated.toolCalls.isEmpty) {
         toolsOpen = false;
-        if (finalProvider.isGeminiRelay || job.deepThinking ||
+        // First-only short turns can reuse prose from the initial planning
+        // step. A configured third author still owns the actual answer even
+        // if the ordinary second channel is disabled.
+        var thirdEnabled = false;
+        if (!finalProvider.isGeminiRelay && !job.deepThinking && !takeover.requested) {
+          try {
+            thirdEnabled = (await secureConfig.readThirdChannel()).enabled;
+          } catch (_) { /* A missing optional profile does not block chat. */ }
+        }
+        if (finalProvider.isGeminiRelay || thirdEnabled || job.deepThinking ||
             TurnGoalVerification.missing(turnGoals, agentToolResults, localReceipts).isNotEmpty) {
           finalRequestMessages = finalizationMessages(finalRequestMessages);
           generated = await generateFinal(finalRequestMessages);
@@ -1933,6 +2003,7 @@ $finalGenerationReminder
         // call. Preserve the established single preamble, but do not accumulate
         // planning chatter from later rounds into the visible reply.
         if (streamedToolPreamble.isEmpty) {
+          preambleSource = replySource;
           streamedToolPreamble =
               EmotionEnvelope.parse(generated.content).visibleText.trim();
         }
@@ -2350,7 +2421,9 @@ $finalGenerationReminder
       String finalContent = visibleBody(envelope);
       // Tool planning may use DeepSeek, but its preamble is not second-channel
       // prose. Never splice that internal draft into a Gemini-mode reply.
-      if (!finalProvider.isGeminiRelay && streamedToolPreamble.isNotEmpty && turnGoals.isEmpty) {
+      if (!finalProvider.isGeminiRelay && streamedToolPreamble.isNotEmpty && turnGoals.isEmpty &&
+          preambleSource?.provider == replySource?.provider &&
+          preambleSource?.model == replySource?.model) {
         finalContent = '$streamedToolPreamble\n\n$finalContent'.trim();
       }
       final promptResponsibilityShape =
@@ -2384,7 +2457,7 @@ $finalGenerationReminder
       );
       final initialCandidateFromGemini = finalTextFromGemini;
       final initialCandidateFromThird = finalTextFromThird;
-      final initialCandidateThirdModel = thirdModelName;
+      final initialCandidateSource = replySource;
       final initialSubmittedMessages = submittedMessages;
       final initialGenerated = generated;
       final initialEnvelope = envelope;
@@ -2451,7 +2524,6 @@ $finalGenerationReminder
         ];
         final initialWasGemini = finalTextFromGemini;
         final initialWasThird = finalTextFromThird;
-        final initialThirdModel = thirdModelName;
         try {
           // One correction by the provider that wrote the visible draft.
           // DeepSeek takes over only after the configured second channel fails.
@@ -2481,7 +2553,7 @@ $finalGenerationReminder
               !(takeover.requested && initialWasGemini)) {
             finalTextFromGemini = initialWasGemini;
             finalTextFromThird = initialWasThird;
-            thirdModelName = initialThirdModel;
+            replySource = initialCandidateSource;
             if (initialWasGemini) providerNotice = '';
             generated = initialGenerated;
             submittedMessages = initialSubmittedMessages;
@@ -2503,8 +2575,8 @@ $finalGenerationReminder
           generated = initialGenerated;
           submittedMessages = initialSubmittedMessages;
           finalTextFromGemini = initialWasGemini;
-            finalTextFromThird = initialWasThird;
-            thirdModelName = initialThirdModel;
+          finalTextFromThird = initialWasThird;
+          replySource = initialCandidateSource;
           if (initialWasGemini) providerNotice = '';
           envelope = initialEnvelope;
           finalContent = initialFinalContent;
@@ -2538,7 +2610,7 @@ $finalGenerationReminder
           submittedMessages = initialSubmittedMessages;
         finalTextFromGemini = initialCandidateFromGemini;
         finalTextFromThird = initialCandidateFromThird;
-        thirdModelName = initialCandidateThirdModel;
+        replySource = initialCandidateSource;
         envelope = initialEnvelope;
         finalContent = initialFinalContent;
       }
@@ -2577,11 +2649,7 @@ $finalGenerationReminder
         role: 'assistant',
         content: finalContent,
         reasoningContent: visibleReasoning,
-        model: finalTextFromThird ? thirdModelName : finalTextFromGemini
-            ? (configuredFinalModel.isEmpty
-                ? ChatApiProvider.aiWangYouModel
-                : configuredFinalModel)
-            : firstModel.apiName,
+        model: replySource?.model ?? firstModel.apiName,
         createdAt: DateTime.now(),
         deviceId: await db.ensureDeviceId(),
         segments: ChatSegmentCodec.parseAssistantText(finalContent),
@@ -2721,6 +2789,7 @@ $finalGenerationReminder
           historySources:[for(final result in agentToolResults)...result.historySources],
           onCommittedSource: (source) => committedMoeSource = source,
           secondChannelReply: finalTextFromGemini,
+          replySource: replySource,
           verifyIslandBinding: !expressingIsland ? null : () async {
             // The companion DB transaction is active here. Only check the
             // separate island store and credentials, never reenter this DB.
@@ -2800,16 +2869,6 @@ $finalGenerationReminder
           forwardedToSurface: reasoningDeltaForwardedToSurface,
         ),
       );
-      try {
-        await db.setSetting('generation_final_route_v1', jsonEncode({
-          'jobId': job.id,
-          'reason': finalTextFromThird ? 'third_channel' : finalTextFromGemini ? 'second_channel'
-              : takeover.requested ? 'manual_deepseek'
-              : finalProvider.isGeminiRelay ? 'api_failure_fallback' : 'first_channel',
-          'model': assistant.model, 'contentIncluded': false,
-          'thirdAttempted': finalRoute.thirdAttempted, 'thirdFailureCode': finalRoute.thirdFailureCode,
-        }));
-      } catch (_) { /* The reply is already committed. */ }
       await recordCommitTiming?.call();
       try {
         await CedarTimedPlayTaskStore(db).activateCommitted(turnId: user.id,
@@ -2943,7 +3002,7 @@ $finalGenerationReminder
           job.id,
           runToken: job.runToken,
           error: 'final_reply_incomplete_empty_body',
-          recoverable: true,
+          recoverable: false,
         );
         return GenerationRunResult(
           status: failed?.status ?? 'suspended',
@@ -2963,9 +3022,7 @@ $finalGenerationReminder
         formContextJson: generationFormContext.encode(),
         content: visible,
         reasoningContent: preserveProviderReasoning(e.reasoning),
-        model: finalTextFromThird ? thirdModelName : finalTextFromGemini
-            ? (configuredFinalModel.isEmpty ? ChatApiProvider.aiWangYouModel : configuredFinalModel)
-            : firstModel.apiName,
+        model: replySource?.model ?? firstModel.apiName,
         createdAt: DateTime.now(),
         deviceId: await db.ensureDeviceId(),
         segments: ChatSegmentCodec.parseAssistantText(visible),
@@ -2982,6 +3039,7 @@ $finalGenerationReminder
         runToken: job.runToken,
         partialReasoning: draft.reasoningContent,
         partialContent: draft.content,
+        replySource: replySource,
       );
       if (held == null) {
         return const GenerationRunResult(status: 'suspended');
@@ -3029,7 +3087,7 @@ $finalGenerationReminder
         job.id,
         runToken: job.runToken,
         error: _compactError(e),
-        recoverable: _recoverable(e),
+        recoverable: _recoverable(e) && !mutationStarted,
       );
       if (failed == null) {
         return GenerationRunResult(status: 'suspended', error: e);
@@ -3095,6 +3153,7 @@ $finalGenerationReminder
       return const GenerationRunResult(status: 'incomplete',
         notice: '草稿中的定时任务已不能安全接续。尚未开始计时，请重新生成回复。');
     }
+    final draftSource = await db.generationDraftSource(job.id);
     final envelope = EmotionEnvelope.parse(job.partialContent);
     final creativeRead = await CreativeFacts(db).read(query: user.promptContent, userMessageId: user.id);
     final visible = OperationalClaimGroundingGuard.removeUnsupportedSentences(
@@ -3106,7 +3165,7 @@ $finalGenerationReminder
         job.id,
         runToken: job.runToken,
         error: 'confirmed_draft_machine_protocol_only',
-        recoverable: true,
+        recoverable: false,
       );
       return const GenerationRunResult(
         status: 'failed',
@@ -3125,7 +3184,7 @@ $finalGenerationReminder
       formContextJson: job.formContextJson,
       content: visible,
       reasoningContent: preserveProviderReasoning(job.partialReasoning),
-      model: job.model,
+      model: draftSource?.model ?? job.model,
       createdAt: DateTime.now(),
       deviceId: await db.ensureDeviceId(),
       segments: ChatSegmentCodec.parseAssistantText(visible),
@@ -3158,6 +3217,7 @@ $finalGenerationReminder
       committed = await db.completeGenerationJobIfCurrent(
       playfulActivity: activity ?? PlayfulSelfActivity.none,
       generationAttempt: confirmationAttempt,
+      replySource: draftSource,
       isCancelled: () => cancellationToken?.isCancelled == true,
       turnCommitEvidence: TurnCommitEvidence(
         timedEffectIds: handoff == null ? const [] : [handoff.effectId], timedHandoff: handoff),
@@ -3278,6 +3338,7 @@ $finalGenerationReminder
   }
 
   bool _recoverable(Object error) {
+    if (error is _InterruptedModelStep) return false;
     if (error is DeepSeekException) {
       return error.statusCode == 401 ||
           error.statusCode == 402 ||

@@ -2,7 +2,7 @@ import '../rules/rule_layer_service.dart';
 import 'dart:convert';
 import 'package:uuid/uuid.dart';
 import '../ai/deepseek_client.dart';
-import '../ai/model_profile.dart';
+import '../ai/first_channel_model.dart';
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../storage/secure_config.dart';
@@ -231,8 +231,8 @@ class CreativePlay {
       stage('model');
       final choice = await client.jsonCompletion(apiKey: apiKey,
         endpoint: await SecureConfig.instance.readEndpoint(),
-        model: DeepSeekModelProfile.fromApiName(await db.getSetting('deepseek_model')),
-        thinking: true, effort: ReasoningEffort.fromApiName(await db.getSetting('reasoning_effort')),
+        model: await FirstChannelModel.read(db),
+        thinking: true, effort: await FirstChannelModel.readEffort(db),
         maxTokens: 4000, requestTimeout: const Duration(seconds: 60),
         usageLane: 'creative_play', usageExecutionId: '$workId:$turn',
         messages: [

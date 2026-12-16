@@ -19,12 +19,17 @@ assert "relativeTo(staging)" not in repo
 stage = read("lib/widgets/caicai_live2d_stage.dart")
 assert "_watchLoading" in stage and "画面加载未完成" in stage
 assert "exists ? '已导入模型'" not in stage
-for p in ["ai/durable_generation_runner.dart",
-          "immersive/immersive_room_controller.dart", "mcp/cedar_toy_autonomy_engine.dart",
+for p in ["ai/durable_generation_runner.dart", "mcp/cedar_toy_autonomy_engine.dart",
           "phone/calendar_reminder_followup.dart"]:
     source = read("lib/core/" + p)
     assert "FinalReplyRoute(" in source and "finalRoute.useSecondChannel" in source, p
     assert "finalRoute.recordFailure(" in source, p
+# Room authors are explicitly selected. The ordinary fallback contract
+# above would let other providers silently replace a selected writer.
+room = read("lib/core/immersive/immersive_room_controller.dart")
+assert "source == ImmersiveModelSource.third" in room and "client.tryThirdChannel(" in room
+assert "requestProvider: selected.provider" in room and "modelName: selected.model" in room
+assert "finalReplyRoute:" not in room and "second_channel_failure" not in room
 proactive = read("lib/core/desire/proactive_engine.dart")
 # +347: proactive routing now lives in a candidate-only helper. Verify the
 # actual delegation and its bounded retry rather than requiring obsolete
@@ -65,7 +70,10 @@ assert (app / "test/proactive_final_reply_retry_test.dart").is_file()
 assert "geminiAttempted" not in proactive and "geminiSucceeded" not in proactive
 assert proactive.count("await generateCandidate(retryContext)") == 2
 assert "generated = await generateFinal(correctionMessages)" in read("lib/core/ai/durable_generation_runner.dart")
-assert "if (!finalProvider.isGeminiRelay && streamedToolPreamble.isNotEmpty && turnGoals.isEmpty)" in read("lib/core/ai/durable_generation_runner.dart")
+runner = read("lib/core/ai/durable_generation_runner.dart")
+assert "if (!finalProvider.isGeminiRelay && streamedToolPreamble.isNotEmpty && turnGoals.isEmpty &&" in runner
+assert "preambleSource?.provider == replySource?.provider" in runner
+assert "preambleSource?.model == replySource?.model" in runner
 assert "partialContent: usageLane == 'agent_tool_planning' || expressingIsland ? '' : EmotionEnvelope.streamingVisible(content)" in read("lib/core/ai/durable_generation_runner.dart")
 assert "FinalReplyRoute.prepareMessages(messages)" in read("lib/core/ai/deepseek_client.dart")
 pet = read("android/app/src/main/kotlin/com/aicompanion/localfirst/pet/PetExperimentalCalibration.kt")

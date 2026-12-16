@@ -5,6 +5,7 @@ import '../ai/chat_api_provider.dart';
 import '../ai/deepseek_client.dart';
 import '../ai/generation_cancellation.dart';
 import '../ai/first_channel_model.dart';
+import '../ai/first_channel_route.dart';
 import '../ai/model_profile.dart';
 import '../database/app_database.dart';
 import '../storage/secure_config.dart';
@@ -85,6 +86,7 @@ class ModelDialogueGateway {
       final body=StringBuffer();var terminal=false;var finish='';
       try {
         await for(final delta in client.streamChat(apiKey:endpoint.apiKey,
+          firstChannelRole: FirstChannelRole.direct,
           endpoint:endpoint.endpoint,requestProvider:endpoint.provider,modelName:endpoint.model,
           model:DeepSeekModelProfile.fromApiName(endpoint.model),effort:endpoint.effort,
           messages:messages,cancellationToken:cancellation,usageLane:'model_dialogue_${endpoint.speaker}',
