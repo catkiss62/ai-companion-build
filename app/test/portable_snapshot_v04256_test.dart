@@ -578,7 +578,8 @@ void main() {
       'overlay_state': {},
       'companion_runtime': {},
     };
-    await secure.writeEndpoint('https://local.invalid/v1');
+    // A different path on the device's existing origin remains portable.
+    await secure.writeEndpoint('https://example.com/local-path');
     await secure.writeJevEnabled(false);
     await db.setSetting('remembered_user_facts_v1', 'changed');
     final result = await service.restoreBackupBundle(bundle.filePath);
@@ -618,7 +619,9 @@ void main() {
     expect(result.recoveryPending, isFalse);
     expect(result.completionWarning, contains('数据已恢复'));
     expect(await db.getSetting('restore_sentinel'), isNull);
-    expect(await secure.readEndpoint(), 'https://example.com/v1/chat/completions');
+    // Committed journal recovery must keep the current key on its own host.
+    expect(await secure.readEndpoint(), 'https://local.invalid/v1');
+    expect(await secure.readApiKey(), 'LOCAL_SECRET_KEEP');
     expect(native.busy, isFalse);
     expect(native.restoredModels, isFalse);
     expect(await db.getSetting('snapshot_recovery_pending_v1'), '');
@@ -633,7 +636,7 @@ void main() {
         reachedSecure = true;
         // The archive and initial snapshot match. A late change cannot make
         // the restore skip replacement of a value or a missing field.
-        await secure.writeEndpoint('https://late.invalid/v1');
+        await secure.writeEndpoint('https://example.com/late-path');
         await secure.writeJevEnabled(false);
       }
     });
@@ -684,7 +687,8 @@ void main() {
       archive.addFile(ArchiveFile('manifest.json', m.length, m));
       final path = p.join(root.path, 'bad-database.zip');
       await writeArchive(archive, path);
-      await secure.writeEndpoint('https://local.invalid/v1');
+      const localUrl = 'https://example.com/local?token=local-only';
+      await secure.writeEndpoint(localUrl);
       native.prefs['caicai_stage'] = {'legPivot': .96};
       final appliedBefore = native.applyCount;
       await db.setSetting(AppDatabase.videoRestoreScopeKey, 'current-video');
@@ -695,7 +699,7 @@ void main() {
       expect(await db.getSetting(AppDatabase.videoRestoreScopeKey), 'current-video');
       expect(scopeChanges, isEmpty);
       expect(native.applyCount, appliedBefore + 1);
-      expect(await secure.readEndpoint(), 'https://local.invalid/v1');
+      expect(await secure.readEndpoint(), localUrl);
       expect(native.prefs['caicai_stage']['legPivot'], .96);
     },
   );
@@ -763,10 +767,9 @@ void main() {
       expect(targetNative.prefs['caicai_stage']['legPivot'], .87);
       expect(await secure.readApiKey(), 'TARGET_SECRET_KEEP');
       expect(await secure.readCedarToyToken(), isNull);
-      expect(
-        await secure.readEndpoint(),
-        'https://example.com/v1/chat/completions',
-      );
+      // The new device had a key for its default endpoint. The archive may
+      // restore its content but cannot reassign the recipient of that key.
+      expect(await secure.readEndpoint(), SecureConfig.defaultEndpoint);
     } finally {
       await targetDb.closeForTesting();
     }

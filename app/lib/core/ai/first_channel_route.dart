@@ -104,11 +104,30 @@ class FirstChannelTarget {
 class FirstChannelFailure implements Exception {
   const FirstChannelFailure(this.status, [this.code = 0]);
   final int status, code;
-  static void check(int status, String body) {
-    Object? root;
-    try { root = jsonDecode(body); } on FormatException {
-      if (status >= 200 && status < 300) rethrow;
+
+  /// Only a cut-off transport envelope is retryable. An invalid JSON answer
+  /// inside a complete message is a model result, not a broken connection.
+  static Object? decodeEnvelope(String body) {
+    try {
+      return jsonDecode(body);
+    } on FormatException catch (error) {
+      if (body.trim().isEmpty || (error.offset ?? -1) >= body.length ||
+          error.message.contains('Unterminated') ||
+          error.message.contains('Unexpected end')) {
+        throw const _EarlyDisconnect();
+      }
+      throw const FormatException('订阅接口响应格式有误');
     }
+  }
+
+  static void check(int status, String body) {
+    if (status >= 200 && status < 300) {
+      checkFrame(status, decodeEnvelope(body));
+      return;
+    }
+    // Even an empty 401 or 429 is an explicit refusal, never an early EOF.
+    Object? root;
+    try { root = jsonDecode(body); } on FormatException { /* Retain HTTP status. */ }
     checkFrame(status, root);
   }
 
@@ -156,6 +175,20 @@ class FirstChannelFailure implements Exception {
   };
   @override
   String toString() => 'M Plan $category（${code == 0 ? 'HTTP $status' : code}）';
+}
+
+/// The server explicitly rejected the sole optional entry. The next request
+/// uses the cached plain-chat capability and the normal shared retry budget.
+class PlanOptionalToolRejected extends FirstChannelFailure {
+  const PlanOptionalToolRejected(super.status);
+  @override
+  String get category => '订阅模型不支持可选工具';
+}
+
+class PinnedPlanQuotaExhausted implements Exception {
+  const PinnedPlanQuotaExhausted();
+  @override
+  String toString() => 'M Plan 周额度已用尽，已停止同一模型的续写。';
 }
 
 /// One model step. A caller may reuse the session for a continuation to lock
@@ -239,6 +272,14 @@ class FirstChannelSession {
     required Stream<T> Function(FirstChannelTarget target, Duration remaining) send,
   }) async* {
     final clock = Stopwatch()..start();
+    Future<bool> exhausted(FirstChannelPlan plan) async {
+      if (plan.allowCredits) return false;
+      final left = timeout - clock.elapsed;
+      final quota = MPlanQuota.cached(plan.apiKey) ?? await MPlanQuota.read(plan.apiKey)
+          .timeout(Duration(milliseconds:(left.inMilliseconds ~/ 6).clamp(1, 3000).toInt()), onTimeout:()=>null);
+      return quota != null && quota.fresh && quota.exhausted;
+    }
+
     Future<void> valid() async {
       cancellationToken?.throwIfCancelled();
       if (current != null && !await current()) {
@@ -249,11 +290,24 @@ class FirstChannelSession {
     final pinned = _pinned;
     if (pinned != null) {
       await valid();
-      if (pinned.isPlan && (await FirstChannelPlan.read(secure)).fingerprint != _fingerprint) {
-        throw const GenerationSuspendedByRuntimeGateException();
+      if (pinned.isPlan) {
+        final plan = await FirstChannelPlan.read(secure);
+        if (plan.fingerprint != _fingerprint) {
+          throw const GenerationSuspendedByRuntimeGateException();
+        }
+        if (!plan.allowCredits) {
+          final empty = await exhausted(plan);
+          await valid();
+          if ((await FirstChannelPlan.read(secure)).fingerprint != _fingerprint) {
+            throw const GenerationSuspendedByRuntimeGateException();
+          }
+          if (empty) throw const PinnedPlanQuotaExhausted();
+        }
       }
       cancellationToken?.throwIfCancelled();
-      yield* send(pinned, timeout);
+      final remaining = timeout - clock.elapsed;
+      if (remaining <= Duration.zero) throw TimeoutException('本次模型请求已到截止时间');
+      yield* send(pinned, remaining);
       return;
     }
     if (role == FirstChannelRole.planTest) {
@@ -283,18 +337,15 @@ class FirstChannelSession {
       backoff(secure,plan,'account'), backoff(secure,plan,role.name),
     ]);
     fallbackReason = cooldowns[0] ?? cooldowns[1];
-    if (fallbackReason == null && !plan.allowCredits) {
-      final cached = MPlanQuota.cached(plan.apiKey);
-      final quota = cached ?? await MPlanQuota.read(plan.apiKey)
-          .timeout(Duration(milliseconds:(timeout.inMilliseconds ~/ 6).clamp(1, 3000).toInt()),onTimeout:()=>null);
-      if (quota != null && quota.fresh && quota.exhausted) fallbackReason = '周额度已用尽';
-    }
-
     if (fallbackReason == null) {
       for (var attempt=0; attempt<2; attempt++) {
         if (attempt > 0) {
           if (timeout-clock.elapsed <= retryDelay + const Duration(milliseconds:200)) break;
           await cancelWithToken(Future<void>.delayed(retryDelay), cancellationToken);
+        }
+        if (!plan.allowCredits && await exhausted(plan)) {
+          fallbackReason = '周额度已用尽';
+          break;
         }
         await valid();
         if ((await FirstChannelPlan.read(secure)).fingerprint != plan.fingerprint) {
@@ -324,7 +375,7 @@ class FirstChannelSession {
           if (error is FirstChannelFailure) await _remember(secure,plan,role,error);
           fallbackReason = error is FirstChannelFailure ? error.category :
               _network(error) ? '订阅连接中断' : '订阅响应格式异常';
-          if (!_network(error) || attempt != 0) break;
+          if (attempt != 0 || (error is! PlanOptionalToolRejected && !_network(error))) break;
         }
       }
     }

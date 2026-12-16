@@ -265,13 +265,16 @@ class PublicWebDiscoveryEngine {
     }
 
     if (publicWorkTitle == null) await db.setSetting('public_web_last_recent_mode', recentMode ? '1' : '0');
-    final planner = _questionPlannerOverride ??
-        DeepSeekPublicWebQuestionPlanner(
-          model: await FirstChannelModel.read(db),
-          apiKey: await secureConfig.readApiKey() ?? '',
-          endpoint: await secureConfig.readEndpoint(),
-          client: ai,
-        );
+    var planner = _questionPlannerOverride;
+    if (planner == null) {
+      final first = await secureConfig.readFirstProfile();
+      planner = DeepSeekPublicWebQuestionPlanner(
+        model: await FirstChannelModel.read(db),
+        apiKey: first.apiKey,
+        endpoint: first.endpoint,
+        client: ai,
+      );
+    }
     final questionPlan = publicWorkTitle != null
         ? PublicWebQuestionPlan(query: topic.query, mode: 'public_work')
         : await planner.plan(
@@ -354,14 +357,17 @@ class PublicWebDiscoveryEngine {
       where: "lifecycle_state = 'shared' AND COALESCE(last_viewed_at, discovered_at) >= ?",
       whereArgs: [instant.subtract(const Duration(days: 14)).millisecondsSinceEpoch],
       orderBy: 'COALESCE(last_viewed_at, discovered_at) DESC', limit: 20);
-    final appraiser = _appraiserOverride ??
-        DeepSeekPublicWebAppraiser(
-          model: await FirstChannelModel.read(db),
-          apiKey: await secureConfig.readApiKey() ?? '',
-          endpoint: await secureConfig.readEndpoint(),
-          client: ai,
-          sharedHeadlines: sharedPages.map((r) => r['title'] as String? ?? '').toList(),
-        );
+    var appraiser = _appraiserOverride;
+    if (appraiser == null) {
+      final first = await secureConfig.readFirstProfile();
+      appraiser = DeepSeekPublicWebAppraiser(
+        model: await FirstChannelModel.read(db),
+        apiKey: first.apiKey,
+        endpoint: first.endpoint,
+        client: ai,
+        sharedHeadlines: sharedPages.map((r) => r['title'] as String? ?? '').toList(),
+      );
+    }
     final appraisalStarted = DateTime.now();
     final seededCandidates = result.candidates
         .map((candidate) => candidate.copyWith(
@@ -507,12 +513,13 @@ class PublicWebDiscoveryEngine {
   Future<PublicWebProvider> _configuredProvider({bool recentMode = false}) async {
     final agnesEnabled =
         (await db.getSetting('agnes_web_compaction_enabled')) != '0';
+    final agnes = await secureConfig.readAgnesProfile();
     return LayeredPublicWebProvider(
       recentMode: recentMode,
       tavilyApiKey: await secureConfig.readTavilyApiKey() ?? '',
-      agnesApiKey: await secureConfig.readAgnesApiKey() ?? '',
-      agnesEndpoint: await secureConfig.readAgnesEndpoint(),
-      agnesModel: await secureConfig.readAgnesModel(),
+      agnesApiKey: agnes.apiKey,
+      agnesEndpoint: agnes.endpoint,
+      agnesModel: agnes.model,
       agnesEnabled: agnesEnabled,
       extraSources: await db.getSetting('public_web_extra_sources') ?? '',
     );

@@ -1252,13 +1252,13 @@ class AgentToolRunner {
       );
     }
     try {
-      final apiKey = (await secureConfig.readApiKey())?.trim() ?? '';
-      if (apiKey.isEmpty) throw const FormatException('missing_deepseek_key');
+      final first = await secureConfig.readFirstProfile();
+      if (first.apiKey.isEmpty) throw const FormatException('missing_deepseek_key');
       final shareContext = await CedarLiveSharePolicy(db).recentShares();
       final judged = await _ai.jsonCompletion(
-        apiKey: apiKey,
+        apiKey: first.apiKey,
         model: await FirstChannelModel.read(db),
-        endpoint: await secureConfig.readEndpoint(),
+        endpoint: first.endpoint,
         thinking: true,
         effort: ReasoningEffort.high,
         maxTokens: null,
@@ -1500,11 +1500,12 @@ ${CedarToyClient.redactSecrets(outcome.text)}''',
         errorCode: 'invalid_request',
       );
     }
+    final agnes = await secureConfig.readAgnesProfile();
     final provider = LayeredPublicWebProvider(
       tavilyApiKey: await secureConfig.readTavilyApiKey() ?? '',
-      agnesApiKey: await secureConfig.readAgnesApiKey() ?? '',
-      agnesEndpoint: await secureConfig.readAgnesEndpoint(),
-      agnesModel: await secureConfig.readAgnesModel(),
+      agnesApiKey: agnes.apiKey,
+      agnesEndpoint: agnes.endpoint,
+      agnesModel: agnes.model,
       agnesEnabled: false,
       pageReadingEnabled: false,
       extraSources: await db.getSetting('public_web_extra_sources') ?? '',
@@ -1848,11 +1849,12 @@ ${_phoneRecordContract}
         errorCode: 'invalid_query',
       );
     }
+    final agnes = await secureConfig.readAgnesProfile();
     final provider = LayeredPublicWebProvider(
       tavilyApiKey: await secureConfig.readTavilyApiKey() ?? '',
-      agnesApiKey: await secureConfig.readAgnesApiKey() ?? '',
-      agnesEndpoint: await secureConfig.readAgnesEndpoint(),
-      agnesModel: await secureConfig.readAgnesModel(),
+      agnesApiKey: agnes.apiKey,
+      agnesEndpoint: agnes.endpoint,
+      agnesModel: agnes.model,
       agnesEnabled:
           (await db.getSetting('agnes_web_compaction_enabled')) != '0',
       pageReadingEnabled: false,
@@ -2094,9 +2096,7 @@ summary=${_oneLine(candidate.summary, 500)}
       targets..clear()..add(null);
     }
     final tavily = await secureConfig.readTavilyApiKey() ?? '';
-    final agnesKey = await secureConfig.readAgnesApiKey() ?? '';
-    final agnesEndpoint = await secureConfig.readAgnesEndpoint();
-    final agnesModel = await secureConfig.readAgnesModel();
+    final agnes = await secureConfig.readAgnesProfile();
     final agnesEnabled = (await db.getSetting('agnes_web_compaction_enabled')) != '0';
     var candidates = <PublicWebCandidateDraft>[];
     var hadSearch = false;
@@ -2105,8 +2105,8 @@ summary=${_oneLine(candidate.summary, 500)}
     for (final target in targets) {
       cancellationToken?.throwIfCancelled();
       final provider = LayeredPublicWebProvider(
-        tavilyApiKey: tavily, agnesApiKey: agnesKey, agnesEndpoint: agnesEndpoint,
-        agnesModel: agnesModel, agnesEnabled: agnesEnabled, extraSources: extraSources,
+        tavilyApiKey: tavily, agnesApiKey: agnes.apiKey, agnesEndpoint: agnes.endpoint,
+        agnesModel: agnes.model, agnesEnabled: agnesEnabled, extraSources: extraSources,
         topic: target,
         baiduApiKey: baidu,
         sourcePolicy: sources,
@@ -2143,10 +2143,11 @@ summary=${_oneLine(candidate.summary, 500)}
       if (!result.succeeded) continue;
       hadSearch = true;
       hadBody = hadBody || result.extractionSucceeded;
+      final first = await secureConfig.readFirstProfile();
       final appraised = await DeepSeekPublicWebAppraiser(
         model: await FirstChannelModel.read(db),
-        apiKey: await secureConfig.readApiKey() ?? '',
-        endpoint: await secureConfig.readEndpoint(),
+        apiKey: first.apiKey,
+        endpoint: first.endpoint,
         client: _ai,
       ).appraise(
         query: normalized,
@@ -2317,12 +2318,12 @@ ${lines.join('\n')}
         _memoryExpansionScopes.remove(_memoryExpansionScopes.first);
       }
       cancellationToken?.throwIfCancelled();
-      final apiKey = (await secureConfig.readApiKey())?.trim() ?? '';
-      if (apiKey.isNotEmpty) {
+      final first = await secureConfig.readFirstProfile();
+      if (first.apiKey.isNotEmpty) {
         try {
           final queries = await MemoryQueryExpander(_ai).expand(normalized,
             model: await FirstChannelModel.read(db),
-            apiKey: apiKey, endpoint: await secureConfig.readEndpoint(),
+            apiKey: first.apiKey, endpoint: first.endpoint,
             cancellationToken: cancellationToken);
           if (queries.isNotEmpty) {
             cancellationToken?.throwIfCancelled();

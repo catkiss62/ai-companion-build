@@ -26,12 +26,13 @@ typedef FirstVisionReceipt = Future<void> Function({
 class RoutedVisionClient extends QwenVisionClient {
   factory RoutedVisionClient({SecureConfig? secure, AppDatabase? db, bool qq = false, ImageVisionRoute? route,
     FirstVisionReceipt? onFirstReceipt, String? usageLane,
+    Duration requestTimeout = const Duration(seconds: 120),
     Future<DeepSeekModelProfile> Function()? firstModel,
     http.Client Function()? clientFactory,
     Future<bool> Function()? current}) => RoutedVisionClient._(VisionRoutingTransport(
       secure: secure ?? SecureConfig.instance, db: db ?? (qq ? null : AppDatabase.instance),
       qq: qq, route: route, firstModel: firstModel, clientFactory: clientFactory, onFirstReceipt: onFirstReceipt,
-      usageLane: usageLane, current: current));
+      usageLane: usageLane, current: current, requestTimeout: requestTimeout));
   RoutedVisionClient._(this.routing) : super(client: routing, requiresApiKey: false, qqObservation: routing.qq);
   final VisionRoutingTransport routing;
 
@@ -46,6 +47,7 @@ class RoutedVisionClient extends QwenVisionClient {
     firstModel: routing.firstModel,
     onFirstReceipt: routing.onFirstReceipt,
     usageLane: routing.usageLane,
+    requestTimeout: routing.requestTimeout,
     clientFactory: routing.clientFactory,
     current: current,
     route: route,
@@ -54,16 +56,16 @@ class RoutedVisionClient extends QwenVisionClient {
   set sourceGuard(Future<bool> Function()? guard) => routing.current = guard;
   static const qwenEnabledKey = 'app_qwen_vision_enabled_v1';
   static Future<bool> configured(SecureConfig secure, {AppDatabase? db, bool qq = false}) async {
-    if ((await secure.readApiKey())?.trim().isNotEmpty == true) return true;
+    if ((await secure.readFirstProfile()).apiKey.trim().isNotEmpty) return true;
     return !qq && await (db ?? AppDatabase.instance).getSetting(qwenEnabledKey) != '0' &&
-      (await secure.readVisionApiKey())?.trim().isNotEmpty == true;
+      (await secure.readVisionProfile()).apiKey.trim().isNotEmpty;
   }
 }
 
 class VisionRoutingTransport extends http.BaseClient {
   VisionRoutingTransport({required this.secure, this.db, required this.qq,
     this.firstModel, http.Client Function()? clientFactory, this.current, this.route, this.onFirstReceipt,
-    this.usageLane})
+    this.usageLane, this.requestTimeout = const Duration(seconds: 120)})
     : clientFactory = clientFactory ?? http.Client.new;
   final SecureConfig secure;
   final AppDatabase? db;
@@ -72,6 +74,7 @@ class VisionRoutingTransport extends http.BaseClient {
   final Future<DeepSeekModelProfile> Function()? firstModel;
   final FirstVisionReceipt? onFirstReceipt;
   final String? usageLane;
+  final Duration requestTimeout;
   final http.Client Function() clientFactory;
   Future<bool> Function()? current;
   final Set<http.Client> _active = {};
@@ -87,7 +90,7 @@ class VisionRoutingTransport extends http.BaseClient {
     // deadline. A caller may additionally expire its own source sooner.
     final clock = Stopwatch()..start();
     Duration remaining() {
-      final left = const Duration(seconds: 120) - clock.elapsed;
+      final left = requestTimeout - clock.elapsed;
       if (left <= Duration.zero) throw TimeoutException('vision_timeout');
       return left;
     }
@@ -117,29 +120,44 @@ class VisionRoutingTransport extends http.BaseClient {
       null => await (db ?? AppDatabase.instance)
               .getSetting(RoutedVisionClient.qwenEnabledKey) != '0',
     };
+    final first = await secure.readFirstProfile();
     if (useQwen) {
       try {
-        final key = (await secure.readVisionApiKey() ?? '').trim();
-        if (key.isNotEmpty) {
-          return await _post(body, sourceCurrent: sourceCurrent, apiKey: key,
-            endpoint: await secure.readVisionEndpoint(), model: await secure.readVisionModel(),
-            first: false, plan: false, timeout: remaining());
+        final qwen = await secure.readVisionProfile();
+        if (qwen.apiKey.trim().isNotEmpty) {
+          // Keep time for the first channel even if Qwen never responds.
+          // Qwen-only installations retain their entire original timeout.
+          final left = remaining();
+          final budget = first.apiKey.trim().isEmpty ? left :
+              Duration(microseconds: left.inMicroseconds * 3 ~/ 5);
+          return await _post(body, sourceCurrent: sourceCurrent, apiKey: qwen.apiKey,
+            endpoint: qwen.endpoint, model: qwen.model,
+            first: false, plan: false, timeout: budget);
         }
       } on GenerationSuspendedByRuntimeGateException { rethrow; }
       on GenerationCancelledByUserException { rethrow; }
       catch (_) { await checkSource(); }
     }
     await checkSource();
-    final key = (await secure.readApiKey() ?? '').trim();
+    final key = first.apiKey.trim();
     if (key.isEmpty) throw const QwenVisionException(0, '未配置可用的图片识别接口');
-    final endpoint = await secure.readEndpoint();
+    // Recheck the pair if a slow Qwen request overlapped a settings change.
+    if (useQwen && first != await secure.readFirstProfile()) {
+      throw const GenerationSuspendedByRuntimeGateException();
+    }
+    final endpoint = first.endpoint;
     final model = await (firstModel?.call() ?? FirstChannelModel.read(db ?? AppDatabase.instance));
     await checkSource();
+    var triedPlan = false;
     final response = await FirstChannelSession().request<http.StreamedResponse>(
       secure: secure, apiKey: key, endpoint: endpoint, model: model.apiName,
       current: sourceCurrent, timeout: remaining(),
       usageLane: usageLane ?? (qq ? 'qq_vision' : 'vision'),
-      send: (target, budget) {
+      send: (target, budget) async {
+        if (triedPlan && !target.isPlan && first != await secure.readFirstProfile()) {
+          throw const GenerationSuspendedByRuntimeGateException();
+        }
+        if (target.isPlan) triedPlan = true;
         final left = remaining();
         return _post(body, sourceCurrent: sourceCurrent, apiKey: target.apiKey,
           endpoint: target.endpoint, model: target.model, first: true, plan: target.isPlan,

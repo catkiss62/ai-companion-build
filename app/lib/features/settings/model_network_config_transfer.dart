@@ -35,24 +35,28 @@ class ModelNetworkConfigTransfer {
 
   Future<Map<String, String>> _readSecure() async {
     final saved = await secure.readPortableSettings();
+    final first = await secure.readFirstProfile();
+    final second = await secure.readSecondProfile(configuredOnly:true);
+    final vision = await secure.readVisionProfile();
+    final agnes = await secure.readAgnesProfile();
     return <String, String>{
       'first_plan': FirstChannelPlan.decode(await secure.readFirstPlanRaw()).encode(),
       'work_connection': jsonEncode(await secure.readWorkConfiguration()),
       'third_connection': (await secure.readThirdChannel()).encode(),
       'chat_provider': (await secure.readChatProvider()).storageValue,
-      'deepseek_api_key': await secure.readDeepSeekApiKey() ?? '',
-      'deepseek_endpoint': await secure.readDeepSeekEndpoint(),
-      'final_api_key': await secure.readAiWangYouApiKey() ?? '',
-      'final_endpoint': await secure.readAiWangYouEndpoint(),
+      'deepseek_api_key': first.apiKey,
+      'deepseek_endpoint': first.endpoint,
+      'final_api_key': second.apiKey,
+      'final_endpoint': second.endpoint,
       // A prefilled hint is not a saved model. In particular, importing the
       // second channel must not make an unconfigured immersive option usable.
-      'final_model': saved['aiwangyou_final_reply_model'] ?? '',
-      'vision_api_key': await secure.readVisionApiKey() ?? '',
-      'vision_endpoint': await secure.readVisionEndpoint(),
+      'final_model': second.model,
+      'vision_api_key': vision.apiKey,
+      'vision_endpoint': vision.endpoint,
       'vision_model': saved['qwen_vision_model'] ?? '',
       'tavily_api_key': await secure.readTavilyApiKey() ?? '',
-      'agnes_api_key': await secure.readAgnesApiKey() ?? '',
-      'agnes_endpoint': await secure.readAgnesEndpoint(),
+      'agnes_api_key': agnes.apiKey,
+      'agnes_endpoint': agnes.endpoint,
       'agnes_model': saved['agnes_model'] ?? '',
       'jev_api_key': await secure.readOpenRouterApiKey() ?? '',
       'jev_enabled': (await secure.readJevEnabled()) ? '1' : '0',
@@ -137,7 +141,11 @@ class ModelNetworkConfigTransfer {
     if (!legacy) {
       final raw = credentials['first_plan']!;
       if (raw.trim().isEmpty) throw const FormatException('缺少订阅接口配置');
-      credentials['first_plan'] = FirstChannelPlan.decode(raw).encode();
+      final plan = FirstChannelPlan.decode(raw);
+      if (plan.enabled && credentials['deepseek_api_key']!.trim().isEmpty) {
+        throw const FormatException('启用订阅需要同时配置 DeepSeek 官方 API Key');
+      }
+      credentials['first_plan'] = plan.encode();
     }
     final third = ThirdChannelConfig.decode(credentials['third_connection']);
     if (third.baseUrl.isNotEmpty) third.endpoint;
@@ -206,18 +214,11 @@ class ModelNetworkConfigTransfer {
     final work = jsonDecode(values['work_connection']!) as Map;
     await secure.writeWorkConfiguration(independent: work['mode'] == 'independent',
       apiKey: work['key'] as String? ?? '', endpoint: work['endpoint'] as String? ?? '');
-    await secure.writeApiKey(values['deepseek_api_key']!);
-    await secure.writeEndpoint(values['deepseek_endpoint']!);
-    await secure.writeAiWangYouApiKey(values['final_api_key']!);
-    await secure.writeAiWangYouEndpoint(values['final_endpoint']!);
-    await secure.writeAiWangYouModel(values['final_model']!);
-    await secure.writeVisionApiKey(values['vision_api_key']!);
-    await secure.writeVisionEndpoint(values['vision_endpoint']!);
-    await secure.writeVisionModel(values['vision_model']!);
+    await secure.saveFirstProfile(values['deepseek_api_key']!, values['deepseek_endpoint']!);
+    await secure.saveSecondProfile(values['final_api_key']!, values['final_endpoint']!, values['final_model']!);
+    await secure.saveVisionProfile(values['vision_api_key']!, values['vision_endpoint']!, values['vision_model']!);
     await secure.writeTavilyApiKey(values['tavily_api_key']!);
-    await secure.writeAgnesApiKey(values['agnes_api_key']!);
-    await secure.writeAgnesEndpoint(values['agnes_endpoint']!);
-    await secure.writeAgnesModel(values['agnes_model']!);
+    await secure.saveAgnesProfile(values['agnes_api_key']!, values['agnes_endpoint']!, values['agnes_model']!);
     await secure.writeOpenRouterApiKey(values['jev_api_key']!);
     await secure.writeJevEnabled(values['jev_enabled'] == '1');
     await secure.writeWeatherApiKey(values['weather_api_key']!);

@@ -51,7 +51,8 @@ class WishEngine {
     Map<String, Object?> material,
   ) async {
     final config = SecureConfig.instance;
-    final key = (await config.readApiKey())?.trim() ?? '';
+    final firstConnection = await config.readFirstProfile();
+    final key = firstConnection.apiKey;
     if (key.isEmpty) return null;
     const timeout = Duration(seconds: 60);
     final client = DeepSeekClient(onUsage: (event) => ModelUsageTelemetry.record(db, event));
@@ -59,7 +60,7 @@ class WishEngine {
       return await client
           .jsonCompletion(
             apiKey: key,
-            endpoint: await config.readEndpoint(),
+            endpoint: firstConnection.endpoint,
             model: await FirstChannelModel.read(db),
             thinking: false,
             maxTokens: 1800,

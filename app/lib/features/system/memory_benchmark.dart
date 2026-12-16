@@ -8,6 +8,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../../core/agent/agent_self_reader.dart';
 import '../../core/ai/deepseek_balance.dart';
+import '../../core/ai/chat_api_provider.dart';
 import '../../core/ai/deepseek_client.dart';
 import '../../core/ai/final_reply_route.dart';
 import '../../core/ai/final_reply_failure_policy.dart';
@@ -237,20 +238,23 @@ class MemoryBenchmark {
 
   Future<BenchmarkReport> _reply(DeepSeekClient client, AppDatabase db,List<Map<String,Object?>> messages) async {
     final config = SecureConfig.instance;
-    final provider = await config.readChatProvider();
+    final replyProfile = await config.readReplyProfile();
+    final provider = replyProfile.provider;
     final route = FinalReplyRoute(secondChannelEnabled:provider.isGeminiRelay);
     final model = await FirstChannelModel.read(db);
     var writerModel=model.apiName;
     Future<String> request(bool second) async {
       _check();
-      final key = await (second ? config.readFinalReplyApiKey() : config.readApiKey());
+      final profile = second || !provider.isGeminiRelay
+          ? (apiKey: replyProfile.apiKey, endpoint: replyProfile.endpoint)
+          : await config.readFirstProfile();
       final buffer = StringBuffer();
-      writerModel=second ? await config.readFinalReplyModel() : model.apiName;
+      writerModel=second ? replyProfile.model : model.apiName;
       var terminal = false;
       var finish = '';
-      await for (final part in client.streamChat(apiKey:key ?? '',endpoint:await (second ? config.readFinalReplyEndpoint():config.readEndpoint()),
+      await for (final part in client.streamChat(apiKey:profile.apiKey, endpoint:profile.endpoint,
           model:model,effort:await FirstChannelModel.readEffort(db),messages:messages,thinking:second,
-          modelName:second ? writerModel:null,requestProvider:second ? provider:null,
+          modelName:second ? writerModel:null,requestProvider:second ? provider:ChatApiProvider.deepSeek,
           thirdChannelSecure:config,thirdChannelCurrent:() async => !stopped,finalReplyRoute:route,usageLane:'memory_benchmark_reply')) {
         _check();
         buffer.write(part.content);

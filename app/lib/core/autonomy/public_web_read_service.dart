@@ -128,11 +128,12 @@ class PublicWebReadService {
   }) async {
     cancellation?.throwIfCancelled();
     if (reader != null) return reader!(source, query, cancellation);
+    final agnes = await secureConfig.readAgnesProfile();
     final provider = LayeredPublicWebProvider(
       tavilyApiKey: await secureConfig.readTavilyApiKey() ?? '',
-      agnesApiKey: await secureConfig.readAgnesApiKey() ?? '',
-      agnesEndpoint: await secureConfig.readAgnesEndpoint(),
-      agnesModel: await secureConfig.readAgnesModel(),
+      agnesApiKey: agnes.apiKey,
+      agnesEndpoint: agnes.endpoint,
+      agnesModel: agnes.model,
       agnesEnabled:
           (await db.getSetting('agnes_web_compaction_enabled')) != '0',
     );
@@ -143,11 +144,12 @@ class PublicWebReadService {
       cancellationToken: cancellation,
     );
     if (!page.isVerifiedRead) return page;
+    final first = await secureConfig.readFirstProfile();
     final judged =
         await DeepSeekPublicWebAppraiser(
           model: await FirstChannelModel.read(db),
-          apiKey: await secureConfig.readApiKey() ?? '',
-          endpoint: await secureConfig.readEndpoint(),
+          apiKey: first.apiKey,
+          endpoint: first.endpoint,
           client: ai,
         ).appraise(
           query: query,

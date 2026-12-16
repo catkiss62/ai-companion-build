@@ -43,6 +43,7 @@ import 'dart:math';
 
 import 'package:uuid/uuid.dart';
 
+import '../ai/chat_api_provider.dart';
 import '../ai/deepseek_client.dart';
 import '../ai/final_reply_failure_policy.dart';
 import '../ai/model_profile.dart';
@@ -1472,9 +1473,10 @@ class ProactiveEngine {
       }
     }
 
-    final apiKey = await secureConfig.readApiKey();
-    final endpoint = await secureConfig.readEndpoint();
-    if (apiKey == null || apiKey.isEmpty) {
+    final firstProfile = await secureConfig.readFirstProfile();
+    final apiKey = firstProfile.apiKey;
+    final endpoint = firstProfile.endpoint;
+    if (apiKey.isEmpty) {
       await noteGeneration('failed', reasonTag: 'missing_config');
       return const ProactiveDecision(sent: false, reason: '没有 API Key；本地内在状态已继续运行');
     }
@@ -2045,10 +2047,11 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
       ),
     });
 
-    final finalProvider = await secureConfig.readChatProvider();
-    final finalApiKey = (await secureConfig.readFinalReplyApiKey())?.trim() ?? '';
-    final finalEndpoint = await secureConfig.readFinalReplyEndpoint();
-    final finalModelName = await secureConfig.readFinalReplyModel();
+    final replyProfile = await secureConfig.readReplyProfile();
+    final finalProvider = replyProfile.provider;
+    final finalApiKey = replyProfile.apiKey;
+    final finalEndpoint = replyProfile.endpoint;
+    final finalModelName = replyProfile.model;
     final finalRoute = FinalReplyRoute(secondChannelEnabled: finalProvider.isGeminiRelay,
       onThirdDiagnostic: (await ThirdChannelDiagnostics.capture(db, lane: 'proactive_final_reply'))?.record);
     var visibleModelName = model.apiName;
@@ -2106,7 +2109,7 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
           effort: ReasoningEffort.high,
           messages: promptMessages,
           endpoint: gemini ? finalEndpoint : endpoint,
-          requestProvider: gemini ? finalProvider : null,
+          requestProvider: gemini ? finalProvider : ChatApiProvider.deepSeek,
           modelName: gemini ? finalModelName : null,
           thinking: true,
           // Visible replies use the provider default, like ordinary chat.

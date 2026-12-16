@@ -74,7 +74,8 @@ class ImmersiveArchiveWorker {
   Future<Map<String, dynamic>> _generate(ImmersiveRoom room,
       List<ImmersiveMessage> messages, BrainWorkFence fence) async {
     final config = SecureConfig.instance;
-    final key = (await config.readApiKey())?.trim() ?? '';
+    final firstConnection = await config.readFirstProfile();
+    final key = firstConnection.apiKey;
     if (key.isEmpty) throw const FormatException('missing_archive_key');
     final client = DeepSeekClient(
         abortWhen: () async => !await db.brainWorkFenceCurrent(fence) ||
@@ -91,7 +92,7 @@ class ImmersiveArchiveWorker {
       for (final batch in batches) {
         final result = await client.jsonCompletion(apiKey: key,
           model: await FirstChannelModel.read(db),
-          endpoint: await config.readEndpoint(), thinking: false, maxTokens: 2200,
+          endpoint: firstConnection.endpoint, thinking: false, maxTokens: 2200,
           requestTimeout: const Duration(seconds: 60),
           usageLane: 'immersive_archive', usageExecutionId: room.id,
           messages: [

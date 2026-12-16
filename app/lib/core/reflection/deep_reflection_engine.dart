@@ -49,7 +49,8 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
     Map<String, Object?> material,
   ) async {
     final config = SecureConfig.instance;
-    final key = (await config.readApiKey())?.trim() ?? '';
+    final firstConnection = await config.readFirstProfile();
+    final key = firstConnection.apiKey;
     if (key.isEmpty) return null;
     const timeout = Duration(seconds: 24);
     final client = DeepSeekClient();
@@ -57,7 +58,7 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
       return await client
           .jsonCompletion(
             apiKey: key,
-            endpoint: await config.readEndpoint(),
+            endpoint: firstConnection.endpoint,
             model: await FirstChannelModel.read(db),
             thinking: false,
             maxTokens: 1000,

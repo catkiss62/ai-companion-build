@@ -254,8 +254,10 @@ class OfficialMemoryExam {
           final samePacket = hashes.entries.every((entry) => cached[entry.key] == entry.value);
           final previousError = samePacket ? cached['validation_error'] : null;
           final reuse = samePacket && previousError == null;
-          final raw = reuse ? Map<String, dynamic>.from(cached['raw'] as Map)
-              : await transport.jsonCompletion(apiKey:await config.readApiKey()??'',endpoint:await config.readEndpoint(),
+          final first = reuse ? null : await config.readFirstProfile();
+          if (first != null && first.apiKey.isEmpty) throw const _MissingKey();
+          final raw = first == null ? Map<String, dynamic>.from(cached['raw'] as Map)
+              : await transport.jsonCompletion(apiKey:first.apiKey,endpoint:first.endpoint,
                   model:model,thinking:false,maxTokens:2500,usageLane:'memory_benchmark_judge',
                   messages:[{'role':'system','content':
                     "${materials['instruction']}\n本接口由程序填写题号和两个哈希。只输出语义判断。"

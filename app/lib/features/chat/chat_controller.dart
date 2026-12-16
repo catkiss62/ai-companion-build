@@ -1043,7 +1043,8 @@ class ChatController extends ChangeNotifier {
           );
           return;
         }
-        final visionKey = await secureConfig.readVisionApiKey() ?? '';
+        final visionConnection = await secureConfig.readVisionProfile();
+        final visionKey = visionConnection.apiKey;
         final deepSeekKey = await secureConfig.readApiKey();
         if (deepSeekKey == null || deepSeekKey.trim().isEmpty) {
           throw StateError('请先到“AI 与陪伴设置”填写所选聊天提供商的 API Key。');
@@ -1073,8 +1074,8 @@ class ChatController extends ChangeNotifier {
         try {
           observation = await requestVision.observe(
             apiKey: visionKey,
-            endpoint: await secureConfig.readVisionEndpoint(),
-            model: await secureConfig.readVisionModel(),
+            endpoint: visionConnection.endpoint,
+            model: visionConnection.model,
             imageFile: thumbnail,
             caption: message.attachments.length == 1 ? message.content :
               '同一条消息的第 ${message.attachments.indexOf(attachment)+1}/${message.attachments.length} 张图片。用户附言：${message.content}。仅描述当前图片，最终回复将结合全部图片。',
@@ -2280,7 +2281,8 @@ class ChatController extends ChangeNotifier {
               EmotionEnvelope.streamingVisible(originalJob.partialContent) != message.content) {
             throw const BrainWorkInvalidated();
           }
-          final apiKey = (await secureConfig.readApiKey())?.trim() ?? '';
+          final firstConnection = await secureConfig.readFirstProfile();
+          final apiKey = firstConnection.apiKey;
           if (apiKey.isEmpty) {
             throw const MessageLanguageVariantException(
               '请先填写必填的 DeepSeek API Key。',
@@ -2289,7 +2291,7 @@ class ChatController extends ChangeNotifier {
           final translated = await languageVariantService.gateway.translate(
             model: await FirstChannelModel.read(db),
             apiKey: apiKey,
-            endpoint: await secureConfig.readEndpoint(),
+            endpoint: firstConnection.endpoint,
             source: message.displaySegments,
             target: language,
           );

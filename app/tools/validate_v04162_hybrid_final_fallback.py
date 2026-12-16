@@ -117,7 +117,7 @@ def main() -> None:
     assert "本轮已由 DeepSeek 兜底" not in immersive
     assert "finalReplyRoute:" not in immersive
     require(read("lib/core/immersive/immersive_model_selection.dart"),
-        "readDeepSeekApiKey", "readAiWangYouApiKey", "readPortableSettings",
+        "readFirstProfile()", "readSecondProfile(configuredOnly:true)", "first.apiKey", "second.apiKey",
         "readThirdChannel", "ImmersiveModelSource.work", "if (!choice.available)")
     require(
         immersive_page,

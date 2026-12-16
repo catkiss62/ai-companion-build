@@ -381,6 +381,11 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                     e is VideoStorageFull || isStorageFull(e) -> "no_space"
                     e is VideoSourceChanged -> "source_changed"
                     id == session && !isConnected() -> "network"
+                    // Only a broken subscription POST on the same live route
+                    // is eligible for the image transport's short retry.
+                    id == session && call.method == "request" &&
+                        call.argument<Boolean>("subscriptionVision") == true &&
+                        e is java.io.IOException && !(SharedVideoService.timedOut && service) -> "vision_io"
                     e is VideoTrackDenied -> "video_track_denied"
                     e is VideoRouteFailure -> "media_unavailable"
                     e is java.io.IOException && call.method == "request" &&

@@ -6,6 +6,7 @@ import 'package:ai_companion_localfirst/core/ai/chat_api_provider.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
+import 'package:ai_companion_localfirst/core/ai/m_plan_quota.dart';
 import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -58,11 +59,11 @@ void main() {
   });
   Stream<DeepSeekDelta> send({FirstChannelRole role = FirstChannelRole.first,
       GenerationCancellationToken? token, ChatApiProvider? provider,
-      List<Map<String,Object?>> tools = const []}) =>
+      String? toolChoice, List<Map<String,Object?>> tools = const []}) =>
     client.streamChat(apiKey:'official-secret',model:DeepSeekModelProfile.flash,
       effort:ReasoningEffort.high,messages:messages,firstChannelRole:role,
       firstChannelSession:session,cancellationToken:token,requestProvider:provider,
-      tools:tools, maxTokens:500);
+      tools:tools, toolChoice:toolChoice, maxTokens:500);
   Future<Map<String,dynamic>> jsonCall() => client.jsonCompletion(
       apiKey:'official-secret',model:DeepSeekModelProfile.flash,
       messages:messages, firstChannelSession:session);
@@ -216,6 +217,171 @@ void main() {
     await expectLater(send(token:token).drain<void>(),throwsA(isA<GenerationCancelledByUserException>()));
     expect(calls,isEmpty);
   });
+
+  for (final scenario in ['empty', 'cut', 'space', 'optional']) {
+    test('review first meaningful output / $scenario', () async {
+      if (scenario == 'optional') {
+        responder = (r) async => calls.length == 1
+            ? http.Response('tools not supported', 422) : sse();
+        await send(tools: [{'type':'function','function':{
+          'name':'agent_request', 'parameters':{'type':'object'}
+        }}]).drain<void>();
+      } else if (scenario == 'space') {
+        responder = (r) async => calls.length == 1
+            ? sse('data: {"choices":[{"delta":{"content":" "}}]}\n\n') : sse();
+        await send().drain<void>();
+      } else {
+        responder = (r) async => http.Response(
+          calls.length == 1 ? (scenario == 'empty' ? '' : '{"choices":[') : okJson, 200);
+        await jsonCall();
+      }
+      expect(hosts(), [planHost,planHost]);
+      if (scenario == 'optional') expect(body(1).containsKey('tools'), false);
+    });
+  }
+
+  test('review pinned subscription continuation after known depletion', () async {
+    const noPoints = FirstChannelPlan(enabled:true, apiKey:'plan-secret',
+        model:'PlanExact', workModel:'WorkExact',allowCredits:false);
+    await noPoints.save(secure);
+    Future<void> prime(int status) async {
+      final value = await MPlanQuota.read(noPoints.apiKey, refresh:true,
+          clientFactory:() => MockClient((_) async => http.Response(jsonEncode({
+            'base_resp': {'status_code':0},
+            'model_remains':[{'model_name':'general','current_weekly_status':status,
+              'current_weekly_used_percent': status == 2 ? '100%' : '60%'}],
+          }),200)));
+      expect(value?.exhausted,status == 2);
+    }
+    await prime(1);
+    await send().drain<void>();
+    await prime(2);
+    try { await send().drain<void>(); } on Exception { /* a parked continuation is fine */ }
+    expect(hosts(), [planHost]);
+  });
+
+  test('preserve alignment only once real content arrives', () async {
+    responder = (_) async => sse(
+      'data: \n\ndata: {"choices":[{"delta":{"content":"\\n  ","reasoning_content":"\\t"}}]}\n\n'
+      'data: {"choices":[{"delta":{"content":"story","reasoning_content":"thought"},"finish_reason":"stop"}]}\n\n'
+      'data: [DONE]\n\n');
+    final events = await send().toList();
+    expect(events.first.content, '\n  story');
+    expect(events.first.reasoning, '\tthought');
+    expect(events.first.finishReason, 'stop');
+    expect(events.last.done, isTrue);
+    expect(hosts(), [planHost]);
+  });
+
+  test('whitespace-only thinking never prefixes the retry', () async {
+    responder = (_) async => calls.length == 1
+        ? sse('data: {"choices":[{"delta":{"reasoning_content":"\\t "}}]}\n\ndata: [DONE]\n\n')
+        : sse();
+    final events = await send().toList();
+    expect(events.first.reasoning, isEmpty);
+    expect(events.first.content, 'ok');
+    expect(hosts(), [planHost,planHost]);
+  });
+
+  for (final scenario in ['inner', 'malformed', 'auth']) {
+    test('only a cut-off envelope retries JSON / $scenario', () async {
+      responder = (request) async {
+        if (request.url.host == official) return http.Response(okJson, 200);
+        return switch (scenario) {
+          'inner' => http.Response('{"choices":[{"message":{"content":"{"},"finish_reason":"stop"}]}', 200),
+          'malformed' => http.Response('{"choices":??}', 200),
+          _ => http.Response('', 401),
+        };
+      };
+      expect((await jsonCall())['ok'], isTrue);
+      expect(hosts(), [planHost,official]);
+    });
+  }
+
+  const optional = <Map<String,Object?>>[
+    {'type':'function','function':{'name':'agent_request','parameters':{'type':'object'}}},
+  ];
+  Future<void> model(String id) => FirstChannelPlan(
+      enabled:true, apiKey:plan.apiKey, model:id).save(secure);
+
+  test('optional rejection and network failure share two plan attempts; cache by model', () async {
+    await model('TextOnly');
+    responder = (_) async {
+      if (calls.length == 1) return http.Response('tools unsupported', 400);
+      if (calls.length == 2) throw const SocketException('interrupted');
+      return sse();
+    };
+    await send(tools:optional).drain<void>();
+    expect(hosts(), [planHost,planHost,official]);
+    expect(body(0)['tools'], isNotEmpty);
+    expect(body(1).containsKey('tools'), isFalse);
+    expect(body(2)['tools'], isNotEmpty);
+    expect(session.planAttempts, 2);
+    session = FirstChannelSession(retryDelay:Duration.zero);
+    await send(tools:optional).drain<void>();
+    expect(body(3).containsKey('tools'), isFalse);
+    await model('OtherPlan');
+    session = FirstChannelSession(retryDelay:Duration.zero);
+    await send(tools:optional).drain<void>();
+    expect(body(4)['tools'], isNotEmpty);
+    expect(hosts(), [planHost,planHost,official,planHost,planHost]);
+  });
+
+  for (final scenario in ['auth', 'quota', 'required', 'task', 'other400', 'late']) {
+    test('optional recovery never discards a required tool or an explicit refusal / $scenario', () async {
+      await model('Boundary-$scenario');
+      responder = (request) async {
+        if (request.url.host == official) return sse();
+        if (scenario == 'late' && calls.length == 1) throw const SocketException('lost');
+        if (scenario == 'quota') {
+          return http.Response('{"error":{"code":2056,"message":"tools unsupported"}}', 422);
+        }
+        return http.Response(scenario == 'other400' ? 'context length' : 'tools unsupported',
+            scenario == 'auth' ? 401 : 400);
+      };
+      await send(tools: scenario == 'task'
+          ? [{'type':'function','function':{'name':'lookup'}}] : optional,
+          toolChoice: scenario == 'required' ? 'required' : null).drain<void>();
+      expect(hosts(), [planHost, if (scenario == 'late') planHost, official]);
+      for (var i=0; i<calls.length; i++) { expect(body(i)['tools'], isNotEmpty); }
+    });
+  }
+
+  test('a newly exhausted pool blocks only plans without credit permission', () async {
+    Future<void> prime(int status) async {
+      final quota = await MPlanQuota.read(plan.apiKey, refresh:true,
+          clientFactory:() => MockClient((_) async => http.Response(jsonEncode({
+            'model_remains':[{'model_name':'general','current_weekly_status':status,
+                'current_weekly_used_percent':status == 2 ? '100%' : '25%'}],
+          }), 200)));
+      expect(quota?.exhausted,status == 2);
+    }
+    await const FirstChannelPlan(enabled:true,apiKey:'plan-secret',model:'PlanExact',allowCredits:false)
+        .save(secure);
+    await prime(1);
+    responder = (_) async {
+      if (calls.length == 1) {
+        await prime(2);
+        throw const SocketException('lost');
+      }
+      return sse();
+    };
+    await send().drain<void>();
+    expect(hosts(), [planHost,official]);
+    await prime(1);
+    session = FirstChannelSession(retryDelay:Duration.zero);
+    await send().drain<void>();
+    await prime(2);
+    await expectLater(send().drain<void>(), throwsA(isA<PinnedPlanQuotaExhausted>()));
+    expect(hosts(), [planHost,official,planHost]);
+    await plan.save(secure);
+    await prime(2);
+    session = FirstChannelSession(retryDelay:Duration.zero);
+    await send().drain<void>();
+    await send().drain<void>();
+    expect(hosts(), [planHost,official,planHost,planHost,planHost]);
+  });
+
   test('change of profile cancels the old pinned session',()async{
     await send().drain<void>();
     await const FirstChannelPlan().save(secure);

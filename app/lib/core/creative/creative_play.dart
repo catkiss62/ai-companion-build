@@ -222,15 +222,16 @@ class CreativePlay {
     }
     final client = makeClient(() async => !await choiceCurrent());
     try {
-      final apiKey = await SecureConfig.instance.readApiKey();
-      if (apiKey == null || apiKey.isEmpty) throw const FormatException('需要 DeepSeek API');
+      final firstConnection = await SecureConfig.instance.readFirstProfile();
+      final apiKey = firstConnection.apiKey;
+      if (apiKey.isEmpty) throw const FormatException('需要 DeepSeek API');
       final metadata = _sessionMetadata(before, work);
       final rules = await RuleLayerService(db).resolve(latestUserText: metadata['title'] as String,
         session: null, references: const [], nsfwActive: false, nsfwReferenceActive: false);
       final conversation = await db.recentMessagesForPrompt(limit: 10);
       stage('model');
       final choice = await client.jsonCompletion(apiKey: apiKey,
-        endpoint: await SecureConfig.instance.readEndpoint(),
+        endpoint: firstConnection.endpoint,
         model: await FirstChannelModel.read(db),
         thinking: true, effort: await FirstChannelModel.readEffort(db),
         maxTokens: 4000, requestTimeout: const Duration(seconds: 60),

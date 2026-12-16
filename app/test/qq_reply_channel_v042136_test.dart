@@ -132,6 +132,36 @@ void main(){
       }finally{client.close();}
     });
   }
+  test('QQ explicit relay retry keeps one profile while App defaults to first', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+    final config = SecureConfig.forTesting(const FlutterSecureStorage());
+    await config.writeChatProvider(ChatApiProvider.deepSeek);
+    await config.saveFirstProfile('first-fixture', 'https://first.invalid/v1/chat/completions');
+    Future<void> setRelay(String id) => config.saveSecondProfile(
+        'relay-fixture-$id', 'https://$id.invalid/v1/chat/completions', 'relay-model-$id');
+    await setRelay('original');
+    final calls = <String>[];
+    final client = DeepSeekClient(secureConfig: config, streamClientFactory: () => MockClient((req) async {
+      final payload = jsonDecode(utf8.decode(req.bodyBytes)) as Map;
+      final keyMatches = req.headers['authorization'] == 'Bearer relay-fixture-original';
+      calls.add('${req.url.host} ${payload['model']} $keyMatches');
+      if (calls.length == 1) return http.Response('temporary', 503);
+      return sse('第二通道');
+    }));
+    addTearDown(client.close);
+    final generator = QqReplyGenerator(client:client, secure:config, current:() async => true,
+      onFailure:(phase, error, index) async {
+        if (phase == 'second_reply' && index == 1) await setRelay('updated');
+      });
+    final result = await generator.generate(channel:'second', firstModel:DeepSeekModelProfile.flash,
+      firstEffort:ReasoningEffort.high, secondEffort:ReasoningEffort.low,
+      messages:const [{'role':'user','content':'试一下'}]);
+    expect(result, '第二通道');
+    expect(calls, ['original.invalid relay-model-original true', 'original.invalid relay-model-original true']);
+    expect((await config.readSecondProfile()).model, 'relay-model-updated');
+  });
+
   test('QQ rechecks accepted context after awaiting secure configuration',()async{
     var current=true,requests=0;
     final client=DeepSeekClient(streamClientFactory:()=>MockClient((request)async{

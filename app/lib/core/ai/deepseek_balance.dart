@@ -13,6 +13,18 @@ class DeepSeekBalance {
   static Timer? _midnightTimer;
   static Timer? _catchUpTimer;
   static bool _sampling = false;
+  static final _balanceUri = Uri.https('api.deepseek.com', '/user/balance');
+
+  // A relay key belongs to the relay even if its model is named DeepSeek.
+  // Null distinguishes an unsupported origin from an unconfigured key.
+  static Future<String?> _officialKey() async {
+    final profile = await SecureConfig.instance.readFirstProfile();
+    final uri = Uri.tryParse(profile.endpoint);
+    if (uri == null || uri.scheme != _balanceUri.scheme ||
+        uri.host != _balanceUri.host || uri.port != _balanceUri.port ||
+        uri.userInfo.isNotEmpty) return null;
+    return profile.apiKey.trim();
+  }
 
   /// Both runtimes install this. Work fences protect restore/transfer, while
   /// observation ordering makes overlapping successful reads harmless.
@@ -41,8 +53,8 @@ class DeepSeekBalance {
     _sampling = true;
     try {
       if (!await db.brainWorkAllowed()) return;
-      final key = (await SecureConfig.instance.readDeepSeekApiKey() ?? '').trim();
-      if (key.isEmpty || await DailyBalanceSpend.hasBaseline(db,
+      final key = await _officialKey();
+      if (key == null || key.isEmpty || await DailyBalanceSpend.hasBaseline(db,
           DailyBalanceSpend.account(key))) return;
       await display(db: db);
     } catch (_) {
@@ -56,21 +68,27 @@ class DeepSeekBalance {
     DateTime Function()? clock,
     void Function(String account, Map<String,int> balances, DateTime observed)? onSample,
   }) async {
-    final readKey = keyReader ?? SecureConfig.instance.readDeepSeekApiKey;
+    final readKey = keyReader ?? _officialKey;
     final now = clock ?? DateTime.now;
-    final key = (await readKey() ?? '').trim();
+    final String key;
+    try {
+      final value = await readKey();
+      if (keyReader == null && value == null) return 'DeepSeek 余额：仅支持官方接口';
+      key = (value ?? '').trim();
+    } catch (_) {
+      return 'DeepSeek 余额：暂时无法读取配置';
+    }
     if (key.isEmpty) return 'DeepSeek 余额：未配置 Key';
     final database = db ?? AppDatabase.instance;
     final client = clientFactory?.call() ?? http.Client();
     try {
       final fence = await database.captureBrainWorkFence();
       final requestedAt = now();
-      // Account balance is an official endpoint, independent of the custom
-      // Chat Completions endpoint. Never forward the key to a relay host.
-      final response = await client.get(
-        Uri.https('api.deepseek.com', '/user/balance'),
-        headers: {'Authorization': 'Bearer $key'},
-      ).timeout(const Duration(seconds: 8));
+      final request = http.Request('GET', _balanceUri)
+        ..followRedirects = false
+        ..headers['Authorization'] = 'Bearer $key';
+      final response = await client.send(request).then(http.Response.fromStream)
+          .timeout(const Duration(seconds: 8));
       if (response.statusCode != 200) return 'DeepSeek 余额：查询失败（HTTP ${response.statusCode}）';
       final decoded = jsonDecode(response.body);
       if (decoded is! Map || decoded['balance_infos'] is! List) {
@@ -88,7 +106,7 @@ class DeepSeekBalance {
         }
       }
       if ((await readKey() ?? '').trim() != key) {
-        return 'DeepSeek 余额：Key 已切换，请重新查询';
+        return 'DeepSeek 余额：接口或 Key 已切换，请重新查询';
       }
       if (balances.isNotEmpty && fence != null) {
         await DailyBalanceSpend.record(database, accountId: DailyBalanceSpend.account(key),

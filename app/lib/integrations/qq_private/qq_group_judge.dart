@@ -39,9 +39,9 @@ class QqGroupJudge {
     '保留当前话题中的联系，不要求另找话题，不机械套用安慰或吐槽模板。';
   Future<Map<String,dynamic>> _ask(DeepSeekModelProfile model,String instructions,String data,
     Future<bool> Function() current,String lane,{int maxTokens=100}) async {
-    final key=await secure.readApiKey(); final endpoint=await secure.readEndpoint();
-    if(key==null || key.isEmpty || !await current()) throw StateError('context_invalidated');
-    final result=await client.jsonCompletion(apiKey:key,endpoint:endpoint,model:model,requestProvider:ChatApiProvider.deepSeek,
+    final first = await secure.readFirstProfile();
+    if(first.apiKey.isEmpty || !await current()) throw StateError('context_invalidated');
+    final result=await client.jsonCompletion(apiKey:first.apiKey,endpoint:first.endpoint,model:model,requestProvider:ChatApiProvider.deepSeek,
       thinking:false,maxTokens:maxTokens,requestTimeout:const Duration(seconds:15),usageLane:lane,messages:[
         {'role':'system','content':instructions},{'role':'user','content':data}]);
     if(!await current()) throw StateError('context_invalidated');

@@ -62,7 +62,6 @@ class CompanionAlbumDiscoveryEngine {
     required String requestedSubject,
     DateTime? now,
   }) async {
-    final apiKey = await config.readVisionApiKey() ?? '';
     if (!await RoutedVisionClient.configured(config, db: db)) return 'vision_unconfigured';
     return _process(
       sourceKind: 'user_requested_web',
@@ -71,7 +70,6 @@ class CompanionAlbumDiscoveryEngine {
       sourceDomain: sourceDomain,
       title: title,
       visionContext: visionContext,
-      apiKey: apiKey,
       now: (now ?? DateTime.now()).toLocal(),
       forceSave: true,
       requestedSubject: requestedSubject,
@@ -83,7 +81,6 @@ class CompanionAlbumDiscoveryEngine {
     if ((await db.getSetting('simulated_phone_enabled')) == '0') {
       return 'disabled';
     }
-    final apiKey = await config.readVisionApiKey() ?? '';
     if (!await RoutedVisionClient.configured(config, db: db)) {
       await db.recordProviderHealthEvent(const ProviderHealthEvent(
         lane: 'vision',
@@ -109,7 +106,6 @@ class CompanionAlbumDiscoveryEngine {
           summary: web['summary']?.toString() ?? '',
           imageDescription: web['image_description']?.toString() ?? '',
         ),
-        apiKey: apiKey,
         now: instant,
       );
     }
@@ -139,7 +135,6 @@ class CompanionAlbumDiscoveryEngine {
       sourceDomain: 'fisharchive.pages.dev',
       title: fish.title,
       visionContext: _boundedVisionContext(title: fish.title),
-      apiKey: apiKey,
       now: instant,
     );
   }
@@ -151,7 +146,6 @@ class CompanionAlbumDiscoveryEngine {
     required String sourceDomain,
     required String title,
     required String visionContext,
-    required String apiKey,
     required DateTime now,
     bool forceSave = false,
     String requestedSubject = '',
@@ -208,10 +202,11 @@ class CompanionAlbumDiscoveryEngine {
       if (await downloadedFile.exists()) await downloadedFile.delete();
       downloaded = null;
       stage = 'vision';
+      final profile = vision is RoutedVisionClient ? null : await config.readVisionProfile();
       final observation = await vision.observe(
-        apiKey: apiKey,
-        endpoint: await config.readVisionEndpoint(),
-        model: await config.readVisionModel(),
+        apiKey: profile?.apiKey ?? '',
+        endpoint: profile?.endpoint ?? QwenVisionClient.defaultEndpoint,
+        model: profile?.model ?? QwenVisionClient.defaultModel,
         imageFile: draft.thumbnailFile,
         caption: visionContext,
         assessForAlbum: true,

@@ -70,10 +70,11 @@ abstract final class ImmersiveModelSelection {
   static Future<List<ImmersiveModelChoice>> options(AppDatabase db,
       {SecureConfig? secureConfig}) async {
     final secure = secureConfig ?? SecureConfig.instance;
-    final firstKey = (await secure.readDeepSeekApiKey())?.trim() ?? '';
-    final secondKey = (await secure.readAiWangYouApiKey())?.trim() ?? '';
-    final raw = await secure.readPortableSettings();
-    final secondModel = raw['aiwangyou_final_reply_model']?.trim() ?? '';
+    final first = await secure.readFirstProfile();
+    final second = await secure.readSecondProfile(configuredOnly:true);
+    final firstKey = first.apiKey;
+    final secondKey = second.apiKey;
+    final secondModel = second.model;
     // The work settings page and commission store already use these defaults
     // before the user saves a separate configuration. Keep that source visible.
     final savedWorkModel = (await db.getSetting('creative_work_model'))?.trim() ?? '';
@@ -81,14 +82,14 @@ abstract final class ImmersiveModelSelection {
     final savedWorkEffort = (await db.getSetting('creative_work_effort'))?.trim() ?? '';
     final firstModel = await FirstChannelModel.read(db);
     final effort = ReasoningEffort.fromApiName(await db.getSetting('reasoning_effort'));
-    final firstEndpoint = await secure.readDeepSeekEndpoint();
+    final firstEndpoint = first.endpoint;
     final needFirst = firstKey.isEmpty ? '请先配置第一通道' : '';
     return [
       ImmersiveModelChoice(source: ImmersiveModelSource.first,
         model: firstModel.apiName, apiKey: firstKey, endpoint: firstEndpoint,
         effort: await FirstChannelModel.readEffort(db), unavailableReason: needFirst),
       ImmersiveModelChoice(source: ImmersiveModelSource.second, model: secondModel,
-        apiKey: secondKey, endpoint: await secure.readAiWangYouEndpoint(), effort: effort,
+        apiKey: secondKey, endpoint: second.endpoint, effort: effort,
         unavailableReason: secondKey.isEmpty || secondModel.isEmpty ? '请先配置第二通道' : ''),
       await _third(secure),
       ImmersiveModelChoice(source: ImmersiveModelSource.work, model: workModel,

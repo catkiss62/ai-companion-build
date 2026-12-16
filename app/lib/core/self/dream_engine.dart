@@ -36,14 +36,15 @@ class DreamEngine {
 
   Future<Map<String, dynamic>?> _review(Map<String, Object?> material,
       BrainWorkFence fence, DeepSeekModelProfile reviewModel) async {
-    final key = (await secureConfig.readApiKey())?.trim() ?? '';
+    final firstConnection = await secureConfig.readFirstProfile();
+    final key = firstConnection.apiKey;
     if (key.isEmpty) throw const DreamReviewMissingApiKey();
     Future<bool> abort() async => !await db.brainWorkFenceCurrent(fence) ||
         !await DreamStore.idle(await db.database, DateTime.now(), manual: true);
     final client = clientFactory?.call(abort) ?? DeepSeekClient(abortWhen: abort);
     try {
       return await client.jsonCompletion(
-        apiKey: key, endpoint: await secureConfig.readEndpoint(), model: reviewModel,
+        apiKey: key, endpoint: firstConnection.endpoint, model: reviewModel,
         thinking: true, effort: ReasoningEffort.high, maxTokens: 12000,
         requestTimeout: const Duration(seconds: 120), usageLane: 'nightly_dream',
         usageExecutionId: 'dream:${material['day']}:${material['phase']}',

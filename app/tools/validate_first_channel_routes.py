@@ -21,6 +21,13 @@ seen = set()
 for path in lib.rglob('*.dart'):
     name = path.relative_to(lib).as_posix()
     src = path.read_text(encoding='utf-8')
+    if name != 'core/storage/secure_config.dart':
+        # A channel toggle between two independent reads must never change
+        # which server receives a credential, even in a background engine.
+        assert not re.search(r'\.readFinalReply(?:ApiKey|Model|Endpoint)\b', src), name
+        assert not re.search(
+            r'\.write(?:AiWangYou|Vision|Agnes)?(?:ApiKey|Endpoint)\s*\(', src
+        ), f'Use a bound profile for a credential or endpoint write: {name}'
     if re.search(r'\.tryThirdChannel\s*\(', src):
         seen.add(name)
     if re.search(r'FirstChannelRole\.(?:direct|planTest)\b', src):

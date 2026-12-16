@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:ai_companion_localfirst/core/ai/background_cost_policy.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
+import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 import 'package:ai_companion_localfirst/core/ai/memory_extractor.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_contract.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_store.dart';
@@ -149,6 +151,50 @@ void main() {
           ? const WorldBookTurnContext(roleplaySessionId: 'synthetic-fiction').encode() : ''));
     }
   }
+
+  test('post-turn summary respects the deferred batch but not an idle claim', () async {
+    const retry = 'conversation_summary_offpeak_retry_at';
+    const scope = 'conversation_summary_offpeak_scope_v1';
+    final secure = SecureConfig.instance;
+    await const FirstChannelPlan(enabled: true, apiKey: 'summary-secret').save(secure);
+    await sources(0, 14);
+    final until = DateTime.now().add(const Duration(hours: 1));
+    await db.setSettingsAtomically({
+      BackgroundCostPolicy.enabledKey: '1',
+      ConversationSummaryStore.offpeakPendingKey: '1',
+      retry: '${DateTime.now().add(const Duration(minutes: 5)).millisecondsSinceEpoch}',
+    });
+    var requests = 0;
+    final client = DeepSeekClient(client: MockClient((request) async {
+      expect(request.url.toString(), FirstChannelPlan.endpoint);
+      requests++;
+      if (requests <= 2) throw BackgroundCostDeferred(until);
+      return http.Response(jsonEncode({'choices': [
+        {'message': {'content': jsonEncode({'summary': '完成摘要', 'key_points': <String>[]})}}
+      ]}), 200, headers: {'content-type':'application/json; charset=utf-8'});
+    }));
+    addTearDown(client.close);
+    Future<void> run() => MemoryExtractor(db: db, client: client, desireEngine: DesireEngine(db))
+        .consolidateIfNeeded(apiKey: 'synthetic-test-key', endpoint: DeepSeekClient.defaultEndpoint);
+    await run();
+    expect(requests, 1);
+    expect(await db.getSetting(retry), '${until.millisecondsSinceEpoch}');
+    final receipt = (await db.getSetting(scope))!;
+    expect(receipt, isNot(contains('summary-secret')));
+    expect(receipt, isNot(contains('synthetic-test-key')));
+    await run();
+    expect(requests, 1);
+    await const FirstChannelPlan(enabled: true, apiKey: 'replacement-secret').save(secure);
+    await run();
+    expect(requests, 2);
+    await run();
+    expect(requests, 2);
+    expect(await (await db.database).query('conversation_summaries'), isEmpty);
+    await db.setSetting(retry, '0');
+    await run();
+    expect(requests, 3);
+    expect(await (await db.database).query('conversation_summaries'), hasLength(1));
+  });
 
   test('empty bounded scan keeps recovery and later sources summarize without a new chat', () async {
     await db.setSetting(BackgroundCostPolicy.enabledKey, '0');

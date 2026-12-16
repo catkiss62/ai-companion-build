@@ -22,7 +22,9 @@ assert 'attempt<=2' in gateway and gateway.count('client.streamChat(')==1
 for name in ('endpoint.apiKey','endpoint.endpoint','endpoint.model','endpoint.provider'):
     assert name in gateway,name
 assert 'FinalReplyRoute(' not in gateway and 'fallback' not in gateway.lower().split('class modeldialoguegateway')[1]
-assert 'readDeepSeekApiKey()' in gateway and 'readAiWangYouApiKey()' in gateway
+for lane in ('first', 'second'):
+    assert f'read{lane.capitalize()}Profile()' in gateway
+    assert f'apiKey:{lane}.apiKey' in gateway and f'endpoint:{lane}.endpoint' in gateway
 assert "'chat_turn_lease'" in controller and 'cancelTicket' in controller
 page=read('lib/features/model_dialogue/model_dialogue_page.dart')
 assert 'Live2D' not in page and 'ChatPortraitStage' not in page

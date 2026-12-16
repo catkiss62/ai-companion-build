@@ -2,6 +2,7 @@ import '../diagnostics/third_channel_diagnostics.dart';
 import '../ai/first_channel_model.dart';
 import '../emotion/emotion_contract.dart';
 import '../emotion/emotion_classifier_service.dart';
+import '../ai/chat_api_provider.dart';
 import '../ai/deepseek_client.dart';
 import '../ai/final_reply_failure_policy.dart';
 import '../ai/model_profile.dart';
@@ -162,15 +163,19 @@ class CalendarReminderFollowup {
 
   Future<({String text,String model})?> _generate(List<Map<String,Object?>> messages,
       Future<bool> Function() current, String occurrence, BrainWorkFence fence) async {
-    final config=SecureConfig.instance;
-    final apiKey=(await config.readApiKey())?.trim() ?? '';
-    if(apiKey.isEmpty) return null;
-    final provider = await config.readChatProvider();
+    final config = SecureConfig.instance;
+    final replyProfile = await config.readReplyProfile();
+    final provider = replyProfile.provider;
+    final firstProfile = provider.isGeminiRelay
+        ? await config.readFirstProfile()
+        : (apiKey: replyProfile.apiKey, endpoint: replyProfile.endpoint);
+    final apiKey = firstProfile.apiKey;
+    if (apiKey.isEmpty) return null;
       final finalRoute = FinalReplyRoute(secondChannelEnabled: provider.isGeminiRelay,
       onThirdDiagnostic: (await ThirdChannelDiagnostics.capture(db, lane: 'calendar_followup'))?.record);
-      final finalKey = (await config.readFinalReplyApiKey())?.trim() ?? '';
-      final finalEndpoint = await config.readFinalReplyEndpoint();
-      final finalName = await config.readFinalReplyModel();
+      final finalKey = replyProfile.apiKey;
+      final finalEndpoint = replyProfile.endpoint;
+      final finalName = replyProfile.model;
       final client = clientFactory?.call(() async => !await current()) ?? DeepSeekClient(
         abortWhen: () async => !await current(),
         onUsage: (event) => ModelUsageTelemetry.record(db, event),
@@ -190,8 +195,8 @@ class CalendarReminderFollowup {
           var finish = '';
           await for (final delta in client.streamChat(
             apiKey: finalChannel ? finalKey : apiKey,
-            endpoint: finalChannel ? finalEndpoint : await config.readEndpoint(),
-            requestProvider: finalChannel ? provider : null,
+            endpoint: finalChannel ? finalEndpoint : firstProfile.endpoint,
+            requestProvider: finalChannel ? provider : ChatApiProvider.deepSeek,
             modelName: finalChannel ? finalName : null,
             model: firstModel,
             effort: ReasoningEffort.high,

@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
+import '../../core/ai/first_channel_route.dart';
+import '../../core/ai/generation_cancellation.dart';
 import '../../core/ai/routed_vision_client.dart';
 import '../../core/database/app_database.dart';
 import '../../core/models/message_attachment.dart';
@@ -13,6 +15,14 @@ import '../../core/storage/secure_config.dart';
 import 'bili_source.dart';
 import 'video_dialogue.dart';
 import 'video_review_time.dart';
+
+// Keep the original Android code and network hint so the video queue can
+// park this job. A stopped video session cannot be resumed by changing hosts.
+class _StoppedVideoRequest extends PlatformException
+    implements GenerationSuspendedByRuntimeGateException {
+  _StoppedVideoRequest(PlatformException error)
+      : super(code: error.code, message: error.message, details: error.details);
+}
 
 class WifiVideoClient extends http.BaseClient {
   WifiVideoClient(this.session);
@@ -26,11 +36,14 @@ class WifiVideoClient extends http.BaseClient {
     if (_closed) throw StateError('这次阅读已结束');
     final key = const Uuid().v4();
     _keys.add(key);
+    final subscriptionVision = request.method == 'POST' &&
+        request.url.toString() == FirstChannelPlan.endpoint;
     try {
       final r = (await channel.invokeMapMethod<String, dynamic>('request', {
         'session': session,
         'key': key,
         'url': request.url.toString(),
+        if (subscriptionVision) 'subscriptionVision': true,
         'method': request.method,
         'headers': request.headers,
         'body': body,
@@ -41,6 +54,12 @@ class WifiVideoClient extends http.BaseClient {
         r['status'] as int,
         headers: {'location': r['location'] as String},
       );
+    } on PlatformException catch (error) {
+      if (!subscriptionVision) rethrow;
+      if (!_closed && error.code == 'vision_io') {
+        throw http.ClientException('视频识图连接中断');
+      }
+      throw _StoppedVideoRequest(error);
     } finally {
       _keys.remove(key);
     }
@@ -230,9 +249,10 @@ class VideoReader {
 
   Future<String> transcribe(Uint8List wav) async {
     final secure = SecureConfig.instance;
-    final endpoint = Uri.parse(await secure.readEndpoint());
-    final key = await secure.readApiKey();
-    if (key == null || key.trim().isEmpty) throw StateError('第一通道缺少 API Key');
+    final profile = await secure.readFirstProfile();
+    final endpoint = Uri.parse(profile.endpoint);
+    final key = profile.apiKey;
+    if (key.trim().isEmpty) throw StateError('第一通道缺少 API Key');
     if (endpoint.scheme != 'https' ||
         !endpoint.path.endsWith('/chat/completions')) {
       throw StateError('当前第一通道未配置兼容的语音转写地址');

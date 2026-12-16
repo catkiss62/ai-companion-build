@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/diagnostics/island_usage.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_scene_vision.dart';
@@ -11,6 +12,13 @@ import 'package:http/testing.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _Secure implements SecureConfig {
+  bool usePlan = false;
+  @override
+  Future<({String apiKey, String endpoint})> readFirstProfile() async =>
+      (apiKey: 'local-test', endpoint: await readEndpoint());
+  @override
+  Future<String?> readFirstPlanRaw() async => usePlan
+      ? const FirstChannelPlan(enabled:true, apiKey:'plan-fixture').encode() : null;
   @override
   Future<String?> readApiKey() async => 'local-test';
   @override
@@ -55,6 +63,7 @@ void main() {
   sqfliteFfiInit();
   late AppDatabase db;
   late IslandSceneVision vision;
+  late _Secure secure;
   final gets = <http.Request>[], posts = <http.Request>[];
   var now = DateTime(2026, 12, 15, 16);
   var current = true;
@@ -87,9 +96,10 @@ void main() {
       headers: {'content-type': 'image/png'},
     );
     post = () async => _reply('浅色高塔，有蓝色尖顶。');
+    secure = _Secure();
     vision = IslandSceneVision(
       database: db,
-      secure: _Secure(),
+      secure: secure,
       clock: () => now,
       openPictures: () => MockClient((r) async {
         gets.add(r);
@@ -252,6 +262,20 @@ void main() {
       expect(posts, hasLength(3));
     },
   );
+
+  test('scene vision passes its remaining time to subscription retries', () async {
+    secure.usePlan = true;
+    final waiting = Completer<http.Response>();
+    post = () async => posts.length == 1 ? await waiting.future : _reply('新的观察');
+    try {
+      final result = await run(timeout: const Duration(seconds: 4));
+      expect(result.summary, '新的观察');
+      expect(posts.map((p) => p.url.toString()),
+          [FirstChannelPlan.endpoint, FirstChannelPlan.endpoint]);
+    } finally {
+      waiting.complete(_reply('迟到的旧结果'));
+    }
+  });
 
   test(
     'short deadlines stop optional work before late images can start vision',

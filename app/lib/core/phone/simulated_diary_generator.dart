@@ -142,15 +142,16 @@ class DeepSeekSimulatedDiaryGenerator implements SimulatedDiaryGenerator {
     required SimulatedDiaryMaterial material,
     required List<String> recentBodies,
   }) async {
-    final apiKey = (await _secureConfig.readApiKey())?.trim() ?? '';
+    final first = await _secureConfig.readFirstProfile();
+    final apiKey = first.apiKey.trim();
     if (apiKey.isEmpty) return null;
-  final drawing = await _secureConfig.readIllustration();
+    final drawing = await _secureConfig.readIllustration();
     final wantsIllustration = drawing.active && drawing.diary;
     final client = _clientFactory();
     try {
       final payload = await client.jsonCompletion(
         apiKey: apiKey,
-        endpoint: await _secureConfig.readEndpoint(),
+        endpoint: first.endpoint,
         model: await modelLoader(),
         thinking: false,
         maxTokens: wantsIllustration ? 1650 : 1100,

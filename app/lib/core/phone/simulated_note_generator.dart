@@ -91,13 +91,14 @@ class DeepSeekSimulatedNoteGenerator implements SimulatedNoteGenerator {
     required SimulatedNoteMaterial material,
     required List<String> recentBodies,
   }) async {
-    final apiKey = (await _secureConfig.readApiKey())?.trim() ?? '';
+    final first = await _secureConfig.readFirstProfile();
+    final apiKey = first.apiKey.trim();
     if (apiKey.isEmpty || material.items.isEmpty) return null;
     final client = _clientFactory();
     try {
       final payload = await client.jsonCompletion(
         apiKey: apiKey,
-        endpoint: await _secureConfig.readEndpoint(),
+        endpoint: first.endpoint,
         model: await modelLoader(),
         thinking: false,
         maxTokens: 360,

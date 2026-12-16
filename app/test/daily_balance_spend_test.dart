@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:ai_companion_localfirst/core/ai/deepseek_balance.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/diagnostics/daily_balance_spend.dart';
+import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -146,6 +148,73 @@ void main() {
     expect(await DailyBalanceSpend.record(db, accountId: account,
       balances: {'CNY': 0}, requestedAt: at.add(const Duration(minutes: 3)),
       observedAt: at.add(const Duration(minutes: 4)), fence: current), false);
+  });
+
+  group('official balance origin', () {
+    const body = '{"balance_infos":[{"currency":"CNY","total_balance":"5"}]}';
+    const key = 'test-only-key';
+    setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+    tearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+
+    test('custom, insecure, non-standard port and unreadable profiles send nothing', () async {
+      var created = 0;
+      http.Client client() {
+        created++;
+        return MockClient((_) async => http.Response(body, 200));
+      }
+      for (final endpoint in [
+        'https://relay.invalid/v1/chat/completions',
+        'https://api.deepseek.com.relay.invalid/chat/completions',
+        'http://api.deepseek.com/chat/completions',
+        'https://api.deepseek.com:8443/chat/completions',
+        'https://user@api.deepseek.com/chat/completions',
+      ]) {
+        await SecureConfig.instance.saveFirstProfile(key, endpoint);
+        final result = await DeepSeekBalance.display(db: db, clientFactory: client, clock: () => at);
+        expect(result, contains('仅支持官方接口'));
+      }
+      final failed = await DeepSeekBalance.display(db: db, clientFactory: client,
+          keyReader: () async => throw StateError('storage unavailable'));
+      expect(failed, contains('暂时无法读取配置'));
+      expect(created, 0);
+      expect(await DailyBalanceSpend.hasBaseline(db, account, now: at), isFalse);
+    });
+
+    test('implicit and explicit official HTTPS origins use one fixed URL and never redirect', () async {
+      final requests = <http.Request>[];
+      Future<String> fetch() => DeepSeekBalance.display(db: db, clock: () => at,
+          clientFactory: () => MockClient((r) async {
+            requests.add(r);
+            return http.Response(body, 200);
+          }));
+      FlutterSecureStorage.setMockInitialValues({'deepseek_api_key': key});
+      expect(await fetch(), 'DeepSeek 余额：¥5.00');
+      await SecureConfig.instance.saveFirstProfile(key, 'https://API.deepseek.com:443/v1/chat/completions');
+      expect(await fetch(), 'DeepSeek 余额：¥5.00');
+      expect(requests, hasLength(2));
+      for (final request in requests) {
+        expect(request.url.toString(), 'https://api.deepseek.com/user/balance');
+        expect(request.headers['Authorization'], 'Bearer $key');
+        expect(request.followRedirects, isFalse);
+      }
+    });
+
+    test('switching to a custom origin mid-read drops the receipt even with the same key', () async {
+      await SecureConfig.instance.saveFirstProfile(key, SecureConfig.defaultEndpoint);
+      var sent = 0, samples = 0;
+      final result = await DeepSeekBalance.display(db: db, clock: () => at,
+        onSample: (_, __, ___) { samples++; },
+        clientFactory: () => MockClient((_) async {
+          sent++;
+          await SecureConfig.instance.saveFirstProfile(key, 'https://relay.invalid/chat/completions');
+          return http.Response(body, 200);
+        }),
+      );
+      expect(sent, 1);
+      expect(result, contains('已切换'));
+      expect(samples, 0);
+      expect(await DailyBalanceSpend.hasBaseline(db, account, now: at), isFalse);
+    });
   });
 
   test('official successful balance reads persist before display resolves; failures do not overwrite', () async {

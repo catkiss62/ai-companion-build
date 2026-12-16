@@ -4,6 +4,7 @@ import 'work_error.dart';
 import 'work_host_actions.dart';
 import 'commission_history_search.dart';
 import 'work_turn_details.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'package:uuid/uuid.dart';
 
@@ -97,9 +98,10 @@ class CommissionSession {
     void Function(String)? onRecordCreated,
   }) async {
     if (!await db.brainWorkAllowed()) throw StateError('当前设备暂停工作');
-    final key = await config.readApiKey();
-    if (key == null || key.isEmpty) throw StateError('请先配置第一通道');
-    final endpoint = await config.readEndpoint();
+    final connection = await config.readFirstProfile();
+    final key = connection.apiKey;
+    if (key.isEmpty) throw StateError('请先配置第一通道');
+    final endpoint = connection.endpoint;
     final profile = await WorkModel.read(db);
     final model = profile.model;
     final effort = profile.effort;
@@ -384,18 +386,19 @@ class CommissionSession {
       ];
       Future<ResearchPlan> streamRequest(
         List<Map<String, Object?>> messages, {
+        required FirstChannelSession session,
+        required Duration requestTimeout,
         bool finalAnswer = false,
         bool htmlOnly = false,
       }) async {
-        if (!await db.brainWorkAllowed()) throw StateError('当前设备暂停工作');
         cancel.throwIfCancelled();
         final output = StringBuffer(),
             reasoning = StringBuffer(),
             acc = AgentNativeToolCallAccumulator();
         final end = _CommissionStreamEnd();
-        final session = beginRequest();
         final stream = client.streamChat(
           firstChannelSession: session,
+          requestTimeout: requestTimeout,
           apiKey: key,
           endpoint: endpoint,
           model: model,
@@ -455,23 +458,40 @@ class CommissionSession {
         bool finalAnswer = false,
         bool htmlOnly = false,
       }) async {
+        // A 429 retries this same step, including its already-selected
+        // official fallback. Only a new step may try the subscription again.
+        final session = beginRequest();
+        final clock = Stopwatch()..start();
+        Duration remaining() {
+          cancel.throwIfCancelled();
+          final left = const Duration(seconds: 120) - clock.elapsed;
+          if (left <= Duration.zero) throw TimeoutException('本步工作已超时');
+          return left;
+        }
+
         for (var attempt = 0; ; attempt++) {
           while (limited && (chatBusy?.call() ?? false)) {
-            cancel.throwIfCancelled();
+            remaining();
             await Future<void>.delayed(const Duration(milliseconds: 200));
           }
+          if (!await db.brainWorkAllowed()) throw StateError('当前设备暂停工作');
           try {
             return await streamRequest(
               messages,
+              session: session,
+              requestTimeout: remaining(),
               finalAnswer: finalAnswer,
               htmlOnly: htmlOnly,
             );
           } on DeepSeekException catch (error) {
             if (error.statusCode != 429 || attempt >= 2) rethrow;
+            final backoff = Duration(seconds: 1 << attempt);
+            if (remaining() <= backoff) rethrow;
             limited = true;
             progress('通道限流，稍后重试');
+            cancel.throwIfCancelled();
             await cancelWithToken(
-              Future<void>.delayed(Duration(seconds: 1 << attempt)),
+              Future<void>.delayed(backoff),
               cancel,
             );
           }

@@ -58,8 +58,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       store: RepositoryImmersiveMessageLanguageVariantStore(repository),
       gateway: languageVariantGateway ??
           DeepSeekMessageLanguageVariantGateway(client: this.client),
-      apiKeyLoader: this.secureConfig.readApiKey,
-      endpointLoader: this.secureConfig.readEndpoint,
+      profileLoader: this.secureConfig.readFirstProfile,
       modelLoader: () => FirstChannelModel.read(this.db),
     );
     promptBuilder = ImmersivePromptBuilder(this.db);
@@ -240,7 +239,8 @@ class ImmersiveRoomController extends ChangeNotifier {
       _safeNotify();
       return;
     }
-    final apiKey = (await secureConfig.readApiKey())?.trim() ?? '';
+    final firstConnection = await secureConfig.readFirstProfile();
+    final apiKey = firstConnection.apiKey;
     if (apiKey.isEmpty) {
       error = '请先到“更多”→“AI 与陪伴设置”填写必填的 DeepSeek API Key。';
       _safeNotify();
@@ -298,7 +298,7 @@ class ImmersiveRoomController extends ChangeNotifier {
 
     var committed = false;
     try {
-      final endpoint = await secureConfig.readEndpoint();
+      final endpoint = firstConnection.endpoint;
 
       final routedRoom =
           (await repository.inheritActiveSpecialStyleIfNeeded(roomId))!;
@@ -402,7 +402,9 @@ class ImmersiveRoomController extends ChangeNotifier {
     } on _ImmersiveIncompleteReply catch (incomplete) {
       await _preserveIncompleteReply(user: user, cancellation: cancellation,
         workFence: workFence, content: incomplete.content, reasoning: incomplete.reasoning,
-        message: '${selectedModel.source.label}回复已截断。当前文字尚未进入房间上下文或摘要，请选择“重新生成”或“保留这段回复”。');
+        message: incomplete.finishReason == 'plan_exhausted'
+            ? 'M Plan 周额度已用尽，已停止续写。可以保留这段回复，或稍后重新生成。'
+            : '${selectedModel.source.label}回复已截断。当前文字尚未进入房间上下文或摘要，请选择“重新生成”或“保留这段回复”。');
     } on GenerationCancelledByUserException {
       if (!committed) await _finishStoppedTurn(user, workFence);
     } on BrainWorkInvalidated catch (invalidated) {
@@ -509,13 +511,20 @@ class ImmersiveRoomController extends ChangeNotifier {
     // model and connection to the first request, even if settings change.
     if ((source == ImmersiveModelSource.first || source == ImmersiveModelSource.work) &&
         ImmersivePromptBuilder.shouldContinue(streamingContent, finishReason)) {
-      streamingContent += ImmersivePromptBuilder.continuationBoundary(streamingContent, finishReason);
-      finishReason = await _streamRequest(
-        session: session,
-        selected: selected, cancellation: cancellation,
-        request: ImmersivePromptBuilder.continuationMessages(request, streamingContent),
-        displayReasoning: false, captureReasoning: false,
-      );
+      final original = streamingContent;
+      streamingContent += ImmersivePromptBuilder.continuationBoundary(original, finishReason);
+      try {
+        finishReason = await _streamRequest(
+          session: session,
+          selected: selected, cancellation: cancellation,
+          request: ImmersivePromptBuilder.continuationMessages(request, streamingContent),
+          displayReasoning: false, captureReasoning: false,
+        );
+      } on PinnedPlanQuotaExhausted {
+        streamingContent = original;
+        throw _ImmersiveIncompleteReply(content:original,
+            reasoning:_allStreamingReasoning, finishReason:'plan_exhausted');
+      }
       cancellation.throwIfCancelled();
     }
     if (FinalReplyFailurePolicy.isIncompleteFinishReason(finishReason) ||
@@ -756,7 +765,8 @@ class ImmersiveRoomController extends ChangeNotifier {
       _safeNotify();
       return;
     }
-    final internalApiKey = (await secureConfig.readApiKey())?.trim() ?? '';
+    final firstConnection = await secureConfig.readFirstProfile();
+    final internalApiKey = firstConnection.apiKey;
     if (internalApiKey.isEmpty) {
       error = '确认后需要启动正常的房间整理，请先填写 DeepSeek API Key。';
       _safeNotify();
@@ -803,7 +813,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       _draftNotice = null;
       _hint.replace('已确认截断回复；它现在会进入房间上下文与后续摘要。', temporary: true);
       _safeNotify();
-      final endpoint = await secureConfig.readEndpoint();
+      final endpoint = firstConnection.endpoint;
       final model = await FirstChannelModel.read(db);
       unawaited(_maybeRefreshRollingState(
         apiKey: internalApiKey,
@@ -847,7 +857,8 @@ class ImmersiveRoomController extends ChangeNotifier {
       _safeNotify();
       return;
     }
-    final internalApiKey = (await secureConfig.readApiKey())?.trim() ?? '';
+    final firstConnection = await secureConfig.readFirstProfile();
+    final internalApiKey = firstConnection.apiKey;
     if (internalApiKey.isEmpty) {
       error = '请先填写必填的 DeepSeek API Key。';
       _safeNotify();
@@ -888,7 +899,7 @@ class ImmersiveRoomController extends ChangeNotifier {
     _safeNotify();
     var committed = false;
     try {
-      final internalEndpoint = await secureConfig.readEndpoint();
+      final internalEndpoint = firstConnection.endpoint;
       final routedRoom =
           (await repository.inheritActiveSpecialStyleIfNeeded(roomId))!;
       room = routedRoom;
@@ -952,7 +963,9 @@ class ImmersiveRoomController extends ChangeNotifier {
     } on _ImmersiveIncompleteReply catch (incomplete) {
       await _preserveIncompleteReply(user: user, cancellation: cancellation,
         workFence: workFence, content: incomplete.content, reasoning: incomplete.reasoning,
-        message: '${selectedModel.source.label}回复已截断。当前文字尚未进入房间上下文或摘要，请选择“重新生成”或“保留这段回复”。');
+        message: incomplete.finishReason == 'plan_exhausted'
+            ? 'M Plan 周额度已用尽，已停止续写。可以保留这段回复，或稍后重新生成。'
+            : '${selectedModel.source.label}回复已截断。当前文字尚未进入房间上下文或摘要，请选择“重新生成”或“保留这段回复”。');
     } on GenerationCancelledByUserException {
       if (!committed) await _finishStoppedTurn(user, workFence);
     } on BrainWorkInvalidated catch (invalidated) {
@@ -1006,7 +1019,8 @@ class ImmersiveRoomController extends ChangeNotifier {
       await regenerateIncompleteReply();
       return;
     }
-    final internalApiKey = (await secureConfig.readApiKey())?.trim() ?? '';
+    final firstConnection = await secureConfig.readFirstProfile();
+    final internalApiKey = firstConnection.apiKey;
     if (internalApiKey.isEmpty) {
       error = '请先填写必填的 DeepSeek API Key。';
       _safeNotify();
@@ -1087,7 +1101,8 @@ class ImmersiveRoomController extends ChangeNotifier {
     if (language != ChatLanguage.chinese &&
         !_hasPlausibleLanguageVariant(message, language)) {
       if (message.id == incompleteReplyDraft?.id) {
-        final apiKey = (await secureConfig.readApiKey())?.trim() ?? '';
+        final firstConnection = await secureConfig.readFirstProfile();
+        final apiKey = firstConnection.apiKey;
         if (apiKey.isEmpty) {
           throw const MessageLanguageVariantException(
             '请先填写必填的 DeepSeek API Key。',
@@ -1096,7 +1111,7 @@ class ImmersiveRoomController extends ChangeNotifier {
         final translated = await languageVariantService.gateway.translate(
           model: await FirstChannelModel.read(db),
           apiKey: apiKey,
-          endpoint: await secureConfig.readEndpoint(),
+          endpoint: firstConnection.endpoint,
           source: ChatSegmentCodec.parseAssistantText(message.content),
           target: language,
         );

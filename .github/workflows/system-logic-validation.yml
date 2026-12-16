@@ -41,6 +41,11 @@ jobs:
             test/first_channel_vision_plan_test.dart test/immersive_model_selection_v042124_test.dart \
             test/model_dialogue_dynamic_channel_test.dart test/work_mode_v042232_test.dart \
             test/game_intent_pipeline_v042130_test.dart \
+            test/offpeak_recovery_v042165_test.dart test/daily_balance_spend_test.dart \
+            test/qq_reply_channel_v042136_test.dart test/portable_snapshot_v04256_test.dart \
+            test/reasoning_panel_translation_test.dart test/qq_public_web_relevance_v580_test.dart \
+            test/work_interaction_test.dart test/work_research_v042235_test.dart \
+            test/chat_language_variant_test.dart test/immersive_message_language_variant_test.dart \
             test/model_network_config_transfer_test.dart test/work_api_save_v042155_test.dart
       - name: Analyze all Dart sources
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
@@ -176,7 +181,6 @@ jobs:
           test/overlay_submission_v042133_test.dart
           test/qq_private_v042135_test.dart
           test/qq_memory_foundation_v042136_test.dart
-          test/qq_reply_channel_v042136_test.dart
           test/qq_group_runtime_v042137_test.dart
           test/qq_jev_identity_v042138_test.dart
           test/qq_archive_agent_v042139_test.dart
@@ -214,7 +218,6 @@ jobs:
           test/timed_reply_pipeline_v04262_test.dart
           test/conversation_history_v042126_test.dart
           test/memory_retrieval_policy_test.dart
-          test/portable_snapshot_v04256_test.dart
           test/nightly_dream_test.dart
           test/nightly_dream_pipeline_test.dart
           test/proactive_source_fence_g3_test.dart

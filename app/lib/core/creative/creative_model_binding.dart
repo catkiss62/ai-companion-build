@@ -12,11 +12,11 @@ class CreativeModelBinding {
   final String _profile;
   final String _plan;
 
-  static String _planId(FirstChannelPlan plan) {
+  static String _planId(FirstChannelPlan plan, {bool? credits}) {
     if (!plan.active || plan.workModel.trim().isEmpty) return '';
     // Changes to the unrelated chat model do not change a work pairing.
     return CreativeContract.hash(jsonEncode([
-      plan.workModel.trim(), plan.apiKey.trim(), plan.allowCredits,
+      plan.workModel.trim(), plan.apiKey.trim(), credits ?? plan.allowCredits,
     ]));
   }
 
@@ -61,7 +61,10 @@ class CreativeModelBinding {
     if (work['model'] != model) return direct;
     try {
       final plan = await FirstChannelPlan.read(SecureConfig.instance);
-      if (pair == _pair(profile, model, _planId(plan))) {
+      // +594 included a payment preference in the archived pairing. Accept
+      // either value for the same account and model, then use today's policy.
+      if (pair == _pair(profile, model, _planId(plan)) ||
+          pair == _pair(profile, model, _planId(plan, credits: !plan.allowCredits))) {
         return (role: FirstChannelRole.work, fingerprint: plan.fingerprint);
       }
     } catch (_) {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -16,7 +17,8 @@ import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 import 'package:ai_companion_localfirst/integrations/qq_private/qq_vision.dart';
 import 'package:crypto/crypto.dart';
-import 'package:flutter/services.dart' show MethodChannel;
+import 'package:ai_companion_localfirst/features/video/video_reader.dart' show WifiVideoClient;
+import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -72,10 +74,11 @@ void main() {
     ImageVisionRoute? route, bool qq = false,
     Future<http.Response> Function(http.Request)? handler,
     FirstVisionReceipt? onReceipt,
+    Duration timeout = const Duration(seconds:120),
   }) async {
     final vision = RoutedVisionClient(
       db: db, secure: secure, route: route, qq: qq,
-      onFirstReceipt: onReceipt,
+      onFirstReceipt: onReceipt, requestTimeout: timeout,
       clientFactory: () => MockClient((request) async {
         sent.add(request);
         final keyByHost = {
@@ -132,6 +135,71 @@ void main() {
     expect(body['thinking'], {'type': 'disabled'});
     expect(jsonEncode(body['messages']), contains('data:image/png;base64,${base64Encode(pixels)}'));
     expect(await spend(), isEmpty);
+  });
+
+
+  test('unresponsive Qwen leaves time for first-channel vision', () async {
+    final waiting = Completer<http.Response>();
+    try {
+      final result = await observe(route: ImageVisionRoute.qwen,
+        timeout: const Duration(seconds: 2),
+        handler: (request) async => request.url.toString() == _qwen
+            ? await waiting.future : _result());
+      expect(result.provider, 'minimax_plan');
+      expect(sent.map((r) => r.url.toString()), [_qwen, FirstChannelPlan.endpoint]);
+    } finally {
+      waiting.complete(_result());
+    }
+  });
+
+  for (final route in [ImageVisionRoute.qwen, ImageVisionRoute.first]) {
+    test('a failed $route request cannot carry an old official key across a profile change', () async {
+      await expectLater(observe(route: route, handler: (request) async {
+        await secure.saveFirstProfile('replacement-key', _first);
+        return http.Response('{"base_resp":{"status_code":2056}}', 429);
+      }), throwsA(isA<GenerationSuspendedByRuntimeGateException>()));
+      expect(sent.map((r) => r.url.toString()),
+          [route == ImageVisionRoute.qwen ? _qwen : FirstChannelPlan.endpoint]);
+    });
+  }
+
+  for (final code in ['vision_io', 'network', 'video']) {
+    test('Android video transport retries only a live route I/O error ($code)', () async {
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final urls = <String>[];
+      messenger.setMockMethodCallHandler(WifiVideoClient.channel, (call) async {
+        expect(call.method, 'request');
+        final request = call.arguments as Map;
+        urls.add(request['url'] as String);
+        expect(request['subscriptionVision'], isTrue);
+        if (urls.length == 1) throw PlatformException(code: code, details: 'route-hint');
+        return {'status': 200, 'location': '', 'body': _result().bodyBytes};
+      });
+      final vision = RoutedVisionClient(db: db, secure: secure, route: ImageVisionRoute.first,
+          clientFactory: () => WifiVideoClient('isolated-fixture'));
+      try {
+        final result = vision.observeBytes(apiKey: '', endpoint: _first,
+            model: '', imageBytes: pixels);
+        if (code == 'vision_io') {
+          expect((await result).provider, 'minimax_plan');
+          expect(urls, [FirstChannelPlan.endpoint, FirstChannelPlan.endpoint]);
+        } else {
+          await expectLater(result, throwsA(isA<PlatformException>()
+              .having((e) => e.code, 'native code', code)
+              .having((e) => e.details, 'native hint', 'route-hint')));
+          expect(urls, [FirstChannelPlan.endpoint]);
+        }
+      } finally {
+        vision.close();
+        messenger.setMockMethodCallHandler(WifiVideoClient.channel, null);
+      }
+    });
+  }
+
+  test('review early end of a vision response',() async {
+    await observe(qq:true,handler:(request) async => sent.length==1
+        ? http.Response('{"choices":[',200) : _result());
+    expect(sent.map((r)=>r.url.toString()), [FirstChannelPlan.endpoint,FirstChannelPlan.endpoint]);
   });
 
   for (final failure in ['quota', 'invalid', 'transient']) {
@@ -212,6 +280,11 @@ void main() {
     final enabled = await hash();
     await secure.writeThirdChannel(const ThirdChannelConfig());
     expect(await hash(), enabled);
+    await FirstChannelPlan(enabled: true, apiKey: _plan.apiKey, model: _plan.model,
+        workModel: 'changed-creative-model', allowCredits: false).save(secure);
+    expect(await hash(), enabled);
+    await FirstChannelPlan(enabled: true, apiKey: _plan.apiKey, model: 'changed-visual').save(secure);
+    expect(await hash(), isNot(enabled));
     await const FirstChannelPlan().save(secure);
     expect(await hash(), isNot(enabled));
   });

@@ -49,12 +49,14 @@ class ModelDialogueConfiguration {
   static Future<ModelDialogueConfiguration> load(AppDatabase db,{SecureConfig? secureConfig}) async {
     final secure=secureConfig??SecureConfig.instance;
     final effort=ReasoningEffort.fromApiName(await db.getSetting('reasoning_effort'));
+    final first = await secure.readFirstProfile();
+    final second = await secure.readSecondProfile();
     return ModelDialogueConfiguration(
-      ModelDialogueEndpoint(speaker:'deepseek',endpoint:await secure.readDeepSeekEndpoint(),
+      ModelDialogueEndpoint(speaker:'deepseek',endpoint:first.endpoint,
         model:(await FirstChannelModel.read(db)).apiName,
-        apiKey:(await secure.readDeepSeekApiKey())??'',effort:effort),
-      ModelDialogueEndpoint(speaker:'gemini',endpoint:await secure.readAiWangYouEndpoint(),
-        model:await secure.readAiWangYouModel(),apiKey:(await secure.readAiWangYouApiKey())??'',effort:effort),
+        apiKey:first.apiKey,effort:effort),
+      ModelDialogueEndpoint(speaker:'gemini',endpoint:second.endpoint,
+        model:second.model,apiKey:second.apiKey,effort:effort),
       secondChannelEnabled:(await secure.readChatProvider()).isGeminiRelay);
   }
 }

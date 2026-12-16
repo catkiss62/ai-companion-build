@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import '../ai/chat_api_provider.dart';
 import '../ai/deepseek_client.dart';
 import '../ai/final_reply_failure_policy.dart';
 import '../ai/generation_cancellation.dart';
@@ -768,8 +769,14 @@ class CedarToyAutonomyEngine {
       ((await (_apiKeyReader?.call() ?? secureConfig.readApiKey())) ?? '')
           .trim();
 
-  Future<String> _readEndpoint() =>
-      _endpointReader?.call() ?? secureConfig.readEndpoint();
+  Future<({String apiKey, String endpoint})> _readFirstProfile() async {
+    if (_apiKeyReader == null && _endpointReader == null) {
+      return secureConfig.readFirstProfile();
+    }
+    // Explicit injected test readers remain independent of the device store.
+    return (apiKey: await _readApiKey(),
+        endpoint: await (_endpointReader?.call() ?? secureConfig.readEndpoint()));
+  }
 
   CedarToyClient _client(String token) =>
       _clientFactory?.call(token) ?? CedarToyClient(token: token);
@@ -1393,8 +1400,9 @@ class CedarToyAutonomyEngine {
         return const CedarAutonomyProgress('remote_recovery_superseded');
       }
       final recoveryClient = _client(await _readToken());
-      final recoveryKey = await _readApiKey();
-      final recoveryEndpoint = await _readEndpoint();
+      final recovery = await _readFirstProfile();
+      final recoveryKey = recovery.apiKey;
+      final recoveryEndpoint = recovery.endpoint;
       return _runExecution(store: recoveryStore, gameId: stalled.gameId,
         action: '核对等待中的游戏', now: now, sourceFence: clockFence,
         body: (scope) => _advanceSessionLocked(now: now, apiKey: recoveryKey,
@@ -1409,7 +1417,8 @@ class CedarToyAutonomyEngine {
       return const CedarAutonomyProgress('solo_variety_released');
     }
     final token = await _readToken();
-    final apiKey = await _readApiKey();
+    final firstProfile = await _readFirstProfile();
+    final apiKey = firstProfile.apiKey;
     if (token.isEmpty || apiKey.isEmpty) {
       final task=await CedarTimedPlayTaskStore(db).active();
       await CedarTimedPlayTaskStore(db).noteBlocked(taskId:task?['id']?.toString() ?? '',
@@ -1421,7 +1430,7 @@ class CedarToyAutonomyEngine {
     }
     final state = await store.loadState();
     final session = state.activeSession;
-    final endpoint = await _readEndpoint();
+    final endpoint = firstProfile.endpoint;
     final client = _client(token);
     if (state.queuedSwitches.isNotEmpty) {
       final queued = state.queuedSwitches.first;
@@ -1717,11 +1726,12 @@ class CedarToyAutonomyEngine {
     final availability = await this.availability(now: now);
     if (!availability.available) return CedarAutonomyProgress(availability.reason);
     final token = await _readToken();
-    final apiKey = await _readApiKey();
+    final firstProfile = await _readFirstProfile();
+    final apiKey = firstProfile.apiKey;
     if (token.isEmpty || apiKey.isEmpty) {
       return const CedarAutonomyProgress('missing_config');
     }
-    final endpoint = await _readEndpoint();
+    final endpoint = firstProfile.endpoint;
     final client = _client(token);
     final store = CedarToyActivityStore(db);
     var session = await store.load();
@@ -2780,12 +2790,13 @@ game=${session.gameId}
       },
     ];
 
-    final finalProvider = await secureConfig.readChatProvider();
+    final replyProfile = await secureConfig.readReplyProfile();
+    final finalProvider = replyProfile.provider;
     final finalRoute = FinalReplyRoute(secondChannelEnabled: finalProvider.isGeminiRelay,
       onThirdDiagnostic: (await ThirdChannelDiagnostics.capture(db, lane: 'cedar_live_share'))?.record);
-    final finalKey = (await secureConfig.readFinalReplyApiKey())?.trim() ?? '';
-    final finalEndpoint = await secureConfig.readFinalReplyEndpoint();
-    final finalModel = await secureConfig.readFinalReplyModel();
+    final finalKey = replyProfile.apiKey;
+    final finalEndpoint = replyProfile.endpoint;
+    final finalModel = replyProfile.model;
 
     Future<String> request({
       required bool gemini,
@@ -2808,7 +2819,7 @@ game=${session.gameId}
               ]
             : prompt,
         endpoint: gemini ? finalEndpoint : endpoint,
-        requestProvider: gemini ? finalProvider : null,
+        requestProvider: gemini ? finalProvider : ChatApiProvider.deepSeek,
         modelName: gemini ? finalModel : null,
         thinking: false,
         cancellationToken: cancellationToken,

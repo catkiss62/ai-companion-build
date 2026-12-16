@@ -84,14 +84,15 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
 
   Future<Map<String, dynamic>?> _review(Map<String, Object?> material, BrainWorkFence fence) async {
     final config = SecureConfig.instance;
-    final key = (await config.readApiKey())?.trim() ?? '';
+    final firstConnection = await config.readFirstProfile();
+    final key = firstConnection.apiKey;
     if (key.isEmpty) return null;
     final client = DeepSeekClient(abortWhen: () async =>
       !await db.brainWorkFenceCurrent(fence) ||
       !await CreativeAutonomyPolicy.idle(await db.database, DateTime.now(), grace: false),
       onUsage: (event) async { if (await db.brainWorkFenceCurrent(fence)) await ModelUsageTelemetry.record(db, event); });
     try {
-      return await client.jsonCompletion(apiKey: key, endpoint: await config.readEndpoint(),
+      return await client.jsonCompletion(apiKey: key, endpoint: firstConnection.endpoint,
         model: await FirstChannelModel.read(db),
         effort: await FirstChannelModel.readEffort(db),
         thinking: true, maxTokens: null, requestTimeout: const Duration(seconds: 90),

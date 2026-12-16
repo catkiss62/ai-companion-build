@@ -1261,8 +1261,10 @@ class QqRuntime {
     final fence=await store.capture(conversationId:cid);
     final conversations=await store.conversations(scope(c));final conversation=conversations.where((x)=>x['id']==cid).firstOrNull;
     if(conversation==null) return;
-    final key=await secure.readApiKey();if(key==null || key.isEmpty)return;
-    final deferred = await BackgroundCostPolicy.deferredUntil(store.db, now(), config: secure);
+    final first = await secure.readFirstProfile();
+    if (first.apiKey.isEmpty) return;
+    final deferred = await BackgroundCostPolicy.deferredUntil(store.db, now(), config: secure,
+        endpoint: first.endpoint);
     if (deferred != null) {
       _maintenanceTimers.remove(cid)?.cancel();
       if (!_stopped) _maintenanceTimers[cid] = Timer(deferred.difference(now()), () => _enqueueSummary(cid, idle: idle));
@@ -1277,9 +1279,8 @@ class QqRuntime {
       await QqWorkQueue.current(await store.db.database,claim.workId,claim.runToken);
     final client=clientFactory(() async=>!await current());_clients.add(client);
     try {
-      final endpoint=await secure.readEndpoint();
       if(!await current()) return;
-      final result=await BackgroundCostPolicy.deferrable(store.db,() async=>client.jsonCompletion(apiKey:key,endpoint:endpoint,model:await FirstChannelModel.read(store.db),
+      final result=await BackgroundCostPolicy.deferrable(store.db,() async=>client.jsonCompletion(apiKey:first.apiKey,endpoint:first.endpoint,model:await FirstChannelModel.read(store.db),
         requestProvider:ChatApiProvider.deepSeek,thinking:false,maxTokens:1600,requestTimeout:const Duration(seconds:30),usageLane:'qq_archive_memory',messages:[
           {'role':'system','content':'将QQ原文择要整理成可追溯的经历笔记，返回JSON {"memory":"...或空串","share":"值得自然向本人提起的一小段经历线索，或空串"}。'
             '不是每句都记忆。保留真实说话者、群成员身份、时间、计划/完成/取消、纠正和不确定性。旁听不写成亲自参与。'

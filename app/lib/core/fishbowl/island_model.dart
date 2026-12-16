@@ -99,15 +99,14 @@ class IslandModel {
   }) async {
     final db = AppDatabase.instance;
     final secure = SecureConfig.instance;
-    final key = await secure.readDeepSeekApiKey();
-    if (key == null || key.trim().isEmpty) throw const IslandError('请先配置第一通道。');
+    final first = await secure.readFirstProfile();
+    if (first.apiKey.isEmpty) throw const IslandError('请先配置第一通道。');
     Future<bool> stop() async =>
         (window != null && window.modelTime == Duration.zero) ||
         await cancelled() ||
         !await db.brainWorkAllowed();
     if (await stop()) throw const IslandError('当前任务已暂停或回合已截止。');
     final model = await FirstChannelModel.read(db);
-    final endpoint = await secure.readDeepSeekEndpoint();
     final client = DeepSeekClient(
       abortWhen: stop,
       onUsage: (event) => ModelUsageTelemetry.record(db, event),
@@ -117,9 +116,9 @@ class IslandModel {
       if (timeout < const Duration(seconds: 1))
         throw const IslandError('回合剩余时间不足。');
       final result = await client.jsonCompletion(
-        apiKey: key,
+        apiKey: first.apiKey,
         model: model,
-        endpoint: endpoint,
+        endpoint: first.endpoint,
         thinking: true,
         effort: window?.effort(fixedHigh: fixedHigh) ?? ReasoningEffort.high,
         requestTimeout: timeout,

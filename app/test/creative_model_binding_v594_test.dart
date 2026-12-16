@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:ai_companion_localfirst/core/ai/background_cost_policy.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
+import 'package:ai_companion_localfirst/core/ai/m_plan_quota.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_contract.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_model_binding.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_store.dart';
@@ -89,6 +90,29 @@ void main() {
       expect(jsonEncode(result), isNot(contains('-secret')));
     });
   }
+
+
+  test('review changing credits alone keeps a live work pairing',() async {
+    final work = await commission();
+    final binding = await CreativeModelBinding.resolve(db,work,followsFirst:true);
+    expect(binding.role,FirstChannelRole.work);
+    await FirstChannelPlan(enabled:true,apiKey:plan.apiKey,model:plan.model,
+        workModel:plan.workModel,allowCredits:!plan.allowCredits).save(secure);
+    final updated = await CreativeModelBinding.resolve(db,work,followsFirst:true);
+    expect(updated.role,FirstChannelRole.work);
+    expect(updated.fingerprint, (await FirstChannelPlan.read(secure)).fingerprint);
+    // Current credit policy must be respected, even for work created before
+    // the user changed it. Use only the injected weekly allowance.
+    await MPlanQuota.read(plan.apiKey, clientFactory: () => MockClient((_) async =>
+      http.Response(jsonEncode({'model_remains': [
+        {'model_name':'general', 'current_weekly_status':1,
+          'current_weekly_used_percent':25}
+      ]}), 200)));
+    addTearDown(() => MPlanQuota.invalidate(plan.apiKey));
+    expect(MPlanQuota.cached(plan.apiKey)?.remainingPercent, 75);
+    await tick();
+    expectCall(sent.single, FirstChannelPlan.endpoint, plan.apiKey, plan.workModel);
+  });
 
   test('independent profile never uses plan, even when URL and key match', () async {
     await secure.writeWorkConfiguration(independent: true,

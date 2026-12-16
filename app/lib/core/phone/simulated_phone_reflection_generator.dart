@@ -73,13 +73,14 @@ class SimulatedPhoneReflectionGenerator {
     required Map<String, Object?> evidence,
     required List<String> recentBodies,
   }) async {
-    final key = (await _config.readApiKey())?.trim() ?? '';
+    final first = await _config.readFirstProfile();
+    final key = first.apiKey.trim();
     if (key.isEmpty) return null;
     final client = _clientFactory();
     try {
       return await client.jsonCompletion(
         apiKey: key,
-        endpoint: await _config.readEndpoint(),
+        endpoint: first.endpoint,
         model: await modelLoader(),
         thinking: false,
         maxTokens: 420,

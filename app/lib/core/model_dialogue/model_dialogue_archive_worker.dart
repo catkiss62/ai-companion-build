@@ -179,13 +179,13 @@ class ModelDialogueArchiveWorker {
   Future<Map<String, dynamic>> _generate(ModelDialogueRoom room,
       List<ModelDialogueMessage> messages, BrainWorkFence fence) async {
     final config = SecureConfig.instance;
-    final key = (await config.readDeepSeekApiKey())?.trim() ?? '';
-    if (key.isEmpty) throw const FormatException('missing_archive_key');
+    final first = await config.readFirstProfile();
+    if (first.apiKey.isEmpty) throw const FormatException('missing_archive_key');
     final client = DeepSeekClient(abortWhen: () async => !await db.brainWorkFenceCurrent(fence) ||
         await db.isLocalLeaseHeld('chat_turn_lease'),
         onUsage: (event) => ModelUsageTelemetry.record(db, event));
     try {
-      return await client.jsonCompletion(apiKey: key, endpoint: await config.readDeepSeekEndpoint(),
+      return await client.jsonCompletion(apiKey: first.apiKey, endpoint: first.endpoint,
           requestProvider: ChatApiProvider.deepSeek,
           model: await FirstChannelModel.read(db),
           thinking: false, maxTokens: 2600, requestTimeout: const Duration(seconds: 60),

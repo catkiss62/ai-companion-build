@@ -49,7 +49,7 @@ require(
     'CedarActionTransportPolicy.immediateResponseParams',
     'finalProvider.isGeminiRelay',
     "apiKey: gemini ? finalKey : apiKey",
-    "requestProvider: gemini ? finalProvider : null",
+    "requestProvider: gemini ? finalProvider : ChatApiProvider.deepSeek",
     'AgentToolTextEnvelope.looksLikeMachinePayload',
 )
 require(

@@ -38,13 +38,15 @@ def main() -> None:
         "readFinalReplyEndpoint",
     )
     proactive = read("lib/core/desire/proactive_engine.dart")
-    require(proactive, "secureConfig.readApiKey()", "secureConfig.readEndpoint()")
+    require(proactive, "secureConfig.readFirstProfile()", "firstProfile.apiKey", "firstProfile.endpoint")
     # +262: the DeepSeek key remains mandatory for internal work and fallback;
     # +285: the configured second channel owns the first draft and semantic repairs;
     # +347: one retry stays in that channel before fallback. The extracted
     # candidate helper never delivers messages or charges proactive quota.
-    require(proactive, "secureConfig.readFinalReplyApiKey()",
-            "secureConfig.readFinalReplyEndpoint()",
+    # +594 follow-up: the selected provider, credential, endpoint and model
+    # belong to one snapshot, never four independent reads of the switch.
+    require(proactive, "secureConfig.readReplyProfile()", "replyProfile.provider",
+            "replyProfile.apiKey", "replyProfile.endpoint", "replyProfile.model",
             "FinalReplyRoute(secondChannelEnabled: finalProvider.isGeminiRelay,",
             "ProactiveFinalReplyRetry.generate<_ProactiveGenerationCandidate>",
             "canContinue: proactiveRequestAllowed",

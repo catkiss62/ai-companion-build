@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../ai/chat_api_provider.dart';
@@ -72,6 +73,108 @@ class SecureConfig {
       ? _storage.delete(key: key)
       : _storage.write(key: key, value: value);
 
+  // Bind each device key to its intended HTTP origin *before* changing
+  // either legacy field. The digest lives only in secure storage. A concurrent
+  // engine or a restart during a partial save cannot use a mixed pair.
+  static String _bindingKey(String field) => 'model_origin_v1:$field';
+
+  static String _binding(String key, String endpoint) {
+    final uri = Uri.parse(endpoint.trim());
+    return sha256.convert(utf8.encode(jsonEncode([
+      uri.scheme, uri.host, uri.port, key.trim(),
+    ]))).toString();
+  }
+
+  Future<String?> _bindingFor(String field) async {
+    try {
+      return await _storage.read(key:_bindingKey(field));
+    } on MissingPluginException {
+      // A fixture may implement all credential getters without a platform.
+      if (identical(this, instance)) rethrow;
+      return null;
+    }
+  }
+
+  Future<({String apiKey, String endpoint, String model})> _profile(
+    String field,
+    Future<String?> Function() keyReader,
+    Future<String> Function() endpointReader, [
+    Future<String> Function()? modelReader,
+  ]) async {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final stamp = await _bindingFor(field);
+      final apiKey = (await keyReader() ?? '').trim();
+      final endpoint = (await endpointReader()).trim();
+      final model = (await modelReader?.call()) ?? '';
+      if (stamp != await _bindingFor(field)) continue;
+      // Old installations have no stamp until their first explicit save.
+      if (apiKey.isEmpty || stamp == null || stamp == _binding(apiKey, endpoint)) {
+        return (apiKey: apiKey, endpoint: endpoint, model: model);
+      }
+    }
+    return (apiKey:'', endpoint:_portableServices[field]!.fallback, model:'');
+  }
+
+  Future<({String apiKey, String endpoint})> readFirstProfile() async {
+    final p = await _profile(_endpointName, readApiKey, readEndpoint);
+    return (apiKey:p.apiKey, endpoint:p.endpoint);
+  }
+
+  Future<({String apiKey, String endpoint, String model})>
+      readSecondProfile({bool configuredOnly = false}) => _profile(
+          _aiWangYouEndpointName, readAiWangYouApiKey, readAiWangYouEndpoint,
+          configuredOnly ? readConfiguredAiWangYouModel : readAiWangYouModel);
+
+  Future<({String apiKey, String endpoint, String model})> readVisionProfile() =>
+      _profile(_visionEndpointName, readVisionApiKey, readVisionEndpoint, readVisionModel);
+
+  Future<({String apiKey, String endpoint, String model})> readAgnesProfile() =>
+      _profile(_agnesEndpointName, readAgnesApiKey, readAgnesEndpoint, readAgnesModel);
+
+  Future<({ChatApiProvider provider, String apiKey, String endpoint, String model})>
+      readReplyProfile() async {
+    // Read the switch once. Every field then comes from that specific lane.
+    final provider = await readChatProvider();
+    if (provider.isGeminiRelay) {
+      final p = await readSecondProfile();
+      return (provider:provider, apiKey:p.apiKey, endpoint:p.endpoint, model:p.model);
+    }
+    final p = await readFirstProfile();
+    return (provider:provider, apiKey:p.apiKey, endpoint:p.endpoint, model:'');
+  }
+
+  Future<void> _bind(String field, String key, String endpoint) async {
+    final url = endpoint.trim().isEmpty ? _portableServices[field]!.fallback : endpoint;
+    await _storage.write(key:_bindingKey(field), value:_binding(key, url));
+  }
+
+  Future<void> saveFirstProfile(String key, String endpoint) async {
+    await _bind(_endpointName, key, endpoint);
+    await writeEndpoint(endpoint);
+    await writeApiKey(key);
+  }
+
+  Future<void> saveSecondProfile(String key, String endpoint, String model) async {
+    await _bind(_aiWangYouEndpointName, key, endpoint);
+    await writeAiWangYouEndpoint(endpoint);
+    await writeAiWangYouModel(model);
+    await writeAiWangYouApiKey(key);
+  }
+
+  Future<void> saveVisionProfile(String key, String endpoint, String model) async {
+    await _bind(_visionEndpointName, key, endpoint);
+    await writeVisionEndpoint(endpoint);
+    await writeVisionModel(model);
+    await writeVisionApiKey(key);
+  }
+
+  Future<void> saveAgnesProfile(String key, String endpoint, String model) async {
+    await _bind(_agnesEndpointName, key, endpoint);
+    await writeAgnesEndpoint(endpoint);
+    await writeAgnesModel(model);
+    await writeAgnesApiKey(key);
+  }
+
   // The settings page writes secure values first, and commits all SQLite
   // settings in a single transaction last. Restore the original *raw* values
   // (including absence), never computed defaults from the display getters.
@@ -81,6 +184,8 @@ class SecureConfig {
     _modelWriteBusy = true;
     try {
       final owned = <String>{
+        // Restore guards last, after both key and address are back in place.
+        for (final field in _portableServices.keys) _bindingKey(field),
         ...portableKeys, _apiKeyName, _aiWangYouApiKeyName, _visionApiKeyName,
         _thirdChannelName, workConnectionKey, _tavilyApiKeyName, _agnesApiKeyName,
         _openRouterApiKeyName, _weatherApiKeyName, _firstPlanName,
@@ -94,12 +199,37 @@ class SecureConfig {
       } catch (_) {
         var incomplete = false;
         for (final key in before.keys.toList().reversed) {
+          if (key.startsWith('model_origin_v1:')) continue;
           try {
             if (await _storage.read(key: key) != before[key]) {
               await _writeRaw(key, before[key]);
             }
           } catch (_) {
             // A single damaged entry must not block restoring the others.
+            incomplete = true;
+          }
+        }
+        for (final entry in _portableServices.entries) {
+          final field = entry.key;
+          final key = entry.value.secret;
+          final guard = _bindingKey(field);
+          try {
+            if (await _storage.read(key: guard) == before[guard]) continue;
+            if (await _storage.read(key: field) != before[field] ||
+                await _storage.read(key: key) != before[key]) {
+              // Never remove the only binding check from a half-rolled-back pair.
+              incomplete = true;
+              continue;
+            }
+            final old = before[guard];
+            if (old != null) {
+              await _writeRaw(guard, old);
+            } else {
+              // Keep a verified stamp for legacy data: concurrent readers must
+              // detect the write even if they started before this first save.
+              await _bind(field, before[key] ?? '', before[field] ?? '');
+            }
+          } catch (_) {
             incomplete = true;
           }
         }
@@ -170,6 +300,7 @@ class SecureConfig {
           final uri = Uri.tryParse(value);
           if (uri == null ||
               !uri.hasAuthority ||
+              uri.host.isEmpty ||
               !const {'http', 'https'}.contains(uri.scheme) ||
               uri.userInfo.isNotEmpty ||
               uri.queryParameters.keys.any(_credentialParameter)) {
@@ -217,6 +348,34 @@ class SecureConfig {
     return validatePortableSettings(values);
   }
 
+  // Ordinary archives carry addresses but never the corresponding keys.
+  // Compare effective origins, including defaults when the stored URL is
+  // empty. A missing URL in an archive must not reset a keyed custom relay.
+  static const _portableServices = {
+    _endpointName: (secret: _apiKeyName, fallback: defaultEndpoint),
+    _aiWangYouEndpointName: (
+      secret: _aiWangYouApiKeyName, fallback: ChatApiProvider.aiWangYouEndpoint,
+    ),
+    _visionEndpointName: (secret: _visionApiKeyName, fallback: defaultVisionEndpoint),
+    _agnesEndpointName: (secret: _agnesApiKeyName, fallback: defaultAgnesEndpoint),
+  };
+
+  Future<bool> _keepLocalEndpoint(String key, String? incoming) async {
+    final service = _portableServices[key];
+    if (service == null) return false;
+    final secret = await _storage.read(key: service.secret);
+    if (secret == null || secret.trim().isEmpty) return false;
+    Uri? effective(String? raw) {
+      final url = raw?.trim() ?? '';
+      return Uri.tryParse(url.isEmpty ? service.fallback : url);
+    }
+
+    final local = effective(await _storage.read(key: key));
+    final next = effective(incoming);
+    return local == null || next == null || local.scheme != next.scheme ||
+        local.host != next.host || local.port != next.port;
+  }
+
   Future<void> replacePortableSettings(
     Map<String, String?> values, {
     bool restoringLocal = false,
@@ -229,12 +388,14 @@ class SecureConfig {
       final value = values[key];
       // Only the initial activation may skip a write. Recheck the live value
       // because the snapshot predates the journal and media directory swaps.
-      // Recovery and rollback always reapply the whole selected configuration.
+      // Recovery checks the live binding too. Only exact local rollback
+      // restores the pre-transaction values without the origin guard.
       if (!restoringLocal && beforeRestore != null &&
           beforeRestore.containsKey(key) && beforeRestore[key] == value &&
           await _storage.read(key: key) == value) {
         continue;
       }
+      if (!restoringLocal && await _keepLocalEndpoint(key, value)) continue;
       if (value == null) {
         await _storage.delete(key: key);
       } else {
@@ -301,9 +462,12 @@ class SecureConfig {
       }
     } else {
       final config = await readWorkConfiguration();
-      pair = config['mode'] == 'independent'
-        ? {'mode': 'independent', 'key': config['key'], 'endpoint': config['endpoint']}
-        : {'mode': 'follow', 'key': await readApiKey() ?? '', 'endpoint': await readEndpoint()};
+      if (config['mode'] == 'independent') {
+        pair = {'mode':'independent','key':config['key'],'endpoint':config['endpoint']};
+      } else {
+        final first = await readFirstProfile();
+        pair = {'mode':'follow','key':first.apiKey,'endpoint':first.endpoint};
+      }
     }
     final key = pair['key'] as String? ?? '';
     final endpoint = pair['endpoint'] as String? ?? '';
@@ -319,7 +483,7 @@ class SecureConfig {
       await _storage.write(key: '$_workArchivePrefix$id', value: jsonEncode(pair));
     }
     final followsFirst = mode == 'follow' && (profileId.isEmpty ||
-        (await readApiKey() == key && await readEndpoint() == endpoint));
+        await readFirstProfile() == (apiKey:key, endpoint:endpoint));
     return (apiKey: key, endpoint: endpoint, id: id, followsFirst: followsFirst);
   }
 

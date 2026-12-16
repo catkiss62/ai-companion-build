@@ -134,12 +134,12 @@ class QqPublicWeb {
         : null;
     var query = page == null ? release?.query ?? directQuery(focus) : null;
     if (page == null && query == null) {
-      final key = (await secure.readApiKey())?.trim() ?? '';
-      if (key.isEmpty || !await current()) return '';
+      final first = await secure.readFirstProfile();
+      if (first.apiKey.isEmpty || !await current()) return '';
       try {
         final result = await planner.jsonCompletion(
-          apiKey: key,
-          endpoint: await secure.readEndpoint(),
+          apiKey: first.apiKey,
+          endpoint: first.endpoint,
           model: model,
           requestProvider: ChatApiProvider.deepSeek,
           thinking: false,

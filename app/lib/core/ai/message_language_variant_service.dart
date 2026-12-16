@@ -167,14 +167,37 @@ class MessageLanguageVariantDecoder {
       variant.segments.every((item) => isPlausibleText(item.text, target));
 }
 
+typedef TranslationProfileLoader = Future<({String apiKey, String endpoint})> Function();
+
+/// Device-backed translations always use an atomic profile. Older injected
+/// gateways can still supply both fixture readers, never half a device profile.
+TranslationProfileLoader translationProfileLoader(
+  TranslationProfileLoader? profileLoader,
+  Future<String?> Function()? apiKeyLoader,
+  Future<String> Function()? endpointLoader,
+) {
+  if (profileLoader != null) return profileLoader;
+  if (apiKeyLoader == null && endpointLoader == null) {
+    return SecureConfig.instance.readFirstProfile;
+  }
+  if (apiKeyLoader == null || endpointLoader == null) {
+    throw ArgumentError('翻译接口需要成对提供密钥和地址。');
+  }
+  return () async => (
+    apiKey: (await apiKeyLoader())?.trim() ?? '',
+    endpoint: await endpointLoader(),
+  );
+}
+
 class MessageLanguageVariantService {
   MessageLanguageVariantService({
     required this.store,
     required this.gateway,
-    required this.apiKeyLoader,
-    required this.endpointLoader,
+    TranslationProfileLoader? profileLoader,
+    Future<String?> Function()? apiKeyLoader,
+    Future<String> Function()? endpointLoader,
     required this.modelLoader,
-  });
+  }) : _profileLoader = translationProfileLoader(profileLoader, apiKeyLoader, endpointLoader);
 
   factory MessageLanguageVariantService.standard({
     required AppDatabase db,
@@ -184,15 +207,13 @@ class MessageLanguageVariantService {
       MessageLanguageVariantService(
         store: DatabaseMessageLanguageVariantStore(db),
         gateway: DeepSeekMessageLanguageVariantGateway(client: client),
-        apiKeyLoader: secureConfig.readApiKey,
-        endpointLoader: secureConfig.readEndpoint,
+        profileLoader: secureConfig.readFirstProfile,
         modelLoader: () => FirstChannelModel.read(db),
       );
 
   final MessageLanguageVariantStore store;
   final MessageLanguageVariantGateway gateway;
-  final Future<String?> Function() apiKeyLoader;
-  final Future<String> Function() endpointLoader;
+  final TranslationProfileLoader _profileLoader;
   final Future<DeepSeekModelProfile> Function() modelLoader;
   final Map<String, Future<ChatLanguageVariant>> _inFlight =
       <String, Future<ChatLanguageVariant>>{};
@@ -236,7 +257,8 @@ class MessageLanguageVariantService {
     if (source.isEmpty) {
       throw const MessageLanguageVariantException('这条消息没有可翻译正文。');
     }
-    final apiKey = (await apiKeyLoader())?.trim() ?? '';
+    final profile = await _profileLoader();
+    final apiKey = profile.apiKey.trim();
     if (apiKey.isEmpty) {
       throw const MessageLanguageVariantException(
         '请先到“AI 与陪伴设置”填写所选聊天提供商的 API Key。',
@@ -245,7 +267,7 @@ class MessageLanguageVariantService {
     final translated = await gateway.translate(
       model: await modelLoader(),
       apiKey: apiKey,
-      endpoint: await endpointLoader(),
+      endpoint: profile.endpoint,
       source: source,
       target: language,
     );

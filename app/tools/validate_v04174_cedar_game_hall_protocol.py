@@ -58,7 +58,9 @@ require(
     "endpoint: gemini ? finalEndpoint : endpoint",
 )
 autonomy = read("lib/core/mcp/cedar_toy_autonomy_engine.dart")
-assert "readFinalReplyApiKey" in autonomy
+assert "secureConfig.readReplyProfile()" in autonomy
+for field in ("provider", "apiKey", "endpoint", "model"):
+    assert f"replyProfile.{field}" in autonomy
 assert "cedar_room_final_reply" in autonomy
 assert "FinalReplyFailurePolicy.maxGeminiAttempts" not in autonomy
 assert "final recent = await db.recentMessages(limit: 8)" not in autonomy

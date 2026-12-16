@@ -38,7 +38,7 @@ for token in (
 
 send_start = controller.index("Future<void> send(String rawText)")
 boundary = controller.index("isReservedSystemInspectionCommand(text)", send_start)
-api_key = controller.index("secureConfig.readApiKey()", send_start)
+api_key = controller.index("secureConfig.readFirstProfile()", send_start)
 persist = controller.index("repository.addMessage(", send_start)
 assert boundary < api_key < persist
 

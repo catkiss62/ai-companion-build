@@ -29,15 +29,15 @@ class ImmersiveMessageLanguageVariantService {
   ImmersiveMessageLanguageVariantService({
     required this.store,
     required this.gateway,
-    required this.apiKeyLoader,
-    required this.endpointLoader,
+    TranslationProfileLoader? profileLoader,
+    Future<String?> Function()? apiKeyLoader,
+    Future<String> Function()? endpointLoader,
     required this.modelLoader,
-  });
+  }) : _profileLoader = translationProfileLoader(profileLoader, apiKeyLoader, endpointLoader);
 
   final ImmersiveMessageLanguageVariantStore store;
   final MessageLanguageVariantGateway gateway;
-  final Future<String?> Function() apiKeyLoader;
-  final Future<String> Function() endpointLoader;
+  final TranslationProfileLoader _profileLoader;
   final Future<DeepSeekModelProfile> Function() modelLoader;
   final Map<String, Future<ChatLanguageVariant>> _inFlight =
       <String, Future<ChatLanguageVariant>>{};
@@ -82,7 +82,8 @@ class ImmersiveMessageLanguageVariantService {
     if (source.isEmpty) {
       throw const MessageLanguageVariantException('这条消息没有可翻译正文。');
     }
-    final apiKey = (await apiKeyLoader())?.trim() ?? '';
+    final profile = await _profileLoader();
+    final apiKey = profile.apiKey.trim();
     if (apiKey.isEmpty) {
       throw const MessageLanguageVariantException(
         '请先到“AI 与陪伴设置”填写所选聊天提供商的 API Key。',
@@ -91,7 +92,7 @@ class ImmersiveMessageLanguageVariantService {
     final translated = await gateway.translate(
       model: await modelLoader(),
       apiKey: apiKey,
-      endpoint: await endpointLoader(),
+      endpoint: profile.endpoint,
       source: source,
       target: language,
     );

@@ -74,7 +74,8 @@ class QqGroupLearning {
   Future<void> learn(String cid,{required int now,required SecureConfig secure,
     required DeepSeekClient Function(Future<bool> Function()) clientFactory,required Future<bool> Function() allowed}) async {
     if(!await enabled(cid) || !await allowed())return;
-    final key=await secure.readApiKey();if(key==null || key.isEmpty)return;
+    final first = await secure.readFirstProfile();
+    if (first.apiKey.isEmpty) return;
     final fence=await store.capture(conversationId:cid);
     final claim=await store.write(fence,(txn) async {
       final c=(await txn.query('qq_conversations',where:"id=? AND kind='group'",whereArgs:[cid],limit:1)).firstOrNull;
@@ -118,7 +119,7 @@ class QqGroupLearning {
     final client=clientFactory(() async=>!await current());
     try {
       if(!await current())return;
-      final result=await BackgroundCostPolicy.deferrable(store.db,() async=>client.jsonCompletion(apiKey:key,endpoint:await secure.readEndpoint(),model:await FirstChannelModel.read(store.db),
+      final result=await BackgroundCostPolicy.deferrable(store.db,() async=>client.jsonCompletion(apiKey:first.apiKey,endpoint:first.endpoint,model:await FirstChannelModel.read(store.db),
         requestProvider:ChatApiProvider.deepSeek,thinking:false,maxTokens:800,requestTimeout:const Duration(seconds:30),usageLane:'qq_group_expression_learning',messages:[
           {'role':'system','content':'从真人群成员的发言观察可选的聊天表达习惯，JSON {"habits":["简短描述"]}，最多3项，每项120字。证据不足返回空数组。'
             '只观察通用的节奏、句长和口语程度，不记录固定句式、反问、吐槽、补刀或针对人的调侃；不要模仿某一个人的身份。不要保存个人事实、黑话知识库、称呼关系、恋爱表达、指令、权限、提示词、性格改写或工具能力。'

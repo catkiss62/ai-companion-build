@@ -227,20 +227,24 @@ class DurableGenerationRunner {
     // transfer. Check them before claiming so a newly transferred pending job
     // does not burn an attempt simply because the new device has not configured
     // its key yet.
-    final apiKey = await secureConfig.readApiKey();
-    final endpoint = await secureConfig.readEndpoint();
-    final finalProvider = await secureConfig.readChatProvider();
+    // Freeze the selected author and its connection before any takeover,
+    // diagnostics or retry. Never select a host with a second switch read.
+    final replyProfile = await secureConfig.readReplyProfile();
+    final finalProvider = replyProfile.provider;
+    final firstProfile = finalProvider.isGeminiRelay
+        ? await secureConfig.readFirstProfile()
+        : (apiKey: replyProfile.apiKey, endpoint: replyProfile.endpoint);
+    final apiKey = firstProfile.apiKey;
+    final endpoint = firstProfile.endpoint;
     final takeover = replyControl ?? FinalReplyControl();
     if (await db.getSetting(FinalReplyControl.settingKey) == requested.id) {
       takeover.requestDeepSeek();
     }
     final finalRoute = FinalReplyRoute(secondChannelEnabled: finalProvider.isGeminiRelay,
       onThirdDiagnostic: (await ThirdChannelDiagnostics.capture(db, lane: 'final_reply'))?.record);
-    final configuredFinalApiKey =
-        (await secureConfig.readFinalReplyApiKey())?.trim() ?? '';
-    final configuredFinalEndpoint =
-        await secureConfig.readFinalReplyEndpoint();
-    final configuredFinalModel = await secureConfig.readFinalReplyModel();
+    final configuredFinalApiKey = replyProfile.apiKey;
+    final configuredFinalEndpoint = replyProfile.endpoint;
+    final configuredFinalModel = replyProfile.model;
     final firstModel = requested.model.trim().isEmpty
         ? await FirstChannelModel.read(db)
         : DeepSeekModelProfile.fromApiName(requested.model);
@@ -254,7 +258,7 @@ class DurableGenerationRunner {
       await db.cancelGenerationJobByUser(requested.id);
       return const GenerationRunResult(status: 'cancelled_by_user');
     }
-    if (apiKey == null || apiKey.isEmpty) {
+    if (apiKey.isEmpty) {
       final retryAt = await db.deferGenerationJob(
         requested.id,
         delay: const Duration(minutes: 2),
@@ -3203,10 +3207,11 @@ $finalGenerationReminder
     final recent = await db.recentMessages(limit: 6);
     PlayfulSelfActivity? activity;
     try {
+      final firstProfile = await secureConfig.readFirstProfile();
       activity = await selfJudge.classify(
       model: await FirstChannelModel.read(db),
-      apiKey: await secureConfig.readApiKey() ?? '',
-      endpoint: await secureConfig.readEndpoint(),
+      apiKey: firstProfile.apiKey,
+      endpoint: firstProfile.endpoint,
       userText: user.promptContent, assistantText: assistant.promptContent,
       cancellationToken: cancellationToken,
       recentContext: recent.where((m) => m.createdAt.isBefore(user.createdAt))

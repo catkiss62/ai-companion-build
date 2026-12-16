@@ -133,6 +133,7 @@ class IslandSceneVision {
     if (timeout <= Duration.zero) {
       return IslandSceneResult(status: 'timeout', count: count);
     }
+    final elapsed = Stopwatch()..start();
     var closed = false;
     var downloaded = 0;
     DateTime? attempted;
@@ -174,6 +175,7 @@ class IslandSceneVision {
         db: db,
         qq: false,
         route: ImageVisionRoute.first,
+        requestTimeout: timeout - elapsed.elapsed,
         firstModel: () async => model,
         current: active,
         usageLane: IslandUsage.sceneLane,

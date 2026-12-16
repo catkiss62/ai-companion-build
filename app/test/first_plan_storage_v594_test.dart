@@ -1,3 +1,9 @@
+import 'package:http/testing.dart';
+import 'package:http/http.dart' as http;
+import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
+import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/ai/chat_api_provider.dart';
+import 'package:ai_companion_localfirst/core/ai/app_delivery_writer.dart';
 import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
@@ -16,6 +22,24 @@ class _InterruptedConfig extends SecureConfig {
   Future<void> writeFirstPlanRaw(String? raw) async {
     await super.writeFirstPlanRaw(raw);
     throw StateError('interrupted after the secure write');
+  }
+}
+
+class _PausedProfileSave extends SecureConfig {
+  _PausedProfileSave(FlutterSecureStorage storage, this.beforeKey)
+      : super.forTesting(storage);
+  final Future<void> Function() beforeKey;
+
+  @override
+  Future<void> writeApiKey(String value) async {
+    await beforeKey();
+    await super.writeApiKey(value);
+  }
+
+  @override
+  Future<void> writeAiWangYouApiKey(String value) async {
+    await beforeKey();
+    await super.writeAiWangYouApiKey(value);
   }
 }
 
@@ -93,6 +117,129 @@ void main() {
     expect((await secure.workConnection(profileId: follow.id))!.followsFirst, isFalse);
   });
 
+  for (final second in [false, true]) {
+    final lane = second ? 'second' : 'first';
+    final endpointField = second ? 'aiwangyou_final_reply_endpoint' : 'deepseek_chat_endpoint';
+    final keyField = second ? 'aiwangyou_gemini_api_key' : 'deepseek_api_key';
+    const oldUrl = 'https://old.invalid/v1/chat/completions';
+    const newUrl = 'https://new.invalid/v1/chat/completions';
+
+    Future<({String apiKey, String endpoint})> readOtherEngine() async {
+      final other = SecureConfig.forTesting(storage);
+      if (!second) return other.readFirstProfile();
+      final p = await other.readSecondProfile();
+      return (apiKey: p.apiKey, endpoint: p.endpoint);
+    }
+
+    Future<void> save(SecureConfig writer, String key, String url, String model) =>
+        writer.withModelConfigRollback(() => second
+            ? writer.saveSecondProfile(key, url, model)
+            : writer.saveFirstProfile(key, url));
+
+    for (final legacy in [true, false]) {
+      for (final fail in [true, false]) {
+        test('$lane client never combines endpoints and keys during save '
+            '(legacy=$legacy, rollback=$fail)', () async {
+          if (legacy) {
+            await storage.write(key: endpointField, value: oldUrl);
+            await storage.write(key: keyField, value: 'old-key');
+            if (second) await secure.writeAiWangYouModel('old-model');
+          } else {
+            await save(secure, 'old-key', oldUrl, 'old-model');
+          }
+          expect(await readOtherEngine(), (apiKey: 'old-key', endpoint: oldUrl));
+          var probes = 0;
+          final writer = _PausedProfileSave(storage, () async {
+            probes++;
+            // The two underlying rows really do disagree at this instant.
+            expect(await storage.read(key: endpointField), newUrl);
+            expect(await storage.read(key: keyField), 'old-key');
+            final live = await readOtherEngine();
+            expect(live.apiKey.isEmpty || live == (apiKey: 'old-key', endpoint: oldUrl),
+                isTrue, reason: 'an in-flight reader may wait or use the previous pair only');
+            if (fail) throw StateError('interrupted before the key write');
+          });
+          final operation = save(writer, 'new-key', newUrl, 'new-model');
+          if (fail) {
+            await expectLater(operation, throwsStateError);
+          } else {
+            await operation;
+          }
+          expect(probes, 1);
+          final expectedKey = fail ? 'old-key' : 'new-key';
+          final expectedUrl = fail ? oldUrl : newUrl;
+          expect(await readOtherEngine(), (apiKey: expectedKey, endpoint: expectedUrl));
+          if (second) {
+            expect((await secure.readSecondProfile()).model, fail ? 'old-model' : 'new-model');
+          }
+          // A same-origin archive can change the path without losing the
+          // binding, whereas a different origin must keep the device URL.
+          final archive = await secure.readPortableSettings();
+          final changedPath = expectedUrl.replaceFirst('/v1/', '/v2/');
+          await secure.replacePortableSettings({...archive, endpointField: changedPath});
+          await secure.replacePortableSettings({...archive,
+            endpointField: 'https://archive.invalid/v1/chat/completions',
+          });
+          expect(await readOtherEngine(), (apiKey: expectedKey, endpoint: changedPath));
+          if (!fail || !legacy) {
+            // Losing an existing stamp on rollback could look successful
+            // until the next restart in the middle of a partial write.
+            await storage.write(key: endpointField, value: fail ? newUrl : oldUrl);
+            expect((await readOtherEngine()).apiKey, isEmpty);
+          }
+        });
+      }
+    }
+  }
+
+  group('ordinary archive addresses', () {
+    const keys = {
+      'deepseek_chat_endpoint': 'deepseek_api_key',
+      'aiwangyou_final_reply_endpoint': 'aiwangyou_gemini_api_key',
+      'qwen_vision_endpoint': 'qwen_vision_api_key',
+      'agnes_chat_endpoint': 'agnes_api_key',
+    };
+    for (final entry in keys.entries) {
+      test('${entry.key} keeps its key on the same origin through restore and recovery', () async {
+        const bound = 'https://local.invalid/chat/completions';
+        final archive = await secure.readPortableSettings();
+        await storage.write(key: entry.value, value: 'device-fixture');
+        // The implicit default is the current origin too.
+        await secure.replacePortableSettings({...archive, entry.key: bound});
+        expect(await storage.read(key: entry.key), isNull);
+
+        await storage.write(key: entry.key, value: bound);
+        for (final other in [
+          'https://before.invalid/chat/completions',
+          'http://local.invalid/chat/completions',
+          'https://local.invalid:444/chat/completions',
+          null, '',
+        ]) {
+          final imported = {...archive, entry.key: other};
+          // Even an identical prepared value may have changed at activation.
+          await secure.replacePortableSettings(imported, beforeRestore: imported);
+          await secure.replacePortableSettings(imported);
+          expect(await storage.read(key: entry.key), bound);
+          expect(await storage.read(key: entry.value), 'device-fixture');
+        }
+        const same = 'https://LOCAL.invalid:443/v2/chat/completions';
+        await secure.replacePortableSettings({...archive, entry.key: same});
+        expect(await storage.read(key: entry.key), same);
+        const previous = 'https://original.invalid/v1?token=private-fixture';
+        await secure.replacePortableSettings({...archive, entry.key: previous},
+            restoringLocal: true);
+        expect(await storage.read(key: entry.key), previous);
+        expect(await storage.read(key: entry.value), 'device-fixture');
+
+        await storage.delete(key: entry.value);
+        await secure.replacePortableSettings({...archive, entry.key: bound});
+        expect(await storage.read(key: entry.key), bound);
+        await secure.replacePortableSettings(archive);
+        expect(await storage.read(key: entry.key), isNull);
+      });
+    }
+  });
+
   group('transfer', () {
     late AppDatabase db;
     late ModelNetworkConfigTransfer transfer;
@@ -102,7 +249,59 @@ void main() {
       transfer = ModelNetworkConfigTransfer(db, secure);
     });
 
+
+    test('review provider switch while a delivery is being prepared', () async {
+      await secure.writeChatProvider(ChatApiProvider.aiWangYouGemini);
+      await secure.writeAiWangYouApiKey('relay-fixture');
+      await secure.writeAiWangYouEndpoint('https://second.invalid/v1/chat/completions');
+      await secure.writeAiWangYouModel('relay-model');
+      await secure.writeEndpoint('https://first.invalid/v1/chat/completions');
+      await secure.writeApiKey('first-fixture');
+      final targets = <String>[];
+      final ai = DeepSeekClient(secureConfig:secure,streamClientFactory:()=>MockClient((r) async {
+        final usingSecond = r.headers['authorization'] == 'Bearer relay-fixture';
+        targets.add(r.url.host == (usingSecond ? 'second.invalid' : 'first.invalid') ? 'matched' : 'mixed');
+        return http.Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',200);
+      }));
+      addTearDown(ai.close);
+      await writeAppDelivery(db:db, client:ai, model:DeepSeekModelProfile.flash,
+          messages: const [{'role':'user','content':'fixture'}], current:() async => true,
+          lane:'creative_delivery', executionId:'review',
+          onAttempt:()=>secure.writeChatProvider(ChatApiProvider.deepSeek));
+      expect(targets,['matched']);
+    });
+
+    test('review restoring another endpoint with a key already on the device', () async {
+      await secure.writeAiWangYouEndpoint('https://before.invalid/v1/chat/completions');
+      final old = await secure.exportPortableSettings();
+      await secure.writeAiWangYouEndpoint('https://now.invalid/v1/chat/completions');
+      await secure.writeAiWangYouApiKey('local-fixture');
+      await secure.replacePortableSettings(old);
+      final mixed = (await secure.readAiWangYouEndpoint()).contains('before.invalid') &&
+          await secure.readAiWangYouApiKey() == 'local-fixture';
+      expect(mixed,isFalse);
+      expect(await secure.readAiWangYouEndpoint(), 'https://now.invalid/v1/chat/completions');
+      expect(await secure.readAiWangYouApiKey(), 'local-fixture');
+    });
+
+    test('review incomplete v2 import preserves existing official access', () async {
+      await plan.save(secure);
+      await secure.writeApiKey('local-fixture');
+      final data = jsonDecode(await transfer.exportSaved()) as Map;
+      await db.setSetting('deepseek_model', 'existing-model');
+      await secure.writePlanBackoff('account', 'existing-cooldown');
+      for (final missing in ['', '  ']) {
+        (data['secure'] as Map)['deepseek_api_key'] = missing;
+        await expectLater(transfer.importSaved(jsonEncode(data)), throwsFormatException);
+        expect(await secure.readApiKey(), 'local-fixture');
+        expect(await secure.readFirstPlanRaw(), plan.encode());
+        expect(await secure.readPlanBackoff('account'), 'existing-cooldown');
+        expect(await db.getSetting('deepseek_model'), 'existing-model');
+      }
+    });
+
     test('only v2 carries a subscription and keeps empty models empty', () async {
+      await secure.writeApiKey('official-fixture');
       await plan.save(secure);
       await secure.writeAiWangYouApiKey('reply-key');
       await db.setSetting('creative_work_model', '');
@@ -115,8 +314,10 @@ void main() {
         expect(values[name], isEmpty);
       }
       await secure.writeFirstPlanRaw(null);
+      await secure.writeApiKey('other-account');
       await secure.writeAiWangYouModel('must-not-survive');
       await transfer.importSaved(saved);
+      expect(await secure.readApiKey(), 'official-fixture');
       expect(await secure.readFirstPlanRaw(), plan.encode());
       expect(await secure.readConfiguredAiWangYouModel(), isEmpty);
       expect(await db.getSetting('creative_work_model'), isEmpty);

@@ -314,7 +314,8 @@ class DeepSeekClient {
     final effectiveModel = target.model;
     final plan = target.isPlan;
     final offeredTools = _canonicalTools(tools);
-    final optionalEntry = OptionalToolCompatibility.isOptionalEntry(offeredTools);
+    final optionalEntry = (toolChoice == null || toolChoice == 'auto') &&
+        OptionalToolCompatibility.isOptionalEntry(offeredTools);
     // Hash configuration identity; API credentials never enter diagnostics.
     final capabilityKey=sha256.convert(utf8.encode('$endpoint\u0000$effectiveModel\u0000${apiKey.trim()}')).toString();
     final canonicalTools = optionalEntry && OptionalToolCompatibility.plainChat(capabilityKey)
@@ -440,12 +441,22 @@ class DeepSeekClient {
       cancellationToken?.throwIfCancelled();
       if (response.statusCode < 200 || response.statusCode >= 300) {
         final body = await response.stream.bytesToString().timeout(startupLeft());
-        if (plan) FirstChannelFailure.check(response.statusCode, body);
-        if(optionalEntry && canonicalTools.isNotEmpty &&
-            OptionalToolCompatibility.explicitlyUnsupported(response.statusCode,body)) {
+        final plainChat = optionalEntry && canonicalTools.isNotEmpty &&
+            OptionalToolCompatibility.explicitlyUnsupported(response.statusCode,body);
+        if (plan) {
+          try {
+            FirstChannelFailure.check(response.statusCode, body);
+          } on FirstChannelFailure catch (failure) {
+            // An explicit business denial takes precedence over message text.
+            if (!plainChat || (failure.code != 0 && failure.code != response.statusCode)) rethrow;
+          }
+        }
+        if (plainChat) {
           cancellationToken?.throwIfCancelled();
           if(runtimeGateAborted)throw const GenerationSuspendedByRuntimeGateException();
           OptionalToolCompatibility.remember(capabilityKey);
+          // The session, not this transport, owns the plan's second attempt.
+          if (plan) throw PlanOptionalToolRejected(response.statusCode);
           // No deltas have been published. One same-provider retry, with the
           // optional entry removed, cannot duplicate a response or tool action.
           yield* _streamOnce(target:target,provider:provider,effort:effort,messages:messages,
@@ -484,20 +495,12 @@ class DeepSeekClient {
           }
           if (line.isEmpty || !line.startsWith('data:')) return null;
           final payload = line.substring(5).trim();
+          if (plan && payload.isEmpty) return null;
           if (payload == '[DONE]') {
             return DeepSeekDelta(done: true, streamEndReason:
                 tailDeadline ? 'relay_tail_deadline' : 'done');
           }
-          final dynamic json;
-          try {
-            json = jsonDecode(payload);
-          } on FormatException catch (e) {
-            if (plan && ((e.offset ?? -1) >= payload.length ||
-                e.message.contains('Unterminated') || e.message.contains('Unexpected end'))) {
-              throw http.ClientException('incomplete subscription event');
-            }
-            rethrow;
-          }
+          final json = plan ? FirstChannelFailure.decodeEnvelope(payload) : jsonDecode(payload);
           if (json is! Map<String,dynamic>) throw const FormatException('流式响应格式有误');
           if (plan) FirstChannelFailure.checkFrame(200, json);
           final usage = _usageEvent(
@@ -583,18 +586,34 @@ class DeepSeekClient {
       // A slow header must not reset the entire first-output budget. Restore
       // the ordinary idle timeout as soon as useful output starts flowing.
       final iterator = StreamIterator(deltas);
+      // Preserve a story's indentation, but never pin a provider solely on a
+      // newline or a blank reasoning frame. The first-output timer keeps running.
+      final leadingText = StringBuffer(), leadingReasoning = StringBuffer();
       try {
         while (true) {
           final wait = received ? requestTimeout : startupLeft();
           if (!await iterator.moveNext().timeout(wait)) break;
-          final delta = iterator.current;
-          if (plan && !received && delta.content.isEmpty && delta.reasoning.isEmpty &&
-              delta.toolCallDeltas.isEmpty) {
-            if (delta.done) break;
-            if (delta.finishReason != null && delta.finishReason != 'stop') {
-              throw IncompleteJsonCompletionException(delta.finishReason!);
+          var delta = iterator.current;
+          if (plan && !received) {
+            if (delta.content.trim().isEmpty && delta.reasoning.trim().isEmpty &&
+                delta.toolCallDeltas.isEmpty) {
+              if (delta.done) break;
+              if (delta.finishReason != null && delta.finishReason != 'stop') {
+                throw IncompleteJsonCompletionException(delta.finishReason!);
+              }
+              leadingText.write(delta.content);
+              leadingReasoning.write(delta.reasoning);
+              continue;
             }
-            continue;
+            if (leadingText.isNotEmpty || leadingReasoning.isNotEmpty) {
+              delta = DeepSeekDelta(
+                content: leadingText.toString() + delta.content,
+                reasoning: leadingReasoning.toString() + delta.reasoning,
+                toolCallDeltas: delta.toolCallDeltas,
+                finishReason: delta.finishReason, done: delta.done,
+                streamEndReason: delta.streamEndReason,
+              );
+            }
           }
           received = true;
           yield delta;

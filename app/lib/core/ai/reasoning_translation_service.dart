@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import '../database/app_database.dart';
-import '../storage/secure_config.dart';
+import 'message_language_variant_service.dart' show TranslationProfileLoader, translationProfileLoader;
 import 'deepseek_client.dart';
 import 'model_profile.dart';
 
@@ -207,21 +207,18 @@ class ReasoningTranslationException implements Exception {
   String toString() => message;
 }
 
-typedef _ApiKeyLoader = Future<String?> Function();
-typedef _EndpointLoader = Future<String> Function();
-
 class ReasoningTranslationService {
   ReasoningTranslationService({
     ReasoningTranslationCache? cache,
     ReasoningTranslationGateway? gateway,
+    TranslationProfileLoader? profileLoader,
     Future<String?> Function()? apiKeyLoader,
     Future<String> Function()? endpointLoader,
     Future<DeepSeekModelProfile> Function()? modelLoader,
   })  : _cache =
             cache ?? DatabaseReasoningTranslationCache(AppDatabase.instance),
         _gateway = gateway ?? DeepSeekReasoningTranslationGateway(),
-        _apiKeyLoader = apiKeyLoader ?? SecureConfig.instance.readApiKey,
-        _endpointLoader = endpointLoader ?? SecureConfig.instance.readEndpoint,
+        _profileLoader = translationProfileLoader(profileLoader, apiKeyLoader, endpointLoader),
         _modelLoader = modelLoader ?? (() => FirstChannelModel.read(AppDatabase.instance));
 
   static final ReasoningTranslationService instance =
@@ -229,8 +226,7 @@ class ReasoningTranslationService {
 
   final ReasoningTranslationCache _cache;
   final ReasoningTranslationGateway _gateway;
-  final _ApiKeyLoader _apiKeyLoader;
-  final _EndpointLoader _endpointLoader;
+  final TranslationProfileLoader _profileLoader;
   final Future<DeepSeekModelProfile> Function() _modelLoader;
   final Map<String, Future<ReasoningTranslationOutcome>> _inFlight =
       <String, Future<ReasoningTranslationOutcome>>{};
@@ -295,18 +291,18 @@ class ReasoningTranslationService {
       );
     }
 
-    final apiKey = (await _apiKeyLoader())?.trim() ?? '';
+    final profile = await _profileLoader();
+    final apiKey = profile.apiKey.trim();
     if (apiKey.isEmpty) {
       throw const ReasoningTranslationException(
         '请先到“AI 与陪伴设置”填写所选聊天提供商的 API Key。',
       );
     }
-    final endpoint = await _endpointLoader();
     final model = await _modelLoader();
     final translated = await _gateway.translate(
       model: model,
       apiKey: apiKey,
-      endpoint: endpoint,
+      endpoint: profile.endpoint,
       reasoning: reasoning,
     );
     if (translated.isEmpty ||

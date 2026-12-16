@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:ai_companion_localfirst/core/ai/app_delivery_writer.dart';
 import 'package:ai_companion_localfirst/core/ai/chat_api_provider.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/durable_generation_runner.dart';
 import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/ai/jev_decision_gateway.dart';
+import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
 import 'package:ai_companion_localfirst/core/ai/playful_self_judge.dart';
 import 'package:ai_companion_localfirst/core/ai/third_channel_client.dart';
 import 'package:ai_companion_localfirst/core/ai/third_channel_config.dart';
@@ -44,6 +46,46 @@ http.Response _events(Map<String, Object?> delta, {String? finish = 'stop', Stri
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
+
+  for (final usePlan in [false, true]) {
+    test('delivery snapshots first profile before saving other settings, plan=$usePlan', () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+      final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(db.closeForTesting);
+      final secure = SecureConfig.instance;
+      await secure.writeChatProvider(ChatApiProvider.deepSeek);
+      await secure.saveFirstProfile('first-before', usePlan
+          ? ChatApiProvider.aiWangYouEndpoint
+          : 'https://first-before.invalid/v1/chat/completions');
+      if (usePlan) {
+        // An endpoint alone must never turn an explicit first-channel
+        // selection into the relay or bypass the subscription.
+        await const FirstChannelPlan(enabled:true, apiKey:'plan-key', model:'plan-id').save(secure);
+      }
+      final calls = <String>[];
+      final client = DeepSeekClient(secureConfig:secure, streamClientFactory:() => MockClient((r) async {
+        final body = jsonDecode(utf8.decode(r.bodyBytes)) as Map;
+        final matches = r.headers['authorization'] == (usePlan ? 'Bearer plan-key' : 'Bearer first-before');
+        calls.add('${r.url.host} ${body['model']} $matches');
+        return _events({'content':'「我在听。」'});
+      }));
+      addTearDown(client.close);
+      final result = await writeAppDelivery(
+        db:db, client:client, model:DeepSeekModelProfile.flash,
+        messages:const [{'role':'user','content':'在吗'}], current:() async => true,
+        lane:'creative_delivery', executionId:'fixture',
+        onAttempt:() async {
+          await secure.saveFirstProfile('first-after', 'https://first-after.invalid/v1/chat/completions');
+          await secure.writeChatProvider(ChatApiProvider.aiWangYouGemini);
+        },
+      );
+      final expectedModel = usePlan ? 'plan-id' : DeepSeekModelProfile.flash.apiName;
+      final host = usePlan ? 'api.minimax.cn' : 'first-before.invalid';
+      expect(calls, ['$host $expectedModel true']);
+      expect(result.model, expectedModel);
+    });
+  }
 
   for (final scenario in [
     'manual_plan', 'plan_to_official', 'plan_draft', 'second_draft',

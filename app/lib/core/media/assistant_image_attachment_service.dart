@@ -61,7 +61,6 @@ class AssistantImageAttachmentService {
     required String messageId,
     PendingMediaOwner? pendingOwner,
   }) async {
-    final apiKey = (await config.readVisionApiKey())?.trim() ?? '';
     if (!await RoutedVisionClient.configured(config, db: db)) throw const VisionProviderNotConfigured();
     if (vision is RoutedVisionClient) (vision as RoutedVisionClient).sourceGuard = () async =>
       (current == null || await current!()) && (pendingOwner == null || await pendingOwner.matches(await db.database));
@@ -77,10 +76,11 @@ class AssistantImageAttachmentService {
       );
       if (await downloaded.exists()) await downloaded.delete();
       downloaded = null;
+      final profile = vision is RoutedVisionClient ? null : await config.readVisionProfile();
       final observation = await vision.observe(
-        apiKey: apiKey,
-        endpoint: await config.readVisionEndpoint(),
-        model: await config.readVisionModel(),
+        apiKey: profile?.apiKey ?? '',
+        endpoint: profile?.endpoint ?? QwenVisionClient.defaultEndpoint,
+        model: profile?.model ?? QwenVisionClient.defaultModel,
         imageFile: draft.thumbnailFile,
         caption: '''
 用户明确要求联网寻找并发送“${requestedSubject.trim()}”。只能依据图片像素判断。

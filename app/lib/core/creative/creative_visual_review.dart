@@ -35,8 +35,9 @@ abstract final class CreativeVisualBudget {
 class CreativeVisualReview {
   CreativeVisualReview({QwenVisionClient Function(AppDatabase,Future<bool> Function())? factory,
     Future<bool> Function(AppDatabase)? configured})
-    : factory=factory??((db,current)=>RoutedVisionClient(db:db,current:current)),
+    : factory=factory??((db,current)=>RoutedVisionClient(db:db,current:current,requestTimeout:_timeout)),
       configured=configured??((db)=>RoutedVisionClient.configured(SecureConfig.instance,db:db));
+  static const _timeout = Duration(seconds:45);
   final QwenVisionClient Function(AppDatabase,Future<bool> Function()) factory;
   final Future<bool> Function(AppDatabase) configured;
   Future<String> review(AppDatabase db,Uint8List bytes,String brief,Future<bool> Function() current) async {
@@ -47,7 +48,7 @@ class CreativeVisualReview {
     try {
       final result=await vision.reviewWorkBytes(apiKey:'',endpoint:QwenVisionClient.defaultEndpoint,
         model:QwenVisionClient.defaultModel,imageBytes:bytes,
-        brief:brief.length>400?brief.substring(0,400):brief).timeout(const Duration(seconds:45));
+        brief:brief.length>400?brief.substring(0,400):brief).timeout(_timeout);
       if(!await current())throw const FormatException('review_source_lost');
       final advice=result.summary.trim();
       if(advice.isEmpty)throw const FormatException('review_empty');

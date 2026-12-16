@@ -2,6 +2,7 @@ import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../diagnostics/third_channel_diagnostics.dart';
 import '../storage/secure_config.dart';
+import 'chat_api_provider.dart';
 import 'deepseek_client.dart';
 import 'final_reply_failure_policy.dart';
 import 'final_reply_route.dart';
@@ -21,7 +22,8 @@ Future<({String text, String model})> writeAppDelivery({
   Future<void> Function(String reason)? onSecondaryFailure,
 }) async {
   final config = SecureConfig.instance;
-  final provider = await config.readChatProvider();
+  final replyProfile = await config.readReplyProfile();
+  final provider = replyProfile.provider;
 
   final route = FinalReplyRoute(
     secondChannelEnabled: provider.isGeminiRelay,
@@ -34,24 +36,21 @@ Future<({String text, String model})> writeAppDelivery({
   String modelName = model.apiName;
   Future<String> request(bool second) async {
     if (!await current()) throw const BrainWorkInvalidated();
-    final apiKey =
-        (second
-                ? await config.readFinalReplyApiKey()
-                : await config.readApiKey())
-            ?.trim() ??
-        '';
-    if (apiKey.isEmpty) throw const FormatException('missing_api_key');
+    // onAttempt may yield while the user saves a different route. Keep the
+    // host, credential and model from the same snapshot throughout this call.
+    final profile = second || !provider.isGeminiRelay
+        ? (apiKey: replyProfile.apiKey, endpoint: replyProfile.endpoint)
+        : await config.readFirstProfile();
+    if (profile.apiKey.isEmpty) throw const FormatException('missing_api_key');
     await onAttempt?.call();
     final buffer = StringBuffer();
     var done = false;
     var finish = '';
-    modelName = second ? await config.readFinalReplyModel() : model.apiName;
+    modelName = second ? replyProfile.model : model.apiName;
     await for (final delta in client.streamChat(
-      apiKey: apiKey,
-      endpoint: second
-          ? await config.readFinalReplyEndpoint()
-          : await config.readEndpoint(),
-      requestProvider: second ? provider : null,
+      apiKey: profile.apiKey,
+      endpoint: profile.endpoint,
+      requestProvider: second ? provider : ChatApiProvider.deepSeek,
       modelName: second ? modelName : null,
       // Delivery is visible dialogue, with provider-default output
       // limits like ordinary chat; the body-size safeguard stays below.

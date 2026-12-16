@@ -149,22 +149,20 @@ class IslandOutbox {
         return checked(third.content, route.thirdModelName);
       }
       if (!route.useSecondChannel) return initial;
-      final key = (await config.readAiWangYouApiKey())?.trim() ?? '';
-      final endpoint = await config.readAiWangYouEndpoint();
-      final name = await config.readAiWangYouModel();
+      final second = await config.readSecondProfile();
       final result =
           await ProactiveFinalReplyRetry.generate<IslandDeliveryText>(
             route: route,
-            secondChannelConfigured: key.isNotEmpty,
+            secondChannelConfigured: second.apiKey.isNotEmpty,
             canContinue: current,
             request: ({required bool secondChannel}) async {
               if (!secondChannel) return initial;
               final buffer = StringBuffer();
               var done = false, finish = '';
               await for (final delta in client.streamChat(
-                apiKey: key,
-                endpoint: endpoint,
-                modelName: name,
+                apiKey: second.apiKey,
+                endpoint: second.endpoint,
+                modelName: second.model,
                 requestProvider: provider,
                 model: model,
                 effort: ReasoningEffort.high,
@@ -193,7 +191,7 @@ class IslandOutbox {
               }
               return checked(
                 text,
-                provider.effectiveModel(model, configuredModel: name),
+                provider.effectiveModel(model, configuredModel: second.model),
               );
             },
             validateSecondChannel: (_) {},

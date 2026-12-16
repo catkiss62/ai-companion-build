@@ -280,24 +280,28 @@ class _ModelNetworkSettingsPageState
   Future<void> _load() async {
     await _db.ensureReady();
     _chatProvider = await _secure.readChatProvider();
-    _deepSeekKey.text = await _secure.readDeepSeekApiKey() ?? '';
-    _deepSeekEndpoint.text = await _secure.readDeepSeekEndpoint();
-    _aiWangYouApiKey.text = await _secure.readAiWangYouApiKey() ?? '';
-    _aiWangYouEndpoint.text = await _secure.readAiWangYouEndpoint();
-    _aiWangYouModel.text = await _secure.readConfiguredAiWangYouModel();
+    final first = await _secure.readFirstProfile();
+    final second = await _secure.readSecondProfile(configuredOnly:true);
+    _deepSeekKey.text = first.apiKey;
+    _deepSeekEndpoint.text = first.endpoint;
+    _aiWangYouApiKey.text = second.apiKey;
+    _aiWangYouEndpoint.text = second.endpoint;
+    _aiWangYouModel.text = second.model;
     final third = await _secure.readThirdChannel();
     _thirdKey.text = third.apiKey; _thirdBase.text = third.baseUrl; _thirdEnabled = third.enabled;
     _thirdEffort=third.reasoningEffort; _thirdModel.text = third.requestedModel;
     _qwenEnabled = await _db.getSetting(RoutedVisionClient.qwenEnabledKey) != '0';
-    _visionKey.text = await _secure.readVisionApiKey() ?? '';
-    _visionEndpoint.text = await _secure.readVisionEndpoint();
-    _visionModel.text = await _secure.readVisionModel();
+    final vision = await _secure.readVisionProfile();
+    _visionKey.text = vision.apiKey;
+    _visionEndpoint.text = vision.endpoint;
+    _visionModel.text = vision.model;
     _tavilyKey.text = await _secure.readTavilyApiKey() ?? '';
     _baiduSearchKey.text = await _secure.readBaiduSearchApiKey() ?? '';
     _extraSources.text = await _db.getSetting('public_web_extra_sources') ?? '';
-    _agnesKey.text = await _secure.readAgnesApiKey() ?? '';
-    _agnesEndpoint.text = await _secure.readAgnesEndpoint();
-    _agnesModel.text = await _secure.readAgnesModel();
+    final agnes = await _secure.readAgnesProfile();
+    _agnesKey.text = agnes.apiKey;
+    _agnesEndpoint.text = agnes.endpoint;
+    _agnesModel.text = agnes.model;
     _openRouterKey.text = await _secure.readOpenRouterApiKey() ?? '';
     _weatherHost.text = await _db.getSetting('weather_api_host') ?? '';
     _weatherCity.text = await _db.getSetting('weather_city') ?? '';
@@ -452,8 +456,7 @@ class _ModelNetworkSettingsPageState
             : saved.workModel,
         allowCredits: enabled ? credits : saved.allowCredits,
       );
-      await _secure.writeEndpoint(endpoint);
-      await _secure.writeApiKey(key);
+      await _secure.saveFirstProfile(key, endpoint);
       if (enabled || saved.enabled || damaged) await plan.save(_secure);
       await _commitSettings({
         'deepseek_model': effectiveModel.apiName,
@@ -483,9 +486,7 @@ class _ModelNetworkSettingsPageState
       }
       final first = (await _db.getSetting('deepseek_reasoning_effort'))?.trim() ?? '';
       final inherited = first.isEmpty ? await FirstChannelModel.readEffort(_db) : null;
-      await _secure.writeAiWangYouEndpoint(endpoint);
-      await _secure.writeAiWangYouModel(model);
-      await _secure.writeAiWangYouApiKey(key);
+      await _secure.saveSecondProfile(key, endpoint, model);
       await _secure.writeChatProvider(provider);
       await _commitSettings({
         // On old installations both lanes can still inherit the same value.
@@ -617,10 +618,12 @@ class _ModelNetworkSettingsPageState
       return;
     }
     try {
-      await _secure.writeVisionEndpoint(_visionEndpoint.text);
-      await _secure.writeVisionModel(_visionModel.text);
-      await _secure.writeVisionApiKey(_visionKey.text);
-      await _db.setSetting(RoutedVisionClient.qwenEnabledKey, _qwenEnabled ? '1' : '0');
+      final key = _visionKey.text, endpoint = _visionEndpoint.text, model = _visionModel.text;
+      final enabled = _qwenEnabled;
+      await _secure.withModelConfigRollback(() async {
+        await _secure.saveVisionProfile(key, endpoint, model);
+        await _db.setSetting(RoutedVisionClient.qwenEnabledKey, enabled ? '1' : '0');
+      });
       if (mounted) setState(() => feedback.brief = '千问视觉配置已保存。');
     } catch (error) {
       if (mounted) setState(() => feedback.persistent = '千问视觉保存失败：$error');
@@ -866,9 +869,10 @@ class _ModelNetworkSettingsPageState
       return;
     }
     try {
-      await _secure.writeAgnesEndpoint(_agnesEndpoint.text);
-      await _secure.writeAgnesModel(_agnesModel.text);
-      await _secure.writeAgnesApiKey(_agnesKey.text);
+      final key = _agnesKey.text, endpoint = _agnesEndpoint.text, model = _agnesModel.text;
+      await _secure.withModelConfigRollback(() async {
+        await _secure.saveAgnesProfile(key, endpoint, model);
+      });
       if (mounted) setState(() => feedback.brief = 'Agnes 配置已保存。');
     } catch (error) {
       if (mounted) setState(() => feedback.persistent = 'Agnes 保存失败：$error');

@@ -17,11 +17,11 @@ abstract final class IllustrationPlanner {
     required Future<bool> Function() current,
     bool generalAudience = false,
   }) async {
-    final apiKey = (await secure.readApiKey())?.trim() ?? '';
-    if (apiKey.isEmpty || !await current()) return null;
+    final first = await secure.readFirstProfile();
+    if (first.apiKey.isEmpty || !await current()) return null;
     final payload = await client.jsonCompletion(
-      apiKey: apiKey,
-      endpoint: await secure.readEndpoint(),
+      apiKey: first.apiKey,
+      endpoint: first.endpoint,
       model: await FirstChannelModel.read(db),
       thinking: false,
       maxTokens: 720,

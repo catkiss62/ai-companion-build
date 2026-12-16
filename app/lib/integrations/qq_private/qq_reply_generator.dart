@@ -46,12 +46,19 @@ class QqReplyGenerator {
       await onFailure?.call('third_reply', const QqOperationFailure('reply_too_long'), 1);
     }
     if (route.thirdChannelFailure != null) await onFailure?.call('third_reply', route.thirdChannelFailure!, 1);
+    // QQ can explicitly select the second channel even when App replies
+    // use the first. Reuse its complete profile for the same-author retry.
+    Future<({String apiKey, String endpoint, String model})>? secondProfile;
     Future<String> attempt(bool second) async {
       if (!await current()) throw StateError('context_invalidated');
-      final key = second ? await secure.readAiWangYouApiKey() : await secure.readApiKey();
-      if (key == null || key.isEmpty) throw StateError('chat_key_missing');
-      final endpoint = second ? await secure.readAiWangYouEndpoint() : await secure.readEndpoint();
-      final modelName = second ? await secure.readAiWangYouModel() : null;
+      final relay = second ? await (secondProfile ??= secure.readSecondProfile()) : null;
+      final profile = relay == null
+          ? await secure.readFirstProfile()
+          : (apiKey: relay.apiKey, endpoint: relay.endpoint);
+      final key = profile.apiKey;
+      if (key.isEmpty) throw StateError('chat_key_missing');
+      final endpoint = profile.endpoint;
+      final modelName = relay?.model;
       if (!await current()) throw StateError('context_invalidated');
       final cancellation = GenerationCancellationToken();
       final session = FirstChannelSession();

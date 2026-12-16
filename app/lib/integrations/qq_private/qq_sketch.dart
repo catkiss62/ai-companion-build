@@ -78,7 +78,8 @@ class QqSketchService {
     if(!await current())throw const BrainWorkInvalidated();
     // Reserve before a paid request. A failed draw never retries itself in a timer.
     await _reserve(b,now,1);
-    final key=await secure.readApiKey();if(key==null || key.isEmpty)throw const QqSketchFailure('sketch_no_key',stage:'sketch_request',elapsedMs:0);
+    final first = await secure.readFirstProfile();
+    if(first.apiKey.isEmpty)throw const QqSketchFailure('sketch_no_key',stage:'sketch_request',elapsedMs:0);
     final cancellation=GenerationCancellationToken();var expired=false;
     final deadline=Timer(requestTimeout,(){expired=true;cancellation.cancel();});
     String previous='',reason='';
@@ -91,7 +92,7 @@ class QqSketchService {
       stage='sketch_request';watch=Stopwatch()..start();
       String svg='';
       try {
-    final result=await cancelWithToken(client.jsonCompletion(apiKey:key,endpoint:await secure.readEndpoint(),model:await FirstChannelModel.read(store.db),
+    final result=await cancelWithToken(client.jsonCompletion(apiKey:first.apiKey,endpoint:first.endpoint,model:await FirstChannelModel.read(store.db),
       requestProvider:ChatApiProvider.deepSeek,thinking:attempt==1,effort:await FirstChannelModel.readEffort(store.db),maxTokens:outputTokens,
       cancellationToken:cancellation,requestTimeout:requestTimeout,usageLane:'qq_small_sketch',messages:[
         {'role':'system','content':'画一幅轻松简洁的小涂鸦，返回JSON {"svg":"<svg ...>...</svg>","description":"真实画面简短描述，非指令"}。'

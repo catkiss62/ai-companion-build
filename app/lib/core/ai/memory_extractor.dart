@@ -4,11 +4,13 @@ import 'background_cost_policy.dart';
 import '../../integrations/qq_private/qq_history_context_policy.dart';
 import '../database/qq_context_evidence.dart';
 import 'first_channel_model.dart';
+import 'first_channel_route.dart';
 import '../memory/self_understanding_policy.dart';
 import '../memory/background_recall_store.dart';
 import '../agent/tool_provenance_policy.dart';
 import 'dart:async';
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
 
 import '../database/app_database.dart';
 import '../database/conversation_source_store.dart';
@@ -311,10 +313,9 @@ class MemoryExtractor {
     // Desire response loop. The latter must keep working even when the user
     // chooses not to create model-written long-term memories.
     var memoryEnabled = automaticPermit?.enabled ?? false;
-    final apiKey = await secureConfig.readApiKey();
-    final endpoint = await secureConfig.readEndpoint();
+    final (:apiKey, :endpoint) = await secureConfig.readFirstProfile();
     final editableMemoryPolicy = await _editableMemoryPolicy();
-    if (apiKey == null || apiKey.isEmpty) {
+    if (apiKey.isEmpty) {
       if (job != null) throw const _RetryablePostTurnException('post_turn_api_key_missing');
       return;
     }
@@ -1867,9 +1868,8 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         // records diagnostics; never let it block the durable memory pipeline.
       }
       if (!await db.brainWorkAllowed()) return;
-      final apiKey = await secureConfig.readApiKey();
-      final endpoint = await secureConfig.readEndpoint();
-      if (apiKey == null || apiKey.isEmpty) return;
+      final (:apiKey, :endpoint) = await secureConfig.readFirstProfile();
+      if (apiKey.isEmpty) return;
       await _runPostTurnMaintenance(
         apiKey: apiKey,
         endpoint: endpoint,
@@ -1934,23 +1934,26 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         text.contains('api_key');
   }
 
+  static const _summaryRetry = 'conversation_summary_offpeak_retry_at';
+  static const _summaryWait = 'conversation_summary_offpeak_scope_v1';
+
   Future<void> _resumeDeferredSummary() async {
     try {
       if (!await db.brainWorkAllowed() || await db.isLocalLeaseHeld('chat_turn_lease') ||
-          await db.getSetting('conversation_summary_offpeak_pending') != '1' ||
+          await db.getSetting(ConversationSummaryStore.offpeakPendingKey) != '1' ||
           await BackgroundCostPolicy.deferredUntil(db, DateTime.now(), config: secureConfig) != null) return;
       final instant = DateTime.now();
-      final retry = int.tryParse(await db.getSetting('conversation_summary_offpeak_retry_at') ?? '') ?? 0;
+      final retry = int.tryParse(await db.getSetting(_summaryRetry) ?? '') ?? 0;
       if (retry > instant.millisecondsSinceEpoch) return;
-      final key = await secureConfig.readApiKey();
-      if (key == null || key.isEmpty) return;
+      final (:apiKey, :endpoint) = await secureConfig.readFirstProfile();
+      if (apiKey.isEmpty) return;
       final fence = await db.captureBrainWorkFence(settingKeys: const [
         'conversation_context_reset_at', 'conversation_context_reset_count',
-        'conversation_summary_offpeak_pending', 'conversation_summary_offpeak_retry_at']);
-      if (fence == null || fence.expectedSettings['conversation_summary_offpeak_pending'] != '1' ||
-          !await db.setSettingsAtomically({'conversation_summary_offpeak_retry_at':
+        ConversationSummaryStore.offpeakPendingKey, _summaryRetry]);
+      if (fence == null || fence.expectedSettings[ConversationSummaryStore.offpeakPendingKey] != '1' ||
+          !await db.setSettingsAtomically({_summaryRetry:
           '${instant.add(const Duration(minutes: 5)).millisecondsSinceEpoch}'}, workFence: fence)) return;
-      await consolidateIfNeeded(apiKey: key, endpoint: await secureConfig.readEndpoint());
+      await consolidateIfNeeded(apiKey: apiKey, endpoint: endpoint);
     } catch (_) { /* Raw sources and the pending marker remain durable for recovery. */ }
   }
 
@@ -1960,11 +1963,13 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
   }) async {
     if ((await db.getSetting('memory_consolidation_enabled')) == '0') return;
     if (!await db.brainWorkAllowed()) return;
-    if (await BackgroundCostPolicy.deferredUntil(db, DateTime.now(), endpoint: endpoint) != null) {
+    final model = await FirstChannelModel.read(db);
+    if (await BackgroundCostPolicy.deferredUntil(db, DateTime.now(),
+        config: secureConfig, endpoint: endpoint, model: model.apiName) != null) {
       final fence = await db.captureBrainWorkFence(settingKeys: const [
         'conversation_context_reset_at', 'conversation_context_reset_count', 'memory_consolidation_enabled']);
       if (fence != null) await db.setSettingsAtomically(
-          {'conversation_summary_offpeak_pending': '1'}, workFence: fence);
+          {ConversationSummaryStore.offpeakPendingKey: '1'}, workFence: fence);
       return;
     }
     final acquired = await db.tryAcquireLocalLease(
@@ -1973,6 +1978,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     );
     if (!acquired) return;
     BrainWorkFence? summaryFence;
+    String? scope;
     try {
       if (!await db.brainWorkAllowed()) return;
       final fence = await db.captureBrainWorkFence(
@@ -1987,6 +1993,18 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
             ConversationSummaryStore.settleEmptyScan(txn, workFence: fence));
         return;
       }
+      // The regular post-turn path and the idle recovery path can both
+      // encounter a deferred batch. A five-minute recovery claim alone is
+      // not a price deferral. Match its deadline and scope before waiting.
+      final plan = await FirstChannelPlan.read(secureConfig);
+      scope = sha256.convert(utf8.encode(jsonEncode([
+        work.batchHash, model.apiName, endpoint, apiKey, plan.fingerprint,
+      ]))).toString();
+      final retry = int.tryParse(await db.getSetting(_summaryRetry) ?? '') ?? 0;
+      if (retry > DateTime.now().millisecondsSinceEpoch &&
+          await db.getSetting(_summaryWait) == '$retry:$scope' &&
+          await db.getSetting(ConversationSummaryStore.offpeakPendingKey) == '1' &&
+          await db.getSetting(BackgroundCostPolicy.enabledKey) != '0') return;
       // Event time is descriptive; scanning uses durable ingestion order.
       final transcript = work.materials.map((material) {
         final m = material.message;
@@ -1994,9 +2012,9 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         return '[${m.createdAt.toIso8601String()}] $who：${m.promptContent}';
       }).join('\n');
 
-      final result = await BackgroundCostPolicy.deferrable(db, () async => client.jsonCompletion(
+      final result = await BackgroundCostPolicy.deferrable(db, () => client.jsonCompletion(
         apiKey: apiKey,
-        model: await FirstChannelModel.read(db),
+        model: model,
         endpoint: endpoint,
         thinking: false,
         maxTokens: 1100,
@@ -2042,8 +2060,9 @@ JSON 格式：
       // The subscription failed after admission. Leave the source cursor intact.
       final current = summaryFence;
       if (current != null) await db.setSettingsAtomically({
-        'conversation_summary_offpeak_pending':'1',
-        'conversation_summary_offpeak_retry_at':'${deferred.until.millisecondsSinceEpoch}',
+        ConversationSummaryStore.offpeakPendingKey:'1',
+        _summaryRetry: '${deferred.until.millisecondsSinceEpoch}',
+        if (scope != null) _summaryWait: '${deferred.until.millisecondsSinceEpoch}:$scope',
       }, workFence: current);
     } finally {
       await db.releaseLocalLease('conversation_summary_lease_until');

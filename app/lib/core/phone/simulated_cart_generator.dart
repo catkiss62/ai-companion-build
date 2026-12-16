@@ -46,14 +46,14 @@ class DeepSeekSimulatedCartGenerator implements SimulatedCartGenerator {
     required DateTime now,
     required List<String> recentTitles,
   }) async {
-    final apiKey = (await _secureConfig.readApiKey())?.trim() ?? '';
+    final first = await _secureConfig.readFirstProfile();
+    final apiKey = first.apiKey.trim();
     if (apiKey.isEmpty) return const [];
-    final endpoint = await _secureConfig.readEndpoint();
     final client = _clientFactory();
     try {
       final payload = await client.jsonCompletion(
         apiKey: apiKey,
-        endpoint: endpoint,
+        endpoint: first.endpoint,
         model: await modelLoader(),
         thinking: false,
         maxTokens: 1000,

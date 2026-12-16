@@ -156,7 +156,7 @@ void main() {
     await expectLater(ref.read(), throwsA(isA<PlatformException>()));
   });
 
-  for (final scenario in ['quota', 'cutRevision', 'cutFinal', 'cutTool', 'doneTool', 'wrongFinish']) {
+  for (final scenario in ['quota', 'retryBudget', 'cancelLimited', 'nextStep', 'cutRevision', 'cutFinal', 'cutTool', 'doneTool', 'wrongFinish']) {
     test('work request boundary $scenario never replays partial output', () async {
       final dir = await Directory.systemTemp.createTemp();
       addTearDown(() => dir.delete(recursive: true));
@@ -169,9 +169,19 @@ void main() {
       await const FirstChannelPlan(enabled: true, apiKey: 'subscription-fixture',
           model: 'sub-chat', workModel: 'sub-art').save(config);
       final models = <String>[];
+      final token = GenerationCancellationToken();
       final client = DeepSeekClient(streamClientFactory: () => MockClient((r) async {
         models.add(jsonDecode(r.body)['model'] as String);
         final step = models.length;
+        if (scenario == 'nextStep' && step <= 2) {
+          throw const SocketException('unavailable during planning');
+        }
+        if ((scenario == 'retryBudget' || scenario == 'cancelLimited') && step >= 2) {
+          if (models.last == 'sub-chat') throw const SocketException('unavailable');
+          if (models.where((m) => m == 'official-chat').length == 1) {
+            return http.Response('limited',429);
+          }
+        }
         if (scenario == 'quota' && step == 2) {
           return http.Response('{"base_resp":{"status_code":2056}}', 429);
         }
@@ -194,11 +204,29 @@ void main() {
       late String file;
       final result = CommissionSession.run(
         workspace: workspace, goal: '简单说说雨后的天空', db: db, config: config,
-        client: client, cancel: GenerationCancellationToken(), progress: (_) {},
+        client: client, cancel: token, progress: (message) {
+          if (scenario == 'cancelLimited' && message.contains('通道限流')) token.cancel();
+        },
         revisedFrom: scenario == 'cutRevision' ? '说说白云' : null,
         onRecordCreated: (name) => file = name,
       );
-      if (scenario == 'quota') {
+      if (scenario == 'retryBudget') {
+        await result;
+        expect(models, ['sub-chat','sub-chat','sub-chat','official-chat','official-chat']);
+        final row = (await workspace.conversation(file)).single;
+        expect(row['workModel'], 'official-chat');
+        expect(row['workUsedPlan'], isFalse);
+      } else if (scenario == 'cancelLimited') {
+        await expectLater(result, throwsA(isA<GenerationCancelledByUserException>()));
+        expect(models, ['sub-chat','sub-chat','sub-chat','official-chat']);
+        expect((await workspace.conversation(file)).single['state'], 'stopped');
+      } else if (scenario == 'nextStep') {
+        await result;
+        expect(models, ['sub-chat','sub-chat','official-chat','sub-chat']);
+        final row = (await workspace.conversation(file)).single;
+        expect(row['workModel'], 'sub-chat');
+        expect(row['workUsedPlan'], isTrue);
+      } else if (scenario == 'quota') {
         expect(await result, '正式交付');
         expect(models, ['sub-chat', 'sub-chat', 'official-chat']);
         final row = (await workspace.conversation(file)).single;
