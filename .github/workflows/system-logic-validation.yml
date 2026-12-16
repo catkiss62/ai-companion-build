@@ -40,7 +40,7 @@ jobs:
             test/creative_model_binding_v594_test.dart test/m_plan_quota_test.dart \
             test/first_channel_vision_plan_test.dart test/immersive_model_selection_v042124_test.dart \
             test/model_dialogue_dynamic_channel_test.dart test/work_mode_v042232_test.dart \
-            test/game_intent_pipeline_v042130_test.dart \
+            test/game_intent_pipeline_v042130_test.dart test/cedar_control_media_v042150_test.dart \
             test/offpeak_recovery_v042165_test.dart test/daily_balance_spend_test.dart \
             test/qq_reply_channel_v042136_test.dart test/portable_snapshot_v04256_test.dart \
             test/reasoning_panel_translation_test.dart test/qq_public_web_relevance_v580_test.dart \
@@ -159,8 +159,8 @@ jobs:
       - name: Third channel, vision routing and QQ participation regression
         run: flutter test --timeout 60s --reporter expanded test/third_channel_v042149_test.dart test/third_channel_chat_v042149_test.dart test/qq_participation_v042149_test.dart
         working-directory: app
-      - name: QQ continuation receipts, Cedar control media and independent reasoning regression
-        run: flutter test --timeout 60s --reporter expanded test/qq_continuation_v042150_test.dart test/cedar_control_media_v042150_test.dart test/third_effort_v042150_test.dart
+      - name: QQ continuation receipts and independent reasoning regression
+        run: flutter test --timeout 60s --reporter expanded test/qq_continuation_v042150_test.dart test/third_effort_v042150_test.dart
         working-directory: app
       - name: Public gateway health deadlines, cancellation and private diagnostics regression
         run: flutter test --timeout 60s --reporter expanded test/third_channel_network_v042152_test.dart

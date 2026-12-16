@@ -1418,6 +1418,11 @@ class CedarToyAutonomyEngine {
     }
     final token = await _readToken();
     final firstProfile = await _readFirstProfile();
+    // Reading the complete profile can span a pause, a switch or a restore.
+    // Stop the old invocation before it can defer or inspect a new session.
+    if (!await db.brainWorkFenceCurrent(clockFence)) {
+      return const CedarAutonomyProgress('preempted_execution_fenced');
+    }
     final apiKey = firstProfile.apiKey;
     if (token.isEmpty || apiKey.isEmpty) {
       final task=await CedarTimedPlayTaskStore(db).active();
