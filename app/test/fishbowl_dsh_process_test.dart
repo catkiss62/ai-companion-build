@@ -340,6 +340,58 @@ void main() {
         expect(writes.single.$2, isNot(contains('replyRefs')));
       });
 
+      for (final question in [
+        '谁给你发私信，',
+        '谁私信你，',
+        '谁给你发消息，',
+        '谁在给你发私信，',
+        '谁在私信你，',
+        '谁发消息给你，',
+        '谁给你发私信啦，',
+        '谁私信你然后',
+        '谁给你发了条私信？\n',
+      ]) {
+        test('an incoming question is not a second recipient: $question', () async {
+          final user = '鱼缸岛，看看${question}回复她『好啊』';
+          final owner = DshOwner.parse(user);
+          expect(owner.addressedBody, '好啊');
+          expect(owner.messages, isEmpty);
+          expect(owner.header, contains('谁'));
+          const recent = [...past, '小鲸鱼：海螺也在岛上。'];
+
+          // Neither a missing read nor a name from yesterday grants a send.
+          await direct(user, upstream, reply, recent: recent, readInbox: true);
+          inboxThreads.add(inbound('npc:042.A', '海螺'));
+          await direct(user, upstream, reply, recent: recent);
+          await direct(user, upstream, {...reply, 'to': '小松'},
+              recent: past, readInbox: true);
+          inboxThreads.add(inbound('88', '小松'));
+          await direct(user, upstream, reply, recent: recent, readInbox: true);
+          expect(writes, isEmpty);
+
+          inboxThreads.removeLast();
+          await direct(user, upstream, reply, recent: past, readInbox: true);
+          expect(writes.single.$2['to'], 'npc:042.A');
+          expect(writes.single.$2['text'], '好啊');
+        });
+      }
+
+      test('inbox questions preserve explicit targets, quotes and conditions', () {
+        final plural = DshOwner.parse(
+          '鱼缸岛，看看谁给你发私信，然后给小松和海螺分别发消息「谁私信你，回复她」',
+        );
+        expect(plural.addressedBody, isNull);
+        expect(plural.messages, [
+          (to: '小松', text: '谁私信你，回复她'),
+          (to: '海螺', text: '谁私信你，回复她'),
+        ]);
+        final conditional = DshOwner.parse('鱼缸岛，如果谁给你发私信，回复她「好啊」');
+        expect(conditional.holdMessages, isTrue);
+        final timed = DshOwner.parse('鱼缸岛，看看谁给你发消息，明天回复她「好啊」');
+        expect(timed.later, isTrue);
+        expect(timed.addressedBody, '好啊');
+      });
+
       test('a missing, ambiguous or conflicting sender cannot grant a DM', () async {
         const recent = ['小鲸鱼：鱼缸岛的海螺发来消息。'];
         await direct(inboxRequest, upstream, reply, recent: recent);

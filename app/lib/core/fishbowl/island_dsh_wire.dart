@@ -462,9 +462,9 @@ extension _DshHttp on IslandService {
               : _wireTitle(path),
           '正在提交，实际结果待核对。',
           jingyuCheck: marks.encoded(null),
-          travel: moving
-              ? jsonEncode({'mode': ?IslandTravel.mode(world)})
-              : pushing ? _routeProgress(payload) : null,
+          travel: pushing
+              ? _routeProgress(payload, direct: moving ? world : null)
+              : moving ? jsonEncode({'mode': ?IslandTravel.mode(world)}) : null,
         );
       }
       if (restart) {
@@ -661,6 +661,7 @@ extension _DshHttp on IslandService {
               key,
               match ? row : const {},
               stage,
+              submission: true,
               reasons: {...call.reasons, ...?turn?.reasons},
               observedAt: clock(),
             ),
@@ -864,6 +865,7 @@ extension _DshHttp on IslandService {
               key,
               const {},
               call.uncertain ? '待核对' : '未提交',
+              submission: true,
             ),
           );
           if (call.owner && sent && _terminalStages.contains(saved)) {

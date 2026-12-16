@@ -19,11 +19,18 @@ String _ownerDecision(String ref) {
 // Keep the route identity local. A turn can contain several stops, but a
 // receipt with a turn ID alone must not complete them all. The old title
 // shows at most three destinations and is never a source of positive proof.
-String? _routeProgress(Map payload) {
+String? _routeProgress(Map payload, {Map? direct}) {
+  if (direct != null) {
+    final place = islandText(direct['to'], 80);
+    return jsonEncode({
+      'mode': ?IslandTravel.mode(direct),
+      if (place.isNotEmpty) 'stops': [_dshHash(_canonicalAddress(place))],
+    });
+  }
   final wake = payload['wake'];
-  final plan = wake is Map ? wake['plan'] : payload['plan'];
+  final plan = wake is Map && wake['plan'] is Map ? wake['plan'] : payload['plan'];
   final stops = plan is Map ? plan['stops'] : null;
-  if (stops is! List || stops.length < 2 || stops.length > 32) return null;
+  if (stops is! List || stops.isEmpty || stops.length > 32) return null;
   final ids = <String>[];
   for (final s in stops) {
     final place = s is Map ? islandText(s['go'], 80) : '';
@@ -33,15 +40,82 @@ String? _routeProgress(Map payload) {
   return jsonEncode({'stops': ids});
 }
 
+// A turn may include shop, social and movement events. A valid turn ID
+// cannot by itself establish either a failed trip or a successful arrival.
+// Apply the same checks to poll results, live events and immediate replies.
+Future<({Map row, String request})?> _tripEvidence(
+  DatabaseExecutor db, String fish, String key, int born, Map row,
+  Map<String, dynamic>? travel, {required bool submission},
+) async {
+  final link = (await db.rawQuery('''
+    SELECT i.request FROM island_dsh_ids i JOIN island_dsh_effects e
+      ON e.fish=i.fish AND e.request=i.request
+    JOIN fish f ON f.id=i.fish AND f.epoch=e.epoch AND f.enabled=1 AND f.autonomous=1
+    WHERE i.fish=? AND i.scope='decision' AND i.value=?
+  ''', [fish, key])).singleOrNull;
+  if (link == null) return null;
+  final request = link['request'] as String;
+  final stops = travel?['stops'];
+  final tid = key.substring('turn:'.length);
+  bool valid(Map item) {
+    if (item['stale'] == true || item['_staleRead'] == true ||
+        item['fish_id'] != null && item['fish_id'] != fish ||
+        item['turn_id'] != null && item['turn_id'] != tid) return false;
+    final at = islandEpoch(item['ts']);
+    return item['ts'] == null || at != null && at >= born - 1500;
+  }
+  if (!valid(row)) return null;
+  final parts = row['receipts'];
+  final nested = row['receipt'];
+  final items = parts is List && parts.isNotEmpty
+      ? parts.whereType<Map>() : [if (nested is Map) nested else row];
+  final eligible = <Map>[];
+  for (final part in items) {
+    if (!valid(part)) continue;
+    final action = part['action'];
+    if (!IslandTravel.itinerary(action)) {
+      if (submission && identical(part, row) && action == null) {
+        return (row: row, request: request);
+      }
+      continue;
+    }
+    final places = islandReceiptPlaces(part);
+    if (stops is List && places.isNotEmpty &&
+        !places.any((p) => stops.contains(_dshHash(_canonicalAddress(p))))) {
+      continue;
+    }
+    final ids = <_DshId>{};
+    for (final layer in [row, part]) {
+      for (final field in ['receipt_id', 'turn_id', 'ref', 'order_id']) {
+        final id = _dshLedgerId(layer[field]);
+        if (id == null) continue;
+        final scope = switch (field) {
+          'receipt_id' => 'receipt',
+          'order_id' => 'order',
+          _ => 'wire',
+        };
+        ids.add((scope, id));
+      }
+    }
+    final linked = await _dshLinked(db, fish, ids);
+    if (linked.any((other) => other != request)) continue;
+    eligible.add(part);
+  }
+  if (eligible.isEmpty) return null;
+  return (row: parts is List && parts.isNotEmpty ? {...row, 'receipts': eligible} : row,
+      request: request);
+}
+
 String _routeStage(
   Map<String, dynamic>? travel,
   Map row,
   String stage,
 ) {
   final stops = travel?['stops'];
-  if (travel == null || stops is! List || stops.length < 2) {
-    // Pre-upgrade route with no full stop list.
-    return _successfulStages.contains(stage) ? '部分完成' : stage;
+  if (travel == null || stops is! List || stops.isEmpty) {
+    // No complete stop list survived this older entry. An unrelated
+    // arrival on the turn must never certify even one destination.
+    return _successfulStages.contains(stage) ? '已受理' : stage;
   }
   final reached = <int>{
     if (travel['reached'] is List)
@@ -51,16 +125,18 @@ String _routeStage(
     if (travel['events'] is List)
       ...(travel['events'] as List).whereType<String>(),
   };
+  final aliases = <String>{
+    if (travel['aliases'] is List) ...(travel['aliases'] as List).whereType<String>(),
+  };
   final rows = row['receipts'] is List
       ? (row['receipts'] as List).whereType<Map>()
       : [if (row['receipt'] is Map) row['receipt'] as Map else row];
   for (final item in rows) {
     if (!IslandTravel.itinerary(item['action']) ||
         islandReceiptStage(item) != '已到达') continue;
-    final matches = islandReceiptPlaces(item)
-        .map((v) => _dshHash(_canonicalAddress(v)))
-        .where(stops.contains)
-        .toSet();
+    final places = islandReceiptPlaces(item)
+        .map((v) => _dshHash(_canonicalAddress(v))).toList();
+    final matches = places.where(stops.contains).toSet();
     if (matches.length != 1) continue;
     final id = matches.single;
     final indices = [
@@ -76,7 +152,11 @@ String _routeStage(
     if (index == null) continue;
     seen.add(event);
     reached.add(index);
+    // The activity row stores only the first place (often a public name),
+    // even when a different field in the same arrival proved the plot ID.
+    if (places.first != id) aliases.add(places.first);
   }
+  if (aliases.isNotEmpty) travel['aliases'] = aliases.toList();
   travel['reached'] = reached.toList();
   travel['events'] = seen.toList();
   if (reached.length == stops.length) return '已到达';
@@ -156,6 +236,43 @@ bool _storedTripMatches(String detail, String to) {
       .hasMatch(last);
 }
 
+// Close the old acceptance line separately from the original accounting
+// fields. A plan may contain other movements and purchases on the same turn.
+Future<void> _syncTripReceipts(
+  DatabaseExecutor tx,
+  String fish, String request, int born,
+  Map<String, dynamic>? travel, {
+  required bool direct, required bool arrived, required bool expired,
+}) async {
+  final stops = travel?['stops'];
+  final reached = travel?['reached'];
+  final verified = arrived && stops is List && stops.isNotEmpty &&
+      reached is List && List.generate(stops.length, (i) => i).every(reached.contains);
+  if (!verified && !expired) return;
+  final rows = await tx.rawQuery('''
+    SELECT r.rid,r.detail,r.action,COALESCE(r.stage,r.label) AS current_stage
+    FROM island_dsh_ids i JOIN receipts r ON r.fish=i.fish AND r.rid=i.value
+    WHERE i.fish=? AND i.request=? AND i.scope='receipt' AND r.at>=?
+    AND r.label IN ('待核对','已受理','进行中','在路上')
+  ''', [fish, request, born - 1500]);
+  for (final row in rows) {
+    final action = row['action'];
+    if (!IslandTravel.itinerary(action) || direct != IslandTravel.movement(action)) continue;
+    final current = row['current_stage'];
+    if (!_openTrips.contains(current) && current != _unverifiedEnd) continue;
+    final last = (row['detail'] as String).split(' · ').last.trim();
+    final place = last.startsWith('地点：')
+        ? _dshHash(_canonicalAddress(last.substring(3).trim())) : null;
+    final aliases = travel?['aliases'];
+    final conflicting = place != null && stops is List && !stops.contains(place) &&
+        !(aliases is List && aliases.contains(place));
+    final end = verified && !conflicting ? '已到达' : _unverifiedEnd;
+    if (current == end || end == _unverifiedEnd && !expired) continue;
+    await tx.update('receipts', {'stage': end},
+        where: 'fish=? AND rid=?', whereArgs: [fish, row['rid']]);
+  }
+}
+
 // An indexed, scoped lookup shared by the activity and decisions views.
 // Re-read inside the transaction only if the initial check found work.
 extension _IslandTripHistory on IslandService {
@@ -180,35 +297,46 @@ extension _IslandTripHistory on IslandService {
       ORDER BY w.expires DESC LIMIT 40
     ''';
     final pending = await db.rawQuery(select, scope);
-    // Automatic agency plans don't necessarily have a private wish. Their
-    // decision row is keyed by the real turn, and shares the agency window.
-    const oldPlans = """
-      SELECT d.key, i.request FROM island_decisions d
+    // Direct autonomous movement also has a turn rather than a private
+    // wish. Revisit terminal decisions when their ACK arrived out of order.
+    const plans = """
+      SELECT d.key,d.state,d.title,d.at,d.travel,i.request FROM island_decisions d
       JOIN island_dsh_ids i ON i.fish=d.fish AND i.scope='decision' AND i.value=d.key
       JOIN island_dsh_effects e ON e.fish=i.fish AND e.request=i.request
       JOIN fish f ON f.id=d.fish AND f.epoch=e.epoch
       WHERE d.fish=? AND f.enabled=1 AND f.autonomous=1 AND d.key LIKE 'turn:%'
-      AND d.title LIKE '上岛行程%' AND d.at<=?
-      AND d.state IN ('待核对','处理中','已受理','已交回合','进行中','在路上')
-      LIMIT 30
+      AND (d.title LIKE '上岛行程%' OR d.travel IS NOT NULL)
+      AND (d.at <= CASE WHEN d.title LIKE '上岛行程%' THEN ? ELSE ? END OR d.state='已到达')
+      AND (d.state IN ('待核对','处理中','已受理','已交回合','进行中','在路上')
+        OR EXISTS (SELECT 1 FROM island_dsh_ids x JOIN receipts r
+          ON x.fish=r.fish AND x.value=r.rid WHERE x.fish=i.fish AND x.request=i.request
+          AND x.scope='receipt' AND r.at>=d.at-1500
+          AND r.label IN ('待核对','已受理','进行中','在路上')
+          AND ((d.title LIKE '上岛行程%' AND r.action IN ('plan','isle:plan'))
+            OR (d.title NOT LIKE '上岛行程%' AND r.action IN ('walk','isle:walk','drive','isle:drive')))
+          AND COALESCE(r.stage,r.label) IN ('待核对','已受理','进行中','在路上')))
+      ORDER BY d.at DESC LIMIT 30
     """;
-    final planArgs = [fish, now - _agencyWindow.inMilliseconds];
+    final planArgs = [fish, now - _agencyWindow.inMilliseconds, now - _directWindow.inMilliseconds];
     if (!pending.any((w) => w['phase'] != 'closed') &&
-        (await db.rawQuery(oldPlans, planArgs)).isEmpty) return;
+        (await db.rawQuery(plans, planArgs)).isEmpty) return;
     await db.transaction((tx) async {
       final wishes = (await tx.rawQuery(select, scope)).toList();
       wishes.sort((a, b) => (b['born'] as int).compareTo(a['born'] as int));
-      for (final plan in await tx.rawQuery(oldPlans, planArgs)) {
-        if (wishes.any((w) => plan['key'] == 'turn:${w['turn_id']}' &&
+      for (final plan in await tx.rawQuery(plans, planArgs)) {
+        final direct = !(plan['title'] as String).startsWith('上岛行程');
+        final born = plan['at'] as int;
+        final expired = born <= now - (direct ? _directWindow : _agencyWindow).inMilliseconds;
+        if (plan['state'] != '已到达' && wishes.any((w) => plan['key'] == 'turn:${w['turn_id']}' &&
             w['phase'] != 'closed' && (w['expires'] as int) > now)) continue;
-        await tx.update('island_decisions', {
-          'state': _unverifiedEnd, 'detail': _expiryReason,
-        }, where: 'fish=? AND key=?', whereArgs: [fish, plan['key']]);
-        await tx.rawUpdate("""
-          UPDATE receipts SET stage=? WHERE fish=? AND action IN ('isle:plan','plan')
-          AND label IN ('待核对','已受理','进行中') AND rid IN
-            (SELECT value FROM island_dsh_ids WHERE fish=? AND request=? AND scope='receipt')
-        """, [_unverifiedEnd, fish, fish, plan['request']]);
+        if (expired && _openTrips.contains(plan['state'])) {
+          await tx.update('island_decisions', {
+            'state': _unverifiedEnd, 'detail': _expiryReason,
+          }, where: 'fish=? AND key=?', whereArgs: [fish, plan['key']]);
+        }
+        await _syncTripReceipts(tx, fish, plan['request'] as String, born,
+            IslandTravel.decode(plan['travel']), direct: direct,
+            arrived: plan['state'] == '已到达', expired: expired);
       }
       final decisions = {
         for (final d in await tx.rawQuery(

@@ -94,10 +94,10 @@ class IslandPrivateAgent {
       line.replaceFirst(RegExp(r'^(?:用户|小鲸鱼)：'), ''),
   ];
   late final _asksForSender = owner.addressedBody != null &&
-      RegExp(
+      (owner.asksWhoWrote || RegExp(
         r'谁.{0,12}(?:私信|给你发|发了消息|来信)|(?:私信|消息|来信).{0,10}谁|'
         r'(?:看|查|读|打开).{0,8}(?:收件箱|私信|来信|新消息|小手机)',
-      ).hasMatch(owner.header);
+      ).hasMatch(owner.header));
   late final bool _immediate = IslandTimeRequest.immediateInvitation(
     owner.header,
   );

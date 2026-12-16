@@ -232,6 +232,17 @@ class DshOwner {
   }
 
   static final _mark = RegExp(r'\uE000(\d+)\uE001');
+  // "谁给你发私信" describes an inbound message. It is not a second
+  // recipient alongside "回复她", even without a comma before 然后.
+  static final _inboxQuestion = RegExp(
+    r'谁(?:刚才|刚刚|刚|之前|最近|今天|昨天|又|还|在岛上)?(?:正在|还在|在)?'
+    r'(?:给你发(?:送)?了?(?:一?[个条封])?(?:私信|消息|信息|信)'
+    r'|(?:发(?:送)?了?(?:一?[个条封])?)?私信(?:给|了)?你'
+    r'|发(?:送)?了?(?:一?[个条封])?(?:消息|信息|信)给你)'
+    r'(?=了|的|呢|呀|啊|吧|啦|吗|然后|接着|再|就|回|[，,。；;！？!?：:\s]|$)',
+  );
+  bool get asksWhoWrote => _inboxQuestion.hasMatch(header);
+
   static final _recipient = RegExp(
     r'(?:给|向|跟)([^，,。；;！？!?：:\n]{1,64}?)(?:分别|各自|各)?'
     r'(?:发(?:送)?|回(?:复)?|捎)(?:一?[个条封句]|一下)?(?:私信|消息|信息|话|信|(?=\s*\uE000))'
@@ -338,7 +349,13 @@ class DshOwner {
     final originals = <String>[];
     final masked = _mask(user, literals, originals);
     final messages = <({String to, String text})>[];
-    final requests = _recipient.allMatches(masked).toList();
+    // Only hide the inbound phrase during recipient discovery. Keep offsets
+    // for the original body, timing and conditions, and the full inbox query
+    // in the header so that the current sender must still be verified.
+    final outbound = masked.replaceAllMapped(
+      _inboxQuestion, (match) => '，' * (match.end - match.start),
+    );
+    final requests = _recipient.allMatches(outbound).toList();
     final outgoing = <(int, int)>{};
     String? literal(String tail, int start) {
       final body = _body.firstMatch(tail);

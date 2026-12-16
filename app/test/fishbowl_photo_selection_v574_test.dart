@@ -26,6 +26,32 @@ void main() {
     expect(() => choose('岛上，看看合影里都有谁'), throwsA(isA<IslandError>()));
   });
 
+  test('inspection recognizes a direct question after a photo noun without 里', () {
+    final a = {'kind': 'photo', 'what': '普通照（合影）', 'with': ['星宁']};
+    final b = {'kind': 'photo', 'what': '普通照（合影）', 'with': ['星宁鱼']};
+    Map? choose(String text, [String plan = '']) =>
+        IslandPhotoLibrary.selectForVision([b, a], plan, text);
+    for (final text in [
+      '鱼缸岛和星宁的合影有几个人',
+      '鱼缸岛和星宁的合影都有谁？',
+      '鱼缸岛和星宁的合影拍得怎么样',
+      '鱼缸岛，看看和星宁的合照一共有多少人呀？',
+      '你看看岛上和星宁的合拍照还有谁',
+      '鱼缸岛和星宁的同框照拍的咋样啊',
+    ]) {
+      expect(choose(text), same(a), reason: text);
+    }
+    expect(choose('鱼缸岛和星宁鱼的合影都有谁'), same(b));
+    expect(choose('鱼缸岛和星宁的合影', '和星宁的合影有几个人'), same(a));
+    expect(choose('鱼缸岛和星宁的合影都有谁', '和星宁鱼的合影'), isNull);
+    expect(choose('鱼缸岛和小静的合影有几个人'), isNull);
+    expect(choose('鱼缸岛和星宁的合影有几个人在西街拍照'), isNull);
+    expect(choose('鱼缸岛和星宁的合影拍得怎么样才算在东街'), isNull);
+    expect(() => choose('鱼缸岛合影都有谁', '和星宁的合影'), throwsA(isA<IslandError>()));
+    // The standalone resend parser must keep its original strict selection.
+    expect(IslandPhotoLibrary.photoSelection('合影都有谁'), '合影都有谁');
+  });
+
   test('a pause cannot erase a day, place, ordinal, person or explicit id', () {
     final now = DateTime.utc(2026, 12, 16, 2);
     Map shot(String id, String place, String name, int hour) => {
@@ -47,6 +73,12 @@ void main() {
     expect(choose('对了，鱼缸岛，看看月岛的合影'), same(c));
     expect(choose('在月岛，看看和星宁的合影'), isNull);
     expect(choose('al_0000000000000013，看看和星宁的合照'), isNull);
+    expect(choose('昨天晚上在东街和星宁的第二张合影有几个人？'), same(a));
+    expect(choose('al_0000000000000012，看看和星宁的合照都有谁'), same(b));
+    expect(choose('al_0000000000000013，看看和星宁的合照都有谁'), isNull);
+    expect(choose('今天和星宁的合影拍得怎么样'), isNull);
+    expect(choose('西街和星宁的合影都有谁'), isNull);
+    expect(() => choose('昨天在东街和星宁的合影有几个人'), throwsA(isA<IslandError>()));
     expect(() => choose('突然想起来，岛上，看看你和星宁的合影'), throwsA(isA<IslandError>()));
   });
 

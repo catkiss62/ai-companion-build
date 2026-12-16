@@ -61,6 +61,7 @@ jobs:
           test/reply_revision_ownership_test.dart
           test/fishbowl_dsh_scheduling_test.dart test/fishbowl_media_delivery_a_test.dart
           test/fishbowl_reports_v568_test.dart test/fishbowl_appointments_v588_test.dart
+          test/fishbowl_trip_history_v593_test.dart test/fishbowl_result_sync_a_test.dart
           test/fishbowl_photo_question_v590_test.dart test/fishbowl_photo_selection_v574_test.dart
           test/fishbowl_photo_recovery_v573_test.dart test/fishbowl_photo_vision_v590_test.dart
           test/backup_restore_summary_v591_test.dart

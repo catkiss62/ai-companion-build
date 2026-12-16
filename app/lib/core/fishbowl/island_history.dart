@@ -131,7 +131,7 @@ String _turnTitle(
     return '岛上决定 · 主动略过';
   }
   final wake = payload?['wake'];
-  final plan = wake is Map ? wake['plan'] : payload?['plan'];
+  final plan = wake is Map && wake['plan'] is Map ? wake['plan'] : payload?['plan'];
   final stops = plan is Map ? plan['stops'] : null;
   if (stops is List && stops.isNotEmpty) {
     final route = stops
@@ -390,11 +390,12 @@ Future<String> _updateDecision(
   Map row,
   String state, {
   Iterable<String> reasons = const [],
+  bool submission = false,
   DateTime? observedAt,
 }) async {
   final original = (await txn.query(
     'island_decisions',
-    columns: ['jy_check', 'state', 'title', 'travel'],
+    columns: ['jy_check', 'state', 'title', 'travel', 'at'],
     where: 'fish=? AND key=?',
     whereArgs: [fish, key],
     limit: 1,
@@ -403,18 +404,24 @@ Future<String> _updateDecision(
   final prior = original['state'] as String;
   final previousTravel = IslandTravel.decode(original['travel']);
   final title = original['title'] as String;
-  // One turn can contain unrelated shop or social receipts. Only its
-  // itinerary or the aggregate turn response can resolve the route.
-  final action = row['action'];
-  if (title.startsWith('上岛行程') &&
-      row['receipts'] is! List && row['receipt'] is! Map &&
-      action is String && action.isNotEmpty && !IslandTravel.itinerary(action)) {
-    return prior;
-  }
-  final route = title.startsWith('上岛行程') &&
-      (previousTravel?['stops'] is List || title.contains(' → '));
-  if (route && (_successfulStages.contains(state) || state == '部分完成')) {
-    state = _routeStage(previousTravel, row, state);
+  final route = key.startsWith('turn:') &&
+      (title.startsWith('上岛行程') || previousTravel != null);
+  String? tripRequest;
+  if (route) {
+    final matching = await _tripEvidence(
+      txn, fish, key, original['at'] as int, row, previousTravel,
+      submission: submission,
+    );
+    if (matching == null) return prior;
+    tripRequest = matching.request;
+    if (!identical(row, matching.row) &&
+        !const {'待核对', '未提交'}.contains(state)) {
+      state = _decisionState(matching.row);
+    }
+    row = matching.row;
+    if (_successfulStages.contains(state) || state == '部分完成') {
+      state = _routeStage(previousTravel, row, state);
+    }
   }
   if (_historicalEnds.contains(prior) &&
       !const {'已到达', '未办成', '已取消', '已退款'}.contains(state)) {
@@ -469,7 +476,7 @@ Future<String> _updateDecision(
     _decisionExplanation(state),
     if (state == '未办成' || state == '待核对') _decisionReason(row),
   ].join('');
-  await txn.update(
+  final changed = await txn.update(
     'island_decisions',
     {
       'state': state,
@@ -485,6 +492,10 @@ Future<String> _updateDecision(
     where: 'fish=? AND key=? AND state=?',
     whereArgs: [fish, key, prior],
   );
+  if (changed == 1 && tripRequest != null && state == '已到达') {
+    await _syncTripReceipts(txn, fish, tripRequest, original['at'] as int, travel,
+        direct: !title.startsWith('上岛行程'), arrived: true, expired: false);
+  }
   return state;
 }
 

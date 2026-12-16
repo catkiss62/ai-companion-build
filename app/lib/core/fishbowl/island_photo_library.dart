@@ -459,10 +459,19 @@ class IslandPhotoLibrary {
   static final _trailingSelection = RegExp(
     r'al_|第.{0,6}张|(?:那张|这张|拍的|拍摄的)(?:哦|呀|啊|呢|吧)?$',
   );
+  // A question can follow 合影 directly without 里. Only strip a complete
+  // question at the end, so a name, location or ordinal cannot be swallowed.
+  static final _visionQuestion = RegExp(
+    r'(?<=照片|图片|原图|合影|合照|同框|自拍|艺术照|普通照|写真)\s*'
+    r'(?:(?:还|都|一共|总共)?有(?:谁|哪些人|哪些鱼|(?:几|多少)(?:个人|人|位|条鱼))'
+    r'|拍[得的]?(?:怎么样|怎样|咋样|如何|好不好看|好看吗))'
+    r'[啊呀呢嘛吧哦哇]*[\s。！？!?]*$',
+  );
 
   static String _visionTerms(String text) => text
         .replaceAll(RegExp('(?:合影|同框|合拍)照(?:片)?|合拍的照片'), '合影')
         .replaceAll(RegExp('相片|(?:鱼缸岛|鲸鱼岛|岛)照(?!片)'), '照片')
+        .replaceFirst(_visionQuestion, '')
         .replaceAll(RegExp(r'(?<!原|地|截)图(?=$|里|上|中|[，,。！？!?])'), '图片')
         .replaceAllMapped(
           RegExp(r'(^|[\s，,。！？!?]|看看|看下|看一下|在|去)岛(?:上|里|内)?'

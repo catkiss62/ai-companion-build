@@ -213,12 +213,40 @@ void main() {
     expect(writes, 0);
   });
 
+  Future<void> agency(String id, {int minutes = 1, bool direct = false,
+      bool legacy = false, int? generation, String state = '已受理',
+      List<String> stops = const ['书店']}) async {
+    final start = now.subtract(Duration(minutes: minutes));
+    final req = 'req_$id';
+    final key = 'turn:$id';
+    final data = {
+      if (direct) 'mode': '驾车',
+      if (!legacy) 'stops': [
+        for (final stop in stops) sha256.convert(utf8.encode(stop)).toString(),
+      ],
+    };
+    await store.decision(fish, key, start,
+        direct ? '驾车 · 书店' : '上岛行程 · ${stops.join(' → ')}', '',
+        state: state, travel: data.isEmpty ? null : jsonEncode(data));
+    await db.insert('island_dsh_effects', {
+      'fish': fish, 'request': req, 'effect': 'e_$id', 'epoch': generation ?? epoch,
+      'phase': 'confirmed', 'at': start.millisecondsSinceEpoch,
+    });
+    for (final (scope, value) in [('decision', key), ('wire', id), ('receipt', 'r_$id')]) {
+      await db.insert('island_dsh_ids', {
+        'fish': fish, 'scope': scope, 'value': value, 'request': req,
+      });
+    }
+    await db.insert('receipts', {
+      'fish': fish, 'rid': 'r_$id', 'at': start.millisecondsSinceEpoch,
+      'action': direct ? 'isle:drive' : 'isle:plan', 'stage': '已受理', 'label': '已受理',
+      'detail': '行程已受理', 'spent': '2.00',
+    });
+  }
+
   test('two visits to the same stop require different receipts', () async {
-    String hash(String value) => sha256.convert(utf8.encode(value)).toString();
     const key = 'turn:trip';
-    final stops = ['书店', '码头', '书店'].map(hash).toList();
-    await store.decision(fish, key, now, '上岛行程 · 书店 → 码头 → 书店', '',
-        state: '待核对', travel: jsonEncode({'stops': stops}));
+    await agency('trip', state: '待核对', stops: ['书店', '码头', '书店']);
     await reconcileIslandTurn(db, fish, {
       ...arrival('extra', '书店'), 'action': 'isle:shop', 'state': 'failed',
       'turn_id': 'trip', 'ok': false,
@@ -236,6 +264,124 @@ void main() {
     expect(await state(key), '部分完成');
     await receive('three', '书店');
     expect(await state(key), '已到达');
+    expect(writes, 0);
+  });
+
+  Future<Map<String, Object?>> receipt(String id) async => (await db.query(
+    'receipts', where: 'fish=? AND rid=?', whereArgs: [fish, 'r_$id'],
+  )).single;
+
+  test('a new receipt settles only the linked itinerary and preserves the original charge', () async {
+    await agency('mine');
+    await agency('other');
+    final original = await receipt('mine');
+    ledger = [{...arrival('r_walk', '书店'), 'turn_id': 'mine'}];
+    await service.syncReceiptsOnce();
+    expect(await state('turn:mine'), '已到达');
+    expect(await state('turn:other'), '已受理');
+    await service.day(nonce, 0);
+    expect(await receipt('mine'), {...original, 'stage': '已到达'});
+    expect((await receipt('other'))['stage'], '已受理');
+    expect(writes, 0);
+  });
+
+  test('wrong stop, unrelated result, stale request or conflicting ids do not settle a single stop', () async {
+    await agency('mine');
+    await agency('car', direct: true);
+    await agency('old', generation: epoch - 1);
+    for (final id in ['mine', 'car', 'old']) {
+      for (final item in [
+        arrival('r_else', '广场'),
+        {...arrival('r_fail', '书店'), 'action': 'isle:shop', 'ok': false},
+        {...arrival('r_late', '书店'), 'ts': now.subtract(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000},
+        arrival(id == 'mine' ? 'r_car' : 'r_mine', '书店'),
+        if (id == 'old') arrival('r_old_move', '书店'),
+      ]) {
+        await reconcileIslandTurn(db, fish, {...item, 'turn_id': id}, observedAt: now);
+        expect(await state('turn:$id'), '已受理', reason: '$id $item');
+      }
+    }
+    await reconcileIslandTurn(db, fish, {...arrival('r_good', '书店'), 'turn_id': 'car'}, observedAt: now);
+    await service.decisions(nonce);
+    expect(await state('turn:car'), '已到达');
+    expect((await receipt('car'))['stage'], '已到达');
+    expect(writes, 0);
+  });
+
+  test('a verified stop ID may also expose its public name, never an unrelated stop', () async {
+    await agency('address', stops: ['B-0001']);
+    await db.update('receipts', {'detail': '地点：书店'},
+        where: 'fish=? AND rid=?', whereArgs: [fish, 'r_address']);
+    await db.insert('island_dsh_ids', {
+      'fish': fish, 'scope': 'receipt', 'value': 'r_else', 'request': 'req_address',
+    });
+    await db.insert('receipts', {
+      ...(await receipt('address')), 'rid': 'r_else', 'detail': '地点：码头',
+    });
+    await reconcileIslandTurn(db, fish, {
+      ...arrival('r_ack', '书店'), 'turn_id': 'address',
+      'where': {'spot_name': '书店', 'spot_id': 'B-01'},
+    }, observedAt: now);
+    expect(await state('turn:address'), '已到达');
+    expect((await receipt('address'))['stage'], '已到达');
+    expect((await receipt('else'))['stage'], '已受理');
+    expect(writes, 0);
+  });
+
+  test('an acknowledgement stored after verified arrival is repaired only for that request', () async {
+    await agency('reverse');
+    final ack = await receipt('reverse');
+    await db.delete('receipts', where: 'fish=? AND rid=?', whereArgs: [fish, 'r_reverse']);
+    await reconcileIslandTurn(db, fish, {
+      ...arrival('other_rid', '书店'), 'turn_id': 'reverse',
+    }, observedAt: now);
+    expect(await state('turn:reverse'), '已到达');
+    await db.insert('receipts', ack);
+    await service.day(nonce, 0);
+    expect(await receipt('reverse'), {...ack, 'stage': '已到达'});
+    await store.save(fish, {'id': fish}, now, receipts: [ack]);
+    expect((await receipt('reverse'))['stage'], '已到达');
+    expect(writes, 0);
+  });
+
+  test('archived agency travel needs proof to promote receipts, even after a late arrival', () async {
+    await agency('drive', minutes: 121, legacy: true, direct: true);
+    await agency('unknown', minutes: 370, legacy: true, state: '已到达');
+    await agency('expired', minutes: 370);
+    await agency('prior', minutes: 370, generation: epoch - 1);
+    await service.day(nonce, 0);
+    for (final id in ['drive', 'unknown', 'expired']) {
+      expect((await receipt(id))['stage'], '已结束·未核实', reason: id);
+    }
+    expect(await state('turn:drive'), '已结束·未核实');
+    expect(await state('turn:prior'), '已受理');
+    expect((await receipt('prior'))['stage'], '已受理');
+    await reconcileIslandTurn(db, fish, {
+      ...arrival('r_final', '书店'), 'turn_id': 'expired',
+    }, observedAt: now);
+    await service.day(nonce, 0);
+    expect(await state('turn:expired'), '已到达');
+    expect((await receipt('expired'))['stage'], '已到达');
+    expect(writes, 0);
+  });
+
+  test('a partial route cannot complete pending plan receipts or rewrite individual stop receipts', () async {
+    await agency('several', stops: ['书店', '码头']);
+    await db.insert('island_dsh_ids', {
+      'fish': fish, 'scope': 'receipt', 'value': 'r_stop', 'request': 'req_several',
+    });
+    await db.insert('receipts', {
+      ...(await receipt('several')), 'rid': 'r_stop', 'action': 'walk',
+      'detail': '地点：广场',
+    });
+    for (final place in ['书店', '码头']) {
+      await reconcileIslandTurn(db, fish, {
+        ...arrival(place == '书店' ? 'r_a' : 'r_b', place), 'turn_id': 'several',
+      }, observedAt: now);
+      await service.day(nonce, 0);
+      expect((await receipt('several'))['stage'], place == '书店' ? '已受理' : '已到达');
+      expect((await receipt('stop'))['stage'], '已受理');
+    }
     expect(writes, 0);
   });
 
