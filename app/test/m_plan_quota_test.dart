@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:ai_companion_localfirst/core/ai/background_cost_policy.dart';
 import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
@@ -235,6 +236,83 @@ void main() {
       expect(await QqWorkQueue.due(sql,'sample','summary',5),isNull);
       final due = await QqWorkQueue.due(sql,'sample','summary',instant.millisecondsSinceEpoch);
       expect(due!['attempts'],0);
+    });
+  });
+
+  testWidgets('sidebar keeps the last tap after reopening, restarting and disabling a plan', (tester) async {
+    await tester.runAsync(() async {
+      final root = await Directory.systemTemp.createTemp('balance-pref-');
+      final file = '${root.path}/preferences.db';
+      var db = await AppDatabase.createForTesting(databaseFactoryFfi, path:file);
+      FlutterSecureStorage.setMockInitialValues({'deepseek_api_key':'official-test'});
+      const plan = FirstChannelPlan(enabled:true, apiKey:'widget-test');
+      await plan.save(secure);
+      const official = 'DeepSeek 余额：¥7.00';
+      final start = find.text(official);
+      final quota = find.textContaining('周剩余 81%');
+      final spend = find.textContaining('今日：');
+      var reads = 0;
+      Future<void> waitFor(Finder finder) async {
+        for (var i = 0; i < 150 && finder.evaluate().isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds:10));
+          await tester.pump();
+        }
+        expect(finder,findsOneWidget);
+      }
+      Future<void> close() => tester.pumpWidget(const SizedBox());
+      Future<void> open() async {
+        await tester.pumpWidget(MaterialApp(home:Scaffold(body:BalanceWithSpend(
+          database:db,secure:secure,balance:Future.value(official),
+          readQuota:(_) async { reads++; return MPlanQuota.parse(_quota()); },
+        ))));
+      }
+      try {
+        await open();
+        await waitFor(start);
+        expect(reads,0);
+        await tester.tap(start);
+        // Closing immediately must not discard a pending preference write.
+        await close();
+        await open();
+        expect(spend,findsNothing);
+        await waitFor(quota);
+        expect(spend,findsNothing);
+        await close();
+
+        await db.closeForTesting();
+        db = await AppDatabase.createForTesting(databaseFactoryFfi, path:file, reopenExisting:true);
+        await open();
+        await waitFor(quota);
+        expect(start, findsNothing);
+        await close();
+        final before = reads;
+        await const FirstChannelPlan().save(secure);
+        await open();
+        await waitFor(start);
+        expect(spend,findsOneWidget);
+        expect(reads,before);
+        await close();
+
+        await plan.save(secure);
+        await open();
+        await waitFor(quota);
+        // Three quick toggles, ending on the official balance.
+        await tester.tap(quota);
+        await tester.pump();
+        await tester.tap(start);
+        await tester.pump();
+        await tester.tap(find.textContaining('M Plan'));
+        await close();
+        await open();
+        await waitFor(start);
+        expect(quota,findsNothing);
+        expect(spend,findsOneWidget);
+        expect((await FirstChannelPlan.read(secure)).fingerprint,plan.fingerprint);
+      } finally {
+        await close();
+        await db.closeForTesting();
+        await root.delete(recursive:true);
+      }
     });
   });
 

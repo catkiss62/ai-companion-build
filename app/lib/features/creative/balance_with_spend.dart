@@ -18,13 +18,19 @@ class BalanceWithSpend extends StatefulWidget {
 }
 
 class _BalanceWithSpendState extends State<BalanceWithSpend> {
+  static const _viewKey = 'sidebar_balance_view_v1';
+  // Both sidebar layouts can be closed and reopened while a tap is saving.
+  // Serialize just these writes, without retaining a widget or an account.
+  static final _pendingWrites = Expando<Future<void>>();
+  AppDatabase get _db => widget.database ?? AppDatabase.instance;
   String label = '今日：读取中…';
   String detail = '正在读取账户余额记录';
   String? recordedBalance;
   Timer? timer;
   int _loadRevision = 0, _planRevision = 0;
   String? _fingerprint;
-  bool _showPlan = false;
+  bool? _preferPlan;
+  bool get _showPlan => _preferPlan == true && _fingerprint != null;
   String _planText = 'M Plan 查询中…';
 
   SecureConfig get _secure => widget.secure ?? SecureConfig.instance;
@@ -40,6 +46,24 @@ class _BalanceWithSpendState extends State<BalanceWithSpend> {
     unawaited(_loadPlan());
   }
 
+  static Future<bool> _readPreference(AppDatabase db) async {
+    try {
+      await _pendingWrites[db];
+      return await db.getSetting(_viewKey) == 'm_plan';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> _writePreference(AppDatabase db, bool plan) async {
+    try {
+      await _pendingWrites[db];
+      await db.setSetting(_viewKey, plan ? 'm_plan' : 'deepseek');
+    } catch (_) {
+      // The current view remains usable even if local storage is unavailable.
+    }
+  }
+
   Future<void> _loadBalance() async {
     final revision = ++_loadRevision;
     final secure = _secure;
@@ -48,7 +72,7 @@ class _BalanceWithSpendState extends State<BalanceWithSpend> {
       await widget.balance;
       if (!mounted || revision != _loadRevision) return;
       final key = (await secure.readDeepSeekApiKey() ?? '').trim();
-      final value = await DailyBalanceSpend.today(widget.database ?? AppDatabase.instance,
+      final value = await DailyBalanceSpend.today(_db,
         DailyBalanceSpend.account(key));
       final currentKey = (await secure.readDeepSeekApiKey() ?? '').trim();
       if (!mounted || revision != _loadRevision || currentKey != key) return;
@@ -79,14 +103,16 @@ class _BalanceWithSpendState extends State<BalanceWithSpend> {
   Future<void> _loadPlan() async {
     final revision = ++_planRevision;
     final secure = _secure;
+    final preference = _preferPlan ?? await _readPreference(_db);
+    if (!mounted || revision != _planRevision) return;
     final plan = await FirstChannelPlan.read(secure);
     if (!mounted || revision != _planRevision) return;
     final hash = plan.active ? plan.fingerprint : null;
-    if (hash != _fingerprint) {
+    if (hash != _fingerprint || _preferPlan == null) {
       setState(() {
+        _preferPlan = preference;
         _fingerprint = hash;
         _planText = 'M Plan 查询中…';
-        if (hash == null) _showPlan = false;
       });
     }
     if (!_showPlan || hash == null) return;
@@ -98,7 +124,10 @@ class _BalanceWithSpendState extends State<BalanceWithSpend> {
     if (!mounted || revision != _planRevision || !_showPlan) return;
     if (current.fingerprint != hash) {
       // Never show a late result for a replaced account.
-      setState(() { _fingerprint = null; _showPlan = false; });
+      setState(() {
+        _fingerprint = current.active ? current.fingerprint : null;
+        _planText = 'M Plan 查询中…';
+      });
       unawaited(_loadPlan());
       return;
     }
@@ -106,10 +135,12 @@ class _BalanceWithSpendState extends State<BalanceWithSpend> {
   }
 
   void _switchAccountView() {
+    final plan = !_showPlan;
     setState(() {
-      _showPlan = !_showPlan;
+      _preferPlan = plan;
       _planText = 'M Plan 查询中…';
     });
+    _pendingWrites[_db] = _writePreference(_db, plan);
     unawaited(_loadPlan());
   }
 
@@ -119,6 +150,10 @@ class _BalanceWithSpendState extends State<BalanceWithSpend> {
     if (!identical(oldWidget.balance, widget.balance) || oldWidget.secure != widget.secure ||
         oldWidget.database != widget.database) {
       recordedBalance = null;
+      if (oldWidget.database != widget.database || oldWidget.secure != widget.secure) {
+        _preferPlan = null;
+        _fingerprint = null;
+      }
       _update();
     }
   }
@@ -128,6 +163,7 @@ class _BalanceWithSpendState extends State<BalanceWithSpend> {
   @override
   Widget build(BuildContext context) => FutureBuilder<String>(future: widget.balance,
     builder: (_, snapshot) {
+      if (_preferPlan == null) return const Text('查询中…');
       final official = snapshot.data != null &&
           (snapshot.data!.startsWith('DeepSeek 余额：¥') || snapshot.data!.startsWith('DeepSeek 余额：\$'))
           ? recordedBalance ?? snapshot.data! : snapshot.data ?? 'DeepSeek 余额：查询中…';
