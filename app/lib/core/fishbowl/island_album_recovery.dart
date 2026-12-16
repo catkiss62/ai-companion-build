@@ -113,6 +113,17 @@ Future<List<Map<String, Object?>>> _appendArtPrints(
 }
 
 extension IslandAlbumRecovery on IslandService {
+  // Restore runs with the media lock held. Read only the binding here,
+  // never the live wallet, held funds, order counts or allowance window.
+  Future<({String fish, String nonce})?> restoreBinding() async {
+    final binding = await _binding();
+    final fish = binding?['id'];
+    final nonce = binding?['nonce'];
+    if (fish is! String || fish.isEmpty || fish.contains(':') ||
+        nonce is! String || nonce.isEmpty) return null;
+    return (fish: fish, nonce: nonce);
+  }
+
   // A disabled but still bound fish can stage device-local restore markers.
   // This check grants no network or chat privileges.
   Future<bool> sameRestoreBinding(String fish, String nonce) async {

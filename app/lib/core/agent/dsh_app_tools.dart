@@ -55,7 +55,9 @@ class DshAppTools {
         observation = (await readPhoto!(nonce, photoQuestion!, query, stopped)).trim();
       }
     } on IslandError catch (e) {
-      if (e.code == 'photo_selection') unavailable = islandText(e.message, 180);
+      if (const {'photo_selection', 'photo_load', 'photo_vision'}.contains(e.code)) {
+        unavailable = islandText(e.message, 180);
+      }
     } catch (_) {
       // No raw HTTP errors, storage paths or account details in a chat.
     }

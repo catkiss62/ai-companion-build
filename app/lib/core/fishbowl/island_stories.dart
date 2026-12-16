@@ -164,14 +164,16 @@ class IslandStories {
       }
     }
 
-    await trace('island_photos');
+    await trace('island_binding');
     try {
-      final profile = await island.current();
-      if (profile == null) return;
-      final fish = profile['id'] as String,
-          nonce = profile['binding'] as String;
-      if (nonce.isEmpty) return;
+      final binding = await island.restoreBinding();
+      if (binding == null) return;
+      final (:fish, :nonce) = binding;
+      await trace('island_store');
       final local = await island.store.db;
+      if ((await local.query('fish', columns: ['id'], where: 'id=?',
+          whereArgs: [fish], limit: 1)).isEmpty) return;
+      await trace('island_epoch');
       final current = await db.getSetting('runtime_state_epoch_v1') ?? '';
       try {
         await island.preparePhotoRestore(
@@ -180,6 +182,7 @@ class IslandStories {
           current,
           restoredEpoch,
           IslandPhotoLibrary(database: db),
+          trace: trace,
         );
       } catch (_) {
         // A damaged album must not prevent staging unrelated memories.

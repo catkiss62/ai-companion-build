@@ -420,14 +420,19 @@ class DurableGenerationRunner {
       final recentPhotoId = recentImage != null && recentImage.isAssistant &&
           recentImage.attachments.any((a) => a.isImage && IslandPhotoQuestion.isIslandImage(a.source))
           ? recentImage.id : null;
-      final photoQuestion = !mayAskAboutPhoto ? null : IslandPhotoQuestion.detect(
-        islandOwner, recentPhotoId: recentPhotoId,
-        hasNewImage: user.attachments.any((a) => a.isImage),
-        hasOtherRecentImage: recentImage != null && recentPhotoId == null,
-        inIslandThread: islandOwner.referenceContext(recentIslandContext).isNotEmpty,
-      );
+      final newImage = user.attachments.any((a) => a.isImage);
+      final otherImage = recentImage != null && recentPhotoId == null;
+      final inIslandThread = mayAskAboutPhoto && islandOwner.referenceContext(recentIslandContext).isNotEmpty;
+      final photoCandidate = mayAskAboutPhoto && IslandPhotoQuestion.candidate(islandOwner,
+          recentPhotoId: recentPhotoId, hasNewImage: newImage,
+          hasOtherRecentImage: otherImage, inIslandThread: inIslandThread);
+      IslandPhotoQuestion? photoIntent([String? hint]) => !photoCandidate ? null :
+          IslandPhotoQuestion.detect(islandOwner, recentPhotoId: recentPhotoId,
+              hasNewImage: newImage, hasOtherRecentImage: otherImage,
+              inIslandThread: inIslandThread, hint: hint);
+      final localPhoto = photoIntent();
       final islandCandidate = !songOnly && (islandSpriteTurn || islandOwner.explicitTopic ||
-          photoQuestion != null && (photoQuestion.inspect || photoQuestion.send) ||
+          localPhoto != null && (localPhoto.inspect || localPhoto.send) ||
           islandOwner.messages.isNotEmpty && islandOwner.direct(recentIslandContext, false));
       // Regeneration uses the original effects. A long first planning pass
       // remains valid while this generation and its owner binding are current.
@@ -449,16 +454,18 @@ class DurableGenerationRunner {
         recent: recent,
         creativeTargets: creativeTargetSnapshot,
         cedarConfigured: canUseCedar,
+        islandPhotoCandidate: photoCandidate,
         historicalWebCandidates: historicalWebCandidates ?? const [],
         songReceipt: singingTurn.directRequest ? singingTurn.prompt : null,
         cancellationToken: effectiveCancellation,
       );
+      final photoQuestion = nsfwRoute.islandPhotoHint == null ? localPhoto : photoIntent(nsfwRoute.islandPhotoHint);
       final islandRouted = nsfwRoute.toolRoute.kind == 'island';
       // A prior island topic alone must not override a current request for
       // another tool. A literal relay mentioning a game is still a relay.
       final anotherDomain = nsfwRoute.toolRoute.available && !nsfwRoute.toolRoute.uncertain &&
           !const {'island', 'none', 'mixed'}.contains(nsfwRoute.toolRoute.kind);
-      final islandDirect = islandCandidate || (!songOnly &&
+      final islandDirect = islandCandidate || photoQuestion?.inspect == true || (!songOnly &&
           islandOwner.direct(recentIslandContext,islandRouted,anotherDomain:anotherDomain));
       final cedarConfigured = canUseCedar && !islandDirect;
       onNsfwRoute?.call(nsfwRoute);
@@ -1789,7 +1796,11 @@ $finalGenerationReminder
             final observed = await IslandPhotoVision(db, store: islandService.store).read(
               bytes: source.bytes, fish: source.fish, current: source.current,
             );
-            return await source.current() ? observed : '';
+            if (!await source.current()) return '';
+            if (observed.isEmpty) {
+              throw const IslandError('已取得原图，但这次识图没有成功。', code: 'photo_vision');
+            }
+            return observed;
           },
           attach:(albumId) async {
             preparedAgentAttachments.add(await islandPhotos.prepare(

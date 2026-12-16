@@ -19,7 +19,7 @@ import java.time.Duration
 class BackupRestoreTraceTest {
     @Test fun separatesLocalSettingsSecureStoreAndIslandBeforeDatabase() {
         val ctx: Context = RuntimeEnvironment.getApplication()
-        val stages = listOf("preferences", "secure", "island_photos", "island_memories")
+        val stages = listOf("preferences", "secure", "island_binding", "island_store", "island_epoch", "island_inbox", "island_photos", "island_recheck", "island_stage", "island_memories")
         BackupRestoreTrace.mark(ctx, "split", "prepare")
         for (stage in stages) {
             BackupRestoreTrace.mark(ctx, "split", stage)

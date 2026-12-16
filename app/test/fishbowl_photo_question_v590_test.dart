@@ -30,6 +30,7 @@ void main() {
         '你刚刚分享的照片里穿的什么',
         '你发给我的那张图里有什么',
         '这张图好看吗',
+        '哈哈，你看看这张图，中间那条小鱼在笑',
         '这张照片怎么样',
         '你刚分享的那张照片怎么样',
         '你刚发给我那张照片里是什么',
@@ -130,6 +131,32 @@ void main() {
       expect(question('鱼缸岛相册里有什么'), isNull);
     },
   );
+
+  test('only island candidates can receive optional visual advice', () {
+    bool eligible(String input, {String? recent, bool thread = false,
+        bool fresh = false, bool other = false}) => IslandPhotoQuestion.candidate(
+        DshOwner.parse(input), hasNewImage: fresh, hasOtherRecentImage: other,
+        recentPhotoId: recent, inIslandThread: thread);
+    expect(eligible('今天吃什么', thread: true), isFalse);
+    expect(eligible('看看照片'), isFalse);
+    expect(eligible('鱼缸岛相册里的照片'), isTrue);
+    expect(eligible('你看看这张图', recent: 'photo'), isTrue);
+    expect(eligible('看看这张图', thread: true, other: true), isFalse);
+    expect(eligible('我刚才发的照片', thread: true), isFalse);
+    expect(eligible('看看昨天拍的照片', thread: true), isTrue);
+    expect(eligible('看看这张图', recent: 'photo', fresh: true), isFalse);
+    IslandPhotoQuestion? advised(String input, String hint) =>
+        IslandPhotoQuestion.detect(DshOwner.parse(input), recentPhotoId: 'photo',
+            hasNewImage: false, inIslandThread: true, hint: hint);
+    expect(advised('这张图呢？', 'chat')!.inspect, isTrue);
+    expect(advised('相册里昨天拍的照片呢？', 'album')!.fromChat, isFalse);
+    expect(advised('这张照片不错', 'none'), isNull);
+    expect(advised('昨天拍的照片呢？', 'info'), isNull);
+    expect(advised('不用识别这张照片', 'chat'), isNull);
+    expect(advised('相册里有什么照片', 'album'), isNull);
+    expect(advised('哈哈，你看看这张图', 'send')!.send, isFalse);
+    expect(advised('看看第二张照片', 'chat')!.fromChat, isFalse);
+  });
 
   late IslandService service;
   setUp(() async {

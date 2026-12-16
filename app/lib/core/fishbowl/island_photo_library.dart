@@ -197,6 +197,7 @@ class IslandPhotoLibrary {
     String query, {
     String ownerRequest = '',
     bool requireUnique = false,
+    DateTime? reference,
   }) {
     if (items.isEmpty) return null;
     final owner = islandNameMentions(islandText(ownerRequest, 2000));
@@ -209,8 +210,10 @@ class IslandPhotoLibrary {
         '',
         ownerRequest: ownerRequest,
         requireUnique: true,
+        reference: reference,
       );
-      final combined = selectExisting(items, query, ownerRequest: ownerRequest);
+      final combined = selectExisting(items, query,
+          ownerRequest: ownerRequest, reference: reference);
       return identical(target, combined) ? target : null;
     }
     final text = '$owner $plan';
@@ -218,9 +221,12 @@ class IslandPhotoLibrary {
     if (ids.length > 1 || text.replaceAll(_itemId, '').contains('al_')) {
       return null;
     }
+    final when = _day.allMatches(text).map((m) => m[0]!).toSet();
+    final today = (reference ?? DateTime.now()).toUtc().add(const Duration(hours: 8));
     final ordinals = _ordinal.allMatches(text).map((m) {
       final value = m[1]!;
-      return int.tryParse(value) ?? '一二三四五六七八九十'.indexOf(value) + 1;
+      final number = int.tryParse(value) ?? '一二三四五六七八九十'.indexOf(value) + 1;
+      return m[0]!.startsWith('倒') ? -number : number;
     }).toSet();
     if (ordinals.length > 1 ||
         RegExp(r'第[^，。！？!?]{0,16}张').hasMatch(text.replaceAll(_ordinal, ''))) {
@@ -253,7 +259,10 @@ class IslandPhotoLibrary {
           }
         }
       }
+      // Remove only recognized request language. Keep unknown names and
+      // locations as constraints, even if the planner left them out.
       final stripped = input
+          .replaceAll(_day, ' ')
           .replaceAll(_itemId, '')
           .replaceAll(_ordinal, '')
           .replaceAll(_painting, '')
@@ -283,7 +292,10 @@ class IslandPhotoLibrary {
       }
       final isArt = item['style'] == 'art' || RegExp('艺术照|写真').hasMatch(title);
       if (art && !isArt || plain && isArt) return false;
-      final occasion = safeText(item['occasion']);
+      final occasion = [
+        for (final key in ['occasion', 'place', 'spot', 'location', 'shop_name'])
+          if (item[key] is String) safeText(item[key]),
+      ].join(' ');
       for (final term in terms) {
         if (names.contains(term)) continue;
         // A partial match of 阿鲸 in the participant 阿鲸鱼 is not evidence.
@@ -291,21 +303,77 @@ class IslandPhotoLibrary {
       }
       return true;
     });
+    final ordered = <Map>[];
+    var unknownDate = false;
+    for (final item in matches) {
+      final date = _time(item);
+      if (when.isNotEmpty) {
+        if (date == null) {
+          unknownDate = true;
+          continue;
+        }
+        if (!when.every((term) => _fits(date, today, term))) continue;
+      }
+      ordered.add(item);
+    }
+    if (ordered.isEmpty && unknownDate) {
+      throw const IslandError('候选照片缺少可核实的拍摄时间，无法按日期定位。', code: 'photo_selection');
+    }
+    // The server's display order is the fallback for missing or equal times.
+    if (ordered.length > 1 && ordered.every((item) => _time(item) != null)) {
+      final positions = {for (final (i, item) in ordered.indexed) item: i};
+      ordered.sort((a, b) {
+        final byTime = _time(b)!.compareTo(_time(a)!);
+        return byTime != 0 ? byTime : positions[a]!.compareTo(positions[b]!);
+      });
+    }
     if (ordinals.isNotEmpty) {
-      final selected = matches.elementAtOrNull(ordinals.single - 1);
+      final n = ordinals.single;
+      final index = n < 0 ? ordered.length + n : n - 1;
+      final selected = index < 0 ? null : ordered.elementAtOrNull(index);
       if (ids.isNotEmpty && selected?['item_id'] != ids.single) return null;
       return selected;
     }
     if (ids.isNotEmpty) {
-      return matches.where((item) => item['item_id'] == ids.single).firstOrNull;
+      return ordered.where((item) => item['item_id'] == ids.single).firstOrNull;
     }
-    if (requireUnique && matches.skip(1).isNotEmpty) {
+    if (requireUnique && ordered.length > 1) {
       throw const IslandError(
         '找到了多张符合条件的岛照，需要再指定第几张或哪一张。',
         code: 'photo_selection',
       );
     }
-    return matches.firstOrNull;
+    return ordered.firstOrNull;
+  }
+
+  static final _day = RegExp(r'(?:今天|昨天|前天|今日|昨日)(?:上午|早上|下午|晚上|夜里)?|昨晚|今晚|前晚|今早|昨早');
+
+  static DateTime? _time(Map item) {
+    for (final key in ['taken_at', 'ts', 'created_at']) {
+      final v = item[key];
+      final n = num.tryParse('$v');
+      final ms = n != null && n >= 1000000000000 && n < 4102444800000
+          ? n.round() : islandEpoch(v);
+      if (ms != null) {
+        return DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true)
+            .add(const Duration(hours: 8));
+      }
+      if (v is String && v.contains(RegExp(r'^\d{4}-\d\d-\d\d[T ]\d\d:\d\d'))) {
+        final parsed = DateTime.tryParse(v);
+        if (parsed != null && parsed.isUtc) return parsed.add(const Duration(hours: 8));
+      }
+    }
+    return null;
+  }
+
+  static bool _fits(DateTime date, DateTime now, String term) {
+    final ago = term.startsWith('前') ? 2 : term.startsWith('昨') ? 1 : 0;
+    final day = now.subtract(Duration(days: ago));
+    if (date.year != day.year || date.month != day.month || date.day != day.day) return false;
+    if (term.contains('晚') || term.endsWith('夜里')) return date.hour >= 18;
+    if (term.endsWith('下午')) return date.hour >= 12 && date.hour < 18;
+    if (term.contains('早') || term.endsWith('上午')) return date.hour < 12;
+    return true;
   }
 
   /// Only an unnamed pointer can refer to the last chat attachment.
@@ -321,8 +389,8 @@ class IslandPhotoLibrary {
     r'|照片|图片|合照|合影|岛照|自拍|相片|[图照画][里上中]',
   );
   static final _intro = RegExp(
-    r'小鲸鱼|鲸鱼岛|鱼缸岛|刚刚|刚才|刚|之前|上次|分享|重发|再发|'
-    r'能不能|可不可以|可以|能否|能|觉得|描述|评价|给我|看下|看一看|看一下|'
+    r'哈{2,}|嘿{2,}|嘻{2,}|哎呀|小鲸鱼|鲸鱼岛|鱼缸岛|刚刚|刚才|刚|之前|上次|分享|重发|再发|'
+    r'能不能|可不可以|可以|能否|能|觉得|描述|评价|给我|看到|看见|看下|看一看|看一下|'
     r'说说|说一下|再来|一下|一遍|一次|过来|帮我|麻烦|'
     r'[你我把将的发来过给晒看请再也呢啊，,。！!？?\s]',
   );
@@ -331,7 +399,7 @@ class IslandPhotoLibrary {
       _sent.hasMatch(text) || RegExp('这张|那张|再发|重发').hasMatch(text);
 
   static bool chatPointer(String text, {required bool send}) {
-    if (_choice.hasMatch(text) || send && !hasPhotoTarget(text)) return false;
+    if (_choice.hasMatch(text) || _day.hasMatch(text) || send && !hasPhotoTarget(text)) return false;
     final noun = _noun.firstMatch(text);
     if (noun == null) return false;
     return text.substring(0, noun.start).replaceAll(_intro, '').isEmpty;
@@ -351,7 +419,7 @@ class IslandPhotoLibrary {
         .replaceAll(
           RegExp(
             r'(?:能不能|可不可以|可以|你能|请|帮我|麻烦你|你)?(?:去|再)?'
-            r'(?:看一下|看一看|看看|瞧瞧|读一下|识别|分析|描述|评价|欣赏)(?:一下|下)?'
+            r'(?:看得[到见清]|看[到见]|看一下|看一看|看看|瞧瞧|读一下|识别|分析|描述|评价|欣赏)(?:一下|下)?'
             r'|(?:照片|图片)?(?:编号|ID)[：:\s]*(?=al_)',
             caseSensitive: false,
           ),
@@ -373,7 +441,7 @@ class IslandPhotoLibrary {
     return value;
   }
 
-  static Map? selectForVision(List<Map> items, String query, String owner) {
+  static Map? selectForVision(List<Map> items, String query, String owner, {DateTime? reference}) {
     final requested = photoSelection(owner);
     final plan = photoSelection(query);
     final latest = RegExp('最新|最近').hasMatch(requested);
@@ -382,6 +450,7 @@ class IslandPhotoLibrary {
       plan,
       ownerRequest: requested,
       requireUnique: !latest,
+      reference: reference,
     );
   }
 
@@ -398,13 +467,13 @@ class IslandPhotoLibrary {
   }
 
   static final _itemId = RegExp(r'al_[0-9a-f]{16}(?![0-9a-zA-Z_])');
-  static final _ordinal = RegExp(r'第\s*([1-9][0-9]?|[一二三四五六七八九十])\s*张');
+  static final _ordinal = RegExp(r'(?:倒数)?第\s*([1-9][0-9]?|[一二三四五六七八九十])\s*张');
   static final _group = RegExp('合照|合影|同框');
   static final _painting = RegExp(
     '定制绘画|定制的?那幅画|定制的?画|画的画|绘画|画作|画像|画的|张画|那幅画|这幅画|幅画|的画',
   );
   static final _filler = RegExp(
-    r'鱼缸岛|鲸鱼岛|岛上|岛里|相册里|相册|里面|里的|最新|最近|刚才|刚刚|之前|上次|'
+    r'哈{2,}|嘿{2,}|嘻{2,}|可不可以|能不能|能否|能看[到见]|看[到见]|鱼缸岛|鲸鱼岛|岛上|岛里|相册里|相册|里面|里的|最新|最近|刚才|刚刚|之前|上次|'
     r'给我看看|发给我|发过来|传过来|拿来|发我|给我|给你|给他|分享|看一下|看一看|看看|看下|一下|一张|那张|这张|'
     r'拍摄|拍过|拍下|拍的|照片|图片|原图|普通照|艺术照|写真|单人照|个人照|单独照|独照|自拍|'
     r'小鲸鱼|麻烦|请你|帮我|来张|那幅|一幅|这幅|一起|一块|[在把将你我的发传给请呢呀吧啊哦嘛来张拍晒看]',

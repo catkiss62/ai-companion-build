@@ -3,6 +3,32 @@ import 'package:ai_companion_localfirst/core/fishbowl/island_photo_library.dart'
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('spoken questions, Beijing day, actual chronology and reverse index', () {
+    final now = DateTime.utc(2026, 12, 16, 2);
+    Map shot(int hour, String name) => {
+      'kind': 'photo', 'what': '普通照（合影）', 'with': [name],
+      'ts': DateTime.utc(2026, 12, 15, hour).millisecondsSinceEpoch ~/ 1000,
+      'place': '东街',
+    };
+    final day = shot(9, '阿晴'), night = shot(14, '阿晴'), next = shot(16, '小蓝');
+    final all = [day, next, night];
+    Map? choose(String text) =>
+        IslandPhotoLibrary.selectForVision(all, '', text, reference: now);
+    expect(choose('鱼缸岛，你能看到昨天晚上和阿晴的合影吗？'), same(night));
+    expect(choose('你能看到的最新一张照片是什么？'), same(next));
+    expect(choose('昨晚东街的照片里有什么'), same(night));
+    expect(choose('今天的照片里有什么'), same(next));
+    expect(choose('相册倒数第二张照片'), same(night));
+    expect(choose('倒数第一张照片'), same(day));
+    expect(choose('倒数第四张照片'), isNull);
+    expect(choose('昨天和小蓝的合照'), isNull);
+    expect(() => choose('昨天和阿晴的合照'), throwsA(isA<IslandError>()));
+    expect(choose('昨天最新一张照片'), same(night));
+    expect(choose('昨天在西街的照片'), isNull);
+    expect(() => IslandPhotoLibrary.selectForVision([
+      {'what': '普通照', 'kind': 'photo'}
+    ], '', '昨天的照片', reference: now), throwsA(isA<IslandError>()));
+  });
   test(
     'visual questions retain explicit owner conditions and relative order',
     () {

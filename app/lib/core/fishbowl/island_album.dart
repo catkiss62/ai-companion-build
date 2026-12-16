@@ -261,6 +261,7 @@ extension IslandAlbum on IslandService {
         await activeBinding(nonce) &&
         (await store.profile(fish, withBudget: false))['epoch'] == epoch &&
         await library.db.brainWorkFenceCurrent(fence);
+    List<Map> making = const [];
     Future<List<Map>> album() async {
       if (!await valid()) throw stopped;
       final response = await _readIslandAlbum(
@@ -269,6 +270,12 @@ extension IslandAlbum on IslandService {
         index: false,
       );
       if (!await valid()) throw stopped;
+      if (response['making'] is List) {
+        making = (response['making'] as List).whereType<Map>().where((m) =>
+            (m['fish_id'] == null || m['fish_id'] == fish) &&
+            m['private'] != true && m['nsfw'] != true &&
+            const {'photo', 'paint'}.contains(m['kind'])).toList();
+      }
       return _islandImages(response, fish);
     }
 
@@ -315,9 +322,14 @@ extension IslandAlbum on IslandService {
         await album(),
         query,
         ownerRequest,
+        reference: beforeAt,
       );
-      if (item == null)
-        throw const IslandError('岛上相册当前没有找到指定的成片。', code: 'photo_selection');
+      if (item == null) {
+        final id = RegExp(r'al_[0-9a-f]{16}(?![0-9a-zA-Z_])').firstMatch(ownerRequest)?[0];
+        final pending = id != null && making.any((row) => row['item_id'] == id);
+        throw IslandError(pending ? '岛服确认指定编号的图片正在制作。'
+            : '相册没有匹配到指定的成片，不能据此推断还没出片。', code: 'photo_selection');
+      }
       final id = item['item_id'] as String;
       identity = IslandPhotoLibrary.key(fish, id);
       albumId = '${IslandPhotoLibrary.remotePrefix}$identity';
@@ -337,8 +349,14 @@ extension IslandAlbum on IslandService {
     }
 
     if (!await current()) throw stopped;
-    final bytes = await load();
-    IslandPhotoLibrary.mime(bytes);
+    late final List<int> bytes;
+    try {
+      bytes = await load();
+      IslandPhotoLibrary.mime(bytes);
+    } catch (_) {
+      if (!await current()) throw stopped;
+      throw const IslandError('已找到照片，但原图未能读取。', code: 'photo_load');
+    }
     if (!await current()) throw stopped;
     return (
       fish: fish,
@@ -410,6 +428,7 @@ extension IslandAlbum on IslandService {
       query,
       ownerRequest: ownerRequest,
       requireUnique: specific && !RegExp('最新|最近').hasMatch(ownerRequest),
+      reference: clock(),
     );
     Map? item = select(paintings.keys.toList());
     Map result = const {};
@@ -507,8 +526,10 @@ extension IslandAlbum on IslandService {
     String nonce,
     String current,
     String target,
-    IslandPhotoLibrary photos,
-  ) async {
+    IslandPhotoLibrary photos, {
+    Future<void> Function(String)? trace,
+  }) async {
+    await trace?.call('island_inbox');
     final db = await store.db;
     final from = _photoScope(nonce, current);
     final to = _photoScope(nonce, target);
@@ -518,7 +539,9 @@ extension IslandAlbum on IslandService {
           "fish=? AND (album!='' OR identity_hash LIKE ? OR restore_fallback LIKE ?)",
       whereArgs: [fish, '$from%', '$from%'],
     );
+    await trace?.call('island_photos');
     final batch = db.batch();
+    var staged = false;
     for (final row in rows) {
       final hash = row['identity_hash'] as String;
       final album = row['album'] as String;
@@ -536,6 +559,7 @@ extension IslandAlbum on IslandService {
       final eligible = saved == null
           ? pending
           : IslandPhotoLibrary.restorable(saved);
+      staged = true;
       if (!eligible) _rememberVeto(batch, fish, id);
       // Retain the deduplication key after deletion, without advertising
       // a saved photo or letting a replay automatically download it again.
@@ -556,9 +580,11 @@ extension IslandAlbum on IslandService {
         whereArgs: [fish, row['rid'], album, hash],
       );
     }
-    if (rows.isNotEmpty && await sameRestoreBinding(fish, nonce)) {
-      await batch.commit(noResult: true);
-    }
+    if (!staged) return;
+    await trace?.call('island_recheck');
+    if (!await sameRestoreBinding(fish, nonce)) return;
+    await trace?.call('island_stage');
+    await batch.commit(noResult: true);
   }
 
   /// On a newly completed image order, import actual matching originals only.

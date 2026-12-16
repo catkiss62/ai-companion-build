@@ -34,6 +34,7 @@ class NsfwRouteDecision {
     this.historicalWebIds,
     this.taskIntent = const TurnTaskIntent(),
     this.toolRoute = const SemanticToolRoute(),
+    this.islandPhotoHint,
   });
 
   final bool active;
@@ -50,6 +51,7 @@ class NsfwRouteDecision {
   final List<String>? historicalWebIds;
   final TurnTaskIntent taskIntent;
   final SemanticToolRoute toolRoute;
+  final String? islandPhotoHint;
 }
 
 /// A small pre-generation model pass that decides which prompt layers the
@@ -74,6 +76,7 @@ class NsfwContextRouter {
     required List<ChatMessage> recent,
     List<Map<String, dynamic>>? creativeTargets,
     bool cedarConfigured = false,
+    bool islandPhotoCandidate = false,
     String? songReceipt,
     List<PublicWebContextItem> historicalWebCandidates = const [],
     GenerationCancellationToken? cancellationToken,
@@ -166,6 +169,14 @@ class NsfwContextRouter {
         ...WebKnowledgeSelection.questions(historicalWebCandidates),
         ...taskQuestions.questions,
         ...toolQuestions.questions,
+        if (islandPhotoCandidate)
+          'island_photo': const JevChoiceQuestion(
+            '结合最近的图片与对话，判断用户现在想对鱼缸岛已有照片做什么。'
+            '仅提到图片、讨论经历或收到别处的图选 none。问画面细节选查看。',
+            {'chat':'回看她刚发在聊天里的那张', 'album':'查看岛上相册中的指定照片',
+             'info':'仅查目录、是否出片或进度', 'send':'请她把照片发过来', 'none':'不需要看图'},
+            optional: true,
+          ),
         if (moodEnabled) ...MoodAppraisal.questions,
         'mode': JevChoiceQuestion(
           'Which descriptive prompt depth fits latest_user_text in '
@@ -271,6 +282,8 @@ class NsfwContextRouter {
         gameAttitudeCertain: details['game_attitude']?.ambiguous != true,
         taskIntent: taskQuestions.interpret(jev, details: details),
         toolRoute: toolQuestions.interpret(jev, details: details),
+        islandPhotoHint: islandPhotoCandidate && details['island_photo']?.ambiguous == false
+            ? jev['island_photo'] : null,
         historicalWebIds: WebKnowledgeSelection.selected(historicalWebCandidates, jev),
       );
       await _persist(decision, turnId: turnId, sourceKey: sourceKey, consumeManualOverride: manualRoute);

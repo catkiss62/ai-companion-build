@@ -223,7 +223,12 @@ void main() {
         if (failTrace) throw StateError('progress unavailable');
       },
     );
-    expect(stages, ['island_photos', 'island_memories']);
+    expect(stages, [
+      'island_binding', 'island_store', 'island_epoch', 'island_inbox',
+      'island_photos',
+      if (stages.contains('island_recheck')) ...['island_recheck', 'island_stage'],
+      'island_memories',
+    ]);
     await app.importAll(
       data,
       runtimeSettingOverrides: {'runtime_state_epoch_v1': epoch},
