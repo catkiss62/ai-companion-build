@@ -1338,14 +1338,17 @@ class DurableGenerationRunner {
           }
           throw const GenerationStreamIncompleteException();
         }
-        if (!toolCallAccumulator.isEmpty &&
+        // A real [DONE] can end a call without a finish_reason. Neither
+        // a transport EOF nor a synthetic relay deadline is that marker.
+        final doneOnly = finishReason.isEmpty && streamEndReason == 'done';
+        if (!toolCallAccumulator.isEmpty && !doneOnly &&
             finishReason != 'stop' && finishReason != 'tool_calls') {
           throw const _InterruptedModelStep();
         }
-        var toolCalls = toolCallAccumulator.build(limit: 2);
-        // Some gateways terminate a partial function call with [DONE].
-        // Validate the entire batch before the first tool can be executed.
-        for (final call in toolCalls) {
+        // Check the whole batch, including fragments beyond the two actions
+        // allowed in this step, before committing even the first action.
+        final batch = toolCallAccumulator.build(limit: toolCallAccumulator.length);
+        for (final call in batch) {
           if (call.name.trim().isEmpty) throw const _InterruptedModelStep();
           try {
             if (jsonDecode(call.arguments) is! Map) throw const _InterruptedModelStep();
@@ -1353,6 +1356,7 @@ class DurableGenerationRunner {
             throw const _InterruptedModelStep();
           }
         }
+        var toolCalls = batch.take(2).toList(growable: false);
         var normalizedContent = content.trim();
         if (tools.isNotEmpty) {
           final textEnvelope = AgentToolTextEnvelope.parse(normalizedContent);

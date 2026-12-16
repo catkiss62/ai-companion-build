@@ -40,6 +40,7 @@ jobs:
             test/creative_model_binding_v594_test.dart test/m_plan_quota_test.dart \
             test/first_channel_vision_plan_test.dart test/immersive_model_selection_v042124_test.dart \
             test/model_dialogue_dynamic_channel_test.dart test/work_mode_v042232_test.dart \
+            test/game_intent_pipeline_v042130_test.dart \
             test/model_network_config_transfer_test.dart test/work_api_save_v042155_test.dart
       - name: Analyze all Dart sources
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
@@ -196,7 +197,6 @@ jobs:
           test/background_commit_v042132_test.dart
           test/execution_recovery_v042130_test.dart
           test/failed_reply_ds_recovery_v042130_test.dart
-          test/game_intent_pipeline_v042130_test.dart
           test/deepseek_cache_audit_v04285_test.dart
           test/game_intent_continuity_v04294_test.dart
           test/cedar_game_hall_protocol_v04174_test.dart

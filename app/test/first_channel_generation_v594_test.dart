@@ -47,7 +47,7 @@ void main() {
 
   for (final scenario in [
     'manual_plan', 'plan_to_official', 'plan_draft', 'second_draft',
-    'third_after_plan', 'tool_eof', 'tool_bad_tail', 'thought_eof',
+    'third_after_plan', 'tool_eof', 'tool_bad_tail', 'tool_done_partial', 'thought_eof',
   ]) {
     test('first-channel durable generation / $scenario', () async {
       final root = await Directory.systemTemp.createTemp('first-generation-');
@@ -106,7 +106,8 @@ void main() {
             'tool_calls':[{'index':0, 'id':'partial', 'function':{
               'name':'agent_request','arguments':'{"goal":"未结束',
             }}],
-          }, finish: null, tail: scenario == 'tool_eof' ? '' : 'data: {bad-json\n\n');
+          }, finish: null, tail: scenario == 'tool_eof' ? '' :
+              scenario == 'tool_done_partial' ? null : 'data: {bad-json\n\n');
         }
         return _events({'content':'「我想先安静地看看窗外。」'});
       }
