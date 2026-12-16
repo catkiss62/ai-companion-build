@@ -101,6 +101,13 @@ class IslandStore {
 
   // The DSH workspace survives changes to local preferences and quotas.
   static Future<void> _createDshGeneration(DatabaseExecutor db) async {
+    // Local, bounded diagnostics only. No names, links or response payloads.
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS island_look_checks ('
+      'fish TEXT NOT NULL, at INTEGER NOT NULL, topic TEXT NOT NULL,'
+      'outcome TEXT NOT NULL, pictures INTEGER NOT NULL, valid INTEGER NOT NULL,'
+      'caption INTEGER NOT NULL, downloaded INTEGER NOT NULL, attempted INTEGER NOT NULL)',
+    );
     await db.execute(
       'CREATE TABLE IF NOT EXISTS island_daily_counts ('
       'fish TEXT NOT NULL,metric TEXT NOT NULL,day TEXT NOT NULL,n INTEGER NOT NULL,'

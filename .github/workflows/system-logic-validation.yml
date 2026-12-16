@@ -37,6 +37,8 @@ jobs:
         run: >-
           flutter test --timeout 120s --reporter expanded
           test/fishbowl_album_v567_test.dart test/fishbowl_dsh_chat_test.dart
+          test/fishbowl_scene_vision_v593_test.dart test/fishbowl_dsh_process_test.dart
+          test/reply_revision_ownership_test.dart
           test/fishbowl_dsh_scheduling_test.dart test/fishbowl_media_delivery_a_test.dart
           test/fishbowl_reports_v568_test.dart test/fishbowl_appointments_v588_test.dart
           test/fishbowl_photo_question_v590_test.dart test/fishbowl_photo_selection_v574_test.dart

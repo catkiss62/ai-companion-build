@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:ai_companion_localfirst/core/fishbowl/island_scene_vision.dart';
 import 'package:ai_companion_localfirst/core/agent/dsh_owner.dart';
 import 'package:ai_companion_localfirst/core/agent/island_private_agent.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
@@ -21,6 +22,8 @@ void main() {
   const code = 'fbo_fixture_only';
   const dm = {'do': 'phone', 'to': '秋天的雨', 'text': msg};
   final routes = <String>[];
+  final reads = <Map>[];
+  final seen = <String>[];
   final writes = <(String, Map)>[];
   final actionReplies = <Map<String, dynamic>>[];
   late OfflineNode node;
@@ -45,6 +48,8 @@ void main() {
         writes.clear();
         actionReplies.clear();
         routes.clear();
+        reads.clear();
+        seen.clear();
         tasks.clear();
         agencyReply = null;
         node = OfflineNode();
@@ -65,6 +70,10 @@ void main() {
         service = IslandService(
           store: IslandStore(open: () async => db),
           dshTransport: node,
+          sceneReader: ({required scope, required topic, required pics, required current, required timeout}) async {
+            seen.add(topic);
+            return const IslandSceneResult(status: 'ok', summary: '一座蓝色高塔', downloaded: 1, attempted: true);
+          },
           readCredential: () async => binding,
           writeCredential: (s) async => binding = s,
           eraseCredential: () async => binding = null,
@@ -97,7 +106,16 @@ void main() {
                 200,
                 headers: {'content-type': 'application/json'},
               );
-              if (p == 'isle/look' && lookReply != null) return lookReply!();
+              if (p == 'isle/look') {
+                reads.add(jsonDecode(req.body)['read'] as Map);
+                if (lookReply != null) return lookReply!();
+                if (reads.last['verb'] == 'walk') return ok({'ok': true, 'text': '模拟移动说明'});
+                if (reads.last['topic'] == '地图' || reads.last['topic'] == '样子') {
+                  return ok({'ok': true, 'text': '岛上地标', 'pics': [
+                    {'url':'isle/pic/0123456789ab.png', 'alt':'岛服图注'}
+                  ]});
+                }
+              }
               if (p == 'status') {
                 return ok({
                   'fish_id': 'f_self',
@@ -242,6 +260,55 @@ void main() {
           execute: (plan, run) async => [await run(plan.calls.single)],
         );
       }
+
+      test('explicit owner asks for two scene views, not a trip or a photo order', () async {
+        final result = await direct('鱼缸岛，看看 B-0123 附近地图和样子', 'fishbowl_isle_act',
+            {'world': {'do':'walk','to':'B-0123'}});
+        expect(reads.map((r) => r['topic']), ['地图','样子']);
+        expect(reads.first['near'], 'B-0123');
+        expect(reads.last['spot'], 'B-0123');
+        expect(seen, ['地图', '样子']);
+        expect(writes, isEmpty);
+        expect(result, contains('岛服图注'));
+        expect(result, contains('蓝色高塔'));
+        expect(result, isNot(contains('0123456789ab')));
+        final checks = (await service.diagnostics())['lookChecks'] as List;
+        expect(checks.length, 2);
+        expect(checks.first['outcome'], 'ok');
+        expect(checks.first['downloaded'], 1);
+        expect(checks.first['attempted'], 1);
+        expect(jsonEncode(checks), isNot(contains('高塔')));
+        expect(jsonEncode(checks), isNot(contains('0123')));
+      });
+      test('regular lookup does not authorize vision, named request does', () async {
+        const args = {'topic':'样子', 'spot':'镜湖'};
+        await direct('鱼缸岛，镜湖有哪些店？','fishbowl_isle_look',args);
+        expect(seen, isEmpty);
+        final found = await direct('鱼缸岛，看看镜湖的外观','fishbowl_isle_look',args);
+        expect(found, contains('蓝色高塔'));
+        expect(seen, ['样子']);
+        expect(writes, isEmpty);
+      });
+      test('no scene from a text-only or stale response', () async {
+        for (final stale in [false, true]) {
+          lookReply = () => http.Response.bytes(utf8.encode(jsonEncode({
+            'ok': true, 'text':'仅有文字',
+            if (stale) ...{'stale':true,'pics':[{'url':'isle/pic/0123456789ab.png'}]},
+          })),200,headers:{'content-type':'application/json'});
+          final res = await direct('鱼缸岛，看看 B-0123 的样子','fishbowl_isle_look',const {});
+          if (!stale) expect(res, contains('没有返回图片'));
+          expect(seen, isEmpty);
+          expect(writes, isEmpty);
+        }
+      });
+      test('find a fish queries live walk help without sending a name or moving', () async {
+        final result = await direct('鱼缸岛，能直接去找小松吗？','fishbowl_town_phone',const {});
+        expect(reads.first['topic'], '怎么做');
+        expect(reads.first['verb'], 'walk');
+        expect(jsonEncode(reads.first), isNot(contains('小松')));
+        expect(result, contains('模拟移动说明'));
+        expect(writes, isEmpty);
+      });
 
       const reply = {'do': 'phone', 'to': '海螺', 'text': '模拟规划的错误原文'};
       const inboxRequest = '鱼缸岛，看看谁给你发了私信，回复她「好啊」';

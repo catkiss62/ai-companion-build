@@ -1,5 +1,6 @@
 import '../reference/world_book_history_policy.dart';
 import '../fishbowl/island_photo_library.dart';
+import '../fishbowl/island_client.dart' show IslandError;
 import '../fishbowl/island_photo_vision.dart';
 import '../agent/island_photo_question.dart';
 import '../agent/dsh_owner.dart';

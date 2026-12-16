@@ -768,6 +768,9 @@ extension _DshHttp on IslandService {
         final read = _dshMap(input['read']);
         if (path == 'isle/look' && status == 200) {
           final topic = read['topic']?.toString() ?? '我的';
+          if (call.owner && call.requestedScene == topic && call.read == _DshRead.fresh) {
+            call.scene = _IslandScenePage(topic, row);
+          }
           call.vehicle?.observe(topic, row);
           final garage = call.owner && topic == '我的'
               ? islandGarage(row)

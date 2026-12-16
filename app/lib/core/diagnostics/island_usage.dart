@@ -11,9 +11,11 @@ import 'daily_spend.dart';
 /// Local estimates from the existing per-attempt ledger, never the island wallet.
 /// Do not export arbitrary keys, execution IDs, response bodies or request data.
 class IslandUsage {
+  static const sceneLane = 'fishbowl_scene_vision';
   static const photoVisionLane = 'fishbowl_photo_vision';
   static const _lanes = {
     photoVisionLane,
+    sceneLane,
     'fishbowl_chat_plan',
     'fishbowl_chat_summary',
     'fishbowl_chat_answer',
@@ -43,6 +45,30 @@ class IslandUsage {
     'other',
   };
   static const _key = 'fishbowl_model_errors_v1:';
+
+  // VisionRoutingTransport does not pass through DeepSeekClient's spend hook.
+  // Charge only the first-channel call, never a map download or a cache hit.
+  static Future<void> recordScene(
+    AppDatabase db, {
+    required String id,
+    required DateTime at,
+    required String model,
+    required String endpoint,
+    required Object? usage,
+  }) async {
+    try {
+      await DailySpend.record(db, {
+        'id': id,
+        'at': at.millisecondsSinceEpoch,
+        'model': model,
+        'endpoint': endpoint,
+        'lane': sceneLane,
+        'usage': usage,
+      });
+    } catch (_) {
+      // The received scene must survive an unavailable accounting database.
+    }
+  }
 
   static String category(Object error) {
     if (error is TimeoutException) return 'timeout';

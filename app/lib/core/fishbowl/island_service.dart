@@ -22,6 +22,8 @@ import 'island_vehicle.dart';
 import 'island_model.dart';
 import 'island_guide.dart';
 import 'island_photo_library.dart';
+import 'island_scene_vision.dart';
+part 'island_scene.dart';
 part 'island_life.dart';
 part 'island_appointments.dart';
 part 'island_dsh.dart';
@@ -62,12 +64,14 @@ class IslandService {
     this.resting,
     this.preference,
     this.dshTransport,
+    this.sceneReader,
     this.recap = IslandModel.recap,
     this.decide = IslandModel.complete,
     DateTime Function()? clock,
   }) : clock = clock ?? DateTime.now;
   static final instance = IslandService(
     client: IslandClient(),
+    sceneReader: IslandSceneVision().read,
     resting: companionNeedsRest,
     preference: companionIslandPreference,
     store: IslandStore(),
@@ -81,6 +85,7 @@ class IslandService {
   final _walletReads = <(String, int, IslandRead), Future<void>>{};
   final IslandReceiver receiver = IslandReceiver();
   final DshTransport? dshTransport;
+  final IslandSceneReader? sceneReader;
 
   /// Best effort only. Diagnostics must never decide whether an action runs.
   Future<void> islandMetric(String fish, String key, {int amount = 1}) async {
@@ -292,6 +297,7 @@ class IslandService {
       'bound': true,
       'receiver': await receiverDiagnostics(b['id'] as String),
       'daily': await _dailyCounters(b['id'] as String),
+      'lookChecks': await _lookChecks(b['id'] as String),
       'trips': await _tripDiagnostics(
         b['id'] as String,
         b['nonce'] as String,

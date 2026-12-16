@@ -67,6 +67,8 @@ class _DshCall {
   bool staleRead = false, newerReceipt = false;
   _DshRead? read;
   String readFailure = '';
+  _IslandScenePage? scene;
+  String? requestedScene;
   ({String effect, String key, bool cancellation})? decision;
   // A single tool can make several reads and fall back after a rejected
   // attempt. Only the linked effect of its last actual write can supersede
@@ -434,6 +436,7 @@ extension IslandDsh on IslandService {
     bool writes = true,
     bool ownerApproval = false,
     bool ownerPhoto = false,
+    bool inspectScene = false,
     String? replyId,
     List<String>? replyRefs,
     IslandVehicleSession? vehicle,
@@ -445,6 +448,10 @@ extension IslandDsh on IslandService {
       if (name == 'fishbowl_isle_look' && (args['topic'] ?? '我的') == '我的') {
         vehicle.invalidateWallet();
       }
+    }
+    if (inspectScene && name == 'fishbowl_isle_look' &&
+        const {'地图','样子'}.contains(args['topic'])) {
+      call.requestedScene = args['topic'] as String;
     }
     call
       ..owner = true
@@ -613,9 +620,18 @@ extension IslandDsh on IslandService {
             : '未提交',
       );
     }
+    String? visual;
+    final fresh = status == 'succeeded' && read == _DshRead.fresh && !call.staleRead;
+    if (call.requestedScene != null) {
+      visual = await _observeRequestedScene(call, fresh);
+    } else if (name == 'fishbowl_isle_look' &&
+        args['topic'] == '怎么做' && args['verb'] == 'walk') {
+      await _recordLook(call.fish, 'walk', fresh ? 'received' : 'unverified');
+    }
     return {
       'status': status,
       'text': text,
+      if (visual != null) 'sceneObservation': visual,
       if (status == 'succeeded' && !call.staleRead && !call.submitted &&
           inboxPeer != null && inboxPeer['fish_id'] != call.fish)
         'inboxPeer': inboxPeer,
