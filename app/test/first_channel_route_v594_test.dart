@@ -1,3 +1,4 @@
+import 'package:ai_companion_localfirst/core/ai/m_plan_quota.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -216,6 +217,49 @@ void main() {
     await expectLater(send(token:token).drain<void>(),throwsA(isA<GenerationCancelledByUserException>()));
     expect(calls,isEmpty);
   });
+
+  for (final scenario in ['empty', 'cut', 'space', 'optional']) {
+    test('review first meaningful output / $scenario', () async {
+      if (scenario == 'optional') {
+        responder = (r) async => calls.length == 1
+            ? http.Response('tools not supported', 422) : sse();
+        await send(tools: [{'type':'function','function':{
+          'name':'agent_request', 'parameters':{'type':'object'}
+        }}]).drain<void>();
+      } else if (scenario == 'space') {
+        responder = (r) async => calls.length == 1
+            ? sse('data: {"choices":[{"delta":{"content":" "}}]}\n\n') : sse();
+        await send().drain<void>();
+      } else {
+        responder = (r) async => http.Response(
+          calls.length == 1 ? (scenario == 'empty' ? '' : '{"choices":[') : okJson, 200);
+        await jsonCall();
+      }
+      expect(hosts(), [planHost,planHost]);
+      if (scenario == 'optional') expect(body(1).containsKey('tools'), false);
+    });
+  }
+
+  test('review pinned subscription continuation after known depletion', () async {
+    const noPoints = FirstChannelPlan(enabled:true, apiKey:'plan-secret',
+        model:'PlanExact', workModel:'WorkExact',allowCredits:false);
+    await noPoints.save(secure);
+    Future<void> prime(int status) async {
+      final value = await MPlanQuota.read(noPoints.apiKey, refresh:true,
+          clientFactory:() => MockClient((_) async => http.Response(jsonEncode({
+            'base_resp': {'status_code':0},
+            'model_remains':[{'model_name':'general','current_weekly_status':status,
+              'current_weekly_used_percent': status == 2 ? '100%' : '60%'}],
+          }),200)));
+      expect(value?.exhausted,status == 2);
+    }
+    await prime(1);
+    await send().drain<void>();
+    await prime(2);
+    try { await send().drain<void>(); } on Exception { /* a parked continuation is fine */ }
+    expect(hosts(), [planHost]);
+  });
+
   test('change of profile cancels the old pinned session',()async{
     await send().drain<void>();
     await const FirstChannelPlan().save(secure);

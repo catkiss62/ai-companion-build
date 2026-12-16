@@ -156,7 +156,7 @@ void main() {
     await expectLater(ref.read(), throwsA(isA<PlatformException>()));
   });
 
-  for (final scenario in ['quota', 'cutRevision', 'cutFinal', 'cutTool', 'doneTool', 'wrongFinish']) {
+  for (final scenario in ['quota', 'retryBudget', 'cutRevision', 'cutFinal', 'cutTool', 'doneTool', 'wrongFinish']) {
     test('work request boundary $scenario never replays partial output', () async {
       final dir = await Directory.systemTemp.createTemp();
       addTearDown(() => dir.delete(recursive: true));
@@ -172,6 +172,12 @@ void main() {
       final client = DeepSeekClient(streamClientFactory: () => MockClient((r) async {
         models.add(jsonDecode(r.body)['model'] as String);
         final step = models.length;
+        if (scenario == 'retryBudget' && step >= 2) {
+          if (models.last == 'sub-chat') throw const SocketException('unavailable');
+          if (models.where((m) => m == 'official-chat').length == 1) {
+            return http.Response('limited',429);
+          }
+        }
         if (scenario == 'quota' && step == 2) {
           return http.Response('{"base_resp":{"status_code":2056}}', 429);
         }
@@ -198,7 +204,10 @@ void main() {
         revisedFrom: scenario == 'cutRevision' ? '说说白云' : null,
         onRecordCreated: (name) => file = name,
       );
-      if (scenario == 'quota') {
+      if (scenario == 'retryBudget') {
+        await result;
+        expect(models, ['sub-chat','sub-chat','sub-chat','official-chat','official-chat']);
+      } else if (scenario == 'quota') {
         expect(await result, '正式交付');
         expect(models, ['sub-chat', 'sub-chat', 'official-chat']);
         final row = (await workspace.conversation(file)).single;

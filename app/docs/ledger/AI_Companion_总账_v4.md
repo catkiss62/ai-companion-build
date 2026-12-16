@@ -2,6 +2,8 @@
 
 ## 当前接班快照
 
+- **+594 交付后复审中。** 用户反馈整体使用正常，M Plan 视图同时显示官方今日扣费。已交付 APK 仍为 5e140c0。见文末「+594 交付后通道复审与余额显示」。
+
 - **v0.42.350+594 已实现，CI 和签名安装包验证通过，待真机及真实订阅。** agent/v042107-review-recovery，应用 e73b280，构建 5e140c0，传输 c9dce11。[构建 #2007](https://github.com/catkiss62/ai-companion-build/actions/runs/49799144326) · [原包压缩档](https://github.com/catkiss62/ai-companion-build/actions/runs/49799144326/artifacts/17005060309) · [系统 #626](https://github.com/catkiss62/ai-companion-build/actions/runs/49799144500)。默认仍走官方，订阅需手动开启。下一步从文末「+594 订阅路由正式实施」的真机清单继续。
 
 - **+593 后沉浸房间四选一已实现，无 APK 验证通过，待真机。** agent/v042107-review-recovery，程序 ed87e893，[系统验证 #617](https://github.com/catkiss62/ai-companion-build/actions/runs/49765269318) 通过，#1998 跳过 APK。已交付版本仍为 v0.42.349+593。详见文末「+594 沉浸房间选模与对谈名称」。模型对谈未变。下一批从「+594 第一通道与设置方案」继续，一通订阅层尚未实施，需保留四个正文来源的隔离。
@@ -4736,3 +4738,7 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 - 最终验证。[构建 #2007](https://github.com/catkiss62/ai-companion-build/actions/runs/49799144326) 5e140c0 与 #624 通过时应用和测试树完全一致。源码校验清单 168 项，完整 Flutter 测试 5317 项通过，归档恢复补验、安卓原生、签名与包版本验证均通过。[系统 #626](https://github.com/catkiss62/ai-companion-build/actions/runs/49799144500) 及 [交接 #391](https://github.com/catkiss62/ai-companion-build/actions/runs/49799144503) 成功。#625 被新轮替代。分析遵循项目既有非致命提示与警告策略，没有把提示清零。
 - 原包交付。[传输 #22](https://github.com/catkiss62/ai-companion-build/actions/runs/49806961449) c9dce11 只改导出清单，自动取消重复的 #2008 和 #627。4 个分段的字节数与校验值逐一相符。APK 859480313 字节，SHA-256 为 c4495ca818250862c860e2545b16956b0b581dd40d40b4b97271b242d44539d4。独立复验 APK v2 签名、签名内容摘要、原证书、清单 com.aicompanion.localfirst 0.42.350 / 594、仅 arm64-v8a、ZIP CRC。可依次下载 Little-Whale-594.z01 和 Little-Whale-594.zip 两卷，同目录从 .zip 解压，实测合卷解出的 APK 与原件同一哈希。
 - 待验证。K80 Ultra 覆盖安装后先在官方模式核对旧设置。启用 M Plan 后直测两端、分别拉模型，点击侧栏余额对照平台周额度。在短对话、无副作用工具、公开小图、QQ、工作及作品中对照实际提供方与平台用量，再测锁屏、切网络、重启、暂停后续作、三开二关、沉浸四种来源与模型对谈隔离。没有在设备上实测扣分、真实额度耗尽、弱网和后台保活。订阅异常先切回仅官方，保留脱敏诊断再定位。
+
+### +594 交付后通道复审与余额显示
+
+- 开始。2026-12-16，分支 agent/v042107-review-recovery，HEAD 21d9a94，应用代码与 #2007 一致。用户反馈整体正常，订阅视图仍显示官方今日扣费，未逐项报告真实扣分、换网等测试。先复审一通调用、配置和回退、费用、恢复与各场景，再处理显示。此次未要求打包。

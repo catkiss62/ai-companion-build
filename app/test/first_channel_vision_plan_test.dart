@@ -134,6 +134,13 @@ void main() {
     expect(await spend(), isEmpty);
   });
 
+
+  test('review early end of a vision response',() async {
+    await observe(qq:true,handler:(request) async => sent.length==1
+        ? http.Response('{"choices":[',200) : _result());
+    expect(sent.map((r)=>r.url.toString()), [FirstChannelPlan.endpoint,FirstChannelPlan.endpoint]);
+  });
+
   for (final failure in ['quota', 'invalid', 'transient']) {
     test('Qwen then $failure on plan falls back with original model and body exactly once', () async {
       final result = await observe(route: ImageVisionRoute.qwen, handler: (r) async {
