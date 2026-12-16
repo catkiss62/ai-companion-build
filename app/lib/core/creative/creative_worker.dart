@@ -222,6 +222,7 @@ class CreativeWorker {
           final session = FirstChannelSession(
             expectedPlanFingerprint: route.fingerprint,
             independentWork: connection.independent,
+            onAttempt: () { usage = null; },
           );
           if (agent['request_inflight'] == true) {
             agent['recovery'] = '上次请求没有完整返回，未执行其不完整工具。请从现有文件继续，不要重写已完成的部分。';
@@ -233,6 +234,7 @@ class CreativeWorker {
           agent['request_inflight'] = true;
           await checkpoint({'status': 'building', 'attempts': attempts + 1,
             if (beforeRequest.containsKey('plan_waits')) 'plan_waits': 0,
+            if (beforeRequest.containsKey('plan_rejections')) 'plan_rejections': 0,
             'model_turns': (work['model_turns'] as num? ?? 0).toInt() + 1,
             'note': CreativeWorkspace.files(agent).isEmpty ? '正在构思和制作' : '正在继续制作与检查', 'retry_at': 0});
           client = clientFactory?.call(() async => !await current()) ?? DeepSeekClient(
@@ -271,7 +273,7 @@ class CreativeWorker {
               }
             }
           }
-          Future<void> park(String note, DateTime? retry, {int? waits}) async {
+          Future<void> park(String note, DateTime? retry, {int? waits, int? rejections}) async {
             // No output was accepted. Restore the pre-request counters and
             // workspace atomically. Stop, delete and restore still win.
             if (!await current()) throw const BrainWorkInvalidated();
@@ -280,6 +282,7 @@ class CreativeWorker {
               'retry_at': retry?.millisecondsSinceEpoch ?? 0, 'note': note,
               if (retry == null) 'preempt': 'subscription_config',
               if (waits != null) 'plan_waits': waits,
+              if (rejections != null) 'plan_rejections': rejections,
             }, fence: fence, extra: {CreativeWorkspace.key(id): jsonEncode(savedAgent)})) {
               throw const BrainWorkInvalidated();
             }
@@ -297,17 +300,22 @@ class CreativeWorker {
             const cap = Duration(minutes: 5);
             final limit = blocked.retryAfter > cap ? blocked.retryAfter : cap;
             final bounded = delay > limit ? limit : delay;
-            final action = blocked.pause ? '请检查订阅和作品模型配置后手动继续制作' : '稍后自动重试';
+            final rejections = blocked.unknownResponse
+                ? (beforeRequest['plan_rejections'] as num? ?? 0).toInt() + 1 : 0;
+            final pause = blocked.pause || rejections >= maxFailures;
+            if (pause) session.routeDecision = 'paused';
+            final action = pause ? '请检查订阅和作品模型配置后手动继续制作' : '稍后自动重试';
             await park(_savedNote(savedAgent, '${blocked.reason}，$action'),
-              blocked.pause ? null : now().add(bounded),
-              waits: blocked.pause ? 0 : previous + 1);
+              pause ? null : now().add(bounded),
+              waits: pause ? 0 : previous + 1, rejections: pause ? 0 : rejections);
             return;
           } on BackgroundCostDeferred catch (deferred) {
             await park('等待低峰时段继续制作', deferred.until);
             return;
           } finally {
             await CreativeRouteLog.record(db, lane: 'creative_build', session: session,
-              usage: usage, work: work, fence: fence);
+              usage: usage, work: work, fence: fence,
+              automaticRetry: (beforeRequest['plan_waits'] as num? ?? 0) > 0);
           }
           if (!await current()) throw const BrainWorkInvalidated();
           agent['request_inflight'] = false;

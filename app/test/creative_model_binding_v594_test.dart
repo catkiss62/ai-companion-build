@@ -293,6 +293,108 @@ void main() {
     expect(resumed['plan_waits'] ?? 0, 0);
   });
 
+  final permanent = <String, http.Response>{
+    for (final code in [1004, 1039, 2013])
+      'business error $code': denial(code, status: 200),
+    for (final status in [400, 413, 422])
+      'HTTP $status without a business code': http.Response('{"error":{"message":"invalid request"}}', status),
+    for (final finish in ['length', 'content_filter'])
+      'empty first frame with $finish': fixture.response(
+        'data: {"choices":[{"delta":{},"finish_reason":"$finish"}]}\n\ndata: [DONE]\n\n'),
+  };
+  for (final entry in permanent.entries) {
+    test('${entry.key} pauses without replay or paid fallback', () async {
+      final id = (await commission())['id'] as String;
+      await tick(planReply: entry.value);
+      expectCall(sent.single, FirstChannelPlan.endpoint, plan.apiKey, 'sub-art');
+      final paused = await store.get(id);
+      expect(paused['status'], 'paused');
+      expect(paused['retry_at'], 0);
+      expect(paused['attempts'], 0);
+      expect(paused['model_turns'], 0);
+      expect(paused['tool_calls'], 0);
+      expect((await workspace(id))['request_inflight'], isFalse);
+      final row = (await CreativeRouteLog.recent(db)).single;
+      expect(row['decision'], 'paused');
+      expect(row['official_attempts'], 0);
+      clock = clock.add(const Duration(days: 1));
+      await tick();
+      expect(sent, hasLength(1));
+    });
+  }
+
+  for (final (status, code) in [(429, 2062), (429, 2056), (400, 2064)]) {
+    test('HTTP $status with business error $code waits for another subscription attempt', () async {
+      final id = (await commission())['id'] as String;
+      await tick(planReply: denial(code, status: status));
+      expect(sent, isNotEmpty);
+      for (final request in sent) {
+        expectCall(request, FirstChannelPlan.endpoint, plan.apiKey, 'sub-art');
+      }
+      final waiting = await store.get(id);
+      expect(waiting['status'], 'queued');
+      expect(waiting['retry_at'], greaterThan(clock.millisecondsSinceEpoch));
+      expect(waiting['attempts'], 0);
+      expect(waiting['tool_calls'], 0);
+      final row = (await CreativeRouteLog.recent(db)).single;
+      expect(row['decision'], 'deferred');
+      expect(row['official_attempts'], 0);
+    });
+  }
+
+  test('unknown business errors wait only up to the worker failure limit', () async {
+    final id = (await commission())['id'] as String;
+    for (var attempt = 1; attempt <= CreativeWorker.maxFailures; attempt++) {
+      await tick(planReply: denial(2999, status: 200));
+      final saved = await store.get(id);
+      expect(saved['attempts'], 0);
+      expect(saved['model_turns'], 0);
+      expect(saved['tool_calls'], 0);
+      if (attempt < CreativeWorker.maxFailures) {
+        expect(saved['status'], 'queued', reason: 'failure $attempt');
+        expect(saved['retry_at'], greaterThan(clock.millisecondsSinceEpoch));
+        clock = DateTime.fromMillisecondsSinceEpoch(saved['retry_at'] as int, isUtc: true);
+      } else {
+        expect(saved['status'], 'paused');
+        expect(saved['retry_at'], 0);
+      }
+    }
+    clock = clock.add(const Duration(days: 1));
+    await tick();
+    expect(sent, hasLength(CreativeWorker.maxFailures));
+    final rows = await CreativeRouteLog.recent(db);
+    expect(rows, hasLength(CreativeWorker.maxFailures));
+    expect(rows.first['decision'], 'paused');
+    expect(rows.skip(1).map((row) => row['decision']), everyElement('deferred'));
+    for (final request in sent) {
+      expectCall(request, FirstChannelPlan.endpoint, plan.apiKey, 'sub-art');
+    }
+  });
+
+  test('automatic retry after a rate-limited manual resume is logged separately', () async {
+    final id = (await commission())['id'] as String;
+    await store.stop(id);
+    await store.resume(id);
+    await tick(planReply: denial(2062));
+    final waiting = await store.get(id);
+    expect(waiting['status'], 'queued');
+    final first = (await CreativeRouteLog.recent(db)).single;
+    expect(first['manual_resume'], isTrue);
+    expect(first['automatic_retry'], isNot(isTrue));
+    clock = DateTime.fromMillisecondsSinceEpoch(waiting['retry_at'] as int, isUtc: true);
+    // The shared account cooldown uses wall time, unlike the injected worker clock.
+    await secure.writePlanBackoff('account', null);
+    await tick();
+    expect(sent, hasLength(2));
+    expectCall(sent.last, FirstChannelPlan.endpoint, plan.apiKey, 'sub-art');
+    expect((await store.get(id))['tool_calls'], 1);
+    final rows = await CreativeRouteLog.recent(db);
+    expect(rows, hasLength(2));
+    expect(rows.first['manual_resume'], isNot(isTrue));
+    expect(rows.first['automatic_retry'], isTrue);
+    expect(rows.last['manual_resume'], isTrue);
+  });
+
   test('an unsupported work model pauses immediately and explains how to resume', () async {
     final id = (await commission())['id'] as String;
     await tick(planReply: denial(2068, status: 400));

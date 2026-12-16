@@ -304,6 +304,7 @@ class CreativeStore {
         }
         after.remove('resumed_at');
         after.remove('plan_waits');
+        after.remove('plan_rejections');
         after.remove('completion_message_id'); after.remove('completed_request'); after.remove('completed_at');
         final previousReceiptKey = '${CreativeContract.receiptPrefix}${before['message_id']}';
         final previousReceipt = CreativeContract.decode(await BrainWorkFence.value(txn, previousReceiptKey));
@@ -483,6 +484,7 @@ class CreativeStore {
               'effort': effort.isNotEmpty ? effort : before['effort'] ?? 'max',
               'updated': resumedAt, 'resumed_at': resumedAt, 'note': '等待继续制作'};
             after.remove('plan_waits');
+            after.remove('plan_rejections');
             after.remove('import_pause_origin');
           }
         }

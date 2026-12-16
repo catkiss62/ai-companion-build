@@ -25,9 +25,9 @@ class CreativeRouteLog {
     'lane': {'creative_build', 'creative_inspiration'},
     'provider': {'minimax_plan', 'deepseek', 'independent'},
     'decision': {'independent', 'disabled', 'subscription', 'exhausted', 'deferred', 'paused', 'fallback'},
-    'reason': {'quota', '2053', '2067', 'config', 'model', 'temporary', 'interrupted', 'cooldown', 'auth', 'unavailable'},
+    'reason': {'quota', '2053', '2067', 'config', 'model', 'temporary', 'interrupted', 'cooldown', 'auth', 'unavailable', 'request', 'response'},
     'fallback_reason': {
-      '周额度已用尽', '积分不足', '订阅资源受限', '请使用订阅 Key', '当前套餐不支持该模型',
+      '周额度已用尽', '订阅额度状态未确认', '积分不足', '订阅资源受限', '请使用订阅 Key', '当前套餐不支持该模型',
       '订阅限速', '服务繁忙', '处理超时', '额度已用尽且未开启平台积分扣除', '模型已下线',
       '订阅认证失败', '订阅接口响应异常', '订阅模型不支持可选工具', '订阅连接中断', '订阅响应格式异常',
     },
@@ -50,7 +50,8 @@ class CreativeRouteLog {
       for (final key in const ['work_id', 'request_hash', 'model_hash'])
         if (row[key] is String && _workId.hasMatch(row[key] as String)) key: row[key],
       if (row['private'] is bool) 'private': row['private'],
-      if (row['resumed_at'] is int && row['attempts'] == 1) 'manual_resume': true,
+      if (row['automatic_retry'] == true) 'automatic_retry': true
+      else if (row['resumed_at'] is int && row['attempts'] == 1) 'manual_resume': true,
       'usage_available': usage,
       for (final key in [
         'at', 'plan_attempts', 'official_attempts', 'attempts', 'agent_step', 'model_turns', 'resumed_at',
@@ -87,6 +88,7 @@ class CreativeRouteLog {
     required FirstChannelSession session,
     DeepSeekUsageEvent? usage,
     Map? work,
+    bool automaticRetry = false,
     required BrainWorkFence fence,
   }) async {
     if (!_tags['lane']!.contains(lane) || _recorded[session] == true) return;
@@ -106,6 +108,7 @@ class CreativeRouteLog {
         'official_attempts': session.officialAttempts,
         if (work != null) ...{
           'work_id': work['id'],
+          'automatic_retry': automaticRetry,
           'request_hash': _hash(work['request_id']),
           'creation_kind': work['origin'] == 'autonomous' ? 'autonomous' : work['creation_kind'] ?? 'legacy',
           'private': work['visibility'] == 'private',

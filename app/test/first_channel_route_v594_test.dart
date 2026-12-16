@@ -547,6 +547,28 @@ void main() {
       });
     }
 
+    test('a subscription receipt is cleared before official dispatch without a receipt', () async {
+      final receiptsAtDispatch = <int>[];
+      session = FirstChannelSession(onAttempt: () => receiptsAtDispatch.add(usage.length));
+      responder = (req) async => req.url.host == planHost
+          ? sse('data: {"choices":[],"usage":{"prompt_tokens":123,"completion_tokens":1}}\n\n'
+                'data: {"base_resp":{"status_code":2067}}\n\n')
+          : sse();
+      await build().drain<void>();
+      expect(hosts(), [planHost, official]);
+      expect(receiptsAtDispatch, [0, 1]);
+      expect(usage.single.provider, FirstChannelPlan.provider);
+      expect(usage.length, receiptsAtDispatch.last);
+      // A fresh account denial applies to a later step of the same work.
+      session = FirstChannelSession();
+      await build().drain<void>();
+      expect(hosts(), [planHost, official, official]);
+      expect(session.routeDecision, 'exhausted');
+      expect(session.routeReason, '2067');
+      expect(session.planAttempts, 0);
+      expect(session.officialAttempts, 1);
+    });
+
     test('depletion after partial work never replays the request', () async {
       responder = (_) async => sse('data: {"choices":[{"delta":{"content":"draft"}}]}\n\n'
           'data: {"base_resp":{"status_code":2067}}\n\n');

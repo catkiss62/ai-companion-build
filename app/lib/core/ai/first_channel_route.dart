@@ -107,7 +107,12 @@ class FirstChannelFailure implements Exception {
   final bool structuredCode;
   bool get fundsExhausted => structuredCode && (code == 2053 || code == 2067);
   bool get invalidProfile => status == 401 || status == 403 || status == 404 ||
-      const {2057, 2061, 2068, 2069}.contains(code);
+      const {1004, 2022, 2049, 2057, 2061, 2068, 2069}.contains(code);
+
+  bool get temporaryRestriction => transient || const {1000, 1001, 1002, 1024, 1033,
+      1041, 1045, 2045, 2046, 2047, 2056, 2062}.contains(code);
+  bool get invalidRequest => const {1008, 1026, 1027, 1039, 1042, 1046, 2013, 2014}.contains(code) ||
+      (status >= 400 && status < 500 && !const {408, 409, 425, 429}.contains(status));
   final int status, code;
   static const _quotaCodes = {2053, 2056, 2067};
   bool get quotaDenied => _quotaCodes.contains(code);
@@ -219,10 +224,10 @@ class PinnedPlanQuotaExhausted implements Exception {
 /// No paid fallback is allowed for this operation. The worker either waits
 /// with its last checkpoint or asks for a corrected profile on manual resume.
 class CreativePlanBlocked implements Exception {
-  const CreativePlanBlocked(this.reason, {this.pause = false,
+  const CreativePlanBlocked(this.reason, {this.pause = false, this.unknownResponse = false,
       this.retryAfter = const Duration(minutes: 1)});
   final String reason;
-  final bool pause;
+  final bool pause, unknownResponse;
   final Duration retryAfter;
   @override
   String toString() => reason;
@@ -232,7 +237,9 @@ class CreativePlanBlocked implements Exception {
 /// the actual author after the first useful delta, including an official retry.
 class FirstChannelSession {
   FirstChannelSession({this.retryDelay = const Duration(milliseconds: 350), this.expectedPlanFingerprint,
-      this.independentWork = false});
+      this.independentWork = false, this.onAttempt});
+  // A receipt from a failed subscription attempt never belongs to a later POST.
+  final void Function()? onAttempt;
   final bool independentWork;
   static const _creativeLanes = {'creative_build', 'creative_inspiration',
       'creative_illustration_planning', 'creative_visual_review'};
@@ -247,16 +254,40 @@ class FirstChannelSession {
   int planAttempts = 0, officialAttempts = 0;
   String? routeProvider, routeModel, routeDecision, routeReason;
 
-  Never _block(String reason, String code, {bool pause = false}) {
+  Never _block(String reason, String code, {bool pause = false, bool unknown = false}) {
     routeDecision = pause ? 'paused' : 'deferred';
     routeReason = code;
-    throw CreativePlanBlocked(reason, pause: pause);
+    throw CreativePlanBlocked(reason, pause: pause, unknownResponse: unknown);
   }
 
   Never _unavailable(FirstChannelFailure? failure, {bool cooldown = false}) {
-    if (failure != null && failure.invalidProfile) {
-      final model = failure.status == 404 || const {2061, 2068, 2069}.contains(failure.code);
-      _block(model ? '订阅模型不可用' : '订阅认证失败', model ? 'model' : 'auth', pause: true);
+    if (failure != null) {
+      final code = failure.code;
+      if (!failure.structuredCode && failure.quotaDenied) {
+        // The compatibility parser may have found a token count in prose.
+        fallbackReason = '订阅额度状态未确认';
+        _block('订阅额度状态未确认', cooldown ? 'cooldown' : 'unavailable', unknown: !cooldown);
+      }
+      if (failure.invalidProfile) {
+        final model = failure.status == 404 || const {2022, 2061, 2068, 2069}.contains(code);
+        _block(model ? '订阅模型不可用' : '订阅认证失败', model ? 'model' : 'auth', pause: true);
+      }
+      // A temporary business code can be wrapped by HTTP 400. Conversely,
+      // MiniMax may report a permanent refusal in a successful HTTP envelope.
+      if (!failure.temporaryRestriction) {
+        if (failure.invalidRequest) {
+          final reason = switch (code) {
+            1008 => '订阅账户余额不足',
+            1039 => '制作请求超出订阅模型的长度限制',
+            1026 || 1027 || 1046 => '订阅模型拒绝了本次内容',
+            _ => '订阅接口拒绝了本次请求',
+          };
+          _block(reason, 'request', pause: true);
+        }
+        if (!cooldown && !const {408, 409, 425, 429}.contains(failure.status)) {
+          _block('订阅接口返回未知错误', 'unavailable', unknown: true);
+        }
+      }
     }
     _block(failure?.category ?? (cooldown ? '订阅暂时受限' : '订阅请求暂未完成'),
         cooldown ? 'cooldown' : failure == null ? 'interrupted' : 'temporary');
@@ -363,6 +394,7 @@ class FirstChannelSession {
       }
     }
     Stream<T> dispatch(FirstChannelTarget target, Duration budget) {
+      onAttempt?.call();
       routeModel = target.model;
       routeProvider = target.isPlan ? FirstChannelPlan.provider :
           independent ? 'independent' : 'deepseek';
@@ -538,6 +570,10 @@ class FirstChannelSession {
           }
           fallbackReason = error is FirstChannelFailure ? error.category :
               _network(error) ? '订阅连接中断' : '订阅响应格式异常';
+          if (guarded && error is! FirstChannelFailure && !_network(error)) {
+            // A completed but rejected/truncated output is not an early EOF.
+            _block('订阅未返回可用的完整结果', 'response', pause: true);
+          }
           if (attempt != 0 || (error is! PlanOptionalToolRejected && !_network(error))) break;
         }
       }

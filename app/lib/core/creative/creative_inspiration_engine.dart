@@ -91,8 +91,8 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
     final key = firstConnection.apiKey;
     if (key.isEmpty) return null;
     const lane = 'creative_inspiration';
-    final session = FirstChannelSession();
     DeepSeekUsageEvent? usage;
+    final session = FirstChannelSession(onAttempt: () { usage = null; });
     final client = DeepSeekClient(abortWhen: () async =>
       !await db.brainWorkFenceCurrent(fence) ||
       !await CreativeAutonomyPolicy.idle(await db.database, DateTime.now(), grace: false),
