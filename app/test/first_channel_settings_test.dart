@@ -136,8 +136,16 @@ void main() {
     Finder action(String card, String label) => find.descendant(
         of: find.byKey(ValueKey('$card-channel-buttons')), matching: find.text(label));
     Future<void> press(Finder finder) async {
+      // Blinking text cursors and progress indicators can keep scheduling
+      // frames. Advance the material transitions without requiring idle UI.
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump();
+      await tester.ensureVisible(finder);
       await tester.tap(finder);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      for (var i=0; i<8; i++) {
+        await tester.pump(const Duration(milliseconds: 80));
+      }
     }
 
     try {

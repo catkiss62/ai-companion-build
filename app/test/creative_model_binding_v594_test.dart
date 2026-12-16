@@ -59,7 +59,7 @@ void main() {
             return http.Response('{"base_resp":{"status_code":2053}}', 429);
           }
           return fixture.response(fixture.sse([fixture.plan()]));
-        })))).runOnce();
+        }))).runOnce();
 
   void expectCall(http.Request r, String url, String key, String model) {
     expect(r.url.toString(), url);
