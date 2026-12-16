@@ -15,6 +15,7 @@ import 'package:ai_companion_localfirst/core/diagnostics/model_usage_telemetry.d
 import 'package:ai_companion_localfirst/core/diagnostics/provider_health.dart';
 import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_failure.dart';
 import 'package:ai_companion_localfirst/integrations/qq_private/qq_vision.dart';
 import 'package:crypto/crypto.dart';
 import 'package:ai_companion_localfirst/features/video/video_reader.dart' show WifiVideoClient;
@@ -72,12 +73,13 @@ void main() {
 
   Future<QwenVisionObservation> observe({
     ImageVisionRoute? route, bool qq = false,
+    Future<DeepSeekModelProfile> Function()? firstModel,
     Future<http.Response> Function(http.Request)? handler,
     FirstVisionReceipt? onReceipt,
     Duration timeout = const Duration(seconds:120),
   }) async {
     final vision = RoutedVisionClient(
-      db: db, secure: secure, route: route, qq: qq,
+      db: db, secure: secure, route: route, qq: qq, firstModel: firstModel,
       onFirstReceipt: onReceipt, requestTimeout: timeout,
       clientFactory: () => MockClient((request) async {
         sent.add(request);
@@ -160,6 +162,27 @@ void main() {
       }), throwsA(isA<GenerationSuspendedByRuntimeGateException>()));
       expect(sent.map((r) => r.url.toString()),
           [route == ImageVisionRoute.qwen ? _qwen : FirstChannelPlan.endpoint]);
+    });
+  }
+
+  for (final cooldown in [false, true]) {
+    test('official vision rechecks its profile when plan is ${cooldown ? 'cooling down' : 'off'}', () async {
+      if (cooldown) {
+        await secure.writePlanBackoff('account', jsonEncode({
+          'hash': _plan.fingerprint, 'reason': 'quota', 'code': 2056,
+          'until': DateTime.now().add(const Duration(minutes: 1)).millisecondsSinceEpoch,
+        }));
+      } else {
+        await const FirstChannelPlan().save(secure);
+      }
+      await expectLater(observe(route: ImageVisionRoute.first, firstModel: () async {
+        // Change only the address or only the key after the initial read.
+        await secure.saveFirstProfile(cooldown ? 'official-secret' : 'replacement-key',
+            cooldown ? 'https://replacement.example/v1/chat/completions' : _first);
+        return DeepSeekModelProfile.flash;
+      }), throwsA(isA<GenerationSuspendedByRuntimeGateException>()));
+      expect(sent, isEmpty);
+      expect(await spend(), isEmpty);
     });
   }
 
@@ -260,7 +283,7 @@ void main() {
     expect(await spend(), isEmpty);
   });
 
-  test('QQ photo cache follows vision profile rather than unrelated third channel', () async {
+  Future<QqVision> qqFixture() async {
     const paths = MethodChannel('plugins.flutter.io/path_provider');
     final directory = await Directory.systemTemp.createTemp('qq-vision-plan-');
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -272,6 +295,11 @@ void main() {
       messenger.setMockMethodCallHandler(paths, null);
       if (await directory.exists()) await directory.delete(recursive: true);
     });
+    return vision;
+  }
+
+  test('QQ photo cache follows vision profile rather than unrelated third channel', () async {
+    final vision = await qqFixture();
     Future<String> hash() async => (await vision.observe(
       'https://fixture.invalid/image.png', firstModel: DeepSeekModelProfile.flash,
       firstChannel: true, fallback: false, current: () async => true,
@@ -288,4 +316,50 @@ void main() {
     await const FirstChannelPlan().save(secure);
     expect(await hash(), isNot(enabled));
   });
+
+  for (final change in ['official', 'subscription', 'retry', 'unchanged', 'fallback']) {
+    test('QQ cache miss binds image attempts to the original account ($change)', () async {
+      final vision = await qqFixture();
+      var lookedUp = false;
+      await http.runWithClient(() async {
+        final reading = vision.observe(
+          'https://fixture.invalid/image.png', firstModel: DeepSeekModelProfile.flash,
+          firstChannel: true, fallback: false, retryTransient: true, current: () async => true,
+          cached: (_) async {
+            lookedUp = true;
+            if (change == 'official') await secure.saveFirstProfile('replacement-key', _first);
+            if (change == 'subscription') {
+              await FirstChannelPlan(enabled: true, apiKey: 'replacement-plan', model: _plan.model)
+                  .save(secure);
+            }
+            return null;
+          },
+        );
+        if (change == 'unchanged' || change == 'fallback') {
+          expect((await reading).text, contains('独立观察'));
+        } else {
+          await expectLater(reading, throwsA(isA<QqOperationFailure>()));
+        }
+      }, () => MockClient((request) async {
+        sent.add(request);
+        if (change == 'retry' && sent.length == 1) {
+          await secure.saveFirstProfile('replacement-key', _first);
+          return http.Response('', 503);
+        }
+        if (change == 'fallback' && sent.length == 1) {
+          return http.Response('{"base_resp":{"status_code":2056}}', 200);
+        }
+        return _result();
+      }));
+      expect(lookedUp, isTrue);
+      final attempted = change == 'retry' || change == 'unchanged' || change == 'fallback';
+      expect(sent.map((r) => r.url.toString()), [
+        if (attempted) FirstChannelPlan.endpoint,
+        if (change == 'fallback') _first,
+      ]);
+      expect((await ModelUsageTelemetry.planDaily(db))['total'],
+          containsPair('attempts', attempted ? 1 : 0));
+      expect(await spend(), hasLength(change == 'fallback' ? 1 : 0));
+    });
+  }
 }

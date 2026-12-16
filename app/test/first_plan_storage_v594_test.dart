@@ -193,6 +193,11 @@ void main() {
   }
 
   group('ordinary archive addresses', () {
+    const models = {
+      'aiwangyou_final_reply_endpoint': 'aiwangyou_final_reply_model',
+      'qwen_vision_endpoint': 'qwen_vision_model',
+      'agnes_chat_endpoint': 'agnes_model',
+    };
     const keys = {
       'deepseek_chat_endpoint': 'deepseek_api_key',
       'aiwangyou_final_reply_endpoint': 'aiwangyou_gemini_api_key',
@@ -202,11 +207,17 @@ void main() {
     for (final entry in keys.entries) {
       test('${entry.key} keeps its key on the same origin through restore and recovery', () async {
         const bound = 'https://local.invalid/chat/completions';
+        final model = models[entry.key];
         final archive = await secure.readPortableSettings();
+        if (model != null) {
+          archive[model] = 'archive-model';
+          await storage.write(key: model, value: 'local-model');
+        }
         await storage.write(key: entry.value, value: 'device-fixture');
         // The implicit default is the current origin too.
         await secure.replacePortableSettings({...archive, entry.key: bound});
         expect(await storage.read(key: entry.key), isNull);
+        if (model != null) expect(await storage.read(key: model), 'local-model');
 
         await storage.write(key: entry.key, value: bound);
         for (final other in [
@@ -215,25 +226,35 @@ void main() {
           'https://local.invalid:444/chat/completions',
           null, '',
         ]) {
-          final imported = {...archive, entry.key: other};
+          final imported = {
+            ...archive, entry.key: other,
+            if (model != null && other == null) model: null,
+          };
           // Even an identical prepared value may have changed at activation.
           await secure.replacePortableSettings(imported, beforeRestore: imported);
+          if (model != null) expect(await storage.read(key: model), 'local-model');
           await secure.replacePortableSettings(imported);
           expect(await storage.read(key: entry.key), bound);
           expect(await storage.read(key: entry.value), 'device-fixture');
+          if (model != null) expect(await storage.read(key: model), 'local-model');
         }
         const same = 'https://LOCAL.invalid:443/v2/chat/completions';
         await secure.replacePortableSettings({...archive, entry.key: same});
         expect(await storage.read(key: entry.key), same);
+        if (model != null) expect(await storage.read(key: model), 'archive-model');
         const previous = 'https://original.invalid/v1?token=private-fixture';
-        await secure.replacePortableSettings({...archive, entry.key: previous},
-            restoringLocal: true);
+        await secure.replacePortableSettings({
+          ...archive, entry.key: previous,
+          if (model != null) model: 'rollback-model',
+        }, restoringLocal: true);
         expect(await storage.read(key: entry.key), previous);
         expect(await storage.read(key: entry.value), 'device-fixture');
+        if (model != null) expect(await storage.read(key: model), 'rollback-model');
 
         await storage.delete(key: entry.value);
         await secure.replacePortableSettings({...archive, entry.key: bound});
         expect(await storage.read(key: entry.key), bound);
+        if (model != null) expect(await storage.read(key: model), 'archive-model');
         await secure.replacePortableSettings(archive);
         expect(await storage.read(key: entry.key), isNull);
       });
@@ -296,6 +317,38 @@ void main() {
       final parsed = ModelNetworkConfigTransfer.parse(await transfer.exportSaved());
       expect(parsed.secure['deepseek_endpoint'],endpoint);
     });
+
+    for (final lane in const {
+      'deepseek_chat_endpoint': 'deepseek',
+      'aiwangyou_final_reply_endpoint': 'final',
+      'qwen_vision_endpoint': 'vision',
+      'agnes_chat_endpoint': 'agnes',
+    }.entries) {
+      test('${lane.value} binding conflict blocks export with subscription off', () async {
+        const endpoint = 'https://local.invalid/chat/completions';
+        const key = 'device-fixture';
+        const model = 'device-model';
+        final prefix = lane.value;
+        final keyField = '${prefix}_api_key';
+        final empty = ModelNetworkConfigTransfer.parse(await transfer.exportSaved());
+        expect(empty.secure[keyField], isEmpty);
+        await secure.saveFirstProfile(key, endpoint);
+        await secure.saveSecondProfile(key, endpoint, model);
+        await secure.saveVisionProfile(key, endpoint, model);
+        await secure.saveAgnesProfile(key, endpoint, model);
+        await storage.write(key: lane.key, value: 'https://changed.invalid/v1');
+        await expectLater(transfer.exportSaved(), throwsFormatException);
+
+        // A path-only change still matches the binding; the failed export
+        // must not have cleared the saved key or its model.
+        const same = 'https://LOCAL.invalid:443/v2/chat/completions';
+        await storage.write(key: lane.key, value: same);
+        final parsed = ModelNetworkConfigTransfer.parse(await transfer.exportSaved());
+        expect(parsed.secure[keyField], key);
+        expect(parsed.secure['${prefix}_endpoint'], same);
+        if (prefix != 'deepseek') expect(parsed.secure['${prefix}_model'], model);
+      });
+    }
 
     test('review incomplete v2 import preserves existing official access', () async {
       await plan.save(secure);

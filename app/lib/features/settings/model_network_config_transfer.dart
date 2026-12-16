@@ -34,11 +34,7 @@ class ModelNetworkConfigTransfer {
   static const secureKeysV2 = <String>[...secureKeys, 'first_plan'];
 
   Future<Map<String, String>> _readSecure() async {
-    final saved = await secure.readPortableSettings();
-    final first = await secure.readFirstProfile();
-    final second = await secure.readSecondProfile(configuredOnly:true);
-    final vision = await secure.readVisionProfile();
-    final agnes = await secure.readAgnesProfile();
+    final (:first, :second, :vision, :agnes) = await secure.readProfilesForExport();
     return <String, String>{
       'first_plan': FirstChannelPlan.decode(await secure.readFirstPlanRaw()).encode(),
       'work_connection': jsonEncode(await secure.readWorkConfiguration()),
@@ -53,11 +49,11 @@ class ModelNetworkConfigTransfer {
       'final_model': second.model,
       'vision_api_key': vision.apiKey,
       'vision_endpoint': vision.endpoint,
-      'vision_model': saved['qwen_vision_model'] ?? '',
+      'vision_model': vision.model,
       'tavily_api_key': await secure.readTavilyApiKey() ?? '',
       'agnes_api_key': agnes.apiKey,
       'agnes_endpoint': agnes.endpoint,
-      'agnes_model': saved['agnes_model'] ?? '',
+      'agnes_model': agnes.model,
       'jev_api_key': await secure.readOpenRouterApiKey() ?? '',
       'jev_enabled': (await secure.readJevEnabled()) ? '1' : '0',
       'weather_api_key': await secure.readWeatherApiKey() ?? '',

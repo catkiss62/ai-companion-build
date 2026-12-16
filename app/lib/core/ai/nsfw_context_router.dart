@@ -35,6 +35,7 @@ class NsfwRouteDecision {
     this.taskIntent = const TurnTaskIntent(),
     this.toolRoute = const SemanticToolRoute(),
     this.islandPhotoHint,
+    this.islandPhotoView,
   });
 
   final bool active;
@@ -52,6 +53,7 @@ class NsfwRouteDecision {
   final TurnTaskIntent taskIntent;
   final SemanticToolRoute toolRoute;
   final String? islandPhotoHint;
+  final bool? islandPhotoView;
 }
 
 /// A small pre-generation model pass that decides which prompt layers the
@@ -77,6 +79,7 @@ class NsfwContextRouter {
     List<Map<String, dynamic>>? creativeTargets,
     bool cedarConfigured = false,
     bool islandPhotoCandidate = false,
+    bool recentIslandPhoto = false,
     String? songReceipt,
     List<PublicWebContextItem> historicalWebCandidates = const [],
     GenerationCancellationToken? cancellationToken,
@@ -85,13 +88,16 @@ class NsfwContextRouter {
     final sourceKey = userSource == null ? '' : '${userSource.contentHash}:${userSource.revision}';
     if (sourceKey.isNotEmpty && (await db.getSetting('nsfw_route_source_key_v2')) == sourceKey &&
         (await db.getSetting('nsfw_route_turn_id')) == turnId) {
+      final saved = _readToolRoute(await db.getSetting('route_tool_intent_v1'), turnId, sourceKey);
       return NsfwRouteDecision(
         active: (await db.getSetting('nsfw_active')) == '1',
         referenceActive:
             (await db.getSetting('nsfw_reference_active')) == '1',
         source: 'replay_${await db.getSetting('nsfw_route_source') ?? 'stored'}',
         taskIntent: _readTaskIntent(await db.getSetting('route_task_intent_v1'), turnId, sourceKey),
-        toolRoute: _readToolRoute(await db.getSetting('route_tool_intent_v1'), turnId, sourceKey),
+        toolRoute: saved.route,
+        islandPhotoHint: islandPhotoCandidate ? saved.hint : null,
+        islandPhotoView: islandPhotoCandidate ? saved.view : null,
         historicalWebIds: _readWebIds(await db.getSetting('route_web_ids_v1')),
         playfulInteraction: PlayfulInteraction.parse(
           await db.getSetting('playful_form_router_signal_v1'),
@@ -153,6 +159,7 @@ class NsfwContextRouter {
             ? transcript.substring(transcript.length - 2400)
             : transcript,
         'latest_user_text': latestUserText,
+        if (islandPhotoCandidate) 'recent_island_photo_in_chat': recentIslandPhoto,
         if (songReceipt != null) 'app_singing_receipt': songReceipt,
         if (historicalWebCandidates.isNotEmpty)
           'historical_web': WebKnowledgeSelection.describe(historicalWebCandidates),
@@ -169,7 +176,14 @@ class NsfwContextRouter {
         ...WebKnowledgeSelection.questions(historicalWebCandidates),
         ...taskQuestions.questions,
         ...toolQuestions.questions,
-        if (islandPhotoCandidate)
+        if (islandPhotoCandidate) ...{
+          'island_photo_view': const JevChoiceQuestion(
+            '只判断这句话是否需要她实际查看已有鱼缸岛照片的画面。'
+            '要求看原图、辨认合影人物、描述或评价画面选 view。'
+            '只聊合影经历（例如今天还在岛上合影了啊？）、问是否拍过、进度、仅索要图片或说别处的图选 skip。',
+            {'view':'需要查看画面', 'skip':'不用识图'},
+            optional: true,
+          ),
           'island_photo': const JevChoiceQuestion(
             '结合最近的图片与对话，判断用户现在想对鱼缸岛已有照片做什么。'
             '仅提到图片、讨论经历或收到别处的图选 none。问画面细节选查看。',
@@ -177,6 +191,7 @@ class NsfwContextRouter {
              'info':'仅查目录、是否出片或进度', 'send':'请她把照片发过来', 'none':'不需要看图'},
             optional: true,
           ),
+        },
         if (moodEnabled) ...MoodAppraisal.questions,
         'mode': JevChoiceQuestion(
           'Which descriptive prompt depth fits latest_user_text in '
@@ -284,6 +299,10 @@ class NsfwContextRouter {
         toolRoute: toolQuestions.interpret(jev, details: details),
         islandPhotoHint: islandPhotoCandidate && details['island_photo']?.ambiguous == false
             ? jev['island_photo'] : null,
+        islandPhotoView: islandPhotoCandidate && details['island_photo_view']?.ambiguous == false
+            ? switch (jev['island_photo_view']) {
+                'view' => true, 'skip' => false, _ => null,
+              } : null,
         historicalWebIds: WebKnowledgeSelection.selected(historicalWebCandidates, jev),
       );
       await _persist(decision, turnId: turnId, sourceKey: sourceKey, consumeManualOverride: manualRoute);
@@ -437,13 +456,17 @@ $latestUserText''',
     }
   }
 
-  static SemanticToolRoute _readToolRoute(String? raw, String turnId, String sourceKey) {
+  static ({SemanticToolRoute route, String? hint, bool? view}) _readToolRoute(
+      String? raw, String turnId, String sourceKey) {
+    const empty = (route: SemanticToolRoute(), hint: null, view: null);
     try {
       final saved = jsonDecode(raw ?? '{}');
-      if (saved is! Map || saved['turn_id'] != turnId || saved['source_key'] != sourceKey) return const SemanticToolRoute();
-      return SemanticToolRoute.decode(saved['route']);
+      if (saved is! Map || saved['turn_id'] != turnId || saved['source_key'] != sourceKey) return empty;
+      return (route: SemanticToolRoute.decode(saved['route']),
+          hint: saved['island_photo'] is String ? saved['island_photo'] as String : null,
+          view: saved['island_photo_view'] is bool ? saved['island_photo_view'] as bool : null);
     }
-    catch (_) { return const SemanticToolRoute(); }
+    catch (_) { return empty; }
   }
 
   static TurnTaskIntent _readTaskIntent(String? raw, String turnId, String sourceKey) {
@@ -484,7 +507,11 @@ $latestUserText''',
     await db.setSetting('cedar_game_attitude_certain_v1', decision.gameAttitudeCertain ? '1' : '0');
     await db.setSetting('cedar_game_attitude_route_signal', decision.gameAttitude);
     await db.setSetting('route_web_ids_v1', jsonEncode(decision.historicalWebIds));
-    await db.setSetting('route_tool_intent_v1', jsonEncode({'turn_id': turnId, 'source_key': sourceKey, 'route': decision.toolRoute.toJson()}));
+    await db.setSetting('route_tool_intent_v1', jsonEncode({
+      'turn_id': turnId, 'source_key': sourceKey, 'route': decision.toolRoute.toJson(),
+      if (decision.islandPhotoHint != null) 'island_photo': decision.islandPhotoHint,
+      if (decision.islandPhotoView != null) 'island_photo_view': decision.islandPhotoView,
+    }));
     await db.setSetting('route_task_intent_v1', jsonEncode({'turn_id': turnId, 'source_key': sourceKey, 'intent': decision.taskIntent.toJson()}));
     await db.setSetting('nsfw_route_source_key_v2', sourceKey);
     await db.setSetting('nsfw_route_turn_id', turnId);

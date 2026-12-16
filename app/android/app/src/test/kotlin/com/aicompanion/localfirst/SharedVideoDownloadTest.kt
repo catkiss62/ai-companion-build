@@ -10,6 +10,38 @@ import java.nio.file.Files
 import org.junit.Test
 
 class SharedVideoDownloadTest {
+    @Test fun abortBeforeWorkerStartsStopsOnlyTheQueuedRequest() {
+        val requests = SharedVideoRequests()
+        val queued = checkNotNull(requests.register("queued"))
+        val retry = checkNotNull(requests.register("retry"))
+        check(requests.abort("queued"))
+        check(!requests.abort("queued"))
+        check(runCatching { queued.checkActive() }.exceptionOrNull() is IllegalStateException)
+        queued.finish()
+        retry.checkActive()
+        retry.finish()
+        check(!requests.abort("retry"))
+        check(requests.register("download") == null)
+    }
+
+    @Test fun abortDuringConnectionSetupAndSessionResetInvalidateOldTickets() {
+        val requests = SharedVideoRequests()
+        val opening = checkNotNull(requests.register("upload"))
+        opening.checkActive()
+        check(requests.register("upload") == null)
+        check(requests.abort("upload"))
+        check(runCatching { opening.checkActive() }.exceptionOrNull() is IllegalStateException)
+        val next = checkNotNull(requests.register("upload"))
+        opening.finish()
+        next.checkActive()
+        requests.clear()
+        val newSession = checkNotNull(requests.register("upload"))
+        check(!next.active)
+        next.finish()
+        newSession.checkActive()
+        newSession.finish()
+    }
+
     @Test fun resumesActualBytesAcrossNewWorkerAndRejectsChangedEntities() {
         val bytes = ByteArray(524288) { (it % 251).toByte() }
         val ranges = mutableListOf<String>()

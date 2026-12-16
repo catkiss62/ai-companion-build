@@ -195,6 +195,36 @@ void main() {
       expect(hosts(),[planHost,planHost]);
     }
   });
+  http.Response cutCharacter({String prefix = '', List<int> tail = const [0xe5, 0xb0]}) =>
+      http.Response.bytes([
+        ...utf8.encode(prefix + 'data: {"choices":[{"delta":{"content":"'),
+        ...tail,
+      ], 200, headers: const {'content-type':'text/event-stream; charset=utf-8'});
+
+  test('a cut UTF-8 character before first output retries the plan, no official charge', () async {
+    responder = (_) async => calls.length == 1 ? cutCharacter() : sse();
+    expect(await send().map((d) => d.content).join(), 'ok');
+    expect(hosts(), [planHost, planHost]);
+    expect(officialCharges, isEmpty);
+  });
+
+  test('a valid split character is accepted, illegal bytes are not a retryable EOF', () async {
+    final chunks = Stream<List<int>>.fromIterable([[0xe5], [0xb0, 0x8f]]);
+    expect(await FirstChannelFailure.decodeSse(chunks).join(), '小');
+    responder = (_) async => calls.length == 1 ? cutCharacter(tail: [0xff]) : sse();
+    await send().drain<void>();
+    expect(hosts(), [planHost, official]);
+  });
+
+  test('a cut UTF-8 character after text never retries or splices another writer', () async {
+    responder = (_) async => cutCharacter(prefix: 'data: {"choices":[{"delta":{"content":"原文"}}]}\n\n');
+    final text = StringBuffer();
+    await expectLater(send().forEach((d) => text.write(d.content)), throwsA(isA<Exception>()));
+    expect(text.toString(), '原文');
+    expect(hosts(), [planHost]);
+    expect(session.usedPlan, isTrue);
+  });
+
   test('billing code takes precedence over wrapper rate limit',()async{
     responder=(_)async => calls.length==1
         ? http.Response('{"error":{"code":2067},"base_resp":{"status_code":0}}',429)
@@ -256,9 +286,50 @@ void main() {
     await prime(1);
     await send().drain<void>();
     await prime(2);
-    try { await send().drain<void>(); } on Exception { /* a parked continuation is fine */ }
+    await expectLater(send().drain<void>(), throwsA(isA<PinnedPlanQuotaExhausted>()));
     expect(hosts(), [planHost]);
   });
+
+  for (final code in [2053, 2056, 2067, 2062, 429]) {
+    test('a pinned writer honors another session’s quota denial, not rate limits / $code', () async {
+      await send().drain<void>();
+      final writer = session;
+      session = FirstChannelSession();
+      responder = (_) async => calls.length == 2
+          ? http.Response('{"base_resp":{"status_code":$code}}', 429)
+          : sse();
+      await send(role: FirstChannelRole.work).drain<void>();
+      expect(hosts(), [planHost, planHost, official]);
+      expect(await FirstChannelSession.backoff(secure, plan, 'account'), isNotNull);
+      session = writer;
+      if (code == 2062 || code == 429) {
+        await send().drain<void>();
+        expect(hosts(), [planHost, planHost, official, planHost]);
+      } else {
+        await expectLater(send().drain<void>(), throwsA(isA<PinnedPlanQuotaExhausted>()));
+        expect(hosts(), [planHost, planHost, official]);
+      }
+      expect(session.usedPlan, isTrue);
+    });
+  }
+
+  for (final continuation in [false, true]) {
+    test('denial after pinning leaves text intact and blocks the next fresh request / $continuation', () async {
+      if (continuation) await send().drain<void>();
+      responder = (req) async => req.url.host == planHost
+          ? sse('data: {"choices":[{"delta":{"content":"保留我"}}]}\n\n'
+                'data: {"base_resp":{"status_code":2067}}\n\n')
+          : sse();
+      final text = StringBuffer();
+      await expectLater(send().forEach((d) => text.write(d.content)),
+          throwsA(continuation ? isA<PinnedPlanQuotaExhausted>() : isA<FirstChannelFailure>()));
+      expect(text.toString(), '保留我');
+      expect(hosts(), [if (continuation) planHost, planHost]);
+      session = FirstChannelSession();
+      await send(role: FirstChannelRole.work).drain<void>();
+      expect(hosts(), [if (continuation) planHost, planHost, official]);
+    });
+  }
 
   test('preserve alignment only once real content arrives', () async {
     responder = (_) async => sse(

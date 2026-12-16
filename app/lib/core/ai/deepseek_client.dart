@@ -474,9 +474,10 @@ class DeepSeekClient {
       // async* generator filtering endless keepalives would delay cancellation
       // until its next yield, recreating the very hang this deadline prevents.
       var tailDeadline = false;
-      Stream<String> lines = response.stream
-          .transform(utf8.decoder)
-          .transform(const LineSplitter());
+      final decoded = plan
+          ? FirstChannelFailure.decodeSse(response.stream)
+          : response.stream.transform(utf8.decoder);
+      Stream<String> lines = decoded.transform(const LineSplitter());
       if (provider.isGeminiRelay && canonicalTools.isEmpty &&
           const {'final_reply', 'proactive_final_reply'}.contains(usageLane)) {
         lines = RelayTextTailGuard(grace: relayTailGrace).bind(lines, onDeadline: () {

@@ -104,6 +104,24 @@ class FirstChannelTarget {
 class FirstChannelFailure implements Exception {
   const FirstChannelFailure(this.status, [this.code = 0]);
   final int status, code;
+  static const _quotaCodes = {2053, 2056, 2067};
+  bool get quotaDenied => _quotaCodes.contains(code);
+
+  /// A strict decoder rejects invalid bytes immediately, but reports a
+  /// truncated final character only when the byte stream closes. Preserve
+  /// that distinction without matching a Dart runtime error message.
+  static Stream<String> decodeSse(Stream<List<int>> bytes) {
+    var eof = false;
+    return bytes.transform(StreamTransformer<List<int>, List<int>>.fromHandlers(
+      handleDone: (sink) {
+        eof = true;
+        sink.close();
+      },
+    )).transform(utf8.decoder).handleError(
+      (Object error) => throw const _EarlyDisconnect(),
+      test: (error) => eof && error is FormatException,
+    );
+  }
 
   /// Only a cut-off transport envelope is retryable. An invalid JSON answer
   /// inside a complete message is a model result, not a broken connection.
@@ -186,9 +204,10 @@ class PlanOptionalToolRejected extends FirstChannelFailure {
 }
 
 class PinnedPlanQuotaExhausted implements Exception {
-  const PinnedPlanQuotaExhausted();
+  const PinnedPlanQuotaExhausted([this.reason = '周额度已用尽']);
+  final String reason;
   @override
-  String toString() => 'M Plan 周额度已用尽，已停止同一模型的续写。';
+  String toString() => 'M Plan $reason，已停止同一模型的续写。';
 }
 
 /// One model step. A caller may reuse the session for a continuation to lock
@@ -210,14 +229,25 @@ class FirstChannelSession {
       error is HandshakeException || error is _EarlyDisconnect ||
       (error is FirstChannelFailure && error.transient);
 
-  static Future<String?> backoff(SecureConfig secure, FirstChannelPlan plan, String slot) async {
+  static Future<String?> backoff(SecureConfig secure, FirstChannelPlan plan, String slot,
+      {bool quotaOnly = false}) async {
     try {
       final encoded = await secure.readPlanBackoff(slot);
       if (encoded == null) return null;
       final cache = jsonDecode(encoded) as Map;
       if (cache['hash'] != plan.fingerprint ||
           (cache['until'] as int) <= DateTime.now().millisecondsSinceEpoch) return null;
-      return cache['reason'] as String;
+      final reason = cache['reason'] as String;
+      if (quotaOnly) {
+        // Older cooldowns saved only the category. Never interpret a rate
+        // limit or an authentication failure as exhausted subscription funds.
+        final code = cache['code'];
+        final denied = code != null
+            ? FirstChannelFailure._quotaCodes.contains(code)
+            : FirstChannelFailure._quotaCodes.any((c) => FirstChannelFailure(200, c).category == reason);
+        if (!denied) return null;
+      }
+      return reason;
     } catch (_) { return null; }
   }
 
@@ -225,9 +255,10 @@ class FirstChannelSession {
       FirstChannelRole role, FirstChannelFailure error) async {
     final code = error.code;
     final now = DateTime.now();
-    final isModel = const {2061, 2068, 2069}.contains(code) || error.status == 404;
+    final isModel = !error.quotaDenied &&
+        (const {2061, 2068, 2069}.contains(code) || error.status == 404);
     DateTime until;
-    if (const {2053, 2056, 2067}.contains(code)) {
+    if (error.quotaDenied) {
       final quota = MPlanQuota.cached(plan.apiKey);
       final resets = quota?.resetsAt;
       until = quota?.exhausted == true && resets != null &&
@@ -243,7 +274,7 @@ class FirstChannelSession {
     try {
       await secure.writePlanBackoff(isModel ? role.name : 'account', jsonEncode({
         'hash': plan.fingerprint, 'until': until.millisecondsSinceEpoch,
-        'reason': error.category,
+        'reason': error.category, 'code': error.code,
       }));
     } catch (_) { /* A failed cache write must not consume a retry. */ }
   }
@@ -287,27 +318,51 @@ class FirstChannelSession {
       }
       cancellationToken?.throwIfCancelled();
     }
+    Future<void> checkPlan(FirstChannelPlan plan) async {
+      await valid();
+      if ((await FirstChannelPlan.read(secure)).fingerprint != plan.fingerprint) {
+        throw const GenerationSuspendedByRuntimeGateException();
+      }
+      cancellationToken?.throwIfCancelled();
+    }
+
     final pinned = _pinned;
     if (pinned != null) {
       await valid();
+      FirstChannelPlan? pinnedPlan;
       if (pinned.isPlan) {
         final plan = await FirstChannelPlan.read(secure);
         if (plan.fingerprint != _fingerprint) {
           throw const GenerationSuspendedByRuntimeGateException();
         }
-        if (!plan.allowCredits) {
-          final empty = await exhausted(plan);
-          await valid();
-          if ((await FirstChannelPlan.read(secure)).fingerprint != _fingerprint) {
-            throw const GenerationSuspendedByRuntimeGateException();
-          }
-          if (empty) throw const PinnedPlanQuotaExhausted();
-        }
+        // Another session may have received a hard denial between parts,
+        // even when this account normally allows paying with credits.
+        final denied = await backoff(secure, plan, 'account', quotaOnly: true);
+        final empty = denied == null && await exhausted(plan);
+        await checkPlan(plan);
+        if (denied != null) throw PinnedPlanQuotaExhausted(denied);
+        if (empty) throw const PinnedPlanQuotaExhausted();
+        pinnedPlan = plan;
       }
       cancellationToken?.throwIfCancelled();
       final remaining = timeout - clock.elapsed;
       if (remaining <= Duration.zero) throw TimeoutException('本次模型请求已到截止时间');
-      yield* send(pinned, remaining);
+      if (pinnedPlan == null) {
+        yield* send(pinned, remaining);
+        return;
+      }
+      // `yield*` would forward error events without allowing this session
+      // to cache the denial. Never retry or switch writers after pinning.
+      try {
+        await for (final value in send(pinned, remaining)) {
+          yield value;
+        }
+      } on FirstChannelFailure catch (error) {
+        if (!error.quotaDenied) rethrow;
+        await checkPlan(pinnedPlan);
+        await _remember(secure, pinnedPlan, role, error);
+        throw PinnedPlanQuotaExhausted(error.category);
+      }
       return;
     }
     if (role == FirstChannelRole.planTest) {
@@ -347,11 +402,7 @@ class FirstChannelSession {
           fallbackReason = '周额度已用尽';
           break;
         }
-        await valid();
-        if ((await FirstChannelPlan.read(secure)).fingerprint != plan.fingerprint) {
-          throw const GenerationSuspendedByRuntimeGateException();
-        }
-        cancellationToken?.throwIfCancelled();
+        await checkPlan(plan);
         final left = timeout - clock.elapsed;
         if (left <= Duration.zero) break;
         final budget = Duration(microseconds: left.inMicroseconds * (attempt==0 ? 65 : 55) ~/ 100);
@@ -368,7 +419,14 @@ class FirstChannelSession {
         } catch (error) {
           // Partial text, reasoning or a tool fragment belongs to this author.
           // Never splice in another provider or replay a half-executed action.
-          if (_pinned != null || error is GenerationCancelledByUserException ||
+          if (_pinned != null) {
+            if (error is FirstChannelFailure && error.quotaDenied) {
+              await checkPlan(plan);
+              await _remember(secure, plan, role, error);
+            }
+            rethrow;
+          }
+          if (error is GenerationCancelledByUserException ||
               error is GenerationSuspendedByRuntimeGateException ||
               error is BackgroundCostDeferred || error is Error) rethrow;
           await valid();
@@ -383,11 +441,7 @@ class FirstChannelSession {
     final deferred = await BackgroundCostPolicy.officialDelay(usageLane,
         endpoint:endpoint, model:model);
     if (deferred != null) throw BackgroundCostDeferred(deferred);
-    await valid();
-    if ((await FirstChannelPlan.read(secure)).fingerprint != plan.fingerprint) {
-      throw const GenerationSuspendedByRuntimeGateException();
-    }
-    cancellationToken?.throwIfCancelled();
+    await checkPlan(plan);
     final remaining = timeout-clock.elapsed;
     if (remaining <= Duration.zero) throw TimeoutException('本次模型请求已到截止时间');
     _pinned = official;

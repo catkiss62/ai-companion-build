@@ -21,18 +21,21 @@ typedef FirstVisionReceipt = Future<void> Function({
   required Object? usage,
 });
 
+/// Called once per outbound attempt, including retries and official fallback.
+typedef FirstVisionTargetCheck = Future<bool> Function(FirstChannelTarget target);
+
 /// Retains the canonical pixel input, observation parser and content hash.
 /// The transport changes only the provider, never the image or business fields.
 class RoutedVisionClient extends QwenVisionClient {
   factory RoutedVisionClient({SecureConfig? secure, AppDatabase? db, bool qq = false, ImageVisionRoute? route,
-    FirstVisionReceipt? onFirstReceipt, String? usageLane,
+    FirstVisionReceipt? onFirstReceipt, FirstVisionTargetCheck? firstTargetCurrent, String? usageLane,
     Duration requestTimeout = const Duration(seconds: 120),
     Future<DeepSeekModelProfile> Function()? firstModel,
     http.Client Function()? clientFactory,
     Future<bool> Function()? current}) => RoutedVisionClient._(VisionRoutingTransport(
       secure: secure ?? SecureConfig.instance, db: db ?? (qq ? null : AppDatabase.instance),
       qq: qq, route: route, firstModel: firstModel, clientFactory: clientFactory, onFirstReceipt: onFirstReceipt,
-      usageLane: usageLane, current: current, requestTimeout: requestTimeout));
+      firstTargetCurrent: firstTargetCurrent, usageLane: usageLane, current: current, requestTimeout: requestTimeout));
   RoutedVisionClient._(this.routing) : super(client: routing, requiresApiKey: false, qqObservation: routing.qq);
   final VisionRoutingTransport routing;
 
@@ -46,6 +49,7 @@ class RoutedVisionClient extends QwenVisionClient {
     qq: routing.qq,
     firstModel: routing.firstModel,
     onFirstReceipt: routing.onFirstReceipt,
+    firstTargetCurrent: routing.firstTargetCurrent,
     usageLane: routing.usageLane,
     requestTimeout: routing.requestTimeout,
     clientFactory: routing.clientFactory,
@@ -65,7 +69,7 @@ class RoutedVisionClient extends QwenVisionClient {
 class VisionRoutingTransport extends http.BaseClient {
   VisionRoutingTransport({required this.secure, this.db, required this.qq,
     this.firstModel, http.Client Function()? clientFactory, this.current, this.route, this.onFirstReceipt,
-    this.usageLane, this.requestTimeout = const Duration(seconds: 120)})
+    this.firstTargetCurrent, this.usageLane, this.requestTimeout = const Duration(seconds: 120)})
     : clientFactory = clientFactory ?? http.Client.new;
   final SecureConfig secure;
   final AppDatabase? db;
@@ -73,6 +77,7 @@ class VisionRoutingTransport extends http.BaseClient {
   final ImageVisionRoute? route;
   final Future<DeepSeekModelProfile> Function()? firstModel;
   final FirstVisionReceipt? onFirstReceipt;
+  final FirstVisionTargetCheck? firstTargetCurrent;
   final String? usageLane;
   final Duration requestTimeout;
   final http.Client Function() clientFactory;
@@ -148,19 +153,20 @@ class VisionRoutingTransport extends http.BaseClient {
     final endpoint = first.endpoint;
     final model = await (firstModel?.call() ?? FirstChannelModel.read(db ?? AppDatabase.instance));
     await checkSource();
-    var triedPlan = false;
     final response = await FirstChannelSession().request<http.StreamedResponse>(
       secure: secure, apiKey: key, endpoint: endpoint, model: model.apiName,
       current: sourceCurrent, timeout: remaining(),
       usageLane: usageLane ?? (qq ? 'qq_vision' : 'vision'),
       send: (target, budget) async {
-        if (triedPlan && !target.isPlan && first != await secure.readFirstProfile()) {
-          throw const GenerationSuspendedByRuntimeGateException();
-        }
-        if (target.isPlan) triedPlan = true;
         final left = remaining();
         return _post(body, sourceCurrent: sourceCurrent, apiKey: target.apiKey,
           endpoint: target.endpoint, model: target.model, first: true, plan: target.isPlan,
+          targetCurrent: () async {
+            final guard = firstTargetCurrent;
+            if (guard != null && !await guard(target)) return false;
+            // Cooldown, quota and direct mode can all skip the plan POST.
+            return target.isPlan || first == await secure.readFirstProfile();
+          },
           timeout: budget < left ? budget : left);
       },
     );
@@ -171,6 +177,7 @@ class VisionRoutingTransport extends http.BaseClient {
 
   Future<http.StreamedResponse> _post(Map<String, Object?> original, {
     required Future<bool> Function() sourceCurrent,
+    Future<bool> Function()? targetCurrent,
     required String apiKey, required String endpoint, required String model,
     required bool first, required bool plan, required Duration timeout,
   }) async {
@@ -209,6 +216,15 @@ class VisionRoutingTransport extends http.BaseClient {
     }
     try {
       await check();
+      // Do not poll secure storage with the 200 ms source timer. Recheck
+      // after the last async source check and before recording any attempt.
+      if (targetCurrent != null) {
+        var allowed = false;
+        try { allowed = await targetCurrent(); } catch (_) { /* No verified target. */ }
+        if (!allowed || invalid || _closed) {
+          throw const GenerationSuspendedByRuntimeGateException();
+        }
+      }
       final left = timeout - clock.elapsed;
       if (left <= Duration.zero) throw TimeoutException('vision_timeout');
       final pending = plan

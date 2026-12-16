@@ -441,9 +441,74 @@ class IslandPhotoLibrary {
     return value;
   }
 
+  // Keep the standalone send path strict. For a visual question the chat
+  // before the request is context, not a list of mandatory title words.
+  static final _photoSubject = RegExp(
+    r'照片|图片|原图|艺术照|普通照|自拍|合影|合照|同框|写真|定制画|画像|画作|al_',
+  );
+  static final _photoClause = RegExp(
+    r'[。！？!?，,；;\n]+|(?=你看看|帮我看|你能不能看|你可以看)',
+  );
+  static final _selectionClue = RegExp(
+    r'第.{0,6}张|最新|最近拍|(?<!现)在|和|跟|与|一起拍|单人照|独照|'
+    r'码头|港口|广场|公园|花园|[街路店桥站馆岛]边?(?:拍的|的)?$',
+  );
+  static final _appearance = RegExp(
+    r'^(?:.*(?:看过|见过|看清|认识))?([^的，。！？]{1,32}?)(?:的样子|的长相|长什么样|长啥样)',
+  );
+  static final _trailingSelection = RegExp(
+    r'al_|第.{0,6}张|(?:那张|这张|拍的|拍摄的)(?:哦|呀|啊|呢|吧)?$',
+  );
+
+  static String _visionTerms(String text) => text
+        .replaceAll(RegExp('(?:合影|同框|合拍)照(?:片)?|合拍的照片'), '合影')
+        .replaceAll(RegExp('相片|(?:鱼缸岛|鲸鱼岛|岛)照(?!片)'), '照片')
+        .replaceAll(RegExp(r'(?<!原|地|截)图(?=$|里|上|中|[，,。！？!?])'), '图片')
+        .replaceAllMapped(
+          RegExp(r'(^|[\s，,。！？!?]|看看|看下|看一下|在|去)岛(?:上|里|内)?'
+              r'(?=的|拍|照片|图片|合影|合照|相册|[，,。！？!?]|$)'),
+          (m) => m[1]!,
+        );
+
+  static String _visionSelection(List<Map> items, String text) {
+    final spoken = _visionTerms(text);
+    final clauses = spoken.split(_photoClause).map((s) => s.trim())
+        .where((s) => s.isNotEmpty).toList();
+    final target = clauses.lastIndexWhere(_photoSubject.hasMatch);
+    if (target < 0 || clauses.length == 1) return photoSelection(spoken);
+
+    // Carry identifying clauses across pauses, including names mentioned
+    // only in an appearance question. A name absent from the album must
+    // still constrain the lookup, as must a street that has no matching shot.
+    final context = <String>[];
+    final names = {for (final item in items) ..._people(item)};
+    var hasPerson = false;
+    for (final clause in clauses.take(target)) {
+      final person = _appearance.firstMatch(clause)?[1];
+      final named = names.any(clause.contains);
+      if (person != null && !const {'你', '我', '他', '她', '它'}.contains(person)) {
+        context.add(person);
+        context.addAll(_day.allMatches(clause).map((m) => m[0]!));
+        hasPerson = true;
+      } else if (_photoSubject.hasMatch(clause) || _selectionClue.hasMatch(clause) ||
+          _day.hasMatch(clause) || named) {
+        context.add(photoSelection(clause));
+        if (named) hasPerson = true;
+      }
+    }
+    var subject = photoSelection(clauses[target]);
+    if (hasPerson) {
+      subject = subject.replaceAll(RegExp(r'(?<=[和跟与])[他她它](?=的|一起|合影|合照|同框)'), '');
+    }
+    for (final suffix in clauses.skip(target + 1).where(_trailingSelection.hasMatch)) {
+      context.add(photoSelection(suffix.replaceFirst(RegExp('^(?:就是|是|要)'), '')));
+    }
+    return [...context, subject].join(' ');
+  }
+
   static Map? selectForVision(List<Map> items, String query, String owner, {DateTime? reference}) {
-    final requested = photoSelection(owner);
-    final plan = photoSelection(query);
+    final requested = _visionSelection(items, owner);
+    final plan = photoSelection(_visionTerms(query));
     final latest = RegExp('最新|最近').hasMatch(requested);
     return selectExisting(
       items,

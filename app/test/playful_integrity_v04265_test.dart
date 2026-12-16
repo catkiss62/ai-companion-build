@@ -12,6 +12,7 @@ import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/models/generation_job.dart';
 import 'package:ai_companion_localfirst/core/personality/playful_form_state.dart';
+import 'package:ai_companion_localfirst/features/chat/chat_form_presentation.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized(); sqfliteFfiInit();
@@ -19,6 +20,67 @@ void main() {
   PlayfulFormState finish(PlayfulFormState s, PlayfulInteraction i, String id,
       {PlayfulSelfActivity self = PlayfulSelfActivity.none}) =>
       s.advance(i, id, now).onAssistantTurn(self, 'a$id', now);
+
+  group('final small-form reply presentation', () {
+    const before = PlayfulFormState(qForm: true, heat: 6, manualRevision: 2);
+    final settled = finish(before, PlayfulInteraction.ordinary, '1');
+    late ChatFormPresentation form;
+    late Set<String> known;
+    bool small({String? active = 'a1', bool tail = false}) => form.showSmall(
+      activeReplyId: active, knownMessageIds: known, holdingReply: tail,
+    );
+
+    setUp(() {
+      known = {'old'};
+      form = ChatFormPresentation()..update(before, activeReplyId: null);
+    });
+
+    test('a poll between settlement and discovery keeps the portrait only', () {
+      expect(small(), isTrue);
+      form.update(settled, activeReplyId: 'a1');
+      expect(form.state.heat, 0);
+      expect(form.state.qForm, isFalse);
+      expect(small(), isTrue);
+      // Another refresh can run after the controller appends the message but
+      // before it notifies the page. Only discovery ends the gap.
+      form.update(settled, activeReplyId: 'a1');
+      expect(small(), isTrue);
+      known.add('a1');
+      expect(small(tail: true), isTrue);
+      expect(small(active: null, tail: true), isTrue);
+      expect(small(active: null), isFalse);
+    });
+
+    test('discovery without animation, cancellation and other replies release', () {
+      form.update(settled, activeReplyId: 'a1');
+      expect(small(active: null), isFalse);
+      expect(small(active: 'other'), isFalse);
+      known.add('a1');
+      expect(small(), isFalse);
+    });
+
+    test('manual changes win before or after the settlement poll', () {
+      final manual = settled.interact(kindle: false, now: now);
+      form.update(manual, activeReplyId: 'a1');
+      expect(small(), isFalse);
+      form = ChatFormPresentation()..update(before, activeReplyId: null);
+      form.update(settled, activeReplyId: 'a1');
+      expect(small(), isTrue);
+      form.update(manual, activeReplyId: 'a1');
+      expect(small(), isFalse);
+      form.update(manual.interact(kindle: true, now: now), activeReplyId: null);
+      expect(small(active: null), isTrue);
+    });
+
+    test('an idle refresh or unrelated settlement cannot arm a later reply', () {
+      for (final active in [null, 'other']) {
+        form = ChatFormPresentation()..update(before, activeReplyId: null);
+        form.update(settled, activeReplyId: active);
+        expect(small(), isFalse);
+      }
+    });
+  });
+
   test('related user categories retain deliberate play', () {
     expect(JevDecisionGateway.resolvePlayfulGroup('chat_intimacy_route', 'interaction',
       {'serious': 0, 'ordinary': .01, 'light': .46, 'mutual': .49, 'strong': .04}), 'mutual');

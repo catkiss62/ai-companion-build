@@ -48,33 +48,45 @@ class QqVision {
       }
     }
     try {
+      // One account and vision model own the download, cache key and all
+      // attempts. A settings change must not send this image on a new account.
+      final plan = _routed ? await FirstChannelPlan.read(secure) : null;
+      final official = _routed ? await secure.readFirstProfile() : null;
       downloaded=await withRetry<DownloadedPublicImage>(() => SafePublicImageDownloader.download(client:downloader,rawUrl:url,maxBytes:maxDownloadBytes,
         filePrefix:'qq',temporaryDirectory:root,totalTimeout:const Duration(seconds:20)));
       final original=await downloaded.file.readAsBytes();
       final contentHash=sha256.convert(original).toString();
       if(originalObserver!=null && await valid())await originalObserver(original,downloaded.mimeType,contentHash);
-      final plan = _routed ? await FirstChannelPlan.read(secure) : null;
       // A change of creative model or payment policy does not change the
       // pixels, account or vision model. Never put a raw key in the cache.
       String visionScope(FirstChannelPlan? selection) => selection != null && selection.active
           ? sha256.convert(utf8.encode(jsonEncode([selection.apiKey, selection.model]))).toString()
           : 'official';
-      final official = _routed ? await secure.readFirstProfile() : null;
+      final scope = visionScope(plan);
       final route = official != null
           ? jsonEncode(['qq-first-v4', firstModel.apiName, official.endpoint,
-              sha256.convert(utf8.encode(official.apiKey)).toString(), visionScope(plan)])
+              sha256.convert(utf8.encode(official.apiKey)).toString(), scope])
           : firstChannel ? 'first:${firstModel.apiName}' : 'vision';
+      Future<bool> planCurrent() async => scope == visionScope(await FirstChannelPlan.read(secure));
       Future<bool> cacheCurrent() async => await valid() && (!_routed ||
-          (official == await secure.readFirstProfile() &&
-              visionScope(plan) == visionScope(await FirstChannelPlan.read(secure))));
+          (official == await secure.readFirstProfile() && await planCurrent()));
+      Future<bool> targetCurrent(FirstChannelTarget target) async {
+        if (target.isPlan) {
+          return plan != null && plan.active && target.apiKey == plan.apiKey &&
+              target.model == plan.model && official == await secure.readFirstProfile() &&
+              await planCurrent();
+        }
+        // The router also verifies that the selected official pair is live.
+        return official == (apiKey: target.apiKey, endpoint: target.endpoint) &&
+            target.model == firstModel.apiName && await planCurrent();
+      }
       final purpose=question.isEmpty?'':':question-v1:$question';
       final fingerprint=sha256.convert(utf8.encode('qq-observation-v2:${QqVisionFrames.cacheVersion}:$route:$contentHash$purpose')).toString();
       final prior=await cached?.call(fingerprint);
+      if (!await cacheCurrent()) throw StateError('context_invalidated');
       if(prior!=null && prior.isNotEmpty) {
-        if (!await cacheCurrent()) throw StateError('context_invalidated');
         return (text:prior,fingerprint:fingerprint);
       }
-      if(!await valid()) throw StateError('context_invalidated');
       stage='decode';
       final prepared=await QqVisionFrames.prepare(original,current:valid);
       final bytes=prepared.bytes;
@@ -86,9 +98,15 @@ class QqVision {
         final key = primary?.apiKey ?? qwen?.apiKey ?? '';
         final endpoint = primary?.endpoint ?? qwen?.endpoint ?? SecureConfig.defaultEndpoint;
         final model = qwen?.model ?? firstModel.apiName;
-        if(!await valid()) throw StateError('context_invalidated');
-        final vision=_routed?RoutedVisionClient(secure:secure,qq:true,db:usageDb,
-          firstModel:()async=>firstModel,current:valid):first?fallbackFactory():visionFactory();_active.add(vision);
+        if (!await cacheCurrent()) throw StateError('context_invalidated');
+        final vision = _routed
+            ? RoutedVisionClient(
+                secure: secure, qq: true, db: usageDb,
+                firstModel: () async => firstModel,
+                current: valid, firstTargetCurrent: targetCurrent,
+              )
+            : first ? fallbackFactory() : visionFactory();
+        _active.add(vision);
         var checking=false;
         final timer=Timer.periodic(const Duration(milliseconds:500),(_) async {
           if(checking) return;checking=true;

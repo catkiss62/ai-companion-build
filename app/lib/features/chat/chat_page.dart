@@ -74,6 +74,7 @@ import '../../widgets/chat_emotion_effect_layer.dart';
 import '../../widgets/caicai_live2d_stage.dart';
 import '../../widgets/playful_heat_gauge.dart';
 import 'chat_controller.dart';
+import 'chat_form_presentation.dart';
 import 'manual_ds_reply_button.dart';
 import 'live2d_settings_page.dart';
 import 'chat_timestamp_formatter.dart';
@@ -222,7 +223,8 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   final _caicaiViewport = CaicaiStageViewport();
   bool _caicaiEnabled = false;
   final _caicaiMotion = Live2dChatMotion();
-  PlayfulFormState _playfulForm = const PlayfulFormState();
+  final _formPresentation = ChatFormPresentation();
+  PlayfulFormState get _playfulForm => _formPresentation.state;
   double _portraitScale = ChatPortraitTransform.defaults.scale;
   Offset _portraitOffset = ChatPortraitTransform.defaults.offset;
   int _typewriterMs = 48;
@@ -518,7 +520,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       if (message.isUser) {
         discoveredUser = true;
       } else if (message.isAssistant) {
-        _animatedMessageId = message.id;
+        _animatedMessageId = _typewriterEnabled ? message.id : null;
         discoveredAssistant = true;
       }
     }
@@ -585,7 +587,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       }
     }
     setState(() {});
-    if (discoveredUser || generationEnded) unawaited(_refreshPlayfulForm());
+    if (discoveredUser || discoveredAssistant || generationEnded) {
+      unawaited(_refreshPlayfulForm());
+    }
     if (GenerationPresentationPolicy.shouldFollowChatNotification(
       followLatest: _followLatest,
       generationActive: controller.generationActive,
@@ -619,6 +623,13 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     }
   }
 
+  void _applyPlayfulForm(PlayfulFormState next) {
+    setState(() => _formPresentation.update(
+          next,
+          activeReplyId: controller.localFormReplyId,
+        ));
+  }
+
   Future<void> _refreshPlayfulForm() async {
     if (_refreshingPlayfulForm) return;
     _refreshingPlayfulForm = true;
@@ -628,7 +639,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       if (mounted && revision == _playfulWriteRevision &&
           (state.manualRevision != _playfulForm.manualRevision || state.heat != _playfulForm.heat ||
           state.qForm != _playfulForm.qForm || state.locked != _playfulForm.locked)) {
-        setState(() => _playfulForm = state);
+        _applyPlayfulForm(state);
       }
     } finally {
       _refreshingPlayfulForm = false;
@@ -649,7 +660,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       if (mounted && revision == _playfulWriteRevision) {
         // A read started while this write was pending can still return the old state.
         _playfulWriteRevision++;
-        setState(() => _playfulForm = next);
+        _applyPlayfulForm(next);
       }
     } catch (_) {
       if (mounted && revision == _playfulWriteRevision) {
@@ -1457,12 +1468,15 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
         break;
       }
     }
-    final visualQForm = _playfulForm.qForm ||
-        controller.holdsSmallForm(
-          _playfulForm.manualRevision,
-          presentingText: _typewriterEnabled &&
-              latestAssistantId != null && _animatedMessageId == latestAssistantId,
-        );
+    final visualQForm = _formPresentation.showSmall(
+      activeReplyId: controller.localFormReplyId,
+      knownMessageIds: _knownMessageIds,
+      holdingReply: controller.holdsSmallForm(
+        _playfulForm.manualRevision,
+        presentingText: _typewriterEnabled &&
+            latestAssistantId != null && _animatedMessageId == latestAssistantId,
+      ),
+    );
     final active = _sharedVideoTask;
     final videos = _savedVideos.visible(
       oldestAt: timeline.firstOrNull?.createdAt.millisecondsSinceEpoch,

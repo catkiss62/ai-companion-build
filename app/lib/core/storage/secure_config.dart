@@ -7,6 +7,8 @@ import '../ai/chat_api_provider.dart';
 import '../illustration/illustration_client.dart';
 import '../ai/third_channel_config.dart';
 
+typedef StoredModelProfile = ({String apiKey, String endpoint, String model});
+
 class SecureConfig {
   SecureConfig._()
     : _storage = const FlutterSecureStorage(aOptions: AndroidOptions());
@@ -95,12 +97,13 @@ class SecureConfig {
     }
   }
 
-  Future<({String apiKey, String endpoint, String model})> _profile(
+  Future<StoredModelProfile> _profile(
     String field,
     Future<String?> Function() keyReader,
-    Future<String> Function() endpointReader, [
-    Future<String> Function()? modelReader,
-  ]) async {
+    Future<String> Function() endpointReader, {
+    Future<String?> Function()? modelReader,
+    bool forExport = false,
+  }) async {
     for (var attempt = 0; attempt < 2; attempt++) {
       final stamp = await _bindingFor(field);
       final apiKey = (await keyReader() ?? '').trim();
@@ -112,6 +115,9 @@ class SecureConfig {
         return (apiKey: apiKey, endpoint: endpoint, model: model);
       }
     }
+    // Requests can safely skip an unavailable service. Exporting that fallback
+    // as a real empty key would clear the recipient's credentials on import.
+    if (forExport) throw const FormatException('接口地址与密钥绑定不一致，请重新保存');
     return (apiKey:'', endpoint:_portableServices[field]!.fallback, model:'');
   }
 
@@ -123,13 +129,36 @@ class SecureConfig {
   Future<({String apiKey, String endpoint, String model})>
       readSecondProfile({bool configuredOnly = false}) => _profile(
           _aiWangYouEndpointName, readAiWangYouApiKey, readAiWangYouEndpoint,
-          configuredOnly ? readConfiguredAiWangYouModel : readAiWangYouModel);
+          modelReader: configuredOnly ? readConfiguredAiWangYouModel : readAiWangYouModel);
 
   Future<({String apiKey, String endpoint, String model})> readVisionProfile() =>
-      _profile(_visionEndpointName, readVisionApiKey, readVisionEndpoint, readVisionModel);
+      _profile(_visionEndpointName, readVisionApiKey, readVisionEndpoint, modelReader: readVisionModel);
 
   Future<({String apiKey, String endpoint, String model})> readAgnesProfile() =>
-      _profile(_agnesEndpointName, readAgnesApiKey, readAgnesEndpoint, readAgnesModel);
+      _profile(_agnesEndpointName, readAgnesApiKey, readAgnesEndpoint, modelReader: readAgnesModel);
+
+  // Keep model IDs inside the same guarded read as their address and key.
+  // Empty saved IDs must stay empty instead of materializing display defaults.
+  Future<({
+    StoredModelProfile first,
+    StoredModelProfile second,
+    StoredModelProfile vision,
+    StoredModelProfile agnes,
+  })> readProfilesForExport() async => (
+    first: await _profile(_endpointName, readApiKey, readEndpoint, forExport: true),
+    second: await _profile(
+      _aiWangYouEndpointName, readAiWangYouApiKey, readAiWangYouEndpoint,
+      modelReader: readConfiguredAiWangYouModel, forExport: true,
+    ),
+    vision: await _profile(
+      _visionEndpointName, readVisionApiKey, readVisionEndpoint,
+      modelReader: () => _storage.read(key: _visionModelName), forExport: true,
+    ),
+    agnes: await _profile(
+      _agnesEndpointName, readAgnesApiKey, readAgnesEndpoint,
+      modelReader: () => _storage.read(key: _agnesModelName), forExport: true,
+    ),
+  );
 
   Future<({ChatApiProvider provider, String apiKey, String endpoint, String model})>
       readReplyProfile() async {
@@ -360,6 +389,14 @@ class SecureConfig {
     _agnesEndpointName: (secret: _agnesApiKeyName, fallback: defaultAgnesEndpoint),
   };
 
+  // Model IDs can be private to a given relay. Apply the same live origin
+  // check to each ID, even during recovery or if the address write was skipped.
+  static const _modelEndpoints = {
+    _aiWangYouModelName: _aiWangYouEndpointName,
+    _visionModelName: _visionEndpointName,
+    _agnesModelName: _agnesEndpointName,
+  };
+
   Future<bool> _keepLocalEndpoint(String key, String? incoming) async {
     final service = _portableServices[key];
     if (service == null) return false;
@@ -395,7 +432,10 @@ class SecureConfig {
           await _storage.read(key: key) == value) {
         continue;
       }
-      if (!restoringLocal && await _keepLocalEndpoint(key, value)) continue;
+      final endpoint = _modelEndpoints[key] ?? key;
+      if (!restoringLocal && await _keepLocalEndpoint(endpoint, values[endpoint])) {
+        continue;
+      }
       if (value == null) {
         await _storage.delete(key: key);
       } else {

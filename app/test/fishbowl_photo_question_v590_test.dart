@@ -5,6 +5,8 @@ import 'package:ai_companion_localfirst/core/agent/island_private_agent.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -158,6 +160,59 @@ void main() {
     expect(advised('相册里有什么照片', 'album'), isNull);
     expect(advised('哈哈，你看看这张图', 'send')!.send, isFalse);
     expect(advised('看看第二张照片', 'chat')!.fromChat, isFalse);
+  });
+
+  test('island and photo wording only admits a candidate, not an automatic read', () {
+    IslandPhotoQuestion? decide(String text, {bool? view, String? id, String? hint}) =>
+        IslandPhotoQuestion.detect(DshOwner.parse(text), recentPhotoId: id,
+            hasNewImage: false, inIslandThread: false, view: view, hint: hint);
+    for (final text in ['岛里的相片呢', '今天还在岛上合影了啊？', '看看岛上的图', '小岛那张同框照']) {
+      expect(IslandPhotoQuestion.candidate(DshOwner.parse(text), recentPhotoId: null,
+          hasNewImage: false, hasOtherRecentImage: false, inIslandThread: false),
+          isTrue, reason: text);
+    }
+    expect(decide('今天还在岛上合影了啊？', hint: 'album'), isNull);
+    expect(decide('你今天还在岛上合影了啊？', view: false, hint: 'album'), isNull);
+    expect(decide('你还记得岛上那次合照是什么时候吗？', view: false), isNull);
+    expect(decide('岛上的合照呢', view: true)!.fromChat, isFalse);
+    expect(decide('岛上和阿晴的合照里还有谁？', id: 'other', view: true,
+        hint: 'chat')!.fromChat, isFalse);
+    expect(decide('你看看和阿晴的合照', id: 'other')!.inspect, isTrue);
+    expect(decide('这张合照好看吗', id: 'shared', view: false), isNull);
+    expect(decide('不用看这张岛照', id: 'shared', view: true), isNull);
+    expect(decide('岛上照片列表', view: true), isNull);
+    expect(decide('你刚发的照片再发我', id: 'shared', view: false)!.send, isTrue);
+    expect(decide('这张图如何', id: 'shared', view: true)!.send, isFalse);
+  });
+
+  test('generic pointers follow the last photo, explicit references retain the island author', () {
+    final source = 'assistant_album_image:island-photo-${'b' * 64}';
+    ChatMessage image(String id, String role, String origin, {int minutes = 1}) {
+      final at = now.subtract(Duration(minutes: minutes));
+      return ChatMessage(id: id, role: role, content: '', createdAt: at,
+        attachments: [MessageAttachment(id: 'a-$id', messageId: id, kind: 'image',
+          originalPath: '', thumbnailPath: '', mimeType: 'image/jpeg', byteSize: 20,
+          width: 1, height: 1, source: origin, createdAt: at)]);
+    }
+    final posted = image('posted', 'assistant', source, minutes: 2);
+    final upload = image('upload', 'user', 'camera');
+    final later = image('new', 'assistant', 'gallery');
+    final sticker = image('sticker', 'user', 'sticker:smile');
+    String? target(String input, List<ChatMessage> history) {
+      final match = IslandPhotoQuestion.recentPhoto(history, now, input);
+      return IslandPhotoQuestion.detect(DshOwner.parse(input), recentPhotoId: match.id,
+          hasOtherRecentImage: match.other, hasNewImage: false, view: true,
+          inIslandThread: true)?.messageId;
+    }
+    expect(target('这张图里有什么', [posted]), 'posted');
+    expect(target('这张图里有什么', [sticker, posted]), 'posted');
+    expect(target('这张图里有什么', [upload, posted]), isNull);
+    expect(target('你刚发的那张合影里有谁', [upload, posted]), 'posted');
+    expect(target('你刚发的那张合影里有谁', [later, posted]), isNull);
+    expect(target('你刚发的岛照里有谁', [upload, posted]), 'posted');
+    expect(target('你之前发的岛上的合照里有谁', [later, posted]), 'posted');
+    expect(target('看看昨天的岛照', [upload, posted]), isNull);
+    expect(target('这张图里有什么', [image('old', 'assistant', source, minutes: 121)]), isNull);
   });
 
   late IslandService service;

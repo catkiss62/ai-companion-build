@@ -412,7 +412,16 @@ class ChatController extends ChangeNotifier {
   // reply's portrait until the relevant playback or text presentation ends.
   ({String replyId, int revision, bool voice})? _smallFormTail;
 
+  // Only the local runner installs a matching text or voice tail. A cancelled
+  // turn must release its portrait even while the database lease drains.
+  String? get localFormReplyId {
+    if (!sending || cancellingGeneration ||
+        _activeGenerationCancellation?.isCancelled == true) return null;
+    return _activeGenerationAssistantMessageId;
+  }
+
   void _holdFinalSmallForm(ChatMessage reply, {required bool voice}) {
+    if (reply.id != localFormReplyId) return;
     final form = reply.formContext;
     if (form.form == 'q' && form.afterForm == 'normal') {
       _smallFormTail = (
@@ -1709,7 +1718,8 @@ class ChatController extends ChangeNotifier {
     required GenerationCancellationToken cancellation,
   }) async {
     final audioEpoch = _lensAudioEpoch;
-    bool canPresentAudio() => !_lensOpen && audioEpoch == _lensAudioEpoch;
+    bool canPresentAudio() =>
+        !cancellation.isCancelled && !_lensOpen && audioEpoch == _lensAudioEpoch;
     PlaybackIntent? playbackIntent;
     var emotionCueStarted = false;
     var emotionLeadIn = Future<void>.value();
@@ -1781,13 +1791,13 @@ class ChatController extends ChangeNotifier {
       }
       var projectedAssistant = result.assistant!;
       final replyForm = projectedAssistant.formContext;
-      _holdFinalSmallForm(projectedAssistant, voice: autoTts);
       if (autoTts && canPresentAudio()) {
         playbackIntent = ttsPlayback.createIntent(
           ownerId: projectedAssistant.id,
           formForPlayback: replyForm.isKnown ? replyForm.form == 'q' : null,
         );
       }
+      _holdFinalSmallForm(projectedAssistant, voice: playbackIntent != null);
       messages = [...messages, projectedAssistant];
       await _loadToolOutcomes();
       await _incrementOverlayUnread();
@@ -1813,7 +1823,10 @@ class ChatController extends ChangeNotifier {
             latestSpeechLanguage,
           );
         } on BrainWorkInvalidated {
-          if (playbackIntent?.valid == true) await ttsPlayback.stop();
+          if (playbackIntent != null) {
+            if (playbackIntent.valid) await ttsPlayback.stop();
+            _finishSmallFormTail(projectedAssistant.id);
+          }
           return;
         } catch (translationError) {
           _showTemporaryHint('外语版本生成失败，已保留中文正文：$translationError');
@@ -1948,6 +1961,7 @@ class ChatController extends ChangeNotifier {
     _safeNotify();
     try {
       final before = await db.generationJobById(jobId);
+      _activeGenerationAssistantMessageId = before?.assistantMessageId;
       final user = before == null
           ? null
           : await db.messageById(before.userMessageId);
@@ -1981,6 +1995,7 @@ class ChatController extends ChangeNotifier {
         _externalDeepSeekSelected = false;
         _activeGenerationCancellation = null;
         _activeGenerationJobId = null;
+        _activeGenerationAssistantMessageId = null;
       }
       sending = false;
       await db.releaseLocalLease('chat_turn_lease');

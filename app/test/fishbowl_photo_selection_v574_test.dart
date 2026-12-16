@@ -3,6 +3,53 @@ import 'package:ai_companion_localfirst/core/fishbowl/island_photo_library.dart'
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('album inspection separates conversational lead-ins from the requested photo', () {
+    final a = {'kind': 'photo', 'what': '普通照（合影）', 'with': ['星宁']};
+    final b = {'kind': 'photo', 'what': '普通照（合影）', 'with': ['星宁鱼']};
+    final shots = [b, a];
+    Map? choose(String text, [String plan = '']) =>
+        IslandPhotoLibrary.selectForVision(shots, plan, text);
+    for (final noun in ['合影', '合照', '同框照', '合拍照', '合影照']) {
+      final question = '说起来，忽然想到一件事，鱼缸岛，你好像还没看过星宁的样子吧？'
+          '你看看你和星宁的$noun。你的第一位朋友，真特别。';
+      expect(choose(question), same(a), reason: noun);
+      expect(choose(question, '和星宁鱼的合影'), isNull);
+    }
+    expect(choose('岛上，见过星宁的样子吗？你看看你和她的合影里都有谁'), same(a));
+    expect(choose('鱼缸岛，你见过小静的样子吗？你看看合照'), isNull);
+    expect(choose('对了，鱼缸岛，你看看和小静的合影'), isNull);
+    expect(choose('鱼缸岛，你看看和星宁鱼的合影'), same(b));
+    expect(choose('你看看鱼缸岛相册里最新的岛照'), same(b));
+    expect(choose('岛，看看最新相片'), same(b));
+    expect(() => choose('看看岛上的图'), throwsA(isA<IslandError>()));
+    expect(() => choose('看看岛里拍的图'), throwsA(isA<IslandError>()));
+    expect(() => choose('岛上，看看合影里都有谁'), throwsA(isA<IslandError>()));
+  });
+
+  test('a pause cannot erase a day, place, ordinal, person or explicit id', () {
+    final now = DateTime.utc(2026, 12, 16, 2);
+    Map shot(String id, String place, String name, int hour) => {
+      'kind': 'photo', 'what': '普通照（合影）', 'with': [name],
+      'item_id': id, 'place': place,
+      'taken_at': DateTime.utc(2026, 12, 15, hour).millisecondsSinceEpoch,
+    };
+    final a = shot('al_0000000000000011', '东街', '星宁', 12);
+    final b = shot('al_0000000000000012', '东街', '星宁', 14);
+    final c = shot('al_0000000000000013', '月岛', '黎晓', 16);
+    Map? choose(String text) =>
+        IslandPhotoLibrary.selectForVision([a, b, c], '', text, reference: now);
+    expect(choose('在岛上，昨天晚上在东街，看看和星宁的第二张合照'), same(a));
+    expect(choose('昨天晚上在东街，和星宁，看看最新的合照'), same(b));
+    expect(choose('昨天晚上在西街，看看和星宁的最新合影'), isNull);
+    expect(choose('看看岛上的合影，就是昨天晚上在东街拍的第二张'), same(a));
+    expect(choose('看看岛上的合照，是在西街拍的那张'), isNull);
+    expect(choose('昨天，看看你和黎晓的合照'), isNull);
+    expect(choose('对了，鱼缸岛，看看月岛的合影'), same(c));
+    expect(choose('在月岛，看看和星宁的合影'), isNull);
+    expect(choose('al_0000000000000013，看看和星宁的合照'), isNull);
+    expect(() => choose('突然想起来，岛上，看看你和星宁的合影'), throwsA(isA<IslandError>()));
+  });
+
   test('spoken questions, Beijing day, actual chronology and reverse index', () {
     final now = DateTime.utc(2026, 12, 16, 2);
     Map shot(int hour, String name) => {

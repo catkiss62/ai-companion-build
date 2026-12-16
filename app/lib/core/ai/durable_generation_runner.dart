@@ -428,35 +428,29 @@ class DurableGenerationRunner {
               && user.createdAt.difference(m.createdAt) < const Duration(hours: 2))
           .take(8).toList().reversed.map((m) =>
             '${m.isAssistant ? "小鲸鱼" : "用户"}：${String.fromCharCodes(m.content.runes.take(220))}').toList();
-      // Anchor a follow-up to the latest *actual image*, never to an
-      // older island image behind an unrelated user or assistant photo.
       final mayAskAboutPhoto = !songOnly && !islandSpriteTurn &&
           IslandPhotoQuestion.mentionsPhoto(islandOwner.header);
-      final recentImage = !mayAskAboutPhoto ? null : islandHistory.reversed.take(8).where((m) =>
-          user.createdAt.difference(m.createdAt) < const Duration(hours: 2) &&
-          m.attachments.any((a) => a.isImage && !a.source.contains('sticker:'))).firstOrNull;
-      final recentPhotoId = recentImage != null && recentImage.isAssistant &&
-          recentImage.attachments.any((a) => a.isImage && IslandPhotoQuestion.isIslandImage(a.source))
-          ? recentImage.id : null;
+      final photoSource = mayAskAboutPhoto ? IslandPhotoQuestion.recentPhoto(
+          islandHistory.reversed, user.createdAt, islandOwner.header) : null;
+      final recentPhotoId = photoSource?.id;
       final newImage = user.attachments.any((a) => a.isImage);
-      final otherImage = recentImage != null && recentPhotoId == null;
+      final otherImage = photoSource?.other ?? false;
       final inIslandThread = mayAskAboutPhoto && islandOwner.referenceContext(recentIslandContext).isNotEmpty;
       final photoCandidate = mayAskAboutPhoto && IslandPhotoQuestion.candidate(islandOwner,
           recentPhotoId: recentPhotoId, hasNewImage: newImage,
           hasOtherRecentImage: otherImage, inIslandThread: inIslandThread);
-      IslandPhotoQuestion? photoIntent([String? hint]) => !photoCandidate ? null :
+      IslandPhotoQuestion? photoIntent({String? hint, bool? view}) => !photoCandidate ? null :
           IslandPhotoQuestion.detect(islandOwner, recentPhotoId: recentPhotoId,
               hasNewImage: newImage, hasOtherRecentImage: otherImage,
-              inIslandThread: inIslandThread, hint: hint);
+              inIslandThread: inIslandThread, hint: hint, view: view);
       final localPhoto = photoIntent();
       final islandCandidate = !songOnly && (islandSpriteTurn || islandOwner.explicitTopic ||
-          localPhoto != null && (localPhoto.inspect || localPhoto.send) ||
           islandOwner.messages.isNotEmpty && islandOwner.direct(recentIslandContext, false));
       // Regeneration uses the original effects. A long first planning pass
       // remains valid while this generation and its owner binding are current.
       var allowIslandWrite = job.assistantSourceRevision == 0;
       var mayWaitForSongSource = songOnly;
-      final canUseCedar = !songOnly && !islandCandidate &&
+      final canUseCedar = !songOnly && !islandCandidate && localPhoto == null &&
           (await db.getSetting('cedar_toy_enabled')) != '0' &&
           ((await secureConfig.readCedarToyToken())?.trim().isNotEmpty ?? false);
       final historicalWebCandidates = songOnly ? null : await db.activePublicWebKnowledgeContext(
@@ -473,17 +467,20 @@ class DurableGenerationRunner {
         creativeTargets: creativeTargetSnapshot,
         cedarConfigured: canUseCedar,
         islandPhotoCandidate: photoCandidate,
+        recentIslandPhoto: recentPhotoId != null,
         historicalWebCandidates: historicalWebCandidates ?? const [],
         songReceipt: singingTurn.directRequest ? singingTurn.prompt : null,
         cancellationToken: effectiveCancellation,
       );
-      final photoQuestion = nsfwRoute.islandPhotoHint == null ? localPhoto : photoIntent(nsfwRoute.islandPhotoHint);
+      final photoQuestion = nsfwRoute.islandPhotoView == null && nsfwRoute.islandPhotoHint == null
+          ? localPhoto
+          : photoIntent(hint: nsfwRoute.islandPhotoHint, view: nsfwRoute.islandPhotoView);
       final islandRouted = nsfwRoute.toolRoute.kind == 'island';
       // A prior island topic alone must not override a current request for
       // another tool. A literal relay mentioning a game is still a relay.
       final anotherDomain = nsfwRoute.toolRoute.available && !nsfwRoute.toolRoute.uncertain &&
           !const {'island', 'none', 'mixed'}.contains(nsfwRoute.toolRoute.kind);
-      final islandDirect = islandCandidate || photoQuestion?.inspect == true || (!songOnly &&
+      final islandDirect = islandCandidate || photoQuestion != null || (!songOnly &&
           islandOwner.direct(recentIslandContext,islandRouted,anotherDomain:anotherDomain));
       final cedarConfigured = canUseCedar && !islandDirect;
       onNsfwRoute?.call(nsfwRoute);

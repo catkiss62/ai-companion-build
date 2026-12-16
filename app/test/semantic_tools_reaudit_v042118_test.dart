@@ -45,6 +45,46 @@ void main() {
     expect((await ModelDialogueRepository(db).roomById(r.id))!.ended,false);
     expect(jsonEncode(await (await db.database).query('memory_items')),before);
   });
+  test('only island photo candidates get the visual decision in the existing JEV batch', () async {
+    var calls = 0;
+    final gateway = JevDecisionGateway(enabledReader: () async => true, keyReader: () async => 'test',
+      clientFactory: () => MockClient((request) async {
+        final questions = (jsonDecode(request.body) as Map)['questions'] as Map;
+        final want = calls == 0 ? 'skip' : 'view';
+        for (final key in ['island_photo', 'island_photo_view']) {
+          expect(questions.containsKey(key), calls < 2);
+        }
+        calls++;
+        final answers = <String,Object?>{};
+        for (final e in questions.entries) {
+          final options = (e.value as Map)['criteria'] as Map;
+          final selected = switch (e.key) {
+            'island_photo' => 'album', 'island_photo_view' => want, _ => options.keys.first,
+          };
+          answers[e.key as String] = {'type': 'choice', 'choice': selected, 'confidence': 1.0,
+            'probabilities': {for (final k in options.keys) k: k == selected ? 1.0 : 0.0}};
+        }
+        return http.Response(jsonEncode({'answers': answers}), 200);
+      }));
+    final client = DeepSeekClient(streamClientFactory: () => MockClient((_) async =>
+        throw StateError('unexpected model fallback')));
+    addTearDown(client.close);
+    final router = NsfwContextRouter(db: db, client: client, jevGateway: gateway);
+    final cases = [('今天还在岛上合影了啊？', false), ('看看岛上的合影', true), ('晚上好', null)];
+    for (final (i, sample) in cases.indexed) {
+      final turn = ChatMessage(id: 'photo-$i', role: 'user', content: sample.$1,
+          createdAt: DateTime.now().add(Duration(seconds: i)));
+      await db.insertMessage(turn);
+      for (var replay = 0; replay < 2; replay++) {
+        final answer = await router.decide(apiKey: 'test', endpoint: 'https://test.invalid',
+            turnId: turn.id, latestUserText: turn.content, recent: [turn],
+            islandPhotoCandidate: sample.$2 != null);
+        expect(answer.islandPhotoView, sample.$2);
+        expect(answer.islandPhotoHint, sample.$2 != null ? 'album' : null);
+        expect(calls, i + 1);
+      }
+    }
+  });
   test('natural room request uses the existing single JEV batch and caches its source-bound decision',()async{
     final r=await room();final at=DateTime.now();await message('request',at);
     var shortCalls=0;var fullCalls=0;

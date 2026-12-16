@@ -203,8 +203,8 @@ void main() {
   const subscription = FirstChannelPlan(enabled: true, apiKey: 'sub-key',
       model: 'sub-chat', workModel: 'sub-art');
   for (final source in ['first', 'work']) {
-    for (final rejectAt in [0, 1, 2]) {
-      test('$source continuation keeps the author, subscription rejection at request $rejectAt', () async {
+    for (final (rejectAt, afterText) in const [(0, false), (1, false), (2, false), (2, true)]) {
+      test('$source continuation keeps the author, subscription rejection at request $rejectAt, after text $afterText', () async {
         await subscription.save(secure);
         await secure.writeWorkConfiguration(independent: true,
             endpoint: 'https://independent.example/chat', apiKey: 'private-work-key');
@@ -226,6 +226,12 @@ void main() {
           }
           calls.add(request);
           if (calls.length == rejectAt) {
+            if (afterText) {
+              return http.Response.bytes(utf8.encode(
+                  'data: {"choices":[{"delta":{"content":"海边"}}]}\n\n'
+                  'data: {"base_resp":{"status_code":2053}}\n\n'), 200,
+                  headers: const {'content-type': 'text/event-stream; charset=utf-8'});
+            }
             return http.Response('{"base_resp":{"status_code":2053}}', 429);
           }
           final firstOutput = calls.length == (rejectAt == 1 ? 2 : 1);
@@ -249,7 +255,9 @@ void main() {
           final messages = (await repository.messagesForRoom(room.id)).where((m) => m.isAssistant);
           if (rejectAt == 2) {
             expect(messages, isEmpty);
-            expect(controller.incompleteReplyDraft?.content, contains('她轻声说'));
+            expect(controller.incompleteReplyDraft?.content, afterText ? '她轻声说，海边' : '她轻声说，');
+            expect(controller.notice, contains('积分不足'));
+            expect(await FirstChannelSession.backoff(secure, subscription, 'account'), '积分不足');
           } else {
             expect(controller.error, isNull);
             final key = 'immersive_message_model_v1:${room.id}:${messages.single.id}';

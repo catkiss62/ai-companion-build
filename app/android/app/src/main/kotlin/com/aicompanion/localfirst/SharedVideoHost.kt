@@ -16,6 +16,27 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
+/** Register on the method channel before queuing work. A socket may not exist
+ * yet when the Dart client times out and closes just this request. */
+internal class SharedVideoRequests {
+    private val pending = ConcurrentHashMap<String, Ticket>()
+
+    inner class Ticket(private val key: String) {
+        val active get() = pending[key] === this
+        fun checkActive() = check(active) { "这次视频请求已取消" }
+        fun finish() { pending.remove(key, this) }
+    }
+
+    fun register(key: String): Ticket? {
+        if (key.isEmpty() || key == "download") return null
+        val ticket = Ticket(key)
+        return if (pending.putIfAbsent(key, ticket) == null) ticket else null
+    }
+
+    fun abort(key: String) = pending.remove(key) != null
+    fun clear() = pending.clear()
+}
+
 /** All connections, including model uploads, use the permitted network selected
  * for this session. Losing the network never migrates the socket to mobile data. */
 class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger) {
@@ -74,6 +95,7 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
     fun onPickerResult(code: Int, status: Int, data: android.content.Intent?) = picker.onResult(code,status,data)
     @Volatile private var localUri: android.net.Uri? = null
     private val sockets = ConcurrentHashMap<String, HttpURLConnection>()
+    private val requests = SharedVideoRequests()
     @Volatile private var session = ""
     @Volatile private var selected: Network? = null
     @Volatile private var selectedRoute: VideoNetworkRoute? = null
@@ -124,6 +146,7 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
 
     private fun stop() {
         session = ""
+        requests.clear()
         selected = null
         selectedRoute = null
         invalidated = false
@@ -282,16 +305,28 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
             }
             "end" -> { if (id == session) stop(); result.success(null); return }
             "abortRequest" -> {
-                if (id == session) sockets.remove(call.argument<String>("key").orEmpty())?.disconnect()
+                val key = call.argument<String>("key").orEmpty()
+                if (id == session && requests.abort(key)) sockets.remove(key)?.disconnect()
                 result.success(null)
                 return
             }
         }
+        val ticket = if (call.method == "request") {
+            if (id.isEmpty() || id != session) {
+                result.error("video", "这次阅读已结束", null)
+                return
+            }
+            requests.register(call.argument<String>("key").orEmpty()) ?: run {
+                result.error("video", "视频请求标识无效或重复", null)
+                return
+            }
+        } else null
         worker.execute {
             try {
                 var lastNetworkCheck = -1000L
                 fun check() {
                     check(id.isNotEmpty() && session == id) { "这次阅读已结束" }
+                    ticket?.checkActive()
                     check(!invalidated) { "网络已切换" }
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (now - lastNetworkCheck < 500) return
@@ -383,7 +418,7 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                     id == session && !isConnected() -> "network"
                     // Only a broken subscription POST on the same live route
                     // is eligible for the image transport's short retry.
-                    id == session && call.method == "request" &&
+                    id == session && ticket?.active == true &&
                         call.argument<Boolean>("subscriptionVision") == true &&
                         e is java.io.IOException && !(SharedVideoService.timedOut && service) -> "vision_io"
                     e is VideoTrackDenied -> "video_track_denied"
@@ -411,6 +446,8 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                 }
                 val detail = if (code == "network") route(network.activeNetwork)?.waitingReason(cellular) else null
                 main.post { if (!disposed) result.error(code, message, detail) }
+            } finally {
+                ticket?.finish()
             }
         }
     }
@@ -446,8 +483,13 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
             if (body != null && body.isNotEmpty()) {
                 conn.doOutput = true
                 conn.setFixedLengthStreamingMode(body.size)
-                conn.outputStream.use { it.write(body) }
+                check()
+                conn.outputStream.use {
+                    check()
+                    it.write(body)
+                }
             }
+            check()
             val status = conn.responseCode
             if (conn.url.path == "/x/player/playurl") {
                 val mode = if (conn.url.query?.split('&')?.contains("fnval=0") == true) "mp4" else "dash"

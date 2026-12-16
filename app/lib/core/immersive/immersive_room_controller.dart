@@ -402,9 +402,8 @@ class ImmersiveRoomController extends ChangeNotifier {
     } on _ImmersiveIncompleteReply catch (incomplete) {
       await _preserveIncompleteReply(user: user, cancellation: cancellation,
         workFence: workFence, content: incomplete.content, reasoning: incomplete.reasoning,
-        message: incomplete.finishReason == 'plan_exhausted'
-            ? 'M Plan 周额度已用尽，已停止续写。可以保留这段回复，或稍后重新生成。'
-            : '${selectedModel.source.label}回复已截断。当前文字尚未进入房间上下文或摘要，请选择“重新生成”或“保留这段回复”。');
+        message: incomplete.planNotice ??
+            '${selectedModel.source.label}回复已截断。当前文字尚未进入房间上下文或摘要，请选择“重新生成”或“保留这段回复”。');
     } on GenerationCancelledByUserException {
       if (!committed) await _finishStoppedTurn(user, workFence);
     } on BrainWorkInvalidated catch (invalidated) {
@@ -520,10 +519,12 @@ class ImmersiveRoomController extends ChangeNotifier {
           request: ImmersivePromptBuilder.continuationMessages(request, streamingContent),
           displayReasoning: false, captureReasoning: false,
         );
-      } on PinnedPlanQuotaExhausted {
-        streamingContent = original;
-        throw _ImmersiveIncompleteReply(content:original,
-            reasoning:_allStreamingReasoning, finishReason:'plan_exhausted');
+      } on PinnedPlanQuotaExhausted catch (denial) {
+        // A refusal can arrive after some continuation text. Preserve the
+        // entire same-author draft, including that text, without retrying.
+        throw _ImmersiveIncompleteReply(content: streamingContent.trimRight(),
+            reasoning: _allStreamingReasoning, finishReason: 'plan_exhausted',
+            planReason: denial.reason);
       }
       cancellation.throwIfCancelled();
     }
@@ -963,9 +964,8 @@ class ImmersiveRoomController extends ChangeNotifier {
     } on _ImmersiveIncompleteReply catch (incomplete) {
       await _preserveIncompleteReply(user: user, cancellation: cancellation,
         workFence: workFence, content: incomplete.content, reasoning: incomplete.reasoning,
-        message: incomplete.finishReason == 'plan_exhausted'
-            ? 'M Plan 周额度已用尽，已停止续写。可以保留这段回复，或稍后重新生成。'
-            : '${selectedModel.source.label}回复已截断。当前文字尚未进入房间上下文或摘要，请选择“重新生成”或“保留这段回复”。');
+        message: incomplete.planNotice ??
+            '${selectedModel.source.label}回复已截断。当前文字尚未进入房间上下文或摘要，请选择“重新生成”或“保留这段回复”。');
     } on GenerationCancelledByUserException {
       if (!committed) await _finishStoppedTurn(user, workFence);
     } on BrainWorkInvalidated catch (invalidated) {
@@ -1481,11 +1481,16 @@ class _ImmersiveIncompleteReply implements Exception {
     required this.content,
     required this.reasoning,
     required this.finishReason,
+    this.planReason,
   });
 
   final String content;
   final String reasoning;
   final String finishReason;
+  final String? planReason;
+  String? get planNotice => finishReason == 'plan_exhausted'
+      ? 'M Plan $planReason，已停止续写。可以保留这段回复，或稍后重新生成。'
+      : null;
 }
 
 class ImmersiveTimelineItem {
