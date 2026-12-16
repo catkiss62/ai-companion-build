@@ -80,33 +80,78 @@ class _ImmersiveRoomLobbyPageState extends State<ImmersiveRoomLobbyPage> {
 
   Future<void> _chooseModel() async {
     final choices = await ImmersiveModelSelection.options(repository.db, secureConfig: widget.secureConfig);
+    final source = await repository.db.getSetting(ImmersiveModelSelection.settingKey)
+        ?? ImmersiveModelSource.first.key;
     if (!mounted) return;
+    // Refresh on opening, including when a disabled source is still selected.
+    // Dismissing the sheet must never select a different channel.
+    setState(() {
+      _modelChoices = choices;
+      _modelSource = source;
+    });
     final selected = await showModalBottomSheet<String>(context: context,
-      isScrollControlled: true, builder: (context) => SafeArea(child: SingleChildScrollView(
+      isScrollControlled: true, useSafeArea: true,
+      builder: (context) => SafeArea(top: false, child: SingleChildScrollView(
         child: Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Column(
           mainAxisSize: MainAxisSize.min, children: [
             const ListTile(title: Text('沉浸房间模型'),
-              subtitle: Text('复用已有模型配置，下一次房间回复生效。')),
-            if (choices.isEmpty) const ListTile(title: Text('请先在模型设置中完成配置。')),
-            for (final choice in choices) ListTile(
-              title: Text(choice.model, softWrap: true),
-              subtitle: Text(choice.source.label),
-              trailing: choice.source.key == _modelSource ? const Icon(Icons.check) : null,
-              onTap: () => Navigator.pop(context, choice.source.key)),
+              subtitle: Text('下一条回复只用所选模型，失败时不切换。第二通道可单独使用，第三通道需在设置中配置并启用。')),
+            if (!choices.any((c) => c.source.key == source))
+              const ListTile(title: Text('原选择已失效，请重新选择。')),
+            for (final choice in choices) _modelOption(context, choice, source),
           ])))));
-    if (selected == null) return;
+    if (!mounted || selected == null || selected == source) return;
     await repository.db.setSetting(ImmersiveModelSelection.settingKey, selected);
-    if (mounted) setState(() { _modelChoices = choices; _modelSource = selected; });
+    if (mounted) setState(() => _modelSource = selected);
+  }
+
+  Widget _modelOption(BuildContext context, ImmersiveModelChoice choice, String source) {
+    final current = choice.source.key == source;
+    final model = choice.model.trim();
+    return ListTile(
+      key: ValueKey('immersive-model-${choice.source.key}'),
+      enabled: choice.available,
+      selected: current && choice.available,
+      title: Text(choice.source.label),
+      subtitle: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (model.isNotEmpty) Text(model, maxLines: 2, overflow: TextOverflow.ellipsis),
+          if (!choice.available) Text(choice.unavailableReason),
+        ],
+      ),
+      trailing: current
+          ? choice.available
+              ? const Icon(Icons.check, semanticLabel: '当前选中')
+              : const Icon(Icons.warning_amber_rounded, semanticLabel: '当前选项不可用')
+          : null,
+      onTap: choice.available ? () => Navigator.pop(context, choice.source.key) : null,
+    );
   }
 
   Widget _modelButton() {
     final selected = _modelChoices.where((c) => c.source.key == _modelSource).firstOrNull;
-    return TextButton(onPressed: loading ? null : _chooseModel,
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Flexible(child: Text(selected?.model ?? '选择模型', maxLines: 1,
-            overflow: TextOverflow.ellipsis)),
-          const Icon(Icons.expand_more, size: 18),
-        ]));
+    final unavailable = !loading && selected?.available != true;
+    final model = selected?.model.trim() ?? '';
+    return TextButton(
+      key: const ValueKey('immersive-model-picker'),
+      style: TextButton.styleFrom(
+        foregroundColor: unavailable ? Theme.of(context).colorScheme.error : null,
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      ),
+      onPressed: loading ? null : _chooseModel,
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Flexible(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (selected != null)
+            Text(selected.source.label, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11)),
+          Text(unavailable ? '所选不可用' : model.isEmpty ? '选择模型' : model,
+            maxLines: 1, overflow: TextOverflow.ellipsis),
+        ])),
+        const Icon(Icons.expand_more, size: 18),
+      ]),
+    );
   }
 
   Future<void> _editBackground() async {

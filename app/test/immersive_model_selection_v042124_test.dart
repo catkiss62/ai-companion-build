@@ -1,5 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
+
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/ai/third_channel_config.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/immersive/immersive_model_selection.dart';
 import 'package:ai_companion_localfirst/core/immersive/immersive_room_controller.dart';
@@ -10,6 +13,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _LoopbackHttp extends HttpOverrides {}
+
+String _reply(String text, String finish) {
+  final frame = jsonEncode({
+    'choices': [
+      {'index': 0, 'delta': {'content': text}, 'finish_reason': finish},
+    ],
+    'usage': {'prompt_tokens': 11, 'completion_tokens': 3, 'total_tokens': 14},
+  });
+  return 'data: $frame\n\ndata: [DONE]\n\n';
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized(); sqfliteFfiInit();
@@ -25,20 +40,91 @@ void main() {
   });
   tearDown(() async => db.closeForTesting());
 
-  test('default work config is visible while an unconfigured relay stays hidden', () async {
+  const sources = [
+    ImmersiveModelSource.first,
+    ImmersiveModelSource.second,
+    ImmersiveModelSource.third,
+    ImmersiveModelSource.work,
+  ];
+  // Record both probes and billable requests. A direct selection must not
+  // even contact the globally enabled third channel.
+  Future<List<String>> enableGateway({
+    bool fail = false,
+    bool truncateFirst = false,
+  }) async {
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _LoopbackHttp();
+    addTearDown(() { HttpOverrides.global = previous; });
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() async { await server.close(force: true); });
+    final requests = <String>[];
+    var posts = 0;
+    server.listen((request) async {
+      try {
+        requests.add(request.uri.path);
+        if (request.uri.path == '/health') {
+          expect(request.headers.value('authorization'), isNull);
+          request.response.headers.contentType = ContentType.json;
+          request.response.write('{"status":"ok"}');
+          return;
+        }
+        expect(request.method, 'POST');
+        expect(request.uri.path, '/v1/chat/completions');
+        expect(request.headers.value('authorization'), 'Bearer synthetic-third');
+        final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+        expect(body['model'], 'third-custom-model');
+        expect(body['reasoning_effort'], 'low');
+        posts++;
+        if (fail) {
+          request.response.statusCode = 401;
+          request.response.write('{"error":{"message":"unauthorized"}}');
+        } else {
+          request.response.headers.set('content-type', 'text/event-stream; charset=utf-8');
+          request.response.write(_reply('海风吹动窗帘。', truncateFirst && posts == 1 ? 'length' : 'stop'));
+        }
+      } finally {
+        await request.response.close();
+      }
+    });
+    await secure.writeThirdChannel(ThirdChannelConfig(
+      enabled: true,
+      baseUrl: 'http://127.0.0.1:${server.port}/v1',
+      apiKey: 'synthetic-third',
+      modelName: 'third-custom-model',
+      effort: 'low',
+    ));
+    return requests;
+  }
+
+  test('the four sources stay visible and missing credentials cannot be selected', () async {
     final choices = await ImmersiveModelSelection.options(db, secureConfig:secure);
-    expect(choices.map((c)=>c.source), [ImmersiveModelSource.first, ImmersiveModelSource.work]);
+    expect(choices.map((c) => c.source), sources);
+    expect(choices.map((c) => c.available), [true, false, false, true]);
     expect((await ImmersiveModelSelection.resolve(db, secureConfig:secure)).model,'first-configured');
     expect(choices.last.model, 'deepseek-flash');
     expect(choices.last.effort.apiName, 'max');
     // A relay getter default is not a configured second channel.
     expect(await secure.readAiWangYouModel(),isNotEmpty);
+    for (final source in ['second', 'third']) {
+      await db.setSetting(ImmersiveModelSelection.settingKey, source);
+      await expectLater(ImmersiveModelSelection.resolve(db, secureConfig:secure), throwsFormatException);
+      expect(await db.getSetting(ImmersiveModelSelection.settingKey), source);
+    }
+    await secure.writeThirdChannel(const ThirdChannelConfig(
+      baseUrl: 'https://gateway.example/v1', apiKey: 'disabled-key',
+      modelName: 'configured-but-disabled',
+    ));
+    final disabled = await ImmersiveModelSelection.options(db, secureConfig:secure);
+    expect(disabled[2].available, isFalse);
+    await expectLater(ImmersiveModelSelection.resolve(db, secureConfig:secure), throwsFormatException);
+    expect(await db.getSetting(ImmersiveModelSelection.settingKey), 'third');
   });
   test('default work source stays separate and follows a later saved work model', () async {
     await db.setSetting('deepseek_model','deepseek-flash');
     final choices = await ImmersiveModelSelection.options(db,secureConfig:secure);
-    expect(choices.map((c)=>c.model), ['deepseek-flash','deepseek-flash']);
-    expect(choices.map((c)=>c.source), [ImmersiveModelSource.first,ImmersiveModelSource.work]);
+    expect(choices.where((c) => c.available).map((c) => c.model),
+        ['deepseek-flash','deepseek-flash']);
+    expect(choices.map((c) => c.source), sources);
     await db.setSetting(ImmersiveModelSelection.settingKey,'work');
     expect((await ImmersiveModelSelection.resolve(db,secureConfig:secure)).model,'deepseek-flash');
     await db.setSettingsAtomically({'creative_work_model':'new-work-model','creative_work_effort':'low'});
@@ -50,7 +136,7 @@ void main() {
   test('same model names retain distinct sources and work effort', () async {
     await db.setSettingsAtomically({'creative_work_model':'first-configured','creative_work_effort':'max'});
     final choices = await ImmersiveModelSelection.options(db,secureConfig:secure);
-    expect(choices.map((c)=>c.source),[ImmersiveModelSource.first,ImmersiveModelSource.work]);
+    expect(choices.map((c) => c.source), sources);
     expect(choices.last.effort.apiName,'max');
     expect(choices.last.apiKey,'first-key');
   });
@@ -61,33 +147,54 @@ void main() {
     expect(await db.getSetting(ImmersiveModelSelection.settingKey),'work');
   });
 
-  test('selected relay failure records the actual first-channel fallback', () async {
-    FlutterSecureStorage.setMockInitialValues({'deepseek_api_key':'first-key',
-      'deepseek_chat_endpoint':'https://first.example/v1/chat/completions',
-      'aiwangyou_gemini_api_key':'second-key',
-      'aiwangyou_final_reply_endpoint':'https://second.example/v1/chat/completions',
-      'aiwangyou_final_reply_model':'[A]glm-test'});
-    await db.setSetting(ImmersiveModelSelection.settingKey,'second');
-    final repository = ImmersiveRoomRepository(db);
-    final room = await repository.createRoom(title:'回退',openingScene:'',inheritCurrentChat:false);
-    await repository.setNsfwManualOverride(room.id,false);
-    final models = <String>[];
-    final client = DeepSeekClient(streamClientFactory:()=>MockClient((request) async {
-      final model = (jsonDecode(request.body) as Map)['model'] as String;models.add(model);
-      if(request.url.host=='second.example') return http.Response('bad configuration',400);
-      return http.Response.bytes(utf8.encode('data: ${jsonEncode({'choices':[{'delta':{'content':'她继续看着海面。'},'finish_reason':'stop'}]})}\n\ndata: [DONE]\n\n'),200,
-        headers:const {'content-type':'text/event-stream; charset=utf-8'});
-    }));
-    final controller = ImmersiveRoomController(roomId:room.id,db:db,secureConfig:secure,client:client);
-    try {
-      await controller.initialize();await controller.send('继续。');
-      expect(controller.error,isNull);expect(models,['[A]glm-test','first-configured']);
-      final assistant = (await repository.messagesForRoom(room.id)).singleWhere((m)=>m.isAssistant);
-      final recorded=jsonDecode((await db.getSetting('immersive_message_model_v1:${room.id}:${assistant.id}'))!) as Map;
-      expect(recorded['model'],'first-configured');expect(recorded['reason'],'second_channel_failure');
-      expect(await db.getSetting(ImmersiveModelSelection.settingKey),'second');
-    } finally {controller.dispose();client.close();}
-  });
+  for (final source in sources) {
+    final selected = source.key;
+    test('a failed $selected request never delegates room prose', () async {
+      FlutterSecureStorage.setMockInitialValues({'deepseek_api_key':'first-key',
+        'deepseek_chat_endpoint':'https://first.example/v1/chat/completions',
+        'aiwangyou_gemini_api_key':'second-key',
+        'aiwangyou_final_reply_endpoint':'https://second.example/v1/chat/completions',
+        'aiwangyou_final_reply_model':'[A]glm-test'});
+      final gateway = await enableGateway(fail: true);
+      await db.setSettingsAtomically({
+        ImmersiveModelSelection.settingKey: selected,
+        'creative_work_model': 'explicit-work-model',
+      });
+      final repository = ImmersiveRoomRepository(db);
+      final room = await repository.createRoom(title:'选定来源失败',openingScene:'',inheritCurrentChat:false);
+      await repository.setNsfwManualOverride(room.id,false);
+      final models = <String>[];
+      final client = DeepSeekClient(streamClientFactory:()=>MockClient((request) async {
+        final body = jsonDecode(request.body) as Map;
+        if (body['max_tokens'] == 120) {
+          return http.Response.bytes(utf8.encode(_reply('{"mode":"daily","climax_event":"none"}', 'stop')), 200,
+              headers: const {'content-type':'text/event-stream; charset=utf-8'});
+        }
+        models.add(body['model'] as String);
+        return http.Response('bad configuration', 400);
+      }));
+      final controller = ImmersiveRoomController(roomId:room.id,db:db,secureConfig:secure,client:client);
+      try {
+        await controller.initialize();await controller.send('继续。');
+        expect(controller.error, isNotNull);
+        if (source == ImmersiveModelSource.third) {
+          expect(models, isEmpty);
+          expect(gateway.where((path) => path == '/v1/chat/completions'), hasLength(1));
+        } else {
+          const expected = {
+            'first': 'first-configured',
+            'second': '[A]glm-test',
+            'work': 'explicit-work-model',
+          };
+          expect(models, [expected[selected]]);
+          expect(gateway, isEmpty);
+        }
+        expect((await repository.messagesForRoom(room.id)).where((m) => m.isAssistant), isEmpty);
+        expect(controller.incompleteReplyDraft, isNull);
+        expect(await db.getSetting(ImmersiveModelSelection.settingKey), selected);
+      } finally {controller.dispose();client.close();}
+    });
+  }
 
   for (final source in ImmersiveModelSource.values) {
     test('normal and regenerated HTTP bodies use selected ${source.key} config', () async {
@@ -98,16 +205,32 @@ void main() {
         'aiwangyou_final_reply_model':'[A]glm-5.3-flash-1',
         // An immersive selection works independently of the ordinary-chat switch.
         'chat_api_provider':'deepseek'});
-      await db.setSettingsAtomically({ImmersiveModelSelection.settingKey:source.key,
-        'creative_work_model':'work-configured','creative_work_effort':'max'});
+      final third = source == ImmersiveModelSource.third;
+      final relay = source == ImmersiveModelSource.second;
+      final gateway = await enableGateway(truncateFirst: third);
+      await db.setSettingsAtomically({
+        ImmersiveModelSelection.settingKey: source.key,
+        'deepseek_reasoning_effort': 'low',
+        'reasoning_effort': 'high',
+        'creative_work_model': 'work-configured',
+        'creative_work_effort': 'max',
+      });
+      final options = await ImmersiveModelSelection.options(db, secureConfig: secure);
+      expect(options.map((c) => c.source), sources);
+      expect(options.every((c) => c.available), isTrue);
+      expect(options.map((c) => c.effort.apiName), ['low', 'high', 'low', 'max']);
       final repository = ImmersiveRoomRepository(db);
       final room = await repository.createRoom(title:'模型选择',openingScene:'海边',inheritCurrentChat:false);
       await repository.setNsfwManualOverride(room.id,false);
-      final expected = source == ImmersiveModelSource.first ? 'first-configured'
-          : source == ImmersiveModelSource.second ? '[A]glm-5.3-flash-1' : 'work-configured';
+      final expected = switch (source) {
+        ImmersiveModelSource.first => 'first-configured',
+        ImmersiveModelSource.second => '[A]glm-5.3-flash-1',
+        ImmersiveModelSource.third => 'third-custom-model',
+        ImmersiveModelSource.work => 'work-configured',
+      };
       final requests = <Map>[];
       final internalRequests = <Map>[];
-      var truncate = true;
+
       final client = DeepSeekClient(streamClientFactory:()=>MockClient((request) async {
         final body = jsonDecode(request.body) as Map;
         // Regeneration can run the existing short first-channel route check.
@@ -122,7 +245,8 @@ void main() {
         expect(body['model'],expected);
         expect(request.url.host,source == ImmersiveModelSource.second ? 'second.example':'first.example');
         expect(request.headers['authorization'],source == ImmersiveModelSource.second ? 'Bearer second-key':'Bearer first-key');
-        final finish = truncate ? 'length':'stop';
+        final finish = requests.length == 1 ? 'length' : 'stop';
+        if (source == ImmersiveModelSource.first) expect(body['reasoning_effort'],'low');
         if (source == ImmersiveModelSource.work) expect(body['reasoning_effort'],'max');
         return http.Response.bytes(utf8.encode('data: ${jsonEncode({'choices':[{'delta':{'content':'她望着海面，轻轻点头。'},'finish_reason':finish}]})}\n\ndata: [DONE]\n\n'),200,
           headers:const {'content-type':'text/event-stream; charset=utf-8'});
@@ -130,18 +254,41 @@ void main() {
       final controller = ImmersiveRoomController(roomId:room.id,db:db,secureConfig:secure,client:client);
       try {
         await controller.initialize();
-        // First two non-relay requests can include the existing continuation.
-        // Explicitly truncated relay uses the durable draft/regenerate path.
-        if (source != ImmersiveModelSource.second) truncate = false;
         await controller.send('看看眼前的海。');
-        if (source == ImmersiveModelSource.second) {
-          expect(controller.incompleteReplyDraft,isNotNull);
-          truncate = false;
+        if (relay || third) {
+          expect(controller.incompleteReplyDraft, isNotNull);
+          if (third) {
+            expect(controller.notice ?? '', isNot(contains('第二通道回复已截断')));
+            final draft = controller.incompleteReplyDraft!;
+            final draftKey = 'immersive_pending_reply_${Uri.encodeComponent(room.id)}';
+            final before = await db.getSetting(draftKey);
+            expect(before, isNotEmpty);
+            final saved = await secure.readThirdChannel();
+            await secure.writeThirdChannel(ThirdChannelConfig(
+              baseUrl: saved.baseUrl, apiKey: saved.apiKey,
+              modelName: saved.modelName, effort: saved.effort,
+            ));
+            final contacts = gateway.length;
+            await controller.regenerateIncompleteReply();
+            expect(controller.incompleteReplyDraft?.id, draft.id);
+            expect(controller.incompleteReplyDraft?.content, draft.content);
+            expect(await db.getSetting(draftKey), before);
+            expect(await db.getSetting(ImmersiveModelSelection.settingKey), 'third');
+            expect(gateway, hasLength(contacts));
+            expect(requests, isEmpty);
+            await secure.writeThirdChannel(saved);
+          }
           await controller.regenerateIncompleteReply();
-          expect(controller.incompleteReplyDraft,isNull);
-          expect(requests,hasLength(2));
+        }
+        expect(controller.incompleteReplyDraft, isNull);
+        // First and work continue on the same source. Second and third
+        // regenerate their incomplete draft on the selected source.
+        if (third) {
+          expect(requests, isEmpty);
+          expect(gateway.where((path) => path == '/v1/chat/completions'), hasLength(2));
         } else {
-          expect(requests,hasLength(1));
+          expect(gateway, isEmpty);
+          expect(requests, hasLength(2));
         }
         expect(controller.error,isNull);
         for(final internal in internalRequests) {
@@ -155,7 +302,9 @@ void main() {
         final modelKey = 'immersive_message_model_v1:${room.id}:${assistant.id}';
         final recorded = jsonDecode((await db.getSetting(modelKey))!) as Map;
         expect(recorded['model'], expected); expect(recorded['source'], source.key);
-        expect(jsonEncode(recorded), isNot(contains('first-key')));
+        for (final key in ['first-key', 'second-key', 'synthetic-third']) {
+          expect(jsonEncode(recorded), isNot(contains(key)));
+        }
         await repository.deleteRoom(room.id);
         expect(await db.getSetting(modelKey), isNull);
       } finally { controller.dispose(); client.close(); }

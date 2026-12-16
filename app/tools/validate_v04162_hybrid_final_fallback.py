@@ -104,13 +104,21 @@ def main() -> None:
         "immersive_pending_reply_",
         "regenerateIncompleteReply",
         "confirmIncompleteReply",
-        "本轮已由 DeepSeek 兜底",
-        "immersive_gemini_fallback_notice_",
+        "source == ImmersiveModelSource.third",
+        "client.tryThirdChannel(",
+        "source != ImmersiveModelSource.second",
+        "attempt >= FinalReplyFailurePolicy.maxGeminiAttempts",
+        "requestProvider: selected.provider",
+        "modelName: selected.model",
+        "selectedModel.route",
     )
-    # +368: room body credentials come from the user's independent selection;
-    # the existing retry/draft/fallback contracts above remain mandatory.
+    # Explicit room authors do not participate in the ordinary reply chain.
+    # Do not let a global third channel override an explicit first/work/second.
+    assert "本轮已由 DeepSeek 兜底" not in immersive
+    assert "finalReplyRoute:" not in immersive
     require(read("lib/core/immersive/immersive_model_selection.dart"),
-        "readDeepSeekApiKey", "readAiWangYouApiKey", "readPortableSettings")
+        "readDeepSeekApiKey", "readAiWangYouApiKey", "readPortableSettings",
+        "readThirdChannel", "ImmersiveModelSource.work", "if (!choice.available)")
     require(
         immersive_page,
         "ImmersiveRoomAppBar(",

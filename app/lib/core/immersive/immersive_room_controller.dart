@@ -6,7 +6,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
-import '../ai/chat_api_provider.dart';
+import '../diagnostics/third_channel_failure_notice.dart';
 import '../ai/deepseek_client.dart';
 import '../ai/final_reply_failure_policy.dart';
 import '../ai/generation_cancellation.dart';
@@ -125,7 +125,6 @@ class ImmersiveRoomController extends ChangeNotifier {
   String? _incompleteReplyRaw;
   GenerationCancellationToken? _cancellation;
   bool _streamingDraftVisible = false;
-  bool _lastFinalReplyUsedFallback = false;
   final TtsStructuredStreamParser _streamSpeechParser =
       TtsStructuredStreamParser();
   PlaybackIntent? _streamSpeechIntent;
@@ -138,6 +137,7 @@ class ImmersiveRoomController extends ChangeNotifier {
 
   String get _pendingReplySettingKey =>
       'immersive_pending_reply_${Uri.encodeComponent(roomId)}';
+  // Clean up a legacy notification on deletion only. Never show it for a new turn.
   String get _fallbackNoticeSettingKey =>
       'immersive_gemini_fallback_notice_${Uri.encodeComponent(roomId)}';
 
@@ -167,9 +167,6 @@ class ImmersiveRoomController extends ChangeNotifier {
     if (room == null) {
       error = '这个房间不存在或已经无法读取。';
     } else {
-      final persistedNotice =
-          (await db.getSetting(_fallbackNoticeSettingKey))?.trim() ?? '';
-      if (persistedNotice.isNotEmpty) notice = persistedNotice;
       messages = await repository.messagesForRoom(roomId);
       interruptions = await repository.interruptionsForRoom(roomId);
       await _restoreIncompleteReplyDraft();
@@ -302,10 +299,6 @@ class ImmersiveRoomController extends ChangeNotifier {
     try {
       final endpoint = await secureConfig.readEndpoint();
 
-      final finalProvider = selectedModel.provider;
-      final finalApiKey = selectedModel.apiKey;
-      final finalEndpoint = selectedModel.endpoint;
-      final finalModelName = selectedModel.model;
       final routedRoom =
           (await repository.inheritActiveSpecialStyleIfNeeded(roomId))!;
       room = routedRoom;
@@ -336,67 +329,14 @@ class ImmersiveRoomController extends ChangeNotifier {
         formSnapshot: await _captureEntryForm(),
       );
       final profile = await FirstChannelModel.read(db);
-      final effort = selectedModel.effort;
-      _finalModelRoute = {'source': selectedModel.source.key, 'model': selectedModel.model,
-        'provider': selectedModel.provider.storageValue, 'reason': 'selected'};
+      _finalModelRoute = selectedModel.route;
       await _configureStreamingSpeech(ownerId: 'stream:${user.id}');
-      final finishReason = await _streamFinalRequest(
-        internalApiKey: apiKey,
-        internalEndpoint: endpoint,
-        finalProvider: finalProvider,
-        finalApiKey: finalApiKey,
-        finalEndpoint: finalEndpoint,
-        finalModelName: finalModelName,
-        model: profile,
-        effort: effort,
+      await _streamFinalRequest(
+        selected: selectedModel,
         request: request,
         cancellation: cancellation,
-        displayReasoning: true,
-        captureReasoning: true,
       );
       cancellation.throwIfCancelled();
-
-      if (finalProvider.isGeminiRelay &&
-          !_lastFinalReplyUsedFallback &&
-          (FinalReplyFailurePolicy.isIncompleteFinishReason(finishReason) ||
-              ImmersivePromptBuilder.shouldContinue(
-                streamingContent,
-                finishReason,
-              ))) {
-        throw _ImmersiveIncompleteReply(
-          content: streamingContent,
-          reasoning: _allStreamingReasoning,
-          finishReason: finishReason,
-        );
-      }
-      if (!finalProvider.isGeminiRelay && ImmersivePromptBuilder.shouldContinue(
-        streamingContent,
-        finishReason,
-      )) {
-        streamingContent += ImmersivePromptBuilder.continuationBoundary(
-          streamingContent,
-          finishReason,
-        );
-        await _streamRequest(
-          apiKey: finalApiKey,
-          endpoint: finalEndpoint,
-          requestProvider: finalProvider,
-          modelName: finalModelName,
-          model: profile,
-          effort: effort,
-          request: ImmersivePromptBuilder.continuationMessages(
-            request,
-            streamingContent,
-          ),
-          cancellation: cancellation,
-          displayReasoning: false,
-          captureReasoning: false,
-        );
-        cancellation.throwIfCancelled();
-      }
-      if (streamingContent.trim().isEmpty) {
-        throw const FormatException('模型没有返回可用的小说正文');
-      }
       await _finishStreamingSpeech();
       cancellation.throwIfCancelled();
       final assistant = await repository.addAssistantReply(
@@ -461,7 +401,7 @@ class ImmersiveRoomController extends ChangeNotifier {
     } on _ImmersiveIncompleteReply catch (incomplete) {
       await _preserveIncompleteReply(user: user, cancellation: cancellation,
         workFence: workFence, content: incomplete.content, reasoning: incomplete.reasoning,
-        message: '第二通道回复已截断。当前文字尚未进入房间上下文或摘要，请选择“重新生成”或“保留这段回复”。');
+        message: '${selectedModel.source.label}回复已截断。当前文字尚未进入房间上下文或摘要，请选择“重新生成”或“保留这段回复”。');
     } on GenerationCancelledByUserException {
       if (!committed) await _finishStoppedTurn(user, workFence);
     } on BrainWorkInvalidated catch (invalidated) {
@@ -500,146 +440,104 @@ class ImmersiveRoomController extends ChangeNotifier {
     }
   }
 
-  Future<String> _streamFinalRequest({
-    required String internalApiKey,
-    required String internalEndpoint,
-    required ChatApiProvider finalProvider,
-    required String finalApiKey,
-    required String finalEndpoint,
-    required String finalModelName,
-    required DeepSeekModelProfile model,
-    required ReasoningEffort effort,
+  // The lobby selection is the author of this turn. Never enter the ordinary
+  // final-reply chain, even when the global third channel is active.
+  Future<void> _streamFinalRequest({
+    required ImmersiveModelChoice selected,
     required List<Map<String, Object?>> request,
     required GenerationCancellationToken cancellation,
-    required bool displayReasoning,
-    required bool captureReasoning,
   }) async {
-    _lastFinalReplyUsedFallback = false;
-    final finalRoute = FinalReplyRoute(secondChannelEnabled: finalProvider.isGeminiRelay,
-      onThirdDiagnostic: (await ThirdChannelDiagnostics.capture(db, lane: 'immersive_final_reply'))?.record);
-    if (!finalRoute.useSecondChannel) {
-      return _streamRequest(
-        apiKey: finalApiKey,
-        endpoint: finalEndpoint,
-        requestProvider: finalProvider,
-        modelName: finalModelName,
-        model: model,
-        effort: effort,
-        request: request,
-        cancellation: cancellation,
-        displayReasoning: displayReasoning,
-        captureReasoning: captureReasoning,
-        finalReplyRoute: finalRoute,
+    final source = selected.source;
+    var finishReason = '';
+    if (source == ImmersiveModelSource.third) {
+      final route = FinalReplyRoute(secondChannelEnabled: false,
+        onThirdDiagnostic: (await ThirdChannelDiagnostics.capture(db, lane: 'immersive_final_reply'))?.record);
+      // Reuse the gateway's health checks, retry, cancellation and accounting
+      // without giving the client another provider to fall back to.
+      final response = await client.tryThirdChannel(
+        messages: request, route: route, secure: secureConfig,
+        current: () async => (await secureConfig.readThirdChannel()).encode() == selected.thirdConfig!.encode(),
+        cancellationToken: cancellation, usageLane: 'immersive_reply',
       );
-    }
-    Object? lastError;
-    if (finalApiKey.isNotEmpty) {
-      for (var attempt = 1;
-          attempt <= FinalReplyFailurePolicy.maxGeminiAttempts;
-          attempt++) {
-        try {
-          final finishReason = await _streamRequest(
-            apiKey: finalApiKey,
-            endpoint: finalEndpoint,
-            requestProvider: finalProvider,
-            modelName: finalModelName,
-            model: model,
-            effort: effort,
-            request: request,
-            cancellation: cancellation,
-            displayReasoning: displayReasoning,
-            captureReasoning: captureReasoning,
-            finalReplyRoute: finalRoute,
-          );
-          if (streamingContent.trim().isEmpty) {
-            throw const EmptyFinalReplyException();
-          }
-          return finishReason;
-        } catch (error) {
-          if (error is _ImmersiveIncompleteReply) rethrow;
-          if (error is GenerationCancelledByUserException) rethrow;
-          if (streamingContent.trim().isNotEmpty) {
-            throw _ImmersiveIncompleteReply(
-              content: streamingContent,
-              reasoning: _allStreamingReasoning,
-              finishReason: 'stream_incomplete',
-            );
-          }
-          lastError = error;
-        }
-        if (attempt >= FinalReplyFailurePolicy.maxGeminiAttempts ||
-            !FinalReplyFailurePolicy.isTransient(lastError!)) {
-          break;
-        }
-        streamingReasoning = '';
-        streamingContent = '';
-        _allStreamingReasoning = '';
-        _safeNotify();
-        await Future<void>.delayed(FinalReplyFailurePolicy.retryDelay);
-        cancellation.throwIfCancelled();
+      cancellation.throwIfCancelled();
+      if (response == null) {
+        final reason = route.thirdChannelFailure == null
+            ? '配置不可用' : ThirdChannelFailureNotice.category(route.thirdFailureCode);
+        throw FormatException('第三通道调用失败（$reason），请重试或在沉浸房间首页切换模型。');
       }
+      _allStreamingReasoning = response.reasoning;
+      streamingReasoning = response.reasoning;
+      streamingContent = response.content;
+      if (streamingContent.isNotEmpty) await _consumeStreamingSpeech(streamingContent);
+      _flushStreamNotify();
+      finishReason = response.finishReason;
     } else {
-      lastError = const FormatException('missing_gemini_final_reply_key');
+      for (var attempt = 1; ; attempt++) {
+        try {
+          finishReason = await _streamRequest(
+            selected: selected, request: request, cancellation: cancellation,
+            displayReasoning: true, captureReasoning: true,
+          );
+          if (streamingContent.trim().isEmpty) throw const EmptyFinalReplyException();
+          break;
+        } catch (error) {
+          cancellation.throwIfCancelled();
+          if (source != ImmersiveModelSource.second ||
+              streamingContent.trim().isNotEmpty ||
+              attempt >= FinalReplyFailurePolicy.maxGeminiAttempts ||
+              !FinalReplyFailurePolicy.isTransient(error)) rethrow;
+          streamingReasoning = '';
+          _allStreamingReasoning = '';
+          streamingContent = '';
+          _safeNotify();
+          await Future<void>.delayed(FinalReplyFailurePolicy.retryDelay);
+          cancellation.throwIfCancelled();
+        }
+      }
     }
-    streamingReasoning = '';
-    streamingContent = '';
-    _allStreamingReasoning = '';
-    notice =
-        '第二通道调用失败（${FinalReplyFailurePolicy.userCategory(lastError!)}），本轮已由 DeepSeek 兜底。';
-    await _writeRoomSetting(_fallbackNoticeSettingKey, notice!);
-    finalRoute.recordFailure(lastError!);
-    _lastFinalReplyUsedFallback = true;
-    _finalModelRoute = {'source': 'first', 'model': model.apiName,
-      'provider': ChatApiProvider.deepSeek.storageValue, 'reason': 'second_channel_failure'};
-    _safeNotify();
-    return _streamRequest(
-      apiKey: internalApiKey,
-      endpoint: internalEndpoint,
-      model: model,
-      effort: effort,
-      request: request,
-      cancellation: cancellation,
-      displayReasoning: displayReasoning,
-      captureReasoning: captureReasoning,
-      finalReplyRoute: finalRoute,
-    );
+
+    cancellation.throwIfCancelled();
+    if (streamingContent.trim().isEmpty) throw const EmptyFinalReplyException();
+    // Only first/work support a single automatic continuation. Pin both the
+    // model and connection to the first request, even if settings change.
+    if ((source == ImmersiveModelSource.first || source == ImmersiveModelSource.work) &&
+        ImmersivePromptBuilder.shouldContinue(streamingContent, finishReason)) {
+      streamingContent += ImmersivePromptBuilder.continuationBoundary(streamingContent, finishReason);
+      finishReason = await _streamRequest(
+        selected: selected, cancellation: cancellation,
+        request: ImmersivePromptBuilder.continuationMessages(request, streamingContent),
+        displayReasoning: false, captureReasoning: false,
+      );
+      cancellation.throwIfCancelled();
+    }
+    if (FinalReplyFailurePolicy.isIncompleteFinishReason(finishReason) ||
+        ImmersivePromptBuilder.shouldContinue(streamingContent, finishReason)) {
+      throw _ImmersiveIncompleteReply(content: streamingContent,
+        reasoning: _allStreamingReasoning, finishReason: finishReason);
+    }
   }
 
   Future<String> _streamRequest({
-    required String apiKey,
-    required String endpoint,
-    ChatApiProvider? requestProvider,
-    String? modelName,
-    required DeepSeekModelProfile model,
-    required ReasoningEffort effort,
+    required ImmersiveModelChoice selected,
     required List<Map<String, Object?>> request,
     required GenerationCancellationToken cancellation,
     required bool displayReasoning,
     required bool captureReasoning,
-    FinalReplyRoute? finalReplyRoute,
   }) async {
     var finishReason = '';
     var sawTerminalSignal = false;
     await for (final delta in client.streamChat(
-      apiKey: apiKey,
-      model: model,
-      effort: effort,
+      apiKey: selected.apiKey,
+      model: DeepSeekModelProfile.fromApiName(selected.model),
+      effort: selected.effort,
       messages: request,
-      endpoint: endpoint,
-      requestProvider: requestProvider,
-      modelName: modelName,
+      endpoint: selected.endpoint,
+      requestProvider: selected.provider,
+      modelName: selected.model,
       thinking: true,
-      // Narrative and reasoning share the output budget. Keep provider defaults
-      // like ordinary chat; existing partial-draft/continuation rules still apply.
       cancellationToken: cancellation,
       usageLane: 'immersive_reply',
-      finalReplyRoute: finalReplyRoute,
-      thirdChannelSecure: secureConfig,
     )) {
-      if (finalReplyRoute?.usedThirdChannel == true) {
-        _finalModelRoute = {'source': 'third', 'model': finalReplyRoute!.thirdModelName, 'provider': 'third_channel'};
-        notice = null;
-      }
       cancellation.throwIfCancelled();
       if (delta.reasoning.isNotEmpty) {
         _allStreamingReasoning = mergePersistedReasoning(
@@ -661,10 +559,6 @@ class ImmersiveRoomController extends ChangeNotifier {
       }
     }
     _flushStreamNotify();
-    if (finalReplyRoute?.thirdChannelIncomplete == true) {
-      throw _ImmersiveIncompleteReply(content: streamingContent,
-        reasoning: _allStreamingReasoning, finishReason: finishReason);
-    }
     if (!sawTerminalSignal) {
       throw GenerationStreamIncompleteException(
         reasoning: _allStreamingReasoning,
@@ -933,6 +827,14 @@ class ImmersiveRoomController extends ChangeNotifier {
       _safeNotify();
       return;
     }
+    ImmersiveModelChoice selectedModel;
+    try {
+      selectedModel = await ImmersiveModelSelection.resolve(db, secureConfig: secureConfig);
+    } catch (exception) {
+      error = '无法使用所选沉浸模型：$exception';
+      _safeNotify();
+      return;
+    }
     final ownsLease = leaseAlreadyHeld ||
         await db.tryAcquireLocalLease(
           'immersive_room_lease',
@@ -953,9 +855,7 @@ class ImmersiveRoomController extends ChangeNotifier {
     streamingContent = '';
     _allStreamingReasoning = '';
     error = null;
-    final persistedFallback =
-        (await db.getSetting(_fallbackNoticeSettingKey))?.trim() ?? '';
-    notice = persistedFallback.isEmpty ? null : persistedFallback;
+    notice = null;
     final cancellation = GenerationCancellationToken();
     _cancellation = cancellation;
     _streamingDraftVisible = true;
@@ -963,11 +863,6 @@ class ImmersiveRoomController extends ChangeNotifier {
     var committed = false;
     try {
       final internalEndpoint = await secureConfig.readEndpoint();
-      final selectedModel = await ImmersiveModelSelection.resolve(db, secureConfig: secureConfig);
-      final finalProvider = selectedModel.provider;
-      final finalApiKey = selectedModel.apiKey;
-      final finalEndpoint = selectedModel.endpoint;
-      final finalModelName = selectedModel.model;
       final routedRoom =
           (await repository.inheritActiveSpecialStyleIfNeeded(roomId))!;
       room = routedRoom;
@@ -999,40 +894,14 @@ class ImmersiveRoomController extends ChangeNotifier {
         formSnapshot: await _captureEntryForm(),
       );
       final profile = await FirstChannelModel.read(db);
-      final effort = selectedModel.effort;
-      _finalModelRoute = {'source': selectedModel.source.key, 'model': selectedModel.model,
-        'provider': selectedModel.provider.storageValue, 'reason': 'selected'};
+      _finalModelRoute = selectedModel.route;
       await _configureStreamingSpeech(ownerId: 'stream:${user.id}');
-      final finishReason = await _streamFinalRequest(
-        internalApiKey: internalApiKey,
-        internalEndpoint: internalEndpoint,
-        finalProvider: finalProvider,
-        finalApiKey: finalApiKey,
-        finalEndpoint: finalEndpoint,
-        finalModelName: finalModelName,
-        model: profile,
-        effort: effort,
+      await _streamFinalRequest(
+        selected: selectedModel,
         request: request,
         cancellation: cancellation,
-        displayReasoning: true,
-        captureReasoning: true,
       );
-      if (finalProvider.isGeminiRelay &&
-          !_lastFinalReplyUsedFallback &&
-          (FinalReplyFailurePolicy.isIncompleteFinishReason(finishReason) ||
-              ImmersivePromptBuilder.shouldContinue(
-                streamingContent,
-                finishReason,
-              ))) {
-        throw _ImmersiveIncompleteReply(
-          content: streamingContent,
-          reasoning: _allStreamingReasoning,
-          finishReason: finishReason,
-        );
-      }
-      if (streamingContent.trim().isEmpty) {
-        throw const FormatException('模型没有返回可用的小说正文');
-      }
+      cancellation.throwIfCancelled();
       await _finishStreamingSpeech();
       cancellation.throwIfCancelled();
       await repository.addAssistantReply(
@@ -1057,7 +926,7 @@ class ImmersiveRoomController extends ChangeNotifier {
     } on _ImmersiveIncompleteReply catch (incomplete) {
       await _preserveIncompleteReply(user: user, cancellation: cancellation,
         workFence: workFence, content: incomplete.content, reasoning: incomplete.reasoning,
-        message: '第二通道回复已截断。当前文字尚未进入房间上下文或摘要，请选择“重新生成”或“保留这段回复”。');
+        message: '${selectedModel.source.label}回复已截断。当前文字尚未进入房间上下文或摘要，请选择“重新生成”或“保留这段回复”。');
     } on GenerationCancelledByUserException {
       if (!committed) await _finishStoppedTurn(user, workFence);
     } on BrainWorkInvalidated catch (invalidated) {
@@ -1117,6 +986,13 @@ class ImmersiveRoomController extends ChangeNotifier {
       _safeNotify();
       return;
     }
+    try {
+      await ImmersiveModelSelection.resolve(db, secureConfig: secureConfig);
+    } catch (exception) {
+      error = '无法使用所选沉浸模型：$exception';
+      _safeNotify();
+      return;
+    }
     final ownsLease = await db.tryAcquireLocalLease(
       'immersive_room_lease',
       holdFor: const Duration(minutes: 10),
@@ -1160,12 +1036,6 @@ class ImmersiveRoomController extends ChangeNotifier {
 
   void dismissNotice() {
     notice = null;
-    final fence = repository.stateFence;
-    if (fence != null) {
-      unawaited(db.setSettingsAtomically(
-        {_fallbackNoticeSettingKey: ''}, workFence: fence,
-      ).then<void>((_) {}).catchError((Object _) {}));
-    }
     _safeNotify();
   }
 
