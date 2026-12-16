@@ -1,0 +1,14 @@
+{
+  "version": "0.42.351+595",
+  "schema": 67,
+  "base": "375f83c1fd0980e5d9dc41d7c288929fc3312727",
+  "source": "0dac947eedd337fff941e594caf0eab1bbc74fc0",
+  "source_tree": "2143e778c6e30fd280aa15862bdea4856741ebb8",
+  "app_lib_tree": "20f2f4f1f6046be71e3dd2a20275a30468fac8d7",
+  "app_test_tree": "8a72cd87b8934a7352985b2bd6b37acf080f6a4d",
+  "focused_run": 49899197136,
+  "focused_job": 153781039085,
+  "focused_result": "success",
+  "documentation_run": 49898430894,
+  "target": "android-arm64"
+}
