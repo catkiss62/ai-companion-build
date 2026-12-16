@@ -489,7 +489,7 @@ class SecureConfig {
 
   /// A request uses one atomic credential/endpoint pair. Once captured, recovery
   /// resolves the same device-local profile, never a different lane's key.
-  Future<({String apiKey, String endpoint, String id, bool followsFirst})?>
+  Future<({String apiKey, String endpoint, String id, bool followsFirst, bool independent})?>
       workConnection({String profileId = '', bool archive = true}) async {
     Map<String,dynamic> pair;
     if (profileId.isNotEmpty) {
@@ -527,7 +527,8 @@ class SecureConfig {
     }
     final followsFirst = mode == 'follow' && (profileId.isEmpty ||
         await readFirstProfile() == (apiKey:key, endpoint:endpoint));
-    return (apiKey: key, endpoint: endpoint, id: id, followsFirst: followsFirst);
+    return (apiKey: key, endpoint: endpoint, id: id, followsFirst: followsFirst,
+        independent: mode == 'independent');
   }
 
   // Island authority belongs to this device and is excluded from portableKeys.

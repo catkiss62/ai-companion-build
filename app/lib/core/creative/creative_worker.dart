@@ -25,6 +25,7 @@ import 'creative_delivery.dart';
 import 'creative_model_binding.dart';
 import 'creative_recheck.dart';
 import 'creative_release.dart';
+import 'creative_route_log.dart';
 import 'creative_store.dart';
 import 'creative_workspace.dart';
 import 'creative_preview_proof.dart';
@@ -130,7 +131,9 @@ class CreativeWorker {
     });
     try {
       var work = await store.get(candidates.first['id'] as String);
-      if (!CreativeContract.active.contains(work['status'])) return;
+      // A competing runner may have parked this work before we got the lease.
+      if (!CreativeContract.active.contains(work['status']) ||
+          (work['retry_at'] as num? ?? 0) > now().millisecondsSinceEpoch) return;
       final captured = await db.captureBrainWorkFence(leaseKey: lease, settingKeys: [
         if (CreativeAutonomyPolicy.autonomous(work)) ...[CreativeAutonomyPolicy.enabledKey, CreativeAutonomyPolicy.epochKey]]);
       if (captured == null) return;
@@ -199,7 +202,8 @@ class CreativeWorker {
           final connection = profile.isEmpty && work.containsKey('work_pair_v1')
               ? null : await SecureConfig.instance.workConnection(profileId: profile);
           if (connection == null || connection.apiKey.isEmpty) {
-            await checkpoint({'status': 'paused', 'note': '请保存工作接口配置后手动继续制作', 'retry_at': 0});
+            await checkpoint({'status': 'paused', 'preempt': 'subscription_config',
+              'note': '请保存工作接口配置后手动继续制作', 'retry_at': 0});
             return;
           }
           final apiKey = connection.apiKey;
@@ -215,13 +219,20 @@ class CreativeWorker {
                   role: route.role,
                   model: work['model'] as String?) != null) return;
           final beforeRequest = work;
-          final session = FirstChannelSession(expectedPlanFingerprint: route.fingerprint);
+          final session = FirstChannelSession(
+            expectedPlanFingerprint: route.fingerprint,
+            independentWork: connection.independent,
+          );
           if (agent['request_inflight'] == true) {
             agent['recovery'] = '上次请求没有完整返回，未执行其不完整工具。请从现有文件继续，不要重写已完成的部分。';
           }
+          // compact() can replace the entire history. Keep its original receipts
+          // until a request actually produces output.
+          final savedAgent = {...agent, 'request_inflight': false};
           CreativeWorkspace.compact(agent);
           agent['request_inflight'] = true;
           await checkpoint({'status': 'building', 'attempts': attempts + 1,
+            if (beforeRequest.containsKey('plan_waits')) 'plan_waits': 0,
             'model_turns': (work['model_turns'] as num? ?? 0).toInt() + 1,
             'note': CreativeWorkspace.files(agent).isEmpty ? '正在构思和制作' : '正在继续制作与检查', 'retry_at': 0});
           client = clientFactory?.call(() async => !await current()) ?? DeepSeekClient(
@@ -260,23 +271,43 @@ class CreativeWorker {
               }
             }
           }
+          Future<void> park(String note, DateTime? retry, {int? waits}) async {
+            // No output was accepted. Restore the pre-request counters and
+            // workspace atomically. Stop, delete and restore still win.
+            if (!await current()) throw const BrainWorkInvalidated();
+            if (!await store.write(work, {
+              ...beforeRequest, 'status': retry == null ? 'paused' : 'queued',
+              'retry_at': retry?.millisecondsSinceEpoch ?? 0, 'note': note,
+              if (retry == null) 'preempt': 'subscription_config',
+              if (waits != null) 'plan_waits': waits,
+            }, fence: fence, extra: {CreativeWorkspace.key(id): jsonEncode(savedAgent)})) {
+              throw const BrainWorkInvalidated();
+            }
+          }
           try {
             await BackgroundCostPolicy.deferrable(db,
               () => collect().timeout(const Duration(minutes: 4)),
               enabled: CreativeAutonomyPolicy.autonomous(work));
-          } on BackgroundCostDeferred catch (deferred) {
-            // No model output was accepted. Restore the counters and retain
-            // the workspace, including tool receipts from previous turns.
-            if (!await current()) throw const BrainWorkInvalidated();
-            agent['request_inflight'] = false;
-            if (!await store.write(work, {
-              ...beforeRequest, 'status': 'queued',
-              'retry_at': deferred.until.millisecondsSinceEpoch,
-              'note': '等待低峰时段继续制作',
-            }, fence: fence, extra: {CreativeWorkspace.key(id): jsonEncode(agent)})) {
-              throw const BrainWorkInvalidated();
-            }
+          } on CreativePlanBlocked catch (blocked) {
+            // Never roll back a partial model turn or replay its tools.
+            if (contentCharacters != 0 || reasoningCharacters != 0 ||
+                !calls.isEmpty || finishReason.isNotEmpty) rethrow;
+            final previous = (beforeRequest['plan_waits'] as num? ?? 0).clamp(0, 4).toInt();
+            final delay = blocked.retryAfter * (1 << previous);
+            const cap = Duration(minutes: 5);
+            final limit = blocked.retryAfter > cap ? blocked.retryAfter : cap;
+            final bounded = delay > limit ? limit : delay;
+            final action = blocked.pause ? '请检查订阅和作品模型配置后手动继续制作' : '稍后自动重试';
+            await park(_savedNote(savedAgent, '${blocked.reason}，$action'),
+              blocked.pause ? null : now().add(bounded),
+              waits: blocked.pause ? 0 : previous + 1);
             return;
+          } on BackgroundCostDeferred catch (deferred) {
+            await park('等待低峰时段继续制作', deferred.until);
+            return;
+          } finally {
+            await CreativeRouteLog.record(db, lane: 'creative_build', session: session,
+              usage: usage, work: work, fence: fence);
           }
           if (!await current()) throw const BrainWorkInvalidated();
           agent['request_inflight'] = false;

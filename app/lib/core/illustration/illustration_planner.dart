@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../ai/chat_api_provider.dart';
 import '../ai/deepseek_client.dart';
 import '../ai/first_channel_model.dart';
 import '../database/app_database.dart';
@@ -19,13 +20,15 @@ abstract final class IllustrationPlanner {
   }) async {
     final first = await secure.readFirstProfile();
     if (first.apiKey.isEmpty || !await current()) return null;
+    final creative = source == 'creative_work';
     final payload = await client.jsonCompletion(
       apiKey: first.apiKey,
       endpoint: first.endpoint,
+      requestProvider: creative ? ChatApiProvider.deepSeek : null,
       model: await FirstChannelModel.read(db),
       thinking: false,
       maxTokens: 720,
-      usageLane: source == 'creative_work' ? 'creative_illustration_planning' : generalAudience
+      usageLane: creative ? 'creative_illustration_planning' : generalAudience
           ? 'qq_illustration_planning'
           : 'illustration_planning',
       requestTimeout: const Duration(seconds: 32),

@@ -35,7 +35,8 @@ abstract final class CreativeVisualBudget {
 class CreativeVisualReview {
   CreativeVisualReview({QwenVisionClient Function(AppDatabase,Future<bool> Function())? factory,
     Future<bool> Function(AppDatabase)? configured})
-    : factory=factory??((db,current)=>RoutedVisionClient(db:db,current:current,requestTimeout:_timeout)),
+    : factory=factory??((db,current)=>RoutedVisionClient(db:db,current:current,
+        usageLane:'creative_visual_review',requestTimeout:_timeout)),
       configured=configured??((db)=>RoutedVisionClient.configured(SecureConfig.instance,db:db));
   static const _timeout = Duration(seconds:45);
   final QwenVisionClient Function(AppDatabase,Future<bool> Function()) factory;

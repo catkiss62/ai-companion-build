@@ -13,6 +13,7 @@ import 'creative_workspace.dart';
 import 'creative_autonomy_policy.dart';
 import 'creative_share.dart';
 import 'creative_release.dart';
+import 'creative_route_log.dart';
 import 'creative_facts.dart';
 import 'creative_illustration.dart';
 
@@ -279,6 +280,7 @@ class CreativeStore {
         final now = DateTime.now().millisecondsSinceEpoch;
         final after = <String, dynamic>{...before,
           'schema': 1, 'id': id, 'origin': 'commission', 'visibility': 'shared',
+          'creation_kind': workId.isEmpty ? 'new' : 'edit',
           'request_id': requestId, 'message_id': messageId, 'user_message_id': userMessageId,
           if (attemptFence != null) 'job_id': attemptFence.jobId,
           'commission_payload_hash': payloadHash, 'commission_interaction': effectiveInteraction,
@@ -300,6 +302,8 @@ class CreativeStore {
           CreativeWorkspace.validate(next, id);
           nextWorkspace = jsonEncode(next);
         }
+        after.remove('resumed_at');
+        after.remove('plan_waits');
         after.remove('completion_message_id'); after.remove('completed_request'); after.remove('completed_at');
         final previousReceiptKey = '${CreativeContract.receiptPrefix}${before['message_id']}';
         final previousReceipt = CreativeContract.decode(await BrainWorkFence.value(txn, previousReceiptKey));
@@ -421,14 +425,17 @@ class CreativeStore {
           return const CreativeControlResult(CreativeControlStatus.staleTarget);
         }
         if (restored != null) {
-          if (raw != restored._raw || !_resumableImport(before)) {
+          if (raw != restored._raw || !_resumablePrivate(before)) {
             return const CreativeControlResult(CreativeControlStatus.staleTarget);
           }
           final rows = await txn.query('settings', columns: ['value'],
             where: 'key GLOB ?', whereArgs: ['${CreativeContract.metaPrefix}*']);
           final used = rows.map((row) => CreativeContract.decode(row['value'] as String?))
               .where(CreativeAutonomyPolicy.usesPrivateSlot).length;
-          if (used >= CreativeAutonomyPolicy.maxPrivateWorks) {
+          // A live configuration pause still owns its slot. An imported
+          // draft must acquire a new one when it is explicitly resumed.
+          final otherSlots = used - (CreativeAutonomyPolicy.usesPrivateSlot(before) ? 1 : 0);
+          if (otherSlots >= CreativeAutonomyPolicy.maxPrivateWorks) {
             throw const FormatException('自主作品名额已满，等她分享作品后再试。');
           }
         } else if (!CreativeAutonomyPolicy.visible(before)) {
@@ -469,11 +476,13 @@ class CreativeStore {
             final model = await BrainWorkFence.value(txn, 'creative_work_model');
             final effort = await BrainWorkFence.value(txn, 'creative_work_effort');
             final nextModel = model.isNotEmpty ? model : before['model'] as String? ?? 'deepseek-flash';
+            final resumedAt = DateTime.now().millisecondsSinceEpoch;
             after = {...before, 'status': 'queued', 'attempts': 0, 'retry_at': 0, 'preempt': '',
               ...binding!.fields(nextModel),
               'model': nextModel,
               'effort': effort.isNotEmpty ? effort : before['effort'] ?? 'max',
-              'updated': DateTime.now().millisecondsSinceEpoch, 'note': '等待继续制作'};
+              'updated': resumedAt, 'resumed_at': resumedAt, 'note': '等待继续制作'};
+            after.remove('plan_waits');
             after.remove('import_pause_origin');
           }
         }
@@ -519,14 +528,15 @@ class CreativeStore {
     }
   }
 
-  static bool _resumableImport(Map work) =>
+  static bool _resumablePrivate(Map work) =>
       CreativeAutonomyPolicy.autonomous(work) && work['visibility'] == 'private' &&
-      work['status'] == 'paused' && work['preempt'] == 'import' &&
+      work['status'] == 'paused' &&
       work['request_id'] is String && (work['request_id'] as String).isNotEmpty &&
       work['recheck_v589'] != true && work['shared_at'] == null &&
       (work['completion_message_id'] ?? '') == '' &&
-      (work['import_pause_origin'] == 'active' ||
-          (work['import_pause_origin'] == null && work['note'] == CreativeContract.importPauseNote));
+      ((work['preempt'] == 'subscription_config' && work['import_pause_origin'] == null) ||
+          (work['preempt'] == 'import' && (work['import_pause_origin'] == 'active' ||
+              (work['import_pause_origin'] == null && work['note'] == CreativeContract.importPauseNote))));
 
   Future<List<CreativeRestoreChoice>> restoreChoices() async {
     final handle = await db.database;
@@ -548,12 +558,18 @@ class CreativeStore {
         }
       }
       final rows = await txn.query('settings', columns: ['key', 'value'],
-          where: 'key GLOB ? AND instr(value, ?) > 0',
-          whereArgs: ['${CreativeContract.metaPrefix}*', '"import"']);
+          where: 'key GLOB ? AND (instr(value, ?) > 0 OR instr(value, ?) > 0)',
+          whereArgs: ['${CreativeContract.metaPrefix}*', '"import"', '"subscription_config"']);
       for (final row in rows) {
         final saved = row['value'] as String;
         final work = CreativeContract.decode(saved);
-        if (!_resumableImport(work) || work['id'] is! String || key(work['id'] as String) != row['key']) continue;
+        if (!_resumablePrivate(work) || work['id'] is! String || key(work['id'] as String) != row['key']) continue;
+        if (work['preempt'] == 'subscription_config') {
+          final id = work['id'] as String;
+          choices.add(CreativeRestoreChoice._(id,
+              '接口配置暂停的自主作品 · ${CreativeContract.hash(id).substring(0, 6)}', false, saved, fence));
+          continue;
+        }
         final title = work['title']?.toString().trim() ?? '';
         final label = CreativeContract.clip(
             title.isEmpty || title == '小作品' ? work['brief'] : title, 80).trim();
@@ -589,6 +605,7 @@ class CreativeStore {
     final request = 'autonomous:${idea['id']}';
     final id = CreativeContract.hash(request).substring(0, 24);
     return {'schema': 1, 'id': id, 'origin': 'autonomous', 'visibility': 'private',
+      'creation_kind': 'autonomous',
       'idea_id': idea['id'], 'request_id': request, 'message_id': '', 'original_request': '',
       'motive': idea['motive'], 'brief': idea['brief'], 'evidence': idea['evidence'],
       if (idea['experience'] is String) 'experience':idea['experience'],
@@ -664,6 +681,7 @@ class CreativeStore {
       // An older malformed setting can hold a non-object value.
     }
     return {'feature': 'creative_work', 'worker': 'tool_agent_v1',
+      'recent_routes': await CreativeRouteLog.recent(db),
       'post_restore_new_sources_only': restoredSourcesOnly,
       'completion_delivery': delivery, 'interaction_events': play,
       'private_imported_paused': frozenCount, 'private_slots_used': privateCount, 'private_slots_limit': CreativeAutonomyPolicy.maxPrivateWorks,

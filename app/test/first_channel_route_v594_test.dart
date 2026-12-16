@@ -453,6 +453,164 @@ void main() {
     expect(hosts(), [planHost,official,planHost,planHost,planHost]);
   });
 
+  group('creative M Plan spending guard', () {
+    Stream<DeepSeekDelta> build({FirstChannelRole role = FirstChannelRole.work}) =>
+        client.streamChat(apiKey: 'official-secret', model: DeepSeekModelProfile.flash,
+          effort: ReasoningEffort.high, messages: messages, usageLane: 'creative_build',
+          firstChannelRole: role, firstChannelSession: session);
+    Future<Map<String, dynamic>> creativeJson(String lane) => client.jsonCompletion(
+        apiKey: 'official-secret', model: DeepSeekModelProfile.flash,
+        messages: messages, usageLane: lane, firstChannelSession: session);
+    Matcher blocked({bool pause = false}) => throwsA(
+        isA<CreativePlanBlocked>().having((e) => e.pause, 'pause', pause));
+
+    test('a lost connection retries the same work model and then stops', () async {
+      responder = (req) async {
+        if (req.url.host == planHost) throw const SocketException('signal lost');
+        return sse();
+      };
+      await expectLater(build().drain<void>(), blocked());
+      expect(hosts(), [planHost, planHost]);
+      expect([body(0)['model'], body(1)['model']], ['WorkExact', 'WorkExact']);
+      expect(officialCharges, isEmpty);
+    });
+
+    test('a successful retry after an empty stream keeps the subscription', () async {
+      responder = (_) async => calls.length == 1 ? sse('data: [DONE]\n\n') : sse();
+      expect((await build().toList()).first.content, 'ok');
+      expect(hosts(), [planHost, planHost]);
+    });
+
+    for (final lane in ['creative_inspiration', 'creative_illustration_planning',
+        'creative_visual_review']) {
+      test('JSON temporary failure cannot spend official funds / $lane', () async {
+        responder = (req) async => req.url.host == planHost
+            ? http.Response('{"error":{"code":2064}}', 503) : http.Response(okJson, 200);
+        await expectLater(creativeJson(lane), blocked());
+        expect(hosts(), [planHost, planHost]);
+        expect(officialCharges, isEmpty);
+      });
+    }
+
+    for (final code in [2056, 2062, 2057, 2068]) {
+      test('a denial or its cooldown cannot authorize official fallback / $code', () async {
+        final pause = code == 2057 || code == 2068;
+        responder = (req) async => req.url.host == planHost
+            ? sse('data: {"base_resp":{"status_code":$code}}\n\n') : sse();
+        await expectLater(build().drain<void>(), blocked(pause: pause));
+        session = FirstChannelSession(retryDelay: Duration.zero);
+        await expectLater(build().drain<void>(), blocked(pause: pause));
+        expect(hosts(), [planHost]);
+      });
+    }
+
+    test('a number in a rate limit message cannot authorize spending now or later', () async {
+      responder = (req) async => req.url.host == planHost
+          ? http.Response('{"error":{"code":429,"message":"request 2053 tokens over limit"}}', 429)
+          : sse();
+      await expectLater(build().drain<void>(), blocked());
+      session = FirstChannelSession(retryDelay: Duration.zero);
+      await expectLater(build().drain<void>(), blocked());
+      expect(hosts(), [planHost]);
+      expect(officialCharges, isEmpty);
+    });
+
+    test('ordinary work fallback does not authorize creative spending during cooldown', () async {
+      responder = (req) async => req.url.host == planHost
+          ? sse('data: {"base_resp":{"status_code":2056}}\n\n') : sse();
+      await send(role: FirstChannelRole.work).drain<void>();
+      expect(hosts(), [planHost, official]);
+      session = FirstChannelSession(retryDelay: Duration.zero);
+      await expectLater(build().drain<void>(), blocked());
+      expect(hosts(), [planHost, official]);
+    });
+
+    for (final oldCode in [null, 2053]) {
+      test('a legacy cooldown cannot prove depletion / $oldCode', () async {
+        await secure.writePlanBackoff('account', jsonEncode({
+          'hash': plan.fingerprint,
+          'until': DateTime.now().add(const Duration(minutes: 1)).millisecondsSinceEpoch,
+          'reason': '积分不足', if (oldCode != null) 'code': oldCode,
+        }));
+        await expectLater(build().drain<void>(), blocked());
+        expect(calls, isEmpty);
+      });
+    }
+
+    for (final code in [2053, 2067]) {
+      test('confirmed depletion before output permits official fallback / $code', () async {
+        responder = (req) async => req.url.host == planHost
+            ? sse('data: {"base_resp":{"status_code":$code}}\n\n') : sse();
+        await build().drain<void>();
+        expect(hosts(), [planHost, official]);
+        expect(body(1)['model'], DeepSeekModelProfile.flash.apiName);
+      });
+    }
+
+    test('depletion after partial work never replays the request', () async {
+      responder = (_) async => sse('data: {"choices":[{"delta":{"content":"draft"}}]}\n\n'
+          'data: {"base_resp":{"status_code":2067}}\n\n');
+      final text = StringBuffer();
+      await expectLater(build().forEach((d) => text.write(d.content)), throwsException);
+      expect(text.toString(), 'draft');
+      expect(hosts(), [planHost]);
+    });
+
+    for (final allowCredits in [false, true]) {
+      test('fresh empty weekly pool respects credit permission / $allowCredits', () async {
+        await FirstChannelPlan(enabled: true, apiKey: plan.apiKey, model: plan.model,
+            workModel: plan.workModel, allowCredits: allowCredits).save(secure);
+        final quota = await MPlanQuota.read(plan.apiKey, refresh: true,
+            clientFactory: () => MockClient((_) async => http.Response(jsonEncode({
+              'model_remains': [{'model_name': 'general', 'current_weekly_status': 2,
+                'current_weekly_used_percent': '100%'}],
+            }), 200)));
+        expect(quota?.exhausted, isTrue);
+        await build().drain<void>();
+        expect(hosts(), [allowCredits ? planHost : official]);
+      });
+    }
+
+    test('a missing work model pauses without a paid request', () async {
+      await const FirstChannelPlan(enabled: true, apiKey: 'plan-secret').save(secure);
+      await expectLater(build().drain<void>(), blocked(pause: true));
+      expect(calls, isEmpty);
+    });
+
+    test('an unreadable plan cannot be confused with a disabled plan', () async {
+      await secure.writeFirstPlanRaw('{"enabled":true,');
+      await expectLater(build().drain<void>(), blocked(pause: true));
+      expect(calls, isEmpty);
+    });
+
+    test('a mismatched saved plan cannot silently switch to official', () async {
+      session = FirstChannelSession(expectedPlanFingerprint: 'previous-profile');
+      await expectLater(build().drain<void>(), blocked(pause: true));
+      expect(calls, isEmpty);
+    });
+
+    test('direct requires an explicitly independent work profile when enabled', () async {
+      await expectLater(build(role: FirstChannelRole.direct).drain<void>(), blocked(pause: true));
+      expect(calls, isEmpty);
+      session = FirstChannelSession(independentWork: true);
+      await build(role: FirstChannelRole.direct).drain<void>();
+      expect(hosts(), [official]);
+    });
+
+    test('a plan disabled after binding pauses this in-flight work turn', () async {
+      session = FirstChannelSession(expectedPlanFingerprint: plan.fingerprint);
+      await const FirstChannelPlan().save(secure);
+      await expectLater(build().drain<void>(), blocked(pause: true));
+      expect(calls, isEmpty);
+    });
+
+    test('a disabled plan keeps the original work route', () async {
+      await const FirstChannelPlan().save(secure);
+      await build().drain<void>();
+      expect(hosts(), [official]);
+    });
+  });
+
   test('change of profile cancels the old pinned session',()async{
     await send().drain<void>();
     await const FirstChannelPlan().save(secure);

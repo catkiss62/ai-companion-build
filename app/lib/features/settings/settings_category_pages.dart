@@ -1345,8 +1345,8 @@ class _ModelNetworkSettingsPageState
                             labelText: 'M Plan 作品模型 ID（可选）',
                             helperText: _independentWorkApi
                                 ? '仅用于沉浸房间。留空时仅使用上方模型。'
-                                : '可手动指定对应模型，留空时只用上方 DeepSeek 模型。',
-                            helperMaxLines: 2,
+                                : '留空将暂停作品制作。仅在订阅额度及允许使用的积分耗尽时转官方，临时故障稍后重试。',
+                            helperMaxLines: 3,
                             border: const OutlineInputBorder(),
                           ),
                         ),

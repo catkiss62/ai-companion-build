@@ -88,12 +88,14 @@ void main() {
     await secure.writeWorkConfiguration(independent: false);
     final follow = (await secure.workConnection())!;
     expect(follow.followsFirst, isTrue);
+    expect(follow.independent, isFalse);
     await secure.writeWorkConfiguration(
       independent: true, apiKey: key, endpoint: endpoint,
     );
     final pinned = (await secure.workConnection())!;
     expect(pinned.id, isNot(follow.id));
     expect(pinned.followsFirst, isFalse);
+    expect(pinned.independent, isTrue);
     expect(await secure.workConnection(profileId: pinned.id), pinned);
     expect(await secure.workConnection(profileId: follow.id), follow);
 
@@ -103,6 +105,7 @@ void main() {
         value: jsonEncode({'key': key, 'endpoint': endpoint}));
     final old = (await secure.workConnection(profileId: oldId))!;
     expect(old.followsFirst, isFalse);
+    expect(old.independent, isFalse);
     await storage.write(key: '$prefix$oldId',
         value: jsonEncode({'key': key, 'endpoint': endpoint, 'mode': 'follow'}));
     expect(await secure.workConnection(profileId: oldId), isNull);
@@ -110,6 +113,7 @@ void main() {
     await secure.writeApiKey('other-account');
     final recovered = (await secure.workConnection(profileId: follow.id))!;
     expect(recovered.followsFirst, isFalse);
+    expect(recovered.independent, isFalse);
     expect(recovered.apiKey, key);
     expect(recovered.endpoint, endpoint);
     await secure.writeApiKey(key);

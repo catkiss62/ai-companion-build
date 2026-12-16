@@ -3,6 +3,7 @@ import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_autonomy_policy.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_contract.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_inspiration_engine.dart';
@@ -48,6 +49,30 @@ void main() {
     return {'classification': [{'id': source['id'], 'kind': 'experience'}],
       'action': 'start', 'idea_id': '', 'brief': '落叶的颜色', 'motive': '想把新见到的颜色留下',
       'evidence': [{'id': source['id'], 'quote': source['text']}]};
+  }
+
+  for (final wait in [1, 45]) {
+    test('blocked inspiration keeps the same sources and waits at least half an hour (retry $wait min)', () async {
+      final before = await db.getSetting(CreativeAutonomyPolicy.stateKey);
+      final batches = <List<Object?>>[];
+      final engine = CreativeInspirationEngine(db, reviewer: (input) async {
+        batches.add((input['sources'] as List).whereType<Map>().map((s) => s['id']).toList());
+        if (batches.length == 1) {
+          throw CreativePlanBlocked('transient', retryAfter: Duration(minutes: wait));
+        }
+        return {'action': 'none'};
+      });
+      expect(await engine.maybeThink(now: clock), false);
+      expect(await db.getSetting(CreativeAutonomyPolicy.stateKey), before);
+      expect(batches, hasLength(1));
+      expect(batches.first, isNotEmpty);
+      final next = clock.add(Duration(minutes: wait < 30 ? 30 : wait));
+      expect(await engine.maybeThink(now: next.subtract(const Duration(seconds: 1))), false);
+      expect(batches, hasLength(1));
+      expect(await engine.maybeThink(now: next), true);
+      expect(batches, hasLength(2));
+      expect(batches.last, batches.first);
+    });
   }
 
   test('a repeated-experience nudge is optional, stable and shows just one mechanism', () {

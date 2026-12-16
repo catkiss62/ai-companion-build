@@ -2,8 +2,10 @@ import '../ai/background_cost_policy.dart';
 import '../ai/prompt_cache_layout.dart';
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
+import '../ai/chat_api_provider.dart';
 import '../ai/deepseek_client.dart';
 import '../ai/first_channel_model.dart';
+import '../ai/first_channel_route.dart';
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../diagnostics/model_usage_telemetry.dart';
@@ -17,6 +19,7 @@ import 'creative_contract.dart';
 import 'creative_model_binding.dart';
 import 'creative_occasion.dart';
 import 'creative_release.dart';
+import 'creative_route_log.dart';
 import 'creative_store.dart';
 import 'creative_workspace.dart';
 import 'creative_preview_proof.dart';
@@ -87,19 +90,29 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
     final firstConnection = await config.readFirstProfile();
     final key = firstConnection.apiKey;
     if (key.isEmpty) return null;
+    const lane = 'creative_inspiration';
+    final session = FirstChannelSession();
+    DeepSeekUsageEvent? usage;
     final client = DeepSeekClient(abortWhen: () async =>
       !await db.brainWorkFenceCurrent(fence) ||
       !await CreativeAutonomyPolicy.idle(await db.database, DateTime.now(), grace: false),
-      onUsage: (event) async { if (await db.brainWorkFenceCurrent(fence)) await ModelUsageTelemetry.record(db, event); });
+      onUsage: (event) async {
+        usage = event;
+        if (await db.brainWorkFenceCurrent(fence)) await ModelUsageTelemetry.record(db, event);
+      });
     try {
       return await client.jsonCompletion(apiKey: key, endpoint: firstConnection.endpoint,
+        requestProvider: ChatApiProvider.deepSeek, firstChannelSession: session,
         model: await FirstChannelModel.read(db),
         effort: await FirstChannelModel.readEffort(db),
         thinking: true, maxTokens: null, requestTimeout: const Duration(seconds: 90),
-        usageLane: 'creative_inspiration', usageExecutionId: 'inspiration:${material['fingerprint']}',
+        usageLane: lane, usageExecutionId: 'inspiration:${material['fingerprint']}',
         messages: [{'role': 'system', 'content': instruction},
           {'role': 'user', 'content': PromptCacheLayout.material(material, ['persona', 'personality', 'self_understanding'])}]);
-    } finally { client.close(); }
+    } finally {
+      client.close();
+      await CreativeRouteLog.record(db, lane: lane, session: session, usage: usage, fence: fence);
+    }
   }
 
   Future<bool> maybeThink({DateTime? now, bool manual = false}) async {
@@ -186,8 +199,9 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
         'private_works': works.where(CreativeAutonomyPolicy.usesPrivateSlot)
           .where((w) => w['status'] != 'ready' || CreativeRelease.target(w).isEmpty).map((w) =>
           {'idea_id': w['idea_id'], 'status': w['status'], 'visibility': w['visibility'], 'title': w['title']}).toList()};
+      const retryInterval = Duration(minutes: 30);
       if (!await db.setSettingsAtomically({CreativeAutonomyPolicy.attemptKey:
-          '${instant.add(const Duration(minutes: 30)).millisecondsSinceEpoch}'}, workFence: fence)) return false;
+          '${instant.add(retryInterval).millisecondsSinceEpoch}'}, workFence: fence)) return false;
       Map<String, dynamic>? result;
       try {
         result = await BackgroundCostPolicy.deferrable<Map<String, dynamic>?>(
@@ -198,12 +212,20 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
           CreativeAutonomyPolicy.attemptKey: '${deferred.until.millisecondsSinceEpoch}',
         }, workFence: fence);
         return false;
+      } on CreativePlanBlocked catch (failure) {
+        // Keep the pre-booked delay and all sources for a later heartbeat.
+        if (failure.retryAfter > retryInterval) {
+          await db.setSettingsAtomically({
+            CreativeAutonomyPolicy.attemptKey: '${instant.add(failure.retryAfter).millisecondsSinceEpoch}',
+          }, workFence: fence);
+        }
+        return false;
       } catch (_) {
         // Network failures back off without publishing a thought or consuming sources.
         if (await db.brainWorkFenceCurrent(fence)) {
           await db.setSettingsAtomically({CreativeAutonomyPolicy.stateKey: jsonEncode({
             ...state, 'schema': 1, 'ideas': allIdeas,
-            'next_at': instant.add(const Duration(minutes: 30)).millisecondsSinceEpoch})}, workFence: fence);
+            'next_at': instant.add(retryInterval).millisecondsSinceEpoch})}, workFence: fence);
         }
         return false;
       }

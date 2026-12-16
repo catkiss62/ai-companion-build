@@ -33,7 +33,7 @@ workspace = read('lib/core/creative/creative_workspace.dart')
 assert "if (entry.key != 'cover')" in workspace  # No images in every work-model turn.
 assert '视觉设计' in workspace and '普通作品无需额外识图' in workspace
 review = read('lib/core/creative/creative_visual_review.dart')
-assert 'RoutedVisionClient(db:db,current:current,requestTimeout:_timeout)' in review
+assert "RoutedVisionClient(db:db,current:current,usageLane:'creative_visual_review',requestTimeout:_timeout)" in ''.join(review.split())
 assert 'static const _timeout = Duration(seconds:45)' in review
 assert 'Duration(seconds:45)' in review and "verification['hash']!=hash" in review
 assert 'bytes.length>180000' in review and "'request_id':requestId" in review
