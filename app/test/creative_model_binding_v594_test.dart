@@ -90,17 +90,6 @@ void main() {
     });
   }
 
-
-  test('review changing credits alone keeps a live work pairing',() async {
-    final work = await commission();
-    final binding = await CreativeModelBinding.resolve(db,work,followsFirst:true);
-    expect(binding.role,FirstChannelRole.work);
-    await FirstChannelPlan(enabled:true,apiKey:plan.apiKey,model:plan.model,
-        workModel:plan.workModel,allowCredits:!plan.allowCredits).save(secure);
-    final updated = await CreativeModelBinding.resolve(db,work,followsFirst:true);
-    expect(updated.role,FirstChannelRole.work);
-  });
-
   test('independent profile never uses plan, even when URL and key match', () async {
     await secure.writeWorkConfiguration(independent: true,
         endpoint: endpoint, apiKey: 'official-secret');

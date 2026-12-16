@@ -6,6 +6,7 @@ import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/ai/m_plan_quota.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/diagnostics/daily_spend.dart';
+import 'package:ai_companion_localfirst/core/diagnostics/daily_balance_spend.dart';
 import 'package:ai_companion_localfirst/core/diagnostics/model_usage_telemetry.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/reflection/deep_reflection_engine.dart';
@@ -237,27 +238,63 @@ void main() {
     });
   });
 
-  testWidgets('the plain balance switches without changing first-channel settings', (tester) async {
+  testWidgets('only the official view shows daily spend, even during quota loading and failure', (tester) async {
     await tester.runAsync(() async {
       final db = await AppDatabase.createForTesting(databaseFactoryFfi);
       FlutterSecureStorage.setMockInitialValues({'deepseek_api_key':'official-test'});
       const plan = FirstChannelPlan(enabled:true, apiKey:'widget-test');
       await plan.save(secure);
       const official = 'DeepSeek 余额：¥1.23';
+      final dailySpend = find.textContaining('今日：');
+      final firstRead = Completer<MPlanQuota?>();
+      var queries = 0;
       try {
+        final now = DateTime.now();
+        final start = DateTime(now.year, now.month, now.day, 8);
+        for (final (i, amount) in ['1.73', '1.23'].indexed) {
+          final at = start.add(Duration(minutes:i));
+          expect(await DailyBalanceSpend.record(db,
+            accountId: DailyBalanceSpend.account('official-test'),
+            balances: {'CNY': DailyBalanceSpend.parseAmount(amount)!},
+            requestedAt: at, observedAt: at, fence:(await db.captureBrainWorkFence())!,
+          ), isTrue);
+        }
         await tester.pumpWidget(MaterialApp(home: Scaffold(body: BalanceWithSpend(
           database:db, secure:secure, balance:Future.value(official),
-          readQuota:(key) async => MPlanQuota.parse(_quota()),
+          readQuota:(key) => ++queries == 1 ? firstRead.future : Future<MPlanQuota?>.value(),
         ))));
         await tester.pumpAndSettle();
+        for (var i = 0; i < 100 && find.text('今日：-¥0.50').evaluate().isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          await tester.pump();
+        }
         expect(find.text(official),findsOneWidget);
+        expect(find.text('今日：-¥0.50'), findsOneWidget);
         await tester.tap(find.text(official));
+        await tester.pumpAndSettle();
+        expect(find.text('M Plan 查询中…'), findsOneWidget);
+        expect(dailySpend, findsNothing);
+        firstRead.complete(MPlanQuota.parse(_quota()));
         await tester.pumpAndSettle();
         expect(find.textContaining('周剩余 81%'),findsOneWidget);
         expect(find.text(official),findsNothing);
+        expect(dailySpend, findsNothing);
         await tester.tap(find.textContaining('周剩余 81%'));
         await tester.pumpAndSettle();
         expect(find.text(official),findsOneWidget);
+        expect(dailySpend, findsOneWidget);
+        await tester.tap(dailySpend);
+        await tester.pumpAndSettle();
+        expect(find.text('今日消耗'), findsOneWidget);
+        await tester.tap(find.text('知道了'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(official));
+        await tester.pumpAndSettle();
+        expect(find.text('M Plan 周额度暂时无法查询'), findsOneWidget);
+        expect(dailySpend, findsNothing);
+        await tester.tap(find.text('M Plan 周额度暂时无法查询'));
+        await tester.pumpAndSettle();
+        expect(find.text('今日：-¥0.50'), findsOneWidget);
         expect((await FirstChannelPlan.read(secure)).fingerprint,plan.fingerprint);
       } finally {
         await tester.pumpWidget(const SizedBox());

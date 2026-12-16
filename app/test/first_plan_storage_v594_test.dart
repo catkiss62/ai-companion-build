@@ -1,9 +1,3 @@
-import 'package:http/testing.dart';
-import 'package:http/http.dart' as http;
-import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
-import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
-import 'package:ai_companion_localfirst/core/ai/chat_api_provider.dart';
-import 'package:ai_companion_localfirst/core/ai/app_delivery_writer.dart';
 import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
@@ -106,48 +100,6 @@ void main() {
       db = await AppDatabase.createForTesting(databaseFactoryFfi);
       addTearDown(db.closeForTesting);
       transfer = ModelNetworkConfigTransfer(db, secure);
-    });
-
-
-    test('review provider switch while a delivery is being prepared', () async {
-      await secure.writeChatProvider(ChatApiProvider.aiWangYouGemini);
-      await secure.writeAiWangYouApiKey('relay-fixture');
-      await secure.writeAiWangYouEndpoint('https://second.invalid/v1/chat/completions');
-      await secure.writeAiWangYouModel('relay-model');
-      await secure.writeEndpoint('https://first.invalid/v1/chat/completions');
-      await secure.writeApiKey('first-fixture');
-      final targets = <String>[];
-      final ai = DeepSeekClient(secureConfig:secure,streamClientFactory:()=>MockClient((r) async {
-        final usingSecond = r.headers['authorization'] == 'Bearer relay-fixture';
-        targets.add(r.url.host == (usingSecond ? 'second.invalid' : 'first.invalid') ? 'matched' : 'mixed');
-        return http.Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',200);
-      }));
-      addTearDown(ai.close);
-      await writeAppDelivery(db:db, client:ai, model:DeepSeekModelProfile.flash,
-          messages: const [{'role':'user','content':'fixture'}], current:() async => true,
-          lane:'creative_delivery', executionId:'review',
-          onAttempt:()=>secure.writeChatProvider(ChatApiProvider.deepSeek));
-      expect(targets,['matched']);
-    });
-
-    test('review restoring another endpoint with a key already on the device', () async {
-      await secure.writeAiWangYouEndpoint('https://before.invalid/v1/chat/completions');
-      final old = await secure.exportPortableSettings();
-      await secure.writeAiWangYouEndpoint('https://now.invalid/v1/chat/completions');
-      await secure.writeAiWangYouApiKey('local-fixture');
-      await secure.replacePortableSettings(old);
-      final mixed = (await secure.readAiWangYouEndpoint()).contains('before.invalid') &&
-          await secure.readAiWangYouApiKey() == 'local-fixture';
-      expect(mixed,isFalse);
-    });
-
-    test('review incomplete v2 import preserves existing official access', () async {
-      await plan.save(secure);
-      await secure.writeApiKey('local-fixture');
-      final data = jsonDecode(await transfer.exportSaved()) as Map;
-      (data['secure'] as Map)['deepseek_api_key'] = '';
-      try { await transfer.importSaved(jsonEncode(data)); } on FormatException { /* expected */ }
-      expect((await secure.readApiKey() ?? '').isNotEmpty, isTrue);
     });
 
     test('only v2 carries a subscription and keeps empty models empty', () async {

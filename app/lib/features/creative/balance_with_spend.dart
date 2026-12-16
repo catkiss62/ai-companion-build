@@ -135,10 +135,11 @@ class _BalanceWithSpendState extends State<BalanceWithSpend> {
         if (_fingerprint == null) Text(official)
         else Semantics(button: true, hint: _showPlan ? '切换到 DeepSeek 余额' : '切换到 M Plan 周额度',
           child: InkWell(onTap: _switchAccountView, child: Text(_showPlan ? _planText : official))),
-        InkWell(onTap: () => showDialog<void>(context: context, builder: (c) => AlertDialog(
-          title: const Text('今日消耗'), content: SingleChildScrollView(child: Text(
-            _fingerprint == null ? detail : '仅统计 DeepSeek 官方余额变化，M Plan 的周额度和积分另计。\n\n$detail')),
-          actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('知道了'))])), child: Text(label)),
+        if (!_showPlan)
+          InkWell(onTap: () => showDialog<void>(context: context, builder: (c) => AlertDialog(
+            title: const Text('今日消耗'), content: SingleChildScrollView(child: Text(
+              _fingerprint == null ? detail : '仅统计 DeepSeek 官方余额变化，M Plan 的周额度和积分另计。\n\n$detail')),
+            actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('知道了'))])), child: Text(label)),
       ]);
     });
 }
