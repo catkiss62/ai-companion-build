@@ -494,7 +494,7 @@ class DeepSeekClient {
           } on FormatException catch (e) {
             if (plan && ((e.offset ?? -1) >= payload.length ||
                 e.message.contains('Unterminated') || e.message.contains('Unexpected end'))) {
-              throw const HttpException('incomplete subscription event');
+              throw http.ClientException('incomplete subscription event');
             }
             rethrow;
           }
