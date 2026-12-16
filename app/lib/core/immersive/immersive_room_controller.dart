@@ -485,6 +485,10 @@ class ImmersiveRoomController extends ChangeNotifier {
           break;
         } catch (error) {
           cancellation.throwIfCancelled();
+          if (source == ImmersiveModelSource.work && streamingContent.trim().isEmpty &&
+              error is DeepSeekException && const {400, 404, 422}.contains(error.statusCode)) {
+            throw FormatException('第一通道未接受作品模型请求（HTTP ${error.statusCode}）。请检查接口地址及该通道是否支持此模型 ID。');
+          }
           if (source != ImmersiveModelSource.second ||
               streamingContent.trim().isNotEmpty ||
               attempt >= FinalReplyFailurePolicy.maxGeminiAttempts ||

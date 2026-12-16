@@ -281,11 +281,12 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
         if (action == 'start') {
           if (works.where(CreativeAutonomyPolicy.usesPrivateSlot).length >= CreativeAutonomyPolicy.maxPrivateWorks) return false;
           final savedModel = (await db.getSetting('creative_work_model'))?.trim() ?? '';
+          final savedEffort = (await db.getSetting('creative_work_effort'))?.trim() ?? '';
           final model = savedModel.isEmpty ? 'deepseek-flash' : savedModel;
           final binding = await CreativeModelBinding.capture();
           newWork = store.autonomousWork(idea, instant,
             model: model,
-            effort: await db.getSetting('creative_work_effort') ?? 'max');
+            effort: savedEffort.isEmpty ? 'max' : savedEffort);
           newWork.addAll(binding.fields(model));
           if (targetDay != null) newWork['target_day'] = targetDay;
         }

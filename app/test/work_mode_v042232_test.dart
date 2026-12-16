@@ -156,6 +156,83 @@ void main() {
     await expectLater(ref.read(), throwsA(isA<PlatformException>()));
   });
 
+  for (final scenario in ['quota', 'cutRevision', 'cutFinal', 'cutTool', 'doneTool', 'wrongFinish']) {
+    test('work request boundary $scenario never replays partial output', () async {
+      final dir = await Directory.systemTemp.createTemp();
+      addTearDown(() => dir.delete(recursive: true));
+      final workspace = CommissionWorkspace(directory: dir);
+      final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(db.closeForTesting);
+      FlutterSecureStorage.setMockInitialValues({'deepseek_api_key': 'first-fixture'});
+      final config = SecureConfig.forTesting(const FlutterSecureStorage());
+      await db.setSetting('deepseek_model', 'official-chat');
+      await const FirstChannelPlan(enabled: true, apiKey: 'subscription-fixture',
+          model: 'sub-chat', workModel: 'sub-art').save(config);
+      final models = <String>[];
+      final client = DeepSeekClient(streamClientFactory: () => MockClient((r) async {
+        models.add(jsonDecode(r.body)['model'] as String);
+        final step = models.length;
+        if (scenario == 'quota' && step == 2) {
+          return http.Response('{"base_resp":{"status_code":2056}}', 429);
+        }
+        final tool = step == 1 && const {'cutTool', 'doneTool', 'wrongFinish'}.contains(scenario);
+        final cut = step == 1 && (scenario == 'cutRevision' || scenario == 'cutTool') ||
+            step == 2 && scenario == 'cutFinal';
+        final frame = {'choices': [{
+          'delta': tool ? {'tool_calls': [{
+            'id': 'save', 'index': 0, 'type': 'function',
+            'function': {'name': 'workspace_save',
+              'arguments': jsonEncode({'kind':'技能', 'title':'截断', 'body':'不应写入'})},
+          }]} : {'content': step == 3 ? '正式交付' : '阶段内容'},
+          if (!cut && scenario != 'doneTool') 'finish_reason': 'stop',
+        }]};
+        final sse = 'data: ${jsonEncode(frame)}\n\n${cut ? '' : 'data: [DONE]\n\n'}';
+        return http.Response.bytes(utf8.encode(sse), 200,
+            headers: const {'content-type':'text/event-stream; charset=utf-8'});
+      }));
+      addTearDown(client.close);
+      late String file;
+      final result = CommissionSession.run(
+        workspace: workspace, goal: '简单说说雨后的天空', db: db, config: config,
+        client: client, cancel: GenerationCancellationToken(), progress: (_) {},
+        revisedFrom: scenario == 'cutRevision' ? '说说白云' : null,
+        onRecordCreated: (name) => file = name,
+      );
+      if (scenario == 'quota') {
+        expect(await result, '正式交付');
+        expect(models, ['sub-chat', 'sub-chat', 'official-chat']);
+        final row = (await workspace.conversation(file)).single;
+        expect(row['state'], 'completed');
+        expect(row['workModel'], 'official-chat');
+        expect(row['workUsedPlan'], isFalse);
+      } else {
+        await expectLater(result, throwsStateError);
+        expect(models, scenario == 'cutFinal' ? ['sub-chat', 'sub-chat'] : ['sub-chat']);
+        expect((await workspace.conversation(file)).single['state'], 'interrupted');
+        expect(await workspace.list(), isNot(contains('技能-截断.md')));
+      }
+    });
+  }
+
+  for (final reason in ['', 'length', 'tool_calls']) {
+    test('validate the entire research batch before starting a tool ($reason)', () async {
+      var started = 0;
+      await expectLater(ResearchCommission.run(
+        goal: '整理一句话', context: [], cancellation: GenerationCancellationToken(),
+        progress: (_, __) {}, onToolStart: (_, __) { started++; },
+        plan: (_) async => (
+          content: '', reasoning: '', finishReason: reason,
+          toolCalls: [
+            const DeepSeekToolCall(id: 'one', name: 'workspace_read', arguments: '{"name":"示例.md"}'),
+            if (reason == 'tool_calls')
+              const DeepSeekToolCall(id: 'two', name: 'workspace_save', arguments: '{"body":'),
+          ],
+        ),
+      ), throwsStateError);
+      expect(started, 0);
+    });
+  }
+
   test(
     'a +475 task can be resumed twice in order without copying another thread',
     () async {

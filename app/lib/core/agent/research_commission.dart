@@ -27,6 +27,27 @@ class ResearchCommission {
   static const recall = 'work_history_search';
   static const deliverHtml = 'work_deliver_html';
 
+  /// Check the whole batch before the first tool can affect the workspace.
+  /// Non-streaming planners may return already assembled calls with "stop".
+  static void validateStep(String finishReason, List<DeepSeekToolCall> calls) {
+    final end = finishReason.trim().toLowerCase();
+    if (end != 'stop' && !(end == 'tool_calls' && calls.isNotEmpty)) {
+      throw StateError('未收到完整的工作结果，请重试');
+    }
+    final ids = <String>{};
+    for (final call in calls) {
+      if (call.name.trim().isEmpty || call.id.trim().isEmpty || !ids.add(call.id)) {
+        throw StateError('工具调用信息不完整或重复，未执行本步工具');
+      }
+      try {
+        if (jsonDecode(call.arguments) is Map) continue;
+      } on FormatException {
+        // A partial JSON object cannot authorize earlier tools in the batch.
+      }
+      throw StateError('工具参数不完整，未执行本步工具');
+    }
+  }
+
   static bool requestsHtml(String goal) {
     final action = RegExp(
       r'(?:制作|做|生成|创建|写|设计|实现|交付|搭建|改成|做成|输出|build|create|make|generate|write).{0,60}(?:html|网页|可预览页面|交互页面|交互作品|web\s?page)',
@@ -470,6 +491,7 @@ class ResearchCommission {
         rounds++;
         final next = await plan(List.unmodifiable(history));
         cancellation.throwIfCancelled();
+        validateStep(next.finishReason, next.toolCalls);
         if (next.toolCalls.isEmpty) {
           if (missingReport() && rounds < 6 && prompted.add('report')) {
             history.add({'role':'user','content':'所需报告尚未写入并核实。请用 workspace_save 保存报告。待补交：${outstandingReports.join("、")}'});
@@ -541,12 +563,7 @@ class ResearchCommission {
             result = {'error': 'tool_budget'};
           } else {
             calls++;
-            Object? args;
-            try {
-              args = jsonDecode(call.arguments);
-            } on FormatException {
-              // Keep malformed calls visible in the execution history.
-            }
+            final Object? args = jsonDecode(call.arguments);
             final target = args is Map
                 ? (args['name'] ??
                       args['section'] ??
@@ -890,6 +907,7 @@ class ResearchCommission {
             {'role': 'user', 'content': '现在交付本轮要求的网页。使用已取得的资料，调用一次 work_deliver_html，传入完整标题和页面源码。'},
           ]);
           cancellation.throwIfCancelled();
+          validateStep(turn.finishReason, turn.toolCalls);
           final calls = turn.toolCalls.where((c) => c.name == deliverHtml).toList();
           if (calls.length != 1) throw const FormatException('未收到完整的网页源码');
           result = await _saveHtml(workspace, jsonDecode(calls.single.arguments), onHtmlCandidate,onDigest);

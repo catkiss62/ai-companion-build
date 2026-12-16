@@ -20,6 +20,7 @@ import 'package:http/http.dart' as http;
 
 import '../../core/ai/chat_api_provider.dart';
 import '../../core/ai/deepseek_client.dart';
+import '../../core/ai/first_channel_model.dart';
 import '../../core/ai/first_channel_route.dart';
 import '../../core/ai/jev_decision_gateway.dart';
 import '../../core/ai/model_profile.dart';
@@ -265,7 +266,8 @@ class _ModelNetworkSettingsPageState
     final message = _feedback.text(section);
     return message == null ? const SizedBox.shrink() : Padding(
       padding: const EdgeInsets.only(top: 8),
-      child: Text(message, textAlign: TextAlign.left),
+      child: Text(message, key: ValueKey('model-settings-feedback-$section'),
+          textAlign: TextAlign.left),
     );
   }
 
@@ -303,7 +305,7 @@ class _ModelNetworkSettingsPageState
     _weatherEnabled = await _db.getSetting('weather_enabled') == '1';
     _jevEnabled = await _secure.readJevEnabled();
     final activeModel = await _db.getSetting('model');
-    final storedDeepSeekModel = await _db.getSetting('deepseek_model');
+    final storedDeepSeekModel = (await _db.getSetting('deepseek_model'))?.trim() ?? '';
     _creativeAutonomy = await _db.getSetting(CreativeAutonomyPolicy.enabledKey) == '1';
     _restoreChoices = null;
     _creativeIllustration = await _db.getSetting(CreativeIllustration.enabledKey) == '1';
@@ -311,10 +313,10 @@ class _ModelNetworkSettingsPageState
     _independentWorkApi = workApi['mode'] == 'independent';
     _workKey.text = workApi['key'] as String? ?? '';
     _workEndpoint.text = workApi['endpoint'] as String? ?? SecureConfig.defaultEndpoint;
-    _firstEffort = ChatApiProvider.deepSeek.normalizeEffort(ReasoningEffort.fromApiName(
-      await _db.getSetting('deepseek_reasoning_effort') ?? await _db.getSetting('reasoning_effort')));
-    _workModel.text = await _db.getSetting('creative_work_model') ?? 'deepseek-flash';
-    _workEffort = ReasoningEffort.fromApiName(await _db.getSetting('creative_work_effort') ?? 'max');
+    _firstEffort = await FirstChannelModel.readEffort(_db);
+    final work = await _savedWorkSettings();
+    _workModel.text = work.model;
+    _workEffort = work.effort;
     final plan = await FirstChannelPlan.read(_secure);
     _planEnabled = plan.enabled;
     _planKey.text = plan.apiKey;
@@ -324,7 +326,8 @@ class _ModelNetworkSettingsPageState
     _allowCredits = plan.allowCredits;
     _revealPlan = false;
     final storedModel = DeepSeekModelProfile.fromApiName(
-      storedDeepSeekModel ??
+      storedDeepSeekModel.isNotEmpty && storedDeepSeekModel != DeepSeekModelProfile.custom.apiName
+          ? storedDeepSeekModel :
           (activeModel == ChatApiProvider.aiWangYouModel
               ? null
               : activeModel),
@@ -359,6 +362,17 @@ class _ModelNetworkSettingsPageState
       return null;
     }
     return DeepSeekModelProfile.fromApiName(custom);
+  }
+
+  // v2 transfers retain the raw empty model. Apply the same defaults as a
+  // new commission when displaying, pairing or probing the saved settings.
+  Future<({String model, ReasoningEffort effort})> _savedWorkSettings() async {
+    final model = (await _db.getSetting('creative_work_model'))?.trim() ?? '';
+    final effort = (await _db.getSetting('creative_work_effort'))?.trim() ?? '';
+    return (
+      model: model.isEmpty ? 'deepseek-flash' : model,
+      effort: effort.isEmpty ? ReasoningEffort.max : ReasoningEffort.fromApiName(effort),
+    );
   }
 
   // Only an unconfigured installation with an existing Flash work model
@@ -411,20 +425,29 @@ class _ModelNetworkSettingsPageState
     }
     await _secure.withModelConfigRollback(() async {
       final raw = await _secure.readFirstPlanRaw();
-      final saved = FirstChannelPlan.decode(raw);
+      FirstChannelPlan saved;
+      var damaged = false;
+      try {
+        saved = FirstChannelPlan.decode(raw);
+      } on FormatException {
+        // Explicit save is the repair path. A failed write still rolls back to
+        // the original bytes. Import and export keep their strict validation.
+        saved = const FirstChannelPlan();
+        damaged = true;
+      }
       // Do not replace a separately saved work pairing with an unsaved draft.
       final plan = FirstChannelPlan(
         enabled: enabled,
         apiKey: enabled ? planKey : saved.apiKey,
         model: enabled ? planModel : saved.model,
         workModel: raw == null
-            ? _initialWorkPair(await _db.getSetting('creative_work_model') ?? 'deepseek-flash')
+            ? _initialWorkPair((await _savedWorkSettings()).model)
             : saved.workModel,
         allowCredits: enabled ? credits : saved.allowCredits,
       );
       await _secure.writeEndpoint(endpoint);
       await _secure.writeApiKey(key);
-      if (enabled || saved.enabled) await plan.save(_secure);
+      if (enabled || saved.enabled || damaged) await plan.save(_secure);
       await _commitSettings({
         'deepseek_model': effectiveModel.apiName,
         'model': effectiveModel.apiName,
@@ -451,17 +474,15 @@ class _ModelNetworkSettingsPageState
         await _secure.writeChatProvider(provider);
         return;
       }
-      final first = await _db.getSetting('deepseek_reasoning_effort');
-      final legacy = await _db.getSetting('reasoning_effort');
+      final first = (await _db.getSetting('deepseek_reasoning_effort'))?.trim() ?? '';
+      final inherited = first.isEmpty ? await FirstChannelModel.readEffort(_db) : null;
       await _secure.writeAiWangYouEndpoint(endpoint);
       await _secure.writeAiWangYouModel(model);
       await _secure.writeAiWangYouApiKey(key);
       await _secure.writeChatProvider(provider);
       await _commitSettings({
         // On old installations both lanes can still inherit the same value.
-        if (first == null || first.isEmpty)
-          'deepseek_reasoning_effort': ChatApiProvider.deepSeek.normalizeEffort(
-            ReasoningEffort.fromApiName(legacy)).apiName,
+        if (inherited != null) 'deepseek_reasoning_effort': inherited.apiName,
         'reasoning_effort': effort.apiName,
       });
     });
@@ -941,15 +962,14 @@ class _ModelNetworkSettingsPageState
     try {
       final connection = await _secure.workConnection(archive: false);
       if (connection == null) throw const FormatException('请先保存作品接口。');
-      final model = await _db.getSetting('creative_work_model') ?? 'deepseek-flash';
-      final effort = ReasoningEffort.fromApiName(await _db.getSetting('creative_work_effort') ?? 'max');
+      final work = await _savedWorkSettings();
       final plan = connection.followsFirst ? await FirstChannelPlan.read(_secure) : null;
       if (!mounted) return;
       await _checkModels(feedback, [
         ModelConnectionProbe(connection.followsFirst ? 'DeepSeek' : '独立作品接口',
-            connection.apiKey, connection.endpoint, model, effort),
+            connection.apiKey, connection.endpoint, work.model, work.effort),
         if (plan != null && plan.enabled && plan.workModel.isNotEmpty)
-          ModelConnectionProbe.plan(plan.apiKey, plan.workModel, effort),
+          ModelConnectionProbe.plan(plan.apiKey, plan.workModel, work.effort),
       ], work: true);
     } finally {
       if (mounted) setState(() => _testingWork = false);
@@ -1088,7 +1108,7 @@ class _ModelNetworkSettingsPageState
                           value: _allowCredits,
                           onChanged: (v) => setState(() => _allowCredits = v ?? false),
                           title: const Text('周额度用完后允许使用积分'),
-                          subtitle: const Text('勾选后仍会请求订阅接口，实际扣分取决于平台设置和积分余额。'),
+                          subtitle: const Text('取消勾选后，仅在确认周额度用尽时跳过订阅接口。平台是否自动扣分仍取决于平台设置和积分余额。'),
                           contentPadding: EdgeInsets.zero,
                           controlAffinity: ListTileControlAffinity.leading,
                         ),
@@ -2349,7 +2369,7 @@ class ModelConnectionProbe {
     } on TimeoutException {
       return '连接超时。';
     } on FirstChannelFailure catch (error) {
-      return error.code == 0 ? '连接失败（HTTP ${error.status}）' : '连接失败（错误码 ${error.code}）';
+      return error.code == 0 ? '${error.category}（HTTP ${error.status}）' : '${error.category}（错误码 ${error.code}）';
     } on DeepSeekException catch (error) {
       return '连接失败（HTTP ${error.statusCode}）';
     } catch (_) {

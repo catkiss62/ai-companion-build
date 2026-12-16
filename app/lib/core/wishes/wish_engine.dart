@@ -53,6 +53,7 @@ class WishEngine {
     final config = SecureConfig.instance;
     final key = (await config.readApiKey())?.trim() ?? '';
     if (key.isEmpty) return null;
+    const timeout = Duration(seconds: 60);
     final client = DeepSeekClient(onUsage: (event) => ModelUsageTelemetry.record(db, event));
     try {
       return await client
@@ -62,13 +63,14 @@ class WishEngine {
             model: await FirstChannelModel.read(db),
             thinking: false,
             maxTokens: 1800,
+            requestTimeout: timeout,
             usageLane: 'companion_wish',
             messages: [
               {'role': 'system', 'content': material['exchange_review'] == true ? WishExchangeReview.instruction : instruction},
               {'role': 'user', 'content': PromptCacheLayout.material(material, ['catalog', 'known_game_guides'])},
             ],
           )
-          .timeout(const Duration(seconds: 60));
+          .timeout(timeout);
     } finally {
       client.close();
     }
@@ -220,20 +222,24 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
       if (!canGenerate && !wishes.any((w) => w.active || w.state == 'expired' ||
             (w.state == 'paused' && !w.manualHold && !w.legacy)))
         return false;
+      final delay = upgradeOnly ? null : await BackgroundCostPolicy.reviewDelay(
+          db, instant, diagnosticKey, jsonEncode([fingerprint, pendingReview, canGenerate]));
+      if (delay?.waiting == true) return false;
 
       // Claim the attempt before I/O. A crash, malformed answer or API error
       // cannot cause every subsequent heartbeat to retry or invent a fallback.
+      final attemptRecord = jsonEncode({
+        'status': 'attempting',
+        'at': instant.millisecondsSinceEpoch,
+        'can_generate': canGenerate,
+        'active': wishes.where((w) => w.active).length,
+      });
       if (!await db.setSettingsAtomically(
         {
           currentAttemptKey: '${instant.millisecondsSinceEpoch}',
           if (freshNote) 'companion_wish_reviewed_note_attempt_v21':pendingReview,
           if (canGenerate) generationKey: '${instant.millisecondsSinceEpoch}',
-          diagnosticKey: jsonEncode({
-            'status': 'attempting',
-            'at': instant.millisecondsSinceEpoch,
-            'can_generate': canGenerate,
-            'active': wishes.where((w) => w.active).length,
-          }),
+          diagnosticKey: attemptRecord,
         },
         expectedSettings: {WishStore.stateKey: raw},
         workFence: fence,
@@ -278,8 +284,9 @@ expressed=true 仅 assistant_text 确实已经向用户说出了这一具体愿�
           if (freshNote) reviewedNoteKey: priorNote,
           if (canGenerate) generationKey: '$generationAt',
           diagnosticKey: jsonEncode({'status':'offpeak_deferred',
+            if (delay?.scope != null) 'offpeak_scope': delay?.scope,
             'next_eligible_at':deferred.until.millisecondsSinceEpoch}),
-        }, expectedSettings: {WishStore.stateKey: raw, currentAttemptKey: '${instant.millisecondsSinceEpoch}',
+        }, expectedSettings: {diagnosticKey: attemptRecord, currentAttemptKey: '${instant.millisecondsSinceEpoch}',
           if (freshNote) reviewedNoteKey: pendingReview,
           if (canGenerate) generationKey: '${instant.millisecondsSinceEpoch}'}, workFence: fence);
         return false;

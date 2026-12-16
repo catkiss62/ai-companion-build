@@ -6,8 +6,10 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ai_companion_localfirst/core/ai/chat_api_provider.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_failure.dart';
 import 'package:ai_companion_localfirst/integrations/qq_private/qq_private_config.dart';
 import 'package:ai_companion_localfirst/integrations/qq_private/qq_reply_generator.dart';
 
@@ -45,6 +47,49 @@ http.Response sse(String text,{String finish='stop'})=>http.Response.bytes(utf8.
 
 void main(){
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final scenario in ['body', 'reasoning', 'tool', 'length', 'empty', 'official']) {
+    test('QQ does not requeue a paid M Plan fragment / $scenario', () async {
+      final secure = _Config();
+      FlutterSecureStorage.setMockInitialValues({});
+      addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+      if (scenario != 'official') {
+        await const FirstChannelPlan(enabled: true, apiKey: 'plan-key', model: 'plan-model').save(secure);
+      }
+      final hosts = <String>[];
+      final client = DeepSeekClient(secureConfig: secure, streamClientFactory: () => MockClient((request) async {
+        hosts.add(request.url.host);
+        if (scenario == 'empty') {
+          return hosts.length == 1 ? http.Response('', 200) : sse('完整的订阅回复');
+        }
+        if (scenario == 'length') return sse('没有写完', finish: 'length');
+        final delta = switch (scenario) {
+          'reasoning' => {'reasoning_content': '尚未完成'},
+          'tool' => {'tool_calls': [{'index': 0, 'id': 'partial', 'function': {'name': 'tool', 'arguments': '{'}}]},
+          _ => {'content': '半句话'},
+        };
+        final event = jsonEncode({'choices': [{'delta': delta}]});
+        return http.Response.bytes(utf8.encode('data: $event\n\n'), 200,
+          headers: {'content-type': 'text/event-stream; charset=utf-8'});
+      }));
+      addTearDown(client.close);
+      final generator = QqReplyGenerator(client: client, secure: secure, current: () async => true);
+      final pending = generator.generate(channel: 'first', firstModel: DeepSeekModelProfile.flash,
+        firstEffort: ReasoningEffort.high, secondEffort: ReasoningEffort.high,
+        messages: const [{'role':'user','content':'你好'}]);
+      if (scenario == 'empty') {
+        expect(await pending, '完整的订阅回复');
+        expect(hosts, ['api.minimax.cn', 'api.minimax.cn']);
+      } else if (scenario == 'official') {
+        await expectLater(pending, throwsA(predicate<Object>(QqFailure.retryable)));
+        expect(hosts, ['first.test']);
+      } else {
+        await expectLater(pending, throwsA(isA<QqOperationFailure>()
+            .having((e) => e.code, 'failure', 'reply_incomplete')
+            .having((e) => QqFailure.retryable(e), 'batch can be retried', isFalse)));
+        expect(hosts, ['api.minimax.cn']);
+      }
+    });
+  }
   for(final scenario in ['first','second_success','second_retry','second_fallback','partial_fallback','stopped','all_failed']){
     test('QQ production reply generator: $scenario',()async{
       final requests=<http.Request>[];var current=true,secondaryCalls=0;

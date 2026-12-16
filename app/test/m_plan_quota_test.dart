@@ -7,7 +7,11 @@ import 'package:ai_companion_localfirst/core/ai/m_plan_quota.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/diagnostics/daily_spend.dart';
 import 'package:ai_companion_localfirst/core/diagnostics/model_usage_telemetry.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/reflection/deep_reflection_engine.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:ai_companion_localfirst/core/wishes/wish_engine.dart';
+import 'package:ai_companion_localfirst/core/wishes/wish_store.dart';
 import 'package:ai_companion_localfirst/features/creative/balance_with_spend.dart';
 import 'package:ai_companion_localfirst/integrations/qq_private/qq_work_queue.dart';
 import 'package:flutter/material.dart';
@@ -97,6 +101,67 @@ void main() {
       await plan.save(secure);
     });
     tearDown(() async => db.closeForTesting());
+
+    for (final wish in [true, false]) {
+      test('${wish ? "wish" : "reflection"} deferral only blocks the same account and material', () async {
+        final end = BackgroundCostPolicy.peakEnd(instant)!;
+        final attempt = wish ? WishEngine.attemptKey : DeepReflectionEngine.attemptKey;
+        final receipt = wish ? WishEngine.diagnosticKey : DeepReflectionEngine.attemptStateKey;
+        const noteKey = 'companion_wish_reviewed_note_attempt_v21';
+        await db.insertMessage(ChatMessage(id: 'original', role: 'user',
+            content: '我觉得可以保留不确定，不用马上下结论',
+            createdAt: instant.subtract(const Duration(minutes: 5))));
+        await db.setSetting(attempt, '1');
+        if (wish) {
+          await db.setSetting(WishEngine.generationKey, '2');
+          await db.setSetting(noteKey, 'prior');
+          await db.setSetting(WishStore.pendingReviewKey, 'note-a');
+        }
+        var calls = 0;
+        Future<bool> run(DateTime now) {
+          Future<Map<String, dynamic>?> review(Map<String, Object?> _) async {
+            calls++;
+            if (now.isBefore(end)) throw BackgroundCostDeferred(end);
+            return null;
+          }
+          return wish
+              ? WishEngine(db, reviewer: review).maybeRefresh(now: now)
+              : DeepReflectionEngine(db, reviewer: review).maybePrepare(now: now);
+        }
+
+        await run(instant);
+        expect(calls, 1);
+        expect(await db.getSetting(attempt), '1');
+        if (wish) {
+          expect(await db.getSetting(WishEngine.generationKey), '2');
+          expect(await db.getSetting(noteKey), 'prior');
+          expect(await db.getSetting(WishStore.pendingReviewKey), 'note-a');
+        }
+        final saved = (await db.getSetting(receipt))!;
+        expect(jsonDecode(saved)['next_eligible_at'], end.millisecondsSinceEpoch);
+        expect(saved, isNot(contains(plan.apiKey)));
+        expect(saved, isNot(contains('official-test')));
+        await run(instant.add(const Duration(minutes: 1)));
+        expect(calls, 1);
+
+        await const FirstChannelPlan(enabled: true, apiKey: 'replacement').save(secure);
+        await run(instant.add(const Duration(minutes: 2)));
+        expect(calls, 2);
+        if (wish) {
+          await db.setSetting(WishStore.pendingReviewKey, 'note-b');
+        } else {
+          await db.insertMessage(ChatMessage(id: 'fresh', role: 'user',
+              content: '我有了新的想法', createdAt: instant.add(const Duration(minutes: 2))));
+        }
+        await run(instant.add(const Duration(minutes: 3)));
+        expect(calls, 3);
+        await run(instant.add(const Duration(minutes: 4)));
+        expect(calls, 3);
+        await run(end);
+        expect(calls, 4);
+        expect(await db.getSetting(attempt), '${end.millisecondsSinceEpoch}');
+      });
+    }
 
     test('defer only a paid official background leg, not an available plan or manual run', () async {
       Future<DateTime?> check(String lane) => BackgroundCostPolicy.officialDelay(

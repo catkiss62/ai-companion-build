@@ -51,6 +51,7 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
     final config = SecureConfig.instance;
     final key = (await config.readApiKey())?.trim() ?? '';
     if (key.isEmpty) return null;
+    const timeout = Duration(seconds: 24);
     final client = DeepSeekClient();
     try {
       return await client
@@ -60,13 +61,14 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
             model: await FirstChannelModel.read(db),
             thinking: false,
             maxTokens: 1000,
+            requestTimeout: timeout,
             usageLane: 'deep_reflection',
             messages: [
               {'role': 'system', 'content': instruction},
               {'role': 'user', 'content': jsonEncode(material)},
             ],
           )
-          .timeout(const Duration(seconds: 24));
+          .timeout(timeout);
     } finally {
       client.close();
     }
@@ -259,6 +261,9 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
           .convert(utf8.encode(jsonEncode({'contract': 2, 'sources': batch.manifest, 'state': raw})))
           .toString();
       if (await db.getSetting(sourcesKey) == fingerprint) return false;
+      final delay = await BackgroundCostPolicy.reviewDelay(
+          db, instant, attemptStateKey, fingerprint);
+      if (delay.waiting) return false;
       final execution = 'reflection:$millis:${DateTime.now().microsecondsSinceEpoch}';
       final attemptReceipt = <String, Object?>{'contract': 2, 'execution_id': execution,
         'fingerprint': fingerprint, 'started_at': millis,
@@ -294,10 +299,11 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
         await db.setSettingsAtomically({
           attemptKey: '$attempt',
           attemptStateKey: jsonEncode({...attemptReceipt, 'phase':'deferred',
+            if (delay.scope != null) 'offpeak_scope': delay.scope,
             'next_eligible_at':deferred.until.millisecondsSinceEpoch}),
           DeepReflectionStore.diagnosticKey: jsonEncode(DeepReflectionStore.diagnostic(
             executionId: execution, source: 'heartbeat', phase: 'deferred')),
-        }, expectedSettings: {DeepReflectionStore.stateKey: raw, attemptStateKey: attemptRecord},
+        }, expectedSettings: {attemptKey: '$millis', attemptStateKey: attemptRecord},
           workFence: fence);
         return false;
       } catch (_) {

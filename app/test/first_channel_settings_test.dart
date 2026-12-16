@@ -2,7 +2,9 @@ import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/ai/chat_api_provider.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/ai/first_channel_model.dart';
 import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
+import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 import 'package:ai_companion_localfirst/features/settings/first_channel_model_list.dart';
@@ -101,6 +103,40 @@ void main() {
     expect(selected, 'New-ID');
   });
 
+  testWidgets('empty transferred fields inherit old settings and explicit save repairs a damaged profile', (tester) async {
+    tester.view.physicalSize = const Size(540, 4800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    FlutterSecureStorage.setMockInitialValues({'deepseek_api_key': 'official-key'});
+    final secure = SecureConfig.forTesting(const FlutterSecureStorage());
+    await secure.writeFirstPlanRaw('{corrupt');
+    final db = _Settings();
+    db.values.addAll({
+      'deepseek_model': '', 'model': 'Legacy-Custom',
+      'deepseek_reasoning_effort': '', 'reasoning_effort': 'max',
+      'creative_work_model': '', 'creative_work_effort': '',
+    });
+    expect(await FirstChannelModel.readEffort(db), ReasoningEffort.max);
+    await tester.pumpWidget(MaterialApp(home: ModelNetworkSettingsPage(
+      database: db, secureConfig: secure,
+    )));
+    await tester.pumpAndSettle();
+    try {
+      expect(await secure.readFirstPlanRaw(), '{corrupt');
+      final ids = tester.widgetList<TextField>(find.byType(TextField)).map((w) => w.controller?.text);
+      expect(ids, containsAll(['deepseek-flash', 'Legacy-Custom']));
+      await tester.tap(find.descendant(
+          of: find.byKey(const ValueKey('first-channel-buttons')), matching: find.text('保存本小节')));
+      await tester.pumpAndSettle();
+      expect(db.values['deepseek_reasoning_effort'], 'max');
+      expect(db.values['deepseek_model'], 'Legacy-Custom');
+      expect(FirstChannelPlan.decode(await secure.readFirstPlanRaw()).enabled, isFalse);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('test both draft targets, save cards separately, and roll back a rejected write', (tester) async {
     tester.view.physicalSize = const Size(540, 5600);
     tester.view.devicePixelRatio = 1;
@@ -115,6 +151,7 @@ void main() {
     });
     final secure = SecureConfig.forTesting(const FlutterSecureStorage());
     final db = _Settings();
+    db.values['creative_work_model'] = '';
     final calls = <String>[];
     http.Client createClient() => MockClient((request) async {
       final body = jsonDecode(utf8.decode(request.bodyBytes)) as Map;
@@ -140,12 +177,36 @@ void main() {
       // frames. Advance the material transitions without requiring idle UI.
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pump();
-      await tester.ensureVisible(finder);
+      if (finder.hitTestable().evaluate().isEmpty) await tester.ensureVisible(finder);
       await tester.tap(finder);
       await tester.pump();
       for (var i=0; i<8; i++) {
         await tester.pump(const Duration(milliseconds: 80));
       }
+    }
+
+    String feedback(String card) {
+      final finder = find.byKey(ValueKey('model-settings-feedback-$card'));
+      if (finder.evaluate().isEmpty) return '';
+      final text = tester.widget<Text>(finder);
+      return text.data ?? text.textSpan?.toPlainText() ?? '';
+    }
+
+    Future<String> probe(String card, String button) async {
+      // The mock streams and client teardown may yield to the real event loop.
+      // Wait for this card's rendered receipt, not for the entire page to idle.
+      await tester.runAsync(() async {
+        await press(action(card, button));
+        for (var i = 0; i < 150; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          await tester.pump(const Duration(milliseconds: 16));
+          final rendered = feedback(card);
+          if (rendered.isNotEmpty && !rendered.contains('测试中…') &&
+              action(card, button).evaluate().isNotEmpty) break;
+        }
+      });
+      await tester.pump();
+      return feedback(card);
     }
 
     try {
@@ -159,13 +220,15 @@ void main() {
       await tester.enterText(field('MiniMax M Plan 订阅 Key'), 'plan-key');
       await tester.enterText(field('M Plan 模型 ID'), 'Plan-Future');
       await tester.enterText(field('第二通道模型 ID'), '[sale]Other');
-      await press(action('first', '分别测试两条接口'));
+      final firstReceipt = await probe('first', '分别测试两条接口');
       expect(calls, unorderedEquals([
         'api.deepseek.com / Bearer official-key / Official-Future',
         'api.minimax.cn / Bearer plan-key / Plan-Future',
       ]));
-      expect(find.textContaining('DeepSeek　连接通过'), findsOneWidget);
-      expect(find.textContaining('2056'), findsOneWidget);
+      expect(firstReceipt, matches(RegExp(r'DeepSeek\s+连接通过')),
+          reason: '实际第一通道测试回执 $firstReceipt');
+      expect(firstReceipt, matches(RegExp(r'M Plan[^\n]*2056')),
+          reason: '实际订阅测试回执 $firstReceipt');
       expect(await secure.readFirstPlanRaw(), isNull);
       await press(action('first', '保存本小节'));
       final first = await FirstChannelPlan.read(secure);
@@ -175,7 +238,8 @@ void main() {
       expect(await secure.readAiWangYouModel(), '[sale]Claude-opus');
       expect(db.values['reasoning_effort'], 'medium');
 
-      await press(action('second', '连接测试'));
+      final secondReceipt = await probe('second', '连接测试');
+      expect(secondReceipt, contains('正文连接通过'), reason: '实际第二通道测试回执 $secondReceipt');
       expect(calls.last, 'second.example / Bearer second-key / [sale]Other');
       expect(calls, hasLength(3));
       await press(action('second', '保存本小节'));

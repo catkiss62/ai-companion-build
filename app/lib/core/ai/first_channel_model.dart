@@ -4,9 +4,12 @@ import 'model_profile.dart';
 
 /// Resolve at the business boundary; explicit work/room/job models stay intact.
 abstract final class FirstChannelModel {
-  static Future<ReasoningEffort> readEffort(AppDatabase db) async =>
-      ChatApiProvider.deepSeek.normalizeEffort(ReasoningEffort.fromApiName(
-        await db.getSetting('deepseek_reasoning_effort') ?? await db.getSetting('reasoning_effort')));
+  static Future<ReasoningEffort> readEffort(AppDatabase db) async {
+    // A model-settings export represents an unset key as an empty string.
+    final value = (await db.getSetting('deepseek_reasoning_effort'))?.trim() ?? '';
+    final effort = value.isNotEmpty ? value : (await db.getSetting('reasoning_effort'))?.trim();
+    return ChatApiProvider.deepSeek.normalizeEffort(ReasoningEffort.fromApiName(effort));
+  }
 
   static Future<DeepSeekModelProfile> read(AppDatabase db) async {
     final primary = (await db.getSetting('deepseek_model'))?.trim() ?? '';

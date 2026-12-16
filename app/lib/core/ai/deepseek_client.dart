@@ -425,12 +425,21 @@ class DeepSeekClient {
       cancellationToken?.throwIfCancelled();
       if (plan) { await _planCost(costAttempt); }
       else if (billable || runCostRecorder != null) { await _cost(costAttempt); }
+      cancellationToken?.throwIfCancelled();
+      if (_closed || runtimeGateAborted) throw const GenerationSuspendedByRuntimeGateException();
+      Duration startupLeft() {
+        if (!plan) return requestTimeout;
+        final left = requestTimeout - usageClock.elapsed;
+        if (left <= Duration.zero) throw TimeoutException('订阅首帧超时');
+        return left;
+      }
+      final sendTimeout = startupLeft();
       final response = await cancelWithToken(
-        streamClient.send(request).timeout(requestTimeout), cancellationToken,
+        streamClient.send(request).timeout(sendTimeout), cancellationToken,
       );
       cancellationToken?.throwIfCancelled();
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        final body = await response.stream.bytesToString().timeout(requestTimeout);
+        final body = await response.stream.bytesToString().timeout(startupLeft());
         if (plan) FirstChannelFailure.check(response.statusCode, body);
         if(optionalEntry && canonicalTools.isNotEmpty &&
             OptionalToolCompatibility.explicitlyUnsupported(response.statusCode,body)) {
@@ -464,6 +473,7 @@ class DeepSeekClient {
           streamClient.close();
         });
       }
+      var received = false;
       final deltas = lines
           .asyncMap<DeepSeekDelta?>((rawLine) async {
           cancellationToken?.throwIfCancelled();
@@ -478,7 +488,16 @@ class DeepSeekClient {
             return DeepSeekDelta(done: true, streamEndReason:
                 tailDeadline ? 'relay_tail_deadline' : 'done');
           }
-          final json = jsonDecode(payload);
+          final dynamic json;
+          try {
+            json = jsonDecode(payload);
+          } on FormatException catch (e) {
+            if (plan && ((e.offset ?? -1) >= payload.length ||
+                e.message.contains('Unterminated') || e.message.contains('Unexpected end'))) {
+              throw const HttpException('incomplete subscription event');
+            }
+            rethrow;
+          }
           if (json is! Map<String,dynamic>) throw const FormatException('流式响应格式有误');
           if (plan) FirstChannelFailure.checkFrame(200, json);
           final usage = _usageEvent(
@@ -509,18 +528,37 @@ class DeepSeekClient {
             throw const FormatException('流式结果格式有误');
           }
           final first = choices.first as Map<String, dynamic>;
+          if (plan && first['delta'] != null && first['delta'] is! Map) {
+            throw const FormatException('订阅增量格式有误');
+          }
           final delta =
               (first['delta'] as Map?)?.cast<String, dynamic>() ?? const {};
+          if (plan && ((delta['tool_calls'] != null && delta['tool_calls'] is! List) ||
+              [delta['content'], delta['reasoning_content'], first['finish_reason']]
+                  .any((v) => v != null && v is! String))) {
+            throw const FormatException('订阅输出字段格式有误');
+          }
           final reasoning = delta['reasoning_content'] as String? ?? '';
           final content = delta['content'] as String? ?? '';
           final finishReason = first['finish_reason'] as String?;
           final toolCallDeltas = <DeepSeekToolCallDelta>[];
           final rawToolCalls = delta['tool_calls'];
           if (rawToolCalls is List) {
+            if (plan && rawToolCalls.any((c) => c is! Map)) {
+              throw const FormatException('订阅工具调用格式有误');
+            }
             for (final rawCall in rawToolCalls.whereType<Map>()) {
               final call = rawCall.cast<String, dynamic>();
+              if (plan && ((call['function'] != null && call['function'] is! Map) ||
+                  (call['index'] != null && call['index'] is! int))) {
+                throw const FormatException('订阅工具结构有误');
+              }
               final function =
                   (call['function'] as Map?)?.cast<String, dynamic>() ?? const {};
+              if (plan && [call['id'], function['name'], function['arguments']]
+                  .any((v) => v != null && v is! String)) {
+                throw const FormatException('订阅工具参数格式有误');
+              }
               toolCallDeltas.add(DeepSeekToolCallDelta(
                 index: (call['index'] as num?)?.toInt() ?? 0,
                 id: call['id'] as String? ?? '',
@@ -541,23 +579,30 @@ class DeepSeekClient {
             );
           }
           return null;
-        }).where((delta) => delta != null).cast<DeepSeekDelta>()
-          .timeout(requestTimeout);
-      var received = false;
-      await for (final delta in deltas) {
-        if (plan && !received && delta.content.isEmpty && delta.reasoning.isEmpty &&
-            delta.toolCallDeltas.isEmpty) {
-          if (delta.done) break;
-          if (delta.finishReason != null && delta.finishReason != 'stop') {
-            throw IncompleteJsonCompletionException(delta.finishReason!);
+        }).where((delta) => delta != null).cast<DeepSeekDelta>();
+      // A slow header must not reset the entire first-output budget. Restore
+      // the ordinary idle timeout as soon as useful output starts flowing.
+      final iterator = StreamIterator(deltas);
+      try {
+        while (true) {
+          final wait = received ? requestTimeout : startupLeft();
+          if (!await iterator.moveNext().timeout(wait)) break;
+          final delta = iterator.current;
+          if (plan && !received && delta.content.isEmpty && delta.reasoning.isEmpty &&
+              delta.toolCallDeltas.isEmpty) {
+            if (delta.done) break;
+            if (delta.finishReason != null && delta.finishReason != 'stop') {
+              throw IncompleteJsonCompletionException(delta.finishReason!);
+            }
+            continue;
           }
-          continue;
+          received = true;
+          yield delta;
+          if (delta.done) break;
         }
-        received = true;
-        yield delta;
-        if (delta.done) break;
+      } finally {
+        await iterator.cancel();
       }
-
     } catch (_) {
       if (cancellationToken?.isCancelled ?? false) {
         throw const GenerationCancelledByUserException();
@@ -646,28 +691,25 @@ class DeepSeekClient {
       try {
         cancellationToken?.throwIfCancelled();
         if (plan) { await _planCost(costAttempt); }
-      else if (billable || runCostRecorder != null) { await _cost(costAttempt); }
-        final response = await requestClient
-            .post(
-              Uri.parse(endpoint),
-              headers: {
+        else if (billable || runCostRecorder != null) { await _cost(costAttempt); }
+        cancellationToken?.throwIfCancelled();
+        if (_closed || runtimeGateAborted) throw const GenerationSuspendedByRuntimeGateException();
+        final payload = jsonEncode({
+          'model': effectiveModel,
+          'messages': messages,
+          ...provider.thinkingRequestFields(
+            thinking: thinking, effort: effort, modelName: effectiveModel,
+          ),
+          if (maxTokens != null) (plan ? 'max_completion_tokens' : 'max_tokens'): maxTokens,
+          if (!plan) 'response_format': {'type': 'json_object'},
+          'stream': false,
+        });
+        final response = plan
+            ? await target.postPlan(requestClient, payload, requestTimeout - usageClock.elapsed)
+            : await requestClient.post(Uri.parse(endpoint), headers: {
                 'Content-Type': 'application/json',
                 'Authorization': 'Bearer ${apiKey.trim()}',
-              },
-              body: jsonEncode({
-                'model': effectiveModel,
-                'messages': messages,
-                ...provider.thinkingRequestFields(
-                  thinking: thinking,
-                  effort: effort,
-                  modelName: effectiveModel,
-                ),
-                if (maxTokens != null) (plan ? 'max_completion_tokens' : 'max_tokens'): maxTokens,
-                if (!plan) 'response_format': {'type': 'json_object'},
-                'stream': false,
-              }),
-            )
-            .timeout(requestTimeout);
+              }, body: payload).timeout(requestTimeout);
         cancellationToken?.throwIfCancelled();
         if (runtimeGateAborted) {
           throw const GenerationSuspendedByRuntimeGateException();
@@ -800,7 +842,10 @@ class DeepSeekClient {
     required int usageLatencyMs,
   }) {
     if (raw is! Map) return null;
-    int value(String key) => (raw[key] as num?)?.toInt() ?? 0;
+    int value(String key) {
+      final n = raw[key];
+      return n is num && n.isFinite ? n.toInt() : int.tryParse('$n') ?? 0;
+    }
     final prompt = value('prompt_tokens');
     final completion = value('completion_tokens');
     final hit = value('prompt_cache_hit_tokens');

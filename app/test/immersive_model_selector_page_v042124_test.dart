@@ -91,6 +91,8 @@ void main() {
           expect(tester.takeException(),isNull);
           await openMenu();
           expect(find.textContaining('失败时不切换'), findsOneWidget);
+          expect(find.descendant(of: option('work'),
+            matching: find.textContaining('这里使用第一通道')), findsOneWidget);
           if (prior == 'retired') {
             expect(find.text('原选择已失效，请重新选择。'), findsOneWidget);
           }

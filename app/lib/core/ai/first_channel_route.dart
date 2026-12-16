@@ -80,6 +80,24 @@ class FirstChannelTarget {
   const FirstChannelTarget(this.apiKey, this.endpoint, this.model, {this.isPlan = false});
   final String apiKey, endpoint, model;
   final bool isPlan;
+
+  /// Abort the underlying POST before another provider can be attempted.
+  Future<http.Response> postPlan(http.Client client, String body, Duration timeout) async {
+    if (!isPlan || endpoint != FirstChannelPlan.endpoint) {
+      throw const FormatException('订阅请求地址不正确');
+    }
+    if (timeout <= Duration.zero) throw TimeoutException('订阅请求超时');
+    final abort = Completer<void>();
+    final request = http.AbortableRequest('POST', Uri.parse(endpoint), abortTrigger: abort.future)
+      ..followRedirects = false
+      ..headers.addAll({'Content-Type':'application/json', 'Authorization':'Bearer ${apiKey.trim()}'})
+      ..body = body;
+    try {
+      return await client.send(request).then(http.Response.fromStream).timeout(timeout);
+    } finally {
+      abort.complete();
+    }
+  }
 }
 
 /// Do not propagate provider response bodies (which may echo a credential).
@@ -97,14 +115,20 @@ class FirstChannelFailure implements Exception {
   static void checkFrame(int status, Object? root) {
     final base = root is Map ? root['base_resp'] : null;
     final error = root is Map ? root['error'] : null;
-    final raw = (base is Map ? base['status_code'] : null) ??
-        (error is Map ? error['code'] : null) ??
-        (root is Map ? root['status_code'] ?? root['code'] : null);
-    var code = int.tryParse('$raw') ?? 0;
-    if (code == 0 && error is Map && error['message'] is String) {
+    var code = 0;
+    for (final raw in [
+      if (base is Map) base['status_code'],
+      if (error is Map) error['code'],
+      if (root is Map) root['status_code'] ?? root['code'],
+    ]) {
+      final n = int.tryParse('$raw') ?? 0;
+      if (n >= 2000) { code = n; break; }
+      if (code == 0) code = n;
+    }
+    if (code < 2000 && error is Map && error['message'] is String) {
       final m = RegExp(r'\b(2053|2056|2057|2061|2062|2064|2066|2067|2068|2069)\b')
           .firstMatch(error['message'] as String);
-      code = int.tryParse(m?[1] ?? '') ?? 0;
+      code = int.tryParse(m?[1] ?? '') ?? code;
     }
     if (status < 200 || status >= 300 || error != null || code != 0) {
       throw FirstChannelFailure(status, code);
@@ -112,7 +136,8 @@ class FirstChannelFailure implements Exception {
   }
 
   bool get transient => code == 2064 || code == 2066 ||
-      (code == 0 && (status == 408 || status >= 500));
+      (code < 2000 && (status == 408 || status >= 500 ||
+          code == 408 || (code >= 500 && code < 600)));
   String get category => switch (code) {
     2053 => '积分不足',
     2056 => '订阅资源受限',
@@ -169,16 +194,16 @@ class FirstChannelSession {
     final now = DateTime.now();
     final isModel = const {2061, 2068, 2069}.contains(code) || error.status == 404;
     DateTime until;
-    if (isModel || code == 2057 || error.status == 401 || error.status == 403) {
-      until = now.add(const Duration(minutes: 10));
-    } else if (code == 2062 || error.status == 429) {
-      until = now.add(const Duration(seconds: 20));
-    } else if (const {2053, 2056, 2067}.contains(code)) {
+    if (const {2053, 2056, 2067}.contains(code)) {
       final quota = MPlanQuota.cached(plan.apiKey);
       final resets = quota?.resetsAt;
       until = quota?.exhausted == true && resets != null &&
           !plan.allowCredits && resets.isAfter(now) ? resets : now.add(const Duration(minutes: 2));
       MPlanQuota.invalidate(plan.apiKey);
+    } else if (isModel || code == 2057 || error.status == 401 || error.status == 403) {
+      until = now.add(const Duration(minutes: 10));
+    } else if (code == 2062 || code == 429 || error.status == 429) {
+      until = now.add(const Duration(seconds: 20));
     } else {
       return;
     }
@@ -227,6 +252,7 @@ class FirstChannelSession {
       if (pinned.isPlan && (await FirstChannelPlan.read(secure)).fingerprint != _fingerprint) {
         throw const GenerationSuspendedByRuntimeGateException();
       }
+      cancellationToken?.throwIfCancelled();
       yield* send(pinned, timeout);
       return;
     }
@@ -246,6 +272,7 @@ class FirstChannelSession {
         final delay = await BackgroundCostPolicy.officialDelay(usageLane, endpoint:endpoint, model:model);
         if (delay != null) throw BackgroundCostDeferred(delay);
       }
+      cancellationToken?.throwIfCancelled();
       _pinned = official;
       yield* send(official, timeout);
       return;
@@ -273,6 +300,7 @@ class FirstChannelSession {
         if ((await FirstChannelPlan.read(secure)).fingerprint != plan.fingerprint) {
           throw const GenerationSuspendedByRuntimeGateException();
         }
+        cancellationToken?.throwIfCancelled();
         final left = timeout - clock.elapsed;
         if (left <= Duration.zero) break;
         final budget = Duration(microseconds: left.inMicroseconds * (attempt==0 ? 65 : 55) ~/ 100);
@@ -305,6 +333,10 @@ class FirstChannelSession {
         endpoint:endpoint, model:model);
     if (deferred != null) throw BackgroundCostDeferred(deferred);
     await valid();
+    if ((await FirstChannelPlan.read(secure)).fingerprint != plan.fingerprint) {
+      throw const GenerationSuspendedByRuntimeGateException();
+    }
+    cancellationToken?.throwIfCancelled();
     final remaining = timeout-clock.elapsed;
     if (remaining <= Duration.zero) throw TimeoutException('本次模型请求已到截止时间');
     _pinned = official;

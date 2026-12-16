@@ -178,6 +178,9 @@ void main() {
       try {
         await controller.initialize();await controller.send('继续。');
         expect(controller.error, isNotNull);
+        if (source == ImmersiveModelSource.work) {
+          expect(controller.error, contains('第一通道未接受作品模型请求'));
+        }
         if (source == ImmersiveModelSource.third) {
           expect(models, isEmpty);
           expect(gateway.where((path) => path == '/v1/chat/completions'), hasLength(1));

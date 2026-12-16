@@ -118,6 +118,8 @@ class _ImmersiveRoomLobbyPageState extends State<ImmersiveRoomLobbyPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (model.isNotEmpty) Text(model, maxLines: 2, overflow: TextOverflow.ellipsis),
+          if (choice.available && choice.source == ImmersiveModelSource.work)
+            const Text('这里使用第一通道，请确认它支持此作品模型 ID。'),
           if (!choice.available) Text(choice.unavailableReason),
         ],
       ),

@@ -10,7 +10,6 @@ import 'package:uuid/uuid.dart';
 import '../ai/chat_api_provider.dart';
 import '../ai/deepseek_client.dart';
 import '../ai/first_channel_route.dart';
-import '../ai/final_reply_failure_policy.dart';
 import 'work_model.dart';
 import 'work_quiz.dart';
 import 'work_image_reference.dart';
@@ -24,6 +23,37 @@ import 'work_text_reference.dart';
 import 'work_app_reader.dart';
 
 enum CommissionPhase { planning, tool, composing }
+
+/// An EOF alone is not completion. A provider's `[DONE]` marker can finish
+/// prose, but only an explicit tool_calls finish can authorize tool effects.
+class _CommissionStreamEnd {
+  String _reason = '';
+  bool _done = false;
+  bool _hasTools = false;
+
+  void add(DeepSeekDelta delta) {
+    if (_reason.isNotEmpty && (delta.content.isNotEmpty ||
+        delta.reasoning.isNotEmpty || delta.toolCallDeltas.isNotEmpty)) {
+      throw StateError('结束标记后又收到内容，请重试');
+    }
+    if (delta.toolCallDeltas.isNotEmpty) _hasTools = true;
+    final reason = delta.finishReason?.trim().toLowerCase() ?? '';
+    if (reason.isNotEmpty) {
+      if (_reason.isNotEmpty && _reason != reason) throw StateError('回答结束标记不一致');
+      _reason = reason;
+    }
+    if (delta.done && delta.streamEndReason != 'relay_tail_deadline') _done = true;
+  }
+
+  String requireComplete({bool allowTools = false}) {
+    if (_hasTools) {
+      if (allowTools && _reason == 'tool_calls') return _reason;
+      throw StateError('工具调用未完整结束，未执行本步工具');
+    }
+    if (_reason == 'stop' || _reason.isEmpty && _done) return 'stop';
+    throw StateError('回答未完成，请重试');
+  }
+}
 
 class CommissionSession {
   static bool explicitRecall(String text) =>
@@ -71,7 +101,6 @@ class CommissionSession {
     if (key == null || key.isEmpty) throw StateError('请先配置第一通道');
     final endpoint = await config.readEndpoint();
     final profile = await WorkModel.read(db);
-    final session = FirstChannelSession();
     final model = profile.model;
     final effort = profile.effort;
     final id = const Uuid().v7();
@@ -223,7 +252,16 @@ class CommissionSession {
       'state': 'running',
     };
     final name='会话-${threadId ?? id}.json';
-    void recordSource() {
+    // Each revision, planning step, delivery and final answer is a fresh
+    // request. Never pin a later stage to the preceding stage's provider.
+    FirstChannelSession beginRequest() {
+      record.remove('workModel');
+      record.remove('workProvider');
+      record.remove('workUsedPlan');
+      return FirstChannelSession();
+    }
+    void recordSource(FirstChannelSession session) {
+      if (record.containsKey('workProvider')) return;
       final actual = session.modelName;
       if (actual == null || actual.isEmpty) return;
       record['workModel'] = actual;
@@ -231,7 +269,6 @@ class CommissionSession {
       record['workUsedPlan'] = session.usedPlan;
     }
     Future<void> save() async {
-      recordSource();
       await workspace.mergeTurns(name,[...inheritedTurns,{...record,...activity.snapshot()}]);
       inheritedTurns=[];
       onRecord?.call(Map.of(record));
@@ -249,6 +286,7 @@ class CommissionSession {
         progress('正在按你的新要求调整任务');
         final instruction = StringBuffer();
         final question = WorkQuestion.parse(record['revisionQuestion']);
+        final session = beginRequest();
         final stream = client.streamChat(apiKey:key, endpoint:endpoint, model:model, effort:effort,
             firstChannelSession: session,
             requestProvider:ChatApiProvider.deepSeek, cancellationToken:cancel,
@@ -256,15 +294,17 @@ class CommissionSession {
           {'role':'system','content':'把原委托和最新补充合成一份当前执行指令。最新改动优先，保留仍适用的对象、文件位置、范围和限制。原样保留文件名、引文和网址。只输出指令，勿自行增加操作。'},
           {'role':'user','content':jsonEncode({'原委托':previousGoal,if(question!=null)'待回答的问题':question.toJson(),'用户最新要求':latestInstruction})}
         ]);
-        String finish = '';
+        final end = _CommissionStreamEnd();
         await for (final delta in stream) {
           cancel.throwIfCancelled();
+          recordSource(session);
+          end.add(delta);
           instruction.write(delta.content);
-          finish = delta.finishReason ?? finish;
         }
         cancel.throwIfCancelled();
+        end.requireComplete();
         effectiveGoal = instruction.toString().trim();
-        if (effectiveGoal.isEmpty || FinalReplyFailurePolicy.isIncompleteFinishReason(finish)) {
+        if (effectiveGoal.isEmpty) {
           throw StateError('新要求未整理完成，请重试');
         }
       }
@@ -352,7 +392,8 @@ class CommissionSession {
         final output = StringBuffer(),
             reasoning = StringBuffer(),
             acc = AgentNativeToolCallAccumulator();
-        String finish = '';
+        final end = _CommissionStreamEnd();
+        final session = beginRequest();
         final stream = client.streamChat(
           firstChannelSession: session,
           apiKey: key,
@@ -382,14 +423,19 @@ class CommissionSession {
         );
         await for (final delta in stream) {
           cancel.throwIfCancelled();
+          recordSource(session);
+          end.add(delta);
           output.write(delta.content);
           reasoning.write(delta.reasoning);
           acc.addAll(delta.toolCallDeltas);
-          finish = delta.finishReason ?? finish;
         }
-        if (FinalReplyFailurePolicy.isIncompleteFinishReason(finish))
-          throw StateError('回答未完成');
+        cancel.throwIfCancelled();
+        final finish = end.requireComplete(allowTools: !finalAnswer);
+        if (acc.isEmpty && output.toString().trim().isEmpty) throw StateError('未收到正文');
+        // Do not silently truncate a batch at the accumulator's two-call cap.
+        if (acc.length > 2) throw StateError('单步工具调用过多，未执行本步工具');
         final calls = acc.build();
+        ResearchCommission.validateStep(finish, calls);
         for (final call in calls.where((c) => c.name == WorkQuestion.name && !finalAnswer && !htmlOnly && !recentContext)) {
           final question = WorkQuestion.parse(jsonDecode(call.arguments));
           if (question != null) throw question;
@@ -651,7 +697,6 @@ class CommissionSession {
       });
       activity.finish();
       if (recentContext) {
-        recordSource();
         onRecord?.call(Map.of(record));
       } else {
         await save();

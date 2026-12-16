@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
 
+import 'first_channel_model.dart';
 import 'first_channel_route.dart';
 import 'm_plan_quota.dart';
 import 'model_profile.dart';
@@ -37,6 +40,33 @@ class BackgroundCostPolicy {
       Uri.tryParse(endpoint.trim())?.host == 'api.deepseek.com' &&
       {'deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp',
         'deepseek-v4-pro'}.contains(model);
+
+  // A failed subscription followed by a deferred official request must not
+  // restart on every heartbeat. Only the same review, account and peak window
+  // can reuse the wait. The receipt contains an opaque digest, never a key.
+  static Future<({String? scope, bool waiting})> reviewDelay(
+      AppDatabase db, DateTime now, String receiptKey, String material) async {
+    const ready = (scope: null, waiting: false);
+    final end = peakEnd(now);
+    if (end == null || await db.getSetting(enabledKey) == '0') return ready;
+    try {
+      final secure = SecureConfig.instance;
+      final plan = await FirstChannelPlan.read(secure);
+      if (!plan.active) return ready;
+      final scope = sha256.convert(utf8.encode(jsonEncode([
+        end.millisecondsSinceEpoch, material, plan.fingerprint,
+        await secure.readApiKey(), await secure.readEndpoint(),
+        (await FirstChannelModel.read(db)).apiName,
+      ]))).toString();
+      final receipt = jsonDecode(await db.getSetting(receiptKey) ?? '{}');
+      final waiting = receipt is Map && receipt['offpeak_scope'] == scope &&
+          receipt['next_eligible_at'] is int &&
+          now.millisecondsSinceEpoch < (receipt['next_eligible_at'] as int);
+      return (scope: scope, waiting: waiting);
+    } catch (_) {
+      return ready;
+    }
+  }
 
   // A lane alone is not sufficient: manual creations, manual reviews and
   // interactive wishes can have the same lane as optional work. Keep the

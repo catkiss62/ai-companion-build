@@ -193,7 +193,10 @@ class VisionRoutingTransport extends http.BaseClient {
       await check();
       final left = timeout - clock.elapsed;
       if (left <= Duration.zero) throw TimeoutException('vision_timeout');
-      final pending = client.post(Uri.parse(endpoint), headers: {
+      final pending = plan
+          ? FirstChannelTarget(apiKey, endpoint, model, isPlan:true)
+              .postPlan(client, jsonEncode(body), left)
+          : client.post(Uri.parse(endpoint), headers: {
         'Content-Type': 'application/json', 'Authorization': 'Bearer ${apiKey.trim()}'}, body: jsonEncode(body))
         .timeout(left);
       attempted = true;

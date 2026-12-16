@@ -174,6 +174,48 @@ void main() {
     expect(hosts(),[planHost,planHost]);
     expect(session.usedPlan,isTrue);
   });
+  test('changing the plan during a denial never hands stale work to official',()async{
+    responder=(_)async {
+      await const FirstChannelPlan().save(secure);
+      return http.Response('{"base_resp":{"status_code":2056}}',429);
+    };
+    await expectLater(jsonCall(),throwsA(isA<GenerationSuspendedByRuntimeGateException>()));
+    expect(hosts(),[planHost]);
+  });
+  test('half of first event and nested 503 retry the same subscription first',()async{
+    for (final broken in [
+      sse('data: {"choices":[{"delta":{"content":"incomplete'),
+      http.Response('{"base_resp":{"status_code":0},"error":{"code":503}}',503),
+    ]) {
+      calls.clear();
+      session=FirstChannelSession(retryDelay:Duration.zero);
+      responder=(_)async => calls.length==1 ? broken : sse();
+      await send().drain<void>();
+      expect(hosts(),[planHost,planHost]);
+    }
+  });
+  test('billing code takes precedence over wrapper rate limit',()async{
+    responder=(_)async => calls.length==1
+        ? http.Response('{"error":{"code":2067},"base_resp":{"status_code":0}}',429)
+        : sse();
+    await send().drain<void>();
+    expect(hosts(),[planHost,official]);
+    expect(session.fallbackReason,contains('积分'));
+  });
+  test('malformed first delta falls back, bad optional usage never drops text',()async{
+    responder=(_)async => calls.length==1
+        ? sse('data: {"choices":[{"delta":{"content":[]}}]}\n\n')
+        : sse('data: {"usage":{"prompt_tokens":"n/a","completion_tokens":"3"}}\n\n$okText');
+    final answer = await send().toList();
+    expect(answer.first.content,'ok');
+    expect(hosts(),[planHost,official]);
+  });
+  test('cancellation during receipt bookkeeping prevents the send',()async{
+    final token=GenerationCancellationToken();
+    DeepSeekClient.planCostRecorder = (_) async { token.cancel(); };
+    await expectLater(send(token:token).drain<void>(),throwsA(isA<GenerationCancelledByUserException>()));
+    expect(calls,isEmpty);
+  });
   test('change of profile cancels the old pinned session',()async{
     await send().drain<void>();
     await const FirstChannelPlan().save(secure);

@@ -4,6 +4,7 @@ import 'dart:async';
 
 import '../../core/ai/chat_api_provider.dart';
 import '../../core/ai/deepseek_client.dart';
+import '../../core/ai/first_channel_route.dart';
 import '../../core/ai/generation_cancellation.dart';
 import '../../core/ai/model_profile.dart';
 import '../../core/ai/final_reply_route.dart';
@@ -53,6 +54,8 @@ class QqReplyGenerator {
       final modelName = second ? await secure.readAiWangYouModel() : null;
       if (!await current()) throw StateError('context_invalidated');
       final cancellation = GenerationCancellationToken();
+      final session = FirstChannelSession();
+      var receivedPlanFragment = false;
       // A provider can keep sending reasoning forever without hitting the
       // client's inter-delta timeout. Bound the whole attempt as well, and
       // cancel its transport before allowing the next lane to start.
@@ -67,6 +70,7 @@ class QqReplyGenerator {
           effort: second ? secondEffort : firstEffort, endpoint: endpoint,
           requestProvider: second ? ChatApiProvider.aiWangYouGemini : ChatApiProvider.deepSeek,
           modelName: modelName, messages: messages, maxTokens: 6000,
+          firstChannelSession: session, thirdChannelSecure: secure,
           cancellationToken: cancellation,
           requestTimeout: timeout, usageLane: usageLane, useLatestUsageReport: true));
         unawaited(cancellation.whenCancelled.then((_) async {
@@ -78,6 +82,10 @@ class QqReplyGenerator {
             if (reply.isCompleted) {
               if (delta.done) break;
               continue;
+            }
+            if (session.usedPlan && (delta.content.isNotEmpty ||
+                delta.reasoning.isNotEmpty || delta.toolCallDeltas.isNotEmpty)) {
+              receivedPlanFragment = true;
             }
             text.write(delta.content);
             if (text.length > 14000) throw StateError('reply_too_long');
@@ -104,7 +112,16 @@ class QqReplyGenerator {
       }
       unawaited(collect());
       try { return await cancelWithToken(reply.future, cancellation); }
-      catch (error) {if (expired) throw const QqOperationFailure('reply_timeout'); rethrow;}
+      catch (error) {
+        // A generic timeout or EOF would queue the whole QQ batch again,
+        // starting at channel three. Keep a paid partial plan reply private
+        // and non-retryable, just like an incomplete third-channel reply.
+        if (receivedPlanFragment && (expired || QqFailure.retryable(error))) {
+          throw const QqOperationFailure('reply_incomplete');
+        }
+        if (expired) throw const QqOperationFailure('reply_timeout');
+        rethrow;
+      }
     }
 
     if (channel == 'second') {
