@@ -252,7 +252,7 @@ class DreamEngine {
           DreamStore.diagnosticKey: jsonEncode({...diagnostic, 'status': 'preparing'}),
         }, expectedSettings: {DreamStore.stateKey: raw}, workFence: fence)) return false;
         try {
-          payload = await BackgroundCostPolicy.deferrable(db,
+          payload = await BackgroundCostPolicy.deferrable<Map<String, dynamic>?>(db,
             () => reviewer == null ? _review(input, fence, reviewModel) : reviewer!(input),
             enabled: !manual);
         } on BackgroundCostDeferred catch (deferred) {

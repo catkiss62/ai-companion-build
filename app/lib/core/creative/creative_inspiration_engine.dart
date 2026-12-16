@@ -189,7 +189,7 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
           '${instant.add(const Duration(minutes: 30)).millisecondsSinceEpoch}'}, workFence: fence)) return false;
       Map<String, dynamic>? result;
       try {
-        result = await BackgroundCostPolicy.deferrable(
+        result = await BackgroundCostPolicy.deferrable<Map<String, dynamic>?>(
           db, () => reviewer?.call(payload) ?? _review(payload, fence), enabled: !manual,
         );
       } on BackgroundCostDeferred catch (deferred) {
