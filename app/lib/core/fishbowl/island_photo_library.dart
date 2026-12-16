@@ -429,7 +429,7 @@ class IslandPhotoLibrary {
     // or scenery after “照片里” is not another title filter.
     final end = RegExp(
       r'(?:(?:照片|合影|合照|原图|图片|艺术照|普通照|自拍|画像|画作|那张|这张)'
-      r'(?=里|中|上|[，,。！？!?]|好看|好不好看|怎么样|是什么|的内容|的画面)'
+      r'(?=里|中|上|[，,。！？!?]|你觉得|你看|能看|好看|好不好看|怎么样|是什么|的内容|的画面)'
       r'|al_[0-9a-f]{16}(?=[^0-9a-zA-Z_]|$))',
     ).firstMatch(value);
     if (end != null) {

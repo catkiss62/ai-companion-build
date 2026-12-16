@@ -139,6 +139,8 @@ void main() {
         recentPhotoId: recent, inIslandThread: thread);
     expect(eligible('今天吃什么', thread: true), isFalse);
     expect(eligible('看看照片'), isFalse);
+    expect(eligible('鱼缸岛地图里有什么？', recent: 'photo'), isFalse);
+    expect(eligible('看看这张地图', thread: true), isFalse);
     expect(eligible('鱼缸岛相册里的照片'), isTrue);
     expect(eligible('你看看这张图', recent: 'photo'), isTrue);
     expect(eligible('看看这张图', thread: true, other: true), isFalse);

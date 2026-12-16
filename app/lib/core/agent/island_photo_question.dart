@@ -53,6 +53,8 @@ class IslandPhotoQuestion {
     required String? recentPhotoId, required bool inIslandThread,
   }) {
     final text = owner.header;
+    if (RegExp(r'地图|俯视图|第一视角|街景|(?:地点|建筑)的?照片').hasMatch(text) &&
+        !RegExp(r'相册|合照|合影|岛照|刚发|你发|自拍').hasMatch(text)) return false;
     if (hasNewImage || !_image.hasMatch(text) || owner.withdraw != null ||
         owner.messages.isNotEmpty || owner.addressedBody != null ||
         RegExp('群聊|群里|手机相册|游戏厅|微信|QQ|我的照片|我(?:刚才)?发的').hasMatch(text)) return false;

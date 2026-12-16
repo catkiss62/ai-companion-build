@@ -624,6 +624,9 @@ extension IslandDsh on IslandService {
     final fresh = status == 'succeeded' && read == _DshRead.fresh && !call.staleRead;
     if (call.requestedScene != null) {
       visual = await _observeRequestedScene(call, fresh);
+      // DSH renders caption-only text because the App handles the pixels
+      // separately. Keep the caption without its now misleading capability note.
+      text = text.replaceFirst('【这一页带了图，你这边看不了图；图上画的是】', '【岛服图注】');
     } else if (name == 'fishbowl_isle_look' &&
         args['topic'] == '怎么做' && args['verb'] == 'walk') {
       await _recordLook(call.fish, 'walk', fresh ? 'received' : 'unverified');

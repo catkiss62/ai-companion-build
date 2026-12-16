@@ -270,6 +270,7 @@ void main() {
         expect(seen, ['地图', '样子']);
         expect(writes, isEmpty);
         expect(result, contains('岛服图注'));
+        expect(result, isNot(contains('你这边看不了图')));
         expect(result, contains('蓝色高塔'));
         expect(result, isNot(contains('0123456789ab')));
         final checks = (await service.diagnostics())['lookChecks'] as List;

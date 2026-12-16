@@ -17,6 +17,7 @@ void main() {
     expect(choose('鱼缸岛，你能看到昨天晚上和阿晴的合影吗？'), same(night));
     expect(choose('你能看到的最新一张照片是什么？'), same(next));
     expect(choose('昨晚东街的照片里有什么'), same(night));
+    expect(choose('昨晚和阿晴的合影你觉得好看吗'), same(night));
     expect(choose('今天的照片里有什么'), same(next));
     expect(choose('相册倒数第二张照片'), same(night));
     expect(choose('倒数第一张照片'), same(day));
