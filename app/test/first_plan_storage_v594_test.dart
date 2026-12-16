@@ -284,6 +284,19 @@ void main() {
       expect(await secure.readAiWangYouApiKey(), 'local-fixture');
     });
 
+    test('interrupted first profile save cannot export an unusable V2 file', () async {
+      const endpoint = 'https://original.invalid/chat/completions';
+      await secure.saveFirstProfile('local-fixture', endpoint);
+      await plan.save(secure);
+      await storage.write(key:'deepseek_chat_endpoint',
+          value:'https://changed.invalid/chat/completions');
+      await expectLater(transfer.exportSaved(), throwsFormatException);
+      expect(await secure.readApiKey(),'local-fixture');
+      await secure.saveFirstProfile('local-fixture', endpoint);
+      final parsed = ModelNetworkConfigTransfer.parse(await transfer.exportSaved());
+      expect(parsed.secure['deepseek_endpoint'],endpoint);
+    });
+
     test('review incomplete v2 import preserves existing official access', () async {
       await plan.save(secure);
       await secure.writeApiKey('local-fixture');

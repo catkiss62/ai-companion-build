@@ -78,7 +78,7 @@ class ModelNetworkConfigTransfer {
       // Never show a corrupt JSON fragment containing credentials in the UI.
       throw const FormatException('本机接口配置格式有误，请检查并重新保存');
     }
-    return encoder.convert(<String, Object?>{
+    final text = encoder.convert(<String, Object?>{
       'schema': 'ai_companion_model_network_settings',
       'version': 2,
       'exported_at': DateTime.now().toIso8601String(),
@@ -86,6 +86,10 @@ class ModelNetworkConfigTransfer {
       'secure': credentials,
       'settings': await _readSettings(),
     });
+    // A half-saved local profile must not produce a file we cannot restore.
+    // Validate a decoded copy, preserving unset/default fields in the export.
+    parse(text);
+    return text;
   }
 
   static Map<String, String> _validatedMap(Object? raw, List<String> keys) {
