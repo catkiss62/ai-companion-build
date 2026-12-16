@@ -350,6 +350,21 @@ void main() {
       });
     }
 
+    test('missing first key write is different from an intentionally empty profile', () async {
+      const url = 'https://vision.invalid/v1';
+      await secure.saveVisionProfile('expected-key', url, 'vision-model');
+      // Simulate process death between saving the binding and the first key.
+      await storage.delete(key: 'qwen_vision_api_key');
+      await expectLater(transfer.exportSaved(), throwsFormatException);
+      await secure.saveVisionProfile('', url, '');
+      const replacement = 'https://other.invalid/v1';
+      final archive = await secure.readPortableSettings();
+      await secure.replacePortableSettings({...archive, 'qwen_vision_endpoint': replacement});
+      final file = ModelNetworkConfigTransfer.parse(await transfer.exportSaved());
+      expect(file.secure['vision_api_key'], isEmpty);
+      expect(file.secure['vision_endpoint'], replacement);
+    });
+
     test('review incomplete v2 import preserves existing official access', () async {
       await plan.save(secure);
       await secure.writeApiKey('local-fixture');

@@ -1,6 +1,7 @@
 import '../fishbowl/island_photo_library.dart';
 import '../fishbowl/island_service.dart';
 import '../models/chat_message.dart';
+import '../models/message_attachment.dart';
 import 'dsh_owner.dart';
 
 /// A photo pointer belongs to one private turn. No model-supplied message id
@@ -49,9 +50,11 @@ class IslandPhotoQuestion {
   );
   static bool mentionsPhoto(String text) => _image.hasMatch(text);
   static final _assistantPhoto = RegExp(
-    r'你(?:刚才|刚刚|刚|之前|先前|上次|曾经|发过来)?(?:给我)?(?:发|分享|晒)(?:给我|来|过|出)?(?:的|[这那]张)|'
+    r'你(?:刚才|刚刚|刚|之前|先前|上次|曾经)?(?:给我)?(?:发|分享|晒)(?:给我|过来|来|过|出)?(?:的|[这那]张)|'
     r'(?:刚才|刚刚|之前|上次)你(?:给我)?(?:发|分享|晒)',
   );
+  static bool isPhoto(MessageAttachment attachment) =>
+      attachment.isImage && !attachment.source.contains('sticker:');
 
   // A generic "this picture" follows the latest image. Only an explicit
   // reference to the island or the sender can look past an intervening image.
@@ -64,9 +67,7 @@ class IslandPhotoQuestion {
     for (final message in newestFirst.take(8)) {
       final age = before.difference(message.createdAt);
       if (age.isNegative || age >= const Duration(hours: 2)) continue;
-      final images = message.attachments.where(
-        (a) => a.isImage && !a.source.contains('sticker:'),
-      );
+      final images = message.attachments.where(isPhoto);
       if (images.isEmpty) continue;
       if (message.isAssistant && images.any((a) => isIslandImage(a.source))) {
         if (island || images.every((a) => isIslandImage(a.source))) {
@@ -92,13 +93,13 @@ class IslandPhotoQuestion {
         !RegExp(r'相册|合照|合影|岛照|刚发|你发|自拍').hasMatch(text)) return false;
     if (hasNewImage || !_image.hasMatch(text) || owner.withdraw != null ||
         owner.messages.isNotEmpty || owner.addressedBody != null ||
-        RegExp('群聊|群里|手机相册|游戏厅|微信|QQ|(?<!给)我的照片|我(?:刚才|刚刚|刚)?发的').hasMatch(text)) return false;
+        RegExp(r'群聊|群里|手机相册|游戏厅|微信|QQ|(?<!给)我的照片|(?<!给)我(?:刚才|刚刚|刚)?(?:给你)?发(?:给你)?的').hasMatch(text)) return false;
     if (_islandReference(owner)) return true;
     return !hasOtherRecentImage && (recentPhotoId != null || inIslandThread);
   }
 
   static final _detail = RegExp(
-    r'[图照影][上里中]|描述|看到了什么|看见什么|看清|有什么|画面|识[图别]|穿[的着了]|背景|颜色|好看吗|好不好看|评价|觉得|是谁|有谁|什么样|怎么样|啥样|几个人|在干嘛|是.{1,18}吗',
+    r'(?:照片|相片|图片|[图照影])[上里中]|描述|看到了什么|看见什么|看清|有什么|画面|识[图别]|穿[的着了]|背景|颜色|好看吗|好不好看|评价|觉得|是谁|有谁|什么样|怎么样|啥样|几个人|在干嘛|是.{1,18}吗',
   );
   static final _look = RegExp('你.{0,5}看|帮我看|能看|看得[到见清]|看不看得|认出|研究|观察|看看');
   static final _send = RegExp(
@@ -125,7 +126,7 @@ class IslandPhotoQuestion {
     // “你发给我的那张” points to an existing message. Only the
     // remaining clause can request a new outgoing attachment.
     final request = text.replaceAll(
-      RegExp('(?:发|分享|传)(?:给我|来|我|过来)(?:的|(?=[这那]张))'),
+      RegExp(r'(?:给我(?:发|分享|传|晒)(?:过来|过|来)?|(?:发|分享|传)(?:给我|来|我|过来))(?:的|(?=[这那]张))'),
       '的',
     );
     final question = request.replaceAll(_send, '');
@@ -141,7 +142,7 @@ class IslandPhotoQuestion {
     // different attachment, trigger a send, or override a literal refusal.
     final focused = _detail.hasMatch(question) || !send && _look.hasMatch(question);
     final implied = !send && (chat ? hint == 'chat' && recentPhotoId != null : hint == 'album') &&
-        RegExp(r'张.{0,4}呢|瞅|瞧|欣赏|点评|认得|认出来|注意到').hasMatch(question);
+        RegExp(r'(?:张.{0,4}|照片|相片|合照|合影|图片|岛照)呢|瞅|瞧|欣赏|点评|认得|认出来|注意到').hasMatch(question);
     final inspect = view ?? (focused || implied);
     if (!inspect && !send) return null;
     if (send && !inspect && !chat && !IslandPhotoLibrary.hasPhotoTarget(text))

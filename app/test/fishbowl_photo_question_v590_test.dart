@@ -183,6 +183,10 @@ void main() {
     expect(decide('岛上照片列表', view: true), isNull);
     expect(decide('你刚发的照片再发我', id: 'shared', view: false)!.send, isTrue);
     expect(decide('这张图如何', id: 'shared', view: true)!.send, isFalse);
+    const sent = '你刚才给我发的那张合照里有谁？';
+    expect(decide(sent, id: 'shared', view: true)!.send, isFalse);
+    expect(decide(sent, id: 'shared', view: false), isNull);
+    expect(decide('我刚才发给你的照片里有谁？', id: 'shared', view: true), isNull);
   });
 
   test('generic pointers follow the last photo, explicit references retain the island author', () {
@@ -198,6 +202,8 @@ void main() {
     final upload = image('upload', 'user', 'camera');
     final later = image('new', 'assistant', 'gallery');
     final sticker = image('sticker', 'user', 'sticker:smile');
+    expect(sticker.attachments.any(IslandPhotoQuestion.isPhoto), isFalse);
+    expect(upload.attachments.any(IslandPhotoQuestion.isPhoto), isTrue);
     String? target(String input, List<ChatMessage> history) {
       final match = IslandPhotoQuestion.recentPhoto(history, now, input);
       return IslandPhotoQuestion.detect(DshOwner.parse(input), recentPhotoId: match.id,
@@ -208,6 +214,7 @@ void main() {
     expect(target('这张图里有什么', [sticker, posted]), 'posted');
     expect(target('这张图里有什么', [upload, posted]), isNull);
     expect(target('你刚发的那张合影里有谁', [upload, posted]), 'posted');
+    expect(target('你刚才给我发的那张合照里有谁？', [upload, posted]), 'posted');
     expect(target('你刚发的那张合影里有谁', [later, posted]), isNull);
     expect(target('你刚发的岛照里有谁', [upload, posted]), 'posted');
     expect(target('你之前发的岛上的合照里有谁', [later, posted]), 'posted');

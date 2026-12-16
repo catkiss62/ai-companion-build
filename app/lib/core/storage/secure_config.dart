@@ -81,6 +81,9 @@ class SecureConfig {
   static String _bindingKey(String field) => 'model_origin_v1:$field';
 
   static String _binding(String key, String endpoint) {
+    // No origin is owned by an explicitly empty profile. A normal archive
+    // may replace its address without adding a key.
+    if (key.trim().isEmpty) return 'empty';
     final uri = Uri.parse(endpoint.trim());
     return sha256.convert(utf8.encode(jsonEncode([
       uri.scheme, uri.host, uri.port, key.trim(),
@@ -111,7 +114,7 @@ class SecureConfig {
       final model = (await modelReader?.call()) ?? '';
       if (stamp != await _bindingFor(field)) continue;
       // Old installations have no stamp until their first explicit save.
-      if (apiKey.isEmpty || stamp == null || stamp == _binding(apiKey, endpoint)) {
+      if ((!forExport && apiKey.isEmpty) || stamp == null || stamp == _binding(apiKey, endpoint)) {
         return (apiKey: apiKey, endpoint: endpoint, model: model);
       }
     }
@@ -739,6 +742,7 @@ class SecureConfig {
   }
 
   Future<void> clearApiKey() async {
+    await _bind(_endpointName, '', '');
     await _storage.delete(key: _apiKeyName);
   }
 }

@@ -433,7 +433,7 @@ class DurableGenerationRunner {
       final photoSource = mayAskAboutPhoto ? IslandPhotoQuestion.recentPhoto(
           islandHistory.reversed, user.createdAt, islandOwner.header) : null;
       final recentPhotoId = photoSource?.id;
-      final newImage = user.attachments.any((a) => a.isImage);
+      final newImage = user.attachments.any(IslandPhotoQuestion.isPhoto);
       final otherImage = photoSource?.other ?? false;
       final inIslandThread = mayAskAboutPhoto && islandOwner.referenceContext(recentIslandContext).isNotEmpty;
       final photoCandidate = mayAskAboutPhoto && IslandPhotoQuestion.candidate(islandOwner,
