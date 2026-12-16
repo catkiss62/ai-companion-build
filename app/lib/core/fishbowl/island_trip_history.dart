@@ -45,8 +45,9 @@ String? _routeProgress(Map payload, {Map? direct}) {
 // Apply the same checks to poll results, live events and immediate replies.
 Future<({Map row, String request})?> _tripEvidence(
   DatabaseExecutor db, String fish, String key, int born, Map row,
-  Map<String, dynamic>? travel, {required bool submission},
-) async {
+  Map<String, dynamic>? travel, {
+  required bool submission,
+}) async {
   final link = (await db.rawQuery('''
     SELECT i.request FROM island_dsh_ids i JOIN island_dsh_effects e
       ON e.fish=i.fish AND e.request=i.request
