@@ -19,3 +19,38 @@ class PromptCacheLayout {
           entry.key: _canonical(entry.value),
       });
 }
+
+/// Local to one planning loop. Keep the initial registry order and append
+/// newly available functions after the survivors. Store names only: permissions
+/// and schemas always come from the freshly filtered list.
+class PlanningToolOrder {
+  List<String> _previous = const [];
+
+  List<Map<String, Object?>> arrange(List<Map<String, Object?>> current) {
+    final available = <String, Map<String, Object?>>{};
+    for (final tool in current) {
+      final function = tool['function'];
+      final name = function is Map ? function['name'] : null;
+      if (tool['type'] != 'function' || name is! String ||
+          name.isEmpty || available.containsKey(name)) {
+        // Unknown shapes must reach normal validation without any changes.
+        _previous = const [];
+        return current;
+      }
+      available[name] = tool;
+    }
+    final ordered = <Map<String, Object?>>[];
+    final names = <String>[];
+    for (final name in _previous) {
+      final tool = available.remove(name);
+      if (tool != null) {
+        names.add(name);
+        ordered.add(tool);
+      }
+    }
+    names.addAll(available.keys);
+    ordered.addAll(available.values);
+    _previous = names;
+    return ordered;
+  }
+}

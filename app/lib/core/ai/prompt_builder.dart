@@ -87,11 +87,17 @@ class PromptBuildResult {
   final WorldBookTurnContext worldBookContext;
   final int stablePrefixLength;
 
-  // Only the island's private final reply uses this ordering. Never move a
-  // variable notice across dialogue history or omit per-turn evidence.
-  List<Map<String, Object?>> islandAnswerWith(List<Map<String,Object?>> notices) => [
-    ...messages.take(stablePrefixLength), ...notices, ...messages.skip(stablePrefixLength),
-  ];
+  // Keep the current identity and active books together. Never infer the
+  // boundary from message text or move a notice past a dialogue turn.
+  List<Map<String, Object?>> withTurnNotices(List<Map<String, Object?>> notices) {
+    if (notices.isEmpty) return messages;
+    final prefix = messages.take(stablePrefixLength);
+    if (prefix.any((m) => m['role'] != 'system')) return [...notices, ...messages];
+    return [...prefix, ...notices, ...messages.skip(stablePrefixLength)];
+  }
+
+  List<Map<String, Object?>> islandAnswerWith(List<Map<String, Object?>> notices) =>
+      withTurnNotices(notices);
   final DeepReflectionContext? deepReflection;
   final FormContextSnapshot formContext;
   final CreativePlayEvidence creativePlayEvidence;

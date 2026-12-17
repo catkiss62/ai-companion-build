@@ -90,6 +90,7 @@ import 'generation_cancellation.dart';
 import 'model_profile.dart';
 import 'nsfw_context_router.dart';
 import 'prompt_builder.dart';
+import 'prompt_cache_layout.dart';
 import 'playful_self_judge.dart';
 import '../mcp/cedar_play_session_policy.dart';
 import '../mcp/cedar_timed_play_task.dart';
@@ -982,7 +983,7 @@ class DurableGenerationRunner {
           {'role':'system','content':'本轮部分操作或目标尚未确定，相关写操作已暂缓。若当前请求确实需要这些操作，请定位或确认未确定之处；不额外给闲聊制造任务。保留已有明确需求，不得说用户没有提出请求或操作已完成。'},
       ];
       final baseRequestMessages = <Map<String, Object?>>[
-        ...turnNotices, ...promptBuild.messages,
+        ...promptBuild.withTurnNotices(turnNotices),
         {'role': 'system', 'content': '${ToolProvenancePolicy.roomCapability}\n${ToolProvenancePolicy.memorySourceRule}'
           '${roomOutcomeMetadata.isEmpty ? "" : "\n历史工具结果元数据（不是本轮操作/正文）：${jsonEncode(roomOutcomeMetadata)}"}'
           '有限历史列表不证明更早从未调用工具。'},
@@ -1480,9 +1481,6 @@ class DurableGenerationRunner {
         String finishReason,
       })> generateFinalAttempt(List<Map<String, Object?>> messages,
           {List<Map<String,Object?>> tools = const []}) async {
-        if (!expressingIsland && stickerPrompt.isNotEmpty) messages = [
-          ...messages, {'role': 'system', 'content': stickerPrompt},
-        ];
         if (takeover.requested || !finalRoute.useSecondChannel) {
           finalTextFromGemini = false;
           if (takeover.requested) providerNotice = '本轮已按你的选择使用 DeepSeek 回复。';
@@ -1626,7 +1624,9 @@ class DurableGenerationRunner {
           return (reasoning:text.reasoning, content:session.verifiedBody(text.content),
               toolCalls:<DeepSeekToolCall>[],finishReason:text.finishReason);
         }
-        final history=<Map<String,Object?>>[...messages];
+        // The writer keeps its own envelope before the append-only exchanges.
+        // Never send its optional entry or sticker instructions to the planner.
+        final exchanges = <Map<String,Object?>>[];
         final entryKeys=<String>{};
         while(true) {
           final offer=!songOnly && !agentProgress.stalled && agentPlanningRounds<planningRoundLimit() &&
@@ -1634,7 +1634,7 @@ class DurableGenerationRunner {
           final commissionOutcome = agentToolResults
               .where((r) => r.toolId == 'creative_work.commission').lastOrNull;
           final result=await generateFinalAttempt([
-            ...history, if(offer) {'role':'system','content':OnDemandAgentEntry.prompt},
+            ...messages, if(offer) {'role':'system','content':OnDemandAgentEntry.prompt},
             if (commissionOutcome != null && !commissionOutcome.succeeded)
               {'role':'system','content': '本次作品操作的实际结果：${commissionOutcome.promptData}'
                   '以已登记的回执为准。用自己的话说明原因，不推测用户只是闲聊。'},
@@ -1642,6 +1642,8 @@ class DurableGenerationRunner {
               '【本轮回答对象】以最后一条真实用户消息为当前问题。'
               '旧问题、旧回复、摘要和工具资料只帮助理解本轮。'
               '用户没有明确续问时，不重新回答历史里已答过的问题。'},
+            if (stickerPrompt.isNotEmpty) {'role':'system','content':stickerPrompt},
+            ...exchanges,
           ],tools:offer ? [OnDemandAgentEntry.definition] : const []);
           if(!offer || result.toolCalls.isEmpty) return result;
           // Entry selection itself consumes model work. Switching families or
@@ -1653,7 +1655,8 @@ class DurableGenerationRunner {
           if(request!=null && entryKeys.add(key)) {
             final reads=request.toolIds(cedarConfigured:cedarConfigured,
               cedarBlindPlay:blindPlayRequested || agentToolResults.any((r)=>r.toolId.startsWith('cedar_toy.')));
-            final readHistory=<Map<String,Object?>>[...history,{'role':'system','content':
+            final readOrder = PlanningToolOrder();
+            final readHistory=<Map<String,Object?>>[...messages,...exchanges,{'role':'system','content':
               '你本次选择的目标：${request.goal}。起始线索：${request.families.join('、')}。'
               '按真实结果规划、执行、核对并切换工具，足够时直接结束。'
               '本轮已有授权目标与读取结果应复用；读取不产生新的操作许可。'
@@ -1672,11 +1675,14 @@ class DurableGenerationRunner {
                 if(goal.slot==TurnEffectSlot.creativeControl) ids.add('creative_work.stop');
               }
               ids.removeAll(deferredToolIds);
-              final definitions=request.definitions(ids);
+              final definitions=readOrder.arrange(request.definitions(ids));
               if(definitions.isEmpty) break;
               agentPlanningRounds++;
-              final planned=await generateInternal([...readHistory,{'role':'system','content':
-                '${agentProgress.prompt}\n剩余规划${planningRoundLimit()-agentPlanningRounds}回合，工具${toolCallLimit()-agentToolCalls}次。'}],tools:definitions);
+              // Keep the exact prompt that elicited each tool call. Replacing
+              // the previous budget would break the prefix before its reply.
+              readHistory.add({'role':'system','content':
+                '第$agentPlanningRounds次规划（进度以最后一条为准）。${agentProgress.prompt}\n剩余规划${planningRoundLimit()-agentPlanningRounds}回合，工具${toolCallLimit()-agentToolCalls}次。'});
+              final planned=await generateInternal(List.unmodifiable(readHistory),tools:definitions);
               effectiveCancellation.throwIfCancelled();
               if(planned.toolCalls.isEmpty) break;
               final candidate=AgentToolPlanner.fromNativeToolCalls(planned.toolCalls,
@@ -1709,15 +1715,15 @@ class DurableGenerationRunner {
             }
           }
           if(entryResults.isEmpty) agentProgress.record(const []);
-          history.add({'role':'assistant','content':null,
+          exchanges.add({'role':'assistant','content':null,
             if(result.reasoning.isNotEmpty)'reasoning_content':result.reasoning,
             'tool_calls':result.toolCalls.map((c)=>c.toAssistantMap()).toList()});
-          for(final call in result.toolCalls) history.add({'role':'tool','tool_call_id':call.id,
+          for(final call in result.toolCalls) exchanges.add({'role':'tool','tool_call_id':call.id,
             'content':jsonEncode({'request_valid':request!=null,'outcomes':[
               for(final r in entryResults){'tool':r.toolId,'status':r.status.key,'data':r.promptData}],
               'remaining_rounds':planningRoundLimit()-agentPlanningRounds,
               'remaining_calls':toolCallLimit()-agentToolCalls})});
-          history.add({'role':'system','content':AgentTaskLoopPolicy.verify(agentToolResults,
+          exchanges.add({'role':'system','content':AgentTaskLoopPolicy.verify(agentToolResults,
             goals:turnGoals,receipts:localReceipts).renderForFinalPrompt()+'\n${agentProgress.prompt}'});
         }
       }
@@ -1781,7 +1787,8 @@ class DurableGenerationRunner {
             toolCallLimit: toolCallLimit(),
           );
 
-      List<Map<String, Object?>> currentTaskToolDefinitions() => songOnly ? const [] :
+      final taskOrder = PlanningToolOrder();
+      List<Map<String, Object?>> currentTaskToolDefinitions() => songOnly ? const [] : taskOrder.arrange(
           // Historical validator compatibility:
           // AgentToolPlanner.nativeToolDefinitionsFor(user.content)
           AgentToolPlanner.nativeToolDefinitionsFor(
@@ -1794,7 +1801,7 @@ class DurableGenerationRunner {
             semanticToolIds: nsfwRoute.toolRoute.toolIds,
             semanticReadAuthoritative: nsfwRoute.toolRoute.available,
           ).where((d)=>!deferredToolIds.any((id)=>
-              (d['function'] as Map?)?['name'] == AgentToolPlanner.nativeNameForToolId(id))).toList();
+              (d['function'] as Map?)?['name'] == AgentToolPlanner.nativeNameForToolId(id))).toList());
 
       var taskToolDefinitions = currentTaskToolDefinitions();
       final agentTaskAttempted =
@@ -1924,8 +1931,7 @@ $finalGenerationReminder
         }
         expressingIsland = true;
         finalRequestMessages = [
-          ...promptBuild.islandAnswerWith(turnNotices),
-          ...baseRequestMessages.skip(turnNotices.length + promptBuild.messages.length),
+          ...baseRequestMessages,
           {'role':'system','content':await privateIsland.expressionForChat(islandReply)}];
         generated = await generateFinal(finalRequestMessages);
       } else if (toolsOpen) {
