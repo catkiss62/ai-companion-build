@@ -7,11 +7,14 @@ class _DshState {
   int generation = 0;
   final chunks = <String, (Uint8List, int)>{};
   final turns = <String, _DshTurn>{};
+  // Same lifetime as the bound workspace. No excerpts in receipts or backups.
+  final visitHints = <(String, String, int, _VisitRow), String>{};
   Map<String, dynamic> social = {};
   void clear() {
     generation++;
     key = null;
     turns.clear();
+    visitHints.clear();
     chunks.clear();
     social = {};
   }

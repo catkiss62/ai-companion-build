@@ -45,6 +45,7 @@ void main() {
     FirstChannelRole role = FirstChannelRole.first,
     String lane = 'cedar_background_plan',
     bool correction = false,
+    String gameStep = 'private-game-id',
   }) =>
       client.streamChat(
         apiKey: 'private-official-key',
@@ -58,7 +59,7 @@ void main() {
         firstChannelSession: session,
         firstChannelRole: role,
         usageLane: lane,
-        usageExecutionId: 'private-game-id',
+        usageExecutionId: gameStep,
       );
   Future<Map<String, dynamic>> outcome() => client.jsonCompletion(
     apiKey: 'private-official-key',
@@ -118,6 +119,20 @@ void main() {
     expect(field('stage'), everyElement('initial'));
     expect(field('lane'), everyElement('cedar_background_plan'));
     expect(field('request_id').toSet().single, isNotEmpty);
+    expectPrivate();
+  });
+
+  test('a game correction shares the step, while provider retries share the request', () async {
+    const step = 'fc752abd-5350-4874-9f2e-28d87a28800e';
+    respond = (_) async => calls.length == 1 ? sse('data: [DONE]\n\n') : sse(usage);
+    await send(gameStep: step).drain<void>();
+    session = FirstChannelSession(retryDelay: Duration.zero);
+    await send(correction: true, gameStep: step).drain<void>();
+    expect(field('attempt'), [1, 2, 1]);
+    expect(field('game_step'), [step, step, step]);
+    expect(field('stage'), ['initial', 'initial', 'correction']);
+    expect(field('request_id').toSet(), hasLength(2));
+    expect(rows.first['request_id'], rows[1]['request_id']);
     expectPrivate();
   });
 

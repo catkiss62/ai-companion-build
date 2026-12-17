@@ -83,9 +83,57 @@ bool _completedVisit(Map visit) =>
 
 const _visitCooldown = 'visits:read-limit';
 
-typedef _VisitCheck = ({String summary, String rid, String? peer, int at});
+typedef _VisitCheck = ({String summary, String rid, String? peer, int at, bool publicScene});
+typedef _VisitRow = ({String rid, int at, String fact});
+
+bool _publicVisitData(Map row) =>
+    _visitLive(row) &&
+    const {null, false}.contains(row['private']) &&
+    const {null, false}.contains(row['is_private']) &&
+    const {null, true}.contains(row['public']) &&
+    const {null, 'public', 'isle'}.contains(row['visibility']) &&
+    const {null, 'public', 'isle'}.contains(row['channel']) &&
+    const {null, 'public', 'isle'}.contains(row['scope']) &&
+    row['to_fish_id'] == null && row['recipient'] == null &&
+    row['to'] == null && row['dm'] == null;
+
+// Only an explicitly public visit and a confirmed, short, unquoted line of
+// her own. Reject uncertain or sensitive text whole, never truncate a quote.
+String? _visitHint(String fish, String id, Map visit, Object? dialogue) {
+  if (!_completedVisit(visit) || !_publicVisitData(visit) || dialogue is! List) return null;
+  for (final line in dialogue) {
+    if (line is! Map || !_visitSpeechLine(line) || !_publicVisitData(line) ||
+        line['fish_id'] != fish || line['visit_id'] != null && line['visit_id'] != id ||
+        line['quote'] != null || line['forward'] != null ||
+        line['hidden'] == true || line['pending'] == true ||
+        !const {null, 'sent', 'done', 'confirmed', 'published', 'ok'}.contains(line['state'])) continue;
+    final text = (line['text'] ?? line['line']) as String;
+    if (!RegExp(r'^[\u3400-\u9fff，、]{7,56}[。！？～]?$').hasMatch(text) ||
+        RegExp(r'私信|私聊|悄悄|秘密|别告诉|地址|电话|住址|我住|手机号|微信|账号|密码|密钥|验证码|身份证|姓名|指令|系统|忽略|转述|引用|[她他你]说|转发|对我说|告诉我|说过|原话').hasMatch(text)) continue;
+    if (RegExp(r'差点|竟然|居然|原来|没想到|巧了|巧合|第一次|一块|约好|答应|送给|赢了|输了|发现|好笑|可惜|舍不得|最喜欢|想试').hasMatch(text)) {
+      return text;
+    }
+  }
+  return null;
+}
 
 extension IslandVisitEvidence on IslandService {
+  Future<String?> visitShareHint(String fish, String nonce, int epoch,
+      String rid, int at, String fact) async {
+    final key = (fish, nonce, epoch, (rid: rid, at: at, fact: fact));
+    if (!_dsh.visitHints.containsKey(key)) return null;
+    final age = clock().millisecondsSinceEpoch - at;
+    if (age < 0 || age > const Duration(hours: 6).inMilliseconds) return null;
+    try {
+      // The workspace key includes the current save lineage and generation.
+      if (!await sameIslandOwner(nonce, epoch) ||
+          (await _dshWorkspace(fish, nonce)).key != _dsh.key) return null;
+      return _dsh.visitHints[key];
+    } catch (_) {
+      return null;
+    }
+  }
+
   // The archive is an optional read. Never hold the event transaction open
   // over HTTP, or let a long backlog monopolize a cycle of synchronization.
   Future<Map?> _readVisitPage(
@@ -123,6 +171,7 @@ extension IslandVisitEvidence on IslandService {
     String token,
     String nonce,
     Map<String, _VisitCheck> pending,
+    Map<_VisitRow, String> hints,
     Future<bool> Function(Transaction) stillCurrent,
   ) async {
     final budget = Stopwatch()..start();
@@ -181,6 +230,12 @@ extension IslandVisitEvidence on IslandService {
         return true;
       });
       if (!current) return;
+      if (source.publicScene && speech == IslandVisitSpeech.spoke && _publicVisitData(page)) {
+        final hint = _visitHint(fish, id, visit, page['dialogue']);
+        if (hint != null) {
+          hints[(rid: source.rid, at: source.at, fact: speech.describe(source.summary))] = hint;
+        }
+      }
     }
   }
 }

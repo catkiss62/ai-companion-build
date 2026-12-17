@@ -267,6 +267,7 @@ extension IslandEvents on IslandService {
     }
     final db = await store.db;
     final visits = <String, _VisitCheck>{};
+    final hints = <_VisitRow, String>{};
     final after = next ?? cursor;
     Future<bool> ownsPage(
       Transaction txn,
@@ -302,7 +303,7 @@ extension IslandEvents on IslandService {
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
       for (final item in items.whereType<Map>()) {
-        await _recordIslandEvent(txn, fish, item, now: clock(), visits: visits);
+        await _recordIslandEvent(txn, fish, item, now: clock(), visits: visits, hints: hints);
       }
       await txn.update(
         'island_stream',
@@ -318,10 +319,21 @@ extension IslandEvents on IslandService {
           call.token,
           call.nonce,
           visits,
+          hints,
           (txn) => ownsPage(txn, after),
         );
       } catch (_) {
         /* provisional evidence remains in the device journal */
+      }
+    }
+    if (hints.isNotEmpty && call.key == _dsh.key && call.generation == _dsh.generation) {
+      final cache = _dsh.visitHints;
+      final cutoff = clock().subtract(const Duration(hours: 6)).millisecondsSinceEpoch;
+      cache.removeWhere((k, _) => k.$4.at < cutoff);
+      for (final entry in hints.entries) {
+        if (entry.key.at < cutoff) continue;
+        cache[(fish, call.nonce, call.epoch, entry.key)] = entry.value;
+        if (cache.length > 12) cache.remove(cache.keys.first);
       }
     }
   }
@@ -432,6 +444,7 @@ Future<void> _recordIslandEvent(
   Map event, {
   required DateTime now,
   required Map<String, _VisitCheck> visits,
+  required Map<_VisitRow, String> hints,
 }) async {
   final id = _islandId(event['id']),
       at = islandEpoch(event['ts']),
@@ -697,6 +710,8 @@ Future<void> _recordIslandEvent(
       detail = place.isEmpty ? '和$who见了面。' : '在$place和$who见了面。';
     }
     final speech = IslandVisitSpeech.fromDialogue(fish, data, data['dialogue']);
+    final publicScene = _publicVisitData(event) && _publicVisitData(data) &&
+        (data['place'] == 'isle' || data['visibility'] == 'public' || data['public'] == true);
     if (speech == IslandVisitSpeech.unknown &&
         (_completedVisit(data) ||
             (state.isEmpty &&
@@ -708,10 +723,16 @@ Future<void> _recordIslandEvent(
         at: at,
         peer: peer is Map ? _islandId(peer['fish_id']) : null,
         summary: detail,
+        publicScene: publicScene,
       );
     }
     final hasFact = detail.isNotEmpty;
     detail = speech.describe(detail);
+    if (publicScene && speech == IslandVisitSpeech.spoke && entity != null &&
+        _isVisitId(entity) && data['visit_id'] == entity) {
+      final hint = _visitHint(fish, entity, data, data['dialogue']);
+      if (hint != null) hints[(rid: rid, at: at, fact: detail)] = hint;
+    }
     important =
         hasFact &&
         (hasSummary ||

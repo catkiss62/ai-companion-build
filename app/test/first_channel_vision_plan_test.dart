@@ -227,6 +227,9 @@ void main() {
 
   for (final failure in ['quota', 'invalid', 'transient']) {
     test('Qwen then $failure on plan falls back with original model and body exactly once', () async {
+      final trace = <Map<String,Object?>>[];
+      FirstChannelTrace.writer = (row) async { trace.add(row); };
+      addTearDown(() { FirstChannelTrace.writer = null; });
       final result = await observe(route: ImageVisionRoute.qwen, handler: (r) async {
         if (r.url.toString() == _qwen) return http.Response('', 503);
         if (r.url.toString() == FirstChannelPlan.endpoint) {
@@ -254,6 +257,15 @@ void main() {
       expect(ledger, hasLength(1));
       final usage = (await ModelUsageTelemetry.planDaily(db))['total'] as Map;
       expect(usage['attempts'], failure == 'transient' ? 2 : 1);
+      expect(trace.map((row) => row['provider']), [
+        'm_plan', if (failure == 'transient') 'm_plan', 'official',
+      ]);
+      expect(trace.map((row) => row['request_id']).toSet(), hasLength(1));
+      expect(trace.map((row) => row['mode']), everyElement('vision'));
+      expect(trace.last['usage'], isTrue);
+      expect(trace.last['outcome'], 'ok');
+      expect(jsonEncode(trace), isNot(contains('独立观察')));
+      expect(jsonEncode(trace), isNot(contains('secret')));
       expect(usage['reported'], 0);
       expect(jsonEncode(ledger), isNot(contains('secret')));
       expect(jsonEncode(ledger), isNot(contains('独立观察')));

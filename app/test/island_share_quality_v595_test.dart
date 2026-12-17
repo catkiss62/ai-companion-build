@@ -10,7 +10,11 @@ import 'package:ai_companion_localfirst/core/fishbowl/island_stories.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'support/dsh_events.dart';
 
 class _Outbox extends IslandOutbox {
   final drafts = <String>[];
@@ -41,6 +45,10 @@ void main() {
   late AppDatabase app;
   late Database local;
   late IslandStories stories;
+  late IslandService service;
+  late List<Map<String, Object?>> events;
+  late Map<String, Object?> transcript;
+  final requests = <String>[];
   late _Outbox outbox;
   late DateTime now;
   late Map<String, dynamic> decision;
@@ -68,10 +76,20 @@ void main() {
     await store.setEnabled('fish1', true);
     await store.autonomy('fish1', true);
     outbox = _Outbox();
-    final service = IslandService(
+    events = [];
+    transcript = {};
+    requests.clear();
+    service = IslandService(
       store: store,
       clock: () => now,
-      client: IslandClient(open: () => throw StateError('unexpected network')),
+      dshTransport: DshTestTransport(),
+      client: IslandClient(open: () => MockClient((request) async {
+        final path = request.url.pathSegments.last;
+        requests.add(path);
+        expect(request.method, 'GET');
+        final page = path == 'events' ? {'items': events, 'next': 'after_1'} : transcript;
+        return http.Response.bytes(utf8.encode(jsonEncode(page)), 200);
+      })),
       readCredential: () async =>
           jsonEncode({'id': 'fish1', 'nonce': 'n', 'token': 'fbo_fixture'}),
       writeCredential: (_) async {},
@@ -202,5 +220,62 @@ void main() {
     expect(await shared('a'), 0);
     expect(await shared('b'), 0);
     expect(outbox.drafts, isEmpty);
+  });
+
+  const own = '我竟然给每朵浪花都取了名字。';
+  Future<IslandStory> syncVisit({bool archive = false, bool isPrivate = false}) async {
+    final visit = {
+      'state': 'done', 'place': 'isle', 'visit_id': 'v_1',
+      'with': {'fish_id': 'other', 'name': '同伴'},
+      'summary': '在海边散步。',
+      if (isPrivate) 'private': true,
+    };
+    const dialogue = [
+      {'fish_id': 'other', 'text': '我竟然在这里碰见了你。'},
+      {'fish_id': 'fish1', 'text': '我的密码竟然被猜中了。'},
+      {'fish_id': 'fish1', 'private': true, 'text': '我竟然睡了整整半天。'},
+      {'fish_id': 'fish1', 'deleted': true, 'text': '我竟然忘记带书出门。'},
+      {'fish_id': 'fish1', 'text': own},
+    ];
+    events = [{
+      'kind': 'visit', 'id': 1, 'ts': now.millisecondsSinceEpoch ~/ 1000,
+      'data': {...visit, if (!archive) 'dialogue': dialogue},
+    }];
+    transcript = {'visit': visit, 'dialogue': dialogue};
+    await service.dshBackground('n', 'sync', cancelled: () async => false);
+    return (await stories.offer(now))!;
+  }
+
+  for (final archive in [false, true]) {
+    test('one confirmed public line, no extra read or stored transcript (archive=$archive)', () async {
+      final ticket = await syncVisit(archive: archive);
+      final row = ticket.row;
+      expect(ticket.fact, isNot(contains(own)));
+      expect(await service.visitShareHint(ticket.fish, 'other', ticket.epoch,
+          row['rid'] as String, row['at'] as int, ticket.fact), isNull);
+      expect(await service.visitShareHint(ticket.fish, ticket.nonce, ticket.epoch + 1,
+          row['rid'] as String, row['at'] as int, ticket.fact), isNull);
+      decision = {'share': false};
+      await deliver(ticket);
+      expect(requests, ['events', if (archive) 'v_1']);
+      expect(prompts.single['本人公开发言'], own);
+      expect(jsonEncode(prompts.single), isNot(matches(RegExp(r'.*(密码|睡了整整|碰见了你|忘记带书).*'))));
+      expect(jsonEncode(await local.query('island_stories')), isNot(contains(own)));
+    });
+  }
+
+  test('a private visit never contributes a line', () async {
+    final ticket = await syncVisit(isPrivate: true);
+    decision = {'share': false};
+    await deliver(ticket);
+    expect(prompts.single.containsKey('本人公开发言'), isFalse);
+  });
+
+  test('stopping the bound island session drops volatile details', () async {
+    final ticket = await syncVisit();
+    await service.dshStop();
+    decision = {'share': false};
+    await deliver(ticket);
+    expect(prompts.single.containsKey('本人公开发言'), isFalse);
   });
 }
