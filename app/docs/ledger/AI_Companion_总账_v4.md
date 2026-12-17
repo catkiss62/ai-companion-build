@@ -2,7 +2,7 @@
 
 ## 当前接班快照
 
-- **+596 签名构建中。** 用户要求交付岛上分享和 M Plan 修改。起点 be73ce9，应用 0cdacc6 已通过系统 #644。见文末「+596 签名交付」。
+- **v0.42.352+596 已构建、签名、验包并交付，待真机。** agent/v042107-review-recovery，应用 2794b97，传输 c2fed3e。[构建 #2038](https://github.com/catkiss62/ai-companion-build/actions/runs/49995091396) 及[系统 #647](https://github.com/catkiss62/ai-companion-build/actions/runs/49995091418) 通过。下一步从文末「+596 签名交付」和上节真机清单检查岛上分享与 firstChannelRoutes。
 
 - **+595 后续改动已推送，系统 CI 通过，未构建 APK，待真机。** 分支 agent/v042107-review-recovery，代码 0cdacc6。[系统 #644](https://github.com/catkiss62/ai-companion-build/actions/runs/49988445803) 和 [范围 #2033](https://github.com/catkiss62/ai-companion-build/actions/runs/49988445773) 通过。鱼缸岛一次比较最多四件事，可参考本人已核实的公开见面短句。游戏厅仅适配订阅请求，官方兜底按原策略执行，脱敏诊断 firstChannelRoutes 支持逐次核对。当前安装包仍是 v0.42.351+595，未包含本批修改。下一步看文末「岛上分享与游戏厅订阅兼容」真机清单，按用户安排构建。
 
@@ -4851,3 +4851,6 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 2026-12-17 开工。基于上节修改，计划仅更新构建版本与产物名，沿用 arm64 与原私测签名，核验后交付。未真机验证。
 
 - b0822e5 更新包版本和工作流后，文档 #414 检出自检读取器和总账源码身份仍为旧版本。同步两处后重新构建，弃用 #2036，数据库仍为 67。
+
+- 992a23f 修正身份后文档 #415 通过，#2037 在旧版本白名单处失败。2794b97 仅向 16 份历史校验器追加精确版本对，未去掉旧断言。系统 #647、主构建 #2038 成功，原产物 17090787774。传输提交 c2fed3e 对应 [#24](https://github.com/catkiss62/ai-companion-build/actions/runs/50001662960)，取消重复系统运行 #648。
+- 四段传输文件及原包 SHA-256 均通过。独立读取签名时兼容额外空字段后验证 v2 签名与内容摘要，证书 305eb3d80983b963c64818ddf1ad561f279de6d47b3ed2c781ada448c7c25148，com.aicompanion.localfirst，0.42.352 / 596，arm64-v8a，1489 项 CRC 通过。APK 859539949 字节，SHA-256 08c0d879dba460be13709bd7e713f5557f73fb9717a4791462a69bb9212752c6。Little-Whale-596.z01 和 Little-Whale-596.zip 同目录从 zip 解压，合并验算一致。尚未真机覆盖安装或验证真实订阅计费，按上节清单继续。
