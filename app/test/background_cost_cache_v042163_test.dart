@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:ai_companion_localfirst/core/ai/background_cost_policy.dart';
 import 'package:ai_companion_localfirst/core/ai/prompt_cache_layout.dart';
+import 'package:ai_companion_localfirst/core/creative/creative_model_binding.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_autonomy_policy.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_inspiration_engine.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_store.dart';
@@ -84,6 +85,10 @@ void main() {
     final work = store.autonomousWork({'id': 'synthetic-idea', 'brief': '一盏灯',
       'motive': '想试试光影', 'evidence': <Object?>[]}, peak,
       model: 'deepseek-flash', effort: 'high');
+    // Exercise a live autonomous job. Unverifiable legacy orders are a
+    // separate migration case and should pause without incurring a charge.
+    work.addAll((await CreativeModelBinding.capture()).fields('deepseek-flash'));
+    expect(work['api_profile_id'], isNotEmpty);
     final key = CreativeStore.key(work['id'] as String);
     await db.setSetting(key, jsonEncode(work));
     var calls = 0;
