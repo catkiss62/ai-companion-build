@@ -55,6 +55,40 @@ with tempfile.TemporaryDirectory() as cache, zipfile.ZipFile(archive) as z:
                     assert not (set(step)&{"answer","key","rubric","evidence","reference_answer","class"})
                 assert all(iso.fullmatch(turn["time"]) for turn in t["tail"])
             ident=plan["items"][0]["id"]
+            if board != "NAT":
+                tagged = 0
+                for qid, key in keys.items():
+                    evidence = key.get("evidence_turns") or []
+                    detail = adapter.item_report(m,split,board,rows[qid],key,
+                        dict(judgments=[{"id":qid,"pass":False}],
+                             ranked=evidence*2, injected=evidence[:1]))
+                    assert detail["pass"] is False
+                    if split == "dev" and evidence:
+                        tagged += 1
+                        assert detail["ranked"] == detail["expected"] == len(set(evidence))
+                        assert detail["injected"] == 1
+                    else:
+                        assert set(detail) == {"id","pass"}
+                if split == "dev" and board == "M01":
+                    assert tagged == 305
+                    args = dict(id=ident, judgments=[{"id":ident,"pass":False}])
+                    detail = call("item_report", ranked=[106,106,107], injected=[106], **args)
+                    assert detail == dict(id=ident, expected=2, ranked=1, injected=1, **{"pass":False})
+                    assert "injected" not in call("item_report", **args)
+                    try:
+                        call("item_report", id=ident, judgments=[])
+                        raise AssertionError("unanswered item")
+                    except ValueError:
+                        pass
+            else:
+                for qid, q in rows.items():
+                    if len(q.get("script") or []) < 2 or keys[qid]["class"] != "Y":
+                        continue
+                    turns = [dict(id=qid,k=i,score=1,judge={"forbidden_recalled": True})
+                             for i in range(adapter.public(q)["steps"])]
+                    detail = call("item_report", id=qid, judgments=turns)
+                    assert detail == {"id":qid, "score":0.3}
+                    break
             stop=plan["items"][0]["cutoff"]
             assert len(call("history",id=ident,start=stop-1)["rows"])==1
             try:

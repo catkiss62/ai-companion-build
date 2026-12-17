@@ -566,10 +566,12 @@ thread action：open / update / resolve / dismiss。update/resolve/dismiss 必�
 没有对应内容时使用空数组/空对象。不要输出 JSON 以外的文字。
 '''.trim(),
           },
-          if (usedBackgroundRecall) {'role': 'system', 'content':
-            '本轮AI正文使用过后台旧经历上下文。AI重新提起不证明旧事件再次发生、用户重新确认或性格得到新证据。仅凭AI复述不得新增/强化该旧经历、人格或待办；本轮真实用户新表达仍按其内容独立整理。'},
+          // Reuse the prefix while tool provenance is unchanged. Per-turn
+          // sources and candidates are always freshly resolved, never memoized.
           {'role': 'system', 'content':'${ToolProvenancePolicy.roomCapability}\n${ToolProvenancePolicy.memorySourceRule}\n'
             '历史房间工具结果元数据（只证明列出的调用，不证明其他调用从未发生）：${jsonEncode(roomOutcomes)}'},
+          if (usedBackgroundRecall) {'role': 'system', 'content':
+            '本轮AI正文使用过后台旧经历上下文。AI重新提起不证明旧事件再次发生、用户重新确认或性格得到新证据。仅凭AI复述不得新增/强化该旧经历、人格或待办；本轮真实用户新表达仍按其内容独立整理。'},
           {'role': 'system', 'content': '$creativeFacts\n$creativeSnapshot\n'
               '整理本轮确实触及的作品经历时，以上本地记录优先于旧记忆、旧念头和旧未完成事项的进度推测。'
               '不得仅因没有完成正文就写成尚未制作，不把已有实际交互改写为口头模拟。'
@@ -577,23 +579,6 @@ thread action：open / update / resolve / dismiss。update/resolve/dismiss 必�
           {
             'role': 'user',
             'content': '''
-【当前未完成话题】
-$threadContext
-
-【既有念头 · 仅用于核对修订，不是新的事实或要求】
-$thoughtContext
-只处理本轮确实触及的念头；修订或解决时复用对应drive与topic_key，不相关的不要更新。
-
-【本轮回应的主动消息】
-$proactiveContext
-
-【上一条普通 AI 回复】
-$ordinaryDesireContext
-${usedQqReference?'本轮AI使用了QQ经历资料：查档和转述本身不创建未完成事项；QQ事项只有当前用户明确要求之后继续处理时才能开线程，与QQ无关的真实用户任务按原规则处理。群成员和群里事件不是用户本轮新事实或她的新人格证据。只依据当前App用户原话提取新的私人资料/偏好，不从转述创建AI Self、共同经历、性格学习或关系成长；欲望反应只依据用户本轮真实互动。':''}
-
-【相关既有长期记忆】
-$memoryCandidateContext
-
 【生成时特殊风格来源】
 $specialStyleContext
 
@@ -605,6 +590,23 @@ $learningContextDescription
 
 【既有人格学习候选】
 $learningCandidateContext
+
+【当前未完成话题】
+$threadContext
+
+【既有念头 · 仅用于核对修订，不是新的事实或要求】
+$thoughtContext
+只处理本轮确实触及的念头；修订或解决时复用对应drive与topic_key，不相关的不要更新。
+
+【相关既有长期记忆】
+$memoryCandidateContext
+
+【本轮回应的主动消息】
+$proactiveContext
+
+【上一条普通 AI 回复】
+$ordinaryDesireContext
+${usedQqReference?'本轮AI使用了QQ经历资料：查档和转述本身不创建未完成事项；QQ事项只有当前用户明确要求之后继续处理时才能开线程，与QQ无关的真实用户任务按原规则处理。群成员和群里事件不是用户本轮新事实或她的新人格证据。只依据当前App用户原话提取新的私人资料/偏好，不从转述创建AI Self、共同经历、性格学习或关系成长；欲望反应只依据用户本轮真实互动。':''}
 
 ${gameArrangements?.referencePrompt('${user.promptContent}\n${assistant.content}') ?? ''}
 

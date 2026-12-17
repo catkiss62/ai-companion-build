@@ -77,6 +77,20 @@ void main() {
     },
   );
 
+  test('Saturday work and the next confirmed rest day stay explicit after midnight', () async {
+    final date = DateTime(2026,12,18,1,21);
+    await MonthlyRestDays(date, [6,12,13,20,26,27]).save(db);
+    final prompt = (await MonthlyRestDays.forPrompt(db,date))!;
+    expect(prompt, contains('后天 2026-12-20（周日）：休息日'));
+    expect(prompt, contains('休息前最后一个工作日是 2026-12-19（周六）'));
+    expect(prompt, contains('下一休息日是 2026-12-20'));
+    expect(await MonthlyRestDays.forPrompt(db,DateTime(2026,12,18,18)), prompt);
+    expect(await MonthlyRestDays.forPrompt(db,DateTime(2026,12,20)), isNot(contains('休息前最后一个工作日是')));
+    expect(await MonthlyRestDays.forPrompt(db,DateTime(2026,12,31)), isNot(contains('下一休息日是')));
+    await MonthlyRestDays(DateTime(2027,1),[2]).save(db);
+    expect(await MonthlyRestDays.forPrompt(db,DateTime(2026,12,31)),contains('休息前最后一个工作日是 2027-01-01'));
+  });
+
   test(
     'tomorrow uses the roster of its own local month, including New Year',
     () async {

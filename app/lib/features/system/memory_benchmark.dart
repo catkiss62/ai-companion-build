@@ -13,6 +13,7 @@ import '../../core/ai/deepseek_client.dart';
 import '../../core/ai/final_reply_route.dart';
 import '../../core/ai/final_reply_failure_policy.dart';
 import '../../core/ai/first_channel_model.dart';
+import '../../core/ai/first_channel_route.dart' show FirstChannelSession;
 import '../../core/ai/memory_extractor.dart';
 import '../../core/ai/prompt_builder.dart';
 import '../../core/database/app_database.dart';

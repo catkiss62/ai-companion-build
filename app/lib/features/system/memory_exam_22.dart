@@ -22,14 +22,21 @@ class MemoryExam22 with _ExamJournal {
   bool _meterFailed = false;
   int _events = 0;
   double _memoryShare = 0;
-  double _estimated = 0;
+  // UI-only equivalents. The original cost/score uses its own token counts.
+  double livePeak = 0;
+  int liveCalls = 0;
+  int unknownCache = 0;
+  bool incompleteUsage = false;
+  final results = <BenchmarkReport>[];
+  static double peakPrice(int input, int output, int hits) =>
+      ((input - hits) * 2 + hits * 0.04 + output * 8) / 1000000;
   int _written = 0;
   int _completed = 0;
 
   AppDatabase get settings => AppDatabase.instance;
   DeepSeekClient createClient(Future<void> Function(DeepSeekUsageEvent) meter) =>
       DeepSeekClient(retryMalformedJson:true,abortWhen:() async => _session.stopped,
-          onUsage:meter);
+          onUsage:meter, onMissingJsonUsage:_missingUsage);
 
   void stop() => _session.stopped = true;
 
@@ -61,12 +68,34 @@ class MemoryExam22 with _ExamJournal {
     return ends.values.fold<int>(0,(n,x)=>n+x);
   }
 
+  Future<Database> _open22(Directory dir) async {
+    final db = await _openJournal(dir);
+    try {
+      await db.transaction((txn) async {
+        await txn.execute('CREATE TABLE IF NOT EXISTS usage22('
+            'phase TEXT,lane TEXT,provider TEXT,model_hash TEXT,'
+            'input INTEGER,output INTEGER,estimate REAL,memory INTEGER,cache_hit INTEGER)');
+        final columns = await txn.rawQuery('PRAGMA table_info(usage22)');
+        if (!columns.any((col) => col['name']=='cache_hit')) {
+          // Pre-upgrade rows lack reliable cache splits. Leave them NULL.
+          await txn.execute('ALTER TABLE usage22 ADD COLUMN cache_hit INTEGER');
+        }
+      });
+      return db;
+    } catch (_) {
+      await db.close();
+      rethrow;
+    }
+  }
+
   Future<BenchmarkReport> status() async {
     final root = await _root();
     if (!await File('${root.path}/journal.sqlite').exists()) return {};
-    final db = await _openJournal(root);
+    final db = await _open22(root);
     try {
-      return await _status(db);
+      final snapshot = await _status(db);
+      if (snapshot['done'] != 0) snapshot['items'] = await _itemHistory(db);
+      return snapshot;
     } finally {
       await db.close();
     }
@@ -75,30 +104,36 @@ class MemoryExam22 with _ExamJournal {
   Future<BenchmarkReport> _status(Database db) async {
     final sum = (await db.rawQuery(
         'SELECT COUNT(*) n, SUM(input) ti, SUM(output) ot, SUM(estimate) e, '
+        'SUM(cache_hit) hits, COUNT(*) - COUNT(cache_hit) unknown_cache, '
         "SUM(CASE WHEN phase='ingest' THEN input ELSE memory END) mi, "
         "SUM(CASE WHEN phase='ingest' THEN output ELSE 0 END) mo "
         'FROM usage22')).single;
+    final state = await get(db,'state');
+    final legacyLimit = state == 'limit';
+    final peak = peakPrice(sum['ti'] as int? ?? 0, sum['ot'] as int? ?? 0, sum['hits'] as int? ?? 0);
     return {
       'split':split, 'board':board, 'revision':revision,
-      'run_id':await get(db,'run_id'), 'state':await get(db,'state'),
-      'stage':await get(db,'stage'), 'error':await get(db,'error'),
+      'run_id':await get(db,'run_id'), 'state':legacyLimit ? 'paused' : state,
+      'stage':await get(db,'stage'), 'error':legacyLimit ? null : await get(db,'error'),
       'done':await count(db,'done'), 'answered':await count(db,'answer'),
       'judged':await count(db,'judge'), 'summary':await get(db,'summary'),
       'turns':(await records(db,'cursor')).fold<int>(0,(n,r)=>n+(r['turn'] as int)),
-      'usage':sum, 'unmetered':await get(db,'missing') == true,
+      'usage':{...sum,'peak_cny':peak}, 'unmetered':await get(db,'missing') == true,
     };
   }
 
   Future<File> export() async {
     final dir = await _root();
-    final db = await _openJournal(dir);
+    final db = await _open22(dir);
     try {
       final file = File('${dir.path}/chat-memory-2.2-$split-$board.json.gz');
       final output = file.openWrite();
       final sink = gzip.encoder.startChunkedConversion(output);
       try {
         void write(String s) => sink.add(utf8.encode(s));
-        write('{"status":${jsonEncode(await _status(db))}');
+        final snapshot = await _status(db);
+        snapshot['items'] = await _itemHistory(db);
+        write('{"status":${jsonEncode(snapshot)}');
         for (final kind in ['answer','judge','review','usage']) {
           write(',"$kind":[');
           int offset = 0;
@@ -128,13 +163,18 @@ class MemoryExam22 with _ExamJournal {
     final prices = _plan['prices'];
     final amount = (event.inputTokens * (prices['in_per_mtok'] as num) +
         event.outputTokens * (prices['out_per_mtok'] as num)) / 1e6;
-    _estimated += amount;
+    final validCache = event.cacheUsageAvailable && event.cacheHitTokens >= 0 &&
+        event.cacheMissTokens >= 0 && event.cacheHitTokens + event.cacheMissTokens == event.inputTokens;
+    final hit = validCache ? event.cacheHitTokens : null;
+    livePeak += peakPrice(event.inputTokens, event.outputTokens, hit ?? 0);
+    liveCalls++;
+    if (hit == null) unknownCache++;
     _events++;
     try {
       await _log.insert('usage22',{
         'phase':_phase,'lane':event.lane,'provider':event.provider,
         'model_hash':event.modelHash,'input':event.inputTokens,
-        'output':event.outputTokens,'estimate':amount,
+        'output':event.outputTokens,'estimate':amount,'cache_hit':hit,
         'memory':_phase=='answer' ? (_memoryShare * event.inputTokens).round() : 0,
       });
     } catch (_) {
@@ -145,9 +185,6 @@ class MemoryExam22 with _ExamJournal {
   void _check() {
     _session._check();
     if (_meterFailed) throw StateError('用量记录失败');
-    if (_estimated >= (_plan['config']['run_cost_ceiling_cny'] as num)) {
-      throw const _ExamLimit();
-    }
   }
 
   void _show(String s) {
@@ -169,16 +206,18 @@ class MemoryExam22 with _ExamJournal {
       }
       final dir = await _root();
       if (fresh && await dir.exists()) await dir.delete(recursive:true);
-      final db = await _openJournal(dir);
+      final db = await _open22(dir);
       journal = _log = db;
-      await db.execute('CREATE TABLE IF NOT EXISTS usage22('
-          'phase TEXT,lane TEXT,provider TEXT,model_hash TEXT,'
-          'input INTEGER,output INTEGER,estimate REAL,memory INTEGER)');
       if (await get(db,'run_id') == null) await put(db,'run_id',const Uuid().v4());
       await put(db,'state','running');
       await put(db,'error',null);
       final previous = await _status(db);
-      _estimated = (previous['usage']['e'] as num? ?? 0).toDouble();
+      livePeak = previous['usage']['peak_cny'] as double;
+      liveCalls = previous['usage']['n'] as int;
+      unknownCache = previous['usage']['unknown_cache'] as int;
+      incompleteUsage = previous['unmetered'] == true;
+      results.clear();
+      results.addAll(await _itemHistory(db));
       _completed = previous['done'] as int;
       final start = _completed;
       _written = 0;
@@ -234,7 +273,12 @@ class MemoryExam22 with _ExamJournal {
             }
             _check();
             await _judge(id,steps);
-            await put(db,'done:$id',{'id':id});
+            final detail = await _itemReport(db, id, steps);
+            await db.transaction((txn) async {
+              await put(txn,'item22:$id',detail);
+              await put(txn,'done:$id',{'id':id});
+            });
+            results.add(detail);
             _completed++;
             _show('已完成 $_completed / ${items.length} 题');
             await put(db,'stage',_stage);
@@ -249,8 +293,8 @@ class MemoryExam22 with _ExamJournal {
     } catch (error) {
       if (journal == null) rethrow;
       final pause = error is _Stopped || _session.stopped;
-      await put(journal,'state',pause?'paused':error is _ExamLimit?'limit':'error');
-      await put(journal,'error',pause?null:error is _ExamLimit?'本卷估算用量达到评测上限':
+      await put(journal,'state',pause?'paused':'error');
+      await put(journal,'error',pause?null:
           error is PlatformException?'原卷校验或判分格式异常，已保留断点':error.runtimeType.toString());
     } finally {
       try {
@@ -337,8 +381,8 @@ class MemoryExam22 with _ExamJournal {
           _memoryShare=contextLength/(contextLength+suffix.runes.length);
           _phase='answer';
           final before=_events;
-          final reply=await _session._reply(_client,probe,messages);
-          if (_events==before) await put(_log,'missing',true);
+          final reply=await _firstReply(messages);
+          if (_events==before) await _missingUsage();
           final trace=built.recallTrace?.snapshot(built.messages,'exam');
           answer={'id':id,'k':k,'persona':q['persona'],'cutoff':q['cutoff'],
             'visible':visible,'user':text,'now':t['time'],'answer':reply['text'],
@@ -355,6 +399,91 @@ class MemoryExam22 with _ExamJournal {
       try { await local.waitForIndex(); } finally { await probe.close(); }
       await scratch.delete(recursive:true);
     }
+  }
+
+  Future<void> _missingUsage() async {
+    incompleteUsage = true;
+    try { await put(_log,'missing',true); } catch (_) { _meterFailed = true; }
+  }
+
+  // No FinalReplyRoute here: even a disabled second channel would try the third.
+  Future<BenchmarkReport> _firstReply(List<Map<String,Object?>> messages) async {
+    final profile = await SecureConfig.instance.readFirstProfile();
+    final model = await FirstChannelModel.read(settings);
+    final session = FirstChannelSession();
+    final buffer = StringBuffer();
+    var terminal = false;
+    var finish = '';
+    _check();
+    await for (final part in _client.streamChat(
+        apiKey:profile.apiKey, endpoint:profile.endpoint, requestProvider:ChatApiProvider.deepSeek,
+        model:model, effort:await FirstChannelModel.readEffort(settings), thinking:false,
+        messages:messages, firstChannelSession:session, useLatestUsageReport:true,
+        usageLane:'memory_benchmark_reply')) {
+      _check();
+      buffer.write(part.content);
+      terminal = terminal || part.done || part.finishReason != null;
+      finish = part.finishReason ?? finish;
+    }
+    final text = buffer.toString().trim();
+    final failure = FinalReplyFailurePolicy.incompleteResponseFailure(
+        sawTerminalSignal:terminal,finishReason:finish,content:text);
+    if (failure != null) throw failure;
+    if (text.isEmpty) throw StateError('评测作答未完成');
+    return {'text':text,'provider':session.provider ?? 'deepseek','model':session.modelName ?? model.apiName};
+  }
+
+  // Source identifiers only. Never supply the questions' reference evidence to the writer.
+  static List<int>? sourceTurns(Object? entries, String person) {
+    if (entries is! List) return null;
+    final turns = <int>{};
+    for (final row in entries.whereType<Map>()) {
+      final sources = row['source_turn'];
+      if (sources is! List) continue;
+      for (final source in sources.whereType<Map>()) {
+        final parts = source['message_id']?.toString().split('-');
+        if (parts == null || parts.length != 3 || parts.first != person ||
+            (parts.last != 'u' && parts.last != 'a')) continue;
+        final n = int.tryParse(parts[1]);
+        if (n != null && n > 0) turns.add(n);
+      }
+    }
+    return turns.toList();
+  }
+
+  Future<BenchmarkReport> _itemReport(Database db, String id, int steps) async {
+    final answer = await get(db,'answer:$id:0') as Map?;
+    final trace = answer?['trace'] as Map?;
+    final person = answer?['persona'] as String? ?? '';
+    final judgments = [for (int k=0; k<steps; k++) await get(db,'judge:$id:$k')];
+    final detail = await _native('item_report',{
+      'id':id, 'judgments':judgments,
+      if (split=='dev' && board!='NAT') ...{
+        'ranked':sourceTurns(trace?['ranked_candidates'],person),
+        'injected':sourceTurns(trace?['request_sections'],person),
+      },
+    });
+    return {...detail, 'provider':answer?['provider']};
+  }
+
+  // Backfill only completed items, never send a model request or re-run an answer.
+  Future<List<BenchmarkReport>> _itemHistory(Database db) async {
+    final rows = await db.rawQuery("SELECT value FROM records WHERE key LIKE 'done:%' ORDER BY rowid");
+    final saved = {for(final r in await records(db,'item22')) r['id']:r};
+    final history = <BenchmarkReport>[];
+    for (final row in rows) {
+      final id = jsonDecode(row['value'] as String)['id'] as String;
+      var detail = saved[id];
+      if (detail == null) {
+        final prefix = 'judge:$id:';
+        final steps = board == 'NAT' ? Sqflite.firstIntValue(await db.rawQuery(
+            'SELECT COUNT(*) FROM records WHERE substr(key,1,?)=?',[prefix.length,prefix]))! : 1;
+        detail = await _itemReport(db,id,steps);
+        await put(db,'item22:$id',detail);
+      }
+      history.add(detail);
+    }
+    return history;
   }
 
   Future<void> _judge(String id,int steps) async {
@@ -380,7 +509,7 @@ class MemoryExam22 with _ExamJournal {
             model:model,thinking:false,maxTokens:call['maxTokens'] as int,
             usageLane:'memory_benchmark_judge',
             messages:[{'role':'user','content':call['prompt']}]);
-        if (_events==before) await put(_log,'missing',true);
+        if (_events==before) await _missingUsage();
         calls.add({'stamp':call['stamp'],'tag':call['tag'],'response':response,'model':model.apiName});
         result=await replay();
         // Never persist a malformed decision as a reusable response.
@@ -397,12 +526,6 @@ class MemoryExam22 with _ExamJournal {
     final summary=await _native('summary',{'results':results,'cost':{
       'missing':state['unmetered'] || _meterFailed || usage['n']==0,
       'input':usage['mi']??0,'output':usage['mo']??0}});
-    if (state['state']=='limit') {
-      await put(_log,'summary',null);
-      return;
-    }
     await put(_log,'summary',summary);
   }
 }
-
-class _ExamLimit implements Exception { const _ExamLimit(); }

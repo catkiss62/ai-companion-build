@@ -18,7 +18,7 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
   Map get report=>reports[board] ?? const {};
   static const batches={'ten':'写入 10 轮','one':'完成下一题','all':'跑完本榜'};
   static const states={'paused':'已暂停','running':'上次中断','error':'需要重试',
-    'limit':'达到用量上限','completed':'已完成'};
+    'completed':'已完成'};
   static const groups={'X':'该提时提','Y':'不该提时克制','H':'不确定时说明',
     'Z':'可提可不提','N0':'无关闲聊','legacy':'原有考点','implicit':'暗考','regular':'常规',
     'aggregate':'聚合计数','date_key':'日期检索','due_day':'到期提醒','premise_twin':'真假前提',
@@ -60,7 +60,7 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
         if (batch=='ten') '本次最多再写入 10 轮历史。未到出题时间时暂时没有分数。'
         else if (batch=='one') '本次推进到下一题判完。第一题前也可能需要整理数百轮历史。'
         else '将连续运行本榜，可能需要数千次模型调用。建议先分段试跑。',
-        '整理和判分走第一通道，作答走当前正文通道。合成历史、题目和判分材料会按需发给对应模型，可能消耗订阅或产生实际费用。请保持前台运行。',
+        '整理、作答和判分均走第一通道。启用 M Plan 时优先使用订阅，必要时回退官方。合成历史、题目和判分材料会按需发送，可能产生费用。无金额自动停止，请留意进度并保持前台运行。',
       ].join('\n\n'))),
       actions:[
         TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('取消')),
@@ -151,7 +151,11 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
     final usage=report['usage'];
     final summary=report['summary'];
     final total=_weighted('A'), estimate=_weighted('S_est');
-    final ended=report['state']=='completed' || report['state']=='limit';
+    final ended=report['state']=='completed';
+    final rows=active?.results ?? (report['items'] as List? ?? const []);
+    final calls=active?.liveCalls ?? usage?['n'] ?? 0;
+    final peak=active?.livePeak ?? usage?['peak_cny'] ?? 0.0;
+    final unknown=active?.unknownCache ?? usage?['unknown_cache'] ?? 0;
     return PopScope(canPop:active==null && !exporting,child:Scaffold(
       appBar:AppBar(title:const Text('聊天记忆评测 2.2')),
       body:SafeArea(child:ListView(padding:const EdgeInsets.fromLTRB(18,6,18,32),children:[
@@ -170,13 +174,16 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
           const SizedBox(height:14),
           if(total!=null) Text('三榜加权 A  ${numText(total)} 分${estimate==null?"":"  ·  估算 S  ${numText(estimate)} 分"}',
             style:Theme.of(context).textTheme.titleMedium),
-          if(report.isNotEmpty) ...[
+          if(active==null && report.isNotEmpty) ...[
             Text('${states[report["state"]]??"准备中"} · 已完成 $done / ${items.length} 题'),
             Text('已写入 ${report["turns"]} 轮 · 回答 ${report["answered"]} 次 · 判分 ${report["judged"]} 次'),
-            Text('已统计 ${usage["n"]} 次用量 · 参考价 ¥${(usage["e"] as num? ?? 0).toStringAsFixed(4)}'),
-            if(report['unmetered']==true) const Text('部分调用没有用量信息，费用统计不完整。'),
             if(report['error']!=null) Text('${report["error"]}'),
           ],
+          if(calls>0)
+            Text('已统计 $calls 次用量 · 高峰参考价 ¥${peak.toStringAsFixed(4)}'),
+          if(unknown>0) Text('$unknown 次缺少缓存明细，按普通输入估算。',style:Theme.of(context).textTheme.bodySmall),
+          if(active?.incompleteUsage ?? (report['unmetered']==true))
+            const Text('部分调用没有用量信息，费用统计不完整。'),
           if(active!=null) ...[
             const LinearProgressIndicator(),Text(stage),
             OutlinedButton(onPressed:stopping?null:(){
@@ -193,14 +200,89 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
               TextButton(onPressed:busy?null:()=>_run(true),child:const Text('重新开始本榜')),
             ],
           ],
-          if(summary is Map && done>0) ..._scores(summary),
+          if(rows.isNotEmpty) Exam22Results(rows:rows, natural:board=='NAT',
+              evidence:split=='dev' && board!='NAT', key:ValueKey('$split/$board')),
+          if(active==null && summary is Map && done>0) ..._scores(summary),
           const Divider(height:28),
           const Text('每榜独立保存，不写入日常聊天。短、长、自然权重为 25%、25%、50%。同一套三榜完成后显示总分。'),
           const SizedBox(height:8),
-          const Text('本机自测 · 模型与计量环境可能不同于比赛。按上游 Flash 价折算已报告的用量，每榜估算达到 ¥50 时停止，实际扣费以服务商为准。封存集用量齐全时另列 S 估算。'),
+          const Text('按 DeepSeek Flash 高峰价折算所有已报告用量。每百万 Token 输入 ¥2、缓存命中 ¥0.04、输出 ¥8。实际扣费以服务商为准。原版评分与封存集 S 估算保持不变。'),
           const SizedBox(height:8),
           const Text('Ornn8/chat-memory-benchmark · 2.2 · bf16944 · MIT'),
         ],
       ]))));
+  }
+}
+
+/// Compact, paginated local results. The page always starts on the newest item.
+class Exam22Results extends StatefulWidget {
+  const Exam22Results({super.key,required this.rows,required this.natural,required this.evidence});
+  final List rows;
+  final bool natural, evidence;
+
+  @override
+  State<Exam22Results> createState() => _Exam22ResultsState();
+}
+
+class _Exam22ResultsState extends State<Exam22Results> {
+  int page = 0;
+  static const size = 6;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = widget.rows;
+    final n = rows.length;
+    if (n == 0) return const SizedBox.shrink();
+    final current = page * size >= n ? 0 : page;
+    final end = n - current * size;
+    final passed = rows.where((r) => r['pass']==true).length;
+    final tagged = rows.where((r)=>r['injected'] is int && r['expected'] is int);
+    final hits = tagged.fold<int>(0,(a,r)=>a+(r['injected'] as int));
+    final expected = tagged.fold<int>(0,(a,r)=>a+(r['expected'] as int));
+    final scheme = Theme.of(context).colorScheme;
+    final accent = Theme.of(context).textTheme.titleSmall?.copyWith(color:scheme.primary);
+    final showEvidence = widget.evidence;
+    return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      const Divider(height:24),
+      Text(widget.natural ? '逐题记录 · 已完成 $n 题' :
+          '逐题正确 $passed/$n · ${(100*passed/n).toStringAsFixed(1)}%',style:accent),
+      if(showEvidence && expected>0)
+        Text('证据覆盖 $hits/$expected · ${(100*hits/expected).toStringAsFixed(1)}%',
+          style:Theme.of(context).textTheme.bodyMedium),
+      if(rows.any((r)=>r['provider']=='third_channel' || r['provider']=='gemini_relay'))
+        const Text('包含升级前的正文通道作答。'),
+      const SizedBox(height:8),
+      Row(children:[
+        const Expanded(child:Text('题号')),
+        if(showEvidence) const Expanded(child:Text('证据覆盖',textAlign:TextAlign.end)),
+        Expanded(child:Text(widget.natural?'得分':'作答',textAlign:TextAlign.end)),
+      ]),
+      for(int i=end-1;i>=0 && i>=end-size;i--)
+        _row(rows[i] as Map,i+1,scheme),
+      if(n>size) Row(mainAxisAlignment:MainAxisAlignment.end,children:[
+        IconButton(tooltip:'较新记录',onPressed:current==0?null:()=>setState(()=>page=current-1),
+            icon:const Icon(Icons.chevron_left)),
+        Text('${current+1} / ${(n/size).ceil()}'),
+        IconButton(tooltip:'较早记录',onPressed:end<=size?null:()=>setState(()=>page=current+1),
+            icon:const Icon(Icons.chevron_right)),
+      ]),
+      if(showEvidence) Text('按实际带入的记忆来源轮次统计。— 表示没有标注或记录，未计入覆盖率。',
+          style:Theme.of(context).textTheme.bodySmall),
+    ]);
+  }
+
+  Widget _row(Map row,int number,ColorScheme scheme) {
+    final correct=row['pass']==true;
+    final score=row['score'];
+    final hit=row['injected'];
+    return Padding(padding:const EdgeInsets.symmetric(vertical:5),child:Row(children:[
+      Expanded(child:Text('第 $number 题')),
+      if(widget.evidence) Expanded(child:Text(hit is int?'$hit/${row["expected"]}':'—',
+          textAlign:TextAlign.end)),
+      Expanded(child:Align(alignment:Alignment.centerRight,child:widget.natural
+          ? Text(score is num?'${(score*100).toStringAsFixed(1)}%':'—')
+          : Icon(correct?Icons.check_circle_outline:Icons.cancel_outlined,size:20,
+              semanticLabel:correct?'答对':'答错',color:correct?Colors.green:scheme.error))),
+    ]));
   }
 }

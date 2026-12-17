@@ -50,16 +50,38 @@ class MonthlyRestDays {
     if (!await enabled(db)) return null;
     final today = date.toLocal();
     // Construct the next calendar date even across a clock change or New Year.
-    final tomorrow = DateTime(today.year, today.month, today.day + 1);
-    final currentMonth = await read(db, today);
-    final nextDayRoster = tomorrow.month == today.month
-        ? currentMonth
-        : await read(db, tomorrow);
-    return '【用户手动登记的月度排班】${currentMonth._monthSummary}\n'
-        '${currentMonth._datedStatus("今天", today)}；'
-        '${nextDayRoster._datedStatus("明天", tomorrow)}。\n'
+    final current = await read(db, today);
+    final nextMonth = DateTime(today.year, today.month + 1);
+    // Only adjacent confirmed rosters can establish an uninterrupted run.
+    final needNext = today.day + 2 > current.length ||
+        (current.days != null && !current.days!.any((d) => d > today.day));
+    final next = needNext ? await read(db, nextMonth) : null;
+    DateTime day(int offset) => DateTime(today.year, today.month, today.day + offset);
+    MonthlyRestDays roster(DateTime d) => d.month == today.month ? current : next!;
+    String dated(String label, DateTime d) => roster(d)._datedStatus(label, d);
+
+    final lines = <String>[
+      '【用户手动登记的月度排班】${current._monthSummary}',
+      '${dated("今天", day(0))}；${dated("明天", day(1))}；${dated("后天", day(2))}。',
+    ];
+    if (current.days != null) {
+      for (var i=1; i<=current.length-today.day+(next?.length ?? 0); i++) {
+        final candidate = day(i);
+        final days = roster(candidate).days;
+        if (days == null) break;
+        if (!days.contains(candidate.day)) continue;
+        if (!current.days!.contains(today.day)) {
+          lines.add(dated('休息前最后一个工作日是', day(i-1))+'。');
+        }
+        lines.add(dated('下一休息日是', candidate)+'。');
+        break;
+      }
+    }
+    lines.add('周六、周日也可能上班，不按星期推断双休或最后一个工作日。'
+        '今天、明天按上面的自然日计算。凌晨尚未入睡时，睡醒后可能仍是今天。'
         '谈到具体日期，以用户针对那一天明确说过的临时调班或请假为先，其次按已确认的月表。'
-        '以前的周末习惯只作背景；起床时间以用户另外说过的安排为准。仅在相关时参考。';
+        '以前的周末习惯只作背景；起床时间以用户另外说过的安排为准。仅在相关时参考。');
+    return lines.join('\n');
   }
 
   static Future<MonthlyRestDays> read(AppDatabase db, DateTime date) async {

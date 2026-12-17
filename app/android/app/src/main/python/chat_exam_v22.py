@@ -275,6 +275,30 @@ def summary(m, split, board, rows, keys, data):
     return out
 
 
+def item_report(m, split, board, q, key, data):
+    """Post-judgment diagnostics only. Neither prompt building nor scoring sees these counts."""
+    results = data["judgments"]
+    ident = q["id"]
+    if len(results) != public(q)["steps"] or any(
+            r["id"] != ident or r.get("k", 0) != k for k, r in enumerate(results)):
+        raise ValueError("incomplete item")
+    if board == "NAT":
+        # Preserve upstream per-item caps on repeated false recalls.
+        scores = m.natural.item_scores([q], {ident: key}, results)
+        return {"id": ident, "score": scores[ident]}
+    report = {"id": ident, "pass": results[0]["pass"]}
+    if split != "dev":
+        return report
+    expected = set(key.get("evidence_turns") or ())
+    if not expected:
+        return report
+    report["expected"] = len(expected)
+    for field in ("ranked", "injected"):
+        if isinstance(data.get(field), list):
+            report[field] = len(expected.intersection(data[field]))
+    return report
+
+
 def clean(x):
     if isinstance(x,float) and not math.isfinite(x):
         return None
@@ -310,6 +334,8 @@ def dispatch(archive, cache, command, payload):
             out = {"rows":m.hist[q["persona"]][start:min(start+40,q["cutoff_turn"])]}
         elif d["op"] == "timeline":
             out = timeline(m,q,board)
+        elif d["op"] == "item_report":
+            out = item_report(m, split, board, q, keys[q["id"]], d)
         elif d["op"] == "judge":
             out = review(m,q,keys[q["id"]],board,d)
         else:

@@ -154,6 +154,7 @@ class DeepSeekClient {
 
   DeepSeekClient({
     this.runCostRecorder,
+    this.onMissingJsonUsage,
     this.retryMalformedJson = false,
     http.Client? client,
     http.Client Function()? streamClientFactory,
@@ -182,6 +183,7 @@ class DeepSeekClient {
   final http.Client Function() _jsonClientFactory;
   final Future<bool> Function()? _abortWhen;
   final Future<void> Function(DeepSeekUsageEvent event)? _onUsage;
+  final Future<void> Function()? onMissingJsonUsage;
   final SecureConfig _secureConfig;
   final ThirdChannelClient Function()? _thirdClientFactory;
   final Set<ThirdChannelClient> _thirdClients = {};
@@ -800,12 +802,14 @@ class DeepSeekClient {
           endpointHash: _endpointHash(endpoint),
           usageLatencyMs: usageClock.elapsedMilliseconds,
         );
-        if (usage != null) {
-          try {
+        try {
+          if (usage != null) {
             await _onUsage?.call(usage);
-          } catch (_) {
-            // Accounting is diagnostic-only and must never fail a reply.
+          } else {
+            await onMissingJsonUsage?.call();
           }
+        } catch (_) {
+          // Accounting is diagnostic-only and must never fail a reply.
         }
         if (choices is! List || choices.isEmpty) {
           throw const MalformedJsonCompletionException();
@@ -908,8 +912,23 @@ class DeepSeekClient {
     }
     final prompt = value('prompt_tokens');
     final completion = value('completion_tokens');
-    final hit = value('prompt_cache_hit_tokens');
-    final miss = value('prompt_cache_miss_tokens');
+    // Some OpenAI-compatible endpoints report only the cached subset of
+    // prompt_tokens. Only infer the complement from a valid, inclusive total.
+    int? tokens(Object? n) {
+      final v = n is num && n.isFinite && n == n.toInt() ? n.toInt() : int.tryParse('$n');
+      return v != null && v >= 0 ? v : null;
+    }
+    final details = raw['prompt_tokens_details'];
+    final direct = raw['prompt_cache_hit_tokens'];
+    final reportedHit = tokens(direct ?? (details is Map ? details['cached_tokens'] : null));
+    final reportedMiss = tokens(raw['prompt_cache_miss_tokens']);
+    final hit = reportedHit ?? (direct == null && reportedMiss != null && reportedMiss <= prompt
+        ? prompt - reportedMiss : 0);
+    final miss = reportedMiss ?? (reportedHit != null && reportedHit <= prompt ? prompt - hit : 0);
+    final known = tokens(raw['prompt_tokens']) != null && hit + miss == prompt &&
+        (reportedHit != null || reportedMiss != null) &&
+        (direct == null || reportedHit != null) &&
+        (raw['prompt_cache_miss_tokens'] == null || reportedMiss != null);
     if (prompt == 0 && completion == 0 && hit == 0 && miss == 0) return null;
     return DeepSeekUsageEvent(
       lane: lane.trim().isEmpty ? 'unclassified' : lane.trim(),
@@ -924,8 +943,7 @@ class DeepSeekClient {
       modelHash: modelHash,
       endpointHash: endpointHash,
       usageLatencyMs: usageLatencyMs,
-      cacheUsageAvailable: raw['prompt_cache_hit_tokens'] is num &&
-          raw['prompt_cache_miss_tokens'] is num,
+      cacheUsageAvailable: known,
     );
   }
 
