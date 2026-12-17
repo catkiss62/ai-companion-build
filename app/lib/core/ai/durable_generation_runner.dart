@@ -1860,11 +1860,17 @@ $finalGenerationReminder
               cancelled: stopped,
             );
             if (!await source.current()) return '';
-            final observed = await IslandPhotoVision(db, store: islandService.store).read(
+            var pending = false;
+            final observed = await IslandPhotoVision(db, store: islandService.store,
+              onPending: () => pending = true,
+            ).read(
               bytes: source.bytes, fish: source.fish, current: source.current,
             );
             if (!await source.current()) return '';
             if (observed.isEmpty) {
+              if (pending) {
+                throw const IslandError('这张岛照正在识别中，稍后再看。不要猜测画面。', code: 'photo_vision');
+              }
               throw const IslandError('已取得原图，但这次识图没有成功。', code: 'photo_vision');
             }
             await islandService.rememberSeenPhoto(nonce, source, observed);

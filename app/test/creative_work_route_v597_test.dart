@@ -69,10 +69,11 @@ void main() {
     return store.get(work['id'] as String);
   }
 
-  Future<void> tick({bool changeDuringRequest = false}) =>
+  Future<void> tick({bool changeDuringRequest = false, bool denied = false}) =>
       CreativeWorker(db, now: () => clock, clientFactory: (abort) =>
         DeepSeekClient(abortWhen: abort, streamClientFactory: () => MockClient((request) async {
           sent.add(request);
+          if (denied) return http.Response('{"error":{"message":"unauthorized"}}', 401);
           if (changeDuringRequest) {
             await secure.saveFirstProfile('different-account', liveUrl);
             return http.Response('{"base_resp":{"status_code":2053}}', 429);
@@ -139,6 +140,18 @@ void main() {
     expect(sent.single.url.toString(), liveUrl);
     expect(sent.single.headers['authorization'], 'Bearer live-secret');
     expect((jsonDecode(sent.single.body) as Map)['model'], 'art-model');
+  });
+
+  test('official configuration failure keeps a private draft resumable', () async {
+    await const FirstChannelPlan().save(secure);
+    final work = await legacyJob(autonomous: true);
+    await tick(denied: true);
+    final id = work['id'] as String;
+    final saved = await store.get(id);
+    expect(sent.single.url.toString(), liveUrl);
+    expect(saved['status'], 'paused');
+    expect(saved['preempt'], 'subscription_config');
+    expect((await store.restoreChoices()).map((choice) => choice.id), contains(id));
   });
 
   test('account change during quota denial prevents a late paid request', () async {

@@ -20,7 +20,9 @@ import 'island_store.dart';
 /// Shared manual and automatic observation of one verified island photo. No photo,
 /// caption, URL, chat history or profile is copied into the main database.
 class IslandPhotoVision {
-  IslandPhotoVision(this.db, {required this.store, this.clientFactory});
+  IslandPhotoVision(this.db, {required this.store, this.clientFactory, this.onPending});
+
+  final void Function()? onPending;
 
   final AppDatabase db;
   final IslandStore store;
@@ -56,7 +58,28 @@ class IslandPhotoVision {
       final prior = await _claim(sql, key, owner);
       if (prior != null) {
         route = prior.isEmpty ? 'in_flight' : 'cached';
-        return await active() ? prior : '';
+        if (automatic || prior.isNotEmpty) return await active() ? prior : '';
+        // A background engine may already be paying for these exact pixels.
+        // Poll only the shared row, never hold a transaction or re-claim it.
+        for (var poll = 0; poll < 12; poll++) {
+          if (!await active()) return '';
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          if (!await active()) return '';
+          final row = await sql.query(
+            _table, columns: ['owner', 'summary'], where: 'id=?', whereArgs: [key], limit: 1,
+          );
+          if (row.isEmpty) {
+            route = 'failed';
+            return '';
+          }
+          if (row.single['owner'] == '') {
+            if (!await active()) return '';
+            route = 'cached';
+            return row.single['summary'] as String;
+          }
+        }
+        if (await active()) onPending?.call();
+        return '';
       }
       var saved = false;
       try {

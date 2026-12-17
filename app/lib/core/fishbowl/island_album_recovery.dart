@@ -174,8 +174,8 @@ extension IslandAlbumRecovery on IslandService {
     });
   }
 
-  /// One fresh account-wide read can check all outstanding art orders.
-  /// After three attempts, only an ordinary refresh can reveal later prints.
+  /// Passive compatibility only. An already requested page may contain
+  /// older attachments, but a completed order never polls for more prints.
   Future<void> _discoverArtPrints(String fish, List<Map> items) async {
     final byOrder = <String, List<Map>>{};
     for (final item in items) {

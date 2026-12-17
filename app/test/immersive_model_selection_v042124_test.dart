@@ -206,8 +206,10 @@ void main() {
     for (final (rejectAt, afterText) in const [(0, false), (1, false), (2, false), (2, true)]) {
       test('$source continuation keeps the author, subscription rejection at request $rejectAt, after text $afterText', () async {
         await subscription.save(secure);
-        await secure.writeWorkConfiguration(independent: true,
-            endpoint: 'https://independent.example/chat', apiKey: 'private-work-key');
+        // Simulate stale secure storage left behind by a pre-597 app.
+        await const FlutterSecureStorage().write(key: 'creative_work_connection_v1',
+            value: jsonEncode({'mode':'independent','endpoint':'https://independent.example/chat',
+              'key':'private-work-key'}));
         await db.setSettingsAtomically({
           ImmersiveModelSelection.settingKey: source, 'creative_work_model': 'official-art',
           'deepseek_reasoning_effort': 'low', 'creative_work_effort': 'max',

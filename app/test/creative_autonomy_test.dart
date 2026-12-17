@@ -219,6 +219,39 @@ void main() {
     expect([for (final id in ignored) await store.get(id)], preserved);
   });
 
+  test('configuration-paused private work survives two imports and needs a new explicit confirmation', () async {
+    final work = await privateWork(ideaId: 'config');
+    final id = work['id'] as String;
+    expect(await store.write(work, {...work, 'status': 'paused',
+      'preempt': 'subscription_config', 'api_profile_id': 'retired',
+      'title': secret, 'plan_waits': 3}), true);
+    final stopped = await privateWork(ideaId: 'stopped');
+    expect(await store.write(stopped, {...stopped, 'status': 'paused',
+      'preempt': 'user_stop', 'import_pause_origin': 'subscription_config'}), true);
+    await db.importAll(await backup());
+    final old = (await store.restoreChoices()).single;
+    await db.importAll(await backup());
+    expect(await store.resumeImported(old), false);
+    final imported = await store.get(id);
+    expect(imported['status'], 'paused');
+    expect(imported['preempt'], 'import');
+    expect(imported['import_pause_origin'], 'subscription_config');
+    expect(CreativeAutonomyPolicy.usesPrivateSlot(imported), false);
+    final choice = (await store.restoreChoices()).single;
+    expect(choice.id, id);
+    expect(choice.label, isNot(contains(secret)));
+    expect(await store.resumeImported(choice), true);
+    expect(await store.resumeImported(choice), false);
+    final resumed = await store.get(id);
+    expect(resumed['status'], 'queued');
+    expect(resumed['api_profile_id'], isNot('retired'));
+    expect(resumed.containsKey('import_pause_origin'), false);
+    expect(resumed.containsKey('plan_waits'), false);
+    expect(resumed['title'], secret);
+    expect((await store.get(stopped['id'] as String))['status'], 'paused');
+    expect(await store.restoreChoices(), isEmpty);
+  });
+
   test('a legacy import note is required and stale confirmation cannot resume another save', () async {
     final work = await privateWork();
     final id = work['id'] as String;

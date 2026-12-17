@@ -709,6 +709,7 @@ class CreativeWorker {
         feedback({'kind': 'recovery', 'code': code, 'message': reason});
         final delay = error is _CreativeResponseError ? 5 : (15 * (1 << (failures - 1).clamp(0, 4).toInt()));
         await checkpoint({'status': pause ? 'paused' : 'queued',
+          if (configuration) 'preempt': 'subscription_config',
           'note': configuration ? _savedNote(agent, 'DeepSeek 配置或余额需要处理') :
               infrastructure ? _savedNote(agent, '后台试玩暂不可用') :
               pause ? _savedNote(agent, '多次恢复未完成，已暂停') :

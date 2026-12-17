@@ -21,6 +21,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.44.9'
@@ -29,6 +31,7 @@ jobs:
         run: bash tools/fetch_lingchat_visual_assets.sh
         working-directory: app
       - run: flutter pub get
+        id: packages
         working-directory: app
       - uses: actions/setup-node@v4
         with:
@@ -41,9 +44,32 @@ jobs:
       - name: Island experience, spending, subscription migration and privacy
         working-directory: app
         run: |
-          python3 tools/validate_first_channel_routes.py
-          flutter test --timeout 120s --reporter expanded test/*_v597_test.dart test/stability_repair_v042134_test.dart
+          flutter test --timeout 120s --reporter expanded test/*_v597_test.dart test/stability_repair_v042134_test.dart test/creative_autonomy_test.dart
+      - name: Read the pinned official revision for an offline island check
+        id: island-lock
+        if: contains(github.event.head_commit.message, '[island mock]')
+        run: |
+          python3 - <<'PYTHON'
+          import json, os, re
+          with open('app/vendor/fishbowl-dsh.lock.json') as source:
+              ref = json.load(source)['commit']
+          assert re.fullmatch('[0-9a-f]{40}', ref)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print(f'revision={ref}', file=out)
+          PYTHON
+      - uses: actions/checkout@v4
+        if: steps.island-lock.outputs.revision != ''
+        with:
+          repository: Ornn8/dsh-fishbowl-town
+          ref: ${{ steps.island-lock.outputs.revision }}
+          path: .island-offline
+          persist-credentials: false
+      - name: Android bridge with official mock town on loopback
+        if: steps.island-lock.outputs.revision != ''
+        working-directory: app
+        run: DSH_TOWN_ROOT="$GITHUB_WORKSPACE/.island-offline" flutter test --no-pub --timeout 120s tools/fishbowl_dsh_mock_test.dart
       - name: First-channel routing, quota, roles, credentials and independent authors
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
         working-directory: app
         run: |
           python3 tools/validate_first_channel_routes.py
@@ -63,11 +89,13 @@ jobs:
             test/chat_language_variant_test.dart test/immersive_message_language_variant_test.dart \
             test/model_network_config_transfer_test.dart test/work_api_save_v042155_test.dart
       - name: Analyze all Dart sources
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
         working-directory: app
       - name: Verify both original 1.0 papers and upstream scoring
         run: python3 app/tools/test_chat_memory_exam.py
       - name: Fishbowl chat, photo handoff and autonomy changes
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
         working-directory: app
         run: >-
           flutter test --timeout 120s --reporter expanded

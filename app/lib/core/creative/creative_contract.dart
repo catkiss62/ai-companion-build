@@ -217,11 +217,15 @@ class CreativeContract {
           // a backup that an older build marked as paused.
           if (data['status'] != 'ready') {
             // All unfinished imports are held outside the private slot budget.
-            // Only work actively interrupted by restore can be offered again.
-            // Preserve the distinction across repeated imports. Older builds
-            // marked only interrupted jobs with the explicit import note.
+            // A configuration pause also needs its explicit settings action
+            // after import. Preserve that reason across later imports without
+            // treating an arbitrary pause (including a user stop) as resumable.
             if (active.contains(data['status'])) {
               data['import_pause_origin'] = 'active';
+            } else if (data['status'] == 'paused' &&
+                data['preempt'] == 'subscription_config' &&
+                data['import_pause_origin'] == null) {
+              data['import_pause_origin'] = 'subscription_config';
             } else if (data['preempt'] != 'import') {
               data['import_pause_origin'] =
                   data['preempt'] == 'user_stop' ? 'user_stop' : data['status'];

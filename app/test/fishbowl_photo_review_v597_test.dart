@@ -26,10 +26,13 @@ class _Album extends IslandClient {
 
 class _Library extends IslandPhotoLibrary {
   _Library(AppDatabase app) : super(database: app);
+  bool deleted = false;
+  bool sensitive = false;
   @override
   Future<CompanionAlbumItem?> restoreItem(String identity, String album) async =>
-      CompanionAlbumItem.fromDb({
-        'id': album, 'lifecycle_state': CompanionAlbumItem.saved,
+      album.isEmpty ? null : CompanionAlbumItem.fromDb({
+        'id': album, 'lifecycle_state': deleted ? 'soft_deleted' : CompanionAlbumItem.saved,
+        'nsfw': sensitive ? 1 : 0,
         'original_status': 'stored', 'original_path': 'fixture', 'blob_id': 'ok',
       });
   @override
@@ -119,16 +122,24 @@ void main() {
     await review();
     expect(vision.calls, [1, 3]);
     expect(api.downloads, 1);
-    final evidence = await service.islandPhotoExperiences('f1', binding);
+    final evidence = await service.islandPhotoExperiences('f1', binding, library: library);
     expect(evidence, hasLength(2));
     expect(evidence.join(), contains('水彩'));
     expect(evidence.join(), isNot(contains('私信')));
+    library.deleted = true;
+    expect((await service.islandPhotoExperiences('f1', binding, library: library)).single,
+        contains('艺术照'));
+    library.deleted = false;
+    library.sensitive = true;
+    expect((await service.islandPhotoExperiences('f1', binding, library: library)).single,
+        contains('艺术照'));
+    library.sensitive = false;
     final detail = jsonEncode(await service.photoReviewDiagnostics('f1', binding));
     expect(detail, isNot(contains('水彩')));
     expect(detail, isNot(contains('order_3')));
     expect(await app.companionAlbumItems(), isEmpty);
     binding = 'other';
-    expect(await service.islandPhotoExperiences('f1', binding), isEmpty);
+    expect(await service.islandPhotoExperiences('f1', binding, library: library), isEmpty);
   });
 
   test('failed reads back off, expire after three attempts and cannot bypass refund or restore', () async {
@@ -151,6 +162,33 @@ void main() {
     expect(vision.calls, hasLength(3));
   });
 
+  test('commission wins over a duplicate remote media receipt', () async {
+    await order('paint', 1);
+    final stale = IslandPhotoLibrary.key('f1', 'al_0000000000000001');
+    await db.insert('island_album_inbox', {
+      'fish': 'f1', 'rid': 'event:media:order_1', 'oid': 'order_1',
+      'at': now.millisecondsSinceEpoch, 'identity_hash': stale,
+      'album': IslandPhotoLibrary.remotePrefix + stale,
+    });
+    await review();
+    await review();
+    expect(vision.calls, [3]);
+    expect(api.downloads, 0);
+    final ticket = (await db.query('island_photo_review_v1')).single;
+    expect(ticket['identity_hash'], IslandPhotoLibrary.key('f1', 'commission:order_1:0'));
+    expect(ticket['attempts'], 1);
+  });
+
+  test('a different app lineage consumes no attempt or lease', () async {
+    await order('art', 1);
+    await app.setSetting('runtime_state_epoch_v1', 'restore-in-progress');
+    await review();
+    final ticket = (await db.query('island_photo_review_v1')).single;
+    expect(ticket['attempts'], 0);
+    expect(ticket['due'], 0);
+    expect(vision.calls, isEmpty);
+  });
+
   test('verified manual observation satisfies the same order without a second model call', () async {
     final album = await order('art', 1);
     await service.rememberSeenPhoto(binding, (
@@ -159,8 +197,8 @@ void main() {
     ), '粉彩，柔光');
     await review();
     expect(vision.calls, isEmpty);
-    expect((await service.islandPhotoExperiences('f1', binding)).single, contains('粉彩'));
+    expect((await service.islandPhotoExperiences('f1', binding, library: library)).single, contains('粉彩'));
     await db.update('island_media_requests', {'phase': 'refunded'}, where: "oid='order_1'");
-    expect(await service.islandPhotoExperiences('f1', binding), isEmpty);
+    expect(await service.islandPhotoExperiences('f1', binding, library: library), isEmpty);
   });
 }

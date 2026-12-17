@@ -6,6 +6,7 @@ import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 import 'package:ai_companion_localfirst/core/ai/memory_extractor.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_contract.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_store.dart';
+import 'package:ai_companion_localfirst/core/creative/creative_model_binding.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_worker.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_workspace.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -43,6 +44,8 @@ void main() {
     final work = {...store.autonomousWork({'id': 'saved-idea', 'brief': '点亮一盏灯',
       'motive': '我想试试光影', 'evidence': <Object?>[]}, peak,
       model: 'deepseek-flash', effort: 'high'), 'status': 'building', 'attempts': 1};
+    // As in CreativeInspirationEngine, a live batch has an account binding.
+    work.addAll((await CreativeModelBinding.capture()).fields('deepseek-flash'));
     final agent = CreativeWorkspace.create(work['id'] as String, work['request_id'] as String);
     agent['pending'] = calls;
     agent['history'] = [{'role': 'assistant', 'content': '', 'reasoning_content': '已完成规划',

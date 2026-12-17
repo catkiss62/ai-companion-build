@@ -530,13 +530,17 @@ class CreativeStore {
     }
   }
 
+  static bool _configurationPause(Map work) =>
+      (work['preempt'] == 'subscription_config' && work['import_pause_origin'] == null) ||
+      (work['preempt'] == 'import' && work['import_pause_origin'] == 'subscription_config');
+
   static bool _resumablePrivate(Map work) =>
       CreativeAutonomyPolicy.autonomous(work) && work['visibility'] == 'private' &&
       work['status'] == 'paused' &&
       work['request_id'] is String && (work['request_id'] as String).isNotEmpty &&
       work['recheck_v589'] != true && work['shared_at'] == null &&
       (work['completion_message_id'] ?? '') == '' &&
-      ((work['preempt'] == 'subscription_config' && work['import_pause_origin'] == null) ||
+      (_configurationPause(work) ||
           (work['preempt'] == 'import' && (work['import_pause_origin'] == 'active' ||
               (work['import_pause_origin'] == null && work['note'] == CreativeContract.importPauseNote))));
 
@@ -566,7 +570,7 @@ class CreativeStore {
         final saved = row['value'] as String;
         final work = CreativeContract.decode(saved);
         if (!_resumablePrivate(work) || work['id'] is! String || key(work['id'] as String) != row['key']) continue;
-        if (work['preempt'] == 'subscription_config') {
+        if (_configurationPause(work)) {
           final id = work['id'] as String;
           choices.add(CreativeRestoreChoice._(id,
               '接口配置暂停的自主作品 · ${CreativeContract.hash(id).substring(0, 6)}', false, saved, fence));

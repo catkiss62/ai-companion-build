@@ -48,15 +48,19 @@ void main() {
     headers: const {'content-type': 'application/json; charset=utf-8'},
   );
 
-  Future<String> read({String fish = 'private-identity', List<int>? bytes}) =>
+  Future<String> read({
+    String fish = 'private-identity', List<int>? bytes, bool automatic = false,
+    void Function()? onPending, Future<bool> Function()? current,
+  }) =>
       IslandPhotoVision(
         db,
         store: store,
+        onPending: onPending,
         clientFactory: () => MockClient((request) async {
           calls.add(request);
           return answer();
         }),
-      ).read(fish: fish, bytes: bytes ?? png, current: () async => bound);
+      ).read(fish: fish, bytes: bytes ?? png, automatic: automatic, current: current ?? () async => bound);
 
   setUp(() async {
     db = await AppDatabase.createForTesting(databaseFactoryFfi);
@@ -184,7 +188,10 @@ void main() {
       final pending = read();
       await started.future.timeout(const Duration(seconds: 10));
       try {
-        expect(await read(), '');
+        var waiting = false;
+        expect(await read(onPending: () => waiting = true), '');
+        expect(waiting, isTrue);
+        expect(calls, hasLength(1));
       } finally {
         release.complete();
       }
@@ -193,6 +200,31 @@ void main() {
       expect(calls, hasLength(1));
     },
   );
+
+  test('manual wait joins automatic observation, cancelled waiter sees nothing', () async {
+    final started = Completer<void>(), release = Completer<void>();
+    answer = () async {
+      started.complete();
+      await release.future;
+      return result('水彩');
+    };
+    final pending = read(automatic: true);
+    await started.future.timeout(const Duration(seconds: 10));
+    var live = 0, stopped = 0;
+    final manual = read(current: () async {
+      if (++live == 2 && !release.isCompleted) release.complete();
+      return true;
+    });
+    final cancelled = read(current: () async => ++stopped == 1);
+    try {
+      expect(await manual, '水彩');
+      expect(await cancelled, '');
+      expect(await pending, '水彩');
+      expect(calls, hasLength(1));
+    } finally {
+      if (!release.isCompleted) release.complete();
+    }
+  });
 
   test(
     'an aborted reservation expires and old cached summaries are bounded',

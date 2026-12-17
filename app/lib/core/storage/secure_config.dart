@@ -500,8 +500,12 @@ class SecureConfig {
   /// Replacing in place makes interruption safe and handles shared profiles.
   Future<void> retireWorkCredentials() async {
     final entries = await _storage.readAll();
-    for (final entry in entries.entries) {
-      if (!entry.key.startsWith(_oldWorkPrefix)) continue;
+    // Some secure-storage implementations return a live view of the map.
+    // Snapshot only these retired entries before any write or deletion.
+    final oldEntries = entries.entries
+        .where((entry) => entry.key.startsWith(_oldWorkPrefix))
+        .toList(growable: false);
+    for (final entry in oldEntries) {
       final id = entry.key.substring(_oldWorkPrefix.length);
       if (_verifiedIndependent(id, entry.value)) {
         if (entry.value != _retiredWork) {

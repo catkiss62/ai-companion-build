@@ -11,7 +11,8 @@ Future<void> _createPhotoReview(DatabaseExecutor db) async {
     CREATE TABLE IF NOT EXISTS $_photoReviewTable(
       fish TEXT NOT NULL, ref TEXT NOT NULL, binding TEXT NOT NULL,
       lineage TEXT NOT NULL, born INTEGER NOT NULL,
-      identity_hash TEXT NOT NULL DEFAULT '', shop TEXT NOT NULL DEFAULT '',
+      identity_hash TEXT NOT NULL DEFAULT '', local_album TEXT NOT NULL DEFAULT '',
+      shop TEXT NOT NULL DEFAULT '',
       recipe TEXT NOT NULL DEFAULT '', style TEXT NOT NULL DEFAULT '',
       attempts INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0,
       seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(fish,ref))
@@ -96,24 +97,42 @@ const _reviewSource = """
   AND (i.rid='event:media:'||m.oid OR i.rid='event:paint_commission:'||m.oid)
   WHERE r.fish=? AND r.binding=? AND m.phase='done' AND m.oid!=''
   AND i.album!='' AND length(i.identity_hash)=64
+  AND (m.category!='paint' OR (
+    i.album NOT LIKE 'island-photo-%' AND
+    (i.rid='event:paint_commission:'||m.oid OR NOT EXISTS (
+       SELECT 1 FROM island_album_inbox c WHERE c.fish=m.fish
+       AND c.oid=m.oid AND c.rid='event:paint_commission:'||m.oid
+    ))
+  ))
   AND (r.identity_hash='' OR r.identity_hash=i.identity_hash)
   AND NOT EXISTS (SELECT 1 FROM island_album_veto v
     WHERE v.fish=i.fish AND v.identity_hash=i.identity_hash)
 """;
 
 extension IslandPhotoReview on IslandService {
-  Future<List<String>> islandPhotoExperiences(String fish, String nonce) async {
+  Future<List<String>> islandPhotoExperiences(
+    String fish, String nonce, {IslandPhotoLibrary? library}
+  ) async {
     if (!await sameRestoreBinding(fish, nonce)) return const [];
     final rows = await (await store.db).rawQuery("""
-      SELECT r.shop,r.recipe,r.style,m.category $_reviewJoin
+      SELECT r.shop,r.recipe,r.style,r.identity_hash,r.local_album,m.category $_reviewJoin
       WHERE r.fish=? AND r.binding=? AND m.phase='done' AND r.seen>0 AND r.style!=''
       AND NOT EXISTS (SELECT 1 FROM island_album_veto v
         WHERE v.fish=r.fish AND v.identity_hash=r.identity_hash)
-      ORDER BY r.seen DESC LIMIT 2
+      ORDER BY r.seen DESC LIMIT 4
     """, [fish, _reviewBinding(fish, nonce)]);
     if (!await sameRestoreBinding(fish, nonce)) return const [];
     final out = <String>[];
+    final photos = library ?? IslandPhotoLibrary();
     for (final row in rows) {
+      if (out.length == 2) break;
+      final local = row['local_album'] as String;
+      final item = await photos.restoreItem(row['identity_hash'] as String, local);
+      if (item != null && !IslandPhotoLibrary.restorable(item)) continue;
+      // An indexed remote original has no local album row. A delivered
+      // painting must still have its exact non-sensitive, saved original.
+      if (local.isNotEmpty && item?.id != local) continue;
+      if (local.isEmpty && row['category'] == 'paint') continue;
       final style = _photoStyle(row['style'] as String);
       if (style.isEmpty) continue;
       final label = [
@@ -123,7 +142,7 @@ extension IslandPhotoReview on IslandService {
       ].where((value) => value.isNotEmpty).join(' · ');
       out.add('$label，成片画风：$style');
     }
-    return out;
+    return await sameRestoreBinding(fish, nonce) ? out : const [];
   }
 
   Future<Map<String, Object?>> photoReviewDiagnostics(String fish, String nonce) async {
@@ -153,12 +172,13 @@ extension IslandPhotoReview on IslandService {
       if (observed.isEmpty || !await source.current()) return;
       final db = await store.db;
       final rows = await db.rawQuery("""
-        SELECT r.ref,i.identity_hash $_reviewSource AND r.seen=0 AND i.album=? LIMIT 2
+        SELECT r.ref,i.identity_hash,i.album $_reviewSource AND r.seen=0 AND i.album=? LIMIT 2
       """, [source.fish, _reviewBinding(source.fish, nonce), source.albumId]);
       if (rows.length != 1 || !await source.current()) return;
       await db.update(_photoReviewTable, {
         'seen': clock().millisecondsSinceEpoch, 'style': _photoStyle(observed),
         'identity_hash': rows.single['identity_hash'],
+        'local_album': IslandPhotoLibrary.remote(source.albumId) ? '' : source.albumId,
       }, where: 'fish=? AND ref=? AND seen=0', whereArgs: [source.fish, rows.single['ref']]);
     } catch (_) {
       // Do not disturb the verified answer if an optional save failed.
@@ -182,6 +202,12 @@ extension IslandPhotoReview on IslandService {
       if (b == null) return;
       final fish = b['id'] as String, nonce = b['nonce'] as String;
       final scope = _reviewBinding(fish, nonce);
+      final photos = library ?? IslandPhotoLibrary();
+      final fence = await photos.db.captureBrainWorkFence();
+      if (fence == null) return;
+      final lineage = await photos.db.getSetting('runtime_state_epoch_v1') ?? '';
+      if (!await photos.db.brainWorkFenceCurrent(fence) ||
+          !await sameRestoreBinding(fish, nonce)) return;
       final db = await store.db;
       final now = clock().millisecondsSinceEpoch;
       final row = await db.transaction((txn) async {
@@ -189,8 +215,8 @@ extension IslandPhotoReview on IslandService {
           SELECT r.ref,r.attempts,r.lineage,m.oid,m.category,i.rid,i.album,
             i.identity_hash,f.epoch $_reviewSource
           AND m.category IN ('art','paint') AND r.seen=0 AND r.attempts<3
-          AND r.born>=? AND r.due<=? ORDER BY r.born,i.rid LIMIT 1
-        """, [fish, scope, now - _reviewAge, now]);
+          AND r.born>=? AND r.due<=? AND r.lineage=? ORDER BY r.born,i.rid LIMIT 1
+        """, [fish, scope, now - _reviewAge, now, lineage]);
         if (rows.isEmpty) return null;
         final item = rows.single;
         final tries = item['attempts'] as int;
@@ -203,12 +229,9 @@ extension IslandPhotoReview on IslandService {
         return changed == 1 ? item : null;
       });
       if (row == null) return;
-      final photos = library ?? IslandPhotoLibrary();
       final identity = row['identity_hash'] as String;
       final album = row['album'] as String;
       final attempts = (row['attempts'] as int) + 1;
-      final fence = await photos.db.captureBrainWorkFence();
-      if (fence == null) return;
       Future<bool> current() async {
         if (!await sameRestoreBinding(fish, nonce) ||
             !await photos.db.brainWorkFenceCurrent(fence) ||
@@ -254,10 +277,11 @@ extension IslandPhotoReview on IslandService {
       );
       if (summary.isEmpty || !await current()) return;
       await db.rawUpdate("""
-        UPDATE $_photoReviewTable SET seen=?,style=? WHERE fish=? AND ref=?
+        UPDATE $_photoReviewTable SET seen=?,style=?,local_album=? WHERE fish=? AND ref=?
         AND identity_hash=? AND seen=0 AND attempts=?
         AND EXISTS (SELECT 1 $_reviewSource AND r.ref=? AND f.epoch=?)
-      """, [clock().millisecondsSinceEpoch, _photoStyle(summary), fish, row['ref'],
+      """, [clock().millisecondsSinceEpoch, _photoStyle(summary),
+        IslandPhotoLibrary.remote(album) ? '' : album, fish, row['ref'],
         identity, attempts, fish, scope, row['ref'], row['epoch']]);
     } catch (_) {
       // Keep the ticket for the next bounded attempt. Never re-order,
