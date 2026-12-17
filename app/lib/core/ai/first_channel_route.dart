@@ -82,7 +82,6 @@ class FirstChannelPlan {
 class FirstChannelTarget {
   const FirstChannelTarget(this.apiKey, this.endpoint, this.model, {this.isPlan = false, this.trace});
   final FirstChannelTrace? trace;
-  static bool officialEndpoint(String url) => Uri.tryParse(url)?.host == 'api.deepseek.com';
   final String apiKey, endpoint, model;
   final bool isPlan;
 

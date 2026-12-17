@@ -172,6 +172,8 @@ class DeepSeekClient {
         _thirdClientFactory = thirdClientFactory;
 
   static const String defaultEndpoint = 'https://api.deepseek.com/chat/completions';
+  static bool isOfficialEndpoint(String url) =>
+      Uri.tryParse(url)?.host == Uri.parse(defaultEndpoint).host;
 
   final http.Client _client;
   final Duration relayTailGrace;
@@ -438,7 +440,7 @@ class DeepSeekClient {
         return left;
       }
       final sendTimeout = startupLeft();
-      attempt = target.trace?.begin(plan: plan, official: FirstChannelTarget.officialEndpoint(endpoint),
+      attempt = target.trace?.begin(plan: plan, official: isOfficialEndpoint(endpoint),
         mode: 'stream', thinking: thinking, tools: canonicalTools.isNotEmpty,
         adapted: !identical(prepared, requestMessages),
         correction: messages.isNotEmpty && messages.last['role'] == 'user',
@@ -751,7 +753,7 @@ class DeepSeekClient {
           if (!plan) 'response_format': {'type': 'json_object'},
           'stream': false,
         });
-        attempt = target.trace?.begin(plan: plan, official: FirstChannelTarget.officialEndpoint(endpoint),
+        attempt = target.trace?.begin(plan: plan, official: isOfficialEndpoint(endpoint),
             mode: 'json', thinking: thinking, adapted: !identical(messages, requestMessages),
             userMessage: requestMessages.any((m) => m['role'] == 'user'));
         final response = plan

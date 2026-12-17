@@ -7,6 +7,7 @@ import '../diagnostics/model_usage_telemetry.dart';
 import '../database/app_database.dart';
 import '../models/message_attachment.dart';
 import '../storage/secure_config.dart';
+import 'deepseek_client.dart' show DeepSeekClient;
 import 'first_channel_model.dart';
 import 'first_channel_route.dart';
 import 'generation_cancellation.dart';
@@ -229,7 +230,7 @@ class VisionRoutingTransport extends http.BaseClient {
       }
       final left = timeout - clock.elapsed;
       if (left <= Duration.zero) throw TimeoutException('vision_timeout');
-      attempt = trace?.begin(plan: plan, official: FirstChannelTarget.officialEndpoint(endpoint), mode: 'vision',
+      attempt = trace?.begin(plan: plan, official: DeepSeekClient.isOfficialEndpoint(endpoint), mode: 'vision',
           userMessage: body['messages'] is List && (body['messages'] as List).any((m) => m is Map && m['role'] == 'user'));
       final pending = plan
           ? FirstChannelTarget(apiKey, endpoint, model, isPlan:true)
