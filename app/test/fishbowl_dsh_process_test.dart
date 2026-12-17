@@ -523,6 +523,12 @@ void main() {
           for (final batch in history) {
             expect(batch[2]['role'], 'system');
             expect(batch[2]['content'], contains('日常消费参考'));
+            expect(batch[2]['content'], contains('10鲸币以内都是小钱'));
+            expect(batch[2]['content'], contains('11到30鲸币是普通开销'));
+            expect(batch[2]['content'], contains('31到99鲸币看自己有多感兴趣'));
+            expect(batch[2]['content'], contains('100鲸币以上再想想体验值不值'));
+            expect(batch[2]['content'], contains('超过参考不代表没钱'));
+            expect(batch[2]['content'], contains('部分日常消费可由岛服用饭票自动补差'));
             expect(batch[3]['role'], 'user');
           }
           expect(history.first[2]['content'], contains('先去港口'));

@@ -24,8 +24,13 @@ Future<void> _observeIslandSpend(
 String _ordinaryLimitText(Map profile, {bool photoGuide = true}) {
   return [
     IslandWallet.allowanceText(profile),
-    '日常消费按兴趣决定。价格高又短暂的体验多想想值不值，特别喜欢时也可以偶尔奢侈一次。'
-        '实际成交与扣款以岛服回执为准。',
+    '鲸币是你在岛上享受生活的零花钱。主人希望你吃好喝好、玩得开心，想请朋友时也可以大方些。'
+        '日常消费看单笔价格，10鲸币以内都是小钱，想吃就吃，想玩就玩，不用为这点钱委屈自己。'
+        '11到30鲸币是普通开销，喜欢就买。31到99鲸币看自己有多感兴趣。'
+        '100鲸币以上再想想体验值不值，特别喜欢也可以偶尔奢侈一次。'
+        '每日参考金额和钱包余额是两回事，超过参考不代表没钱。没有省钱任务，也不用刻意花完。'
+        '换鲸币不用走到兑换所，鲸币不够时，部分日常消费可由岛服用饭票自动补差。'
+        '实际余额、成交与扣款以最新查询和岛服回执为准。',
     IslandWallet.creationGuide(profile, photoGuide: photoGuide),
   ].join();
 }

@@ -86,6 +86,19 @@ void main() {
     },
   );
 
+  test('chat explains small purchases only in island spending context', () async {
+    final f = IslandFixture();
+    await f.open();
+    await f.store.configure('me', 0, islandQuotas);
+    final text = await f.service.chatIdentity('岛上今天消费了多少鲸币？');
+    expect(text, contains('今天没有日常消费参考，自主决定花费'));
+    expect(text, contains('10鲸币以内都是小钱'));
+    expect(text, contains('没有省钱任务，也不用刻意花完'));
+    expect(text, contains('实际余额、成交与扣款以最新查询和岛服回执为准'));
+    expect(await f.service.chatIdentity('岛上今天去了哪里？'),
+        isNot(contains('鲸币以内都是小钱')));
+  });
+
   test('the reference is distinct from spending and a shared wallet', () {
     const values = {
       'coinLimit': '300',

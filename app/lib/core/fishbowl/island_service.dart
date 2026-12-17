@@ -419,10 +419,7 @@ class IslandService {
         ...self.fields,
         '自主上岛': f['autonomous'] == true,
         if (aboutSpending)
-          '岛上花费规则':
-              '${IslandWallet.allowanceText(f)}'
-              '${IslandWallet.creationGuide(f, photoGuide: aboutPhotos)}'
-              '换鲸币不需要走到兑换所，部分日常消费会自动补差。实际余额、成交与扣款以最新查询和回执为准。',
+          '岛上花费规则': _ordinaryLimitText(f, photoGuide: aboutPhotos),
         if (f['isleHere'] is bool && fresh) '上次核验在岛': f['isleHere'],
         if (stamp is int)
           '岛服近况时间': DateTime.fromMillisecondsSinceEpoch(
