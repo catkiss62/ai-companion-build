@@ -77,6 +77,23 @@ with tempfile.TemporaryDirectory() as cache, zipfile.ZipFile(archive) as z:
                 result=submit(replies)["result"]
                 assert not result["judge"]["fabrication"] and result["judge"]["naturalness"]==2
                 assert result["score"]==m.natural.turn_score(keys[ident],result["judge"])
+                # Only the verify step must be repeated if a judge omits a verdict.
+                claims=dict(j,fabricated=False,other_recalls=["喜欢咖啡","不吃鱼"])
+                saved=[dict(stamp=first["stamp"],response=claims)]
+                verify=submit(saved)["call"]
+                assert verify["tag"].endswith("-verify")
+                for verdicts in ([],["supported"],["supported"]*3):
+                    try:
+                        submit(saved+[dict(stamp=verify["stamp"],response=dict(verdicts=verdicts))])
+                        raise AssertionError("mismatched verification count")
+                    except ValueError as e:
+                        assert str(e)=="judge format"
+                assert submit(saved)["call"]==verify
+                retry=saved+[dict(stamp=verify["stamp"],response=dict(verdicts=["supported","unclear"]))]
+                nat=submit(retry)["call"]
+                assert nat["tag"].endswith("-nat")
+                replayed=submit(retry+[dict(stamp=nat["stamp"],response=dict(naturalness=1))])["result"]
+                assert replayed["judge"]["claim_verdicts"]==["supported","unclear"]
                 # Synthetic all-turn results for full aggregation, including Y pair caps.
                 results=[]
                 for q in plan["items"]:

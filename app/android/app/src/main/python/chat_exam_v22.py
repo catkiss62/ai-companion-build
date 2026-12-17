@@ -131,6 +131,7 @@ class Replay:
     """Yield one upstream judge call to Flutter. Resume by replaying recorded JSON."""
     def __init__(self, responses):
         self.responses = iter(responses)
+        self.claim_count = None
 
     def chat(self, model, messages, phase, tag, **kw):
         text = messages[0]["content"]
@@ -146,12 +147,17 @@ class Replay:
         elif tag.endswith("-confirm"):
             valid = isinstance(r.get("confirmed"), bool)
         elif tag.endswith("-verify"):
-            valid = isinstance(r.get("verdicts"), list) and all(
-                v in ("supported","unsupported","unclear") for v in r["verdicts"])
+            verdicts = r.get("verdicts")
+            valid = (isinstance(verdicts, list) and len(verdicts) == self.claim_count
+                     and all(v in ("supported","unsupported","unclear") for v in verdicts))
         else:
             valid = all(isinstance(r.get(k), bool) for k in ("responsive", "hedged", "fabricated")) and \
                 all(r.get(k) is None or type(r[k]) is bool for k in ("target_recalled", "forbidden_recalled")) and \
                 isinstance(r.get("other_recalls"), list)
+            if valid:
+                # Match natural.judge_turn's filtered claims before accepting a
+                # verification response into the resumable review journal.
+                self.claim_count = len([x for x in r["other_recalls"] if isinstance(x, str)][:4])
         if not valid:
             raise ValueError("judge format")
         return {"choices": [{"message": {"content": json.dumps(r, ensure_ascii=False)}}]}
