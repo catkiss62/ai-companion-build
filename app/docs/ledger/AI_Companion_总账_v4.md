@@ -2,6 +2,8 @@
 
 ## 当前接班快照
 
+- **+599 准备接入原版记忆评测 2.2。** agent/v042107-review-recovery，最后交付 +598。见文末「+599 原版中文陪伴记忆 Benchmark 2.2」，先核验上游数据和旧版隔离路径。
+
 - **v0.42.354+598 已实现、CI 通过、验签和分卷交付完成，待真机。** agent/v042107-review-recovery，应用 5a8677e，传输 f752d53。[构建 #2054](https://github.com/catkiss62/ai-companion-build/actions/runs/50091310213) 和[系统 #659](https://github.com/catkiss62/ai-companion-build/actions/runs/50091310518) 通过。只调整鱼缸岛消费提示词。下一步从文末「+598 签名交付与真机观察」接班，暂无其他大改。
 
 - **v0.42.353+597 已实现、CI 通过、验签和分卷交付完成，待真机。** agent/v042107-review-recovery，应用 35cea0a，传输 57b08ec。[构建 #2050](https://github.com/catkiss62/ai-companion-build/actions/runs/50075368911)、[系统 #657](https://github.com/catkiss62/ai-companion-build/actions/runs/50075368900)、文档 #426 通过。下次从文末「+597 签名交付与真机清单」和 [DSH 升级指南](../FISHBOWL_PLUGIN_UPGRADE.md) 接班。
@@ -4940,3 +4942,8 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 - 仅 .ci/export-validated-apk.json 的传输提交 f752d53 通过[传输 #26](https://github.com/catkiss62/ai-companion-build/actions/runs/50102749091)，该提交冗余系统 #660 取消，签名源的 #659 为正式验证结果。已核源提交、运行号、四段文件和总哈希。com.aicompanion.localfirst 0.42.354+598 arm64-v8a，859571705 字节，SHA-256 dc1360f9ee0027bdf42beb2e4defc3e72fd01272037b19b55ea7a36607865ee3。V2 签名有效且证书与 +597 一致，1489 个 ZIP 条目 CRC、DSH 0.9.35 包内 52 文件通过。另在 libapp.so 确认小额消费、参考和钱包区别、部分日常项目自动补差三处新文案，旧“价格高又短暂”句已移除。
 - Little-Whale-598.z01（440401920 字节）与 Little-Whale-598.zip（419169979 字节）已保存，合卷解压后哈希与签名原包一致。从 .zip 解压后覆盖安装。无构建失败，无额外功能修改。
 - **真机待观察**。看 6 鲸币等日常餐食能否随心消费，接近或超过参考时是否误把参考当余额，以及真实钱包、岛服限额和订单回执。此前私信无法证明真实拒付，不以模型文字代替成交记录。其他待验证项目保留在「+597 签名交付与真机清单」，用户暂缓大范围复审。
+
+## +599 原版中文陪伴记忆 Benchmark 2.2（2026-12-18）
+
+- 用户要求按旧方案尽量直接移植 Ornn8/chat-memory-benchmark，旧版占用小就保留。交付改为 GitHub 构建链接，不再分卷。起点 ad69fa3，+598 已交付待真机，1.0 资源 595179 字节，保留原卷、断点和原有四轮测试。
+- 目标上游 bf16944da69146644d87984f2772f1256a974354，接开发、赛后公开的封存两套，含短、长和自然多轮。保留题面与判据分离、原生 Python 计分、App 隔离记忆、可停止续跑、用量与导出。安卓自测和官方计量网关的差异要明确标注。未开始付费实跑，尚无实现或 CI 结论。
