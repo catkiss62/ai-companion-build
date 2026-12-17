@@ -2,6 +2,8 @@
 
 ## 当前接班快照
 
+- **v0.42.356+600 工具调用缓存和模拟报告删除已合并，准备签名。** agent/v042107-review-recovery。入口与删除 056d9b7，缓存 a6eb4cf。上次已验签 +599。见文末「+600 工具调用前缀缓存优化与四轮报告删除交付」，真机与供应商缓存命中率待验证。
+
 - **v0.42.355+599 已实现，CI、签名与验包通过，整包已上传，待真机。** agent/v042107-review-recovery，应用 0ea3d98，签名源 879ece4。[构建 #2060](https://github.com/catkiss62/ai-companion-build/actions/runs/50122821537)、[系统 #663](https://github.com/catkiss62/ai-companion-build/actions/runs/50122821832)、[文档 #434](https://github.com/catkiss62/ai-companion-build/actions/runs/50122821295) 通过。[下载整包](https://github.com/catkiss62/ai-companion-build/actions/runs/50122821537/artifacts/17150489457)。原版 2.2 与 1.0、四轮模拟共存。下一步从文末「+599 签名交付与真机检查」接班，未实跑付费模型。后续沿用 GitHub 整包，不再分卷。
 
 - **v0.42.354+598 已实现、CI 通过、验签和分卷交付完成，待真机。** agent/v042107-review-recovery，应用 5a8677e，传输 f752d53。[构建 #2054](https://github.com/catkiss62/ai-companion-build/actions/runs/50091310213) 和[系统 #659](https://github.com/catkiss62/ai-companion-build/actions/runs/50091310518) 通过。只调整鱼缸岛消费提示词。下一步从文末「+598 签名交付与真机观察」接班，暂无其他大改。
@@ -671,7 +673,7 @@
 
 <!-- CURRENT_SOURCE_IDENTITY -->
 ```json
-{"app_version": "0.42.355+599", "schema": 67}
+{"app_version": "0.42.356+600", "schema": 67}
 ```
 <!-- END_CURRENT_SOURCE_IDENTITY -->
 
@@ -4985,3 +4987,7 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 ### +600 工具调用前缀缓存优化与四轮报告删除交付（2026-12-18）
 
 - 从 32d6dba 接班，+599 为上次签名版本，已含 056d9b7 的分支准备合并交付四轮模拟删除按钮。用户授权仅优化工具调用缓存，完成后复查再一起构建。不裁剪人设、世界书、召回、聊天或必要回执，不改变订阅策略、工具可用权限及轮次上限。先检查固定前缀、工具定义和同轮历史复用，验证顺序和隔离，区分请求结构改善与供应商实测。使用 GitHub 整包交付。
+- 修改依据。主聊天把临时操作提示置于身份和世界书之前，按需 Agent 下轮又替换前一轮的尾部进度。工具回执虽然仍在，请求未完整沿用之前发出的消息。鱼缸岛私聊已有稳定前缀，主工具循环原本就会追加历史，传输层也已有字典键规范化，均保留。未改全局 JSON 数组顺序，未冻结权限、缓存旧工具结果或新增模型调用。
+- a6eb4cf 修改。PromptBuildResult.withTurnNotices 仅在当前构建的身份、规则层与启用的世界书之后插入本轮提示，不跨越聊天。岛上最终表达沿用相同排列。按需工具读取把每次进度快照和调用、结果顺序追加，以最新进度为准。正文侧把对应引导放在新增问答前，不把正文专用说明带入内部规划。新进度快照会占少量额外上下文。PlanningToolOrder 只在本次任务的规划循环内记住函数名称顺序，以每步重新过滤的可用工具和最新定义为准，撤权即消失，新开放的追加，异常结构交回原有校验。保留原始回执、调用 ID、思考协议、记忆、模型选择、重试策略和轮次限制。
+- 复查包含四轮模拟删除，确认只删除本机 memory_benchmark_last.json，保留 1.0/2.2 断点与导出副本。056d9b7 的[系统 #664](https://github.com/catkiss62/ai-companion-build/actions/runs/50137534044) 通过。对照 26 份文件 Git blob，版本号同步至总账可见项和 CURRENT_SOURCE_IDENTITY、pubspec、buildLabel、构建工作流及 16 份历史校验。检查构建工作流 YAML、验包脚本语法和实际字符串，增加 APK 内 Dart 编译标记核对。运行时的文件标记仅作诊断，不能替代真机验证。
+- 本次签名前的[系统 #665](https://github.com/catkiss62/ai-companion-build/actions/runs/50141942766)、文档 #441 通过，范围 #2068 按 verify only 跳过 APK。重点检查 2.2 与模拟报告隔离、真实请求序列化下第一/第二通道和 M Plan 的直接答复、按需选择、切换工具、取消，逐项验证前缀、工具调用配对和授权变更。传输使用模拟 HTTP，没有发起付费请求，无法给出真实命中率。下步核对正式签名包和新提交的 CI。
