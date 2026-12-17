@@ -145,7 +145,15 @@ class MemoryExam22 with _ExamJournal {
             if (rows.isEmpty) break;
             for (final r in rows) {
               if (offset++ > 0) write(',');
-              write(kind == 'usage' ? jsonEncode(r) : r['value'] as String);
+              if (kind == 'usage') {
+                final input = r['input'] as int;
+                final hit = r['cache_hit'] as int?;
+                // Keep estimate for v2.2 readers. NULL is distinct from a reported zero.
+                write(jsonEncode({...r, 'cache_miss':hit == null ? null : input - hit,
+                  'peak_cny':peakPrice(input, r['output'] as int, hit ?? 0)}));
+              } else {
+                write(r['value'] as String);
+              }
             }
           }
           write(']');

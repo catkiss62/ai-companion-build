@@ -198,7 +198,15 @@ void main() {
     final data=utf8.decode(gzip.decode(await (await exam.export()).readAsBytes()));
     expect(data,isNot(contains('test-only')));
     expect(data,isNot(contains('exam-plan-key')));
-    expect(jsonDecode(data)['status']['items'],end['items']);
+    final exported=jsonDecode(data);
+    final receipts=(exported['usage'] as List).cast<Map>();
+    expect(receipts.first['cache_miss'],isNull);
+    expect(receipts.first['estimate'],51.84);
+    expect(receipts.first['peak_cny'],80);
+    expect(receipts.firstWhere((r)=>r['phase']=='answer')['cache_miss'],50);
+    final total=receipts.fold<double>(0,(sum,r)=>sum+(r['peak_cny'] as num).toDouble());
+    expect(total,closeTo(end['usage']['peak_cny'] as double,1e-8));
+    expect(exported['status']['items'],end['items']);
     expect(jsonDecode(data)['answer'],hasLength(3));
     expect(await settings.messageById('M01-1-u'),isNull);
     expect(OfficialMemoryExam.occupied,false);
