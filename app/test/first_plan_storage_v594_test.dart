@@ -80,45 +80,37 @@ void main() {
     }
   });
 
-  test('work archives distinguish identical independent and follow pairs', () async {
+  test('work verifies current first profile and never reads credentials out of a snapshot', () async {
     const endpoint = 'https://work.test/v1/chat/completions';
     const key = 'work-key';
-    await secure.writeApiKey(key);
-    await secure.writeEndpoint(endpoint);
-    await secure.writeWorkConfiguration(independent: false);
+    await secure.saveFirstProfile(key, endpoint);
     final follow = (await secure.workConnection())!;
-    expect(follow.followsFirst, isTrue);
-    expect(follow.independent, isFalse);
-    await secure.writeWorkConfiguration(
-      independent: true, apiKey: key, endpoint: endpoint,
-    );
-    final pinned = (await secure.workConnection())!;
-    expect(pinned.id, isNot(follow.id));
-    expect(pinned.followsFirst, isFalse);
-    expect(pinned.independent, isTrue);
-    expect(await secure.workConnection(profileId: pinned.id), pinned);
-    expect(await secure.workConnection(profileId: follow.id), follow);
-
+    String id(List<String> fields) => sha256.convert(utf8.encode(jsonEncode(fields))).toString();
+    expect(follow.id, id(['follow',endpoint,key]));
     const prefix = 'creative_work_connection_snapshot_v1:';
-    final oldId = sha256.convert(utf8.encode(jsonEncode([endpoint, key]))).toString();
-    await storage.write(key: '$prefix$oldId',
-        value: jsonEncode({'key': key, 'endpoint': endpoint}));
-    final old = (await secure.workConnection(profileId: oldId))!;
-    expect(old.followsFirst, isFalse);
-    expect(old.independent, isFalse);
-    await storage.write(key: '$prefix$oldId',
-        value: jsonEncode({'key': key, 'endpoint': endpoint, 'mode': 'follow'}));
-    expect(await secure.workConnection(profileId: oldId), isNull);
-
-    await secure.writeApiKey('other-account');
-    final recovered = (await secure.workConnection(profileId: follow.id))!;
-    expect(recovered.followsFirst, isFalse);
-    expect(recovered.independent, isFalse);
-    expect(recovered.apiKey, key);
-    expect(recovered.endpoint, endpoint);
-    await secure.writeApiKey(key);
-    await secure.writeEndpoint('https://other.test/v1/chat/completions');
-    expect((await secure.workConnection(profileId: follow.id))!.followsFirst, isFalse);
+    final independent = id(['independent',endpoint,key]);
+    final legacy = id([endpoint,key]);
+    await storage.write(key: '$prefix$independent',
+        value: jsonEncode({'mode':'independent','key':key,'endpoint':endpoint}));
+    await storage.write(key: '$prefix$legacy', value: jsonEncode({'key':key,'endpoint':endpoint}));
+    await storage.write(key: '$prefix${follow.id}',
+        value: jsonEncode({'mode':'follow','key':key,'endpoint':endpoint}));
+    expect(await secure.workConnection(profileId: independent), isNull);
+    expect(await secure.workConnection(profileId: legacy), isNull);
+    expect(await secure.retiredIndependentWork(legacy), isFalse);
+    expect(await secure.retiredIndependentWork(independent), isTrue);
+    await secure.retireWorkCredentials();
+    await secure.retireWorkCredentials();
+    expect(await storage.read(key:'$prefix$legacy'),isNull);
+    expect(await storage.read(key:'$prefix${follow.id}'),isNull);
+    expect(await storage.read(key:'$prefix$independent'),isNot(contains(key)));
+    expect(await secure.retiredIndependentWork(independent), isTrue);
+    expect(await secure.workConnection(profileId: independent), isNull);
+    expect(await secure.workConnection(profileId: follow.id), follow);
+    await secure.saveFirstProfile('other-account', endpoint);
+    expect(await secure.workConnection(profileId: follow.id), isNull);
+    await secure.saveFirstProfile(key, 'https://other.test/v1/chat/completions');
+    expect(await secure.workConnection(profileId: follow.id), isNull);
   });
 
   for (final second in [false, true]) {
@@ -468,7 +460,7 @@ void main() {
         expect(await secure.readApiKey(), 'original');
         expect(await secure.readFirstPlanRaw(), plan.encode());
         expect(await secure.readPlanBackoff('work'), 'original-backoff');
-        expect(await storage.read(key: SecureConfig.workConnectionKey), isNull);
+        expect(await storage.read(key: 'creative_work_connection_v1'), isNull);
         expect(await db.getSetting('model'), 'original-model');
         expect(await db.getSetting('deepseek_model'), 'original-first');
       });

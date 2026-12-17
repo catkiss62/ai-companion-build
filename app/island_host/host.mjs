@@ -87,7 +87,8 @@ export function createHost({vendorDir,stateDir,scope,request}) {
     // desktop profile, auto-discovered chat, or additional configured fish.
     writeState(join(dir,'settings.json'),{fish:[{id:'1',code,chatSid:ownerSid}]})
     const peers = contacts({dir,fishId,scope})
-    runtime = lifecycle({scope,lifetime,peers,config,request})
+    runtime = lifecycle({scope,lifetime,peers,config,request,
+      isServiceTurn:turn => loaded.isServiceTurn?.(turn) === true})
     dsh = sessions({dir,ownerSid,state,scope,request,lifetime})
     installPersonaPreset(dsh.ctx,vendorDir)
     loaded = await loadPlugin(vendorDir,runtime.hooks)

@@ -14,7 +14,7 @@ import 'm_plan_quota.dart';
 part 'first_channel_trace.dart';
 
 /// A role describes who owns a call, independent of the wire protocol.
-/// Direct includes the dialogue participants, independent work and tests.
+/// Direct includes the dialogue participants and explicit connection tests.
 enum FirstChannelRole { first, work, direct, planTest }
 
 class FirstChannelPlan {
@@ -241,13 +241,13 @@ class CreativePlanBlocked implements Exception {
 /// the actual author after the first useful delta, including an official retry.
 class FirstChannelSession {
   FirstChannelSession({this.retryDelay = const Duration(milliseconds: 350), this.expectedPlanFingerprint,
-      this.independentWork = false, this.onAttempt});
+      this.expectedWorkProfile, this.onAttempt});
   // A receipt from a failed subscription attempt never belongs to a later POST.
   final void Function()? onAttempt;
-  final bool independentWork;
   static const _creativeLanes = {'creative_build', 'creative_inspiration',
       'creative_illustration_planning', 'creative_visual_review'};
   final String? expectedPlanFingerprint;
+  final String? expectedWorkProfile;
   final Duration retryDelay;
   FirstChannelTarget? _pinned;
   String? _fingerprint;
@@ -387,8 +387,7 @@ class FirstChannelSession {
     required Stream<T> Function(FirstChannelTarget target, Duration remaining) send,
   }) async* {
     final clock = Stopwatch()..start();
-    final independent = usageLane == 'creative_build' && independentWork;
-    final guarded = _creativeLanes.contains(usageLane) && !independent;
+    final guarded = _creativeLanes.contains(usageLane);
     Future<FirstChannelPlan> readPlan() async {
       if (!guarded) return FirstChannelPlan.read(secure);
       try {
@@ -398,7 +397,7 @@ class FirstChannelSession {
       }
     }
     final writer = FirstChannelTrace.writer;
-    final trace = writer != null && !independent &&
+    final trace = writer != null &&
         (role == FirstChannelRole.first || role == FirstChannelRole.work)
         ? FirstChannelTrace._(usageLane, writer) : null;
     Stream<T> route(FirstChannelTarget target, Duration budget, String reason) {
@@ -411,12 +410,11 @@ class FirstChannelSession {
     Stream<T> dispatch(FirstChannelTarget target, Duration budget, String reason) {
       onAttempt?.call();
       routeModel = target.model;
-      routeProvider = target.isPlan ? FirstChannelPlan.provider :
-          independent ? 'independent' : 'deepseek';
+      routeProvider = target.isPlan ? FirstChannelPlan.provider : 'deepseek';
       if (target.isPlan) {
         planAttempts++;
         routeDecision = 'subscription';
-      } else if (!independent) {
+      } else {
         officialAttempts++;
       }
       return route(target, budget, reason);
@@ -438,6 +436,21 @@ class FirstChannelSession {
     }
     Future<void> checkPlan(FirstChannelPlan plan) async {
       await valid();
+      final workProfile = expectedWorkProfile;
+      if (usageLane == 'creative_build' && workProfile != null) {
+        // Recheck the *current* paid account before each attempt, including
+        // a delayed fallback after a quota denial. Never use an archived key.
+        try {
+          final first = await secure.workConnection(profileId: workProfile);
+          if (first == null || first.apiKey != apiKey || first.endpoint != endpoint) {
+            _block('第一通道配置已变化', 'config', pause: true);
+          }
+        } on CreativePlanBlocked {
+          rethrow;
+        } catch (_) {
+          _block('无法读取第一通道配置', 'config', pause: true);
+        }
+      }
       if ((await readPlan()).fingerprint != plan.fingerprint) {
         if (guarded) _block('订阅配置已变化', 'config', pause: true);
         throw const GenerationSuspendedByRuntimeGateException();
@@ -495,7 +508,7 @@ class FirstChannelSession {
       return;
     }
     final official = FirstChannelTarget(apiKey, endpoint, model);
-    final plan = independent || (!guarded && role == FirstChannelRole.direct)
+    final plan = !guarded && role == FirstChannelRole.direct
         ? const FirstChannelPlan() : await readPlan();
     final name = role == FirstChannelRole.work ? plan.workModel : plan.model;
     final changed = expectedPlanFingerprint != null && expectedPlanFingerprint != plan.fingerprint;
@@ -507,7 +520,7 @@ class FirstChannelSession {
       }
     }
     if (!plan.active || name.trim().isEmpty || changed) {
-      routeDecision = independent ? 'independent' : 'disabled';
+      routeDecision = 'disabled';
       if (role != FirstChannelRole.direct) {
         final delay = await BackgroundCostPolicy.officialDelay(usageLane, endpoint:endpoint, model:model);
         if (delay != null) throw BackgroundCostDeferred(delay);

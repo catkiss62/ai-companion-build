@@ -150,7 +150,7 @@ void main() {
     chat.dispose();
   });
 
-  test('job records isolate first/final effort and archived work connections survive changes', () async {
+  test('job efforts stay isolated and stale work connections cannot survive account changes', () async {
     await db.setSettingsAtomically({'deepseek_reasoning_effort': 'max', 'reasoning_effort': 'low'});
     final job = await db.createGenerationTurn(user: ChatMessage(id: 'u', role: 'user',
       content: '测试', createdAt: DateTime.now()), assistantMessageId: 'a', model: 'custom-first', reasoningEffort: 'high');
@@ -160,13 +160,13 @@ void main() {
     expect(await db.getSetting('generation_final_effort_v1:${job.id}'), 'low');
     expect((await FirstChannelModel.readEffort(db)).apiName, 'max');
     final secure = SecureConfig.instance;
-    await secure.writeWorkConfiguration(independent: true, apiKey: 'work-one', endpoint: 'https://one.invalid/chat');
+    await secure.saveFirstProfile('work-one', 'https://one.invalid/chat');
     final first = (await secure.workConnection())!;
-    await secure.writeWorkConfiguration(independent: true, apiKey: 'work-two', endpoint: 'https://two.invalid/chat');
-    final resumed = (await secure.workConnection(profileId: first.id))!;
-    expect(resumed.apiKey, 'work-one');
-    expect(resumed.endpoint, 'https://one.invalid/chat');
-    expect((await secure.workConnection())!.apiKey, 'work-two');
+    await secure.saveFirstProfile('work-two', 'https://two.invalid/chat');
+    expect(await secure.workConnection(profileId: first.id), isNull);
+    final current = (await secure.workConnection())!;
+    expect(current.apiKey, 'work-two');
+    expect(current.endpoint, 'https://two.invalid/chat');
     expect(await secure.workConnection(profileId: 'missing'), isNull);
   });
 

@@ -4,15 +4,19 @@ import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(()=>FlutterSecureStorage.setMockInitialValues({}));
-  test('independent work connection persists and invalid edits preserve saved pair',() async {
-    final secure=SecureConfig.forTesting(const FlutterSecureStorage());
-    await secure.writeWorkConfiguration(independent:true,apiKey:'fixture',endpoint:'https://work.test/v1/chat/completions');
-    for(final edit in [('', 'https://work.test/v1/chat/completions'),('fixture','work.test')]) {
-      await expectLater(secure.writeWorkConfiguration(independent:true,apiKey:edit.$1,endpoint:edit.$2),throwsA(isA<FormatException>()));
-    }
-    final reopened=SecureConfig.forTesting(const FlutterSecureStorage());
-    final config=await reopened.readWorkConfiguration();
-    expect(config['mode'],'independent');expect(config['key'],'fixture');
-    expect(config['endpoint'],'https://work.test/v1/chat/completions');
+  test('retired work settings cannot override the live first profile',() async {
+    const storage = FlutterSecureStorage();
+    final secure = SecureConfig.forTesting(storage);
+    await secure.saveFirstProfile('live-key','https://first.test/v1/chat/completions');
+    const retired = 'creative_work_connection_v1';
+    await storage.write(key: retired, value: '{"mode":"independent","key":"old","endpoint":"https://work.test"}');
+    final live = (await secure.workConnection())!;
+    expect(live.apiKey, 'live-key');
+    expect(live.endpoint, 'https://first.test/v1/chat/completions');
+    await secure.retireWorkCredentials();
+    final reopened = SecureConfig.forTesting(storage);
+    expect(await reopened.workConnection(profileId: live.id),live);
+    expect(await storage.read(key: retired), isNull);
+    expect((await storage.readAll()).keys.where((key) => key.startsWith('creative_work_connection_snapshot_v1:')), isEmpty);
   });
 }

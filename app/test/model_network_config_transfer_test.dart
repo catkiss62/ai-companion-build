@@ -43,6 +43,19 @@ void main() {
     expect(decoded.settings['creative_work_effort'], 'max');
   });
 
+  test('an old independent connection is discarded without touching the first key', () {
+    final payload = validPayload();
+    final credentials = payload['secure'] as Map<String, String>;
+    credentials['work_connection'] = jsonEncode({
+      'mode': 'independent', 'key': 'retired-key', 'endpoint': 'https://work.test',
+    });
+    credentials['deepseek_api_key'] = 'live-key';
+    final incoming = ModelNetworkConfigTransfer.parse(jsonEncode(payload));
+    expect(jsonDecode(incoming.secure['work_connection']!), {'mode': 'follow'});
+    expect(incoming.secure['deepseek_api_key'], 'live-key');
+    expect(jsonEncode(incoming.secure), isNot(contains('retired-key')));
+  });
+
   test('legacy model files retain the maximum work default', () {
     final payload = validPayload();
     (payload['secure'] as Map).remove('work_connection');

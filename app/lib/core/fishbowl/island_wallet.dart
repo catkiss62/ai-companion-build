@@ -75,6 +75,7 @@ abstract final class IslandWallet {
       profile['coinReferenceUsed'] ?? profile['coinSpent'],
     );
     final balance = islandAmount(profile['coinBalance']);
+    final visual = islandAmount(profile['coinVisualEquivalent']);
     final estimate = profile['coinRateMissing'] == true
         ? '按岛服起步价暂估'
         : profile['coinRateEstimated'] == true
@@ -90,10 +91,35 @@ abstract final class IslandWallet {
         '今天没有日常消费参考，自主决定花费。',
       if ((islandMicros(used) ?? 0) > 0)
         '本机今日已确认日常花费${profile['coinDirectEquivalent'] != null ? '折合约' : ''} $used 鲸币。',
+      if ((islandMicros(visual) ?? 0) > 0)
+        '今日单独拍照、绘画另计约 $visual 鲸币，实际已扣，不占日常参考。',
       if (pending) '另有订单等岛服核实。',
       if (balance.isNotEmpty && profile['coinWalletStale'] != true)
         '上次同步的共享钱包有 $balance 鲸币。',
       '换币不算消费。购车、首次上牌和购置税单独结算。',
+    ].join();
+  }
+
+  /// The only counters advertised as independent of the daily reference
+  /// are visual orders. Other media remain under ordinary spending guidance.
+  static String creationGuide(Map profile, {required bool photoGuide}) {
+    final left = profile['mediaLeft'];
+    const names = {'photo': '普通照片', 'art': '艺术照片', 'paint': '定制绘画'};
+    final remaining = <String>[];
+    if (left is Map) {
+      for (final item in names.entries) {
+        final n = left[item.key];
+        if (n is int && n >= 0 && n <= 9999) remaining.add('${item.value}$n次');
+      }
+    }
+    return [
+      if (remaining.isNotEmpty)
+        '本周单独下单剩余${remaining.join('、')}，北京时间周一零点重置。'
+        '这三类仍实际付费，按兴趣和剩余次数选择，不必为了日常参考金额放弃，也不用特意用完。',
+      if (photoGuide)
+        '普通照片通常接近原本形象，适合合影留念。艺术照片重在体验不同画风。'
+        '两类都看店铺预设，参考公开介绍、方子名和看过的成片，资料少时也可试试。'
+        '没看到的样图和店家提示词别猜。定制绘画由你自己构思，亲自写出想要的场景、人物、服装、动作、构图和画风。',
     ].join();
   }
 

@@ -3,6 +3,7 @@ part of 'island_service.dart';
 /// Only retain a local, per-fish hash. An event id can change even when the
 /// island publishes a second notification about the same original.
 Future<void> createIslandAlbumRecovery(DatabaseExecutor db) async {
+  await _createPhotoReview(db);
   await db.execute(
     'CREATE TABLE IF NOT EXISTS island_album_veto('
     'fish TEXT NOT NULL, identity_hash TEXT NOT NULL, PRIMARY KEY(fish,identity_hash))',
@@ -175,18 +176,6 @@ extension IslandAlbumRecovery on IslandService {
 
   /// One fresh account-wide read can check all outstanding art orders.
   /// After three attempts, only an ordinary refresh can reveal later prints.
-  Future<bool> _claimArtCheck(String fish, int now) async {
-    final db = await store.db;
-    return (await db.rawUpdate(
-          "UPDATE island_album_inbox SET art_retry_at=?,art_checks=art_checks+1 "
-          "WHERE fish=? AND album!='' AND identity_hash NOT LIKE 'restore:%' "
-          "AND art_retry_at>0 AND art_retry_at<=? AND art_checks<3 "
-          "AND NOT EXISTS(SELECT 1 FROM island_report_attempts WHERE fish=? AND ref=? AND retry_at>?)",
-          [now + 300000, fish, now, fish, _albumReadLimit, now],
-        )) >
-        0;
-  }
-
   Future<void> _discoverArtPrints(String fish, List<Map> items) async {
     final byOrder = <String, List<Map>>{};
     for (final item in items) {

@@ -23,6 +23,7 @@ class CreativeRouteLog {
   );
   static const _tags = <String, Set<String>>{
     'lane': {'creative_build', 'creative_inspiration'},
+    // Keep pre-upgrade observations readable. New workers cannot emit independent.
     'provider': {'minimax_plan', 'deepseek', 'independent'},
     'decision': {'independent', 'disabled', 'subscription', 'exhausted', 'deferred', 'paused', 'fallback'},
     'reason': {'quota', '2053', '2067', 'config', 'model', 'temporary', 'interrupted', 'cooldown', 'auth', 'unavailable', 'request', 'response'},
@@ -50,6 +51,7 @@ class CreativeRouteLog {
       for (final key in const ['work_id', 'request_hash', 'model_hash'])
         if (row[key] is String && _workId.hasMatch(row[key] as String)) key: row[key],
       if (row['private'] is bool) 'private': row['private'],
+      if (row['work_rebound'] == true) 'work_rebound': true,
       if (row['automatic_retry'] == true) 'automatic_retry': true
       else if (row['resumed_at'] is int && row['attempts'] == 1) 'manual_resume': true,
       'usage_available': usage,
@@ -112,6 +114,7 @@ class CreativeRouteLog {
           'request_hash': _hash(work['request_id']),
           'creation_kind': work['origin'] == 'autonomous' ? 'autonomous' : work['creation_kind'] ?? 'legacy',
           'private': work['visibility'] == 'private',
+        if (work['work_rebound'] == true) 'work_rebound': true,
           for (final key in const ['trigger_source', 'resumed_at', 'attempts', 'agent_step', 'model_turns'])
             key: work[key],
         },

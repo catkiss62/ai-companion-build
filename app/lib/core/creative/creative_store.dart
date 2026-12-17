@@ -476,7 +476,7 @@ class CreativeStore {
             }
             final model = await BrainWorkFence.value(txn, 'creative_work_model');
             final effort = await BrainWorkFence.value(txn, 'creative_work_effort');
-            final nextModel = model.isNotEmpty ? model : before['model'] as String? ?? 'deepseek-flash';
+            final nextModel = model.isNotEmpty ? model : 'deepseek-flash';
             final resumedAt = DateTime.now().millisecondsSinceEpoch;
             after = {...before, 'status': 'queued', 'attempts': 0, 'retry_at': 0, 'preempt': '',
               ...binding!.fields(nextModel),

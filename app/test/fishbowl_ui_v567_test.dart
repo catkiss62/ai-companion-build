@@ -319,6 +319,12 @@ void main() {
     await _tap(tester, '消费参考与每周次数');
     expect(find.textContaining('确认退款或拒单后释放'), findsOneWidget);
     expect(find.textContaining('仍可自主消费'), findsOneWidget);
+    expect(find.textContaining('点歌同时参考日常金额'), findsOneWidget);
+    final label = find.text('每日参考金额（元）');
+    final scroll = find.ancestor(
+      of: label, matching: find.byType(SingleChildScrollView),
+    ).first;
+    expect(tester.getTopLeft(label).dy, greaterThanOrEqualTo(tester.getTopLeft(scroll).dy));
     final inputs = find.byType(TextField);
     await tester.enterText(inputs.at(0), '1.50');
     await tester.ensureVisible(inputs.at(1));

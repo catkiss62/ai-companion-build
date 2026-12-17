@@ -426,6 +426,9 @@ void main() {
       );
       expect((await profile())['coinSpent'], '6');
       expect((await profile())['coinLeft'], '184');
+      expect((await profile())['coinReferenceUsed'], '0');
+      expect((await profile())['coinVisualEquivalent'], '66');
+      expect((await profile())['coinReferenceLeft'], '250');
       expect(await store.heldMicros('f'), 0);
       expect(await service.pendingMediaOrders('n'), isEmpty);
       await store.save(
@@ -440,6 +443,7 @@ void main() {
       );
       expect((await profile())['coinLeft'], '250');
       expect(await left('photo'), 5);
+      expect((await profile())['coinVisualEquivalent'], isNull);
     },
   );
 

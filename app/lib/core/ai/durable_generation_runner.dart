@@ -1867,6 +1867,7 @@ $finalGenerationReminder
             if (observed.isEmpty) {
               throw const IslandError('已取得原图，但这次识图没有成功。', code: 'photo_vision');
             }
+            await islandService.rememberSeenPhoto(nonce, source, observed);
             return observed;
           },
           attach:(albumId) async {

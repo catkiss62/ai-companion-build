@@ -219,7 +219,7 @@ class SecureConfig {
         // Restore guards last, after both key and address are back in place.
         for (final field in _portableServices.keys) _bindingKey(field),
         ...portableKeys, _apiKeyName, _aiWangYouApiKeyName, _visionApiKeyName,
-        _thirdChannelName, workConnectionKey, _tavilyApiKeyName, _agnesApiKeyName,
+        _thirdChannelName, _tavilyApiKeyName, _agnesApiKeyName,
         _openRouterApiKeyName, _weatherApiKeyName, _firstPlanName,
         ..._planCooldowns.values,
       };
@@ -273,7 +273,7 @@ class SecureConfig {
     }
   }
 
-  // One atomic device-local connection, like the independent work profile.
+  // One atomic device-local connection.
   // Backup snapshots never contain this JSON because it includes credentials.
   static const _thirdChannelName = 'third_channel_connection_v1';
   Future<ThirdChannelConfig> readThirdChannel() async =>
@@ -458,77 +458,60 @@ class SecureConfig {
         value: provider.storageValue,
       );
 
-  // Independent work profiles must remain distinct even if they happen to
-  // use the same endpoint and credentials as the first channel today.
-  static const workConnectionKey = 'creative_work_connection_v1';
-  static const _workArchivePrefix = 'creative_work_connection_snapshot_v1:';
+  // Keep the old follow-mode hash so an existing job can still verify its
+  // account, but never persist or read a second copy of the actual key.
+  static String _workId(String mode, String endpoint, String key) =>
+      sha256.convert(utf8.encode(jsonEncode([mode, endpoint, key]))).toString();
 
-  Future<Map<String, dynamic>> readWorkConfiguration() async {
-    final raw = await _storage.read(key: workConnectionKey);
-    if (raw == null || raw.isEmpty) return {'mode': 'follow'};
-    final data = jsonDecode(raw);
-    if (data is! Map || !const {'follow','independent'}.contains(data['mode'])) {
-      throw const FormatException('工作接口配置无效，请重新保存');
-    }
-    return Map<String,dynamic>.from(data);
+  Future<({String apiKey, String endpoint, String id})?> workConnection(
+      {String profileId = ''}) async {
+    final first = await readFirstProfile();
+    if (first.apiKey.isEmpty) return null;
+    final id = _workId('follow', first.endpoint, first.apiKey);
+    if (profileId.isNotEmpty && profileId != id) return null;
+    return (apiKey: first.apiKey, endpoint: first.endpoint, id: id);
   }
 
-  Future<void> writeWorkConfiguration({required bool independent, String apiKey = '', String endpoint = ''}) async {
-    if (independent && apiKey.trim().isEmpty) {
-      throw const FormatException('工作 API Key 不能为空，尚未保存');
+  static const _oldWorkKey = 'creative_work_connection_v1';
+  static const _oldWorkPrefix = 'creative_work_connection_snapshot_v1:';
+  static const _retiredWork = 'retired-independent-v1';
+
+  static bool _verifiedIndependent(String id, String? raw) {
+    if (raw == null || !RegExp(r'^[0-9a-f]{64}$').hasMatch(id)) return false;
+    if (raw == _retiredWork) return true;
+    try {
+      final entry = jsonDecode(raw);
+      if (entry is! Map || entry['mode'] != 'independent') return false;
+      final key = entry['key'], endpoint = entry['endpoint'];
+      return key is String && key.isNotEmpty && endpoint is String &&
+          id == _workId('independent', endpoint, key);
+    } on FormatException {
+      return false;
     }
-    final uri = Uri.tryParse(endpoint.trim());
-    if (independent && (uri == null || !uri.hasAuthority || uri.host.isEmpty ||
-        !const {'http','https'}.contains(uri.scheme) || uri.userInfo.isNotEmpty)) {
-      throw const FormatException('工作地址需要完整的 http(s) 地址，例如 https://服务地址/v1/chat/completions，尚未保存');
-    }
-    await _storage.write(key: workConnectionKey, value: jsonEncode(independent
-      ? {'mode':'independent','key':apiKey.trim(),'endpoint':endpoint.trim()}
-      : {'mode':'follow'}));
   }
 
-  /// A request uses one atomic credential/endpoint pair. Once captured, recovery
-  /// resolves the same device-local profile, never a different lane's key.
-  Future<({String apiKey, String endpoint, String id, bool followsFirst, bool independent})?>
-      workConnection({String profileId = '', bool archive = true}) async {
-    Map<String,dynamic> pair;
-    if (profileId.isNotEmpty) {
-      final raw = await _storage.read(key: '$_workArchivePrefix$profileId');
-      if (raw == null) return null;
-      try {
-        final decoded = jsonDecode(raw);
-        if (decoded is! Map || decoded['key'] is! String ||
-            decoded['endpoint'] is! String) return null;
-        pair = Map<String, dynamic>.from(decoded);
-      } on FormatException {
-        return null;
-      }
-    } else {
-      final config = await readWorkConfiguration();
-      if (config['mode'] == 'independent') {
-        pair = {'mode':'independent','key':config['key'],'endpoint':config['endpoint']};
+  // A job may reach its next model step before or after maintenance. Never
+  // infer the source of a legacy profile from a changed URL or a missing key.
+  Future<bool> retiredIndependentWork(String id) async =>
+      _verifiedIndependent(id, await _storage.read(key: '$_oldWorkPrefix$id'));
+
+  /// No execution path consumes these credentials any more. For verified
+  /// old jobs retain only a device-local mode marker, in place of the secret.
+  /// Replacing in place makes interruption safe and handles shared profiles.
+  Future<void> retireWorkCredentials() async {
+    final entries = await _storage.readAll();
+    for (final entry in entries.entries) {
+      if (!entry.key.startsWith(_oldWorkPrefix)) continue;
+      final id = entry.key.substring(_oldWorkPrefix.length);
+      if (_verifiedIndependent(id, entry.value)) {
+        if (entry.value != _retiredWork) {
+          await _storage.write(key: entry.key, value: _retiredWork);
+        }
       } else {
-        final first = await readFirstProfile();
-        pair = {'mode':'follow','key':first.apiKey,'endpoint':first.endpoint};
+        await _storage.delete(key: entry.key);
       }
     }
-    final key = pair['key'] as String? ?? '';
-    final endpoint = pair['endpoint'] as String? ?? '';
-    final mode = pair['mode'];
-    if (mode != null && mode != 'follow' && mode != 'independent') return null;
-    // A legacy snapshot used [endpoint, key]. Its origin cannot be inferred
-    // safely from present settings, so it always remains pinned.
-    final id = sha256.convert(utf8.encode(jsonEncode([
-      if (mode != null) mode, endpoint, key,
-    ]))).toString();
-    if (profileId.isNotEmpty && id != profileId) return null;
-    if (archive && profileId.isEmpty && key.isNotEmpty) {
-      await _storage.write(key: '$_workArchivePrefix$id', value: jsonEncode(pair));
-    }
-    final followsFirst = mode == 'follow' && (profileId.isEmpty ||
-        await readFirstProfile() == (apiKey:key, endpoint:endpoint));
-    return (apiKey: key, endpoint: endpoint, id: id, followsFirst: followsFirst,
-        independent: mode == 'independent');
+    if (entries.containsKey(_oldWorkKey)) await _storage.delete(key: _oldWorkKey);
   }
 
   // Island authority belongs to this device and is excluded from portableKeys.

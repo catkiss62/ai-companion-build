@@ -374,6 +374,7 @@ class _DailyAllowance extends StatelessWidget {
     final left = islandAmount(fish['coinReferenceLeft']);
     final over = islandAmount(fish['coinReferenceOver']);
     final tickets = islandAmount(fish['coinDirectEquivalent']);
+    final visual = islandAmount(fish['coinVisualEquivalent']);
     final cents = fish['cents'];
     final assets = [
       for (final field in const {'assetSpent':'今日支出','assetRefunded':'今日退款','assetFrozen':'冻结中'}.entries)
@@ -398,6 +399,8 @@ class _DailyAllowance extends StatelessWidget {
             Text('已用 ${used.isEmpty ? "待核实" : "$used 鲸币"}', style: theme.textTheme.bodySmall),
             if (tickets.isNotEmpty)
               Text('另付饭票折合约 $tickets 鲸币', style: theme.textTheme.bodySmall),
+            if ((islandMicros(visual) ?? 0) > 0)
+              Text('其中拍照和绘画约 $visual 鲸币，不占日常参考', style: theme.textTheme.bodySmall),
             if (cents != 0 && (used.isNotEmpty || tickets.isNotEmpty))
               Text(
                 over.isNotEmpty ? '超出参考 $qualifier$over 鲸币' :

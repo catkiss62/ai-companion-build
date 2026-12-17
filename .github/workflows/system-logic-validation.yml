@@ -30,6 +30,19 @@ jobs:
         working-directory: app
       - run: flutter pub get
         working-directory: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Island runtime integrity and host compatibility
+        working-directory: app
+        run: |
+          python3 tools/fishbowl/audit.py
+          node --test tools/fishbowl/*.test.mjs
+      - name: Island experience, spending, subscription migration and privacy
+        working-directory: app
+        run: |
+          python3 tools/validate_first_channel_routes.py
+          flutter test --timeout 120s --reporter expanded test/*_v597_test.dart test/stability_repair_v042134_test.dart
       - name: First-channel routing, quota, roles, credentials and independent authors
         working-directory: app
         run: |
@@ -59,6 +72,10 @@ jobs:
         run: >-
           flutter test --timeout 120s --reporter expanded
           test/fishbowl_sharing_v588_test.dart test/fishbowl_identity_v576_test.dart
+          test/fishbowl_dsh_turns_a_test.dart test/fishbowl_allowance_v583_test.dart
+          test/fishbowl_trip_integration_a_test.dart
+          test/fishbowl_ledger_a_test.dart test/fishbowl_wallet_v582_test.dart test/fishbowl_coin_ui_v575_test.dart
+          test/fishbowl_autonomy_test.dart test/island_check_summary_test.dart
           test/fishbowl_album_v567_test.dart test/fishbowl_dsh_chat_test.dart
           test/fishbowl_scene_vision_v593_test.dart test/fishbowl_dsh_process_test.dart
           test/reply_revision_ownership_test.dart

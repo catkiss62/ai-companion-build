@@ -21,11 +21,12 @@ Future<void> _observeIslandSpend(
   }
 }
 
-String _ordinaryLimitText(Map profile) {
+String _ordinaryLimitText(Map profile, {bool photoGuide = true}) {
   return [
     IslandWallet.allowanceText(profile),
-    '按兴趣决定是否消费，喜欢的活动可以超出参考。实际成交与扣款以岛服回执为准。'
-        '自己单独下单拍照、绘画和点歌按每周次数设置执行。',
+    '日常消费按兴趣决定。价格高又短暂的体验多想想值不值，特别喜欢时也可以偶尔奢侈一次。'
+        '实际成交与扣款以岛服回执为准。',
+    IslandWallet.creationGuide(profile, photoGuide: photoGuide),
   ].join();
 }
 

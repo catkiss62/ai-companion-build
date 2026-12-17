@@ -37,7 +37,8 @@ class ModelNetworkConfigTransfer {
     final (:first, :second, :vision, :agnes) = await secure.readProfilesForExport();
     return <String, String>{
       'first_plan': FirstChannelPlan.decode(await secure.readFirstPlanRaw()).encode(),
-      'work_connection': jsonEncode(await secure.readWorkConfiguration()),
+      // Keep the v2 slot for older readers. A file never carries a second work key.
+      'work_connection': jsonEncode({'mode': 'follow'}),
       'third_connection': (await secure.readThirdChannel()).encode(),
       'chat_provider': (await secure.readChatProvider()).storageValue,
       'deepseek_api_key': first.apiKey,
@@ -150,13 +151,9 @@ class ModelNetworkConfigTransfer {
     final third = ThirdChannelConfig.decode(credentials['third_connection']);
     if (third.baseUrl.isNotEmpty) third.endpoint;
     if (third.enabled && !third.configured) throw const FormatException('第三通道配置不完整');
-    final work = jsonDecode(credentials['work_connection']!);
-    if (work is! Map || !const {'follow','independent'}.contains(work['mode'])) throw const FormatException('工作 API 配置无效');
-    if (work['mode'] == 'independent') {
-      final uri = Uri.tryParse(work['endpoint'] is String ? work['endpoint'] as String : '');
-      if (work['key'] is! String || (work['key'] as String).trim().isEmpty || uri == null || !uri.hasAuthority ||
-          !const {'http','https'}.contains(uri.scheme) || uri.userInfo.isNotEmpty) throw const FormatException('工作 API 配置无效');
-    }
+    // v1/v2 exports may contain a retired endpoint and key. Discard the
+    // entire slot even if an old account or endpoint is no longer usable.
+    credentials['work_connection'] = jsonEncode({'mode': 'follow'});
     final rawSettings = data['settings'];
     final settings = _validatedMap(legacy && rawSettings is Map ? {
       'app_qwen_vision_enabled_v1': '1',
@@ -211,9 +208,6 @@ class ModelNetworkConfigTransfer {
 
   Future<void> _writeSecure(Map<String, String> values) async {
     await secure.writeThirdChannel(ThirdChannelConfig.decode(values['third_connection']));
-    final work = jsonDecode(values['work_connection']!) as Map;
-    await secure.writeWorkConfiguration(independent: work['mode'] == 'independent',
-      apiKey: work['key'] as String? ?? '', endpoint: work['endpoint'] as String? ?? '');
     await secure.saveFirstProfile(values['deepseek_api_key']!, values['deepseek_endpoint']!);
     await secure.saveSecondProfile(values['final_api_key']!, values['final_endpoint']!, values['final_model']!);
     await secure.saveVisionProfile(values['vision_api_key']!, values['vision_endpoint']!, values['vision_model']!);

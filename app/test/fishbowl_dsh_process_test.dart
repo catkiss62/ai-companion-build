@@ -616,6 +616,7 @@ void main() {
             execute: (plan, run) async => [await run(plan.calls.single)],
           );
           expect(writes.single.$1, 'agency');
+          expect(writes.single.$2, {'source': 'owner_go'});
           expect(agent.ungrounded('港口到了！'), isTrue);
           expect(agent.ungrounded('我已经在港口了。'), isTrue);
           expect(agent.ungrounded('到了港口再回你。'), isFalse);

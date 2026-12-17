@@ -7,7 +7,9 @@
 >
 > **消费认知只提供信息。车辆只在购买主人指定的车时核对授权。** 上牌、购置税、驾驶、停车和日常使用交给官方。任何新增硬限制都要能指出主人明确要求的那条底线。
 
-这是鱼缸岛唯一的现行维护入口。[+593 选图、场景测试和找人](#look593)说明最新适配。[+592 约定、委托与回执](#island592)补充了[赴约](#赴约)与[按需回看](#photo590)的处理。[+590 岛照按需回看](#photo590)沿用已有相册与私聊身份验证。[+589 出行、缓存与消费诊断](#life589)保留 [+588 岛上人设、赴约和分享](#life588)，官方插件仍为 0.9.34。+587 处理[代发原文、订单去重和到达回报](#focused587)。+585 更新了[官方插件、即时出行、守则和排查方法](#trip585)。+584 合并了 +583 的上牌修正和[任务 6](#task6)的权限调整。下文分开列出原先的问题、当前做法与离线证据。已发布版本以[当前总账](ledger/AI_Companion_总账_v4.md)和仓库代码为准。早期自主实现的方案和旧限额只在[历史文档](https://github.com/catkiss62/ai-companion-build/blob/1a01d252ad33dbc8a23fbcaade61593a42c62633/app/docs/FISHBOWL_TOWN_PLAN.md)留档。
+这里是鱼缸岛架构、底线和适配的维护入口。**只升级官方插件时，先读[插件升级操作指南](FISHBOWL_PLUGIN_UPGRADE.md)。**
+
+[+597 生活与成片](#life597)记录当前适配。[+593 选图、场景测试和找人](#look593)记录此前适配。[+592 约定、委托与回执](#island592)补充了[赴约](#赴约)与[按需回看](#photo590)的处理。[+590 岛照按需回看](#photo590)沿用已有相册与私聊身份验证。[+589 出行、缓存与消费诊断](#life589)保留 [+588 岛上人设、赴约和分享](#life588)，官方插件仍为 0.9.34。+587 处理[代发原文、订单去重和到达回报](#focused587)。+585 更新了[官方插件、即时出行、守则和排查方法](#trip585)。+584 合并了 +583 的上牌修正和[任务 6](#task6)的权限调整。下文分开列出原先的问题、当前做法与离线证据。已发布版本以[当前总账](ledger/AI_Companion_总账_v4.md)和仓库代码为准。早期自主实现的方案和旧限额只在[历史文档](https://github.com/catkiss62/ai-companion-build/blob/1a01d252ad33dbc8a23fbcaade61593a42c62633/app/docs/FISHBOWL_TOWN_PLAN.md)留档。
 
 ## 方案 A 怎样运行
 
@@ -19,7 +21,7 @@
 
 ## 哪些直接用官方原件
 
-上游为 [Ornn8/dsh-fishbowl-town](https://github.com/Ornn8/dsh-fishbowl-town/tree/06e03d293abc566f5d386c5fdcd938b5d0583440)。当前审查基线为 0.9.34，提交 `06e03d2`。实际版本、文件散列及依赖以[版本锁](../vendor/fishbowl-dsh.lock.json)为准。**整套原件只从同一提交导入，不在 vendor 内改一行。**
+上游为 [Ornn8/dsh-fishbowl-town](https://github.com/Ornn8/dsh-fishbowl-town/tree/89d624fd58aa45126ad5ca883134f2ed71d7461b)。当前审查基线为 0.9.35，提交 `89d624f`。实际版本、文件散列及依赖以[版本锁](../vendor/fishbowl-dsh.lock.json)为准。**整套原件只从同一提交导入，不在 vendor 内改一行。**
 
 | 范围 | 直接复用的内容 |
 | --- | --- |
@@ -61,6 +63,15 @@
 **不要把偏好变成官方的硬暂停。** `hold` 中的 `spend` 和 `promise` 会暂停部分后台消费和承诺。只写偏好时不传 `hold`。清正文 `clear: true` 不会清暂停，清暂停需显式 `hold: []`。未读取前不能推定账号已开启，不能替主人自动开关。
 
 <a id="island592"></a>
+<a id="life597"></a>
+## +597 生活、成片和插件兼容
+
+- [App 宿主](../island_host/runner.mjs)读取上游对 guest / door 的判定。只在本机传递打算是否存在、回合是否正在服务。服务回合不领取原出行的标记，不消费其到达提醒。首次连接和约见仍由原路径叫醒。主人显式 go 由上游带 owner_go，其他调用不得伪造。
+- [生活上下文](../lib/core/fishbowl/island_life_context.dart)在现有自主模型请求前按需读取。关闭主会话桥接，避免复制 App 私聊。自由安排时可参考有效经历、心情、兴趣、愿望和实际成片，主题只作参考。限时、换档或缺少证据时省略相应内容，不新增模型、计时器或岛服请求。已有安排和特殊回合优先。
+- 拍照或绘画看对应周次，点歌仍看日常金额并保留周限制。只有能归属到独立视觉订单的实付净额可从日常参考中单列，真实账单不减。混合账单保守保留。具体见[钱包](../lib/core/fishbowl/island_wallet.dart)和[核账](../lib/core/fishbowl/island_coin_ledger.dart)。
+- [新成片](../lib/core/fishbowl/island_photo_review.dart)只对当前身份新登记的自主艺术照和定制画按单处理，不扫历史原图。未出片可补查，已出片不再主动找同单多图，旧索引仍可读。千问优先，无法识别时走第一通道。店铺和方子取自可验证资料，风格取自实际识图，找不到对应关系就不推测。不增加 App 相册原图或建筑自动识图。
+- 升级时检查 [DSH 出行](../test/fishbowl_trip_integration_a_test.dart)、[宿主](../tools/fishbowl/host.test.mjs)、[消费](../test/fishbowl_spending_v597_test.dart)、[生活](../test/fishbowl_life_context_v597_test.dart)和[成片](../test/fishbowl_photo_review_v597_test.dart)。诊断只记录数量、类型、来源、耗时和状态，不能输出私人文字。
+
 ## +592 约定、委托与回执
 
 官方 0.9.34 原件不变。自主回合仍可自行决定是否回私信，下述代发核对只适用于主人明确委托的外发。
@@ -202,24 +213,7 @@
 <a id="update"></a>
 ## 如何同步官方更新
 
-1. 在 `app/` 下运行下列命令。准备同一上游的本地 Git 仓库，提交号用完整 40 位 SHA，输出目录必须在 `app/` 外且尚不存在。默认校验只证明本地文件与锁一致，不检查网上最新版。
-
-   ```bash
-   python3 tools/fishbowl/audit.py
-   python3 tools/fishbowl/audit.py --candidate "$DSH_TOWN_ROOT" --commit "$DSH_COMMIT" --output ../fishbowl-candidate
-   ```
-
-2. 对比工具和参数、导入依赖、原生接口、提示、默认设置、状态格式和实际请求。整体替换候选原件和锁，只在宿主修适配。用隔离副本验证升级和回退，保留前一组可回退版本。新增普通动作不需本地登记。
-3. 用支持 `registerHooks` 的 Node 24 跑离线检查。只在测试进程中用 `ISLAND_TEST_BASE` 和 `ISLAND_TEST_RESTART` 指定两版绝对路径。最后一项需要同版本的完整官方模拟镇仓库。
-
-   ```bash
-   node --test tools/fishbowl/*.test.mjs
-   flutter test --no-pub --timeout 90s test/fishbowl_*_test.dart
-   flutter analyze --no-fatal-infos --no-fatal-warnings
-   DSH_TOWN_ROOT="$DSH_TOWN_ROOT" flutter test --no-pub tools/fishbowl_dsh_mock_test.dart
-   ```
-
-4. 有构建任务时另核 Android 原生依赖、签名包与[设备离线测试](../android/app/src/androidTest/kotlin/com/aicompanion/localfirst/FishbowlNodeDeviceTest.kt)。双引擎、锁屏、进程回收、真实回执和功耗按真机结果单列。
+详见[插件升级操作指南](FISHBOWL_PLUGIN_UPGRADE.md)。核对锁、审查候选、完整替换、跨版本重启和回退都由这份文档维护。默认 `python3 tools/fishbowl/audit.py` 只比对本地文件和锁，不能证明已经是最新版。
 
 <a id="regression"></a>
 ## 回归入口

@@ -53,6 +53,7 @@ class CreativeWorker {
     final delivery = CreativeDelivery(db);
     final recovery = triggerSource == 'foreground_poll' ? CreativeRecheck(db) : null;
     var maintaining = false;
+    var workKeysRetired = false;
     DateTime? lastMaintenance;
     DateTime? lastSweep;
     Future<void> maintain() async {
@@ -63,6 +64,14 @@ class CreativeWorker {
       lastMaintenance = at;
       try {
         if (!await db.brainWorkAllowed()) return;
+        if (!workKeysRetired) {
+          try {
+            await SecureConfig.instance.retireWorkCredentials();
+            workKeysRetired = true;
+          } catch (_) {
+            // A locked keystore postpones cleanup only. The old route is gone.
+          }
+        }
         final sql = await db.database;
         if (at.hour >= 22) await delivery.deliverGift();
         if (lastSweep == null || at.difference(lastSweep!).abs() >= const Duration(minutes: 15) ||
@@ -108,11 +117,12 @@ class CreativeWorker {
       final saved = CreativeContract.decode(await db.getSetting(
           CreativeWorkspace.key(candidate['id'] as String)));
       if (CreativeWorkspace.hasPendingTools(saved, candidate['request_id'])) continue;
-      final connection = await SecureConfig.instance.workConnection(
-          profileId: candidate['api_profile_id'] as String? ?? '', archive: false);
+      final profile = candidate['api_profile_id'];
+      if (profile is! String || profile.isEmpty) continue;
+      final connection = await SecureConfig.instance.workConnection(profileId: profile);
       if (connection != null && await BackgroundCostPolicy.deferredUntil(db, now(),
           role: (await CreativeModelBinding.resolve(db, candidate,
-              followsFirst: connection.followsFirst)).role,
+              profileId: connection.id)).role,
           endpoint: connection.endpoint, model: candidate['model'] as String?) != null) {
         candidates.remove(candidate);
       }
@@ -196,24 +206,40 @@ class CreativeWorker {
             await checkpoint({'status': 'paused', 'note': _savedNote(agent, '本次制作已到自动运行上限'), 'retry_at': 0});
             return;
           }
-          final profile = work['api_profile_id'] as String? ?? '';
-          // A new job admitted without credentials must be resumed explicitly.
-          // Never borrow a subsequently added account for that request.
-          final connection = profile.isEmpty && work.containsKey('work_pair_v1')
-              ? null : await SecureConfig.instance.workConnection(profileId: profile);
-          if (connection == null || connection.apiKey.isEmpty) {
+          final secure = SecureConfig.instance;
+          final rawProfile = work['api_profile_id'];
+          final profile = rawProfile is String ? rawProfile : '';
+          // Only after all recorded tool calls have drained, replace a verified
+          // retired binding in the same fenced checkpoint as the workspace.
+          // Never hand another account a stale follow-mode or unverified job.
+          final first = profile.isEmpty ? null : await secure.workConnection(profileId: profile);
+          final retired = first == null && profile.isNotEmpty &&
+              await secure.retiredIndependentWork(profile);
+          final connection = retired ? await secure.workConnection() : first;
+          if (connection == null) {
             await checkpoint({'status': 'paused', 'preempt': 'subscription_config',
-              'note': '请保存工作接口配置后手动继续制作', 'retry_at': 0});
+              'note': '请检查第一通道与作品模型，保存后手动继续制作', 'retry_at': 0});
             return;
           }
-          final apiKey = connection.apiKey;
-          if (profile.isEmpty) {
-            await checkpoint({'api_profile_id': connection.id});
+          if (retired) {
+            final savedModel = (await db.getSetting('creative_work_model'))?.trim() ?? '';
+            final model = savedModel.isEmpty ? 'deepseek-flash' : savedModel;
+            final savedEffort = (await db.getSetting('creative_work_effort'))?.trim() ?? '';
+            final fields = (await CreativeModelBinding.capture()).fields(model);
+            if (fields['api_profile_id'] != connection.id) {
+              await checkpoint({'status': 'paused', 'preempt': 'subscription_config',
+                'note': '第一通道配置已变化，请确认后手动继续制作', 'retry_at': 0});
+              return;
+            }
+            await checkpoint({...fields, 'model': model,
+              'effort': savedEffort.isEmpty ? 'max' : savedEffort,
+              'work_rebound': true});
             if (!await current()) return;
           }
+          final apiKey = connection.apiKey;
           final workEndpoint = connection.endpoint;
           final route = await CreativeModelBinding.resolve(db, work,
-              followsFirst: connection.followsFirst);
+              profileId: connection.id);
           if (CreativeAutonomyPolicy.autonomous(work) &&
               await BackgroundCostPolicy.deferredUntil(db, now(), endpoint: workEndpoint,
                   role: route.role,
@@ -221,7 +247,7 @@ class CreativeWorker {
           final beforeRequest = work;
           final session = FirstChannelSession(
             expectedPlanFingerprint: route.fingerprint,
-            independentWork: connection.independent,
+            expectedWorkProfile: connection.id,
             onAttempt: () { usage = null; },
           );
           if (agent['request_inflight'] == true) {

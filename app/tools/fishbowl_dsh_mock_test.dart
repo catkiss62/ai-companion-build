@@ -1,6 +1,6 @@
 // Offline interoperability smoke test. Use Node 24 and the pinned mock town.
 // DSH_TOWN_ROOT=/path/to/dsh-fishbowl-town flutter test tools/fishbowl_dsh_mock_test.dart
-// Tested with Ornn8/dsh-fishbowl-town 06e03d2, see assets/legal/fishbowl.txt.
+// Match DSH_TOWN_ROOT to the exact commit in vendor/fishbowl-dsh.lock.json.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';

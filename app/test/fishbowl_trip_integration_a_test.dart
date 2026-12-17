@@ -94,6 +94,7 @@ void main() {
   final events = <Map>[];
   final turns = <Map>[];
   var immediate = false;
+  String? interruption;
   Map? response;
   final receipts = <Map>[];
   Future<bool> live() async => false;
@@ -142,6 +143,7 @@ void main() {
         response = null;
         posts.clear();
         turns.clear();
+        interruption = null;
         events.clear();
         receipts.clear();
         node = OfflineNode();
@@ -238,6 +240,20 @@ void main() {
                       'reply': {'format': 'json', 'max_chars': 800},
                     },
                   });
+                  if (interruption != null) {
+                    final plan = turns.last;
+                    turns.insert(0, {
+                      ...plan,
+                      'turn_id': 't_service',
+                      'packet': {
+                        ...(plan['packet'] as Map),
+                        'ref': 'agency:service',
+                        'reasons': [interruption, 'pulled'],
+                        'isle': {'within_s': 90, 'ask': {'type': 'business'}},
+                      },
+                    });
+                    return ok({'ok': true, 'turn_id': 't_service'});
+                  }
                   return ok({'ok': true}); // /agency has no turn ID.
                 }
               }
@@ -434,10 +450,13 @@ void main() {
           },
         );
       }
-      for (final timed in [true, false]) {
+      for (final (timed, serviceReason) in const [
+        (true, null), (false, null), (false, 'guest'), (false, 'door'),
+      ]) {
         test(
-          'go timed=$timed correlates a journal entry and multiple stops',
+          'go timed=$timed after $serviceReason correlates a journal entry and multiple stops',
           () async {
+            interruption = serviceReason;
             final localTool = local('现在去鱼缸岛的书店坐坐', resting: timed);
             expect(localTool.handlesTrip(goTool, go), timed);
             if (timed) {
@@ -489,6 +508,10 @@ void main() {
             expect(posts.where((r) => r.$1 == 'agency'), hasLength(1));
             expect(posts.where((r) => r.$1 == 'turns/t_trip'), hasLength(1));
             expect(posts.toString(), isNot(contains('tripTag')));
+            expect(posts.toString(), isNot(contains('serviceTurn')));
+            if (serviceReason != null) {
+              expect(posts.where((r) => r.$1 == 'turns/t_service'), hasLength(1));
+            }
             final w = (await query('island_wishes')).single;
             expect(w['destination'], '书店', reason: '$w');
             expect(w['turn_id'], 't_trip', reason: '$w');

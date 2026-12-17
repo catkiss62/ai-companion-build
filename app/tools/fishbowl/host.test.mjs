@@ -221,6 +221,7 @@ test('active upstream runner keeps distinct agency and jingyu replies inside the
   for (const record of model) {
     assert.notEqual(record.sessionId,config.ownerSid)
     assert.equal(record.context.owner,false)
+    assert.equal(record.context.pendingWish,undefined)
     assert.equal(record.__origin,undefined)
     assert.equal(record.messages[0].role,'system')
     assert.ok(record.messages[0].content.includes(config.persona))
@@ -355,6 +356,7 @@ test('owner go keeps the wish separate; one agency read, same-session followup, 
   assert.equal(model.length,2)
   assert.equal(model[0].sessionId,model[1].sessionId)
   assert.ok(model[0].messages.at(-1).content.includes(wish))
+  assert.ok(model.every(m => m.context.pendingWish === true && m.context.tripTag === undefined))
   assert.ok(model[1].messages.at(-1).content.includes('P-unit 在广场'))
   assert.equal(list('agency').filter(w => w.__origin === 'owner').length,1)
   assert.equal(list('isle/read').length,1)
@@ -363,8 +365,72 @@ test('owner go keeps the wish separate; one agency read, same-session followup, 
   const reply = JSON.parse(list('turns/go')[0].body.answer)
   assert.deepEqual(reply.world,proposed)
   assert.equal(reply.wish,undefined)
+  assert.equal(list('turns/go')[0].context.pendingWish,undefined)
+  assert.ok(!JSON.stringify(list('turns/go')[0].body).includes('pendingWish'))
   assert.equal(list('turns/go')[0].__origin,undefined)
   assert.ok((await op).text)
+})
+
+// Only the explicitly requested old side of a comparison predates these
+// upstream changes. Always exercise the package bundled by this checkout.
+const priorToContinuity = !!process.env.ISLAND_TEST_BASE &&
+  ['0.9.33','0.9.34'].includes(JSON.parse(readFileSync(join(vendorDir,'package.json'),'utf8')).version)
+
+for (const reason of ['guest','door']) {
+  test('owner_go keeps its plan across an intervening ' + reason + ' turn', async t => {
+    if (priorToContinuity) return t.skip('old comparison runtime lacks service-turn continuity')
+    const plan = '去镜湖看球'
+    const {host,list,model,tasks} = await room(t,{
+      model:() => ({text:JSON.stringify(model.at(-1).context.turnId === reason ?
+        {action:'none',next_wake:20} :
+        {action:'none',plan:{doing:plan,stops:[{go:'镜湖',do:'look',stay:20}]},wish:'done',next_wake:20})}),
+    })
+    const op = host.invoke({name:'fishbowl_town_go',args:{plan},context,__origin:'owner'})
+    await until(() => list('agency').length)
+    const service = turn('agency',reason)
+    service.packet.reasons = [reason,'pulled']
+    service.packet.isle = {within_s:120,ask:{type:'business'}}
+    const next = turn('agency','wanted')
+    next.packet.reasons = ['pulled']
+    next.packet.isle = {within_s:120,ask:{type:'plan'}}
+    tasks.push(service,next)
+    await host.setMode('active')
+    const result = await op
+    assert.deepEqual(list('agency').filter(r => r.context.owner).map(r => r.body),[{source:'owner_go'}])
+    assert.deepEqual(model.map(r => [r.context.turnId,r.messages.some(m => m.content?.includes(plan))]),
+      [[reason,false],['wanted',true]])
+    assert.equal(model[0].context.serviceTurn,true)
+    assert.equal(model[0].context.pendingWish,true)
+    assert.equal(model.at(-1).context.pendingWish,true)
+    assert.equal(model.at(-1).context.serviceTurn,undefined)
+    assert.equal(list('turns/'+reason).length,1)
+    assert.equal(list('turns/wanted').length,1)
+    const ownerTag = list('agency').find(r => r.context.owner).context.tripTag
+    assert.ok(ownerTag)
+    assert.equal(list('turns/'+reason)[0].context.serviceTurn,true)
+    assert.ok(!JSON.stringify(list('turns/'+reason)[0].body).includes('serviceTurn'))
+    assert.equal(list('turns/'+reason)[0].context.tripTag,undefined)
+    assert.equal(list('turns/wanted')[0].context.serviceTurn,undefined)
+    assert.equal(list('turns/wanted')[0].context.tripTag,ownerTag)
+    assert.match(result.text,/镜湖/)
+    assert.doesNotMatch(result.text,/什么都不做，歇着/)
+  })
+}
+
+test('phone shows Beijing timestamps and an hour gap without changing the inbox sender',async t => {
+  if (priorToContinuity) return t.skip('old comparison runtime lacks phone timestamps')
+  const ts = Date.UTC(2026,11,15,16,30)/1000
+  const messages = [0,3599,7199].map((offset,i) => ({
+    from:friend.fish_id,to:config.fishId,name:friend.name,text:'来信'+i,ts:ts+offset,
+  }))
+  const {host,list} = await room(t,{read:({key},json) => key === 'phone'
+    ? json({on:true,threads:[{with:[friend],messages}]}) : null})
+  const result = await host.invoke({name:'fishbowl_town_phone',args:{},context})
+  assert.match(result.text,/12-16 00:30 秋天的雨：来信0/)
+  assert.match(result.text,/12-16 01:29 秋天的雨：来信1/)
+  assert.match(result.text,/12-16 02:29（隔了1小时）秋天的雨：来信2/)
+  assert.deepEqual(result.inboxPeer,{fish_id:friend.fish_id,name:friend.name})
+  assert.deepEqual(list('phone').map(w => w.method),['GET'])
 })
 
 for (const timed of [false, true]) {

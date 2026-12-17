@@ -70,9 +70,6 @@ class _ModelNetworkSettingsPageState
   final _workModel = TextEditingController(text: 'deepseek-flash');
   ReasoningEffort _workEffort = ReasoningEffort.max;
   ReasoningEffort _firstEffort = ReasoningEffort.high;
-  bool _independentWorkApi = false;
-  final _workKey = TextEditingController();
-  final _workEndpoint = TextEditingController();
   final _aiWangYouApiKey = TextEditingController();
   final _aiWangYouEndpoint = TextEditingController();
   final _aiWangYouModel = TextEditingController();
@@ -313,10 +310,6 @@ class _ModelNetworkSettingsPageState
     _creativeAutonomy = await _db.getSetting(CreativeAutonomyPolicy.enabledKey) == '1';
     _restoreChoices = null;
     _creativeIllustration = await _db.getSetting(CreativeIllustration.enabledKey) == '1';
-    final workApi = await _secure.readWorkConfiguration();
-    _independentWorkApi = workApi['mode'] == 'independent';
-    _workKey.text = workApi['key'] as String? ?? '';
-    _workEndpoint.text = workApi['endpoint'] as String? ?? SecureConfig.defaultEndpoint;
     _firstEffort = await FirstChannelModel.readEffort(_db);
     final work = await _savedWorkSettings();
     _workModel.text = work.model;
@@ -500,9 +493,6 @@ class _ModelNetworkSettingsPageState
   Future<String> _saveWork() async {
     final model = _workModel.text.trim();
     final effort = _workEffort;
-    final independent = _independentWorkApi;
-    final key = _workKey.text.trim();
-    final endpoint = _workEndpoint.text.trim();
     final pair = _planWorkModel.text.trim();
     final editPair = _planEnabled;
     if (model.isEmpty || model.length > 120 || model == DeepSeekModelProfile.custom.apiName) {
@@ -515,11 +505,6 @@ class _ModelNetworkSettingsPageState
     await _secure.withModelConfigRollback(() async {
       final raw = await _secure.readFirstPlanRaw();
       newProfile = raw == null;
-      await _secure.writeWorkConfiguration(independent: independent, apiKey: key, endpoint: endpoint);
-      final saved = await _secure.readWorkConfiguration();
-      if ((saved['mode'] == 'independent') != independent) {
-        throw const FormatException('作品接口未能保存，请重试。');
-      }
       if (editPair) {
         final current = FirstChannelPlan.decode(raw);
         await FirstChannelPlan(
@@ -532,7 +517,7 @@ class _ModelNetworkSettingsPageState
     if (!editPair && newProfile && mounted && _planWorkModel.text.trim() == pair) {
       _planWorkModel.text = _initialWorkPair(model);
     }
-    return '作品制作模型已保存，将用于下一次委托。';
+    return '作品制作模型已保存，适用于新作品和手动继续的任务。';
   }
 
   Future<void> _pickThirdModel(InlineFeedback feedback) async {
@@ -887,7 +872,7 @@ class _ModelNetworkSettingsPageState
     void publish() {
       if (mounted) setState(() => feedback.persistent = [
         ...results,
-        work ? '使用已保存的配置。' : '使用输入框中的配置，测试会消耗少量额度。',
+        work ? '只测试当前已保存的首选作品模型。' : '使用输入框中的配置，测试会消耗少量额度。',
       ].join('\n'));
     }
     publish();
@@ -971,16 +956,19 @@ class _ModelNetworkSettingsPageState
     if (_testingWork) return;
     setState(() => _testingWork = true);
     try {
-      final connection = await _secure.workConnection(archive: false);
-      if (connection == null) throw const FormatException('请先保存作品接口。');
+      final first = await _secure.readFirstProfile();
+      if (first.apiKey.isEmpty) throw const FormatException('请先保存第一通道配置。');
       final work = await _savedWorkSettings();
-      final plan = connection.followsFirst ? await FirstChannelPlan.read(_secure) : null;
+      final plan = FirstChannelPlan.decode(await _secure.readFirstPlanRaw());
+      if (plan.active && plan.workModel.isEmpty) {
+        throw const FormatException('请先保存 M Plan 作品模型 ID。');
+      }
       if (!mounted) return;
       await _checkModels(feedback, [
-        ModelConnectionProbe(connection.followsFirst ? 'DeepSeek' : '独立作品接口',
-            connection.apiKey, connection.endpoint, work.model, work.effort),
-        if (plan != null && plan.enabled && plan.workModel.isNotEmpty)
-          ModelConnectionProbe.plan(plan.apiKey, plan.workModel, work.effort),
+        if (plan.active)
+          ModelConnectionProbe.plan(plan.apiKey, plan.workModel, work.effort)
+        else
+          ModelConnectionProbe('DeepSeek', first.apiKey, first.endpoint, work.model, work.effort),
       ], work: true);
     } finally {
       if (mounted) setState(() => _testingWork = false);
@@ -998,8 +986,6 @@ class _ModelNetworkSettingsPageState
     _planModel.dispose();
     _planWorkModel.dispose();
     _workModel.dispose();
-    _workKey.dispose();
-    _workEndpoint.dispose();
     _aiWangYouApiKey.dispose();
     _aiWangYouEndpoint.dispose();
     _aiWangYouModel.dispose();
@@ -1022,12 +1008,11 @@ class _ModelNetworkSettingsPageState
   }
 
   Widget _serverModels({bool work = false, bool subscription = false}) {
-    final independent = work && _independentWorkApi && !subscription;
-    final service = subscription ? 'M Plan' : independent ? '独立作品接口' : 'DeepSeek';
+    final service = subscription ? 'M Plan' : 'DeepSeek';
     final target = subscription
         ? (work ? _planWorkModel : _planModel)
         : (work ? _workModel : _customDeepSeekModel);
-    final key = subscription ? _planKey : independent ? _workKey : _deepSeekKey;
+    final key = subscription ? _planKey : _deepSeekKey;
     return Align(
       alignment: Alignment.centerLeft,
       child: FirstChannelModelList(
@@ -1035,7 +1020,7 @@ class _ModelNetworkSettingsPageState
         label: '选择$service${work ? '作品' : ''}模型',
         read: () => (
           endpoint: subscription ? FirstChannelPlan.endpoint :
-            (independent ? _workEndpoint : _deepSeekEndpoint).text.trim(),
+            _deepSeekEndpoint.text.trim(),
           apiKey: key.text.trim(),
           model: !work && !subscription && !_model.isCustom ? _model.apiName : target.text,
         ),
@@ -1310,27 +1295,14 @@ class _ModelNetworkSettingsPageState
                   ),
                   _SettingsSectionCard(
                     title: '作品制作模型',
-                    subtitle: '用于制作和修改作品。沉浸房间也能选用这套模型和思考力度。',
+                    subtitle: '制作和修改作品跟随第一通道。心动房间也可选用这套模型和思考力度。',
                     children: [
-                      SwitchListTile(contentPadding: EdgeInsets.zero,
-                        title: const Text('独立作品 API'),
-                        subtitle: const Text('开启后只对作品制作生效，沉浸房间仍用第一通道的接口。'),
-                        value: _independentWorkApi,
-                        onChanged: (value) => setState(() => _independentWorkApi = value)),
-                      if (_independentWorkApi) ...[
-                        TextField(controller: _workKey, obscureText: true,
-                          decoration: const InputDecoration(labelText: '作品 API Key')),
-                        const SizedBox(height: 12),
-                        TextField(controller: _workEndpoint,
-                          decoration: const InputDecoration(labelText: '作品 Chat Completions 地址')),
-                        const SizedBox(height: 12),
-                      ],
                       TextField(
                         controller: _workModel,
                         autocorrect: false,
                         enableSuggestions: false,
                         decoration: InputDecoration(
-                          labelText: _independentWorkApi ? '独立作品模型 ID' : 'DeepSeek 作品模型 ID',
+                          labelText: 'DeepSeek 作品模型 ID',
                           hintText: 'deepseek-flash', border: const OutlineInputBorder(),
                         ),
                       ),
@@ -1343,9 +1315,7 @@ class _ModelNetworkSettingsPageState
                           enableSuggestions: false,
                           decoration: InputDecoration(
                             labelText: 'M Plan 作品模型 ID（可选）',
-                            helperText: _independentWorkApi
-                                ? '仅用于沉浸房间。留空时仅使用上方模型。'
-                                : '留空将暂停作品制作。仅在订阅额度及允许使用的积分耗尽时转官方，临时故障稍后重试。',
+                            helperText: '开启订阅后，留空将暂停制作。临时故障稍后重试，确认额度及允许使用的积分耗尽后才转官方。',
                             helperMaxLines: 3,
                             border: const OutlineInputBorder(),
                           ),

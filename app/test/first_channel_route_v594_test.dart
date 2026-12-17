@@ -611,12 +611,10 @@ void main() {
       expect(calls, isEmpty);
     });
 
-    test('direct requires an explicitly independent work profile when enabled', () async {
+    test('a direct route never bypasses active work subscription protection', () async {
       await expectLater(build(role: FirstChannelRole.direct).drain<void>(), blocked(pause: true));
       expect(calls, isEmpty);
-      session = FirstChannelSession(independentWork: true);
-      await build(role: FirstChannelRole.direct).drain<void>();
-      expect(hosts(), [official]);
+      expect(session.officialAttempts, 0);
     });
 
     test('a plan disabled after binding pauses this in-flight work turn', () async {

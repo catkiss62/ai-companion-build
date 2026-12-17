@@ -11,7 +11,7 @@ function tripTag(state) {
 
 // Keep the real runner's scheduling, polling, prompts, retries and answers.
 // Each new run gets a fresh AbortController because upstream stop is terminal.
-export function lifecycle({scope, lifetime, peers, config, request}) {
+export function lifecycle({scope, lifetime, peers, config, request, isServiceTurn}) {
   let mode = 'passive', runner, build, current, syncTimer, syncing, live, findPeer
   const turns = new Map()
   let journalState, journal
@@ -74,7 +74,10 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
     if (mode !== 'active' || !current || prev?.context?.owner) throw Error('DSH_RUNNER_STOPPED')
     const info = turns.get(turnId)
     return {signal:current.signal,context:{source:'turn',owner:false,mode,turnId,slot,
-      ...(!slot && info?.asked && info.tripTag ? {tripTag: info.tripTag} : {}),
+      // Local model context only. Don't pass owner text, or a correlation tag, to this call.
+      ...(slot === 'agency' && info?.tripTag ? {pendingWish:true} : {}),
+      ...(info?.service ? {serviceTurn:true} : {}),
+      ...(!slot && info?.asked && !info.service && info.tripTag ? {tripTag: info.tripTag} : {}),
       kind:info?.kind ?? slot,format:info?.format ?? 'text'}}
   }
   const hooks = {
@@ -178,7 +181,10 @@ export function lifecycle({scope, lifetime, peers, config, request}) {
           }
         },
         onTurn(t) {
+          // Match the upstream journal. A service turn preserves the pending
+          // wish, so its receipt cannot claim the owner's local trip either.
           turns.set(t.turn_id,{kind:t.kind,format:t.packet?.reply?.format === 'text' ? 'text' : 'json',
+            service:isServiceTurn(t),
             tripTag:t.kind === 'agency' ? tripTag(journalState) : undefined})
           if (turns.size > 512) turns.delete(turns.keys().next().value)
           options.onTurn?.(t)

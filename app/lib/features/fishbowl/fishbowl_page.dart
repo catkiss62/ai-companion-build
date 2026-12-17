@@ -792,6 +792,7 @@ class _LimitsDialogState extends State<_LimitsDialog> {
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('消费参考与制作次数'),
     content: SingleChildScrollView(
+      padding: const EdgeInsets.only(top: 12, bottom: 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -806,18 +807,18 @@ class _LimitsDialogState extends State<_LimitsDialog> {
           ),
           const SizedBox(height: 12),
           Text(
-            '本机按当天汇价折算成鲸币告诉她，缺少汇价时标明是估算。参考金额仅供她安排开销，超出也能继续消费。'
-            '官网限额由岛服另行执行，修改这里不会改动官网设置。',
+            '按当天汇价折算成鲸币，缺少汇价时标明估算。超出参考仍可消费，官网限额另行生效。',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 8),
           Text(
-            '花费按北京时间零点换日。换币扣饭票，换币本身不算日常消费。',
+            '单独拍照、绘画按周次数安排，确认的独立开销另计。点歌同时参考日常金额。'
+            '花费按北京时间零点换日，换币本身不算消费。',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.primary),
           ),
           const SizedBox(height: 12),
           Text(
-            '她自己单独下单的制作次数每周一北京时间零点重置。填 0 停用该类独立订单。确认退款或拒单后释放次数。',
+            '每周一北京时间零点重置。填 0 停用该类独立订单。确认退款或拒单后释放次数。',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           for (final e in counts.entries)

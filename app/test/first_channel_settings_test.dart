@@ -124,6 +124,9 @@ void main() {
     )));
     await tester.pumpAndSettle();
     try {
+      expect(find.text('独立作品 API'), findsNothing);
+      expect(find.text('作品 API Key'), findsNothing);
+      expect(find.text('作品 Chat Completions 地址'), findsNothing);
       expect(await secure.readFirstPlanRaw(), '{corrupt');
       final ids = tester.widgetList<TextField>(find.byType(TextField)).map((w) => w.controller?.text);
       expect(ids, containsAll(['deepseek-flash', 'Legacy-Custom']));

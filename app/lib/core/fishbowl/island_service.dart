@@ -14,6 +14,7 @@ import 'island_client.dart';
 import 'island_reading.dart';
 import 'island_identity.dart';
 import 'island_rest.dart';
+import 'island_life_context.dart';
 import 'island_time_request.dart';
 import 'island_store.dart';
 import 'island_coin_ledger.dart';
@@ -22,6 +23,7 @@ import 'island_vehicle.dart';
 import 'island_model.dart';
 import 'island_guide.dart';
 import 'island_photo_library.dart';
+import 'island_photo_vision.dart';
 import 'island_scene_vision.dart';
 part 'island_scene.dart';
 part 'island_life.dart';
@@ -41,6 +43,7 @@ part 'island_media_options.dart';
 part 'island_media_review.dart';
 part 'island_album.dart';
 part 'island_album_recovery.dart';
+part 'island_photo_review.dart';
 part 'island_interactions.dart';
 part 'island_spending.dart';
 part 'island_receiver.dart';
@@ -305,6 +308,10 @@ class IslandService {
       'receiver': await receiverDiagnostics(b['id'] as String),
       'daily': await _dailyCounters(b['id'] as String),
       'lookChecks': await _lookChecks(b['id'] as String),
+      'mediaQuotas': IslandStore.mediaDiagnostics(f),
+      'photoReview': await photoReviewDiagnostics(
+        b['id'] as String, b['nonce'] as String,
+      ),
       'trips': await _tripDiagnostics(
         b['id'] as String,
         b['nonce'] as String,
@@ -367,7 +374,11 @@ class IslandService {
     try {
       final b = await _binding();
       if (b == null) return '';
-      final aboutSpending = RegExp('鲸币|饭票|兑换|花钱|消费|预算|花了多少').hasMatch(userText);
+      final aboutPhotos = RegExp(
+        '拍照|合影|合照|写真|艺术照|普通照|定制绘画|定制画|照相馆|照相店|拍张|画风|拍一张',
+      ).hasMatch(userText);
+      final aboutSpending = aboutPhotos ||
+          RegExp('鲸币|饭票|兑换|花钱|消费|预算|花了多少').hasMatch(userText);
       final f = await store.profile(
         b['id'] as String,
         at: clock(),
@@ -409,7 +420,9 @@ class IslandService {
         '自主上岛': f['autonomous'] == true,
         if (aboutSpending)
           '岛上花费规则':
-              '${IslandWallet.allowanceText(f)}换鲸币不需要走到兑换所，部分日常消费会自动补差。实际余额、成交与扣款以最新查询和回执为准。',
+              '${IslandWallet.allowanceText(f)}'
+              '${IslandWallet.creationGuide(f, photoGuide: aboutPhotos)}'
+              '换鲸币不需要走到兑换所，部分日常消费会自动补差。实际余额、成交与扣款以最新查询和回执为准。',
         if (f['isleHere'] is bool && fresh) '上次核验在岛': f['isleHere'],
         if (stamp is int)
           '岛服近况时间': DateTime.fromMillisecondsSinceEpoch(

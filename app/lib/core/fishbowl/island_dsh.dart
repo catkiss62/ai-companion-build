@@ -35,6 +35,9 @@ class _DshTurn {
   // Discarded with this turn on shutdown, rebinding and restore.
   String? restartAnswer;
   String? appointmentHint;
+  // One optional local lookup even when this turn asks to read more island data.
+  String? lifeHint;
+  bool serviceTurn = false;
   // Never infer the model's intention from a post-processed plugin reply.
   // Null also covers an automatic wake without a model call.
   bool? onlySkipped;
@@ -689,20 +692,41 @@ extension IslandDsh on IslandService {
             turn.packet,
           ))
         : '';
+    final freeChoice = kind == 'agency' && !call.owner && turn != null &&
+        ctx['pendingWish'] != true && ctx['serviceTurn'] != true &&
+        IslandLifeContext.freeTurn(
+          turn.packet, hasAppointment: appointment.isNotEmpty,
+        );
     var preferenceHint = '';
+    var photoGuide = false;
     if (kind == 'agency' && preference != null) {
       try {
         final cue = await (() async {
           if (await islandSession(call.nonce, activeOnly: true) != null) {
             return '';
           }
-          return preference!();
+          photoGuide = freeChoice;
+          if (!freeChoice || preference != companionIslandPreference) {
+            return preference!();
+          }
+          final currentTurn = _dsh.turns[id];
+          if (currentTurn == null || !identical(currentTurn, turn)) return '';
+          final cached = currentTurn.lifeHint;
+          if (cached != null) return cached;
+          currentTurn.lifeHint = '';
+          return IslandLifeContext.cue(
+            photoExperiences: () => islandPhotoExperiences(call.fish, call.nonce),
+          );
         })().timeout(const Duration(milliseconds: 250));
+        if (photoGuide && preference == companionIslandPreference) {
+          turn?.lifeHint = cue;
+        }
         if (cue.isNotEmpty) preferenceHint = '仅作轻度偏好，按自己喜好决定，不向外转述。$cue';
       } catch (_) {
         // Optional App context must never interrupt an official turn.
       }
     }
+    if (await stop()) throw const IslandError('已停止。');
     final living = kind == 'agency'
         ? '可按需租个人床位，第一次可先短租，现住处按岛服资料决定。$islandDrivingHint出行方式自己选，赶时间可参考岛服给出的全程预计时间，别只按车速判断。普通用车费用计日常，不能自行买车。\n$_outingGuide\n'
         : '';
@@ -715,7 +739,7 @@ extension IslandDsh on IslandService {
     final contextAt = messages.takeWhile((m) => m['role'] == 'system').length;
     messages.insert(contextAt, {
       'role': 'system',
-      'content': '${_ordinaryLimitText(profile)}$preferenceHint$appointment',
+      'content': '${_ordinaryLimitText(profile, photoGuide: photoGuide)}$preferenceHint$appointment',
     });
     final output = await decide(
       messages: messages,

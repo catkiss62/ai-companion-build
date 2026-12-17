@@ -882,8 +882,9 @@ class IslandStore {
     DatabaseExecutor db,
     String fish,
     DateTime now,
-    String quotas,
-  ) async {
+    String quotas, {
+    Map<String, int>? used,
+  }) async {
     final left = {
       ...islandQuotas,
       ...Map<String, int>.from(jsonDecode(quotas) as Map),
@@ -891,16 +892,37 @@ class IslandStore {
     final counts = await db.rawQuery(
       'SELECT category, count(*) AS n FROM island_media_requests '
       'WHERE fish=? AND week=? '
-      "AND phase IN ('reserved','sending','unknown','making','done') GROUP BY category",
-      [fish, islandWeek(now)],
+      "AND phase IN ('reserved','sending','unknown','making','done') "
+      "AND NOT (phase='reserved' AND oid IS NULL AND reserved_until IS NOT NULL AND reserved_until<=?) "
+      "GROUP BY category",
+      [fish, islandWeek(now), now.millisecondsSinceEpoch],
     );
     for (final row in counts) {
       final kind = row['category'];
       if (kind is! String || !islandQuotas.containsKey(kind)) continue;
-      final n = left[kind]! - (row['n'] as int);
+      final occupied = row['n'] as int;
+      if (used != null) used[kind] = occupied;
+      final n = left[kind]! - occupied;
       left[kind] = n > 0 ? n : 0;
     }
     return left;
+  }
+
+  /// Only the four local weekly counters. A limit can be reduced below
+  /// current usage, so deriving usage from remaining slots would be lossy.
+  static Map<String, Map<String, int>> mediaDiagnostics(Map profile) {
+    final limits = profile['quotas'];
+    final used = profile['mediaUsed'];
+    final left = profile['mediaLeft'];
+    final out = <String, Map<String, int>>{};
+    if (limits is! Map || used is! Map || left is! Map) return out;
+    for (final key in islandQuotas.keys) {
+      final cap = limits[key], count = used[key], free = left[key];
+      if (cap is int && count is int && free is int) {
+        out[key] = {'limit': cap, 'used': count, 'left': free};
+      }
+    }
+    return out;
   }
 
   Future<Map<String, dynamic>> profile(
@@ -917,6 +939,7 @@ class IslandStore {
     if (rows.isEmpty) throw const IslandError('本机没有这条鱼的资料，请重新验证接入码。');
     final row = rows.first;
     final now = at ?? DateTime.now();
+    final used = {for (final key in islandQuotas.keys) key: 0};
     return {
       ...jsonDecode(row['status'] as String) as Map<String, dynamic>,
       if (withBudget) ...{
@@ -926,7 +949,9 @@ class IslandStore {
           id,
           now,
           row['quotas'] as String,
+          used: used,
         ),
+        'mediaUsed': used,
       },
       'synced': row['synced'],
       'enabled': row['enabled'] == 1,

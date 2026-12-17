@@ -60,6 +60,7 @@ extension IslandDshLedger on IslandService {
     String? turnId,
     String? messageId,
     String? ownerBinding,
+    String? photoBinding,
     String? decisionKey,
     String? ref,
     int? expiresMs,
@@ -251,6 +252,9 @@ extension IslandDshLedger on IslandService {
           const {'photo', 'song', 'paint_social'}.contains(path)) {
         await _linkDsh(txn, fish, request, [('standalone', request)]);
       }
+      if (IslandCoinLedger.isVisualCharge(media, charge)) {
+        await _linkDsh(txn, fish, request, [('visual_charge', request)]);
+      }
       for (final (index, category) in media.indexed) {
         final slot = 'med_${request.substring(4)}_$index';
         await _linkDsh(txn, fish, request, [('media', slot)]);
@@ -264,6 +268,9 @@ extension IslandDshLedger on IslandService {
           // path. Expiration applies to reserved drafts, never sent orders.
           'reserved_until': at + 60000,
         });
+        if (photoBinding != null && const {'photo', 'art', 'paint'}.contains(category)) {
+          await _newIslandPhotoOrder(txn, fish, photoBinding, slot, at);
+        }
         if (!autonomous &&
             ownerBinding != null &&
             ownerBinding.isNotEmpty &&
@@ -806,6 +813,12 @@ Future<void> _dshMediaReceipt(
       observedAt: observedAt,
       source: album ? _MediaSource.album : _MediaSource.receipt,
     );
+    if (oid != null && const {'photo', 'art', 'paint'}.contains(slot['category'])) {
+      await _photoShop(db, fish, oid, {
+        if (originalCount == 1) ...row,
+        ...order,
+      });
+    }
     slots.remove(slot);
   }
 }

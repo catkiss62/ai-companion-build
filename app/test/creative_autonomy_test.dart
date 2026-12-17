@@ -9,6 +9,7 @@ import 'package:ai_companion_localfirst/core/creative/creative_autonomy_policy.d
 import 'package:ai_companion_localfirst/core/creative/creative_contract.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_delivery.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_inspiration_engine.dart';
+import 'package:ai_companion_localfirst/core/creative/creative_model_binding.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_play.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_store.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_worker.dart';
@@ -53,6 +54,7 @@ void main() {
     final idea = {'id': ideaId, 'brief': secret, 'motive': '想留下这个颜色',
       'evidence': <Object?>[], 'status': 'building'};
     var work = store.autonomousWork(idea, clock, model: 'deepseek-flash', effort: 'max');
+    work.addAll((await CreativeModelBinding.capture()).fields('deepseek-flash'));
     final version = CreativeContract.hash(fixture.repaired);
     if (ready) work = {...work, 'title': secret, 'intro': '点亮树叶', 'status': 'ready',
       'current': version, 'versions': [version], 'completed_request': work['request_id'],

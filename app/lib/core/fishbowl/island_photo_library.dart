@@ -620,6 +620,19 @@ class IslandPhotoLibrary {
     }
   }
 
+  /// Reuse a delivered painting without importing a second copy or
+  /// acknowledging another delivery to the island.
+  Future<List<int>?> verifiedOriginal(String identity, String album) async {
+    final item = await restoreItem(identity, album);
+    if (item == null || item.id != album || !restorable(item)) return null;
+    final file = await CompanionAlbumStorage(db: db).fileFor(item.originalPath);
+    if (!await file.exists() || await file.length() > 8 * 1024 * 1024) return null;
+    final raw = await file.readAsBytes();
+    if (sha256.convert(raw).toString() != item.originalContentSha256) return null;
+    mime(raw);
+    return raw;
+  }
+
   Future<String> importPhoto({
     required String fish,
     required Map item,

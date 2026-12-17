@@ -160,6 +160,7 @@ bool _galleryLive(Map row, String fish) =>
 /// the public album. Keep its tiny manifest in the same private queue so a
 /// cursor acknowledgement, restart or restore cannot lose the download.
 Future<void> createIslandCommissions(DatabaseExecutor db) async {
+  await _createPhotoReview(db);
   final cols = await db.rawQuery('PRAGMA table_info(island_album_inbox)');
   if (cols.isNotEmpty && !cols.any((c) => c['name'] == 'commission')) {
     await db.execute(
@@ -228,6 +229,7 @@ Future<void> _stageCommission(
     );
     final item = {
       'item_id': 'commission:$order:$n',
+      if (shop.isNotEmpty) 'shop': shop,
       'kind': 'paint',
       'order_id': order,
       'n': n,

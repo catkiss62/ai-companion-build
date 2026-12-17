@@ -33,6 +33,7 @@ Future<void> _enqueueIslandImage(
       ? IslandPhotoLibrary.key(fish, id)
       : '';
   if (identity.isEmpty && oid == null) return;
+  if (oid != null) await _photoShop(txn, fish, oid, {...data, ...order});
   final art = oid != null && _artOrder(data);
   await txn.insert('island_album_inbox', {
     'fish': fish,
@@ -40,12 +41,13 @@ Future<void> _enqueueIslandImage(
     'at': at,
     'oid': oid ?? '',
     'identity_hash': identity,
-    if (art) 'art_retry_at': at + 60000,
+    // A marker for passive indexing of legacy extras. No follow-up poll.
+    if (art) 'art_retry_at': 1,
   }, conflictAlgorithm: ConflictAlgorithm.ignore);
   if (art) {
     await txn.rawUpdate(
       'UPDATE island_album_inbox SET art_retry_at=? WHERE fish=? AND rid=? AND art_retry_at=0',
-      [at + 60000, fish, rid],
+      [1, fish, rid],
     );
   }
 }
@@ -591,8 +593,9 @@ extension IslandAlbum on IslandService {
   /// Partial exports and missing events are recoverable via an explicit query.
   /// No network requests for fish without pending image orders.
   Future<void> syncIslandPhotos({IslandPhotoLibrary? library}) async {
+    final ready = <String, Map>{};
     try {
-      await _syncIslandAlbumImages(library: library);
+      await _syncIslandAlbumImages(library: library, ready: ready);
     } finally {
       // A missing or rate-limited gallery file cannot block album delivery.
       try {
@@ -601,10 +604,14 @@ extension IslandAlbum on IslandService {
         // Recovery runs on its own bounded retry schedule.
       }
     }
+    // The review uses the same verified page, without blocking delivery,
+    // clock ticks or processing of other orders.
+    unawaited(_reviewIslandPhoto(library: library, ready: ready));
   }
 
   Future<void> _syncIslandAlbumImages({
     IslandPhotoLibrary? library,
+    Map<String, Map>? ready,
     String? commissionRid,
     Future<bool> Function()? allow,
   }) async {
@@ -672,27 +679,6 @@ extension IslandAlbum on IslandService {
       await batch.commit(noResult: true);
     }
     List<Map>? page;
-    if (commissionRid == null &&
-        await _claimArtCheck(fish, now) &&
-        await activeBinding(nonce)) {
-      try {
-        page = _islandImages(
-          await _readIslandAlbum(fish, b['token'] as String),
-          fish,
-        );
-      } on IslandError catch (e) {
-        if (_temporaryPhotoFailure(e)) {
-          // A stale cache or outage is not a completed check. Keep the delay
-          // to avoid retrying on every minute tick while the endpoint is down.
-          await db.rawUpdate(
-            'UPDATE island_album_inbox SET art_checks=art_checks-1 '
-            'WHERE fish=? AND art_checks>0 AND art_retry_at=?',
-            [fish, now + 300000],
-          );
-        }
-        return;
-      }
-    }
     final row = await db.query(
       'island_album_inbox',
       where:
@@ -849,12 +835,6 @@ extension IslandAlbum on IslandService {
                 current: current,
               );
         if (!await current()) return;
-        final partial =
-            oid.isNotEmpty &&
-            !repair &&
-            matching.length + 1 < _islandArtFrames &&
-            _artOrder(first) &&
-            task['art_retry_at'] == 0;
         await db.transaction((txn) async {
           final changed = await txn.update(
             'island_album_inbox',
@@ -862,12 +842,17 @@ extension IslandAlbum on IslandService {
               'album': album,
               'identity_hash': lead,
               'restore_fallback': '',
-              if (partial) 'art_retry_at': now + 60000,
+              if (oid.isNotEmpty && !repair && _artOrder(first) && task['art_retry_at'] == 0)
+                'art_retry_at': 1,
             },
             where:
                 "fish=? AND rid=? AND album='' AND identity_hash=? AND attempts=?",
             whereArgs: [fish, task['rid'], hash, tries + 1],
           );
+          if (changed == 1 && !repair && oid.isNotEmpty && !rid.startsWith('part:')) {
+            await _photoShop(txn, fish, oid, first);
+            ready?[lead] = first;
+          }
           if (changed != 1 || !rid.startsWith('event:media:')) return;
           // A friend's order often supplies the peer only in /album. Merge
           // the authenticated lead once, atomically with its ready state.
@@ -1011,8 +996,8 @@ Future<void> _enqueueSettledIslandImage(
             )).firstOrNull?['born']
             as int?;
   if (at == null || at <= 0) return;
-  // Use the order, not this one item from GET album. An art order can carry
-  // up to four images with different IDs.
+  // Resolve this order once against the verified page. Extra legacy
+  // attachments can still be indexed when the page is already available.
   await _enqueueIslandImage(db, fish, rid, at, {
     'order_id': oid,
     if (local.single['category'] == 'art') 'style': 'art',

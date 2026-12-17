@@ -79,7 +79,7 @@ void main() {
   });
 
   test(
-    'island photo uses one first-channel receipt, no raw metadata, private content cache',
+    'island photo uses one Qwen request, no official receipt, private content cache',
     () async {
       final source = Uint8List.fromList([
         ...png,
@@ -88,11 +88,11 @@ void main() {
       expect(await read(bytes: source), '预览中是蓝色的屋顶。');
       expect(await read(bytes: source.toList()), '预览中是蓝色的屋顶。');
       final first = calls.single;
-      expect(first.url.host, 'api.deepseek.com');
-      expect(first.headers['Authorization'], 'Bearer test-first-key');
+      expect(first.url.host, isNot('api.deepseek.com'));
+      expect(first.headers['Authorization'], 'Bearer test-other-key');
       expect(first.body, isNot(contains('private-identity')));
       final body = jsonDecode(first.body);
-      expect(body['model'], 'deepseek-v4-flash');
+      expect(first.body, contains('画风'));
       final content = body['messages'][1]['content'] as List;
       final image =
           content.singleWhere(
@@ -109,19 +109,9 @@ void main() {
         where: 'key GLOB ?',
         whereArgs: ['${DailySpend.prefix}*'],
       );
-      final receipt = jsonDecode(ledger.single['value'] as String);
-      expect(receipt['lane'], IslandUsage.photoVisionLane);
-      expect(receipt['known'], true);
-      expect(jsonEncode(ledger), isNot(contains('蓝色')));
-      final today = await IslandUsage.today(
-        db,
-        now: DateTime.fromMillisecondsSinceEpoch(receipt['at']),
-      );
-      expect(
-        ((today['byLane'] as Map)[IslandUsage.photoVisionLane]
-            as Map)['tokenSamples'],
-        1,
-      );
+      expect(ledger, isEmpty);
+      final routes = await IslandPhotoVision.diagnostics(island, 'private-identity');
+      expect(routes.map((e) => e['outcome']), unorderedEquals(['qwen_vision', 'cached']));
       expect(await db.getSetting(RoutedVisionClient.qwenEnabledKey), '1');
       expect(await (await db.database).query('messages'), isEmpty);
       final entries = await island.query('island_photo_vision_v1');
@@ -136,6 +126,26 @@ void main() {
       expect(calls, hasLength(3));
     },
   );
+
+  test('Qwen failure uses first channel and records only that receipt', () async {
+    answer = () async => calls.length == 1
+        ? http.Response('unavailable', 503) : result('水彩');
+    expect(await read(), '水彩');
+    expect(calls.map((r) => r.headers['Authorization']),
+        ['Bearer test-other-key', 'Bearer test-first-key']);
+    expect(calls.last.url.host, 'api.deepseek.com');
+    expect(jsonDecode(calls.last.body)['model'], 'deepseek-v4-flash');
+    final ledger = await (await db.database).query(
+      'settings', where: 'key GLOB ?', whereArgs: ['${DailySpend.prefix}*'],
+    );
+    final receipt = jsonDecode(ledger.single['value'] as String);
+    expect(receipt['lane'], IslandUsage.photoVisionLane);
+    expect(receipt['known'], true);
+    final today = await IslandUsage.today(db, now: DateTime.fromMillisecondsSinceEpoch(receipt['at']));
+    expect(((today['byLane'] as Map)[IslandUsage.photoVisionLane] as Map)['tokenSamples'], 1);
+    expect(await read(), '水彩');
+    expect(calls, hasLength(2));
+  });
 
   test(
     'read failure, unsafe summary, missing image and stale binding never become observations',
@@ -158,7 +168,7 @@ void main() {
       bound = true;
       answer = () async => result('灯塔');
       expect(await read(), '灯塔');
-      expect(calls, hasLength(4));
+      expect(calls, hasLength(5));
     },
   );
 

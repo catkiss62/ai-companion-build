@@ -104,7 +104,7 @@ void main() {
     });
   }
 
-  test('explicitly turning the plan off allows the archived official profile', () async {
+  test('explicitly turning the plan off allows the verified current official profile', () async {
     final initial = await commission();
     await const FirstChannelPlan().save(secure);
     await tick();
@@ -115,11 +115,11 @@ void main() {
 
   test('review changing credits alone keeps a live work pairing',() async {
     final work = await commission();
-    final binding = await CreativeModelBinding.resolve(db,work,followsFirst:true);
+    final binding = await CreativeModelBinding.resolve(db,work,profileId:work['api_profile_id'] as String);
     expect(binding.role,FirstChannelRole.work);
     await FirstChannelPlan(enabled:true,apiKey:plan.apiKey,model:plan.model,
         workModel:plan.workModel,allowCredits:!plan.allowCredits).save(secure);
-    final updated = await CreativeModelBinding.resolve(db,work,followsFirst:true);
+    final updated = await CreativeModelBinding.resolve(db,work,profileId:work['api_profile_id'] as String);
     expect(updated.role,FirstChannelRole.work);
     expect(updated.fingerprint, (await FirstChannelPlan.read(secure)).fingerprint);
     // Current credit policy must be respected, even for work created before
@@ -135,19 +135,18 @@ void main() {
     expectCall(sent.single, FirstChannelPlan.endpoint, plan.apiKey, plan.workModel);
   });
 
-  test('independent profile never uses plan, even when URL and key match', () async {
-    await secure.writeWorkConfiguration(independent: true,
-        endpoint: endpoint, apiKey: 'official-secret');
+  test('stale independent settings are ignored for new work and manual resume', () async {
+    await const FlutterSecureStorage().write(key: 'creative_work_connection_v1',
+        value: jsonEncode({'mode':'independent','endpoint':endpoint,'key':'official-secret'}));
     final initial = await commission();
-    expect(initial['work_pair_v1'], isEmpty);
-    await secure.writeWorkConfiguration(independent: false);
+    expect(initial['work_pair_v1'], isNotEmpty);
     await tick();
-    expectCall(sent.single, endpoint, 'official-secret', 'art-model');
+    expectCall(sent.single, FirstChannelPlan.endpoint, plan.apiKey, 'sub-art');
     final id = initial['id'] as String;
     await store.stop(id);
     await store.resume(id);
     final resumed = await store.get(id);
-    expect(resumed['api_profile_id'], isNot(initial['api_profile_id']));
+    expect(resumed['api_profile_id'], initial['api_profile_id']);
     expect(resumed['work_pair_v1'], isNotEmpty);
     clock = clock.add(const Duration(hours: 1));
     await tick();

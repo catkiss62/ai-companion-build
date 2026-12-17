@@ -18,6 +18,24 @@ class IslandCoinLedger {
   static const _waitMs = 120000;
   static final _scale = BigInt.from(_unit);
 
+  /// In an autonomous turn, one photo can accompany another purchase. Only
+  /// tag a single price component whose operation matches the quota slot.
+  /// This annotation never affects dispatch or the island's actual bill.
+  static bool isVisualCharge(List<String> media, Map<String, Object?>? charge) {
+    final parts = charge?['parts'];
+    if (media.length != 1 || parts is! List || parts.length != 1) return false;
+    final part = parts.single;
+    if (part is! Map || part['receiptOnly'] == true) return false;
+    final op = part['op'];
+    return switch (media.single) {
+      'photo' || 'art' => op == 'photo',
+      'paint' => const {
+        'paint', 'paint_social', 'paint_commission', 'gallery_confirm',
+      }.contains(op),
+      _ => false,
+    };
+  }
+
   static String _day(DateTime t) => t
       .toUtc()
       .add(const Duration(hours: 8))
@@ -307,6 +325,8 @@ class IslandCoinLedger {
     final seatIds = <String>{};
     final sentAt = <String, int>{};
     final ticketRefunds = <String, BigInt>{};
+    final visualCharges = <String>{};
+    var visualTickets = BigInt.zero;
     void add(Map<int, int> amounts, int price) {
       if (price > 0) amounts[price] = (amounts[price] ?? 0) + 1;
     }
@@ -343,8 +363,18 @@ class IslandCoinLedger {
     var pending = 0, lateResults = 0;
     final ms = now.millisecondsSinceEpoch;
     final orders = await txn.rawQuery(
-      'SELECT turn,receipt,kind,phase,expires,sent_at,coins,yuan,paid_coins,paid_yuan '
-      'FROM island_coin_orders WHERE fish=? AND '
+      'SELECT turn,receipt,kind,phase,expires,sent_at,coins,yuan,paid_coins,paid_yuan, '
+      // Direct orders have a standalone marker even on pre-upgrade saves.
+      // Require an unambiguous, same-fish link. No inference by date or price.
+      "o.phase='done' AND EXISTS (SELECT 1 FROM island_dsh_ids s "
+      "WHERE s.fish=o.fish AND s.request=o.turn AND s.scope IN ('standalone','visual_charge')) "
+      "AND (SELECT count(*) FROM island_dsh_ids i "
+      "WHERE i.fish=o.fish AND i.request=o.turn AND i.scope='media')=1 "
+      'AND EXISTS (SELECT 1 FROM island_dsh_ids i '
+      'JOIN island_media_requests m ON m.fish=i.fish AND m.ref=i.value '
+      "WHERE i.fish=o.fish AND i.request=o.turn AND i.scope='media' "
+      "AND m.category IN ('photo','art','paint') AND m.phase IN ('making','done')) AS visual "
+      'FROM island_coin_orders o WHERE fish=? AND '
       "((paid_day=? AND phase IN ('done','refund')) OR (day=? AND phase IN ('reserved','sent'))) "
       '${except == null ? '' : 'AND turn<>?'}',
       [fish, day, day, ?except],
@@ -377,6 +407,8 @@ class IslandCoinLedger {
           reversed.add(key);
           continue;
         }
+        final visual = order['visual'] == 1;
+        if (visual) visualCharges.add(key);
         final yuan = order['paid_yuan'] as int? ?? 0;
         // A receipt may report only the ticket conversion and the statement
         // the whole price. Pair at most one anonymous conversion per advance.
@@ -386,7 +418,10 @@ class IslandCoinLedger {
         } else {
           final tickets =
               BigInt.from(yuan) - (ticketRefunds[order['turn']] ?? BigInt.zero);
-          if (!tickets.isNegative) direct += tickets;
+          if (!tickets.isNegative) {
+            direct += tickets;
+            if (visual) visualTickets += tickets;
+          }
         }
         continue;
       }
@@ -510,6 +545,20 @@ class IslandCoinLedger {
     final left = value.isNegative ? BigInt.zero : value;
     final tickets = direct - pendingYuan;
     final actual = spent + tickets * _scale ~/ unitRate;
+    // Preserve the full ledger and legacy projected balances. Only shift the
+    // confirmed, net standalone share out of the agent's daily reference.
+    var visualCoins = BigInt.zero;
+    for (final key in visualCharges) {
+      final price = costs[key];
+      if (price != null) {
+        visualCoins += BigInt.from(price - (refunded[key] ?? 0));
+      }
+    }
+    final ordinaryCoins = spent > visualCoins ? spent - visualCoins : BigInt.zero;
+    final ordinaryTickets = tickets > visualTickets
+        ? tickets - visualTickets
+        : BigInt.zero;
+    final daily = ordinaryCoins + ordinaryTickets * _scale ~/ unitRate;
     final reference = cap * _scale ~/ unitRate;
     return <String, dynamic>{
       if (fixed != null)
@@ -519,13 +568,14 @@ class IslandCoinLedger {
         'coinRateEstimate': _amount(unitRate),
       },
       'coinLimit': _amount(reference),
-      'coinReferenceUsed': _amount(actual),
+      'coinReferenceUsed': _amount(daily),
+      if (actual > daily) 'coinVisualEquivalent': _amount(actual - daily),
       if (tickets > BigInt.zero)
         'coinDirectEquivalent': _amount(actual - spent),
-      if (actual > reference)
-        'coinReferenceOver': _amount(actual - reference)
+      if (daily > reference)
+        'coinReferenceOver': _amount(daily - reference)
       else
-        'coinReferenceLeft': _amount(reference - actual),
+        'coinReferenceLeft': _amount(reference - daily),
       'coinLeft': _amount(left ~/ unitRate),
       if (rate == null) 'coinRateMissing': true,
       'coinSpent': _amount(spent),

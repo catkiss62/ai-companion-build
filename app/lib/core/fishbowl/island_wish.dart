@@ -174,6 +174,18 @@ extension IslandWishes on IslandService {
         IslandTravel.movement(world['do']);
     final turnId = _islandId(turn?.raw['turn_id']);
     final tag = _tripTag(ctx);
+    if (!call.owner && turnId != null && ctx['serviceTurn'] == true) {
+      // The server can assign an ID at wake-up, before we know a shop/door
+      // will occupy it. Preserve the journal link for the actual plan.
+      turn?.serviceTurn = true;
+      await (await store.db).rawUpdate(
+        "UPDATE island_wishes SET turn_id='' WHERE fish=? AND binding=? AND epoch=? "
+        "AND kind='go' AND turn_id=? AND turn_ref GLOB 'journal_*' "
+        "AND phase='submitting' AND target='' AND receipt=''",
+        [call.fish, call.nonce, call.epoch, turnId],
+      );
+      return;
+    }
     if (!walk && !go && (call.owner || turnId == null)) return;
     try {
       final now = clock().millisecondsSinceEpoch;
@@ -287,7 +299,7 @@ extension IslandWishes on IslandService {
       return;
     }
     final turnId = _islandId(turn?.raw['turn_id']);
-    if (!call.owner && turnId == null) return;
+    if (!call.owner && (turnId == null || ctx['serviceTurn'] == true)) return;
     try {
       await (await store.db).transaction((tx) async {
         final now = clock().millisecondsSinceEpoch;
@@ -308,6 +320,8 @@ extension IslandWishes on IslandService {
         final rc = receipt.isEmpty ? row : receipt;
         final tid = _islandId(rc['turn_id'] ?? row['turn_id']);
         if (tid != null && w['turn_id'] != '' && w['turn_id'] != tid) return;
+        if (call.owner && path == 'agency' && tid != null &&
+            _dsh.turns[tid]?.serviceTurn == true) return;
         final rid = _islandId(rc['receipt_id']);
         final remote = _islandId(rc['ref'] ?? row['ref']);
         final stale =

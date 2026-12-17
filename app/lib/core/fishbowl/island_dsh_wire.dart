@@ -408,6 +408,7 @@ extension _DshHttp on IslandService {
         messageId: automatic ? null : call.message,
         decisionKey: key,
         ownerBinding: automatic ? null : call.nonce,
+        photoBinding: call.nonce,
         expiresMs: pushing ? islandEpoch(turn?.raw['deadline']) : null,
         ref: _islandId(input['ref']),
         autonomous: automatic,

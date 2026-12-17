@@ -524,7 +524,7 @@ void main() {
       IslandPhotoLibrary.key('f2', item2),
     );
   });
-  test('network failures do not use up late art checks', () async {
+  test('a finished photo never schedules extra album reads, even after an outage', () async {
     variableFiles = true;
     events = [
       event(1, 'media', {
@@ -547,11 +547,12 @@ void main() {
         {...entry, 'item_id': 'al_00000000000000a$i'},
     ];
     await service.syncIslandPhotos(library: library);
-    await indexed(4);
+    await indexed(1);
+    expect(requests.where((e) => e == 'album'), hasLength(1));
   });
   for (final manual in [false, true]) {
     test(
-      'late art prints added once by ${manual ? "refresh" : "background"} without another notification',
+      'late art attachments are discovered only on page refresh, mode ${manual ? "refresh" : "background"} without another notification',
       () async {
         variableFiles = true;
         await order(category: 'art');
@@ -579,7 +580,7 @@ void main() {
         await indexed(1);
         if (manual) {
           await drain(ticks: 8);
-          expect(requests.where((e) => e == 'album'), hasLength(4));
+          expect(requests.where((e) => e == 'album'), hasLength(1));
         }
         items = [
           ...all.reversed,
@@ -589,10 +590,10 @@ void main() {
         now = now.add(const Duration(minutes: 2));
         if (manual) await service.refresh('n');
         await drain(ticks: 4);
-        await indexed(4);
-        expect(await local.query('island_album_inbox'), hasLength(4));
+        await indexed(manual ? 4 : 1);
+        expect(await local.query('island_album_inbox'), hasLength(manual ? 4 : 1));
         expect(await local.query('island_stories'), hasLength(1));
-        expect(requests.where((e) => e == 'album'), hasLength(manual ? 6 : 2));
+        expect(requests.where((e) => e == 'album'), hasLength(manual ? 3 : 1));
       },
     );
   }

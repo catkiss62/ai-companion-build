@@ -21,6 +21,9 @@ seen = set()
 for path in lib.rglob('*.dart'):
     name = path.relative_to(lib).as_posix()
     src = path.read_text(encoding='utf-8')
+    # Works and edits have only the first-channel pair. Historical route logs
+    # may retain the name of the retired provider; no runtime switch may return.
+    assert not re.search(r'\b(?:independentWork|_independentWorkApi|readWorkConfiguration|writeWorkConfiguration)\b', src), name
     if name != 'core/storage/secure_config.dart':
         # A channel toggle between two independent reads must never change
         # which server receives a credential, even in a background engine.
@@ -44,7 +47,9 @@ for name, markers in {
     'core/model_dialogue/model_dialogue_gateway.dart': ('FirstChannelRole.direct',),
     'core/immersive/immersive_room_controller.dart': ('FirstChannelRole.work','FirstChannelRole.first','FirstChannelRole.direct'),
     'features/settings/settings_category_pages.dart': ('FirstChannelRole.planTest','FirstChannelRole.direct'),
-    'core/creative/creative_worker.dart': ('firstChannelRole:', 'firstChannelSession:'),
+    'core/creative/creative_worker.dart': ('firstChannelRole:', 'firstChannelSession:', 'expectedWorkProfile: connection.id'),
+    'core/ai/first_channel_route.dart': ('final guarded = _creativeLanes.contains(usageLane);',
+                                         'secure.workConnection(profileId: workProfile)'),
 }.items():
     for marker in markers:
         assert marker in read(name), f'{name} lost {marker}'

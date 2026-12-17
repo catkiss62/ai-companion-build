@@ -25,12 +25,10 @@ class CreativeModelBinding {
     var profile = '';
     try {
       final connection = await secure.workConnection();
-      if (connection != null && connection.apiKey.isNotEmpty) {
+      if (connection != null) {
         profile = connection.id;
-        if (connection.followsFirst) {
-          final plan = await FirstChannelPlan.read(secure);
-          return CreativeModelBinding._(profile, _planId(plan));
-        }
+        final plan = FirstChannelPlan.decode(await secure.readFirstPlanRaw());
+        return CreativeModelBinding._(profile, _planId(plan));
       }
     } catch (_) {
       // Keep the commission even on an unconfigured device. Never inherit
@@ -49,18 +47,18 @@ class CreativeModelBinding {
 
   static Future<({FirstChannelRole role, String? fingerprint})> resolve(
     AppDatabase db, Map work, {
-    required bool followsFirst,
+    required String profileId,
   }) async {
     const direct = (role: FirstChannelRole.direct, fingerprint: null);
     final profile = work['api_profile_id'];
     final pair = work['work_pair_v1'];
-    if (!followsFirst || profile is! String || profile.isEmpty ||
+    if (profile is! String || profile.isEmpty || profile != profileId ||
         pair is! String || pair.isEmpty) return direct;
     final saved = (await db.getSetting('creative_work_model'))?.trim() ?? '';
     final model = saved.isEmpty ? 'deepseek-flash' : saved;
     if (work['model'] != model) return direct;
     try {
-      final plan = await FirstChannelPlan.read(SecureConfig.instance);
+      final plan = FirstChannelPlan.decode(await SecureConfig.instance.readFirstPlanRaw());
       // +594 included a payment preference in the archived pairing. Accept
       // either value for the same account and model, then use today's policy.
       if (pair == _pair(profile, model, _planId(plan)) ||
@@ -68,7 +66,7 @@ class CreativeModelBinding {
         return (role: FirstChannelRole.work, fingerprint: plan.fingerprint);
       }
     } catch (_) {
-      // The archived official connection remains usable without the plan.
+      // The guarded router checks the raw profile again and pauses on damage.
     }
     return direct;
   }
