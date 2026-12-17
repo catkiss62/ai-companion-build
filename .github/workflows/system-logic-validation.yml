@@ -48,7 +48,9 @@ jobs:
       - name: Island experience, spending, subscription migration and privacy
         working-directory: app
         run: |
-          flutter test --timeout 120s --reporter expanded test/*_v597_test.dart test/stability_repair_v042134_test.dart test/creative_autonomy_test.dart
+          flutter test --timeout 120s --reporter expanded \
+            test/*_v597_test.dart test/stability_repair_v042134_test.dart test/creative_autonomy_test.dart \
+            test/fishbowl_continuity_v567_test.dart test/fishbowl_media_v567_test.dart
       - name: Cache prefix, offpeak scheduling and durable usage regression
         run: flutter test --timeout 60s --reporter expanded test/background_cost_cache_v042163_test.dart
         working-directory: app

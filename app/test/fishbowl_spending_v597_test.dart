@@ -94,6 +94,38 @@ void main() {
     }), isFalse);
   });
 
+  test('missing or null legacy leases never free an occupied weekly slot', () async {
+    final f = IslandFixture();
+    await f.open();
+    final db = await f.store.db;
+    await f.store.configure('me', 150, {...islandQuotas, 'photo': 4});
+    await db.execute('ALTER TABLE island_media_requests DROP COLUMN reserved_until');
+    for (final phase in ['reserved', 'sending', 'refunded']) {
+      await db.insert('island_media_requests', {
+        'fish': 'me',
+        'ref': 'legacy_$phase',
+        'category': 'photo',
+        'phase': phase,
+        'week': islandWeek(f.now),
+      });
+    }
+    Future<void> checkSlots(int count) async {
+      final profile = await f.store.profile('me', at: f.now);
+      expect(IslandStore.mediaDiagnostics(profile)['photo'],
+          {'limit': 4, 'used': count, 'left': 4 - count});
+    }
+    await checkSlots(2);
+    await IslandStore.initSpendV9(db);
+    await checkSlots(2);
+    await db.update('island_media_requests', {
+      'reserved_until': f.now.millisecondsSinceEpoch,
+    });
+    await checkSlots(1);
+    await db.update('island_media_requests', {'oid': 'accepted'},
+        where: "phase='reserved'");
+    await checkSlots(2);
+  });
+
   test('remaining counts follow occupied slots, latest cap and Beijing week', () async {
     final f = IslandFixture();
     await f.open();

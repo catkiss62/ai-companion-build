@@ -889,21 +889,26 @@ class IslandStore {
       ...islandQuotas,
       ...Map<String, int>.from(jsonDecode(quotas) as Map),
     };
-    final counts = await db.rawQuery(
-      'SELECT category, count(*) AS n FROM island_media_requests '
-      'WHERE fish=? AND week=? '
-      "AND phase IN ('reserved','sending','unknown','making','done') "
-      "AND NOT (phase='reserved' AND oid IS NULL AND reserved_until IS NOT NULL AND reserved_until<=?) "
-      "GROUP BY category",
-      [fish, islandWeek(now), now.millisecondsSinceEpoch],
+    // v6-v8 rows have no lease column. Read only this fish's active week
+    // and release a slot only on positive evidence of an expired, unsent hold.
+    final requests = await db.query(
+      'island_media_requests',
+      where: 'fish=? AND week=? '
+          "AND phase IN ('reserved','sending','unknown','making','done')",
+      whereArgs: [fish, islandWeek(now)],
     );
-    for (final row in counts) {
+    for (final row in requests) {
+      final until = row['reserved_until'];
+      if (row['phase'] == 'reserved' &&
+          row['oid'] == null &&
+          until is int &&
+          until <= now.millisecondsSinceEpoch) {
+        continue;
+      }
       final kind = row['category'];
       if (kind is! String || !islandQuotas.containsKey(kind)) continue;
-      final occupied = row['n'] as int;
-      if (used != null) used[kind] = occupied;
-      final n = left[kind]! - occupied;
-      left[kind] = n > 0 ? n : 0;
+      if (used != null) used[kind] = (used[kind] ?? 0) + 1;
+      if (left[kind]! > 0) left[kind] = left[kind]! - 1;
     }
     return left;
   }
