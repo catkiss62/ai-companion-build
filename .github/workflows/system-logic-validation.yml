@@ -36,8 +36,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Portable backup and secure settings boundary
-        run: python3 app/tools/validate_v04256_share_portable_state.py
+      - name: Portable backup, secure settings and local work before paid requests
+        run: |
+          python3 app/tools/validate_v04256_share_portable_state.py
+          python3 app/tools/validate_v042165_offpeak_lower_leg.py
       - name: Island runtime integrity and host compatibility
         working-directory: app
         run: |
