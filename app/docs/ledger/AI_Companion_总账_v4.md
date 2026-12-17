@@ -2,7 +2,7 @@
 
 ## 当前接班快照
 
-- **v0.42.355+599 已实现，修正总账版本并重新构建，待 CI 及签名验证。** agent/v042107-review-recovery，应用 0ea3d98。文档 #433 首次失败，已同步本账版本字段，实际 APK 增加 2.2 原件校验。见文末「+599 续接回归与签名准备」。
+- **v0.42.355+599 已实现，CI、签名与验包通过，整包已上传，待真机。** agent/v042107-review-recovery，应用 0ea3d98，签名源 879ece4。[构建 #2060](https://github.com/catkiss62/ai-companion-build/actions/runs/50122821537)、[系统 #663](https://github.com/catkiss62/ai-companion-build/actions/runs/50122821832)、[文档 #434](https://github.com/catkiss62/ai-companion-build/actions/runs/50122821295) 通过。[下载整包](https://github.com/catkiss62/ai-companion-build/actions/runs/50122821537/artifacts/17150489457)。原版 2.2 与 1.0、四轮模拟共存。下一步从文末「+599 签名交付与真机检查」接班，未实跑付费模型。后续沿用 GitHub 整包，不再分卷。
 
 - **v0.42.354+598 已实现、CI 通过、验签和分卷交付完成，待真机。** agent/v042107-review-recovery，应用 5a8677e，传输 f752d53。[构建 #2054](https://github.com/catkiss62/ai-companion-build/actions/runs/50091310213) 和[系统 #659](https://github.com/catkiss62/ai-companion-build/actions/runs/50091310518) 通过。只调整鱼缸岛消费提示词。下一步从文末「+598 签名交付与真机观察」接班，暂无其他大改。
 
@@ -4961,3 +4961,10 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 - 本地用仓库实际题库重跑 app/tools/test_chat_memory_22.py，开发集 417、392、95 题，封存集 1107、1077、536 题，均通过离线验证。新增缺失、少项、多项、正确重试回放。1.0 的 108 题与 714 题在同进程交替载入六组 2.2 前后输出哈希一致。核对 16 处历史校验脚本、版本与自身版本读取。签名流程增加实际包中双题库逐字节、压缩包 CRC 和两个 Python 模块检查。合成包正向及缺模块、缺题库、篡改题库三种反向检查均符合预期，仍需看实际签名产物。
 - 另外用固定模拟答复将开发集 150 和封存集 990 个自然记忆判分步骤逐个回放，确认题号、轮号一致，重复回放稳定，错配判分被拒收。上述均为离线验证，无真实模型成绩。cb9ec6b 的[系统 #661](https://github.com/catkiss62/ai-companion-build/actions/runs/50118132076) 通过，包含 2.2 和旧模拟测试，文档 #432 通过。#661 未含本次补充的核验条数修复，以本次新构建与系统结果为准。待核验正式包，未真机验证。
 - 首次正式推送 0ea3d98 后，文档 #433 报版本不一致。顶部可见版本、自检 buildLabel 和 pubspec 均为 +599，但长快照内 CURRENT_SOURCE_IDENTITY 的 app_version 仍为 +598，已单独改正，schema 保持 67。以后更新版本同时定点搜索该标记，不能只检查可见第一行。定位到 validation_suite.txt 的正式包检查同样要求此字段，单独文档复验不能修复旧提交的构建，因此在修正后重新构建，补上实际 APK 内 2.2 原件固定提交与逐文件哈希复核。#2059 与 #662 由新提交替代，原提交不作交付依据。
+
+### +599 签名交付与真机检查（2026-12-18）
+
+- 0ea3d98 的 #2059 和 #662 在替代提交推送后取消，#433 版本字段问题已修复。正式签名源 879ece44cd6cf7acedeb8dbd5c0c1399ef3c874e 的[构建 #2060](https://github.com/catkiss62/ai-companion-build/actions/runs/50122821537)、[系统 #663](https://github.com/catkiss62/ai-companion-build/actions/runs/50122821832) 和[文档 #434](https://github.com/catkiss62/ai-companion-build/actions/runs/50122821295) 均成功。系统工作流已核实六组原题与模拟回放，包括断点、导出和恢复后不重复作答。正式包源码检查、原生测试、Flutter analyze、全量 Flutter 5537 项通过。
+- CI 用 apksigner 验证既有固定证书，aapt 确认 com.aicompanion.localfirst 0.42.355+599。arm64-v8a，签名 APK 864467173 字节，SHA-256 为 76d732de3d4240fa19ef3ed16537a40c5bca0e9796bad55917c58aec9c59333c。包内 1.0 题库 595179 字节、2.2 题库 4844221 字节，均与源文件相同且内部 CRC 通过。2.2 固定提交与 32 份原件哈希、Chaquopy 内 chat_exam_android 与 chat_exam_v22 两个模块均已在最终 APK 验证。
+- [GitHub 整包](https://github.com/catkiss62/ai-companion-build/actions/runs/50122821537/artifacts/17150489457)，产物 ID 17150489457，846752997 字节，整包 ZIP 的 SHA-256 为 dbe09e03bae7a3ad1d5d334742cd8bc290204da7ca9e7f0b6e2b129485ae837f。下载解压一次，内含 app-release.apk 与校验文件。上传时标记北京时间 2027-01-01 02:55 过期。产物所属提交与签名源一致，依据 GitHub 上的验包和上传结果核对。未分卷，未再下载到本地二次验签。
+- **真机待验证**。覆盖安装后打开记忆测试，确认旧版 1.0 断点、四轮模拟入口保留。先选 2.2 开发集短对话「写入 10 轮」，确认可暂停、重进续跑，未到首题无分属正常。按费用意愿再试「完成下一题」、自然用记忆多轮、导出本榜报告，检查各榜和日常聊天隔离。设备表现、真实模型得分、订阅消耗和实际账单都未验证。每榜 50 元是按 Flash 参考价及返回用量触发的估算停线，不能当实际扣费上限。+598 岛上消费另见「+598 签名交付与真机观察」。
