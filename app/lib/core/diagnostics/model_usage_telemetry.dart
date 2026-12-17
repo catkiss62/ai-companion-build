@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import '../ai/deepseek_client.dart';
+import '../ai/first_channel_route.dart';
 import 'daily_spend.dart';
 import '../database/app_database.dart';
 
@@ -17,6 +18,43 @@ class ModelUsageTelemetry {
   // Isolate plan counts from the priced official ledger. This device-local
   // table contains neither the subscription key nor raw prompts/identifiers.
   static const planPrefix = AppDatabase.planAttemptPrefix;
+
+  // The device-only prefix is excluded from ordinary backups and restores.
+  // Its non-date suffix cannot match the plan's daily totals or date pruning.
+  static const routePrefix = '${planPrefix}route_v1:';
+  static const routeLimit = 160;
+
+  static Future<void> recordRoute(AppDatabase db, Map<String, Object?> event) async {
+    final row = FirstChannelTrace.project(event);
+    if (row == null) return;
+    final at = row['at'].toString().padLeft(13, '0');
+    final key = '$routePrefix$at:${row['request_id']}:${row['attempt']}';
+    final handle = await db.database;
+    await handle.transaction((txn) async {
+      await txn.rawInsert('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)',
+          [key, jsonEncode(row)]);
+      await txn.rawDelete('DELETE FROM settings WHERE key IN '
+          '(SELECT key FROM settings WHERE key GLOB ? ORDER BY key DESC LIMIT -1 OFFSET ?)',
+          ['$routePrefix*', routeLimit]);
+    });
+  }
+
+  static Future<List<Map<String, Object?>>> recentRoutes(AppDatabase db) async {
+    final rows = await (await db.database).query('settings', columns: ['value'],
+        where: 'key GLOB ?', whereArgs: ['$routePrefix*'], orderBy: 'key DESC', limit: routeLimit);
+    final safe = <Map<String, Object?>>[];
+    for (final item in rows.reversed) {
+      final raw = item['value'];
+      if (raw is! String || raw.length > 2048) continue;
+      try {
+        final value = jsonDecode(raw);
+        if (value is! Map) continue;
+        final projected = FirstChannelTrace.project(value);
+        if (projected != null) safe.add(projected);
+      } on FormatException { /* Skip only the damaged item. */ }
+    }
+    return safe;
+  }
 
   static Future<void> recordPlanAttempt(AppDatabase db, Map<String, Object?> attempt) async {
     final at = attempt['at'];

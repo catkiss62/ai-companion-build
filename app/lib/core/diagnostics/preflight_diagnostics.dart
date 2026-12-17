@@ -666,6 +666,13 @@ class PreflightDiagnosticsService {
         await db.getSetting('deepseek_usage_telemetry_v1') ?? '',
       );
       try {
+        report['firstChannelRoutes'] = await ModelUsageTelemetry.recentRoutes(db)
+            .timeout(const Duration(seconds: 2));
+      } catch (_) {
+        report['firstChannelRoutes'] = const <Object>[];
+        report['firstChannelRoutesUnavailable'] = true;
+      }
+      try {
         report['deepseekDaily'] = await DailySpend.diagnostics(db, now: now)
             .timeout(const Duration(seconds: 2));
       } catch (_) {

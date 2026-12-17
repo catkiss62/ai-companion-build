@@ -4,11 +4,14 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
 
 import '../storage/secure_config.dart';
 import 'background_cost_policy.dart';
 import 'generation_cancellation.dart';
 import 'm_plan_quota.dart';
+
+part 'first_channel_trace.dart';
 
 /// A role describes who owns a call, independent of the wire protocol.
 /// Direct includes the dialogue participants, independent work and tests.
@@ -77,7 +80,9 @@ class FirstChannelPlan {
 }
 
 class FirstChannelTarget {
-  const FirstChannelTarget(this.apiKey, this.endpoint, this.model, {this.isPlan = false});
+  const FirstChannelTarget(this.apiKey, this.endpoint, this.model, {this.isPlan = false, this.trace});
+  final FirstChannelTrace? trace;
+  static bool officialEndpoint(String url) => Uri.tryParse(url)?.host == 'api.deepseek.com';
   final String apiKey, endpoint, model;
   final bool isPlan;
 
@@ -393,7 +398,18 @@ class FirstChannelSession {
         _block('无法读取订阅配置', 'config', pause: true);
       }
     }
-    Stream<T> dispatch(FirstChannelTarget target, Duration budget) {
+    final writer = FirstChannelTrace.writer;
+    final trace = writer != null && !independent &&
+        (role == FirstChannelRole.first || role == FirstChannelRole.work)
+        ? FirstChannelTrace._(usageLane, writer) : null;
+    Stream<T> route(FirstChannelTarget target, Duration budget, String reason) {
+      if (trace == null) return send(target, budget);
+      trace._nextReason = reason;
+      // Never pin the attempt recorder with the author of a continuation.
+      return send(FirstChannelTarget(target.apiKey, target.endpoint, target.model,
+        isPlan: target.isPlan, trace: trace), budget);
+    }
+    Stream<T> dispatch(FirstChannelTarget target, Duration budget, String reason) {
       onAttempt?.call();
       routeModel = target.model;
       routeProvider = target.isPlan ? FirstChannelPlan.provider :
@@ -404,7 +420,7 @@ class FirstChannelSession {
       } else if (!independent) {
         officialAttempts++;
       }
-      return send(target, budget);
+      return route(target, budget, reason);
     }
     Future<bool> exhausted(FirstChannelPlan plan) async {
       if (plan.allowCredits) return false;
@@ -456,13 +472,13 @@ class FirstChannelSession {
       final remaining = timeout - clock.elapsed;
       if (remaining <= Duration.zero) throw TimeoutException('本次模型请求已到截止时间');
       if (pinnedPlan == null) {
-        yield* send(pinned, remaining);
+        yield* route(pinned, remaining, 'pinned');
         return;
       }
       // `yield*` would forward error events without allowing this session
       // to cache the denial. Never retry or switch writers after pinning.
       try {
-        await for (final value in send(pinned, remaining)) {
+        await for (final value in route(pinned, remaining, 'pinned')) {
           yield value;
         }
       } on FirstChannelFailure catch (error) {
@@ -500,7 +516,7 @@ class FirstChannelSession {
       cancellationToken?.throwIfCancelled();
       if (guarded) await checkPlan(plan);
       _pinned = official;
-      yield* dispatch(official, timeout);
+      yield* dispatch(official, timeout, changed ? 'config_changed' : 'disabled');
       return;
     }
     await valid();
@@ -538,7 +554,7 @@ class FirstChannelSession {
         if (left <= Duration.zero) break;
         final budget = Duration(microseconds: left.inMicroseconds * (attempt==0 ? 65 : 55) ~/ 100);
         try {
-          await for (final value in dispatch(target, budget)) {
+          await for (final value in dispatch(target, budget, attempt == 0 ? 'initial' : 'retry')) {
             _fingerprint = plan.fingerprint;
             _pinned = target;
             fallbackReason = null;
@@ -588,7 +604,8 @@ class FirstChannelSession {
     final remaining = timeout-clock.elapsed;
     if (remaining <= Duration.zero) throw TimeoutException('本次模型请求已到截止时间');
     _pinned = official;
-    yield* dispatch(official, remaining);
+    yield* dispatch(official, remaining,
+        cooldown != null ? 'cooldown' : depleted ? 'quota' : 'fallback');
   }
 }
 

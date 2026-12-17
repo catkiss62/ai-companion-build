@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import 'chat_api_provider.dart';
+import 'cedar_plan_messages.dart';
 import 'first_channel_route.dart';
 import 'generation_cancellation.dart';
 import 'model_profile.dart';
@@ -324,10 +325,12 @@ class DeepSeekClient {
     // and delivery. Relay and third-channel transports retain their own shapes.
     final workDelivery = usageLane == 'commission_final_reply' &&
         provider == ChatApiProvider.deepSeek;
-    final requestMessages = ThinkingToolHistory.prepare(
+    final prepared = ThinkingToolHistory.prepare(
       provider.isGeminiRelay ? FinalReplyRoute.prepareMessages(messages) : messages,
       thinking: thinking, toolsOffered: canonicalTools.isNotEmpty || workDelivery);
+    final requestMessages = CedarPlanMessages.prepare(prepared, isPlan: plan, usageLane: usageLane);
     final promptShape = _promptShape(requestMessages, canonicalTools);
+    FirstChannelAttempt? attempt;
     final request = http.Request('POST', Uri.parse(endpoint))
       ..followRedirects = !plan
       ..headers.addAll({
@@ -435,9 +438,16 @@ class DeepSeekClient {
         return left;
       }
       final sendTimeout = startupLeft();
+      attempt = target.trace?.begin(plan: plan, official: FirstChannelTarget.officialEndpoint(endpoint),
+        mode: 'stream', thinking: thinking, tools: canonicalTools.isNotEmpty,
+        adapted: !identical(prepared, requestMessages),
+        correction: messages.isNotEmpty && messages.last['role'] == 'user',
+        gameStep: usageExecutionId,
+        userMessage: requestMessages.any((m) => m['role'] == 'user'));
       final response = await cancelWithToken(
         streamClient.send(request).timeout(sendTimeout), cancellationToken,
       );
+      attempt?.status(response.statusCode);
       cancellationToken?.throwIfCancelled();
       if (response.statusCode < 200 || response.statusCode >= 300) {
         final body = await response.stream.bytesToString().timeout(startupLeft());
@@ -459,6 +469,7 @@ class DeepSeekClient {
           if (plan) throw PlanOptionalToolRejected(response.statusCode);
           // No deltas have been published. One same-provider retry, with the
           // optional entry removed, cannot duplicate a response or tool action.
+          attempt?.finish();
           yield* _streamOnce(target:target,provider:provider,effort:effort,messages:messages,
             thinking:thinking,maxTokens:maxTokens,cancellationToken:cancellationToken,
             requestTimeout:requestTimeout,usageLane:usageLane,usageExecutionId:usageExecutionId,
@@ -516,6 +527,7 @@ class DeepSeekClient {
             usageLatencyMs: usageClock.elapsedMilliseconds,
           );
           final rawUsage = json['usage'];
+          attempt?.usage(rawUsage);
           if (useLatestUsageReport) {
             // Some relays send cumulative counts during generation or repeat the
             // finish frame's receipt in their tail. Keep the last real snapshot.
@@ -617,13 +629,25 @@ class DeepSeekClient {
             }
           }
           received = true;
+          if (delta.content.trim().isNotEmpty || delta.reasoning.trim().isNotEmpty ||
+              delta.toolCallDeltas.isNotEmpty) {
+            attempt?.output();
+          }
+          final finish = delta.finishReason?.trim().toLowerCase() ?? '';
+          if (finish.isNotEmpty && finish != 'stop' && finish != 'tool_calls') {
+            attempt?.truncated();
+          } else if (delta.done || finish.isNotEmpty) {
+            attempt?.complete();
+          }
           yield delta;
           if (delta.done) break;
         }
       } finally {
         await iterator.cancel();
       }
-    } catch (_) {
+    } catch (error) {
+      attempt?.failed(error, cancelled: cancellationToken?.isCancelled ?? false,
+          suspended: runtimeGateAborted, incomplete: error is IncompleteJsonCompletionException);
       if (cancellationToken?.isCancelled ?? false) {
         throw const GenerationCancelledByUserException();
       }
@@ -633,6 +657,7 @@ class DeepSeekClient {
       rethrow;
     } finally {
       runtimeGateTimer?.cancel();
+      attempt?.finish(cancelled: cancellationToken?.isCancelled ?? false, suspended: runtimeGateAborted);
       _streamClients.remove(streamClient);
       streamClient.close();
       if (useLatestUsageReport) await flushLatestUsage();
@@ -666,8 +691,10 @@ class DeepSeekClient {
       final apiKey = target.apiKey;
       final endpoint = target.endpoint;
       final plan = target.isPlan;
+      final requestMessages = CedarPlanMessages.prepare(messages, isPlan: plan, usageLane: usageLane);
+      FirstChannelAttempt? attempt;
       final promptShape = _promptShape(
-        messages,
+        requestMessages,
         const <Map<String, Object?>>[],
       );
       final abortWhen = _abortWhen;
@@ -716,7 +743,7 @@ class DeepSeekClient {
         if (_closed || runtimeGateAborted) throw const GenerationSuspendedByRuntimeGateException();
         final payload = jsonEncode({
           'model': effectiveModel,
-          'messages': messages,
+          'messages': requestMessages,
           ...provider.thinkingRequestFields(
             thinking: thinking, effort: effort, modelName: effectiveModel,
           ),
@@ -724,12 +751,16 @@ class DeepSeekClient {
           if (!plan) 'response_format': {'type': 'json_object'},
           'stream': false,
         });
+        attempt = target.trace?.begin(plan: plan, official: FirstChannelTarget.officialEndpoint(endpoint),
+            mode: 'json', thinking: thinking, adapted: !identical(messages, requestMessages),
+            userMessage: requestMessages.any((m) => m['role'] == 'user'));
         final response = plan
             ? await target.postPlan(requestClient, payload, requestTimeout - usageClock.elapsed)
             : await requestClient.post(Uri.parse(endpoint), headers: {
                 'Content-Type': 'application/json',
                 'Authorization': 'Bearer ${apiKey.trim()}',
               }, body: payload).timeout(requestTimeout);
+        attempt?.status(response.statusCode);
         cancellationToken?.throwIfCancelled();
         if (runtimeGateAborted) {
           throw const GenerationSuspendedByRuntimeGateException();
@@ -754,6 +785,7 @@ class DeepSeekClient {
         } else if (billable || runCostRecorder != null) {
           await _cost({...costAttempt, 'usage': root['usage']});
         }
+        attempt?.usage(root['usage']);
         final choices = root['choices'];
         final usage = _usageEvent(
           root['usage'],
@@ -794,17 +826,22 @@ class DeepSeekClient {
         }
         final message = messageRaw.cast<String, dynamic>();
         final content = message['content'];
+        if (content is String && content.trim().isNotEmpty) attempt?.output();
         if (content is! String || content.trim().isEmpty) {
           throw const EmptyJsonCompletionException();
         }
         try {
           final decoded = jsonDecode(content.trim());
           if (decoded is! Map) throw const FormatException();
+          attempt?.complete();
           return decoded.cast<String, dynamic>();
         } on FormatException {
           throw const MalformedJsonCompletionException();
         }
-      } catch (_) {
+      } catch (error) {
+        attempt?.failed(error, cancelled: cancellationToken?.isCancelled ?? false,
+            suspended: runtimeGateAborted, empty: error is EmptyJsonCompletionException,
+            incomplete: error is IncompleteJsonCompletionException);
         if (cancellationToken?.isCancelled ?? false) {
           throw const GenerationCancelledByUserException();
         }
@@ -814,6 +851,7 @@ class DeepSeekClient {
         rethrow;
       } finally {
         runtimeGateTimer?.cancel();
+        attempt?.finish(cancelled: cancellationToken?.isCancelled ?? false, suspended: runtimeGateAborted);
         if (ownsClient) requestClient.close();
       }
     }

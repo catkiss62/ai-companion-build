@@ -35,6 +35,8 @@ jobs:
         run: |
           python3 tools/validate_first_channel_routes.py
           flutter test --timeout 120s --reporter expanded \
+            test/cedar_plan_messages_v595_test.dart test/first_channel_trace_v595_test.dart \
+            test/first_channel_trace_storage_v595_test.dart test/island_share_quality_v595_test.dart \
             test/first_channel_route_v594_test.dart test/first_channel_generation_v594_test.dart \
             test/first_channel_settings_test.dart test/first_plan_storage_v594_test.dart \
             test/creative_model_binding_v594_test.dart test/m_plan_quota_test.dart \
@@ -56,6 +58,7 @@ jobs:
         working-directory: app
         run: >-
           flutter test --timeout 120s --reporter expanded
+          test/fishbowl_sharing_v588_test.dart test/fishbowl_identity_v576_test.dart
           test/fishbowl_album_v567_test.dart test/fishbowl_dsh_chat_test.dart
           test/fishbowl_scene_vision_v593_test.dart test/fishbowl_dsh_process_test.dart
           test/reply_revision_ownership_test.dart

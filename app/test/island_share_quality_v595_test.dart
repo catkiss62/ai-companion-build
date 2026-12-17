@@ -1,0 +1,206 @@
+import 'dart:convert';
+
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_identity.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_outbox.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_stories.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _Outbox extends IslandOutbox {
+  final drafts = <String>[];
+
+  @override
+  Future<IslandDeliveryText?> compose({
+    required AppDatabase db,
+    required String lane,
+    required String draft,
+    required bool attached,
+    required Future<bool> Function() cancelled,
+    IslandIdentity self = IslandIdentity.empty,
+    bool Function(String)? accepts,
+  }) async {
+    expect(lane, 'fishbowl_event_share');
+    expect(attached, isFalse);
+    expect(accepts?.call(draft), isTrue);
+    drafts.add(draft);
+    return (model: 'test', text: draft);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  const channel = MethodChannel('ai_companion/system');
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  late AppDatabase app;
+  late Database local;
+  late IslandStories stories;
+  late _Outbox outbox;
+  late DateTime now;
+  late Map<String, dynamic> decision;
+  final prompts = <Map>[];
+  Future<void> Function()? duringDecision;
+
+  setUp(() async {
+    messenger.setMockMethodCallHandler(channel,
+        (call) async => call.method == 'runtimeProcessEpoch' ? 'islandQuality' : null);
+    FlutterSecureStorage.setMockInitialValues({});
+    prompts.clear();
+    duringDecision = null;
+    app = await AppDatabase.createForTesting(databaseFactoryFfi);
+    local = await databaseFactoryFfi.openDatabase(
+      inMemoryDatabasePath,
+      options: OpenDatabaseOptions(
+        singleInstance: false,
+        version: 13,
+        onCreate: (db, _) => IslandStore.create(db),
+      ),
+    );
+    now = DateTime.now();
+    final store = IslandStore(open: () async => local);
+    await store.save('fish1', {'id': 'fish1'}, now);
+    await store.setEnabled('fish1', true);
+    await store.autonomy('fish1', true);
+    outbox = _Outbox();
+    final service = IslandService(
+      store: store,
+      clock: () => now,
+      client: IslandClient(open: () => throw StateError('unexpected network')),
+      readCredential: () async =>
+          jsonEncode({'id': 'fish1', 'nonce': 'n', 'token': 'fbo_fixture'}),
+      writeCredential: (_) async {},
+      eraseCredential: () async {},
+      decide: ({
+        required messages, required lane, required cancelled,
+        window, fixedHigh = false,
+      }) async {
+        expect(lane, 'fishbowl_event_share');
+        prompts.add(jsonDecode(messages.last['content'] as String) as Map);
+        await duringDecision?.call();
+        return decision;
+      },
+    );
+    stories = IslandStories(app, service: service, outbox: outbox);
+    decision = {'share': true, 'rich': false, 'text': '碰见她时，她竟然把最后一盏灯留给我了。'};
+  });
+  tearDown(() async {
+    await app.closeForTesting();
+    await local.close();
+    messenger.setMockMethodCallHandler(channel, null);
+  });
+
+  Future<void> add(String id, String detail, {String kind = 'visit',
+      int minutes = 0, bool sent = false, String? album}) async {
+    final at = now.subtract(Duration(minutes: minutes)).millisecondsSinceEpoch;
+    await local.insert('island_stories', {
+      'fish': 'fish1', 'rid': id, 'at': at, 'kind': kind, 'detail': detail,
+      if (sent) 'shared': at,
+    });
+    if (album != null) {
+      await local.insert('island_album_inbox', {
+        'fish': 'fish1', 'rid': id, 'at': at, 'oid': 'order', 'identity_hash': 'hash',
+        'album': album,
+      });
+    }
+  }
+
+  Future<int> shared(String id) async =>
+      (await local.query('island_stories', where: 'rid=?', whereArgs: [id])).single['shared'] as int;
+
+  Future<String?> deliver(IslandStory ticket) async {
+    final fence = (await app.captureBrainWorkFence())!;
+    return (await stories.share(ticket, now, fence))?.id;
+  }
+
+  test('one comparison, distinct facts and selection owns the correct receipt', () async {
+    await add('older', '她竟然把最后一盏灯留给我了。', minutes: 54);
+    await add('copy', '她竟然把最后一盏灯留给我了。', minutes: 55);
+    await add('missing', '早已过期', minutes: 361);
+    await add('latest', '站着聊了一会儿，说起住处、午饭和新店。');
+    await add('printed', '旧照洗出来了。', kind: 'media', minutes: 20, album: 'private_album_id');
+    final ticket = (await stories.offer(now))!;
+    expect(ticket.row['rid'], 'printed');
+    expect(prompts, isEmpty);
+    decision['pick'] = 2;
+    expect(await deliver(ticket), 'fishbowl:fish1:older');
+    final payload = prompts.single;
+    final facts = payload['候选经历'] as List;
+    expect(facts, hasLength(3));
+    expect(facts[0]['随附图片'], isTrue);
+    expect(facts[1]['随附图片'], isFalse);
+    expect(facts[1]['岛上事实'], contains('灯'));
+    expect(jsonEncode(payload), isNot(contains('private_album_id')));
+    expect(jsonEncode(payload), isNot(contains('早已过期')));
+    expect(outbox.drafts, [decision['text']]);
+    expect(await shared('older'), isPositive);
+    for (final id in ['latest', 'copy', 'printed']) {
+      expect(await shared(id), 0);
+    }
+  });
+
+  test('soft greetings and lists cannot pass just by declaring rich', () async {
+    const list = '今天碰见苗苗，站着聊了一会儿，聊到住处、午饭和新店。';
+    await add('light', list);
+    decision = {'share': true, 'rich': true, 'text': list};
+    expect(await deliver((await stories.offer(now))!), isNull);
+    expect(await shared('light'), -1);
+    expect(outbox.drafts, isEmpty);
+  });
+
+  test('another encounter needs a stronger reason, newly interesting one passes', () async {
+    await add('recent', '昨天比赛的结果出来了。', minutes: 10, sent: true);
+    await add('ordinary', '逛了一趟书店。');
+    expect(await deliver((await stories.offer(now))!), isNull);
+    expect(prompts.single['近期同类'], isTrue);
+    await add('new', '她竟然把最后一盏灯留给我了。');
+    decision['rich'] = true;
+    expect(await deliver((await stories.offer(now))!), 'fishbowl:fish1:new');
+    expect(outbox.drafts, hasLength(1));
+  });
+
+  for (final invalid in [null, 0, '2', 3]) {
+    test('no implicit fallback on ambiguous or invalid pick $invalid', () async {
+      await add('a', '约好一起去看海。');
+      await add('b', '她送给我一枚贝壳。', minutes: 7);
+      if (invalid != null) decision['pick'] = invalid;
+      expect(await deliver((await stories.offer(now))!), isNull);
+      expect(await shared('a'), 0);
+      expect(await shared('b'), 0);
+      expect(outbox.drafts, isEmpty);
+    });
+  }
+
+  test('if the chosen row changes, never deliver from a sibling', () async {
+    await add('a', '约好一起去看海。');
+    await add('b', '她竟然把最后一盏灯留给我了。', minutes: 6);
+    decision['pick'] = 2;
+    duringDecision = () async {
+      await local.update('island_stories', {'detail': '另一个故事。'},
+          where: 'rid=?', whereArgs: ['b']);
+    };
+    expect(await deliver((await stories.offer(now))!), isNull);
+    expect(await shared('a'), 0);
+    expect(await shared('b'), 0);
+    expect(outbox.drafts, isEmpty);
+    expect(prompts, hasLength(1));
+  });
+
+  test('a changed photograph cannot be silently substituted', () async {
+    await add('a', '合影洗出来了。', kind: 'media', album: 'before');
+    await add('b', '约好一起去看海。');
+    decision['pick'] = 1;
+    duringDecision = () async {
+      await local.update('island_album_inbox', {'album': 'after'});
+    };
+    expect(await deliver((await stories.offer(now))!), isNull);
+    expect(await shared('a'), 0);
+    expect(await shared('b'), 0);
+    expect(outbox.drafts, isEmpty);
+  });
+}

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import '../ai/deepseek_client.dart';
+import '../ai/first_channel_route.dart';
 import '../database/app_database.dart';
 import 'model_usage_telemetry.dart';
 
@@ -10,6 +11,7 @@ class DailySpend {
   static String day(DateTime at) => at.toLocal().toIso8601String().substring(0, 10);
 
   static void install(AppDatabase db) {
+    FirstChannelTrace.writer = (row) => ModelUsageTelemetry.recordRoute(db, row);
     DeepSeekClient.costRecorder = (attempt) => record(db, attempt);
     DeepSeekClient.planCostRecorder = (attempt) => ModelUsageTelemetry.recordPlanAttempt(db, attempt);
   }

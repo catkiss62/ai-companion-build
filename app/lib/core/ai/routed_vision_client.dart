@@ -160,7 +160,7 @@ class VisionRoutingTransport extends http.BaseClient {
       send: (target, budget) async {
         final left = remaining();
         return _post(body, sourceCurrent: sourceCurrent, apiKey: target.apiKey,
-          endpoint: target.endpoint, model: target.model, first: true, plan: target.isPlan,
+          endpoint: target.endpoint, model: target.model, first: true, plan: target.isPlan, trace: target.trace,
           targetCurrent: () async {
             final guard = firstTargetCurrent;
             if (guard != null && !await guard(target)) return false;
@@ -180,6 +180,7 @@ class VisionRoutingTransport extends http.BaseClient {
     Future<bool> Function()? targetCurrent,
     required String apiKey, required String endpoint, required String model,
     required bool first, required bool plan, required Duration timeout,
+    FirstChannelTrace? trace,
   }) async {
     final clock = Stopwatch()..start();
     Future<void> check() async {
@@ -201,6 +202,7 @@ class VisionRoutingTransport extends http.BaseClient {
     final database = db;
     Object? usage;
     var attempted = false;
+    FirstChannelAttempt? attempt;
     var checking = false, invalid = false;
     final timer = Timer.periodic(const Duration(milliseconds: 200), (_) async {
       if (checking) return; checking = true;
@@ -227,6 +229,8 @@ class VisionRoutingTransport extends http.BaseClient {
       }
       final left = timeout - clock.elapsed;
       if (left <= Duration.zero) throw TimeoutException('vision_timeout');
+      attempt = trace?.begin(plan: plan, official: FirstChannelTarget.officialEndpoint(endpoint), mode: 'vision',
+          userMessage: body['messages'] is List && (body['messages'] as List).any((m) => m is Map && m['role'] == 'user'));
       final pending = plan
           ? FirstChannelTarget(apiKey, endpoint, model, isPlan:true)
               .postPlan(client, jsonEncode(body), left)
@@ -238,6 +242,7 @@ class VisionRoutingTransport extends http.BaseClient {
       final http.Response response;
       try {
         response = await pending;
+        attempt?.status(response.statusCode);
       } finally {
         if (initial != null) await initial;
       }
@@ -251,12 +256,19 @@ class VisionRoutingTransport extends http.BaseClient {
       final result = jsonDecode(utf8.decode(response.bodyBytes));
       if (result is! Map<String, dynamic>) throw const FormatException('vision_response_shape');
       usage = result['usage'];
+      attempt?.usage(usage);
       _validate(result);
+      attempt?.output();
+      attempt?.complete();
       return _response(jsonEncode({...result,
         '_client_model': model,
         '_client_provider': plan ? FirstChannelPlan.provider : first ? 'deepseek' : 'qwen_vision'}), response.statusCode);
-    } catch (_) { await check(); rethrow; }
-    finally {
+    } catch (error) {
+      attempt?.failed(error, suspended: invalid || _closed);
+      await check();
+      rethrow;
+    } finally {
+      attempt?.finish(suspended: invalid || _closed);
       timer.cancel(); _active.remove(client); client.close();
       if (first && attempted && await sourceCurrent()) {
         try {

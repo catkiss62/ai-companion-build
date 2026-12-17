@@ -1,5 +1,7 @@
 import '../platform/android_bridge.dart';
 import '../diagnostics/third_channel_diagnostics.dart';
+import 'package:uuid/uuid.dart';
+
 import 'cedar_activity_media.dart';
 import '../ai/first_channel_model.dart';
 import '../self/dream_store.dart';
@@ -241,9 +243,13 @@ class CedarAgentActionPlanner {
   }) async {
     Object? lastError;
     var problem = '';
+    // One local correlation id for the first plan and its correction. Each
+    // still uses a separate model session and independent provider retries.
+    final gameStep = const Uuid().v4();
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         final call = await _requestToolCall(
+          gameStep: gameStep,
           apiKey: apiKey,
           endpoint: endpoint,
           gameId: gameId,
@@ -293,6 +299,7 @@ class CedarAgentActionPlanner {
   }
 
   Future<DeepSeekToolCall> _requestToolCall({
+    required String gameStep,
     required String apiKey,
     required String endpoint,
     required String gameId,
@@ -364,6 +371,7 @@ class CedarAgentActionPlanner {
       cancellationToken: cancellationToken,
       requestTimeout: requestTimeout,
       usageLane: 'cedar_background_plan',
+      usageExecutionId: gameStep,
       messages: <Map<String, Object?>>[
         <String, Object?>{'role': 'system', 'content': instruction},
         for (final section in contextSections) {'role': 'system', 'content': section},
