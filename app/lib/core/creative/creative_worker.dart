@@ -66,7 +66,25 @@ class CreativeWorker {
         if (!await db.brainWorkAllowed()) return;
         if (!workKeysRetired) {
           try {
-            await SecureConfig.instance.retireWorkCredentials();
+            final sql = await db.database;
+            final jobs = await sql.query('settings', columns: ['value'],
+                where: 'key GLOB ? AND instr(value, ?) > 0',
+                whereArgs: ['${CreativeContract.metaPrefix}*', '"api_profile_id"']);
+            final ids = <String>{};
+            for (final row in jobs) {
+              final value = row['value'];
+              if (value is! String) continue;
+              try {
+                final record = jsonDecode(value);
+                if (record is Map && record['api_profile_id'] is String) {
+                  ids.add(record['api_profile_id'] as String);
+                }
+              } on FormatException {
+                // A damaged job cannot authorize reading any other credential.
+              }
+            }
+            if (!await db.brainWorkAllowed()) return;
+            await SecureConfig.instance.retireWorkCredentials(profileIds: ids);
             workKeysRetired = true;
           } catch (_) {
             // A locked keystore postpones cleanup only. The old route is gone.

@@ -99,8 +99,16 @@ void main() {
     expect(await secure.workConnection(profileId: legacy), isNull);
     expect(await secure.retiredIndependentWork(legacy), isFalse);
     expect(await secure.retiredIndependentWork(independent), isTrue);
-    await secure.retireWorkCredentials();
-    await secure.retireWorkCredentials();
+    const unrelated = 'another_feature_private_entry';
+    await storage.write(key: unrelated, value: 'untouched');
+    await storage.write(key: 'creative_work_connection_v1',
+        value: jsonEncode({'mode':'independent','key':key,'endpoint':endpoint}));
+    // Legacy and follow are metadata references. The old settings entry alone
+    // identifies independent. None requires an inventory of secure storage.
+    await secure.retireWorkCredentials(profileIds: [legacy, follow.id, 'invalid']);
+    await secure.retireWorkCredentials(profileIds: [legacy, independent, follow.id]);
+    expect(await storage.read(key: unrelated), 'untouched');
+    expect(await storage.read(key:'creative_work_connection_v1'), isNull);
     expect(await storage.read(key:'$prefix$legacy'),isNull);
     expect(await storage.read(key:'$prefix${follow.id}'),isNull);
     expect(await storage.read(key:'$prefix$independent'),isNot(contains(key)));

@@ -492,30 +492,43 @@ class SecureConfig {
 
   // A job may reach its next model step before or after maintenance. Never
   // infer the source of a legacy profile from a changed URL or a missing key.
-  Future<bool> retiredIndependentWork(String id) async =>
-      _verifiedIndependent(id, await _storage.read(key: '$_oldWorkPrefix$id'));
+  Future<bool> retiredIndependentWork(String id) async {
+    if (!_profileId.hasMatch(id)) return false;
+    return _verifiedIndependent(id, await _storage.read(key: '$_oldWorkPrefix$id'));
+  }
 
-  /// No execution path consumes these credentials any more. For verified
-  /// old jobs retain only a device-local mode marker, in place of the secret.
-  /// Replacing in place makes interruption safe and handles shared profiles.
-  Future<void> retireWorkCredentials() async {
-    final entries = await _storage.readAll();
-    // Some secure-storage implementations return a live view of the map.
-    // Snapshot only these retired entries before any write or deletion.
-    final oldEntries = entries.entries
-        .where((entry) => entry.key.startsWith(_oldWorkPrefix))
-        .toList(growable: false);
-    for (final entry in oldEntries) {
-      final id = entry.key.substring(_oldWorkPrefix.length);
-      if (_verifiedIndependent(id, entry.value)) {
-        if (entry.value != _retiredWork) {
-          await _storage.write(key: entry.key, value: _retiredWork);
+  static final _profileId = RegExp(r'^[0-9a-f]{64}$');
+
+  /// The former settings entry and the job metadata provide the only indices.
+  /// Never enumerate secure storage or copy a key to the works database.
+  Future<void> retireWorkCredentials({
+    Iterable<String> profileIds = const [],
+  }) async {
+    final ids = profileIds.where(_profileId.hasMatch).toSet();
+    final old = await _storage.read(key: _oldWorkKey);
+    if (old != null) {
+      try {
+        final raw = jsonDecode(old);
+        if (raw is Map && raw['mode'] == 'independent' &&
+            raw['key'] is String && raw['endpoint'] is String) {
+          ids.add(_workId('independent', raw['endpoint'] as String, raw['key'] as String));
         }
-      } else {
-        await _storage.delete(key: entry.key);
+      } on FormatException {
+        // An invalid configuration must never become a binding or a URL.
       }
     }
-    if (entries.containsKey(_oldWorkKey)) await _storage.delete(key: _oldWorkKey);
+    for (final id in ids) {
+      final name = '$_oldWorkPrefix$id';
+      final value = await _storage.read(key: name);
+      if (value == null || value == _retiredWork) continue;
+      if (_verifiedIndependent(id, value)) {
+        // A device-local marker permits a future resume without keeping the key.
+        await _storage.write(key: name, value: _retiredWork);
+      } else {
+        await _storage.delete(key: name);
+      }
+    }
+    if (old != null) await _storage.delete(key: _oldWorkKey);
   }
 
   // Island authority belongs to this device and is excluded from portableKeys.
