@@ -1466,6 +1466,13 @@ jobs:
                   assert data == (assets / paper).read_bytes(), paper
                   with zipfile.ZipFile(io.BytesIO(data)) as bundle:
                       assert bundle.testzip() is None, paper
+                      if paper == 'chat-memory-v22.zip':
+                          import json
+                          source = json.loads(bundle.read('provenance.json'))
+                          assert source['revision'] == 'bf16944da69146644d87984f2772f1256a974354'
+                          for entry, expected in source['sha256'].items():
+                              assert hashlib.sha256(bundle.read(entry)).hexdigest() == expected, entry
+                          print('Verified original 2.2 files:', len(source['sha256']))
                   print(paper, len(data), hashlib.sha256(data).hexdigest())
               with zipfile.ZipFile(io.BytesIO(apk.read('assets/chaquopy/app.imy'))) as modules:
                   for name in ('chat_exam_android', 'chat_exam_v22'):
