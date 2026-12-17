@@ -36,6 +36,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Original 2.2 test papers, Android replay, resume and score isolation
+        working-directory: app
+        run: |
+          python3 tools/test_chat_memory_22.py
+          flutter test --timeout 120s --reporter expanded test/memory_exam_22_test.dart test/memory_benchmark_test.dart
       - name: Portable backup, secure settings and local work before paid requests
         run: |
           python3 app/tools/validate_v04256_share_portable_state.py

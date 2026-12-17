@@ -650,7 +650,7 @@ ANSWERED_HISTORY_ONLY = true
       ).hasMatch(latestUserText);
       final islandHistory = promptRecent.reversed.take(8).where((m) =>
         instant.difference(m.createdAt).abs() < const Duration(hours:2));
-      final islandIdentity = worldBookContext.hasRoleplay || freshTopicSourceOnly ? '' :
+      final islandIdentity = db.isSimulation || worldBookContext.hasRoleplay || freshTopicSourceOnly ? '' :
           await IslandService.instance.chatIdentity(latestUserText,
             followUp: islandFollowUp && islandHistory.any((m) =>
                 !m.id.startsWith('fishbowl:') &&

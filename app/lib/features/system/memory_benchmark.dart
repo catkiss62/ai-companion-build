@@ -26,6 +26,7 @@ import '../../core/models/desire_state.dart';
 import '../../core/storage/secure_config.dart';
 
 part 'official_memory_exam.dart';
+part 'memory_exam_22.dart';
 
 typedef BenchmarkReport = Map<String, dynamic>;
 

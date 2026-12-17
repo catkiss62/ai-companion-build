@@ -1,21 +1,6 @@
 part of 'memory_benchmark.dart';
 
-/// Private journal, separate from the companion database, transfer and cloud.
-class OfficialMemoryExam {
-  OfficialMemoryExam(this.suite,this.progress):assert(suite=='demo'||suite=='formal');
-  final String suite;
-  final void Function(String) progress;
-  late final session = MemoryBenchmark(answers:true,progress:progress);
-  static bool occupied = false;
-  void stop() => session.stopped=true;
-  static const channel=MethodChannel('ai_companion/chat_memory_exam');
-  int get total=>suite=='demo'?108:714;
-  int get turnLimit=>suite=='demo'?299:2240;
-  String get name=>suite=='demo'?'示例卷 108 题':'正式卷 714 题';
-  String stage='';
-  Future<Map<String,dynamic>> native(String command,[Map<String,dynamic> fields=const {}]) async =>
-    jsonDecode((await channel.invokeMethod<String>(command,jsonEncode({'suite':suite,...fields})))!) as Map<String,dynamic>;
-  Future<Directory> _root() async => Directory('${(await getApplicationSupportDirectory()).path}/chat-exam-v1/$suite');
+mixin _ExamJournal {
   Future<Database> _openJournal(Directory dir) async {
     await dir.create(recursive:true);
     return databaseFactory.openDatabase('${dir.path}/journal.sqlite',options:OpenDatabaseOptions(singleInstance:false,version:1,
@@ -34,6 +19,24 @@ class OfficialMemoryExam {
   }
   Future<int> count(DatabaseExecutor db,String prefix) async => Sqflite.firstIntValue(await db.rawQuery(
     'SELECT COUNT(*) FROM records WHERE key LIKE ?', ['$prefix:%']))??0;
+}
+
+/// Private journal, separate from the companion database, transfer and cloud.
+class OfficialMemoryExam with _ExamJournal {
+  OfficialMemoryExam(this.suite,this.progress):assert(suite=='demo'||suite=='formal');
+  final String suite;
+  final void Function(String) progress;
+  late final session = MemoryBenchmark(answers:true,progress:progress);
+  static bool occupied = false;
+  void stop() => session.stopped=true;
+  static const channel=MethodChannel('ai_companion/chat_memory_exam');
+  int get total=>suite=='demo'?108:714;
+  int get turnLimit=>suite=='demo'?299:2240;
+  String get name=>suite=='demo'?'示例卷 108 题':'正式卷 714 题';
+  String stage='';
+  Future<Map<String,dynamic>> native(String command,[Map<String,dynamic> fields=const {}]) async =>
+    jsonDecode((await channel.invokeMethod<String>(command,jsonEncode({'suite':suite,...fields})))!) as Map<String,dynamic>;
+  Future<Directory> _root() async => Directory('${(await getApplicationSupportDirectory()).path}/chat-exam-v1/$suite');
   // Legacy journals could lag the last committed turn, even for a completed
   // person. Read only the small cursor in each existing person's database.
   Future<Map<String,int>> _personTurns(Directory root) async {

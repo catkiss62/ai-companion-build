@@ -1,3 +1,4 @@
+import 'memory_exam_22_page.dart';
 import 'official_memory_exam_page.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -66,6 +67,10 @@ class _MemoryBenchmarkPageState extends State<MemoryBenchmarkPage> {
     final state = {'completed':'已完成','stopped':'已停止','running':'上次运行中断',
       'missing_key':'需要先配置第一通道 API Key','error':'运行失败，已保留部分结果'}[result?['state']];
     return PopScope(canPop:!busy, child:ListView(padding:const EdgeInsets.all(16),children:[
+      ListTile(title:const Text('原版聊天记忆评测 2.2'),
+        subtitle:const Text('开发集与封存集 · 短对话、长对话、自然用记忆'),
+        trailing:const Icon(Icons.chevron_right),
+        onTap:busy?null:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>const MemoryExam22Page()))),
       ListTile(title:const Text('原版聊天记忆评测 1.0'),subtitle:const Text('示例卷 108 题 · 正式卷 714 题'),trailing:const Icon(Icons.chevron_right),
         onTap:busy?null:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>const OfficialMemoryExamPage()))),
       const Divider(),const ListTile(title:Text('小鲸鱼从零模拟'),subtitle:Text('四轮合成对话，检查记忆整理、召回和可选的正文理解。')),
