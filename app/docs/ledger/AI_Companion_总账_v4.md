@@ -2,6 +2,8 @@
 
 ## 当前接班快照
 
+- **+596 签名构建中。** 用户要求交付岛上分享和 M Plan 修改。起点 be73ce9，应用 0cdacc6 已通过系统 #644。见文末「+596 签名交付」。
+
 - **+595 后续改动已推送，系统 CI 通过，未构建 APK，待真机。** 分支 agent/v042107-review-recovery，代码 0cdacc6。[系统 #644](https://github.com/catkiss62/ai-companion-build/actions/runs/49988445803) 和 [范围 #2033](https://github.com/catkiss62/ai-companion-build/actions/runs/49988445773) 通过。鱼缸岛一次比较最多四件事，可参考本人已核实的公开见面短句。游戏厅仅适配订阅请求，官方兜底按原策略执行，脱敏诊断 firstChannelRoutes 支持逐次核对。当前安装包仍是 v0.42.351+595，未包含本批修改。下一步看文末「岛上分享与游戏厅订阅兼容」真机清单，按用户安排构建。
 
 - **v0.42.351+595 已实现，CI、签名与交付文件通过，待真机。** 分支 agent/v042107-review-recovery，应用 0dac947，签名构建 9c6fe4c，传输 e27e126。[构建 #2027](https://github.com/catkiss62/ai-companion-build/actions/runs/49903715935) · [系统 #640](https://github.com/catkiss62/ai-companion-build/actions/runs/49903716023) · [原包压缩档](https://github.com/catkiss62/ai-companion-build/actions/runs/49903715935/artifacts/17053445215)。已修复私信来信人绑定、合影选片和同趟行程旧回执。包含 +594 发包后作品费用保护、诊断、余额记忆、归零呈现等改动。下方此前等待是否改鱼缸岛的决定已经完成。下一步从本账末「+595 鱼缸岛三项修复、交叉复审与正式测试包」真机清单开始，尚未确认实际设备表现或真实订阅扣费。
@@ -4843,3 +4845,7 @@ APK 文件 823790813 字节，SHA-256 为 057872b5449e81490f36d88de86881ffee7551
 
 1. 待用户安排构建并安装后，记录游戏厅自主玩几轮前后的脱敏报告。按 firstChannelRoutes 的 game_step、stage、request_id、attempt 顺序查看。对照 provider、reason、outcome、http、code、elapsed_ms、first_output_ms、usage。判断是早断、限流、请求拒绝、缺少用量还是游戏纠错；已开始输出时不得拼接其他供应商。结合 deepseekDaily 和 mPlanDaily 检查官方费用，别把旧包当天累计直接当成本批结果。
 2. 检查附近有多件经历时优先选具体互动、意外与后续，连续见面不发话题清单。公开发言仅限同一工作区核实过的本人短句，拿不到时沿用摘要。回档、重绑、候选切换后不串人图，补发照片不重复占用名额。旧版 +595 的真机清单仍在上一节。
+
+## +596 签名交付
+
+2026-12-17 开工。基于上节修改，计划仅更新构建版本与产物名，沿用 arm64 与原私测签名，核验后交付。未真机验证。
