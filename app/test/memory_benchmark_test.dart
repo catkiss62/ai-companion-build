@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/material.dart';
+import '../lib/features/system/memory_benchmark_page.dart';
 import '../lib/features/system/official_memory_exam_page.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -26,6 +28,86 @@ class _ExamPaths extends PathProviderPlatform {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
+  testWidgets('2.2 is first and deleting a stopped simulation preserves both original exams', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('benchmark-controls-');
+    final previous = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _ExamPaths(temp.path);
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final requests = <String>[];
+    messenger.setMockMethodCallHandler(OfficialMemoryExam.channel, (call) async {
+      final data = jsonDecode(call.arguments as String);
+      requests.add('${call.method}/${data["op"]}/${data["split"]}/${data["board"]}');
+      return jsonEncode({
+        'revision': MemoryExam22.revision,
+        'items': [{'id':'probe', 'persona':'M01', 'cutoff':12, 'steps':1}],
+      });
+    });
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      messenger.setMockMethodCallHandler(OfficialMemoryExam.channel, null);
+      PathProviderPlatform.instance = previous;
+      temp.deleteSync(recursive:true);
+    });
+    final file = File('${temp.path}/memory_benchmark_last.json')
+      ..writeAsStringSync(jsonEncode({'state':'stopped','rows':[],'known_cny':0}));
+    const page = MaterialApp(home: Scaffold(body: MemoryBenchmarkPage()));
+    Future<void> waitForIO(bool Function() complete) async {
+      for (var i=0; i<80 && !complete(); i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(complete(), isTrue);
+    }
+    await tester.pumpWidget(page);
+    final stopped = find.text('小鲸鱼从零模拟 · 已停止');
+    await waitForIO(() => stopped.evaluate().isNotEmpty);
+    final newest = find.text('原版聊天记忆评测 2.2');
+    expect(newest.hitTestable(), findsOneWidget);
+    expect(tester.getTopLeft(newest).dy,
+        lessThan(tester.getTopLeft(find.text('原版聊天记忆评测 1.0')).dy));
+    expect(find.text('开始四轮模拟'), findsOneWidget);
+    await tester.tap(newest);
+    await tester.pump();
+    await waitForIO(() => find.text('开始本榜').evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(requests, ['bench22/plan/dev/M01']);
+    expect(find.text('写入 10 轮'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    final kept = [
+      'chat-exam-v1/demo/journal.sqlite',
+      'chat-exam-v22/${MemoryExam22.revision}/dev/M01/journal.sqlite',
+      'memory_benchmark_export.json',
+    ].map((name) => File('${temp.path}/$name')..createSync(recursive:true)..writeAsStringSync('keep')).toList();
+    expect(tester.getCenter(find.text('删除')).dx, greaterThan(tester.getCenter(stopped).dx));
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(file.existsSync(), isTrue);
+    expect(stopped, findsOneWidget);
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of:find.byType(AlertDialog),matching:find.text('删除')));
+    await tester.pumpAndSettle();
+    await waitForIO(() => stopped.evaluate().isEmpty);
+    expect(file.existsSync(), isFalse);
+    expect(find.text('导出本次测试报告'), findsNothing);
+    expect(find.text('删除'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(page);
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+    await tester.pumpAndSettle();
+    expect(stopped, findsNothing);
+    expect(newest, findsOneWidget);
+    for (final saved in kept) {
+      expect(saved.readAsStringSync(), 'keep');
+    }
+    expect(tester.takeException(), isNull);
+  });
   test('original exam uses declared +08 wall clock and private resumable storage',() async {
     const page=OfficialMemoryExamPage();
     expect(page.key,isNull);
