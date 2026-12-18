@@ -168,7 +168,7 @@ class OriginalRecall {
 
   // Revalidate both sides together. A stale index can never authorize reading,
   // sending or quoting deleted, edited, unpaired, roleplay or QQ material.
-  Future<_Rows> _load(Iterable<_Doc> docs) async {
+  Future<_Rows> _load(Iterable<_Doc> docs, {bool indexing=false}) async {
     if(docs.isEmpty) return {};
     return _read((tx) async{
       final rows=await ConversationSourceStore.materialsById(tx,docs.expand((d)=>d.ids));
@@ -191,14 +191,24 @@ class OriginalRecall {
             if (items.length == 1 && doc.rows.length == 2 &&
                 items.first.message.isUser && m.message.isAssistant &&
                 (m.source.reason == 'qq_reference_assistant' || m.source.mayGrow) &&
-                _independent(items.first.message.content)) {
+                QqContextEvidence.independentOriginal(items.first.message.content)) {
               userOnly = true;
             }
             break;
           }
           items.add(m);
         }
-        if(items.length!=doc.rows.length && !userOnly) continue;
+        if(items.length!=doc.rows.length && !userOnly) {
+          if (indexing) {
+            // Only local counts. Never record chat text or contact identifiers.
+            final reason = byId[doc.rows[items.length]['id']]?.source.reason;
+            final category = reason==null ? 'missing' : reason.contains('roleplay')
+                ? 'roleplay' : reason=='qq_reference_assistant' ? 'external' : 'other';
+            final key='skipped_$category';
+            _stats[key]=(_stats[key] as int? ?? 0)+1;
+          }
+          continue;
+        }
         if(doc.stamp.isNotEmpty && _Doc.signature(items)!=doc.stamp) continue;
         doc.userOnly=userOnly;
         result[doc]=items;
@@ -206,11 +216,6 @@ class OriginalRecall {
       return result;
     });
   }
-
-  static bool _independent(String content) =>
-      !QqContextEvidence.archiveRequest(content) &&
-      !RegExp(r'^(?:转发|引用|聊天记录|[>「“])|(?:群友|群里|私聊|网友|别人|他|她)(?:在群里)?(?:发来|说[：:了过]?|转发|发的)|(?:群聊|群记录|聊天记录)[：:]')
-          .hasMatch(content.trim());
 
   Future<List<_Doc>> _catalog(DateTime now,SpokenWindow? window,Set<String> excluded) async{
     final reset=int.tryParse(_fence.expectedSettings['conversation_context_reset_at']??'')??0;
@@ -277,7 +282,7 @@ class OriginalRecall {
       if(incremental && (checked>=144 || (n>0 && _clock.elapsedMilliseconds-started>400))) break;
       final batch=_cache.batch();
       final page=missing.skip(n).take(48).toList();
-      final live=await _load(page);
+      final live=await _load(page,indexing:true);
       checked+=page.length;
       if(incremental) {
         for(final doc in page) {
@@ -451,6 +456,8 @@ class OriginalRecall {
         docs[i].lexical=scores[i]+(secondary?[i]??0)*0.25;
       }
     }
+    _stats['lexical_count']=docs.where((d)=>d.lexical>0).length;
+    _stats['lexical_ms']=_clock.elapsedMilliseconds-(_stats['catalog_ms'] as int)-(_stats['index_ms'] as int);
     if(!dated && _settings.events && MentionDate.eligible(clean)){
       // A +602 cache may hold a stale due/stop flag. Recompute only for
       // qualified event-bearing turns; reuse the existing vectors unchanged.
@@ -573,6 +580,7 @@ class OriginalRecall {
     }
     final initial=beforeRerank??ranked;
     final pool={...initial.take(4),...adjacent.values,...initial}.take(40).toSet();
+    _stats['fusion_count']=initial.length;
     final candidates=await _load(pool);
     final live=<_Doc,List<_Material>>{};
     for(final d in ranked){
@@ -597,7 +605,9 @@ class OriginalRecall {
     for(final d in candidates.keys){
       trace.originalCandidates.add({'rank':++rank,'source_turn':d.sources,
         'lexical':d.lexical,'semantic':d.semantic>=-0.99?d.semantic:null,
-        'rerank':d.rerank,'due':d.dueNow});
+        'rerank':d.rerank,'due':d.dueNow,
+        'fusion_rank':initial.contains(d)?initial.indexOf(d)+1:null,
+        'final_rank':ranked.contains(d)?ranked.indexOf(d)+1:null});
     }
     final excerpts=<String>[];
     final used=<String>{};
@@ -637,6 +647,10 @@ class OriginalRecall {
     for(final entry in ordered){
       if(excerpts.length==maxExcerpts || remaining<100) break;
       final d=entry.key;
+      if(dated && !broad && !d.ids.any(facts.contains) &&
+          !OriginalTerms.specificOverlap(subject,entry.value.map((m)=>m.message.content).join(' ')) &&
+          (d.rerank != null ? d.rerank! < 0.50 : d.semantic < 0.68) &&
+          (d.lexical==0 || subject.runes.length>1)) continue;
       if(!dated && !d.dueNow){
         if(generic) continue;
         // A tiny partial index must not turn generic greetings or unrelated

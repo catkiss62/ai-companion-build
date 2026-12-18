@@ -243,7 +243,8 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
       if (millis - attempt < reviewGap.inMilliseconds) return false;
       final raw = await db.getSetting(DeepReflectionStore.stateKey) ?? '';
       final state = DeepReflectionStore.decode(raw);
-      final current = state['topic'] is Map
+      final current = state['topic'] is Map &&
+              await DeepReflectionStore.topicAvailable(await db.database, state['topic'] as Map)
           ? Map<String, dynamic>.from(state['topic'] as Map)
           : <String, dynamic>{};
       final lastCreated = (current['created_at'] as num?)?.toInt() ?? 0;
@@ -299,7 +300,10 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
           'sources': sources,
           'current_self_understanding': batch.dreamPrompt,
           'current': current,
-          'history': state['history'] ?? [],
+          'history': [
+            for(final old in DreamContract.records(state['history']))
+              if(await DeepReflectionStore.topicAvailable(await db.database, old)) old,
+          ],
           'now': instant.toIso8601String(),
         }));
       } on BackgroundCostDeferred catch (deferred) {

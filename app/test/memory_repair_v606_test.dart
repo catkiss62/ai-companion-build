@@ -3,6 +3,9 @@ import 'package:ai_companion_localfirst/core/fishbowl/island_keepsakes.dart';
 import 'package:ai_companion_localfirst/core/memory/experience_source_policy.dart';
 import 'package:ai_companion_localfirst/core/self/dream_store.dart';
 import 'dart:typed_data';
+import 'package:ai_companion_localfirst/core/reflection/deep_reflection_store.dart';
+import 'package:ai_companion_localfirst/core/memory/original_policy.dart';
+import 'package:ai_companion_localfirst/core/history/conversation_history_reader.dart';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/memory/memory_brain.dart';
@@ -133,6 +136,54 @@ void main() {
     expect(trace.originalStatus?['deferred'],greaterThan(0));
   });
 
+  test('date fallback keeps the personal side, excludes quotes, roleplay, unrelated and future chat', () async {
+    await pair(1,'我的书架在南窗','外部秘密',qq:true);
+    await pair(2,'群友说书架在北窗','转述',qq:true);
+    await pair(3,'明早要买牛奶','知道了');
+    await pair(4,'书架在虚构场景','虚构回复',fiction:true);
+    await pair(1030,'书架在未来','未来回复');
+    final text=await ConversationHistoryReader(db).recallDay(now.subtract(const Duration(days:1)),
+        query:'昨天我们说过的书架在哪里？',anchor:now);
+    expect(text,contains('南窗'));
+    for(final word in ['外部秘密','北窗','牛奶','虚构','未来']) {
+      expect(text,isNot(contains(word)));
+    }
+    final today=await ConversationHistoryReader(db).recallDay(now,query:'今天我们聊了什么？',anchor:now);
+    expect(today,isNot(contains('未来')));
+  });
+
+  test('the shared noun alone cannot cancel either delivery', () {
+    final yesterday=now.subtract(const Duration(days:1));
+    List<int> open(String update)=>MentionDate.openToday([
+      (text:'红色水杯快递明天到驿站',at:yesterday),
+      (text:'蓝色水杯快递明天到驿站',at:yesterday),
+      (text:update,at:now),
+    ],now);
+    expect(open('水杯快递取消了'),[0,1]);
+    expect(open('红色水杯快递取消了'),[1]);
+    expect(open('蓝色水杯快递取消了'),[0]);
+  });
+
+  test('same frozen history exposes fusion and rerank consumption without another judgement', () async {
+    for(int i=1;i<=45;i++) {
+      await pair(i,'书架编号$i','收到');
+    }
+    final fixture=_Cloud();
+    await const RecallSettings(enabled:true,cloud:true).save();
+    final ordinary=await search('书架编号是什么？',cloud:fixture);
+    expect(ordinary,isNotEmpty);
+    expect(trace.originalStatus?['fusion_count'],40);
+    expect(trace.originalStatus?['rerank_count'],20);
+    expect(trace.originalStatus?['selected'],lessThanOrEqualTo(3));
+    expect(trace.originalCandidates.first['fusion_rank'],isNotNull);
+    final multi=await search('之前有哪些书架编号？',cloud:fixture);
+    expect(multi,isNotEmpty);
+    expect(trace.originalStatus?['rerank_count'],40);
+    expect(trace.originalStatus?['selected'],lessThanOrEqualTo(5));
+    expect(fixture.reranked,hasLength(60));
+    expect(fixture.queries,hasLength(2));
+  });
+
   test('retention does not present unchanged completed chat as a new event',() async {
     final sql=await db.database;
     final created=await db.createGenerationTurn(
@@ -183,6 +234,8 @@ void main() {
     expect(await allowed('test'),isFalse);
     expect(await db.messageById(id),isNotNull);
     expect(await DreamStore.originals(sql,['chat:$id']),isEmpty);
+    expect(await DeepReflectionStore.topicAvailable(sql,{'source_id':'chat:$id'}),isFalse);
+    expect(await DeepReflectionStore.topicAvailable(sql,{'source_id':'chat:u1'}),isTrue);
   });
 
   test('delivered game share and human conversation survive, automatic report does not',() async {

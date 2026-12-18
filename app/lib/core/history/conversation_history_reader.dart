@@ -1,3 +1,5 @@
+import '../database/qq_context_evidence.dart';
+import '../memory/experience_source_policy.dart';
 import '../memory/original_policy.dart';
 import 'dart:convert';
 import 'dart:math';
@@ -68,7 +70,8 @@ class ConversationHistoryReader {
     if (fence == null) return '';
     final window=SpokenWindow.parse(query,anchor??day);
     final start = window?.from ?? DateTime(day.year, day.month, day.day);
-    final end = window?.until ?? DateTime(day.year, day.month, day.day + 1);
+    final until = window?.until ?? DateTime(day.year, day.month, day.day + 1);
+    final end = anchor!=null && anchor.isBefore(until) ? anchor : until;
     final reset=await db.conversationContextResetAt();
     final lines = await db.readSourceSnapshot(workFence: fence, read: (tx) async {
       final rows = await tx.query('messages', columns: ['id'],
@@ -77,14 +80,20 @@ class ConversationHistoryReader {
           end.millisecondsSinceEpoch],orderBy:'created_at ASC,id ASC');
       final candidates=await ConversationSourceStore.materialsById(tx,
         rows.map((r)=>r['id'] as String).where((id)=>!excludedMessageIds.contains(id)));
-      final eligible=candidates.where((m)=>m.source.mayGrow &&
-        !m.message.id.startsWith('fishbowl:') &&
-        m.message.promptContent.trim().isNotEmpty).toList();
+      final external={for(final m in candidates)
+        if(m.source.reason=='qq_reference_assistant') m.source.userMessageId};
       final topic=window?.topic??'';
+      final focused=OriginalTerms.of(topic).isNotEmpty;
+      final eligible=candidates.where((m)=>m.source.mayGrow &&
+          !m.message.id.startsWith('fishbowl:') && !ExperienceSourcePolicy.report(m.message.id) &&
+          (!external.contains(m.message.id) || QqContextEvidence.independentOriginal(m.message.content)) &&
+          m.message.promptContent.trim().isNotEmpty &&
+          (!focused || OriginalTerms.specificOverlap(topic,m.message.promptContent) ||
+            (topic.runes.length==1 && m.message.promptContent.contains(topic)))).toList();
       final indexes=List.generate(eligible.length,(i)=>i);
       var selected=indexes;
       if(indexes.length>6){
-        if(OriginalTerms.of(topic).isEmpty){
+        if(!focused){
           selected=[for(int i=0;i<6;i++) (i*(indexes.length-1)/5).round()];
         }else{
           final scores=OriginalTerms.bm25([for(final m in eligible) OriginalTerms.of(m.message.promptContent)],topic);

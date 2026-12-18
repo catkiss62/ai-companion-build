@@ -33,6 +33,11 @@ class QqContextEvidence {
         (_channel.hasMatch(q) && _ask.hasMatch(q));
   }
 
+  static bool independentOriginal(String content) =>
+      !archiveRequest(content) &&
+      !RegExp(r'^(?:转发|引用|聊天记录|[>「“])|(?:群友|群里|私聊|网友|别人|他|她)(?:在群里)?(?:发来|说[：:了过]?|转发|发的)|(?:群聊|群记录|聊天记录)[：:]')
+          .hasMatch(content.trim());
+
   static final _decline = RegExp(
     r'^(?:请|先|你)?(?:不要|不用|别|无需)(?:再)?(?:查|找|翻|看|读|搜|提)|^(?:假如|假设|比如|[>“「"])|修改代码|如何接入|接口怎么|开发功能');
   static final _channel = RegExp(

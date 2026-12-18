@@ -104,7 +104,13 @@ class MentionDate {
       final tag=_subject(r.text);
       final earlier=dueByIndex.keys.where((j)=>kinds[j]==category).toList();
       final matched=earlier.where((j)=>tags[j]!.intersection(tag).isNotEmpty).toList();
-      if(matched.length==1 && change){
+      // "红色水杯" and "蓝色水杯" both match 水杯. Only act on a
+      // distinguishing token. A generic update cannot choose between them.
+      if (matched.length>1 && change) {
+        final specific=matched.where((j)=>tag.any((token)=>tags[j]!.contains(token) &&
+            !matched.any((k)=>k!=j && tags[k]!.contains(token)))).toList();
+        if (specific.length==1) dueByIndex.remove(specific.single);
+      }else if(matched.length==1 && change){
         dueByIndex.remove(matched.single);
       }else if(change && earlier.length==1 && (tag.isEmpty || tags[earlier.single]!.isEmpty)){
         dueByIndex.remove(earlier.single);

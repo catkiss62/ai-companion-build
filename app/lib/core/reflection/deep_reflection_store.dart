@@ -1,3 +1,4 @@
+import '../memory/experience_source_policy.dart';
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../database/app_database.dart';
@@ -24,6 +25,14 @@ class DeepReflectionStore {
     }
   }
 
+  // Recheck an invitation created before the fish was disabled, rebound
+  // or removed. A retained chat bubble alone is insufficient authority.
+  static Future<bool> topicAvailable(DatabaseExecutor sql, Map topic) async {
+    final key = topic['source_id'];
+    if (key is! String || !key.startsWith('chat:')) return true;
+    return ExperienceSourcePolicy.allows(sql, key.substring(5));
+  }
+
   Future<DeepReflectionContext?> context({
     DateTime? now,
     bool invite = false,
@@ -47,7 +56,8 @@ class DeepReflectionStore {
     if (topic is! Map<String, dynamic> ||
         topic['reset'] != reset ||
         topic['id'] is! String ||
-        topic['question'] is! String)
+        topic['question'] is! String ||
+        !await topicAvailable(await db.database, topic))
       return null;
     final at = now ?? DateTime.now();
     final age =
@@ -111,7 +121,8 @@ class DeepReflectionStore {
   ) async =>
       await BrainWorkFence.value(tx, enabledKey) != '0' &&
       await BrainWorkFence.value(tx, resetKey) == c.reset &&
-      await BrainWorkFence.value(tx, stateKey) == c.raw;
+      await BrainWorkFence.value(tx, stateKey) == c.raw &&
+      await topicAvailable(tx, c.topic);
 
   /// Called only inside the winning message transaction. Missing/bad metadata
   /// cannot block chat or invent a resolution. No side effects before commit.
