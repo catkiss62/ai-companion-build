@@ -215,7 +215,7 @@ class DreamMaterial {
         'semantic_type',
       ],
       where:
-          "status = 'active' AND source_valid = 1 AND kind IN ('ai_self','shared_experience','preference')",
+          "status = 'active' AND source_valid = 1 AND COALESCE(source,'') NOT GLOB 'fishbowl:*' AND kind IN ('ai_self','shared_experience','preference')",
       orderBy: 'updated_at DESC',
       limit: 100,
     )) {

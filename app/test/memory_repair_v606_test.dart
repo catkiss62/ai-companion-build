@@ -1,4 +1,7 @@
 import 'dart:io';
+import 'package:ai_companion_localfirst/core/fishbowl/island_keepsakes.dart';
+import 'package:ai_companion_localfirst/core/memory/experience_source_policy.dart';
+import 'package:ai_companion_localfirst/core/self/dream_store.dart';
 import 'dart:typed_data';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -39,6 +42,7 @@ class _Cloud extends QwenRecallClient {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
+  databaseFactory=databaseFactoryFfi;
   late AppDatabase db;
   late Directory dir;
   late TurnRecallTrace trace;
@@ -99,7 +103,7 @@ void main() {
     final cloud=_Cloud();
     await const RecallSettings(enabled:true,cloud:true).save();
     final text=await search('书架放在哪里？',cloud:cloud);
-    expect(text,contains('南窗边'));
+    expect(text,contains('南窗边'),reason:trace.originalStatus.toString());
     expect(text,isNot(contains('群友机密')));
     expect(cloud.queries,hasLength(1));
     expect(cloud.docs.single,contains('南窗边'));
@@ -120,13 +124,77 @@ void main() {
       await pair(i,'虚构书架$i','秘密',fiction:true);
     }
     var result=await search('蓝色书架');
-    expect(trace.originalStatus?['pending_scan'],greaterThan(0));
+    expect(trace.originalStatus?['pending_scan'],greaterThan(0),reason:trace.originalStatus.toString());
     for(var i=0;i<4 && result.isEmpty;i++) {
       result=await search('蓝色书架');
     }
     expect(result,contains('北窗'));
     expect(result,isNot(contains('虚构')));
     expect(trace.originalStatus?['deferred'],greaterThan(0));
+  });
+
+  test('retention does not present unchanged completed chat as a new event',() async {
+    final sql=await db.database;
+    final created=await db.createGenerationTurn(
+        user:ChatMessage(id:'u',role:'user',content:'一条完整的普通问题',createdAt:now),
+        assistantMessageId:'a',model:'deepseek-flash',reasoningEffort:'high');
+    final job=(await db.claimGenerationJob(created.id))!;
+    expect(await db.completeGenerationJobIfCurrent(jobId:job.id,runToken:job.runToken,
+        assistant:ChatMessage(id:'a',role:'assistant',content:'普通答复',
+            createdAt:now.add(const Duration(seconds:1)))),isTrue);
+    final fence=(await db.captureBrainWorkFence(settingKeys:const [
+      'conversation_context_reset_at','conversation_context_reset_count']))!;
+    final work=(await db.prepareConversationSummary(workFence:fence,minimumMessages:1))!;
+    expect(await db.commitConversationSummaryIfCurrent(work:work,summary:'明确记录这次普通的聊天'),isTrue);
+    Future<List<Map<String,Object?>>> snapshot()=>sql.query('messages',
+        columns:['id','source_ingest_seq','source_revision'],orderBy:'id');
+    final before=await snapshot();
+    await sql.update('generation_jobs',{'updated_at':DateTime.now()
+        .subtract(const Duration(days:31)).millisecondsSinceEpoch},where:'id=?',whereArgs:[job.id]);
+    expect(await db.pruneTerminalGenerationJobs(),1);
+    expect(await snapshot(),before);
+    expect(await db.prepareConversationSummary(workFence:fence,minimumMessages:1),isNull);
+    expect(await sql.query('conversation_summaries',where:'source_valid=1'),hasLength(1));
+  });
+
+  test('a sparse old user line cannot contaminate a new complete group',() async {
+    await db.insertMessage(ChatMessage(id:'old',role:'user',content:'很早以前',
+        createdAt:now.subtract(const Duration(days:9))));
+    for(int i=1;i<=7;i++){await pair(i,'今天的问题$i','今天的回答$i');}
+    final fence=(await db.captureBrainWorkFence(settingKeys:const [
+      'conversation_context_reset_at','conversation_context_reset_count']))!;
+    final work=(await db.prepareConversationSummary(workFence:fence))!;
+    expect(work.materials,hasLength(14));
+    expect(work.materials.any((m)=>m.message.id=='old'),isFalse);
+  });
+
+  test('island growth requires an active same-fish bookmark, even for retained chats',() async {
+    final sql=await db.database;
+    const id='fishbowl:test:one';
+    await db.insertMessage(ChatMessage(id:id,role:'assistant',isProactive:true,
+        proactiveIntent:'social_share',content:'今天看见月亮了',createdAt:now));
+    Future<bool> allowed(String? fish)=>ExperienceSourcePolicy.allows(sql,id,activeFish:() async=>fish);
+    expect(await allowed('test'),isFalse);
+    await IslandKeepsakes.add(sql,'test',id,now.millisecondsSinceEpoch);
+    expect(await allowed('test'),isTrue);
+    expect(await allowed('another'),isFalse);
+    expect(await allowed(null),isFalse);
+    await IslandKeepsakes.forget(sql,'test');
+    expect(await allowed('test'),isFalse);
+    expect(await db.messageById(id),isNotNull);
+    expect(await DreamStore.originals(sql,['chat:$id']),isEmpty);
+  });
+
+  test('delivered game share and human conversation survive, automatic report does not',() async {
+    final sql=await db.database;
+    const live='cedar-share:cedar-play-one', report='cedar-share:cedar-report:two';
+    for (final id in [live,report]) {
+      await db.insertMessage(ChatMessage(id:id,role:'assistant',isProactive:true,
+          proactiveIntent:'social_share',content:'我想和你一起开这个奖',createdAt:now));
+    }
+    await pair(1,'我们一起拆吧','好');
+    final sources=await DreamStore.originals(sql,['chat:$live','chat:$report','chat:u1']);
+    expect(sources.keys,unorderedEquals(['chat:$live','chat:u1']));
   });
 
   test('native encoding roles, rank pool, ordered decoding and invalid indices',() {

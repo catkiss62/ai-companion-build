@@ -1,3 +1,4 @@
+import '../memory/experience_source_policy.dart';
 import '../ai/background_cost_policy.dart';
 import '../ai/first_channel_model.dart';
 import '../self/dream_store.dart';
@@ -97,6 +98,10 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
       if (!source.mayGrow || source.stamp.ingestSeq <= 0 ||
           (!m.isUser && !m.isAssistant) || m.content.trim().isEmpty ||
           m.createdAt.millisecondsSinceEpoch <= reset) continue;
+      if (ExperienceSourcePolicy.scoped(m.id)) {
+        if (!await ExperienceSourcePolicy.allows(txn, m.id)) continue;
+        guards.add((handle) => ExperienceSourcePolicy.allows(handle, m.id));
+      }
       sources.add({'id': 'chat:${m.id}', 'kind': m.isUser ? 'user_text' : 'assistant_text',
         'text': clip(m.content), 'at': m.createdAt.millisecondsSinceEpoch,
         'event_time_known': true});
@@ -123,6 +128,7 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
       }
     }
     for (final memory in await db.memoryCandidatesForSelfDriveInTransaction(txn, limit: 6)) {
+      if (memory.source.startsWith('fishbowl:')) continue;
       if (memory.evidenceTimeKnown && memory.lastEvidenceAt.isAfter(now)) continue;
       final source = MemoryRevisionSnapshot.capture(memory);
       sources.add({'id': 'memory:${memory.id}', 'kind': 'memory_inspiration',

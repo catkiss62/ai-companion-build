@@ -2014,10 +2014,15 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
           await db.getSetting(ConversationSummaryStore.offpeakPendingKey) == '1' &&
           await db.getSetting(BackgroundCostPolicy.enabledKey) != '0') return;
       // Event time is descriptive; scanning uses durable ingestion order.
+      DateTime? preceding;
       final transcript = work.materials.map((material) {
         final m = material.message;
         final who = m.isUser ? '用户' : 'AI';
-        return '[${m.createdAt.toIso8601String()}] $who：${m.promptContent}';
+        final prior=preceding;
+        preceding=m.createdAt;
+        final gap=prior!=null && m.createdAt.difference(prior)>=const Duration(days:2)
+            ? '【不同日期的独立片段，勿补写缺失经过】\n' : '';
+        return '$gap[${m.createdAt.toIso8601String()}] $who：${m.promptContent}';
       }).join('\n');
 
       final result = await BackgroundCostPolicy.deferrable(db, () => client.jsonCompletion(

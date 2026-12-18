@@ -19283,7 +19283,7 @@ class AppDatabase {
           "(status IN ('failed','cancelled','cancelled_by_user') AND updated_at < ?)";
       final args = [completedCutoff, failedCutoff];
       final jobs = await txn.query('generation_jobs',
-        columns: ['id', 'user_message_id', 'assistant_message_id'], where: where, whereArgs: args);
+        columns: ['id', 'user_message_id', 'assistant_message_id', 'status'], where: where, whereArgs: args);
       final ids = <String>{for (final job in jobs) ...[
         job['user_message_id'] as String, job['assistant_message_id'] as String]};
       final removed = await txn.delete('generation_jobs', where: where, whereArgs: args);
@@ -19292,8 +19292,33 @@ class AppDatabase {
         await txn.delete('settings', where: 'key = ?',
             whereArgs: [GenerationReplySource.draftKey(job['id'] as String)]);
       }
-      // Removing durable pairing changes fallback provenance even when message
-      // bodies survive. Re-evaluate each affected source exactly once.
+      // Expiry of a job changes the authorization token, not the event time.
+      // Re-check the current fallback pairing inside this transaction. Preserve
+      // ingestion order only for an unchanged, completed pair. All outstanding
+      // submissions still have to pass the original strict source token check.
+      final done = jobs.where((j) => j['status']=='completed').toList();
+      for (int start=0; start<done.length; start+=48) {
+        final chunk=done.skip(start).take(48);
+        final rows=await ConversationSourceStore.materialsById(txn, [
+          for (final job in chunk) ...[
+            job['user_message_id'] as String, job['assistant_message_id'] as String,
+          ]
+        ]);
+        final sources={for(final row in rows) row.message.id:row.source};
+        for (final job in chunk) {
+          final u=job['user_message_id'] as String;
+          final a=job['assistant_message_id'] as String;
+          final user=sources[u], bot=sources[a];
+          if (user==null || bot==null ||
+              user.reason!='legacy_pair' ||
+              (bot.reason!='legacy_pair' && bot.reason!='qq_reference_assistant') ||
+              user.userMessageId!=u || user.assistantMessageId!=a ||
+              bot.userMessageId!=u || bot.assistantMessageId!=a ||
+              user.stamp.ingestSeq<=0 || bot.stamp.ingestSeq<=0) continue;
+          ids.remove(u);
+          ids.remove(a);
+        }
+      }
       for (final id in ids) { await ConversationSourceStore.sourceChanged(txn, id); }
       return removed;
     });

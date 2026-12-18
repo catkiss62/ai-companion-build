@@ -28,6 +28,7 @@ class QqContextEvidence {
   static bool archiveRequest(String raw) {
     final q = raw.trim();
     if (q.isEmpty || _decline.hasMatch(q)) return false;
+    if (!_channel.hasMatch(q) && RegExp('qq(音乐|飞车|浏览器|邮箱|空间|输入法)',caseSensitive:false).hasMatch(q)) return false;
     return QqHistoryCatalog.request(q) ||
         (_channel.hasMatch(q) && _ask.hasMatch(q));
   }

@@ -1,3 +1,4 @@
+import '../memory/experience_source_policy.dart';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
@@ -78,7 +79,7 @@ class DreamStore {
   static Future<DreamSource?> eligibleChat(DatabaseExecutor sql,
       Map<String, Object?> row, {bool fresh = false}) async {
     final original = chatSource(row, fresh: fresh);
-    if (original == null) return null;
+    if (original == null || !await ExperienceSourcePolicy.allows(sql, row['id'] as String)) return null;
     final source = await ConversationSourceStore.qualifyMessage(sql, row['id'] as String);
     return source?.mayGrow == true && source!.stamp.revision == original.revision ? original : null;
   }

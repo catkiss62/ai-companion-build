@@ -14,11 +14,16 @@ abstract final class IslandNotebook {
   static String _day(int ms) => DateTime.fromMillisecondsSinceEpoch(ms,isUtc:true)
       .add(const Duration(hours:8)).toIso8601String().substring(0,10);
   static Set<String> _terms(String value) {
-    final clean = value.toLowerCase().replaceAll(_island,' ').replaceAll(_history,' ')
+    final clean = value.toLowerCase().replaceAll(_island,' ')
+        .replaceAll(RegExp(r'(?:\d{4}年)?\d{1,2}月\d{1,2}[号日]?'),' ')
+        .replaceAll(_history,' ').replaceAll(_follow,' ')
+        .replaceAll(RegExp('具体|当时|以后|还有|有过|有没|事情|近况|消息|记录|查查|查一下|翻翻|你在|你去|你和|你跟|和你|跟你|后来|讲给我|跟我|告诉我|说的|过的|的事|好像|上有|如何|一下|哪天|情况|提到|说过|聊过|分享过|记不记得|发生了什么'),' ')
         .replaceAll(_query,' ').replaceAll(RegExp('小鲸鱼|小鲸|大肥鱼|我们|你们|你的|我的|那个|一个|有没有|是不是|可以|一下|时候|朋友|地方|一起'),' ');
     final terms = <String>{};
     for (final m in RegExp(r'[a-z0-9]{3,}|[一-龥]{2,}').allMatches(clean)) {
-      final word = m[0]!;
+      final word = m[0]!.replaceAll(RegExp(r'^[你我她他在和跟去的了有与给到过]+|[的了呢吗呀啊吧嘛么过还和有]+$'),'');
+      if (word.length<2) continue;
+      if (RegExp(r'^[a-z0-9]+$').hasMatch(word)) {terms.add(word); continue;}
       for (var i=0; i+1<word.length; i++) { terms.add(word.substring(i,i+2)); }
     }
     return terms;
@@ -38,7 +43,11 @@ abstract final class IslandNotebook {
       final fish = await api.recallFish(allowHistory:allowHistory);
       if (fish==null || fish.isEmpty) return '';
       final linked = follow && recent.any((id)=>id.startsWith('fishbowl:$fish:'));
-      final tokens = _terms(question);
+      final tokens = _terms(question).take(16).toList();
+      // Apply content predicates *before* the bounded result window. A
+      // specific old name should not have to compete against 96 newer notes.
+      String match(String column) => tokens.isEmpty ? '' :
+          " AND (${List.filled(tokens.length,'instr(lower($column),?)>0').join(' OR ')})";
       if (!explicit && !linked && tokens.isEmpty) return '';
       final clock=now.millisecondsSinceEpoch;
       final calendar=_day(clock);
@@ -49,7 +58,10 @@ abstract final class IslandNotebook {
       }
       final full = RegExp(r'(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]?').firstMatch(question);
       if (full!=null) {
-        date = '${full[1]??calendar.substring(0,4)}-${full[2]!.padLeft(2,'0')}-${full[3]!.padLeft(2,'0')}';
+        final mmdd = "${full[2]!.padLeft(2,'0')}-${full[3]!.padLeft(2,'0')}";
+        final year = int.parse(calendar.substring(0,4));
+        final implicitYear = mmdd.compareTo(calendar.substring(5))>0 ? year-1 : year;
+        date = '${full[1]??implicitYear}-$mmdd';
       }
       final since = date.isEmpty ? 0 : DateTime.parse('${date}T00:00:00+08:00').millisecondsSinceEpoch;
       if (date.isNotEmpty && _day(since)!=date) return '';
@@ -57,7 +69,8 @@ abstract final class IslandNotebook {
       final scored = <({int rank,int at,String text})>[];
       void consider(String body,int at,bool archived){
         final hit=tokens.where(body.toLowerCase().contains).length;
-        if (!explicit && !linked && (hit==0 || (tokens.length>2 && hit<2))) return;
+        if (tokens.isNotEmpty && hit==0) return;
+        if (!explicit && !linked && tokens.length>2 && hit<2) return;
         if (body.trim().isEmpty || (archived && body.length>400)) return;
         final excerpt=String.fromCharCodes(body.runes.take(220));
         scored.add((rank:hit*3+(archived?0:1),at:at,
@@ -66,8 +79,8 @@ abstract final class IslandNotebook {
       final notes = await (await db.database).rawQuery(
           "SELECT k.experienced_at,m.content FROM island_keepsakes k JOIN messages m ON m.id=k.message_id "
           "WHERE k.fish=? AND k.experienced_at>=? AND k.experienced_at<? AND "
-          "m.role='assistant' AND m.is_proactive=1 ORDER BY k.experienced_at DESC LIMIT 96",
-          [fish,since,until]);
+          "m.role='assistant' AND m.is_proactive=1${match('m.content')} ORDER BY k.experienced_at DESC LIMIT 96",
+          [fish,since,until,...tokens]);
       for(final row in notes) {
         consider(row['content'] as String,row['experienced_at'] as int,false);
       }
@@ -78,8 +91,8 @@ abstract final class IslandNotebook {
         final start=since>floor?since:floor;
         if (start<until) {
           final records=await (await api.store.db).query('island_stories',
-            columns:['rid','detail','at'],where:'fish=? AND at>=? AND at<?',
-            whereArgs:[fish,start,until],orderBy:'at DESC',limit:64);
+            columns:['rid','detail','at'],where:"fish=? AND at>=? AND at<?${match('detail')}",
+            whereArgs:[fish,start,until,...tokens],orderBy:'at DESC',limit:64);
           for(final row in records) {
             if (notes.any((n)=>n['experienced_at']==row['at'])) continue;
             consider(row['detail'] as String,row['at'] as int,true);

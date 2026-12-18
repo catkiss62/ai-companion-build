@@ -1,5 +1,7 @@
 import 'package:ai_companion_localfirst/core/fishbowl/island_notebook.dart';
 import 'dart:convert';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_keepsakes.dart';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
@@ -290,6 +292,21 @@ void main() {
     expect(await deliver(ticket),isNull);
     expect(await (await app.database).query('island_keepsakes'),isEmpty);
     expect(await (await app.database).query('memory_items',where:"source GLOB 'fishbowl:*'"),isEmpty);
+  });
+
+  test('named island query searches past the recent window and never invents a match',() async {
+    final db=await app.database;
+    for (int i=0;i<100;i++) {
+      final at=now.subtract(Duration(minutes:101-i));
+      final id='fishbowl:fish1:story$i';
+      await app.insertMessage(ChatMessage(id:id,role:'assistant',content:i==0?'和绿豆在港口吹海风':'遇到橘子看灯笼',
+          createdAt:at,isProactive:true,proactiveIntent:'social_share'));
+      await IslandKeepsakes.add(db,'fish1',id,at.millisecondsSinceEpoch);
+    }
+    Future<String> ask(String text)=>IslandNotebook.prompt(app,text,now,service:service);
+    expect(await ask('岛上之前遇到绿豆了吗？'),contains('海风'));
+    expect(await ask('岛上之前遇到小獭了吗？'),isEmpty);
+    expect(await ask('最近岛上有什么趣事？'),contains('灯笼'));
   });
 
   test('only a delivered, personally selected thought is a scoped bookmark', () async {

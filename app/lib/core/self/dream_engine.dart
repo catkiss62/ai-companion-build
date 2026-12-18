@@ -1,3 +1,4 @@
+import '../memory/experience_source_policy.dart';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import '../ai/background_cost_policy.dart';
@@ -172,16 +173,27 @@ class DreamEngine {
       Map<String,String>? excerptsSent;
       if (needsReview) {
         final rules = (await db.listRuleLayers()).where((r) => r.key == '04_memory_rules');
+        bool scopedEvidence(Map<String, dynamic> insight) {
+          for (final key in ['evidence','revision_evidence']) {
+            for (final ref in DreamContract.records(insight[key])) {
+              final id = DreamContract.string(ref['id']);
+              if (id.startsWith('chat:') && ExperienceSourcePolicy.scoped(id.substring(5))) return true;
+            }
+          }
+          return false;
+        }
+        // An old paraphrase can reveal just as much as the original quote.
         final input = <String, Object?>{
           if (staleInsights.isNotEmpty) 'recheck_existing': staleInsights.toList(),
           'day': day, 'phase': phase, 'weekly': weeklyReview,
           'sources': material.sources.map((s) => s.toJson()).toList(),
-          'current': DreamContract.records(working['insights']).map((i) => {
+          'current': DreamContract.records(working['insights']).where((i) =>
+              !scopedEvidence(i) || usable.any((u) => u['id'] == i['id'])).map((i) => {
             ...i, 'originals_available': usable.any((u) => u['id'] == i['id']),
             'evidence': DreamContract.records(i['evidence']).where((ref) => material.sources.any(
                 (s) => s.id == ref['id'] && s.fingerprint == ref['fingerprint'])).toList(),
           }).toList(),
-          'recent_revisions': DreamContract.records(working['history']).take(8).map((i) => {
+          'recent_revisions': DreamContract.records(working['history']).where((i) => !scopedEvidence(i)).take(8).map((i) => {
             for (final k in ['id','revision','stance','understanding','choice','revision_reason']) k:i[k],
           }).toList(),
           'background': material.background,

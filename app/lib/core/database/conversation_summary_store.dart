@@ -1,3 +1,4 @@
+import '../memory/experience_source_policy.dart';
 import 'derived_source_store.dart';
 import 'dart:convert';
 
@@ -69,14 +70,39 @@ class ConversationSummaryStore {
   static Future<void> _classify(DatabaseExecutor txn, ConversationSourceMaterial material) async {
     final source = material.source;
     final stamp = source.stamp;
-    if (stamp.id.startsWith('fishbowl:')) {
+    if (stamp.id.startsWith('fishbowl:') || ExperienceSourcePolicy.report(stamp.id)) {
       await txn.delete(table, where: 'message_id=?', whereArgs: [stamp.id]);
       return;
     }
     final old = await txn.query(table, where: 'message_id = ?', whereArgs: [stamp.id], limit: 1);
     final encoded = jsonEncode(source.toJson());
-    if (old.isNotEmpty && old.single['ingest_seq'] == stamp.ingestSeq &&
-        old.single['source_json'] == encoded && old.single['state'] == 'covered') return;
+    if (old.isNotEmpty && old.single['state']=='covered') {
+      final row=old.single;
+      if (row['ingest_seq']==stamp.ingestSeq && row['source_json']==encoded) return;
+      // On older saves a housekeeping pass may have queued the same exact
+      // utterance again. Re-use only intact, still valid coverage. Never
+      // relax the live check performed when publishing a new summary.
+      QualifiedConversationSource? prior;
+      try {
+        prior=QualifiedConversationSource.fromJson(jsonDecode(row['source_json'] as String));
+      } on FormatException {
+        prior=null;
+      }
+      if (prior!=null && prior.mayGrow && source.mayGrow &&
+          prior.reason=='durable_pair' && source.reason=='legacy_pair' &&
+          prior.userMessageId!=null && prior.assistantMessageId!=null &&
+          prior.userMessageId==source.userMessageId && prior.assistantMessageId==source.assistantMessageId &&
+          prior.stamp.id==stamp.id && prior.stamp.revision==stamp.revision &&
+          prior.stamp.contentHash==stamp.contentHash && prior.stamp.role==stamp.role &&
+          prior.stamp.observedAt==stamp.observedAt &&
+          (await txn.query('conversation_summaries',columns:['id'],
+            where:"source_batch_hash=? AND source_batch_hash<>'' AND source_valid=1",
+            whereArgs:[row['covered_batch_hash']],limit:1)).isNotEmpty) {
+        await txn.update(table,{'ingest_seq':stamp.ingestSeq,'source_json':encoded},
+          where:'message_id=?',whereArgs:[stamp.id]);
+        return;
+      }
+    }
     final String state, reason;
     if (stamp.ingestSeq <= 0 || source.eligibility == ConversationSourceEligibility.unresolved) {
       state = 'deferred'; reason = source.reason;
@@ -146,7 +172,8 @@ class ConversationSummaryStore {
       final material = await ConversationSourceStore.captureMaterial(txn, row['message_id'] as String);
       if (material == null) continue;
       await _classify(txn, material);
-      if (!material.source.stamp.id.startsWith('fishbowl:') && material.source.mayGrow && material.source.stamp.ingestSeq > 0 &&
+      if (!material.source.stamp.id.startsWith('fishbowl:') &&
+          !ExperienceSourcePolicy.report(material.source.stamp.id) && material.source.mayGrow && material.source.stamp.ingestSeq > 0 &&
           !material.message.createdAt.isAfter(DateTime.now()) && material.message.promptContent.trim().isNotEmpty) {
         materials.add(material);
         if (materials.length == batchSize) break;
@@ -159,15 +186,21 @@ class ConversationSummaryStore {
       final order = a.message.createdAt.compareTo(b.message.createdAt);
       return order != 0 ? order : a.source.stamp.ingestSeq.compareTo(b.source.stamp.ingestSeq);
     });
-    // Split at a long break only when both halves are independently ready.
-    // Never strand a sparse tail or advance coverage for deferred sources.
+    // Prefer a complete, contiguous group. Old sparse imports must not
+    // decorate today's chat. Unselected sources stay pending. If the entire
+    // queue is sparse use the labelled breaks in the transcript instead of
+    // waiting indefinitely for enough entries on an old date.
     final minimum = minimumMessages.clamp(1, 36).toInt();
-    for (var i = minimum; i <= materials.length - minimum; i++) {
-      if (materials[i].message.createdAt.difference(materials[i - 1].message.createdAt)
-          >= const Duration(days: 2)) {
+    int start=0;
+    for (int i=1; i<=materials.length; i++) {
+      if (i<materials.length && materials[i].message.createdAt
+          .difference(materials[i-1].message.createdAt)<const Duration(days:2)) continue;
+      if (i-start>=minimum) {
         materials.removeRange(i, materials.length);
+        materials.removeRange(0, start);
         break;
       }
+      start=i;
     }
     final manifest = materials.map((m) => m.source.toJson()).toList();
     final hash = sha256.convert(utf8.encode(jsonEncode(manifest))).toString();
