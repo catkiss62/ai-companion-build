@@ -69,6 +69,10 @@ class ConversationSummaryStore {
   static Future<void> _classify(DatabaseExecutor txn, ConversationSourceMaterial material) async {
     final source = material.source;
     final stamp = source.stamp;
+    if (stamp.id.startsWith('fishbowl:')) {
+      await txn.delete(table, where: 'message_id=?', whereArgs: [stamp.id]);
+      return;
+    }
     final old = await txn.query(table, where: 'message_id = ?', whereArgs: [stamp.id], limit: 1);
     final encoded = jsonEncode(source.toJson());
     if (old.isNotEmpty && old.single['ingest_seq'] == stamp.ingestSeq &&
@@ -142,7 +146,7 @@ class ConversationSummaryStore {
       final material = await ConversationSourceStore.captureMaterial(txn, row['message_id'] as String);
       if (material == null) continue;
       await _classify(txn, material);
-      if (material.source.mayGrow && material.source.stamp.ingestSeq > 0 &&
+      if (!id.startsWith('fishbowl:') && material.source.mayGrow && material.source.stamp.ingestSeq > 0 &&
           !material.message.createdAt.isAfter(DateTime.now()) && material.message.promptContent.trim().isNotEmpty) {
         materials.add(material);
         if (materials.length == batchSize) break;

@@ -10,7 +10,7 @@ import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
-import 'package:ai_companion_localfirst/core/fishbowl/island_stories.dart';
+import 'support/legacy_island_stories.dart';
 import 'package:ai_companion_localfirst/integrations/qq_private/qq_readonly_context.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -24,7 +24,7 @@ void main() {
   late AppDatabase main;
   late Database local, app;
   late IslandService service;
-  late IslandStories stories;
+  late LegacyIslandStories stories;
   late String binding;
   late List<Map> events;
   late List<String> requests;
@@ -102,7 +102,7 @@ void main() {
     await service.synchronizeLineage(
       await main.getSetting('runtime_state_epoch_v1') ?? '',
     );
-    stories = IslandStories(main, service: service);
+    stories = LegacyIslandStories(main, service: service);
   });
 
   test(
@@ -468,10 +468,9 @@ void main() {
       final restored = await memories();
       expect(restored.map((r) => r['source']), [
         'fishbowl:f1:already',
-        'fishbowl:f1:fresh',
       ]);
       expect(restored.first['status'], 'archived');
-      expect(restored.last['status'], 'active');
+      expect(restored,hasLength(1)); // no device receipt replay
       expect(await stories.offer(now), isNull);
       expect(
         await app.query('messages', where: "id GLOB 'fishbowl:*'"),

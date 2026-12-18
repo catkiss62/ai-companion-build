@@ -5,7 +5,6 @@ import 'island_client.dart';
 import 'island_reports.dart';
 import 'island_rest.dart';
 import 'island_service.dart';
-import 'island_stories.dart';
 
 /// Only the background engine elects the official runner. Foreground chat
 /// may use the same host without starting, pausing or replacing its loops.
@@ -16,7 +15,6 @@ class IslandBackground {
 
   static Future<void> _run(AppDatabase db) async {
     final service = IslandService.instance;
-    final stories = IslandStories(db);
     Future<bool> Function()? currentGuard;
 
     Future<String> lineage() async =>
@@ -148,7 +146,6 @@ class IslandBackground {
         );
       }),
       repeat('官网暂停状态', 60, service.checkActivityPause),
-      repeat('岛上记忆', 15, stories.remember),
       repeat('回执核对', 60, service.syncReceiptsOnce),
       repeat('钱包核对', 30, () async {
         final guard = currentGuard;

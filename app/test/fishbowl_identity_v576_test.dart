@@ -15,7 +15,7 @@ import 'package:ai_companion_localfirst/core/fishbowl/island_outbox.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_reports.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
-import 'package:ai_companion_localfirst/core/fishbowl/island_stories.dart';
+import 'support/legacy_island_stories.dart';
 import 'package:ai_companion_localfirst/core/memory/memory_brain.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 import 'package:flutter/services.dart';
@@ -168,7 +168,7 @@ void main() {
     return IslandReports(app, service: service, outbox: outbox);
   }
 
-  Future<IslandStories> story() async {
+  Future<LegacyIslandStories> story() async {
     await local.insert('island_stories', {
       'fish': 'fish1',
       'rid': 'event:visit:1',
@@ -176,7 +176,7 @@ void main() {
       'kind': 'visit',
       'detail': '梨子约了柚子和丶薄荷在岛上书店见面，梨子给丶薄荷打了招呼。',
     });
-    return IslandStories(app, service: service, outbox: outbox);
+    return LegacyIslandStories(app, service: service, outbox: outbox);
   }
 
   const wrong = '梨子约了柚子和丶薄荷出来玩，几个人聊了会儿，跟丶薄荷打了招呼。';

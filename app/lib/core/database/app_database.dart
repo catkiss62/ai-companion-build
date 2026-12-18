@@ -1,3 +1,4 @@
+import '../fishbowl/island_keepsakes.dart';
 import 'dart:async';
 import 'dart:io' show Directory;
 import '../fishbowl/island_recall.dart';
@@ -1987,6 +1988,7 @@ class AppDatabase {
       await ConversationSourceStore.ensureSchema(txn);
       await ConversationSummaryStore.ensureSchema(txn);
       await ConversationHistoryCatalog.ensureSchema(txn);
+      await IslandKeepsakes.ensure(txn);
       await CreativeContract.establishInspirationBoundary(txn);
       if ((await txn.rawQuery('PRAGMA table_info(personality_learning_candidates)')).isNotEmpty) {
         final legacy = await txn.query('personality_learning_candidates', columns: ['id'], where: "lifecycle_json = ''");
@@ -8751,6 +8753,7 @@ class AppDatabase {
     IllustrationJob? illustration,
     List<CedarDeliveryClaim> cedarDeliveries = const [],
     LocalSourceGuard? cedarMediaGuard,
+    ({String fish, int at})? islandKeepsake,
     LocalSourceGuard? islandShareGuard,
     LocalSourceGuard? videoResponseGuard,
     String? videoResponseKey,
@@ -8872,6 +8875,9 @@ class AppDatabase {
 
       await ConversationSourceStore.insertMessage(txn, message.toDb(),
         conflictAlgorithm: ConflictAlgorithm.abort);
+      if (islandKeepsake != null && islandShareGuard != null) {
+        await IslandKeepsakes.add(txn, islandKeepsake.fish, message.id, islandKeepsake.at);
+      }
       await _insertLanguageVariants(txn, message);
       if (commitVideoTurn != null) await commitVideoTurn(txn);
       if (videoResponseKey != null) await txn.delete('settings',where:'key=?',whereArgs:[videoResponseKey]);
@@ -20737,6 +20743,7 @@ class AppDatabase {
     const tables = [
       ...QqArchiveSchema.tables,
       'messages',
+      IslandKeepsakes.table,
       'message_language_variants',
       'media_blobs',
       'cedar_event_media',
@@ -20886,6 +20893,7 @@ class AppDatabase {
       const ordered = [
         ...QqArchiveSchema.tables,
       'messages',
+        IslandKeepsakes.table,
         'message_language_variants',
         'media_blobs',
         'cedar_event_media',
@@ -21438,6 +21446,7 @@ class AppDatabase {
         where: 'builtin = 0 AND entry_type = ? AND name = ? AND aliases = ?',
         whereArgs: const ['behavior', '造梗能力', '造梗|玩梗'],
       );
+      await IslandKeepsakes.upgrade(txn, importing: true);
       await QqArchiveSchema.restored(txn);
       await PublicWebShareRecovery.restored(txn);
       await _rebuildMediaBlobRefCountsInTransaction(txn);

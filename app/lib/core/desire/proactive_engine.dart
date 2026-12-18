@@ -765,8 +765,8 @@ class ProactiveEngine {
         if(!forceForDebug && !nightContact && !userBusy && !dailyWake.beforeWake(evaluationStartedAt) && fatigue<DesireCorePolicy.fatigueRestGate){
           try {
             islandOffer=await IslandStories(db).offer(evaluationStartedAt);
-            if(islandOffer!=null) unifiedCandidates.add(DesireIntent(drive:DriveKey.social,score:.71,
-              reason:'鱼缸岛有一段刚确认的经历可以聊',wantAction:'share_thought',reasonSource:'fishbowl_share'));
+            if(islandOffer!=null) unifiedCandidates.add(DesireIntent(drive:DriveKey.social,score:IslandStories.impulse(islandOffer),
+              reason:'岛上有件事，看看自己是不是真的想分享',wantAction:'share_thought',reasonSource:'fishbowl_share'));
           } catch(_){ /* An unbound island must not interrupt ordinary chat. */ }
         }
         if (videoIntent != null) unifiedCandidates.add(videoIntent);

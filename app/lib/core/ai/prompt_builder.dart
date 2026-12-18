@@ -1,6 +1,7 @@
 import '../memory/turn_recall_trace.dart';
 import '../memory/original_recall.dart';
 import '../fishbowl/island_service.dart';
+import '../fishbowl/island_notebook.dart';
 import '../rules/user_address_policy.dart';
 import '../database/qq_context_evidence.dart';
 import 'dart:convert';
@@ -676,7 +677,7 @@ ANSWERED_HISTORY_ONLY = true
       ).hasMatch(latestUserText);
       final islandHistory = promptRecent.reversed.take(8).where((m) =>
         instant.difference(m.createdAt).abs() < const Duration(hours:2));
-      final islandIdentity = db.isSimulation || worldBookContext.hasRoleplay || freshTopicSourceOnly ? '' :
+      final islandName = db.isSimulation || worldBookContext.hasRoleplay || freshTopicSourceOnly ? '' :
           await IslandService.instance.chatIdentity(latestUserText,
             followUp: islandFollowUp && islandHistory.any((m) =>
                 !m.id.startsWith('fishbowl:') &&
@@ -687,6 +688,11 @@ ANSWERED_HISTORY_ONLY = true
                 ? islandHistory.where((m) => m.isAssistant).map((m) => m.id)
                 : const [],
           );
+      final islandNotes = mode != PromptGenerationMode.userTurn || retrievalQuery != null ||
+          db.isSimulation || worldBookContext.hasRoleplay || freshTopicSourceOnly ? '' :
+          await IslandNotebook.prompt(db,latestUserText,instant,
+              recent:islandHistory.where((m)=>m.isAssistant).map((m)=>m.id));
+      final islandIdentity = [islandName,islandNotes].where((s)=>s.isNotEmpty).join('\n');
       if (history.isEmpty) {
         if (islandIdentity.isNotEmpty) messages.add({'role': 'system', 'content': islandIdentity});
         if (layerBundle.personalityExecutionAnchor.isNotEmpty) {

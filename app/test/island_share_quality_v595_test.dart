@@ -1,3 +1,4 @@
+import 'package:ai_companion_localfirst/core/fishbowl/island_notebook.dart';
 import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -143,16 +144,16 @@ void main() {
     await add('latest', '站着聊了一会儿，说起住处、午饭和新店。');
     await add('printed', '旧照洗出来了。', kind: 'media', minutes: 20, album: 'private_album_id');
     final ticket = (await stories.offer(now))!;
-    expect(ticket.row['rid'], 'printed');
+    expect(ticket.row['rid'], 'older');
     expect(prompts, isEmpty);
-    decision['pick'] = 2;
+    decision['pick'] = 1;
     expect(await deliver(ticket), 'fishbowl:fish1:older');
     final payload = prompts.single;
     final facts = payload['候选经历'] as List;
     expect(facts, hasLength(3));
-    expect(facts[0]['随附图片'], isTrue);
-    expect(facts[1]['随附图片'], isFalse);
-    expect(facts[1]['岛上事实'], contains('灯'));
+    expect(facts[1]['随附图片'], isTrue);
+    expect(facts[0]['随附图片'], isFalse);
+    expect(facts[0]['岛上事实'], contains('灯'));
     expect(jsonEncode(payload), isNot(contains('private_album_id')));
     expect(jsonEncode(payload), isNot(contains('早已过期')));
     expect(outbox.drafts, [decision['text']]);
@@ -195,7 +196,7 @@ void main() {
   }
 
   test('if the chosen row changes, never deliver from a sibling', () async {
-    await add('a', '约好一起去看海。');
+    await add('a', '没想到她也喜欢这盏灯。');
     await add('b', '她竟然把最后一盏灯留给我了。', minutes: 6);
     decision['pick'] = 2;
     duringDecision = () async {
@@ -277,5 +278,46 @@ void main() {
     decision = {'share': false};
     await deliver(ticket);
     expect(prompts.single.containsKey('本人公开发言'), isFalse);
+  });
+
+  test('sensory discovery competes ahead of a receipt or a schedule', () async {
+    await add('ordinary','普通合影洗出来了',kind:'media',album:'pic');
+    await add('scheduled','约好去吃饭。');
+    await add('soup','汤从喉咙暖到肚子里，竟然还是有点咸。',kind:'service',minutes:20);
+    final ticket=(await stories.offer(now))!;
+    expect(ticket.row['rid'],'soup');
+    decision={'share':false};
+    expect(await deliver(ticket),isNull);
+    expect(await (await app.database).query('island_keepsakes'),isEmpty);
+    expect(await (await app.database).query('memory_items',where:"source GLOB 'fishbowl:*'"),isEmpty);
+  });
+
+  test('only a delivered, personally selected thought is a scoped bookmark', () async {
+    await add('light','她竟然把最后一盏灯留给我了。');
+    decision['remember']=true;
+    decision['thought']='感动，想和你分享';
+    final id=await deliver((await stories.offer(now))!);
+    final db=await app.database;
+    expect(id,isNotNull);
+    expect((await db.query('island_keepsakes')).single['message_id'],id);
+    expect(await db.query('memory_items',where:"source GLOB 'fishbowl:*'"),isEmpty);
+    expect(await IslandNotebook.prompt(app,'晚安，小鲸鱼',now,service:service),isEmpty);
+    expect(await IslandNotebook.prompt(app,'岛上最近遇到什么好玩的？',now,service:service),contains('灯'));
+    expect(await IslandNotebook.prompt(app,'不用查鱼缸岛的记录',now,service:service),isEmpty);
+    final backup=await app.exportAll();
+    await app.importAll(backup);
+    expect(await db.query('island_keepsakes'),hasLength(1));
+    await db.delete('messages',where:'id=?',whereArgs:[id]);
+    expect(await db.query('island_keepsakes'),isEmpty);
+    await app.importAll(await app.exportAll());
+    expect(await db.query('island_keepsakes'),isEmpty);
+  });
+
+  test('a passing thought can be shared without making a permanent entry', () async {
+    await add('light','她竟然把最后一盏灯留给我了。');
+    decision['thought']='意外';
+    decision['remember']=false;
+    expect(await deliver((await stories.offer(now))!),isNotNull);
+    expect(await (await app.database).query('island_keepsakes'),isEmpty);
   });
 }

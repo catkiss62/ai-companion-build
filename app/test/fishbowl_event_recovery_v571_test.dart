@@ -8,7 +8,7 @@ import 'package:ai_companion_localfirst/core/fishbowl/island_model.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_photo_library.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
-import 'package:ai_companion_localfirst/core/fishbowl/island_stories.dart';
+import 'support/legacy_island_stories.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -47,7 +47,7 @@ void main() {
   late PathProviderPlatform old;
   late IslandService service;
   late IslandPhotoLibrary library;
-  late IslandStories stories;
+  late LegacyIslandStories stories;
   late DateTime now;
   late List<Map> items, events;
   late List<String> files;
@@ -257,7 +257,7 @@ void main() {
           },
     );
     library = IslandPhotoLibrary(database: app);
-    stories = IslandStories(app, service: service);
+    stories = LegacyIslandStories(app, service: service);
   });
 
   tearDown(() async {
@@ -617,14 +617,12 @@ void main() {
   });
 
   test(
-    'pending memory and original follow two committed restores once',
+    'restoring twice repairs original photo only, never imports a receipt to main memory',
     () async {
       final before = await beforePhoto();
       for (final id in ['first', 'second']) {
         await restore(before, id);
       }
-      await stories.remember();
-      await stories.remember();
       await service.syncIslandPhotos(library: library);
       final row = (await local.query('island_stories')).single;
       expect(row['memory_restore'], '');
@@ -634,7 +632,7 @@ void main() {
           'memory_items',
           where: "source GLOB 'fishbowl:*'",
         ),
-        hasLength(1),
+        isEmpty,
       );
       expect(files, [imageId, imageId]);
     },
@@ -908,13 +906,12 @@ void main() {
       final before = await beforePhoto();
       await restore(before, 'first');
       await stories.prepareRestore('failed-second');
-      await stories.remember();
       await service.syncIslandPhotos(library: library);
       final count = (await (await app.database).query(
         'memory_items',
         where: "source GLOB 'fishbowl:*'",
       )).length;
-      expect(count, 1);
+      expect(count, 0);
       expect((await app.companionAlbumItems()).length, 1);
     },
   );
@@ -1118,7 +1115,6 @@ void main() {
         '',
       );
       await restore(before, 'upgraded');
-      await stories.remember();
       await service.syncIslandPhotos(library: library);
       expect((await app.companionAlbumItems()).length, 1);
       expect(files, [imageId, imageId]);
