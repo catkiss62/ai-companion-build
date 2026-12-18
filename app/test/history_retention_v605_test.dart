@@ -47,6 +47,18 @@ void main() {
     expect((await db.unfinishedThreadById('other'))!.status, 'resolved');
   });
 
+  test('a fresh promise cannot consume a different task, replay or an unknown update', () async {
+    await open(id: 'first');
+    await db.upsertUnfinishedThread(opening: true, title: '买电池', detail: '两节',
+        importance: .6, topicKey: 'observatory');
+    await db.upsertUnfinishedThread(requireExisting: true, id: 'invented',
+        title: '未授权', detail: '无匹配', importance: .6, topicKey: 'observatory');
+    expect(await db.activeUnfinishedThreads(), hasLength(2));
+    expect((await db.unfinishedThreadById('first'))!.title, contains('望远镜'));
+    expect(await db.relevantActiveUnfinishedThreads('镜片'), hasLength(1));
+    expect(await db.unfinishedThreadById('invented'), isNull);
+  });
+
   test('old ambient suggestions retire without closing concrete plans', () async {
     const title = '有空在鱼缸岛多走走';
     expect(UnfinishedThreadPolicy.ambientIsland('island', title, '熟悉街道',
@@ -150,13 +162,22 @@ void main() {
     await receipt('fresh', 2);
     expect(await sweep(0, stale: true), 0);
     expect(await sweep(0), 2);
+    final keys = await local.query('island_history_keys');
+    expect(keys.single['lane'], 3);
     await story('old', 0);
     await receipt('old', 0);
     expect(await local.query('island_stories'), hasLength(2));
     expect(await local.query('receipts'), hasLength(6));
     await profile(false);
     expect(await sweep(0), 0);
+    await local.insert('island_meeting_checks',
+        {'fish': 'fish', 'ref': 'past', 'due': ago(4)});
+    await local.insert('island_meeting_checks',
+        {'fish': 'fish', 'ref': 'future', 'due': ago(-5)});
+    await local.insert('island_meeting_checks',
+        {'fish': 'second', 'ref': 'past', 'due': ago(4)});
     expect(await sweep(1), 1);
+    expect(await local.query('island_meeting_checks'), hasLength(2));
     expect(await local.query('receipts'), hasLength(5));
     await receipt('old', 0, spent: '2');
     expect(await local.query('receipts'), hasLength(6));

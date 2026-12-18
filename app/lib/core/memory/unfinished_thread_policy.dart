@@ -10,7 +10,7 @@ class UnfinishedThreadPolicy {
   );
   static const _generic = {
     '用户', '发送', '表情', '图片', '附言', '一张', '一起', '下次', '这次',
-    '下次再', '以后', '之前', '一下', '记得', '继续', '还有', '到时', '再说',
+    '以后', '之前', '一下', '记得', '继续', '还有', '到时', '再说',
     'user', 'assistant', 'project', 'game', 'shared', 'activity',
   };
 
@@ -25,7 +25,8 @@ class UnfinishedThreadPolicy {
         !_generic.contains(word) && (title.contains(word) || detail.contains(word)));
     // A specific name or object in the title can stand alone. In supporting
     // prose require corroboration, not a single incidental pair of characters.
-    return common.any(title.contains) || common.length >= 2;
+    return common.any(title.contains) || common.length >= 2 ||
+        (query.length == 1 && common.isNotEmpty);
   }
 
   static String identity(UnfinishedThread t) {

@@ -64,7 +64,14 @@ class LongRunningMaintenanceEngine {
       if (!await stillOwn()) return null;
       await db.recoverStalePostTurnJobs();
       if (!await stillOwn()) return null;
-      final retired = await db.retireStaleUnfinishedThreads(now: now);
+      final fence = await db.captureBrainWorkFence(
+        leaseKey: 'long_running_maintenance_lease',
+        settingKeys: const ['long_running_maintenance_enabled'],
+      );
+      if (fence == null || fence.expectedSettings['long_running_maintenance_enabled'] == '0') {
+        return null;
+      }
+      final retired = await db.retireStaleUnfinishedThreads(now: now, workFence: fence);
       if (!await stillOwn()) return null;
       for (final thread in retired) {
         if (thread.topicKey.isNotEmpty &&
@@ -77,13 +84,6 @@ class LongRunningMaintenanceEngine {
       }
 
       if (!await stillOwn()) return null;
-      final fence = await db.captureBrainWorkFence(
-        leaseKey: 'long_running_maintenance_lease',
-        settingKeys: const ['long_running_maintenance_enabled'],
-      );
-      if (fence == null || fence.expectedSettings['long_running_maintenance_enabled'] == '0') {
-        return null;
-      }
       final removed = await CedarThoughtRetention.prune(db, fence, now);
       if (!await stillOwn()) return null;
       await db.setSetting('last_maintenance_cedar_thoughts_pruned', removed.toString());

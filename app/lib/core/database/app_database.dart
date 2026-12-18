@@ -16088,6 +16088,8 @@ class AppDatabase {
 
   Future<void> upsertUnfinishedThread({
     String? id,
+    bool opening = false,
+    bool requireExisting = false,
     required String title,
     required String detail,
     required double importance,
@@ -16113,9 +16115,15 @@ class AppDatabase {
         limit: lookupByTopic ? null : 1,
       );
       // Never pick an arbitrary sibling when several tasks share one topic.
-      final existing = lookupByTopic && matches.length > 1
+      final existing = lookupByTopic && (opening || matches.length > 1)
           ? matches.where((r) => r['title'] == normalizedTitle).toList()
           : matches;
+      // Extraction may invent a fresh ID, or replay an open while the
+      // scheduled follow-up is in flight. Neither may displace its owner.
+      if (requireExisting && existing.length != 1) return;
+      if (opening && existing.any((row) =>
+          row['followup_due_at'] != null || row['followup_seeded_at'] != null ||
+          row['followup_claimed_at'] != null || row['followup_run_token'] != '')) return;
       final now = DateTime.now().millisecondsSinceEpoch;
       if (existing.isNotEmpty) {
         // A delayed response cannot reinsert an ID finished in the meantime.
@@ -16632,9 +16640,13 @@ class AppDatabase {
 
   Future<List<UnfinishedThread>> retireStaleUnfinishedThreads({
     DateTime? now,
+    BrainWorkFence? workFence,
   }) async {
     final databaseHandle = await database;
     return databaseHandle.transaction((db) async {
+      if (workFence != null && !await workFence.matches(db)) {
+        return <UnfinishedThread>[];
+      }
       final at = now ?? DateTime.now();
       final rows = await db.rawQuery('''
         SELECT t.*, (t.followup_due_at IS NOT NULL OR t.followup_seeded_at IS NOT NULL

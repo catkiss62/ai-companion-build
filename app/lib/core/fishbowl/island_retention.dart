@@ -20,13 +20,16 @@ extension IslandHistoryMaintenance on IslandService {
 /// Device cache only. Official plans, order state, payment ledgers, photos,
 /// messages, and companion keepsakes do not belong to these retention lanes.
 class IslandHistoryRetention {
+  static const _noticeActions = """
+    ('小店经历','关系动态','游戏高光','小镇日报','朋友见面',
+      '岛上偶遇','游戏结算','带新伙伴','离岛期间的问候','小手机','岛上社交',
+      '岛上近况','回合超时','未送达的话','约定提醒','关系约定')
+  """;
   static const _ordinary = """
     rid GLOB 'event:*' AND spent='' AND coalesce(stage,'')=''
     AND label IN ('已完成','没办成','岛服通知','离岛期间的问候','关系动态',
       '带新伙伴','回合超时','未送达','约定提醒','关系约定')
-    AND action IN ('小店经历','关系动态','游戏高光','小镇日报','朋友见面',
-      '岛上偶遇','游戏结算','带新伙伴','离岛期间的问候','小手机','岛上社交',
-      '岛上近况','回合超时','未送达的话','约定提醒','关系约定')
+    AND action IN $_noticeActions
   """;
 
   static Future<void> _prepare(Transaction tx) async {
@@ -34,20 +37,21 @@ class IslandHistoryRetention {
       fish TEXT PRIMARY KEY, at INTEGER NOT NULL)''');
     await tx.execute('''CREATE TABLE IF NOT EXISTS island_history_keys(
       fish TEXT NOT NULL,rid TEXT NOT NULL,lane INTEGER NOT NULL,
-      PRIMARY KEY(fish,rid,lane)) WITHOUT ROWID''');
+      PRIMARY KEY(fish,rid)) WITHOUT ROWID''');
     await tx.execute('CREATE INDEX IF NOT EXISTS island_story_age ON island_stories(fish,at)');
     // Other writers include readback, batch status sync and album recovery.
     // A key must still work after the app is restarted or an archive restored.
     await tx.execute('''CREATE TRIGGER IF NOT EXISTS island_skip_old_story
       BEFORE INSERT ON island_stories WHEN EXISTS (
         SELECT 1 FROM island_history_keys
-        WHERE fish=NEW.fish AND rid=NEW.rid AND lane=1)
+        WHERE fish=NEW.fish AND rid=NEW.rid AND (lane & 1)<>0)
       BEGIN SELECT RAISE(IGNORE); END''');
     await tx.execute('''CREATE TRIGGER IF NOT EXISTS island_skip_old_notice
       BEFORE INSERT ON receipts WHEN NEW.spent='' AND NEW.rid GLOB 'event:*'
+        AND NEW.action IN $_noticeActions AND coalesce(NEW.stage,'')=''
         AND NEW.label NOT IN ('已退款','已取消')
         AND EXISTS (SELECT 1 FROM island_history_keys
-          WHERE fish=NEW.fish AND rid=NEW.rid AND lane=2)
+          WHERE fish=NEW.fish AND rid=NEW.rid AND (lane & 2)<>0)
       BEGIN SELECT RAISE(IGNORE); END''');
   }
 
@@ -96,7 +100,12 @@ class IslandHistoryRetention {
       final slots = ids.map((_) => '?').join(',');
       await tx.rawInsert('''
         INSERT OR IGNORE INTO island_history_keys(fish,rid,lane)
-        SELECT fish,rid,? FROM $table WHERE fish=? AND rid IN ($slots)
+        SELECT fish,rid,0 FROM $table WHERE fish=? AND rid IN ($slots)
+      ''', [fish, ...ids]);
+      // One compact key even when both the story and its notice expire.
+      await tx.rawUpdate('''
+        UPDATE island_history_keys SET lane=lane | ?
+        WHERE fish=? AND rid IN ($slots)
       ''', [lane, fish, ...ids]);
       return tx.delete(table, where: 'fish=? AND rid IN ($slots)', whereArgs: [fish, ...ids]);
     }
@@ -112,11 +121,18 @@ class IslandHistoryRetention {
       ($_ordinary) AND h.at<=? AND (
         (h.action IN ('约定提醒','关系约定') AND h.at<=?)
         OR (h.action NOT IN ('约定提醒','关系约定') AND h.at<=?))
+      AND NOT EXISTS (SELECT 1 FROM island_dsh_ids d
+        WHERE d.fish=h.fish AND d.scope='receipt' AND d.value=h.rid)
       AND NOT EXISTS (SELECT 1 FROM island_stories s WHERE s.fish=h.fish AND s.rid=h.rid)
     """, [cutoff(3), confirmedThrough, cutoff(14)]);
     await _meetingJournal(tx, stamp, fish);
-    await tx.insert('island_history_sweeps', {'fish': fish, 'at': stamp},
-        conflictAlgorithm: ConflictAlgorithm.replace);
+    // When a device has a backlog, do one bounded batch per hourly tick.
+    // Otherwise keep the usual 18-hour maintenance interval across restarts.
+    final full = stories == 512 || notices == 512;
+    await tx.insert('island_history_sweeps', {
+      'fish': fish,
+      'at': full ? stamp - const Duration(hours: 17).inMilliseconds : stamp,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
     return stories + notices;
   });
 }

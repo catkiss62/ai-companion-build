@@ -1746,10 +1746,10 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       if (detail == null || detail.trim().isEmpty) continue;
       if (action == 'open' && UnfinishedThreadPolicy.ambientIsland(
           topicKey, title, detail, userText: userText)) continue;
-      if (action == 'update' && threadId.isNotEmpty &&
-          await db.unfinishedThreadById(threadId) == null) continue;
       await db.upsertUnfinishedThread(
         id: action == 'open' || threadId.isEmpty ? null : threadId,
+        opening: action == 'open',
+        requireExisting: action == 'update',
         title: title,
         detail: detail,
         importance: (item['importance'] as num?)?.toDouble() ?? 0.58,
