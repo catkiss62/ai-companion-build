@@ -91,16 +91,26 @@ void main() {
     await store.append(fence:await store.capture(),scope:'fixture',kind:'private',target:'b',
         platformId:'two',sender:'peer',owner:false,text:'私聊独有内容',observedAt:ms,receivedAt:ms,images:0);
     for(final q in ['我的书架是新的','想听QQ音乐','到家啦','你还记得我的书架吗？',
-        '如果我让你查群消息会怎么样？','我刚在群里看到一只猫']) {
+        '如果我让你查群消息会怎么样？','我刚在群里看到一只猫','群里有只猫','群里有人发了照片']) {
       final private=await brain.buildContext(q);
       expect(private.qqContext,isEmpty);
       expect(private.qqEvidence,isNull);
     }
     const ask='群里刚才说了什么？';
     expect((await brain.buildContext(ask)).qqEvidence,isNotNull);
-    final groupOnly=await brain.buildContext('帮我看看群消息');
-    expect(groupOnly.qqContext,contains('书架是群友的'));
-    expect(groupOnly.qqContext,isNot(contains('私聊独有内容')));
+    for (final cue in ['帮我看看群消息','群里呢','群里书架']) {
+      final groupOnly=await brain.buildContext(cue);
+      expect(groupOnly.qqEvidence,isNotNull,reason:cue);
+      expect(groupOnly.qqContext,contains('书架是群友的'));
+      expect(groupOnly.qqContext,isNot(contains('私聊独有内容')));
+    }
+    expect((await brain.buildContext('群里紫色珊瑚')).qqEvidence,isNull);
+    await store.append(fence:await store.capture(),scope:'fixture',kind:'group',target:'a',
+        platformId:'three',sender:'peer',owner:false,text:'讨论紫色珊瑚',observedAt:ms,receivedAt:ms,images:0);
+    final matched=await brain.buildContext('群里紫色珊瑚');
+    expect(matched.qqEvidence,isNotNull);
+    expect(matched.qqContext,contains('讨论紫色珊瑚'));
+    expect(matched.qqContext,isNot(contains('书架是群友的')));
     for (final cue in ['然后呢','那他后来回了什么？','谁说的？','还有什么？','再往前翻']) {
       expect((await brain.buildContext(cue,previousQuestion:ask)).qqEvidence,isNotNull,reason:cue);
     }

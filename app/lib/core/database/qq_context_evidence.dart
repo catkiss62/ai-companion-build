@@ -30,9 +30,18 @@ class QqContextEvidence {
     final q = raw.trim();
     if (q.isEmpty || _decline.hasMatch(q) || _narration(q)) return false;
     if (!_channel.hasMatch(q) && RegExp('qq(音乐|飞车|浏览器|邮箱|空间|输入法)',caseSensitive:false).hasMatch(q)) return false;
-    return QqHistoryCatalog.request(q) ||
+    return _archiveShortcut.hasMatch(q) || QqHistoryCatalog.request(q) ||
         (_channel.hasMatch(q) && _ask.hasMatch(q));
   }
+
+  // A channel followed by a bare search term is a lookup too. Keep the
+  // ordinary evidence path so withdrawal can still cancel a pending reply.
+  static final _archiveShortcut = RegExp(
+    r'^(?:群里|群内|群聊|群消息|群记录|QQ?群|私聊记录)\s*[:：]?\s*'
+    r'(?:呢|咋样|有什么|(?:的)?(?!我|他|她|有人|大家|今天|昨天|刚刚|刚才|发了|来了|真的|好像|都在|正在|又在|有个|有一|有只)'
+    r'([\u3400-\u9fffA-Za-z0-9_·]{2,16})(?<![了啦呀吧啊哦]))[？? ]*$',
+    caseSensitive: false,
+  );
 
   static bool independentOriginal(String content) =>
       !archiveRequest(content) &&
@@ -117,7 +126,10 @@ class QqContextEvidence {
       final named = QqHistoryCatalog.namedMatches(cue, directory);
       if (!named.any((r) => (r['name'] as String).trim().runes.length >= 2)) return none;
     }
-    final text=await QqArchiveReader(sql).privateContext(cue,stamp:stamps,resetAt:reset);
+    final topic = _archiveShortcut.firstMatch(cue)?[1];
+    final keyword = topic != null && !_ask.hasMatch(topic) ? topic : null;
+    final text=await QqArchiveReader(sql).privateContext(cue,stamp:stamps,resetAt:reset,
+        keyword:keyword);
     return (text:text,evidence:stamps.isEmpty?null:QqContextEvidence(stamps,BrainWorkFence(identity:identity)));
   }
   Future<bool> matches(DatabaseExecutor sql) async {

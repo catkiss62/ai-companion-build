@@ -628,8 +628,10 @@ class QqArchiveReader {
     return true;
   }
   Future<String> privateContext(String query,{String? scope,int resetAt=0,
-    List<Map<String,Object?>>? stamp,int? through}) async {
-    final terms=ConversationRecallPolicy.searchTerms(query).take(12).toList();
+    List<Map<String,Object?>>? stamp,int? through,String? keyword}) async {
+    final terms=keyword == null
+        ? ConversationRecallPolicy.searchTerms(query).take(12).toList()
+        : [keyword];
     final directory=await QqHistoryCatalog(sql).list(scope:scope,resetAt:resetAt,through:through);
     final named=QqHistoryCatalog.namedMatches(query,directory);
     final kind=QqHistoryCatalog.kindFor(query);
@@ -643,15 +645,16 @@ class QqArchiveReader {
     final common='a.observed_at>=? ${scope==null?'':'AND c.scope=?'} ${through==null?'':'AND a.seq<=?'} ${target==null?'':'AND c.id=?'}';
     final recentAt=DateTime.now().subtract(const Duration(hours:2)).millisecondsSinceEpoch;
     final recentArgs=<Object?>[resetAt>recentAt?resetAt:recentAt,if(scope!=null)scope,if(through!=null)through,if(target!=null)target];
-    final recent=groupMention?<Map<String,Object?>>[]:await sql.rawQuery('SELECT a.* FROM qq_archive a JOIN qq_conversations c ON c.id=a.conversation_id '
+    final recent=groupMention || keyword!=null ?<Map<String,Object?>>[]:await sql.rawQuery('SELECT a.* FROM qq_archive a JOIN qq_conversations c ON c.id=a.conversation_id '
       "WHERE $common AND c.kind='private' ORDER BY a.observed_at DESC,a.seq DESC LIMIT 6",recentArgs);
-    final recentGroups=privateMention?<Map<String,Object?>>[]:await sql.rawQuery('SELECT a.* FROM qq_archive a JOIN qq_conversations c ON c.id=a.conversation_id '
+    final recentGroups=privateMention || keyword!=null ?<Map<String,Object?>>[]:await sql.rawQuery('SELECT a.* FROM qq_archive a JOIN qq_conversations c ON c.id=a.conversation_id '
       "WHERE $common AND c.kind='group' ORDER BY a.observed_at DESC,a.seq DESC LIMIT 6",recentArgs);
     final voiceText=await voiceSearchSql(sql);
-    final related=terms.isEmpty && !groupMention?<Map<String,Object?>>[]:await sql.rawQuery(
+    final filterTerms = !groupMention || keyword != null;
+    final related=terms.isEmpty && filterTerms?<Map<String,Object?>>[]:await sql.rawQuery(
       'SELECT a.* FROM qq_archive a JOIN qq_conversations c ON c.id=a.conversation_id WHERE $common ${groupMention?"AND c.kind='group'":privateMention?"AND c.kind='private'":''} '
-      '${groupMention?'':"AND (${List.filled(terms.length,"instr(lower(a.content || ' ' || a.context_meta || ' ' || $voiceText || ' ' || COALESCE((SELECT group_concat(description,' ') FROM qq_images WHERE archive_seq=a.seq AND state='viewed'),'')), ?) > 0").join(' OR ')})"} '
-      'ORDER BY a.observed_at DESC,a.seq DESC LIMIT 12',[...args,if(!groupMention)...terms.map((t)=>t.toLowerCase())]);
+      '${!filterTerms?'':"AND (${List.filled(terms.length,"instr(lower(a.content || ' ' || a.context_meta || ' ' || $voiceText || ' ' || COALESCE((SELECT group_concat(description,' ') FROM qq_images WHERE archive_seq=a.seq AND state='viewed'),'')), ?) > 0").join(' OR ')})"} '
+      'ORDER BY a.observed_at DESC,a.seq DESC LIMIT 12',[...args,if(filterTerms)...terms.map((t)=>t.toLowerCase())]);
     final rows=<int,Map<String,Object?>>{for(final row in [...recent,...recentGroups,...related])row['seq'] as int:row};
     final notes=await sql.rawQuery('SELECT n.* FROM qq_notes n JOIN qq_conversations c ON c.id=n.conversation_id '
       "WHERE n.valid=1 ${target==null?'':'AND c.id=?'} ${groupMention?"AND c.kind='group'":privateMention?"AND c.kind='private'":''} ${scope==null?'':'AND c.scope=?'} ${through==null?'':'AND n.through_seq<=?'} ORDER BY n.created_at DESC LIMIT 30",
@@ -659,7 +662,7 @@ class QqArchiveReader {
     final summaries=<String>[];var noteChars=0;
     for(final n in notes) {
       if(summaries.length>=3) break;
-      if(!groupMention && !terms.any((t)=>'${n['content']}'.toLowerCase().contains(t.toLowerCase()))) continue;
+      if(filterTerms && !terms.any((t)=>'${n['content']}'.toLowerCase().contains(t.toLowerCase()))) continue;
       if(!await noteCurrent(n)) continue;
       final piece=jsonEncode({'source':'QQ历史整理','edited_by_owner':(n['edited_at'] as int? ?? 0)>0,'from':n['range_start'],'to':n['range_end'],'conversation':n['conversation_id'],'text':bound(n['content'] as String,1000),'evidence':n['sources']});
       summaries.add(piece);noteChars+=piece.length+1;stamp?.add({'table':'qq_notes','id':n['id'],'token':noteToken(n)});
