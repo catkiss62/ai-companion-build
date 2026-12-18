@@ -3,6 +3,7 @@ import 'package:sqflite/sqflite.dart';
 /// A bookmark in a private, portable island notebook. The message is the
 /// canonical text. No second copy, no general memory/vector index, no outbox.
 abstract final class IslandKeepsakes {
+  // Additive to schema 67. Pre-604 archives may omit this table.
   static const table = 'island_keepsakes';
   static const migrated = 'island_notebook_migrated_v1';
   static const _legacy = "source GLOB 'fishbowl:*:*' AND kind='event' "
