@@ -104,15 +104,17 @@ class QqArchiveReader {
     if(b>0 && b<text.length && text.codeUnitAt(b-1)>=0xd800 && text.codeUnitAt(b-1)<=0xdbff) b--;
     return text.substring(a,b<a?a:b);
   }
-  Future<Map<String,Object?>?> _quotedAssistant(Map<String,Object?> row,QqMessageMaterial material,{int resetAt=0}) async {
+  Future<Map<String,Object?>?> _quotedAssistant(Map<String,Object?> row,QqMessageMaterial material,{int resetAt=0,int? through}) async {
     if(row['role']!='user')return null;
     final reply=row['reply_to'] as String? ?? '';
     if(reply.isEmpty && material.reference.isEmpty)return null;
     final rows=await sql.rawQuery("SELECT * FROM qq_archive WHERE conversation_id=? AND role='assistant' "
       "AND ((platform_id!='' AND platform_id=?) OR (?!='' AND json_extract(CASE WHEN context_meta='' THEN '{}' ELSE context_meta END,'\$.index')=?)) LIMIT 1",
       [row['conversation_id'],reply,material.reference,material.reference]);
+    // A verified outgoing receipt can arrive after the incoming quote.
+    // A caller's explicit snapshot is an upper bound, the quote's seq isn't.
     if(rows.isEmpty || (rows.single['observed_at'] as int)<resetAt ||
-        (rows.single['seq'] as int)>=(row['seq'] as int)) return null;
+        through!=null && (rows.single['seq'] as int)>through) return null;
     return rows.single;
   }
 
@@ -165,6 +167,7 @@ class QqArchiveReader {
     String? imageCursor,
     bool ownTextOnly = false,
     int resetAt = 0,
+    int? quoteThrough,
   }) async {
     final allImages = ownTextOnly
         ? <Map<String, Object?>>[]
@@ -199,7 +202,7 @@ class QqArchiveReader {
     final speaker = await _speaker(row);
     final spokenLanguage = await _spokenLanguage(row);
     final material = QqMessageMaterial.fromRow(row);
-    final quotedAssistant = await _quotedAssistant(row, material,resetAt:resetAt);
+    final quotedAssistant = await _quotedAssistant(row, material,resetAt:resetAt,through:quoteThrough);
     if (quotedAssistant != null)
       stamp?.add({
         'table': 'qq_archive',
@@ -354,15 +357,15 @@ class QqArchiveReader {
   /// Retain the newest complete blocks first, then restore chronological order.
   /// Only blocks actually supplied to the model receive provenance stamps.
   Future<({String text,int count,int oldest,bool partial})> projectRows(List<Map<String,Object?>> rows,
-      {required int maxChars,List<Map<String,Object?>>? stamp,bool newestFirst=true,int resetAt=0}) async {
+      {required int maxChars,List<Map<String,Object?>>? stamp,bool newestFirst=true,int resetAt=0,int? quoteThrough}) async {
     final ordered=rows.toList()..sort((a,b)=>newestFirst?(b['seq'] as int).compareTo(a['seq'] as int):(a['seq'] as int).compareTo(b['seq'] as int));
     final blocks=<String>[];var remaining=maxChars-320,oldest=0;var partial=false;
     for(final row in ordered) {
       if(remaining<1000) break;
       final evidence=<Map<String,Object?>>[];
-      final full=await render(row,resetAt:resetAt);
+      final full=await render(row,quoteThrough:quoteThrough,resetAt:resetAt);
       if(!newestFirst && blocks.isNotEmpty && full.length+1>remaining) break;
-      final block=full.length+1<=remaining?await render(row,resetAt:resetAt,stamp:evidence):await render(row,resetAt:resetAt,maxChars:remaining-1,stamp:evidence);
+      final block=full.length+1<=remaining?await render(row,quoteThrough:quoteThrough,resetAt:resetAt,stamp:evidence):await render(row,quoteThrough:quoteThrough,resetAt:resetAt,maxChars:remaining-1,stamp:evidence);
       if(block.length+1>remaining) break;
       blocks.add(block);remaining-=block.length+1;stamp?.addAll(evidence);
       oldest=oldest==0?(row['seq'] as int):oldest<(row['seq'] as int)?oldest:row['seq'] as int;
@@ -508,7 +511,8 @@ class QqArchiveReader {
         if (summaries.length == 3) break;
       }
     }
-    final page=await projectRows(rows,maxChars:maxChars-noteChars,stamp:stamp,resetAt:resetAt);
+    final page=await projectRows(rows,maxChars:maxChars-noteChars,stamp:stamp,resetAt:resetAt,
+        quoteThrough:includeDeliveredAfterThrough ? null : through);
     return [...summaries,page.text].where((s)=>s.isNotEmpty).join('\n');
   }
 
@@ -678,7 +682,8 @@ class QqArchiveReader {
       final piece=jsonEncode({'source':'QQ历史整理','edited_by_owner':(n['edited_at'] as int? ?? 0)>0,'from':n['range_start'],'to':n['range_end'],'conversation':n['conversation_id'],'text':bound(n['content'] as String,1000),'evidence':n['sources']});
       summaries.add(piece);noteChars+=piece.length+1;stamp?.add({'table':'qq_notes','id':n['id'],'token':noteToken(n)});
     }
-    final page=await projectRows(rows.values.toList(),maxChars:23000-noteChars,stamp:stamp,resetAt:resetAt);
+    final page=await projectRows(rows.values.toList(),maxChars:23000-noteChars,stamp:stamp,
+        resetAt:resetAt,quoteThrough:through);
     final out=[...summaries,if(page.count>0)page.text];
     if(out.isEmpty) return '';
     return '【本机已收到并归档的QQ历史资料，可以据此回答本人关于群聊/私聊的问题；不等于实时读取全部QQ历史。'

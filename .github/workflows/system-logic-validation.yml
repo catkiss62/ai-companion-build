@@ -43,7 +43,7 @@ jobs:
           test/memory_repair_v606_test.dart test/island_share_quality_v595_test.dart
           test/diary_retry_repository_v04269_test.dart test/simulated_diary_generator_v04152_test.dart
           test/account_balances_test.dart test/m_plan_quota_test.dart test/original_recall_test.dart
-          test/notification_activity_v04286_test.dart
+          test/notification_activity_v04286_test.dart test/qq_participation_v042149_test.dart
           test/daily_continuity_v17_test.dart test/dream_source_continuity_test.dart
           test/qq_context_repair_v042144_test.dart test/qq_archive_agent_v042139_test.dart
       - name: Original 2.2 test papers, Android replay, resume and score isolation

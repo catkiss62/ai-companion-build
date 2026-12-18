@@ -47,6 +47,9 @@ void main() {
     final focus = (await reader.participationFocus([row], stamp: stamp)).single;
     expect((focus['quoted_assistant'] as Map)['seq'], own);
     expect((focus['quoted_assistant'] as Map)['observed_at'], 100);
+    final reset=await reader.participationFocus([row],resetAt:101);
+    expect(reset.single.containsKey('quoted_assistant'),isFalse);
+    expect(await reader.render(row,resetAt:101),isNot(contains('更早她的问题')));
     expect(await reader.matches(stamp), true);
     await sql.delete('qq_archive', where: 'seq=?', whereArgs: [own]);
     expect(await reader.matches(stamp), false);
@@ -70,6 +73,8 @@ void main() {
     final focus = (await reader.participationFocus([row], stamp: stamp)).single;
     expect((focus['quoted_assistant'] as Map)['seq'], own);
     expect((focus['quoted_assistant'] as Map)['platform_confirmed'], true);
+    expect(await reader.render(row,quoteThrough:input),isNot(contains('她已发出但回执晚入档的问题')));
+    expect(await reader.render(row,quoteThrough:own),contains('她已发出但回执晚入档的问题'));
     expect(await reader.matches(stamp), true);
     final context = await reader.participationContext(cid, through: input, stamp: []);
     expect(context, contains('回执可能晚到'));
