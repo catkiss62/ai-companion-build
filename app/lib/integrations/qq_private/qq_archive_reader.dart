@@ -104,14 +104,16 @@ class QqArchiveReader {
     if(b>0 && b<text.length && text.codeUnitAt(b-1)>=0xd800 && text.codeUnitAt(b-1)<=0xdbff) b--;
     return text.substring(a,b<a?a:b);
   }
-  Future<Map<String,Object?>?> _quotedAssistant(Map<String,Object?> row,QqMessageMaterial material) async {
+  Future<Map<String,Object?>?> _quotedAssistant(Map<String,Object?> row,QqMessageMaterial material,{int resetAt=0}) async {
     if(row['role']!='user')return null;
     final reply=row['reply_to'] as String? ?? '';
     if(reply.isEmpty && material.reference.isEmpty)return null;
     final rows=await sql.rawQuery("SELECT * FROM qq_archive WHERE conversation_id=? AND role='assistant' "
       "AND ((platform_id!='' AND platform_id=?) OR (?!='' AND json_extract(CASE WHEN context_meta='' THEN '{}' ELSE context_meta END,'\$.index')=?)) LIMIT 1",
       [row['conversation_id'],reply,material.reference,material.reference]);
-    return rows.isEmpty?null:rows.single;
+    if(rows.isEmpty || (rows.single['observed_at'] as int)<resetAt ||
+        (rows.single['seq'] as int)>=(row['seq'] as int)) return null;
+    return rows.single;
   }
 
   static const illustrationCaptionPrefix = '生图意图：';
@@ -162,6 +164,7 @@ class QqArchiveReader {
     int offset = 0,
     String? imageCursor,
     bool ownTextOnly = false,
+    int resetAt = 0,
   }) async {
     final allImages = ownTextOnly
         ? <Map<String, Object?>>[]
@@ -196,7 +199,7 @@ class QqArchiveReader {
     final speaker = await _speaker(row);
     final spokenLanguage = await _spokenLanguage(row);
     final material = QqMessageMaterial.fromRow(row);
-    final quotedAssistant = await _quotedAssistant(row, material);
+    final quotedAssistant = await _quotedAssistant(row, material,resetAt:resetAt);
     if (quotedAssistant != null)
       stamp?.add({
         'table': 'qq_archive',
@@ -351,15 +354,15 @@ class QqArchiveReader {
   /// Retain the newest complete blocks first, then restore chronological order.
   /// Only blocks actually supplied to the model receive provenance stamps.
   Future<({String text,int count,int oldest,bool partial})> projectRows(List<Map<String,Object?>> rows,
-      {required int maxChars,List<Map<String,Object?>>? stamp,bool newestFirst=true}) async {
+      {required int maxChars,List<Map<String,Object?>>? stamp,bool newestFirst=true,int resetAt=0}) async {
     final ordered=rows.toList()..sort((a,b)=>newestFirst?(b['seq'] as int).compareTo(a['seq'] as int):(a['seq'] as int).compareTo(b['seq'] as int));
     final blocks=<String>[];var remaining=maxChars-320,oldest=0;var partial=false;
     for(final row in ordered) {
       if(remaining<1000) break;
       final evidence=<Map<String,Object?>>[];
-      final full=await render(row);
+      final full=await render(row,resetAt:resetAt);
       if(!newestFirst && blocks.isNotEmpty && full.length+1>remaining) break;
-      final block=full.length+1<=remaining?await render(row,stamp:evidence):await render(row,maxChars:remaining-1,stamp:evidence);
+      final block=full.length+1<=remaining?await render(row,resetAt:resetAt,stamp:evidence):await render(row,resetAt:resetAt,maxChars:remaining-1,stamp:evidence);
       if(block.length+1>remaining) break;
       blocks.add(block);remaining-=block.length+1;stamp?.addAll(evidence);
       oldest=oldest==0?(row['seq'] as int):oldest<(row['seq'] as int)?oldest:row['seq'] as int;
@@ -505,7 +508,7 @@ class QqArchiveReader {
         if (summaries.length == 3) break;
       }
     }
-    final page=await projectRows(rows,maxChars:maxChars-noteChars,stamp:stamp);
+    final page=await projectRows(rows,maxChars:maxChars-noteChars,stamp:stamp,resetAt:resetAt);
     return [...summaries,page.text].where((s)=>s.isNotEmpty).join('\n');
   }
 
@@ -563,7 +566,7 @@ class QqArchiveReader {
     final result=<Map<String,Object?>>[];var remaining=3000;
     for(final row in rows.reversed) {
       final material=QqMessageMaterial.fromRow(row);
-      final quoted=await _quotedAssistant(row,material);
+      final quoted=await _quotedAssistant(row,material,resetAt:resetAt);
       final includeQuote=quoted!=null && (stamp==null || stamp.length<280);
       if(includeQuote)stamp?.add({'table':'qq_archive','id':quoted!['id'],'version':quoted['version']});
       final mentionKeys=QqMentionTargets.inText(row['content'] as String).take(8).map((id)=>
@@ -628,19 +631,27 @@ class QqArchiveReader {
     return true;
   }
   Future<String> privateContext(String query,{String? scope,int resetAt=0,
-    List<Map<String,Object?>>? stamp,int? through,String? keyword}) async {
+    List<Map<String,Object?>>? stamp,int? through,String? keyword,String? pinned}) async {
+    final directory=await QqHistoryCatalog(sql).list(scope:scope,resetAt:resetAt,through:through);
+    final kind=QqHistoryCatalog.kindFor(query);
+    final allNames=QqHistoryCatalog.namedMatches(query,directory);
+    final named=allNames.where((r)=>kind=='all'||r['kind']==kind).toList();
+    if(kind=='private'){
+      final subject=RegExp(r'(?:提到过?|说起过?|聊到过?|说过)([^？?，。]{2,40}?)(?:吗|么|呢)?[？?。]?$').firstMatch(query)?[1];
+      keyword??=subject?.trim() ?? allNames.where((r)=>r['kind']=='group').firstOrNull?['name'] as String?;
+      if(keyword!=null) named.clear();
+    }
     final terms=keyword == null
         ? ConversationRecallPolicy.searchTerms(query).take(12).toList()
         : [keyword];
-    final directory=await QqHistoryCatalog(sql).list(scope:scope,resetAt:resetAt,through:through);
-    final named=QqHistoryCatalog.namedMatches(query,directory);
-    final kind=QqHistoryCatalog.kindFor(query);
-    if(named.length>1 || named.isEmpty && QqHistoryCatalog.namedReference(query)) {
+    if(pinned!=null && !directory.any((r)=>r['id']==pinned && (kind=='all'||r['kind']==kind))) return '';
+    if(pinned==null && (named.length>1 || kind!='private' && named.isEmpty && QqHistoryCatalog.namedReference(query))) {
       return '【QQ档案目录：目标尚未唯一定位，不得用其他群片段冒充目标群】\n'+jsonEncode([
         for(final row in directory.where((r)=>kind=='all' || r['kind']==kind))QqHistoryCatalog.entry(row)]);
     }
-    final target=named.length==1?named.single['id'] as String:null;
-    final groupMention=target!=null || kind=='group';final privateMention=kind=='private';
+    final target=pinned ?? (named.length==1?named.single['id'] as String:null);
+    final privateMention=kind=='private' || target!=null && directory.any((r)=>r['id']==target && r['kind']=='private');
+    final groupMention=!privateMention && (target!=null || kind=='group');
     final args=<Object?>[resetAt,if(scope!=null)scope,if(through!=null)through,if(target!=null)target];
     final common='a.observed_at>=? ${scope==null?'':'AND c.scope=?'} ${through==null?'':'AND a.seq<=?'} ${target==null?'':'AND c.id=?'}';
     final recentAt=DateTime.now().subtract(const Duration(hours:2)).millisecondsSinceEpoch;
@@ -657,8 +668,8 @@ class QqArchiveReader {
       'ORDER BY a.observed_at DESC,a.seq DESC LIMIT 12',[...args,if(filterTerms)...terms.map((t)=>t.toLowerCase())]);
     final rows=<int,Map<String,Object?>>{for(final row in [...recent,...recentGroups,...related])row['seq'] as int:row};
     final notes=await sql.rawQuery('SELECT n.* FROM qq_notes n JOIN qq_conversations c ON c.id=n.conversation_id '
-      "WHERE n.valid=1 ${target==null?'':'AND c.id=?'} ${groupMention?"AND c.kind='group'":privateMention?"AND c.kind='private'":''} ${scope==null?'':'AND c.scope=?'} ${through==null?'':'AND n.through_seq<=?'} ORDER BY n.created_at DESC LIMIT 30",
-      [if(target!=null)target,if(scope!=null)scope,if(through!=null)through]);
+      "WHERE n.valid=1 AND n.range_start>=? ${target==null?'':'AND c.id=?'} ${groupMention?"AND c.kind='group'":privateMention?"AND c.kind='private'":''} ${scope==null?'':'AND c.scope=?'} ${through==null?'':'AND n.through_seq<=?'} ORDER BY n.created_at DESC LIMIT 30",
+      [resetAt,if(target!=null)target,if(scope!=null)scope,if(through!=null)through]);
     final summaries=<String>[];var noteChars=0;
     for(final n in notes) {
       if(summaries.length>=3) break;
@@ -667,7 +678,7 @@ class QqArchiveReader {
       final piece=jsonEncode({'source':'QQ历史整理','edited_by_owner':(n['edited_at'] as int? ?? 0)>0,'from':n['range_start'],'to':n['range_end'],'conversation':n['conversation_id'],'text':bound(n['content'] as String,1000),'evidence':n['sources']});
       summaries.add(piece);noteChars+=piece.length+1;stamp?.add({'table':'qq_notes','id':n['id'],'token':noteToken(n)});
     }
-    final page=await projectRows(rows.values.toList(),maxChars:23000-noteChars,stamp:stamp);
+    final page=await projectRows(rows.values.toList(),maxChars:23000-noteChars,stamp:stamp,resetAt:resetAt);
     final out=[...summaries,if(page.count>0)page.text];
     if(out.isEmpty) return '';
     return '【本机已收到并归档的QQ历史资料，可以据此回答本人关于群聊/私聊的问题；不等于实时读取全部QQ历史。'

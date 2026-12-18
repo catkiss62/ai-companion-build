@@ -163,7 +163,7 @@ class DailyContinuityEngine {
         )
         .toList(growable: false);
 
-    final presentationThoughts = await db.currentThoughtsForPresentation(limit: 40);
+    final presentationThoughts = await db.currentThoughtsForPresentation(limit: 40, start: dayStart, end: dayEnd);
     final dayCares = RelationshipPresentation.currentCares(
       presentationThoughts.where(
         (t) => !t.updatedAt.isBefore(dayStart) && t.updatedAt.isBefore(dayEnd),

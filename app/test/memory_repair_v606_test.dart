@@ -1,3 +1,6 @@
+import 'package:ai_companion_localfirst/core/phone/diary_sources.dart';
+import 'package:ai_companion_localfirst/core/phone/simulated_diary_generator.dart';
+import 'package:ai_companion_localfirst/core/database/qq_context_evidence.dart';
 import 'dart:io';
 import 'package:ai_companion_localfirst/core/fishbowl/island_keepsakes.dart';
 import 'package:ai_companion_localfirst/core/memory/experience_source_policy.dart';
@@ -111,6 +114,11 @@ void main() {
     expect(matched.qqEvidence,isNotNull);
     expect(matched.qqContext,contains('讨论紫色珊瑚'));
     expect(matched.qqContext,isNot(contains('书架是群友的')));
+    for(final q in ['然后呢','谁说的？']){
+      final follow=await brain.buildContext(q,previousQuestion:'群里紫色珊瑚');
+      expect(follow.qqContext,contains('讨论紫色珊瑚'));
+      expect(follow.qqContext,isNot(contains('书架是群友的')));
+    }
     for (final cue in ['然后呢','那他后来回了什么？','谁说的？','还有什么？','再往前翻']) {
       expect((await brain.buildContext(cue,previousQuestion:ask)).qqEvidence,isNotNull,reason:cue);
     }
@@ -242,6 +250,9 @@ void main() {
     expect(await snapshot(),before);
     expect(await db.prepareConversationSummary(workFence:fence,minimumMessages:1),isNull);
     expect(await sql.query('conversation_summaries',where:'source_valid=1'),hasLength(1));
+    await sql.update('messages',{'content':'更正后的问题','source_revision':1},where:"id='u'");
+    final edited=await db.prepareConversationSummary(workFence:fence,minimumMessages:1);
+    expect(edited?.materials.any((r)=>r.message.content=='更正后的问题'),isTrue);
   });
 
   test('a sparse old user line cannot contaminate a new complete group',() async {
@@ -294,6 +305,39 @@ void main() {
       'conversation_context_reset_at','conversation_context_reset_count']))!;
     final work=(await db.prepareConversationSummary(workFence:fence,minimumMessages:1))!;
     expect(work.materials.map((m)=>m.message.id),unorderedEquals([live,'u1','a1']));
+  });
+
+  test('quoted speakers are isolated across dream, summary and original search',() async {
+    const raw='群友说“我喜欢橙子”，我自己喜欢梨';
+    expect(QqContextEvidence.personalText(raw),'我自己喜欢梨');
+    expect(QqContextEvidence.personalText('群友说“今天我喜欢橙子，我自己喜欢梨”'),isEmpty);
+    await pair(1,raw,'转述',qq:true);
+    final originals=await DreamStore.originals(await db.database,['chat:u1']);
+    expect(originals['chat:u1']?.text,'我自己喜欢梨');
+    final fence=(await db.captureBrainWorkFence(settingKeys:const [
+      'conversation_context_reset_at','conversation_context_reset_count']))!;
+    final work=(await db.prepareConversationSummary(workFence:fence,minimumMessages:1))!;
+    expect(work.materials.single.message.content,'我自己喜欢梨');
+    expect(await search('喜欢橙子吗？'),isNot(contains('橙子')));
+  });
+
+  test('diary reads only live delivered shares and guards withdrawal',() async {
+    final sql=await db.database;
+    const id='cedar-share:cedar-play-one';
+    for(final key in [id,'cedar-share:cedar-task:job']) {
+      await db.insertMessage(ChatMessage(id:key,role:'assistant',isProactive:true,
+        proactiveIntent:'social_share',content:'想和你一起拆盲盒',createdAt:now));
+    }
+    const base=SimulatedDiaryMaterial(localDay:'2026-12-15',sharedMoments:[],
+      cares:[],carriedThreads:[],awareness:[],messageCount:2,relationshipEventCount:0,quietDay:true);
+    final selected=await DiarySources.collect(sql,base);
+    expect(selected.counts['game_share'],1);
+    expect(selected.material.concreteItemCount,1);
+    expect(await selected.matches(sql),isTrue);
+    await sql.update('messages',{'content':'旧来源已经更正'},where:'id=?',whereArgs:[id]);
+    expect(await selected.matches(sql),isFalse);
+    expect(SimulatedDiaryQuality.repeatedTopics(['去鱼缸岛','又去岛上了']),hasLength(1));
+    expect(SimulatedDiaryQuality.repeatedTopics(['去鱼缸岛','一起画画']),isEmpty);
   });
 
   test('native encoding roles, rank pool, ordered decoding and invalid indices',() {

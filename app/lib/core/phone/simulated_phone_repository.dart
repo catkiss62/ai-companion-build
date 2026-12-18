@@ -1,4 +1,4 @@
-import '../fishbowl/island_service.dart';
+import 'diary_sources.dart';
 import '../ai/first_channel_model.dart';
 import '../illustration/illustration_job.dart';
 import '../illustration/illustration_worker.dart';
@@ -515,12 +515,12 @@ class SimulatedPhoneRepository {
     if (target == null) return;
     final day = target;
     final existing = entries.where((entry) => entry.localDay == day).firstOrNull;
-    final record = continuity.where((record) => record.localDay == day && record.isFinalized).firstOrNull;
+    final record=await db.dailyContinuityForDay(day);
+    if(record!=null && !record.isFinalized) return;
     final cached = pending[day] is Map ? Map<String, dynamic>.from(pending[day] as Map) : <String, dynamic>{};
     if (record == null && cached['material'] is! Map) return;
     String clean(String value) => value.trim();
-    final material = cached['material'] is Map && (record == null ||
-        (cached['material'] as Map)['thread_dates_verified'] == true)
+    final material = cached['material'] is Map && record == null
         ? SimulatedDiaryMaterial.fromJson(Map<String, dynamic>.from(cached['material'] as Map))
         : SimulatedDiaryMaterial(
       localDay: day,
@@ -553,7 +553,7 @@ class SimulatedPhoneRepository {
       relationshipEventCount: record.relationshipEventCount,
       quietDay: record.sharedMoments.isEmpty && record.cares.isEmpty && record.diaryThreads.isEmpty,
     );
-    final recentBodies = entries.where((entry) => entry.localDay != day)
+    final recentBodies = entries.where((entry) => entry.localDay.compareTo(day)<0)
         .map((entry) => entry.body.trim()).where((body) => body.isNotEmpty)
         .take(7).toList(growable: false);
     final provenance = cached['provenance']?.toString() ?? 'daily_continuity:${record!.id}';
@@ -566,43 +566,30 @@ class SimulatedPhoneRepository {
     await _writeRefreshSetting(_diaryPendingKey, jsonEncode(pending));
     await _writeRefreshSetting(_diaryAttemptAtKey, now.millisecondsSinceEpoch.toString());
     if (existing != null) await _writeRefreshSetting(_diaryRepairAtKey, now.millisecondsSinceEpoch.toString());
-    // Use only verified events from the day being written. Keep the normal
-    // retry payload portable; the optional island data stays on this phone.
-    var draftMaterial=material;
-    String? islandBinding;
-    try {
-      final island=IslandService.instance;
-      final profile=await island.current();
-      if(profile!=null && profile['enabled']==true){
-        final start=DateTime.parse(day).millisecondsSinceEpoch;
-        final end=DateTime.parse(day).add(const Duration(days:1)).millisecondsSinceEpoch;
-        final rows=await (await island.store.db).query('island_stories',columns:['detail'],where:'fish=? AND at>=? AND at<?',whereArgs:[profile['id'],start,end],orderBy:'at DESC',limit:2);
-        final nonce=profile['binding'] as String;
-        if(rows.isNotEmpty && await island.activeBinding(nonce)){
-          islandBinding=nonce;
-          draftMaterial=SimulatedDiaryMaterial(localDay:day,sharedMoments:material.sharedMoments,cares:material.cares,carriedThreads:material.carriedThreads,
-            awareness:[...material.awareness,for(final row in rows) '我在鱼缸岛的经历（岛服确认）：${row['detail']}'],
-            messageCount:material.messageCount,relationshipEventCount:material.relationshipEventCount,quietDay:material.quietDay);
-        }
-      }
-    } catch(_){ /* Diary writing also works offline and without an island. */ }
+    final sql=await db.database;
+    final selected=await DiarySources.collect(sql,material);
     final result = await SimulatedDiaryAttempt.run(_diaryGenerator,
-      material: draftMaterial, recentBodies: recentBodies);
-    await _writeRefreshSetting(_diaryDiagnosticKey, jsonEncode({
-      'day': day, 'at': now.millisecondsSinceEpoch, 'attempts': result.attempts,
-      'result': result.draft == null ? result.failureKind : 'generated',
-      'repair': existing != null, 'pending_count': pending.length - (result.draft == null ? 0 : 1),
-    }));
-    if(islandBinding!=null && !await IslandService.instance.activeBinding(islandBinding)) return;
+      material: selected.material, recentBodies: recentBodies,
+      valid:() async => _refreshFence!=null && await _refreshFence!.matches(sql) &&
+          await selected.matches(sql));
     final generated = result.draft;
-    if (generated == null) return; // Other phone columns still refresh.
+    final diagnostic=jsonEncode({
+      'day': day, 'at': now.millisecondsSinceEpoch, 'attempts': result.attempts,
+      'result': generated == null ? result.failureKind : 'generated',
+      'source_counts':selected.counts,'source_item_count':selected.material.concreteItemCount,
+      'repair': existing != null, 'pending_count': pending.length - (generated == null ? 0 : 1),
+    });
+    if (generated == null) {
+      await _writeRefreshSetting(_diaryDiagnosticKey,diagnostic);
+      return;
+    }
     final next = SimulatedPhoneEntry(
       id: existing?.id ?? 'diary:$day', kind: 'diary',
       title: existing?.title ?? '$day · 日记', body: generated.body,
       localDay: day, createdAt: existing?.createdAt ?? now, provenance: provenance,
       metadata: {
         ...?existing?.metadata,
-        'generation_mode': 'deepseek', 'source_item_count': material.concreteItemCount,
+        'generation_mode': 'deepseek', 'source_item_count': selected.material.concreteItemCount,
         'focus_kind': generated.focusKind,
         if (existing != null) 'repaired_at': now.millisecondsSinceEpoch,
       },
@@ -620,8 +607,9 @@ class SimulatedPhoneRepository {
       ...PhoneHistoryStore.values(next.toJson()),
       _diaryKey: jsonEncode(updated.take(180).map((entry) => entry.toJson()).toList()),
       _diaryPendingKey: jsonEncode(pending),
+      _diaryDiagnosticKey: diagnostic,
       if (job != null) job.key: jsonEncode(job.initial()),
-    }, workFence: fence, expectedSettings: _enabledGuard)) {
+    }, workFence: fence, expectedSettings: _enabledGuard,sourceGuard:selected.matches)) {
       throw const BrainWorkInvalidated();
     }
     if (job != null) IllustrationWorker(db).start();

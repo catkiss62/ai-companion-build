@@ -309,6 +309,38 @@ void main() {
     expect(await ask('最近岛上有什么趣事？'),contains('灯笼'));
   });
 
+  test('dates bind outside whole nicknames and never grant accidental history', () async {
+    final sql=await app.database;
+    final clock=DateTime.parse('2026-12-19T02:30:00+08:00');
+    Future<void> note(String name,int day) async {
+      final time=DateTime.utc(2026,12,day,3);
+      final id='fishbowl:fish1:$name$day';
+      await app.insertMessage(ChatMessage(id:id,role:'assistant',content:'和$name看灯 $day',
+          createdAt:time,isProactive:true,proactiveIntent:'social_share'));
+      await IslandKeepsakes.add(sql,'fish1',id,time.millisecondsSinceEpoch);
+    }
+    for(final name in ['日月','朝日','十月的汐','八号']) {await note(name,18);}
+    await note('十月的汐',16);
+    await note('3号',3);
+    await note('3号',18);
+    Future<String> ask(String q)=>IslandNotebook.prompt(app,q,clock,service:service,
+        recent:['fishbowl:fish1:last']);
+    for(final name in ['日月','朝日','十月的汐','八号']) {
+      expect(await ask('岛上遇到$name了吗？'),contains('和$name看灯'));
+    }
+    final result=await ask('12月16日岛上见过“十月的汐”吗？');
+    expect(result,contains('看灯 16'));
+    expect(result,isNot(contains('看灯 18')));
+    expect(await ask('昨天和八号聊了什么？'),contains('和八号看灯'));
+    expect(await ask('3号在岛上见过“3号”吗？'),contains('看灯 3'));
+    expect(await ask('查一下岛上泡芙的记录'),isEmpty);
+    expect(await ask('查一下岛上朝日的记录'),contains('和朝日看灯'));
+    expect(await ask('2月30日岛上遇到日月了吗？'),isEmpty);
+    expect(await ask('别查岛上的日月'),isEmpty);
+    await service.store.setEnabled('fish1',false);
+    expect(await ask('岛上遇到十月的汐了吗？'),isEmpty);
+  });
+
   test('only a delivered, personally selected thought is a scoped bookmark', () async {
     await add('light','她竟然把最后一盏灯留给我了。');
     decision['remember']=true;

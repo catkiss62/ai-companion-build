@@ -36,3 +36,6 @@ final _islandMentions = RegExp(
 /// for display and for transfer to the selected recipient.
 String islandNameMentions(String value) =>
     value.replaceAllMapped(_islandMentions, (m) => islandNickname(m[0]!));
+
+Iterable<String> quotedIslandNames(String text) =>
+    _islandMentions.allMatches(text).map((m) => m[0]!);

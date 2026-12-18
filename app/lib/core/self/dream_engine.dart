@@ -183,6 +183,10 @@ class DreamEngine {
           return false;
         }
         // An old paraphrase can reveal just as much as the original quote.
+        if(material.backgroundGuard!=null && !await material.backgroundGuard!(await db.database)){
+          await preempted('discussion_changed_before_review');
+          return false;
+        }
         final input = <String, Object?>{
           if (staleInsights.isNotEmpty) 'recheck_existing': staleInsights.toList(),
           'day': day, 'phase': phase, 'weekly': weeklyReview,
@@ -334,6 +338,7 @@ class DreamEngine {
           DreamContract.records(next['insights']).where((i) => i['updated_at'] == instant.millisecondsSinceEpoch).length +
           DreamContract.records(next['history']).where((i) => i['retired_at'] == instant.millisecondsSinceEpoch).length;
       final committed = await store.commit(next: next, expectedRaw: raw, stamp: material.stamp,
+          backgroundGuard:material.backgroundGuard,
           sources: material.sources, fence: fence, now: instant, manual: manual,
           completed: phase != 'catchup_read', diagnostic: {...diagnostic,
             'status': phase == 'catchup_read' ? 'catchup_read' : needsReview ? 'completed' : 'quiet', 'changed_count': changed});

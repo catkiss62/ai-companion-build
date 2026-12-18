@@ -1,3 +1,4 @@
+import '../database/qq_context_evidence.dart';
 import '../memory/experience_source_policy.dart';
 import '../ai/background_cost_policy.dart';
 import '../ai/first_channel_model.dart';
@@ -94,7 +95,7 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
     String clip(String value) => value.length <= 600 ? value : value.substring(0, 600);
     for (final material in await ConversationSourceStore.recentMaterials(txn,
       limit: 40, notBefore: now.subtract(const Duration(days: 14)), notAfter: now)) {
-      final m = material.message, source = material.source;
+      final m = QqContextEvidence.projected(material).message, source = material.source;
       if (!source.mayGrow || source.stamp.ingestSeq <= 0 ||
           (!m.isUser && !m.isAssistant) || m.content.trim().isEmpty ||
           m.createdAt.millisecondsSinceEpoch <= reset) continue;

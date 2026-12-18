@@ -1,3 +1,5 @@
+import '../database/conversation_source_store.dart';
+import '../database/brain_work_fence.dart';
 import 'dart:convert';
 import '../database/app_database.dart';
 import '../memory/memory_retrieval_policy.dart';
@@ -11,6 +13,7 @@ class DreamMaterial {
     required this.cursor,
     required this.background,
     required this.stamp,
+    this.backgroundGuard,
     required this.hasBacklog,
     required this.bootstrap,
   });
@@ -18,6 +21,7 @@ class DreamMaterial {
   final Map<String, Object?> cursor;
   final List<Map<String, Object?>> background;
   final String stamp;
+  final LocalSourceGuard? backgroundGuard;
   final bool hasBacklog, bootstrap;
   bool get hasNew => sources.any((s) => s.fresh);
 
@@ -233,10 +237,14 @@ class DreamMaterial {
       });
       if (background.length >= 16) break;
     }
-    final discussion = DeepReflectionStore.decode(
-      await db.getSetting(DeepReflectionStore.stateKey) ?? '',
-    )['topic'];
-    if (discussion is Map && discussion['phase'] == 'settled') {
+    final rawDiscussion = await db.getSetting(DeepReflectionStore.stateKey) ?? '';
+    final discussion = DeepReflectionStore.decode(rawDiscussion)['topic'];
+    LocalSourceGuard? backgroundGuard;
+    if (discussion is Map && discussion['phase'] == 'settled' &&
+        await DeepReflectionStore.topicAvailable(handle,discussion)) {
+      backgroundGuard=(tx) async =>
+          await BrainWorkFence.value(tx,DeepReflectionStore.stateKey)==rawDiscussion &&
+          await DeepReflectionStore.topicAvailable(tx,discussion);
       background.add({
         'kind': 'previous_discussed_view',
         'text': DreamStore.clip('${discussion['view']}'),
@@ -254,6 +262,7 @@ class DreamMaterial {
       },
       background: background,
       stamp: stamp,
+      backgroundGuard:backgroundGuard,
       bootstrap: bootstrap,
       hasBacklog:
           consumed < ordered.length ||

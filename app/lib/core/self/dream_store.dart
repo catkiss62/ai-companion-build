@@ -1,3 +1,4 @@
+import '../database/qq_context_evidence.dart';
 import '../memory/experience_source_policy.dart';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
@@ -57,7 +58,8 @@ class DreamStore {
     final provenance = WorldBookTurnContext.decode(
       row['worldbook_context_json'] as String? ?? '',
     );
-    final text = clip(row['content'] as String? ?? '');
+    final raw = row['content'] as String? ?? '';
+    final text = clip(role=='user' ? QqContextEvidence.personalText(raw) : raw);
     if ((role != 'user' && role != 'assistant') ||
         text.trim().isEmpty ||
         provenance.hasRoleplay)
@@ -275,6 +277,7 @@ class DreamStore {
     required Map<String, dynamic> next,
     required String expectedRaw,
     required String stamp,
+    LocalSourceGuard? backgroundGuard,
     required List<DreamSource> sources,
     required BrainWorkFence fence,
     required Map<String, Object?> diagnostic,
@@ -287,7 +290,8 @@ class DreamStore {
       if (!await fence.matches(txn) ||
           !await idle(txn, now, manual: manual) ||
           await BrainWorkFence.value(txn, stateKey) != expectedRaw ||
-          await messageStamp(txn) != stamp)
+          await messageStamp(txn) != stamp ||
+          backgroundGuard!=null && !await backgroundGuard(txn))
         return false;
       final live = await originals(txn, sources.map((s) => s.id));
       if (sources.any((s) => live[s.id]?.fingerprint != s.fingerprint))

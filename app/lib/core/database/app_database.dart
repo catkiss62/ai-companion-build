@@ -11405,14 +11405,18 @@ class AppDatabase {
   /// Read-only candidates for daily companion-facing relationship surfaces.
   /// Residual/acted/dormant and snoozed Thoughts are excluded in SQL so a
   /// large long-running pool cannot crowd current cares out of a bounded read.
-  Future<List<CompanionThought>> currentThoughtsForPresentation({int limit = 30}) async {
+  Future<List<CompanionThought>> currentThoughtsForPresentation({int limit = 30, DateTime? start, DateTime? end}) async {
     final db = await database;
     final now = DateTime.now().millisecondsSinceEpoch;
+    final dated = start!=null && end!=null;
     final rows = await db.query(
       'thoughts',
       where: "lifecycle_state IN ('active','fixation') AND "
-          '(snoozed_until IS NULL OR snoozed_until <= ?)',
-      whereArgs: [now],
+          '(snoozed_until IS NULL OR snoozed_until <= ?)' +
+          (dated ? " AND updated_at>=? AND updated_at<? AND (source GLOB 'relationship/*' "
+            "OR source GLOB 'conversation_turn:*' OR source IN "
+            "('self_drive/thread','self_drive/memory','deferred_followup'))" : ''),
+      whereArgs: [now,if(dated) start.millisecondsSinceEpoch,if(dated) end.millisecondsSinceEpoch],
       orderBy: 'strength DESC, updated_at DESC',
       limit: limit,
     );

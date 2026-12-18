@@ -1,3 +1,4 @@
+import 'qq_context_evidence.dart';
 import '../memory/experience_source_policy.dart';
 import 'derived_source_store.dart';
 import 'dart:convert';
@@ -110,7 +111,7 @@ class ConversationSummaryStore {
       state = 'excluded'; reason = source.reason;
     } else if (material.message.createdAt.isAfter(DateTime.now())) {
       state = 'deferred'; reason = 'future_event_time';
-    } else if (material.message.promptContent.trim().isEmpty) {
+    } else if (QqContextEvidence.projected(material).message.promptContent.trim().isEmpty) {
       state = 'excluded'; reason = 'empty_material';
     } else { state = 'pending'; reason = ''; }
     await txn.insert(table, {'message_id': stamp.id, 'ingest_seq': stamp.ingestSeq,
@@ -169,8 +170,9 @@ class ConversationSummaryStore {
     final materials = <ConversationSourceMaterial>[];
     final batchSize = batchLimit.clamp(1, 36).toInt();
     for (final row in pending) {
-      final material = await ConversationSourceStore.captureMaterial(txn, row['message_id'] as String);
-      if (material == null) continue;
+      final raw = await ConversationSourceStore.captureMaterial(txn, row['message_id'] as String);
+      if (raw == null) continue;
+      final material=QqContextEvidence.projected(raw);
       await _classify(txn, material);
       if (!material.source.stamp.id.startsWith('fishbowl:') &&
           !ExperienceSourcePolicy.report(material.source.stamp.id) && material.source.mayGrow && material.source.stamp.ingestSeq > 0 &&

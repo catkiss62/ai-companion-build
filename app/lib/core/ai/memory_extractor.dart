@@ -302,7 +302,9 @@ class MemoryExtractor {
         originalTimeSources[material.message.role] = material.source.toJson();
       }
     }
-    final usedQqReference=await QqContextEvidence.usedBy(await db.database,assistant.id,assistant.sourceRevision);
+    final personalText=QqContextEvidence.personalText(user.promptContent);
+    final usedQqReference=personalText!=user.promptContent ||
+        await QqContextEvidence.usedBy(await db.database,assistant.id,assistant.sourceRevision);
     // Retrieval and visible expression are separate durable cursors. A
     // roleplay answer is rejected above so it cannot reinforce an ordinary
     // memory merely by repeating it in character.
@@ -711,7 +713,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           requireTimeSources: result.containsKey('_local_memory_time_sources_v1'),
           sourceContextJson: result['_local_memory_source_context_v1'] as String? ??
               MemorySourceContext.capture(user, assistant),
-          userText: user.promptContent,
+          userText: personalText,
           knowledgeReferenceActive:
               worldBookContext.knowledgeSources.isNotEmpty || usedQqReference,
           externalQqReference:usedQqReference,
@@ -1486,9 +1488,9 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         rejected++;
         continue;
       }
-      if (knowledgeReferenceActive || videoCorrectionQuote.isNotEmpty) {
+      if (knowledgeReferenceActive || externalQqReference || videoCorrectionQuote.isNotEmpty) {
         final quote = (item['user_evidence_quote'] as String? ?? '').trim();
-        if (quote.isEmpty || !userText.contains(quote) ||
+        if (quote.isEmpty || !QqContextEvidence.personalText(userText).contains(quote) ||
             (videoCorrectionQuote.isNotEmpty &&
                 (quote.contains(videoCorrectionQuote) || videoCorrectionQuote.contains(quote)))) {
           rejected++;

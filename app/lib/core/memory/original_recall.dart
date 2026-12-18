@@ -173,7 +173,7 @@ class OriginalRecall {
     return _read((tx) async{
       final rows=await ConversationSourceStore.materialsById(tx,docs.expand((d)=>d.ids));
       final quotes = await QqContextEvidence.externalQuotes(tx, rows);
-      final byId={for(final r in rows) r.message.id:r};
+      final byId={for(final r in rows) r.message.id:QqContextEvidence.projected(r)};
       final result=<_Doc,List<_Material>>{};
       for(final doc in docs){
         final items=<_Material>[];

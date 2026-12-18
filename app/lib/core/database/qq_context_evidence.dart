@@ -1,3 +1,4 @@
+import '../models/chat_message.dart';
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../../integrations/qq_private/qq_archive_reader.dart';
@@ -43,9 +44,32 @@ class QqContextEvidence {
     caseSensitive: false,
   );
 
+  static final _external = RegExp(
+    r'(?:群友|群里|私聊|网友|别人|群成员)(?:在群里)?(?:发来|说[：:了过]?|转发|发的|提到)|(?:群聊|群记录|聊天记录)[：:]');
+  static final _own = RegExp(
+    r'(?:^|[，。；,;\n])\s*(?:但(?:是)?|而|不过)?\s*((?:我自己|我本人|我个人|我的|我更|我其实|我喜欢|我不喜欢)[^，。！？；,;“”「」‘’"\n]+)');
+  static String personalText(String raw) {
+    if (!_external.hasMatch(raw) && !archiveRequest(raw)) return raw;
+    // Only unquoted, explicitly first-person clauses can cross this boundary.
+    final plain=raw.replaceAll(RegExp(r'“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*"|『[^』]*』'), ' ');
+    if(RegExp(r'[“”「」‘’"『』]').hasMatch(plain)) return '';
+    return _own.allMatches(plain).map((m)=>m[1]!.trim())
+        .where((v)=>!_external.hasMatch(v) && !_channel.hasMatch(v) && !archiveRequest(v)).join('。');
+  }
+
+  static ConversationSourceMaterial projected(ConversationSourceMaterial raw) {
+    final m=raw.message;
+    if(!m.isUser) return raw;
+    final text=personalText(m.content);
+    if(text==m.content) return raw;
+    // Authorization and edits still refer to the unmodified source stamp.
+    return ConversationSourceMaterial(source:raw.source,message:ChatMessage(
+        id:m.id,role:m.role,content:text,createdAt:m.createdAt));
+  }
+
   static bool independentOriginal(String content) =>
-      !archiveRequest(content) &&
-      !RegExp(r'^(?:转发|引用|聊天记录|[>「“])|(?:群友|群里|私聊|网友|别人|他|她)(?:在群里)?(?:发来|说[：:了过]?|转发|发的)|(?:群聊|群记录|聊天记录)[：:]')
+      personalText(content).trim().isNotEmpty &&
+      !RegExp(r'^(?:转发|引用|聊天记录|[>「“])|(?:他|她)(?:在群里)?(?:发来|说[：:了过]?|转发|发的)')
           .hasMatch(content.trim());
 
   // Midnight or an exclusion can split a pair. For a missing assistant
@@ -103,16 +127,65 @@ class QqContextEvidence {
     r'|(?:那|再|还有|然后|后来|上面|刚才|接着|继续|他|她|他们|她们|谁|我|你).{0,24}(?:说了|说过|回了|回复|讲了|聊了|发了|提到|原话|消息|记录|往前翻).{0,10}'
     r'|(?:说了|回了|发了|聊了)(?:什么|啥))[?？。！! ]*$');
 
+  // Replies are newest first. A broken chain must not silently broaden a
+  // lookup to every conversation or fall back to another user's archive.
+  static Future<({String cue,String cid,int anchor})?> _resume(
+      DatabaseExecutor sql,List<ChatMessage> history,int reset) async {
+    String? cid;
+    var anchor=0;
+    for(var i=0;i+1<history.length;i+=2){
+      final reply=history[i], question=history[i+1];
+      if(!reply.isAssistant || !question.isUser ||
+          question.createdAt.millisecondsSinceEpoch<reset) return null;
+      final previous=question.content.trim();
+      if(!_continue.hasMatch(previous) && !archiveRequest(previous)) return null;
+      final receipts=await sql.rawQuery(
+          'SELECT r.source_stamp FROM qq_receipts r JOIN messages m ON m.id=r.message_id '
+          'JOIN messages u ON u.id=? WHERE m.id=? AND m.source_revision=r.message_revision '
+          'AND m.content=? AND u.content=? AND r.created_at>=? LIMIT 1',
+          [question.id,reply.id,reply.content,question.content,reset]);
+      if(receipts.isEmpty) return null;
+      try {
+        final decoded=jsonDecode(receipts.single['source_stamp'] as String);
+        if(decoded is! List || decoded.isEmpty || decoded.length>1200) return null;
+        final stamps=decoded.map((r)=>Map<String,Object?>.from(r as Map)).toList();
+        for(var j=0;j<stamps.length;j+=200){
+          if(!await QqArchiveReader(sql).matches(stamps.skip(j).take(200).toList())) return null;
+        }
+        final ids=[for(final r in stamps) if(r['table']=='qq_archive') r['id']];
+        if(ids.isEmpty || ids.length>400) return null;
+        final found=await sql.rawQuery('SELECT conversation_id,MAX(seq) AS position,MIN(observed_at) AS oldest '
+            'FROM qq_archive WHERE id IN (${List.filled(ids.length,'?').join(',')}) GROUP BY conversation_id',ids);
+        if(found.length!=1 || (found.single['oldest'] as int)<reset) return null;
+        final id=found.single['conversation_id'] as String;
+        if(cid!=null && cid!=id) return null;
+        cid=id;
+        if(anchor==0) anchor=found.single['position'] as int;
+        if(archiveRequest(previous)) return (cue:previous,cid:id,anchor:anchor);
+      } catch(_){return null;}
+    }
+    return null;
+  }
+
   static Future<({String text,QqContextEvidence? evidence})> read(
-    DatabaseExecutor sql, String query, {String? ownerText, String? previousQuestion}) async {
+    DatabaseExecutor sql, String query, {String? ownerText, String? previousQuestion,List<ChatMessage> history=const []}) async {
     final user = (ownerText ?? query).trim();
     const none = (text:'', evidence:null);
     if (user.isEmpty || _decline.hasMatch(user) || _narration(user)) return none;
     String cue = user;
+    String? pinned;
+    int? anchor;
+    final resetAt=int.tryParse(await BrainWorkFence.value(sql,'conversation_context_reset_at')) ?? 0;
     if (!archiveRequest(user)) {
-      if (_continue.hasMatch(user) && previousQuestion != null &&
+      if (_continue.hasMatch(user) && history.isNotEmpty) {
+        final prior=await _resume(sql,history,resetAt);
+        if(prior==null) return none;
+        cue=prior.cue;
+        pinned=prior.cid;
+        if(user.contains('往前')) anchor=prior.anchor-1;
+      } else if (_continue.hasMatch(user) && previousQuestion != null &&
           archiveRequest(previousQuestion)) {
-        cue = '$previousQuestion\n$user';
+        cue = previousQuestion;
       } else if (!_ask.hasMatch(user)) {
         return none;
       }
@@ -129,7 +202,7 @@ class QqContextEvidence {
     final topic = _archiveShortcut.firstMatch(cue)?[1];
     final keyword = topic != null && !_ask.hasMatch(topic) ? topic : null;
     final text=await QqArchiveReader(sql).privateContext(cue,stamp:stamps,resetAt:reset,
-        keyword:keyword);
+        keyword:keyword,pinned:pinned,through:anchor);
     return (text:text,evidence:stamps.isEmpty?null:QqContextEvidence(stamps,BrainWorkFence(identity:identity)));
   }
   Future<bool> matches(DatabaseExecutor sql) async {

@@ -83,7 +83,7 @@ class ConversationHistoryReader {
       final quotes = await QqContextEvidence.externalQuotes(tx, candidates);
       final topic=window?.topic??'';
       final focused=OriginalTerms.of(topic).isNotEmpty;
-      final eligible=candidates.where((m)=>m.source.mayGrow &&
+      final eligible=candidates.map(QqContextEvidence.projected).where((m)=>m.source.mayGrow &&
           !m.message.id.startsWith('fishbowl:') && !ExperienceSourcePolicy.report(m.message.id) &&
           !quotes.contains(m.message.id) &&
           m.message.promptContent.trim().isNotEmpty &&
