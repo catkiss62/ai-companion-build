@@ -101,8 +101,12 @@ void main() {
     final groupOnly=await brain.buildContext('帮我看看群消息');
     expect(groupOnly.qqContext,contains('书架是群友的'));
     expect(groupOnly.qqContext,isNot(contains('私聊独有内容')));
-    expect((await brain.buildContext('然后呢',previousQuestion:ask)).qqEvidence,isNotNull);
-    expect((await brain.buildContext('换个话题，书架呢',previousQuestion:ask)).qqEvidence,isNull);
+    for (final cue in ['然后呢','那他后来回了什么？','谁说的？','还有什么？','再往前翻']) {
+      expect((await brain.buildContext(cue,previousQuestion:ask)).qqEvidence,isNotNull,reason:cue);
+    }
+    for (final cue in ['换个话题，书架呢','那我的书架放在哪里呢？','那今晚吃什么？']) {
+      expect((await brain.buildContext(cue,previousQuestion:ask)).qqEvidence,isNull,reason:cue);
+    }
   });
 
   test('only independently qualified personal text reaches cloud, trace and cached followup',() async {

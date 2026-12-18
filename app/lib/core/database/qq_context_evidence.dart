@@ -87,8 +87,12 @@ class QqContextEvidence {
     r'群里|群聊|群友|群消息|群记录|群内|这个群|那个群|在群|[qQ]群|私聊记录|qq(?!音乐|飞车|浏览器|邮箱|空间|输入法)', caseSensitive:false);
   static final _ask = RegExp(
     r'查|翻|看|读|搜|找|回忆|记得|谁|什么|怎么样|咋样|怎么了|说了|说过|聊了|聊过|有没有|还有吗|最新|记录|消息呢|在聊|哪[个些]|[?？]');
+  // "那……呢" alone also starts ordinary personal questions. Require a
+  // continuation cue or a question about the preceding conversation.
   static final _continue = RegExp(
-    r'^(?:那|再|还有|然后|后来|上面|刚才|接着|继续|他|她|他们|她们|谁|说了啥|说了什么).{0,28}(?:呢|吗|说了什么|说了啥|回了什么|有回复|查查|看看|翻翻|继续查|再往前|接着说|[?？])[。？！!? ]*$|^(?:然后呢|还有呢|继续查|再往前翻|接着说)[?？。！ ]*$');
+    r'^(?:(?:那)?(?:然后呢|后来呢|还有(?:呢|吗|谁|什么|啥)|谁呢|谁(?:说|发|回)的|[他她]们?呢|接着说|继续查|再查查|再看看|再翻翻|再往前(?:翻翻?|看看|呢)|上面呢)'
+    r'|(?:那|再|还有|然后|后来|上面|刚才|接着|继续|他|她|他们|她们|谁|我|你).{0,24}(?:说了|说过|回了|回复|讲了|聊了|发了|提到|原话|消息|记录|往前翻).{0,10}'
+    r'|(?:说了|回了|发了|聊了)(?:什么|啥))[?？。！! ]*$');
 
   static Future<({String text,QqContextEvidence? evidence})> read(
     DatabaseExecutor sql, String query, {String? ownerText, String? previousQuestion}) async {
