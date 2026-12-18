@@ -3,6 +3,7 @@ import 'package:sqflite/sqflite.dart';
 import '../../integrations/qq_private/qq_archive_reader.dart';
 import '../../integrations/qq_private/qq_history_catalog.dart';
 import 'brain_work_fence.dart';
+import 'conversation_source_store.dart';
 
 /// Small source contract passed from retrieval to the winning App commit.
 /// QQ-derived expression is distinguishable from new App growth evidence.
@@ -27,7 +28,7 @@ class QqContextEvidence {
   // has an explicit conversation scope. App chat needs a user-owned cue.
   static bool archiveRequest(String raw) {
     final q = raw.trim();
-    if (q.isEmpty || _decline.hasMatch(q)) return false;
+    if (q.isEmpty || _decline.hasMatch(q) || _narration(q)) return false;
     if (!_channel.hasMatch(q) && RegExp('qq(音乐|飞车|浏览器|邮箱|空间|输入法)',caseSensitive:false).hasMatch(q)) return false;
     return QqHistoryCatalog.request(q) ||
         (_channel.hasMatch(q) && _ask.hasMatch(q));
@@ -38,8 +39,50 @@ class QqContextEvidence {
       !RegExp(r'^(?:转发|引用|聊天记录|[>「“])|(?:群友|群里|私聊|网友|别人|他|她)(?:在群里)?(?:发来|说[：:了过]?|转发|发的)|(?:群聊|群记录|聊天记录)[：:]')
           .hasMatch(content.trim());
 
+  // Midnight or an exclusion can split a pair. For a missing assistant
+  // check only receipt metadata, without reading out-of-window chat text.
+  static Future<Set<String>> externalQuotes(DatabaseExecutor sql,
+      Iterable<ConversationSourceMaterial> materials) async {
+    final missing = <String,String>{};
+    final present = {for (final m in materials) m.message.id: m.source};
+    final blocked = <String>{};
+    for (final m in materials) {
+      final peer = m.source.assistantMessageId;
+      if (!m.message.isUser || peer == null || !m.source.mayGrow) continue;
+      final other = present[peer];
+      if (other != null && other.reason != 'qq_reference_assistant') continue;
+      if (independentOriginal(m.message.content)) continue;
+      if (other == null) {
+        missing[peer] = m.message.id;
+      } else {
+        blocked.add(m.message.id);
+      }
+    }
+    if (missing.isEmpty || (await sql.rawQuery(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='qq_receipts' LIMIT 1")).isEmpty) {
+      return blocked;
+    }
+    final ids = missing.keys.toList();
+    for (int i = 0; i < ids.length; i += 200) {
+      final page = ids.skip(i).take(200).toList();
+      final rows = await sql.rawQuery(
+          'SELECT m.id FROM messages m JOIN qq_receipts q ON q.message_id=m.id '
+          'AND q.message_revision=COALESCE(m.source_revision,0) '
+          "WHERE m.role='assistant' AND m.id IN (${List.filled(page.length,'?').join(',')})", page);
+      for (final row in rows) {
+        blocked.add(missing[row['id']]!);
+      }
+    }
+    return blocked;
+  }
+
+  // Mentioning something seen in a group does not request its archive.
+  static bool _narration(String text) =>
+      RegExp(r'^我[^，。！？\n]{0,12}(?:在|从)(?:QQ|[Qq]群|群里|群内|群聊|这个群|那个群).{0,10}(?:看到|看见|听说|说了|发了|聊了|读到)').hasMatch(text) &&
+      !RegExp(r'[?？]|(?:你|帮我|请|再)(?:能不能|能|可以|去|帮我|再)?(?:查|找|翻|看|读|搜)|说了什么|聊了什么').hasMatch(text);
+
   static final _decline = RegExp(
-    r'^(?:请|先|你)?(?:不要|不用|别|无需)(?:再)?(?:查|找|翻|看|读|搜|提)|^(?:假如|假设|比如|[>“「"])|修改代码|如何接入|接口怎么|开发功能');
+    r'^(?:请|先|你)?(?:不要|不用|别|无需)(?:再)?(?:查|找|翻|看|读|搜|提)|^(?:如果|假如|假设|比如|[>“「"])|修改代码|如何接入|接口怎么|开发功能');
   static final _channel = RegExp(
     r'群里|群聊|群友|群消息|群记录|群内|这个群|那个群|在群|[qQ]群|私聊记录|qq(?!音乐|飞车|浏览器|邮箱|空间|输入法)', caseSensitive:false);
   static final _ask = RegExp(
@@ -51,7 +94,7 @@ class QqContextEvidence {
     DatabaseExecutor sql, String query, {String? ownerText, String? previousQuestion}) async {
     final user = (ownerText ?? query).trim();
     const none = (text:'', evidence:null);
-    if (user.isEmpty || _decline.hasMatch(user)) return none;
+    if (user.isEmpty || _decline.hasMatch(user) || _narration(user)) return none;
     String cue = user;
     if (!archiveRequest(user)) {
       if (_continue.hasMatch(user) && previousQuestion != null &&

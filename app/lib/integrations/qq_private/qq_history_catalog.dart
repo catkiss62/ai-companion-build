@@ -36,7 +36,7 @@ class QqHistoryCatalog {
   }
   static String kindFor(String query) {
     if(RegExp(r'QQ\s*(私聊|单聊)|私聊记录',caseSensitive:false).hasMatch(query)) return 'private';
-    if(RegExp(r'QQ群|群聊|群友|群里|在群|这个群|那个群|群的.{0,12}(消息|记录)',caseSensitive:false).hasMatch(query)) return 'group';
+    if(RegExp(r'Q群|群聊|群友|群里|群内|在群|群消息|群记录|这个群|那个群|群的.{0,12}(消息|记录)',caseSensitive:false).hasMatch(query)) return 'group';
     return 'all';
   }
   static bool namedReference(String query)=>RegExp(r'这个群|那个群|名为|叫.{1,80}的群').hasMatch(query);

@@ -61,8 +61,8 @@ void main() {
     await dir.delete(recursive:true);
   });
 
-  Future<void> pair(int i,String user,String bot,{bool qq=false,bool fiction=false}) async {
-    final at=now.subtract(Duration(minutes:1000-i));
+  Future<void> pair(int i,String user,String bot,{bool qq=false,bool fiction=false,DateTime? sent}) async {
+    final at=sent ?? now.subtract(Duration(minutes:1000-i));
     await db.insertMessage(ChatMessage(id:'u$i',role:'user',content:user,createdAt:at));
     await db.insertMessage(ChatMessage(id:'a$i',role:'assistant',content:bot,
         createdAt:at.add(const Duration(seconds:1)),
@@ -88,13 +88,19 @@ void main() {
     await store.append(fence:await store.capture(),scope:'fixture',kind:'group',target:'a',
         platformId:'one',sender:'peer',owner:false,text:'书架是群友的',observedAt:ms,receivedAt:ms,images:0);
     final brain=MemoryBrain(db);
-    for(final q in ['我的书架是新的','想听QQ音乐','到家啦','你还记得我的书架吗？']) {
+    await store.append(fence:await store.capture(),scope:'fixture',kind:'private',target:'b',
+        platformId:'two',sender:'peer',owner:false,text:'私聊独有内容',observedAt:ms,receivedAt:ms,images:0);
+    for(final q in ['我的书架是新的','想听QQ音乐','到家啦','你还记得我的书架吗？',
+        '如果我让你查群消息会怎么样？','我刚在群里看到一只猫']) {
       final private=await brain.buildContext(q);
       expect(private.qqContext,isEmpty);
       expect(private.qqEvidence,isNull);
     }
     const ask='群里刚才说了什么？';
     expect((await brain.buildContext(ask)).qqEvidence,isNotNull);
+    final groupOnly=await brain.buildContext('帮我看看群消息');
+    expect(groupOnly.qqContext,contains('书架是群友的'));
+    expect(groupOnly.qqContext,isNot(contains('私聊独有内容')));
     expect((await brain.buildContext('然后呢',previousQuestion:ask)).qqEvidence,isNotNull);
     expect((await brain.buildContext('换个话题，书架呢',previousQuestion:ask)).qqEvidence,isNull);
   });
@@ -150,6 +156,22 @@ void main() {
     }
     final today=await ConversationHistoryReader(db).recallDay(now,query:'今天我们聊了什么？',anchor:now);
     expect(today,isNot(contains('未来')));
+  });
+
+  test('a midnight split cannot turn a QQ quote into a personal statement', () async {
+    await pair(1,'我的书架在南窗','外部内容',qq:true);
+    await pair(2,'群友说他的书架在北窗','群聊回复',qq:true,
+        sent:DateTime(now.year,now.month,now.day).subtract(const Duration(seconds:1)));
+    const query='昨天我们说过的书架在哪里？';
+    final day=await ConversationHistoryReader(db).recallDay(now.subtract(const Duration(days:1)),
+        query:query,anchor:now);
+    final indexed=await search(query);
+    for (final result in [day,indexed]) {
+      expect(result,contains('南窗'));
+      expect(result,isNot(contains('北窗')));
+      expect(result,isNot(contains('外部内容')));
+      expect(result,isNot(contains('群聊回复')));
+    }
   });
 
   test('the shared noun alone cannot cancel either delivery', () {
@@ -240,14 +262,24 @@ void main() {
 
   test('delivered game share and human conversation survive, automatic report does not',() async {
     final sql=await db.database;
-    const live='cedar-share:cedar-play-one', report='cedar-share:cedar-report:two';
-    for (final id in [live,report]) {
+    const live='cedar-share:cedar-play-one';
+    const reports=['cedar-share:cedar-report:two','cedar-share:cedar-terminal:event',
+        'cedar-share:cedar-task:job','cedar-share:legacy:terminal:end'];
+    for (final id in [live,...reports]) {
       await db.insertMessage(ChatMessage(id:id,role:'assistant',isProactive:true,
           proactiveIntent:'social_share',content:'我想和你一起开这个奖',createdAt:now));
     }
     await pair(1,'我们一起拆吧','好');
-    final sources=await DreamStore.originals(sql,['chat:$live','chat:$report','chat:u1']);
+    final sources=await DreamStore.originals(sql,['chat:$live','chat:u1',
+        for (final id in reports) 'chat:$id']);
     expect(sources.keys,unorderedEquals(['chat:$live','chat:u1']));
+    for (final id in reports) {
+      expect(await DeepReflectionStore.topicAvailable(sql,{'source_id':'chat:$id'}),isFalse);
+    }
+    final fence=(await db.captureBrainWorkFence(settingKeys:const [
+      'conversation_context_reset_at','conversation_context_reset_count']))!;
+    final work=(await db.prepareConversationSummary(workFence:fence,minimumMessages:1))!;
+    expect(work.materials.map((m)=>m.message.id),unorderedEquals([live,'u1','a1']));
   });
 
   test('native encoding roles, rank pool, ordered decoding and invalid indices',() {

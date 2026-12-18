@@ -8,8 +8,11 @@ abstract final class ExperienceSourcePolicy {
   static bool scoped(String id) =>
       id.startsWith('fishbowl:') || id.startsWith('cedar-share:');
 
+  // _seedThought prefixes terminal:<event> with cedar- before delivery.
   static bool report(String id) => id.startsWith('cedar-share:') &&
       (id.startsWith('cedar-share:cedar-report:') ||
+       id.startsWith('cedar-share:cedar-terminal:') ||
+       id.startsWith('cedar-share:cedar-task:') ||
        id.contains(':terminal:') || id.contains(':task:'));
 
   static Future<bool> allows(DatabaseExecutor sql, String id,

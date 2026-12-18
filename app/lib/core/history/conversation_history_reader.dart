@@ -80,13 +80,12 @@ class ConversationHistoryReader {
           end.millisecondsSinceEpoch],orderBy:'created_at ASC,id ASC');
       final candidates=await ConversationSourceStore.materialsById(tx,
         rows.map((r)=>r['id'] as String).where((id)=>!excludedMessageIds.contains(id)));
-      final external={for(final m in candidates)
-        if(m.source.reason=='qq_reference_assistant') m.source.userMessageId};
+      final quotes = await QqContextEvidence.externalQuotes(tx, candidates);
       final topic=window?.topic??'';
       final focused=OriginalTerms.of(topic).isNotEmpty;
       final eligible=candidates.where((m)=>m.source.mayGrow &&
           !m.message.id.startsWith('fishbowl:') && !ExperienceSourcePolicy.report(m.message.id) &&
-          (!external.contains(m.message.id) || QqContextEvidence.independentOriginal(m.message.content)) &&
+          !quotes.contains(m.message.id) &&
           m.message.promptContent.trim().isNotEmpty &&
           (!focused || OriginalTerms.specificOverlap(topic,m.message.promptContent) ||
             (topic.runes.length==1 && m.message.promptContent.contains(topic)))).toList();

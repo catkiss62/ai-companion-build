@@ -172,6 +172,7 @@ class OriginalRecall {
     if(docs.isEmpty) return {};
     return _read((tx) async{
       final rows=await ConversationSourceStore.materialsById(tx,docs.expand((d)=>d.ids));
+      final quotes = await QqContextEvidence.externalQuotes(tx, rows);
       final byId={for(final r in rows) r.message.id:r};
       final result=<_Doc,List<_Material>>{};
       for(final doc in docs){
@@ -179,7 +180,7 @@ class OriginalRecall {
         bool userOnly = false;
         for(final row in doc.rows){
           final m=byId[row['id']];
-          if(m==null || m.message.role!=row['role'] ||
+          if(m==null || quotes.contains(m.message.id) || m.message.role!=row['role'] ||
               m.source.stamp.revision!=row['source_revision'] ||
               m.source.stamp.ingestSeq!=row['source_ingest_seq'] ||
               m.message.createdAt.millisecondsSinceEpoch!=row['created_at']) break;
