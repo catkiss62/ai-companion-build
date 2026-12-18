@@ -302,10 +302,10 @@ void main() {
         await waitFor(start);
         expect(spend,findsOneWidget);
         expect(reads,before);
-        await pick(tester,'qwen');
+        await pick(tester,'aliyun');
         await waitFor(find.textContaining('未配置 RAM'));
         expect(spend,findsNothing);
-        await pick(tester,'jev');
+        await pick(tester,'openrouter');
         await waitFor(find.textContaining('未配置 JEV'));
         await pick(tester,'deepseek');
         await close();

@@ -128,6 +128,8 @@ void main() {
       expect(find.byKey(const ValueKey('first-channel-buttons')),findsNothing);
       await tester.tap(find.text('第一通道'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('作品制作模型'));
+      await tester.pumpAndSettle();
       expect(find.text('独立作品 API'), findsNothing);
       expect(find.text('作品 API Key'), findsNothing);
       expect(find.text('作品 Chat Completions 地址'), findsNothing);

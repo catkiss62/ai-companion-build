@@ -1057,9 +1057,9 @@ class _ModelNetworkSettingsPageState
         ),
         body: _loading
             ? const Center(child: CircularProgressIndicator())
-            : ListView(
+            : SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-                children: [
+                child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children: [
                   _sectionFeedback('transfer'),
                   const _ModelFold(
                     title:'记忆召回',
@@ -1597,7 +1597,7 @@ class _ModelNetworkSettingsPageState
                       _sectionFeedback('weather'),
                     ],
                   ),
-                ],
+                ]),
               ),
       );
 
@@ -2199,7 +2199,9 @@ class _ModelFold extends StatelessWidget {
     final theme=Theme.of(context);
     return Card(margin:const EdgeInsets.only(bottom:10),clipBehavior:Clip.antiAlias,
       child:ExpansionTile(
-        key:PageStorageKey<String>('model-fold-$title'),
+        // Keep tile state in the mounted widget. A PageStorageKey here
+        // would also be used for descendant TextField scroll offsets.
+        key:ValueKey<String>('model-fold-$title'),
         expandedCrossAxisAlignment:CrossAxisAlignment.stretch,
         shape:const Border(),collapsedShape:const Border(),
         childrenPadding:const EdgeInsets.fromLTRB(14,0,14,14),
