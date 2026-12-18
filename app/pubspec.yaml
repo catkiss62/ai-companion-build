@@ -130,7 +130,7 @@ publish_to: 'none'
 # Previous release: version: 0.42.228+472
 # Historical validator compatibility: version: 0.42.245+489
 # Previous release: version: 0.42.325+569
-version: 0.42.360+604
+version: 0.42.361+605
 
 environment:
   sdk: '>=3.12.0 <4.0.0'
