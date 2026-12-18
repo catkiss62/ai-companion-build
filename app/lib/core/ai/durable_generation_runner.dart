@@ -1,3 +1,4 @@
+import '../memory/original_recall.dart';
 import '../reference/world_book_history_policy.dart';
 import '../fishbowl/island_photo_library.dart';
 import '../fishbowl/island_client.dart' show IslandError;
@@ -885,6 +886,7 @@ class DurableGenerationRunner {
       final breakthrough = nsfwRoute.playfulFlustered;
       effectiveCancellation.throwIfCancelled();
       final promptBuild = await PromptBuilder(db).buildChatPrompt(
+        originalRequest:const OriginalRequest.live(),
         excludedAssistantSources:{job.assistantMessageId},
         webCancellationToken: effectiveCancellation,
         skipPublicWeb: songOnly,

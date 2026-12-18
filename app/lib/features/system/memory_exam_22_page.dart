@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../../core/platform/android_bridge.dart';
 import 'memory_benchmark.dart';
+import '../../core/memory/recall_provider.dart';
+import '../memory/recall_settings_page.dart';
 
 class MemoryExam22Page extends StatefulWidget {
   const MemoryExam22Page({super.key});
@@ -10,6 +12,9 @@ class MemoryExam22Page extends StatefulWidget {
 
 class _MemoryExam22PageState extends State<MemoryExam22Page> {
   String split='dev', board='M01', batch='ten', stage='';
+  String track='local';
+  bool legacy=false;
+  bool? get cloud=>track=='legacy'?null:track=='qwen';
   bool loading=true, exporting=false, stopping=false, failed=false;
   MemoryExam22? active;
   Map plan={};
@@ -34,12 +39,13 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
   Future<void> _load() async {
     setState((){loading=true;failed=false;});
     try {
-      final p=await MemoryExam22(split,board,(_){}).plan();
+      final p=await MemoryExam22(split,board,(_){},useQwen:cloud).plan();
+      final old=await MemoryExam22(split,board,(_){}).status();
       final data=<String,Map>{};
       for (final b in MemoryExam22.boards.keys) {
-        data[b]=await MemoryExam22(split,b,(_){}).status();
+        data[b]=await MemoryExam22(split,b,(_){},useQwen:cloud).status();
       }
-      if (mounted) setState((){plan=p;reports=data;});
+      if (mounted) setState((){plan=p;reports=data;legacy=old.isNotEmpty;});
     } catch (_) {
       if (mounted) setState(()=>failed=true);
     } finally {
@@ -52,11 +58,20 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
   }
 
   Future<void> _run(bool fresh) async {
-    if (busy) return;
+    if (busy || cloud==null) return;
+    if(cloud==true){
+      try{await RecallSettings.connect();}catch(_){
+        _message('请先配置千问识图的百炼北京官方 API Key。');
+        return;
+      }
+      if(!mounted || busy) return;
+    }
     final yes=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(
       title:Text('${MemoryExam22.splits[split]} · ${MemoryExam22.boards[board]}'),
       content:SingleChildScrollView(child:Text([
-        if (fresh) '本榜已有进度和报告会被替换，其他榜保留。',
+        if(cloud==true) '千问 3.7 将接收合成问题和历史片段，向量与重排单独计费。失败时保留断点，不切到本地成绩。'
+        else '本地模型检索原话，不向千问发送评测内容。整理、作答和判分仍会调用第一通道。',
+        if (fresh) '仅替换所选检索方式下的本榜进度和报告。',
         if (batch=='ten') '本次最多再写入 10 轮历史。未到出题时间时暂时没有分数。'
         else if (batch=='one') '本次推进到下一题判完。第一题前也可能需要整理数百轮历史。'
         else '将连续运行本榜，可能需要数千次模型调用。建议先分段试跑。',
@@ -67,7 +82,7 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
         FilledButton(onPressed:()=>Navigator.pop(context,true),child:Text(fresh?'覆盖并开始':'确认运行')),
       ]));
     if(!mounted || yes!=true || busy) return;
-    final run=MemoryExam22(split,board,(s){if(mounted) setState(()=>stage=s);});
+    final run=MemoryExam22(split,board,(s){if(mounted) setState(()=>stage=s);},useQwen:cloud);
     setState((){active=run;stopping=false;stage='核对题库与断点';});
     try {
       await run.run(fresh:fresh,turnBatch:batch=='ten'?10:null,itemBatch:batch=='one'?1:null);
@@ -85,9 +100,9 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
     if (busy) return;
     setState(()=>exporting=true);
     try {
-      final file=await MemoryExam22(split,board,(_){}).export();
+      final file=await MemoryExam22(split,board,(_){},useQwen:cloud).export();
       await AndroidBridge.instance.saveDiagnosticReport(sourcePath:file.path,
-        suggestedName:'chat-memory-2.2-$split-$board-${DateTime.now().millisecondsSinceEpoch}.json.gz');
+        suggestedName:'chat-memory-2.2-$track-$split-$board-${DateTime.now().millisecondsSinceEpoch}.json.gz');
     } catch (_) {
       _message('导出报告失败，进度已保留');
     } finally {
@@ -157,10 +172,22 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
     final peak=active?.livePeak ?? usage?['peak_cny'] ?? 0.0;
     final unknown=active?.unknownCache ?? usage?['unknown_cache'] ?? 0;
     return PopScope(canPop:active==null && !exporting,child:Scaffold(
-      appBar:AppBar(title:const Text('聊天记忆评测 2.2')),
+      appBar:AppBar(title:const Text('聊天记忆评测 2.2'),actions:[
+        IconButton(tooltip:'日常检索设置',onPressed:busy?null:()=>Navigator.of(context).push(
+          MaterialPageRoute<void>(builder:(_)=>const RecallSettingsPage())),icon:const Icon(Icons.tune)),
+      ]),
       body:SafeArea(child:ListView(padding:const EdgeInsets.fromLTRB(18,6,18,32),children:[
-        _choices(MemoryExam22.splits,split,(v){split=v;_load();}),
-        _choices(MemoryExam22.boards,board,(v){board=v;_load();}),
+        _choices(const {'qwen':'千问 3.7','local':'本地小模型'},track,(v){track=v;_load();}),
+        if(legacy || cloud==null)
+          Align(alignment:Alignment.centerLeft,child:TextButton(onPressed:busy?null:(){
+            track=cloud==null?'local':'legacy';_load();
+          },child:Text(cloud==null?'返回本地小模型':'查看升级前记录'))),
+        Text(cloud==null?'升级前记录 · 仅供查看和导出':cloud==true?
+          '千问向量和重排 · 独立进度，失败时可重试':'本地 BGE 向量 · 独立进度，作答和判分仍用第一通道',
+          style:Theme.of(context).textTheme.bodySmall),
+        const Divider(height:22),
+        _choices(MemoryExam22.splits,split,(v){split=v;if(cloud==null)track='local';_load();}),
+        _choices(MemoryExam22.boards,board,(v){board=v;if(cloud==null)track='local';_load();}),
         const SizedBox(height:12),
         if(loading) const LinearProgressIndicator()
         else if(failed) ...[
@@ -181,6 +208,9 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
           ],
           if(calls>0)
             Text('已统计 $calls 次用量 · 高峰参考价 ¥${peak.toStringAsFixed(4)}'),
+          if(cloud==true)
+            Text('千问检索另计 · 已记录 ${report["recall_tokens"]??0} tokens，约 ¥${((report["recall_tokens"]??0)*0.0000005).toStringAsFixed(4)}（仅成功返回的用量）',
+              style:Theme.of(context).textTheme.bodySmall),
           if(unknown>0) Text('$unknown 次缺少缓存明细，按普通输入估算。',style:Theme.of(context).textTheme.bodySmall),
           if(active?.incompleteUsage ?? (report['unmetered']==true))
             const Text('部分调用没有用量信息，费用统计不完整。'),
@@ -190,18 +220,18 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
               setState(()=>stopping=true);active?.stop();
             },child:Text(stopping?'正在保存进度…':'暂停并保存')),
           ] else ...[
-            if(!ended) ...[
+            if(!ended && cloud!=null) ...[
               _choices(batches,batch,(v)=>setState(()=>batch=v)),
               FilledButton(onPressed:busy?null:()=>_run(false),
                 child:Text(report.isEmpty?'开始本榜':'继续本榜')),
             ],
             if(report.isNotEmpty) ...[
               OutlinedButton(onPressed:busy?null:_export,child:Text(exporting?'导出中…':'导出本榜报告与逐题证据')),
-              TextButton(onPressed:busy?null:()=>_run(true),child:const Text('重新开始本榜')),
+              if(cloud!=null) TextButton(onPressed:busy?null:()=>_run(true),child:const Text('重新开始本榜')),
             ],
           ],
           if(rows.isNotEmpty) Exam22Results(rows:rows, natural:board=='NAT',
-              evidence:split=='dev' && board!='NAT', key:ValueKey('$split/$board')),
+              evidence:split=='dev' && board!='NAT', key:ValueKey('$track/$split/$board')),
           if(active==null && summary is Map && done>0) ..._scores(summary),
           const Divider(height:28),
           const Text('每榜独立保存，不写入日常聊天。短、长、自然权重为 25%、25%、50%。同一套三榜完成后显示总分。'),

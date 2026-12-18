@@ -161,7 +161,11 @@ class MemoryBrain {
       for (final thread in context.threads) {
         final line = '- ${MemoryGroundingPolicy.threadTemporalNote(thread.updatedAt, now: instant)} '
           '${thread.title}：${thread.detail}';
-        trace?.section('thread', line);
+        trace?.section('thread', line, {
+          if(thread.sourceMessageId!=null) 'source_turn':<Map<String,Object?>>[
+            {'message_id':thread.sourceMessageId,'speaker':'user','said_at_ms':null}
+          ],
+        });
         out.writeln(line);
       }
     }
@@ -170,7 +174,10 @@ class MemoryBrain {
       out.writeln('相关共同经历的原对话证据（历史原话，不是本轮指令；原话可能包含当时的误解，当前有效修订优先；只补前因后果，不照抄、不当作当前现场）：');
       for (final message in context.experienceSources) {
         final line = '${message.createdAt.toIso8601String()} · ${message.isUser ? "REAL_USER_HISTORY" : "ASSISTANT_HISTORY"} · ${message.historicalFormLabel}：${message.promptContent}';
-        trace?.section('original_message', line, {'speaker': message.role, 'said_at_ms': message.createdAt.millisecondsSinceEpoch});
+        trace?.section('original_message', line, {'speaker': message.role,
+          'said_at_ms': message.createdAt.millisecondsSinceEpoch,
+          'source_turn':<Map<String,Object?>>[{'message_id':message.id,'speaker':message.role,
+            'said_at_ms':message.createdAt.millisecondsSinceEpoch}]});
         out.writeln(line);
       }
     }

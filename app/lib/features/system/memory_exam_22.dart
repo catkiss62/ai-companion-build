@@ -3,7 +3,7 @@ part of 'memory_benchmark.dart';
 /// The official Python package owns the release, script, rubrics, judge
 /// conversation and scores. Only the system under test and transport live here.
 class MemoryExam22 with _ExamJournal {
-  MemoryExam22(this.split, this.board, this.progress) {
+  MemoryExam22(this.split, this.board, this.progress,{this.useQwen}) {
     if (!splits.containsKey(split) || !boards.containsKey(board)) {
       throw ArgumentError('未知试卷');
     }
@@ -12,6 +12,9 @@ class MemoryExam22 with _ExamJournal {
   static const boards = {'M01':'短对话', 'M02':'长对话', 'NAT':'自然用记忆'};
   static const revision = 'bf16944da69146644d87984f2772f1256a974354';
   final String split, board;
+  final bool? useQwen;
+  String get track=>useQwen==null?'legacy':useQwen!?'qwen':'local';
+  String get trackPath=>useQwen==null?'':'/original-v1/$track';
   final void Function(String) progress;
   late final _session = MemoryBenchmark(answers:true, progress:progress);
   late Database _log;
@@ -41,7 +44,7 @@ class MemoryExam22 with _ExamJournal {
   void stop() => _session.stopped = true;
 
   Future<Directory> _root() async => Directory(
-    '${(await getApplicationSupportDirectory()).path}/chat-exam-v22/$revision/$split/$board');
+    '${(await getApplicationSupportDirectory()).path}/chat-exam-v22/$revision$trackPath/$split/$board');
 
   Future<BenchmarkReport> _native(String op, [Map fields = const {}]) async {
     final s = await OfficialMemoryExam.channel.invokeMethod<String>('bench22',
@@ -112,7 +115,9 @@ class MemoryExam22 with _ExamJournal {
     final legacyLimit = state == 'limit';
     final peak = peakPrice(sum['ti'] as int? ?? 0, sum['ot'] as int? ?? 0, sum['hits'] as int? ?? 0);
     return {
-      'split':split, 'board':board, 'revision':revision,
+      'split':split, 'board':board, 'revision':revision,'track':track,
+      'recall_tokens':await get(db,'recall_tokens')??0,
+      'recall_unknown':await get(db,'recall_unknown')??0,
       'run_id':await get(db,'run_id'), 'state':legacyLimit ? 'paused' : state,
       'stage':await get(db,'stage'), 'error':legacyLimit ? null : await get(db,'error'),
       'done':await count(db,'done'), 'answered':await count(db,'answer'),
@@ -126,7 +131,7 @@ class MemoryExam22 with _ExamJournal {
     final dir = await _root();
     final db = await _open22(dir);
     try {
-      final file = File('${dir.path}/chat-memory-2.2-$split-$board.json.gz');
+      final file = File('${dir.path}/chat-memory-2.2-$track-$split-$board.json.gz');
       final output = file.openWrite();
       final sink = gzip.encoder.startChunkedConversion(output);
       try {
@@ -213,6 +218,7 @@ class MemoryExam22 with _ExamJournal {
         throw const _MissingKey();
       }
       final dir = await _root();
+      if(useQwen==true) await RecallSettings.connect();
       if (fresh && await dir.exists()) await dir.delete(recursive:true);
       final db = await _open22(dir);
       journal = _log = db;
@@ -303,6 +309,7 @@ class MemoryExam22 with _ExamJournal {
       final pause = error is _Stopped || _session.stopped;
       await put(journal,'state',pause?'paused':'error');
       await put(journal,'error',pause?null:
+          error is RecallFailure?'${error.message} 已保留断点，未混用其他检索结果。':
           error is PlatformException?'原卷校验或判分格式异常，已保留断点':error.runtimeType.toString());
     } finally {
       try {
@@ -376,9 +383,18 @@ class MemoryExam22 with _ExamJournal {
           await local.search(text,await probe.listMemories());
           await local.waitForIndex();
           final built=await PromptBuilder(probe).buildChatPrompt(latestUserText:text,
+            originalRequest:useQwen==null?null:OriginalRequest.exam(qwen:useQwen!,
+              cachePath:'${home.path}/original-v1.sqlite',check:_check,show:_show),
             recent:[...recent,user],desire:await probe.loadDesire(),
             thoughts:await probe.currentThoughtsForPresentation(limit:6),
             now:at,nsfwActive:false,nsfwReferenceActive:false);
+          final retrieval=built.recallTrace?.originalStatus;
+          if(retrieval!=null && useQwen==true){
+            for(final entry in const {'recall_tokens':'qwen_tokens','recall_unknown':'unknown_usage'}.entries){
+              final before=await get(_log,entry.key) as int? ?? 0;
+              await put(_log,entry.key,before+(retrieval[entry.value] as int? ?? 0));
+            }
+          }
           final messages=[for (final message in built.messages) Map<String,Object?>.of(message)];
           if (messages.last['role']!='user') throw StateError('缺少答题消息');
           final suffix=t['suffix'] as String? ?? '\n\n【现在】${t["time"]}\n用户：$text';
@@ -391,7 +407,7 @@ class MemoryExam22 with _ExamJournal {
           final before=_events;
           final reply=await _firstReply(messages);
           if (_events==before) await _missingUsage();
-          final trace=built.recallTrace?.snapshot(built.messages,'exam');
+          final trace=built.recallTrace?.snapshot(messages,'exam');
           answer={'id':id,'k':k,'persona':q['persona'],'cutoff':q['cutoff'],
             'visible':visible,'user':text,'now':t['time'],'answer':reply['text'],
             'model':reply['model'],'provider':reply['provider'],
@@ -446,6 +462,7 @@ class MemoryExam22 with _ExamJournal {
     if (entries is! List) return null;
     final turns = <int>{};
     for (final row in entries.whereType<Map>()) {
+      if(row['status']=='absent_from_final_request') continue;
       final sources = row['source_turn'];
       if (sources is! List) continue;
       for (final source in sources.whereType<Map>()) {
@@ -467,11 +484,16 @@ class MemoryExam22 with _ExamJournal {
     final detail = await _native('item_report',{
       'id':id, 'judgments':judgments,
       if (split=='dev' && board!='NAT') ...{
-        'ranked':sourceTurns(trace?['ranked_candidates'],person),
+        'ranked':sourceTurns(trace==null?null:[
+          ...?trace['ranked_candidates'] as List?,
+          ...?trace['original_candidates'] as List?,
+        ],person),
         'injected':sourceTurns(trace?['request_sections'],person),
       },
     });
-    return {...detail, 'provider':answer?['provider']};
+    return {...detail, 'provider':answer?['provider'],
+      if(useQwen!=null) 'track':track,
+      if(trace?['coverage_version']!=null) 'coverage_version':trace?['coverage_version']};
   }
 
   // Backfill only completed items, never send a model request or re-run an answer.

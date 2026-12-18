@@ -1,3 +1,4 @@
+import '../memory/original_policy.dart';
 import 'dart:convert';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
@@ -62,30 +63,36 @@ class ConversationHistoryReader {
     status: AgentToolStatus.noResult, displayText: note, promptData: note, resultCount: 0);
 
   /// Bounded, source-checked excerpts for a day explicitly requested in chat.
-  Future<String> recallDay(DateTime day, {Set<String> excludedMessageIds = const {}}) async {
+  Future<String> recallDay(DateTime day, {String query="", DateTime? anchor, Set<String> excludedMessageIds = const {}}) async {
     final fence = await db.captureBrainWorkFence();
     if (fence == null) return '';
-    final start = DateTime(day.year, day.month, day.day);
-    final end = DateTime(day.year, day.month, day.day + 1);
+    final window=SpokenWindow.parse(query,anchor??day);
+    final start = window?.from ?? DateTime(day.year, day.month, day.day);
+    final end = window?.until ?? DateTime(day.year, day.month, day.day + 1);
+    final reset=await db.conversationContextResetAt();
     final lines = await db.readSourceSnapshot(workFence: fence, read: (tx) async {
       final rows = await tx.query('messages', columns: ['id'],
         where: "role IN ('user','assistant') AND created_at >= ? AND created_at < ?",
-        whereArgs: [start.millisecondsSinceEpoch, end.millisecondsSinceEpoch],
-        orderBy: 'created_at DESC,id DESC', limit: 32);
-      final snippets = <String>[];
-      for (final row in rows) {
-        final id = row['id'] as String;
-        if (excludedMessageIds.contains(id)) continue;
-        final material = await _material(tx, id);
-        if (material == null) continue;
-        final text = material.message.promptContent;
-        if (text.trim().isEmpty) continue;
-        final excerpt = clip(text, 260);
-        snippets.add(_historyLine(material.message,
-          excerpt: excerpt.length == text.length ? excerpt : '$excerpt…〔摘录截断〕'));
-        if (snippets.length == 6) break;
+        whereArgs: [reset!=null && reset.isAfter(start)?reset.millisecondsSinceEpoch:start.millisecondsSinceEpoch,
+          end.millisecondsSinceEpoch],orderBy:'created_at ASC,id ASC');
+      final candidates=await ConversationSourceStore.materialsById(tx,
+        rows.map((r)=>r['id'] as String).where((id)=>!excludedMessageIds.contains(id)));
+      final eligible=candidates.where((m)=>m.source.mayGrow &&
+        m.message.promptContent.trim().isNotEmpty).toList();
+      final topic=window?.topic??'';
+      final indexes=List.generate(eligible.length,(i)=>i);
+      var selected=indexes;
+      if(indexes.length>6){
+        if(OriginalTerms.of(topic).isEmpty){
+          selected=[for(int i=0;i<6;i++) (i*(indexes.length-1)/5).round()];
+        }else{
+          final scores=OriginalTerms.bm25([for(final m in eligible) OriginalTerms.of(m.message.promptContent)],topic);
+          indexes.sort((a,b)=>scores[b].compareTo(scores[a]));
+          selected=indexes.take(6).toList()..sort();
+        }
       }
-      return snippets.reversed.toList(growable: false);
+      return [for(final i in selected) _historyLine(eligible[i].message,
+        excerpt:OriginalTerms.clip(eligible[i].message.promptContent,260,query:topic))];
     });
     if (lines == null) return '';
     final date = start.toIso8601String().split('T').first;

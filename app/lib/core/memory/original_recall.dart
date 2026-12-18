@@ -1,0 +1,494 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite/sqflite.dart';
+
+import '../database/app_database.dart';
+import '../database/brain_work_fence.dart';
+import '../database/conversation_source_store.dart';
+import '../history/conversation_history_reader.dart';
+import '../models/chat_message.dart';
+import 'conversation_recall_policy.dart';
+import 'local_semantic_index.dart';
+import 'original_policy.dart';
+import 'recall_provider.dart';
+import 'turn_recall_trace.dart';
+
+typedef _Material = ConversationSourceMaterial;
+typedef _Rows = Map<_Doc,List<_Material>>;
+
+class OriginalRequest {
+  const OriginalRequest.live() : exam=null,cachePath=null,check=null,show=null;
+  const OriginalRequest.exam({required bool qwen, required this.cachePath,
+    required this.check,required this.show}) : exam=qwen;
+  final bool? exam;
+  final String? cachePath;
+  final void Function()? check;
+  final void Function(String)? show;
+}
+
+class _Doc {
+  _Doc(this.rows): key=sha256.convert(utf8.encode(jsonEncode(
+      [for(final row in rows) [row['id'],row['created_at'],row['role'],
+        row['source_revision'],row['source_ingest_seq']]]))).toString();
+  final List<Map<String,Object?>> rows;
+  final String key;
+  Iterable<String> get ids=>rows.map((r)=>r['id'] as String);
+  int get time=>rows.first['created_at'] as int;
+  Uint8List? terms;
+  String kind='',stamp='';
+  int due=0;
+  bool stop=false, hasVector=false, dueNow=false;
+  double lexical=0,semantic=-1,score=0;
+  double? rerank;
+  List<Map<String,Object?>> get sources=>[for(final r in rows)
+    {'speaker':r['role'],'message_id':r['id'],'said_at_ms':r['created_at'],
+      'revision':r['source_revision']}];
+
+  // Two 32-bit words per posting. No original text in the disposable cache.
+  void index(List<_Material> items,bool temporary){
+    final tf=OriginalTerms.of(items.map((m)=>m.message.content).join('\n'));
+    final pairs=Uint32List(tf.length*2);
+    var n=0;
+    tf.forEach((k,v){pairs[n++]=k;pairs[n++]=v;});
+    terms=pairs.buffer.asUint8List();
+    stamp=signature(items);
+    final user=items.first.message;
+    if(!user.isUser) return;
+    kind=MentionDate.kind(user.content);
+    stop=MentionDate.blocked(user.content);
+    final date=MentionDate.due(user.content,user.createdAt);
+    if(date!=null) due=MentionDate.key(date);
+  }
+  static String signature(List<_Material> m)=>sha256.convert(utf8.encode(jsonEncode([
+    for(final row in m) [row.source.stamp.contentHash,row.source.eligibilityToken],
+  ]))).toString();
+  bool get temporary=>ids.any((i)=>i.startsWith('tail-') || i.startsWith('live-'));
+  Map<String,Object?> record()=>{'k':key,'terms':terms,'stamp':stamp,'kind':kind,
+    'due':due,'stop':stop?1:0};
+  void restore(Map<String,Object?> r,String vector){
+    terms=r['terms'] as Uint8List;
+    if(terms!.length%8!=0) throw const FormatException();
+    stamp=r['stamp'] as String;
+    kind=r['kind'] as String;
+    due=r['due'] as int;
+    stop=r['stop']==1;
+    hasVector=r['encoded']==1;
+  }
+  Map<int,int> frequencies(){
+    final bytes=ByteData.sublistView(terms!);
+    return {for(int i=0;i<bytes.lengthInBytes;i+=8)
+      bytes.getUint32(i,Endian.host):bytes.getUint32(i+4,Endian.host)};
+  }
+}
+
+class OriginalRecall {
+  OriginalRecall(this.db,this.request,this.trace);
+  final AppDatabase db;
+  final OriginalRequest request;
+  final TurnRecallTrace trace;
+  late final BrainWorkFence _fence;
+  late final RecallSettings _settings;
+  final _clock=Stopwatch();
+  final _stats=<String,Object?>{};
+  QwenRecallClient? _api;
+  late Database _cache;
+  late String _path;
+  bool get _exam=>request.exam!=null;
+
+  Future<String> search({required String query,required DateTime now,
+      required List<ChatMessage> recent,required Set<String> excluded,
+      required Set<String> factSources, required Set<String> alreadyQuoted}) async {
+    if(_exam!=db.isSimulation || query.trim().isEmpty || SpokenWindow.outside(query)) return '';
+    _clock.start();
+    try{
+      _settings=_exam ? RecallSettings(enabled:true,cloud:request.exam!) : await RecallSettings.read();
+      if(!_settings.enabled) return '';
+      final fence=await db.captureBrainWorkFence(settingKeys:['conversation_context_reset_at']);
+      if(fence==null) throw const RecallFailure('资料已切换');
+      _fence=fence;
+      final scope=sha256.convert(utf8.encode(jsonEncode([_fence.identity,
+          _fence.expectedSettings,LocalSemanticIndex.modelIdentity,QwenRecallClient.embedding,
+          QwenRecallClient.dimensions]))).toString();
+      _path=request.cachePath??'${(await getApplicationCacheDirectory()).path}/ordinary-$scope.sqlite';
+      _cache=await openDatabase(_path,singleInstance:false,version:1,onCreate:(tx,_) async{
+        await tx.execute('CREATE TABLE postings(k TEXT PRIMARY KEY,terms BLOB,stamp TEXT,kind TEXT,'
+            'due INTEGER,stop INTEGER,bge BLOB,qwen BLOB)');
+      });
+      try{
+        return await _retrieve(query,now,recent,excluded,factSources,alreadyQuoted);
+      }finally{
+        await _cache.close();
+      }
+    } catch(error){
+      request.check?.call();
+      _stats['error']=error is RecallFailure?error.message:'检索不可用';
+      if(error is DatabaseException || error is FormatException){
+        try{await deleteDatabase(_path);}catch(_){}
+      }
+      if(_exam) {
+        if(error is RecallFailure) rethrow;
+        throw const RecallFailure('原话索引不可用，请重试。');
+      }
+      return '';
+    }finally{
+      if(_stats.isNotEmpty) trace.originalStatus={..._stats,
+        'elapsed_ms':_clock.elapsedMilliseconds,
+        if(_api!=null) ...{'qwen_calls':_api!.calls,'qwen_tokens':_api!.tokens,
+          'unknown_usage':_api!.missing}};
+    }
+  }
+
+  Future<T> _read<T extends Object>(Future<T> Function(DatabaseExecutor) read) async{
+    final result=await db.readSourceSnapshot(workFence:_fence,read:read);
+    if(result==null) throw const RecallFailure('资料已切换');
+    return result;
+  }
+
+  // Revalidate both sides together. A stale index can never authorize reading,
+  // sending or quoting deleted, edited, unpaired, roleplay or QQ material.
+  Future<_Rows> _load(Iterable<_Doc> docs) async {
+    if(docs.isEmpty) return {};
+    return _read((tx) async{
+      final rows=await ConversationSourceStore.materialsById(tx,docs.expand((d)=>d.ids));
+      final byId={for(final r in rows) r.message.id:r};
+      final result=<_Doc,List<_Material>>{};
+      for(final doc in docs){
+        final items=< _Material>[];
+        for(final row in doc.rows){
+          final m=byId[row['id']];
+          if(m==null || !m.source.mayGrow || m.message.role!=row['role'] ||
+              m.source.stamp.revision!=row['source_revision'] ||
+              m.source.stamp.ingestSeq!=row['source_ingest_seq'] ||
+              m.message.createdAt.millisecondsSinceEpoch!=row['created_at'] ||
+              m.message.content.trim().isEmpty) break;
+          if(doc.rows.length==2 && (m.source.userMessageId!=doc.ids.first ||
+              m.source.assistantMessageId!=doc.ids.last)) break;
+          items.add(m);
+        }
+        if(items.length==doc.rows.length &&
+            (doc.stamp.isEmpty || _Doc.signature(items)==doc.stamp)) result[doc]=items;
+      }
+      return result;
+    });
+  }
+
+  Future<List<_Doc>> _catalog(DateTime now,SpokenWindow? window,Set<String> excluded) async{
+    final reset=int.tryParse(_fence.expectedSettings['conversation_context_reset_at']??'')??0;
+    final start=math.max(reset,window?.from.millisecondsSinceEpoch??0);
+    final end=math.min(now.millisecondsSinceEpoch,window?.until.millisecondsSinceEpoch??now.millisecondsSinceEpoch);
+    final rows=await _read((tx)=>tx.query('messages',
+      columns:['id','role','created_at','source_revision','source_ingest_seq'],
+      where:"role IN ('user','assistant') AND is_proactive=0 AND created_at>=? AND created_at<?",
+      whereArgs:[start,end],orderBy:'created_at ASC,id ASC'));
+    final docs=<_Doc>[];
+    for(int i=0;i<rows.length;i++){
+      final parts=[rows[i]];
+      if(rows[i]['role']=='user' && i+1<rows.length && rows[i+1]['role']=='assistant'){
+        parts.add(rows[++i]);
+      }
+      if(parts.any((r)=>excluded.contains(r['id']))) continue;
+      docs.add(_Doc(parts));
+    }
+    return docs;
+  }
+
+  Future<List<_Doc>> _prepare(List<_Doc> docs,bool dated) async{
+    final vector=_settings.cloud?'qwen':'bge';
+    final byKey={for(final doc in docs) doc.key:doc};
+    final stale=<String>[];
+    // Small pages avoid Android CursorWindow limits.
+    int after=0;
+    while(true){
+      request.check?.call();
+      final page=await _cache.rawQuery('SELECT rowid,k,terms,stamp,kind,due,stop,'
+        '$vector IS NOT NULL AS encoded FROM postings WHERE rowid>? ORDER BY rowid LIMIT 192',[after]);
+      if(page.isEmpty) break;
+      for(final r in page){
+        after=r['rowid'] as int;
+        final k=r['k'] as String;
+        final doc=byKey[k];
+        if(doc!=null){doc.restore(r,vector);}else if(!dated && !_exam){stale.add(k);}
+      }
+      if(page.length<192) break;
+    }
+    if(stale.isNotEmpty){
+      final batch=_cache.batch();
+      for(final k in stale){batch.delete('postings',where:'k=?',whereArgs:[k]);}
+      await batch.commit(noResult:true);
+    }
+    final missing=docs.reversed.where((d)=>d.terms==null).toList();
+    var admitted=0;
+    for(int n=0;n<missing.length;n+=48){
+      request.check?.call();
+      if(!dated && !_exam && (admitted>=144 || (n>0 && _clock.elapsedMilliseconds>400))) break;
+      final batch=_cache.batch();
+      final live=await _load(missing.skip(n).take(48));
+      for(final entry in live.entries){
+        final d=entry.key;
+        d.index(entry.value,d.temporary);
+        admitted++;
+        if(!(_exam && d.temporary)){
+          batch.insert('postings',d.record(),conflictAlgorithm:ConflictAlgorithm.replace);
+        }
+      }
+      await batch.commit(noResult:true);
+    }
+    return docs.where((d)=>d.terms!=null).toList();
+  }
+
+  String _text(List<_Material> rows)=>rows.map((m)=>
+      '${m.message.isUser?"用户":"助手"}：${OriginalTerms.clip(m.message.content,480)}').join('\n');
+
+  void _checkCloud() {
+    request.check?.call();
+    if(!_exam && _clock.elapsedMilliseconds>=3200) throw const RecallFailure('千问检索超时');
+  }
+  Duration get _budget=>Duration(milliseconds:_exam?16000:math.max(1,3200-_clock.elapsedMilliseconds));
+
+  Future<void> _authorize() async {
+    _checkCloud();
+    if(!_exam){
+      final live=await RecallSettings.read();
+      if(!live.enabled || !live.cloud || live.dense!=_settings.dense || live.rerank!=_settings.rerank){
+        throw const RecallFailure('检索设置已变更');
+      }
+    }
+    await _read((_) async=>true);
+    _checkCloud();
+  }
+
+  Future<void> _dense(List<_Doc> docs,String query,bool cloud) async {
+    final model=cloud?'qwen':'bge';
+    final width=cloud?QwenRecallClient.dimensions:512;
+    if(!cloud && !db.semanticMemoryIndex.enabled) throw const RecallFailure('本地向量模型未启用');
+    final watch=Stopwatch()..start();
+    Future<List<Float32List>> encode(List<String> texts) async {
+      request.check?.call();
+      if(cloud){
+        await _authorize();
+        return _api!.embed(texts,_budget);
+      }
+      final budget=Duration(milliseconds:_exam?15000:math.max(1,700-watch.elapsedMilliseconds));
+      return db.semanticMemoryIndex.encodeBatch(texts,budget);
+    }
+    final missing=docs.where((d)=>!d.hasVector).toList()
+      ..sort((a,b)=>b.lexical.compareTo(a.lexical)!=0?b.lexical.compareTo(a.lexical):b.time.compareTo(a.time));
+    final byKey={for(final d in docs) d.key:d};
+    final batchSize=cloud?19:4;
+    late Float32List q;
+    for(int n=0;n<math.max(missing.length,1);n+=batchSize){
+      request.check?.call();
+      if(_exam && missing.length>batchSize) request.show?.call(
+          '${cloud?"千问":"本地"}原话向量 · ${math.min(n+batchSize,missing.length)} / ${missing.length}');
+      final live=await _load(missing.skip(n).take(batchSize));
+      if(live.isEmpty && n>0) continue;
+      final vectors=await encode([if(n==0) query,...live.values.map(_text)]);
+      int i=0;
+      if(n==0) q=vectors[i++];
+      final batch=_cache.batch();
+      for(final doc in live.keys){
+        final v=vectors[i++];
+        if(v.length!=width || v.any((x)=>!x.isFinite)) throw const RecallFailure('向量异常');
+        doc.semantic=OriginalTerms.cosine(q,v);
+        if(!(_exam && doc.temporary)){
+          batch.update('postings',{model:Uint8List.sublistView(v)},where:'k=? AND stamp=?',whereArgs:[doc.key,doc.stamp]);
+        }
+      }
+      await batch.commit(noResult:true);
+      if(!_exam) break;
+    }
+    int after=0;
+    while(true){
+      request.check?.call();
+      final page=await _cache.rawQuery('SELECT rowid,k,$model FROM postings WHERE rowid>? AND $model IS NOT NULL ORDER BY rowid LIMIT 96',[after]);
+      if(page.isEmpty) break;
+      for(final row in page){
+        after=row['rowid'] as int;
+        final doc=byKey[row['k']];
+        if(doc==null) continue;
+        final bytes=row[model] as Uint8List;
+        if(bytes.length!=width*4) throw const FormatException();
+        final v=Uint8List.fromList(bytes).buffer.asFloat32List();
+        doc.semantic=OriginalTerms.cosine(q,v);
+      }
+      if(page.length<96) break;
+    }
+    _stats['semantic_docs']=docs.where((d)=>d.semantic>=-0.99).length;
+    _stats['encoder']=cloud?QwenRecallClient.embedding:LocalSemanticIndex.modelIdentity;
+  }
+
+  List<_Doc> _rank(List<_Doc> docs,Set<String> facts, bool dated){
+    final lexical=docs.where((d)=>d.lexical>0).toList()..sort((a,b)=>b.lexical.compareTo(a.lexical));
+    final semantic=docs.where((d)=>d.semantic>-1).toList()..sort((a,b)=>b.semantic.compareTo(a.semantic));
+    for(final d in docs){
+      d.score=(d.dueNow?1.0:0.0)+(d.ids.any(facts.contains)?0.024:0.0);
+    }
+    for(int n=0;n<math.min(80,lexical.length);n++){
+      lexical[n].score+=1/(12+n);
+    }
+    for(int n=0;n<math.min(80,semantic.length);n++){
+      if(semantic[n].semantic>0 || _settings.cloud) semantic[n].score+=1/(12+n);
+    }
+    final ranked=docs.where((d)=>d.score>0 || dated).toList()..sort(_compare);
+    return ranked.take(40).toList();
+  }
+  static int _compare(_Doc a,_Doc b){
+    final cmp=b.score.compareTo(a.score);
+    return cmp==0?b.time.compareTo(a.time):cmp;
+  }
+
+  Future<String> _retrieve(String query,DateTime now,List<ChatMessage> recent,
+      Set<String> excluded,Set<String> facts,Set<String> quoted) async{
+    final window=SpokenWindow.parse(query,now);
+    final dated=window!=null;
+    final today=MentionDate.key(now.toLocal());
+    final near={for(final m in recent)m.id};
+    final catalog=await _catalog(now,window,{...excluded,...quoted,...near});
+    final docs=await _prepare(catalog,dated);
+    _stats.addAll({'route':_settings.cloud?'qwen':'local','dated':dated,
+      'visible':catalog.length,'indexed':docs.length,'recent_excluded':near.length});
+    if(docs.isEmpty) return '';
+    final clean=OriginalTerms.clip(query.trim(),320);
+    final subject=window?.topic??clean;
+    final broad=dated && OriginalTerms.of(subject).isEmpty;
+    final follow=!dated && ConversationRecallPolicy.isFollowup(clean);
+    final prior=recent.reversed.where((m)=>m.isUser && m.content!=query).firstOrNull;
+    for(int n=0;n<docs.length;n+=256){
+      request.check?.call();
+      final part=docs.skip(n).take(256).toList();
+      // Accumulate against a common corpus below; yield between large pages.
+      if(part.isNotEmpty && n>0) await Future<void>.delayed(Duration.zero);
+    }
+    if(!broad){
+      final tf=docs.map((d)=>d.frequencies()).toList();
+      final scores=OriginalTerms.bm25(tf,subject);
+      final secondary=follow && prior!=null ?
+          OriginalTerms.bm25(tf,OriginalTerms.clip(prior.content,96)):null;
+      for(int i=0;i<docs.length;i++){
+        docs[i].lexical=scores[i]+(secondary?[i]??0)*0.25;
+      }
+    }
+    if(!dated && _settings.events && MentionDate.eligible(clean)){
+      final seen=<String>{};
+      var blocked=false;
+      for(final m in recent.reversed){
+        if(m.content==query) continue;
+        final kind=MentionDate.kind(m.content);
+        if(kind.isNotEmpty) seen.add(kind);
+        if(m.isUser && kind.isEmpty && MentionDate.blocked(m.content)) blocked=true;
+      }
+      for(final d in docs.reversed){
+        if(blocked) break;
+        if(d.stop && d.kind.isEmpty){blocked=true;break;}
+        if(d.kind.isEmpty || !seen.add(d.kind)) continue;
+        if(!d.stop && d.due==today){d.dueNow=true;break;}
+      }
+    }
+    List<_Doc> ranked=[];
+    var cloud=_settings.cloud;
+    if(!broad && cloud){
+      try{
+        _api=await RecallSettings.connect();
+        if(_settings.dense) await _dense(docs,clean,true);
+        ranked=_rank(docs,facts,dated);
+        if(_settings.rerank && ranked.isNotEmpty){
+          final top=await _load(ranked.take(20));
+          if(top.isNotEmpty){
+            await _authorize();
+            final scores=await _api!.rank(clean,top.values.map(_text).toList(),_budget);
+            int i=0;
+            for(final d in top.keys){
+              d.rerank=scores[i++];
+              d.score=(d.dueNow?1.0:0.0)+d.rerank!+0.08*d.score;
+            }
+            ranked=top.keys.toList()..sort(_compare);
+            _stats['reranker']=QwenRecallClient.reranker;
+          }
+        }
+      } catch(e) {
+        request.check?.call();
+        if(_exam) rethrow;
+        _stats['fallback']=e is RecallFailure?e.message:'千问不可用';
+        _stats['route']='local';
+        _stats.remove('encoder');
+        _stats.remove('semantic_docs');
+        cloud=false;
+        for(final d in docs){
+          d.semantic=-1;d.rerank=null;
+          // The vector columns have different dimensions. Only read BGE here.
+          d.hasVector=false;
+        }
+      }
+    }
+    if(!cloud && !broad){
+      if(_settings.dense){
+        try{
+          await _dense(docs,clean,false);
+        }catch(e){
+          request.check?.call();
+          if(_exam && db.semanticMemoryIndex.enabled) throw const RecallFailure('本地向量暂不可用，请重试。');
+          _stats['fallback_local']='本地向量不可用';
+          _stats['route']='lexical';
+        }
+      }
+      ranked=_rank(docs,facts,dated);
+    }
+    if(broad){
+      _stats['route']='calendar';
+      final count=math.min(3,docs.length);
+      ranked=[for(int n=0;n<count;n++) docs[count==1?0:(n*(docs.length-1)/(count-1)).round()]];
+    }
+    final live=await _load(ranked);
+    _stats['stale']=ranked.length-live.length;
+    var rank=0;
+    for(final d in live.keys){
+      trace.originalCandidates.add({'rank':++rank,'source_turn':d.sources,
+        'lexical':d.lexical,'semantic':d.semantic>=-0.99?d.semantic:null,
+        'rerank':d.rerank,'due':d.dueNow});
+    }
+    final excerpts=<String>[];
+    final used=<String>{};
+    int remaining=1050;
+    // Same-day soft cues are not instructions to act or a claim of completion.
+    final generic=RegExp(r'^(嗯+|好[的啊吧]?|哈哈+|晚安|早安|在吗|下班了?|到家了?|回来了?|忙完了?)[啦呀哎哦！。!？?~～ ]*$').hasMatch(clean);
+    for(final entry in live.entries){
+      if(excerpts.length==3 || remaining<100) break;
+      final d=entry.key;
+      if(!dated && !d.dueNow){
+        if(generic) continue;
+        if(d.rerank!=null && d.rerank!<0.06 && !d.ids.any(facts.contains)) continue;
+        if(d.rerank==null && d.lexical<1.5 && d.semantic<0.58 && !d.ids.any(facts.contains)) continue;
+      }
+      final lines=<String>[];
+      final sources=<Map<String,Object?>>[];
+      var truncated=false;
+      for(final item in entry.value){
+        final m=item.message;
+        if(remaining<80 || !used.add(m.content.trim())) continue;
+        final role=m.isUser?'REAL_USER_HISTORY':'ASSISTANT_HISTORY';
+        final label=m.createdAt.toLocal().toIso8601String().substring(0,16).replaceAll('T',' ');
+        final text=OriginalTerms.clip(m.content,math.min(remaining-52,m.isUser?210:105),query:subject);
+        final line='[$role $label] ${jsonEncode(text)}';
+        if(line.length>remaining) continue;
+        remaining-=line.length;
+        lines.add(line);
+        truncated=truncated || text!=m.content;
+        sources.add(d.sources.firstWhere((s)=>s['message_id']==m.id));
+      }
+      if(lines.isEmpty) continue;
+      final block=[if(d.dueNow)'当时预计今天，未确认是否完成，不主动催促。',...lines].join('\n');
+      excerpts.add(block);
+      trace.section(dated?'spoken_date':d.dueNow?'event_date':'original_turn',block,
+          {'source_turn':sources,'truncated':truncated,'rank':ranked.indexOf(d)+1});
+    }
+    _stats['selected']=excerpts.length;
+    if(excerpts.isEmpty) return '';
+    return '【${dated?"按发言时间查到的普通聊天摘录":"相关普通聊天原话"}】${ConversationHistoryReader.contract}\n'
+       '注意当时与现在的区别，同一件事以最新明确更正为准。无关内容不用提。\n${excerpts.join("\n\n")}';
+  }
+}

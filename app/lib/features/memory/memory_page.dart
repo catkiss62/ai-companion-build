@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'recall_settings_page.dart';
 
 import 'package:flutter/material.dart';
 
@@ -359,6 +360,9 @@ class _MemoryPageState extends State<MemoryPage> {
       appBar: AppBar(
         title: const Text('本地记忆库'),
         actions: [
+          IconButton(tooltip:'原话检索设置',icon:const Icon(Icons.tune),
+            onPressed:()=>Navigator.of(context).push(MaterialPageRoute<void>(
+              builder:(_)=>const RecallSettingsPage()))),
           TextButton(
             onPressed: openingGalaxy ? null : _openGalaxy,
             child: const Text('记忆星谷'),

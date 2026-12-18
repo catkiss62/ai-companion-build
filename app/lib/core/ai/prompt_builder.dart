@@ -1,4 +1,5 @@
 import '../memory/turn_recall_trace.dart';
+import '../memory/original_recall.dart';
 import '../fishbowl/island_service.dart';
 import '../rules/user_address_policy.dart';
 import '../database/qq_context_evidence.dart';
@@ -156,6 +157,7 @@ class PromptBuilder {
     required DesireSnapshot desire,
     required List<CompanionThought> thoughts,
     int memoryLimit = 8,
+    OriginalRequest? originalRequest,
     Set<String> excludedAssistantSources = const {},
     PromptGenerationMode mode = PromptGenerationMode.userTurn,
     String? retrievalQuery,
@@ -245,16 +247,34 @@ class PromptBuilder {
             retrievalQuery == null && !freshTopicSourceOnly && !worldBookContext.hasRoleplay
         ? ConversationRecallPolicy.historyDay(baseQuery, now: instant)
         : null;
-    final datedHistory = requestedHistoryDay == null
-        ? ''
-        : await ConversationHistoryReader(db).recallDay(requestedHistoryDay,
-            excludedMessageIds: {latestUserMessageId, ...excludedAssistantSources});
     final promptRecent = worldBookContext.hasRoleplay
         ? WorldBookHistoryPolicy.forActiveRoleplay(
             recent,
             worldBookContext.roleplaySessionId,
           )
         : WorldBookHistoryPolicy.withoutRoleplayTurns(recent);
+    var originals='';
+    if(originalRequest!=null && recallTrace!=null && memoryContext!=null &&
+        !worldBookContext.hasRoleplay && !freshTopicSourceOnly && retrievalQuery==null &&
+        nsfwActive!=true && nsfwReferenceActive!=true && !directVideoShare &&
+        promptRecent.isNotEmpty && promptRecent.last.isUser && !promptRecent.last.hasAttachments){
+      originals=await OriginalRecall(db,originalRequest,recallTrace).search(
+        query:promptRecent.last.content,now:now??promptRecent.last.createdAt,
+        recent:promptRecent,excluded:{latestUserMessageId,...excludedAssistantSources},
+        factSources:{for(final item in memoryContext.relevant) item.sourceUserMessageId},
+        alreadyQuoted:{for(final m in memoryContext.experienceSources) m.id});
+      if(recallTrace.originalStatus!=null){
+        for(final m in promptRecent){
+          if(m.id==latestUserMessageId || m.promptContent.isEmpty) continue;
+          recallTrace.recentEvidence.add((role:m.role,text:m.promptContent,source:{
+            'message_id':m.id,'speaker':m.role,'said_at_ms':m.createdAt.millisecondsSinceEpoch}));
+        }
+      }
+    }
+    final datedHistory = requestedHistoryDay == null || recallTrace?.originalStatus?['dated']==true
+        ? ''
+        : await ConversationHistoryReader(db).recallDay(requestedHistoryDay,
+            query:baseQuery,anchor:instant,excludedMessageIds: {latestUserMessageId, ...excludedAssistantSources});
     final roleplayContinuity = worldBookContext.hasRoleplay && session != null
         ? WorldBookHistoryPolicy.continuityBeforeRetainedTurns(
             continuityNote: session.continuityNote,
@@ -700,6 +720,7 @@ ANSWERED_HISTORY_ONLY = true
         // equivalent of a harness pre-step reminder; no fake user message or
         // provider-specific wrapper markup is introduced.
         messages.addAll(history.take(history.length - 1));
+        if(originals.isNotEmpty) messages.add({'role':'system','content':originals});
         if (islandIdentity.isNotEmpty) messages.add({'role': 'system', 'content': islandIdentity});
         if (layerBundle.personalityExecutionAnchor.isNotEmpty) {
           messages.add({

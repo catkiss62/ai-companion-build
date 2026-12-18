@@ -12,6 +12,9 @@ class TurnRecallTrace {
   final _candidates = <Map<String, Object?>>[];
   final _sections = <({String kind, String text, Map<String, Object?> meta})>[];
   int? rankedCount;
+  Map<String,Object?>? originalStatus;
+  final originalCandidates=<Map<String,Object?>>[];
+  final recentEvidence=<({String role,String text,Map<String,Object?> source})>[];
 
   static Map<String, Object?> provenance(MemoryItem item) {
     final source = MemorySourceContext.decode(item.sourceContextJson);
@@ -140,7 +143,17 @@ class TurnRecallTrace {
       'ranked_candidate_count': rankedCount,
       'candidate_list_truncated': (rankedCount ?? 0) > _candidates.length,
       'ranked_candidates': _candidates,
+      if(originalStatus!=null) ...{
+        'coverage_version':2,
+        'original_status':originalStatus,
+        'original_candidates':originalCandidates,
+      },
       'request_sections': [
+        if(originalStatus!=null)
+          for(final row in recentEvidence)
+            if(messages.where((m)=>m['role']==row.role && m['content']==row.text).length==1 &&
+                recentEvidence.where((r)=>r.role==row.role && r.text==row.text).length==1)
+              {'kind':'recent','source_turn':[row.source]},
         for (final entry in _sections)
           if (system.any((text) => text.contains(entry.text)))
             {'kind': entry.kind, ...entry.meta, ..._excerpt(entry.text, 1400)}
