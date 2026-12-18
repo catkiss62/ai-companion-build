@@ -25,6 +25,7 @@ class MemoryBrain {
     String query, {
     int relevantLimit = 8,
     String? ownerText,
+    String? previousQuestion,
     DateTime? summaryBefore,
     String retrievalMode = 'userTurn',
     TurnRecallTrace? trace,
@@ -95,7 +96,7 @@ class MemoryBrain {
         ? const <UnfinishedThread>[]
         : await db.relevantActiveUnfinishedThreads(query, limit: 3);
 
-    final qq=retrievalMode=='proactive'?null:await (await db.database).transaction((txn)=>QqContextEvidence.read(txn,query));
+    final qq=retrievalMode=='proactive'?null:await (await db.database).transaction((txn)=>QqContextEvidence.read(txn,query,ownerText:ownerText,previousQuestion:previousQuestion));
     return MemoryContext(
       islandIdentity: await scope.identityFor(
         admitted.followedBy(inferences).followedBy(history).map((m) => m.source),

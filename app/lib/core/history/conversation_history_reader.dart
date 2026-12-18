@@ -78,6 +78,7 @@ class ConversationHistoryReader {
       final candidates=await ConversationSourceStore.materialsById(tx,
         rows.map((r)=>r['id'] as String).where((id)=>!excludedMessageIds.contains(id)));
       final eligible=candidates.where((m)=>m.source.mayGrow &&
+        !m.message.id.startsWith('fishbowl:') &&
         m.message.promptContent.trim().isNotEmpty).toList();
       final topic=window?.topic??'';
       final indexes=List.generate(eligible.length,(i)=>i);

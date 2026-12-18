@@ -22,6 +22,9 @@ class _Fake extends QwenRecallClient {
   final seen=<String>[];
   int rankings=0;
   @override
+  Future<Float32List> embedQuery(String text,Duration budget) async =>
+      (await embed([text],budget)).single;
+  @override
   Future<List<Float32List>> embed(List<String> texts,Duration budget) async{
     expect(texts.length,lessThanOrEqualTo(20));
     seen.addAll(texts);
@@ -31,7 +34,7 @@ class _Fake extends QwenRecallClient {
   @override
   Future<List<double>> rank(String query,List<String> texts,Duration budget) async {
     rankings++;
-    expect(texts.length,lessThanOrEqualTo(20));
+    expect(texts.length,lessThanOrEqualTo(40));
     await mutate?.call();
     return [for(final s in texts) s.contains('船票')?0.9:0.01];
   }

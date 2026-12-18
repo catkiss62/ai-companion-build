@@ -10,6 +10,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
+import '../database/qq_context_evidence.dart';
 import '../database/conversation_source_store.dart';
 import '../history/conversation_history_reader.dart';
 import '../models/chat_message.dart';
@@ -43,10 +44,10 @@ class _Doc {
   Uint8List? terms;
   String kind='',stamp='';
   int due=0;
-  bool stop=false, hasVector=false, dueNow=false;
+  bool stop=false, hasVector=false, dueNow=false, userOnly=false;
   double lexical=0,semantic=-1,score=0;
   double? rerank;
-  List<Map<String,Object?>> get sources=>[for(final r in rows)
+  List<Map<String,Object?>> get sources=>[for(final r in userOnly ? rows.take(1) : rows)
     {'speaker':r['role'],'message_id':r['id'],'said_at_ms':r['created_at'],
       'revision':r['source_revision']}];
 
@@ -174,24 +175,42 @@ class OriginalRecall {
       final byId={for(final r in rows) r.message.id:r};
       final result=<_Doc,List<_Material>>{};
       for(final doc in docs){
-        final items=< _Material>[];
+        final items=<_Material>[];
+        bool userOnly = false;
         for(final row in doc.rows){
           final m=byId[row['id']];
-          if(m==null || !m.source.mayGrow || m.message.role!=row['role'] ||
+          if(m==null || m.message.role!=row['role'] ||
               m.source.stamp.revision!=row['source_revision'] ||
               m.source.stamp.ingestSeq!=row['source_ingest_seq'] ||
-              m.message.createdAt.millisecondsSinceEpoch!=row['created_at'] ||
-              m.message.content.trim().isEmpty) break;
+              m.message.createdAt.millisecondsSinceEpoch!=row['created_at']) break;
           if(doc.rows.length==2 && (m.source.userMessageId!=doc.ids.first ||
               m.source.assistantMessageId!=doc.ids.last)) break;
+          if (!m.source.mayGrow || m.message.content.trim().isEmpty) {
+            // Revalidate BOTH sides. A valid personal statement survives
+            // external material on the assistant side, never the reverse.
+            if (items.length == 1 && doc.rows.length == 2 &&
+                items.first.message.isUser && m.message.isAssistant &&
+                (m.source.reason == 'qq_reference_assistant' || m.source.mayGrow) &&
+                _independent(items.first.message.content)) {
+              userOnly = true;
+            }
+            break;
+          }
           items.add(m);
         }
-        if(items.length==doc.rows.length &&
-            (doc.stamp.isEmpty || _Doc.signature(items)==doc.stamp)) result[doc]=items;
+        if(items.length!=doc.rows.length && !userOnly) continue;
+        if(doc.stamp.isNotEmpty && _Doc.signature(items)!=doc.stamp) continue;
+        doc.userOnly=userOnly;
+        result[doc]=items;
       }
       return result;
     });
   }
+
+  static bool _independent(String content) =>
+      !QqContextEvidence.archiveRequest(content) &&
+      !RegExp(r'^(?:转发|引用|聊天记录|[>「“])|(?:群友|群里|私聊|网友|别人|他|她)(?:在群里)?(?:发来|说[：:了过]?|转发|发的)|(?:群聊|群记录|聊天记录)[：:]')
+          .hasMatch(content.trim());
 
   Future<List<_Doc>> _catalog(DateTime now,SpokenWindow? window,Set<String> excluded) async{
     final reset=int.tryParse(_fence.expectedSettings['conversation_context_reset_at']??'')??0;
@@ -237,23 +256,52 @@ class OriginalRecall {
       for(final k in stale){batch.delete('postings',where:'k=?',whereArgs:[k]);}
       await batch.commit(noResult:true);
     }
-    final missing=docs.reversed.where((d)=>d.terms==null).toList();
-    var admitted=0;
+    // Persistent progress is keyed by both revisions and ingest sequences.
+    // A long run of excluded pairs must not consume the same scan every turn.
+    final incremental = !dated && !_exam;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final deferred = <String>{};
+    if (incremental) {
+      await _cache.execute('CREATE TABLE IF NOT EXISTS deferred(k TEXT PRIMARY KEY,retry INTEGER NOT NULL)');
+      await _cache.delete('deferred',where:'retry<=? OR retry>?',whereArgs:[
+        nowMs,nowMs+const Duration(hours:12).inMilliseconds]);
+      for (final row in await _cache.query('deferred',columns:['k'])) {
+        deferred.add(row['k'] as String);
+      }
+    }
+    final missing=docs.reversed.where((d)=>d.terms==null && !deferred.contains(d.key)).toList();
+    var admitted=0, checked=0, single=0;
+    final started = _clock.elapsedMilliseconds;
     for(int n=0;n<missing.length;n+=48){
       request.check?.call();
-      if(!dated && !_exam && (admitted>=144 || (n>0 && _clock.elapsedMilliseconds>400))) break;
+      if(incremental && (checked>=144 || (n>0 && _clock.elapsedMilliseconds-started>400))) break;
       final batch=_cache.batch();
-      final live=await _load(missing.skip(n).take(48));
+      final page=missing.skip(n).take(48).toList();
+      final live=await _load(page);
+      checked+=page.length;
+      if(incremental) {
+        for(final doc in page) {
+          if(!live.containsKey(doc)) {
+            batch.insert('deferred',{'k':doc.key,'retry':nowMs+const Duration(hours:12).inMilliseconds},
+                conflictAlgorithm:ConflictAlgorithm.replace);
+          }
+        }
+      }
       for(final entry in live.entries){
         final d=entry.key;
         d.index(entry.value);
         admitted++;
+        if(d.userOnly) single++;
         if(!(_exam && d.temporary)){
           batch.insert('postings',d.record(),conflictAlgorithm:ConflictAlgorithm.replace);
         }
       }
       await batch.commit(noResult:true);
     }
+    _stats.addAll({'scanned':checked,'new_indexed':admitted,
+      'new_user_only':single,'rejected':checked-admitted,
+      'deferred':docs.where((d)=>deferred.contains(d.key)).length,
+      'pending_scan':missing.length-checked});
     return docs.where((d)=>d.terms!=null).toList();
   }
 
@@ -295,17 +343,23 @@ class OriginalRecall {
     final missing=docs.where((d)=>!d.hasVector).toList()
       ..sort((a,b)=>b.lexical.compareTo(a.lexical)!=0?b.lexical.compareTo(a.lexical):b.time.compareTo(a.time));
     final byKey={for(final d in docs) d.key:d};
-    final batchSize=cloud?19:4;
+    final batchSize=cloud?20:4;
     late Float32List q;
+    if (cloud) {
+      await _authorize();
+      q=await _api!.embedQuery(query,_budget);
+      _stats['query_ms']=watch.elapsedMilliseconds;
+    }
     for(int n=0;n<math.max(missing.length,1);n+=batchSize){
       request.check?.call();
       if(_exam && missing.length>batchSize) request.show?.call(
           '${cloud?"千问":"本地"}原话向量 · ${math.min(n+batchSize,missing.length)} / ${missing.length}');
       final live=await _load(missing.skip(n).take(batchSize));
       if(live.isEmpty && n>0) continue;
-      final vectors=await encode([if(n==0) query,...live.values.map(_text)]);
+      if (cloud && live.isEmpty) break;
+      final vectors=await encode([if(n==0 && !cloud) query,...live.values.map(_text)]);
       int i=0;
-      if(n==0) q=vectors[i++];
+      if(n==0 && !cloud) q=vectors[i++];
       final batch=_cache.batch();
       for(final doc in live.keys){
         final v=vectors[i++];
@@ -334,6 +388,7 @@ class OriginalRecall {
       }
       if(page.length<96) break;
     }
+    _stats['dense_ms']=watch.elapsedMilliseconds;
     _stats['semantic_docs']=docs.where((d)=>d.semantic>=-0.99).length;
     _stats['encoder']=cloud?QwenRecallClient.embedding:LocalSemanticIndex.modelIdentity;
   }
@@ -365,7 +420,9 @@ class OriginalRecall {
 
     final near={for(final m in recent)m.id};
     final catalog=await _catalog(now,window,{...excluded,...quoted,...near});
+    _stats['catalog_ms']=_clock.elapsedMilliseconds;
     final docs=await _prepare(catalog,dated);
+    _stats['index_ms']=_clock.elapsedMilliseconds-(_stats['catalog_ms'] as int);
     _stats.addAll({'route':_settings.cloud?'qwen':'local','dated':dated,
       'visible':catalog.length,'indexed':docs.length,'recent_excluded':near.length});
     if(docs.isEmpty) return '';
@@ -415,6 +472,9 @@ class OriginalRecall {
       }
       _stats['event_candidates']=open.length;
     }
+    final multi = dated || RegExp(r'分别|对比|哪几|几次|有哪些|先后|改成|更正|改过|第一次|上一次|后来又|前后|哪些|变化').hasMatch(clean);
+    final complex = multi || follow || facts.length>1;
+    _stats['prepare_ms']=_clock.elapsedMilliseconds;
     List<_Doc> ranked=[];
     List<_Doc>? beforeRerank;
     var cloud=_settings.cloud && _settings.dense;
@@ -424,10 +484,13 @@ class OriginalRecall {
         if(_settings.dense) await _dense(docs,clean,true);
         ranked=_rank(docs,facts,dated);
         if(_settings.rerank && ranked.isNotEmpty){
-          final top=await _load(ranked.take(20));
+          final top=await _load(ranked.take(complex || _exam ? 40 : 20));
+          _stats['rerank_count']=top.length;
           if(top.isNotEmpty){
             await _authorize();
+            final start=_clock.elapsedMilliseconds;
             final scores=await _api!.rank(clean,top.values.map(_text).toList(),_budget);
+            _stats['rerank_ms']=_clock.elapsedMilliseconds-start;
             int i=0;
             for(final d in top.keys){
               d.rerank=scores[i++];
@@ -522,6 +585,14 @@ class OriginalRecall {
       }
     }
     _stats['stale']=pool.length-candidates.length;
+    if (!_exam && candidates.length < pool.length) {
+      // The revision can remain the same when an external source is revoked.
+      final repair = _cache.batch();
+      for (final d in pool.where((d) => !candidates.containsKey(d))) {
+        repair.delete('postings',where:'k=? AND stamp=?',whereArgs:[d.key,d.stamp]);
+      }
+      await repair.commit(noResult:true);
+    }
     var rank=0;
     for(final d in candidates.keys){
       trace.originalCandidates.add({'rank':++rank,'source_turn':d.sources,
@@ -530,7 +601,9 @@ class OriginalRecall {
     }
     final excerpts=<String>[];
     final used=<String>{};
-    int remaining=1050;
+    final expanded = multi && !broad;
+    final maxExcerpts = expanded ? 5 : 3;
+    int remaining = expanded ? 1600 : 1050;
     // Same-day soft cues are not instructions to act or a claim of completion.
     final generic=RegExp(r'^(嗯+|好[的啊吧]?|哈哈+|晚安|早安|在吗|下班了?|到家了?|回来了?|忙完了?)[啦呀哎哦！。!？?~～ ]*$').hasMatch(clean);
     final ordered=live.entries.toList();
@@ -562,10 +635,15 @@ class OriginalRecall {
       });
     }
     for(final entry in ordered){
-      if(excerpts.length==3 || remaining<100) break;
+      if(excerpts.length==maxExcerpts || remaining<100) break;
       final d=entry.key;
       if(!dated && !d.dueNow){
         if(generic) continue;
+        // A tiny partial index must not turn generic greetings or unrelated
+        // near-neighbours into evidence simply because they are in the top 3.
+        if (!follow && !adjacent.containsValue(d) && !d.ids.any(facts.contains) &&
+            !OriginalTerms.specificOverlap(clean,entry.value.map((m)=>m.message.content).join(' ')) &&
+            (d.rerank != null ? d.rerank! < 0.50 : d.semantic < 0.68)) continue;
         if(!adjacent.containsValue(d) && d.rerank!=null && d.rerank!<0.06 && !d.ids.any(facts.contains)) continue;
         if(!adjacent.containsValue(d) && d.rerank==null && d.lexical<1.5 && d.semantic<0.58 && !d.ids.any(facts.contains)) continue;
       }
@@ -592,6 +670,7 @@ class OriginalRecall {
           {'source_turn':sources,'truncated':truncated,'rank':candidates.keys.toList().indexOf(d)+1,'adjacent':adjacent.containsValue(d)});
     }
     _stats['selected']=excerpts.length;
+    _stats['user_only_candidates']=live.keys.where((d)=>d.userOnly).length;
     _stats['candidate_count']=candidates.length;
     _stats['shortlist_count']=live.length;
     if(excerpts.isEmpty) return '';

@@ -110,19 +110,59 @@ class QwenRecallClient {
     if(!f.every((n)=>n.isFinite) || !f.any((n)=>n!=0)) throw fail;
     return f;
   }
-  Future<List<Float32List>> embed(List<String> texts,Duration budget) async {
-    if(texts.isEmpty || texts.length>20) throw ArgumentError('batch');
-    final r=await _post('/compatible-mode/v1/embeddings',{
-      'model':embedding,'input':texts,'dimensions':dimensions,'encoding_format':'float',
-    },budget);
-    return ordered(r['data'],texts.length,vector);
+  static const instruction =
+      'Find earlier conversation turns that directly support the current request. '
+      'Match the speaker, subject, dates and corrections.';
+
+  static Map<String,Object> embeddingRequest(List<String> texts, {required bool query}) {
+    if (texts.isEmpty || texts.length > 20 || query && texts.length != 1) {
+      throw ArgumentError('embedding batch');
+    }
+    return {
+      'model':embedding,
+      'input':{'texts':texts},
+      'parameters':{
+        'dimension':dimensions,
+        'text_type':query ? 'query' : 'document',
+        if(query) 'instruct':instruction,
+      },
+    };
   }
+
+  static Map<String,Object> rankingRequest(String query, List<String> texts) {
+    if(texts.isEmpty || texts.length > 40) throw ArgumentError('rerank batch');
+    return {
+      'model':reranker,
+      'input':{'query':query,'documents':texts},
+      'parameters':{'top_n':texts.length,'return_documents':false,'instruct':instruction},
+    };
+  }
+
+  static List<Float32List> embeddingResponse(Map response, int count) {
+    final output=response['output'];
+    final rows=output is Map ? output['embeddings'] : null;
+    if (rows is! List) throw const RecallFailure('千问未返回向量');
+    return ordered([for (final row in rows) if(row is Map)
+      {...row,'index':row['text_index'] ?? row['index']}],count,vector);
+  }
+
+  Future<List<Float32List>> _encode(List<String> texts,Duration budget,bool query) async {
+    final response=await _post('/api/v1/services/embeddings/text-embedding/text-embedding',
+        embeddingRequest(texts, query:query),budget);
+    return embeddingResponse(response,texts.length);
+  }
+
+  Future<Float32List> embedQuery(String text,Duration budget) async =>
+      (await _encode([text],budget,true)).single;
+
+  Future<List<Float32List>> embed(List<String> texts,Duration budget) =>
+      _encode(texts,budget,false);
+
   Future<List<double>> rank(String query,List<String> texts,Duration budget) async {
-    final r=await _post('/compatible-api/v1/reranks',{
-      'model':reranker,'query':query,'documents':texts,
-      'top_n':texts.length,'return_documents':false,
-    },budget);
-    return ordered(r['results'],texts.length,(row){
+    final r=await _post('/api/v1/services/rerank/text-rerank/text-rerank',
+        rankingRequest(query,texts),budget);
+    final output=r['output'];
+    return ordered(output is Map ? output['results'] : null,texts.length,(row){
       final v=row['relevance_score'];
       if(v is! num || !v.isFinite) throw const RecallFailure('千问重排分数异常');
       return v.toDouble();

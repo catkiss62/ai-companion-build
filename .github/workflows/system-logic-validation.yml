@@ -94,7 +94,7 @@ jobs:
           flutter test --timeout 120s --reporter expanded \
             test/cedar_plan_messages_v595_test.dart test/first_channel_trace_v595_test.dart \
             test/first_channel_trace_storage_v595_test.dart test/island_share_quality_v595_test.dart \
-            test/history_retention_v605_test.dart \
+            test/history_retention_v605_test.dart test/memory_repair_v606_test.dart \
             test/first_channel_route_v594_test.dart test/first_channel_generation_v594_test.dart \
             test/first_channel_settings_test.dart test/first_plan_storage_v594_test.dart \
             test/creative_model_binding_v594_test.dart test/m_plan_quota_test.dart \

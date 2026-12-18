@@ -1,0 +1,148 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/memory/memory_brain.dart';
+import 'package:ai_companion_localfirst/core/memory/original_recall.dart';
+import 'package:ai_companion_localfirst/core/memory/recall_provider.dart';
+import 'package:ai_companion_localfirst/core/memory/turn_recall_trace.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/models/world_book_turn_context.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_store.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _Cloud extends QwenRecallClient {
+  _Cloud() : super('invalid.example','offline-only');
+  final queries = <String>[], docs = <String>[], reranked = <String>[];
+  Float32List vectorFor(String s) =>
+      Float32List(1024)..[s.contains('书架') ? 1 : 0]=1;
+
+  @override
+  Future<Float32List> embedQuery(String text,Duration budget) async {
+    queries.add(text);
+    return vectorFor(text);
+  }
+  @override
+  Future<List<Float32List>> embed(List<String> texts,Duration budget) async {
+    docs.addAll(texts);
+    return texts.map(vectorFor).toList();
+  }
+  @override
+  Future<List<double>> rank(String query,List<String> texts,Duration budget) async {
+    reranked.addAll(texts);
+    return [for (final text in texts) text.contains('书架') ? .92 : .21];
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  late AppDatabase db;
+  late Directory dir;
+  late TurnRecallTrace trace;
+  final now=DateTime(2026,12,15,15);
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
+    db=await AppDatabase.createForTesting(databaseFactoryFfi);
+    dir=await Directory.systemTemp.createTemp('recall-606');
+    await const RecallSettings(enabled:true,cloud:false,dense:false).save();
+  });
+  tearDown(() async {
+    await db.closeForTesting();
+    await dir.delete(recursive:true);
+  });
+
+  Future<void> pair(int i,String user,String bot,{bool qq=false,bool fiction=false}) async {
+    final at=now.subtract(Duration(minutes:1000-i));
+    await db.insertMessage(ChatMessage(id:'u$i',role:'user',content:user,createdAt:at));
+    await db.insertMessage(ChatMessage(id:'a$i',role:'assistant',content:bot,
+        createdAt:at.add(const Duration(seconds:1)),
+        worldBookContextJson:fiction ? const WorldBookTurnContext(roleplaySessionId:'rp').encode() : ''));
+    if(qq) {
+      await (await db.database).insert('qq_receipts',{
+        'id':'a$i@0','message_id':'a$i','message_revision':0,
+        'source_stamp':'[]','created_at':at.millisecondsSinceEpoch,
+      });
+    }
+  }
+
+  Future<String> search(String query,{_Cloud? cloud}) async {
+    trace=TurnRecallTrace();
+    return OriginalRecall(db,const OriginalRequest.live(),trace,
+        cacheDirectory:()async=>dir,connect:()async=>cloud!).search(
+        query:query,now:now,recent:[],excluded:{},factSources:{},alreadyQuoted:{});
+  }
+
+  test('busy QQ does not own unrelated App turns; actual archive followups retain evidence',() async {
+    final store=QqStore(db);
+    final ms=DateTime.now().millisecondsSinceEpoch;
+    await store.append(fence:await store.capture(),scope:'fixture',kind:'group',target:'a',
+        platformId:'one',sender:'peer',owner:false,text:'书架是群友的',observedAt:ms,receivedAt:ms,images:0);
+    final brain=MemoryBrain(db);
+    for(final q in ['我的书架是新的','想听QQ音乐','到家啦','你还记得我的书架吗？']) {
+      final private=await brain.buildContext(q);
+      expect(private.qqContext,isEmpty);
+      expect(private.qqEvidence,isNull);
+    }
+    const ask='群里刚才说了什么？';
+    expect((await brain.buildContext(ask)).qqEvidence,isNotNull);
+    expect((await brain.buildContext('然后呢',previousQuestion:ask)).qqEvidence,isNotNull);
+    expect((await brain.buildContext('换个话题，书架呢',previousQuestion:ask)).qqEvidence,isNull);
+  });
+
+  test('only independently qualified personal text reaches cloud, trace and cached followup',() async {
+    await pair(1,'我的书架放在南窗边','群友机密',qq:true);
+    await pair(2,'群友说书架在仓库','转述',qq:true);
+    await pair(3,'秘密书架','角色内容',fiction:true);
+    final cloud=_Cloud();
+    await const RecallSettings(enabled:true,cloud:true).save();
+    final text=await search('书架放在哪里？',cloud:cloud);
+    expect(text,contains('南窗边'));
+    expect(text,isNot(contains('群友机密')));
+    expect(cloud.queries,hasLength(1));
+    expect(cloud.docs.single,contains('南窗边'));
+    expect(cloud.reranked.single,isNot(contains('机密')));
+    expect(trace.originalStatus?['new_user_only'],1);
+    expect((trace.originalCandidates.single['source_turn'] as List).single['message_id'],'u1');
+    final again=await search('书架放在哪里？',cloud:cloud);
+    expect(again,contains('南窗边'));
+    expect(cloud.docs,hasLength(1));
+    expect(cloud.queries,hasLength(2));
+    expect((trace.originalCandidates.single['source_turn'] as List),hasLength(1));
+    expect(await search('想看个视频',cloud:cloud),isEmpty);
+  });
+
+  test('rejected prefix cannot starve older eligible items across live calls',() async {
+    await pair(1,'蓝色书架在北窗','收到了');
+    for(int i=2;i<=152;i++) {
+      await pair(i,'虚构书架$i','秘密',fiction:true);
+    }
+    var result=await search('蓝色书架');
+    expect(trace.originalStatus?['pending_scan'],greaterThan(0));
+    for(var i=0;i<4 && result.isEmpty;i++) {
+      result=await search('蓝色书架');
+    }
+    expect(result,contains('北窗'));
+    expect(result,isNot(contains('虚构')));
+    expect(trace.originalStatus?['deferred'],greaterThan(0));
+  });
+
+  test('native encoding roles, rank pool, ordered decoding and invalid indices',() {
+    final q=QwenRecallClient.embeddingRequest(['我的书架'],query:true);
+    final d=QwenRecallClient.embeddingRequest(['a','b'],query:false);
+    expect((q['parameters'] as Map)['text_type'],'query');
+    expect((q['parameters'] as Map)['instruct'],isNotEmpty);
+    expect((d['parameters'] as Map)['text_type'],'document');
+    expect((d['parameters'] as Map).containsKey('instruct'),isFalse);
+    expect(() => QwenRecallClient.embeddingRequest(['q','doc'],query:true),throwsArgumentError);
+    final rank=QwenRecallClient.rankingRequest('书架',List.filled(40,'资料'));
+    expect((rank['parameters'] as Map)['top_n'],40);
+    Map payload(int id)=>{'output':{'embeddings':[
+      {'text_index':id,'embedding':List.filled(1024,2)},
+      {'text_index':0,'embedding':List.filled(1024,1)}]}};
+    expect(QwenRecallClient.embeddingResponse(payload(1),2).first.first,1);
+    expect(()=>QwenRecallClient.embeddingResponse(payload(0),2),throwsA(isA<RecallFailure>()));
+  });
+}

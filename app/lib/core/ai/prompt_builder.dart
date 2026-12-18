@@ -213,6 +213,14 @@ class PromptBuilder {
             memoryQuery,
             relevantLimit: memoryLimit,
             ownerText: latestUserText,
+            previousQuestion: mode == PromptGenerationMode.userTurn &&
+                    retrievalQuery == null
+                ? recent.reversed.where((m) => m.id != latestUserMessageId)
+                    .takeWhile((m) => !m.isProactive && !m.createdAt.isAfter(instant) &&
+                        instant.difference(m.createdAt) < const Duration(minutes: 30) &&
+                        !WorldBookTurnContext.decode(m.worldBookContextJson).hasRoleplay)
+                    .take(3).where((m) => m.isUser).firstOrNull?.content
+                : null,
             summaryBefore: recent.isEmpty ? null : recent.first.createdAt,
             retrievalMode: mode.name,
             trace: recallTrace,
@@ -272,7 +280,8 @@ class PromptBuilder {
         }
       }
     }
-    final datedHistory = requestedHistoryDay == null || recallTrace?.originalStatus?['dated']==true
+    final datedHistory = requestedHistoryDay == null || originals.isNotEmpty ||
+        originalRequest?.exam != null
         ? ''
         : await ConversationHistoryReader(db).recallDay(requestedHistoryDay,
             query:baseQuery,anchor:instant,excludedMessageIds: {latestUserMessageId, ...excludedAssistantSources});
