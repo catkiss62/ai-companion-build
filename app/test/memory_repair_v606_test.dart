@@ -279,6 +279,18 @@ void main() {
     expect(result,contains(cloud.reranked.last.split('\n').first.substring(3)));
   });
 
+  test('the adjacency exception never bridges an excluded intervening turn',() async {
+    final cloud=_Cloud();
+    await const RecallSettings(enabled:true,cloud:true).save();
+    await pair(1,'书架编号甲，色彩待定','可以');
+    await pair(2,'中间有其他话题','好的');
+    await pair(3,'更正，色彩改成蓝色','收到');
+    final result=await search('书架编号有哪些？',cloud:cloud,quoted:{'u2'});
+    expect(result,contains('编号甲'));
+    expect(result,isNot(contains('蓝色')));
+    expect(trace.originalStatus?['neighbor_extras'],0);
+  });
+
   test('retention does not present unchanged completed chat as a new event',() async {
     final sql=await db.database;
     final created=await db.createGenerationTurn(

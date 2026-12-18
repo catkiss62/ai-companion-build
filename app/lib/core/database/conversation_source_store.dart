@@ -13,7 +13,11 @@ import '../models/message_attachment.dart';
 typedef LocalSourceGuard = Future<bool> Function(DatabaseExecutor txn);
 
 class ConversationSourceMaterial {
-  const ConversationSourceMaterial({required this.message, required this.source});
+  const ConversationSourceMaterial({required this.message, required this.source,
+      this.personalExcerpt=false});
+  // An excerpt has the same edit/withdrawal guard as its complete source,
+  // but must never reuse an embedding of the unfiltered original.
+  final bool personalExcerpt;
   final ChatMessage message;
   final QualifiedConversationSource source;
 }

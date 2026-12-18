@@ -65,7 +65,7 @@ class QqContextEvidence {
     final text=personalText(m.content);
     if(text==m.content) return raw;
     // Authorization and edits still refer to the unmodified source stamp.
-    return ConversationSourceMaterial(source:raw.source,message:ChatMessage(
+    return ConversationSourceMaterial(source:raw.source,personalExcerpt:true,message:ChatMessage(
         id:m.id,role:m.role,content:text,createdAt:m.createdAt));
   }
 

@@ -70,7 +70,8 @@ class _Doc {
     }
   }
   static String signature(List<_Material> m)=>sha256.convert(utf8.encode(jsonEncode([
-    for(final row in m) [row.source.stamp.contentHash,row.source.eligibilityToken],
+    for(final row in m) [row.source.stamp.contentHash,row.source.eligibilityToken,
+      if(row.personalExcerpt) row.message.content],
   ]))).toString();
   bool get temporary=>ids.any((i)=>i.startsWith('tail-') || i.startsWith('live-'));
   Map<String,Object?> record()=>{'k':key,'terms':terms,'stamp':stamp,'kind':kind,
@@ -461,6 +462,27 @@ class OriginalRecall {
     return cmp==0?b.time.compareTo(a.time):cmp;
   }
 
+  Future<bool> _consecutive(_Doc left,_Doc right) async {
+    final a=left.rows.last,b=right.rows.first;
+    final end=a['source_ingest_seq'] as int,start=b['source_ingest_seq'] as int;
+    if(end<=0 || start<=end) return false;
+    if(start==end+1) return true;
+    // Committing a legacy answer can requeue the earlier user record.
+    // The resulting ingestion numbers are not a transcript order. In this
+    // case require two complete live pairs, adjacent physical inserts AND
+    // adjacent chronological rows, with no hidden or proactive row between.
+    if(left.rows.length!=2 || right.rows.length!=2 || left.userOnly || right.userOnly ||
+        [...left.rows,...right.rows].any((r)=>r['source_revision']!=0) ||
+        (left.rows.first['source_ingest_seq'] as int)>=start ||
+        (right.rows.last['source_ingest_seq'] as int)<=end) return false;
+    return _read((tx) async => (await tx.rawQuery(
+        'SELECT 1 FROM messages a JOIN messages b ON b.rowid=a.rowid+1 '
+        'WHERE a.id=? AND b.id=? AND a.created_at<b.created_at '
+        'AND NOT EXISTS(SELECT 1 FROM messages x WHERE x.created_at>=a.created_at '
+        'AND x.created_at<=b.created_at AND x.id NOT IN (a.id,b.id)) LIMIT 1',
+        [a['id'],b['id']])).isNotEmpty);
+  }
+
   Future<String> _retrieve(String query,DateTime now,List<ChatMessage> recent,
       Set<String> excluded,Set<String> facts,Set<String> quoted) async{
     final window=SpokenWindow.parse(query,now);
@@ -635,14 +657,12 @@ class OriginalRecall {
           final first=valid[pos<i?other:d]!.first.message;
           final next=valid[pos<i?d:other]!.first.message;
           if(!first.isUser || !next.isUser) continue;
-          final previousSeq=(pos<i?other:d).rows.last['source_ingest_seq'] as int;
-          final nextSeq=(pos<i?d:other).rows.first['source_ingest_seq'] as int;
-          if(previousSeq<=0 || nextSeq!=previousSeq+1) continue;
           if(OriginalTerms.isCorrection(next.content) &&
               OriginalTerms.specificOverlap(first.content,next.content) ||
               RegExp(r'^(他|她|它|这个|那个|那件|还有|对了)').hasMatch(next.content) &&
               OriginalTerms.specificOverlap(first.content,next.content) &&
               RegExp(r'[0-9零一二三四五六七八九十百千两半]|之前|之后|月底|截止|到期').hasMatch(first.content)){
+            if(!await _consecutive(pos<i?other:d,pos<i?d:other)) continue;
             adjacent[d]=other;
             break;
           }
