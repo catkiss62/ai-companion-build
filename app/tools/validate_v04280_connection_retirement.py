@@ -230,10 +230,15 @@ APP = Path(__file__).resolve().parents[1]
 # attempts. Restore keeps those rows and rejects imported attempts. See
 # first_channel_generation_v594_test.dart and first_plan_storage_v594_test.dart.
 # Schema 67, restore journal, transfer retirement and native ownership unchanged.
-PROTECTED = {'lib/core/database/app_database.dart': '31cf09a691b394286a6cb4895a93f2dfce0ac1f2dfe1a2228e426c31e7a2e98d', 'lib/core/sync/snapshot_service.dart': 'b3f64be531559e89f3b86f4fd4ee3fe13bfa421ffb8573230ad58acdca5333fe', 'lib/core/sync/snapshot_restore_coordinator.dart': '2dc50d86517b3b9559b7f9d5654db9e57490c27368272c1a4da6d0883b025eb2', 'lib/core/sync/snapshot_cache_janitor.dart': '9e9dc7e44747f184b9359565512906ef24cb88666ac7c6456a92a9dfbd5f1d9b', 'android/app/src/main/kotlin/com/aicompanion/localfirst/NativeEventStore.kt': '6cead2621c92ab42701dbe3e7081089e4a37648abb63fb2f96b1bad90f221002', 'android/app/src/main/kotlin/com/aicompanion/localfirst/ManualSnapshotCrypto.kt': '3497404b13f2c388a276545db6342d16a44d8c17e18e2318dabfb84248a5dc84', 'android/app/src/main/kotlin/com/aicompanion/localfirst/PortableCompanionState.kt': 'c8c6905f1c25616a8d5cc499a380d9401de491f78909a896c1ee479a0ca232af'}
+# +604 reviewed from +603. The additive island_keepsakes table joins an
+# existing message, is written inside its fenced commit and travels through
+# both ordered snapshot lists. Activation, generation, journal and transport
+# authority are unchanged. Repeated imports and photo-only restore have tests.
+PROTECTED = {'lib/core/database/app_database.dart': '0422d7f92402be352bf2b566149d7e61b12e112262d9843fb0619241f0344f57', 'lib/core/sync/snapshot_service.dart': 'b3f64be531559e89f3b86f4fd4ee3fe13bfa421ffb8573230ad58acdca5333fe', 'lib/core/sync/snapshot_restore_coordinator.dart': '2dc50d86517b3b9559b7f9d5654db9e57490c27368272c1a4da6d0883b025eb2', 'lib/core/sync/snapshot_cache_janitor.dart': '9e9dc7e44747f184b9359565512906ef24cb88666ac7c6456a92a9dfbd5f1d9b', 'android/app/src/main/kotlin/com/aicompanion/localfirst/NativeEventStore.kt': '6cead2621c92ab42701dbe3e7081089e4a37648abb63fb2f96b1bad90f221002', 'android/app/src/main/kotlin/com/aicompanion/localfirst/ManualSnapshotCrypto.kt': '3497404b13f2c388a276545db6342d16a44d8c17e18e2318dabfb84248a5dc84', 'android/app/src/main/kotlin/com/aicompanion/localfirst/PortableCompanionState.kt': 'c8c6905f1c25616a8d5cc499a380d9401de491f78909a896c1ee479a0ca232af'}
 # +384 reviewed: additive QQ schema63 note source ranges and edit revision, with
 # old-source token compatibility; no encryption/restore-journal/transfer-owner changes.
 # QQ raw/note migration, cross-month cleanup and existing restore CI cover it.
+PROTECTED['lib/core/fishbowl/island_keepsakes.dart'] = '4b88601628703a3f8bb3f695dbca6a561e98284db1a19e7fc2ee179db1d31873'
 for path, digest in PROTECTED.items():
     assert hashlib.sha256((APP / path).read_bytes()).hexdigest() == digest, path
 native = APP / 'android/app/src/main/kotlin/com/aicompanion/localfirst'
