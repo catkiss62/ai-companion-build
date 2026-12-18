@@ -118,6 +118,8 @@ jobs:
         run: >-
           flutter test --timeout 120s --reporter expanded
           test/fishbowl_sharing_v588_test.dart test/fishbowl_identity_v576_test.dart
+          test/fishbowl_event_memory_v570_test.dart test/fishbowl_event_recovery_v571_test.dart
+          test/fishbowl_snapshot_v570_test.dart test/fishbowl_visit_v577_test.dart
           test/fishbowl_dsh_turns_a_test.dart test/fishbowl_allowance_v583_test.dart
           test/fishbowl_trip_integration_a_test.dart
           test/fishbowl_ledger_a_test.dart test/fishbowl_wallet_v582_test.dart test/fishbowl_coin_ui_v575_test.dart

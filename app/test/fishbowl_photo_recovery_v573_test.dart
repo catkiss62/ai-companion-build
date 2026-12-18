@@ -227,7 +227,6 @@ void main() {
       'island_binding', 'island_store', 'island_epoch', 'island_inbox',
       'island_photos',
       if (stages.contains('island_recheck')) ...['island_recheck', 'island_stage'],
-      'island_memories',
     ]);
     await app.importAll(
       data,
@@ -411,7 +410,7 @@ void main() {
       expect(await app.companionAlbumItems(), isEmpty);
       await service.enable('n', true);
       for (var i = 0; i < 2; i++) {
-          await service.syncIslandPhotos(library: library);
+        await service.syncIslandPhotos(library: library);
       }
       expect(await memories(), 0);
       expect(await app.companionAlbumItems(), hasLength(1));

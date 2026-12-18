@@ -128,7 +128,7 @@ class IslandStories {
   }
 
   // A terminal result owed to the owner has its own delivery worker. Keep
-  // the experience eligible for memory while preventing a second chat push.
+  // the experience in the local activity log without a second chat push.
   // Match the id again at commit in case the event preceded the order ACK.
   static String _notAnOrderReport(String table) =>
       "NOT EXISTS(SELECT 1 FROM island_media_reports r "
@@ -275,6 +275,9 @@ class IslandStories {
     // The proactive worker can restart before the island worker has noticed
     // a restore. Never offer a pre-restore story in that gap.
     final lineage = await db.getSetting('runtime_state_epoch_v1') ?? '';
+    final archiveFloor = int.tryParse(
+        await db.getSetting('island_archive_floor_v1') ?? '') ?? 0;
+    final windowStart = now.subtract(const Duration(hours: 6)).millisecondsSinceEpoch;
     final rows = await local.rawQuery(
       'SELECT s.*,p.album AS photo_album FROM island_stories s LEFT JOIN island_album_inbox p '
       'ON p.fish=s.fish AND p.rid=s.rid '
@@ -295,7 +298,7 @@ class IslandStories {
       "ORDER BY s.at DESC ${full ? '' : 'LIMIT 64'}",
       [
         fish,
-        now.subtract(const Duration(hours: 6)).millisecondsSinceEpoch,
+        archiveFloor > windowStart ? archiveFloor : windowStart,
         now.millisecondsSinceEpoch,
         lineage,
         lineage,
@@ -645,7 +648,8 @@ class IslandStories {
       final hasThought = reply['thought'] is String && feeling.isNotEmpty;
       // Older decision providers may send just a personal draft. Never
       // promote that fallback to the permanent notebook.
-      final noImpulse = reply.containsKey('thought') && !hasThought;
+      final noImpulse = !hasThought &&
+          (reply.containsKey('thought') || reply.containsKey('remember'));
       final needsHighlight = count >= _ordinary || repeatedVisit;
       final tooLight = needsHighlight && reply['rich'] != true ||
           story._visit && _thinVisit(text);

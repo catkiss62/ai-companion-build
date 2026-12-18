@@ -320,4 +320,17 @@ void main() {
     expect(await deliver((await stories.offer(now))!),isNotNull);
     expect(await (await app.database).query('island_keepsakes'),isEmpty);
   });
+
+  test('a cleaned snapshot excludes earlier device stories and empty motives', () async {
+    await add('old','她竟然把最后一盏灯留给我了。',minutes:3);
+    await app.setSetting('island_archive_floor_v1',
+        now.subtract(const Duration(minutes:1)).millisecondsSinceEpoch.toString());
+    expect(await stories.offer(now),isNull);
+    await add('new','约了明天吃饭。');
+    decision['remember']=true;
+    decision['thought']='';
+    expect(await deliver((await stories.offer(now))!),isNull);
+    expect(await (await app.database).query('island_keepsakes'),isEmpty);
+    expect(outbox.drafts,isEmpty);
+  });
 }

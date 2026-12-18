@@ -42,9 +42,8 @@ abstract final class IslandKeepsakes {
     '没想到|意外|原来|好笑|好玩|舍不得|好喜欢|好开心|感动|忍不住|还记得|'
     '才发现|差点|巧的是|吓我|难忘|笑死|笑坏|回味|我最喜欢|我特别喜欢|你也来一块');
   static Future<void> upgrade(DatabaseExecutor tx, {bool importing = false}) async {
-    final old = await tx.rawQuery("SELECT id,source,source_observed_at FROM "
-        "(SELECT id,source,first_observed_at AS source_observed_at "
-        "FROM memory_items WHERE $_legacy)");
+    final old = await tx.rawQuery("SELECT source,first_observed_at AS source_observed_at "
+        "FROM memory_items WHERE $_legacy");
     // Never regenerate an explicitly empty notebook on re-import.
     final oldFormat = !importing || (await tx.query('settings', columns:['key'],
         where:'key=?',whereArgs:[migrated],limit:1)).isEmpty;

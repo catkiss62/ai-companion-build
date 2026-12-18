@@ -440,7 +440,7 @@ void main() {
   );
 
   test(
-    'old backup repairs only untouched active memories, never replays an action or share',
+    'old backup keeps archived facts, never replays an action or share',
     () async {
       await addFact('already');
       await stories.remember();
@@ -498,4 +498,22 @@ void main() {
       expect(requests, isEmpty);
     });
   }
+
+  test('old automatic event and its evidence retire once without replay', () async {
+    await addFact('handshake');
+    await stories.remember();
+    final id = (await memories()).single['id'];
+    final before = await main.exportAll();
+    final tables = before['tables'] as Map;
+    tables.remove('island_keepsakes');
+    tables['settings'] = (tables['settings'] as List)
+        .where((r)=>r['key']!='island_notebook_migrated_v1').toList();
+    for (var i=0;i<2;i++) {
+      await main.importAll(before);
+      expect(await memories(),isEmpty);
+      expect(await app.query('memory_evidence',where:'memory_id=?',whereArgs:[id]),isEmpty);
+      expect(await app.query('island_keepsakes'),isEmpty);
+      expect(await app.query('messages',where:"id GLOB 'fishbowl:*'"),isEmpty);
+    }
+  });
 }
