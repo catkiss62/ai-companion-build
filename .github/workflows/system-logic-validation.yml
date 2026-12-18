@@ -40,7 +40,7 @@ jobs:
         working-directory: app
         run: |
           python3 tools/test_chat_memory_22.py
-          flutter test --timeout 120s --reporter expanded test/original_recall_test.dart test/memory_retrieval_policy_test.dart test/conversation_history_v042126_test.dart test/memory_exam_22_test.dart test/memory_benchmark_test.dart test/monthly_rest_days_test.dart
+          flutter test --timeout 120s --reporter expanded test/account_balances_test.dart test/first_channel_settings_test.dart test/m_plan_quota_test.dart test/original_recall_test.dart test/memory_retrieval_policy_test.dart test/conversation_history_v042126_test.dart test/memory_exam_22_test.dart test/memory_benchmark_test.dart test/monthly_rest_days_test.dart
       - name: Tool request prefixes, permission changes and channel isolation
         working-directory: app
         run: |

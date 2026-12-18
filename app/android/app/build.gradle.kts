@@ -126,6 +126,7 @@ flutter {
 }
 
 dependencies {
+    implementation("androidx.browser:browser:1.8.0")
     implementation(project(":fishbowl-runtime"))
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("junit:junit:4.13.2")

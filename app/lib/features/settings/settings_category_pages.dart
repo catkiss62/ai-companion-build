@@ -1,3 +1,5 @@
+import '../memory/recall_settings_page.dart';
+import 'account_access.dart';
 import '../../core/presentation/section_icon.dart';
 import 'package:ai_companion_localfirst/core/presentation/inline_feedback.dart';
 import '../../core/autonomy/layered_public_web_provider.dart';
@@ -1059,7 +1061,12 @@ class _ModelNetworkSettingsPageState
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
                 children: [
                   _sectionFeedback('transfer'),
-                  _SettingsSectionCard(
+                  const _ModelFold(
+                    title:'记忆召回',
+                    subtitle:'仅影响日常原话检索。评测 2.2 的检索选择独立保存。',
+                    children:[RecallControls()],
+                  ),
+                  _ModelFold(
                     title: '第一通道',
                     subtitle: 'DeepSeek 是必填的内部工作通道。可优先使用 M Plan，订阅不可用时由 DeepSeek 接替。',
                     children: [
@@ -1186,7 +1193,7 @@ class _ModelNetworkSettingsPageState
                       _sectionFeedback('first'),
                     ],
                   ),
-                  _SettingsSectionCard(
+                  _ModelFold(
                     title: '第二通道',
                     subtitle: '用于生成最终回复。关闭后仍保留已保存的接口和模型。',
                     children: [
@@ -1258,9 +1265,10 @@ class _ModelNetworkSettingsPageState
                         testing: _testingSecond,
                       ),
                       _sectionFeedback('second'),
+                      const AccountLinkTile(image:false),
                     ],
                   ),
-                  _SettingsSectionCard(
+                  _ModelFold(
                     title: '第三通道（兼容网关）',
                     subtitle: '开启后优先用于 App、QQ 正文；不可用时按各自设置回退。图片识别按千问和第一通道设置处理。支持本地网关和 OpenAI 兼容站点。',
                     children: [
@@ -1293,7 +1301,7 @@ class _ModelNetworkSettingsPageState
                       _sectionFeedback('third'),
                     ],
                   ),
-                  _SettingsSectionCard(
+                  _ModelFold(
                     title: '作品制作模型',
                     subtitle: '制作和修改作品跟随第一通道。心动房间也可选用这套模型和思考力度。',
                     children: [
@@ -1362,7 +1370,7 @@ class _ModelNetworkSettingsPageState
 
                     ],
                   ),
-                  _SettingsSectionCard(
+                  _ModelFold(
                     title: 'Jev 短判断（OpenRouter）',
                     subtitle: '启用后，将最近聊天片段发送给 OpenRouter 做普通聊天与沉浸房间短判断；缺少 Key、余额不足或结果不确定时由 DeepSeek 判断。最终回复模型不变。',
                     children: [
@@ -1393,9 +1401,9 @@ class _ModelNetworkSettingsPageState
                       _sectionFeedback('jev'),
                     ],
                   ),
-                  _SettingsSectionCard(
+                  _ModelFold(
                     title: '千问视觉',
-                    subtitle: '关闭时使用第一通道；开启时千问优先、第一通道兜底。QQ识图使用第一通道，第三通道用于正文。',
+                    subtitle: '千问识图开关与记忆召回独立。保存的百炼北京密钥也可供千问记忆检索使用。',
                     children: [
                       SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('启用千问识图'),
                         value: _qwenEnabled, onChanged: (value) => setState(() => _qwenEnabled = value)),
@@ -1434,9 +1442,10 @@ class _ModelNetworkSettingsPageState
                         ),
                       ),
                       _sectionFeedback('vision'),
+                      const RamSettingsTile(),
                     ],
                   ),
-                  _SettingsSectionCard(
+                  _ModelFold(
                     title: '公开网页发现',
                     subtitle: '默认先做 Tavily 全网搜索；额外来源只用于补充，不会把搜索限制在这些站点。联网成功不等于自动分享。',
                     children: [
@@ -1492,7 +1501,7 @@ class _ModelNetworkSettingsPageState
                       _sectionFeedback('web'),
                     ],
                   ),
-                  _SettingsSectionCard(
+                  _ModelFold(
                     title: 'Agnes 网页整理',
                     subtitle: '只发送公开标题和片段，不发送聊天、记忆、Thought、关系或屏幕内容。',
                     children: [
@@ -1542,7 +1551,7 @@ class _ModelNetworkSettingsPageState
                       _sectionFeedback('agnes'),
                     ],
                   ),
-                  _SettingsSectionCard(
+                  _ModelFold(
                     title: '天气认知',
                     subtitle: '按城市读取和风天气实况；只作为可选现实背景，不额外触发主动聊天。',
                     children: [
@@ -2178,6 +2187,31 @@ class DiagnosticsDevelopmentSettingsPage extends StatelessWidget {
           ],
         ),
       );
+}
+
+class _ModelFold extends StatelessWidget {
+  const _ModelFold({required this.title,required this.children,this.subtitle});
+  final String title;
+  final String? subtitle;
+  final List<Widget> children;
+  @override
+  Widget build(BuildContext context){
+    final theme=Theme.of(context);
+    return Card(margin:const EdgeInsets.only(bottom:10),clipBehavior:Clip.antiAlias,
+      child:ExpansionTile(
+        key:PageStorageKey<String>('model-fold-$title'),
+        expandedCrossAxisAlignment:CrossAxisAlignment.stretch,
+        shape:const Border(),collapsedShape:const Border(),
+        childrenPadding:const EdgeInsets.fromLTRB(14,0,14,14),
+        onExpansionChanged:(open){if(!open) FocusManager.instance.primaryFocus?.unfocus();},
+        title:Text(title,style:theme.textTheme.titleMedium?.copyWith(color:theme.colorScheme.primary)),
+        children:[
+          if(subtitle!=null)Padding(padding:const EdgeInsets.only(bottom:12),
+            child:Text(subtitle!,style:theme.textTheme.bodySmall)),
+          ...children,
+        ],
+      ));
+  }
 }
 
 class _SettingsSectionCard extends StatelessWidget {

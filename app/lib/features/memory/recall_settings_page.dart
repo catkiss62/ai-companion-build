@@ -1,83 +1,87 @@
 import 'package:flutter/material.dart';
 import '../../core/memory/recall_provider.dart';
 
-class RecallSettingsPage extends StatefulWidget {
+class RecallSettingsPage extends StatelessWidget {
   const RecallSettingsPage({super.key});
   @override
-  State<RecallSettingsPage> createState()=>_RecallSettingsState();
+  Widget build(BuildContext context)=>Scaffold(
+    appBar:AppBar(title:const Text('日常原话检索')),
+    body:SafeArea(child:ListView(padding:const EdgeInsets.all(18),
+      children:const [RecallControls(closeOnSave:true)])));
 }
 
-class _RecallSettingsState extends State<RecallSettingsPage> {
-  bool enabled=false,events=true,dense=true,cloud=false,rerank=true;
-  bool loading=true,ready=false,save=false;
-  String? error;
+/// The model page and the memory library edit the same device-only settings.
+/// A benchmark tab never selects a provider for real conversations.
+class RecallControls extends StatefulWidget {
+  const RecallControls({super.key,this.closeOnSave=false});
+  final bool closeOnSave;
   @override
-  void initState(){
-    super.initState();
-    _read();
-  }
-  Future<void> _read() async {
+  State<RecallControls> createState()=>_RecallControlsState();
+}
+
+class _RecallControlsState extends State<RecallControls> {
+  String route='off';
+  bool events=true,loading=true,busy=false;
+  String? message;
+  @override
+  void initState(){super.initState();_read();}
+  Future<void> _read() async{
     try{
       final s=await RecallSettings.read();
-      enabled=s.enabled;events=s.events;dense=s.dense;cloud=s.cloud;rerank=s.rerank;
-      try{await RecallSettings.connect();ready=true;}catch(_){}
-    }catch(_){
-      error='未能读取本机检索设置，请返回后重试。';
-    }
+      route=!s.enabled?'off':s.cloud && s.dense?'qwen':'local';
+      events=s.events;
+    }catch(_){message='读取本机配置失败，请重新选择。';}
     if(mounted) setState(()=>loading=false);
   }
-  Future<void> _apply() async {
-    if(save) return;
-    setState(()=>save=true);
+
+  Future<void> _save() async{
+    if(busy) return;
+    setState((){busy=true;message=null;});
+    final cloud=route=='qwen';
     try{
-      if(enabled && cloud && (dense || rerank)){
-        final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
-          title:const Text('使用千问检索日常原话？'),
-          content:const Text('会用千问识图的百炼北京密钥，把当前文字和普通聊天历史片段发给千问。首次向量化会逐批补建历史，检索单独计费。切回本地可停止后续上传。'),
+      if(cloud){
+        await RecallSettings.connect();
+        if(!mounted) return;
+        final accepted=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+          title:const Text('允许千问检索日常原话？'),
+          content:const Text('使用千问视觉里保存的百炼北京密钥。当前文字和普通聊天历史片段将发给千问，首次建索引会分批发送旧对话。向量和重排单独计费，切回本地可停止后续上传。'),
           actions:[
             TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('取消')),
             FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('同意并保存')),
           ]));
-        if(!mounted || ok!=true) return;
+        if(!mounted || accepted!=true) return;
+        await RecallSettings.connect();
       }
-      await RecallSettings(enabled:enabled,events:events,dense:dense,
-          cloud:cloud && (dense || rerank),rerank:rerank).save();
-      if(mounted) Navigator.pop(context);
-    }catch(_){
-      if(mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('未能保存，请重试。')));
-    }finally{
-      if(mounted) setState(()=>save=false);
-    }
+      await RecallSettings(enabled:route!='off',cloud:cloud,events:events,
+        dense:true,rerank:cloud).save();
+      if(!mounted) return;
+      if(widget.closeOnSave){Navigator.pop(context);}else{message='已保存日常召回设置';}
+    }on RecallFailure catch(e){message=e.message;}
+    catch(_){message='无法保存，请稍后重试。';}
+    finally{if(mounted)setState(()=>busy=false);}
   }
+
   @override
-  Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:const Text('日常原话检索')),
-    body:SafeArea(child:loading?const Center(child:CircularProgressIndicator()):
-      error!=null?Center(child:Text(error!)):ListView(padding:const EdgeInsets.all(18),children:[
-        const Text('仅影响普通聊天。保留事实、摘要和原有查档功能。评测 2.2 的两套进度单独设置。'),
-        SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('并行查找原话'),
-          subtitle:const Text('从历史记录中选取至多三段，保留说话人和时间。'),
-          value:enabled,onChanged:(v)=>setState(()=>enabled=v)),
-        if(enabled)...[
-          SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('关联当天事项'),
-            subtitle:const Text('根据当时说的日期查找，不会创建提醒。'),
-            value:events,onChanged:(v)=>setState(()=>events=v)),
-          SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('语义检索'),
-            subtitle:Text(dense?(cloud?'千问向量，失败时转本地':'本地 BGE 小模型'):'仅按词语和日期找候选'),
-            value:dense,onChanged:(v)=>setState(()=>dense=v)),
-          const Divider(),
-          SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('优先千问 3.7'),
-            subtitle:Text(ready?'已找到官方识图配置，尚未验证额度和模型权限。':
-                '请先配置千问识图的百炼北京官方地址和密钥。'),
-            value:cloud,onChanged:ready || cloud?(v)=>setState(()=>cloud=v):null),
-          if(cloud) ...[
-            SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('千问重排'),
-              subtitle:const Text('最多重排 20 段候选，额外计费。'),
-              value:rerank,onChanged:(v)=>setState(()=>rerank=v)),
-            const Text('仅使用文字。开启云端向量后，会逐批发送以往普通对话建立索引。密钥或服务不可用时，使用本地检索。'),
-          ],
-        ],
-        const SizedBox(height:22),
-        FilledButton(onPressed:save?null:_apply,child:const Text('保存')),
-      ])));
+  Widget build(BuildContext context){
+    if(loading) return const LinearProgressIndicator();
+    return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      Wrap(spacing:8,runSpacing:4,children:[
+        for(final entry in const {'off':'关闭','local':'本地 BGE','qwen':'千问 3.7'}.entries)
+          ChoiceChip(label:Text(entry.value),selected:route==entry.key,onSelected:busy?null:
+            (v){if(v)setState((){route=entry.key;message=null;});}),
+      ]),
+      const SizedBox(height:8),
+      Text(switch(route){
+        'local'=>'原话检索使用本地向量与关键词。不会为检索向千问发送文字。',
+        'qwen'=>'千问向量和重排一起使用。任一步失败，整次改用本地检索。请先保存千问视觉密钥。',
+        _=>'关闭额外的原话检索，保留原有事实、摘要和查档工具。',
+      },style:Theme.of(context).textTheme.bodySmall),
+      if(route!='off')SwitchListTile(contentPadding:EdgeInsets.zero,
+        title:const Text('关联当天事项'),subtitle:const Text('不会创建提醒或闹钟。'),
+        value:events,onChanged:busy?null:(v)=>setState((){events=v;message=null;})),
+      const SizedBox(height:10),
+      FilledButton.tonal(onPressed:busy?null:_save,child:const Text('保存召回设置')),
+      if(message!=null) Text(message!,style:Theme.of(context).textTheme.bodySmall),
+    ]);
+  }
 }

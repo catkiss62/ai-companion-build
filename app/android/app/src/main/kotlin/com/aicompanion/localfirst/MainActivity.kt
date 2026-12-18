@@ -50,6 +50,25 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ai_companion/billing_browser")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "open") {
+                    result.notImplemented()
+                } else {
+                    val value = call.arguments as? String
+                    val uri = value?.let { android.net.Uri.parse(it) }
+                    if (uri == null || uri.scheme != "https" || uri.host.isNullOrBlank() ||
+                        !uri.userInfo.isNullOrEmpty()) {
+                        result.success(false)
+                    } else {
+                        result.success(runCatching {
+                            androidx.browser.customtabs.CustomTabsIntent.Builder().build()
+                                .launchUrl(this@MainActivity, uri)
+                            true
+                        }.getOrDefault(false))
+                    }
+                }
+            }
         FishbowlChannel.attach(applicationContext, flutterEngine, background = false)
         windowProbe = ChatWindowProbe(flutterEngine.dartExecutor.binaryMessenger)
         singingHost = com.aicompanion.localfirst.singing.SingingHost(this, flutterEngine.dartExecutor.binaryMessenger)

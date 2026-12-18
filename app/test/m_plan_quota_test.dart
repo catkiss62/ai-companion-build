@@ -37,6 +37,17 @@ Map<String, Object?> _quota({
   ],
 };
 
+Future<void> pick(WidgetTester tester,String target,{bool settle=true}) async {
+  await tester.tap(find.byKey(const ValueKey('balance-picker')));
+  await tester.pumpAndSettle();
+  expect(find.text('侧栏余额'),findsOneWidget);
+  final where=find.byKey(ValueKey('account-$target'));
+  await tester.ensureVisible(where);
+  await tester.pump();
+  await tester.tap(where);
+  if(settle) await tester.pumpAndSettle();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
@@ -270,7 +281,7 @@ void main() {
         await open();
         await waitFor(start);
         expect(reads,0);
-        await tester.tap(start);
+        await pick(tester,'m_plan',settle:false);
         // Closing immediately must not discard a pending preference write.
         await close();
         await open();
@@ -291,17 +302,23 @@ void main() {
         await waitFor(start);
         expect(spend,findsOneWidget);
         expect(reads,before);
+        await pick(tester,'qwen');
+        await waitFor(find.textContaining('未配置 RAM'));
+        expect(spend,findsNothing);
+        await pick(tester,'jev');
+        await waitFor(find.textContaining('未配置 JEV'));
+        await pick(tester,'deepseek');
         await close();
 
         await plan.save(secure);
         await open();
+        await waitFor(start);
+        await pick(tester,'m_plan');
         await waitFor(quota);
-        // Three quick toggles, ending on the official balance.
-        await tester.tap(quota);
-        await tester.pump();
-        await tester.tap(start);
-        await tester.pump();
-        await tester.tap(find.textContaining('M Plan'));
+        // Closing right after picking a different balance still saves the last choice.
+        await pick(tester,'deepseek');
+        await pick(tester,'m_plan');
+        await pick(tester,'deepseek',settle:false);
         await close();
         await open();
         await waitFor(start);
@@ -348,7 +365,7 @@ void main() {
         }
         expect(find.text(official),findsOneWidget);
         expect(find.text('今日：-¥0.50'), findsOneWidget);
-        await tester.tap(find.text(official));
+        await pick(tester,'m_plan');
         await tester.pumpAndSettle();
         expect(find.text('M Plan 查询中…'), findsOneWidget);
         expect(dailySpend, findsNothing);
@@ -357,7 +374,7 @@ void main() {
         expect(find.textContaining('周剩余 81%'),findsOneWidget);
         expect(find.text(official),findsNothing);
         expect(dailySpend, findsNothing);
-        await tester.tap(find.textContaining('周剩余 81%'));
+        await pick(tester,'deepseek');
         await tester.pumpAndSettle();
         expect(find.text(official),findsOneWidget);
         expect(dailySpend, findsOneWidget);
@@ -366,11 +383,11 @@ void main() {
         expect(find.text('今日消耗'), findsOneWidget);
         await tester.tap(find.text('知道了'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text(official));
+        await pick(tester,'m_plan');
         await tester.pumpAndSettle();
         expect(find.text('M Plan 周额度暂时无法查询'), findsOneWidget);
         expect(dailySpend, findsNothing);
-        await tester.tap(find.text('M Plan 周额度暂时无法查询'));
+        await pick(tester,'deepseek');
         await tester.pumpAndSettle();
         expect(find.text('今日：-¥0.50'), findsOneWidget);
         expect((await FirstChannelPlan.read(secure)).fingerprint,plan.fingerprint);

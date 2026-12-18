@@ -124,6 +124,10 @@ void main() {
     )));
     await tester.pumpAndSettle();
     try {
+      expect(find.text('记忆召回'),findsOneWidget);
+      expect(find.byKey(const ValueKey('first-channel-buttons')),findsNothing);
+      await tester.tap(find.text('第一通道'));
+      await tester.pumpAndSettle();
       expect(find.text('独立作品 API'), findsNothing);
       expect(find.text('作品 API Key'), findsNothing);
       expect(find.text('作品 Chat Completions 地址'), findsNothing);
@@ -231,6 +235,9 @@ void main() {
     }
 
     try {
+      for(final title in ['第一通道','第二通道','作品制作模型']){
+        await press(find.text(title));
+      }
       expect(find.text('周额度用完后允许使用积分'), findsNothing);
       await press(find.text('仅 DeepSeek 官方').first);
       await press(find.text('优先 M Plan，官方兜底').last);

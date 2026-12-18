@@ -1,5 +1,6 @@
 import 'package:ai_companion_localfirst/core/presentation/inline_feedback.dart';
 import 'package:flutter/material.dart';
+import '../settings/account_access.dart';
 
 import '../../core/database/app_database.dart';
 import '../../core/diagnostics/provider_health.dart';
@@ -194,6 +195,7 @@ class _IllustrationSettingsPageState extends State<IllustrationSettingsPage> wit
           decoration: const InputDecoration(labelText: '生图 API Key'),
         ),
         const SizedBox(height: 14),
+        const AccountLinkTile(image:true),
         TextField(
           controller: _model,
           enabled: !_busy,
