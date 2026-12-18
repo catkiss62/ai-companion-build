@@ -294,18 +294,24 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
         sourceGuard: batch.matches,
       ))
         return false;
+      final historyForReview = <Map<String, dynamic>>[];
       Map<String, dynamic>? payload;
       try {
-        payload = await BackgroundCostPolicy.deferrable(db, () => reviewer({
-          'sources': sources,
-          'current_self_understanding': batch.dreamPrompt,
-          'current': current,
-          'history': [
-            for(final old in DreamContract.records(state['history']))
-              if(await DeepReflectionStore.topicAvailable(await db.database, old)) old,
-          ],
-          'now': instant.toIso8601String(),
-        }));
+        payload = await BackgroundCostPolicy.deferrable(db, () async {
+          final sql = await db.database;
+          for (final old in DreamContract.records(state['history'])) {
+            if (await DeepReflectionStore.topicAvailable(sql, old)) {
+              historyForReview.add(old);
+            }
+          }
+          return reviewer({
+            'sources': sources,
+            'current_self_understanding': batch.dreamPrompt,
+            'current': current,
+            'history': historyForReview,
+            'now': instant.toIso8601String(),
+          });
+        });
       } on BackgroundCostDeferred catch (deferred) {
         await db.setSettingsAtomically({
           attemptKey: '$attempt',
@@ -368,9 +374,15 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
         next,
         expectedSettings: {DeepReflectionStore.stateKey: raw, attemptStateKey: attemptRecord},
         workFence: fence,
-        sourceGuard: (txn) async => await batch.matches(txn) &&
-            (await txn.query('interaction_sessions', columns: ['id'],
-              where: "status = 'active'", limit: 1)).isEmpty,
+        sourceGuard: (txn) async {
+          if (!await batch.matches(txn)) return false;
+          // A keepsake can be revoked while the reviewer is running.
+          for (final prior in [current, ...historyForReview]) {
+            if (!await DeepReflectionStore.topicAvailable(txn, prior)) return false;
+          }
+          return (await txn.query('interaction_sessions', columns: ['id'],
+              where: "status = 'active'", limit: 1)).isEmpty;
+        },
       );
       return saved && topic != null;
     } catch (_) {
