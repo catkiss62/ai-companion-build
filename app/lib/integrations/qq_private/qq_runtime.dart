@@ -553,7 +553,7 @@ class QqRuntime {
         String decision;final cancellation=GenerationCancellationToken();_activeDecision=cancellation;
         try {decision=await judge.decide(model:model,card:'${QqArchiveReader.bound(o.core,1400)}\n只读节律：${rhythm.small}\nApp只读状态：${jsonEncode(await driveProjection())}\n她上次参与：${b.conversation['last_reply_at']}\n现在：${now().toIso8601String()}',
           messages:recent,mentioned:mentioned,newMessageSeqs:b.rows.map((r)=>r['seq'] as int).toList(),
-          newMessages:await reader.participationFocus(b.rows,stamp:smallStamp),
+          newMessages:await reader.participationFocus(b.rows,stamp:smallStamp,resetAt:reset),
           recentParticipation:participation,echoCandidate:echo?.hint??const {},pending:prior?.hint??const {},current:current,cancellationToken:cancellation,webSearchEnabled:webAllowed);
         } catch(error) {rethrow;}
         finally {cancellation.cancel();if(identical(_activeDecision,cancellation)) _activeDecision=null;}

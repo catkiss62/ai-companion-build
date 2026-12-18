@@ -23,6 +23,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _Cloud extends QwenRecallClient {
+  bool failRank=false, promoteLast=false;
   _Cloud() : super('invalid.example','offline-only');
   final queries = <String>[], docs = <String>[], reranked = <String>[];
   Float32List vectorFor(String s) =>
@@ -41,6 +42,8 @@ class _Cloud extends QwenRecallClient {
   @override
   Future<List<double>> rank(String query,List<String> texts,Duration budget) async {
     reranked.addAll(texts);
+    if(failRank) throw const RecallFailure('mock timeout');
+    if(promoteLast) return [for(int i=0;i<texts.length;i++) i==texts.length-1 ? .999 : .10];
     return [for (final text in texts) text.contains('书架') ? .92 : .21];
   }
 }
@@ -78,11 +81,11 @@ void main() {
     }
   }
 
-  Future<String> search(String query,{_Cloud? cloud}) async {
+  Future<String> search(String query,{_Cloud? cloud, Set<String> quoted=const {}}) async {
     trace=TurnRecallTrace();
     return OriginalRecall(db,const OriginalRequest.live(),trace,
         cacheDirectory:()async=>dir,connect:()async=>cloud!).search(
-        query:query,now:now,recent:[],excluded:{},factSources:{},alreadyQuoted:{});
+        query:query,now:now,recent:[],excluded:{},factSources:{},alreadyQuoted:quoted);
   }
 
   test('busy QQ does not own unrelated App turns; actual archive followups retain evidence',() async {
@@ -228,6 +231,46 @@ void main() {
     expect(fixture.queries,hasLength(2));
   });
 
+  test('rerank sees a long tail and a timeout preserves authorized fusion',() async {
+    final cloud=_Cloud()..failRank=true;
+    await const RecallSettings(enabled:true,cloud:true).save();
+    await pair(1,'${'闲话'*400}书架不是黑色，已经改成蓝色','知道了');
+    expect(await search('书架改成什么颜色？',cloud:cloud),contains('改成蓝色'));
+    expect(cloud.reranked.single,contains('不是黑色'));
+    expect(trace.originalStatus?['route'],'qwen_fusion');
+    expect(trace.originalStatus?['semantic_docs'],1);
+    expect(cloud.docs.single,isNot(contains('改成蓝色')));
+  });
+
+  test('temporary exclusion keeps cache, same-key QQ changes drop old reply immediately',() async {
+    final cloud=_Cloud();
+    await const RecallSettings(enabled:true,cloud:true).save();
+    await pair(1,'我的书架放在南窗边','助手旧原文');
+    expect(await search('书架在哪里？',cloud:cloud),contains('助手旧原文'));
+    expect(await search('书架在哪里？',cloud:cloud,quoted:{'u1'}),isEmpty);
+    expect(await search('书架在哪里？',cloud:cloud),contains('南窗边'));
+    expect(cloud.docs.length,1);
+    await (await db.database).insert('qq_receipts',{'id':'a1@0','message_id':'a1',
+      'message_revision':0,'source_stamp':'[]','created_at':now.millisecondsSinceEpoch});
+    final text=await search('书架在哪里？',cloud:cloud);
+    expect(text,contains('南窗边'));
+    expect(text,isNot(contains('助手旧原文')));
+    expect(cloud.docs.last,isNot(contains('助手旧原文')));
+    expect(cloud.reranked.last,isNot(contains('助手旧原文')));
+    expect(trace.originalStatus?['refreshed'],1);
+  });
+
+  test('a last-place rerank winner keeps its own verification slot',() async {
+    final cloud=_Cloud()..promoteLast=true;
+    await const RecallSettings(enabled:true,cloud:true).save();
+    for(int i=1;i<=43;i++) {await pair(i,'书架编号是第$i款','确定了');}
+    final result=await search('之前有哪些书架编号？',cloud:cloud);
+    expect(cloud.reranked,hasLength(40));
+    final winner=trace.originalCandidates.singleWhere((r)=>r['final_rank']==1);
+    expect(winner['fusion_rank'],40);
+    expect(result,contains(cloud.reranked.last.split('\n').first.substring(3)));
+  });
+
   test('retention does not present unchanged completed chat as a new event',() async {
     final sql=await db.database;
     final created=await db.createGenerationTurn(
@@ -338,6 +381,26 @@ void main() {
     expect(await selected.matches(sql),isFalse);
     expect(SimulatedDiaryQuality.repeatedTopics(['去鱼缸岛','又去岛上了']),hasLength(1));
     expect(SimulatedDiaryQuality.repeatedTopics(['去鱼缸岛','一起画画']),isEmpty);
+  });
+
+  test('transport cannot crowd out screen and message signals, pruning keeps the same cap',() async {
+    final sql=await db.database;
+    final start=DateTime.now().subtract(const Duration(minutes:5));
+    final batch=sql.batch();
+    for(int i=0;i<825;i++){
+      batch.insert('device_events',{'id':'device$i','source':i==0?'screen':'notification',
+        'event_type':'posted','occurred_at':start.millisecondsSinceEpoch+i,
+        'metadata_json':i<2?'{}':i==2?'broken':'{"category":"transport"}'});
+    }
+    await batch.commit(noResult:true);
+    expect(await db.recentDeviceEvents(limit:240),hasLength(240));
+    expect(await db.recentDeviceEvents(limit:240,activityOnly:true),hasLength(3));
+    expect(await db.deviceEventsAfter(start,limit:240,activityOnly:true),hasLength(2));
+    expect(await db.pruneTableByAgeAndCap(table:'device_events',timeColumn:'occurred_at',
+        maxAge:const Duration(days:21),maxRows:20),805);
+    final kept=await sql.query('device_events',orderBy:'occurred_at');
+    expect(kept,hasLength(20));
+    expect(kept.first['id'],'device805');
   });
 
   test('native encoding roles, rank pool, ordered decoding and invalid indices',() {

@@ -1,3 +1,4 @@
+import 'package:ai_companion_localfirst/features/creative/balance_with_spend.dart';
 import 'dart:async';
 import 'package:ai_companion_localfirst/core/ai/account_balances.dart';
 import 'package:ai_companion_localfirst/core/memory/recall_provider.dart';
@@ -88,6 +89,26 @@ void main(){
       expect(AccountSettings.page(s),isNull,reason:s);
     }
   });
+  testWidgets('sidebar currency lines align and oversized amounts wrap',(tester)async{
+    for(final amounts in [
+      ['DeepSeek 余额：¥35.59','今日：-¥0.03'],[r'JEV  $8.7258',r'今日密钥 $0.0861'],
+      ['阿里云可用  ¥1234567890.12'],['M Plan 查询中…'],['DeepSeek 余额：查询失败','今日：--']
+    ]){
+      for(final narrow in [false,true]){
+        await tester.pumpWidget(MaterialApp(home:Scaffold(body:MediaQuery(
+          data:MediaQueryData(textScaler:TextScaler.linear(narrow?1.8:1)),
+          child:SizedBox(width:narrow?176:520,child:BalanceAmounts(
+            children:[for(final amount in amounts) InkWell(onTap:(){},child:Text(amount))]))))));
+        expect(tester.takeException(),isNull);
+        if(amounts.length==2){
+          final first=tester.getTopLeft(find.text(amounts.first)).dy;
+          final next=tester.getTopLeft(find.text(amounts.last)).dy;
+          expect(next,narrow?greaterThan(first):equals(first));
+        }
+      }
+    }
+  });
+
   testWidgets('local selection never grants network access and link setup fits a narrow screen',(tester)async{
     tester.view.physicalSize=const Size(340,740);
     tester.view.devicePixelRatio=1;

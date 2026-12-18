@@ -257,19 +257,18 @@ class _BalanceWithSpendState extends State<BalanceWithSpend> {
       final official = snapshot.data != null &&
           (snapshot.data!.startsWith('DeepSeek 余额：¥') || snapshot.data!.startsWith('DeepSeek 余额：\$'))
           ? recordedBalance ?? snapshot.data! : snapshot.data ?? 'DeepSeek 余额：查询中…';
-      return Wrap(spacing: 12, runSpacing: 4, children: [
+      return BalanceAmounts(children: [
         Semantics(button:true,hint:'选择侧栏余额或打开平台',
           child:InkWell(key:const ValueKey('balance-picker'),
             onTap:()=>_choose(official),
-            child:Padding(padding:const EdgeInsets.symmetric(vertical:4),
-              child:Text(switch(_view){
+            child:Text(switch(_view){
                 BalanceSource.official=>official,
                 BalanceSource.plan=>_planText,
                 BalanceSource.qwen=>'阿里云可用  ${_other?.display??"查询中…"}',
                 BalanceSource.jev=>'JEV  ${_other?.display??"查询中…"}',
-              })))),
+              }))),
         if(_view==BalanceSource.jev && _other?.today!=null)
-          Text('今日密钥 ${_other!.today}',style:Theme.of(context).textTheme.bodySmall),
+          Text('今日密钥 ${_other!.today}'),
         if (_view==BalanceSource.official)
           InkWell(onTap: () => showDialog<void>(context: context, builder: (c) => AlertDialog(
             title: const Text('今日消耗'), content: SingleChildScrollView(child: Text(
@@ -277,4 +276,17 @@ class _BalanceWithSpendState extends State<BalanceWithSpend> {
             actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('知道了'))])), child: Text(label)),
       ]);
     });
+}
+
+/// Keep the same inherited font, line height and tap insets on both sides.
+/// Wrap as complete amounts when possible, with no fixed-height clipping.
+class BalanceAmounts extends StatelessWidget {
+  const BalanceAmounts({super.key,required this.children});
+  final List<Widget> children;
+  @override
+  Widget build(BuildContext context)=>DefaultTextStyle.merge(
+    style:const TextStyle(height:1.35),
+    child:Wrap(spacing:12,runSpacing:4,crossAxisAlignment:WrapCrossAlignment.center,
+      children:[for(final child in children)
+        Padding(padding:const EdgeInsets.symmetric(vertical:4),child:child)]));
 }

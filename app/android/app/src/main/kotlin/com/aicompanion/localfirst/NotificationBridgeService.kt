@@ -77,7 +77,7 @@ class NotificationBridgeService : NotificationListenerService() {
         val messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
         val latestMessage = messages?.lastOrNull() as? Bundle
         val groupSummary = notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
-        val keyHash = digest(item.key)
+        val keyHash = item.key?.takeIf { it.isNotBlank() }?.let { digest(it) }.orEmpty()
         val progress = DownloadProgress.active(
             sourcePackage, summary, notification.category, item.isOngoing, messages != null, groupSummary,
             extras.getInt(Notification.EXTRA_PROGRESS, -1),
@@ -95,7 +95,18 @@ class NotificationBridgeService : NotificationListenerService() {
         val messageTime = latestMessage?.getLong("time", 0L) ?: 0L
         val messageHash = latestMessage?.getCharSequence("text")?.toString()?.let { digest(it) }
         val context = applicationContext
-        events.offer(keyHash, progress, SystemClock.elapsedRealtime()) { intermediate ->
+        // Ignore the playback clock. Changes in play/pause controls, text,
+        // foreground or summary flags start a new state immediately.
+        val mediaState = if (category == Notification.CATEGORY_TRANSPORT &&
+            keyHash.isNotEmpty() && messages == null && !progress &&
+            !extras.containsKey(Notification.EXTRA_PROGRESS) &&
+            !extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
+        ) {
+            val controls = notification.actions.orEmpty().map { it.title?.toString().orEmpty() }
+            digest(listOf(sourcePackage, keyHash, title, text, category, ongoing, foreground,
+                groupSummary, controls).joinToString("\u0000"))
+        } else null
+        events.offer(keyHash, progress, SystemClock.elapsedRealtime(), mediaState) { intermediate ->
             // Progress updates that have been coalesced never hash the text,
             // allocate metadata or do any work against the device database.
             val metadata = mapOf(
@@ -128,7 +139,7 @@ class NotificationBridgeService : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val item = sbn ?: return
-        if (PrivacyFilter.allowPackage(item.packageName)) events.removed(digest(item.key))
+        if (PrivacyFilter.allowPackage(item.packageName)) item.key?.let { events.removed(digest(it)) }
     }
 
     override fun onDestroy() {

@@ -55,6 +55,7 @@ class CurrentDeviceContextRefresher {
               : const <UsageEventInfo>[];
       final recentSignals = await db.recentDeviceEvents(
         minutes: 30,
+        activityOnly: true,
         limit: 240,
       );
       final deviceStateEvents = await db.recentDeviceStateEvents();

@@ -107,7 +107,7 @@ void main() {
     late AppDatabase db;
     final instant = DateTime.parse('2026-11-02T16:00:00+08:00');
     const official = 'https://api.deepseek.com/chat/completions';
-    const plan = FirstChannelPlan(enabled: true, apiKey: 'plan-quota-test', allowCredits: false);
+    const plan = FirstChannelPlan(enabled: true, apiKey: 'plan-quota-test', model:'MiniMax-M4', allowCredits: false);
     setUp(() async {
       db = await AppDatabase.createForTesting(databaseFactoryFfi);
       FlutterSecureStorage.setMockInitialValues({'deepseek_api_key': 'official-test'});
@@ -157,7 +157,7 @@ void main() {
         await run(instant.add(const Duration(minutes: 1)));
         expect(calls, 1);
 
-        await const FirstChannelPlan(enabled: true, apiKey: 'replacement').save(secure);
+        await const FirstChannelPlan(enabled: true, apiKey: 'replacement',model:'MiniMax-M4').save(secure);
         await run(instant.add(const Duration(minutes: 2)));
         expect(calls, 2);
         if (wish) {
@@ -175,6 +175,34 @@ void main() {
         expect(await db.getSetting(attempt), '${end.millisecondsSinceEpoch}');
       });
     }
+
+    test('Flash subscription follows the selected role and only opt-in lanes',() async {
+      const flash=FirstChannelPlan(enabled:true,apiKey:'fixture',workModel:'MiniMax-M4');
+      await flash.save(secure);
+      expect(await BackgroundCostPolicy.deferredUntil(db,instant,config:secure),
+          BackgroundCostPolicy.peakEnd(instant));
+      expect(await BackgroundCostPolicy.deferredUntil(db,instant,config:secure,
+          role:FirstChannelRole.work),isNull);
+      await const FirstChannelPlan(enabled:true,apiKey:'fixture',model:'MiniMax-M4',
+          workModel:'deepseek-FLASH').save(secure);
+      expect(await BackgroundCostPolicy.deferredUntil(db,instant,config:secure,
+          role:FirstChannelRole.work),isNotNull);
+      expect(await BackgroundCostPolicy.deferredUntil(db,instant,config:secure),isNull);
+      Future<DateTime?> dispatch(String lane,DateTime time)=>BackgroundCostPolicy.officialDelay(
+          lane,endpoint:FirstChannelPlan.endpoint,model:'DeepSeek-Flash',now:time);
+      expect(await dispatch('nightly_dream',instant),isNull);
+      await BackgroundCostPolicy.deferrable(db,() async {
+        for(final lane in ['nightly_dream','creative_build','creative_inspiration','deep_reflection',
+            'conversation_summary','companion_wish','qq_archive_memory','qq_group_expression_learning']){
+          expect(await dispatch(lane,instant),isNotNull);
+          expect(await dispatch(lane,DateTime.parse('2026-11-02T18:00:00+08:00')),isNull);
+          expect(await dispatch(lane,DateTime.parse('2026-11-07T11:00:00+08:00')),isNull);
+        }
+        expect(await dispatch('qq_group_reply',instant),isNull);
+        await db.setSetting(BackgroundCostPolicy.enabledKey,'0');
+        expect(await dispatch('nightly_dream',instant),isNull);
+      });
+    });
 
     test('defer only a paid official background leg, not an available plan or manual run', () async {
       Future<DateTime?> check(String lane) => BackgroundCostPolicy.officialDelay(
@@ -194,7 +222,7 @@ void main() {
       await MPlanQuota.read(plan.apiKey,
         clientFactory: () => MockClient((_) async => http.Response(jsonEncode(_quota(status: 2)), 200)));
       expect(await BackgroundCostPolicy.deferredUntil(db, instant, config: secure), isNotNull);
-      const credits = FirstChannelPlan(enabled: true, apiKey: 'plan-quota-test', workModel: 'custom');
+      const credits = FirstChannelPlan(enabled: true, apiKey: 'plan-quota-test', model:'MiniMax-M4',workModel: 'custom');
       await credits.save(secure);
       await MPlanQuota.read(plan.apiKey,
         clientFactory: () => MockClient((_) async => http.Response(jsonEncode(_quota(status: 2)), 200)));

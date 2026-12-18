@@ -41,6 +41,11 @@ class BackgroundCostPolicy {
       {'deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp',
         'deepseek-v4-pro'}.contains(model);
 
+  // Only this model on the subscription endpoint shares the Flash window.
+  // Do not infer a tariff from a provider name or a partial model match.
+  static bool planFlash(String endpoint,String model) =>
+      endpoint.trim()==FirstChannelPlan.endpoint && model.trim().toLowerCase()=='deepseek-flash';
+
   // A failed subscription followed by a deferred official request must not
   // restart on every heartbeat. Only the same review, account and peak window
   // can reuse the wait. The receipt contains an opaque digest, never a key.
@@ -89,7 +94,7 @@ class BackgroundCostPolicy {
   }) async {
     final db = Zone.current[_zoneKey];
     if (db is! AppDatabase || !_lanes.contains(usageLane) ||
-        !paidOfficial(endpoint, model)) return null;
+        !(paidOfficial(endpoint, model) || planFlash(endpoint,model))) return null;
     final end = peakEnd(now ?? DateTime.now());
     if (end == null || await db.getSetting(enabledKey) == '0') return null;
     return end;
@@ -117,7 +122,9 @@ class BackgroundCostPolicy {
             FirstChannelSession.backoff(secure, plan, 'account'),
             FirstChannelSession.backoff(secure, plan, role.name),
           ]);
-          if (delays.every((reason) => reason == null)) return null;
+          if (delays.every((reason) => reason == null)) {
+            return planFlash(FirstChannelPlan.endpoint,modelId) ? end : null;
+          }
         }
       }
       return end;

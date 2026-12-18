@@ -42,14 +42,25 @@ internal class NotificationEventQueue(
     private class Entry(val progress: Boolean, val sample: String?, val write: () -> Unit)
     private val pending = ArrayDeque<Entry>()
     private val last = LinkedHashMap<String, Long>()
+    // One opaque state per live key, no notification text or access token.
+    private data class Media(val state: String, val at: Long)
+    private val media = LinkedHashMap<String, Media>()
     private val frozen = mutableSetOf<String>()
     private val idleReplies = ArrayDeque<() -> Unit>()
     private var draining = false
 
     @Synchronized
-    fun offer(keyHash: String?, progress: Boolean, elapsedMs: Long, write: (intermediate: Boolean) -> Unit): Boolean {
+    fun offer(keyHash: String?, progress: Boolean, elapsedMs: Long, mediaState: String? = null, write: (intermediate: Boolean) -> Unit): Boolean {
         if (frozen.isNotEmpty()) return false
         val key = keyHash?.takeIf { it.isNotEmpty() }
+        val state = mediaState?.takeIf { key != null && !progress && it.isNotEmpty() }
+        if (key != null) {
+            val old = media[key]
+            if (state != null && old != null && old.state == state &&
+                elapsedMs - old.at in 0L until 60_000L) return false
+            // Any different kind or state terminates the duplicate window.
+            media.remove(key)
+        }
         val previous = when {
             key == null -> null
             progress -> last[key]
@@ -74,7 +85,20 @@ internal class NotificationEventQueue(
             if (last.size >= capacity) last.remove(last.keys.first())
             last[key] = elapsedMs
         }
-        pending.addLast(Entry(progress, sample) { write(sample != null) })
+        val accepted = if (key != null && state != null) {
+            if (media.size >= capacity) media.remove(media.keys.first())
+            Media(state, elapsedMs).also { media[key] = it }
+        } else null
+        pending.addLast(Entry(progress, sample) {
+            try {
+                write(sample != null)
+            } catch (error: Throwable) {
+                if (key != null && accepted != null) synchronized(this) {
+                    if (media[key] === accepted) media.remove(key)
+                }
+                throw error
+            }
+        })
         if (!draining) {
             draining = true
             executor.execute(::drain)
@@ -82,14 +106,15 @@ internal class NotificationEventQueue(
         return true
     }
 
-    @Synchronized fun removed(keyHash: String) { last.remove(keyHash) }
-    @Synchronized fun disconnected() { last.clear() }
+    @Synchronized fun removed(keyHash: String) { last.remove(keyHash); media.remove(keyHash) }
+    @Synchronized fun disconnected() { last.clear(); media.clear() }
 
     /** The caller awaits this callback before acquiring the restore freeze. */
     fun freeze(attempt: String, ready: () -> Unit) {
         synchronized(this) {
             frozen.add(attempt)
             last.clear()
+            media.clear()
             pending.clear()
             if (draining) {
                 idleReplies.addLast(ready)

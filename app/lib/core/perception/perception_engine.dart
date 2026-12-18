@@ -79,6 +79,7 @@ class PerceptionEngine {
         ? recentSignals
         : await db.deviceEventsAfter(
             DateTime.fromMillisecondsSinceEpoch(lastMillis),
+            activityOnly: true,
             limit: 240,
           );
 

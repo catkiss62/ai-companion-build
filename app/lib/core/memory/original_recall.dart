@@ -110,6 +110,7 @@ class OriginalRecall {
   final TurnRecallTrace trace;
   late final BrainWorkFence _fence;
   late final RecallSettings _settings;
+  final _hiddenKeys=<String>{};
   final _clock=Stopwatch();
   final _stats=<String,Object?>{};
   QwenRecallClient? _api;
@@ -168,7 +169,7 @@ class OriginalRecall {
 
   // Revalidate both sides together. A stale index can never authorize reading,
   // sending or quoting deleted, edited, unpaired, roleplay or QQ material.
-  Future<_Rows> _load(Iterable<_Doc> docs, {bool indexing=false}) async {
+  Future<_Rows> _load(Iterable<_Doc> docs, {bool indexing=false,bool refresh=false}) async {
     if(docs.isEmpty) return {};
     return _read((tx) async{
       final rows=await ConversationSourceStore.materialsById(tx,docs.expand((d)=>d.ids));
@@ -210,7 +211,7 @@ class OriginalRecall {
           }
           continue;
         }
-        if(doc.stamp.isNotEmpty && _Doc.signature(items)!=doc.stamp) continue;
+        if(!refresh && doc.stamp.isNotEmpty && _Doc.signature(items)!=doc.stamp) continue;
         doc.userOnly=userOnly;
         result[doc]=items;
       }
@@ -232,8 +233,12 @@ class OriginalRecall {
       if(rows[i]['role']=='user' && i+1<rows.length && rows[i+1]['role']=='assistant'){
         parts.add(rows[++i]);
       }
-      if(parts.any((r)=>excluded.contains(r['id']))) continue;
-      docs.add(_Doc(parts));
+      final doc=_Doc(parts);
+      if(parts.any((r)=>excluded.contains(r['id']))){
+        _hiddenKeys.add(doc.key);
+        continue;
+      }
+      docs.add(doc);
     }
     return docs;
   }
@@ -253,7 +258,7 @@ class OriginalRecall {
         after=r['rowid'] as int;
         final k=r['k'] as String;
         final doc=byKey[k];
-        if(doc!=null){doc.restore(r);}else if(!dated && !_exam){stale.add(k);}
+        if(doc!=null){doc.restore(r);}else if(!dated && !_exam && !_hiddenKeys.contains(k)){stale.add(k);}
       }
       if(page.length<192) break;
     }
@@ -311,8 +316,44 @@ class OriginalRecall {
     return docs.where((d)=>d.terms!=null).toList();
   }
 
-  String _text(List<_Material> rows)=>rows.map((m)=>
-      '${m.message.isUser?"用户":"助手"}：${OriginalTerms.clip(m.message.content,480)}').join('\n');
+  // A membership change can keep the document key intact. Only a newly
+  // qualified complete pair (or its explicitly allowed user side) can replace
+  // a posting. REPLACE drops both old embeddings in the same cache write.
+  Future<bool> _refresh(Iterable<_Doc> selected,List<_Doc> docs) async {
+    final check=selected.toList();
+    if(check.isEmpty) return false;
+    final live=await _load(check,refresh:true);
+    final batch=_cache.batch();
+    var changed=0;
+    for(final d in check){
+      final rows=live[d];
+      if(rows!=null && _Doc.signature(rows)==d.stamp) continue;
+      changed++;
+      d.hasVector=false;
+      d.semantic=-1;
+      d.rerank=null;
+      d.dueNow=false;
+      if(rows==null){
+        docs.remove(d);
+        batch.delete('postings',where:'k=? AND stamp=?',whereArgs:[d.key,d.stamp]);
+        d.stamp='';
+        d.terms=null;
+      }else{
+        d.kind='';d.due=0;d.stop=false;
+        d.index(rows);
+        if(!(_exam && d.temporary)){
+          batch.insert('postings',d.record(),conflictAlgorithm:ConflictAlgorithm.replace);
+        }
+      }
+    }
+    if(changed==0) return false;
+    await batch.commit(noResult:true);
+    _stats['refreshed']=(_stats['refreshed'] as int? ?? 0)+changed;
+    return true;
+  }
+
+  String _text(List<_Material> rows,{String subject=''})=>rows.map((m)=>
+      '${m.message.isUser?"用户":"助手"}：${OriginalTerms.clip(m.message.content,480,query:subject)}').join('\n');
 
   void _checkCloud() {
     request.check?.call();
@@ -320,8 +361,9 @@ class OriginalRecall {
   }
   Duration get _budget=>Duration(milliseconds:_exam?16000:math.max(1,3200-_clock.elapsedMilliseconds));
 
-  Future<void> _authorize() async {
-    _checkCloud();
+  Future<void> _authorize({bool dispatch=true}) async {
+    if(dispatch) _checkCloud();
+    request.check?.call();
     if(!_exam){
       final live=await RecallSettings.read();
       if(!live.enabled || !live.cloud || live.dense!=_settings.dense || live.rerank!=_settings.rerank){
@@ -329,7 +371,7 @@ class OriginalRecall {
       }
     }
     await _read((_) async=>true);
-    _checkCloud();
+    if(dispatch) _checkCloud();
   }
 
   Future<void> _dense(List<_Doc> docs,String query,bool cloud) async {
@@ -381,12 +423,12 @@ class OriginalRecall {
     int after=0;
     while(true){
       request.check?.call();
-      final page=await _cache.rawQuery('SELECT rowid,k,$model FROM postings WHERE rowid>? AND $model IS NOT NULL ORDER BY rowid LIMIT 96',[after]);
+      final page=await _cache.rawQuery('SELECT rowid,k,stamp,$model FROM postings WHERE rowid>? AND $model IS NOT NULL ORDER BY rowid LIMIT 96',[after]);
       if(page.isEmpty) break;
       for(final row in page){
         after=row['rowid'] as int;
         final doc=byKey[row['k']];
-        if(doc==null) continue;
+        if(doc==null || row['stamp']!=doc.stamp) continue;
         final bytes=row[model] as Uint8List;
         if(bytes.length!=width*4) throw const FormatException();
         final v=Uint8List.fromList(bytes).buffer.asFloat32List();
@@ -437,7 +479,8 @@ class OriginalRecall {
     final broad=dated && OriginalTerms.of(subject).isEmpty;
     final follow=!dated && ConversationRecallPolicy.isFollowup(clean);
     final prior=recent.reversed.where((m)=>m.isUser && m.content!=query).firstOrNull;
-    if(!broad){
+    Future<void> scoreTerms() async {
+      if(broad || docs.isEmpty) return;
       final context=follow && prior!=null &&
           now.difference(prior.createdAt).abs()<=const Duration(hours:6)
           ? OriginalTerms.clip(prior.content,96):'';
@@ -457,6 +500,12 @@ class OriginalRecall {
         docs[i].lexical=scores[i]+(secondary?[i]??0)*0.25;
       }
     }
+    await scoreTerms();
+    // Check the actual lexical leaders before sending any document. Repeat
+    // only for changed evidence. Semantic-only hits are checked below.
+    final leaders=broad ? docs.take(40) : _rank(docs,facts,dated);
+    if(await _refresh(leaders,docs)) await scoreTerms();
+    if(docs.isEmpty) return '';
     _stats['lexical_count']=docs.where((d)=>d.lexical>0).length;
     _stats['lexical_ms']=_clock.elapsedMilliseconds-(_stats['catalog_ms'] as int)-(_stats['index_ms'] as int);
     if(!dated && _settings.events && MentionDate.eligible(clean)){
@@ -490,28 +539,49 @@ class OriginalRecall {
       try{
         _api=await connect();
         if(_settings.dense) await _dense(docs,clean,true);
+        await _authorize(dispatch:false);
         ranked=_rank(docs,facts,dated);
+        if(await _refresh(ranked,docs)){
+          await scoreTerms();
+          ranked=_rank(docs,facts,dated);
+        }
         if(_settings.rerank && ranked.isNotEmpty){
           final top=await _load(ranked.take(complex || _exam ? 40 : 20));
           _stats['rerank_count']=top.length;
           if(top.isNotEmpty){
-            await _authorize();
             final start=_clock.elapsedMilliseconds;
-            final scores=await _api!.rank(clean,top.values.map(_text).toList(),_budget);
-            _stats['rerank_ms']=_clock.elapsedMilliseconds-start;
-            int i=0;
-            for(final d in top.keys){
-              d.rerank=scores[i++];
-              d.score=(d.dueNow?1.0:0.0)+d.rerank!+0.08*d.score;
+            try {
+              await _authorize();
+              final scores=await _api!.rank(clean,
+                  top.values.map((m)=>_text(m,subject:subject)).toList(),_budget);
+              await _authorize(dispatch:false);
+              if(scores.length!=top.length || scores.any((v)=>!v.isFinite)){
+                throw const RecallFailure('重排结果异常');
+              }
+              int i=0;
+              for(final d in top.keys){
+                d.rerank=scores[i++];
+                d.score=(d.dueNow?1.0:0.0)+d.rerank!+0.08*d.score;
+              }
+              beforeRerank=ranked;
+              ranked=top.keys.toList()..sort(_compare);
+              _stats['reranker']=QwenRecallClient.reranker;
+            }catch(e){
+              request.check?.call();
+              if(_exam) rethrow;
+              // A timeout ends cloud dispatch, not the already valid fusion.
+              await _authorize(dispatch:false);
+              _stats['rerank_fallback']=e is RecallFailure?e.message:'重排不可用';
+              _stats['route']='qwen_fusion';
+            }finally{
+              _stats['rerank_ms']=_clock.elapsedMilliseconds-start;
             }
-            beforeRerank=ranked;
-            ranked=top.keys.toList()..sort(_compare);
-            _stats['reranker']=QwenRecallClient.reranker;
           }
         }
       } catch(e) {
         request.check?.call();
         if(_exam) rethrow;
+        await _authorize(dispatch:false);
         _stats['fallback']=e is RecallFailure?e.message:'千问不可用';
         _stats['route']='local';
         _stats.remove('encoder');
@@ -580,9 +650,12 @@ class OriginalRecall {
       }
     }
     final initial=beforeRerank??ranked;
-    final pool={...initial.take(4),...adjacent.values,...initial}.take(40).toSet();
+    // Neighbours never consume the 40 primary verification slots.
+    final pool={...ranked.take(40),...initial.take(40),...adjacent.values};
+    _stats['neighbor_extras']=pool.length-initial.length;
     _stats['fusion_count']=initial.length;
     final candidates=await _load(pool);
+    if(cloud && !broad) await _authorize(dispatch:false);
     final live=<_Doc,List<_Material>>{};
     for(final d in ranked){
       final m=candidates[d];

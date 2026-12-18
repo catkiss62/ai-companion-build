@@ -562,6 +562,11 @@ class FirstChannelSession {
           break;
         }
         await checkPlan(plan);
+        // First attempt and early-disconnect retries can cross into peak
+        // time. Never reprice a stream after a provider has been pinned.
+        final hold=await BackgroundCostPolicy.officialDelay(usageLane,
+            endpoint:FirstChannelPlan.endpoint,model:name);
+        if(hold!=null) throw BackgroundCostDeferred(hold);
         final left = timeout - clock.elapsed;
         if (left <= Duration.zero) break;
         final budget = Duration(microseconds: left.inMicroseconds * (attempt==0 ? 65 : 55) ~/ 100);

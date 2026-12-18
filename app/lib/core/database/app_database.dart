@@ -16741,8 +16741,15 @@ class AppDatabase {
     });
   }
 
+  // Only presence readers opt in. Malformed/legacy metadata remains visible.
+  static const _withoutTransport = " AND NOT (source='notification' AND "
+      "CASE WHEN json_valid(metadata_json) THEN "
+      "COALESCE(json_extract(metadata_json,'\$.category'),'')='transport' "
+      "AND COALESCE(json_extract(metadata_json,'\$.messaging_style'),0)=0 ELSE 0 END)";
+
   Future<List<Map<String, Object?>>> recentDeviceEvents({
     int minutes = 180,
+    bool activityOnly = false,
     int limit = 80,
   }) async {
     final db = await database;
@@ -16751,7 +16758,7 @@ class AppDatabase {
         .millisecondsSinceEpoch;
     return db.query(
       'device_events',
-      where: 'occurred_at >= ?',
+      where: 'occurred_at >= ?' + (activityOnly ? _withoutTransport : ''),
       whereArgs: [since],
       orderBy: 'occurred_at DESC',
       limit: limit,
@@ -16760,12 +16767,13 @@ class AppDatabase {
 
   Future<List<Map<String, Object?>>> deviceEventsAfter(
     DateTime after, {
+    bool activityOnly = false,
     int limit = 160,
   }) async {
     final db = await database;
     return db.query(
       'device_events',
-      where: 'occurred_at > ?',
+      where: 'occurred_at > ?' + (activityOnly ? _withoutTransport : ''),
       whereArgs: [after.millisecondsSinceEpoch],
       orderBy: 'occurred_at DESC',
       limit: limit,
@@ -19255,6 +19263,16 @@ class AppDatabase {
       'SELECT id FROM $table ORDER BY $timeColumn DESC LIMIT -1 OFFSET ?',
       [maxRows],
     );
+    if(table=='device_events'){
+      // Delete exactly the IDs selected above, including ties. Stay under
+      // SQLite's legacy variable limit and release the writer between chunks.
+      for(var offset=0;offset<overflow.length;offset+=400){
+        final ids=overflow.skip(offset).take(400).map((r)=>r['id']).toList();
+        removed+=await db.delete(table,where:"id IN (${List.filled(ids.length,'?').join(',')})",
+            whereArgs:ids);
+      }
+      return removed;
+    }
     for (final row in overflow) {
       removed += await db.delete(table, where: 'id = ?', whereArgs: [row['id']]);
     }

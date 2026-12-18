@@ -24,6 +24,32 @@ class OverlayNotificationProgressTest {
         }
     }
 
+    @Test fun repeatedTransportRetainsTransitionsRepostsAndMessages() {
+        val f = ClockedWriter()
+        fun push(at: Long, state: String?, key: String? = "player") =
+            f.events.offer(key, false, at, state) { f.writes.add(state ?: "message") }
+        assertTrue(push(0, "playing"))
+        repeat(200) { assertFalse(push(1L + it, "playing")) }
+        assertTrue(push(60_000, "playing"))
+        assertTrue(push(60_001, "paused"))
+        assertTrue(push(60_002, "playing"))
+        assertTrue(push(60_003, "playing", "other"))
+        f.events.removed("player")
+        assertTrue(push(60_004, "playing"))
+        f.events.disconnected()
+        assertTrue(push(60_005, "playing"))
+        repeat(2) { assertTrue(push(60_006, null)) }
+        repeat(2) { assertTrue(push(60_007, "playing", "")) }
+        f.flush()
+        assertEquals(11, f.writes.size)
+        assertTrue(push(60_008, "playing"))
+        f.events.freeze("restore") {}
+        f.events.release("restore")
+        assertTrue(push(60_009, "playing"))
+        f.flush()
+        assertEquals(12, f.writes.size)
+    }
+
     private fun active(
         summary: String = "正在下载文件", packageName: String = "example.browser",
         category: String? = "progress", ongoing: Boolean = true, hasMessages: Boolean = false,

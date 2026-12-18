@@ -2197,16 +2197,21 @@ class _ModelFold extends StatelessWidget {
   @override
   Widget build(BuildContext context){
     final theme=Theme.of(context);
-    return Card(margin:const EdgeInsets.only(bottom:10),clipBehavior:Clip.antiAlias,
+    return Card(margin:const EdgeInsets.only(bottom:12),clipBehavior:Clip.antiAlias,
       child:ExpansionTile(
         // Keep tile state in the mounted widget. A PageStorageKey here
         // would also be used for descendant TextField scroll offsets.
         key:ValueKey<String>('model-fold-$title'),
         expandedCrossAxisAlignment:CrossAxisAlignment.stretch,
+        tilePadding:const EdgeInsets.symmetric(horizontal:14),
+        collapsedTextColor:theme.colorScheme.onSurface,
+        collapsedIconColor:theme.colorScheme.onSurfaceVariant,
+        textColor:theme.colorScheme.primary,
+        iconColor:theme.colorScheme.primary,
         shape:const Border(),collapsedShape:const Border(),
         childrenPadding:const EdgeInsets.fromLTRB(14,0,14,14),
         onExpansionChanged:(open){if(!open) FocusManager.instance.primaryFocus?.unfocus();},
-        title:Text(title,style:theme.textTheme.titleMedium?.copyWith(color:theme.colorScheme.primary)),
+        title:Text(title),
         children:[
           if(subtitle!=null)Padding(padding:const EdgeInsets.only(bottom:12),
             child:Text(subtitle!,style:theme.textTheme.bodySmall)),

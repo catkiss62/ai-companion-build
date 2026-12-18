@@ -562,7 +562,7 @@ class QqArchiveReader {
       'shown_groups':blocks.length,'partial':blocks.length<groups.length || rows.length>groups.fold<int>(0,(n,g)=>n+g.length) || rows.length>=160}),...blocks.reversed].join('\n');
   }
   Future<List<Map<String,Object?>>> participationFocus(List<Map<String,Object?>> rows,
-      {List<Map<String,Object?>>? stamp}) async {
+      {List<Map<String,Object?>>? stamp,int resetAt=0}) async {
     final result=<Map<String,Object?>>[];var remaining=3000;
     for(final row in rows.reversed) {
       final material=QqMessageMaterial.fromRow(row);
