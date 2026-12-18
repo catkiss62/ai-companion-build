@@ -431,13 +431,13 @@ Map? _wakeCandidate(Map profile, String owner, int now) {
 /// A tiny local journal, separate from the official plan and owner wishes.
 /// The same meeting keeps its deduplication key across a save restore, but
 /// scheduling always requires a new observation after the epoch changes.
-Future<void> _meetingJournal(DatabaseExecutor db, int now) async {
+Future<void> _meetingJournal(DatabaseExecutor db, int now, String fish) async {
   await db.execute('''CREATE TABLE IF NOT EXISTS island_meeting_checks (
       fish TEXT NOT NULL, ref TEXT NOT NULL, due INTEGER NOT NULL,
       planned INTEGER NOT NULL DEFAULT 0, arrived INTEGER NOT NULL DEFAULT 0,
       requested INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(fish,ref))''');
-  await db.rawDelete('DELETE FROM island_meeting_checks WHERE due<?', [
-    now - 86400000,
+  await db.rawDelete('DELETE FROM island_meeting_checks WHERE fish=? AND due>0 AND due<?', [
+    fish, now - const Duration(days: 3).inMilliseconds,
   ]);
 }
 
@@ -565,7 +565,7 @@ extension IslandAppointments on IslandService {
     final now = clock().millisecondsSinceEpoch;
     final ref = _meetingRef(nonce, meeting);
     final changes = await (await store.db).transaction((tx) async {
-      await _meetingJournal(tx, now);
+      await _meetingJournal(tx, now, fish);
       final added = await tx.rawUpdate(
         '''
         INSERT OR IGNORE INTO island_meeting_checks(fish,ref,due)

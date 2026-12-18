@@ -28,6 +28,7 @@ import 'island_scene_vision.dart';
 part 'island_scene.dart';
 part 'island_life.dart';
 part 'island_appointments.dart';
+part 'island_retention.dart';
 part 'island_dsh.dart';
 part 'island_dsh_wire.dart';
 part 'island_dsh_ledger.dart';

@@ -87,6 +87,7 @@ import '../models/daily_continuity.dart';
 import '../models/memory_item.dart';
 import '../memory/memory_lifecycle_policy.dart';
 import '../memory/memory_retrieval_policy.dart';
+import '../memory/unfinished_thread_policy.dart';
 import '../memory/memory_grounding_policy.dart';
 import '../memory/topic_association_policy.dart';
 import '../integration/moe_expression_default_policy.dart';
@@ -16096,76 +16097,83 @@ class AppDatabase {
     final normalizedTitle = title.trim();
     final normalizedDetail = detail.trim();
     if (normalizedTitle.isEmpty || normalizedDetail.isEmpty) return;
-    final db = await database;
-    final normalizedTopic = topicKey.trim().toLowerCase();
-    final lookupByTopic = id == null && normalizedTopic.isNotEmpty;
-    final existing = await db.query(
-      'unfinished_threads',
-      where: id != null
-          ? 'id = ?'
-          : lookupByTopic
-              ? 'topic_key = ? AND status = ?'
-              : 'title = ? AND status = ?',
-      whereArgs: id != null ? [id] : [lookupByTopic ? normalizedTopic : normalizedTitle, 'active'],
-      limit: 1,
-    );
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (existing.isNotEmpty) {
-      // A delayed response cannot reinsert an ID finished in the meantime.
-      if (existing.first['status'] != 'active') return;
-      final existingSource = existing.first['source_message_id'] as String?;
-      final existingTitle = (existing.first['title'] as String? ?? '').trim();
-      final existingDetail = (existing.first['detail'] as String? ?? '').trim();
-      final existingTopic = (existing.first['topic_key'] as String? ?? '').trim().toLowerCase();
-      if (sourceMessageId != null &&
-          sourceMessageId.isNotEmpty &&
-          existingSource == sourceMessageId &&
-          existingTitle == normalizedTitle &&
-          existingDetail == normalizedDetail &&
-          (normalizedTopic.isEmpty || existingTopic == normalizedTopic)) {
+    final databaseHandle = await database;
+    await databaseHandle.transaction((db) async {
+      final normalizedTopic = topicKey.trim().toLowerCase();
+      final lookupByTopic = id == null && normalizedTopic.isNotEmpty;
+      final matches = await db.query(
+        'unfinished_threads',
+        where: id != null
+            ? 'id = ?'
+            : lookupByTopic
+                ? 'topic_key = ? AND status = ?'
+                : 'title = ? AND status = ?',
+        whereArgs: id != null ? [id] : [lookupByTopic ? normalizedTopic : normalizedTitle, 'active'],
+        orderBy: 'updated_at DESC, id ASC',
+        limit: lookupByTopic ? null : 1,
+      );
+      // Never pick an arbitrary sibling when several tasks share one topic.
+      final existing = lookupByTopic && matches.length > 1
+          ? matches.where((r) => r['title'] == normalizedTitle).toList()
+          : matches;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (existing.isNotEmpty) {
+        // A delayed response cannot reinsert an ID finished in the meantime.
+        if (existing.first['status'] != 'active') return;
+        final existingSource = existing.first['source_message_id'] as String?;
+        final existingTitle = (existing.first['title'] as String? ?? '').trim();
+        final existingDetail = (existing.first['detail'] as String? ?? '').trim();
+        final existingTopic = (existing.first['topic_key'] as String? ?? '').trim().toLowerCase();
+        if (sourceMessageId != null &&
+            sourceMessageId.isNotEmpty &&
+            existingSource == sourceMessageId &&
+            existingTitle == normalizedTitle &&
+            existingDetail == normalizedDetail &&
+            (normalizedTopic.isEmpty || existingTopic == normalizedTopic)) {
+          return;
+        }
+        await db.update(
+          'unfinished_threads',
+          {
+            'title': normalizedTitle,
+            'detail': normalizedDetail,
+            'importance': importance.clamp(0.0, 1.0),
+            'source_message_id': sourceMessageId ?? existing.first['source_message_id'],
+            if (normalizedTopic.isNotEmpty) 'topic_key': normalizedTopic,
+            // A real conversation update means the topic is already active again;
+            // cancel any previously scheduled one-shot deferred follow-up.
+            'followup_due_at': null,
+            'followup_seeded_at': null,
+            'followup_run_token': '',
+            'followup_claimed_at': null,
+            'updated_at': now,
+          },
+          where: "id = ? AND status = 'active'",
+          whereArgs: [existing.first['id']],
+        );
         return;
       }
-      await db.update(
-        'unfinished_threads',
-        {
-          'title': normalizedTitle,
-          'detail': normalizedDetail,
-          'importance': importance.clamp(0.0, 1.0),
-          'source_message_id': sourceMessageId ?? existing.first['source_message_id'],
-          if (normalizedTopic.isNotEmpty) 'topic_key': normalizedTopic,
-          // A real conversation update means the topic is already active again;
-          // cancel any previously scheduled one-shot deferred follow-up.
-          'followup_due_at': null,
-          'followup_seeded_at': null,
-          'followup_run_token': '',
-          'followup_claimed_at': null,
-          'updated_at': now,
-        },
-        where: "id = ? AND status = 'active'",
-        whereArgs: [existing.first['id']],
-      );
-      return;
-    }
-    await db.insert('unfinished_threads', {
-      'id': id ?? _uuid.v4(),
-      'title': normalizedTitle,
-      'detail': normalizedDetail,
-      'importance': importance.clamp(0.0, 1.0),
-      'status': 'active',
-      'source_message_id': sourceMessageId,
-      'topic_key': normalizedTopic,
-      'followup_due_at': null,
-      'followup_seeded_at': null,
-      'followup_run_token': '',
-      'followup_claimed_at': null,
-      'followup_count': 0,
-      'last_followup_at': null,
-      'retired_at': null,
-      'retire_reason': '',
-      'resolved_at': null,
-      'resolution_reason': '',
-      'created_at': now,
-      'updated_at': now,
+      await db.insert('unfinished_threads', {
+        'id': id ?? _uuid.v4(),
+        'title': normalizedTitle,
+        'detail': normalizedDetail,
+        'importance': importance.clamp(0.0, 1.0),
+        'status': 'active',
+        'source_message_id': sourceMessageId,
+        'topic_key': normalizedTopic,
+        'followup_due_at': null,
+        'followup_seeded_at': null,
+        'followup_run_token': '',
+        'followup_claimed_at': null,
+        'followup_count': 0,
+        'last_followup_at': null,
+        'retired_at': null,
+        'retire_reason': '',
+        'resolved_at': null,
+        'resolution_reason': '',
+        'created_at': now,
+        'updated_at': now,
+      });
     });
   }
 
@@ -16286,8 +16294,11 @@ class AppDatabase {
   }) async {
     if (limit <= 0) return const [];
     if (query.trim().isEmpty) return activeUnfinishedThreads(limit: limit);
-    if (MemoryRetrievalPolicy.tokensFor(query).isEmpty) return const [];
+    final clean = UnfinishedThreadPolicy.queryText(query);
+    final tokens = MemoryRetrievalPolicy.tokensFor(clean);
+    if (tokens.isEmpty) return const [];
     final db = await database;
+    final seen = <String>{};
     final selected = <UnfinishedThread>[];
     const pageSize = 64;
     for (var offset = 0; ; offset += pageSize) {
@@ -16302,9 +16313,10 @@ class AppDatabase {
       for (final row in rows) {
         final item = UnfinishedThread.fromDb(row);
         if (!MemoryRetrievalPolicy.hasDirectTextEvidence(
-          query,
+          clean,
           '${item.title} ${item.detail} ${item.topicKey}',
-        )) continue;
+        ) || !UnfinishedThreadPolicy.matches(tokens, item) ||
+            !seen.add(UnfinishedThreadPolicy.identity(item))) continue;
         selected.add(item);
         if (selected.length >= limit) return selected;
       }
@@ -16621,45 +16633,57 @@ class AppDatabase {
   Future<List<UnfinishedThread>> retireStaleUnfinishedThreads({
     DateTime? now,
   }) async {
-    final db = await database;
-    final at = now ?? DateTime.now();
-    final rows = await db.query(
-      'unfinished_threads',
-      where: 'status = ?',
-      whereArgs: ['active'],
-      orderBy: 'updated_at ASC',
-    );
-    final retired = <UnfinishedThread>[];
-    for (final row in rows) {
-      final thread = UnfinishedThread.fromDb(row);
-      final age = at.difference(thread.updatedAt);
-      String? reason;
-      if (thread.importance < 0.55 && age >= const Duration(days: 14)) {
-        reason = 'low_importance_stale_14d';
-      } else if (thread.importance < 0.75 && age >= const Duration(days: 45)) {
-        reason = 'stale_45d';
-      } else if (thread.importance < 0.92 && age >= const Duration(days: 120)) {
-        reason = 'stale_120d';
+    final databaseHandle = await database;
+    return databaseHandle.transaction((db) async {
+      final at = now ?? DateTime.now();
+      final rows = await db.rawQuery('''
+        SELECT t.*, (t.followup_due_at IS NOT NULL OR t.followup_seeded_at IS NOT NULL
+          OR t.followup_run_token <> '' OR t.followup_claimed_at IS NOT NULL
+          OR EXISTS (SELECT 1 FROM proactive_feedback f
+                     WHERE f.thread_id=t.id AND f.outcome='pending')) AS held
+        FROM unfinished_threads t WHERE t.status='active'
+        ORDER BY held DESC, t.updated_at DESC, t.importance DESC, t.id ASC
+      ''');
+      final seen = <String>{};
+      final retired = <UnfinishedThread>[];
+      for (final row in rows) {
+        final thread = UnfinishedThread.fromDb(row);
+        final unique = seen.add(UnfinishedThreadPolicy.identity(thread));
+        if (row['held'] == 1) continue;
+        final age = at.difference(thread.updatedAt);
+        String? reason;
+        if (!unique) {
+          reason = 'duplicate_topic_and_title';
+        } else if (thread.importance < 0.75 && age >= const Duration(days: 1) &&
+            UnfinishedThreadPolicy.ambientIsland(thread.topicKey, thread.title, thread.detail)) {
+          reason = 'ambient_island_suggestion';
+        } else if (thread.importance < 0.55 && age >= const Duration(days: 14)) {
+          reason = 'low_importance_stale_14d';
+        } else if (thread.importance < 0.75 && age >= const Duration(days: 45)) {
+          reason = 'stale_45d';
+        } else if (thread.importance < 0.92 && age >= const Duration(days: 120)) {
+          reason = 'stale_120d';
+        }
+        if (reason == null) continue;
+        final changed = await db.update(
+          'unfinished_threads',
+          {
+            'status': 'retired',
+            'followup_due_at': null,
+            'followup_seeded_at': null,
+            'followup_run_token': '',
+            'followup_claimed_at': null,
+            'retired_at': at.millisecondsSinceEpoch,
+            'retire_reason': reason,
+            'updated_at': at.millisecondsSinceEpoch,
+          },
+          where: 'id = ? AND status = ? AND updated_at = ?',
+          whereArgs: [thread.id, 'active', thread.updatedAt.millisecondsSinceEpoch],
+        );
+        if (changed == 1) retired.add(thread);
       }
-      if (reason == null) continue;
-      final changed = await db.update(
-        'unfinished_threads',
-        {
-          'status': 'retired',
-          'followup_due_at': null,
-          'followup_seeded_at': null,
-          'followup_run_token': '',
-          'followup_claimed_at': null,
-          'retired_at': at.millisecondsSinceEpoch,
-          'retire_reason': reason,
-          'updated_at': at.millisecondsSinceEpoch,
-        },
-        where: 'id = ? AND status = ? AND updated_at = ?',
-        whereArgs: [thread.id, 'active', thread.updatedAt.millisecondsSinceEpoch],
-      );
-      if (changed == 1) retired.add(thread);
-    }
-    return retired;
+      return retired;
+    });
   }
 
   Future<void> closeUnfinishedThreadById(String id, {String status = 'closed'}) async {

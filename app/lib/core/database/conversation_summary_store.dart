@@ -159,6 +159,16 @@ class ConversationSummaryStore {
       final order = a.message.createdAt.compareTo(b.message.createdAt);
       return order != 0 ? order : a.source.stamp.ingestSeq.compareTo(b.source.stamp.ingestSeq);
     });
+    // Split at a long break only when both halves are independently ready.
+    // Never strand a sparse tail or advance coverage for deferred sources.
+    final minimum = minimumMessages.clamp(1, 36).toInt();
+    for (var i = minimum; i <= materials.length - minimum; i++) {
+      if (materials[i].message.createdAt.difference(materials[i - 1].message.createdAt)
+          >= const Duration(days: 2)) {
+        materials.removeRange(i, materials.length);
+        break;
+      }
+    }
     final manifest = materials.map((m) => m.source.toJson()).toList();
     final hash = sha256.convert(utf8.encode(jsonEncode(manifest))).toString();
     return ConversationSummaryWork._(workFence: workFence, stateToken: token,

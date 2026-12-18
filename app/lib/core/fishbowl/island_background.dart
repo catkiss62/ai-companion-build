@@ -131,6 +131,7 @@ class IslandBackground {
       );
     }
 
+    DateTime? nextHistoryCheck;
     await Future.wait([
       repeat('岛上连接', 5, reconcile, heartbeat: true),
       repeat('限时活动', 5, timedSession),
@@ -147,6 +148,15 @@ class IslandBackground {
       }),
       repeat('官网暂停状态', 60, service.checkActivityPause),
       repeat('回执核对', 60, service.syncReceiptsOnce),
+      repeat('本机岛上记录维护', 60, () async {
+        final guard = currentGuard;
+        final now = service.clock();
+        if (guard == null || db.isSimulation ||
+            (nextHistoryCheck != null && now.isBefore(nextHistoryCheck!)) ||
+            await db.getSetting('long_running_maintenance_enabled') == '0') return;
+        nextHistoryCheck = now.add(const Duration(hours: 1));
+        await service.maintainIslandHistory(await lineage(), guard);
+      }),
       repeat('钱包核对', 30, () async {
         final guard = currentGuard;
         if (guard != null) await service.syncIslandWallet(cancelled: guard);

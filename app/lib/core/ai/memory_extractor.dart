@@ -42,6 +42,7 @@ import '../memory/memory_grounding_policy.dart';
 import '../memory/memory_lifecycle_policy.dart';
 import '../memory/memory_revision.dart';
 import '../memory/memory_retrieval_policy.dart';
+import '../memory/unfinished_thread_policy.dart';
 import '../memory/shared_growth_policy.dart';
 import '../mcp/cedar_game_arrangements.dart';
 import 'deepseek_client.dart';
@@ -477,6 +478,7 @@ ${UserAddressPolicy.memory}
 ${CedarGameArrangementStore.instruction}
 5. unfinished_threads 只记录确实需要以后继续的话题、承诺、等待结果或用户明确说“之后再说”的事项。每个长期主题尽量给稳定的 topic_key，例如 user.return_tonight / user.project.result；同一主题必须复用已有 topic_key。topic_key 要短、稳定、语义化，不要包含时间戳、随机数或消息 ID。
 5.1 可以保留双方真实感兴趣、以后仍值得发展的聊天线索，不限于待办；但不能因 AI 单方面想聊、用户只说“嗯”或 AI 复述旧事就创建。每轮最多新增两条这类线索，优先更新已有主题；detail 简要写清已聊到哪、新增了什么、还真正期待什么，区分谁的想法。没有真实悬念就不要留，已聊完就 resolve；普通兴趣线索不安排定时追问，不把它变成催问用户的任务。
+5.1a 同一事项进展沿用已有 thread_id；同一大主题下不同承诺各自保留。泛泛的建议、岛服随机约见提醒、即时行程播报及“有空多走走”不新建待办。明确请求、真正约定或期待之后分享的具体事情可保留。
 5.2 对照【当前未完成话题】、上一条普通回复和本轮双方原话，核对本轮确实涉及的疑问是否已说通。双方已经接受同一个结论，哪怕还在嘴硬、打趣或解释先前分歧，也要对原问题给 resolve，勿用旧疑点重开或更新。搜索成功、AI 单方面断言、暂时岔开均不足以结题。仍在等实际结果、有具体承诺或约好继续的作品要保留，有真实进展才 update。不要把同轮已解决的问题再写成等待或追问的念头。
 6. thoughts 也尽量给稳定 topic_key。使用具体问题或经历的主题，不用presence:phone_activity等感知来源作对话问题的主题。已解决主题只有相关新信息形成新疑问时才用revised明确说明变化；continued不重开已回答问题。若它来自某个未完成话题，复用该话题的 topic_key。念头正文必须反映本轮后的最新理解：用户已回答的问题不能继续写成尚未讨论或没有答案。喜欢回味一个共同经历不等于还有待解问题。游戏中不同问题使用各自稳定子主题，不把同一游戏的所有新进展反复强化为最早那个谜题。已有问题被回答时关闭对应 thread；若出现新问题，写清新问题及已知结论。每个thought附continuity：continued表示同一个具体未解意图得到新证据；revised表示理解/目标已经变化或只是回味；resolved表示原疑问已经得到回答。不能因同属一个游戏就使用continued。
 7. desire_pulses 只是这一轮尚未被其他结构表达的轻微、瞬时变化。普通聊天本身不默认增加 attachment；如果同一变化已经写进 relationship_events，不要再用 desire_pulses 重复计算。单轴建议 -0.02 到 0.02，全部轴绝对值之和不要超过 0.05。
@@ -1742,8 +1744,12 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       }
       final detail = item['detail'] as String?;
       if (detail == null || detail.trim().isEmpty) continue;
+      if (action == 'open' && UnfinishedThreadPolicy.ambientIsland(
+          topicKey, title, detail, userText: userText)) continue;
+      if (action == 'update' && threadId.isNotEmpty &&
+          await db.unfinishedThreadById(threadId) == null) continue;
       await db.upsertUnfinishedThread(
-        id: threadId.isEmpty ? null : threadId,
+        id: action == 'open' || threadId.isEmpty ? null : threadId,
         title: title,
         detail: detail,
         importance: (item['importance'] as num?)?.toDouble() ?? 0.58,
@@ -2026,6 +2032,8 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
             'role': 'system',
             'content': '''
 把下面一段长期伴侣聊天压缩成便于未来检索的阶段摘要，并输出严格 JSON。
+摘要和 key_points 都只保留有长期价值的事实、偏好、决定、感受、共同经历与仍有效的明确约定，分清用户与AI。按实际日期分段，跨日片段不推断连续性、因果或仍在等待。
+下载、修复、重试、排查、状态播报、临时行程与岛服提醒省略操作流水，只留确实重要的结论、用户选择或有意义的互动。保留明确要求记住的技术细节。没有长期要点可用一句中性概括和空数组，不虚构进展。
 不要编造；不要包含模型 reasoning；亲密内容只概括关系变化/偏好/重要事件，不复述露骨正文。
 ${UserAddressPolicy.memory}
 JSON 格式：

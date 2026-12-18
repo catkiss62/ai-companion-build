@@ -1,4 +1,5 @@
 import '../database/app_database.dart';
+import 'cedar_thought_retention.dart';
 import '../diagnostics/runtime_error_category.dart';
 
 class LongRunningMaintenanceResult {
@@ -66,7 +67,8 @@ class LongRunningMaintenanceEngine {
       final retired = await db.retireStaleUnfinishedThreads(now: now);
       if (!await stillOwn()) return null;
       for (final thread in retired) {
-        if (thread.topicKey.isNotEmpty) {
+        if (thread.topicKey.isNotEmpty &&
+            await db.activeUnfinishedThreadByTopic(thread.topicKey) == null) {
           await db.markThoughtsDormantForTopic(
             thread.topicKey,
             detail: '对应未完成话题长期没有新进展，已从主动关注队列退休。',
@@ -75,6 +77,16 @@ class LongRunningMaintenanceEngine {
       }
 
       if (!await stillOwn()) return null;
+      final fence = await db.captureBrainWorkFence(
+        leaseKey: 'long_running_maintenance_lease',
+        settingKeys: const ['long_running_maintenance_enabled'],
+      );
+      if (fence == null || fence.expectedSettings['long_running_maintenance_enabled'] == '0') {
+        return null;
+      }
+      final removed = await CedarThoughtRetention.prune(db, fence, now);
+      if (!await stillOwn()) return null;
+      await db.setSetting('last_maintenance_cedar_thoughts_pruned', removed.toString());
       final lifecycle = await db.pruneThoughtLifecycleEvents();
       if (!await stillOwn()) return null;
       final feedback = await db.pruneTableByAgeAndCap(
