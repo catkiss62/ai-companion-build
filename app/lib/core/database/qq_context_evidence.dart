@@ -51,10 +51,12 @@ class QqContextEvidence {
   static String personalText(String raw) {
     if (!_external.hasMatch(raw) && !archiveRequest(raw)) return raw;
     // Only unquoted, explicitly first-person clauses can cross this boundary.
-    final plain=raw.replaceAll(RegExp(r'“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*"|『[^』]*』'), ' ');
+    final plain=raw.replaceAll(RegExp(r'“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*"|『[^』]*』'), '\uFFFC');
     if(RegExp(r'[“”「」‘’"『』]').hasMatch(plain)) return '';
-    return _own.allMatches(plain).map((m)=>m[1]!.trim())
-        .where((v)=>!_external.hasMatch(v) && !_channel.hasMatch(v) && !archiveRequest(v)).join('。');
+    return _own.allMatches(plain)
+        .where((m)=>!RegExp(r'(?:说|提到|转发|说过)\s*$').hasMatch(plain.substring(0,m.start)))
+        .map((m)=>m[1]!.trim())
+        .where((v)=>!v.contains('\uFFFC') && !_external.hasMatch(v) && !_channel.hasMatch(v) && !archiveRequest(v)).join('。');
   }
 
   static ConversationSourceMaterial projected(ConversationSourceMaterial raw) {
@@ -154,7 +156,7 @@ class QqContextEvidence {
         }
         final ids=[for(final r in stamps) if(r['table']=='qq_archive') r['id']];
         if(ids.isEmpty || ids.length>400) return null;
-        final found=await sql.rawQuery('SELECT conversation_id,MAX(seq) AS position,MIN(observed_at) AS oldest '
+        final found=await sql.rawQuery('SELECT conversation_id,MIN(seq) AS position,MIN(observed_at) AS oldest '
             'FROM qq_archive WHERE id IN (${List.filled(ids.length,'?').join(',')}) GROUP BY conversation_id',ids);
         if(found.length!=1 || (found.single['oldest'] as int)<reset) return null;
         final id=found.single['conversation_id'] as String;

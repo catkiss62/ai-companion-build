@@ -556,7 +556,8 @@ class SimulatedPhoneRepository {
     final recentBodies = entries.where((entry) => entry.localDay.compareTo(day)<0)
         .map((entry) => entry.body.trim()).where((body) => body.isNotEmpty)
         .take(7).toList(growable: false);
-    final provenance = cached['provenance']?.toString() ?? 'daily_continuity:${record!.id}';
+    final provenance = record!=null ? 'daily_continuity:${record.id}' :
+        (cached['provenance']?.toString() ?? 'daily_continuity:$day');
     // Persist the material and cooldown before any network work. Process death
     // cannot turn a refresh loop into unbounded generation attempts.
     pending[day] = {
@@ -567,10 +568,11 @@ class SimulatedPhoneRepository {
     await _writeRefreshSetting(_diaryAttemptAtKey, now.millisecondsSinceEpoch.toString());
     if (existing != null) await _writeRefreshSetting(_diaryRepairAtKey, now.millisecondsSinceEpoch.toString());
     final sql=await db.database;
-    final selected=await DiarySources.collect(sql,material);
+    final selected=await DiarySources.collect(sql,material,record:record);
     final result = await SimulatedDiaryAttempt.run(_diaryGenerator,
       material: selected.material, recentBodies: recentBodies,
       valid:() async => _refreshFence!=null && await _refreshFence!.matches(sql) &&
+          await BrainWorkFence.value(sql,enabledKey)==_enabledGuard[enabledKey] &&
           await selected.matches(sql));
     final generated = result.draft;
     final diagnostic=jsonEncode({

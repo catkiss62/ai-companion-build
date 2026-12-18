@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'package:ai_companion_localfirst/core/self/dream_material.dart';
 import 'package:ai_companion_localfirst/core/phone/diary_sources.dart';
 import 'package:ai_companion_localfirst/core/phone/simulated_diary_generator.dart';
 import 'package:ai_companion_localfirst/core/database/qq_context_evidence.dart';
@@ -263,11 +265,17 @@ void main() {
   test('a last-place rerank winner keeps its own verification slot',() async {
     final cloud=_Cloud()..promoteLast=true;
     await const RecallSettings(enabled:true,cloud:true).save();
-    for(int i=1;i<=43;i++) {await pair(i,'书架编号是第$i款','确定了');}
+    // The 40 corrections share a subject with their preceding turn, but no
+    // query token or semantic axis. At least one is outside the 40-hit pool.
+    for(int i=1;i<=40;i++) {
+      await pair(i*2,'书架编号是第$i款，色彩待定','确定了');
+      await pair(i*2+1,'更正，色彩改成蓝色$i','收到');
+    }
     final result=await search('之前有哪些书架编号？',cloud:cloud);
     expect(cloud.reranked,hasLength(40));
     final winner=trace.originalCandidates.singleWhere((r)=>r['final_rank']==1);
     expect(winner['fusion_rank'],40);
+    expect(trace.originalStatus?['neighbor_extras'],greaterThan(0));
     expect(result,contains(cloud.reranked.last.split('\n').first.substring(3)));
   });
 
@@ -293,7 +301,10 @@ void main() {
     expect(await snapshot(),before);
     expect(await db.prepareConversationSummary(workFence:fence,minimumMessages:1),isNull);
     expect(await sql.query('conversation_summaries',where:'source_valid=1'),hasLength(1));
-    await sql.update('messages',{'content':'更正后的问题','source_revision':1},where:"id='u'");
+    // Use the production replacement path so both the revision and ingest
+    // cursor advance and derived summary dependencies are invalidated.
+    await db.insertMessage(ChatMessage(id:'u',role:'user',content:'更正后的问题',createdAt:now));
+    expect(await sql.query('conversation_summaries',where:'source_valid=1'),isEmpty);
     final edited=await db.prepareConversationSummary(workFence:fence,minimumMessages:1);
     expect(edited?.materials.any((r)=>r.message.content=='更正后的问题'),isTrue);
   });
@@ -401,6 +412,29 @@ void main() {
     final kept=await sql.query('device_events',orderBy:'occurred_at');
     expect(kept,hasLength(20));
     expect(kept.first['id'],'device805');
+  });
+
+  test('settled discussion stays background, rechecked before use and commit',() async {
+    final sql=await db.database;
+    const id='cedar-share:cedar-play-revisit';
+    await db.insertMessage(ChatMessage(id:id,role:'assistant',isProactive:true,
+        proactiveIntent:'social_share',content:'我更喜欢走得慢一点',createdAt:now.subtract(const Duration(minutes:5))));
+    await db.setSetting(DeepReflectionStore.stateKey,jsonEncode({'topic':{
+      'phase':'settled','view':'这条路看起来很有趣','source_id':'chat:$id',
+      'reset':await db.getSetting(DeepReflectionStore.resetKey)??''}}));
+    final first=await DreamMaterial.collect(db,{},now,weekly:false);
+    final view=first.background.singleWhere((row)=>row['kind']=='previous_discussed_view');
+    expect(view['evidence_allowed'],false);
+    expect(await first.backgroundGuard!(sql),isTrue);
+    await sql.delete('messages',where:'id=?',whereArgs:[id]);
+    expect(await first.backgroundGuard!(sql),isFalse);
+    final fresh=await DreamMaterial.collect(db,{},now,weekly:false);
+    expect(fresh.background.any((row)=>row['kind']=='previous_discussed_view'),isFalse);
+    await db.setSetting(DeepReflectionStore.stateKey,jsonEncode({'topic':{
+      'phase':'settled','view':'岛上过往的观点','source_id':'chat:fishbowl:absent:old',
+      'reset':await db.getSetting(DeepReflectionStore.resetKey)??''}}));
+    final old=await DreamMaterial.collect(db,{},now,weekly:false);
+    expect(old.background.any((row)=>row['kind']=='previous_discussed_view'),isFalse);
   });
 
   test('native encoding roles, rank pool, ordered decoding and invalid indices',() {

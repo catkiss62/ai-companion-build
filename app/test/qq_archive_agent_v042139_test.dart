@@ -76,6 +76,53 @@ void main(){
     expect(jsonEncode(q.context),contains(name));
     expect(q.interpret({'tool_route':'qq','tool_scope':'single'}).toolIds,containsAll(['qq_history.search','qq_history.read']));
   });
+  test('a group name mentioned in a private lookup stays a search term',()async{
+    await seed(label:'松林闲聊群',text:'仅群内可见 松林闲聊群');
+    await append('private','私聊提过松林闲聊群',kind:'private',target:'owner');
+    await append('other','无关的私聊',kind:'private',target:'owner');
+    final sql=await db.database;
+    final found=await QqContextEvidence.read(sql,'QQ 私聊里有人提到松林闲聊群吗？');
+    expect(found.text,contains('私聊提过松林闲聊群'));
+    expect(found.text,isNot(contains('仅群内可见')));
+    expect(found.text,isNot(contains('无关的私聊')));
+    expect(found.evidence,isNotNull);
+    final source=(await sql.query('qq_archive',where:"platform_id='private'")).single;
+    final at=source['observed_at'] as int;
+    await sql.insert('qq_notes',{'id':'before-reset','conversation_id':source['conversation_id'],
+      'range_start':at-1,'range_end':at,'through_seq':source['seq'],'sources':jsonEncode([source['seq']]),
+      'source_stamp':jsonEncode([{'table':'qq_archive','id':source['id'],'version':source['version']}]),
+      'content':'混合笔记里的松林闲聊群','created_at':at});
+    final reader=QqArchiveReader(sql);
+    expect(await reader.privateContext('QQ 私聊',keyword:'松林闲聊群'),contains('混合笔记'));
+    final fresh=await reader.privateContext('QQ 私聊',keyword:'松林闲聊群',resetAt:at);
+    expect(fresh,isNot(contains('混合笔记')));
+    expect(fresh,contains('私聊提过松林闲聊群'));
+  });
+
+  test('followups stay on the receipted topic and stop after withdrawal',()async{
+    final sql=await db.database;
+    final at=DateTime.now();
+    final seq=await append('coral','第一群的紫色珊瑚');
+    final history=<ChatMessage>[];
+    Future<void> remember(int n,String question) async {
+      final user=ChatMessage(id:'u$n',role:'user',content:question,createdAt:at.add(Duration(seconds:n*2)));
+      final reply=ChatMessage(id:'a$n',role:'assistant',content:'第$n个回复',createdAt:user.createdAt.add(const Duration(seconds:1)));
+      final q=await QqContextEvidence.read(sql,question,history:history);
+      expect(q.text,contains('第一群的紫色珊瑚'));
+      expect(q.text,isNot(contains('第二群的紫色珊瑚')));
+      await db.insertMessage(user);
+      await db.insertMessage(reply);
+      await q.evidence!.consume(sql,reply.id,0,reply.createdAt.millisecondsSinceEpoch);
+      history.insertAll(0,[reply,user]);
+    }
+    await remember(1,'群里紫色珊瑚');
+    await append('other','第二群的紫色珊瑚',target:'b');
+    await remember(2,'然后呢');
+    await remember(3,'谁说的？');
+    await sql.update('qq_archive',{'version':2},where:'seq=?',whereArgs:[seq]);
+    expect((await QqContextEvidence.read(sql,'然后呢',history:history)).evidence,isNull);
+  });
+
   test('production Agent lookup identifies the named group and returns genuine original evidence',()async{
     await seed();await seed(target:'b',label:'另一群',text:'OTHER_GROUP_SECRET');
     final result=await tool('qq_history.search',{'query':question});

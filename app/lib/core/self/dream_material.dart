@@ -240,11 +240,15 @@ class DreamMaterial {
     final rawDiscussion = await db.getSetting(DeepReflectionStore.stateKey) ?? '';
     final discussion = DeepReflectionStore.decode(rawDiscussion)['topic'];
     LocalSourceGuard? backgroundGuard;
-    if (discussion is Map && discussion['phase'] == 'settled' &&
-        await DeepReflectionStore.topicAvailable(handle,discussion)) {
-      backgroundGuard=(tx) async =>
+    if (discussion is Map && discussion['phase'] == 'settled') {
+      final LocalSourceGuard valid=(tx) async =>
+          await BrainWorkFence.value(tx,DeepReflectionStore.enabledKey)!='0' &&
+          await BrainWorkFence.value(tx,DeepReflectionStore.resetKey)==(discussion['reset']??'') &&
           await BrainWorkFence.value(tx,DeepReflectionStore.stateKey)==rawDiscussion &&
           await DeepReflectionStore.topicAvailable(tx,discussion);
+      if(await valid(handle)) backgroundGuard=valid;
+    }
+    if(backgroundGuard!=null && discussion is Map) {
       background.add({
         'kind': 'previous_discussed_view',
         'text': DreamStore.clip('${discussion['view']}'),

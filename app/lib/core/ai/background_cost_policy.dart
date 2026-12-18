@@ -109,9 +109,7 @@ class BackgroundCostPolicy {
       final secure = config ?? SecureConfig.instance;
       // No configured model call (e.g. a local/injected reviewer) has no price.
       if (endpoint == null && ((await secure.readApiKey())?.trim() ?? '').isEmpty) return null;
-      if (!paidOfficial(endpoint ?? await secure.readEndpoint(),
-          DeepSeekModelProfile.fromApiName(model ?? await db.getSetting('deepseek_model')).apiName)) return null;
-      if (role != FirstChannelRole.direct) {
+      if (role == FirstChannelRole.first || role == FirstChannelRole.work) {
         final plan = await FirstChannelPlan.read(secure);
         final modelId = role == FirstChannelRole.work ? plan.workModel : plan.model;
         // The heartbeat must not contact the quota service just to decide
@@ -127,7 +125,9 @@ class BackgroundCostPolicy {
           }
         }
       }
-      return end;
+      final official=paidOfficial(endpoint ?? await secure.readEndpoint(),
+          DeepSeekModelProfile.fromApiName(model ?? await db.getSetting('deepseek_model')).apiName);
+      return official ? end : null;
     } catch (_) {
       // Pricing is optional; a configuration read failure must not lose work.
       return null;

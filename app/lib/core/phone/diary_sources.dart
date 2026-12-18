@@ -1,3 +1,4 @@
+import '../models/daily_continuity.dart';
 import 'package:sqflite/sqflite.dart';
 import '../database/brain_work_fence.dart';
 import '../database/conversation_source_store.dart';
@@ -14,7 +15,7 @@ class DiarySources {
   final LocalSourceGuard matches;
 
   static Future<DiarySources> collect(DatabaseExecutor sql,SimulatedDiaryMaterial base,
-      {IslandService? service}) async {
+      {IslandService? service,DailyContinuityRecord? record}) async {
     final day=DateTime.parse(base.localDay);
     final next=DateTime(day.year,day.month,day.day+1);
     final reset=await BrainWorkFence.value(sql,'conversation_context_reset_at');
@@ -82,6 +83,10 @@ class DiarySources {
     }
     Future<bool> valid(DatabaseExecutor tx) async {
       if(await BrainWorkFence.value(tx,'conversation_context_reset_at')!=reset) return false;
+      if(record!=null && (dayRows.isEmpty || !record.isFinalized ||
+          dayRows.single['id']!=record.id ||
+          dayRows.single['updated_at']!=record.updatedAt.millisecondsSinceEpoch ||
+          dayRows.single['source_fingerprint']!=record.sourceFingerprint)) return false;
       final current=await tx.query('daily_continuity',columns:['id','updated_at','source_fingerprint','finalized_at'],
           where:'local_day=?',whereArgs:[base.localDay],limit:1);
       if(current.length!=dayRows.length || current.isNotEmpty &&
