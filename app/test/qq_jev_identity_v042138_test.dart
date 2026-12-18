@@ -91,13 +91,20 @@ void main(){
     expect((await QqOptions.read()).ownerMembers,isEmpty);
   });
 
-  test('recent group and private raw are available in App and private QQ without exact keywords',()async{
+  test('recent group and private raw require an App QQ cue, private QQ keeps its own scope',()async{
     final at=DateTime.now().millisecondsSinceEpoch;final fence=await store.capture();final scope=QqRuntime.scope(config);
     for(final kind in ['group','private']) {
       await store.append(fence:fence,scope:scope,kind:kind,target:kind=='group'?group:'owner',platformId:kind,
         sender:kind=='group'?'peer':'owner',owner:kind=='private',text:kind=='group'?'大家决定种一盆铃兰':'我刚刚喝了柠檬水',observedAt:at,receivedAt:at);
     }
-    final app=(await MemoryBrain(db).buildContext('现在怎么样')).qqContext;
+    final brain=MemoryBrain(db);
+    final ordinary=await brain.buildContext('现在怎么样');
+    expect(ordinary.qqContext,isEmpty);
+    expect(ordinary.qqEvidence,isNull);
+    final requested=await brain.buildContext('QQ 现在怎么样？');
+    expect(requested.qqEvidence,isNotNull);
+    expect(await requested.qqEvidence!.matches(await db.database),isTrue);
+    final app=requested.qqContext;
     final qq=await QqReadOnlyContext(await db.database).build('现在怎么样',qqScope:scope);
     for(final text in [app,qq]) {expect(text,contains('铃兰'));expect(text,contains('柠檬水'));expect(text,contains('GROUP_MEMBER_HISTORY'));}
   });
