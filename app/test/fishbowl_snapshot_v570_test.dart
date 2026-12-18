@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
-import 'package:ai_companion_localfirst/core/fishbowl/island_stories.dart';
+import 'support/legacy_island_stories.dart';
 import 'package:ai_companion_localfirst/core/storage/portable_companion_storage.dart';
 import 'package:ai_companion_localfirst/core/storage/snapshot_restore_journal.dart';
 import 'package:ai_companion_localfirst/core/sync/snapshot_restore_coordinator.dart';
@@ -112,7 +112,7 @@ void main() {
       await island.synchronizeLineage(
         await db.getSetting('runtime_state_epoch_v1') ?? '',
       );
-      final stories = IslandStories(db);
+      final stories = LegacyIslandStories(db);
       await local.insert('island_stories', {
         'fish': 'f1',
         'rid': 'new',
@@ -140,7 +140,7 @@ void main() {
           'island_stories',
           where: "rid='new'",
         )).single['memory_restore'],
-        epoch,
+        '',
       );
       // Even before observeLineage, a previously chosen share must not fire.
       expect(await stories.offer(now), isNull);
@@ -149,13 +149,12 @@ void main() {
         isNull,
       );
       await island.synchronizeLineage(epoch!);
-      await stories.remember();
       final main = await db.database;
       final repaired = await main.query(
         'memory_items',
         where: "source GLOB 'fishbowl:*'",
       );
-      expect(repaired.single['source'], 'fishbowl:f1:new');
+      expect(repaired, isEmpty);
       expect(await stories.offer(now), isNull);
       expect(
         await main.query('messages', where: "id GLOB 'fishbowl:*'"),

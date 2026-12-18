@@ -5,6 +5,7 @@ import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
+import 'support/legacy_island_stories.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_stories.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -128,7 +129,7 @@ void main() {
       expect(requests, ['events', 'v_1', 'events']);
       final app = await AppDatabase.createForTesting(databaseFactoryFfi);
       addTearDown(app.closeForTesting);
-      await IslandStories(app, service: service).remember();
+      await LegacyIslandStories(app, service: service).remember();
       final m = (await (await app.database).query(
         'memory_items',
         where: "source LIKE 'fishbowl:%'",

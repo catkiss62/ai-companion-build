@@ -146,7 +146,7 @@ class ConversationSummaryStore {
       final material = await ConversationSourceStore.captureMaterial(txn, row['message_id'] as String);
       if (material == null) continue;
       await _classify(txn, material);
-      if (!id.startsWith('fishbowl:') && material.source.mayGrow && material.source.stamp.ingestSeq > 0 &&
+      if (!material.source.stamp.id.startsWith('fishbowl:') && material.source.mayGrow && material.source.stamp.ingestSeq > 0 &&
           !material.message.createdAt.isAfter(DateTime.now()) && material.message.promptContent.trim().isNotEmpty) {
         materials.add(material);
         if (materials.length == batchSize) break;

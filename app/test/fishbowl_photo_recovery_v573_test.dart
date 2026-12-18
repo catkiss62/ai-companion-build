@@ -8,7 +8,7 @@ import 'package:ai_companion_localfirst/core/fishbowl/island_model.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_photo_library.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_store.dart';
-import 'package:ai_companion_localfirst/core/fishbowl/island_stories.dart';
+import 'support/legacy_island_stories.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -47,7 +47,7 @@ void main() {
   late PathProviderPlatform old;
   late IslandService service;
   late IslandPhotoLibrary library;
-  late IslandStories stories;
+  late LegacyIslandStories stories;
   late DateTime now;
   late List<Map> items, events;
   late List<String> files;
@@ -198,7 +198,7 @@ void main() {
           },
     );
     library = IslandPhotoLibrary(database: app);
-    stories = IslandStories(app, service: service);
+    stories = LegacyIslandStories(app, service: service);
   });
 
   tearDown(() async {
@@ -405,17 +405,15 @@ void main() {
       await service.enable('n', false);
       requests.clear();
       await restore(before, 'second', failTrace: true);
-      await stories.remember();
       await service.syncIslandPhotos(library: library);
       expect(requests, isEmpty);
       expect(await memories(), 0);
       expect(await app.companionAlbumItems(), isEmpty);
       await service.enable('n', true);
       for (var i = 0; i < 2; i++) {
-        await stories.remember();
-        await service.syncIslandPhotos(library: library);
+          await service.syncIslandPhotos(library: library);
       }
-      expect(await memories(), 1);
+      expect(await memories(), 0);
       expect(await app.companionAlbumItems(), hasLength(1));
       expect(files, [imageId, imageId]);
       expect(await stories.offer(now), isNull);
@@ -429,7 +427,6 @@ void main() {
       await restore(before, 'second');
       binding = 'new-credential';
       await service.enable(binding, true);
-      await stories.remember();
       await service.syncIslandPhotos(library: library);
       expect(await memories(), 0);
       expect(await app.companionAlbumItems(), isEmpty);

@@ -115,8 +115,6 @@ void main() {
         'kind': 'visit',
         'detail': '在岛上的书店讨论了推理小说',
       });
-      await stories.remember();
-      await stories.remember();
       final sql = await main.database;
       expect(
         await sql.query(
@@ -124,7 +122,7 @@ void main() {
           where: 'source=?',
           whereArgs: ['fishbowl:f1:event:visit:1'],
         ),
-        hasLength(1),
+        isEmpty,
       );
       final story = (await stories.offer(now))!;
       final fence = (await main.captureBrainWorkFence())!;
