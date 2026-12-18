@@ -39,10 +39,13 @@ class ConversationRecallPolicy {
 
   /// A single day of ordinary chat in the device's calendar.
   /// Range questions and other archives retain their explicit tool path.
+  static bool requestsExternalArchive(String s) => RegExp(
+    r'(?:群聊|QQ群|QQ私聊|QQ聊天|QQ(?!音乐)|模型对谈|沉浸房间|角色扮演|作品内)(?:里|内|上|中|的记录|的聊天|历史|记录|消息)|'
+    r'(?:查|翻|搜|调取).{0,8}(?:群聊|QQ(?!音乐)|模型对谈|沉浸房间|角色扮演|作品内)(?:聊|说|记录|消息)',
+    caseSensitive:false).hasMatch(s);
+
   static DateTime? historyDay(String query, {required DateTime now}) {
-    if (query.length > 160 ||
-        RegExp(r'QQ|群聊|模型对谈|沉浸房间|角色扮演|作品内', caseSensitive: false)
-            .hasMatch(query)) return null;
+    if(query.length>160 || requestsExternalArchive(query)) return null;
     final pastChat = RegExp(
       r'(?:聊|说|谈|提)(?:了|过|的|到)|聊天记录|原话|(?:聊|说)(?:啥|什么)来着',
     ).hasMatch(query);

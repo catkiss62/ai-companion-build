@@ -119,7 +119,7 @@ class OriginalRecall {
   Future<String> search({required String query,required DateTime now,
       required List<ChatMessage> recent,required Set<String> excluded,
       required Set<String> factSources, required Set<String> alreadyQuoted}) async {
-    if(_exam!=db.isSimulation || query.trim().isEmpty || SpokenWindow.outside(query)) return '';
+    if(_exam!=db.isSimulation || query.trim().isEmpty) return '';
     _clock.start();
     try{
       _settings=_exam ? RecallSettings(enabled:true,cloud:request.exam!) : await RecallSettings.read();
@@ -348,7 +348,7 @@ class OriginalRecall {
       lexical[n].score+=1/(12+n);
     }
     for(int n=0;n<math.min(80,semantic.length);n++){
-      if(semantic[n].semantic>0 || _settings.cloud) semantic[n].score+=1/(12+n);
+      if(semantic[n].semantic>0) semantic[n].score+=1/(12+n);
     }
     final ranked=docs.where((d)=>d.score>0 || dated).toList()..sort(_compare);
     return ranked.take(40).toList();
@@ -362,7 +362,7 @@ class OriginalRecall {
       Set<String> excluded,Set<String> facts,Set<String> quoted) async{
     final window=SpokenWindow.parse(query,now);
     final dated=window!=null;
-    final today=MentionDate.key(now.toLocal());
+
     final near={for(final m in recent)m.id};
     final catalog=await _catalog(now,window,{...excluded,...quoted,...near});
     final docs=await _prepare(catalog,dated);
@@ -395,24 +395,29 @@ class OriginalRecall {
       }
     }
     if(!dated && _settings.events && MentionDate.eligible(clean)){
-      final seen=<String>{};
-      var blocked=false;
-      for(final m in recent.reversed){
-        if(m.content==query) continue;
-        final kind=MentionDate.kind(m.content);
-        if(kind.isNotEmpty) seen.add(kind);
-        if(m.isUser && kind.isEmpty && MentionDate.closesPrior(m.content)) blocked=true;
+      // A +602 cache may hold a stale due/stop flag. Recompute only for
+      // qualified event-bearing turns; reuse the existing vectors unchanged.
+      final eventDocs=docs.where((d)=>(d.kind.isNotEmpty || d.stop) &&
+        d.time>=now.subtract(const Duration(days:122)).millisecondsSinceEpoch).toList();
+      final eventRows=<_Doc,List<_Material>>{};
+      for(int n=0;n<eventDocs.length;n+=48){
+        request.check?.call();
+        eventRows.addAll(await _load(eventDocs.skip(n).take(48)));
       }
-      for(final d in docs.reversed){
-        if(blocked) break;
-        if(d.stop && d.kind.isEmpty){blocked=true;break;}
-        if(d.kind.isEmpty || !seen.add(d.kind)) continue;
-        if(!d.stop && d.due==today){d.dueNow=true;break;}
+      final owners=eventRows.keys.toList();
+      final records=<({String text,DateTime at})>[
+        for(final row in eventRows.values) (text:row.first.message.content,at:row.first.message.createdAt),
+        for(final m in recent) if(m.isUser) (text:m.content,at:m.createdAt),
+      ];
+      final open=MentionDate.openToday(records,now.toLocal());
+      for(final i in open.where((i)=>i<owners.length).toList().reversed.take(2)){
+        owners[i].dueNow=true;
       }
+      _stats['event_candidates']=open.length;
     }
     List<_Doc> ranked=[];
     List<_Doc>? beforeRerank;
-    var cloud=_settings.cloud;
+    var cloud=_settings.cloud && _settings.dense;
     if(!broad && cloud){
       try{
         _api=await connect();
@@ -538,7 +543,18 @@ class OriginalRecall {
         return user.isUser && OriginalTerms.isCorrection(user.content) &&
           OriginalTerms.specificOverlap(clean,user.content);
       }
+      // For ambiguous references use both a shared subject and the action.
+      // A name on its own cannot distinguish a loan from an invitation.
+      int alignment(MapEntry<_Doc,List<_Material>> e){
+        final m=e.value.first.message;
+        if(!m.isUser || !OriginalTerms.specificOverlap(clean,m.content)) return 0;
+        return OriginalTerms.actionAlignment(clean,m.content);
+      }
+      final affinity={for(final entry in ordered)entry.key:alignment(entry)};
       ordered.sort((a,b){
+        if(a.key.dueNow!=b.key.dueNow) return a.key.dueNow?-1:1;
+        final cmp=affinity[b.key]!.compareTo(affinity[a.key]!);
+        if(cmp!=0) return cmp;
         final ac=corrected(a),bc=corrected(b);
         if(ac && bc) return b.key.time.compareTo(a.key.time);
         if(ac!=bc) return ac?-1:1;

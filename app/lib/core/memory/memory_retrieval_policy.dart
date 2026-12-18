@@ -174,7 +174,13 @@ class MemoryRetrievalPolicy {
     final memoryCoverage = overlapCount / memoryTokens.length;
     final strongThreshold =
         queryTokens.length <= 3 ? queryTokens.length : (queryTokens.length / 2).ceil();
-    final strongEvidence = phraseMatch ||
+    // Weak associative links still cool down. A direct request to recall a
+    // concrete multi-token subject should survive surrounding polite phrasing.
+    final askedAgain=RegExp('还记得|还记不记得|之前说过|再说一遍|帮我回忆|提醒我一下').hasMatch(query) &&
+        !RegExp('不想提|别再提|不要再提|不必提醒').hasMatch(query) &&
+        shared.where((token)=>!_ambiguousStandalone.contains(token) &&
+          !const {'记得','还记','之前','说过','一遍','回忆','提醒','帮我'}.contains(token)).length>=2;
+    final strongEvidence = askedAgain || phraseMatch ||
         (queryTokens.length == 1 && overlapCount == 1) ||
         overlapCount >= strongThreshold.clamp(2, 6);
     final instant = now ?? DateTime.now();

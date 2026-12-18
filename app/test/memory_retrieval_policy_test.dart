@@ -127,6 +127,13 @@ void main() {
     expect(explicit.cooldownBlocked, isFalse);
   });
 
+  test('a direct follow-up retains the old subject despite conversational filler',(){
+    final item=memory(content:'用户提到了天文馆',lastRecalledAt:now.subtract(const Duration(minutes:1)));
+    expect(MemoryRetrievalPolicy.evaluate(query:'还记得天文馆那天具体跟谁一起去的吗，当时我都忘记保存照片了',
+      item:item,now:now).cooldownBlocked,isFalse);
+    expect(MemoryRetrievalPolicy.evaluate(query:'还记得今天的天气吗',item:item,now:now).direct,isFalse);
+  });
+
   test('visible expression cursor also participates in cooldown', () {
     final result = MemoryRetrievalPolicy.evaluate(
       query: '刚才那部电影让我想到音乐',

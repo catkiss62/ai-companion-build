@@ -40,8 +40,9 @@ class SpokenWindow {
     return SpokenWindow(DateTime(start.year,start.month,start.day,h.$1),
         DateTime(last.year,last.month,last.day,h.$2),subject.trim());
   }
-  static bool outside(String s) =>
-      RegExp('QQ|群聊|模型对谈|沉浸房间|角色扮演|作品内',caseSensitive:false).hasMatch(s);
+  // Which records are allowed is decided by the real source and session.
+  // A product name in an ordinary message must never disable original search.
+  static bool outside(String s) => ConversationRecallPolicy.requestsExternalArchive(s);
 }
 
 /// Only explicit first-person plans can support a soft, same-day reference.
@@ -49,7 +50,7 @@ class SpokenWindow {
 class MentionDate {
   static final _date = RegExp(
       r'大后天|后天|明天|今天|(?:下下|下|本|这)(?:周|星期)[一二三四五六日天]|(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[号日]');
-  static final _stop = RegExp('取消|改期|推迟|改到|不去|不用|不想|不再|不提|别提|别催|别提醒|别说|不要|已经|办完|取了|拿了|收到了|已取|改天|延期|弄完|已到|搞定|退了|退货|已还|完事');
+  static final _stop = RegExp('取消|改期|推迟|改到|不去|不用|不想|不再|不提|别提|别催|别提醒|别说|不要|办完|取了|拿了|收到了|已取|改天|延期|弄完|已经到了|已到|搞定|退了|退货|已还|完事');
   static String kind(String s) {
     if (RegExp('快递|包裹|驿站|取件|物流|送达|到货').hasMatch(s)) return 'parcel';
     if (RegExp('复诊|门诊|医院|体检|看牙|看病').hasMatch(s)) return 'visit';
@@ -60,10 +61,62 @@ class MentionDate {
   static bool blocked(String text) => _stop.hasMatch(text);
   // A change that supplies a new unambiguous day supersedes the old day.
   static final _move=RegExp('改到|改成|推迟到|延期到|改期到');
-  static bool closesPrior(String text)=>RegExp(
-      '取消|别催|别提醒|别提|不用提醒|不用再|不用去|不去了|改期|改到|推迟|延期|搞定了|已经取|已经拿|已经办|已取|收到了|取完|取了|不提了').hasMatch(text);
-  static bool eligible(String query) => !blocked(query) &&
+  static bool closesPrior(String text) =>
+      !RegExp('没(?:有)?(?:收到|取|拿|办完|取消)|还没|没有改期|没有延期|[?？]').hasMatch(text) &&
+      RegExp('取消|别催|别提醒|别提|不用提醒|不用再|不用去|不去了|改期|改到|改成|推迟|延期|搞定了|已经取|已经拿|已经办|已取|收到了|取完|取了|不提了|拿到了|拿完了|办完了|退货|已退').hasMatch(text);
+  static bool eligible(String query) =>
+      !RegExp('别(?:再)?(?:催|提醒|提起)|不(?:用|要)(?:再)?(?:提醒|催|提)|不想听').hasMatch(query) &&
       RegExp('下班|到家|回家|忙完|今天.{0,5}(有事|什么事|安排|要做)|还有什么|忘了什么|还有啥').hasMatch(query);
+
+  // Remove generic timing, delivery and status words before comparing subjects.
+  // The remaining tokens are ephemeral: no new text is added to the cache.
+  static Set<String> _subject(String s) {
+    final words=s.toLowerCase().replaceAll(_date,' ').replaceAll(RegExp(
+      r'我的|这个|那个|这件|那件|这份|那份|这次|那次|刚刚|已经|刚才|上午|下午|早上|晚上|之前|以后|后面|'
+      r'快递|包裹|驿站|取件|物流|送达|到货|下单|寄出|送到|取到|取回|到了|'
+      r'取消|改期|改到|改成|延期|推迟|别提|不要|不用|提醒|不用再|不去了|已取|取完|取了|拿了|拿到|收到|办完|搞定|'
+      r'我|你|了|的|把|在|要|到|给|是|还|去|会|得|就|先|又|有|已|那|这'), ' ');
+    final keys=<String>{};
+    for(final m in RegExp(r'[a-z0-9]+|[\u3400-\u9fff]{2,}').allMatches(words)){
+      final v=m[0]!;
+      if(v.codeUnitAt(0)<0x3400){keys.add(v);continue;}
+      for(int i=1;i<v.length;i++) keys.add(v.substring(i-1,i+1));
+    }
+    return keys;
+  }
+
+  /// Chronological, user-only records. A later message can replace one
+  /// identifiable plan, never all plans of a class or the rest of history.
+  static List<int> openToday(List<({String text,DateTime at})> records,DateTime now){
+    final dueByIndex=<int,int>{};
+    final tags=<int,Set<String>>{};
+    final kinds=<int,String>{};
+    for(int i=0;i<records.length;i++){
+      final r=records[i];
+      if(RegExp(r'^(?:以后|接下来|今天)?(?:所有|任何|全部|什么)(?:事|事项)?(?:都)?(?:不用|不要|别)(?:再)?提醒(?:我)?[啦了。！! ]*$').hasMatch(r.text.trim())){
+        dueByIndex.clear();
+        continue;
+      }
+      final category=kind(r.text);
+      final change=closesPrior(r.text);
+      final planned=due(r.text,r.at);
+      if(category.isEmpty || (!change && planned==null)) continue;
+      final tag=_subject(r.text);
+      final earlier=dueByIndex.keys.where((j)=>kinds[j]==category).toList();
+      final matched=earlier.where((j)=>tags[j]!.intersection(tag).isNotEmpty).toList();
+      if(matched.length==1 && change){
+        dueByIndex.remove(matched.single);
+      }else if(change && earlier.length==1 && (tag.isEmpty || tags[earlier.single]!.isEmpty)){
+        dueByIndex.remove(earlier.single);
+      }
+      if(planned!=null){
+        kinds[i]=category;
+        tags[i]=tag;
+        dueByIndex[i]=key(planned);
+      }
+    }
+    return dueByIndex.keys.where((j)=>dueByIndex[j]==key(now)).toList();
+  }
   static int key(DateTime d) => d.year * 10000 + d.month * 100 + d.day;
   static DateTime? due(String user, DateTime said) {
     if (user.length>320 || kind(user).isEmpty || blocked(user.replaceAll(_move,'')) ||
@@ -72,6 +125,7 @@ class MentionDate {
     if(moves.length>1) return null;
     final days = _date.allMatches(moves.isEmpty?user:user.substring(moves.single.end)).toList();
     if (days.length != 1 || !RegExp('到|取|去|约|要|有|来|参加|安排|送|拿|改成').hasMatch(user)) return null;
+    if(RegExp('不用管|别再|已经拿|拿到了|已收到|没有约|不打算|没打算|并非|不需要|没安排|取消了').hasMatch(user)) return null;
     final d=days.single, s=d[0]!;
     final anchor=said.toLocal();
     DateTime day(int n)=>DateTime(anchor.year,anchor.month,anchor.day+n);
@@ -144,6 +198,16 @@ class OriginalTerms {
 
   static bool isCorrection(String text)=>RegExp(
     '说错了|写错了|记错了|纠正一下|更正|改成|改为|不是.{1,18}[，, ]+是').hasMatch(text);
+
+  static int actionAlignment(String query,String text){
+    final repayment=RegExp('还钱|还款|借款|借.{0,6}[钱元块百千]|垫付|还我|还他|还她|欠款|[日前底]还|前还').hasMatch(text);
+    final meeting=RegExp('吃饭|请客|请吃|请.{0,4}饭|聚餐|答谢饭').hasMatch(text);
+    if(RegExp('还钱|还款|借款|欠款|还我钱|催款').hasMatch(query)) return repayment?3:0;
+    if(RegExp('吃饭|请客|饭局|聚餐').hasMatch(query)) return meeting?3:0;
+    if(RegExp('催|拖着|兑现|到期').hasMatch(query) && repayment &&
+       RegExp('前还|到期|还款|约定|[月日号周底].{0,6}还').hasMatch(text)) return 1;
+    return 0;
+  }
 
   static bool specificOverlap(String query,String text){
     final pieces=RegExp(r'[a-zA-Z0-9]{2,}|[\u3400-\u9fff]{2,}').allMatches(query);

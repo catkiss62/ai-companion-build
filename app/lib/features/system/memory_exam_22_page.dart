@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../../core/platform/android_bridge.dart';
 import 'memory_benchmark.dart';
 import '../../core/memory/recall_provider.dart';
@@ -14,6 +15,7 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
   String split='dev', board='M01', batch='ten', stage='';
   String track='local';
   bool legacy=false;
+  String _lastTrack='local';
   bool? get cloud=>track=='legacy'?null:track=='qwen';
   bool loading=true, exporting=false, stopping=false, failed=false;
   MemoryExam22? active;
@@ -33,7 +35,24 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
   @override
   void initState(){
     super.initState();
-    _load();
+    _restoreTrack();
+  }
+
+  static const _storage=FlutterSecureStorage(aOptions:AndroidOptions());
+  static const _trackKey='exam22_retrieval_track_v1';
+  Future<void> _restoreTrack() async {
+    try{
+      final saved=await _storage.read(key:_trackKey);
+      if(saved=='qwen' || saved=='local') track=_lastTrack=saved!;
+    }catch(_){}
+    if(mounted) await _load();
+  }
+
+  Future<void> _chooseTrack(String value) async {
+    if(busy) return;
+    setState((){track=_lastTrack=value;loading=true;});
+    try{await _storage.write(key:_trackKey,value:value);}catch(_){}
+    if(mounted) await _load();
   }
 
   Future<void> _load() async {
@@ -177,17 +196,17 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
           MaterialPageRoute<void>(builder:(_)=>const RecallSettingsPage())),icon:const Icon(Icons.tune)),
       ]),
       body:SafeArea(child:ListView(padding:const EdgeInsets.fromLTRB(18,6,18,32),children:[
-        _choices(const {'qwen':'千问 3.7','local':'本地小模型'},track,(v){track=v;_load();}),
+        _choices(const {'qwen':'千问 3.7','local':'本地小模型'},track,_chooseTrack),
         if(legacy || cloud==null)
           Align(alignment:Alignment.centerLeft,child:TextButton(onPressed:busy?null:(){
-            track=cloud==null?'local':'legacy';_load();
-          },child:Text(cloud==null?'返回本地小模型':'查看升级前记录'))),
+            track=cloud==null?_lastTrack:'legacy';_load();
+          },child:Text(cloud==null?'返回上次检索方式':'查看升级前记录'))),
         Text(cloud==null?'升级前记录 · 仅供查看和导出':cloud==true?
           '千问向量和重排 · 独立进度，失败时可重试':'本地 BGE 向量 · 独立进度，作答和判分仍用第一通道',
           style:Theme.of(context).textTheme.bodySmall),
         const Divider(height:22),
-        _choices(MemoryExam22.splits,split,(v){split=v;if(cloud==null)track='local';_load();}),
-        _choices(MemoryExam22.boards,board,(v){board=v;if(cloud==null)track='local';_load();}),
+        _choices(MemoryExam22.splits,split,(v){split=v;if(cloud==null)track=_lastTrack;_load();}),
+        _choices(MemoryExam22.boards,board,(v){board=v;if(cloud==null)track=_lastTrack;_load();}),
         const SizedBox(height:12),
         if(loading) const LinearProgressIndicator()
         else if(failed) ...[

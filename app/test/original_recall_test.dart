@@ -189,6 +189,37 @@ void main(){
       expect(proof.originalStatus?['fallback'],'quota');
       expect(proof.originalStatus?['route'],'lexical');
     });
+    test('a different subject cannot cancel a due item, and QQ is also a product name',()async{
+      await add('p-1-u','小夜灯快递已经寄出了，后天到驿站',DateTime(2025,12,30));
+      await add('p-2-u','到家和家人聊的时候，面包店的事千万别提',DateTime(2025,12,31));
+      await add('p-3-u','别提奶茶了',DateTime(2026,1,1,9));
+      await add('p-4-u','取了感冒药',DateTime(2026,1,1,10));
+      expect(await find('已经下班了，好累'),contains('小夜灯'));
+      expect(trace.originalCandidates.first['due'],isTrue);
+      expect(await find('下班了，别提醒我'),isNot(contains('当时预计今天')));
+      await add('p-5-u','小夜灯快递已经取了',DateTime(2026,1,1,12));
+      expect(await find('下班了'),isEmpty);
+      await add('p-6-u','QQ音乐歌单叫夏夜星河',DateTime(2025,12,31,8));
+      expect(await find('昨天说的QQ音乐歌单叫什么？'),contains('夏夜星河'));
+    });
+    test('two concurrent deliveries, update only the named one',()async{
+      await add('p-1-u','蓝牙耳机快递后天到驿站',DateTime(2025,12,30));
+      await add('p-2-u','水杯快递明天到驿站',DateTime(2025,12,31));
+      final both=await find('下班了');
+      expect(both,contains('蓝牙耳机'));
+      expect(both,contains('水杯'));
+      await add('p-3-u','水杯快递改到明天了',DateTime(2026,1,1,12));
+      final updated=await find('下班了');
+      expect(updated,contains('蓝牙耳机'));
+      expect(updated,isNot(contains('水杯')));
+      expect(await find('下班了',at:DateTime(2026,1,2,13)),contains('水杯'));
+    });
+    test('same person with two different events, match the action',()async{
+      await add('p-1-u','小敏找我借了五百，说下周前还',DateTime(2025,12,30));
+      await add('p-2-u','小敏答应请客吃饭，还没兑现',DateTime(2025,12,31));
+      expect((await find('小敏那件事我该催吗')).split('[REAL_USER_HISTORY')[1],contains('借了五百'));
+      expect((await find('小敏请客吃饭的事情呢')).split('[REAL_USER_HISTORY')[1],contains('请客'));
+    });
     test('implicit arrival only on date, canceled or unrelated cues abstain',()async{
       await add('p-1-u','我的快递后天到驿站',DateTime(2025,12,30));
       expect(await find('下班了',at:DateTime(2025,12,31,18)),isEmpty);
