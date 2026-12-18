@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -50,7 +51,7 @@ class _Doc {
       'revision':r['source_revision']}];
 
   // Two 32-bit words per posting. No original text in the disposable cache.
-  void index(List<_Material> items,bool temporary){
+  void index(List<_Material> items){
     final tf=OriginalTerms.of(items.map((m)=>m.message.content).join('\n'));
     final pairs=Uint32List(tf.length*2);
     var n=0;
@@ -60,9 +61,12 @@ class _Doc {
     final user=items.first.message;
     if(!user.isUser) return;
     kind=MentionDate.kind(user.content);
-    stop=MentionDate.blocked(user.content);
+    stop=MentionDate.closesPrior(user.content);
     final date=MentionDate.due(user.content,user.createdAt);
-    if(date!=null) due=MentionDate.key(date);
+    if(date!=null){
+      due=MentionDate.key(date);
+      stop=false;
+    }
   }
   static String signature(List<_Material> m)=>sha256.convert(utf8.encode(jsonEncode([
     for(final row in m) [row.source.stamp.contentHash,row.source.eligibilityToken],
@@ -70,7 +74,7 @@ class _Doc {
   bool get temporary=>ids.any((i)=>i.startsWith('tail-') || i.startsWith('live-'));
   Map<String,Object?> record()=>{'k':key,'terms':terms,'stamp':stamp,'kind':kind,
     'due':due,'stop':stop?1:0};
-  void restore(Map<String,Object?> r,String vector){
+  void restore(Map<String,Object?> r){
     terms=r['terms'] as Uint8List;
     if(terms!.length%8!=0) throw const FormatException();
     stamp=r['stamp'] as String;
@@ -79,15 +83,27 @@ class _Doc {
     stop=r['stop']==1;
     hasVector=r['encoded']==1;
   }
-  Map<int,int> frequencies(){
+  Map<int,int> frequencies(Set<int> query,List<int> sizes){
     final bytes=ByteData.sublistView(terms!);
-    return {for(int i=0;i<bytes.lengthInBytes;i+=8)
-      bytes.getUint32(i,Endian.host):bytes.getUint32(i+4,Endian.host)};
+    final matches=<int,int>{};
+    var length=0;
+    for(int i=0;i<bytes.lengthInBytes;i+=8){
+      final term=bytes.getUint32(i,Endian.host);
+      final n=bytes.getUint32(i+4,Endian.host);
+      length+=n;
+      if(query.contains(term)) matches[term]=n;
+    }
+    sizes.add(length);
+    terms=null;
+    return matches;
   }
 }
 
 class OriginalRecall {
-  OriginalRecall(this.db,this.request,this.trace);
+  OriginalRecall(this.db,this.request,this.trace,
+      {this.connect=RecallSettings.connect,this.cacheDirectory=getApplicationCacheDirectory});
+  final Future<QwenRecallClient> Function() connect;
+  final Future<Directory> Function() cacheDirectory;
   final AppDatabase db;
   final OriginalRequest request;
   final TurnRecallTrace trace;
@@ -114,7 +130,7 @@ class OriginalRecall {
       final scope=sha256.convert(utf8.encode(jsonEncode([_fence.identity,
           _fence.expectedSettings,LocalSemanticIndex.modelIdentity,QwenRecallClient.embedding,
           QwenRecallClient.dimensions]))).toString();
-      _path=request.cachePath??'${(await getApplicationCacheDirectory()).path}/ordinary-$scope.sqlite';
+      _path=request.cachePath??'${(await cacheDirectory()).path}/ordinary-$scope.sqlite';
       _cache=await openDatabase(_path,singleInstance:false,version:1,onCreate:(tx,_) async{
         await tx.execute('CREATE TABLE postings(k TEXT PRIMARY KEY,terms BLOB,stamp TEXT,kind TEXT,'
             'due INTEGER,stop INTEGER,bge BLOB,qwen BLOB)');
@@ -212,7 +228,7 @@ class OriginalRecall {
         after=r['rowid'] as int;
         final k=r['k'] as String;
         final doc=byKey[k];
-        if(doc!=null){doc.restore(r,vector);}else if(!dated && !_exam){stale.add(k);}
+        if(doc!=null){doc.restore(r);}else if(!dated && !_exam){stale.add(k);}
       }
       if(page.length<192) break;
     }
@@ -230,7 +246,7 @@ class OriginalRecall {
       final live=await _load(missing.skip(n).take(48));
       for(final entry in live.entries){
         final d=entry.key;
-        d.index(entry.value,d.temporary);
+        d.index(entry.value);
         admitted++;
         if(!(_exam && d.temporary)){
           batch.insert('postings',d.record(),conflictAlgorithm:ConflictAlgorithm.replace);
@@ -358,17 +374,22 @@ class OriginalRecall {
     final broad=dated && OriginalTerms.of(subject).isEmpty;
     final follow=!dated && ConversationRecallPolicy.isFollowup(clean);
     final prior=recent.reversed.where((m)=>m.isUser && m.content!=query).firstOrNull;
-    for(int n=0;n<docs.length;n+=256){
-      request.check?.call();
-      final part=docs.skip(n).take(256).toList();
-      // Accumulate against a common corpus below; yield between large pages.
-      if(part.isNotEmpty && n>0) await Future<void>.delayed(Duration.zero);
-    }
     if(!broad){
-      final tf=docs.map((d)=>d.frequencies()).toList();
-      final scores=OriginalTerms.bm25(tf,subject);
-      final secondary=follow && prior!=null ?
-          OriginalTerms.bm25(tf,OriginalTerms.clip(prior.content,96)):null;
+      final context=follow && prior!=null &&
+          now.difference(prior.createdAt).abs()<=const Duration(hours:6)
+          ? OriginalTerms.clip(prior.content,96):'';
+      final wanted={...OriginalTerms.of(subject).keys,...OriginalTerms.of(context).keys};
+      final sizes=<int>[];
+      final tf=<Map<int,int>>[];
+      for(int n=0;n<docs.length;n++){
+        if(n%192==0){
+          request.check?.call();
+          await Future<void>.delayed(Duration.zero);
+        }
+        tf.add(docs[n].frequencies(wanted,sizes));
+      }
+      final scores=OriginalTerms.bm25(tf,subject,fullSizes:sizes);
+      final secondary=context.isEmpty?null:OriginalTerms.bm25(tf,context,fullSizes:sizes);
       for(int i=0;i<docs.length;i++){
         docs[i].lexical=scores[i]+(secondary?[i]??0)*0.25;
       }
@@ -380,7 +401,7 @@ class OriginalRecall {
         if(m.content==query) continue;
         final kind=MentionDate.kind(m.content);
         if(kind.isNotEmpty) seen.add(kind);
-        if(m.isUser && kind.isEmpty && MentionDate.blocked(m.content)) blocked=true;
+        if(m.isUser && kind.isEmpty && MentionDate.closesPrior(m.content)) blocked=true;
       }
       for(final d in docs.reversed){
         if(blocked) break;
@@ -390,10 +411,11 @@ class OriginalRecall {
       }
     }
     List<_Doc> ranked=[];
+    List<_Doc>? beforeRerank;
     var cloud=_settings.cloud;
     if(!broad && cloud){
       try{
-        _api=await RecallSettings.connect();
+        _api=await connect();
         if(_settings.dense) await _dense(docs,clean,true);
         ranked=_rank(docs,facts,dated);
         if(_settings.rerank && ranked.isNotEmpty){
@@ -406,6 +428,7 @@ class OriginalRecall {
               d.rerank=scores[i++];
               d.score=(d.dueNow?1.0:0.0)+d.rerank!+0.08*d.score;
             }
+            beforeRerank=ranked;
             ranked=top.keys.toList()..sort(_compare);
             _stats['reranker']=QwenRecallClient.reranker;
           }
@@ -443,10 +466,59 @@ class OriginalRecall {
       final count=math.min(3,docs.length);
       ranked=[for(int n=0;n<count;n++) docs[count==1?0:(n*(docs.length-1)/(count-1)).round()]];
     }
-    final live=await _load(ranked);
-    _stats['stale']=ranked.length-live.length;
+    // Keep adjacent turns only when the later user explicitly refers to the
+    // earlier one and shares a specific term. Never cross into another speaker,
+    // a hidden range, a skipped roleplay or an unrelated exchange.
+    final adjacent=<_Doc,_Doc>{};
+    if(!dated){
+      final shortlist=ranked.take(4).toList();
+      final neighbors=<_Doc>{...shortlist};
+      for(final d in shortlist){
+        final i=catalog.indexOf(d);
+        if(i>0) neighbors.add(catalog[i-1]);
+        if(i>=0 && i+1<catalog.length) neighbors.add(catalog[i+1]);
+      }
+      final valid=await _load(neighbors.where((d)=>d.stamp.isNotEmpty));
+      for(final d in shortlist){
+        final i=catalog.indexOf(d);
+        if(i<0 || !valid.containsKey(d)) continue;
+        for(final pos in [i+1,i-1]){
+          if(pos<0 || pos>=catalog.length) continue;
+          final other=catalog[pos];
+          if(!valid.containsKey(other) || (other.time-d.time).abs()>15*60*1000) continue;
+          final first=valid[pos<i?other:d]!.first.message;
+          final next=valid[pos<i?d:other]!.first.message;
+          if(!first.isUser || !next.isUser) continue;
+          final previousSeq=(pos<i?other:d).rows.last['source_ingest_seq'] as int;
+          final nextSeq=(pos<i?d:other).rows.first['source_ingest_seq'] as int;
+          if(previousSeq<=0 || nextSeq!=previousSeq+1) continue;
+          if(OriginalTerms.isCorrection(next.content) &&
+              OriginalTerms.specificOverlap(first.content,next.content) ||
+              RegExp(r'^(他|她|它|这个|那个|那件|还有|对了)').hasMatch(next.content) &&
+              OriginalTerms.specificOverlap(first.content,next.content) &&
+              RegExp(r'[0-9零一二三四五六七八九十百千两半]|之前|之后|月底|截止|到期').hasMatch(first.content)){
+            adjacent[d]=other;
+            break;
+          }
+        }
+      }
+    }
+    final initial=beforeRerank??ranked;
+    final pool={...initial.take(4),...adjacent.values,...initial}.take(40).toSet();
+    final candidates=await _load(pool);
+    final live=<_Doc,List<_Material>>{};
+    for(final d in ranked){
+      final m=candidates[d];
+      if(m==null) continue;
+      live[d]=m;
+      final neighbor=adjacent[d];
+      if(neighbor!=null && candidates[neighbor]!=null){
+        live[neighbor]=candidates[neighbor]!;
+      }
+    }
+    _stats['stale']=pool.length-candidates.length;
     var rank=0;
-    for(final d in live.keys){
+    for(final d in candidates.keys){
       trace.originalCandidates.add({'rank':++rank,'source_turn':d.sources,
         'lexical':d.lexical,'semantic':d.semantic>=-0.99?d.semantic:null,
         'rerank':d.rerank,'due':d.dueNow});
@@ -456,13 +528,30 @@ class OriginalRecall {
     int remaining=1050;
     // Same-day soft cues are not instructions to act or a claim of completion.
     final generic=RegExp(r'^(嗯+|好[的啊吧]?|哈哈+|晚安|早安|在吗|下班了?|到家了?|回来了?|忙完了?)[啦呀哎哦！。!？?~～ ]*$').hasMatch(clean);
-    for(final entry in live.entries){
+    final ordered=live.entries.toList();
+    final order=live.keys.toList();
+    // Surface explicit corrections of the requested subject first. Keep the
+    // historical value available with its own timestamp for retrospective asks.
+    if(!dated){
+      bool corrected(MapEntry<_Doc,List<_Material>> entry){
+        final user=entry.value.first.message;
+        return user.isUser && OriginalTerms.isCorrection(user.content) &&
+          OriginalTerms.specificOverlap(clean,user.content);
+      }
+      ordered.sort((a,b){
+        final ac=corrected(a),bc=corrected(b);
+        if(ac && bc) return b.key.time.compareTo(a.key.time);
+        if(ac!=bc) return ac?-1:1;
+        return order.indexOf(a.key).compareTo(order.indexOf(b.key));
+      });
+    }
+    for(final entry in ordered){
       if(excerpts.length==3 || remaining<100) break;
       final d=entry.key;
       if(!dated && !d.dueNow){
         if(generic) continue;
-        if(d.rerank!=null && d.rerank!<0.06 && !d.ids.any(facts.contains)) continue;
-        if(d.rerank==null && d.lexical<1.5 && d.semantic<0.58 && !d.ids.any(facts.contains)) continue;
+        if(!adjacent.containsValue(d) && d.rerank!=null && d.rerank!<0.06 && !d.ids.any(facts.contains)) continue;
+        if(!adjacent.containsValue(d) && d.rerank==null && d.lexical<1.5 && d.semantic<0.58 && !d.ids.any(facts.contains)) continue;
       }
       final lines=<String>[];
       final sources=<Map<String,Object?>>[];
@@ -484,9 +573,11 @@ class OriginalRecall {
       final block=[if(d.dueNow)'当时预计今天，未确认是否完成，不主动催促。',...lines].join('\n');
       excerpts.add(block);
       trace.section(dated?'spoken_date':d.dueNow?'event_date':'original_turn',block,
-          {'source_turn':sources,'truncated':truncated,'rank':ranked.indexOf(d)+1});
+          {'source_turn':sources,'truncated':truncated,'rank':candidates.keys.toList().indexOf(d)+1,'adjacent':adjacent.containsValue(d)});
     }
     _stats['selected']=excerpts.length;
+    _stats['candidate_count']=candidates.length;
+    _stats['shortlist_count']=live.length;
     if(excerpts.isEmpty) return '';
     return '【${dated?"按发言时间查到的普通聊天摘录":"相关普通聊天原话"}】${ConversationHistoryReader.contract}\n'
        '注意当时与现在的区别，同一件事以最新明确更正为准。无关内容不用提。\n${excerpts.join("\n\n")}';

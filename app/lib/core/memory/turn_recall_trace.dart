@@ -96,8 +96,10 @@ class TurnRecallTrace {
     final byId = {for (final row in rows) row['id']: row};
     for (final source in unresolved) {
       final row = byId[source['message_id']];
-      if (row != null && row['role'] == source['speaker'])
+      if (row != null && (source['speaker']==null || row['role'] == source['speaker'])){
+        source['speaker']=row['role'];
         source['said_at_ms'] = row['created_at'];
+      }
     }
   }
 

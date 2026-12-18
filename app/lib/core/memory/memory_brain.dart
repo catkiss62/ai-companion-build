@@ -163,7 +163,7 @@ class MemoryBrain {
           '${thread.title}：${thread.detail}';
         trace?.section('thread', line, {
           if(thread.sourceMessageId!=null) 'source_turn':<Map<String,Object?>>[
-            {'message_id':thread.sourceMessageId,'speaker':'user','said_at_ms':null}
+            {'message_id':thread.sourceMessageId,'speaker':null,'said_at_ms':null}
           ],
         });
         out.writeln(line);

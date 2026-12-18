@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../lib/core/database/app_database.dart';
@@ -13,6 +14,28 @@ import '../lib/core/memory/turn_recall_trace.dart';
 import '../lib/core/models/chat_message.dart';
 import '../lib/core/models/world_book_turn_context.dart';
 import '../lib/features/system/memory_benchmark.dart';
+
+class _Fake extends QwenRecallClient {
+  _Fake({this.fail=false,this.mutate}):super('invalid.example','mock');
+  final bool fail;
+  final Future<void> Function()? mutate;
+  final seen=<String>[];
+  int rankings=0;
+  @override
+  Future<List<Float32List>> embed(List<String> texts,Duration budget) async{
+    expect(texts.length,lessThanOrEqualTo(20));
+    seen.addAll(texts);
+    if(fail) throw const RecallFailure('quota');
+    return [for(final _ in texts) Float32List(1024)..[0]=1];
+  }
+  @override
+  Future<List<double>> rank(String query,List<String> texts,Duration budget) async {
+    rankings++;
+    expect(texts.length,lessThanOrEqualTo(20));
+    await mutate?.call();
+    return [for(final s in texts) s.contains('船票')?0.9:0.01];
+  }
+}
 
 void main(){
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -34,6 +57,7 @@ void main(){
     expect(MentionDate.due('快递后天到驿站',said),DateTime(2026,1,1));
     expect(MentionDate.due('1月2日去医院复诊',said),DateTime(2026,1,2));
     expect(MentionDate.due('下周一要去面试',said),DateTime(2026,1,5));
+    expect(MentionDate.due('明天去医院的复诊改到后天',said),DateTime(2026,1,1));
     for(final s in ['快递可能后天到','明天的体检取消了','月底前要还钱','她说明天要面试','2月30日去复诊','快递明天到吗？']){
       expect(MentionDate.due(s,said),isNull,reason:s);
     }
@@ -122,6 +146,48 @@ void main(){
       await add('p-2-u','船票 D190',earlier);
       await db.setSetting('conversation_context_reset_at','${now.millisecondsSinceEpoch}');
       expect(await find('船票编号？'),isEmpty);
+    });
+    test('explicit correction keeps its actual speaker and precedes a stale value',()async{
+      final earlier=DateTime(2025,12,30,8);
+      await add('p-8-u','船票编号是G470',earlier);
+      await add('p-9-u','刚才说错了，船票编号改成G490',earlier.add(const Duration(minutes:1)));
+      final text=await find('船票编号是多少？');
+      expect(text,contains('G490'));
+      expect(text.indexOf('G470')<0 || text.indexOf('G490')<text.indexOf('G470'),isTrue);
+    });
+    test('strict cloud track stops on failure, validates documents after rerank, never sends fiction',()async{
+      await add('p-4-u','船票 G501',DateTime(2025,12,23));
+      await add('fake','秘密虚构',DateTime(2025,12,21),fiction:true);
+      Future<String> ask(_Fake api) =>OriginalRecall(db,OriginalRequest.exam(qwen:true,
+        cachePath:'${dir.path}/qwen.sqlite',check:(){},show:(_){}),TurnRecallTrace(),connect:()async=>api)
+        .search(query:'船票编号是什么？',now:now,recent:[],excluded:{},factSources:{},alreadyQuoted:{});
+      await expectLater(ask(_Fake(fail:true)),throwsA(isA<RecallFailure>()));
+      final api=_Fake();
+      expect(await ask(api),contains('G501'));
+      expect(api.rankings,1);
+      expect(api.seen.join(),isNot(contains('秘密虚构')));
+      final erase=_Fake(mutate:() async{
+        await (await db.database).delete('messages',where:'id=?',whereArgs:['p-4-u']);
+      });
+      expect(await ask(erase),isEmpty);
+    });
+    test('live consent off by default, quota failure keeps local lexical recall',()async{
+      FlutterSecureStorage.setMockInitialValues({});
+      final real=await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(real.closeForTesting);
+      await real.insertMessage(ChatMessage(id:'owner',role:'user',content:'普通船票是Q220',
+        createdAt:DateTime(2025,12,24)));
+      final api=_Fake(fail:true);
+      final proof=TurnRecallTrace();
+      Future<String> ask()=>OriginalRecall(real,const OriginalRequest.live(),proof,
+        connect:()async=>api,cacheDirectory:()async=>dir).search(
+          query:'普通船票是哪个编号？',now:now,recent:[],excluded:{},factSources:{},alreadyQuoted:{});
+      expect(await ask(),isEmpty);
+      expect(api.seen,isEmpty);
+      await const RecallSettings(enabled:true,cloud:true).save();
+      expect(await ask(),contains('Q220'));
+      expect(proof.originalStatus?['fallback'],'quota');
+      expect(proof.originalStatus?['route'],'lexical');
     });
     test('implicit arrival only on date, canceled or unrelated cues abstain',()async{
       await add('p-1-u','我的快递后天到驿站',DateTime(2025,12,30));

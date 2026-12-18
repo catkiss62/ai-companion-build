@@ -58,14 +58,20 @@ class MentionDate {
     return '';
   }
   static bool blocked(String text) => _stop.hasMatch(text);
+  // A change that supplies a new unambiguous day supersedes the old day.
+  static final _move=RegExp('改到|改成|推迟到|延期到|改期到');
+  static bool closesPrior(String text)=>RegExp(
+      '取消|别催|别提醒|别提|不用提醒|不用再|不用去|不去了|改期|改到|推迟|延期|搞定了|已经取|已经拿|已经办|已取|收到了|取完|取了|不提了').hasMatch(text);
   static bool eligible(String query) => !blocked(query) &&
       RegExp('下班|到家|回家|忙完|今天.{0,5}(有事|什么事|安排|要做)|还有什么|忘了什么|还有啥').hasMatch(query);
   static int key(DateTime d) => d.year * 10000 + d.month * 100 + d.day;
   static DateTime? due(String user, DateTime said) {
-    if (user.length>320 || kind(user).isEmpty || blocked(user) ||
+    if (user.length>320 || kind(user).isEmpty || blocked(user.replaceAll(_move,'')) ||
         RegExp('大概|也许|可能|打算|应该|好像|如果|月底|之前|截止|[?？“”「」]|他说|她说|说我|转发|假如|不确定|[号日天]前').hasMatch(user)) return null;
-    final days = _date.allMatches(user).toList();
-    if (days.length != 1 || !RegExp('到|取|去|约|要|有|来|参加|安排|送|拿').hasMatch(user)) return null;
+    final moves=_move.allMatches(user).toList();
+    if(moves.length>1) return null;
+    final days = _date.allMatches(moves.isEmpty?user:user.substring(moves.single.end)).toList();
+    if (days.length != 1 || !RegExp('到|取|去|约|要|有|来|参加|安排|送|拿|改成').hasMatch(user)) return null;
     final d=days.single, s=d[0]!;
     final anchor=said.toLocal();
     DateTime day(int n)=>DateTime(anchor.year,anchor.month,anchor.day+n);
@@ -110,14 +116,14 @@ class OriginalTerms {
     return out;
   }
 
-  static List<double> bm25(List<Map<int,int>> docs, String query) {
+  static List<double> bm25(List<Map<int,int>> docs, String query,{List<int>? fullSizes}) {
     final wanted=of(query).keys;
     if(docs.isEmpty || wanted.isEmpty) return List.filled(docs.length,0.0);
     final df=<int,int>{};
     final sizes=<int>[];
     var total=0;
     for(final doc in docs){
-      final size=doc.values.fold<int>(0,(a,b)=>a+b);
+      final size=fullSizes?[sizes.length]??doc.values.fold<int>(0,(a,b)=>a+b);
       sizes.add(size);total+=size;
       for(final k in wanted){
         if(doc.containsKey(k)) df[k]=(df[k]??0)+1;
@@ -134,6 +140,22 @@ class OriginalTerms {
       }
       return sum;
     });
+  }
+
+  static bool isCorrection(String text)=>RegExp(
+    '说错了|写错了|记错了|纠正一下|更正|改成|改为|不是.{1,18}[，, ]+是').hasMatch(text);
+
+  static bool specificOverlap(String query,String text){
+    final pieces=RegExp(r'[a-zA-Z0-9]{2,}|[\u3400-\u9fff]{2,}').allMatches(query);
+    for(final piece in pieces){
+      final s=piece[0]!;
+      for(int i=0;i+1<s.length;i++){
+        final key=s.substring(i,i+2);
+        if(!const {'什么','怎么','这个','那个','的是','的事','还是','是不','是的','多少','你说','今天','明天','昨天','我说','一下','记得','之前','我们','还有','她说','他说','好像','其实','不是','一下子','就是','现在'}.contains(key) &&
+            text.contains(key)) return true;
+      }
+    }
+    return false;
   }
 
   static double cosine(List<double> a,List<double> b) {
