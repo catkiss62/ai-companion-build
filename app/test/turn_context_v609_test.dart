@@ -58,6 +58,10 @@ void main() {
 
   test('a reroll drops joint projections but stopping also drops user-only plans', () async {
     final jobId = await complete();
+    await db.upsertThought(id:'legacy', drive:DriveKey.curiosity, kind:'flit',
+        text:'已绑定旧回复的想法', source:'conversation_turn:a', strength:.3);
+    expect((await db.activeThoughts()).single.id, 'legacy');
+    await sql.update('thoughts', {'lifecycle_state':'residual'}, where:"id='legacy'");
     final joint = TurnContextSource(user, reply);
     final own = joint.forProposal({'user_evidence_quote': '周六我要去看花'}, user.content);
     expect(joint.forProposal({'user_evidence_quote': '我想看红门'}, user.content).assistant, reply);
@@ -90,7 +94,7 @@ void main() {
     expect(await db.restartLatestCompletedReply('a'), isNotNull);
     final run = (await db.claimGenerationJob(id))!;
     expect(await db.completeGenerationJobIfCurrent(jobId: run.id,
-        runToken: run.runToken, assistant: reply), isTrue);
+        runToken: run.runToken, assistant: reply.copyWith(sourceRevision: 1)), isTrue);
     final revised = (await db.messageById('a'))!;
     expect(revised.sourceRevision, 1);
     expect(await db.activeThoughts(), isEmpty);

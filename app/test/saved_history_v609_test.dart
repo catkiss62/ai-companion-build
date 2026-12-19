@@ -122,9 +122,21 @@ void main() {
     await stage();
     final day = DateTime(2025, 10, 7).toIso8601String();
     expect((await reader.search({'date_from': day, 'query': title})).status, AgentToolStatus.noResult);
-    final raw = await reader.search({'date_from': day, 'query': '看星星'});
-    expect(raw.promptData, isNot(contains(title)));
-    expect(raw.status, AgentToolStatus.succeeded);
+    Future<void> checkSide(String bound, String query, String id, String excluded) async {
+      final raw = await reader.search({bound: day, 'query': query});
+      expect(raw.promptData, isNot(contains(title)));
+      expect(raw.status, AgentToolStatus.succeeded);
+      final json = jsonDecode(raw.promptData.substring(raw.promptData.indexOf('{')).split('\n').first);
+      final entry = json['entries'].single as Map;
+      expect(entry.containsKey('source_id'), isFalse);
+      final page = await reader.read({'handle': entry['handle'] as String});
+      expect(page.historySources.single.stamp.id, id);
+      expect(page.promptData, isNot(contains(excluded)));
+    }
+    await checkSide('date_from', '看星星', 'a', '我的雨伞到了');
+    await checkSide('date_to', '雨伞', 'u', '我要去看星星');
+    final unrestricted = await reader.search({'query': '看星星'});
+    expect(unrestricted.promptData, contains('"source_id":"a"'));
     await db.setSetting('conversation_context_reset_at', DateTime.parse(day).millisecondsSinceEpoch.toString());
     await expectBlocked();
     expect((await reader.read({'source_id': 'u'})).status, AgentToolStatus.noResult);

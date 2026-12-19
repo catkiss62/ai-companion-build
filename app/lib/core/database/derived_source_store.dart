@@ -99,13 +99,13 @@ abstract final class DerivedSourceStore {
     return rows.isNotEmpty;
   }
 
-  // Read-only overlay for older saves. Only inspect multi-vote items on this
-  // page, in one bounded batch, using idx_memory_evidence_memory. Never rewrite
-  // the archive or scan every memory when opening a save.
+  // Bounded, read-only overlay. AI callers have already applied readableMemory.
+  // Human browsing also shows withdrawn rows, including a sole historical vote
+  // that was cancelled before older versions could mark it invalid.
   static Future<List<Map<String,Object?>>> countedRows(
-      DatabaseExecutor db, List<Map<String,Object?>> rows) async {
+      DatabaseExecutor db, List<Map<String,Object?>> rows, {bool browsing = false}) async {
     final ids = [for (final r in rows)
-      if ((r['evidence_count'] as int? ?? 1) > 1) r['id']];
+      if (browsing || r['pinned'] == 1 || (r['evidence_count'] as int? ?? 1) > 1) r['id']];
     if (ids.isEmpty) return rows;
     final counts = <Object?,int>{};
     for (var i = 0; i < ids.length; i += 400) {
@@ -125,8 +125,10 @@ abstract final class DerivedSourceStore {
     }
     if (counts.isEmpty) return rows;
     return [for (final r in rows)
-      if (counts.containsKey(r['id'])) {...r, 'evidence_count': counts[r['id']]}
-      else r];
+      if (counts.containsKey(r['id'])) {
+        ...r, 'evidence_count': counts[r['id']],
+        if (browsing && counts[r['id']] == 0 && r['pinned'] != 1) 'source_valid': 0,
+      } else r];
   }
 
   // Historical records did not preserve the model's per-vote salience or

@@ -86,3 +86,7 @@ Redmi 取证可用脱敏诊断的 sharedVideoSampling 查看最近两条已完�
 +561 同调保存只改署名和标题。移调版切回原调仍建新录音。群申请改由有效申请事务授权，不能依赖虚构用户消息。复用已有成品时保留本地卡名。回归见 singing_job_lifecycle_test 和 singing_request_panel_test。
 
 房间独立插图使用 `IllustrationClient.generatePrepared` 复用地址校验、图片和 ZIP 解码。存储使用共享媒体锁及 `room_art_media:` 专属引用。不创建普通聊天附件、相册记录或手机照片。备份压缩与孤儿清理均需检查该引用。详见 [房间插图](ROOMS.md)。
+
+### +609 便携备份
+
+快照只在导出副本中跳过确无引用的媒体，复用回收判断，保护聊天、房间、相册、日记、创作、活动、背景与待提交文件。常规取库和本机文件不受影响。回归入口为 `test/portable_snapshot_v04256_test.dart`。

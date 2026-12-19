@@ -79,12 +79,16 @@ class TurnContextSource {
   static String threadWhere(String alias) =>
       _supported('thread', alias) + ' AND ' + _notStopped(alias);
 
-  // Legacy unversioned assistant thoughts lack links. A prior deletion receipt
-  // indicates the same identifier may refer to a different generated reply.
+  // Legacy assistant thoughts have no revision. The revision setting is
+  // also written on insertion, so it only proves a withdrawal if the reply
+  // is gone. A revised reply can support a thought fed after that rewrite.
   static final thought = _supported('thought', 'thoughts') + """
     AND (thoughts.source NOT GLOB 'conversation_turn:*' OR
       EXISTS (SELECT 1 FROM derived_source_links l
         WHERE l.owner_kind='thought' AND l.owner_id=thoughts.id) OR
+      EXISTS (SELECT 1 FROM messages m
+        WHERE m.id=substr(thoughts.source,length('conversation_turn:')+1)
+          AND (m.source_revision=0 OR m.created_at<=COALESCE(thoughts.last_fed_at,thoughts.born_at))) OR
       NOT EXISTS (SELECT 1 FROM settings s
         WHERE s.key='message_source_revision_v1:' ||
           substr(thoughts.source,length('conversation_turn:')+1)))""";

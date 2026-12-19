@@ -45,12 +45,14 @@ class QqHistoryCatalog {
     caseSensitive:false);
   static final _topic = RegExp(r'群里|群内|提到|说过|聊过|QQ私聊|群聊|的消息|发了|发的|讨论',caseSensitive:false);
   static String? _explicitGroup(String text) {
+    if (!text.contains('群')) return null;
     final direct = _directGroup.firstMatch(text)?[1];
     if (direct != null && !_genericGroup.hasMatch(direct) &&
         !_topic.hasMatch(direct.substring(0,direct.length-1))) return direct;
     final quoted = _quotedGroup.firstMatch(text);
     if (quoted == null || _topic.hasMatch(text.substring(0,quoted.start))) return null;
-    return quoted[1]!.trim();
+    final name = quoted[1]!.trim();
+    return name.isEmpty ? null : name;
   }
   static List<Map<String,Object?>> namedMatches(String query,List<Map<String,Object?>> rows) {
     final text=_targetClause(query).toLowerCase();

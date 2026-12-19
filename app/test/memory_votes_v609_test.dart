@@ -103,6 +103,41 @@ void main() {
     expect((await sql.query('memory_items')).single['evidence_count'], 1);
   });
 
+  test('older withdrawals remain visible as withdrawn, without changing pins or surviving votes', () async {
+    final sql = await db.database;
+    final job = await db.createGenerationTurn(
+      user: ChatMessage(id: 'stopped', role: 'user', content: text, createdAt: start),
+      assistantMessageId: 'reply', model: 'deepseek-v4-flash', reasoningEffort: 'high');
+    await db.insertMemory(kind: 'preference', content: '另有依据', importance: .8,
+        source: 'independent', topicKey: 'shared.test');
+    for (final body in ['仅有旧依据', '锁定的原记录', '另有依据']) {
+      expect(await db.insertMemory(kind: 'preference', content: body, importance: .8,
+          pinned: body == '锁定的原记录', topicKey: 'shared.test',
+          source: 'conversation_turn:reply@r0', sourceUserMessageId: 'stopped',
+          sourceObservedAt: start, sourceContextJson: jsonEncode({'dependency': 'user_basis'})),
+          isTrue);
+    }
+    await sql.update('generation_jobs', {'status': 'cancelled_by_user'},
+        where: 'id=?', whereArgs: [job.id]);
+    await sql.delete('messages', where: 'id=?', whereArgs: ['stopped']);
+    final before = await sql.query('memory_items', orderBy: 'id');
+    final browser = MemoryBrowseRepository(db);
+    final items = {for (final item in (await browser.page()).items) item.content: item};
+    expect(items, hasLength(3));
+    expect(items['仅有旧依据']!.sourceValid, isFalse);
+    expect(items['仅有旧依据']!.evidenceCount, 0);
+    expect(items['锁定的原记录']!.sourceValid, isTrue);
+    expect(items['锁定的原记录']!.pinned, isTrue);
+    expect(items['锁定的原记录']!.evidenceCount, 0);
+    expect(items['另有依据']!.sourceValid, isTrue);
+    expect(items['另有依据']!.evidenceCount, 1);
+    expect((await browser.allActive()).singleWhere((m) => !m.sourceValid).content, '仅有旧依据');
+    expect((await browser.sameTopic(items['另有依据']!))
+        .singleWhere((m) => !m.sourceValid).content, '仅有旧依据');
+    expect((await db.memoryMaintenanceCandidates()).single.content, '另有依据');
+    expect(await sql.query('memory_items', orderBy: 'id'), before);
+  });
+
   for (final state in ['completed', 'cancelled']) {
     test('withdrawing the only $state vote restores independent support', () async {
       await message('older', 0);

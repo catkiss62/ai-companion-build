@@ -60,3 +60,8 @@ QQ专用结构化观察入口：[qq_vision_observation.dart](../../lib/core/ai/q
 群友明确说存图时仍受自动收集开关、可收藏内容和原图核实约束。qq_vision_review.dart 负责同群近期图片、引用及发送者定位。qq_sticker_collection.dart 核原图摘要、识图结果和授权，qq_runtime.dart 核实收藏结果后检查待发文案。未获得原图、明确拒绝、重复或关开关的状态不能当作本次新增成功。草稿与事实冲突时限定一次自然改写。普通备份不会覆盖本机独立收藏包，升级不改开关。
 
 回归见 [群聊执行](../../test/qq_group_runtime_v042137_test.dart)、[上下文追问](../../test/qq_context_repair_v042144_test.dart) 与 [收藏存储](../../test/collected_stickers_v042203_test.dart)。
+
+### +609 说话人与查群
+
+- 持续转述中的「我」沿用当前发言人，直到明确转回用户。主动话题进度和普通提炼均须遵守。具名群未找到或重名时先返回目录，不能自行换成其他群。测试见 `test/qq_archive_agent_v042139_test.dart` 和 `test/proactive_topic_evidence_test.dart`。
+- 普通历史核对旧助手回复时展示其 QQ 参考出处，不能将转述作为用户事实写回。

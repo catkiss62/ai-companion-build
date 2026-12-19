@@ -131,7 +131,7 @@ void main() {
     final found = await reader.search({'query':'贝壳',
       'date_from':DateTime.utc(2025,1,2).toIso8601String(),
       'date_to':DateTime.utc(2025,1,3).toIso8601String()});
-    expect(entries(found).single['source_id'],'yesterday');
+    expect(entries(found).single.containsKey('source_id'), isFalse);
     final result = await reader.read({'handle':entries(found).single['handle'] as String});
     expect(result.promptData,contains('昨天的原话'));
     expect(result.promptData,isNot(contains('今天的原话')));
@@ -222,7 +222,11 @@ void main() {
     final found=await reader.search({'memory_id':'remembered',
       'date_from':DateTime.utc(2025,1,2).toIso8601String(),
       'date_to':DateTime.utc(2025,1,3).toIso8601String()});
-    expect(entries(found).single['source_id'],'origin');
+    final source = entries(found).single;
+    expect(source.containsKey('source_id'), isFalse);
+    final exact = await reader.read({'handle':source['handle'] as String});
+    expect(exact.historySources.single.stamp.id, 'origin');
+    expect(exact.promptData, isNot(contains('后来又谈过贝壳')));
     var page=await reader.search({'memory_id':'remembered'});
     expect(entries(page),hasLength(6));
     final cursor=payload(page)['next_cursor'] as String;

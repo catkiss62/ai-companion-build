@@ -75,7 +75,7 @@ class MemoryBrowseRepository {
       limit: pageSize + 1,
     );
     final items = List<MemoryItem>.unmodifiable(
-      (await DerivedSourceStore.countedRows(database, rows)).take(pageSize).map(MemoryItem.fromDb),
+      (await DerivedSourceStore.countedRows(database, rows, browsing: true)).take(pageSize).map(MemoryItem.fromDb),
     );
     final last = items.isEmpty ? null : items.last;
     return MemoryBrowsePage(
@@ -111,7 +111,7 @@ class MemoryBrowseRepository {
           orderBy: 'created_at ASC, id ASC',
           limit: _pageSize,
         );
-        items.addAll((await DerivedSourceStore.countedRows(txn, rows)).map(MemoryItem.fromDb));
+        items.addAll((await DerivedSourceStore.countedRows(txn, rows, browsing: true)).map(MemoryItem.fromDb));
         if (rows.length < _pageSize) break;
         afterCreatedAt = rows.last['created_at'] as int;
         afterId = rows.last['id'] as String;
@@ -134,6 +134,6 @@ class MemoryBrowseRepository {
       limit: limit.clamp(1, 100).toInt(),
     );
     return List<MemoryItem>.unmodifiable(
-        (await DerivedSourceStore.countedRows(database, rows)).map(MemoryItem.fromDb));
+        (await DerivedSourceStore.countedRows(database, rows, browsing: true)).map(MemoryItem.fromDb));
   }
 }

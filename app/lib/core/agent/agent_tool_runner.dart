@@ -2267,10 +2267,10 @@ ${lines.join('\n')}
           ? const <Map<String,Object?>>[] : QqHistoryCatalog.namedMatches(latest,directory);
       // A tool rewrite or a guessed conversation ID cannot silently replace
       // the owner's unresolved target. Private searches may mention a group.
-      final unresolved=requestedKind!='private' && (expected.length>1 ||
-          expected.isEmpty && QqHistoryCatalog.namedReference(latest));
+      final unresolved=requestedKind!='private' && expected.isEmpty &&
+          QqHistoryCatalog.namedReference(latest);
       if(call.toolId=='qq_history.search') {
-        if(unresolved) return reader.search(latest,kind:requestedKind);
+        if(unresolved || expected.length>1) return reader.search(latest,kind:requestedKind);
         var query=call.arguments['query']??latest;var kind=call.arguments['kind']??'all';
         if(requestedKind!='all') {
           if(kind!='all' && kind!=requestedKind) throw const FormatException('qq_target_kind');
@@ -2284,8 +2284,12 @@ ${lines.join('\n')}
         return reader.search(query,kind:kind,keyword:call.arguments['keyword']??'');
       }
       final cid=call.arguments['conversation_id']??'';
-      if(unresolved || expected.length==1 && expected.single['id']!=cid) throw const FormatException('qq_target_mismatch');
       final target=directory.where((r)=>r['id']==cid).firstOrNull;
+      if(unresolved || expected.isNotEmpty &&
+          (!expected.any((r)=>r['id']==cid) ||
+           expected.where((r)=>r['name']==target?['name']).length!=1)) {
+        throw const FormatException('qq_target_mismatch');
+      }
       if(target!=null && requestedKind!='all' && target['kind']!=requestedKind) throw const FormatException('qq_target_kind');
       int? number(String key) {
         final value=call.arguments[key];if(value==null) return null;

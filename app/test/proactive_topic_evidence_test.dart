@@ -82,7 +82,9 @@ void main() {
 
   test('quotes from another speaker cannot complete the owner’s ongoing topic', () async {
     await say('progress', '《潮汐邮局》现在在第十集', 0);
-    await say('quote', '群友小李说“我把《潮汐邮局》看完了”', 5);
+    const quoted = '群友小李说“我把《潮汐邮局》看完了”';
+    expect(ProactiveTopicEvidence.progressIn(quoted, viewing: true), isNull);
+    await say('quote', quoted, 5);
     await say('bare', '看完了', 6);
     await say('forward', '群友小李：我喜欢这部剧，我把《潮汐邮局》看完了', 7);
     final evidence = await recall();

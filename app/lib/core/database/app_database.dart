@@ -11657,13 +11657,15 @@ class AppDatabase {
       // evidence, so keep it but detach the deleted thought reference.
       await txn.delete('thought_lifecycle_events', where: 'thought_id = ?', whereArgs: [id]);
       await txn.update('proactive_feedback', {'thought_id': null}, where: 'thought_id = ?', whereArgs: [id]);
+      await txn.delete('derived_source_links',
+          where: "owner_kind='thought' AND owner_id=?", whereArgs: [id]);
       await txn.delete('thoughts', where: 'id = ?', whereArgs: [id]);
     });
   }
 
   Future<CompanionThought?> thoughtById(String id) async {
     final db = await database;
-    final rows = await db.query('thoughts', where: 'id = ?', whereArgs: [id], limit: 1);
+    final rows = await db.query('thoughts', where: 'id = ? AND ${TurnContextSource.thought}', whereArgs: [id], limit: 1);
     return rows.isEmpty ? null : CompanionThought.fromDb(rows.first);
   }
 
@@ -11673,7 +11675,7 @@ class AppDatabase {
     final db = await database;
     final rows = await db.query(
       'thoughts',
-      where: 'last_outbound_message_id = ?',
+      where: 'last_outbound_message_id = ? AND ${TurnContextSource.thought}',
       whereArgs: [normalized],
       orderBy: 'updated_at DESC',
       limit: 1,
@@ -11683,7 +11685,7 @@ class AppDatabase {
 
   Future<List<CompanionThought>> lifecycleThoughts({int limit = 80}) async {
     final db = await database;
-    final rows = await db.query('thoughts', orderBy: 'updated_at DESC', limit: limit);
+    final rows = await db.query('thoughts', where: TurnContextSource.thought, orderBy: 'updated_at DESC', limit: limit);
     return rows.map(CompanionThought.fromDb).toList();
   }
 
@@ -11693,7 +11695,7 @@ class AppDatabase {
     final db = await database;
     final rows = await db.query(
       'thoughts',
-      where: 'source = ?',
+      where: 'source = ? AND ${TurnContextSource.thought}',
       whereArgs: [normalized],
       orderBy: 'updated_at DESC',
       limit: 1,
@@ -11710,7 +11712,7 @@ class AppDatabase {
     final db = await database;
     final rows = await db.query(
       'thoughts',
-      where: 'topic_key = ?',
+      where: 'topic_key = ? AND ${TurnContextSource.thought}',
       whereArgs: [key],
       orderBy: 'strength DESC, updated_at DESC',
       limit: limit,
@@ -12271,7 +12273,7 @@ class AppDatabase {
         final currentRows = await txn.query(
           'thoughts',
           columns: ['updated_at'],
-          where: 'id = ?',
+          where: 'id = ? AND ${TurnContextSource.thought}',
           whereArgs: [thought.id],
           limit: 1,
         );
@@ -12312,7 +12314,7 @@ class AppDatabase {
       DateTime? snoozedUntil = primary.snoozedUntil;
       String? outbound = primary.lastOutboundMessageId;
       var topicKey = primary.topicKey;
-      var bestText = primary.text;
+      var wording = primary;
       var bestTextScore = primary.strength + primary.fedCount * 0.02;
 
       for (final t in all) {
@@ -12340,7 +12342,7 @@ class AppDatabase {
         final textScore = t.strength + t.fedCount * 0.02;
         if (textScore > bestTextScore) {
           bestTextScore = textScore;
-          bestText = t.text;
+          wording = t;
         }
       }
       strength = (strength + duplicates.length * 0.025).clamp(0.0, 0.95).toDouble();
@@ -12350,7 +12352,8 @@ class AppDatabase {
         await txn.update('thought_lifecycle_events', {'thought_id': primary.id}, where: 'thought_id = ?', whereArgs: [duplicateId]);
       }
       await txn.update('thoughts', {
-        'text': bestText,
+        'text': wording.text,
+        if (wording.id != primary.id) 'source': wording.source,
         'kind': chosenKind,
         'strength': strength,
         'born_at': born.millisecondsSinceEpoch,
@@ -12370,7 +12373,14 @@ class AppDatabase {
         'last_merged_at': now.millisecondsSinceEpoch,
         'snoozed_until': snoozedUntil?.millisecondsSinceEpoch,
       }, where: 'id = ?', whereArgs: [primary.id]);
+      if (wording.id != primary.id) {
+        await txn.delete('derived_source_links',
+            where: "owner_kind='thought' AND owner_id=?", whereArgs: [primary.id]);
+        await TurnContextSource.inherit(txn, 'thought', wording.id, primary.id);
+      }
       for (final duplicateId in ids) {
+        await txn.delete('derived_source_links',
+            where: "owner_kind='thought' AND owner_id=?", whereArgs: [duplicateId]);
         await txn.delete('thoughts', where: 'id = ?', whereArgs: [duplicateId]);
       }
       await txn.insert('thought_lifecycle_events', {
@@ -17516,7 +17526,7 @@ class AppDatabase {
     final db = await database;
     final rows = await db.query(
       'memory_items',
-      where: 'source_valid = 1 AND status = ? AND pinned = 0',
+      where: '${DerivedSourceStore.readableMemory} AND status = ? AND pinned = 0',
       whereArgs: ['active'],
       orderBy: 'retention_checked_at ASC, updated_at ASC',
       limit: limit,
@@ -20247,7 +20257,10 @@ class AppDatabase {
     // Read the archived record unchanged for the diary, but only offer
     // currently supported material to today's conversation. Check the actual
     // thought IDs even on days with no carried thread (no top-N sampling).
-    final ids = {for (final record in records) ...record.diaryThreads.map((t) => t.id)};
+    final ids = {
+      for (final record in records) ...record.carriedThreads.map((t) => t.id),
+      for (final record in records) ...record.additionalDiaryThreads.map((t) => t.id),
+    };
     final careIds = {for (final record in records) ...record.cares.map((t) => t.id)};
     final momentIds = {for (final record in records) ...record.sharedMoments.map((e) => e.id)};
     if (ids.isEmpty && careIds.isEmpty && momentIds.isEmpty) return records;

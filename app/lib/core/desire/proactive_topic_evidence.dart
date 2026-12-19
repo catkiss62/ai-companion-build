@@ -78,6 +78,8 @@ class ProactiveTopicEvidence {
   }
 
   static TopicProgress? progressIn(String text, {required bool viewing}) {
+    text = QqContextEvidence.personalText(text);
+    if (text.isEmpty) return null;
     if (_otherActor.hasMatch(text)) return null;
     if (viewing) {
       // Informal recaps commonly list titles without 《》 using arrows, or

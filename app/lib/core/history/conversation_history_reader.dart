@@ -250,9 +250,10 @@ class ConversationHistoryReader {
   String _handle(_ChatScope s, BrainWorkFence fence, {int? from, int? to}) =>
     _token({'v': 1, 'k': s.kind, 'id': s.id, 'e': _epoch(fence),
       'h': s.digest, if (from != null) 'f': from, if (to != null) 't': to});
-  Map<String, Object?> _entry(_ChatScope s, BrainWorkFence f, {int? from, int? to}) => {
+  Map<String, Object?> _entry(_ChatScope s, BrainWorkFence f,
+      {int? from, int? to, bool allowDirect = true}) => {
     'handle': _handle(s,f,from:from,to:to), 'kind': s.kind,
-    'source_id': s.kind == 'message' ? s.id : null,
+    if (allowDirect) 'source_id': s.kind == 'message' ? s.id : null,
     'title': s.title, 'summary_preview': clip(s.summary,260),
     'first_message_at': s.sources.first.message.createdAt.toIso8601String(),
     'last_message_at': s.sources.last.message.createdAt.toIso8601String(),
@@ -273,6 +274,10 @@ class ConversationHistoryReader {
     final to = DateTime.tryParse(toRaw)?.millisecondsSinceEpoch;
     if (fromRaw.isNotEmpty && requestedFrom == null || toRaw.isNotEmpty && to == null ||
         from != null && to != null && from >= to) return _empty(tool,'聊天日期范围无效');
+    // A bare message ID cannot carry a date window. Offering it alongside
+    // the handle could pull neighbouring turns across midnight on follow-up.
+    Map<String,Object?> entry(_ChatScope scope) => _entry(scope, fence,
+        from: from, to: to, allowDirect: requestedFrom == null && to == null);
     final queryHash = hash([query,memoryId,from,to]);
     int? afterAt;
     var afterId = '';
@@ -304,7 +309,7 @@ class ConversationHistoryReader {
             if (used.contains(id)) continue;
             final scope = await _scope(tx,'message',id,from:from,to:to);
             if (scope == null) continue;
-            entries.add({..._entry(scope,fence,from:from,to:to),'memory_id':memoryId});
+            entries.add({...entry(scope),'memory_id':memoryId});
             used.addAll(scope.sources.map((s)=>s.message.id));
             if (entries.length == 6) {more = true; break;}
           }
@@ -327,7 +332,7 @@ class ConversationHistoryReader {
         for (final row in summaries) {
           final scope = await _scope(tx,'summary',row['id'] as String,from:from,to:to);
           if (scope == null) continue;
-          entries.add(_entry(scope,fence,from:from,to:to));
+          entries.add(entry(scope));
           if (entries.length == 2) break;
         }
       }
@@ -355,7 +360,7 @@ class ConversationHistoryReader {
           if (used.contains(afterId)) continue;
           final scope = await _scope(tx,'message',afterId,from:from,to:to);
           if (scope == null) continue;
-          entries.add(_entry(scope,fence,from:from,to:to));
+          entries.add(entry(scope));
           used.addAll(scope.sources.map((s) => s.message.id));
           if (entries.length == 6) break;
         }
