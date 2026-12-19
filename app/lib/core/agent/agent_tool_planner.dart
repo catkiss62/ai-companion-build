@@ -635,6 +635,10 @@ class AgentToolPlanner {
         properties['date_to'] = const {'type':'string','description':'分享日期终点，不含，本地 ISO 时间'};
       } else {
         properties['handle'] = const {'type':'string','description':'video.search 返回的记录 id'};
+        properties['minute'] = const {'type':'integer','minimum':0,'maximum':29,
+          'description':'需要逐段核对原文时填写分钟序号，0 代表开头第一分钟。未指定时按问题定位。'};
+        properties['char_offset'] = const {'type':'integer','minimum':0,
+          'description':'仅在续读同一视频同一 minute 时使用该段返回的 next_char_offset。'};
         required.add('handle');
       }
     } else if (tool.id == AgentToolRegistry.phoneSearch.id) {

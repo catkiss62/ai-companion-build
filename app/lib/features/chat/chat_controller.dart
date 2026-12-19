@@ -1133,7 +1133,10 @@ class ChatController extends ChangeNotifier {
         trustedGeneration = await db.completeAttachmentVisionAndCreateGeneration(
           visionFence: visionFence,
           attachmentId: attachment.id,
-          summary: observation.summary,
+          summary: detailed && tiles!=null && tiles.isEmpty &&
+                  (attachment.width>1000 || attachment.height>1000)
+              ? '${observation.summary}\n仅识别了缩略图，小字未确认完整。'
+              : observation.summary,
           visionModel: observation.model,
           assistantMessageId: _uuid.v4(),
           model: model.apiName,

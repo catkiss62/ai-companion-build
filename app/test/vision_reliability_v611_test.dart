@@ -1,5 +1,8 @@
 import 'dart:convert';
+import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
+import 'package:ai_companion_localfirst/core/media/chat_image_tiles.dart';
 import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/ai/routed_vision_client.dart';
 import 'package:ai_companion_localfirst/core/ai/vision_result.dart';
@@ -72,6 +75,17 @@ void main() {
         throwsA(isA<VisionIssue>()));
     expect(sent,hasLength(1));
   });
+  test('changed ownership blocks a second transmission after truncation', () async {
+    var current=true;
+    final t=route((){current=false;return answer('length','{}');},current:()async=>current);
+    await expectLater(ask(t,'videoMinute'), throwsA(isA<GenerationSuspendedByRuntimeGateException>()));
+    expect(sent,hasLength(1));
+  });
+  test('an HTTP rejection does not trigger JSON repair or expansion', () async {
+    final result=await ask(route(()=>http.Response('rate',429)),'videoMinute');
+    expect(result.statusCode,429);
+    expect(sent,hasLength(1));
+  });
   test('invalid camera and frame payloads never count as successful observations', () async {
     await expectLater(ask(route(()=>answer('stop',{'summary':'画面'})),'lensAsk'),
         throwsA(isA<VisionIssue>()));
@@ -105,7 +119,42 @@ void main() {
     for(final q in ['视频字幕青柠汽水','视频1:55的字幕是什么？']) {
       expect(await records.chatContext(q,now,handle:'one'),contains('青柠汽水已售罄'));
     }
-    expect((await records.segments('one')).last,contains('字'*3800));
+    final original=(await records.segments('one')).last;
+    expect(original,contains('字'*3800));
+    var offset=0;
+    final buffer=StringBuffer();
+    for (var i=0;i<4;i++) {
+      final page=await records.chatContext('追读',now,handle:'one',minute:1,charOffset:offset);
+      final payload=jsonDecode(page.split('\n').last) as Map;
+      buffer.write(payload['时段资料']);
+      if(payload['complete_minute']==true) break;
+      offset=payload['next_char_offset'] as int;
+    }
+    expect(buffer.toString(),original);
+    expect(await records.chatContext('追读',now,handle:'one',minute:2),isEmpty);
+  });
+  test('only a long capture or an explicit request enables detailed reading', () async {
+    expect(ChatImageTiles.wantsDetail(945,2048,''),true);
+    expect(ChatImageTiles.wantsDetail(1080,1440,''),false);
+    expect(ChatImageTiles.wantsDetail(1080,1440,'读一下文字'),true);
+    final recorder=ui.PictureRecorder();
+    final canvas=ui.Canvas(recorder);
+    canvas.drawColor(const ui.Color(0xff123456),ui.BlendMode.src);
+    final picture=recorder.endRecording();
+    final image=await picture.toImage(450,2048);
+    final bytes=await image.toByteData(format:ui.ImageByteFormat.png);
+    image.dispose();
+    picture.dispose();
+    final tiles=await ChatImageTiles.render(bytes!.buffer.asUint8List(),450,2048);
+    expect(tiles,hasLength(2));
+    for (final tile in tiles) { expect(tile.take(4),[137,80,78,71]); }
+  });
+  test('JSON repair preserves budget and never submits unfinished fields', () async {
+    await ask(route(()=>sent.length==1?answer('stop','{"summary":'):
+        answer('stop',{'summary':'有效','reply':'看到啦'})),'lensAsk');
+    expect(sent.map((m)=>m['max_tokens']),[2048,2048]);
+    expect(traces.first['vision_failure'],'json');
+    expect(traces.last['outcome'],'ok');
   });
   test('failed merge resumes without replaying a finished group', () async {
     final items=List.generate(12,(i)=>'$i'+'字'*1900);

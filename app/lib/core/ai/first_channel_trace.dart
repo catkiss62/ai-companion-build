@@ -7,6 +7,7 @@ class FirstChannelTrace {
       : _lane = _lanes.contains(lane) ? lane : 'other';
 
   static Future<void> Function(Map<String, Object?> row)? writer;
+  static Future<void> Function(Map<String, Object?> row)? qwenWriter;
   final Future<void> Function(Map<String, Object?> row) _write;
   final String _lane;
   final String _request = const Uuid().v4();
@@ -47,7 +48,7 @@ class FirstChannelTrace {
   };
 
   static FirstChannelTrace? qwenTrace() {
-    final write = writer;
+    final write = qwenWriter;
     return write == null ? null : (FirstChannelTrace._('vision',write).._nextReason='initial');
   }
 

@@ -17,11 +17,17 @@ abstract final class ChatImageTiles {
     if (attachment.blobId.isEmpty || width<=0 || height<=0 ||
         math.max(width,height)<=1000 || attachment.byteSize>32*1024*1024) return const [];
     final file=await storage.fileFor(attachment.originalPath);
+    if (!await file.exists()) return const [];
     final bytes=await file.readAsBytes();
     if (sha256.convert(bytes).toString()!=attachment.blobId) {
       throw StateError('原图已改变，请重新选择图片');
     }
-    return render(bytes,width,height);
+    try {
+      return await render(bytes,width,height);
+    } on Exception {
+      // A usable overview is still available when a local codec can't tile.
+      return const [];
+    }
   }
 
   static Future<List<Uint8List>> render(Uint8List bytes,int width,int height) async {

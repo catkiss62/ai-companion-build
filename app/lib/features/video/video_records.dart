@@ -768,6 +768,7 @@ class VideoRecords {
     String previousMessageId = '',
     DateTime? previousAt,
     String handle = '',
+    int? minute, int charOffset=0,
   }) async {
     final q = query.trim();
     if (q.isEmpty) return '';
@@ -1085,7 +1086,22 @@ class VideoRecords {
         else
           '阅读摘要': h['reply'],
       };
-      if (!h.containsKey('phase')) {
+      if (minute!=null) {
+        if(handle.isEmpty || handle!=h['id'] || h.containsKey('phase') ||
+            minute<0 || minute>=(h['count'] as int? ?? 0) || charOffset<0) return '';
+        final rows=await segments(handle,offset:minute,limit:1);
+        if(rows.isEmpty || charOffset>=rows.single.length) return '';
+        final text=rows.single;
+        if ((text.codeUnitAt(charOffset) & 0xfc00)==0xdc00) return '';
+        var end=(charOffset+3000).clamp(0,text.length).toInt();
+        if(end<text.length && (text.codeUnitAt(end)&0xfc00)==0xdc00) end--;
+        data.remove('阅读摘要');
+        data['minute']=minute;
+        data['时段资料']=text.substring(charOffset,end);
+        data['complete_minute']=end==text.length;
+        if(end<text.length) data['next_char_offset']=end;
+        data['时段总数']=h['count'];
+      } else if (!h.containsKey('phase')) {
         if (reviewAt != null && (named || referenced || linked || justSharedFollowup || handle.isNotEmpty)) {
           onReviewTarget?.call(h, reviewAt, scope);
         }
@@ -1109,6 +1125,9 @@ class VideoRecords {
             : topicNotes;
         if (matched.isNotEmpty) {
           data['相关时段'] = matched;
+          if(matched.any((s)=>s.contains('…'))) {
+            data['追读']='这里只包含部分资料。video.read 使用相同 handle 和 minute（从 0 开始）读原段，凭 next_char_offset 续读。';
+          }
         }
       }
       if (!h.containsKey('phase') && h['followup'] == true)

@@ -22,26 +22,29 @@ class ModelUsageTelemetry {
   // The device-only prefix is excluded from ordinary backups and restores.
   // Its non-date suffix cannot match the plan's daily totals or date pruning.
   static const routePrefix = '${planPrefix}route_v1:';
+  static const qwenPrefix = '${planPrefix}qwen_routes_v1:';
   static const routeLimit = 160;
 
   static Future<void> recordRoute(AppDatabase db, Map<String, Object?> event) async {
     final row = FirstChannelTrace.project(event);
     if (row == null) return;
     final at = row['at'].toString().padLeft(13, '0');
-    final key = '$routePrefix$at:${row['request_id']}:${row['attempt']}';
+    final prefix = row['provider']=='qwen' ? qwenPrefix : routePrefix;
+    final key = '$prefix$at:${row['request_id']}:${row['attempt']}';
     final handle = await db.database;
     await handle.transaction((txn) async {
       await txn.rawInsert('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)',
           [key, jsonEncode(row)]);
       await txn.rawDelete('DELETE FROM settings WHERE key IN '
           '(SELECT key FROM settings WHERE key GLOB ? ORDER BY key DESC LIMIT -1 OFFSET ?)',
-          ['$routePrefix*', routeLimit]);
+          ['$prefix*', routeLimit]);
     });
   }
 
-  static Future<List<Map<String, Object?>>> recentRoutes(AppDatabase db) async {
+  static Future<List<Map<String, Object?>>> recentRoutes(AppDatabase db, {bool qwen=false}) async {
+    final prefix=qwen ? qwenPrefix : routePrefix;
     final rows = await (await db.database).query('settings', columns: ['value'],
-        where: 'key GLOB ?', whereArgs: ['$routePrefix*'], orderBy: 'key DESC', limit: routeLimit);
+        where: 'key GLOB ?', whereArgs: ['$prefix*'], orderBy: 'key DESC', limit: routeLimit);
     final safe = <Map<String, Object?>>[];
     for (final item in rows.reversed) {
       final raw = item['value'];
@@ -50,7 +53,7 @@ class ModelUsageTelemetry {
         final value = jsonDecode(raw);
         if (value is! Map) continue;
         final projected = FirstChannelTrace.project(value);
-        if (projected != null) safe.add(projected);
+        if (projected != null && (projected['provider']=='qwen')==qwen) safe.add(projected);
       } on FormatException { /* Skip only the damaged item. */ }
     }
     return safe;

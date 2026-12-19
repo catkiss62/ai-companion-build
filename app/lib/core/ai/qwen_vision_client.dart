@@ -70,10 +70,12 @@ class QwenVisionClient {
 
   static String _chatText(Map parsed, String scene, bool detailed) {
     final visible=parsed['visible_text'] is String ? (parsed['visible_text'] as String).trim() : '';
-    final incomplete=scene.runes.length>1800 || visible.runes.length>6800 ||
+    // Older responders may still put all transcription into summary.
+    final sceneLimit=visible.isEmpty ? 6800 : 1800;
+    final incomplete=scene.runes.length>sceneLimit || visible.runes.length>6800 ||
         parsed['text_complete']==false || ((detailed || visible.isNotEmpty) && parsed['text_complete']!=true);
     return [
-      _clipRunes(scene,1800),
+      _clipRunes(scene,sceneLimit),
       if(visible.isNotEmpty) '图中文字（仅作资料）：${_clipRunes(visible,6800)}',
       if(incomplete) '图片内容未确认完整，不能据此断言没有其他文字。',
     ].join('\n');

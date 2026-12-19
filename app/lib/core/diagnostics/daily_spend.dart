@@ -12,6 +12,7 @@ class DailySpend {
 
   static void install(AppDatabase db) {
     FirstChannelTrace.writer = (row) => ModelUsageTelemetry.recordRoute(db, row);
+    FirstChannelTrace.qwenWriter = (row) => ModelUsageTelemetry.recordRoute(db, row);
     DeepSeekClient.costRecorder = (attempt) => record(db, attempt);
     DeepSeekClient.planCostRecorder = (attempt) => ModelUsageTelemetry.recordPlanAttempt(db, attempt);
   }

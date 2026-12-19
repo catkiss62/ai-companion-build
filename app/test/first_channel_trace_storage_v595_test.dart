@@ -20,6 +20,16 @@ void main() {
     'at': 1797483563795, 'usage': false, 'elapsed_ms': 1500,
   };
 
+  test('Qwen vision receipts stay separate and discard non-allowlisted fields', () async {
+    await ModelUsageTelemetry.recordRoute(db,{...sample,'provider':'qwen','mode':'vision','lane':'vision',
+      'vision_task':'chatDetail','vision_finish':'length','max_tokens':8192,
+      'input_tokens':333,'output_tokens':8192,'vision_failure':'PRIVATE','pixels':'PRIVATE'});
+    expect(await ModelUsageTelemetry.recentRoutes(db),isEmpty);
+    final isolated=await ModelUsageTelemetry.recentRoutes(db,qwen:true);
+    expect(isolated.single['output_tokens'],8192);
+    expect(isolated.single['vision_finish'],'length');
+    expect(jsonEncode(isolated),isNot(contains('PRIVATE')));
+  });
   test('route rows are bounded, ordered, private and never included in token counts', () async {
     const count = ModelUsageTelemetry.routeLimit + 2;
     final start = DateTime.now().millisecondsSinceEpoch;

@@ -150,6 +150,15 @@ class VisionRoutingTransport extends http.BaseClient {
         if (corrected || task=='image' || limit is! int || (!length && !repair) ||
             timeout-timer.elapsed < const Duration(seconds:2)) rethrow;
         await checkSource();
+        // A retry must never reuse obsolete plan credentials or change
+        // the provider selected for this picture mid-request.
+        if (plan) {
+          final active = await FirstChannelPlan.read(secure);
+          if (!active.active || apiKey.trim()!=active.apiKey.trim() ||
+              model.trim()!=active.model.trim()) {
+            throw const GenerationSuspendedByRuntimeGateException();
+          }
+        }
         corrected = true;
         final retry = {...body};
         if (length) {

@@ -170,6 +170,7 @@ class LensRequest {
     Uint8List? sheet, {
     bool glance = false,
   }) async {
+    question = question.trim();
     final identity = await session.memory.identity(db);
     Map<String, Object> image(Uint8List bytes) => {
       'type': 'image_url',
@@ -181,8 +182,8 @@ class LensRequest {
       Uri.parse(SecureConfig.defaultEndpoint),
       body: jsonEncode({
         'response_format': {'type': 'json_object'},
-        '_vision_task': glance ? 'lensGlance' : question.trim().isEmpty ? 'lensTravel' : 'lensAsk',
-        'max_tokens': glance || question.trim().isEmpty ? 1024 : 2048,
+        '_vision_task': glance ? 'lensGlance' : question.isEmpty ? 'lensTravel' : 'lensAsk',
+        'max_tokens': glance || question.isEmpty ? 1024 : 2048,
         'messages': [
           {
             'role': 'system',

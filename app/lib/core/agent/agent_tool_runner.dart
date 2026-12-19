@@ -482,7 +482,13 @@ class AgentToolRunner {
     if (call.toolId == AgentToolRegistry.videoRead.id) {
       final id = _bounded(call.arguments['handle'] ?? '',160);
       final query = _bounded(call.arguments['query'] ?? '',240);
-      final data = id.isEmpty ? '' : await VideoRecords(db).chatContext(query.isEmpty ? '阅读摘要' : query,DateTime.now(),handle:id);
+      final minute=int.tryParse(call.arguments['minute'] ?? '');
+      final offset=int.tryParse(call.arguments['char_offset'] ?? '0');
+      final badPage=offset==null || offset<0 ||
+          ((call.arguments.containsKey('minute') || call.arguments.containsKey('char_offset')) &&
+              (minute==null || minute<0 || minute>=30));
+      final data = id.isEmpty || badPage ? '' : await VideoRecords(db).chatContext(
+        query.isEmpty ? '阅读摘要' : query,DateTime.now(),handle:id,minute:minute,charOffset:offset);
       return AgentToolResult(toolId:call.toolId,status:data.isEmpty ? AgentToolStatus.noResult : AgentToolStatus.succeeded,
         resultCount:data.isEmpty?0:1,displayText:data.isEmpty?'未找到这条分享':'已回看分享的视频',promptData:data.isEmpty?'此视频记录不可用。':data,
         submittedArguments:{'handle':id});

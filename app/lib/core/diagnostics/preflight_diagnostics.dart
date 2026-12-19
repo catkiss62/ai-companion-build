@@ -674,6 +674,13 @@ class PreflightDiagnosticsService {
         report['firstChannelRoutesUnavailable'] = true;
       }
       try {
+        report['qwenVisionRoutes'] = await ModelUsageTelemetry.recentRoutes(db,qwen:true)
+            .timeout(const Duration(seconds: 2));
+      } catch (_) {
+        report['qwenVisionRoutes'] = const <Object>[];
+        report['qwenVisionRoutesUnavailable'] = true;
+      }
+      try {
         report['deepseekDaily'] = await DailySpend.diagnostics(db, now: now)
             .timeout(const Duration(seconds: 2));
       } catch (_) {
