@@ -51,7 +51,19 @@ String _historyLine(ChatMessage message, {String? excerpt, bool qqReference = fa
 /// An explicit tool lane. Normal MemoryBrain admission and its small automatic
 /// evidence window stay unchanged. Reading never becomes new learning/evidence.
 class ConversationHistoryReader {
-  ConversationHistoryReader(this.db);
+  ConversationHistoryReader(this.db, {this.spoken});
+  // Tool arguments may narrow the owner's window, never silently widen it.
+  final SpokenScope? spoken;
+  int? _from(BrainWorkFence fence, int? requested) {
+    final lower = spoken?.window?.from.millisecondsSinceEpoch;
+    return _start(fence, lower == null || (requested != null && requested > lower)
+        ? requested : lower);
+  }
+  int? _until(int? requested) {
+    final upper = spoken?.window?.until.millisecondsSinceEpoch;
+    return upper == null || (requested != null && requested < upper) ? requested : upper;
+  }
+
   final AppDatabase db;
   Future<BrainWorkFence?> _fence() => db.captureBrainWorkFence(settingKeys: const [
     'conversation_context_reset_at', 'conversation_context_reset_count',
@@ -270,14 +282,16 @@ class ConversationHistoryReader {
     final memoryId = args['memory_id'] ?? '';
     final fromRaw = args['date_from'] ?? '', toRaw = args['date_to'] ?? '';
     final requestedFrom = DateTime.tryParse(fromRaw)?.millisecondsSinceEpoch;
-    final from = _start(fence, requestedFrom);
-    final to = DateTime.tryParse(toRaw)?.millisecondsSinceEpoch;
-    if (fromRaw.isNotEmpty && requestedFrom == null || toRaw.isNotEmpty && to == null ||
+    if (spoken?.admit == false) return _empty(tool,'这次查询不属于可定位的普通聊天日期范围');
+    final from = _from(fence, requestedFrom);
+    final requestedTo = DateTime.tryParse(toRaw)?.millisecondsSinceEpoch;
+    final to = _until(requestedTo);
+    if (fromRaw.isNotEmpty && requestedFrom == null || toRaw.isNotEmpty && requestedTo == null ||
         from != null && to != null && from >= to) return _empty(tool,'聊天日期范围无效');
     // A bare message ID cannot carry a date window. Offering it alongside
     // the handle could pull neighbouring turns across midnight on follow-up.
     Map<String,Object?> entry(_ChatScope scope) => _entry(scope, fence,
-        from: from, to: to, allowDirect: requestedFrom == null && to == null);
+        from: from, to: to, allowDirect: requestedFrom == null && to == null && spoken?.window == null);
     final queryHash = hash([query,memoryId,from,to]);
     int? afterAt;
     var afterId = '';
@@ -411,8 +425,10 @@ class ConversationHistoryReader {
     final kind = t?['k'] as String? ?? 'message';
     final id = t?['id'] as String? ?? args['source_id']!;
     cancellation?.throwIfCancelled();
-    final from = _start(fence, t?['f'] as int?);
-    final to = t?['t'] as int?;
+    if (spoken?.admit == false) return _empty(tool,'这次查询不属于可定位的普通聊天日期范围');
+    final from = _from(fence, t?['f'] as int?);
+    final to = _until(t?['t'] as int?);
+    if (from != null && to != null && from >= to) return _empty(tool,'原文超出指定日期范围');
     final scope = await db.readSourceSnapshot(workFence:fence,
       read:(tx)=>_scope(tx,kind,id,from:from,to:to));
     if (scope == null) return _empty(tool,'原文不存在、来源已失效或不属于可读的普通聊天');
@@ -446,7 +462,7 @@ class ConversationHistoryReader {
     cancellation?.throwIfCancelled();
     if (live == null || live.digest != expected) return _empty(tool,'原文已变化，本次读取作废');
     final next = end < text.length ? _token({'v':1,'k':kind,'id':id,'e':_epoch(fence),
-      'h':expected,'o':end,if(t?['f'] != null)'f':t!['f'],if(t?['t'] != null)'t':t!['t']}) : '';
+      'h':expected,'o':end,if(from != null)'f':from,if(to != null)'t':to}) : '';
     return AgentToolResult(toolId:tool,status:AgentToolStatus.succeeded,
       historySources:[for(final source in scope.sources)source.source],
       qqEvidence: qqEvidence,
@@ -464,17 +480,22 @@ class ConversationHistoryReader {
       List<ConversationSummary> summaries, {GenerationCancellationToken? cancellation}) async {
     final fence = await _fence();
     if (fence == null) return '';
-    final from = _start(fence, null);
+    if (spoken?.admit == false) return '';
+    final from = _from(fence, null);
+    final to = _until(null);
+    if (from != null && to != null && from >= to) return '';
+    Map<String,Object?> entryFor(_ChatScope scope) => _entry(scope, fence,
+        from:from, to:to, allowDirect:spoken?.window == null);
     final data = await db.readSourceSnapshot(workFence:fence,read:(tx) async {
       final entries = <Map<String,Object?>>[];
       final seen = <String>{};
       for (final m in memories) {
-        for (final id in (await _memorySources(tx,m.id,from:from)).ids) {
+        for (final id in (await _memorySources(tx,m.id,from:from,to:to)).ids) {
           cancellation?.throwIfCancelled();
           if (!seen.add(id)) continue;
-          final scope = await _scope(tx,'message',id,from:from);
+          final scope = await _scope(tx,'message',id,from:from,to:to);
           if (scope == null) continue;
-          final entry = _entry(scope,fence)..remove('summary_preview');
+          final entry = entryFor(scope)..remove('summary_preview');
           entry['memory_id'] = m.id;
           entries.add(entry);
           seen.addAll(scope.sources.map((s)=>s.message.id));
@@ -484,9 +505,9 @@ class ConversationHistoryReader {
       }
       if (entries.length < 3) {
         for (final summary in summaries) {
-          final scope = await _scope(tx,'summary',summary.id,from:from);
+          final scope = await _scope(tx,'summary',summary.id,from:from,to:to);
           if (scope == null) continue;
-          entries.add(_entry(scope,fence));
+          entries.add(entryFor(scope));
           if (entries.length == 3) break;
         }
       }

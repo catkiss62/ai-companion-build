@@ -26,6 +26,7 @@ class MemoryBrain {
     String query, {
     int relevantLimit = 8,
     String? ownerText,
+    SpokenScope? spokenScope,
     String? previousQuestion,
     List<ChatMessage> qqHistory=const [],
     DateTime? summaryBefore,
@@ -83,9 +84,11 @@ class MemoryBrain {
           !excludedAssistantSources.contains(item.sourceAssistantMessageId))
         .toList(growable: false);
 
-    final qq=retrievalMode=='proactive'?null:await (await db.database).transaction((txn)=>QqContextEvidence.read(txn,query,ownerText:ownerText,previousQuestion:previousQuestion,history:qqHistory));
-    final spoken = SpokenScope.resolve(ownerText ?? query, now ?? DateTime.now(),
-        qqLookup: qq?.lookedUp ?? false);
+    final qq=retrievalMode=='proactive'?null:await (await db.database).transaction((txn)=>QqContextEvidence.read(txn,query,now:now,ownerText:ownerText,previousQuestion:previousQuestion,history:qqHistory));
+    final spoken = spokenScope != null && !(qq?.lookedUp ?? false)
+        ? spokenScope
+        : SpokenScope.resolve(ownerText ?? query, now ?? DateTime.now(),
+            qqLookup: qq?.lookedUp ?? false);
     final window = spoken.window;
     final cutoff = window != null && (summaryBefore == null || window.until.isBefore(summaryBefore))
         ? window.until : summaryBefore;

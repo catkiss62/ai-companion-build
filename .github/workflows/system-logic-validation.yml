@@ -40,6 +40,9 @@ jobs:
         working-directory: app
         run: >-
           flutter test --timeout 120s --reporter expanded
+          test/lifecycle_v610_test.dart test/proactive_outcome_v610_test.dart test/post_turn_suspension_v610_test.dart
+          test/revision_undo_v610_test.dart test/thread_undo_v610_test.dart test/qq_scope_v610_test.dart
+          test/memory_lifecycle_policy_test.dart test/thread_closure_v592_test.dart test/proactive_feedback_v10_test.dart
           test/saved_history_v609_test.dart test/memory_votes_v609_test.dart test/turn_context_v609_test.dart
           test/conversation_history_v042126_test.dart
           test/local_semantic_index_test.dart test/proactive_topic_evidence_test.dart test/portable_snapshot_v04256_test.dart

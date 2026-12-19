@@ -43,6 +43,25 @@ class SpokenWindow {
     return topic;
   }
 
+  // The caller has already established the external archive. Parse only
+  // the calendar phrase, without passing a QQ request as an App question.
+  // An explicit invalid or ambiguous range must not become an unbounded read.
+  static SpokenWindow? archiveRange(String raw, DateTime now) {
+    final text = _calendarText(raw.replaceAll(RegExp(r'[「“『"][^」”』"\n]*[」”』"]'), ' '));
+    final days = _date.allMatches(text).toList();
+    if (days.isEmpty) return null;
+    final empty = SpokenWindow(now, now, '');
+    if (days.length > 2) return empty;
+    final span = text.substring(days.first.start, days.last.end);
+    if (days.length == 2 && !_bridge.hasMatch(
+        text.substring(days.first.end, days.last.start))) return empty;
+    final period = RegExp('凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里')
+        .firstMatch(text.substring(days.last.end).trimLeft())?[0] ?? '';
+    return parse('$span${period}我们聊了什么？', now) ?? empty;
+  }
+
+  static final _bridge = RegExp(r'^\s*(?:到|至|~|～|—|-)\s*$');
+
   static SpokenWindow? parse(String query, DateTime now) {
     if (query.length > 160 || outside(query)) return null;
     query = _calendarText(query);
@@ -53,7 +72,7 @@ class SpokenWindow {
     DateTime? start = ConversationRecallPolicy.historyDay(
         asks ? '$query？' : query, now:now);
     DateTime? last = start;
-    if (days.length == 2 && RegExp(r'^\s*(?:到|至|~|～|—|-)\s*$').hasMatch(
+    if (days.length == 2 && _bridge.hasMatch(
         query.substring(days.first.end, days.last.start)) &&
         RegExp('聊|说|原话|聊天记录|提过|谈过').hasMatch(query)) {
       DateTime? date(RegExpMatch m) => ConversationRecallPolicy.historyDay(

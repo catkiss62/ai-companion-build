@@ -10,6 +10,7 @@ import '../fishbowl/island_recall.dart';
 import '../memory/conversation_recall_policy.dart';
 import '../memory/local_semantic_index.dart';
 import '../memory/memory_grounding_policy.dart';
+import '../memory/memory_lifecycle_policy.dart';
 import '../models/chat_message.dart';
 import '../models/memory_item.dart';
 
@@ -50,6 +51,10 @@ class ProactiveTopicEvidence {
     '(?:$_baObject$_completionModifiers)?(?:看完|追完|刷完|做完|做好|弄完|搞定|完成)',
   );
   static final _otherActor = RegExp(
+    // A short name after a relationship label still belongs to the other
+    // speaker. Do not cross a new subject or a shared "一起" activity.
+    r'(?:群友|网友|朋友|室友|同事|同学|家人|家里人|我爸|我妈|我哥|我姐)'
+    r'(?:(?!我|一起|自己|推荐|介绍)[一-鿿a-zA-Z0-9·]){0,14}?(?:说[，,：:]|把.{0,32}?(?:看完|追完|完成|做完)|看完|追完|刷完|做完|完成|取消|放弃)|'
     r'(?:朋友|室友|同事|家人|家里人|我爸|我妈|我哥|我姐|他|她|他们|她们|主角)(?:说(?:自己)?|也|都|刚|才|已经|正在|还|昨天|今天)*'
     '(?:(?:$_baObject)?(?:看|追|刷|做|弄|完成|不看|不做)|${_unfinished.pattern})|(?:听说|据说|转述)',
   );
@@ -115,6 +120,10 @@ class ProactiveTopicEvidence {
         return progressIn(later, viewing: viewing);
       }
       return _ongoing.hasMatch(text) ? TopicProgress.ongoing : TopicProgress.unfinished;
+    }
+    if (((!viewing && _workDone.hasMatch(text)) || _cancelled.hasMatch(text)) &&
+        MemoryLifecyclePolicy.blocksInferredClosure(text)) {
+      return _ongoing.hasMatch(text) ? TopicProgress.ongoing : null;
     }
     if (_cancelled.hasMatch(text)) return TopicProgress.cancelled;
     if ((viewing ? _viewingDone : _workDone).hasMatch(text)) {

@@ -1,4 +1,5 @@
 import 'package:sqflite/sqflite.dart';
+import '../../core/memory/original_policy.dart';
 import 'qq_display_names.dart';
 
 /// Read-only directory shared by App retrieval and the owner's QQ adapter.
@@ -6,14 +7,14 @@ import 'qq_display_names.dart';
 class QqHistoryCatalog {
   QqHistoryCatalog(this.sql);
   final DatabaseExecutor sql;
-  Future<List<Map<String,Object?>>> list({String? scope,String kind='all',int resetAt=0,int? through}) async {
+  Future<List<Map<String,Object?>>> list({String? scope,String kind='all',int resetAt=0,int? until,int? through}) async {
     final rows=await sql.rawQuery('SELECT c.*,COUNT(a.seq) AS message_count,'
       'MIN(a.observed_at) AS first_at,MAX(a.observed_at) AS last_at '
       'FROM qq_conversations c LEFT JOIN qq_archive a ON a.conversation_id=c.id '
-      'AND a.observed_at>=? ${through==null?'':'AND a.seq<=?'} '
+      'AND a.observed_at>=? ${until==null?'':'AND a.observed_at<?'} ${through==null?'':'AND a.seq<=?'} '
       'WHERE 1=1 ${scope==null?'':'AND c.scope=?'} ${kind=='all'?'':'AND c.kind=?'} '
       'GROUP BY c.id ORDER BY MAX(a.seq) DESC,c.id LIMIT 200',
-      [resetAt,if(through!=null)through,if(scope!=null)scope,if(kind!='all')kind]);
+      [resetAt,if(until!=null)until,if(through!=null)through,if(scope!=null)scope,if(kind!='all')kind]);
     final names=<String,QqDisplayNames>{};final result=<Map<String,Object?>>[];
     for(final row in rows) {
       final source=row['scope'] as String;
@@ -29,25 +30,44 @@ class QqHistoryCatalog {
     return change == null ? query : query.substring(change.start);
   }
 
+  static SpokenWindow? windowFor(String query, DateTime now) {
+    final clause=_targetClause(query);
+    return SpokenWindow.archiveRange(SpokenWindow.hasDate(clause)?clause:query,now);
+  }
+
   // A clearly delimited target is an identity hint. Do not substring-match
   // a known shorter name inside an unknown name, or treat a search topic
   // ("群里有人提到「蓝鲸群」吗") as the requested conversation.
   static final _quotedGroup = RegExp(
     r'[「“『"]([^」”』"\n]{1,80})[」”』"]\s*(?=(?:这个|那个|里?的)?群|里的(?:聊天记录|消息|记录))');
+  static const _command =
+    r'(?:你能不能|你能|你可以|我想|请你|请|帮我|能不能|可以|还是|再|麻烦你)?'
+    r'(?:查看|看看?|查查?|翻翻?|搜搜?|读取?|调取|换成|换到|切换到|改查|改看|换查|换看)(?:到了?|一下|下)?\s*';
   static final _directGroup = RegExp(
-    r'(?:^|[，,。；;\n])\s*(?:你能不能|你能|你可以|我想|请你|请|帮我|能不能|可以|还是|再|麻烦你)?'
-    r'(?:查看|看看?|查查?|翻翻?|搜搜?|读取?|调取|换成|换到|切换到|改查|改看|换查|换看)(?:到了?|一下|下)?\s*'
-    r'(?:(?:今天|昨天|刚才|最近|之前|现在)的?)?'
+    r'(?:^|[，,。；;\n])\s*' + _command +
     r'[「“『"]?([^\s，。！？；,;「“『"」”』]{1,60}?群)[」”』"]?'
     r'(?=的群|的(?:聊天记录|消息|记录)|这个群|那个群|里|内|昨天|今天|最近|刚才|[，。？！? ]|$)');
+  // “昨天蓝鲸群里说了什么” also specifies a target. Strip time before
+  // matching, so “昨天群里” does not become a group named “昨天群”.
+  static final _bareGroup = RegExp(
+    r'(?:^|[，,。；;\n])\s*([^\s，。！？；,;「“『"」”』]{1,60}?群)'
+    r'(?=里|内|的(?:消息|聊天记录|记录)|昨天|今天|昨晚|最近|说了|聊了)');
+  static const _day =
+    r'(?:(?:\d{4}年)?\d{1,2}月\d{1,2}[号日]|\d{4}-\d\d-\d\d|(?:上上|上|本|这)(?:周|星期)[一二三四五六日天]|'
+    r'大前天|前天|昨天|昨日|今天|昨晚|昨夜|昨早|前晚|今早|今晚|刚才|最近|之前|现在)';
+  static final _beforeGroup = RegExp(
+    r'^(?:请问|你们?|我们?)?(?:' + _command + ')?(?:' + _day + r'(?:(?:到|至|~|～|—|-)' + _day + r')?'
+    r'(?:上午|下午|凌晨|早上|早晨|中午|傍晚|晚上|夜里)?的?)?(?:在|从)?\s*');
   static final _genericGroup = RegExp(
     r'^(?:在|QQ?|这[个些]?|那[个些]?|哪[个些]?|几个|一个|每个|各个?|全部|所有|不同|其他|其它|另外一个|另一个|别的)群$',
     caseSensitive:false);
   static final _topic = RegExp(r'群里|群内|提到|说过|聊过|QQ私聊|群聊|的消息|发了|发的|讨论',caseSensitive:false);
   static String? _explicitGroup(String text) {
     if (!text.contains('群')) return null;
-    final direct = _directGroup.firstMatch(text)?[1];
-    if (direct != null && !_genericGroup.hasMatch(direct) &&
+    final compact=text.replaceAll(RegExp(r'[ \t]+'),'');
+    final direct = (_directGroup.firstMatch(compact)?[1] ?? _bareGroup.firstMatch(compact)?[1])
+        ?.replaceFirst(_beforeGroup, '');
+    if (direct != null && direct != '群' && !_genericGroup.hasMatch(direct) &&
         !_topic.hasMatch(direct.substring(0,direct.length-1))) return direct;
     final quoted = _quotedGroup.firstMatch(text);
     if (quoted == null || _topic.hasMatch(text.substring(0,quoted.start))) return null;
@@ -60,6 +80,13 @@ class QqHistoryCatalog {
     final hits=rows.where((r)=>r['kind']=='group' && r['named']==true &&
       (target == null ? text.contains((r['name'] as String).toLowerCase())
           : target == (r['name'] as String).toLowerCase())).toList();
+    if(hits.isEmpty && target!=null && target.endsWith('群')) {
+      // A literal directory name (including its final 群) wins. Only then
+      // accept a spoken suffix for a label saved without it.
+      final label=target.substring(0,target.length-1).trimRight();
+      return rows.where((r)=>r['kind']=='group' && r['named']==true &&
+          label==(r['name'] as String).toLowerCase()).toList();
+    }
     if(hits.length<2) return hits;
     // An overlapping short name is not a second requested group. Identical
     // names remain ambiguous and must be resolved using the directory.

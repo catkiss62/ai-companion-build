@@ -20,6 +20,7 @@ import '../models/room_background_config.dart';
 import '../ai/final_reply_control.dart';
 import 'derived_source_store.dart';
 import 'turn_context_source.dart';
+import 'thread_undo.dart';
 import '../relationship/relationship_presentation.dart';
 import '../models/immersive_room.dart';
 import '../agent/turn_execution_store.dart';
@@ -9435,6 +9436,7 @@ class AppDatabase {
         required String evidenceText,
         required String relation,
         MemoryItem? previous,
+        MemoryItem? retired,
         MemoryLifecycleProfile? lifecycle,
       }) async {
         final already = await txn.query(
@@ -9455,7 +9457,9 @@ class AppDatabase {
           'relation': relation,
           'observed_at': now,
           'source_observed_at': sourceObservedAt?.millisecondsSinceEpoch,
-          'source_context_json': previous == null ? sourceContextJson :
+          'source_context_json': retired != null
+              ? DerivedSourceStore.changeContext(sourceContextJson, retired)
+              : previous == null ? sourceContextJson :
               DerivedSourceStore.reinforcementContext(
                 sourceContextJson, previous, importance, lifecycle),
         });
@@ -9707,6 +9711,7 @@ class AppDatabase {
           'retention_checked_at': now, 'updated_at': now,
         }, where: 'id = ?', whereArgs: [revisionTarget.id]);
         await recordEvidence(memoryId: revisionTarget.id,
+            retired: revisionKind == 'change' ? revisionTarget : null,
             evidenceText: userEvidenceQuote.trim(), relation: '${revisionKind}_to:$id');
       } else if (semantic == 'current_fact' && normalizedSubject.isNotEmpty) {
         final sameSubject = await txn.query('memory_items',
@@ -11857,12 +11862,14 @@ class AppDatabase {
     required String outcome,
     required String responseMessageId,
     DateTime? followupDueAt,
+    TurnContextSource? evidenceSource,
+    bool stopAskingOnly = false,
   }) async {
     final db = await database;
     return db.transaction<bool>((txn) async {
       final rows = await txn.query(
         'unfinished_threads',
-        where: 'id = ?',
+        where: 'id = ? AND ${TurnContextSource.thread}',
         whereArgs: [threadId],
         limit: 1,
       );
@@ -11870,6 +11877,11 @@ class AppDatabase {
       final row = rows.first;
       if ((row['proactive_outcome_message_id'] as String? ?? '') == responseMessageId) {
         return true;
+      }
+      if (row['status'] != 'active' || responseMessageId.trim().isEmpty) return false;
+      if (evidenceSource != null &&
+          (evidenceSource.user.id != responseMessageId || !await evidenceSource.current(txn))) {
+        return false;
       }
       final now = DateTime.now().millisecondsSinceEpoch;
       final values = <String, Object?>{
@@ -11892,7 +11904,8 @@ class AppDatabase {
           values.addAll({
             'status': 'dismissed',
             'resolved_at': now,
-            'resolution_reason': 'explicit_user_dismissal_v49',
+            'resolution_reason': stopAskingOnly
+                ? 'explicit_stop_followup_v610' : 'explicit_user_dismissal_v49',
             'followup_due_at': null,
             'followup_seeded_at': null,
             'followup_run_token': '',
@@ -11907,17 +11920,9 @@ class AppDatabase {
             'followup_claimed_at': null,
           });
           break;
-        case 'engaged':
-        case 'acknowledged':
-        case 'redirected':
         default:
-          values.addAll({
-            'followup_due_at': null,
-            'followup_seeded_at': null,
-            'followup_run_token': '',
-            'followup_claimed_at': null,
-          });
-          break;
+          // Acknowledging or changing the subject does not erase a due date.
+          return false;
       }
       final changed = await txn.update(
         'unfinished_threads',
@@ -11925,40 +11930,11 @@ class AppDatabase {
         where: 'id = ? AND proactive_outcome_message_id IS NOT ?',
         whereArgs: [threadId, responseMessageId],
       );
-      if (changed == 1 && (outcome == 'resolved' || outcome == 'dismissed')) {
-        final topicKey = (row['topic_key'] as String? ?? '').trim().toLowerCase();
-        final factState = outcome == 'resolved' ? 'completed' : 'cancelled';
-        if (topicKey.isNotEmpty) {
-          await txn.update(
-            'thoughts',
-            {
-              'lifecycle_state': 'dormant',
-              'strength': 0.08,
-              'residual_strength': 0.08,
-              'last_satisfied_at': now,
-              'last_outbound_message_id': null,
-              'snoozed_until': null,
-              'updated_at': now,
-            },
-            where: 'topic_key = ?',
-            whereArgs: [topicKey],
-          );
-          await txn.update(
-            'memory_items',
-            {
-              'fact_state': factState,
-              'attention_state': 'closed',
-              'recall_policy': 'contextual',
-              'spontaneous_salience': 0.0,
-              'lifecycle_source': 'proactive_outcome_v49',
-              'lifecycle_updated_at': now,
-            },
-            where: "status = 'active' AND topic_key = ? AND "
-                "(fact_state = 'ongoing' OR "
-                "temporal_scope IN ('ongoing','scheduled'))",
-            whereArgs: [topicKey],
-          );
-        }
+      if (changed != 1) return false;
+      await ThreadUndo.record(txn, row, evidenceSource);
+      // A topic is shared by multiple tasks, thoughts and facts. Only this
+      // review candidate has an actual foreign key to the affected task.
+      if (outcome == 'resolved' || outcome == 'dismissed') {
         await txn.update(
           'self_review_candidates',
           {
@@ -11967,12 +11943,11 @@ class AppDatabase {
             'updated_at': now,
           },
           where: "status IN ('pending','selected') AND "
-              "((source_kind = 'unfinished_thread' AND source_ref = ?) "
-              "OR (? != '' AND topic_key = ?))",
-          whereArgs: [threadId, topicKey, topicKey],
+              "source_kind = 'unfinished_thread' AND source_ref = ?",
+          whereArgs: [threadId],
         );
       }
-      return changed == 1;
+      return true;
     });
   }
 
@@ -16331,7 +16306,12 @@ class AppDatabase {
           where: "id = ? AND status = 'active'",
           whereArgs: [existing.first['id']],
         );
-        await evidenceSource?.bind(db, 'thread', existing.first['id'] as String);
+        if (evidenceSource != null) {
+          final owner = existing.first['id'] as String;
+          final priorLinks = await ThreadUndo.links(db, owner);
+          await evidenceSource.bind(db, 'thread', owner);
+          await ThreadUndo.record(db, existing.first, evidenceSource, priorLinks: priorLinks);
+        }
         return;
       }
       final threadId = id ?? _uuid.v4();
@@ -16434,26 +16414,32 @@ class AppDatabase {
     });
   }
 
-  Future<void> resolveUnfinishedThreadById(String id) async {
+  Future<void> resolveUnfinishedThreadById(String id, {TurnContextSource? evidenceSource}) =>
+      _finishThreadById(id, 'resolved', evidenceSource);
+
+  Future<void> _finishThreadById(String id, String status, TurnContextSource? evidenceSource) async {
     final normalized = id.trim();
     if (normalized.isEmpty) return;
     final db = await database;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    await db.update(
-      'unfinished_threads',
-      {
-        'status': 'resolved',
+    await db.transaction((tx) async {
+      if (evidenceSource != null && !await evidenceSource.current(tx)) return;
+      final rows = await tx.query('unfinished_threads',
+          where: "id=? AND status='active' AND ${TurnContextSource.thread}",
+          whereArgs: [normalized], limit: 1);
+      if (rows.isEmpty) return;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await tx.update('unfinished_threads', {
+        'status': status,
         'followup_due_at': null,
         'followup_seeded_at': null,
         'followup_run_token': '',
         'followup_claimed_at': null,
-        'resolved_at': now,
-        'resolution_reason': 'explicit_resolve_v49',
+        if (status == 'resolved') 'resolved_at': now,
+        if (status == 'resolved') 'resolution_reason': 'explicit_resolve_v49',
         'updated_at': now,
-      },
-      where: 'id = ? AND status = ?',
-      whereArgs: [normalized, 'active'],
-    );
+      }, where: "id=? AND status='active'", whereArgs: [normalized]);
+      await ThreadUndo.record(tx, rows.single, evidenceSource);
+    });
   }
 
   Future<List<UnfinishedThread>> activeUnfinishedThreads({int? limit = 8}) async {
@@ -16875,23 +16861,9 @@ class AppDatabase {
     });
   }
 
-  Future<void> closeUnfinishedThreadById(String id, {String status = 'closed'}) async {
-    final normalized = status == 'dismissed' ? 'dismissed' : 'closed';
-    final db = await database;
-    await db.update(
-      'unfinished_threads',
-      {
-        'status': normalized,
-        'followup_due_at': null,
-        'followup_seeded_at': null,
-        'followup_run_token': '',
-        'followup_claimed_at': null,
-        'updated_at': DateTime.now().millisecondsSinceEpoch,
-      },
-      where: 'id = ? AND status = ?',
-      whereArgs: [id, 'active'],
-    );
-  }
+  Future<void> closeUnfinishedThreadById(String id, {
+    String status = 'closed', TurnContextSource? evidenceSource,
+  }) => _finishThreadById(id, status == 'dismissed' ? 'dismissed' : 'closed', evidenceSource);
 
   Future<void> addDeviceEvent({
     required String source,
@@ -18994,7 +18966,8 @@ class AppDatabase {
           'started_at': now,
           'heartbeat_at': now,
           'next_retry_at': null,
-          'last_error': '',
+          'last_error': current.lastError.startsWith(_postTurnPausePrefix)
+              ? current.lastError : '',
           'updated_at': now,
         },
         where:
@@ -19078,6 +19051,53 @@ class AppDatabase {
       whereArgs: [id, 'running', runToken],
     );
     return changed == 1;
+  }
+
+  static const _postTurnPausePrefix = 'generation_suspended_by_runtime_gate:';
+
+  // A pause can precede even the first model checkpoint. Bind the handoff
+  // to the two actual prompt inputs without storing any text in diagnostics.
+  String _postTurnPauseMarker(ChatMessage user, ChatMessage assistant) {
+    final signature = jsonEncode([
+      for (final input in [user, assistant])
+        [input.id, input.role, input.sourceRevision, ConversationSourceStore.messageHash(input)],
+    ]);
+    return _postTurnPausePrefix + sha256.convert(utf8.encode(signature)).toString();
+  }
+
+  bool matchesPostTurnHandoff(PostTurnJob job, ChatMessage user, ChatMessage assistant) =>
+      !job.lastError.startsWith(_postTurnPausePrefix) ||
+      job.lastError == _postTurnPauseMarker(user, assistant);
+
+  Future<bool> suspendPostTurnJob(
+    PostTurnJob job, ChatMessage user, ChatMessage assistant,
+  ) async {
+    if (!job.isRunning || user.id != job.userMessageId ||
+        assistant.id != job.assistantMessageId) return false;
+    final db = await database;
+    return db.transaction((txn) async {
+      final fence = await captureBrainWorkFenceInTransaction(txn,
+          leaseKey: 'post_turn_memory_lease');
+      if (fence == null) return false;
+      final now = DateTime.now();
+      // Refund only this claim. Preserve prior failures, the proposal and
+      // any already applied desire pulse, even with max_attempts set to 1.
+      final changed = await txn.update(
+        'post_turn_jobs',
+        {
+          'status': 'retry_wait',
+          'run_token': '',
+          'attempts': job.attempts > 0 ? job.attempts - 1 : 0,
+          'next_retry_at': now.add(const Duration(seconds: 30)).millisecondsSinceEpoch,
+          'last_error': _postTurnPauseMarker(user, assistant),
+          'heartbeat_at': now.millisecondsSinceEpoch,
+          'updated_at': now.millisecondsSinceEpoch,
+        },
+        where: 'id = ? AND status = ? AND run_token = ?',
+        whereArgs: [job.id, 'running', job.runToken],
+      );
+      return changed == 1;
+    });
   }
 
   Future<PostTurnJob?> failPostTurnJob(

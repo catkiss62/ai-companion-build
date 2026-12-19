@@ -16,6 +16,10 @@ class MemoryLifecycleProfile {
   final String source;
 }
 
+/// Only the first two states can settle a fact. "Not finished yet" keeps a
+/// follow-up open without claiming the user chose to postpone it.
+enum LifecycleSignal { completed, cancelled, unfinished, deferred, uncertain, none }
+
 /// Keeps durable truth, current attention and permission to speak separate.
 ///
 /// The model may propose a profile for new evidence, but these local enums and
@@ -44,23 +48,53 @@ class MemoryLifecyclePolicy {
     'followup',
   };
 
-  static final RegExp _negativeCompletion = RegExp(
-    r'(还没|尚未|未完成|没(?:有)?(?:做完|做好|完成|改好|弄完|搞定)|'
-    r'还(?:在|要|得|差)|正在|才开始|只做了|差一点|快了)',
+  static final _clauses = RegExp(r'[，,。！!；;\n]+');
+  static final _question = RegExp(
+    r'[?？]|什么时候|什么时间|几点|多久|有没有|能不能|可不可以|要不要|是否|是不是|怎么|为何|为什么|'
+    r'吗|么$|(?:做完|做好|完成|改好|弄完|搞定|取消|放弃)(?:了)?(?:没|没有|呢)$',
   );
-  static final RegExp _completionQuestion = RegExp(
-    r'((?:做完|做好|完成|改好|弄完|搞定)(?:了)?(?:吗|没|没有|么)[？?]?$|'
-    r'(?:是不是|是否).{0,12}(?:做完|做好|完成|改好|弄完|搞定))',
+  static final _reported = RegExp(
+    r'[“”「」『』‘’">]|群友|网友|别人|听说|据说|转述|引用|转发|'
+    r'(?:室友|同事|朋友|家人|同学|老板|同桌|我[爸妈哥姐弟妹])(?!一起)|'
+    r'^(?:他|她|小鲸鱼)(?!的|交代的|让我|要求的|提到的)|(?:他|她|你)(?:刚才|刚刚|之前)?(?:说|表示|提到)|'
+    r'^你.{0,20}(?:看完|追完|刷完|弃剧|不看了)',
   );
-  static final RegExp _completion = RegExp(
-    r'((?:已经|早就|终于|刚刚|刚|都|算是)?(?:做完|做好|完成|改好|弄完|搞定|收尾)(?:了|啦|咯)?|'
-    r'(?:已经|现已|现在已经).{0,12}(?:实现|上线|可用|结束))',
+  // “你现在信了吧” can resolve a disagreement without asserting task status.
+  static final _secondPersonStatus = RegExp(r'^你(?!的|交代的|让我|要求的|提到的)');
+  static final _conditional = RegExp(r'如果|假如|假设|要是|一旦|只要|除非');
+  static final _hypothetical = RegExp(
+    r'倘若|比如|举例|要不要|能否|打算|准备|计划要|希望|争取|'
+    r'预计|预定|明天|后天|下周|下星期|下个月|等我|等到|等你|先帮|帮我|麻烦你|请你|请把|'
+    r'想要?|可能|也许|快要|马上就|差点|才会|就会|还要|还得|还差|还在|正在|刚开始|才开始|只做了',
   );
-  static final RegExp _cancelled = RegExp(
-    r'(不做了|不弄了|取消了?|放弃了?|算了不(?:做|弄)|不用再(?:做|弄|继续))',
+  static final _negative = RegExp(r'没|未|不|别|无法|并非|无须|禁止|莫');
+  static final _decline = RegExp(
+    r'(?:不想|不用|别|无需|不要|不必).{0,6}(?:说|讨论|问|聊|提|提醒|催|管)|'
+    r'又是这个话题|到此为止',
   );
-  static final RegExp _deferred = RegExp(
-    r'(以后再|之后再|晚点再|明天再|改天再|有空再|先放放|暂时不|还要继续|接着做)',
+  static final _unfinished = RegExp(
+    r'(?:还没|尚未|未能|没(?:有)?)(?:能|完全|全部|彻底|来得及)?(?:做完|做好|完成|改好|弄完|搞定|收尾)|'
+    r'^(?:我)?(?:还没|还没有|没做完|未完成)(?:呢|啊|呀)?$',
+  );
+  static final _postponed = RegExp(
+    r'先放放|暂时搁置|先搁置|(?:先|暂时|今天)不(?:做|弄|去)了|(?:推迟|延期|改期)(?:了|到)|'
+    r'(?:以后|之后|晚点|明天|改天|有空|等会)再(?:做|弄|说|看|聊|处理|改|写|去|办|安排|试|决定|继续|谈|联系|补|来|约|通知|告诉|答复|回|$)',
+  );
+  static final _statusWord = RegExp(
+    r'做完|做好|完成|改好|弄完|搞定|收尾|实现|上线|可用|结束|取消|放弃|不做了|不弄了|不去了|不用再(?:做|弄|继续)',
+  );
+  static final _completed = RegExp(
+    r'(?:做完|做好|完成|改好|弄完|搞定|收尾)(?:了|啦|咯|喽|了哟)|'
+    r'(?:已|已经|早就|终于|刚刚|刚|总算|算是)(?:做完|做好|完成|改好|弄完|搞定|收尾|实现|上线|可用|结束)|'
+    r'^(?:做完|做好|完成|改好|弄完|搞定|收尾)$',
+  );
+  static final _cancelled = RegExp(
+    r'取消了|放弃了|(?:已|已经|决定|终于|刚)(?:取消|放弃)|'
+    r'^(?:我|我们|用户)?(?:就|都|也)?(?:取消|放弃)$|'
+    r'(?:不做了|不弄了|不去了|算了不(?:做|弄)|不用再(?:做|弄|继续)了?)$',
+  );
+  static final _conditionalTail = RegExp(
+    r'^了?(?:之后|以后|后|以前|之前|前|的时候|时|的话|才|就|再|要|得|可以|能|算|怎么办|没有|没|也|还是)',
   );
   static final RegExp _meaningCue = RegExp(
     r'(第一次|终于|特别|重要|感动|生气|愤怒|难忘|纪念|一起|共同|惊喜|喜欢|爱好|形象|Live2D|呆毛|表情包|鲸鱼)',
@@ -74,26 +108,71 @@ class MemoryLifecyclePolicy {
       .replaceAll(RegExp(r'''[\s，。！？、,.!?：:；;“”"'（）()【】\[\]]+'''), '')
       .trim();
 
-  static bool isExplicitCompletion(String text) {
-    final value = compact(text);
-    if (value.isEmpty ||
-        _negativeCompletion.hasMatch(value) ||
-        _completionQuestion.hasMatch(value)) {
-      return false;
+  /// Keep question marks until after classifying the clause. Avoid injecting
+  /// a status for either task when the user describes conflicting outcomes.
+  static LifecycleSignal signal(String text) {
+    final raw = text.trim();
+    if (raw.isEmpty) return LifecycleSignal.none;
+    final hasCue = _statusWord.hasMatch(raw) || _postponed.hasMatch(raw) ||
+        _unfinished.hasMatch(raw);
+    if (!hasCue) return LifecycleSignal.none;
+    if (_reported.hasMatch(raw) || _secondPersonStatus.hasMatch(raw) ||
+        _conditional.hasMatch(raw)) {
+      return LifecycleSignal.uncertain;
     }
-    return _completion.hasMatch(value);
+    LifecycleSignal? result;
+    for (final part in raw.split(_clauses)) {
+      final clause = part.replaceAll(RegExp(r'\s+'), '');
+      if (clause.isEmpty) continue;
+      final unfinished = _unfinished.hasMatch(clause);
+      final postponed = _postponed.firstMatch(clause);
+      if (!unfinished && postponed == null && !_statusWord.hasMatch(clause)) continue;
+      LifecycleSignal next = LifecycleSignal.uncertain;
+      if (!_question.hasMatch(clause) && !_decline.hasMatch(clause)) {
+        final done = _completed.firstMatch(clause);
+        final cancel = _cancelled.firstMatch(clause);
+        final action = cancel ?? done;
+        if (unfinished && !RegExp(r'不是没|没有说|不是还没').hasMatch(clause)) {
+          next = LifecycleSignal.unfinished;
+        } else if (postponed != null &&
+            !_negative.hasMatch(clause.substring(0, postponed.start))) {
+          next = LifecycleSignal.deferred;
+        } else if (action != null && (cancel == null || done == null)) {
+          final prefix = clause.substring(0, action.start)
+              .replaceFirst(RegExp(r'^(?:不过|但是|没想到)'), '');
+          final suffix = clause.substring(action.end);
+          if (!_negative.hasMatch(prefix) &&
+              !_hypothetical.hasMatch(prefix) &&
+              !_conditionalTail.hasMatch(suffix) &&
+              !RegExp(r'(?:等|待|要|将|想|会|能|快|得|再|让|请|去|请帮忙|需要|必须|应该|可以)$').hasMatch(prefix)) {
+            next = cancel != null ? LifecycleSignal.cancelled : LifecycleSignal.completed;
+          }
+        }
+      }
+      if (result != null && result != next &&
+          !RegExp(r'^(?:不过|但|后来|现在|改口|更正|其实)').hasMatch(clause)) {
+        return LifecycleSignal.uncertain;
+      }
+      result = next;
+    }
+    return result ?? LifecycleSignal.none;
   }
 
-  static bool isExplicitCancellation(String text) {
-    final value = compact(text);
-    return value.isNotEmpty && _cancelled.hasMatch(value);
-  }
+  static bool isExplicitCompletion(String text) => signal(text) == LifecycleSignal.completed;
+  static bool isExplicitCancellation(String text) => signal(text) == LifecycleSignal.cancelled;
+  static bool isExplicitDeferral(String text) => switch (signal(text)) {
+    LifecycleSignal.deferred || LifecycleSignal.unfinished => true,
+    _ => false,
+  };
 
-  static bool isExplicitDeferral(String text) {
-    final value = compact(text);
-    if (value.isEmpty || isExplicitCompletion(value)) return false;
-    return _deferred.hasMatch(value) || _negativeCompletion.hasMatch(value);
-  }
+  /// A model's proposed closure cannot turn an inquiry, a refusal to keep
+  /// discussing a topic or a future intention into a completed task.
+  static bool blocksInferredClosure(String text) => switch (signal(text)) {
+    LifecycleSignal.completed || LifecycleSignal.cancelled => false,
+    LifecycleSignal.none => _question.hasMatch(text) || _reported.hasMatch(text) ||
+        _conditional.hasMatch(text) || _hypothetical.hasMatch(text) || _decline.hasMatch(text),
+    _ => true,
+  };
 
   static MemoryLifecycleProfile derive({
     required String kind,
@@ -229,8 +308,18 @@ class MemoryLifecyclePolicy {
     required String content,
     required String kind,
   }) {
-    if (isExplicitCancellation(content)) return 'cancelled';
-    if (isExplicitCompletion(content)) return 'completed';
+    final evidence = signal(content);
+    if (evidence == LifecycleSignal.cancelled) return 'cancelled';
+    if (evidence == LifecycleSignal.completed) return 'completed';
+    final pending = temporalScope == 'scheduled' || temporalScope == 'ongoing';
+    if (evidence != LifecycleSignal.none ||
+        (pending && blocksInferredClosure(content))) {
+      if (proposed == 'stable' || proposed == 'ongoing') return proposed!;
+      if (pending || evidence == LifecycleSignal.unfinished || evidence == LifecycleSignal.deferred) {
+        return 'ongoing';
+      }
+      return 'unknown';
+    }
     if (factStates.contains(proposed)) return proposed!;
     if (semanticType == 'shared_experience' || temporalScope == 'event') {
       return 'completed';

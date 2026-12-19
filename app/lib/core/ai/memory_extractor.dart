@@ -5,6 +5,7 @@ import '../../integrations/qq_private/qq_history_context_policy.dart';
 import '../database/qq_context_evidence.dart';
 import 'first_channel_model.dart';
 import 'first_channel_route.dart';
+import 'generation_cancellation.dart';
 import '../memory/self_understanding_policy.dart';
 import '../memory/background_recall_store.dart';
 import '../agent/tool_provenance_policy.dart';
@@ -197,14 +198,24 @@ class MemoryExtractor {
           if (user == null || assistant == null) {
             throw StateError('post_turn_missing_message');
           }
-          await _extractTurnNow(
-            user: user,
-            assistant: assistant,
-            job: job,
-            specialStyleTrialId: job.specialStyleTrialId,
-            specialStyleKey: job.specialStyleKey,
-            runDeferredMaintenance: false,
-          );
+          if (!db.matchesPostTurnHandoff(job, user, assistant)) {
+            throw StateError('post_turn_handoff_source_changed');
+          }
+          try {
+            await _extractTurnNow(
+              user: user,
+              assistant: assistant,
+              job: job,
+              specialStyleTrialId: job.specialStyleTrialId,
+              specialStyleKey: job.specialStyleKey,
+              runDeferredMaintenance: false,
+            );
+          } on GenerationSuspendedByRuntimeGateException {
+            // A replaced/closed client cannot safely process the next turn
+            // either. Yield the lease in finally and let recovery take over.
+            await db.suspendPostTurnJob(job, user, assistant);
+            return;
+          }
           final done = await db.markPostTurnJobDone(job.id, job.runToken);
           if (!done) throw const _PostTurnOwnershipLost();
 
@@ -415,6 +426,24 @@ ${previousAssistant.content}
       Map<String, dynamic> result;
       if (job != null && job.resultJson.trim().isNotEmpty) {
         result = Map<String, dynamic>.from(jsonDecode(job.resultJson) as Map);
+        // Checkpoints predating source stamps retain their existing policy.
+        // Validate newer ones before *any* derived effect is replayed.
+        if (result.containsKey('_local_memory_time_sources_v1')) {
+          final sources = result['_local_memory_time_sources_v1'];
+          final current = await (await db.database).transaction((txn) async {
+            for (final input in [user, assistant]) {
+              final source = QualifiedConversationSource.fromJson(
+                sources is Map ? sources[input.role] : null,
+              );
+              if (source == null || !source.isOrdinary ||
+                  source.stamp.id != input.id || !await source.matches(txn)) {
+                return false;
+              }
+            }
+            return true;
+          });
+          if (!current) throw StateError('post_turn_checkpoint_source_changed');
+        }
       } else {
         // Revalidate the original snapshot after configuration/context reads;
         // never capture fresh authority for an old input at this point.
@@ -653,7 +682,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       // A quoted completion or refusal is not the owner's answer. For a
       // mixed turn resolve only on independent explicit owner evidence.
       final ownerOnly = personalText != user.promptContent;
-      final proactiveOutcome = _parseProactiveOutcome(
+      final proactiveOutcome = await _parseProactiveOutcome(
         proactiveFeedback,
         ownerOnly ? null : result['proactive_followup'],
         userText: personalText,
@@ -688,6 +717,8 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
                   {'role':'user','content': jsonEncode({'notes':notes,'user_correction':note['user_quote'],'user':user.content})},
                 ]);
               note = {...note, 'replaces':binding?['replaces'],'correction_scope':binding?['correction_scope']};
+            } on GenerationSuspendedByRuntimeGateException {
+              if (job != null) rethrow;
             } catch (_) { /* Leave ambiguous existing memories intact. */ }
           }
           await record.saveDiscussion(note ?? result['video_continuation'],
@@ -706,6 +737,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           result['memories'],
           assistant.id,
           userMessageId: user.id,
+          proactiveReply: proactiveFeedback != null,
           localSnapshots: result['_local_memory_revision_snapshots_v1'],
           localTimeSources: result['_local_memory_time_sources_v1'],
           requireTimeSources: result.containsKey('_local_memory_time_sources_v1'),
@@ -727,7 +759,6 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           user.id,
           turnSource,
           proactiveFeedback: proactiveFeedback,
-          proactiveOutcome: proactiveOutcome?.outcome,
           userText:personalText,qqReference:usedQqReference,
         );
         await _guardPostTurnJob(job);
@@ -756,12 +787,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           );
           await _guardPostTurnJob(job);
         }
-        await _applyProactiveFollowup(
-          proactiveFeedback,
-          ownerOnly ? null : result['proactive_followup'],
-          user.id,
-          parsed: proactiveOutcome,
-        );
+        await _applyProactiveFollowup(proactiveFeedback, proactiveOutcome, user);
       }
       await _guardPostTurnJob(job);
       if (job == null) {
@@ -809,7 +835,9 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
     } catch (e) {
       // Ownership loss is expected during transfer/reclaim. Never let a stale
       // worker write diagnostics after this device has become standby/frozen.
-      if (e is! _PostTurnOwnershipLost && await db.brainWorkAllowed()) {
+      if (e is! _PostTurnOwnershipLost &&
+          e is! GenerationSuspendedByRuntimeGateException &&
+          await db.brainWorkAllowed()) {
         final raw = e.toString();
         await db.setSetting(
           'last_memory_error',
@@ -1078,7 +1106,10 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       resolvesConflict = result['resolves_conflicts'] == true && relation == 'support' && confidence >= .86;
       if (request.target.blockedByConflict && request.proposedPolarity == PersonalityLearningPolarity.support && !resolvesConflict) relation = 'ambiguous';
     } catch (error) {
-      if (error is _PostTurnOwnershipLost) rethrow;
+      if (error is _PostTurnOwnershipLost ||
+          (job != null && error is GenerationSuspendedByRuntimeGateException)) {
+        rethrow;
+      }
       relation = 'unavailable';
       confidence = 0.0;
     }
@@ -1219,12 +1250,60 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     );
   }
 
-  _ProactiveOutcomeData? _parseProactiveOutcome(
+  static bool _stopFollowup(String text) {
+    if (RegExp(r'不是|没有说|没说|谁说|如果|假如|他说|她说|你说|[“”「」]').hasMatch(text)) return false;
+    return ProactiveTopicFeedbackPolicy.isRepetitionComplaint(text) ||
+        RegExp(r'(?:别|不要|不用|不必|无需)(?:你|再|一直|总|老是|继续)*(?:催|追问|问|提醒|提起|提|说这个|聊这个)')
+            .hasMatch(text);
+  }
+
+  // Shared status words cannot establish the object of a reply. A genuinely
+  // short answer may borrow its object from the question that was sent.
+  static Set<String> _objectTokens(String text) => MemoryRetrievalPolicy.tokensFor(
+      text.replaceAll(RegExp(r'已经|终于|刚刚|早就|总算|做完|做好|弄完|完成|收尾|改好|搞定|实现|上线|结束|取消|放弃|推迟|改期|延期|明天|晚点|还没|再说|再问|别催|了啦'), ' '));
+
+  static bool _bareAnswer(String text) => RegExp(
+      r'^(?:嗯|是的|好啦|好的|我|我们|这件事|这个|那个|它|这事|都|早就|已经|已|终于|总算|刚刚|刚|决定|先|还|暂时)*'
+      r'(?:做完|做好|弄完|完成|收尾|改好|搞定|实现|上线|结束|取消|放弃|不做了|不弄了|不去了|没(?:有)?(?:做完|做好|完成|搞定)?|'
+      r'(?:以后|之后|明天|晚点|改天|有空|等会)再(?:做|弄|说|看|聊|处理|改|写|去|办|约|决定)|放放|搁置|延期|改期|推迟|'
+      r'(?:别|不要|不用|不必|无需)(?:你|再|一直|总|老是|继续)*(?:催|追问|问|提醒|提起|提|说|聊)(?:我|这个|这事|这件事|这个话题)*)'
+      r'[了啦咯喽哟啊呀呢吧]*$').hasMatch(MemoryLifecyclePolicy.compact(text));
+
+  Future<bool> _addressesQuestion(ProactiveFeedback feedback, String text) async {
+    final id = feedback.threadId;
+    if (id == null || id.isEmpty) return false;
+    final bare = _bareAnswer(text);
+    var evidence = text;
+    if (bare) {
+      final sent = await db.messageById(feedback.proactiveMessageId);
+      if (sent == null || !sent.isProactive || sent.role != 'assistant') return false;
+      evidence = sent.content;
+    }
+    final tokens = _objectTokens(evidence);
+    if (tokens.isEmpty) return false;
+    final matches = (await db.activeUnfinishedThreads(limit: null))
+        .where((t) => UnfinishedThreadPolicy.matches(tokens, t)).take(2).toList();
+    return matches.length == 1 && matches.single.id == id;
+  }
+
+  Future<_ProactiveOutcomeData?> _parseProactiveOutcome(
     ProactiveFeedback? feedback,
     Object? raw, {
     String userText = '',
-  }) {
+  }) async {
     if (feedback == null) return null;
+    final proposed = _proposedProactiveOutcome(feedback, raw, userText);
+    if (proposed == null || !proposed.changesThread) return proposed;
+    if (await _addressesQuestion(feedback, userText)) return proposed;
+    // A complaint about repetition can still apply to the actual outbound
+    // thought. It is never evidence that a same-topic plan was cancelled.
+    if (proposed.stopAskingOnly && (feedback.threadId ?? '').isEmpty) return proposed;
+    return _ProactiveOutcomeData.unconfirmed;
+  }
+
+  _ProactiveOutcomeData? _proposedProactiveOutcome(
+    ProactiveFeedback feedback, Object? raw, String userText,
+  ) {
     if (MemoryLifecyclePolicy.isExplicitCompletion(userText)) {
       final repetition =
           ProactiveTopicFeedbackPolicy.isRepetitionComplaint(userText);
@@ -1245,8 +1324,9 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         topicFit: -0.80,
       );
     }
-    if (ProactiveTopicFeedbackPolicy.isRepetitionComplaint(userText)) {
+    if (_stopFollowup(userText)) {
       return const _ProactiveOutcomeData(
+        stopAskingOnly: true,
         outcome: 'dismissed',
         resolution: 0.15,
         followupAfterHours: 0,
@@ -1255,34 +1335,28 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       );
     }
     if (MemoryLifecyclePolicy.isExplicitDeferral(userText)) {
-      return const _ProactiveOutcomeData(
+      final hours = raw is Map && raw['outcome'] == 'deferred'
+          ? (raw['followup_after_hours'] as num?)?.toInt() ?? 0 : 0;
+      return _ProactiveOutcomeData(
         outcome: 'deferred',
         resolution: 0.20,
-        followupAfterHours: 0,
+        followupAfterHours: hours > 0 ? hours.clamp(6, 72).toInt() : 0,
         timingFit: -0.55,
         topicFit: 0.0,
       );
     }
     if (raw is! Map) return null;
     final item = raw.cast<String, dynamic>();
-    const allowed = {
-      'engaged',
-      'acknowledged',
-      'deferred',
-      'resolved',
-      'dismissed',
-      'redirected',
-    };
-    final proposed = item['outcome'] as String? ?? 'acknowledged';
-    final outcome = allowed.contains(proposed) ? proposed : 'acknowledged';
+    // Model feedback is useful for tone and engagement, but cannot establish
+    // completion, cancellation or a postponement without the user's own words.
+    final outcome = item['outcome'];
+    if (outcome is! String || !const {'engaged', 'acknowledged', 'redirected'}.contains(outcome)) {
+      return _ProactiveOutcomeData.unconfirmed;
+    }
     final resolution = ((item['resolution'] as num?)?.toDouble() ??
-            (outcome == 'resolved' ? 0.9 : outcome == 'engaged' ? 0.45 : 0.25))
+            (outcome == 'engaged' ? 0.45 : 0.25))
         .clamp(0.0, 1.0)
         .toDouble();
-    final proposedHours = (item['followup_after_hours'] as num?)?.toInt() ?? 0;
-    final followupHours = outcome == 'deferred' && proposedHours > 0
-        ? proposedHours.clamp(6, 72).toInt()
-        : 0;
     final timingFit = ProactiveOutcomeFitPolicy.timing(
       outcome: outcome,
       proposed: (item['timing_fit'] as num?)?.toDouble() ??
@@ -1297,7 +1371,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     return _ProactiveOutcomeData(
       outcome: outcome,
       resolution: resolution,
-      followupAfterHours: followupHours,
+      followupAfterHours: 0,
       timingFit: timingFit,
       topicFit: topicFit,
     );
@@ -1330,12 +1404,11 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
 
   Future<void> _applyProactiveFollowup(
     ProactiveFeedback? feedback,
-    Object? raw,
-    String responseMessageId, {
-    _ProactiveOutcomeData? parsed,
-  }) async {
-    final outcomeData = parsed ?? _parseProactiveOutcome(feedback, raw);
+    _ProactiveOutcomeData? outcomeData,
+    ChatMessage user,
+  ) async {
     if (feedback == null || outcomeData == null) return;
+    final responseMessageId = user.id;
     const semanticOutcomes = {
       'engaged',
       'acknowledged',
@@ -1353,7 +1426,8 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
 
     final outcome = outcomeData.outcome;
     final resolution = outcomeData.resolution;
-    if (feedback.thoughtId != null && feedback.thoughtId!.isNotEmpty) {
+    if (outcomeData != _ProactiveOutcomeData.unconfirmed &&
+        feedback.thoughtId != null && feedback.thoughtId!.isNotEmpty) {
       await thoughtLifecycle.applyResponseOutcome(
         thoughtId: feedback.thoughtId!,
         outcome: outcome,
@@ -1361,24 +1435,8 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         responseMessageId: responseMessageId,
       );
     }
-    if (feedback.topicKey.isNotEmpty &&
-        (outcome == 'resolved' || outcome == 'dismissed')) {
-      await _settleTopicThoughts(
-        feedback.topicKey,
-        outcome: outcome,
-        resolution: resolution,
-        responseMessageId: responseMessageId,
-        excludeThoughtId: feedback.thoughtId,
-      );
-    }
-
-    var thread = feedback.threadId == null
-        ? null
-        : await db.unfinishedThreadById(feedback.threadId!);
-    thread ??= feedback.topicKey.isEmpty
-        ? null
-        : await db.activeUnfinishedThreadByTopic(feedback.topicKey);
-    if (thread != null && thread.isActive) {
+    final threadId = feedback.threadId;
+    if (threadId != null && threadId.isNotEmpty && outcomeData.changesThread) {
       DateTime? followupDueAt;
       if (outcome == 'deferred' &&
           outcomeData.followupAfterHours > 0 &&
@@ -1386,14 +1444,14 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         // Anchor the due time to the durable user response rather than
         // DateTime.now(). A replay hours later therefore computes the same
         // schedule instead of slowly pushing the follow-up into the future.
-        final response = await db.messageById(responseMessageId);
-        final base = response?.createdAt ?? DateTime.now();
-        followupDueAt = base.add(
+        followupDueAt = user.createdAt.add(
           Duration(hours: outcomeData.followupAfterHours),
         );
       }
       await db.applyProactiveThreadOutcomeOnce(
-        threadId: thread.id,
+        threadId: threadId,
+        evidenceSource: TurnContextSource(user, null),
+        stopAskingOnly: outcomeData.stopAskingOnly,
         outcome: outcome,
         responseMessageId: responseMessageId,
         followupDueAt: followupDueAt,
@@ -1414,6 +1472,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     String sourceMessageId, {
     required String userText,
     required String userMessageId,
+    bool proactiveReply = false,
     required Object? localSnapshots,
     Object? localTimeSources,
     bool requireTimeSources = false,
@@ -1518,6 +1577,25 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
           : proposedContent;
       if (kind == null || !kinds.contains(kind) || content == null || content.trim().isEmpty) {
         continue;
+      }
+      // The model can also propose this same change as a fact or revision.
+      // Do not let that independent route undo a refusal or negation.
+      if (kind == 'user_profile' || kind == 'preference') {
+        final completed = item['fact_state'] == 'completed' ||
+            MemoryLifecyclePolicy.isExplicitCompletion(content);
+        final cancelled = item['fact_state'] == 'cancelled' ||
+            MemoryLifecyclePolicy.isExplicitCancellation(content);
+        if (completed || cancelled) {
+          final done = MemoryLifecyclePolicy.isExplicitCompletion(userText);
+          final cancelledByUser = MemoryLifecyclePolicy.isExplicitCancellation(userText);
+          if (MemoryLifecyclePolicy.blocksInferredClosure(userText) || _stopFollowup(userText) ||
+              (completed && cancelledByUser) || (cancelled && done) ||
+              (proactiveReply && (!(done || cancelledByUser) || _bareAnswer(userText) ||
+                  _objectTokens(userText).intersection(_objectTokens(content)).isEmpty))) {
+            rejected++;
+            continue;
+          }
+        }
       }
       final importance = (item['importance'] as num?)?.toDouble() ?? 0.55;
       final confidence = (item['confidence'] as num?)?.toDouble() ?? 0.72;
@@ -1674,7 +1752,6 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     String sourceMessageId,
     TurnContextSource turnSource, {
     ProactiveFeedback? proactiveFeedback,
-    String? proactiveOutcome,
     String userText='',bool qqReference=false,
   }) async {
     final settledTopics = <String>{};
@@ -1685,11 +1762,6 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         ? null
         : await db.unfinishedThreadById(protectedThreadId);
     final protectedTitle = protectedThread?.title.trim() ?? '';
-    final outcomeKeepsOpen = proactiveOutcome == 'engaged' ||
-        proactiveOutcome == 'acknowledged' ||
-        proactiveOutcome == 'deferred' ||
-        proactiveOutcome == 'redirected';
-
     for (final raw in rawThreads.take(4)) {
       if (raw is! Map) continue;
       final item = raw.cast<String, dynamic>();
@@ -1702,7 +1774,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       final target = closing
           ? await db.threadForClosure(id: threadId, topicKey: topicKey, title: title)
           : null;
-      if (closing && target == null) continue;
+      if (closing && (target == null || (threadId.isNotEmpty && target.id != threadId))) continue;
       if (qqReference && closing && !RegExp('完成|解决|结束|做完|好了|取消|办妥|不用|不必|别再|算了|放下|不做|不用管|到此为止').hasMatch(userText)) continue;
       if (qqReference && !closing && !QqHistoryContextPolicy.futureRequest(userText) &&
           !RegExp('帮我|请你|我想|我要|我打算|我准备|我希望').hasMatch(userText)) continue;
@@ -1721,36 +1793,28 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
               ? incomingTopic == protectedTopic
               : protectedTitle.isNotEmpty && (target?.title ?? title) == protectedTitle;
 
-      // The semantic proactive outcome is authoritative for the originating
-      // topic. A contradictory thread proposal must not close a deferred topic,
-      // reopen a resolved topic, or turn an explicit dismissal into “resolved”.
-      if (sameProtectedThread && outcomeKeepsOpen && (action == 'resolve' || action == 'dismiss')) {
-        continue;
-      }
-      if (sameProtectedThread && proactiveOutcome == 'resolved' && action != 'resolve') {
-        continue;
-      }
-      if (sameProtectedThread && proactiveOutcome == 'dismissed') {
-        continue;
-      }
-
+      // One writer owns the originating task. A second proposal must not
+      // close it, reopen it or erase its schedule on an unrelated reply.
+      if (sameProtectedThread) continue;
       if (target != null) {
+        final done = MemoryLifecyclePolicy.isExplicitCompletion(userText);
+        final cancelled = MemoryLifecyclePolicy.isExplicitCancellation(userText);
+        if (userText.trim().isEmpty || MemoryLifecyclePolicy.blocksInferredClosure(userText) ||
+            _stopFollowup(userText) || (action == 'resolve' && cancelled) ||
+            (action == 'dismiss' && done)) continue;
+        if (proactiveFeedback != null &&
+            (!(done || cancelled) || _bareAnswer(userText) ||
+                !UnfinishedThreadPolicy.matches(_objectTokens(userText), target))) continue;
         final resolvedTopic = target.topicKey.trim().toLowerCase();
+        final evidence = turnSource.forProposal(item, userText);
         if (action == 'resolve') {
-          await db.resolveUnfinishedThreadById(target.id);
+          await db.resolveUnfinishedThreadById(target.id, evidenceSource: evidence);
         } else {
-          await db.closeUnfinishedThreadById(target.id, status: 'dismissed');
+          await db.closeUnfinishedThreadById(target.id, status: 'dismissed', evidenceSource: evidence);
         }
         if (resolvedTopic.isNotEmpty &&
             await db.activeUnfinishedThreadByTopic(resolvedTopic) == null) {
           settledTopics.add(resolvedTopic);
-          await _settleTopicThoughts(
-            resolvedTopic,
-            outcome: action == 'resolve' ? 'resolved' : 'dismissed',
-            resolution: action == 'resolve' ? 0.86 : 0.15,
-            responseMessageId: sourceMessageId,
-            excludeThoughtId: sameProtectedThread ? proactiveFeedback?.thoughtId : null,
-          );
         }
         continue;
       }
@@ -1771,25 +1835,6 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       );
     }
     return settledTopics;
-  }
-
-  Future<void> _settleTopicThoughts(
-    String topicKey, {
-    required String outcome,
-    required double resolution,
-    required String responseMessageId,
-    String? excludeThoughtId,
-  }) async {
-    final thoughts = await db.thoughtsByTopic(topicKey, limit: 16);
-    for (final thought in thoughts) {
-      if (thought.id == excludeThoughtId) continue;
-      await thoughtLifecycle.applyResponseOutcome(
-        thoughtId: thought.id,
-        outcome: outcome,
-        resolution: resolution,
-        responseMessageId: responseMessageId,
-      );
-    }
   }
 
   Future<void> _applyRelationshipEvents(Object? rawEvents, String sourceMessageId,
@@ -2171,7 +2216,17 @@ class _PersonalityLearningSemanticReview {
 }
 
 class _ProactiveOutcomeData {
+  static const unconfirmed = _ProactiveOutcomeData(
+    outcome: 'acknowledged', resolution: 0, followupAfterHours: 0,
+    timingFit: 0, topicFit: 0,
+  );
+
+  final bool stopAskingOnly;
+  bool get changesThread =>
+      outcome == 'resolved' || outcome == 'dismissed' || outcome == 'deferred';
+
   const _ProactiveOutcomeData({
+    this.stopAskingOnly = false,
     required this.outcome,
     required this.resolution,
     required this.followupAfterHours,

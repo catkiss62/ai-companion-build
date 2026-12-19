@@ -4,6 +4,7 @@ import '../memory/personality_learning_lifecycle.dart';
 import '../memory/memory_lifecycle_policy.dart';
 import '../memory/memory_revision.dart';
 import '../models/memory_item.dart';
+import 'thread_undo.dart';
 
 /// Links derived records to the exact expression used to produce them.
 /// User facts and external effects remain independent of a rewritten reply.
@@ -236,6 +237,85 @@ abstract final class DerivedSourceStore {
     if ((totals['n'] as int) > 0) await _repairPartial(txn, id);
   }
 
+  // Stored on the outgoing change edge, never in the visible fact. Keep
+  // only the fields overwritten by retirement, plus a digest of the prior
+  // version. This is not a second copy of the original conversation.
+  static String changeContext(String raw, MemoryItem prior) => jsonEncode({
+    ...MemorySourceContext.decode(raw),
+    'change_before_v1': {
+      'token': MemoryRevisionSnapshot.capture(prior).token,
+      'updated_at': prior.updatedAt.millisecondsSinceEpoch,
+      'attention_state': prior.attentionState,
+      'recall_policy': prior.recallPolicy,
+      'spontaneous_salience': prior.spontaneousSalience,
+      'lifecycle_source': prior.lifecycleSource,
+      'lifecycle_updated_at': prior.lifecycleUpdatedAt?.millisecondsSinceEpoch,
+    },
+  });
+
+  /// Undo a single reciprocal change whose two edges were withdrawn together.
+  /// A correction explicitly rejected the older claim. It is never safe to
+  /// infer that such a claim became true just because its replacement vanished.
+  static Future<void> _undoChange(DatabaseExecutor tx, String id,
+      String fromEdge, Set<String> withdrawnEdges) async {
+    final rows = await tx.rawQuery("""
+      SELECT old.*, edge.id AS edge_id,
+             edge.source_context_json AS edge_context
+      FROM memory_evidence incoming
+      JOIN memory_items next ON next.id=incoming.memory_id
+      JOIN memory_items old ON old.id=next.revision_of
+      JOIN memory_evidence edge ON edge.memory_id=old.id
+      WHERE incoming.id=? AND next.id=? AND incoming.source_valid=0
+        AND incoming.relation='change_from:' || old.id
+        AND edge.relation='change_to:' || next.id AND edge.source_valid=0
+        AND edge.source=incoming.source AND edge.observed_at=incoming.observed_at
+        AND edge.observed_at=next.created_at AND edge.observed_at=old.updated_at
+        AND next.status='active' AND next.pinned=0 AND next.source_valid=0
+        AND next.evidence_count=0 AND next.superseded_by IS NULL
+        AND next.updated_at=next.created_at AND next.lifecycle_updated_at=next.created_at
+        AND old.superseded_by=next.id AND old.status='superseded'
+        AND old.pinned=0 AND old.source_valid=1 AND old.evidence_count>0
+        AND old.supersession_reason IN ('change','confirmation')
+        AND old.lifecycle_source='memory_revision'
+        AND old.lifecycle_updated_at=edge.observed_at
+        AND old.kind=next.kind AND old.subject_key=next.subject_key
+        AND next.fact_version=old.fact_version+1
+      LIMIT 2""", [fromEdge,id]);
+    if (rows.length != 1 || !withdrawnEdges.contains(rows.single['edge_id'])) return;
+    final row = rows.single;
+    final prior = MemoryItem.fromDb(row);
+    if (prior.subjectKey.isNotEmpty && (await tx.query('memory_items',
+        columns: ['id'], where: "kind=? AND subject_key=? AND status='active' "
+          "AND semantic_type='current_fact' AND $readableMemory",
+        whereArgs: [prior.kind, prior.subjectKey], limit: 1)).isNotEmpty) return;
+
+    final context = MemorySourceContext.decode(row['edge_context'] as String? ?? '');
+    final before = context['change_before_v1'];
+    final restore = <String,Object?>{
+      'status':'active', 'superseded_by':null, 'supersession_reason':'unknown',
+    };
+    if (before is Map) {
+      if (before['updated_at'] is! int || before['spontaneous_salience'] is! num ||
+          before['lifecycle_source'] is! String ||
+          (before['lifecycle_updated_at'] != null && before['lifecycle_updated_at'] is! int) ||
+          !MemoryLifecyclePolicy.attentionStates.contains(before['attention_state']) ||
+          !MemoryLifecyclePolicy.recallPolicies.contains(before['recall_policy'])) return;
+      for (final key in ['updated_at','attention_state','recall_policy',
+          'spontaneous_salience','lifecycle_source','lifecycle_updated_at']) {
+        restore[key] = before[key];
+      }
+      final reconstructed = MemoryItem.fromDb({...row,...restore});
+      if (MemoryRevisionSnapshot.capture(reconstructed).token != before['token']) return;
+    } else {
+      // A pre-610 change retained the old text, but not its old attention
+      // settings. Restore only the fact, without reactivating any reminder.
+      if (context.containsKey('change_before_v1')) return;
+      restore['lifecycle_source'] = 'remaining_evidence';
+    }
+    restore['updated_at'] = DateTime.now().millisecondsSinceEpoch;
+    await tx.update('memory_items',restore,where:'id=?',whereArgs:[prior.id]);
+  }
+
   static Future<void> recomputePersonalityCandidate(
       DatabaseExecutor txn, String candidateId, int nowMs) async {
     final rows = await txn.query('personality_learning_evidence',
@@ -252,6 +332,10 @@ abstract final class DerivedSourceStore {
   static Future<Set<String>> revoke(DatabaseExecutor txn, String sourceId, int revision, {bool keepUserBasis = true}) async {
     final tables = (await txn.rawQuery("SELECT name FROM sqlite_master WHERE type='table'")).map((r) => r['name']).toSet();
     if (!tables.contains('derived_source_links')) return const <String>{};
+    if (tables.containsAll(['unfinished_threads','settings'])) {
+      await ThreadUndo.revoke(txn, sourceId, revision, keepUserBasis: keepUserBasis);
+    }
+    final withdrawnEdges = <String>{}, changedVersions = <String,String>{};
     final links = await txn.query('derived_source_links',
       where: 'source_id = ? AND source_revision = ? AND valid = 1', whereArgs: [sourceId, revision]);
     final memories = <String>{}, candidates = <String>{};
@@ -259,12 +343,16 @@ abstract final class DerivedSourceStore {
       if (keepUserBasis && link['dependency_role'] == 'user_basis' || link['dependency_role'] == 'external_outcome') continue;
       final kind = link['owner_kind'], id = link['owner_id'];
       if (kind == 'memory_evidence') {
-        final rows = await txn.query('memory_evidence', columns: ['memory_id'],
+        final rows = await txn.query('memory_evidence', columns: ['memory_id','relation'],
           where: "id = ? AND source_valid=1 AND NOT EXISTS (SELECT 1 FROM derived_source_links x "
             "WHERE x.owner_kind='memory_evidence' AND x.owner_id=memory_evidence.id "
             "AND x.dependency_role='external_outcome' AND x.valid=1)", whereArgs: [id]);
         if (rows.isEmpty) continue;
-        memories.addAll(rows.map((r) => r['memory_id'] as String));
+        final memoryId = rows.single['memory_id'] as String;
+        memories.add(memoryId);
+        final relation = rows.single['relation'] as String? ?? '';
+        if (relation.startsWith('change_from:')) changedVersions[memoryId] = id as String;
+        if (relation.startsWith('change_to:')) withdrawnEdges.add(id as String);
         await txn.update('memory_evidence', {'source_valid': 0}, where: 'id = ?', whereArgs: [id]);
       } else if (kind == 'summary') {
         await txn.update('conversation_summaries', {'source_valid': 0}, where: 'id = ?', whereArgs: [id]);
@@ -327,6 +415,9 @@ abstract final class DerivedSourceStore {
     }
     for (final id in memories) {
       await _refreshSupport(txn, id);
+    }
+    for (final change in changedVersions.entries) {
+      await _undoChange(txn,change.key,change.value,withdrawnEdges);
     }
     for (final id in candidates) {
       await recomputePersonalityCandidate(txn, id, DateTime.now().millisecondsSinceEpoch);

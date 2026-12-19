@@ -876,22 +876,26 @@ ANSWERED_HISTORY_ONLY = true
           .messages;
 
   static String _memoryLifecycleTurnContract(String text) {
-    if (MemoryLifecyclePolicy.isExplicitCompletion(text)) {
+    final state = MemoryLifecyclePolicy.signal(text);
+    if (state == LifecycleSignal.completed) {
       return '''
 【本轮事项状态】
-用户正在明确报告上一语境中的事项已经完成。把它作为“用户当前提供的完成信息”来回应，不要继续称为正在做、尚未完成或需要催促。若内容涉及 App、模型或工具能力，这仍不是系统侧独立核验，不能扩大成你已验证该能力可用。
+用户明确报告了某件事已经完成。只适用于本句所指的事项，不要默认指向上一条追问。把它作为“用户当前提供的完成信息”来回应，不要继续称为正在做、尚未完成或需要催促。若内容涉及 App、模型或工具能力，这仍不是系统侧独立核验，不能扩大成你已验证该能力可用。
 '''.trim();
     }
-    if (MemoryLifecyclePolicy.isExplicitCancellation(text)) {
+    if (state == LifecycleSignal.cancelled) {
       return '''
 【本轮事项状态】
-用户正在明确取消上一语境中的事项。不要继续把它当作待办追问，也不要擅自改写成已经完成。
+用户明确取消了一件事。只适用于本句所指的事项，不要扩展到其他计划。不要继续把它当作待办追问，也不要擅自改写成已经完成。
 '''.trim();
     }
-    if (MemoryLifecyclePolicy.isExplicitDeferral(text)) {
+    if (state == LifecycleSignal.unfinished) {
+      return '【本轮事项状态】用户提到的事项尚未完成。不要据此认定改期或取消，也不要催促。';
+    }
+    if (state == LifecycleSignal.deferred) {
       return '''
 【本轮事项状态】
-用户只是把上一语境中的事项推迟，并未报告完成。承认暂时搁置，不要立即再次催问，也不要擅自宣布已经完成或取消。
+用户提到推迟某件事。只按本句明确的对象理解。承认暂时搁置，不要立即再次催问，也不要擅自宣布已经完成或取消。
 '''.trim();
     }
     return '';

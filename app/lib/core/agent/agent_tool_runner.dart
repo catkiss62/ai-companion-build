@@ -2,6 +2,8 @@ import 'fishbowl_tools.dart';
 import '../mcp/cedar_outcome_attachments.dart';
 import '../ai/first_channel_model.dart';
 import '../../integrations/qq_private/qq_history_reader.dart';
+import '../database/qq_context_evidence.dart';
+import '../memory/original_policy.dart';
 import '../../integrations/qq_private/qq_history_catalog.dart';
 import '../creative/creative_control.dart';
 import '../database/generation_attempt_fence.dart';
@@ -54,6 +56,7 @@ import '../phone/simulated_phone_reader.dart';
 import '../history/room_history_reader.dart';
 import 'work_history_lookup.dart';
 import '../history/conversation_history_reader.dart';
+import '../memory/spoken_scope.dart';
 import '../perception/current_device_context_refresher.dart';
 import '../platform/android_bridge.dart';
 import '../storage/secure_config.dart';
@@ -430,9 +433,10 @@ class AgentToolRunner {
     if (call.toolId == WorkHistoryLookup.tool && origin == AgentToolOrigin.userTurn) {
       return WorkHistoryLookup.run(db, latestUserText, userMessageId, call.arguments);
     }
-    if(call.toolId.startsWith('qq_history.')) return _readQq(call,latestUserText,cancellationToken);
+    if(call.toolId.startsWith('qq_history.')) return _readQq(call,latestUserText,userMessageId,cancellationToken);
     if (call.toolId == AgentToolRegistry.memorySearch.id) {
       return _searchMemory(call.arguments['query'] ?? '', cancellationToken,
+        ownerQuestion:latestUserText, userMessageId:userMessageId,
         allowExpansion: origin == AgentToolOrigin.userTurn,
         scope: toolChainScopeId.isNotEmpty ? toolChainScopeId : userMessageId);
     }
@@ -449,11 +453,14 @@ class AgentToolRunner {
     if (call.toolId == AgentToolRegistry.systemSelfRead.id) {
       return _readSystemSelf(call.arguments['scope'] ?? 'all');
     }
-    if (call.toolId == AgentToolRegistry.chatHistorySearch.id) {
-      return ConversationHistoryReader(db).search(call.arguments, cancellation:cancellationToken);
-    }
-    if (call.toolId == AgentToolRegistry.chatHistoryRead.id) {
-      return ConversationHistoryReader(db).read(call.arguments, cancellation:cancellationToken);
+    if (call.toolId == AgentToolRegistry.chatHistorySearch.id ||
+        call.toolId == AgentToolRegistry.chatHistoryRead.id) {
+      final instant = await _historyAnchor(userMessageId);
+      final reader = ConversationHistoryReader(db,
+          spoken: _historyScope(latestUserText, instant));
+      return call.toolId == AgentToolRegistry.chatHistorySearch.id
+          ? reader.search(call.arguments, cancellation:cancellationToken)
+          : reader.read(call.arguments, cancellation:cancellationToken);
     }
     if(call.toolId==AgentToolRegistry.roomHistorySearch.id) {
       return RoomHistoryReader(db).search(call.arguments);
@@ -2257,35 +2264,41 @@ ${lines.join('\n')}
     );
   }
 
-  Future<AgentToolResult> _readQq(AgentToolCall call,String latest,GenerationCancellationToken? cancellation) async {
+  Future<AgentToolResult> _readQq(AgentToolCall call,String latest,String userMessageId,GenerationCancellationToken? cancellation) async {
     cancellation?.throwIfCancelled();
+    final instant=await _historyAnchor(userMessageId);
     final result=await (await db.database).transaction((txn) async {
       final reader=QqHistoryReader(txn);
-      final requestedKind=QqHistoryCatalog.kindFor(latest);
+      final prior=await QqContextEvidence.resumeForTool(txn,latest,userMessageId);
+      final cue=prior?.cue??latest;
+      final window=QqHistoryCatalog.windowFor(cue,prior?.reference??instant);
+      final requestedKind=QqHistoryCatalog.kindFor(cue);
       final directory=await QqHistoryCatalog(txn).list();
       final expected=requestedKind=='private'
-          ? const <Map<String,Object?>>[] : QqHistoryCatalog.namedMatches(latest,directory);
+          ? const <Map<String,Object?>>[] : QqHistoryCatalog.namedMatches(cue,directory);
       // A tool rewrite or a guessed conversation ID cannot silently replace
       // the owner's unresolved target. Private searches may mention a group.
       final unresolved=requestedKind!='private' && expected.isEmpty &&
-          QqHistoryCatalog.namedReference(latest);
+          QqHistoryCatalog.namedReference(cue);
       if(call.toolId=='qq_history.search') {
-        if(unresolved || expected.length>1) return reader.search(latest,kind:requestedKind);
+        if(unresolved || expected.length>1) return reader.search(cue,kind:requestedKind,window:window);
         var query=call.arguments['query']??latest;var kind=call.arguments['kind']??'all';
         if(requestedKind!='all') {
           if(kind!='all' && kind!=requestedKind) throw const FormatException('qq_target_kind');
           kind=requestedKind;
         }
         if(expected.length==1) {
+          if(kind=='private') throw const FormatException('qq_target_kind');
+          kind='group';
           final asked=QqHistoryCatalog.namedMatches(query,directory);
           if(asked.isNotEmpty && !asked.any((r)=>r['id']==expected.single['id'])) throw const FormatException('qq_target_mismatch');
-          query='${expected.single['name']}\n$query';
+          query=cue;
         }
-        return reader.search(query,kind:kind,keyword:call.arguments['keyword']??'');
+        return reader.search(prior==null?query:cue,kind:kind,window:window,pinned:prior?.cid,keyword:call.arguments['keyword']??'');
       }
       final cid=call.arguments['conversation_id']??'';
       final target=directory.where((r)=>r['id']==cid).firstOrNull;
-      if(unresolved || expected.isNotEmpty &&
+      if(unresolved || prior!=null && prior.cid!=cid || expected.isNotEmpty &&
           (!expected.any((r)=>r['id']==cid) ||
            expected.where((r)=>r['name']==target?['name']).length!=1)) {
         throw const FormatException('qq_target_mismatch');
@@ -2295,7 +2308,7 @@ ${lines.join('\n')}
         final value=call.arguments[key];if(value==null) return null;
         final parsed=int.tryParse(value);if(parsed==null) throw const FormatException('qq_cursor');return parsed;
       }
-      return reader.read(cid,beforeSeq:number('before_seq'),messageSeq:number('message_seq'),
+      return reader.read(cid,window:window,beforeSeq:number('before_seq'),messageSeq:number('message_seq'),
         offset:number('char_offset')??0,imageCursor:call.arguments['image_cursor']);
     });
     cancellation?.throwIfCancelled();
@@ -2308,10 +2321,34 @@ ${lines.join('\n')}
         'qq_pending_reads':result.pendingReads,'qq_resolved_reads':result.resolvedReads});
   }
 
+  // A delayed retry across midnight still answers the actual user's day.
+  Future<DateTime> _historyAnchor(String id) async {
+    if (id.isNotEmpty) {
+      final rows = await (await db.database).query('messages', columns:['created_at'],
+          where:"id=? AND role='user'", whereArgs:[id], limit:1);
+      if (rows.isNotEmpty) return DateTime.fromMillisecondsSinceEpoch(rows.single['created_at'] as int);
+    }
+    return DateTime.now();
+  }
+
+  static SpokenScope _historyScope(String text, DateTime now) {
+    final parsed = SpokenScope.resolve(text, now);
+    // A tool query may be a topic fragment such as “昨天谈到的车票”.
+    if (parsed.kind == SpokenScopeKind.invalidDate && !text.contains(RegExp('[?？]'))) {
+      return SpokenScope.resolve('$text？', now);
+    }
+    return parsed;
+  }
+
   Future<AgentToolResult> _searchMemory(String query,
       GenerationCancellationToken? cancellationToken, {
       bool allowExpansion = false, String scope = '',
+      required String ownerQuestion, required String userMessageId,
   }) async {
+    final instant = await _historyAnchor(userMessageId);
+    final owner = _historyScope(ownerQuestion, instant);
+    final question = ownerQuestion.trim().isEmpty ? query : ownerQuestion;
+    final spoken = owner.kind == SpokenScopeKind.ordinary ? _historyScope(query, instant) : owner;
     var normalized = query.trim();
     if (normalized.length > 180) normalized = normalized.substring(0, 180);
     final recent = ConversationRecallPolicy.recentWindow(
@@ -2320,6 +2357,7 @@ ${lines.join('\n')}
     final trace = TurnRecallTrace();
     var context = await MemoryBrain(db).buildContext(normalized,
       relevantLimit: 8, summaryBefore: summaryBefore, retrievalMode: 'explicitRecall',
+      ownerText:question, now:instant, spokenScope:spoken,
       trace: trace);
     var expanded = false;
     if (context.isEmpty && allowExpansion && scope.isNotEmpty &&
@@ -2340,7 +2378,8 @@ ${lines.join('\n')}
             cancellationToken?.throwIfCancelled();
             context = await MemoryBrain(db).buildContext(queries.join(' '),
               relevantLimit: 5, summaryBefore: summaryBefore,
-              retrievalMode: 'explicitRecallExpanded', trace: trace);
+              retrievalMode: 'explicitRecallExpanded', trace: trace,
+              ownerText:question, now:instant, spokenScope:spoken);
             expanded = true;
           }
         } on GenerationCancelledByUserException { rethrow; }
@@ -2349,7 +2388,9 @@ ${lines.join('\n')}
       }
     }
     cancellationToken?.throwIfCancelled();
-    final directory = await ConversationHistoryReader(db).memoryDirectory([
+    final directoryScope = context.qqLookup
+        ? SpokenScope.resolve(question, instant, qqLookup:true) : spoken;
+    final directory = await ConversationHistoryReader(db, spoken:directoryScope).memoryDirectory([
       ...context.stableUser, ...context.aiSelf, ...context.preferences,
       ...context.relevant, ...context.inferences, ...context.history,
     ], context.summaries, cancellation:cancellationToken);
@@ -2363,6 +2404,7 @@ ${lines.join('\n')}
       displayText: '已检索本地记忆',
       promptData: '已真实检索本地记忆。只凭存储证据回答；未命中不代表没有发生或已删除，不必假装遗忘。'
           '记忆可能过时，历史版本不能冒充当前事实。'
+          '${spoken.window == null ? "" : "指定时段以原文时间为准。长期资料只用于对照，不证明当日说过。"}'
           '${expanded ? "以下是同义检索候选，仍须对照用户原始问题核对人物、归属、时间与事件；歧义时确认，不能拼接成同一件事。" : ""}\n'
           '$directory\n$ordinary\n${context.qqContext}',
       memoryToolLines: trace.toolLinesIn(ordinary),

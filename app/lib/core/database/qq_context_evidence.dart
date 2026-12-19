@@ -156,13 +156,13 @@ class QqContextEvidence {
   // "那……呢" alone also starts ordinary personal questions. Require a
   // continuation cue or a question about the preceding conversation.
   static final _continue = RegExp(
-    r'^(?:(?:那)?(?:然后呢|后来呢|还有(?:呢|吗|谁|什么|啥)|谁呢|谁(?:说|发|回)的|[他她]们?呢|接着说|继续查|再查查|再看看|再翻翻|再往前(?:翻翻?|看看|呢)|上面呢)'
+    r'^(?:(?:那)?(?:然后呢|后来呢|还有(?:呢|吗|谁|什么|啥)|谁呢|谁(?:说|发|回)的|[他她]们?呢|接着说|继续(?:查|读|看|翻)?|往前翻|再查查|再看看|再翻翻|再往前(?:翻翻?|看看|呢)|上面呢)'
     r'|(?:那|再|还有|然后|后来|上面|刚才|接着|继续|他|她|他们|她们|谁|我|你).{0,24}(?:说了|说过|回了|回复|讲了|聊了|发了|提到|原话|消息|记录|往前翻).{0,10}'
     r'|(?:说了|回了|发了|聊了)(?:什么|啥))[?？。！! ]*$');
 
   // Replies are newest first. A broken chain must not silently broaden a
   // lookup to every conversation or fall back to another user's archive.
-  static Future<({String cue,String cid,int anchor})?> _resume(
+  static Future<({String cue,String cid,int anchor,DateTime reference})?> _resume(
       DatabaseExecutor sql,List<ChatMessage> history,int reset) async {
     String? cid;
     var anchor=0;
@@ -202,16 +202,33 @@ class QqContextEvidence {
           if (targets.length!=1 || targets.single['id']!=id ||
               (targets.single['name'] as String).runes.length<2) return null;
         }
-        if(namedQuestion || archiveRequest(previous)) return (cue:previous,cid:id,anchor:anchor);
+        if(namedQuestion || archiveRequest(previous)) return (cue:previous,cid:id,anchor:anchor,reference:question.createdAt);
       } catch(_){return null;}
     }
     return null;
   }
 
+  // Explicit tools must use the same verified conversation as automatic
+  // follow-ups. The model's rewritten query and cursor do not establish it.
+  static Future<({String cue,String cid,int anchor,DateTime reference})?> resumeForTool(
+      DatabaseExecutor sql,String latest,String userMessageId) async {
+    if(!_continue.hasMatch(latest.trim()) || archiveRequest(latest)) return null;
+    final reset=int.tryParse(await BrainWorkFence.value(sql,'conversation_context_reset_at'))??0;
+    final rows=await sql.query('messages',
+      columns:['id','role','content','created_at','source_revision'],
+      where:'created_at>=?',whereArgs:[reset],orderBy:'created_at DESC,id DESC',limit:10);
+    final history=rows.map((r)=>ChatMessage.fromDb(r)).toList();
+    if(history.isNotEmpty && history.first.isUser && history.first.content.trim()==latest.trim() &&
+        (userMessageId.isEmpty || history.first.id==userMessageId)) history.removeAt(0);
+    final prior=await _resume(sql,history,reset);
+    if(prior==null) throw const FormatException('qq_target_mismatch');
+    return prior;
+  }
+
   // A named archive can resolve without returning evidence. Keep this
   // distinct from an ordinary question so a miss never expands to App chat.
   static Future<({String text,QqContextEvidence? evidence,bool lookedUp})> read(
-    DatabaseExecutor sql, String query, {String? ownerText, String? previousQuestion,List<ChatMessage> history=const []}) async {
+    DatabaseExecutor sql, String query, {String? ownerText, String? previousQuestion,DateTime? now,List<ChatMessage> history=const []}) async {
     final user = (ownerText ?? query).trim();
     const none = (text:'', evidence:null, lookedUp:false);
     if (user.isEmpty || _decline.hasMatch(user) || _narration(user)) return none;
@@ -229,6 +246,7 @@ class QqContextEvidence {
         }
         cue=prior.cue;
         pinned=prior.cid;
+        now=prior.reference;
         if(user.contains('往前')) anchor=prior.anchor-1;
       } else if (_continue.hasMatch(user) && previousQuestion != null &&
           archiveRequest(previousQuestion)) {
@@ -253,7 +271,7 @@ class QqContextEvidence {
         !RegExp('什么|哪些|谁|啥|怎么|没有').hasMatch(subject) ? subject :
         topic != null && !_ask.hasMatch(topic) ? topic : null;
     final text=await QqArchiveReader(sql).privateContext(cue,stamp:stamps,resetAt:reset,
-        keyword:keyword,pinned:pinned,through:anchor);
+        keyword:keyword,pinned:pinned,through:anchor,now:now);
     return (text:text,lookedUp:true,evidence:stamps.isEmpty?null:QqContextEvidence(stamps,BrainWorkFence(identity:identity)));
   }
   Future<bool> matches(DatabaseExecutor sql) async {

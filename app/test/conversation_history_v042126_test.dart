@@ -1,5 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:ai_companion_localfirst/core/agent/agent_tool_runner.dart';
+import 'package:ai_companion_localfirst/core/memory/spoken_scope.dart';
+import 'package:ai_companion_localfirst/core/platform/android_bridge.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_tool_planner.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_tool_registry.dart';
@@ -136,6 +139,52 @@ void main() {
     expect(result.promptData,contains('昨天的原话'));
     expect(result.promptData,isNot(contains('今天的原话')));
     expect((await reader.search({'date_from':'broken'})).status,AgentToolStatus.noResult);
+  });
+
+  test('a rewritten memory search cannot drop the date of the owner question', () async {
+    final day = DateTime(2025,1,2,23,58);
+    await message('origin', '那张蓝色贝壳车票先收起来', at:day);
+    await message('neighbor', '蓝色贝壳车票已在次日改签', at:DateTime(2025,1,3,0,2));
+    await memory('remembered','origin');
+    const request = '查一下2025年1月2日我们说过的蓝色贝壳车票原话';
+    final runner = AgentToolRunner(db:db,android:AndroidBridge.instance);
+    Future<AgentToolResult> run(String tool, Map<String,String> args) async =>
+        (await runner.runPlan(AgentToolPlan(calls:[AgentToolCall(
+          toolId:tool, arguments:args, reasonTag:'explicit_memory')]),
+          latestUserText:request,eventScopeId:'date-$tool')).single;
+    final result=await run('memory.search',{'query':'蓝色贝壳'});
+    expect(result.promptData, contains('记忆关联的原文目录'));
+    final entry=jsonDecode(result.promptData.split('\n').firstWhere(
+        (s)=>s.startsWith('{') && s.contains('"memory_id":"remembered"'))) as Map;
+    expect(entry.containsKey('source_id'),isFalse);
+    final read=await run('chat_history.read',{'handle':entry['handle'] as String});
+    expect(read.historySources.single.stamp.id,'origin');
+    expect(read.promptData,isNot(contains('次日改签')));
+    final found=await run('chat_history.search',{'query':'蓝色贝壳'});
+    expect(entries(found).single['message_count'],1);
+    expect(entries(found).single.containsKey('source_id'),isFalse);
+  });
+
+  test('owner and supplied windows intersect on memory sources, cursors and raw ids', () async {
+    final at = DateTime(2025,1,2,20);
+    final scope = SpokenScope.resolve('昨晚我提到蓝色贝壳了吗？', DateTime(2025,1,3,10));
+    expect(scope.window, isNotNull);
+    final scoped = ConversationHistoryReader(db, spoken:scope);
+    await message('early','早上看见蓝色贝壳',at:DateTime(2025,1,2,9));
+    await message('night','蓝色贝壳又出现了${'晚' * 6500}',at:at);
+    await message('late','次日看到蓝色贝壳',at:DateTime(2025,1,3,1));
+    await memory('outside','early');
+    expect(await scoped.memoryDirectory([(await db.memoryById('outside'))!],const []),isEmpty);
+    expect((await scoped.read({'source_id':'late'})).status,AgentToolStatus.noResult);
+    final result=await scoped.read({'source_id':'night'});
+    expect(result.historySources.single.stamp.id,'night');
+    final cursor=payload(result)['next_cursor'] as String;
+    expect(cursor,isNotEmpty);
+    final more=await reader.read({'cursor':cursor});
+    expect(more.historySources.single.stamp.id,'night');
+    expect(more.promptData,isNot(contains('次日看到')));
+    expect((await scoped.search({'query':'蓝色贝壳',
+      'date_from':DateTime(2025,1,3).toIso8601String()})).status,AgentToolStatus.noResult);
   });
 
   test('changed source or neighbouring context invalidates old handles and cursors',() async {
