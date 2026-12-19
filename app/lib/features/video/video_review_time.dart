@@ -123,11 +123,22 @@ int? videoPositionMs(String text) => videoPositionsMs(text).firstOrNull;
 ({int? positionMs, int? reviewAt, List<int> positionsMs}) videoReviewTimes(String text) {
   final positions = videoPositionsMs(text);
   final position = positions.firstOrNull;
-  return (
-    positionMs: position,
-    positionsMs: positions,
-    reviewAt: position != null && _hasReviewIntent(text) ? position : null,
-  );
+  int? reviewAt;
+  if (position != null && _hasReviewIntent(text)) {
+    reviewAt = position;
+    // "37秒是开场，再看看4分14" has two topical anchors but the fresh
+    // frame is wanted at the second. Leave the evidence in narrative order.
+    if (positions.length > 1) {
+      final ask = RegExp(r'再看|重新看|仔细看|复看|回看|看一眼|看看|核实|核对')
+          .allMatches(text).lastOrNull;
+      if (ask != null) {
+        final clause = text.substring(ask.end).split(RegExp(r'[，,。！？!?]')).first;
+        final target = videoPositionMs(clause);
+        if (target != null && positions.contains(target)) reviewAt = target;
+      }
+    }
+  }
+  return (positionMs: position, positionsMs: positions, reviewAt: reviewAt);
 }
 
 bool requestsVideoReview(String text) =>
@@ -137,7 +148,7 @@ bool _hasReviewIntent(String text) {
   if (_excludedVideoTime.hasMatch(text) ||
       RegExp(r'(?:别|无需|不用|不必|不要)(?:重新|再|回|复)?看').hasMatch(text)) return false;
   final ask = RegExp(
-    r'(?:^|请|你|帮我)看\s*(?:第|\d+[:：])|再看|重看|复看|回看|仔细看|重新看|看一眼|帮我看|帮忙看|你看[看下]|看看|核对|核实|确认一下|请看|(?:能|有没)看[得到见出]|你看[到见清出].{0,15}[吗么没？?]|能否看|有没有看|是不是.{0,9}(?:漏|没看)',
+    r'(?:^|请|你|帮我)看\s*(?:第|[\d零〇一二两三四五六七八九十百千]+\s*[:：分秒])|再看|重看|复看|回看|仔细看|重新看|看一眼|帮我看|帮忙看|你看[看下]|看看|核对|核实|确认一下|请看|(?:能|有没)看[得到见出]|你看[到见清出].{0,15}[吗么没？?]|能否看|有没有看|是不是.{0,9}(?:漏|没看)',
   ).hasMatch(text);
   final question = RegExp(
     r'画面.{0,12}(?:呢|吗|什么|谁|哪|怎样)|(?:那里|那儿|那一[帧秒幕]).{0,12}(?:什么|谁|哪|怎样|呢)|(?:谁|什么).{0,10}(?:出现|画面)',

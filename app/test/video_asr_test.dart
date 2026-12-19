@@ -96,6 +96,8 @@ void main() {
       expect(latin1.decode(requests[1].bodyBytes), isNot(contains('asr-1.0')));
       expect(await FirstChannelSession.backoff(secure, _plan, 'first'), isNull);
       expect(await FirstChannelSession.backoff(secure, _plan, 'account'), isNull);
+      expect(trace.length, requests.length);
+      expect(trace[2]['provider'], 'official');
       expect(trace[0]['request_id'], trace[1]['request_id']);
       expect(trace[1]['reason'], 'fallback');
     });

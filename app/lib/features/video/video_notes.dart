@@ -3,6 +3,8 @@ import 'package:crypto/crypto.dart';
 
 /// One share owns these hashes. Each success survives the next failure.
 abstract final class VideoNotes {
+  static const mergeLimit = 12000;
+
   static Future<String> merge(List<String> segments, Map<String,String> cache, {
     required String note,
     required Future<String> Function(String chunk) compress,
@@ -10,7 +12,7 @@ abstract final class VideoNotes {
     required void Function() boundary,
   }) async {
     var notes = segments;
-    while (notes.length>1 && notes.join('\n').length>12000) {
+    while (notes.length>1 && notes.join('\n').length>mergeLimit) {
       final reduced=<String>[];
       for(var i=0;i<notes.length;) {
         boundary();
@@ -19,7 +21,7 @@ abstract final class VideoNotes {
         // Always consume at least two when available, even for a verbose
         // pair. A final singleton carries over without a paid rewrite.
         while(end<notes.length && end-i<8 &&
-            (end-i<2 || size+notes[end].length<=12000)) {
+            (end-i<2 || size+notes[end].length<=mergeLimit)) {
           size+=notes[end++].length+1;
         }
         final chunk=notes.sublist(i,end);

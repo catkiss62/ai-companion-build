@@ -4,6 +4,7 @@
 
 | 领域 | 已有问题/容易回归的边界 | 修改时核对 | 证据 |
 | --- | --- | --- | --- |
+| 视频追问与连续观察 | 时码已解析却按采样数字找错段，镜头失败后可能重放旧图 | 双时点、回看意图、三段剧情、转写回退、静默观察和上一条互动的排除 | [定位](../../test/video_story_time_test.dart) · [剧情](../../test/video_story_test.dart) · [音轨](../../test/video_asr_test.dart) · [镜头](../../test/lens_freshness_test.dart) |
 | 已有委托与自动答复 | 否定未撤旧单，私信写反，误称已约好 | 模拟次日、发送前改口、相反约见答复、带前后缀的两种鲸遇数据 | [撤回](../../test/fishbowl_dsh_scheduling_test.dart)、[社交](../../test/fishbowl_dsh_turns_a_test.dart)、[私聊](../../test/fishbowl_dsh_chat_test.dart) |
 | 岛上时限与支付 | 轮询先于心跳结算，订单并行读旧账 | 到时再来回合、开关暂停、拒绝和未知结果分开验证 | [时钟](../../test/fishbowl_clock_v573_test.dart)、[支付](../../test/fishbowl_ledger_a_test.dart) |
 | 岛上照片与记忆 | 分批缺图、锁定阻断写入、推断及 QQ 旧上下文 | 分批实图、关岛回档、跨鱼同图、三条记忆、私聊生成中关岛 | [照片](../../test/fishbowl_photo_recovery_v573_test.dart)、[记忆](../../test/fishbowl_event_memory_v570_test.dart) |

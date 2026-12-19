@@ -51,3 +51,5 @@ python3 -m unittest discover -s tools -p test_documentation_handoff.py -v
 
 
 +542 视频专项使用 app/test 下的 video_storyboard_read_test、video_visual_review_test、video_dialogue_test、video_sampling_diagnostic_test，以及既有的 shared_video_task、video_share_card_delivery、shared_video_notes 与 g3_source_pipeline。Android 的 VideoStoryboardTest、SharedVideoDownloadTest、CompletedVideoCacheTest 和 SharedVideoSubtitlesTest 纳入 APK 构建。首读的实拍盲测、指定秒数的真实模型辨认与设备/VPN 切换需分别取证。
+
++612 视频与随行。进入 app 运行 `flutter test test/video_story_test.dart test/video_story_time_test.dart test/video_asr_test.dart test/lens_freshness_test.dart test/video_storyboard_read_test.dart test/video_visual_review_test.dart test/shared_video_notes_test.dart`。原生测试 VideoStoryboardTest 覆盖稳定短镜头、闪光和抖动。另用真机检查前后角色互换、按两个时点查询、音频转写实际通道与切换镜头后的新鲜度。模拟响应只验证送入的材料和保存行为。

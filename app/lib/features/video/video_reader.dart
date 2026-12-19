@@ -358,7 +358,6 @@ class VideoReader {
           boundary: boundary, onTracks: onTracks);
       tracks = media.tracks;
       transfer = media.transfer;
-      boundary?.call();
     }
     boundary?.call();
     final duration = (await WifiVideoClient.channel.invokeMethod<int>(

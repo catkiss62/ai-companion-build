@@ -39,6 +39,19 @@ void main() {
         isNot(contains('音轨原文')));
   });
 
+  test('压缩与首尾摘录都漏掉段落中间的同一句时，保留各自的说话对象', () {
+    final gap = '草地' * 2000;
+    final notes = [
+      '${gap}小鸟的纸条「雨停之前别走远」$gap',
+      '${gap}无关镜头「雨停之后再回家」$gap',
+      '${gap}邮差对白“雨停之前别走远”$gap',
+    ];
+    final result = VideoStory.material(notes, [], '雨天寻人');
+    expect(result, contains('小鸟的纸条「雨停之前别走远」'));
+    expect(result, contains('邮差对白“雨停之前别走远”'));
+    expect(result, isNot(contains('雨停之后再回家')));
+  });
+
   test('三段画面、对白和角色互换在同一组请求中关联，断点仅补整片总结', () async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;

@@ -17,10 +17,15 @@ void main() {
       expect(videoPositionMs(text), 254000, reason: text);
     }
     expect(videoPositionMs('十四秒'), 14000);
+    expect(videoReviewTimes('看4分14').reviewAt, 254000);
+    expect(videoReviewTimes('你看十四秒').reviewAt, 14000);
     expect(videoPositionMs('第二分钟半'), 150000);
     expect(videoPositionMs('1分05.25秒'), 65250);
     expect(videoPositionsMs('37秒和4:14，还有四分十四'), [37000, 254000]);
     expect(videoPositionsMs('不是37秒，是四分十四'), [254000]);
+    final focused = videoReviewTimes('37秒是开场，你再看看4分14秒的聊天框');
+    expect(focused.positionsMs, [37000, 254000]);
+    expect(focused.reviewAt, 254000);
     expect(videoPositionsMs('不是4:14，我说的是第三十七秒'), [37000]);
     for (final text in ['14', '在14那里', '我给它打4分', '四分之一', '4分60秒',
       '4分14元', '等14秒看看', '14秒后提醒我', '明天 08:30 看日出',

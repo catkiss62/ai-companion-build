@@ -569,7 +569,7 @@ class VideoRecords {
 
   // A pair of distant anchors gets one excerpt each, not two consecutive
   // minutes starting at the first. Within a minute, merge identical excerpts.
-  Future<List<String>> _timedSegments(
+  Future<Map<String, List<String>>> _timedSegments(
     Map<String, dynamic> header, String question, List<int> positions,
   ) async {
     final excerpts = <String, List<String>>{};
@@ -581,10 +581,7 @@ class VideoRecords {
       final text = rows.firstOrNull ?? '该时间点没有已保存的资料';
       (excerpts[text] ??= []).add(VideoDialogueNotes._timeLabel(ms));
     }
-    return [
-      for (final entry in excerpts.entries)
-        '提问位置 ${entry.value.join('、')}（下列为所在分钟资料，位置不代表已采到该帧）\n${entry.key}',
-    ];
+    return excerpts;
   }
 
   static bool _hasPosition(Map header, int ms) {
@@ -1150,14 +1147,16 @@ class VideoRecords {
         data['时段总数']=h['count'];
       } else if (!h.containsKey('phase')) {
         // Access to a saved minute does not by itself request new frames.
-        // Explicit review retains the one-request budget for the first time.
+        // Explicit review retains a single fresh look, even with two anchors.
         if (reviewAt != null && _hasPosition(h, reviewAt) &&
             (named || referenced || linked || justSharedFollowup || handle.isNotEmpty)) {
           onReviewTarget?.call(h, reviewAt, scope);
         }
         final List<String> matched;
         if (timed) {
-          matched = await _timedSegments(h, q, times.positionsMs);
+          final excerpts = await _timedSegments(h, q, times.positionsMs);
+          matched = excerpts.keys.toList();
+          data['相关时段对应的提问位置（所在分钟，不代表已采到该帧）'] = excerpts.values.toList();
           if (times.positionsMs.length > 2) {
             data['时段提示'] = '当前只附前两个位置的笔记。其余时段可用 video.read 指定 minute 追读。';
           }
