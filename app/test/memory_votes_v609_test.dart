@@ -109,10 +109,13 @@ void main() {
       user: ChatMessage(id: 'stopped', role: 'user', content: text, createdAt: start),
       assistantMessageId: 'reply', model: 'deepseek-v4-flash', reasoningEffort: 'high');
     await db.insertMemory(kind: 'preference', content: '另有依据', importance: .8,
-        source: 'independent', topicKey: 'shared.test');
-    for (final body in ['仅有旧依据', '锁定的原记录', '另有依据']) {
+        subjectKey:'shared.test.survivor', source: 'independent', topicKey: 'shared.test');
+    // Explicit topics are accepted only under an actual subject root.
+    for (final (key, body) in const [
+      ('only','仅有旧依据'), ('pin','锁定的原记录'), ('survivor','另有依据')
+    ]) {
       expect(await db.insertMemory(kind: 'preference', content: body, importance: .8,
-          pinned: body == '锁定的原记录', topicKey: 'shared.test',
+          pinned: key == 'pin', subjectKey: 'shared.test.$key', topicKey: 'shared.test',
           source: 'conversation_turn:reply@r0', sourceUserMessageId: 'stopped',
           sourceObservedAt: start, sourceContextJson: jsonEncode({'dependency': 'user_basis'})),
           isTrue);
@@ -124,6 +127,7 @@ void main() {
     final browser = MemoryBrowseRepository(db);
     final items = {for (final item in (await browser.page()).items) item.content: item};
     expect(items, hasLength(3));
+    expect(items.values.map((m) => m.topicKey),everyElement('shared.test'));
     expect(items['仅有旧依据']!.sourceValid, isFalse);
     expect(items['仅有旧依据']!.evidenceCount, 0);
     expect(items['锁定的原记录']!.sourceValid, isTrue);
