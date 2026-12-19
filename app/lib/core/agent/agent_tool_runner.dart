@@ -2261,15 +2261,21 @@ ${lines.join('\n')}
     cancellation?.throwIfCancelled();
     final result=await (await db.database).transaction((txn) async {
       final reader=QqHistoryReader(txn);
+      final requestedKind=QqHistoryCatalog.kindFor(latest);
+      final directory=await QqHistoryCatalog(txn).list();
+      final expected=requestedKind=='private'
+          ? const <Map<String,Object?>>[] : QqHistoryCatalog.namedMatches(latest,directory);
+      // A tool rewrite or a guessed conversation ID cannot silently replace
+      // the owner's unresolved target. Private searches may mention a group.
+      final unresolved=requestedKind!='private' && (expected.length>1 ||
+          expected.isEmpty && QqHistoryCatalog.namedReference(latest));
       if(call.toolId=='qq_history.search') {
+        if(unresolved) return reader.search(latest,kind:requestedKind);
         var query=call.arguments['query']??latest;var kind=call.arguments['kind']??'all';
-        final requestedKind=QqHistoryCatalog.kindFor(latest);
         if(requestedKind!='all') {
           if(kind!='all' && kind!=requestedKind) throw const FormatException('qq_target_kind');
           kind=requestedKind;
         }
-        final directory=await QqHistoryCatalog(txn).list();
-        final expected=QqHistoryCatalog.namedMatches(latest,directory);
         if(expected.length==1) {
           final asked=QqHistoryCatalog.namedMatches(query,directory);
           if(asked.isNotEmpty && !asked.any((r)=>r['id']==expected.single['id'])) throw const FormatException('qq_target_mismatch');
@@ -2278,11 +2284,9 @@ ${lines.join('\n')}
         return reader.search(query,kind:kind,keyword:call.arguments['keyword']??'');
       }
       final cid=call.arguments['conversation_id']??'';
-      final matches=QqHistoryCatalog.namedMatches(latest,await QqHistoryCatalog(txn).list());
-      if(matches.length==1 && matches.single['id']!=cid) throw const FormatException('qq_target_mismatch');
-      final target=(await QqHistoryCatalog(txn).list()).where((r)=>r['id']==cid).firstOrNull;
-      final kind=QqHistoryCatalog.kindFor(latest);
-      if(target!=null && kind!='all' && target['kind']!=kind) throw const FormatException('qq_target_kind');
+      if(unresolved || expected.length==1 && expected.single['id']!=cid) throw const FormatException('qq_target_mismatch');
+      final target=directory.where((r)=>r['id']==cid).firstOrNull;
+      if(target!=null && requestedKind!='all' && target['kind']!=requestedKind) throw const FormatException('qq_target_kind');
       int? number(String key) {
         final value=call.arguments[key];if(value==null) return null;
         final parsed=int.tryParse(value);if(parsed==null) throw const FormatException('qq_cursor');return parsed;

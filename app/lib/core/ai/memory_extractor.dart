@@ -14,6 +14,7 @@ import 'package:crypto/crypto.dart';
 
 import '../database/app_database.dart';
 import '../database/conversation_source_store.dart';
+import '../database/turn_context_source.dart';
 import '../wishes/wish_store.dart';
 import '../database/conversation_summary_store.dart';
 import '../database/brain_work_fence.dart';
@@ -491,6 +492,7 @@ ${CedarGameArrangementStore.instruction}
    看到 PINNED 条目时不得 replace；可以 reinforce，但不要制造冲突的另一个 current_fact。
 11. 不要因为一次模糊措辞就把旧事实 replace。拿不准是否真的改变时，用 inference + append。AI提出的澄清问题不是用户证据；用户未回答、换话题或继续聊天都不表示确认。只有本轮真实回答明确消除了歧义，才沿用target_id/subject_key和证据校验修订事实或learning_signals，不创建另一套人格结论。
 12. relationship_events 只记录真正影响长期关系连续性的事件，不要每轮都生成。允许 kind：closeness / trust / conflict / repair / promise / milestone / intimacy / boundary / roleplay / support / shared_discovery。
+12.1 对 threads 与 relationship_events，若用户本轮亲口表达的内容足以单独证明整条事项，填 user_evidence_quote，逐字引用足够的用户原话。若还依赖助手回复、共同互动、他人转述，留空。
 13. session_update 用于“临时互动层”：roleplay、intimacy 或 roleplay_intimacy。只有对话明确进入/改变/结束临时场景时才返回 open/update/end；普通聊天返回 action=none。临时 Session 永远不把 AI 本体改写成现实人类。
 13.1 每条 memory 还必须保留最小实体与时态绑定：
    - actor 只能是 user / ai / shared / external / unknown，表示谁在行动或持有该事实；不能因为省略主语而猜成另一方。
@@ -719,19 +721,23 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           specialStyleKey: specialStyleKey,
         );
         await _guardPostTurnJob(job);
+        final turnSource = TurnContextSource(user, assistant);
         final settledTopics = await _applyThreads(
           result['threads'],
           user.id,
+          turnSource,
           proactiveFeedback: proactiveFeedback,
           proactiveOutcome: proactiveOutcome?.outcome,
           userText:personalText,qqReference:usedQqReference,
         );
         await _guardPostTurnJob(job);
         if (!usedQqReference) {
-          await _applyThoughts(result['thoughts'], assistant.id, settledTopics);
+          await _applyThoughts(result['thoughts'], assistant.id, settledTopics, turnSource);
         }
         await _guardPostTurnJob(job);
-        if(!usedQqReference) await _applyRelationshipEvents(result['relationship_events'], user.id);
+        if (!usedQqReference) {
+          await _applyRelationshipEvents(result['relationship_events'], user.id, turnSource, personalText);
+        }
         await _guardPostTurnJob(job);
         await _applySessionUpdate(result['session_update'], user.id);
         await _guardPostTurnJob(job);
@@ -1632,6 +1638,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     Object? rawThoughts,
     String sourceMessageId,
     Set<String> settledTopics,
+    TurnContextSource turnSource,
   ) async {
     if (rawThoughts is! List) return;
     var ordinal = 0;
@@ -1646,6 +1653,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       final topicKey = (item['topic_key'] as String? ?? '').trim().toLowerCase();
       if (settledTopics.contains(topicKey) && item['continuity'] != 'resolved') continue;
       final applied = await db.applyPostTurnThoughtEvidenceAtomic(
+        evidenceSource: turnSource,
         sourceMessageId: sourceMessageId,
         evidenceKey: '$ordinal|${drive.name}|$topicKey|${text.trim()}',
         continuity: const {'continued', 'revised', 'resolved'}.contains(item['continuity'])
@@ -1663,7 +1671,8 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
 
   Future<Set<String>> _applyThreads(
     Object? rawThreads,
-    String sourceMessageId, {
+    String sourceMessageId,
+    TurnContextSource turnSource, {
     ProactiveFeedback? proactiveFeedback,
     String? proactiveOutcome,
     String userText='',bool qqReference=false,
@@ -1750,6 +1759,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       if (action == 'open' && UnfinishedThreadPolicy.ambientIsland(
           topicKey, title, detail, userText: userText)) continue;
       await db.upsertUnfinishedThread(
+        evidenceSource: turnSource.forProposal(item, userText),
         id: action == 'open' || threadId.isEmpty ? null : threadId,
         opening: action == 'open',
         requireExisting: action == 'update',
@@ -1782,7 +1792,8 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     }
   }
 
-  Future<void> _applyRelationshipEvents(Object? rawEvents, String sourceMessageId) async {
+  Future<void> _applyRelationshipEvents(Object? rawEvents, String sourceMessageId,
+      TurnContextSource turnSource, String personalText) async {
     if ((await db.getSetting('relationship_continuity_enabled')) == '0') return;
     if (rawEvents is! List) return;
     for (final raw in rawEvents.take(3)) {
@@ -1802,6 +1813,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         continue;
       }
       await db.addRelationshipEvent(
+        evidenceSource: turnSource.forProposal(item, personalText),
         kind: kind,
         summary: summary,
         intensity: (item['intensity'] as num?)?.toDouble() ?? 0.5,

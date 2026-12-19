@@ -307,6 +307,39 @@ void main() {
   });
 
   const islandImage = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAIAAAAUMWhjAAAAJElEQVR4nGP8z0BbwERj80ctGLVg1IJRC0YtGLVg1IJRC6gEAPHIAS8Wxt4fAAAAAElFTkSuQmCC';
+  test('immediate ZIP after room redraw skips only released pictures and leaves local recovery intact', () async {
+    await db.setSetting('transfer_lock', '0');
+    final storage = service.attachmentStorage;
+    Future<MessageAttachment> register(String image) async {
+      final draft = await storage.prepareImageBytes(
+        bytes: base64Decode(image), source: 'immersive_art',
+        mimeType: 'image/png', previewFromOriginal: true,
+      );
+      return storage.commitDraft(draft, messageId: 'scene');
+    }
+    final old = await register(islandImage);
+    final next = await register(
+      'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAK0lEQVR42u3NQQEA'
+      'QAQAMC6hYNJJdCX4bQWW1ROXXhwTCAQCgUAgEAgEWz7rPQHu8hmbmAAAAABJRU5ErkJggg==',
+    );
+    const key = 'room_art_media:room:scene:1';
+    await db.setSetting(key, old.blobId);
+    await db.setSetting(key, next.blobId);
+    await db.setSetting('transfer_lock', '1');
+    final archive = await decode((await service.exportBackupBundle()).filePath);
+    final tables = object(archive,'state.json')['tables'] as Map;
+    expect((tables['media_blobs'] as List).single['id'], next.blobId);
+    expect(archive.findFile(old.originalPath), isNull);
+    expect(archive.findFile(next.originalPath), isNotNull);
+    expect(await db.mediaBlobById(old.blobId), isNotNull);
+    expect(await (await storage.fileFor(old.originalPath)).exists(), isTrue);
+    await db.setSetting('transfer_lock', '0');
+    await db.setSetting('room_art_media:other:shared:1', old.blobId);
+    await db.setSetting('transfer_lock', '1');
+    final shared = await decode((await service.exportBackupBundle()).filePath);
+    expect(shared.findFile(old.originalPath), isNotNull);
+    expect(shared.findFile(next.originalPath), isNotNull);
+  });
   test('island ZIP restores repeated chat-only photos from one original', () async {
     await db.setSetting('transfer_lock', '0');
     final storage = service.attachmentStorage;

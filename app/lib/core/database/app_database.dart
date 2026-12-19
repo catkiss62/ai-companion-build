@@ -19,6 +19,8 @@ import '../memory/memory_successor_recall.dart';
 import '../models/room_background_config.dart';
 import '../ai/final_reply_control.dart';
 import 'derived_source_store.dart';
+import 'turn_context_source.dart';
+import '../relationship/relationship_presentation.dart';
 import '../models/immersive_room.dart';
 import '../agent/turn_execution_store.dart';
 import '../mcp/cedar_timed_play_task.dart';
@@ -9391,6 +9393,7 @@ class AppDatabase {
       return shared / min(left.length, right.length);
     }
 
+    String? changedVectorId;
     Future<bool> writeMemory(Transaction txn) async {
       if (sourceGuard != null && !await sourceGuard(txn)) return false;
       Future<MemoryLifecycleProfile> lifecycleFor({
@@ -9431,6 +9434,8 @@ class AppDatabase {
         required String memoryId,
         required String evidenceText,
         required String relation,
+        MemoryItem? previous,
+        MemoryLifecycleProfile? lifecycle,
       }) async {
         final already = await txn.query(
           'memory_evidence',
@@ -9450,7 +9455,9 @@ class AppDatabase {
           'relation': relation,
           'observed_at': now,
           'source_observed_at': sourceObservedAt?.millisecondsSinceEpoch,
-          'source_context_json': sourceContextJson,
+          'source_context_json': previous == null ? sourceContextJson :
+              DerivedSourceStore.reinforcementContext(
+                sourceContextJson, previous, importance, lifecycle),
         });
         final contextData = MemorySourceContext.decode(sourceContextJson);
         final dependency = contextData['dependency'] as String? ?? 'joint_basis';
@@ -9470,6 +9477,11 @@ class AppDatabase {
 
       Future<bool> reinforce(MemoryItem existing, {required String relation}) async {
         if (source.startsWith('conversation_turn:') && existing.source == source) {
+          return true;
+        }
+        if (MemorySourceContext.decode(sourceContextJson)['dependency'] == 'user_basis' &&
+            await DerivedSourceStore.alreadySupportedByUser(
+                txn, existing.id, sourceUserMessageId)) {
           return true;
         }
         final mergedTags = <String>{...existing.tags, ...tags}.take(12).join('|');
@@ -9495,8 +9507,11 @@ class AppDatabase {
           lifecycle.factState != existing.factState || lifecycle.attentionState != existing.attentionState ||
           lifecycle.recallPolicy != existing.recallPolicy || lifecycle.spontaneousSalience != existing.spontaneousSalience);
         if (changesCurrent && !MemoryAdmissionPolicy.mayChangeCurrent(existing, sourceObservedAt)) return false;
-        final isNewEvidence = await recordEvidence(memoryId: existing.id, evidenceText: normalized, relation: relation);
+        final isNewEvidence = await recordEvidence(
+            memoryId: existing.id, evidenceText: normalized, relation: relation,
+            previous: existing, lifecycle: lifecycle);
         if (!isNewEvidence) return true;
+        if (existing.tags.join('|') != mergedTags) changedVectorId = existing.id;
         await txn.update(
           'memory_items',
           {
@@ -9636,7 +9651,7 @@ class AppDatabase {
           whereArgs: [targetId, 'active'], limit: 1,
         );
         if (targetRows.isEmpty) return false;
-        final target = MemoryItem.fromDb(targetRows.first);
+        final target = MemoryItem.fromDb((await DerivedSourceStore.countedRows(txn, targetRows)).single);
         // Same-source replay is harmless, but no stale proposal can add fresh
         // evidence to an edited/replaced target or promote an inference.
         if (target.source == source) return true;
@@ -9667,7 +9682,7 @@ class AppDatabase {
         limit: 1,
       );
       if (!isRevision && duplicate.isNotEmpty) {
-        final existing = MemoryItem.fromDb(duplicate.first);
+        final existing = MemoryItem.fromDb((await DerivedSourceStore.countedRows(txn, duplicate)).single);
         if (!(existing.isInference && semantic == 'current_fact')) {
           return reinforce(existing, relation: 'reinforced');
         }
@@ -9769,6 +9784,7 @@ class AppDatabase {
         'evidence_time_known': sourceObservedAt == null ? 0 : 1,
         'fact_version': factVersion,
       });
+      changedVectorId = id;
       await recordEvidence(
         memoryId: id,
         evidenceText: isRevision ? userEvidenceQuote.trim() : normalized,
@@ -9779,7 +9795,26 @@ class AppDatabase {
     if (transaction != null) {
       return writeMemory(transaction);
     }
-    return db.transaction(writeMemory);
+    final accepted = await db.transaction(writeMemory);
+    final changed = changedVectorId;
+    if (accepted && changed != null && !isSimulation && semanticMemoryIndex.enabled) {
+      unawaited(_warmCommittedMemory(db, changed));
+    }
+    return accepted;
+  }
+
+  Future<void> _warmCommittedMemory(Database handle, String id) async {
+    try {
+      final rows = await handle.query('memory_items',
+          where: "id = ? AND status = 'active' AND ${DerivedSourceStore.readableMemory}",
+          whereArgs: [id], limit: 1);
+      if (rows.isEmpty) return;
+      final item = MemoryItem.fromDb(rows.single);
+      if (MemoryAdmissionPolicy.forPrompt(item)) await semanticMemoryIndex.warmItem(item);
+    } catch (_) {
+      // A closed database or evicted cache cannot invalidate a committed
+      // memory. The next real retrieval rebuilds any still missing key.
+    }
   }
 
   Future<List<MemoryItem>> memoriesByKind(
@@ -9795,7 +9830,8 @@ class AppDatabase {
       orderBy: 'pinned DESC, importance DESC, retention_score DESC, confidence DESC, updated_at DESC',
       limit: limit,
     );
-    return rows.where((row) => row['source_valid'] != 0).map(MemoryItem.fromDb).toList();
+    return (await DerivedSourceStore.countedRows(db, rows))
+        .where((row) => row['source_valid'] != 0).map(MemoryItem.fromDb).toList();
   }
 
   Future<List<MemoryItem>> memoryInferencesByKind(
@@ -9810,7 +9846,8 @@ class AppDatabase {
       orderBy: 'importance DESC, confidence DESC, updated_at DESC',
       limit: limit,
     );
-    return rows.where((row) => row['source_valid'] != 0).map(MemoryItem.fromDb).toList();
+    return (await DerivedSourceStore.countedRows(db, rows))
+        .where((row) => row['source_valid'] != 0).map(MemoryItem.fromDb).toList();
   }
 
   // Filter by the cue before applying a candidate cap. Importance alone must
@@ -9830,12 +9867,14 @@ class AppDatabase {
   }
 
   Future<List<ConversationSummary>> recallConversationSummaries(String query, {
-    DateTime? before, int limit = 2,
+    DateTime? before, DateTime? notBefore, int limit = 2,
   }) async {
     final rows = await _lexicalRecallRows('conversation_summaries',
-        before == null ? DerivedSourceStore.readableSummary :
-            '${DerivedSourceStore.readableSummary} AND to_at < ?',
-        [if (before != null) before.millisecondsSinceEpoch],
+        [DerivedSourceStore.readableSummary,
+          if (notBefore != null) 'from_at >= ?',
+          if (before != null) 'to_at < ?'].join(' AND '),
+        [if (notBefore != null) notBefore.millisecondsSinceEpoch,
+          if (before != null) before.millisecondsSinceEpoch],
         ConversationRecallPolicy.searchTerms(query), "summary || ' ' || key_points",
         'to_at DESC', limit: 100);
     final summaries = rows.map(ConversationSummary.fromDb).where((s) =>
@@ -10226,7 +10265,7 @@ class AppDatabase {
     final scope = islandScope ?? IslandRecallScope(mode: 'extraction');
     await scope.resolveFor(rows);
     final scored = <({MemoryItem item, double score})>[];
-    for (final row in rows) {
+    for (final row in await DerivedSourceStore.countedRows(await database, rows)) {
       final item = MemoryItem.fromDb(row);
       if (!scope.allows(item.source)) continue;
       final decision = MemoryRetrievalPolicy.evaluate(
@@ -10271,7 +10310,7 @@ class AppDatabase {
     final scope = islandScope ?? IslandRecallScope(mode: 'userTurn');
     await scope.resolveFor(rows);
     final scored = <({MemoryItem item, double score})>[];
-    for (final row in rows) {
+    for (final row in await DerivedSourceStore.countedRows(await database, rows)) {
       final item = MemoryItem.fromDb(row);
       if (!scope.allows(item.source)) continue;
       final decision = MemoryRetrievalPolicy.evaluate(
@@ -10901,7 +10940,7 @@ class AppDatabase {
       whereArgs: [normalized],
       limit: 1,
     );
-    return rows.isEmpty ? null : MemoryItem.fromDb(rows.first);
+    return rows.isEmpty ? null : MemoryItem.fromDb((await DerivedSourceStore.countedRows(db, rows)).single);
   }
 
   Future<void> upsertSelfReviewCandidate({
@@ -11220,7 +11259,8 @@ class AppDatabase {
       orderBy: 'importance DESC, updated_at DESC',
       limit: limit,
     );
-    return rows.where((row) => row['source_valid'] != 0).map(MemoryItem.fromDb).toList();
+    return (await DerivedSourceStore.countedRows(db, rows))
+        .where((row) => row['source_valid'] != 0).map(MemoryItem.fromDb).toList();
   }
 
   Future<void> updateMemoryItem({
@@ -11384,7 +11424,7 @@ class AppDatabase {
     final db = await database;
     final rows = await db.query(
       'thoughts',
-      where: "lifecycle_state IN ('active','fixation','acted','residual')",
+      where: "lifecycle_state IN ('active','fixation','acted','residual') AND ${TurnContextSource.thought}",
       orderBy: 'strength DESC, updated_at DESC',
       limit: limit + 12,
     );
@@ -11399,7 +11439,7 @@ class AppDatabase {
   Future<List<CompanionThought>> postTurnThoughtCandidates({int limit = 8}) async {
     final sql = await database;
     final rows = await sql.query('thoughts',
-      where: "lifecycle_state IN ('active','fixation','acted','residual') AND $postTurnThoughtSourceWhere",
+      where: "lifecycle_state IN ('active','fixation','acted','residual') AND $postTurnThoughtSourceWhere AND ${TurnContextSource.thought}",
       orderBy: 'strength DESC, updated_at DESC', limit: limit + 12);
     return _filterThoughtMemories(sql, rows, limit);
   }
@@ -11427,7 +11467,7 @@ class AppDatabase {
     final now = DateTime.now().millisecondsSinceEpoch;
     final rows = await db.query(
       'thoughts',
-      where: "lifecycle_state IN ('active','fixation') AND "
+      where: "lifecycle_state IN ('active','fixation') AND ${TurnContextSource.thought} AND "
           '(snoozed_until IS NULL OR snoozed_until <= ?)',
       whereArgs: [now],
       orderBy: 'updated_at DESC',
@@ -11445,7 +11485,7 @@ class AppDatabase {
     final dated = start!=null && end!=null;
     final rows = await db.query(
       'thoughts',
-      where: "lifecycle_state IN ('active','fixation') AND "
+      where: "lifecycle_state IN ('active','fixation') AND ${TurnContextSource.thought} AND "
           '(snoozed_until IS NULL OR snoozed_until <= ?)' +
           (dated ? " AND updated_at>=? AND updated_at<? AND (source GLOB 'relationship/*' "
             "OR source GLOB 'conversation_turn:*' OR source GLOB '${MemoryThoughtSource.prefix}?*' OR source IN "
@@ -12055,6 +12095,7 @@ class AppDatabase {
   Future<bool> applyPostTurnThoughtEvidenceAtomic({
     required String sourceMessageId,
     required String evidenceKey,
+    TurnContextSource? evidenceSource,
     required String text,
     required DriveKey drive,
     required double incomingStrength,
@@ -12068,13 +12109,15 @@ class AppDatabase {
     final normalizedTopic = requestedTopic == 'presence:phone_activity'
         ? ''
         : requestedTopic;
-    final normalizedEvidence = evidenceKey.trim();
+    final revision = evidenceSource?.assistant?.sourceRevision ?? 0;
+    final normalizedEvidence = revision == 0 ? evidenceKey.trim() : 'r$revision|${evidenceKey.trim()}';
     if (sourceMessageId.isEmpty || normalizedText.isEmpty || normalizedEvidence.isEmpty) {
       return false;
     }
     final db = await database;
     return db.transaction<bool>((txn) async {
       if (!await BrainWorkFence.workAllowed(txn)) return false;
+      if (evidenceSource != null && !await evidenceSource.current(txn)) return false;
       final seen = await txn.query(
         'thought_lifecycle_events',
         columns: ['id'],
@@ -12094,7 +12137,7 @@ class AppDatabase {
       if (normalizedTopic.isNotEmpty) {
         matches = await txn.query(
           'thoughts',
-          where: 'drive_key = ? AND topic_key = ? AND $postTurnThoughtSourceWhere',
+          where: 'drive_key = ? AND topic_key = ? AND $postTurnThoughtSourceWhere AND ${TurnContextSource.thought}',
           whereArgs: [drive.name, normalizedTopic],
           orderBy: 'updated_at DESC',
           limit: 1,
@@ -12102,7 +12145,7 @@ class AppDatabase {
       } else {
         matches = await txn.query(
           'thoughts',
-          where: 'drive_key = ? AND text = ? AND $postTurnThoughtSourceWhere',
+          where: 'drive_key = ? AND text = ? AND $postTurnThoughtSourceWhere AND ${TurnContextSource.thought}',
           whereArgs: [drive.name, normalizedText],
           orderBy: 'updated_at DESC',
           limit: 1,
@@ -12157,6 +12200,7 @@ class AppDatabase {
           'thoughts',
           {
             'text': normalizedText,
+            if (evidenceSource != null) 'source': 'conversation_turn:$sourceMessageId',
             'strength': settled ? 0.08 : nextStrength,
             'fed_count': fed,
             'kind': fixation && !settled ? 'fixation' : 'flit',
@@ -12175,6 +12219,7 @@ class AppDatabase {
           whereArgs: [thought.id],
         );
       }
+      await evidenceSource?.bind(txn, 'thought', thoughtId);
       await txn.insert('thought_lifecycle_events', {
         'id': _uuid.v4(),
         'thought_id': thoughtId,
@@ -16209,6 +16254,7 @@ class AppDatabase {
     required String detail,
     required double importance,
     String? sourceMessageId,
+    TurnContextSource? evidenceSource,
     String topicKey = '',
   }) async {
     final normalizedTitle = title.trim();
@@ -16216,15 +16262,16 @@ class AppDatabase {
     if (normalizedTitle.isEmpty || normalizedDetail.isEmpty) return;
     final databaseHandle = await database;
     await databaseHandle.transaction((db) async {
+      if (evidenceSource != null && !await evidenceSource.current(db)) return;
       final normalizedTopic = topicKey.trim().toLowerCase();
       final lookupByTopic = id == null && normalizedTopic.isNotEmpty;
       final matches = await db.query(
         'unfinished_threads',
         where: id != null
-            ? 'id = ?'
+            ? 'id = ? AND ${TurnContextSource.thread}'
             : lookupByTopic
-                ? 'topic_key = ? AND status = ?'
-                : 'title = ? AND status = ?',
+                ? 'topic_key = ? AND status = ? AND ${TurnContextSource.thread}'
+                : 'title = ? AND status = ? AND ${TurnContextSource.thread}',
         whereArgs: id != null ? [id] : [lookupByTopic ? normalizedTopic : normalizedTitle, 'active'],
         orderBy: 'updated_at DESC, id ASC',
         limit: lookupByTopic ? null : 1,
@@ -16274,10 +16321,12 @@ class AppDatabase {
           where: "id = ? AND status = 'active'",
           whereArgs: [existing.first['id']],
         );
+        await evidenceSource?.bind(db, 'thread', existing.first['id'] as String);
         return;
       }
+      final threadId = id ?? _uuid.v4();
       await db.insert('unfinished_threads', {
-        'id': id ?? _uuid.v4(),
+        'id': threadId,
         'title': normalizedTitle,
         'detail': normalizedDetail,
         'importance': importance.clamp(0.0, 1.0),
@@ -16297,6 +16346,7 @@ class AppDatabase {
         'created_at': now,
         'updated_at': now,
       });
+      await evidenceSource?.bind(db, 'thread', threadId);
     });
   }
 
@@ -16317,8 +16367,8 @@ class AppDatabase {
     final rows = await db.query(
       'unfinished_threads',
       where: topic.isNotEmpty
-          ? "status = 'active' AND topic_key = ?"
-          : "status = 'active' AND title = ?",
+          ? "status = 'active' AND topic_key = ? AND ${TurnContextSource.thread}"
+          : "status = 'active' AND title = ? AND ${TurnContextSource.thread}",
       whereArgs: [topic.isNotEmpty ? topic : title.trim()],
       limit: 2,
     );
@@ -16400,7 +16450,7 @@ class AppDatabase {
     final db = await database;
     final rows = await db.query(
       'unfinished_threads',
-      where: 'status = ?',
+      where: 'status = ? AND ${TurnContextSource.thread}',
       whereArgs: ['active'],
       orderBy: 'importance DESC, updated_at DESC',
       limit: limit,
@@ -16427,7 +16477,7 @@ class AppDatabase {
     for (var offset = 0; ; offset += pageSize) {
       final rows = await db.query(
         'unfinished_threads',
-        where: 'status = ?',
+        where: 'status = ? AND ${TurnContextSource.thread}',
         whereArgs: const ['active'],
         orderBy: 'importance DESC, updated_at DESC',
         limit: pageSize,
@@ -16449,7 +16499,7 @@ class AppDatabase {
 
   Future<UnfinishedThread?> unfinishedThreadById(String id) async {
     final db = await database;
-    final rows = await db.query('unfinished_threads', where: 'id = ?', whereArgs: [id], limit: 1);
+    final rows = await db.query('unfinished_threads', where: 'id = ? AND ${TurnContextSource.thread}', whereArgs: [id], limit: 1);
     return rows.isEmpty ? null : UnfinishedThread.fromDb(rows.first);
   }
 
@@ -16459,7 +16509,7 @@ class AppDatabase {
     final db = await database;
     final rows = await db.query(
       'unfinished_threads',
-      where: 'status = ? AND topic_key = ?',
+      where: 'status = ? AND topic_key = ? AND ${TurnContextSource.thread}',
       whereArgs: ['active', key],
       orderBy: 'importance DESC, updated_at DESC',
       limit: 1,
@@ -16562,7 +16612,7 @@ class AppDatabase {
       final threads = await txn.query(
         'unfinished_threads',
         where:
-            "id = ? AND status = 'active' AND followup_seeded_at IS NULL AND followup_run_token = ?",
+            "id = ? AND status = 'active' AND followup_seeded_at IS NULL AND followup_run_token = ? AND ${TurnContextSource.thread}",
         whereArgs: [threadId, claimToken],
         limit: 1,
       );
@@ -16606,14 +16656,15 @@ class AppDatabase {
       final normalizedTopic = topicKey.trim().toLowerCase();
       final matches = await txn.query(
         'thoughts',
-        where: 'drive_key = ? AND topic_key = ?',
+        where: 'drive_key = ? AND topic_key = ? AND ${TurnContextSource.thought}',
         whereArgs: [thoughtDrive.name, normalizedTopic],
         orderBy: 'updated_at DESC',
         limit: 1,
       );
       if (matches.isEmpty) {
+        final thoughtId = _uuid.v4();
         await txn.insert('thoughts', {
-          'id': _uuid.v4(),
+          'id': thoughtId,
           'text': thoughtText.trim(),
           'drive_key': thoughtDrive.name,
           'kind': thoughtStrength >= 0.68 ? 'fixation' : 'flit',
@@ -16636,6 +16687,7 @@ class AppDatabase {
           'last_merged_at': null,
           'snoozed_until': null,
         });
+        await TurnContextSource.inherit(txn, 'thread', threadId, thoughtId);
       } else {
         final thought = CompanionThought.fromDb(matches.first);
         final fed = thought.fedCount + 1;
@@ -16668,7 +16720,7 @@ class AppDatabase {
           'updated_at': nowMs,
         },
         where:
-            "id = ? AND status = 'active' AND followup_seeded_at IS NULL AND followup_run_token = ?",
+            "id = ? AND status = 'active' AND followup_seeded_at IS NULL AND followup_run_token = ? AND ${TurnContextSource.thread}",
         whereArgs: [threadId, claimToken],
       );
       if (changed != 1) throw StateError('deferred_followup_claim_lost');
@@ -16740,7 +16792,7 @@ class AppDatabase {
     final at = (now ?? DateTime.now()).millisecondsSinceEpoch;
     final rows = await db.query(
       'unfinished_threads',
-      where: "status = ? AND followup_due_at IS NOT NULL AND followup_due_at <= ? AND followup_seeded_at IS NULL AND followup_count < ? AND (followup_run_token = '' OR followup_claimed_at IS NULL OR followup_claimed_at < ?)",
+      where: "${TurnContextSource.thread} AND status = ? AND followup_due_at IS NOT NULL AND followup_due_at <= ? AND followup_seeded_at IS NULL AND followup_count < ? AND (followup_run_token = '' OR followup_claimed_at IS NULL OR followup_claimed_at < ?)",
       whereArgs: [
         'active',
         at,
@@ -17141,6 +17193,7 @@ class AppDatabase {
     double intensity = 0.5,
     double valence = 0.0,
     String? sourceMessageId,
+    TurnContextSource? evidenceSource,
     Map<String, Object?> metadata = const {},
   }) async {
     final normalized = summary.trim();
@@ -17150,55 +17203,61 @@ class AppDatabase {
       'intimacy', 'boundary', 'roleplay', 'support', 'shared_discovery'
     };
     if (!allowed.contains(kind)) return;
-    final db = await database;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (sourceMessageId != null && sourceMessageId.isNotEmpty) {
-      final sameTurn = await db.query(
+    final handle = await database;
+    await handle.transaction((db) async {
+      if (evidenceSource != null && !await evidenceSource.current(db)) return;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (sourceMessageId != null && sourceMessageId.isNotEmpty) {
+        final sameTurn = await db.query(
+          'relationship_events',
+          columns: ['id'],
+          where: 'source_message_id = ? AND kind = ? AND summary = ? AND ${TurnContextSource.relationship}',
+          whereArgs: [sourceMessageId, kind, normalized],
+          limit: 1,
+        );
+        // Post-turn extraction is retryable. Re-applying the same proposal for
+        // the same assistant turn must be idempotent rather than reinforcing it.
+        if (sameTurn.isNotEmpty) return;
+      }
+      final duplicate = await db.query(
         'relationship_events',
-        columns: ['id'],
-        where: 'source_message_id = ? AND kind = ? AND summary = ?',
-        whereArgs: [sourceMessageId, kind, normalized],
+        where: 'kind = ? AND summary = ? AND created_at >= ? AND ${TurnContextSource.relationship}',
+        whereArgs: [kind, normalized, now - const Duration(days: 14).inMilliseconds],
+        orderBy: 'created_at DESC',
         limit: 1,
       );
-      // Post-turn extraction is retryable. Re-applying the same proposal for
-      // the same assistant turn must be idempotent rather than reinforcing it.
-      if (sameTurn.isNotEmpty) return;
-    }
-    final duplicate = await db.query(
-      'relationship_events',
-      where: 'kind = ? AND summary = ? AND created_at >= ?',
-      whereArgs: [kind, normalized, now - const Duration(days: 14).inMilliseconds],
-      orderBy: 'created_at DESC',
-      limit: 1,
-    );
-    if (duplicate.isNotEmpty) {
-      final oldIntensity = (duplicate.first['intensity'] as num?)?.toDouble() ?? 0.5;
-      final oldValence = (duplicate.first['valence'] as num?)?.toDouble() ?? 0.0;
-      await db.update(
-        'relationship_events',
-        {
-          'intensity': (oldIntensity * 0.75 + intensity * 0.35).clamp(0.0, 1.0),
-          'valence': (oldValence * 0.75 + valence * 0.35).clamp(-1.0, 1.0),
-          'source_message_id': sourceMessageId ?? duplicate.first['source_message_id'],
-          'metadata_json': jsonEncode(metadata),
-          'created_at': now,
-          'internalized_at': null,
-        },
-        where: 'id = ?',
-        whereArgs: [duplicate.first['id']],
-      );
-      return;
-    }
-    await db.insert('relationship_events', {
-      'id': _uuid.v4(),
-      'kind': kind,
-      'summary': normalized,
-      'intensity': intensity.clamp(0.0, 1.0),
-      'valence': valence.clamp(-1.0, 1.0),
-      'source_message_id': sourceMessageId,
-      'metadata_json': jsonEncode(metadata),
-      'created_at': now,
-      'internalized_at': null,
+      if (duplicate.isNotEmpty) {
+        final oldIntensity = (duplicate.first['intensity'] as num?)?.toDouble() ?? 0.5;
+        final oldValence = (duplicate.first['valence'] as num?)?.toDouble() ?? 0.0;
+        await db.update(
+          'relationship_events',
+          {
+            'intensity': (oldIntensity * 0.75 + intensity * 0.35).clamp(0.0, 1.0),
+            'valence': (oldValence * 0.75 + valence * 0.35).clamp(-1.0, 1.0),
+            'source_message_id': sourceMessageId ?? duplicate.first['source_message_id'],
+            'metadata_json': jsonEncode(metadata),
+            'created_at': now,
+            'internalized_at': null,
+          },
+          where: 'id = ?',
+          whereArgs: [duplicate.first['id']],
+        );
+        await evidenceSource?.bind(db, 'relationship_event', duplicate.first['id'] as String);
+        return;
+      }
+      final eventId = _uuid.v4();
+      await db.insert('relationship_events', {
+        'id': eventId,
+        'kind': kind,
+        'summary': normalized,
+        'intensity': intensity.clamp(0.0, 1.0),
+        'valence': valence.clamp(-1.0, 1.0),
+        'source_message_id': sourceMessageId,
+        'metadata_json': jsonEncode(metadata),
+        'created_at': now,
+        'internalized_at': null,
+      });
+      await evidenceSource?.bind(db, 'relationship_event', eventId);
     });
   }
 
@@ -17206,6 +17265,7 @@ class AppDatabase {
     final db = await database;
     final rows = await db.query(
       'relationship_events',
+      where: TurnContextSource.relationship,
       orderBy: 'created_at DESC',
       limit: limit,
     );
@@ -17220,7 +17280,7 @@ class AppDatabase {
     final db = await database;
     final rows = await db.query(
       'relationship_events',
-      where: 'created_at >= ? AND created_at < ?',
+      where: 'created_at >= ? AND created_at < ? AND ${TurnContextSource.relationship}',
       whereArgs: [start.millisecondsSinceEpoch, end.millisecondsSinceEpoch],
       orderBy: 'created_at DESC',
       limit: limit.clamp(1, 80).toInt(),
@@ -17232,7 +17292,7 @@ class AppDatabase {
     final db = await database;
     final rows = await db.query(
       'relationship_events',
-      where: 'internalized_at IS NULL',
+      where: 'internalized_at IS NULL AND ${TurnContextSource.relationship}',
       orderBy: 'created_at ASC',
       limit: limit,
     );
@@ -17267,7 +17327,7 @@ class AppDatabase {
       if (workFence != null && !await workFence.matches(txn)) return false;
       final rows = await txn.query(
         'relationship_events',
-        where: 'id = ? AND internalized_at IS NULL',
+        where: 'id = ? AND internalized_at IS NULL AND ${TurnContextSource.relationship}',
         whereArgs: [event.id],
         limit: 1,
       );
@@ -17323,7 +17383,7 @@ class AppDatabase {
       if (topicKey.isNotEmpty) {
         matches = await txn.query(
           'thoughts',
-          where: 'drive_key = ? AND topic_key = ?',
+          where: 'drive_key = ? AND topic_key = ? AND ${TurnContextSource.thought}',
           whereArgs: [thoughtDrive.name, topicKey],
           orderBy: 'updated_at DESC',
           limit: 1,
@@ -17331,15 +17391,16 @@ class AppDatabase {
       } else {
         matches = await txn.query(
           'thoughts',
-          where: 'drive_key = ? AND source = ? AND text = ?',
+          where: 'drive_key = ? AND source = ? AND text = ? AND ${TurnContextSource.thought}',
           whereArgs: [thoughtDrive.name, 'relationship/${currentEvent.kind}', thoughtText],
           orderBy: 'updated_at DESC',
           limit: 1,
         );
       }
       if (matches.isEmpty) {
+        final thoughtId = _uuid.v4();
         await txn.insert('thoughts', {
-          'id': _uuid.v4(),
+          'id': thoughtId,
           'text': thoughtText.trim(),
           'drive_key': thoughtDrive.name,
           'kind': thoughtStrength >= 0.68 ? 'fixation' : 'flit',
@@ -17362,6 +17423,7 @@ class AppDatabase {
           'last_merged_at': null,
           'snoozed_until': null,
         });
+        await TurnContextSource.inherit(txn, 'relationship_event', currentEvent.id, thoughtId);
       } else {
         final thought = CompanionThought.fromDb(matches.first);
         final fed = thought.fedCount + 1;
@@ -17459,7 +17521,8 @@ class AppDatabase {
       orderBy: 'retention_checked_at ASC, updated_at ASC',
       limit: limit,
     );
-    return rows.where((row) => row['source_valid'] != 0).map(MemoryItem.fromDb).toList();
+    return (await DerivedSourceStore.countedRows(db, rows))
+        .where((row) => row['source_valid'] != 0).map(MemoryItem.fromDb).toList();
   }
 
   Future<void> insertReferenceItem({
@@ -20181,23 +20244,66 @@ class AppDatabase {
       limit: limit.clamp(1, 14).toInt(),
     );
     final records = rows.map(DailyContinuityRecord.fromDb).toList();
-    // One small, bounded lookup for all visible days. Never rewrite a
-    // finalized snapshot, even when the user closes a thread by hand.
-    final ids = {
+    // Read the archived record unchanged for the diary, but only offer
+    // currently supported material to today's conversation. Check the actual
+    // thought IDs even on days with no carried thread (no top-N sampling).
+    final ids = {for (final record in records) ...record.diaryThreads.map((t) => t.id)};
+    final careIds = {for (final record in records) ...record.cares.map((t) => t.id)};
+    final momentIds = {for (final record in records) ...record.sharedMoments.map((e) => e.id)};
+    if (ids.isEmpty && careIds.isEmpty && momentIds.isEmpty) return records;
+    String slots(Set<String> keys) => List.filled(keys.length, '?').join(',');
+    final threads = <String, UnfinishedThread>{};
+    if (ids.isNotEmpty) {
+      final rows = await db.query('unfinished_threads',
+          where: "status='active' AND id IN (${slots(ids)}) AND ${TurnContextSource.thread}",
+          whereArgs: ids.toList());
+      for (final item in rows.map(UnfinishedThread.fromDb)) {
+        threads[item.id] = item;
+      }
+    }
+    final cares = <String, CompanionCareView>{};
+    if (careIds.isNotEmpty) {
+      final rows = await db.query('thoughts',
+          where: "lifecycle_state IN ('active','fixation') AND id IN (${slots(careIds)}) "
+              "AND ${TurnContextSource.thought}",
+          whereArgs: careIds.toList());
+      for (final thought in await _filterThoughtMemories(db, rows, rows.length)) {
+        // A topic can have a distinct snapshot on each day. Dedupe is local
+        // to the original selection, never across unrelated days here.
+        final care = RelationshipPresentation.currentCares([thought]).firstOrNull;
+        if (care != null) cares[care.id] = care;
+      }
+    }
+    final moments = <String, RelationshipEvent>{};
+    if (momentIds.isNotEmpty) {
+      final rows = await db.query('relationship_events',
+          where: 'id IN (${slots(momentIds)}) AND ${TurnContextSource.relationship}',
+          whereArgs: momentIds.toList());
+      for (final event in rows.map(RelationshipEvent.fromDb)) {
+        moments[event.id] = event;
+      }
+    }
+    final activeIds = threads.keys.toSet();
+    return [
       for (final record in records)
-        ...record.carriedThreads.map((t) => t.id),
-      for (final record in records)
-        ...record.additionalDiaryThreads.map((t) => t.id),
-    };
-    if (ids.isEmpty) return records;
-    final active = await db.query(
-      'unfinished_threads',
-      columns: ['id'],
-      where: "status = 'active' AND id IN (${List.filled(ids.length, '?').join(',')})",
-      whereArgs: ids.toList(),
-    );
-    final activeIds = active.map((row) => row['id'] as String).toSet();
-    return [for (final record in records) record.forCurrentContext(activeIds)];
+        record.forCurrentContext(activeIds,
+          unchanged: (old) {
+            final current = threads[old.id];
+            return current != null && current.title == old.title &&
+                (old.detail.isEmpty || old.detail == DailyContinuityRecord.compact(current.detail, 220));
+          },
+          currentCare: (old) {
+            final current = cares[old.id];
+            return current != null && current.topicKey == old.topicKey &&
+                old.text == DailyContinuityRecord.compact(current.text, 240);
+          },
+          currentMoment: (old) {
+            final current = moments[old.id];
+            return current != null && current.summary.trim() == old.summary &&
+                current.createdAt == old.createdAt;
+          },
+        ),
+    ];
   }
 
   Future<List<DailyContinuityRecord>> dailyContinuityBefore(
@@ -20931,7 +21037,14 @@ class AppDatabase {
     };
   }
 
-  Future<Map<String, Object?>> exportAll() async {
+  Future<Map<String, Object?>> exportAll() => _exportTables(portable: false);
+
+  /// The archive builder holds the media lock and has rebuilt owner counts.
+  /// Exclude released pictures from the ZIP without deleting local recovery
+  /// files or altering the full in-process snapshot used by other callers.
+  Future<Map<String, Object?>> exportPortableState() => _exportTables(portable: true);
+
+  Future<Map<String, Object?>> _exportTables({required bool portable}) async {
     final identity = await transferStateIdentity();
     final db = await database;
     const tables = [
@@ -21010,6 +21123,13 @@ class AppDatabase {
                   && !(r['key'] as String).startsWith(planAttemptPrefix)
                   && !(r['key'] as String).startsWith(pendingSongPrefix) && !(r['key'] as String).startsWith(qqSingingLocalPrefix))
               .map(IllustrationJob.forPortableSnapshot).toList();
+        } else if (portable && table == 'media_blobs') {
+          // Same ownership as takeUnreferencedMediaBlobs, evaluated against
+          // the exact transaction that exports room, album and message refs.
+          result[table] = await txn.query(table, where:
+              'message_ref_count > 0 OR album_ref_count > 0 OR '
+              'EXISTS (SELECT 1 FROM pending_media_owners p WHERE p.blob_id = media_blobs.id) OR '
+              'NOT (${_backgroundOwnerGuard('media_blobs')})');
         } else if (table == 'post_turn_jobs') {
           // Completed maintenance jobs are device-local bookkeeping; only carry
           // unfinished work across a phone/tablet Active Brain transfer.

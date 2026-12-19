@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../memory/personality_learning_lifecycle.dart';
+import '../memory/memory_lifecycle_policy.dart';
+import '../memory/memory_revision.dart';
+import '../models/memory_item.dart';
 
 /// Links derived records to the exact expression used to produce them.
 /// User facts and external effects remain independent of a rewritten reply.
@@ -69,13 +72,157 @@ abstract final class DerivedSourceStore {
           WHERE m.id=l.source_id AND m.source_revision=l.source_revision))
     )""";
 
+  // Only a sole user dependency has a vote identity independent of the
+  // generated reply. A joint interpretation or external outcome must retain
+  // its own evidence ID. Keep ID and revision separate (IDs can contain @r).
+  static const _onlyUser = """
+    LEFT JOIN derived_source_links u
+      ON u.owner_kind='memory_evidence' AND u.owner_id=e.id
+      AND u.dependency_role='user_basis' AND u.valid=1
+      AND NOT EXISTS (SELECT 1 FROM derived_source_links x
+        WHERE x.owner_kind='memory_evidence' AND x.owner_id=e.id
+          AND (x.dependency_role<>'user_basis' OR x.source_id<>u.source_id
+               OR x.source_revision<>u.source_revision))""";
+
+  static const _voteGroup = """
+    GROUP BY e.memory_id,u.source_id,u.source_revision,
+      CASE WHEN u.owner_id IS NULL THEN e.id END""";
+
+  static Future<bool> alreadySupportedByUser(
+      DatabaseExecutor txn, String memoryId, String userId) async {
+    if (userId.isEmpty) return false;
+    final rows = await txn.rawQuery("""
+      SELECT 1 FROM memory_evidence e $_onlyUser
+      JOIN messages m ON m.id=u.source_id AND m.source_revision=u.source_revision
+      WHERE e.memory_id=? AND e.source_valid=1 AND $_positive
+        AND u.source_id=? LIMIT 1""", [memoryId, userId]);
+    return rows.isNotEmpty;
+  }
+
+  // Read-only overlay for older saves. Only inspect multi-vote items on this
+  // page, in one bounded batch, using idx_memory_evidence_memory. Never rewrite
+  // the archive or scan every memory when opening a save.
+  static Future<List<Map<String,Object?>>> countedRows(
+      DatabaseExecutor db, List<Map<String,Object?>> rows) async {
+    final ids = [for (final r in rows)
+      if ((r['evidence_count'] as int? ?? 1) > 1) r['id']];
+    if (ids.isEmpty) return rows;
+    final counts = <Object?,int>{};
+    for (var i = 0; i < ids.length; i += 400) {
+      final batch = ids.skip(i).take(400).toList();
+      final totals = await db.rawQuery("""
+        SELECT memory_id, SUM(live) AS n
+        FROM (SELECT e.memory_id, COUNT(*) AS copies,
+          MAX(CASE WHEN e.id IN ($_withdrawn) THEN 0 ELSE 1 END) AS live
+          FROM memory_evidence e $_onlyUser
+          WHERE e.memory_id IN (${List.filled(batch.length,'?').join(',')})
+            AND e.source_valid=1 AND $_positive
+          $_voteGroup)
+        GROUP BY memory_id HAVING SUM(copies)>SUM(live)""", batch);
+      for (final r in totals) {
+        counts[r['memory_id']] = r['n'] as int;
+      }
+    }
+    if (counts.isEmpty) return rows;
+    return [for (final r in rows)
+      if (counts.containsKey(r['id'])) {...r, 'evidence_count': counts[r['id']]}
+      else r];
+  }
+
+  // Historical records did not preserve the model's per-vote salience or
+  // inferred status. Capture only local, normalized values on new evidence.
+  // Do not copy the message or a recursive history of previous snapshots.
+  static String reinforcementContext(String raw, MemoryItem previous,
+      double importance, MemoryLifecycleProfile? lifecycle) => jsonEncode({
+    ...MemorySourceContext.decode(raw),
+    'vote_v1': {
+      'importance': importance.clamp(0.0, 1.0),
+      if (previous.evidenceCount == 1) ...{
+        'base_importance': previous.importance,
+        'base_state': previous.factState,
+      },
+      if (lifecycle != null) 'state': lifecycle.factState,
+    }
+  });
+
+  // Recompute only automatic, still-active facts with surviving support.
+  // Manual edits, pins, non-evidence lifecycle changes and old untraceable
+  // importance values must not be silently overwritten by withdrawal.
+  static Future<void> _repairPartial(DatabaseExecutor db, String id) async {
+    final items = await db.query('memory_items',
+        where: "id=? AND status='active' AND pinned=0", whereArgs: [id]);
+    if (items.isEmpty) return;
+    final item = MemoryItem.fromDb(items.single);
+    final evidence = await db.rawQuery("""
+      SELECT e.relation,e.confidence,e.observed_at,e.source_context_json,
+        e.rowid IN (SELECT MIN(e.rowid) FROM memory_evidence e $_onlyUser
+          WHERE e.memory_id=? AND e.source_valid=1 AND $_positive
+            AND e.id NOT IN ($_withdrawn) $_voteGroup) AS live
+      FROM memory_evidence e WHERE e.memory_id=? AND $_positive
+      ORDER BY e.observed_at,e.rowid""", [id,id]);
+    if (evidence.isEmpty || evidence.any((e) => e['relation']=='manual_edit') ||
+        evidence.last['observed_at'] != item.updatedAt.millisecondsSinceEpoch) return;
+    final surviving = evidence.where((e) => e['live']==1).toList();
+    if (surviving.isEmpty) return;
+    Map vote(Map<String,Object?> e) {
+      final data = MemorySourceContext.decode(e['source_context_json'] as String? ?? '');
+      return data['vote_v1'] is Map ? data['vote_v1'] as Map : const {};
+    }
+    final firstStep = evidence.where((e) => e['relation']=='reinforced').firstOrNull;
+    final base = firstStep == null ? const {} : vote(firstStep);
+    final original = surviving.first['relation'] != 'reinforced';
+    final initial = original ? base['base_importance'] : vote(surviving.first)['importance'];
+    double? importance = initial is num ? initial.toDouble() : null;
+    double confidence = (surviving.first['confidence'] as num).toDouble();
+    String? state;
+    Object? stateAt;
+    for (final e in surviving) {
+      final effect = vote(e);
+      final fact = e['relation']=='reinforced' ? effect['state'] : base['base_state'];
+      if (fact is String && MemoryLifecyclePolicy.factStates.contains(fact)) {
+        state = fact;
+        stateAt = e['observed_at'];
+      }
+      if (identical(e, surviving.first)) continue;
+      final weight = effect['importance'];
+      importance = importance != null && weight is num
+          ? (importance * .82 + weight * .26).clamp(0.0,1.0).toDouble() : null;
+      confidence += (1.0-confidence) * (.12 + (e['confidence'] as num).toDouble() * .16);
+    }
+    final changes = <String,Object?>{
+      'confidence': confidence.clamp(0.0,1.0),
+      if (importance != null) 'importance': importance.clamp(0.0,1.0),
+    };
+    // Only roll back a state whose author is no longer valid. Never recreate
+    // a previously open follow-up without a live thread.
+    final at = item.lifecycleUpdatedAt?.millisecondsSinceEpoch;
+    final writers = evidence.where((e) => e['observed_at'] == at &&
+        (e['relation'] == 'reinforced' || item.lifecycleSource != 'conversation_evidence_v49') &&
+        (vote(e)['state'] == null || vote(e)['state'] == item.factState));
+    if (const {'conversation_evidence_v49', 'remaining_evidence', 'local_v49_write'}
+            .contains(item.lifecycleSource) &&
+        writers.isNotEmpty && writers.every((e) => e['live'] == 0)) {
+      changes.addAll({
+        'fact_state': state ?? 'unknown',
+        'attention_state': state == 'ongoing' ? 'snoozed' : 'closed',
+        'recall_policy': 'contextual',
+        'spontaneous_salience': 0.0,
+        'lifecycle_source': 'remaining_evidence',
+        'lifecycle_updated_at': stateAt ?? surviving.last['observed_at'],
+      });
+    }
+    await db.update('memory_items', changes, where: 'id=?', whereArgs: [id]);
+  }
+
   static Future<void> _refreshSupport(DatabaseExecutor txn, String id) async {
     final totals = (await txn.rawQuery("""
-      SELECT COUNT(*) AS n, MIN(source_observed_at) AS first_at,
-             MAX(source_observed_at) AS last_at
-      FROM memory_evidence e
-      WHERE e.memory_id=? AND e.source_valid=1 AND $_positive
-        AND e.id NOT IN ($_withdrawn)""", [id])).single;
+      SELECT COUNT(*) AS n, MIN(first_at) AS first_at, MAX(last_at) AS last_at
+      FROM (SELECT MIN(e.source_observed_at) AS first_at,
+                   MAX(e.source_observed_at) AS last_at
+        FROM memory_evidence e $_onlyUser
+        WHERE e.memory_id=? AND e.source_valid=1 AND $_positive
+          AND e.id NOT IN ($_withdrawn)
+        $_voteGroup)""", [id])).single;
     // Locking an item preserves its text even if the last source goes away.
     // It does not manufacture a fresh observation or a confirmation time.
     await txn.rawUpdate("""
@@ -84,6 +231,7 @@ abstract final class DerivedSourceStore {
         source_valid=CASE WHEN ?=0 AND pinned=0 THEN 0 ELSE source_valid END
       WHERE id=?""", [totals['n'], totals['first_at'], totals['last_at'],
       totals['last_at'] == null ? 0 : 1, totals['n'], id]);
+    if ((totals['n'] as int) > 0) await _repairPartial(txn, id);
   }
 
   static Future<void> recomputePersonalityCandidate(

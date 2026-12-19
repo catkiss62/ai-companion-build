@@ -160,6 +160,53 @@ void main() {
       expect(await index.search('面试', []), isEmpty);
     },
   );
+  test('a single new item joins the full warm corpus without dropping the old hits', () async {
+    final dir = await Directory.systemTemp.createTemp('semantic-warm-delta');
+    addTearDown(() => dir.delete(recursive:true));
+    final encoded = <String>[];
+    final index = LocalSemanticIndex(enabled:true,
+      cacheFile: () async => File('${dir.path}/vectors.json'),
+      encoder:(texts) async {
+        encoded.addAll(texts);
+        return [for (final text in texts) vector(text.contains('火锅') ? 0 : 1)];
+      });
+    final old = item('a', '火锅');
+    final added = item('b', '面试');
+    expect(await index.search('火锅', [old]), isEmpty);
+    await index.waitForIndex();
+    expect(await index.search('火锅', [old, added]), {'a':1.0, 'b':0.0});
+    await index.waitForIndex();
+    final next = item('c', '看书');
+    await Future.wait([index.warmItem(next),index.warmItem(next)]);
+    expect(encoded.where((e) => e.contains('看书')), hasLength(1));
+    expect(await index.search('读书', [old, added, next]),
+        {'a':0.0,'b':1.0,'c':1.0});
+    expect(index.pendingCount,0);
+    expect(index.indexedCount,3);
+  });
+
+  test('a caller with a deadline never blocks on new material or ranks a partial index', () async {
+    final dir = await Directory.systemTemp.createTemp('semantic-bounded-delta');
+    addTearDown(() => dir.delete(recursive:true));
+    final gate = Completer<void>();
+    final index = LocalSemanticIndex(enabled:true,
+      cacheFile: () async => File('${dir.path}/vectors.json'),
+      encoder:(texts) async {
+        if (texts.any((s) => s.contains('新内容'))) await gate.future;
+        return [for (final _ in texts) vector(0)];
+      });
+    final old = item('old','旧内容'), added = item('new','新内容');
+    await index.warmItem(old);
+    SemanticQueryTiming? timing;
+    final first = await index.search('问', [old, added],
+        onTiming:(v) => timing=v, queryBudget:const Duration(milliseconds:450));
+    gate.complete();
+    await index.waitForIndex();
+    expect(first,isEmpty);
+    expect(timing?.mode,'fallback_indexing');
+    expect((await index.search('问',[old,added])).keys, containsAll(['old','new']));
+  });
+
   test('encoder failure does not block lexical caller or mark ready', () async {
     final dir = await Directory.systemTemp.createTemp('semantic-failure-');
     addTearDown(() => dir.delete(recursive: true));

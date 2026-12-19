@@ -530,7 +530,7 @@ void main() {
     expect(await selected.matches(sql),isTrue);
     await sql.update('messages',{'content':'旧来源已经更正'},where:'id=?',whereArgs:[id]);
     expect(await selected.matches(sql),isFalse);
-    expect(SimulatedDiaryQuality.repeatedTopics(['去鱼缸岛','又去岛上了']),hasLength(1));
+    expect(SimulatedDiaryQuality.repeatedTopics(['去鱼缸岛','又去岛上了']),isEmpty);
     expect(SimulatedDiaryQuality.repeatedTopics(['去鱼缸岛','一起画画']),isEmpty);
   });
 

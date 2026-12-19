@@ -78,7 +78,6 @@ class SimulatedDiaryQuality {
   static List<String> repeatedTopics(List<String> recent) {
     if(recent.length<2) return const [];
     return [for(final entry in {
-      '岛上散步与社交':RegExp('鱼缸岛|鲸鱼岛|岛上|岛服|鲸币'),
       '游戏厅':RegExp('游戏厅|街机|游戏币'),
       '创作':RegExp('作品集|做作品|写故事|画画'),
       '群聊':RegExp('群友|群聊|群里'),

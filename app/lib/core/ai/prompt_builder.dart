@@ -711,7 +711,8 @@ ANSWERED_HISTORY_ONLY = true
           .skipWhile((m) => m.id == latestUserMessageId)
           .take(2).takeWhile((m) => !m.createdAt.isAfter(instant) &&
               instant.difference(m.createdAt) < const Duration(hours:2));
-      final islandName = db.isSimulation || worldBookContext.hasRoleplay || freshTopicSourceOnly ? '' :
+      final islandName = db.isSimulation || worldBookContext.hasRoleplay ||
+          freshTopicSourceOnly || SpokenScope.appActivityTopic(latestUserText) ? '' :
           await IslandService.instance.chatIdentity(latestUserText,
             followUp: islandFollowUp && islandHistory.any((m) =>
                 !m.id.startsWith('fishbowl:') &&

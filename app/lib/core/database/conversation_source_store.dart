@@ -214,12 +214,13 @@ class ConversationSourceStore {
   }
 
   static Future<List<ConversationSourceMaterial>> materialsById(
-      DatabaseExecutor txn, Iterable<String> ids) async {
+      DatabaseExecutor txn, Iterable<String> ids, {bool transcriptOnly = false}) async {
     final keys = ids.toSet().toList();
     final result = <ConversationSourceMaterial>[];
     for (var start = 0; start < keys.length; start += 256) {
       final chunk = keys.skip(start).take(256).toList();
       final rows = await txn.query('messages',
+        columns: transcriptOnly ? messageColumns : null,
         where: "role IN ('user','assistant') AND id IN (${_slots(chunk.length)})",
         whereArgs: chunk);
       final byId = {for (final row in rows) row['id']: row};

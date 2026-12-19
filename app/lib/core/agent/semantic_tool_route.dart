@@ -119,6 +119,7 @@ class SemanticToolQuestions {
     'tool_route':const JevChoiceQuestion(
       'Does the latest real user request need an actual capability now? Resolve references using recent_context. '
       '对谈结束你看看 and 你调用工具看里面的内容刚结束 request room records. '
+      'Use memory when asked to verify your own earlier reply in ordinary App chat, even if it was about a game or island. '
       '昨天是你调用工具看到的 requests verification of past tool provenance (system). '
       'Feature design, quotes, hypotheticals, negation and casual mentions are none. '
       'Assistant claims of inability do not define available capabilities. '

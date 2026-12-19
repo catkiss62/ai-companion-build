@@ -186,6 +186,24 @@ class LocalSemanticIndex {
   Future<List<Float32List>> encodeBatch(List<String> texts, Duration budget) async =>
       (await _embed(texts, budget: budget)).vectors;
 
+  // Only committed, live items are submitted by the caller. Cache keys
+  // contain the current content and tags, never a reusable memory ID.
+  Future<void> warmItem(MemoryItem item) async {
+    if (!enabled || !item.sourceValid || !item.isActive ||
+        (!item.isCurrentFact && !item.isSharedExperience)) return;
+    if (_retryAfter != null && DateTime.now().isBefore(_retryAfter!)) return;
+    await (_loading ??= _load());
+    final chunks = {for (final part in _chunks(textFor(item))) keyFor(part): part};
+    await _restoreRequested(chunks.keys);
+    while (_building) {
+      await _currentBuild;
+    }
+    final missing = chunks.entries.where((e) => !_vectors.containsKey(e.key)).toList();
+    if (missing.isEmpty || status == 'unavailable') return;
+    _currentBuild = _build(missing, [chunks.keys.toSet()], 1, warmOnly: true);
+    await _currentBuild;
+  }
+
   /// Old archives are indexed asynchronously. A partially built index is never
   /// used to bias retrieval toward whichever rows happened to finish first.
   Future<Map<String, double>> search(
@@ -238,8 +256,19 @@ class LocalSemanticIndex {
       if (!_building) {
         _currentBuild = _build(missing, pendingItems, chunkKeysByText.length);
       }
-      timing('fallback_indexing');
-      return {};
+      // A new fact between turns should not knock out a warm corpus.
+      // Permit one short batch to finish. Cold starts, bulk imports and
+      // callers with an explicit deadline retain the immediate fallback.
+      if (queryBudget == null && indexedCount > 0 && missing.length <= 2) {
+        await _currentBuild?.timeout(const Duration(milliseconds: 320),
+            onTimeout: () {});
+      }
+      if (missing.any((e) => !_vectors.containsKey(e.key))) {
+        timing('fallback_indexing');
+        return {};
+      }
+      indexedCount = chunkKeysByText.length;
+      pendingCount = 0;
     }
     Stopwatch? embeddingClock;
     int? inferenceMs;
@@ -336,7 +365,7 @@ class LocalSemanticIndex {
   Future<void> _build(
     List<MapEntry<String, String>> missing,
     List<Set<String>> pendingItems,
-    int itemCount,
+    int itemCount, {bool warmOnly = false}
   ) async {
     _building = true;
     status = 'indexing';
@@ -368,8 +397,10 @@ class LocalSemanticIndex {
           final before = pendingItems.length;
           pendingItems.removeWhere((keys) => keys.every(_vectors.containsKey));
           _indexedThisBuild += before - pendingItems.length;
-          pendingCount = pendingItems.length;
-          indexedCount = itemCount - pendingCount;
+          if (!warmOnly) {
+            pendingCount = pendingItems.length;
+            indexedCount = itemCount - pendingCount;
+          }
           // Yield between batches so foreground inference can share CPU resources.
           await Future<void>.delayed(const Duration(milliseconds: 30));
         }

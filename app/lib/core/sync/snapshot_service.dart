@@ -229,7 +229,7 @@ class SnapshotService {
       // Freeze the clock, not the committed task. The portable task retains
       // usedMs while runtime grants/leases remain excluded from the archive.
       await CedarPlaySessionStore(db).pause(DateTime.now());
-      final exported = await db.exportAll();
+      final exported = await db.exportPortableState();
       final filtered=_collectionSettings(exported,{},false);
       final tables=exported['tables'] as Map;
       _compactIslandPreviews(tables);

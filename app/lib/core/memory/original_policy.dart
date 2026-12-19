@@ -11,11 +11,47 @@ class SpokenWindow {
 
   static final _date = RegExp(
       r'(?:\d{4}年)?\d{1,2}月\d{1,2}[号日]|\d{4}-\d\d-\d\d|(?:上上|上|本|这)(?:周|星期)[一二三四五六日天]|大前天|前天|昨天|今天');
-  static bool hasDate(String query) => _date.hasMatch(query);
+  // Use the same local civil dates and hour windows as their full forms.
+  // Only the history parser sees the expansion, never the user's source text.
+  static String _calendarText(String raw) => raw
+      .replaceAll(RegExp('昨晚|昨夜'), '昨天晚上')
+      .replaceAll('昨早', '昨天早上')
+      .replaceAll('昨日', '昨天')
+      .replaceAll('前晚', '前天晚上')
+      .replaceAll('今早', '今天早上')
+      .replaceAll('今晚', '今天晚上');
+  static bool hasDate(String query) => _date.hasMatch(_calendarText(query));
+
+  // Match a source phrase, not every occurrence of the word App. For
+  // instance “昨天说的 App 名字” asks about an actual subject.
+  static final appPlace = RegExp(
+      r'(?:在|从)?\s*(?:普通聊天|主聊天|应用内|App\s*(?:聊天|(?=里|内|中)))'
+      r'(?:记录)?\s*(?:里|内|中)?|(?:在|从)\s*App(?![a-z])',
+      caseSensitive: false);
+
+  static String _subject(String query, Iterable<String> periods) {
+    final topic = query.replaceAll(_date, ' ')
+        .replaceAll(RegExp(periods.join('|')), ' ')
+        .replaceAll(appPlace, ' ')
+        .replaceAll(RegExp('还记得|聊天记录|查一下|我们|咱们|哪些|什么|来着|一下|内容|原话|聊|说|提到|提过|谈|了|过|啥|吗|的|在|从|到|至|你|我'), ' ')
+        .replaceAll(RegExp(r'[\s，。？！、,?!~～—]+'), ' ').trim();
+    // “都聊了些什么” and “你跟我说了啥” are whole-window questions.
+    // Do not erase 都/跟 inside a real subject such as 成都 or 跟团游.
+    final residue = topic.replaceAll(' ', '');
+    if (RegExp(r'^(?:都|些|有|跟|和|与|对|还|呢|呀|啊|分别|大概|主要|关于|话题)*$')
+        .hasMatch(residue)) return '';
+    return topic;
+  }
+
   static SpokenWindow? parse(String query, DateTime now) {
     if (query.length > 160 || outside(query)) return null;
+    query = _calendarText(query);
     final days = _date.allMatches(query).toList();
-    DateTime? start = ConversationRecallPolicy.historyDay(query, now:now);
+    // A short spoken question often has no written question mark.
+    final asks = RegExp(r'(?:多少|几号|几点|哪里|哪儿|哪个|哪天|是谁|什么时候)\s*$')
+        .hasMatch(query);
+    DateTime? start = ConversationRecallPolicy.historyDay(
+        asks ? '$query？' : query, now:now);
     DateTime? last = start;
     if (days.length == 2 && RegExp(r'^\s*(?:到|至|~|～|—|-)\s*$').hasMatch(
         query.substring(days.first.end, days.last.start)) &&
@@ -36,10 +72,8 @@ class SpokenWindow {
         if (RegExp(r.key).hasMatch(query)) h = r.value;
       }
     }
-    final subject = query.replaceAll(_date, ' ').replaceAll(RegExp(hours.keys.join('|')), ' ')
-        .replaceAll(RegExp('还记得|聊天记录|查一下|我们|咱们|哪些|什么|来着|一下|内容|原话|聊|说|提到|提过|谈|了|过|啥|吗|的|在|从|到|至|你|我'), ' ');
     return SpokenWindow(DateTime(start.year,start.month,start.day,h.$1),
-        DateTime(last.year,last.month,last.day,h.$2),subject.trim());
+        DateTime(last.year,last.month,last.day,h.$2),_subject(query, hours.keys));
   }
   // Which records are allowed is decided by the real source and session.
   // A product name in an ordinary message must never disable original search.

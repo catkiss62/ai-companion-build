@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../database/app_database.dart';
+import '../memory/spoken_scope.dart';
 import 'island_service.dart';
 import 'island_nickname.dart';
 
@@ -11,7 +12,7 @@ abstract final class IslandNotebook {
   static final _history = RegExp('还记得|上次|那次|之前|最近|以前|过去|哪次|回忆|昨天|前天|今天|那天');
   static final _stop = RegExp('不想听|别提|别说|不说|不要提|不用查|别查|不要查|别翻|别回忆|不想聊|别聊');
   static final _query = RegExp('查一下|查查|翻翻|查记录|记录|见过|遇见|怎么|谁|哪里|哪儿|去了|去过|见了|碰到|遇到|玩了|吃了|干嘛|做了|干了|发生|有趣|好玩|开心|讲讲|说说|分享|记得|回忆|聊聊|经历|感觉|怎么样|如何|趣事|印象|有啥|什么');
-  static final _follow = RegExp('她呢|然后呢|后来|上次|那次|那家|那条鱼|那个朋友|那天|好吃吗|还有呢|那里|怎么样|聊了什么');
+  static final _follow = RegExp('她呢|然后呢|后来|上次|那次|那家|那条鱼|那个朋友|那天|好吃吗|还有呢|那里|怎么样|聊了什么|做了什么|干了什么|去了哪');
   static String _day(int ms) => DateTime.fromMillisecondsSinceEpoch(ms,isUtc:true)
       .add(const Duration(hours:8)).toIso8601String().substring(0,10);
   static Set<String> _terms(String value) {
@@ -33,6 +34,9 @@ abstract final class IslandNotebook {
   static final _date = RegExp(r'(?<!\d)(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]?');
   static final _dayOnly = RegExp(r'(?<![\d月])(\d{1,2})[日号]');
   static final _lookup = RegExp('查一下|查查|翻翻|查记录|记录');
+  static final _destination = RegExp(r'去(?:过|了)?[^\s，。！？?、]{1,18}?(?:了?吗|了?没|了?么|[？?])');
+  static final _action = RegExp(
+      r'去(?:过|了)?[^\s，。！？?、]+|去过$|做了|干了|玩了|吃了|看了|逛了|喝了|买了|约了|见了|说了');
 
   // Keep actual date occurrences separate from identical-looking nicknames.
   static ({String remaining, List<String> names}) _protect(String q, Map profile) {
@@ -53,13 +57,22 @@ abstract final class IslandNotebook {
         if(value is String && value.trim().length>=2) known.add(islandNickname(value));
       }
     }
+    final byLength = known.toList()..sort((a,b)=>b.length.compareTo(a.length));
     final position=RegExp(r'(遇到|碰到|遇见|见过|见了|和|跟|与)(?:了)?'
         r'([^\s，。！？?、]{1,32}?)(?=了?吗|了?没|聊|说过|一起|的记录|[，。！？?]|$)');
     q=q.replaceAllMapped(position,(m){
-      final name=m[2]!;
+      final candidate=m[2]!;
+      // A longer complete nickname beats a shorter known prefix. Unknown
+      // island visitors can still be followed directly by an action.
+      final knownName = byLength.where((n) => candidate.startsWith(n) &&
+          (n == candidate || _action.matchAsPrefix(candidate,n.length) != null))
+          .firstOrNull;
+      final action = _action.firstMatch(candidate);
+      final name = knownName ?? (action != null && action.start > 0
+          ? candidate.substring(0,action.start) : candidate);
       if(RegExp('^(?:什么|谁|哪些|哪个|有趣|好玩|朋友|你|我|她|他|过|啥|大家|了)').hasMatch(name)
           || _island.hasMatch(name) || _date.hasMatch(name) || _history.hasMatch(name)) return m[0]!;
-      return '${m[1]}${save(name)}';
+      return '${m[1]}${save(name)}${candidate.substring(name.length)}';
     });
     q=q.replaceAllMapped(RegExp(r'(?:岛上|岛里|岛内)(?:查一下|查查|翻翻)?([^\s，。！？?]{1,32}?)的记录'),(m){
       final name=m[1]!;
@@ -68,7 +81,7 @@ abstract final class IslandNotebook {
     });
     // Parse a full addressed name first. A known short name is not a
     // prefix licence for a different person, even if the longer name is new.
-    for(final name in known.toList()..sort((a,b)=>b.length.compareTo(a.length))){
+    for(final name in byLength){
       if(!q.contains(name) || _dayOnly.hasMatch(name) || _date.hasMatch(name)) continue;
       final token=RegExp(RegExp.escape(name)+r'(?=$|[\s，。！？?、]|的|呢|吗|在|去|有没有|怎么样|怎么|是否|后来|最近|和|跟|与|聊|说|还|来了)');
       if(token.hasMatch(q)) q=q.replaceAll(token,save(name));
@@ -85,7 +98,8 @@ abstract final class IslandNotebook {
 
   static Future<String> prompt(AppDatabase db,String question, DateTime now,
       {Iterable<String> recent = const [], IslandService? service}) async {
-    if (db.isSimulation || question.isEmpty || question.length>240 || _stop.hasMatch(question)) return '';
+    if (db.isSimulation || question.isEmpty || question.length>240 ||
+        _stop.hasMatch(question) || SpokenScope.appActivityTopic(question)) return '';
     final explicit = _island.hasMatch(question);
     final follow = _follow.hasMatch(question) && recent.any((id)=>id.startsWith('fishbowl:'));
     if (!explicit && (!follow ||
@@ -96,7 +110,8 @@ abstract final class IslandNotebook {
       if(profile==null) return '';
       final parsed=_protect(question,profile);
       final rest=parsed.remaining;
-      final asks=_query.hasMatch(rest);
+      final asks=_query.hasMatch(rest) ||
+          (parsed.names.isNotEmpty && _destination.hasMatch(rest));
       final clock=now.millisecondsSinceEpoch;
       final calendar=_day(clock);
       final full=_date.firstMatch(rest);

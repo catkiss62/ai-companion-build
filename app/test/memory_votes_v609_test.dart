@@ -1,0 +1,134 @@
+import 'dart:convert';
+
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/database/derived_source_store.dart';
+import 'package:ai_companion_localfirst/core/memory/memory_browse_repository.dart';
+import 'package:ai_companion_localfirst/core/memory/memory_revision.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/models/memory_item.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  late AppDatabase db;
+  final start = DateTime(2026, 9, 10, 12);
+  const text = '用户打算周日去看电影';
+
+  setUp(() async {
+    db = await AppDatabase.createForTesting(databaseFactoryFfi);
+  });
+  tearDown(() => db.closeForTesting());
+
+  Future<void> message(String id, int day, {String role = 'user'}) =>
+      db.insertMessage(ChatMessage(id: id, role: role, content: text,
+          createdAt: start.add(Duration(days: day))));
+
+  Future<MemoryItem> vote(String user, int day, String reply, {
+      String content = text,
+      String dependency = 'user_basis',
+      MemoryItem? target,
+      String? state,
+      double importance = .8,
+      double confidence = .9,
+    }) async {
+    final ok = await db.insertMemory(
+      kind: 'user_profile', content: content,
+      subjectKey: 'user.movie', importance: importance, confidence: confidence,
+      source: 'conversation_turn:$reply',
+      sourceUserMessageId: user, sourceAssistantMessageId: reply.split('@').first,
+      sourceContextJson: jsonEncode({'dependency': dependency}),
+      sourceObservedAt: start.add(Duration(days: day)),
+      factState: state,
+      evidenceMode: target == null ? 'auto' : 'reinforce',
+      targetMemoryId: target?.id,
+      expectedTarget: target == null ? null : MemoryRevisionSnapshot.capture(target),
+    );
+    expect(ok, isTrue);
+    return (await db.listMemories()).single;
+  }
+
+  Future<void> withdraw(String user) async {
+    final sql = await db.database;
+    await sql.transaction((txn) =>
+        DerivedSourceStore.revoke(txn, user, 0, keepUserBasis: false));
+  }
+
+  test('same user revision is idempotent across retry, paraphrase and reroll', () async {
+    await message('u@r1', 0);
+    await message('second', 1);
+    final first = await vote('u@r1', 0, 'a@r0', state: 'ongoing');
+    await vote('u@r1', 0, 'a@r1');
+    final replay = await vote('u@r1', 0, 'a@r2', target: first,
+        content: '周日用户准备去电影院', state: 'completed',
+        confidence: 1, importance: 1);
+    expect(replay.evidenceCount, 1);
+    expect(replay.importance, first.importance);
+    expect(replay.confidence, first.confidence);
+    expect(replay.factState, first.factState);
+    expect(replay.updatedAt, first.updatedAt);
+    expect(await db.memoryEvidenceFor(first.id), hasLength(1));
+    final later = await vote('second', 1, 'b@r0');
+    expect(later.evidenceCount, 2);
+    expect(later.confidence, greaterThan(first.confidence));
+    expect(later.lastEvidenceAt, start.add(const Duration(days: 1)));
+  });
+
+  test('read-time legacy support keeps archived text and excludes rerolls', () async {
+    await message('u', 0);
+    final first = await vote('u', 0, 'a@r0');
+    final sql = await db.database;
+    final row = (await db.memoryEvidenceFor(first.id)).single;
+    for (final n in [1, 2]) {
+      await sql.insert('memory_evidence', {...row, 'id': 'duplicate$n',
+        'source': 'conversation_turn:a@r$n', 'evidence_text': '旧版改写$n',
+        'relation': 'reinforced'});
+      await DerivedSourceStore.link(sql, kind: 'memory_evidence',
+          ownerId: 'duplicate$n', sourceId: 'u', revision: 0, role: 'user_basis');
+    }
+    await sql.update('memory_items', {'evidence_count': 3});
+    expect((await db.memoryById(first.id))!.evidenceCount, 1);
+    expect((await db.memoryMaintenanceCandidates()).single.evidenceCount, 1);
+    expect((await MemoryBrowseRepository(db).page()).items.single.evidenceCount, 1);
+    expect((await sql.query('memory_items')).single['evidence_count'], 3);
+    expect(await db.memoryEvidenceFor(first.id), hasLength(3));
+
+    await message('v', 1);
+    final later = await vote('v', 1, 'b@r0');
+    expect(later.evidenceCount, 2);
+    expect((await sql.query('memory_items')).single['evidence_count'], 2);
+    expect(await db.memoryEvidenceFor(first.id), hasLength(4));
+    await withdraw('v');
+    expect((await sql.query('memory_items')).single['evidence_count'], 1);
+  });
+
+  for (final state in ['completed', 'cancelled']) {
+    test('withdrawing the only $state vote restores independent support', () async {
+      await message('older', 0);
+      await message('later', 1);
+      final older = await vote('older', 0, 'a@r0', state: 'ongoing');
+      final later = await vote('later', 1, 'b@r0', state: state, importance: 1);
+      expect(later.factState, state);
+      await withdraw('later');
+      final item = (await db.memoryById(older.id))!;
+      expect(item.factState, 'ongoing');
+      expect(item.recallPolicy, isNot('followup'));
+      expect(item.importance, closeTo(older.importance, .000001));
+      expect(item.confidence, closeTo(older.confidence, .000001));
+      expect(item.evidenceCount, 1);
+      expect(item.lastEvidenceAt, start);
+    });
+  }
+
+  test('joint and external outcomes do not consume the user-only vote', () async {
+    await message('u', 0);
+    await message('a', 0, role: 'assistant');
+    final first = await vote('u', 0, 'a@r0', dependency: 'joint_basis');
+    await vote('u', 0, 'b@r0', dependency: 'external_outcome');
+    final mine = await vote('u', 0, 'c@r0');
+    expect(mine.evidenceCount, 3);
+    await withdraw('u');
+    expect((await db.memoryById(first.id))!.evidenceCount, 1);
+  });
+}

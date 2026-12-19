@@ -109,6 +109,24 @@ void main(){
     expect(QqContextEvidence.personalText('帮我明天提醒'),'帮我明天提醒');
   });
 
+  test('an unquoted forwarded turn stays with its speaker across clauses',(){
+    const personal=QqContextEvidence.personalText;
+    for(final text in [
+      '群友小李：我喜欢橙子，我更喜欢喝茶',
+      '群友小李：\n我喜欢橙子。\n我更喜欢喝茶',
+      '小李在群里说我喜欢橙子，我更喜欢喝茶',
+      '群友说：我想出去玩；帮我明天提醒带伞',
+      '群友说“我喜欢橙子，我喜欢喝茶',
+    ]) {
+      expect(personal(text),isEmpty,reason:text);
+    }
+    expect(personal('群友小李说“我喜欢橙子”，但我喜欢喝茶'),'我喜欢喝茶');
+    expect(personal('群友小李说：\n“我喜欢橙子”\n我自己喜欢梨'),'我自己喜欢梨');
+    expect(personal('我喜欢梨，群友小李：我喜欢橙子，我喜欢喝茶'),'我喜欢梨');
+    expect(personal('群友小李：我喜欢橙子，我爱喝茶。而我本人喜欢梨，我更爱苹果'),
+        '我本人喜欢梨。我更爱苹果');
+  });
+
   test('natural search and directory-only follow-up stay on the receipted group',()async{
     final sql=await db.database;
     await seed(label:'松林客栈',text:'一起看紫色珊瑚');
@@ -204,6 +222,32 @@ void main(){
   test('an unknown named group is not substituted with the sole known group',()async{
     await seed();final r=await tool('qq_history.search',{'query':'你能看到不存在的海鸥这个群吗'},latest:'你能看到不存在的海鸥这个群吗');
     expect(r.goalSatisfied,false);expect(r.promptData,isNot(contains('铃兰')));
+  });
+  test('an explicit missing group cannot be rewritten to a different archive',()async{
+    await seed(label:'鲸群',text:'无关群的原话');
+    final sql=await db.database;
+    for(final question in ['看看「蓝鲸群」的群消息','帮我查一下蓝鲸群的记录']) {
+      final automatic=await QqContextEvidence.read(sql,question);
+      expect(automatic.lookedUp,isTrue);
+      expect(automatic.evidence,isNull);
+      expect(automatic.text,contains('目录'));
+      expect(automatic.text,isNot(contains('无关群的原话')));
+      final direct=await QqHistoryReader(sql).search(question,keyword:'无关群');
+      expect(direct.resolved,isFalse);
+      expect(direct.text,isNot(contains('无关群的原话')));
+      final rewritten=await tool('qq_history.search',{'query':'看看鲸群的记录'},latest:question);
+      expect(rewritten.goalSatisfied,false);
+      expect(rewritten.promptData,isNot(contains('无关群的原话')));
+      final wrong=await tool('qq_history.read',{'conversation_id':cid('a')},latest:question);
+      expect(wrong.succeeded,false);
+    }
+    await seed(target:'b',label:'蓝鲸群',text:'蓝鲸自己的发言');
+    final selected=await QqContextEvidence.read(sql,'看看「蓝鲸群」的群消息');
+    expect(selected.text,contains('蓝鲸自己的发言'));
+    expect(selected.text,isNot(contains('无关群的原话')));
+    final switched=await QqContextEvidence.read(sql,'刚才查的是蓝鲸群，改查「鲸群」的群消息');
+    expect(switched.text,contains('无关群的原话'));
+    expect(switched.text,isNot(contains('蓝鲸自己的发言')));
   });
   test('production read rejects a different group when the user specified a known name',()async{
     await seed();await seed(target:'b',label:'另一群',text:'WRONG_TARGET_SECRET');

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../database/app_database.dart';
+import '../database/turn_context_source.dart';
 import '../models/daily_continuity.dart';
 import '../models/unfinished_thread.dart';
 import '../relationship/relationship_presentation.dart';
@@ -124,7 +125,7 @@ class DailyContinuityEngine {
     final from = start.millisecondsSinceEpoch, until = end.millisecondsSinceEpoch;
     final rows = await sql.rawQuery('''
       SELECT t.* FROM unfinished_threads t
-      WHERE t.status = 'active' AND t.created_at < ?
+      WHERE t.status = 'active' AND ${TurnContextSource.threadWhere('t')} AND t.created_at < ?
         AND t.updated_at >= ? AND t.updated_at < ?
         AND (t.created_at >= ? OR EXISTS (
           SELECT 1 FROM messages m
@@ -178,7 +179,7 @@ class DailyContinuityEngine {
         DailyContinuityThread(
           id: thread.id,
           title: thread.title,
-          detail: _compact(thread.detail, 220),
+          detail: DailyContinuityRecord.compact(thread.detail, 220),
           topicKey: thread.topicKey,
           updatedOnDay: true,
         ),
@@ -195,7 +196,7 @@ class DailyContinuityEngine {
           (care) => DailyContinuityCare(
             id: care.id,
             label: care.label,
-            text: _compact(care.text, 240),
+            text: DailyContinuityRecord.compact(care.text, 240),
             updatedAt: care.updatedAt,
             topicKey: care.topicKey,
           ),
@@ -215,7 +216,7 @@ class DailyContinuityEngine {
       if (!awarenessSeen.add(key)) continue;
       final summary = observation.summary.trim();
       if (summary.isEmpty) continue;
-      awarenessSummaries.add(_compact(summary, 160));
+      awarenessSummaries.add(DailyContinuityRecord.compact(summary, 160));
       if (awarenessSummaries.length >= 2) break;
     }
 
@@ -268,11 +269,6 @@ class DailyContinuityEngine {
     final month = local.month.toString().padLeft(2, '0');
     final day = local.day.toString().padLeft(2, '0');
     return '${local.year}-$month-$day';
-  }
-
-  String _compact(String text, int max) {
-    final cleaned = text.trim().replaceAll(RegExp(r'\s+'), ' ');
-    return cleaned.length <= max ? cleaned : '${cleaned.substring(0, max)}…';
   }
 
   String _fingerprint(Object payload) {

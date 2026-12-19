@@ -178,6 +178,16 @@ void main() {
       expect(await db.recallConversationSummaries('蓝色贝壳', before: at), isEmpty);
       expect((await db.recallConversationSummaries('园艺花盆', limit: 20)).length, 2);
     });
+    test('date boundaries apply before the two summary slots are filled',() async {
+      for (final hours in [-1,0,24,25]) {
+        final when=at.add(Duration(hours:hours));
+        await db.insertConversationSummary(fromAt:when,
+            toAt:when.add(const Duration(seconds:10)),summary:'蓝色贝壳 $hours');
+      }
+      final rows=await db.recallConversationSummaries('蓝色贝壳',
+          notBefore:at,before:at.add(const Duration(days:1)));
+      expect(rows.single.summary,'蓝色贝壳 0');
+    });
     test('source evidence uses actual complete pair, omits reasoning and deduplicates', () async {
       await db.insertMessage(message(0, 'user', '海边拾到蓝色贝壳'));
       await db.insertMessage(message(1, 'assistant', '留作纪念吧'));

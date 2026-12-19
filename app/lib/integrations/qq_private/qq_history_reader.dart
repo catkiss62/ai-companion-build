@@ -28,7 +28,7 @@ class QqHistoryReader {
     final requested=kind=='all'?QqHistoryCatalog.kindFor(query):kind;
     final directory=await QqHistoryCatalog(sql).list(scope:scope,kind:requested,resetAt:await _reset());
     final matches=QqHistoryCatalog.namedMatches(query,directory);
-    final unknown=matches.isEmpty && QqHistoryCatalog.namedReference(query);
+    final unknown=requested!='private' && matches.isEmpty && QqHistoryCatalog.namedReference(query);
     final listOnly=RegExp(r'哪些群|什么群|群列表|档案目录|会话列表').hasMatch(query);
     final chosen=matches.length==1?matches.single:!unknown && matches.isEmpty && directory.length==1?directory.single:null;
     if(keyword.trim().isNotEmpty && !unknown && matches.length<2) {

@@ -160,7 +160,7 @@ void main() {
       'start': 1, 'end': 2,
       'scenes': <ArtMap>[
         {
-          'after': 1, 'note': '雨伞', 'scene': 'umbrella',
+          'after': 1, 'note': '雨伞', 'scene': 'umbrella', 'unconfirmed': true,
           'chars': <ArtMap>[
             {'name': '小鲸鱼', 'outfit': ['coat']},
           ],
@@ -169,6 +169,7 @@ void main() {
     });
     await tester.pumpWidget(_shell(art));
     expect(art.drawn, isEmpty);
+    expect(find.textContaining('可能再次计费'), findsOneWidget);
     expect(find.byType(NovelTintText), findsNWidgets(2));
     final button = find.text('点击生图');
     final paragraphs = find.byType(NovelTintText);

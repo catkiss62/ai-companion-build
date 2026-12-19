@@ -80,6 +80,28 @@ void main() {
     },
   );
 
+  test('quotes from another speaker cannot complete the owner’s ongoing topic', () async {
+    await say('progress', '《潮汐邮局》现在在第十集', 0);
+    await say('quote', '群友小李说“我把《潮汐邮局》看完了”', 5);
+    await say('bare', '看完了', 6);
+    await say('forward', '群友小李：我喜欢这部剧，我把《潮汐邮局》看完了', 7);
+    final evidence = await recall();
+    expect(evidence.completed, isFalse);
+    expect(evidence.prompt, isNot(contains('看完了')));
+    final fence = (await db.captureBrainWorkFence(
+      settingKeys: ['conversation_context_reset_at'],
+    ))!;
+    final recent = await ProactiveTopicEvidence(db).recentUserQuotes(
+      fence: fence, now: start.add(const Duration(minutes: 10)),
+    );
+    expect(recent.map((m) => m.id), ['progress', 'bare']);
+    await say('mine', '群友小李说“我还没看到结局”，我把《潮汐邮局》看完了', 11);
+    final done = await recall();
+    expect(done.completed, isTrue);
+    expect(done.prompt, contains('我把《潮汐邮局》看完了'));
+    expect(done.prompt, isNot(contains('群友')));
+  });
+
   test(
     'named draft finds a bare completion across episode updates and one aside',
     () async {

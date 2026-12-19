@@ -10,6 +10,7 @@ import '../lib/core/memory/local_semantic_index.dart';
 import '../lib/core/memory/original_policy.dart';
 import '../lib/core/memory/original_recall.dart';
 import '../lib/core/memory/recall_provider.dart';
+import '../lib/core/memory/spoken_scope.dart';
 import '../lib/core/memory/turn_recall_trace.dart';
 import '../lib/core/models/chat_message.dart';
 import '../lib/core/models/world_book_turn_context.dart';
@@ -54,6 +55,27 @@ void main(){
     expect(r.contains(DateTime(2026,1,2)),isFalse);
     expect(SpokenWindow.parse('昨天在群聊里说了什么？',now),isNull);
     expect(SpokenWindow.parse('昨天我去车站了',now),isNull);
+  });
+  test('calendar wording keeps specific subjects and distinguishes activities from archives',(){
+    for(final q in ['昨天我们都聊了什么？','昨天都聊了些什么？','昨天你跟我说了什么？']){
+      final day=SpokenScope.resolve(q,now).window!;
+      expect(day.from,DateTime(2025,12,31),reason:q);
+      expect(day.topic,isEmpty,reason:q);
+    }
+    expect(SpokenWindow.parse('昨天说过成都吗？',now)!.topic,'成都');
+    final night=SpokenWindow.parse('昨晚我说的快递编号是多少？',now)!;
+    expect(night.from,DateTime(2025,12,31,18));
+    expect(night.until,DateTime(2026,1,1));
+    expect(night.topic,contains('快递编号'));
+    expect(SpokenWindow.parse('昨晚我说的快递编号是多少',now)!.from,night.from);
+    expect(SpokenScope.resolve('昨晚和前晚我们聊了什么？',now).admit,isFalse);
+    expect(SpokenScope.resolve('昨晚我去看烟花了',now).kind,SpokenScopeKind.ordinary);
+    expect(SpokenScope.resolve('昨天我们在App里说过游戏厅吗？',now).window!.topic,'游戏厅');
+    expect(SpokenScope.resolve('昨天在普通聊天里说过鱼缸岛吗？',now).window!.topic,'鱼缸岛');
+    for(final q in ['昨天在游戏厅里说过什么？','昨天在岛上说过什么？',
+        '昨天在App里查一下鱼缸岛的记录','昨晚在QQ群里说过什么？']){
+      expect(SpokenScope.resolve(q,now).kind,SpokenScopeKind.externalArchive,reason:q);
+    }
   });
   test('due date uses speaker day, not query day. uncertainty and cancellations abstain',(){
     final said=DateTime(2025,12,30,23,59);
@@ -132,6 +154,21 @@ void main(){
       final again=await ConversationHistoryReader(db).recallDay(early,anchor:now,query:'昨天说过的船票编号是什么？');
       expect(again,contains('Z193'));
       expect(await find('昨天上午说过的船票是什么？'),isNot(contains('散步看花')));
+    });
+    test('calendar overview and evening use the same window in original recall and fallback',()async{
+      final day=DateTime(2025,12,31);
+      await add('daytime','快递编号 A122，记得去取',DateTime(2025,12,31,8));
+      await add('night','快递编号 B233，记得去取',DateTime(2025,12,31,20));
+      await add('next','快递编号 C344，记得去取',DateTime(2026,1,1,1));
+      for(final q in ['昨天我们都聊了什么？','昨晚我说的快递编号是多少？']){
+        final original=await find(q);
+        final fallback=await ConversationHistoryReader(db).recallDay(day,anchor:now,query:q);
+        for(final result in [original,fallback]){
+          expect(result,contains('B233'),reason:q);
+          expect(result, isNot(contains('C344')),reason:q);
+          expect(result.contains('A122'),q.startsWith('昨天'),reason:q);
+        }
+      }
     });
     test('reuse embeddings, reject stale, deleted, excluded, future and reset sources',()async{
       final earlier=DateTime(2025,12,29);

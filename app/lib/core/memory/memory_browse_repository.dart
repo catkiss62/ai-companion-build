@@ -1,4 +1,5 @@
 import '../database/app_database.dart';
+import '../database/derived_source_store.dart';
 import '../models/memory_item.dart';
 
 class MemoryBrowseCursor {
@@ -74,7 +75,7 @@ class MemoryBrowseRepository {
       limit: pageSize + 1,
     );
     final items = List<MemoryItem>.unmodifiable(
-      rows.take(pageSize).map(MemoryItem.fromDb),
+      (await DerivedSourceStore.countedRows(database, rows)).take(pageSize).map(MemoryItem.fromDb),
     );
     final last = items.isEmpty ? null : items.last;
     return MemoryBrowsePage(
@@ -110,7 +111,7 @@ class MemoryBrowseRepository {
           orderBy: 'created_at ASC, id ASC',
           limit: _pageSize,
         );
-        items.addAll(rows.map(MemoryItem.fromDb));
+        items.addAll((await DerivedSourceStore.countedRows(txn, rows)).map(MemoryItem.fromDb));
         if (rows.length < _pageSize) break;
         afterCreatedAt = rows.last['created_at'] as int;
         afterId = rows.last['id'] as String;
@@ -132,6 +133,7 @@ class MemoryBrowseRepository {
       orderBy: 'importance DESC, updated_at DESC, id ASC',
       limit: limit.clamp(1, 100).toInt(),
     );
-    return List<MemoryItem>.unmodifiable(rows.map(MemoryItem.fromDb));
+    return List<MemoryItem>.unmodifiable(
+        (await DerivedSourceStore.countedRows(database, rows)).map(MemoryItem.fromDb));
   }
 }

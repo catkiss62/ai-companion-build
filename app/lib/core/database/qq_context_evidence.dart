@@ -49,19 +49,44 @@ class QqContextEvidence {
     r'(?:[^\s，。！？；,;“”「」‘’"：:\n]{1,24}?\s*)?'
     r'(?:发来|说[：:了过]?|转发|发的|提到|[：:])|(?:群聊|群记录|聊天记录)[：:]');
   static final _own = RegExp(
-    r'(?:^|[，。；,;\n！？])\s*(?:但(?:是)?|而|不过|其实|更正[一下]*[：:]?)?\s*'
-    r'((?:我(?!们)|帮我|请帮我|提醒我|明天提醒我)[^，。！？；,;“”「」‘’"\n]+)');
+    r'^(?:但(?:是)?|而|不过|其实|至于|更正[一下]*[：:]?)?\s*'
+    r'((?:我(?!们)|帮我|请帮我|提醒我|明天提醒我).+)');
+  static final _backToOwner = RegExp(
+    r'^(?:(?:而|至于)\s*我(?!们)|(?:但(?:是)?|不过)\s*我(?:自己|本人|这边|的话|倒是)|'
+    r'我(?:自己|本人|这边)?\s*[：:]|我(?:本人|这边|自己则|自己倒是))');
+  static final _breaks = RegExp(r'[，。；,;\n！？!?]');
   static String personalText(String raw) {
     if (!_external.hasMatch(raw) && !archiveRequest(raw)) return raw;
     // Keep the original chat intact. Only independent owner clauses are
     // usable by growth, pending-task and personality evidence checks.
     final plain=raw.replaceAll(RegExp(r'“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*"|『[^』]*』' r"|'[^']*'"), '\uFFFC');
     if(RegExp(r'[“”「」‘’"『』]' r"|'").hasMatch(plain)) return '';
-    return _own.allMatches(plain)
-        .where((m)=>!RegExp(r'(?:说过?|提到|转发|[：:])\s*$').hasMatch(plain.substring(0,m.start)))
-        .map((m)=>m[1]!.trim())
-        .where((v)=>!v.contains('\uFFFC') && !_external.hasMatch(v) &&
-            !_channel.hasMatch(v) && !archiveRequest(v)).join('。');
+    final own = <String>[];
+    var reporting = false;
+    var awaitingQuote = false;
+    for (final part in plain.split(_breaks)) {
+      final clause = part.trim();
+      if (clause.isEmpty) continue;
+      final speaker = _external.firstMatch(clause);
+      if (speaker != null) {
+        // Closing a delimited quote ends the speaker's turn. A comma or
+        // newline inside an unquoted transcript does not change the speaker.
+        final tail = clause.substring(speaker.end).trim();
+        awaitingQuote = tail.isEmpty;
+        reporting = !tail.startsWith('\uFFFC');
+        continue;
+      }
+      if (awaitingQuote && clause.startsWith('\uFFFC')) reporting = false;
+      awaitingQuote = false;
+      if (reporting && !_backToOwner.hasMatch(clause)) continue;
+      reporting = false;
+      final text = _own.firstMatch(clause)?[1]?.trim();
+      if (text != null && !text.contains('\uFFFC') &&
+          !_channel.hasMatch(text) && !archiveRequest(text)) {
+        own.add(text);
+      }
+    }
+    return own.join('。');
   }
 
   static ConversationSourceMaterial projected(ConversationSourceMaterial raw) {

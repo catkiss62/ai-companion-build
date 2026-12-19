@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../database/conversation_source_store.dart';
+import '../database/qq_context_evidence.dart';
 import '../fishbowl/island_recall.dart';
 import '../memory/conversation_recall_policy.dart';
 import '../memory/local_semantic_index.dart';
@@ -138,8 +139,18 @@ class ProactiveTopicEvidence {
     final result = <ChatMessage>[];
     DateTime? anchorAt;
     var asides = 0;
-    for (final message in ordered) {
+    for (final raw in ordered) {
+      final message = raw.isUser
+          ? raw.copyWith(content: QqContextEvidence.personalText(raw.content))
+          : raw;
+      if (message.content != raw.content) anchorAt = null;
       final text = message.content.trim();
+      // A turn owned by a different speaker is a hard boundary. A later
+      // bare "finished it" must not inherit an earlier user title across it.
+      if (text.isEmpty) {
+        anchorAt = null;
+        continue;
+      }
       final names = titlesIn(text);
       final exact = names.isNotEmpty
           ? names.every(titles.contains)
@@ -269,8 +280,8 @@ class ProactiveTopicEvidence {
       messages.add(
         ChatMessage(
           id: id,
-          role: source?.isOrdinary == true ? row['role'] as String : 'unavailable',
-          content: source?.isOrdinary == true ? text : '',
+          role: source?.mayGrow == true ? row['role'] as String : 'unavailable',
+          content: source?.mayGrow == true ? text : '',
           createdAt: DateTime.fromMillisecondsSinceEpoch(
             row['created_at'] as int,
           ),
@@ -314,8 +325,10 @@ class ProactiveTopicEvidence {
                 sql,
                 row['id'] as String,
               );
-              if (source?.isOrdinary != true) continue;
-              messages.add(ChatMessage.fromDb(row));
+              if (source?.mayGrow != true) continue;
+              final text = QqContextEvidence.personalText(row['content'] as String);
+              if (text.trim().isEmpty) continue;
+              messages.add(ChatMessage.fromDb(row).copyWith(content: text));
               if (messages.length == 6) break;
             }
             return messages.reversed.toList(growable: false);

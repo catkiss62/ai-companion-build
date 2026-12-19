@@ -30,12 +30,14 @@ class _Paths extends PathProviderPlatform {
 
 class _Planner implements DeepSeekClient {
   final inputs = <ArtMap>[];
+  final entered = Completer<void>();
   Completer<void>? gate;
   bool empty = false;
   Future<ArtMap> _plan(Invocation call) async {
     final prompts = call.namedArguments[#messages] as List;
     final input = jsonDecode(prompts.last['content']) as ArtMap;
     inputs.add(input);
+    if (!entered.isCompleted) entered.complete();
     await gate?.future;
     final start = input['start'];
     return {
@@ -57,10 +59,14 @@ class _Planner implements DeepSeekClient {
 
 class _Renderer extends IllustrationClient {
   int renders = 0;
+  final entered = Completer<void>();
+  Completer<void>? gate;
   @override
   Future<IllustrationBytes> generatePrepared(IllustrationConnection connection,
       Map<String, dynamic> body, {Future<void>? cancel}) async {
     renders++;
+    if (!entered.isCompleted) entered.complete();
+    if (gate != null) await gate!.future;
     throw const IllustrationFailure('quota');
   }
 }
@@ -138,6 +144,62 @@ void main() {
     final frame = art.batchesFor(m.id).single['scenes'].first;
     expect(frame['error'],contains('额度'));
     expect(frame['saved'],isNot(true));
+  });
+  test('global off stops early and final planning, including implicit tag translation', () async {
+    await art.saveSettings({'mode':'auto', 'cuteLook':'蓝色长发'});
+    await SecureConfig.instance.writeIllustration(const IllustrationConnection(
+      baseUrl:'https://example.invalid',apiKey:'fixture',enabled:false));
+    final chunk = ['海' * 80, '云' * 40, '雨' * 40, '最后一段'].join('\n');
+    art.preview(chunk);
+    await art.settle();
+    final m = await save(chunk);
+    await art.settle();
+    expect(planner.inputs, isEmpty);
+    expect(renderer.renders, 0);
+    expect(art.batchesFor(m.id), isEmpty);
+    expect(await db.getSetting(ImmersiveRoomRepository.artPrefix(room.id)+m.id+':'), isNull);
+  });
+  test('leaving during initial planning preserves both windows without replay', () async {
+    await art.saveSettings({'mode':'auto'});
+    planner.gate = Completer<void>();
+    final chunk = ['海' * 80, '云' * 40, '雨' * 40, '最后一段'].join('\n');
+    art.preview(chunk);
+    await planner.entered.future.timeout(const Duration(seconds:5));
+    final m = await save(chunk);
+    await art.flushWrites().timeout(const Duration(seconds:5));
+    art.dispose();
+    planner.gate!.complete();
+    await art.settle();
+    art = session();
+    await art.load();
+    await art.settle();
+    expect(art.batchesFor(m.id).map((b)=>b['start']), [1,4]);
+    expect(planner.inputs, hasLength(1));
+    expect(renderer.renders, 0);
+    await Future.wait([art.retry(m.id,1), art.retry(m.id,1)]);
+    await art.settle();
+    expect(planner.inputs, hasLength(2));
+    expect(art.batchesFor(m.id).first['scenes'], hasLength(1));
+    expect(renderer.renders, 0);
+  });
+  test('leaving during drawing warns on resume and requires explicit resubmission', () async {
+    await art.saveSettings({'mode':'auto'});
+    renderer.gate = Completer<void>();
+    final m = await save('午后海边。');
+    await renderer.entered.future.timeout(const Duration(seconds:5));
+    art.dispose();
+    renderer.gate!.complete();
+    await art.settle();
+    art = session();
+    await art.load();
+    await art.settle();
+    ArtMap scene() => art.batchesFor(m.id).single['scenes'].single as ArtMap;
+    expect(scene()['unconfirmed'], isTrue);
+    expect(renderer.renders, 1);
+    await art.draw(m.id,1);
+    expect(renderer.renders, 2);
+    expect(scene()['error'], contains('额度'));
+    expect(scene()['unconfirmed'], isNull);
   });
   test('automatic pictures are gated on final text; exact windows, no replay after restart', () async {
     await art.saveSettings({'mode':'auto'});

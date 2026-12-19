@@ -312,16 +312,17 @@ void main() {
   test('dates bind outside whole nicknames and never grant accidental history', () async {
     final sql=await app.database;
     final clock=DateTime.parse('2026-12-19T02:30:00+08:00');
-    Future<void> note(String name,int day) async {
+    Future<void> note(String name,int day,{String action='看灯'}) async {
       final time=DateTime.utc(2026,12,day,3);
       final id='fishbowl:fish1:$name$day';
-      await app.insertMessage(ChatMessage(id:id,role:'assistant',content:'和$name看灯 $day',
+      await app.insertMessage(ChatMessage(id:id,role:'assistant',content:'和${name}$action $day',
           createdAt:time,isProactive:true,proactiveIntent:'social_share'));
       await IslandKeepsakes.add(sql,'fish1',id,time.millisecondsSinceEpoch);
     }
     for(final name in ['日月','朝日','十月的汐','八号']) {await note(name,18);}
     await note('十月的汐',16);
-    await note('泡芙酱',18);
+    await note('泡芙酱',18,action:'看灯后去书店');
+    await note('蓝胖子',18,action:'去了书店');
     await note('小鹿',18);
     await note('3号',3);
     await note('3号',18);
@@ -334,6 +335,14 @@ void main() {
     expect(result,contains('看灯 16'));
     expect(result,isNot(contains('看灯 18')));
     expect(await ask('昨天和八号聊了什么？'),contains('和八号看灯'));
+    expect(await ask('昨天你在岛上和蓝胖子去书店了吗？'),contains('和蓝胖子去了书店 18'));
+    expect(await ask('昨天在岛上跟十月的汐做了什么？'),contains('和十月的汐看灯 18'));
+    final follow=await ask('昨天跟十月的汐做了什么？');
+    expect(follow,contains('和十月的汐看灯 18'));
+    expect(follow,isNot(contains('看灯 16')));
+    expect(await ask('昨天在岛上和泡芙去书店了吗？'),isEmpty);
+    expect(await ask('昨天在岛上和泡芙酱去书店了吗？'),contains('和泡芙酱看灯后去书店 18'));
+    expect(await ask('昨天在普通聊天里提到过岛上跟十月的汐做了什么吗？'),isEmpty);
     expect(await ask('3号在岛上见过“3号”吗？'),contains('看灯 3'));
     expect(await ask('查一下岛上泡芙的记录'),isEmpty);
     expect(await ask('昨天在 QQ 群跟泡芙酱聊了什么？'),isEmpty);

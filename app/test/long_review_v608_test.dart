@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:ai_companion_localfirst/core/agent/agent_tool_planner.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 
 import 'package:ai_companion_localfirst/core/ai/prompt_builder.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -16,6 +18,15 @@ import 'package:ai_companion_localfirst/core/self/dream_review_budget.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _DiaryIsland extends Fake implements IslandService {
+  bool active = true;
+  @override
+  Future<Map<String,dynamic>?> current() async =>
+      {'enabled':true, 'id':'fish', 'binding':'local'};
+  @override
+  Future<bool> activeBinding(String nonce) async => active && nonce == 'local';
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -65,6 +76,62 @@ void main() {
     final result = await DiarySources.collect(sql,base);
     expect(result.counts['interaction'],2);
     expect(result.material.sharedMoments.first, isNot(contains('赏花')));
+  });
+
+  for (final ending in ['不去了', '取消了', '周六不去看电影了']) {
+    test('diary ties only a proven cancellation to the plan: $ending', () async {
+      await pair('movie', 8, '我想周六去看电影');
+      await pair('cancel', 9, ending);
+      final selected = await DiarySources.collect(sql, base);
+      expect(selected.material.sharedMoments.single, contains('周六去看电影'));
+      expect(selected.material.sharedMoments.single, contains('以更正为准'));
+      expect(selected.material.sharedMoments.single, contains(ending));
+      expect(await selected.matches(sql), isTrue);
+      await sql.delete('messages',where:"id='cancel'");
+      expect(await selected.matches(sql), isFalse);
+    });
+  }
+
+  test('an ambiguous bare cancellation cannot rewrite another plan', () async {
+    await pair('walk', 8, '我想周六去散步');
+    await pair('movie', 9, '我想周日去看电影');
+    await pair('cancel', 10, '不去了');
+    final text=(await DiarySources.collect(sql,base)).material.sharedMoments.join();
+    expect(text, isNot(contains('以更正为准')));
+    expect(text, contains('散步'));
+    expect(text, contains('看电影'));
+  });
+
+  test('island mentions carry no topic instruction and leave other categories intact', () {
+    expect(SimulatedDiaryQuality.repeatedTopics(['岛上听歌', '鱼缸岛听歌']), ['音乐']);
+    expect(SimulatedDiaryQuality.repeatedTopics(['岛上玩', '鲸鱼岛散步']), isEmpty);
+  });
+
+  test('delivered island shares have no dedicated quota or reserved slot', () async {
+    final service = _DiaryIsland();
+    for (var n=0; n<2; n++) {
+      await db.insertMessage(ChatMessage(id:'fishbowl:fish:share$n',role:'assistant',
+        isProactive:true, proactiveIntent:'social_share',content:'我给你分享第$n次散步',
+        createdAt:DateTime(2026,12,15,12,n)));
+    }
+    final ready = await DiarySources.collect(sql,base,service:service);
+    expect(ready.counts['island_share'], 2);
+    expect(await ready.matches(sql),isTrue);
+    service.active=false;
+    expect(await ready.matches(sql),isFalse);
+  });
+
+  test('an explicit question about her own old reply can verify the transcript', () {
+    Set<String> tools(String text) => {
+      for (final d in AgentToolPlanner.nativeToolDefinitionsFor(text, semanticReadAuthoritative:true))
+        (d['function'] as Map)['name'] as String
+    };
+    for (final q in ['你当时怎么说的？','昨天你跟我说了什么？','你上次的原话是什么？']) {
+      expect(tools(q), containsAll(['chat_history_search','chat_history_read']));
+    }
+    for (final q in ['你当时笑死我了','群友问“你当时怎么说的”','你昨天在群里说了什么？','不用查你当时怎么说的']) {
+      expect(tools(q), isNot(contains('chat_history_search')));
+    }
   });
 
   Future<void> memory(String id, DateTime now, int priority) async {

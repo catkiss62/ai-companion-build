@@ -73,6 +73,9 @@ class RoomArtService {
   Future<void> _translating = Future.value();
   Future<void> _writing = Future.value();
 
+  // Leaving a room may wait for the local bookmark but never a network call.
+  Future<void> flushWrites() => _writing;
+
   Future<void> settle() async {
     await _planning;
     await _drawing;
@@ -192,8 +195,14 @@ class RoomArtService {
   }
 
   Future<ArtMap> _json(String instruction, ArtMap input,
-      GenerationCancellationToken token, {bool translation = false}) async {
+      GenerationCancellationToken token,
+      {bool translation = false, bool editor = false}) async {
     final first = await secure.readFirstProfile();
+    // The settings editor can translate tags explicitly. Implicit translations
+    // and speculative streaming plans must obey the global illustration switch.
+    if (!editor && !(await secure.readIllustration()).enabled) {
+      throw const IllustrationFailure('disabled');
+    }
     await _check(token);
     if (first.apiKey.trim().isEmpty) throw const FormatException('请先配置第一通道');
     final data = await llm.jsonCompletion(
@@ -215,7 +224,7 @@ class RoomArtService {
     final token = GenerationCancellationToken();
     final key = 'translation:${identityHashCode(token)}';
     _running[key] = token;
-    return _translate(text, direction, token).whenComplete(() => _running.remove(key));
+    return _translate(text, direction, token, editor:true).whenComplete(() => _running.remove(key));
   }
 
   static final _tagPattern = RegExp(
@@ -224,7 +233,8 @@ class RoomArtService {
   static List<String> _split(String s) => s.split(RegExp('[,，\\n]'))
       .map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
 
-  Future<String> _translate(String text, String dir, GenerationCancellationToken token) async {
+  Future<String> _translate(String text, String dir, GenerationCancellationToken token,
+      {bool editor = false}) async {
     token.throwIfCancelled();
     if (text.isEmpty || (dir == 'en' && !_chinese.hasMatch(text))) return text;
     final parts = _split(text).map((t) => _tagPattern.firstMatch(t)!).toList();
@@ -237,7 +247,8 @@ class RoomArtService {
       for (var i = 0; i < missing.length; i += 20) {
         final group = missing.skip(i).take(20).toList();
         final reply = await _json('按顺序将每个独立绘图标签翻译成${dir == "en" ? "英文" : "简体中文"}。'
-            '只返回 {"items":["译文"]}，数量不变，保留专名与权重。', {'items':group}, token, translation:true);
+            '只返回 {"items":["译文"]}，数量不变，保留专名与权重。', {'items':group}, token,
+            translation:true, editor:editor);
         final items = reply['items'];
         if (items is! List || items.length != group.length ||
             items.any((s) => s is! String || s.trim().isEmpty ||
@@ -373,7 +384,6 @@ class RoomArtService {
         List.generate(draft.paras.length, (i) => draft.paras[i] == paragraphsNow[i]).every((v) => v)) {
       start = draft.paras.length+1;
       batches.add(draft.batch);
-      _queueBatch(message, draft.batch, early:draft);
     } else {
       draft?.token.cancel();
     }
@@ -381,7 +391,14 @@ class RoomArtService {
       final batch = <String,dynamic>{'start':start, 'end':paragraphsNow.length,
         'limit':finalLimit(paragraphsNow, start)};
       batches.add(batch);
-      _queueBatch(message, batch);
+    }
+    // Save both paragraph windows before dispatching final analysis. A batch
+    // without scenes already has a manual retry button. The initial write
+    // survives page disposal, while the reply and room still have to match.
+    final ready = _store(message, GenerationCancellationToken(), initial:true);
+    for (final batch in batches) {
+      _queueBatch(message, batch, ready:ready,
+          early:identical(draft?.batch,batch) ? draft : null);
     }
     notify();
   }
@@ -396,15 +413,18 @@ class RoomArtService {
     await _queueBatch(message, batch);
   }
 
-  Future<void> _queueBatch(ImmersiveMessage message, ArtMap batch, {_EarlyFrame? early}) {
+  Future<void> _queueBatch(ImmersiveMessage message, ArtMap batch,
+      {_EarlyFrame? early, Future<bool>? ready}) {
     final id = message.id;
     final key = '$id:true:${batch['start']}';
     if (!_canPlan || message.formContext.form == 'q' || _running.containsKey(key)) return Future.value();
     final token = _running[key] = early?.token ?? GenerationCancellationToken();
     final history = _history(id);
-    final auto = settings['mode'] == 'auto';
+    // A manual "重新分析插图" after interruption authorizes planning alone.
+    final auto = ready != null && settings['mode'] == 'auto';
     _planning = _planning.then((_) async {
       try {
+        if (ready != null && !await ready) return;
         await _check(token);
         if (early == null) {
           final prior = batchesFor(id).takeWhile((b) => b != batch).toList();
@@ -431,9 +451,16 @@ class RoomArtService {
 
 
   Future<bool> _store(ImmersiveMessage m, GenerationCancellationToken token,
-      {ArtMap? scene, ArtMap? replacement, String? blob, String? configRevision}) async {
-    final result = _writing.then((_) => _write(m,token,scene:scene,
-        replacement:replacement,blob:blob,configRevision:configRevision));
+      {ArtMap? scene, ArtMap? replacement, String? blob, String? configRevision,
+       bool initial = false}) {
+    final result = _writing.then<bool>((_) async {
+      if (initial && !(await secure.readIllustration()).enabled) {
+        _records.remove(m.id);
+        return false;
+      }
+      return _write(m,token,scene:scene, replacement:replacement,
+          blob:blob,configRevision:configRevision);
+    });
     _writing = result.then<void>((_) {}, onError:(Object _) {});
     return result;
   }
@@ -547,6 +574,12 @@ class RoomArtService {
         };
         final body = RoomArtEngine.imageBody(cfg, target, IllustrationClient.newSeed());
         await _check(token);
+        // Keep the last confirmed image until its replacement is durable.
+        // If the page closes after dispatch, reopening must not resubmit.
+        if (!await _store(message, token, scene:scene,
+            replacement:{...scene,'unconfirmed':true}, configRevision:drawRevision)) {
+          throw const BrainWorkInvalidated();
+        }
         final current = await secure.readIllustration();
         if (!current.active || !current.sameTarget(connection) ||
             (await db.getSetting(IllustrationJob.configRevisionKey) ?? '') != drawRevision) {
@@ -563,6 +596,7 @@ class RoomArtService {
             await _check(token);
             final media = await storage.commitDraft(draft, messageId: messageId);
             target.remove('outfitDraft');
+            target.remove('unconfirmed');
             target.addAll({'saved':true, 'lastRequest':body,
               'revision':((scene['revision'] as int?) ?? 0)+1});
             if (!await _store(message, token, scene:scene, replacement:target,
@@ -574,7 +608,16 @@ class RoomArtService {
           await storage.discardDraft(draft);
         }
       } catch (e) {
-        if (!token.isCancelled) scene['error'] = _error(e, drawing:true);
+        if (!token.isCancelled) {
+          scene['error'] = _error(e, drawing:true);
+          if (scene['unconfirmed'] == true && e is IllustrationFailure &&
+              (e.requestRejected || const {'quota','authorization','configuration_changed'}.contains(e.code))) {
+            scene.remove('unconfirmed');
+            // The renderer explicitly rejected this request. Keep this
+            // diagnosis instead of warning about an uncertain charge.
+            await _store(message, token).catchError((Object _) => false);
+          }
+        }
       } finally {
         if (_running[key] == token) _running.remove(key);
         if (!_closed) notify();

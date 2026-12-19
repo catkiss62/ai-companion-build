@@ -145,18 +145,29 @@ class DailyContinuityRecord {
   bool get hasSharedContent =>
       sharedMoments.isNotEmpty || carriedThreads.isNotEmpty || cares.isNotEmpty;
 
+  static String compact(String text, int max) {
+    final cleaned = text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    return cleaned.length <= max ? cleaned : '${cleaned.substring(0, max)}…';
+  }
+
   /// Project archived evidence onto the topics that are still open now.
   /// Keep the original dated material available to delayed diary generation.
-  DailyContinuityRecord forCurrentContext(Set<String> activeIds) {
+  DailyContinuityRecord forCurrentContext(Set<String> activeIds, {
+    required bool Function(DailyContinuityThread) unchanged,
+    required bool Function(DailyContinuityCare) currentCare,
+    required bool Function(DailyContinuityMoment) currentMoment,
+  }) {
+    final moments = sharedMoments.where(currentMoment).toList();
     final dated = diaryThreads.toList(growable: false);
-    final visible = dated.where((t) => activeIds.contains(t.id)).toList();
-    final hidden = dated.where((t) => !activeIds.contains(t.id)).toList();
+    bool open(DailyContinuityThread t) => activeIds.contains(t.id) && unchanged(t);
+    final visible = dated.where(open).toList();
+    final hidden = dated.where((t) => !open(t)).toList();
     final settled = {
       for (final thread in [...carriedThreads, ...additionalDiaryThreads])
-        if (!activeIds.contains(thread.id) && thread.topicKey.isNotEmpty)
+        if (!open(thread) && thread.topicKey.isNotEmpty)
           thread.topicKey.trim().toLowerCase(),
     };
-    final remaining = cares
+    final remaining = cares.where(currentCare)
         .where((c) => !settled.contains(c.topicKey.trim().toLowerCase()))
         .toList();
     return DailyContinuityRecord(
@@ -164,14 +175,14 @@ class DailyContinuityRecord {
       localDay: localDay,
       windowStart: windowStart,
       windowEnd: windowEnd,
-      sharedMoments: sharedMoments,
+      sharedMoments: moments,
       carriedThreads: visible,
       additionalDiaryThreads: hidden,
       cares: remaining,
       awarenessSummaries: awarenessSummaries,
       messageCount: messageCount,
       relationshipEventCount: relationshipEventCount,
-      quietDay: sharedMoments.isEmpty && visible.isEmpty && remaining.isEmpty,
+      quietDay: moments.isEmpty && visible.isEmpty && remaining.isEmpty,
       sourceFingerprint: sourceFingerprint,
       createdAt: createdAt,
       updatedAt: updatedAt,

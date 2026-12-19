@@ -23,10 +23,41 @@ class QqHistoryCatalog {
     }
     return result;
   }
+  static final _switch = RegExp(r'(?:^|[，,。；;\n])\s*(?:请|还是|再)?(?:改查|改看|换成|换到|切换到|换查|换看)');
+  static String _targetClause(String query) {
+    final change = _switch.allMatches(query).lastOrNull;
+    return change == null ? query : query.substring(change.start);
+  }
+
+  // A clearly delimited target is an identity hint. Do not substring-match
+  // a known shorter name inside an unknown name, or treat a search topic
+  // ("群里有人提到「蓝鲸群」吗") as the requested conversation.
+  static final _quotedGroup = RegExp(
+    r'[「“『"]([^」”』"\n]{1,80})[」”』"]\s*(?=(?:这个|那个|里?的)?群|里的(?:聊天记录|消息|记录))');
+  static final _directGroup = RegExp(
+    r'(?:^|[，,。；;\n])\s*(?:你能不能|你能|你可以|我想|请你|请|帮我|能不能|可以|还是|再|麻烦你)?'
+    r'(?:查看|看看?|查查?|翻翻?|搜搜?|读取?|调取|换成|换到|切换到|改查|改看|换查|换看)(?:到了?|一下|下)?\s*'
+    r'(?:(?:今天|昨天|刚才|最近|之前|现在)的?)?'
+    r'[「“『"]?([^\s，。！？；,;「“『"」”』]{1,60}?群)[」”』"]?'
+    r'(?=的群|的(?:聊天记录|消息|记录)|这个群|那个群|里|内|昨天|今天|最近|刚才|[，。？！? ]|$)');
+  static final _genericGroup = RegExp(
+    r'^(?:在|QQ?|这[个些]?|那[个些]?|哪[个些]?|几个|一个|每个|各个?|全部|所有|不同|其他|其它|另外一个|另一个|别的)群$',
+    caseSensitive:false);
+  static final _topic = RegExp(r'群里|群内|提到|说过|聊过|QQ私聊|群聊|的消息|发了|发的|讨论',caseSensitive:false);
+  static String? _explicitGroup(String text) {
+    final direct = _directGroup.firstMatch(text)?[1];
+    if (direct != null && !_genericGroup.hasMatch(direct) &&
+        !_topic.hasMatch(direct.substring(0,direct.length-1))) return direct;
+    final quoted = _quotedGroup.firstMatch(text);
+    if (quoted == null || _topic.hasMatch(text.substring(0,quoted.start))) return null;
+    return quoted[1]!.trim();
+  }
   static List<Map<String,Object?>> namedMatches(String query,List<Map<String,Object?>> rows) {
-    final text=query.toLowerCase();
+    final text=_targetClause(query).toLowerCase();
+    final target=_explicitGroup(text);
     final hits=rows.where((r)=>r['kind']=='group' && r['named']==true &&
-      text.contains((r['name'] as String).toLowerCase())).toList();
+      (target == null ? text.contains((r['name'] as String).toLowerCase())
+          : target == (r['name'] as String).toLowerCase())).toList();
     if(hits.length<2) return hits;
     // An overlapping short name is not a second requested group. Identical
     // names remain ambiguous and must be resolved using the directory.
@@ -35,17 +66,23 @@ class QqHistoryCatalog {
       (other['name'] as String).toLowerCase().contains((r['name'] as String).toLowerCase()))).toList();
   }
   static String kindFor(String query) {
+    query=_targetClause(query);
     if(RegExp(r'QQ\s*(私聊|单聊)|私聊记录',caseSensitive:false).hasMatch(query)) return 'private';
+    if(_explicitGroup(query)!=null) return 'group';
     if(RegExp(r'Q群|群聊|群友|群里|群内|在群|群消息|群记录|这个群|那个群|群的.{0,12}(消息|记录)',caseSensitive:false).hasMatch(query)) return 'group';
     return 'all';
   }
-  static bool namedReference(String query)=>RegExp(r'这个群|那个群|名为|叫.{1,80}的群').hasMatch(query);
+  static bool namedReference(String query) {
+    final clause=_targetClause(query);
+    return _explicitGroup(clause)!=null || RegExp(r'这个群|那个群|名为|叫.{1,80}的群').hasMatch(clause);
+  }
   static bool request(String query) {
     final text=query.trim();
     if(RegExp(r'^(?:请|先|你)?(?:不要|不用|别|无需)|^(?:如果|假如|假设|比如|[>“「"])').hasMatch(text)) return false;
     if(RegExp(r'开发|实现|设计|新增功能|修改代码|接口怎么|怎么接入|如何接入').hasMatch(text)) return false;
     return (kindFor(text)!='all' || RegExp(r'QQ.{0,10}(历史|记录|说过|聊过)',caseSensitive:false).hasMatch(text)) &&
-      RegExp(r'看|查|读|找|翻|记得|记录|内容|说了|聊了|说过|聊过|哪些群|什么群|群列表').hasMatch(text);
+      (RegExp(r'看|查|读|找|翻|记得|记录|内容|说了|聊了|说过|聊过|哪些群|什么群|群列表').hasMatch(text) ||
+       _switch.hasMatch(text));
   }
   static Map<String,Object?> entry(Map<String,Object?> row)=>{
     'conversation_id':row['id'],'name':row['name'],'kind':row['kind'],

@@ -1314,6 +1314,7 @@ class ImmersiveRoomController extends ChangeNotifier {
 
   Future<void> pause() async {
     if (sending || ending) return;
+    await art.flushWrites();
     await repository.pauseRoom(roomId);
     room = await repository.roomById(roomId);
     _safeNotify();

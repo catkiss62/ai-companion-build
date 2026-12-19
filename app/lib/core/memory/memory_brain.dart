@@ -100,7 +100,10 @@ class MemoryBrain {
         ? (await db.recentConversationSummaries(limit: 8))
             .where((s) => (summaryBefore == null || s.toAt.isBefore(summaryBefore)) &&
                 MemoryRetrievalPolicy.hasDirectTextEvidence(query, s.summary)).take(2).toList()
-        : await db.recallConversationSummaries(query, before: summaryBefore);
+        // Filter dates before ranking. Out-of-window summaries about the
+        // same subject must not consume both slots for a historical question.
+        : await db.recallConversationSummaries(query,
+            before: cutoff, notBefore: window?.from);
     final summaries = summaryCandidates
         .where((summary) => spoken.admit && (window == null ||
             (window.contains(summary.fromAt) && window.contains(summary.toAt))))

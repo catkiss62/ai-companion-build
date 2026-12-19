@@ -203,7 +203,7 @@ class _RoomArtSettingsPageState extends State<RoomArtSettingsPage> {
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.tune),
                 title: const Text('生图服务'),
-                subtitle: const Text('沿用 App 的连接和模型，请先启用生图。'),
+                subtitle: const Text('沿用 App 的连接和模型。关闭生图后也会停止自动分析。'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
                   builder: (_) => const IllustrationSettingsPage(),
@@ -643,6 +643,8 @@ class _SceneCard extends StatelessWidget {
           if (enabled) ...[
             if (!busy && error != null)
               Text('$error', style: TextStyle(color: theme.colorScheme.error)),
+            if (!busy && scene['unconfirmed'] == true)
+              Text('上次绘图结果未确认，重新生图可能再次计费。', style: theme.textTheme.bodySmall),
             if (busy) const LinearProgressIndicator(),
             Wrap(
               spacing: 4,

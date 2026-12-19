@@ -14,10 +14,14 @@ class DiarySources {
   final Map<String,int> counts;
   final LocalSourceGuard matches;
 
-  static final _correction=RegExp('更正|纠正|改成|改到|取消|不去了|不去啦|不去了吧|不约了|改期|作废');
+  static final _correction=RegExp(
+      r'更正|纠正|改成|改到|取消|不去了|不去啦|不约了|改期|作废|不去(?=[^，。！？,!?]{1,18}[了啦](?:[，。！,!]|$))');
+  static final _bareCancellation=RegExp(
+      r'^(?:我(?:们)?)?(?:不去了|不去啦|取消了|不约了|作废了?)[。！!~～]*$');
   static final _date=RegExp(r'(?:星期|周|礼拜)[一二三四五六日天]|今天|明天|后天|\d{1,2}[号日]');
   static bool _samePlan(String earlier,String correction){
     if(!RegExp('想|约|说好|一起|打算|决定|希望|去').hasMatch(earlier)) return false;
+    if (_bareCancellation.hasMatch(correction)) return true;
     Set<String> days(String text)=>_date.allMatches(text)
         .map((m)=>m[0]!.replaceAll(RegExp('星期|礼拜'),'周').replaceAll('周天','周日')).toSet();
     final first=days(earlier),last=days(correction);
@@ -55,13 +59,13 @@ class DiarySources {
         if(until<=start) continue;
         final rows=await sql.rawQuery(
           "SELECT id FROM messages WHERE created_at>=? AND created_at<? AND "
-          "length(trim(content))>=4 AND "
+          "(length(trim(content))>=4 OR trim(content) IN ('不去了','不去啦','取消了','不约了','作废了','作废')) AND "
           "((role='user' AND is_proactive=0) OR (role='assistant' AND is_proactive=1 "
           "AND proactive_intent='social_share' AND (id GLOB 'fishbowl:*' OR id GLOB 'cedar-share:*'))) "
           "ORDER BY created_at DESC,id DESC LIMIT 48",[from<start?start:from,until]);
         ids.addAll(rows.map((r)=>r['id'] as String));
       }
-      final candidates=<({int score,String kind,String text,LocalSourceGuard check})>[];
+      final candidates=<({int score,String kind,String text,DateTime at,LocalSourceGuard check})>[];
       final island=service ?? IslandService.instance;
       Map<String,dynamic>? binding;
       var checked=false;
@@ -71,7 +75,8 @@ class DiarySources {
         if(!src.mayGrow || src.stamp.ingestSeq<=0 || ExperienceSourcePolicy.report(m.id)) continue;
         final text=m.content.trim();
         final correction=m.isUser && _correction.hasMatch(text);
-        if(text.runes.length<(correction?4:5) || text.runes.length>260 || text.contains('http')) continue;
+        if(text.runes.length<(correction?2:5) || text.runes.length>260 || text.contains('http')) continue;
+        if (correction && RegExp(r'取消了吗|不去了吗|[?？]$').hasMatch(text)) continue;
         String kind;
         var score=1;
         LocalSourceGuard check=src.matches;
@@ -95,21 +100,32 @@ class DiarySources {
           kind='game_share';
           check=(tx) async => await src.matches(tx) && await ExperienceSourcePolicy.allows(tx,m.id);
         }
-        candidates.add((score:score,kind:kind,text:text,check:check));
+        candidates.add((score:score,kind:kind,text:text,at:m.createdAt,check:check));
       }
       // A change and its earlier plan form a single item. Neither half can
-      // survive withdrawal of the other. Never infer a link by proximity.
+      // survive withdrawal of the other. A subjectless cancellation needs
+      // exactly one plan and its immediately preceding user turn.
       for(var i=0;i<candidates.length;i++){
         final update=candidates[i];
         if(update.score!=4) continue;
         final matches=<int>[
           for(var j=i+1;j<candidates.length;j++)
-            if(candidates[j].kind=='interaction' &&
+            if(candidates[j].kind=='interaction' && candidates[j].score!=4 &&
                 _samePlan(candidates[j].text,update.text)) j,
         ];
+        if (_bareCancellation.hasMatch(update.text)) {
+          final earlier = matches.length == 1 ? candidates[matches.single] : null;
+          if (earlier == null || !update.at.isAfter(earlier.at) ||
+              (await sql.rawQuery(
+                "SELECT 1 FROM messages WHERE role='user' AND created_at>? AND created_at<? LIMIT 1",
+                [earlier.at.millisecondsSinceEpoch,update.at.millisecondsSinceEpoch])).isNotEmpty) {
+            candidates.removeAt(i--);
+            continue;
+          }
+        }
         if(matches.length!=1) continue;
         final original=candidates.removeAt(matches.single);
-        candidates[i]=(score:4,kind:update.kind,
+        candidates[i]=(score:4,kind:update.kind,at:update.at,
             text:'先说「${original.text}」，后来更正为「${update.text}」（以更正为准）',
             check:(tx) async=> await original.check(tx) && await update.check(tx));
       }
@@ -117,7 +133,10 @@ class DiarySources {
       for(final rank in [4,3,1]){
         for(final item in candidates.where((c)=>c.score==rank)){
           if(extras.length>=3 || base.concreteItemCount+extras.length>=4) break;
-          if((counts[item.kind]??0)>=(item.kind=='interaction'?2:1)) continue;
+          // A delivered island share is just ordinary material. No island
+          // quota, bonus, penalty or reserved slot; the day-wide limit applies.
+          if(item.kind=='interaction' && (counts[item.kind]??0)>=2) continue;
+          if(item.kind=='game_share' && (counts[item.kind]??0)>=1) continue;
           if([...base.sharedMoments,...extras].any((v)=>v.contains(item.text))) continue;
           extras.add((item.kind=='interaction'?'用户当日原话：':'我当日主动分享过：')+item.text);
           counts.update(item.kind,(n)=>n+1,ifAbsent:()=>1);
