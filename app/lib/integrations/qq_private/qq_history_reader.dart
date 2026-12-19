@@ -24,13 +24,13 @@ class QqHistoryReader {
     final rows=await sql.query('settings',columns:['value'],where:'key=?',whereArgs:['conversation_context_reset_at'],limit:1);
     return rows.isEmpty?0:int.tryParse(rows.single['value'] as String? ?? '')??0;
   }
-  Future<QqHistoryResult> search(String query,{String kind='all',String? scope,String keyword='',SpokenWindow? window,String? pinned}) async {
+  Future<QqHistoryResult> search(String query,{String kind='all',String? scope,String keyword='',SpokenWindow? window,String? pinned,int? beforeSeq}) async {
     if(!const {'all','group','private'}.contains(kind)) throw const FormatException('qq_kind');
     final requested=kind=='all'?QqHistoryCatalog.kindFor(query):kind;
     window??=QqHistoryCatalog.windowFor(query,DateTime.now());
     final until=window?.until.millisecondsSinceEpoch;
     final reset=await _lower(window);
-    final directory=await QqHistoryCatalog(sql).list(scope:scope,kind:requested,resetAt:reset,until:until);
+    final directory=await QqHistoryCatalog(sql).list(scope:scope,kind:requested,resetAt:reset,until:until,through:beforeSeq==null?null:beforeSeq-1);
     if(pinned!=null) {
       directory.removeWhere((r)=>r['id']!=pinned);
       if(directory.isEmpty) throw const FormatException('qq_target_mismatch');
@@ -44,18 +44,18 @@ class QqHistoryReader {
       final voiceText=await QqArchiveReader.voiceSearchSql(sql);
       final hits=await sql.rawQuery('SELECT c.id,COUNT(a.seq) AS matches,MAX(a.seq) AS matched_seq FROM qq_archive a '
         'JOIN qq_conversations c ON c.id=a.conversation_id WHERE a.observed_at>=? ${until==null?'':'AND a.observed_at<?'} '
-        '${scope==null?'':'AND c.scope=?'} ${requested=='all'?'':'AND c.kind=?'} ${chosen==null?'':'AND c.id=?'} '
+        '${beforeSeq==null?'':'AND a.seq<?'} ${scope==null?'':'AND c.scope=?'} ${requested=='all'?'':'AND c.kind=?'} ${chosen==null?'':'AND c.id=?'} '
         "AND instr(lower(a.content || ' ' || a.context_meta || ' ' || $voiceText || ' ' || COALESCE((SELECT group_concat(description,' ') FROM qq_images WHERE archive_seq=a.seq AND state='viewed'),'')),?)>0 "
         'GROUP BY c.id ORDER BY MAX(a.seq) DESC LIMIT 20',
-        [reset,if(until!=null)until,if(scope!=null)scope,if(requested!='all')requested,if(chosen!=null)chosen['id'],term]);
-      if(hits.length==1) return read(hits.single['id'] as String,window:window,scope:scope,messageSeq:hits.single['matched_seq'] as int);
+        [reset,if(until!=null)until,if(beforeSeq!=null)beforeSeq,if(scope!=null)scope,if(requested!='all')requested,if(chosen!=null)chosen['id'],term]);
+      if(hits.length==1) return read(hits.single['id'] as String,window:window,beforeSeq:beforeSeq,scope:scope,messageSeq:hits.single['matched_seq'] as int);
       return QqHistoryResult(text:jsonEncode({'source':'QQ关键词检索目录','status':hits.isEmpty?'no_matching_text':'multiple_conversations',
         'notice':'没有读取其他原文；零命中不等于QQ读取能力不存在，多会话命中需用真实会话ID继续。',
         'conversations':[for(final hit in hits){...QqHistoryCatalog.entry(directory.firstWhere((r)=>r['id']==hit['id'])),
           'matching_messages':hit['matches'],'matched_seq':hit['matched_seq']}]}),count:hits.length,
         evidence:await QqContextEvidence.capture(sql,[]));
     }
-    if(chosen!=null && !listOnly) return read(chosen['id'] as String,window:window,scope:scope);
+    if(chosen!=null && !listOnly) return read(chosen['id'] as String,window:window,beforeSeq:beforeSeq,scope:scope);
     return QqHistoryResult(text:jsonEncode({'source':'本机QQ档案目录','status':directory.isEmpty?'no_records':
       unknown?'target_not_identified':matches.length>1?'ambiguous_name':'choose_conversation',
       'notice':'目录只证明存在这些档案；尚未读取原文，不得借别群记录回答目标群。连接关闭不代表历史档案不可读。',
@@ -73,7 +73,7 @@ class QqHistoryReader {
     if(imageCursor!=null && (messageSeq==null || offset!=0)) throw const FormatException('qq_image_cursor');
     final reset=await _lower(window);
     final until=window?.until.millisecondsSinceEpoch;
-    final directory=await QqHistoryCatalog(sql).list(scope:scope,resetAt:reset,until:until);
+    final directory=await QqHistoryCatalog(sql).list(scope:scope,resetAt:reset,until:until,through:beforeSeq==null?null:beforeSeq-1);
     final target=directory.where((r)=>r['id']==conversation).firstOrNull;
     final stamp=<Map<String,Object?>>[];
     if(target==null) return QqHistoryResult(text:'QQ档案句柄不存在或不在当前读取范围，不能猜测其他会话。',count:0,

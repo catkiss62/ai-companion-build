@@ -65,3 +65,8 @@ QQ专用结构化观察入口：[qq_vision_observation.dart](../../lib/core/ai/q
 
 - 持续转述中的「我」沿用当前发言人，直到明确转回用户。主动话题进度和普通提炼均须遵守。具名群未找到或重名时先返回目录，不能自行换成其他群。测试见 `test/qq_archive_agent_v042139_test.dart` 和 `test/proactive_topic_evidence_test.dart`。
 - 普通历史核对旧助手回复时展示其 QQ 参考出处，不能将转述作为用户事实写回。
+
+### +610 的群名和时间范围
+
+- “昨天蓝鲸群里说了什么”先按完整群名判断，再考虑口语后缀“群”。找不到目标或存在歧义不能随意选另一个群。换群与继续翻页分别处理。
+- `QqHistoryCatalog`、`QqArchiveReader`、`QqHistoryReader` 与 `QqContextEvidence` 以用户问题约束档案的群和观测时间。关键词、引用、续读与明确工具调用同样遵守范围。回归见 `qq_scope_v610_test.dart`。

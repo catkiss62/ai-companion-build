@@ -2271,6 +2271,7 @@ ${lines.join('\n')}
       final reader=QqHistoryReader(txn);
       final prior=await QqContextEvidence.resumeForTool(txn,latest,userMessageId);
       final cue=prior?.cue??latest;
+      final boundary=prior!=null && latest.contains('往前')?prior.anchor:null;
       final window=QqHistoryCatalog.windowFor(cue,prior?.reference??instant);
       final requestedKind=QqHistoryCatalog.kindFor(cue);
       final directory=await QqHistoryCatalog(txn).list();
@@ -2294,7 +2295,7 @@ ${lines.join('\n')}
           if(asked.isNotEmpty && !asked.any((r)=>r['id']==expected.single['id'])) throw const FormatException('qq_target_mismatch');
           query=cue;
         }
-        return reader.search(prior==null?query:cue,kind:kind,window:window,pinned:prior?.cid,keyword:call.arguments['keyword']??'');
+        return reader.search(prior==null?query:cue,kind:kind,window:window,pinned:prior?.cid,beforeSeq:boundary,keyword:call.arguments['keyword']??'');
       }
       final cid=call.arguments['conversation_id']??'';
       final target=directory.where((r)=>r['id']==cid).firstOrNull;
@@ -2308,7 +2309,9 @@ ${lines.join('\n')}
         final value=call.arguments[key];if(value==null) return null;
         final parsed=int.tryParse(value);if(parsed==null) throw const FormatException('qq_cursor');return parsed;
       }
-      return reader.read(cid,window:window,beforeSeq:number('before_seq'),messageSeq:number('message_seq'),
+      final cursor=number('before_seq');
+      final before=boundary!=null && (cursor==null || cursor>boundary)?boundary:cursor;
+      return reader.read(cid,window:window,beforeSeq:before,messageSeq:number('message_seq'),
         offset:number('char_offset')??0,imageCursor:call.arguments['image_cursor']);
     });
     cancellation?.throwIfCancelled();

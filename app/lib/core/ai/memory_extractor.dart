@@ -156,9 +156,12 @@ class MemoryExtractor {
   Future<void> drainPending({
     bool retryIfBusy = true,
     int? maxJobs,
+    // Short-lived database owners can join background work before closing
+    // their database. Normal drains still release the lease immediately.
+    void Function(Future<void>) trackMaintenance = unawaited,
   }) async {
     if ((await db.getSetting('post_turn_queue_enabled')) == '0') {
-      unawaited(_resumeDeferredSummary());
+      trackMaintenance(_resumeDeferredSummary());
       return;
     }
     if (!await db.brainWorkAllowed()) return;
@@ -221,7 +224,7 @@ class MemoryExtractor {
 
           // Maintenance/self-reflection have their own cross-engine guards and
           // must never keep the durable extraction job "running" for minutes.
-          unawaited(_runPostTurnMaintenanceSafely());
+          trackMaintenance(_runPostTurnMaintenanceSafely());
         } catch (e) {
           if (e is _PostTurnOwnershipLost) continue;
           await db.failPostTurnJob(
@@ -237,7 +240,7 @@ class MemoryExtractor {
     }
     // Recovery polls even with zero post-turn jobs. A deferred rollup must not
     // require another user message to become runnable after the peak window.
-    unawaited(_resumeDeferredSummary());
+    trackMaintenance(_resumeDeferredSummary());
   }
 
   Future<void> _extractTurnNow({
@@ -547,7 +550,7 @@ ${CedarGameArrangementStore.instruction}
    - resolved：问题/承诺/等待结果已经得到答案或完成；
    - dismissed：明确不想继续、不要再提或拒绝该主题；
    - redirected：回应后明显转去别的话题。
-   没有主动消息上下文时 outcome=none。proactive_followup 与 threads 必须一致：deferred 不应同时 resolve 同一话题，resolved 才应真正关闭已完成事项，dismissed 表示用户不希望继续该主题。
+   没有主动消息上下文时 outcome=none。proactive_followup 与 threads 必须一致：deferred 不应同时 resolve 同一话题，resolved 才应真正关闭已完成事项，dismissed 表示用户不希望继续该主题。仅凭“别再问”“别催了”不得把计划写成取消。问句、否定、未来打算、转述和另一个事项的进展都不能作为该事项已完成或已取消的证据。
    当 outcome=deferred 时可额外给 followup_after_hours：用户明确说“晚点/今晚/明天”等时，估计一次自然再跟进的等待时间，范围 6~72 小时；不确定或不适合再跟进则填 0。系统最多只会自动再跟进一次，它不是提醒器。
 16. 如果【生成时特殊风格来源】不是“无”，这轮是双方知情参与的临时试穿体验：真实共同经历、用户明确偏好和关系变化仍可整理；临时身体结构、机械机制、特殊能力、语言规则与风格人格不得写成 ai_self、current_fact 或当前现实。不要仅因试穿设定本身生成 thought、thread 或关系变化。系统会对共同经历加来源标记，不要自行删除该语义。
 17. 如果【上一条普通 AI 回复】不是“无”，判断 ordinary_desire_response。它只处理上一条 AI 是否真的表达了自己的需要、好奇、观点、自主分享、共同活动邀请、亲密靠近或希望用户回应：
@@ -1251,7 +1254,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
   }
 
   static bool _stopFollowup(String text) {
-    if (RegExp(r'不是|没有说|没说|谁说|如果|假如|他说|她说|你说|[“”「」]').hasMatch(text)) return false;
+    if (RegExp(r'不是|没有说|没说|谁说|如果|假如|他说|她说|你说|听说|群友|同事|朋友说|[“”「」"]').hasMatch(text)) return false;
     return ProactiveTopicFeedbackPolicy.isRepetitionComplaint(text) ||
         RegExp(r'(?:别|不要|不用|不必|无需)(?:你|再|一直|总|老是|继续)*(?:催|追问|问|提醒|提起|提|说这个|聊这个)')
             .hasMatch(text);
@@ -1259,11 +1262,11 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
 
   // Shared status words cannot establish the object of a reply. A genuinely
   // short answer may borrow its object from the question that was sent.
-  static Set<String> _objectTokens(String text) => MemoryRetrievalPolicy.tokensFor(
-      text.replaceAll(RegExp(r'已经|终于|刚刚|早就|总算|做完|做好|弄完|完成|收尾|改好|搞定|实现|上线|结束|取消|放弃|推迟|改期|延期|明天|晚点|还没|再说|再问|别催|了啦'), ' '));
+  static String _objectText(String text) => text.replaceAll(
+      RegExp(r'我把|用户|主人|已经|终于|刚刚|早就|总算|做完|做好|弄完|完成|收尾|改好|搞定|实现|上线|结束|取消|放弃|推迟|改期|延期|明天|晚点|还没|再说|再问|别催'), ' ');
 
   static bool _bareAnswer(String text) => RegExp(
-      r'^(?:嗯|是的|好啦|好的|我|我们|这件事|这个|那个|它|这事|都|早就|已经|已|终于|总算|刚刚|刚|决定|先|还|暂时)*'
+      r'^(?:嗯|是的|好啦|好的|我|我们|这件事|这个|那个|它|这事|都|早就|已经|已|终于|总算|刚|决定|先|还|暂时|没(?:有)?取消)*'
       r'(?:做完|做好|弄完|完成|收尾|改好|搞定|实现|上线|结束|取消|放弃|不做了|不弄了|不去了|没(?:有)?(?:做完|做好|完成|搞定)?|'
       r'(?:以后|之后|明天|晚点|改天|有空|等会)再(?:做|弄|说|看|聊|处理|改|写|去|办|约|决定)|放放|搁置|延期|改期|推迟|'
       r'(?:别|不要|不用|不必|无需)(?:你|再|一直|总|老是|继续)*(?:催|追问|问|提醒|提起|提|说|聊)(?:我|这个|这事|这件事|这个话题)*)'
@@ -1279,10 +1282,15 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       if (sent == null || !sent.isProactive || sent.role != 'assistant') return false;
       evidence = sent.content;
     }
-    final tokens = _objectTokens(evidence);
-    if (tokens.isEmpty) return false;
-    final matches = (await db.activeUnfinishedThreads(limit: null))
-        .where((t) => UnfinishedThreadPolicy.matches(tokens, t)).take(2).toList();
+    return _uniquelyMentionsThread(id, evidence);
+  }
+
+  Future<bool> _uniquelyMentionsThread(String id, String text) async {
+    // Empty queries normally list all open threads. One open item is not
+    // evidence that a reply with no identifiable subject refers to it.
+    final subject = _objectText(text).trim();
+    if (subject.isEmpty) return false;
+    final matches = await db.relevantActiveUnfinishedThreads(subject, limit: 2);
     return matches.length == 1 && matches.single.id == id;
   }
 
@@ -1590,8 +1598,10 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
           final cancelledByUser = MemoryLifecyclePolicy.isExplicitCancellation(userText);
           if (MemoryLifecyclePolicy.blocksInferredClosure(userText) || _stopFollowup(userText) ||
               (completed && cancelledByUser) || (cancelled && done) ||
-              (proactiveReply && (!(done || cancelledByUser) || _bareAnswer(userText) ||
-                  _objectTokens(userText).intersection(_objectTokens(content)).isEmpty))) {
+              (proactiveReply && !(done || cancelledByUser)) ||
+              ((done || cancelledByUser) && (_bareAnswer(userText) ||
+                  !MemoryRetrievalPolicy.hasDirectTextEvidence(
+                      _objectText(userText), _objectText(content))))) {
             rejected++;
             continue;
           }
@@ -1802,9 +1812,19 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         if (userText.trim().isEmpty || MemoryLifecyclePolicy.blocksInferredClosure(userText) ||
             _stopFollowup(userText) || (action == 'resolve' && cancelled) ||
             (action == 'dismiss' && done)) continue;
-        if (proactiveFeedback != null &&
-            (!(done || cancelled) || _bareAnswer(userText) ||
-                !UnfinishedThreadPolicy.matches(_objectTokens(userText), target))) continue;
+        if (done || cancelled) {
+          var evidence = userText;
+          if (_bareAnswer(userText)) {
+            if (proactiveFeedback != null) continue;
+            final previous = await db.messagesBefore(turnSource.user.createdAt, limit: 1,
+                notBefore: await db.conversationContextResetAt());
+            if (previous.isEmpty || !previous.single.isAssistant || previous.single.isProactive) continue;
+            evidence = previous.single.content;
+          }
+          if (!await _uniquelyMentionsThread(target.id, evidence)) continue;
+        } else if (proactiveFeedback != null) {
+          continue;
+        }
         final resolvedTopic = target.topicKey.trim().toLowerCase();
         final evidence = turnSource.forProposal(item, userText);
         if (action == 'resolve') {

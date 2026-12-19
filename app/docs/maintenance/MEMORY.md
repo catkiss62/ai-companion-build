@@ -49,3 +49,9 @@
 - `TurnContextSource` 绑定关系、念头和话题。跨日使用昨天的牵挂前复查当前依据，历史日记保留。见 `test/turn_context_v609_test.dart`。
 - 本地语义索引在独立记忆写入提交后预热内容或标签有变化的条目。普通热查询缺一小批时最多等 320 毫秒，冷库、批量导入和指定时限的调用保留异步回退。禁止用局部向量排名。千问原话检索与此独立。
 - 日期筛选须先于摘要排名。明确在普通聊天中谈起某活动，按普通历史读取。直接问活动仍查独立来源。口语日期、昵称和动作边界见 `test/original_recall_test.dart` 及 `test/island_share_quality_v595_test.dart`。
+
+### +610 的事实变更与按日期查证
+
+- 判断事项进展时，先看原话中的说话人、疑问、计划、条件和否定。提示词、主动追问及整理提案共用 `MemoryLifecyclePolicy`。测试见 `lifecycle_v610_test.dart`。
+- `DerivedSourceStore` 只沿可核对的双向 change 关系恢复前一版。新版还有独立来源、人工改动、后续替换或锁定时保留当前结果。明确纠错撤回不恢复旧错误，推断确认撤回后按证据降级。见 `revision_undo_v610_test.dart`。
+- `AgentToolRunner` 按发问时刻解析用户指定的日期。检索改写、来源目录、原话和摘要读取与翻页都须保留时间范围。长期资料仍可提供背景，不能证明指定日期的发言。见 `conversation_history_v042126_test.dart`。

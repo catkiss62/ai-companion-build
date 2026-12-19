@@ -5,6 +5,7 @@ import 'package:ai_companion_localfirst/core/ai/memory_extractor.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/models/desire_state.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -43,7 +44,7 @@ void main() {
       createdAt:then.add(const Duration(seconds:1)));
     final reply = ChatMessage(id:'a',role:'assistant',content:'知道啦。',
       createdAt:then.add(const Duration(seconds:2)));
-    for (final m in [outgoing,user,reply]) { await db.insertMessage(m); }
+    for (final m in [if (question.isNotEmpty) outgoing,user,reply]) { await db.insertMessage(m); }
     if(withFeedback) {
       await db.createProactiveFeedback(proactiveMessageId:outgoing.id,
         topicKey:topic, threadId:thread, sentAt:then);
@@ -73,6 +74,8 @@ void main() {
   for (final testCase in [
     ('我打算明天做完','resolved'),('我没取消，照旧','dismissed'),
     ('什么时候能做完？','resolved'),('我还在办公室','resolved'),
+    ('我没有取消','dismissed'),('我没时间做完','resolved'),
+    ('车票做完了吗？','resolved'),('朋友说车票已经搞定了','resolved'),
   ]) {
     test('unproven state does not close the active thread: ${testCase.$1}', () async {
       await respond(testCase.$1,testCase.$2);
@@ -89,6 +92,22 @@ void main() {
     expect(await sql.query('memory_items',where:"fact_state='cancelled'"),isEmpty);
   });
 
+  test('a named completion cannot close a different ordinary task', () async {
+    await respond('我的作业已经做好了','resolved',withFeedback:false);
+    expect((await db.unfinishedThreadById('ticket'))!.isActive,isTrue);
+    expect(await sql.query('memory_items',where:"fact_state='completed'"),isEmpty);
+  });
+
+  test('a single open item does not establish the subject of a bare reply', () async {
+    await respond('已经做好了','resolved',withFeedback:false,question:'');
+    expect((await db.unfinishedThreadById('ticket'))!.isActive,isTrue);
+  });
+
+  test('a short ordinary answer can use a specific previous question', () async {
+    await respond('已经做好了','resolved',withFeedback:false);
+    expect((await db.unfinishedThreadById('ticket'))!.status,'resolved');
+  });
+
   test('a refusal suppresses that follow-up without cancelling plans', () async {
     await respond('别再问我了','dismissed');
     final thread=(await db.unfinishedThreadById('ticket'))!;
@@ -97,10 +116,17 @@ void main() {
     expect(await sql.query('memory_items',where:"fact_state='cancelled'"),isEmpty);
   });
 
+  test('stop asking even if the model mistakes it for completion', () async {
+    await respond('我没取消，别催了','resolved');
+    expect((await db.unfinishedThreadById('ticket'))!.status,'dismissed');
+    expect(await sql.query('memory_items'),isEmpty);
+  });
+
   test('reported work on a different object does not settle a pending question', () async {
     await respond('我的作业已经做完了','resolved');
     expect((await db.unfinishedThreadById('ticket'))!.isActive,isTrue);
     expect((await db.unfinishedThreadById('ticket'))!.followupDueAt,isNotNull);
+    expect(await sql.query('memory_items',where:"fact_state='completed'"),isEmpty);
   });
 
   test('a topic alone cannot bind a receipt to a task', () async {
@@ -111,8 +137,16 @@ void main() {
   test('explicit answer affects only its bound thread, not topic peers', () async {
     await db.upsertUnfinishedThread(id:'book',title:'买课本',
       detail:'等主人反馈课本情况',importance:.65,topicKey:topic);
-    for(final k in ['locked','other','cancelled']) {
-      await db.insertMemory(kind:'preference',content:'测试计划 $k',importance:.8,
+    await db.upsertThought(id:'peer', text:'还想听课本的进展',
+        drive:DriveKey.curiosity, kind:'curiosity', strength:.75, topicKey:topic);
+    final thoughtBefore = await sql.query('thoughts', where:"id='peer'");
+    for (final id in ['book', 'ticket']) {
+      await db.upsertSelfReviewCandidate(sourceKind:'unfinished_thread', sourceRef:id,
+          sourceHash:id, topicKey:topic, driveKey:'curiosity', importance:.7);
+    }
+    const contents = {'locked':'周五要挑选课本','other':'下周预约体检','cancelled':'搬家计划已经取消了'};
+    for(final k in contents.keys) {
+      await db.insertMemory(kind:'preference',content:contents[k]!,importance:.8,
         pinned:k=='locked',topicKey:topic,subjectKey:'project.review.$k',
         semanticType:'current_fact',temporalScope:'scheduled',
         factState:k=='cancelled'?'cancelled':'ongoing');
@@ -122,9 +156,34 @@ void main() {
     await respond('车票已经搞定了','resolved');
     expect((await db.unfinishedThreadById('ticket'))!.status,'resolved');
     expect((await db.unfinishedThreadById('book'))!.isActive,isTrue);
+    expect(await sql.query('thoughts', where:"id='peer'"), thoughtBefore);
+    final reviews = await sql.query('self_review_candidates');
+    expect({for (final row in reviews) row['source_ref']:row['status']},
+        {'ticket':'discarded', 'book':'pending'});
     for(final row in before) {
       expect((await sql.query('memory_items',where:'id=?',whereArgs:[row['id']])).single,row);
     }
+  });
+
+  test('a bare answer cannot inherit a stale topic-based task link', () async {
+    await respond('已经做好了','resolved',question:'作业写完了吗？');
+    expect((await db.unfinishedThreadById('ticket'))!.isActive,isTrue);
+  });
+
+  test('ambiguous question about two tasks cannot apply a bare answer to one', () async {
+    await db.upsertUnfinishedThread(id:'book',title:'买课本',
+      detail:'等主人反馈课本情况',importance:.65,topicKey:topic);
+    await respond('已经做好了','resolved',question:'课本和车票都买好了吗？');
+    expect((await db.unfinishedThreadById('ticket'))!.isActive,isTrue);
+    expect((await db.unfinishedThreadById('book'))!.isActive,isTrue);
+  });
+
+  test('clear cancellation is distinct from stop asking', () async {
+    await respond('我已经取消了车票','resolved');
+    final thread=(await db.unfinishedThreadById('ticket'))!;
+    expect(thread.status,'dismissed');
+    expect(thread.followupDueAt,isNull);
+    expect(await sql.query('memory_items',where:"fact_state='completed'"),isEmpty);
   });
 
   test('a bare answer stays bound to the actual proactive question', () async {

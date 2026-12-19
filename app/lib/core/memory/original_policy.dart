@@ -55,7 +55,7 @@ class SpokenWindow {
     final span = text.substring(days.first.start, days.last.end);
     if (days.length == 2 && !_bridge.hasMatch(
         text.substring(days.first.end, days.last.start))) return empty;
-    final period = RegExp('凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里')
+    final period = RegExp('^(?:凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里)')
         .firstMatch(text.substring(days.last.end).trimLeft())?[0] ?? '';
     return parse('$span${period}我们聊了什么？', now) ?? empty;
   }

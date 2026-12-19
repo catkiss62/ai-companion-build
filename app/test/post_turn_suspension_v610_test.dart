@@ -62,8 +62,11 @@ void main() {
     final worker = suspended
         ? (DeepSeekClient(client: MockClient((_) async => throw StateError('closed')))..close())
         : client;
+    final pending = <Future<void>>[];
     await MemoryExtractor(db: db, client: worker, desireEngine: DesireEngine(db))
-        .drainPending(retryIfBusy: false, maxJobs: maxJobs);
+        .drainPending(retryIfBusy: false, maxJobs: maxJobs, trackMaintenance: pending.add);
+    await Future.wait(pending);
+    if (suspended) expect(pending, isEmpty);
   }
 
   test('closed worker yields once, live worker takes over even at attempt limit 1', () async {

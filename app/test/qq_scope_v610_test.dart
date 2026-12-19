@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -36,6 +37,8 @@ void main() {
     ]),latestUserText:latest)).single;
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({});
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('ai_companion/system'),(_)async=>null);
     db=await AppDatabase.createForTesting(databaseFactoryFfi);
     await db.ensureStateLineageId();
     sql=await db.database;
@@ -45,7 +48,11 @@ void main() {
     await put('two','今天的黄纸',today);
     await sql.transaction((tx)=>QqDisplayNames.write(tx,owner,group:'pine',name:'松林客栈'));
   });
-  tearDown(() async => db.closeForTesting());
+  tearDown(() async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('ai_companion/system'),null);
+    await db.closeForTesting();
+  });
 
   test('unknown bare group never widens to another archive, even with a rewritten tool query',() async {
     const unknown='昨天蓝鲸群里说了什么？';
@@ -66,7 +73,9 @@ void main() {
         '刚才查蓝鲸群，改查松林客栈群里的记录']) {
       expect(QqHistoryCatalog.namedMatches(query, known).single['id'],cid('pine'),reason:query);
     }
-    expect(QqHistoryCatalog.namedReference('昨天群里说了什么？'),isFalse);
+    for(final query in ['昨天群里说了什么？','你昨天在群里聊了什么？','看看群里的消息','昨天在 QQ 群里聊了啥？']) {
+      expect(QqHistoryCatalog.namedReference(query),isFalse,reason:query);
+    }
     expect(QqHistoryCatalog.namedReference('群里有人提到「蓝鲸群」吗？'),isFalse);
     await put('three','后缀同名',previous,group:'other');
     await sql.transaction((tx)=>QqDisplayNames.write(tx,owner,group:'other',name:'松林客栈群'));
@@ -95,6 +104,23 @@ void main() {
     expect((await QqHistoryReader(sql).search(question)).count,0);
   });
 
+  test('switching groups uses the last requested date and period, and invalid dates never widen',() async {
+    await put('three','昨天早上的草纸',DateTime(now.year,now.month,now.day-1,9));
+    await put('four','错误群的白纸',previous,group:'other');
+    await sql.transaction((tx)=>QqDisplayNames.write(tx,owner,group:'other',name:'海鸥群'));
+    const changed='今天海鸥群里说了什么，改查昨晚松林客栈群里的消息';
+    final answer=await QqContextEvidence.read(sql,changed);
+    final searched=await call(changed,'qq_history.search',{'query':'群聊记录'});
+    for(final text in [answer.text,searched.promptData]) {
+      expect(text,contains('昨日的白纸'));
+      expect(text,isNot(contains('错误群')));
+      expect(text,isNot(contains('草纸')));
+      expect(text,isNot(contains('黄纸')));
+    }
+    final invalid=await QqContextEvidence.read(sql,'松林客栈群里2026年2月30日聊了什么？');
+    expect(invalid.evidence,isNull);
+  });
+
   test('later quoted parent and cross-day note stay outside yesterday; continuation keeps original date',() async {
     final old=(await sql.query('qq_archive',where:"platform_id='one'")).single;
     final late=(await sql.query('qq_archive',where:"platform_id='two'")).single;
@@ -120,5 +146,10 @@ void main() {
     final read=await call('谁说的？','qq_history.read',{'conversation_id':cid('pine')});
     expect(read.promptData,contains('白纸'));
     expect(read.promptData,isNot(contains('黄纸')));
+    final earlier=await call('再往前翻翻','qq_history.search',{'query':'今天群里说了什么'});
+    expect(earlier.promptData,isNot(contains('白纸')));
+    await put('other','别的群聊记录',previous,group:'other');
+    final mismatch=await call('谁说的？','qq_history.read',{'conversation_id':cid('other')});
+    expect(mismatch.succeeded,isFalse);
   });
 }
