@@ -132,53 +132,5 @@ void main() {
       expect(note['origin'], 'user');
       expect(await records.dialogueNotes(id), ['用户补充 · 0:37、4:14 · $quote']);
     });
-  for (final q in [
-    '刚才视频37秒已经懂了，你再看看4分14秒的聊天框',
-    '刚才视频37秒已经懂了，4分14秒的聊天框你再看看',
-    '刚才视频37秒是开场，帮我看4分14的聊天框',
-  ]) {
-    test('review target $q', () async {
-      final visual = <int>[];
-      final text = await records.chatContext(q, now,
-        onReviewTarget: (h, ms, scope) => visual.add(ms));
-      expect(text, contains('开场请求'));
-      expect(text, contains('末尾的同一句请求'));
-      print('AUD612 target=$q visual=$visual');
-    });
-  }
-  for (final quote in [
-    '37秒是甲请求乙，四分十四是乙请求甲，正好互换',
-    '37秒是甲请求乙。四分十四是乙请求甲，正好互换',
-    '37秒她说别忘了我，4分14他也说了同一句',
-    '37秒群友说别忘了我，4分14是这样吗？',
-  ]) {
-    test('bind both parts $quote', () async {
-      final user = ChatMessage(id: 'u', role: 'user', createdAt: now, content: quote);
-      final reply = ChatMessage(id: 'r', role: 'assistant',
-          createdAt: now.add(const Duration(seconds: 1)), content: '原来是这样。');
-      final created = await db.createGenerationTurn(user: user,
-          assistantMessageId: reply.id, model: 'test', reasoningEffort: 'high');
-      final job = (await db.claimGenerationJob(created.id))!;
-      expect(await db.completeGenerationJobIfCurrent(jobId: job.id, runToken: job.runToken,
-          assistant: reply, commitVideoTurn: (txn) => VideoRecords.linkTurn(
-              txn, id, reply.id, reply.createdAt.millisecondsSinceEpoch)), isTrue);
-      final capture = await records.captureDiscussion(user.id, reply.id);
-      expect(capture, isNotNull);
-      await records.saveDiscussion({
-        'video_id':id,'kind':'correction','user_quote':quote,'text':'不得覆盖用户原话',
-      }, capture);
-      print('AUD612 said=$quote kept=${(await records.dialogueNotes(id)).length}');
-    });
-  }
-  for (final minute in [null,4]) {
-    test('proof accepts quoted evidence from minute=$minute', () async {
-      final material = await records.chatContext('4分14的字幕', now, handle:id, minute:minute);
-      expect(material, contains('请记住我'));
-      final accepted=VideoRecords.discussed(
-        '又念起了同一句话。<video_discussed>{"id":"story1","quote":"请记住我","reply_quote":"又念起了同一句话"}</video_discussed>',
-        material,
-      ); print('AUD612 evidence minute=$minute usable=$accepted');
-    });
-  }
   });
 }

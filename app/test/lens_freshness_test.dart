@@ -93,22 +93,4 @@ void main() {
     expect(mixed.memory.allowsHistory(visible), isTrue);
     expect(mixed.memory.allowsHistory(silent), isFalse);
   });
-
-  for(final words in ['刚才那段别记','刚才那段不要记下来','刚才那段别存下来','刚才那段不记','刚才那段可以不要记吗']) {
-    test('audit-lens $words',()async {
-      final db=await AppDatabase.createForTesting(databaseFactoryFfi);
-      addTearDown(db.closeForTesting);
-      final s=LensSession()
-        ..remember(const LensTurn('看一下','门牌A','看到了', keep:true))
-        ..remember(const LensTurn('','风筝飞起来了','', keep:true));
-      final matched=s.memory.applyExclusion(words);
-      s.remember(LensTurn(words,'', '好'));
-      await s.memory.save(db, travel:true);
-      final all=(await (await db.database).query('memory_items',where:'source = ?',whereArgs:['lens'])).toString();
-      final kept=all.contains('门牌A');
-      final other=all.contains('风筝');
-      print('AUD612 lens=$words matched=$matched kept_target=$kept kept_other=$other');
-    });
-  }
-
 }
