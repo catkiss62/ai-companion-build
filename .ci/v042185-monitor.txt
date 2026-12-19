@@ -1,7 +1,7 @@
 status=success
-run_id=50504280533
-run_url=https://github.com/catkiss62/ai-companion-build/actions/runs/50504280533
-head_sha=35ab784cd20ed60c644a08a877313d28f4fc87f8
+run_id=50514909949
+run_url=https://github.com/catkiss62/ai-companion-build/actions/runs/50514909949
+head_sha=3c29d95480a32b1c0a3a8699a466ab09f8b29b2f
 signer_sha256=30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48
-18dc928cacd996bb3ab37c90201dc7d0f16e8f68edc53786a08c7fcc340cc823  AI-Companion-v0.42.366-610-Companion-APK.apk
-release_url=https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-505c8f15ff768ba4c65d
+bb49c463c59ec31d01de94b4e89c391eca54fcf53b96d35cb305cd037e7ecead  AI-Companion-v0.42.367-611-Companion-APK.apk
+release_url=https://github.com/catkiss62/ai-companion-build/releases/tag/untagged-61cb077a8c020328ffeb
