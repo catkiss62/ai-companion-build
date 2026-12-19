@@ -64,7 +64,7 @@ class VideoRecords {
   static bool _hasUnmatchedSubject(String text) {
     final clause = RegExp(r'([^，。！？,!?\n]{1,60}?)视频').firstMatch(text) ??
         RegExp(r'([^，。！？,!?\n]{1,60}?)(?:那条|那段)').firstMatch(text) ??
-        RegExp(r'(?:回看|再看)([^，。！？,!?\n]{1,50}?)(?:第\d+秒|\d+[:：]\d+)').firstMatch(text);
+        RegExp(r'(?:回看|再看)([^，。！？,!?\n]{0,50}?)(?:⏱|第\d+秒|\d+[:：]\d+)').firstMatch(text);
     if (clause == null) return false;
     var subject = clause[1]!.trim();
     // Keep conversational openers and explicit recency/source selectors.
@@ -72,6 +72,10 @@ class VideoRecords {
       r'^.*?(?:上次|刚才|刚刚|之前|最近|最新|回看|再看|分享过|发给你|发你的)'), '');
     subject = subject.replaceAll(BiliParts.marker,'').replaceAll(RegExp(
       r'^(?:(?:一下|它|你觉得|说说|讲讲|聊一下|你怎么看|喜欢|问一下|记不记得|还记得|记得|还想|帮我|麻烦|可以|能不能|能看到|看到|看到过|看一下|看过|再看|回看|看看|看完|看|聊聊|我们|我|你|请|能|发给你|发你的|发过|新发|刚发|发|上传|保存|手机|[bB]站|相册|本地|里面|里|分享|上次|刚才|刚刚|之前|最近|最新|这|那|一|个|条|部|段|份|的|\s)+)'), '');
+    if (subject.contains('⏱')) {
+      subject = subject.replaceAll(
+        RegExp(r'(?:⏱|还有|以及|和|跟|与|到|对比|比较|附近|的时候|处|的|、|\s)+'), '');
+    }
     // Generic status/recency questions contain no remaining subject.
     return subject.isNotEmpty &&
         (subject.endsWith('的') || RegExp(r'上次|之前|回看|再看|那[个条段部]|这[个条段部]').hasMatch(text));
@@ -537,20 +541,61 @@ class VideoRecords {
       if (words.length >= 16) break;
     }
     if (words.isEmpty) return [];
-    final score = List.filled(
-      words.length,
-      '(instr(lower(value), lower(?)) > 0)',
-    ).join(' + ');
+    // SQL only narrows candidates within this share. Numeric samples, page
+    // sizes, timing labels and even JSON keys must not count as spoken words.
+    final containsTerm = List.filled(
+      words.length, 'instr(lower(value), lower(?)) > 0',
+    ).join(' OR ');
     final rows = await (await db.database).rawQuery(
-      'SELECT value, ($score) AS score FROM settings '
-      'WHERE key >= ? AND key < ? ORDER BY score DESC, key LIMIT 2',
-      [...words, '$parts$id:', '$parts$id;'],
+      'SELECT value FROM settings WHERE key >= ? AND key < ? '
+      'AND ($containsTerm) ORDER BY key',
+      ['$parts$id:', '$parts$id;', ...words],
     );
+    final ranked = <({int score, int index, Map entry})>[];
+    final stamp = RegExp(r'\d{1,3}[:：][0-5]\d(?:[.．]\d{1,3})?');
+    for (final (index, row) in rows.indexed) {
+      final entry = jsonDecode(row['value'] as String) as Map;
+      final body = _segment(entry).split('画面采样（毫秒）').first
+          .replaceAll(stamp, ' ').toLowerCase();
+      final score = words.where((w) => body.contains(w.toLowerCase())).length;
+      if (score > 0) ranked.add((score: score, index: index, entry: entry));
+    }
+    ranked.sort((a, b) => a.score == b.score
+        ? a.index.compareTo(b.index) : b.score.compareTo(a.score));
     return [
-      for (final row in rows)
-        if ((row['score'] as int) > 0)
-          VideoNotes.evidence(jsonDecode(row['value'] as String) as Map,question),
+      for (final item in ranked.take(2)) VideoNotes.evidence(item.entry, question),
     ];
+  }
+
+  // A pair of distant anchors gets one excerpt each, not two consecutive
+  // minutes starting at the first. Within a minute, merge identical excerpts.
+  Future<List<String>> _timedSegments(
+    Map<String, dynamic> header, String question, List<int> positions,
+  ) async {
+    final excerpts = <String, List<String>>{};
+    for (final ms in positions.take(2)) {
+      final rows = _hasPosition(header, ms)
+          ? await segments(header['id'], offset: ms ~/ 60000, limit: 1,
+              question: question, timeMs: ms)
+          : const <String>[];
+      final text = rows.firstOrNull ?? '该时间点没有已保存的资料';
+      (excerpts[text] ??= []).add(VideoDialogueNotes._timeLabel(ms));
+    }
+    return [
+      for (final entry in excerpts.entries)
+        '提问位置 ${entry.value.join('、')}（下列为所在分钟资料，位置不代表已采到该帧）\n${entry.key}',
+    ];
+  }
+
+  static bool _hasPosition(Map header, int ms) {
+    final duration = header['durationMs'];
+    if (duration is int && duration > 0 && ms >= duration) return false;
+    final seconds = header['seconds'];
+    if (duration == null && seconds is int && seconds > 0 && ms ~/ 1000 > seconds) {
+      return false;
+    }
+    final count = header['count'];
+    return ms >= 0 && (count is! int || ms ~/ 60000 < count);
   }
 
   /// Returns small catalog entries; segments stay on disk until a particular share is chosen.
@@ -782,8 +827,8 @@ class VideoRecords {
     final times = videoReviewTimes(q);
     final timed = times.positionMs != null;
     final reviewAt = times.reviewAt;
-    final detail = reviewAt != null || RegExp(
-      r'结尾|片尾|开头|片头|画面|对白|字幕|讲了什么|\d{1,3}[:：]\d{2}',
+    final detail = timed || RegExp(
+      r'结尾|片尾|开头|片头|画面|对白|字幕|讲了什么',
     ).hasMatch(q);
     final followup =
         detail &&
@@ -806,8 +851,8 @@ class VideoRecords {
         thread['scope'] == (await _setting(sql, AppDatabase.videoRestoreScopeKey) ?? '') &&
         !await _newerShare(sql,thread,through:now);
     final linked = adjacent && thread['id'] != '';
-    final followupWording = reviewAt != null || RegExp(
-      r'^(?:你还记得|不记得了|你觉得|你怎么看|怎么看|为什么|为啥)(?:呢|吗|呀|了)?[？?。！!]*$|跟你说过的那段|然后呢|后来呢|最后那里|结尾|那段|字幕|画面|开头|这段|哪一秒|\d+[:：]\d+',
+    final followupWording = timed || RegExp(
+      r'^(?:你还记得|不记得了|你觉得|你怎么看|怎么看|为什么|为啥)(?:呢|吗|呀|了)?[？?。！!]*$|跟你说过的那段|然后呢|后来呢|最后那里|结尾|那段|字幕|画面|开头|这段|哪一秒',
     ).hasMatch(q);
     final statusAsk =
         RegExp(
@@ -875,8 +920,9 @@ class VideoRecords {
         localOnly ||
         biliOnly ||
         reference.hasMatch(selector) ||
-        (latest && selector.contains('视频'));
-    final compared = RegExp(r'两个视频|两条视频|两段视频|这两[个条段部]|两[条部段]都|两者').hasMatch(q);
+        ((latest || timed) && selector.contains('视频'));
+    final compared = RegExp(r'两[个条段部]视频|这两[条部]|两[条部]都').hasMatch(q) ||
+        (times.positionsMs.length < 2 && RegExp(r'这两[个段]|两段都|两者').hasMatch(q));
     final quoted = RegExp(
       r'《([^》]+)》',
     ).allMatches(selector).map((m) => m[1]!.trim()).toSet();
@@ -936,7 +982,8 @@ class VideoRecords {
         if (mentioned.length > 1) return unresolved('这轮提到了不同的视频标题，请确认要看哪一条。');
         targetTitle = mentioned.firstOrNull;
       }
-      if (targetTitle == null && bv == null && _hasUnmatchedSubject(selector)) {
+      if (targetTitle == null && bv == null &&
+          _hasUnmatchedSubject(timed ? maskVideoPositions(selector) : selector)) {
         return unresolved('这轮给出的简称或描述没有对上视频记录，请问对方指哪条视频。不要改用最近一条。');
       }
       final deictic = followupWording || reference.hasMatch(q) || num != null;
@@ -1102,27 +1149,30 @@ class VideoRecords {
         if(end<text.length) data['next_char_offset']=end;
         data['时段总数']=h['count'];
       } else if (!h.containsKey('phase')) {
-        if (reviewAt != null && (named || referenced || linked || justSharedFollowup || handle.isNotEmpty)) {
+        // Access to a saved minute does not by itself request new frames.
+        // Explicit review retains the one-request budget for the first time.
+        if (reviewAt != null && _hasPosition(h, reviewAt) &&
+            (named || referenced || linked || justSharedFollowup || handle.isNotEmpty)) {
           onReviewTarget?.call(h, reviewAt, scope);
         }
-        final n = h['count'] as int? ?? 0;
-        final stamp = RegExp(r'(\d{1,3})[:：]([0-5]\d)').firstMatch(q);
-        final index = reviewAt != null ? reviewAt ~/ 60000 : stamp != null
-            ? int.parse(stamp[1]!)
-            : RegExp('尾|最后').hasMatch(q) && n > 0
-            ? n - 1
-            : 0;
-        final positioned =
-            reviewAt != null || stamp != null || RegExp(r'开头|片头|结尾|片尾|最后').hasMatch(q);
-        final topicNotes = positioned
-            ? <String>[]
-            : await _matchingSegments(h['id'], q, title);
-        final matched = positioned || topicNotes.isEmpty && detail
-            ? index < n
-                  ? await segments(h['id'], offset:index, limit:2, question:q,
-                      timeMs:reviewAt ?? (stamp==null ? null : (index*60+int.parse(stamp[2]!))*1000))
-                  : ['该时间点没有已保存的资料']
-            : topicNotes;
+        final List<String> matched;
+        if (timed) {
+          matched = await _timedSegments(h, q, times.positionsMs);
+          if (times.positionsMs.length > 2) {
+            data['时段提示'] = '当前只附前两个位置的笔记。其余时段可用 video.read 指定 minute 追读。';
+          }
+        } else {
+          final n = h['count'] as int? ?? 0;
+          final atEnd = RegExp('尾|最后').hasMatch(q);
+          final positioned = atEnd || RegExp('开头|片头').hasMatch(q);
+          final topicNotes = positioned
+              ? <String>[]
+              : await _matchingSegments(h['id'], q, title);
+          matched = positioned || topicNotes.isEmpty && detail
+              ? await segments(h['id'], offset: atEnd && n > 0 ? n - 1 : 0,
+                  limit: 2, question: q)
+              : topicNotes;
+        }
         if (matched.isNotEmpty) {
           data['相关时段'] = matched;
           if(matched.any((s)=>s.contains('…'))) {

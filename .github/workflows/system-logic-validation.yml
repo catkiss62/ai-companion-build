@@ -41,6 +41,8 @@ jobs:
         run: >-
           flutter test --timeout 120s --reporter expanded
           test/first_channel_trace_storage_v595_test.dart test/capability_help_page_test.dart
+          test/video_story_test.dart test/video_story_time_test.dart test/video_asr_test.dart test/lens_freshness_test.dart
+          test/shared_video_notes_test.dart test/video_review_v042295_test.dart test/shared_video_task_test.dart
           test/vision_reliability_v611_test.dart test/video_storyboard_read_test.dart test/video_visual_review_test.dart
           test/video_dialogue_test.dart test/shared_video_followup_test.dart test/video_share_recovery_test.dart
           test/lens_session_test.dart test/lens_memory_test.dart test/lens_controls_test.dart test/chat_image_send_dialog_test.dart

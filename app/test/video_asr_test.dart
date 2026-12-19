@@ -1,0 +1,222 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
+import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
+import 'package:ai_companion_localfirst/core/ai/m_plan_quota.dart';
+import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:ai_companion_localfirst/features/video/video_asr.dart';
+import 'package:ai_companion_localfirst/features/video/video_reader.dart' show WifiVideoClient;
+import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+const _plan = FirstChannelPlan(enabled: true, apiKey: 'test-plan-key');
+const _asr = 'https://api.minimax.cn/v1/speech_to_text';
+const _official = 'https://api.deepseek.com/v1/tools/asr';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final secure = SecureConfig.forTesting(const FlutterSecureStorage());
+  final wav = Uint8List(32044);
+  final requests = <http.Request>[];
+  final trace = <Map<String, Object?>>[];
+  late VideoAsr asr;
+  late Future<http.Response> Function(http.Request request) respond;
+  http.Response transcript(String text, {bool plan = true}) =>
+      http.Response.bytes(utf8.encode(jsonEncode({
+        'text': text, if (plan) 'duration': 1.125 else 'duration_ms': 775,
+      })), 200);
+  setUp(() async {
+    requests.clear();
+    trace.clear();
+    FirstChannelTrace.writer = (row) async { trace.add(row); };
+    FlutterSecureStorage.setMockInitialValues({
+      'deepseek_api_key': 'test-base-key',
+      'deepseek_chat_endpoint': 'https://api.deepseek.com/chat/completions',
+    });
+    await _plan.save(secure);
+    asr = VideoAsr(
+      secure: secure, current: () async => true,
+      clientFactory: () => MockClient((request) async {
+        requests.add(request);
+        return respond(request);
+      }),
+    );
+  });
+  tearDown(() {
+    asr.close();
+    FirstChannelTrace.writer = null;
+    MPlanQuota.invalidate(_plan.apiKey);
+  });
+
+  test('native MiniMax multipart, seconds to ms, private receipt', () async {
+    respond = (_) async => transcript(' 转写结果 ');
+    expect(await asr.transcribe(wav), (text: '转写结果', durationMs: 1125));
+    final request = requests.single;
+    expect(request.url.toString(), _asr);
+    expect(request.headers['Authorization'], 'Bearer test-plan-key');
+    final form = latin1.decode(request.bodyBytes);
+    expect(form, contains('name="file"; filename="clip.wav"'));
+    expect(form, contains('asr-1.0'));
+    expect(form, contains('response_format'));
+    expect(trace.single['lane'], 'video_asr');
+    expect(trace.single['provider'], 'm_plan');
+    expect(trace.single['outcome'], 'ok');
+    expect(jsonEncode(trace), isNot(contains('test-plan-key')));
+    expect(jsonEncode(trace), isNot(contains('转写结果')));
+  });
+
+  test('a valid silent clip never triggers another paid transcription', () async {
+    respond = (_) async => http.Response('{"text":" "}', 200);
+    expect(await asr.transcribe(wav), (text: '', durationMs: 1000));
+    expect(requests, hasLength(1));
+  });
+
+  for (final failure in [
+    http.Response('not found', 404),
+    http.Response('locked', 403),
+    http.Response('limited', 429),
+    http.Response('{"base_resp":{"status_code":2061},"text":"ignore"}', 200),
+    http.Response('{"unexpected":true}', 200),
+    http.Response('invalid', 200),
+  ]) {
+    test('ASR-only refusal ${failure.statusCode} ${failure.body} never cools vision', () async {
+      respond = (request) async => request.url.toString() == _asr
+          ? failure : transcript('基础转写', plan: false);
+      for (var i = 0; i < 2; i++) {
+        expect(await asr.transcribe(wav), (text: '基础转写', durationMs: 775));
+      }
+      expect(requests.map((r) => r.url.toString()), [_asr, _official, _official]);
+      expect(requests.map((r) => r.headers['authorization']),
+          ['Bearer test-plan-key', 'Bearer test-base-key', 'Bearer test-base-key']);
+      expect(latin1.decode(requests[1].bodyBytes), isNot(contains('asr-1.0')));
+      expect(await FirstChannelSession.backoff(secure, _plan, 'first'), isNull);
+      expect(await FirstChannelSession.backoff(secure, _plan, 'account'), isNull);
+      expect(trace[0]['request_id'], trace[1]['request_id']);
+      expect(trace[1]['reason'], 'fallback');
+    });
+  }
+
+  test('confirmed account depletion is shared and skips the next attempt', () async {
+    respond = (r) async => r.url.toString() == _asr
+        ? http.Response('{"base_resp":{"status_code":2067}}', 200)
+        : transcript('基础', plan: false);
+    await asr.transcribe(wav);
+    await asr.transcribe(wav);
+    expect(requests.map((r) => r.url.toString()), [_asr, _official, _official]);
+    expect(await FirstChannelSession.backoff(secure, _plan, 'account', quotaOnly: true), isNotNull);
+  });
+
+  test('credits disabled with a fresh empty weekly pool skips subscription', () async {
+    await const FirstChannelPlan(enabled: true, apiKey: 'test-plan-key', allowCredits: false).save(secure);
+    await MPlanQuota.read(_plan.apiKey, clientFactory: () => MockClient(
+        (_) async => http.Response('{"model_remains":[{"model_name":"general","current_weekly_status":2}]}', 200)));
+    expect(MPlanQuota.cached(_plan.apiKey)?.exhausted, isTrue);
+    respond = (_) async => transcript('基础', plan: false);
+    await asr.transcribe(wav);
+    expect(requests.single.url.toString(), _official);
+    expect(trace.single['reason'], 'quota');
+  });
+
+  test('disabled plan retains custom first host and drops unrelated query', () async {
+    await const FirstChannelPlan().save(secure);
+    await secure.saveFirstProfile('local-key', 'https://first.invalid/x/chat/completions?q=secret');
+    respond = (_) async => transcript('基础', plan: false);
+    await asr.transcribe(wav);
+    expect(requests.single.url.toString(), 'https://first.invalid/x/tools/asr');
+    expect(requests.single.headers['authorization'], 'Bearer local-key');
+  });
+
+  test('a clip succeeding on plan does not pin the next clip', () async {
+    respond = (_) async => transcript('一');
+    await asr.transcribe(wav);
+    respond = (r) async => r.url.toString() == _asr
+        ? http.Response('unsupported', 404) : transcript('二', plan: false);
+    expect((await asr.transcribe(wav)).text, '二');
+    expect(requests.map((r) => r.url.toString()), [_asr, _asr, _official]);
+  });
+
+  test('retry one cut-off subscription envelope before fallback', () async {
+    respond = (_) async => requests.length == 1
+        ? http.Response('{"text":', 200) : transcript('恢复');
+    expect((await asr.transcribe(wav)).text, '恢复');
+    expect(requests.map((r) => r.url.toString()), [_asr, _asr]);
+    expect(trace.map((r) => r['reason']), ['initial', 'retry']);
+  });
+
+  for (final change in ['base', 'plan', 'close']) {
+    test('no fallback after $change changes during upload', () async {
+      respond = (_) async {
+        if (change == 'base') {
+          await secure.saveFirstProfile('new-base', 'https://new.invalid/chat/completions');
+        } else if (change == 'plan') {
+          await const FirstChannelPlan().save(secure);
+        } else {
+          asr.close();
+        }
+        return http.Response('not supported', 404);
+      };
+      await expectLater(asr.transcribe(wav),
+          throwsA(isA<GenerationSuspendedByRuntimeGateException>()));
+      expect(requests, hasLength(1));
+    });
+  }
+
+  for (final code in ['network', 'vision_io']) {
+    test('Android $code only retries an active connection failure', () async {
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final urls = <String>[];
+      messenger.setMockMethodCallHandler(WifiVideoClient.channel, (call) async {
+        final args = call.arguments as Map;
+        urls.add(args['url'] as String);
+        expect(args['subscriptionVision'], isTrue);
+        if (urls.length == 1) throw PlatformException(code: code);
+        return {'status': 200, 'location': '', 'body': transcript('恢复').bodyBytes};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(WifiVideoClient.channel, null));
+      final bridge = VideoAsr(secure: secure, current: () async => true,
+          clientFactory: () => WifiVideoClient('asr-test'));
+      addTearDown(bridge.close);
+      if (code == 'network') {
+        await expectLater(bridge.transcribe(wav),
+            throwsA(isA<PlatformException>().having((e) => e.code, 'code', 'network')));
+        expect(urls, [_asr]);
+      } else {
+        expect((await bridge.transcribe(wav)).text, '恢复');
+        expect(urls, [_asr, _asr]);
+      }
+    });
+  }
+
+  test('closing an active Android upload aborts its ticket without replay', () async {
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final started = Completer<String>();
+    final stopped = Completer<String>();
+    final methods = <String>[];
+    messenger.setMockMethodCallHandler(WifiVideoClient.channel, (call) async {
+      final key = (call.arguments as Map)['key'] as String;
+      methods.add(call.method);
+      if (call.method == 'abortRequest') {
+        stopped.complete(key);
+        return null;
+      }
+      started.complete(key);
+      await stopped.future;
+      throw PlatformException(code: 'video');
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(WifiVideoClient.channel, null));
+    final bridge = VideoAsr(secure: secure, current: () async => true,
+        clientFactory: () => WifiVideoClient('asr-test'));
+    final pending = expectLater(bridge.transcribe(wav),
+        throwsA(isA<GenerationSuspendedByRuntimeGateException>()));
+    final ticket = await started.future;
+    bridge.close();
+    expect(await stopped.future, ticket);
+    await pending;
+    expect(methods, ['request', 'abortRequest']);
+  });
+}

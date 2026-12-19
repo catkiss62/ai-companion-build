@@ -92,11 +92,13 @@ class LensMemory {
   }
 
   static final _omit = RegExp(r'(?:别|不要|不用|不需要|不想让你)(?:再|帮我|给我)?(?:记(?:住|下|录|入)?|存(?:下|进|入|档)?|保存)|不(?:保存|存(?:下|进|入|档)?|记录|记下)|(?:不|别)留(?:作)?记忆');
-  static final _pointer = RegExp(r'刚才|刚刚|上(?:一|个)[段个幕次]?|前面那|[这那](?:一)?[段幕次个]');
+  static final _pointer = RegExp(r'刚才|刚刚|上(?:一|个)[段个幕次]?|前面那|[这那](?:一)?(?:[段幕次个帧]|画面)');
+  static final _framePointer = RegExp(r'^(?:[这那上](?:一)?)?(?:帧|画面)$');
   static final _separators = RegExp(r'[，。！？、,.!?；;]');
   final _excludedSubjects = <String>{};
   final _blocked = Expando<bool>();
   LensTurn? _lastObserved;
+  LensTurn? _lastVisible;
   bool hasExclusions = false;
   final _recallSources = Expando<List<LensTurn>>();
   void linkRecall(LensTurn turn, List<LensTurn> sources) {
@@ -136,15 +138,18 @@ class LensMemory {
     }
     subject = subject.trim().replaceFirst(RegExp(r'^(?:(?:刚才|刚刚|之前|前面)(?:的)?|[这那上](?:个|段|一段|一幕|一次|一个)|把)+'), '').trim();
     hasExclusions = true;
-    if (subject.isNotEmpty && subject.length <= 32) _excludedSubjects.add(subject);
-    final previous = _pointer.hasMatch(question) && subject.isEmpty;
-    if (previous && _lastObserved != null) _blocked[_lastObserved!] = true;
-    bool remove(({int index, DateTime at, LensTurn turn}) m) =>
-        previous && m.index == _sequence - 1 ||
-        !allowsHistory(m.turn);
-    _moments.removeWhere(remove);
+    final frame = _framePointer.hasMatch(subject);
+    if (_pointer.hasMatch(question) && (subject.isEmpty || frame)) {
+      // The page applies this before I/O and remember applies it again.
+      // Keep the pointer stable even after removing the save candidate.
+      final target = frame ? _lastObserved : (_lastVisible ?? _lastObserved);
+      if (target != null) _blocked[target] = true;
+    } else if (subject.isNotEmpty && subject.length <= 32) {
+      _excludedSubjects.add(subject);
+    }
+    _moments.removeWhere((m) => !allowsHistory(m.turn));
     final last = _lastInteraction;
-    if (last != null && remove(last)) _lastInteraction = null;
+    if (last != null && !allowsHistory(last.turn)) _lastInteraction = null;
     return true;
   }
 
@@ -152,11 +157,12 @@ class LensMemory {
     final excluded = applyExclusion(turn.question);
     final moment = (index: _sequence++, at: DateTime.now(), turn: turn);
     _lastObserved = turn;
+    final spoken = turn.reply.isNotEmpty || turn.question.isNotEmpty;
+    if (spoken) _lastVisible = turn;
     if (excluded || !allowsHistory(turn)) {
       _blocked[turn] = true;
       return;
     }
-    final spoken = turn.reply.isNotEmpty || turn.question.isNotEmpty;
     if (spoken) _lastInteraction = moment;
     if (turn.keep || (turn.question.isNotEmpty && RegExp(r'记住|记一下|别忘').hasMatch(turn.question))) {
       _moments.add(moment);

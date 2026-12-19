@@ -9,6 +9,7 @@ import '../../core/platform/android_bridge.dart';
 import '../../core/tts/tts_playback_queue.dart';
 import '../../core/tts/tts_service.dart';
 import 'lens_session.dart';
+import 'lens_travel_retry.dart';
 import 'lens_entry.dart';
 import 'lens_controls.dart';
 import '../../core/presentation/whale_motion.dart';
@@ -72,7 +73,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   bool reading = false, userBusy = false, listening = false;
   bool checkingStats = false;
   Duration nextTravel = Duration.zero;
-  ({Uint8List frame, Uint8List? sheet, Duration until})? retrySample;
+  final travelRetry = LensTravelRetry();
   Timer? timer;
   LensRequest? pending;
   String? status, cameraDetail, cameraError;
@@ -175,7 +176,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   }
 
   void interrupt() {
-    retrySample = null;
+    travelRetry.clear();
     epoch++;
     pending?.close();
     pending = null;
@@ -353,8 +354,8 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     });
     final began = clock.elapsed;
     LensRequest? request;
-    ({Uint8List frame, Uint8List? sheet, Duration until})? offered;
-    if (user) retrySample = null;
+    var retryable = false;
+    if (user) travelRetry.clear();
     session.memory.applyExclusion(question);
     try {
       Map<Object?, Object?>? data;
@@ -368,18 +369,17 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
         await Future<void>.delayed(const Duration(milliseconds: 350));
         if (!current()) return;
       }
+      if (!user) {
+        final sample = await travelRetry.select(data, clock.elapsed, () =>
+            native<Map<Object?, Object?>>('take', {'user': false, 'glance': true}));
+        if (!current()) return;
+        data = sample.data;
+        retryable = sample.retryable;
+      }
       frames = data?['frames'] as int? ?? frames;
       batches = data?['batches'] as int? ?? batches;
-      var frame = data?['frame'] as Uint8List?;
-      var sheet = data?['sheet'] as Uint8List?;
-      final retry = retrySample;
-      retrySample = null;
-      if (!user && frame == null && retry != null && clock.elapsed < retry.until) {
-        frame = retry.frame;
-        sheet = retry.sheet;
-      } else if (!user && frame != null) {
-        offered = (frame: frame, sheet: sheet, until: began + const Duration(seconds: 60));
-      }
+      final frame = data?['frame'] as Uint8List?;
+      final sheet = data?['sheet'] as Uint8List?;
       if (frame == null) {
         if (user) {
           if (question.isNotEmpty && input.text.isEmpty) input.text = question;
@@ -402,7 +402,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       );
       if (!current()) return;
       elapsed = (clock.elapsed - began).inMilliseconds;
-      offered = null;
+      retryable = false;
       session.remember(turn);
       if (turn.reply.isNotEmpty) historyVersion.value++;
       status = null;
@@ -425,7 +425,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       }
     } catch (e) {
       if (current()) {
-        if (offered != null && clock.elapsed < offered.until) retrySample = offered;
+        if (retryable) travelRetry.arm(began);
         status = e is StateError ? e.message : e is FormatException
             ? '镜头识别未完成，${e.message}' : '镜头识别暂时失败，请检查第一通道配置或网络';
         if (user && input.text.isEmpty) input.text = question;

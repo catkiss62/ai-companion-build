@@ -7,6 +7,50 @@ class VideoStoryboardTest {
     private fun solid(rgb: Int) = IntArray(VideoStoryboard.width * VideoStoryboard.height) { rgb }
     private fun secondGrid(seconds: Int, image: (Long) -> IntArray) =
         (80L until seconds * 1000L step 250L).map { VideoStoryboard.Sample(it, image(it)) }
+    private fun card(light: Int) = IntArray(VideoStoryboard.width * VideoStoryboard.height) { i ->
+        val x = i % VideoStoryboard.width
+        if (x in 5..40 && i / VideoStoryboard.width % 4 == 1) 0x121212 else light
+    }
+
+    @Test fun briefDetailedInsertsSurviveCrowdedMinutesAtBothProbeRates() {
+        for (step in listOf(250L, 500L)) {
+            fun plan(inserts: Boolean) = VideoStoryboard.select((80L until 60000L step step).map { t ->
+                val rgb = when {
+                    t in 9000L..9999L -> if (inserts) card(0xfafafa) else solid(0xfafafa)
+                    t in 37000L..37999L -> if (inserts) card(0xdedede) else solid(0xdedede)
+                    else -> solid(if (t / 2000 % 2 == 0L) 0x252525 else 0x606060)
+                }
+                VideoStoryboard.Sample(t, rgb)
+            })
+            val plain = plan(false)
+            val detailed = plan(true)
+            assertEquals(32, detailed.detected)
+            assertEquals(VideoStoryboard.maxCells, detailed.cells.size)
+            assertEquals(detailed.cells.sortedBy { it.at }, detailed.cells)
+            assertEquals(plain.cells.first(), detailed.cells.first())
+            assertEquals(plain.cells.last(), detailed.cells.last())
+            assertEquals(16, detailed.cells.intersect(plain.cells.toSet()).size)
+            for (start in listOf(9080L, 37080L)) {
+                val shot = detailed.cells.single { it.firstSample == start }
+                assertEquals(start + 1000L - step, shot.lastSample)
+                assertTrue(shot.at in shot.firstSample..shot.lastSample)
+            }
+        }
+    }
+
+    @Test fun isolatedFlashAndShiftingInsertDoNotEarnPriority() {
+        fun plan(pattern: Boolean) = VideoStoryboard.select(secondGrid(60) { t ->
+            when {
+                t in 9000L..9249L -> if (pattern) card(0xffffff) else solid(0xffffff)
+                t in 37000L..37999L -> {
+                    val shade = if (t < 37500) 0xfafafa else 0xe4e4e4
+                    if (pattern) card(shade) else solid(shade)
+                }
+                else -> solid(if (t / 2000 % 2 == 0L) 0x252525 else 0x606060)
+            }
+        })
+        assertEquals(plan(false), plan(true))
+    }
 
     @Test fun stableCharacterAt26SecondsSurvivesEarlierFastCuts() {
         val samples = secondGrid(32) { t ->

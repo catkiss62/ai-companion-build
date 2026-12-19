@@ -351,19 +351,25 @@ extension VideoDialogueNotes on VideoRecords {
       // For a correction, the user owns the evidence. Never store answers,
       // guesses or a model's paraphrase as though a frame had been inspected.
       final timeQuote = proposal['time_quote'];
-      final timeMs = correction
-          ? videoPositionMs(quote) ??
-                (timeQuote is String && turn.message.content.contains(timeQuote)
-                    ? videoPositionMs(timeQuote)
-                    : null)
-          : null;
-      final text = correction
-          ? [
-              '用户补充',
-              if (timeMs != null) _timeLabel(timeMs),
-              quote.trim(),
-            ].join(' · ')
-          : (note as String).trim();
+      // One message owns one note even when it connects two distant shots.
+      // Derive times only from verified user words, never the model's summary.
+      final quoted = videoPositionsMs(quote);
+      final positions = (quoted.isNotEmpty
+              ? quoted
+              : timeQuote is String &&
+                      timeQuote.isNotEmpty &&
+                      timeQuote.length <= 240 &&
+                      turn.message.content.contains(timeQuote)
+                  ? videoPositionsMs(timeQuote)
+                  : const <int>[])
+          .where((ms) => VideoRecords._hasPosition(header, ms))
+          .take(2)
+          .toList();
+      final text = [
+        if (correction) '用户补充',
+        if (positions.isNotEmpty) positions.map(_timeLabel).join('、'),
+        if (correction) quote.trim() else (note as String).trim(),
+      ].join(' · ');
       final old = await _liveNotes(txn, header);
       if (old.any((n) => n['id'] == reply.stamp.id)) return;
       final superseded =
@@ -396,7 +402,8 @@ extension VideoDialogueNotes on VideoRecords {
           'text': text,
           'kind': proposal['kind'],
           if (correction) 'origin': 'user',
-          if (timeMs != null) 'time_ms': timeMs,
+          if (positions.isNotEmpty) 'time_ms': positions.first,
+          if (positions.length > 1) 'times_ms': positions,
           if (correction) 'user_quote': quote.trim(),
           'sources': [for (final stamp in stamps) stamp.toJson()],
         });

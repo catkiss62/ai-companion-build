@@ -49,6 +49,30 @@ internal object VideoStoryboard {
         return Cell(samples[best].at, samples[first].at, samples[last].at)
     }
 
+    // A brief insert (e.g. an on-screen message) needs a clear cut on both sides
+    // and at least two similar probes. A single flash or a gap is not such evidence.
+    private fun shortDetails(samples: List<Sample>, cells: List<Cell>): List<Cell> {
+        val rgb = samples.associate { it.at to it.rgb }
+        return (1 until cells.lastIndex).mapNotNull { i ->
+            val cell = cells[i]
+            val before = cells[i - 1].lastSample
+            val after = cells[i + 1].firstSample
+            // Candidate cadence is 250 or 500 ms. Never promote a decode gap to a cut.
+            if (cell.lastSample - cell.firstSample !in 250L..999L ||
+                cell.firstSample - before > 500 || after - cell.lastSample > 500) return@mapNotNull null
+            val first = rgb.getValue(cell.firstSample)
+            val last = rgb.getValue(cell.lastSample)
+            if (difference(first, last) >= 12) return@mapNotNull null
+            val cut = minOf(difference(rgb.getValue(before), first), difference(last, rgb.getValue(after)))
+            if (cut < 24) return@mapNotNull null
+            // Average adjacent luma difference (0..255). Exclude flat transitions
+            // and cap the benefit of texture so noise cannot dominate the ranking.
+            val detail = sharpness(rgb.getValue(cell.at)) / ((width - 1) * (height - 1) * 8.0)
+            if (detail < 2) return@mapNotNull null
+            cell to (cut + minOf(detail, 24.0))
+        }.sortedByDescending { it.second }.map { it.first }
+    }
+
     fun select(samples: List<Sample>): Plan {
         require(samples.isNotEmpty()) { "该时段未解出候选画面" }
         val cells = mutableListOf<Cell>()
@@ -76,12 +100,22 @@ internal object VideoStoryboard {
         val selected = linkedSetOf(cells.first(), cells.last())
         cells.sortedByDescending { it.lastSample - it.firstSample }
             .filter { it.lastSample - it.firstSample >= 1000 }.take(maxCells / 2).forEach(selected::add)
-        while (selected.size < maxCells) {
-            val next = cells.filterNot(selected::contains).maxByOrNull { cell ->
-                selected.minOf { abs(it.at - cell.at) } + minOf(2000L, cell.lastSample - cell.firstSample)
-            } ?: break
-            selected.add(next)
+        fun fillGaps(limit: Int) {
+            while (selected.size < limit) {
+                val next = cells.filterNot(selected::contains).maxByOrNull { cell ->
+                    selected.minOf { abs(it.at - cell.at) } + minOf(2000L, cell.lastSample - cell.firstSample)
+                } ?: break
+                selected.add(next)
+            }
         }
+        // Keep the first 16 picks unchanged. Up to two remaining slots can cover
+        // missed inserts, without clustering around an already represented instant.
+        fillGaps(maxCells - 2)
+        for (cell in shortDetails(samples, cells)) {
+            if (selected.none { abs(it.at - cell.at) < 1000 }) selected.add(cell)
+            if (selected.size == maxCells) break
+        }
+        fillGaps(maxCells)
         return Plan(selected.sortedBy { it.at }, cells.size)
     }
 }

@@ -25,7 +25,7 @@ class FirstChannelTrace {
     'creative_illustration_planning', 'creative_completion_final',
     'agent_tool_planning', 'commission_final_reply', 'commission_research_planning',
     'final_reply', 'proactive_final_reply', 'memory_extraction', 'deep_reflection',
-    'conversation_summary', 'companion_wish', 'nightly_dream', 'vision',
+    'conversation_summary', 'companion_wish', 'nightly_dream', 'vision', 'video_asr',
     'qq_archive_memory', 'qq_vision', 'qq_group_address_boundary',
     'qq_group_reply', 'qq_group_expression_learning', 'qq_private_reply',
     'unclassified', 'other',

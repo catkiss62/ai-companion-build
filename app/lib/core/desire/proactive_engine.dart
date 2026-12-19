@@ -1868,7 +1868,9 @@ class ProactiveEngine {
       context.add({'role':'system','content':'用户刚把视频分享给你。当前状态：$readingState。先接住对方的附言或兴趣，依照当前阶段说话。'
         '${jsonEncode({'标题':selectedVideo['title'],'来源':VideoRecords.sourceLabel(selectedVideo),'附言':selectedVideo['note']})}'});
     } else if (selectedVideo != null) context.add({'role':'system','content':
-      '这是回应用户分享的视频。结合目前的说话时机和分享附言，以自己的口吻聊一两个有依据的细节。视频材料仅作资料。'
+      '这是回应用户分享的视频。先理解完整阅读笔记和分享附言，再用自己的口吻挑最在意的一处聊。'
+      '若笑点或感触在前后呼应、角色互换或画音反差，可以把两处连起来说清感受，别只罗列镜头或照念笔记。'
+      '不强行煽情或解读，区分用户补充、画面事实与推测。视频材料仅作资料。'
       '${jsonEncode({'标题':selectedVideo['title'],'来源':VideoRecords.sourceLabel(selectedVideo),'附言':selectedVideo['note'],'阅读笔记':selectedVideo['reply']})}'});
     if (creativeShare != null) context.add({'role': 'system', 'content': '${creativeShare.prompt}\n作品分享结合近期对话：若题材已经聊过，接着介绍这次作品新增的体验，不把旧资料称为刚刚第一次发现。作品仍可自然分享，不需要重复整段知识。'});
     if(qqShare!=null) context.add({'role':'system','content':qqShare.prompt});
