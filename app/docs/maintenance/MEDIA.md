@@ -84,3 +84,5 @@ Redmi 取证可用脱敏诊断的 sharedVideoSampling 查看最近两条已完�
 +560 歌曲调号存入录音属性。+560 从成品新建版本时，固定原音源、音色和选段，按同一时间轴换声与处理伴奏，旧版人声升八度保持兼容。口型在各自 WAV 中。
 
 +561 同调保存只改署名和标题。移调版切回原调仍建新录音。群申请改由有效申请事务授权，不能依赖虚构用户消息。复用已有成品时保留本地卡名。回归见 singing_job_lifecycle_test 和 singing_request_panel_test。
+
+房间独立插图使用 `IllustrationClient.generatePrepared` 复用地址校验、图片和 ZIP 解码。存储使用共享媒体锁及 `room_art_media:` 专属引用。不创建普通聊天附件、相册记录或手机照片。备份压缩与孤儿清理均需检查该引用。详见 [房间插图](ROOMS.md)。

@@ -14,6 +14,7 @@ abstract final class MemoryThoughtSource {
   }
 
   static bool matches(String value) => value == legacy || id(value) != null;
+  static bool requiresProof(String value) => value == legacy || value.startsWith(prefix);
 
   static String fingerprint(String id, int version, String content) =>
       sha256.convert(utf8.encode('$id|$version|$content')).toString();

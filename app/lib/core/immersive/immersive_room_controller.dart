@@ -1,3 +1,4 @@
+import 'room_art_service.dart';
 import 'package:ai_companion_localfirst/core/presentation/inline_feedback.dart';
 import '../diagnostics/third_channel_diagnostics.dart';
 import '../ai/first_channel_model.dart';
@@ -74,6 +75,12 @@ class ImmersiveRoomController extends ChangeNotifier {
       },
     );
   }
+
+  late final RoomArtService art = RoomArtService(
+    roomId:roomId, db:db, secure:secureConfig, llm:client,
+    repository:repository, messages:() => messages, notify:_safeNotify,
+    isSmallForm: () => formSnapshot.qForm,
+  );
 
   final String roomId;
   final AppDatabase db;
@@ -170,6 +177,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       messages = await repository.messagesForRoom(roomId);
       interruptions = await repository.interruptionsForRoom(roomId);
       await _restoreIncompleteReplyDraft();
+      await art.load();
       if (!room!.isEnded && repository.stateFence != null) {
         await repository.activateRoom(roomId);
         room = await repository.inheritActiveSpecialStyleIfNeeded(roomId);
@@ -354,6 +362,7 @@ class ImmersiveRoomController extends ChangeNotifier {
 
       _streamingDraftVisible = false;
       messages = [...messages, assistant];
+      art.committed(assistant);
       room = await repository.roomById(roomId);
       _safeNotify();
       var projectedAssistant = assistant;
@@ -429,6 +438,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       streamingContent = '';
       _allStreamingReasoning = '';
       _streamingDraftVisible = false;
+      art.discardDraft();
       if (identical(_cancellation, cancellation)) _cancellation = null;
       _safeNotify();
     }
@@ -586,6 +596,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       }
       if (delta.content.isNotEmpty) {
         streamingContent += delta.content;
+        art.preview(streamingContent);
         await _consumeStreamingSpeech(delta.content);
       }
       if (delta.finishReason != null) finishReason = delta.finishReason!;
@@ -810,6 +821,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       _incompleteReplyRaw = null;
       messages = await repository.messagesForRoom(roomId);
       room = await repository.roomById(roomId);
+      art.committed(assistant);
       if (notice == _draftNotice) notice = null;
       _draftNotice = null;
       _hint.replace('已确认截断回复；它现在会进入房间上下文与后续摘要。', temporary: true);
@@ -942,7 +954,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       cancellation.throwIfCancelled();
       await _finishStreamingSpeech();
       cancellation.throwIfCancelled();
-      await repository.addAssistantReply(
+      final assistant = await repository.addAssistantReply(
         roomId: roomId,
         sourceUser: user,
         cancellation: cancellation,
@@ -955,6 +967,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       committed = true;
 
       messages = await repository.messagesForRoom(roomId);
+      art.committed(assistant);
       room = await repository.roomById(roomId);
       unawaited(_maybeRefreshRollingState(
         apiKey: internalApiKey,
@@ -989,6 +1002,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       streamingContent = '';
       _allStreamingReasoning = '';
       _streamingDraftVisible = false;
+      art.discardDraft();
       if (identical(_cancellation, cancellation)) _cancellation = null;
       _safeNotify();
     }
@@ -1053,6 +1067,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       _safeNotify();
       return;
     }
+    art.forget(assistant.id);
     await ttsPlayback.stop();
     messages = await repository.messagesForRoom(roomId);
     incompleteReplyUserMessageId = userMessageId;
@@ -1071,6 +1086,7 @@ class ImmersiveRoomController extends ChangeNotifier {
   }
 
   Future<void> stop() async {
+    art.discardDraft();
     _cancellation?.cancel();
   }
 
@@ -1316,6 +1332,7 @@ class ImmersiveRoomController extends ChangeNotifier {
     await _clearIncompleteReplyDraft();
     await _writeRoomSetting(_fallbackNoticeSettingKey, '');
     await repository.deleteRoom(roomId);
+    art.dispose();
     room = null;
     messages = const [];
     interruptions = const [];
@@ -1352,6 +1369,7 @@ class ImmersiveRoomController extends ChangeNotifier {
     _safeNotify();
     try {
       await repository.endRoomLocally(roomId);
+      art.dispose();
       room = await repository.roomById(roomId);
       return room?.isEnded == true;
     } catch (_) {
@@ -1467,6 +1485,7 @@ ${batch.text}''',
   @override
   void dispose() {
     _disposed = true;
+    art.dispose();
     _hint.dispose();
     _streamNotifyTimer?.cancel();
     _cancellation?.cancel();

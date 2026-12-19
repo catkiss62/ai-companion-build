@@ -6432,6 +6432,7 @@ class AppDatabase {
       "NOT EXISTS (SELECT 1 FROM settings bg WHERE bg.key = '${RoomBackgroundConfig.blobKey}' AND bg.value = $alias.id) "
       "AND NOT EXISTS (SELECT 1 FROM cedar_event_media cm WHERE cm.blob_id = $alias.id) "
       "AND NOT EXISTS (SELECT 1 FROM settings ill WHERE ill.key LIKE '${IllustrationJob.diaryMediaPrefix}%' AND ill.value = $alias.id) "
+      "AND NOT EXISTS (SELECT 1 FROM settings room WHERE room.key GLOB 'room_art_media:*' AND room.value = $alias.id) "
       "AND NOT EXISTS (SELECT 1 FROM settings art WHERE art.key GLOB '${CreativeIllustration.ownerPrefix}*' AND art.value = $alias.id)";
 
   Future<List<MediaBlob>> allMediaBlobs() async {
@@ -8337,6 +8338,7 @@ class AppDatabase {
     DeepReflectionContext? deepReflection,
     DeepReflectionUpdate? reflectionUpdate,
     BackgroundRecallSelection? backgroundRecall,
+    LocalSourceGuard? memoryThoughtGuard,
     QqContextEvidence? qqEvidence,
     List<SomaticEvent> somaticEvents = const <SomaticEvent>[],
     void Function(ConversationSourceStamp)? onCommittedSource,
@@ -8397,6 +8399,7 @@ class AppDatabase {
           turnCommitEvidence.deliveries.isNotEmpty)) return false;
       if (assistant.id != job.assistantMessageId) return false;
       if (backgroundRecall != null && !await backgroundRecall.matches(txn, DateTime.now())) return false;
+      if (memoryThoughtGuard != null && !await memoryThoughtGuard(txn)) return false;
       if(qqEvidence!=null && !await qqEvidence.matches(txn)) return false;
       for(final source in historySources) {
         if(!source.isOrdinary || !await source.matches(txn))return false;
@@ -8748,6 +8751,7 @@ class AppDatabase {
     ExpectedPublicWebShare? expectedPublicWebShare,
     DeepReflectionContext? reflectionInvitation,
     BackgroundRecallSelection? backgroundRecall,
+    LocalSourceGuard? memoryThoughtGuard,
     QqContextEvidence? qqEvidence,
     CreativeShare? creativeShare,
     QqShareOffer? qqShare,
@@ -8768,6 +8772,7 @@ class AppDatabase {
     return db.transaction<String?>((txn) async {
       if (workFence != null && !await workFence.matches(txn)) return 'work_fence';
       if (backgroundRecall != null && !await backgroundRecall.matches(txn, DateTime.now())) return 'background_recall_changed';
+      if (memoryThoughtGuard != null && !await memoryThoughtGuard(txn)) return 'memory_thought_changed';
       if(qqEvidence!=null && !await qqEvidence.matches(txn)) return 'qq_source_changed';
       if(qqShare!=null && !await qqShare.matches(txn)) return 'qq_share_changed';
       if (wishSourceGuard != null && !await wishSourceGuard(txn)) return 'wish_source_changed';
@@ -11381,9 +11386,9 @@ class AppDatabase {
       'thoughts',
       where: "lifecycle_state IN ('active','fixation','acted','residual')",
       orderBy: 'strength DESC, updated_at DESC',
-      limit: limit,
+      limit: limit + 12,
     );
-    return rows.map(CompanionThought.fromDb).toList();
+    return _filterThoughtMemories(db, rows, limit);
   }
 
   // External evidence identities cannot be revised as ordinary chat topics.
@@ -11395,8 +11400,8 @@ class AppDatabase {
     final sql = await database;
     final rows = await sql.query('thoughts',
       where: "lifecycle_state IN ('active','fixation','acted','residual') AND $postTurnThoughtSourceWhere",
-      orderBy: 'strength DESC, updated_at DESC', limit: limit);
-    return rows.map(CompanionThought.fromDb).toList();
+      orderBy: 'strength DESC, updated_at DESC', limit: limit + 12);
+    return _filterThoughtMemories(sql, rows, limit);
   }
 
   /// Metadata-only Thought read for redacted diagnostics. The SQL substitutes
@@ -11449,13 +11454,27 @@ class AppDatabase {
       orderBy: 'strength DESC, updated_at DESC',
       limit: limit + 24,
     );
+    return _filterThoughtMemories(db, rows, limit);
+  }
+
+  Future<List<CompanionThought>> _filterThoughtMemories(DatabaseExecutor db,
+      List<Map<String,Object?>> rows, int limit) async {
     final thoughts = rows.map(CompanionThought.fromDb).toList();
+    final valid = await _verifiedThoughtMemories(db, thoughts);
+    return thoughts.where((t) => !MemoryThoughtSource.requiresProof(t.source) ||
+        valid.containsKey(t.id)).take(limit).toList();
+  }
+
+  // Deliberately separate provenance from lifecycle: activeThoughts also
+  // serves maintenance callers that must still see acted and residual rows.
+  Future<Map<String,MemoryItem>> _verifiedThoughtMemories(
+      DatabaseExecutor db, List<CompanionThought> thoughts) async {
     final ids = <String, String>{
       for (final t in thoughts)
         if (MemoryThoughtSource.id(t.source) case final id?) t.id: id,
     };
-    if (ids.isEmpty) return thoughts.where((t) =>
-        !t.source.startsWith(MemoryThoughtSource.prefix)).take(limit).toList();
+    if (ids.isEmpty) return const {};
+    final now = DateTime.now().millisecondsSinceEpoch;
     final memoryRows = await db.query('memory_items',
       where: 'id IN (${List.filled(ids.length, '?').join(',')}) AND $_memoryDriveCriteria',
       whereArgs: ids.values.toList());
@@ -11478,12 +11497,41 @@ class AppDatabase {
         proven.add(thought);
       }
     }
-    return thoughts.where((t) {
-      if (!t.source.startsWith(MemoryThoughtSource.prefix)) return true;
+    final result = <String,MemoryItem>{};
+    for (final t in thoughts) {
       final item = allowed[ids[t.id]];
-      return item != null && proven.contains(t.id) &&
-          t.text == MemoryGroundingPolicy.recalledThoughtText(item, now: t.lastFedAt ?? t.bornAt);
-    }).take(limit).toList();
+      if (item != null && proven.contains(t.id) &&
+          t.text == MemoryGroundingPolicy.recalledThoughtText(item, now: t.lastFedAt ?? t.bornAt)) {
+        result[t.id] = item;
+      }
+    }
+    return result;
+  }
+
+  /// A selected memory can change after ranking. Capture its exact live
+  /// version, then check both the thought and the completed memory review
+  /// again before each request and inside the winning message transaction.
+  Future<({MemoryItem memory, LocalSourceGuard matches})?> selectedThoughtMemory(
+      CompanionThought expected) async {
+    if (MemoryThoughtSource.id(expected.source) == null) return null;
+    Future<MemoryItem?> resolve(DatabaseExecutor sql) async {
+      final rows = await sql.query('thoughts', where: 'id=?',
+          whereArgs: [expected.id], limit: 1);
+      if (rows.isEmpty) return null;
+      final current = CompanionThought.fromDb(rows.single);
+      if (!current.canDriveIntent || current.source != expected.source ||
+          current.text != expected.text || current.topicKey != expected.topicKey ||
+          current.bornAt != expected.bornAt) return null;
+      return (await _verifiedThoughtMemories(sql, [current]))[current.id];
+    }
+    final memory = await resolve(await database);
+    if (memory == null) return null;
+    final snapshot = MemoryRevisionSnapshot.capture(memory);
+    Future<bool> matches(DatabaseExecutor sql) async {
+      final item = await resolve(sql);
+      return item != null && snapshot.matches(item);
+    }
+    return (memory:memory, matches:matches);
   }
 
   Future<void> upsertThought({

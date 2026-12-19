@@ -1,6 +1,8 @@
 import 'dart:convert';
 
+import 'package:ai_companion_localfirst/core/ai/prompt_builder.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/desire/conversation_initiative_policy.dart';
 import 'package:ai_companion_localfirst/core/memory/memory_grounding_policy.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/models/desire_state.dart';
@@ -94,13 +96,62 @@ void main() {
     await db.finishSelfReviewCandidate(candidate:candidate,status:'completed',
       appraisal:'memory_recalled',thoughtId:'care',now:now);
     expect((await cares()).single.label,'她最近又想起');
+    final thought=(await db.activeThoughts()).single;
+    expect(thought.id,'care');
+    final proof=(await db.selectedThoughtMemory(thought))!;
+    expect(await proof.matches(sql),isTrue);
+    Future<PromptBuildResult> build() async => PromptBuilder(db).buildChatPrompt(
+      latestUserText:'今天的安排', recent:const [], desire:await db.loadDesire(),
+      thoughts:[thought],historicalWebIds:const [],
+      conversationInitiativeOverride:const ConversationInitiativePlan(
+        primary:ConversationInitiativeMode.shareOwnView,topicMove:ConversationTopicMove.stay,
+        speechAct:ConversationSpeechAct.selfShare,drive:DriveKey.reflection,action:'share_thought',
+        scoreBand:'high',hasThought:true,sourceProvenance:'memory',
+        askAuthorized:false,curiosityGateReason:'no_specific_gap',questionPressureBand:'none',
+        alternatives:[],sourceThoughtId:'care'));
+    final built=await build();
+    expect(built.selectedThoughtEvidence?['thought'],contains(item.content));
+    expect(built.memoryThoughtGuard,isNotNull);
+    await sql.update('thoughts',{'lifecycle_state':'acted'},where:"id='care'");
+    expect((await db.activeThoughts()).single.id,'care');
+    expect(await cares(),isEmpty);
+    expect(await proof.matches(sql),isFalse);
+    await sql.update('thoughts',{'lifecycle_state':'active'},where:"id='care'");
+    expect(await proof.matches(sql),isTrue);
     await sql.update('memory_items',{'source_valid':0});
     expect(await cares(),isEmpty);
+    expect(await db.activeThoughts(),isEmpty);
+    expect(await db.postTurnThoughtCandidates(),isEmpty);
+    expect(await db.selectedThoughtMemory(thought),isNull);
+    final missing=await build();
+    expect(missing.selectedThoughtEvidence,isNull);
+    expect(missing.messages.map((m)=>m['content']).join('\n'),isNot(contains(item.content)));
+    final blocked=await db.commitProactiveMessageIfCurrent(
+      message:ChatMessage(id:'withdrawn-proactive',role:'assistant',
+        content:'来自旧念头',isProactive:true,createdAt:now),
+      evaluationStartedAt:now,actedThoughtId:thought.id,memoryThoughtGuard:proof.matches);
+    expect(blocked,'memory_thought_changed');
+    expect(await db.messageById('withdrawn-proactive'),isNull);
+    final job=await db.createGenerationTurn(
+      user:ChatMessage(id:'ask',role:'user',content:'你好',createdAt:now,deviceId:'test'),
+      assistantMessageId:'withdrawn-answer',model:'test',reasoningEffort:'low');
+    final running=(await db.claimGenerationJob(job.id))!;
+    expect(await db.completeGenerationJobIfCurrent(jobId:job.id,runToken:running.runToken,
+      assistant:ChatMessage(id:'withdrawn-answer',role:'assistant',content:'旧答案',
+        createdAt:DateTime.now(),deviceId:'test'),memoryThoughtGuard:built.memoryThoughtGuard),isFalse);
+    expect(await db.messageById('withdrawn-answer'),isNull);
     await sql.update('memory_items',{'source_valid':1,'attention_state':'snoozed'});
     expect(await cares(),isEmpty);
     await sql.update('memory_items',{'attention_state':'closed','fact_version':2});
     expect(await cares(),isEmpty);
     expect(await db.currentReviewMemory(id,hash),isNull);
+    expect(await db.activeThoughts(),isEmpty);
+    for (final state in ['active','acted','residual']) {
+      await db.upsertThought(id:state,drive:DriveKey.reflection,kind:'flit',
+        source:'internal',strength:0.8,text:'普通念头',lifecycleState:state);
+    }
+    expect((await db.activeThoughts()).map((t)=>t.id),
+      unorderedEquals(['active','acted','residual']));
   });
 
   test('completed leaders do not starve lower ranked versions or suppress wishes', () async {

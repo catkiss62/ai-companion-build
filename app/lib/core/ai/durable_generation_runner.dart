@@ -905,6 +905,13 @@ class DurableGenerationRunner {
         specialStyleKeyOverride: generationSpecialStyleKey,
         conversationInitiativeOverride: conversationPlan,
       );
+      if (sourceConversationThought != null && promptBuild.selectedThoughtEvidence == null &&
+          sourceConversationThought.provenance == ThoughtProvenance.memory) {
+        sourceConversationThought = null;
+      }
+      final thoughtGuard = promptBuild.memoryThoughtGuard;
+      Future<bool> thoughtCurrent() async =>
+          thoughtGuard == null || await thoughtGuard(await db.database);
       generationFormContext = promptBuild.formContext;
       if (!await db.captureGenerationFormContext(job.id,
           runToken: job.runToken, snapshot: generationFormContext)) {
@@ -1149,6 +1156,7 @@ class DurableGenerationRunner {
             }));
           } catch (_) { /* Diagnostics must not fail generation. */ }
         }
+        if (!await thoughtCurrent()) throw StateError('memory_thought_changed');
         await recordRequest('waiting');
         try {
           await for (final delta in client.streamChat(
@@ -1169,7 +1177,7 @@ class DurableGenerationRunner {
             finalReplyRoute: allowThird ? finalRoute : null,
             thirdCancellationToken: allowThird ? takeover.secondChannelToken(effectiveCancellation) : null,
             thirdChannelSecure: secureConfig,
-            thirdChannelCurrent: () async => await db.isGenerationRunCurrent(job.id, runToken: job.runToken) && await db.brainWorkAllowed(),
+            thirdChannelCurrent: () async => await db.isGenerationRunCurrent(job.id, runToken: job.runToken) && await db.brainWorkAllowed() && await thoughtCurrent(),
           )) {
             if (usageLane == 'final_reply') {
               finalTextFromThird = allowThird && finalRoute.usedThirdChannel;
@@ -2837,6 +2845,7 @@ $finalGenerationReminder
           answeredVideoKey: VideoRecords.discussed(generated.content, sharedVideoContext, visibleReply:assistant.content) ? videoResponseKey : null,
           recallSnapshot: promptBuild.recallTrace?.snapshot(submittedMessages,
               finalTextFromThird ? 'third' : finalTextFromGemini ? 'second' : 'first',
+              memoryToolLines: agentToolResults.expand((result) => result.memoryToolLines),
               historyTools: {for (final r in agentToolResults)
                 if (r.promptData.isNotEmpty && const {'memory.search', 'chat_history.search',
                     'chat_history.read', 'qq_history.search', 'qq_history.read', 'room_history.search',
@@ -2850,6 +2859,7 @@ $finalGenerationReminder
           playfulActivity: selfActivity ?? PlayfulSelfActivity.none,
           deepReflection: promptBuild.deepReflection,
           backgroundRecall: promptBuild.backgroundRecall,
+          memoryThoughtGuard: thoughtGuard,
           qqEvidence:PromptBuilder.qqEvidenceFor(promptBuild,agentToolResults),
           reflectionUpdate: DeepReflectionUpdate.parse(generated.content),
         );

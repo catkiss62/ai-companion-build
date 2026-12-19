@@ -30,6 +30,7 @@ import '../database/app_database.dart';
 import '../desire/desire_engine.dart';
 import '../diagnostics/provider_health.dart';
 import '../memory/memory_brain.dart';
+import '../memory/turn_recall_trace.dart';
 import '../mcp/cedar_toy_client.dart';
 import '../mcp/cedar_toy_activity.dart';
 import '../mcp/cedar_live_share_policy.dart';
@@ -2308,8 +2309,10 @@ ${lines.join('\n')}
     final recent = ConversationRecallPolicy.recentWindow(
       await db.recentMessagesForPrompt(limit: 96));
     final summaryBefore = recent.isEmpty ? null : recent.first.createdAt;
+    final trace = TurnRecallTrace();
     var context = await MemoryBrain(db).buildContext(normalized,
-      relevantLimit: 8, summaryBefore: summaryBefore, retrievalMode: 'explicitRecall');
+      relevantLimit: 8, summaryBefore: summaryBefore, retrievalMode: 'explicitRecall',
+      trace: trace);
     var expanded = false;
     if (context.isEmpty && allowExpansion && scope.isNotEmpty &&
         ConversationRecallPolicy.searchTerms(normalized).length >= 2 &&
@@ -2329,7 +2332,7 @@ ${lines.join('\n')}
             cancellationToken?.throwIfCancelled();
             context = await MemoryBrain(db).buildContext(queries.join(' '),
               relevantLimit: 5, summaryBefore: summaryBefore,
-              retrievalMode: 'explicitRecallExpanded');
+              retrievalMode: 'explicitRecallExpanded', trace: trace);
             expanded = true;
           }
         } on GenerationCancelledByUserException { rethrow; }
@@ -2343,8 +2346,9 @@ ${lines.join('\n')}
       ...context.relevant, ...context.inferences, ...context.history,
     ], context.summaries, cancellation:cancellationToken);
     cancellationToken?.throwIfCancelled();
-    final formatted = MemoryBrain(db).formatForPrompt(context);
-    final ordinary=context.qqContext.isEmpty?formatted:formatted.replaceFirst(context.qqContext,'');
+    final formatted = MemoryBrain(db).formatForPrompt(context, trace: trace);
+    final ordinary = _bounded(context.qqContext.isEmpty
+        ? formatted : formatted.replaceFirst(context.qqContext, ''), 8000);
     return AgentToolResult(
       toolId: AgentToolRegistry.memorySearch.id,
       status: AgentToolStatus.succeeded,
@@ -2352,7 +2356,8 @@ ${lines.join('\n')}
       promptData: '已真实检索本地记忆。只凭存储证据回答；未命中不代表没有发生或已删除，不必假装遗忘。'
           '记忆可能过时，历史版本不能冒充当前事实。'
           '${expanded ? "以下是同义检索候选，仍须对照用户原始问题核对人物、归属、时间与事件；歧义时确认，不能拼接成同一件事。" : ""}\n'
-          '$directory\n${_bounded(ordinary, 8000)}\n${context.qqContext}',
+          '$directory\n$ordinary\n${context.qqContext}',
+      memoryToolLines: trace.toolLinesIn(ordinary),
       qqEvidence:context.qqEvidence,
       resultCount: context.stableUser.length + context.aiSelf.length +
           context.preferences.length + context.relevant.length +

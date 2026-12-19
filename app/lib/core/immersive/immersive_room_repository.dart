@@ -204,8 +204,20 @@ class ImmersiveRoomRepository {
     ));
   }
 
+  static String artPrefix(String roomId) => 'room_art_v1:${Uri.encodeComponent(roomId)}:';
+  static String mediaPrefix(String roomId) => 'room_art_media:${Uri.encodeComponent(roomId)}:';
+
+  static Future<void> _removeArt(Transaction txn, String roomId, [String? messageId]) async {
+    for (final prefix in [artPrefix(roomId), mediaPrefix(roomId)]) {
+      final key = messageId == null ? prefix : '$prefix$messageId:';
+      await txn.delete('settings', where: 'key >= ? AND key < ?',
+          whereArgs: [key, '$key\uffff']);
+    }
+  }
+
   Future<void> deleteRoom(String id) async {
     await _write((txn) async {
+      await _removeArt(txn, id);
       await txn.delete('settings', where: 'key = ?', whereArgs: [archiveKey(id)]);
       await txn.delete('settings', where: 'key = ?', whereArgs: ['room_history_detail_v1:immersive:$id']);
       final modelPrefix = 'immersive_message_model_v1:$id:';
@@ -521,6 +533,7 @@ class ImmersiveRoomRepository {
       final summarized =
           (roomRows.first['summarized_message_count'] as num?)?.toInt() ?? 0;
       if (summarized >= total) return null;
+      await _removeArt(txn, roomId, assistantMessageId);
       await txn.delete(
         'immersive_messages',
         where: 'id = ? AND room_id = ? AND role = ?',

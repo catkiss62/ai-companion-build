@@ -68,7 +68,7 @@ import '../models/chat_message.dart';
 import '../models/chat_segment.dart';
 import '../models/desire_state.dart';
 import '../models/message_attachment.dart';
-import '../models/memory_item.dart';
+import '../models/self_experience.dart';
 import 'proactive_topic_evidence.dart';
 import '../models/proactive_intent.dart';
 import '../models/proactive_frequency.dart';
@@ -1404,13 +1404,22 @@ class ProactiveEngine {
     final intentThought = intent.thoughtId == null
         ? null
         : await db.thoughtById(intent.thoughtId!);
-    MemoryItem? intentMemory;
-    const memoryPrefix = 'self_drive/memory:';
-    if (intentThought?.provenance == ThoughtProvenance.memory &&
-        intentThought!.source.startsWith(memoryPrefix)) {
-      final memory = await db.memoryById(intentThought.source.substring(memoryPrefix.length));
-      if (memory?.sourceValid == true) intentMemory = memory;
+    final rankedThought = thoughtsById[intent.thoughtId];
+    final expectedMemoryThought = rankedThought != null &&
+        MemoryThoughtSource.requiresProof(rankedThought.source) ? rankedThought :
+        intentThought != null && MemoryThoughtSource.requiresProof(intentThought.source)
+            ? intentThought : null;
+    final memoryProof = expectedMemoryThought == null ? null :
+        await db.selectedThoughtMemory(expectedMemoryThought);
+    if ((expectedMemoryThought != null || MemoryThoughtSource.requiresProof(intent.reasonSource)) &&
+        (memoryProof == null || intentThought == null ||
+          intentThought.source != expectedMemoryThought?.source ||
+          intentThought.text != expectedMemoryThought?.text)) {
+      await db.finishAutonomousBehavior(autonomousBehaviorEventId,
+          status:'blocked', reasonTag:'memory_thought_changed');
+      return const ProactiveDecision(sent:false,reason:'memory_thought_changed');
     }
+    final intentMemory = memoryProof?.memory;
     final intentMemoryEvidenceAt = intentMemory?.evidenceTimeKnown == true
         ? intentMemory!.lastEvidenceAt : null;
     final selectedSourceType = selection?.sourceType ??
@@ -2065,6 +2074,7 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
     var lastProactiveLeaseRefresh = DateTime.now();
 
     Future<bool> proactiveRequestAllowed() async {
+      if (memoryProof != null && !await memoryProof.matches(await db.database)) return false;
       if (directVideo && selectedVideo != null &&
           !await VideoRecords.responseCurrent(await db.database, selectedVideo)) return false;
       if (!await db.brainWorkFenceCurrent(wishDeliveryFence) ||
@@ -2801,6 +2811,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
     );
     final commitBlock = await db.commitProactiveMessageIfCurrent(
       submittedRecall: candidate.submittedRecall,
+      memoryThoughtGuard: memoryProof?.matches,
       message: message,
       illustration: illustration,
       actedThoughtId: !isCedarGameShare ? intentThought?.id : null,

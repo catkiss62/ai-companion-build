@@ -2,9 +2,13 @@ import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
 
+import '../database/derived_source_store.dart';
 import '../models/memory_item.dart';
 import 'memory_revision.dart';
 import 'memory_retrieval_policy.dart';
+
+// Ephemeral host metadata, never part of the tool text sent to the model.
+typedef MemoryToolLine = ({String text, String id, int updatedMs});
 
 /// Transient, per-request evidence. Only the generation that commits may
 /// publish this snapshot. The redacted diagnostics do not read its setting.
@@ -72,6 +76,16 @@ class TurnRecallTrace {
     if (text.isNotEmpty) _sections.add((kind: kind, text: text, meta: meta));
   }
 
+  // Apply the tool's own output budget first. A line trimmed by that
+  // budget cannot be credited to the tool even if it occurs elsewhere.
+  List<MemoryToolLine> toolLinesIn(String bounded) => [
+    for (final entry in _sections)
+      if (entry.kind == 'memory' && entry.meta['id'] is String &&
+          entry.meta['memory_updated_ms'] is int && bounded.contains(entry.text))
+        (text: entry.text, id: entry.meta['id'] as String,
+         updatedMs: entry.meta['memory_updated_ms'] as int),
+  ];
+
   Future<void> resolveSourceTimes(DatabaseExecutor db) async {
     final unresolved = <Map<String, Object?>>[];
     for (final entry in [..._candidates, ..._sections.map((s) => s.meta)]) {
@@ -117,6 +131,7 @@ class TurnRecallTrace {
     List<Map<String, Object?>> messages,
     String channel, {
     Map<String, String> historyTools = const {},
+    Iterable<MemoryToolLine> memoryToolLines = const [],
   }) {
     final system = messages
         .where((m) => m['role'] == 'system')
@@ -130,6 +145,14 @@ class TurnRecallTrace {
           .map((m) => m['content'])
           .whereType<String>(),
     ];
+    bool containsToolLine(String line) {
+      // Native tool messages carry raw lines. Some final-expression
+      // channels wrap the same tool records in JSON inside a system prompt.
+      if (toolMaterials.any((text) => text.contains(line))) return true;
+      final encoded = jsonEncode(line);
+      final escaped = encoded.substring(1, encoded.length - 1);
+      return escaped != line && toolMaterials.any((text) => text.contains(escaped));
+    }
     return {
       'channel': channel,
       'history_tool_sections': [
@@ -153,6 +176,10 @@ class TurnRecallTrace {
         'original_candidates':originalCandidates,
       },
       'request_sections': [
+        for (final line in memoryToolLines)
+          if (containsToolLine(line.text))
+            {'kind': 'memory', 'via': 'memory.search', 'id': line.id,
+             'memory_updated_ms': line.updatedMs},
         if(originalStatus!=null)
           for(final row in recentEvidence)
             if(messages.where((m)=>m['role']==row.role && m['content']==row.text).length==1 &&
@@ -186,7 +213,7 @@ class TurnRecallTrace {
     };
     if (versions.isEmpty) return;
     final rows = await txn.query('memory_items',
-      where: "source_valid=1 AND status='active' AND id IN (${List.filled(versions.length, '?').join(',')})",
+      where: "${DerivedSourceStore.readableMemory} AND status='active' AND id IN (${List.filled(versions.length, '?').join(',')})",
       whereArgs: versions.keys.toList());
     final timestamp = at.millisecondsSinceEpoch;
     for (final row in rows) {

@@ -138,50 +138,9 @@ class IllustrationClient {
     IllustrationPrompt prompt, {
     required int seed,
   }) async {
-    final endpoint = connection.endpoint;
-    if (endpoint == null || connection.apiKey.trim().isEmpty) {
-      throw const IllustrationFailure('configuration');
-    }
-    final client = _clientFactory();
-    try {
-      return await _request(
-        client,
-        endpoint,
-        connection.apiKey.trim(),
-        connection.model,
-        prompt,
-        seed,
-      ).timeout(requestTimeout);
-    } on TimeoutException {
-      throw const IllustrationFailure('timeout');
-    } on IllustrationFailure {
-      rethrow;
-    } catch (_) {
-      throw const IllustrationFailure('network');
-    } finally {
-      client.close();
-    }
-  }
-
-  static int newSeed() => Random.secure().nextInt(2147483646) + 1;
-
-  Future<IllustrationBytes> _request(
-    http.Client client,
-    Uri uri,
-    String key,
-    String model,
-    IllustrationPrompt prompt,
-    int seed,
-  ) async {
-    final request = http.Request('POST', uri)
-      ..followRedirects = false
-      ..headers.addAll({
-        'Authorization': 'Bearer $key',
-        'Content-Type': 'application/json',
-      })
-      ..body = jsonEncode({
+    return generatePrepared(connection, {
         'input': prompt.positive,
-        'model': model,
+        'model': connection.model,
         'action': 'generate',
         'parameters': {
           'width': 832,
@@ -195,6 +154,58 @@ class IllustrationClient {
           'negative_prompt': prompt.negative,
         },
       });
+  }
+
+  /// A room supplies per-character captions and its own sampler settings.
+  /// Keep transport, endpoint validation, response limits and ZIP parsing shared.
+  Future<IllustrationBytes> generatePrepared(
+    IllustrationConnection connection,
+    Map<String, dynamic> body, {
+    Future<void>? cancel,
+  }) async {
+    final endpoint = connection.endpoint;
+    if (endpoint == null || connection.apiKey.trim().isEmpty) {
+      throw const IllustrationFailure('configuration');
+    }
+    final client = _clientFactory();
+    var closed = false;
+    if (cancel != null) unawaited(cancel.then((_) {
+      if (!closed) client.close();
+    }));
+    try {
+      return await _request(
+        client,
+        endpoint,
+        connection.apiKey.trim(),
+        body,
+      ).timeout(requestTimeout);
+    } on TimeoutException {
+      throw const IllustrationFailure('timeout');
+    } on IllustrationFailure {
+      rethrow;
+    } catch (_) {
+      throw const IllustrationFailure('network');
+    } finally {
+      closed = true;
+      client.close();
+    }
+  }
+
+  static int newSeed() => Random.secure().nextInt(2147483646) + 1;
+
+  Future<IllustrationBytes> _request(
+    http.Client client,
+    Uri uri,
+    String key,
+    Map<String, dynamic> body,
+  ) async {
+    final request = http.Request('POST', uri)
+      ..followRedirects = false
+      ..headers.addAll({
+        'Authorization': 'Bearer $key',
+        'Content-Type': 'application/json',
+      })
+      ..body = jsonEncode(body);
     final response = await client.send(request);
     if (response.statusCode == 401 || response.statusCode == 403) {
       throw const IllustrationFailure('authorization');

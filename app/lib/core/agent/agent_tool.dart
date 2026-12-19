@@ -1,4 +1,5 @@
 import '../models/message_attachment.dart';
+import '../memory/turn_recall_trace.dart' show MemoryToolLine;
 import '../database/conversation_source_store.dart';
 import '../database/qq_context_evidence.dart';
 
@@ -158,6 +159,7 @@ class AgentToolResult {
     this.continuationRecommended = false,
     this.submittedArguments = const <String, Object?>{},
     this.historySources = const <QualifiedConversationSource>[],
+    this.memoryToolLines = const [],
     this.qqEvidence,
     this.goalSatisfied,
   });
@@ -188,6 +190,7 @@ class AgentToolResult {
   /// Read-only history dependencies, checked again in the final commit.
   /// They never authorize actions or become fresh memory evidence.
   final List<QualifiedConversationSource> historySources;
+  final List<MemoryToolLine> memoryToolLines;
   final QqContextEvidence? qqEvidence;
 
   bool get succeeded => status == AgentToolStatus.succeeded;

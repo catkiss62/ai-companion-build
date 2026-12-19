@@ -33,6 +33,9 @@ import '../../core/storage/room_background_storage.dart';
 import '../../widgets/reasoning_panel.dart';
 import '../../widgets/companion_bottom_navigation.dart';
 import '../chat/chat_timestamp_formatter.dart';
+import '../../core/immersive/room_art_service.dart';
+import '../../core/immersive/room_art_license.dart';
+import 'room_art_view.dart';
 
 const immersiveRailPink = Color(0xFFF472B6);
 
@@ -1048,6 +1051,10 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
                           _ImmersiveMessageView(
                             key: ValueKey(item.message!.id),
                             message: item.message!,
+                            art: controller.art,
+                            allowDrawing: room?.isEnded == false &&
+                                !controller.ending && !controller.art.isSmallForm() &&
+                                item.message!.formContext.form != 'q',
                             showForeignReplies: _showForeignReplies,
                             selectedLanguage: _selectedLanguage,
                             bubbleOpacity:
@@ -1140,6 +1147,18 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
                 onSelected: (value) async {
                   if (value == 'rename') await _renameRoom();
                   if (value == 'edit') await _editRoom();
+                  if (value == 'illustrations') {
+                    RoomArtLicense.register();
+                    final art = controller.art;
+                    await Navigator.of(context).push(MaterialPageRoute<void>(
+                      builder: (_) => RoomArtSettingsPage(
+                        settings: art.settings,
+                        smallForm: art.isSmallForm(),
+                        save: art.saveSettings,
+                        translate: art.translateTags,
+                      ),
+                    ));
+                  }
                   if (value == 'leave' && await _leave() && mounted) {
                     Navigator.pop(context);
                   }
@@ -1162,6 +1181,11 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
                     const PopupMenuItem(
                       value: 'edit',
                       child: Text('房间设定与小说规则'),
+                    ),
+                  if (!room.isEnded && !controller.loading)
+                    const PopupMenuItem(
+                      value: 'illustrations',
+                      child: Text('插图设置'),
                     ),
                   if (!room.isEnded)
                     const PopupMenuItem(
@@ -1455,6 +1479,8 @@ class _ImmersiveMessageView extends StatelessWidget {
   const _ImmersiveMessageView({
     super.key,
     required this.message,
+    required this.art,
+    required this.allowDrawing,
     required this.showForeignReplies,
     required this.selectedLanguage,
     required this.bubbleOpacity,
@@ -1465,6 +1491,8 @@ class _ImmersiveMessageView extends StatelessWidget {
   });
 
   final ImmersiveMessage message;
+  final RoomArtService art;
+  final bool allowDrawing;
   final bool showForeignReplies;
   final ChatLanguage selectedLanguage;
   final double bubbleOpacity;
@@ -1542,11 +1570,20 @@ class _ImmersiveMessageView extends StatelessWidget {
           _ImmersiveAssistantRail(
             content: displayedContent,
             body: displayLanguage == ChatLanguage.chinese
-                ? null
+                ? RoomArtBody(
+                    art: art,
+                    messageId: message.id,
+                    source: message.content,
+                    display: displayedContent,
+                    interactive: allowDrawing,
+                  )
                 : _ImmersiveForeignProjection(
                     language: displayLanguage,
                     foreignText: displayedContent,
                     chineseText: message.content,
+                    art: art,
+                    messageId: message.id,
+                    allowDrawing: allowDrawing,
                   ),
             footer: Row(
               mainAxisAlignment: MainAxisAlignment.end,
@@ -1635,8 +1672,14 @@ class _ImmersiveForeignProjection extends StatelessWidget {
     required this.language,
     required this.foreignText,
     required this.chineseText,
+    required this.art,
+    required this.messageId,
+    required this.allowDrawing,
   });
 
+  final RoomArtService art;
+  final String messageId;
+  final bool allowDrawing;
   final ChatLanguage language;
   final String foreignText;
   final String chineseText;
@@ -1681,8 +1724,12 @@ class _ImmersiveForeignProjection extends StatelessWidget {
                 ),
           ),
           const SizedBox(height: 2),
-          NovelTintText(
-            text: chineseText,
+          RoomArtBody(
+            art: art,
+            messageId: messageId,
+            source: chineseText,
+            display: chineseText,
+            interactive: allowDrawing,
             style: TextStyle(
               height: 1.45,
               fontSize: 11.5,

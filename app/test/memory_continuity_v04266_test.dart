@@ -1,4 +1,3 @@
-import '../lib/core/memory/turn_recall_trace.dart';
 import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
@@ -10,6 +9,7 @@ import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/memory/conversation_recall_policy.dart';
 import 'package:ai_companion_localfirst/core/memory/memory_brain.dart';
 import 'package:ai_companion_localfirst/core/memory/memory_query_expander.dart';
+import 'package:ai_companion_localfirst/core/memory/turn_recall_trace.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/models/memory_item.dart';
 import 'package:ai_companion_localfirst/core/models/world_book_turn_context.dart';
@@ -225,10 +225,47 @@ void main() {
       expect(calls, 1);
       expect(expanded.single.promptData, contains('同义检索候选'));
       expect(expanded.single.resultCount, 1);
+      expect(hit.single.memoryToolLines.single.id, 'power');
+      expect(expanded.single.memoryToolLines.single.id, 'power');
+      expect((await db.memoryById('power'))!.recallCount, 0);
       await runner.runPlan(plan('无线底座'), eventScopeId: 'miss', callIndexOffset: 1);
       expect(calls, 1);
       expect((await db.listMemories()).length, 1); // Retrieval does not manufacture memories.
     });
+    test('room is read-only and a submitted tool hit is credited once on commit', () async {
+      const text = '海边拾到蓝色贝壳';
+      await rawMemory('shell', text);
+      final room = await MemoryBrain(db).buildContext(text, retrievalMode: 'immersive_room');
+      expect(room.stableUser.single.id, 'shell');
+      final runner = AgentToolRunner(db: db, android: AndroidBridge.instance);
+      final result = (await runner.runPlan(plan(text), eventScopeId: 'tool')).single;
+      final line = result.memoryToolLines.single;
+      final item = (await db.memoryById('shell'))!;
+      expect(item.recallCount, 0);
+      final sql = await db.database;
+      final trace = TurnRecallTrace();
+      final absent = trace.snapshot([
+        {'role': 'user', 'content': result.promptData},
+        {'role': 'system', 'content': '本轮工具内容已裁剪'},
+      ], 'first', memoryToolLines: [line]);
+      await sql.transaction((tx) => TurnRecallTrace.recordSubmittedMemories(tx, absent, text, at));
+      expect((await db.memoryById('shell'))!.recallCount, 0);
+      final onlyTool = trace.snapshot([
+        {'role': 'tool', 'content': result.promptData},
+      ], 'first', memoryToolLines: [line, line]);
+      await sql.transaction((tx) => TurnRecallTrace.recordSubmittedMemories(tx, onlyTool, text, at));
+      expect((await db.memoryById('shell'))!.recallCount, 1);
+      trace.section('memory', line.text, TurnRecallTrace.provenance(item));
+      expect(trace.toolLinesIn(line.text.substring(0, line.text.length - 1)), isEmpty);
+      final both = trace.snapshot([
+        {'role': 'tool', 'content': result.promptData},
+        {'role': 'system', 'content': line.text},
+      ], 'first', memoryToolLines: [line]);
+      await sql.transaction((tx) => TurnRecallTrace.recordSubmittedMemories(tx, both, text,
+          at.add(const Duration(seconds: 1))));
+      expect((await db.memoryById('shell'))!.recallCount, 2);
+    });
+
     test('explicit memory tool does not duplicate sources already in recent raw history', () async {
       await db.insertMessage(message(0, 'user', '海边贝壳'));
       await db.insertMessage(message(1, 'assistant', '留作纪念吧'));

@@ -40,6 +40,8 @@ jobs:
         working-directory: app
         run: >-
           flutter test --timeout 120s --reporter expanded
+          test/room_art_engine_test.dart test/room_art_service_test.dart test/room_art_view_test.dart
+          test/immersive_stop_commit_v042104_test.dart test/illustration_flow_test.dart
           test/long_review_v608_test.dart test/memory_withdrawal_v608_test.dart
           test/memory_continuity_v04266_test.dart test/turn_recall_trace_test.dart
           test/regeneration_effects_v042104_test.dart test/memory_revision_continuity_test.dart test/learning_lifecycle_v042104_test.dart

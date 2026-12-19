@@ -1526,7 +1526,8 @@ class SnapshotService {
       record(row, false);
     }
     for (final row in rows('settings')) {
-      if (row['key'] == RoomBackgroundConfig.blobKey) {
+      if (row['key'] == RoomBackgroundConfig.blobKey ||
+          row['key'].toString().startsWith('room_art_media:')) {
         other.add(row['value'].toString());
       }
     }

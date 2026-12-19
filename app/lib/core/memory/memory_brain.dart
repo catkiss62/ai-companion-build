@@ -43,6 +43,9 @@ class MemoryBrain {
       promptAdmission: true,
       islandScope: scope,
       now: now,
+      // The room reads shared facts for context, but does not participate
+      // in ordinary-chat recall cooldowns or publish private room prompts.
+      recordRecall: retrievalMode != 'immersive_room',
       deferUntilCommit: trace != null,
       onRanked: trace?.ranked,
     ))

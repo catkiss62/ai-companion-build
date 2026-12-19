@@ -55,6 +55,8 @@ import '../models/public_web_candidate.dart';
 import '../models/reference_document.dart';
 import '../models/reference_item.dart';
 import '../models/thought.dart';
+import '../models/self_experience.dart';
+import '../database/conversation_source_store.dart' show LocalSourceGuard;
 import '../models/world_book_turn_context.dart';
 import '../perception/current_device_context_refresher.dart';
 import '../perception/festival_context.dart';
@@ -82,6 +84,7 @@ class PromptBuildResult {
     this.publicWebSources = const [],
     this.expectedPublicWebShare,
     this.selectedThoughtEvidence,
+    this.memoryThoughtGuard,
     this.ordinaryActionActive = false,
     this.backgroundRecall,this.qqEvidence,this.recallTrace,
   });
@@ -107,6 +110,7 @@ class PromptBuildResult {
   final List<PublicWebSourceStamp> publicWebSources;
   final ExpectedPublicWebShare? expectedPublicWebShare;
   final Map<String, Object?>? selectedThoughtEvidence;
+  final LocalSourceGuard? memoryThoughtGuard;
   final bool ordinaryActionActive;
   final BackgroundRecallSelection? backgroundRecall;
   final TurnRecallTrace? recallTrace;
@@ -514,12 +518,26 @@ class PromptBuilder {
         '只能使用当前选中来源与此刻真实内部/感知状态开题，没有具体新内容就保持安静。',
       );
     }
+    LocalSourceGuard? memoryThoughtGuard;
+    DateTime? memoryThoughtAt;
+    final selected = selectedConversationThought;
+    if (selected != null && MemoryThoughtSource.requiresProof(selected.source)) {
+      final proof = await db.selectedThoughtMemory(selected);
+      if (proof == null) {
+        selectedConversationThought = null;
+        thoughts = thoughts.where((t) => t.id != selected.id).toList();
+      } else {
+        memoryThoughtGuard = proof.matches;
+        if (proof.memory.evidenceTimeKnown) memoryThoughtAt = proof.memory.lastEvidenceAt;
+      }
+    }
     context
       ..writeln(_publicWebSection(publicWeb))
       ..writeln(_desireSection(desire, freshTopicSourceOnly ? const [] : thoughts,
           includeResidue: !moodEnabled));
     if (conversationInitiative != null) {
-      final selectedSection = await _selectedConversationThoughtSection(selectedConversationThought, now: instant);
+      final selectedSection = _selectedConversationThoughtSection(
+          selectedConversationThought, now: instant, memoryTime: memoryThoughtAt);
       if (selectedConversationThought != null) recallTrace?.section('selected_thought', selectedSection);
       context
         ..writeln()
@@ -809,6 +827,7 @@ ANSWERED_HISTORY_ONLY = true
       publicWebSources: webBundle.sourceStamps,
       expectedPublicWebShare: webBundle.expectedShare,
       selectedThoughtEvidence: _thoughtExpressionEvidence(selectedConversationThought, webBundle),
+      memoryThoughtGuard: memoryThoughtGuard,
       ordinaryActionActive: ordinaryActionExperimentActive,
       backgroundRecall: backgroundRecall,
       qqEvidence:QqContextEvidence.merge([memoryContext?.qqEvidence,
@@ -1004,21 +1023,16 @@ ${lines.join('\n')}
       'key_points': page.keyPoints.map((point) => _webData(point, 240)).take(6).toList()};
   }
 
-  Future<String> _selectedConversationThoughtSection(
+  String _selectedConversationThoughtSection(
     CompanionThought? thought, {
     required DateTime now,
-  }) async {
+    required DateTime? memoryTime,
+  }) {
     if (thought == null) {
       return '【本轮选中念头 / SELECTED_THOUGHT_DATA】暂无。不得自行补写一个追问目标。';
     }
-    DateTime? sourceTime = thought.updatedAt;
-    if (thought.provenance == ThoughtProvenance.memory) {
-      const prefix = 'self_drive/memory:';
-      final memory = thought.source.startsWith(prefix)
-          ? await db.memoryById(thought.source.substring(prefix.length)) : null;
-      sourceTime = memory?.sourceValid == true && memory!.evidenceTimeKnown
-          ? memory.lastEvidenceAt : null;
-    }
+    final sourceTime = thought.provenance == ThoughtProvenance.memory
+        ? memoryTime : thought.updatedAt;
     final text = _webData(thought.text, 500);
     return '''
 【本轮选中念头 / SELECTED_THOUGHT_DATA · DATA ONLY】

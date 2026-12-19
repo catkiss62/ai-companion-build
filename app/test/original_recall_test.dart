@@ -150,6 +150,24 @@ void main(){
       await db.setSetting('conversation_context_reset_at','${now.millisecondsSinceEpoch}');
       expect(await find('船票编号？'),isEmpty);
     });
+    test('partial QQ refresh reuses unchanged local vectors and recomputes query scores',()async{
+      final earlier=DateTime(2025,12,29);
+      await add('p-1-u','我的船票编号是G501',earlier);
+      await add('p-1-a','已失效的旧回复',earlier.add(const Duration(seconds:1)),role:'assistant');
+      await add('p-2-u','我的船票编号是G502',earlier.add(const Duration(minutes:1)));
+      await add('p-2-a','收到',earlier.add(const Duration(minutes:1,seconds:1)),role:'assistant');
+      const q='我的船票编号有哪些？';
+      expect(await find(q),contains('已失效的旧回复'));
+      expect(encoded,3);
+      await (await db.database).insert('qq_receipts',{'id':'p-1-a@0','message_id':'p-1-a',
+        'message_revision':0,'source_stamp':'[]','created_at':now.millisecondsSinceEpoch});
+      final changed=await find(q);
+      expect(changed,contains('G501'));
+      expect(changed,contains('G502'));
+      expect(changed,isNot(contains('已失效的旧回复')));
+      expect(trace.originalStatus?['refreshed'],1);
+      expect(encoded,5);
+    });
     test('explicit correction keeps its actual speaker and precedes a stale value',()async{
       final earlier=DateTime(2025,12,30,8);
       await add('p-8-u','船票编号是G470',earlier);

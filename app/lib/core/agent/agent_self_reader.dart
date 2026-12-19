@@ -136,7 +136,7 @@ class AgentSelfReader {
       id: 'chat_surfaces',
       title: '聊天与呈现',
       status: 'implemented',
-      detail: '支持 App 普通聊天、沉浸房间、原生悬浮聊天、19 类情绪呈现、动作/对白分段与可见思考。',
+      detail: '支持 App 普通聊天、沉浸房间、原生悬浮聊天、19 类情绪呈现、动作/对白分段与可见思考。沉浸房间可在右上角插图设置启用手动或自动分镜。插图仅跟随房间消息，不会自动进入相册或普通聊天。',
     ),
     AgentSystemFact(
       id: 'voice_presence',
