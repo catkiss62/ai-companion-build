@@ -41,7 +41,7 @@ assert 'vision.reviewWorkBytes' in review
 vision = read('lib/core/ai/qwen_vision_client.dart')
 assert 'bool creativeReview = false' in vision
 # QQ observation has its own OCR budget; creative review and App retain theirs.
-assert 'creativeReview ? 900 : qqObservation && !assessForAlbum ? 8192 : 4096' in vision
+assert 'creativeReview ? 900 : (detailed || qqObservation && !assessForAlbum) ? 8192 : 4096' in vision
 assert 'this.qqObservation = false' in vision
 diagnostics = read('lib/core/diagnostics/preflight_diagnostics.dart')
 assert 'recentVoiceChoices' in diagnostics and 'QqFailureHistory.safeDetails(item)' in diagnostics

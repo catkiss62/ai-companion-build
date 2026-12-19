@@ -14,7 +14,7 @@ import kotlin.math.min
 /** Crop only candidate lower-screen text. The model still has the full frames
  * and is explicitly asked to transcribe only legible characters. */
 internal object VideoSubtitleStrip {
-    private const val maxRows = 7
+    private const val defaultRows = 7
 
     private fun signature(bmp: Bitmap): IntArray {
         val scaled = Bitmap.createScaledBitmap(bmp, 96, 24, true)
@@ -45,7 +45,9 @@ internal object VideoSubtitleStrip {
         try {
             source.open(retriever)
             var previous: IntArray? = null
-            val steps = min(24L, (end - start + 699) / 700).toInt()
+            // Spend more samples only when the user requests on-screen text.
+            val maxRows = if (requested) 16 else defaultRows
+            val steps = min(if (requested) 48L else 24L, (end - start + 699) / 700).toInt()
             // Spread opportunities across the interval. Never fill every row
             // from the opening seconds of a minute with changing backgrounds.
             for (i in 0 until steps) {

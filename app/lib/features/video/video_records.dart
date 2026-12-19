@@ -1,3 +1,4 @@
+import 'video_notes.dart';
 import '../../core/ai/video_reply_evidence.dart';
 import 'dart:convert';
 import 'video_review_time.dart';
@@ -490,7 +491,7 @@ class VideoRecords {
     return entries;
   }
 
-  Future<List<String>> segments(String id, {int offset = 0, int? limit}) async {
+  Future<List<String>> segments(String id, {int offset = 0, int? limit, String? question, int? timeMs, bool review=false}) async {
     final rows = await (await db.database).query(
       'settings',
       columns: ['value'],
@@ -502,7 +503,8 @@ class VideoRecords {
     );
     return [
       for (final row in rows)
-        _segment(jsonDecode(row['value'] as String) as Map),
+        if(question==null) _segment(jsonDecode(row['value'] as String) as Map)
+        else VideoNotes.evidence(jsonDecode(row['value'] as String) as Map,question,timeMs:timeMs,review:review),
     ];
   }
 
@@ -547,7 +549,7 @@ class VideoRecords {
     return [
       for (final row in rows)
         if ((row['score'] as int) > 0)
-          _segment(jsonDecode(row['value'] as String) as Map),
+          VideoNotes.evidence(jsonDecode(row['value'] as String) as Map,question),
     ];
   }
 
@@ -1101,13 +1103,12 @@ class VideoRecords {
             : await _matchingSegments(h['id'], q, title);
         final matched = positioned || topicNotes.isEmpty && detail
             ? index < n
-                  ? await segments(h['id'], offset: index, limit: 2)
+                  ? await segments(h['id'], offset:index, limit:2, question:q,
+                      timeMs:reviewAt ?? (stamp==null ? null : (index*60+int.parse(stamp[2]!))*1000))
                   : ['该时间点没有已保存的资料']
             : topicNotes;
         if (matched.isNotEmpty) {
-          data['相关时段'] = matched
-              .map((v) => v.length > 2300 ? v.substring(0, 2300) : v)
-              .toList();
+          data['相关时段'] = matched;
         }
       }
       if (!h.containsKey('phase') && h['followup'] == true)

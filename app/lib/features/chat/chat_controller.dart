@@ -1,3 +1,4 @@
+import '../../core/media/chat_image_tiles.dart';
 import 'chat_timeline_revision.dart';
 import '../../core/diagnostics/chat_display_trace.dart';
 import '../singing/singing_chat_records.dart';
@@ -1062,8 +1063,8 @@ class ChatController extends ChangeNotifier {
         messages = await db.recentMessages(limit: 160);
         _safeNotify();
 
-        // The original remains local. Vision receives only the already-generated
-        // 1000 px max-edge PNG thumbnail, which bounds upload size and removes EXIF data.
+        // The thumbnail remains the album and message identity. A long image
+        // may also carry bounded, re-encoded crops from that same blob.
         final thumbnail = await attachmentStorage.fileFor(
           attachment.thumbnailPath,
         );
@@ -1071,8 +1072,13 @@ class ChatController extends ChangeNotifier {
             (await db.getSetting('simulated_phone_enabled')) != '0';
         final route = await db.imageVisionRouteForMessage(messageId);
         final baseVision = visionClient;
+        final detailed = ChatImageTiles.wantsDetail(attachment.width,attachment.height,message.content);
+        final tiles = detailed && baseVision is RoutedVisionClient
+            ? await ChatImageTiles.prepare(attachment,attachmentStorage) : null;
+        if (!await db.brainWorkFenceCurrent(visionFence)) return;
         final requestVision = baseVision is RoutedVisionClient
             ? baseVision.forAttachment(
+                detailed:detailed, detailTiles:tiles ?? const [],
                 route: route,
                 current: () async => !_disposed &&
                     !_discardedImageMessageIds.contains(messageId) &&
@@ -1305,7 +1311,7 @@ class ChatController extends ChangeNotifier {
     final completed = await db.completeCompanionAlbumCandidate(
       id: candidateId,
       save: shouldSave,
-      visionSummary: shouldSave ? observation.summary : '',
+      visionSummary: shouldSave ? observation.albumSummary : '',
       visionModel: observation.model,
       aiReason: explicitlyRequested
           ? '用户在本轮明确要求保存这张图片；视觉摘要仅用于相册索引。'

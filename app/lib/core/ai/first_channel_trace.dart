@@ -31,7 +31,7 @@ class FirstChannelTrace {
   };
   static const _tags = <String, Set<String>>{
     'lane': _lanes,
-    'provider': {'m_plan', 'official', 'custom'},
+    'provider': {'m_plan', 'official', 'custom', 'qwen'},
     'stage': {'initial', 'correction', 'outcome', 'other'},
     'reason': {'initial','retry','fallback','quota','cooldown','pinned',
       'config_changed','disabled','tool_retry','json_retry'},
@@ -39,6 +39,18 @@ class FirstChannelTrace {
     'outcome': {'ok','cancelled','suspended','timeout','network','early_eof',
       'interrupted','rejected','invalid_response','incomplete','tool_rejected','empty'},
   };
+  static const _visionValues = {
+    'vision_task': {'videoMinute','videoMerge','videoFinal','videoReview',
+      'lensAsk','lensGlance','lensTravel','chatImage','chatDetail','image'},
+    'vision_finish': {'length','stop','content_filter','tool_calls','missing','other'},
+    'vision_failure': {'length','filtered','json','fields','envelope','stopped'},
+  };
+
+  static FirstChannelTrace? qwenTrace() {
+    final write = writer;
+    return write == null ? null : (FirstChannelTrace._('vision',write).._nextReason='initial');
+  }
+
   static final _uuid = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$');
 
   /// Project again on export. A corrupt settings row must not turn into an
@@ -62,6 +74,16 @@ class FirstChannelTrace {
     for (final item in bounds.entries) {
       final n = raw[item.key];
       if (n is int && n >= 0 && n <= item.value) out[item.key] = n;
+    }
+    if (out['mode'] == 'vision') {
+      for (final key in _visionValues.keys) {
+        final value = raw[key];
+        if (value is String && _visionValues[key]!.contains(value)) out[key] = value;
+      }
+      for (final key in ['input_tokens','output_tokens','max_tokens','minute']) {
+        final n = raw[key];
+        if (n is int && n >= 0 && n <= (key == 'minute' ? 29 : 10000000)) out[key] = n;
+      }
     }
     if (!out.containsKey('request_id') || !out.containsKey('at') ||
         !out.containsKey('attempt')) return null;
@@ -98,6 +120,14 @@ class FirstChannelAttempt {
   final Stopwatch _clock = Stopwatch()..start();
   bool _closed = false;
 
+  void vision(String task, Object? limit, int? minute, {bool qwen=false}) {
+    _row['vision_task'] = task;
+    _row['max_tokens'] = limit;
+    if (minute != null) _row['minute'] = minute;
+    if (qwen) _row['provider'] = 'qwen';
+  }
+  void visionFinish(String reason) => _row['vision_finish'] = reason;
+  void visionFailure(String reason) => _row['vision_failure'] = reason;
   void status(int value) => _row['http'] = value;
   void usage(Object? value) {
     if (value is! Map) return;
@@ -105,6 +135,10 @@ class FirstChannelAttempt {
     if (valid(value['prompt_tokens'] ?? value['input_tokens']) &&
         valid(value['completion_tokens'] ?? value['output_tokens'])) {
       _row['usage'] = true;
+      if (_row['mode']=='vision') {
+        _row['input_tokens'] = ((value['prompt_tokens'] ?? value['input_tokens']) as num).toInt();
+        _row['output_tokens'] = ((value['completion_tokens'] ?? value['output_tokens']) as num).toInt();
+      }
     }
   }
 

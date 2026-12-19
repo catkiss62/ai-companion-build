@@ -80,6 +80,7 @@ class ChatImageSendDialog extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 const Text('这些图片作为一条消息发送，识别完成后一起回复。'),
+                const Text('长图或要求读字时，会附上同一张图的清晰分图。'),
                 Text(
                   qwenConfigured
                       ? '千问未识别成功时使用 DS 识图。'

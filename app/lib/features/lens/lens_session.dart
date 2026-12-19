@@ -181,7 +181,8 @@ class LensRequest {
       Uri.parse(SecureConfig.defaultEndpoint),
       body: jsonEncode({
         'response_format': {'type': 'json_object'},
-        'max_tokens': 420,
+        '_vision_task': glance ? 'lensGlance' : question.trim().isEmpty ? 'lensTravel' : 'lensAsk',
+        'max_tokens': glance || question.trim().isEmpty ? 1024 : 2048,
         'messages': [
           {
             'role': 'system',
@@ -210,6 +211,7 @@ class LensRequest {
         ],
       }),
     );
+    if (response.statusCode == 429) throw StateError('镜头识别服务限流或额度不足，请稍后再试');
     if (response.statusCode != 200)
       throw StateError('第一通道请求失败（${response.statusCode}）');
     final message =

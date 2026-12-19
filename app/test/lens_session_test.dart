@@ -111,6 +111,8 @@ void main() {
       }
       expect(requests, hasLength(1));
       final outgoing = jsonDecode(requests.single.body);
+      expect(outgoing['max_tokens'], 2048);
+      expect(outgoing.containsKey('_vision_task'), isFalse);
       expect(outgoing['model'], 'lens-first-test');
       expect(requests.single.headers['Authorization'], 'Bearer lens-test');
       final images = (outgoing['messages'][1]['content'] as List).where(

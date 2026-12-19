@@ -315,12 +315,13 @@ class VideoVisualReview {
       );
       final words = await VideoRecords(
         db,
-      ).segments(job, offset: timeMs ~/ 60000, limit: 1);
+      ).segments(job, offset: timeMs ~/ 60000, limit: 1, question:question, timeMs:timeMs, review:true);
       final r = await vision.post(
         Uri.parse(SecureConfig.defaultEndpoint),
         body: jsonEncode({
           'response_format': {'type': 'json_object'},
-          'max_tokens': 500,
+          '_vision_task':'videoReview', '_minute':timeMs ~/ 60000,
+          'max_tokens': 2048,
           'messages': [
             {
               'role': 'system',
@@ -335,9 +336,7 @@ class VideoVisualReview {
                   'text': jsonEncode({
                     '目标毫秒': timeMs,
                     '用户问题': question,
-                    '对应分钟初读资料（仅供定位）': words
-                        .map((x) => x.length > 750 ? x.substring(0, 750) : x)
-                        .toList(),
+                    '对应分钟初读资料（仅供定位）': words,
                   }),
                 },
                 for (final entry in frames.entries) ...[

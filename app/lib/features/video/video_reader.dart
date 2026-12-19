@@ -14,6 +14,7 @@ import '../../core/models/message_attachment.dart';
 import '../../core/storage/secure_config.dart';
 import 'bili_source.dart';
 import 'video_dialogue.dart';
+import 'video_notes.dart';
 import 'video_review_time.dart';
 
 // Keep the original Android code and network hint so the video queue can
@@ -197,12 +198,16 @@ class VideoReader {
     String instruction,
     String content, [
     List<Uint8List> images = const [],
+    String task = 'videoMinute',
+    int? minute,
   ]) async {
     final r = await vision.post(
       Uri.parse(SecureConfig.defaultEndpoint),
       body: jsonEncode({
         'response_format': {'type': 'json_object'},
-        'max_tokens': images.length > 1 ? 1500 : 850,
+        '_vision_task': task,
+        if (minute!=null) '_minute': minute,
+        'max_tokens': task=='videoMinute' && images.length>1 ? 8192 : 4096,
         'messages': [
           {
             'role': 'system',
@@ -225,6 +230,7 @@ class VideoReader {
         ],
       }),
     );
+    if (r.statusCode == 429) throw StateError('识图服务限流或额度不足，可稍后继续阅读');
     if (r.statusCode != 200) throw StateError('第一通道分析失败（HTTP ${r.statusCode}）');
     final root = jsonDecode(utf8.decode(r.bodyBytes));
     modelCalls++;
@@ -475,10 +481,12 @@ class VideoReader {
     usageReports = checkpoint['reports'] as int? ?? 0;
     asrMs = checkpoint['asrMs'] as int? ?? 0;
     warnings.addAll(List<String>.from(checkpoint['warnings'] ?? const []));
+    final merged=Map<String,String>.from(checkpoint['merged_v1'] as Map? ?? const {});
     Future<void> commitWindow() async {
       if (closed) throw StateError('这次阅读已结束');
       await save?.call({
         'segments': List.of(segments),
+        if (merged.isNotEmpty) 'merged_v1': Map.of(merged),
         'evidence': List.of(evidence),
         'duration': duration,
         'frames': frames,
@@ -520,7 +528,7 @@ class VideoReader {
       final subtitleFocus = focusMs != null && focusMs >= start && focusMs < end;
       final explicitStrip = asksSubtitles && (focusMs == null || subtitleFocus);
       final stripCenter = focusMs ?? start;
-      if (explicitStrip || words.isEmpty) {
+      if (explicitStrip || words.isEmpty || (cues.isEmpty && !uniform && !subtitleFocus)) {
         try {
           final strip = await native('subtitleStrip', {
             'start': explicitStrip && subtitleFocus ? math.max(start, stripCenter - 2500) : start,
@@ -574,14 +582,14 @@ class VideoReader {
       }
       final observations = await summary(
         '按分镜页顺序写下人物、静止镜头、动作变化和可读对白，重要变化注明看得到的格子时码。'
-        '优先记录附言涉及的线索。只描述实际可辨的图格，不用两个采样点推断中间动作；'
+        '优先记录附言涉及的线索和密集字幕里的关键原句，按时间保留否定、数字和转折。避免重复描述静态背景。只描述实际可辨的图格，不用两个采样点推断中间动作；'
         '区分画面文字、字幕、转写和推测。转写只说明区间内听到的词，歌词与角色台词分开；'
         '音乐、音效单独描述，发言者需要画面或字幕佐证。没有图像时只使用文字。',
         '稿件：${video.title}，P${part.number} ${part.title}。时段 $label。附言：$note\n'
         '$layout\n音频或字幕资料：$sound\n$words\n前 ${pages.length} 张是按时间排列的分镜。'
         '${detail != null ? "随后一张为 ${focusMs}ms 的独立原帧。" : ""}'
         '${subtitleStripImage != null ? "最后一张是带时码的画面下部候选字带，仅读取清晰文字，作为画面文字单独标记。" : ""}',
-        images,
+        images, 'videoMinute', start ~/ 60000,
       );
       segments.add('$label $observations');
       await commitWindow();
@@ -590,20 +598,11 @@ class VideoReader {
     if (frames == 0) throw StateError('没有取得任何有效画面');
     progress?.call(96);
     status('正在整理阅读结果');
-    var notes = List<String>.of(segments);
-    while (notes.join('\n').length > 12000 && notes.length > 1) {
-      final reduced = <String>[];
-      for (var i = 0; i < notes.length; i += 8) {
-        boundary?.call();
-        reduced.add(
-          await summary(
-            '压缩视频分段笔记，保留主要事件、先后和附言相关事实。',
-            '附言：$note\n${notes.skip(i).take(8).join('\n')}',
-          ),
-        );
-      }
-      notes = reduced;
-    }
+    final notes=await VideoNotes.merge(segments, merged, note:note,
+        compress:(chunk)=>summary(
+          '合并分段笔记，保留时间顺序、关键原句和附言相关事实。不得编造缺失内容，合并重复背景。',
+          '附言：$note\n$chunk', const [], 'videoMerge'),
+        save:commitWindow,boundary:()=>boundary?.call());
     boundary?.call();
     _suggestedTitle = null;
     final sourceLabel = local ? '手机相册' : 'P${part.number} ${part.title}';
@@ -614,7 +613,8 @@ class VideoReader {
       '依据素材，用自然中文聊聊这段视频，回应附言，举一两个具体细节。'
           '证据缺失时直接说明。$titleInstruction',
       '${video.title} · $sourceLabel\n附言：$note\n'
-          '${notes.join('\n')}\n资料限制：${warnings.take(4).join('；')}',
+          '$notes\n资料限制：${warnings.take(4).join('；')}',
+      const [], 'videoFinal',
     );
     final metrics =
         '${uniform ? "均匀对照" : "镜头选帧"} · $frames 帧 · ${segments.length} 个时段 · $modelCalls 次文本/识图调用'

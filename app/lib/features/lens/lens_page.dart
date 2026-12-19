@@ -426,7 +426,8 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     } catch (e) {
       if (current()) {
         if (offered != null && clock.elapsed < offered.until) retrySample = offered;
-        status = e is StateError ? e.message : '镜头识别暂时失败，请检查第一通道配置或网络';
+        status = e is StateError ? e.message : e is FormatException
+            ? '镜头识别未完成，${e.message}' : '镜头识别暂时失败，请检查第一通道配置或网络';
         if (user && input.text.isEmpty) input.text = question;
         nextTravel = clock.elapsed + const Duration(seconds: 30);
       }

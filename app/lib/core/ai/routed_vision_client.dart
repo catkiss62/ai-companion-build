@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
+import 'vision_result.dart';
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 import '../diagnostics/daily_spend.dart';
@@ -37,12 +39,15 @@ class RoutedVisionClient extends QwenVisionClient {
       secure: secure ?? SecureConfig.instance, db: db ?? (qq ? null : AppDatabase.instance),
       qq: qq, route: route, firstModel: firstModel, clientFactory: clientFactory, onFirstReceipt: onFirstReceipt,
       firstTargetCurrent: firstTargetCurrent, usageLane: usageLane, current: current, requestTimeout: requestTimeout));
-  RoutedVisionClient._(this.routing) : super(client: routing, requiresApiKey: false, qqObservation: routing.qq);
+  RoutedVisionClient._(this.routing, {bool chat=false, bool detailed=false,
+      List<Uint8List> tiles=const []}) : super(client: routing, requiresApiKey: false,
+      qqObservation: routing.qq, chatImage:chat, detailed:detailed, detailTiles:tiles);
   final VisionRoutingTransport routing;
 
   /// A chat request owns its route and validity check for its whole lifetime.
   RoutedVisionClient forAttachment({
     required ImageVisionRoute? route,
+    List<Uint8List> detailTiles=const [], bool detailed=false,
     required Future<bool> Function() current,
   }) => RoutedVisionClient._(VisionRoutingTransport(
     secure: routing.secure,
@@ -56,7 +61,7 @@ class RoutedVisionClient extends QwenVisionClient {
     clientFactory: routing.clientFactory,
     current: current,
     route: route,
-  ));
+  ), chat:true, detailed:detailed, tiles:detailTiles);
 
   set sourceGuard(Future<bool> Function()? guard) => routing.current = guard;
   static const qwenEnabledKey = 'app_qwen_vision_enabled_v1';
@@ -120,6 +125,44 @@ class VisionRoutingTransport extends http.BaseClient {
     await checkSource();
     if (request is! http.Request) throw const FormatException('vision_request_shape');
     final body = Map<String, Object?>.from(jsonDecode(request.body) as Map);
+    // These fields exist only between the local request builder and this
+    // transport. They must not become vendor API parameters.
+    final task = body.remove('_vision_task') as String? ?? 'image';
+    final minute = body.remove('_minute') as int?;
+    var corrected = false;
+    Future<http.StreamedResponse> submit({required String apiKey, required String endpoint,
+        required String model, required bool first, required bool plan, required Duration timeout,
+        FirstChannelTrace? trace, Future<bool> Function()? targetCurrent}) async {
+      final timer = Stopwatch()..start();
+      final tracker = first ? trace : FirstChannelTrace.qwenTrace();
+      Future<http.StreamedResponse> once(Map<String,Object?> payload) =>
+          _post(payload, apiKey:apiKey, endpoint:endpoint, model:model, first:first, plan:plan,
+            sourceCurrent:sourceCurrent, trace:tracker, task:task, minute:minute,
+            targetCurrent:targetCurrent, timeout:timeout-timer.elapsed);
+      try {
+        return await once(body);
+      } on VisionIssue catch (e) {
+        // Keep the usual provider fallback for legacy image tasks. Only one
+        // extra request across all providers; no expansion for refusals.
+        final limit = body['max_tokens'];
+        final length = e.kind == 'length';
+        final repair = first && !plan && (e.kind=='json' || e.kind=='fields');
+        if (corrected || task=='image' || limit is! int || (!length && !repair) ||
+            timeout-timer.elapsed < const Duration(seconds:2)) rethrow;
+        await checkSource();
+        corrected = true;
+        final retry = {...body};
+        if (length) {
+          retry['max_tokens'] = (limit*2).clamp(1,16384);
+        } else {
+          retry['messages'] = [
+            {'role':'system','content':'仅输出一个完整的合法 JSON 对象，按要求包含所有必填字段。不要附加解释或代码围栏。'},
+            ...(body['messages'] as List),
+          ];
+        }
+        return once(retry);
+      }
+    }
     final useQwen = !qq && switch (route) {
       ImageVisionRoute.first => false,
       ImageVisionRoute.qwen => true,
@@ -136,7 +179,8 @@ class VisionRoutingTransport extends http.BaseClient {
           final left = remaining();
           final budget = first.apiKey.trim().isEmpty ? left :
               Duration(microseconds: left.inMicroseconds * 3 ~/ 5);
-          return await _post(body, sourceCurrent: sourceCurrent, apiKey: qwen.apiKey,
+          return await submit(apiKey: qwen.apiKey,
+            targetCurrent: () async => qwen == await secure.readVisionProfile(),
             endpoint: qwen.endpoint, model: qwen.model,
             first: false, plan: false, timeout: budget);
         }
@@ -160,7 +204,7 @@ class VisionRoutingTransport extends http.BaseClient {
       usageLane: usageLane ?? (qq ? 'qq_vision' : 'vision'),
       send: (target, budget) async {
         final left = remaining();
-        return _post(body, sourceCurrent: sourceCurrent, apiKey: target.apiKey,
+        return submit(apiKey: target.apiKey,
           endpoint: target.endpoint, model: target.model, first: true, plan: target.isPlan, trace: target.trace,
           targetCurrent: () async {
             final guard = firstTargetCurrent;
@@ -181,7 +225,7 @@ class VisionRoutingTransport extends http.BaseClient {
     Future<bool> Function()? targetCurrent,
     required String apiKey, required String endpoint, required String model,
     required bool first, required bool plan, required Duration timeout,
-    FirstChannelTrace? trace,
+    required String task, int? minute, FirstChannelTrace? trace,
   }) async {
     final clock = Stopwatch()..start();
     Future<void> check() async {
@@ -232,6 +276,7 @@ class VisionRoutingTransport extends http.BaseClient {
       if (left <= Duration.zero) throw TimeoutException('vision_timeout');
       attempt = trace?.begin(plan: plan, official: DeepSeekClient.isOfficialEndpoint(endpoint), mode: 'vision',
           userMessage: body['messages'] is List && (body['messages'] as List).any((m) => m is Map && m['role'] == 'user'));
+      attempt?.vision(task,original['max_tokens'],minute,qwen:!first);
       final pending = plan
           ? FirstChannelTarget(apiKey, endpoint, model, isPlan:true)
               .postPlan(client, jsonEncode(body), left)
@@ -254,18 +299,23 @@ class VisionRoutingTransport extends http.BaseClient {
         if (first) return _response(response.body, response.statusCode);
         throw QwenVisionException(response.statusCode, 'vision_provider_failed');
       }
-      final result = jsonDecode(utf8.decode(response.bodyBytes));
-      if (result is! Map<String, dynamic>) throw const FormatException('vision_response_shape');
+      final Object? result;
+      try { result = jsonDecode(utf8.decode(response.bodyBytes)); }
+      on FormatException { throw VisionIssue.envelope; }
+      if (result is! Map<String, dynamic>) throw VisionIssue.envelope;
       usage = result['usage'];
       attempt?.usage(usage);
-      _validate(result);
+      attempt?.visionFinish(VisionResult.finish(result));
+      VisionResult.check(result,task);
       attempt?.output();
       attempt?.complete();
       return _response(jsonEncode({...result,
         '_client_model': model,
         '_client_provider': plan ? FirstChannelPlan.provider : first ? 'deepseek' : 'qwen_vision'}), response.statusCode);
     } catch (error) {
-      attempt?.failed(error, suspended: invalid || _closed);
+      if (error is VisionIssue) attempt?.visionFailure(error.kind);
+      attempt?.failed(error, suspended: invalid || _closed,
+          incomplete: error is VisionIssue && error.kind=='length');
       await check();
       rethrow;
     } finally {
@@ -289,26 +339,6 @@ class VisionRoutingTransport extends http.BaseClient {
     }
   }
 
-  static void _validate(Map<String, Object?> root) {
-    if (root['error'] != null) throw const FormatException('vision_error');
-    final choices = root['choices'];
-    if (choices is! List || choices.isEmpty || choices.first is! Map) {
-      throw const FormatException('vision_choices_missing');
-    }
-    final choice = choices.first as Map;
-    final finish = choice['finish_reason'];
-    if (finish != null && finish != '' && finish != 'stop') throw const FormatException('vision_incomplete');
-    final message = choice['message'];
-    if (message is! Map || message['content'] is! String) {
-      throw const FormatException('vision_content_missing');
-    }
-    var content = (message['content'] as String).trim();
-    if (content.startsWith('```')) content = content.replaceFirst(RegExp(r'^```(?:json)?\s*'), '').replaceFirst(RegExp(r'\s*```$'), '');
-    final parsed = jsonDecode(content);
-    if (parsed is! Map || parsed['summary'] is! String || (parsed['summary'] as String).trim().isEmpty) {
-      throw const FormatException('vision_summary_missing');
-    }
-  }
   static http.StreamedResponse _response(String body, int status) => http.StreamedResponse(
     Stream.value(utf8.encode(body)), status, headers: {'content-type': 'application/json; charset=utf-8'});
   @override void close() {

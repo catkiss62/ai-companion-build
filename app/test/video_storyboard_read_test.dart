@@ -26,6 +26,7 @@ void main() {
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       final frames = <int?>[];
       final requests = <List<String>>[];
+      final budgets = <int>[];
       final captions = <String>[];
       Uint8List image(int value) => Uint8List.fromList([value]);
       host.setMockMethodCallHandler(WifiVideoClient.channel, (call) async {
@@ -64,6 +65,7 @@ void main() {
             final json = jsonDecode(
               utf8.decode((call.arguments['body'] as Uint8List)),
             );
+            budgets.add(json["max_tokens"] as int);
             final items = (json['messages'] as List).last['content'] as List;
             requests.add([
               for (final item in items)
@@ -125,6 +127,7 @@ void main() {
       Map<String, dynamic> checkpoint = {};
       final result = await read({}, (value) async => checkpoint = value);
       expect(frames, [26000]);
+      expect(budgets, [8192,4096]);
       expect(requests, [
         [
           for (final code in [1, 2, 3, 4])

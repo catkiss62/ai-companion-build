@@ -1,4 +1,5 @@
 import 'provider_health.dart';
+import '../ai/vision_result.dart';
 
 /// System UI copy only. These messages are never inserted as the companion's
 /// reply and therefore cannot become a canned conversational fallback.
@@ -6,6 +7,7 @@ class VisionFailurePresentation {
   const VisionFailurePresentation._();
 
   static String message(Object error) {
+    if (error is VisionIssue) return '${error.message}。图片仍保留。';
     return switch (ProviderHealth.errorCategory(error)) {
       'missing_key' => '图片识别未开始：请先在“AI 与陪伴设置”填写图片识别接口 API Key。',
       'authorization' =>
