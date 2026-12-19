@@ -535,6 +535,15 @@ class ConversationSourceStore {
     final rows = await db.query('messages', columns: messageColumns,
       where: 'id = ?', whereArgs: [id], limit: 1);
     if (rows.isEmpty) return;
+    if (rows.single['role'] == 'user') {
+      await DerivedSourceStore.revoke(db, id,
+        (rows.single['source_revision'] as num?)?.toInt() ?? 0, keepUserBasis: false);
+    }
+    // The message is being removed, not offered for summary generation.
+    if ((await db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='conversation_summary_sources'")).isNotEmpty) {
+      await db.delete('conversation_summary_sources', where: 'message_id=?', whereArgs: [id]);
+    }
     await db.insert('settings', {'key': 'message_source_revision_v1:$id', 'value': ((rows.single['source_revision'] as num?)?.toInt() ?? 0).toString()}, conflictAlgorithm: ConflictAlgorithm.replace);
     final affected = (await _affectedSources(db, rows.single))..remove(id);
     await _requeue(db, affected);

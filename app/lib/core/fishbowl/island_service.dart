@@ -371,7 +371,10 @@ class IslandService {
     bool followUp = false,
     Iterable<String> recentStoryIds = const [],
   }) async {
-    if (userText.trim().isEmpty) return '';
+    if (userText.trim().isEmpty ||
+        RegExp('不想听|别提|别说|不要提|不用查|别查|不要查|别翻|别回忆|不想聊|别聊').hasMatch(userText)) return '';
+    if (RegExp('QQ|[qQ]群|群聊|群里|群友|私聊|游戏厅',caseSensitive:false).hasMatch(userText) &&
+        !RegExp('鱼缸岛|鲸鱼岛|岛上|岛里|岛内|岛友|上岛').hasMatch(userText)) return '';
     try {
       final b = await _binding();
       if (b == null) return '';
@@ -402,17 +405,23 @@ class IslandService {
           clock().millisecondsSinceEpoch - stamp >= 0 &&
           clock().millisecondsSinceEpoch - stamp < 300000 &&
           f['stale'] != true;
+      // A general status check may include its recent confirmations.
+      // History and named lookups go through IslandNotebook exclusively.
+      final statusOnly = RegExp(
+        r'^(?:你|现在|你现在)?(?:在|的)?(?:鱼缸岛|鲸鱼岛|岛上|岛内|岛里)?'
+        r'(?:现在|最近)?(?:怎么样了?|近况|到哪了?|到了吗|还在家吗|在路上吗|在哪儿?|在做什么)[啊呀呢吗？?。！ ]*$',
+      ).hasMatch(userText.trim());
       var activity = <Map<String, Object?>>[];
       var pending = '';
       try {
-        activity = await store.day(
+        if (statusOnly) activity = await store.day(
           b['id'] as String,
           clock(),
           0,
           confirmedOnly: true,
           limit: 2,
         );
-        pending = await islandPrivateStatus(nonce);
+        if (statusOnly) pending = await islandPrivateStatus(nonce);
       } catch (_) {
         // A missing optional activity or timer must not erase the identity.
       }
@@ -426,9 +435,9 @@ class IslandService {
           '岛服近况时间': DateTime.fromMillisecondsSinceEpoch(
             stamp,
           ).toLocal().toIso8601String().substring(0, 16),
-        if (fresh && (f['now'] ?? '') != '') '上次近况': islandText(f['now'], 110),
+        if (statusOnly && fresh && (f['now'] ?? '') != '') '上次近况': islandText(f['now'], 110),
         if (pending.isNotEmpty) '尚未完成或待核实': islandText(pending, 160),
-        '已经确认的经历': [
+        if (activity.isNotEmpty) '已经确认的经历': [
           for (final r in activity)
             {
               '时间': DateTime.fromMillisecondsSinceEpoch(

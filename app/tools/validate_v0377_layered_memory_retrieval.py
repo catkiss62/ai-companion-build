@@ -33,7 +33,7 @@ for token in (
     "_createV31Tables",
     "memory_retrieval_audit",
     "memoryRetrievalDiagnosticStats",
-    "markRecentlyInjectedMemoriesExpressed",
+    "TurnRecallTrace.recordSubmittedMemories",
 ):
     assert token in database, token
 
@@ -54,7 +54,7 @@ assert "只在当前话题需要时使用，不要为了证明记得而主动复
 
 assert "lastExpressedAt" in item
 assert "expressionCount" in item
-assert "markRecentlyInjectedMemoriesExpressed" in extractor
+assert "markRecentlyInjectedMemoriesExpressed" not in extractor
 assert "'memoryRetrieval': memoryRetrievalDiagnostics" in diagnostics
 assert "'memoryRetrievalQueriesIncluded': false" in diagnostics
 
@@ -62,7 +62,7 @@ assert proactive.count("EmotionEnvelope.parse") >= 2
 assert "EmotionClassifierService.instance.resolve" in proactive
 assert "emotionRawTag: companionEmotion.rawTag" in proactive
 assert "content: emotionEnvelope.visibleText" in proactive
-assert "markRecentlyInjectedMemoriesExpressed" in proactive
+assert "submittedRecall: candidate.submittedRecall" in proactive
 for token in (
     "_complete",
     "_selfClosing",

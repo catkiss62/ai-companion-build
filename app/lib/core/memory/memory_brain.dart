@@ -2,6 +2,7 @@ import '../fishbowl/island_identity.dart';
 import '../fishbowl/island_recall.dart';
 import '../fishbowl/island_service.dart';
 import 'turn_recall_trace.dart';
+import 'spoken_scope.dart';
 import '../database/qq_context_evidence.dart';
 import '../models/chat_message.dart';
 import '../database/app_database.dart';
@@ -42,6 +43,7 @@ class MemoryBrain {
       promptAdmission: true,
       islandScope: scope,
       now: now,
+      deferUntilCommit: trace != null,
       onRanked: trace?.ranked,
     ))
         .where((item)=>_allowedDuringPersonalityLearningObservation(item) &&
@@ -78,17 +80,27 @@ class MemoryBrain {
           !excludedAssistantSources.contains(item.sourceAssistantMessageId))
         .toList(growable: false);
 
-    final experienceSources = retrievalMode == 'proactive'
+    final qq=retrievalMode=='proactive'?null:await (await db.database).transaction((txn)=>QqContextEvidence.read(txn,query,ownerText:ownerText,previousQuestion:previousQuestion,history:qqHistory));
+    final spoken = SpokenScope.resolve(ownerText ?? query, now ?? DateTime.now(),
+        qqLookup: qq?.lookedUp ?? false);
+    final window = spoken.window;
+    final cutoff = window != null && (summaryBefore == null || window.until.isBefore(summaryBefore))
+        ? window.until : summaryBefore;
+    final experienceSources = retrievalMode == 'proactive' || !spoken.admit
         ? <ChatMessage>[]
         : await db.recallExperienceSources(admitted.where((item) =>
             MemoryRetrievalPolicy.evaluate(query: query, item: item,
-                enforceCooldown: false).strongEvidence).toList(), before: summaryBefore);
+                enforceCooldown: false).strongEvidence).toList(),
+            before: cutoff, notBefore: window?.from, excluded: excludedAssistantSources,
+            requireStoredSeed: true);
     final summaryCandidates = retrievalMode == 'proactive'
         ? (await db.recentConversationSummaries(limit: 8))
             .where((s) => (summaryBefore == null || s.toAt.isBefore(summaryBefore)) &&
                 MemoryRetrievalPolicy.hasDirectTextEvidence(query, s.summary)).take(2).toList()
         : await db.recallConversationSummaries(query, before: summaryBefore);
     final summaries = summaryCandidates
+        .where((summary) => spoken.admit && (window == null ||
+            (window.contains(summary.fromAt) && window.contains(summary.toAt))))
         .where((summary) => !experienceSources.any((m) =>
             !m.createdAt.isBefore(summary.fromAt) && !m.createdAt.isAfter(summary.toAt)))
         .toList(growable: false);
@@ -97,7 +109,6 @@ class MemoryBrain {
         ? const <UnfinishedThread>[]
         : await db.relevantActiveUnfinishedThreads(query, limit: 3);
 
-    final qq=retrievalMode=='proactive'?null:await (await db.database).transaction((txn)=>QqContextEvidence.read(txn,query,ownerText:ownerText,previousQuestion:previousQuestion,history:qqHistory));
     return MemoryContext(
       islandIdentity: await scope.identityFor(
         admitted.followedBy(inferences).followedBy(history).map((m) => m.source),
@@ -111,7 +122,7 @@ class MemoryBrain {
       summaries: summaries,
       threads: threads,
       experienceSources: experienceSources,
-      qqContext:qq?.text??'',qqEvidence:qq?.evidence,
+      qqContext:qq?.text??'',qqEvidence:qq?.evidence,qqLookup:qq?.lookedUp ?? false,
     );
   }
 

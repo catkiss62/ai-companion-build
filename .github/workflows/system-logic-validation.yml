@@ -40,6 +40,9 @@ jobs:
         working-directory: app
         run: >-
           flutter test --timeout 120s --reporter expanded
+          test/long_review_v608_test.dart test/memory_withdrawal_v608_test.dart
+          test/memory_continuity_v04266_test.dart test/turn_recall_trace_test.dart
+          test/regeneration_effects_v042104_test.dart test/memory_revision_continuity_test.dart test/learning_lifecycle_v042104_test.dart
           test/memory_repair_v606_test.dart test/island_share_quality_v595_test.dart
           test/diary_retry_repository_v04269_test.dart test/simulated_diary_generator_v04152_test.dart
           test/account_balances_test.dart test/m_plan_quota_test.dart test/original_recall_test.dart

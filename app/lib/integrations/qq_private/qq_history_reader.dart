@@ -68,12 +68,12 @@ class QqHistoryReader {
       whereArgs:[conversation,reset,if(beforeSeq!=null)beforeSeq,if(messageSeq!=null)messageSeq],orderBy:'seq DESC',limit:21);
     final reader=QqArchiveReader(sql);String text;bool more;int count;int oldest=0;
     if(messageSeq!=null) {
-      text=rows.isEmpty?'':await reader.render(rows.single,stamp:stamp,maxChars:21000,offset:offset,imageCursor:imageCursor);
+      text=rows.isEmpty?'':await reader.render(rows.single,resetAt:reset,quoteThrough:beforeSeq==null?null:beforeSeq-1,stamp:stamp,maxChars:21000,offset:offset,imageCursor:imageCursor);
       final data=text.isEmpty?const <String,dynamic>{}:jsonDecode(text) as Map;
       more=data['next_char_offset']!=null || data['more_images']!=null ||
         (data['pending_image_cursors'] as List? ?? const []).isNotEmpty;count=rows.length;
     } else {
-      final page=await reader.projectRows(rows.take(20).toList(),maxChars:21000,stamp:stamp);
+      final page=await reader.projectRows(rows.take(20).toList(),resetAt:reset,quoteThrough:beforeSeq==null?null:beforeSeq-1,maxChars:21000,stamp:stamp);
       text=page.text;count=page.count;oldest=page.oldest;more=rows.length>20 || page.partial;
     }
     final pending=<String>[],resolved=<String>[];

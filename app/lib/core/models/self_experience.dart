@@ -1,3 +1,24 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+/// Single wire format shared by the reviewer, dated care query and UI.
+/// Memory IDs can themselves contain colons.
+abstract final class MemoryThoughtSource {
+  static const legacy = 'self_drive/memory';
+  static const prefix = '$legacy:';
+  static String? id(String value) {
+    if (!value.startsWith(prefix)) return null;
+    final key = value.substring(prefix.length);
+    return key.isEmpty || key.trim() != key ? null : key;
+  }
+
+  static bool matches(String value) => value == legacy || id(value) != null;
+
+  static String fingerprint(String id, int version, String content) =>
+      sha256.convert(utf8.encode('$id|$version|$content')).toString();
+}
+
 class SelfReviewCandidate {
   const SelfReviewCandidate({
     required this.id,

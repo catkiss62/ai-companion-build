@@ -1,5 +1,6 @@
 import '../models/relationship_event.dart';
 import '../models/thought.dart';
+import '../models/self_experience.dart';
 
 /// User-facing projection of the durable Relationship + Thought truth sources.
 ///
@@ -131,7 +132,7 @@ class RelationshipPresentation {
     if (source.startsWith('self_reflection_run:')) return false;
     return source.startsWith('relationship/') ||
         source == 'self_drive/thread' ||
-        source == 'self_drive/memory' ||
+        MemoryThoughtSource.matches(source) ||
         source.startsWith('conversation_turn:') ||
         source == 'deferred_followup';
   }
@@ -140,7 +141,7 @@ class RelationshipPresentation {
     if (source == 'self_drive/thread' || source == 'deferred_followup') {
       return '她还惦记着';
     }
-    if (source == 'self_drive/memory') return '她最近又想起';
+    if (MemoryThoughtSource.matches(source)) return '她最近又想起';
     if (source.startsWith('relationship/promise')) return '她把这个约定放在心上';
     if (source.startsWith('relationship/conflict')) return '她还在消化';
     if (source.startsWith('relationship/repair')) return '她记得你们重新靠近';

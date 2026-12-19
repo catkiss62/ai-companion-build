@@ -49,6 +49,7 @@ class RecallSettings {
 class QwenRecallClient {
   QwenRecallClient(this._host,this._key);
   final String _host,_key;
+  bool sameConnection(QwenRecallClient other)=>_host==other._host && _key==other._key;
   static const embedding='qwen3.7-text-embedding';
   static const reranker='qwen3.7-text-rerank';
   static const dimensions=1024;

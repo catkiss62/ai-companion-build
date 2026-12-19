@@ -45,18 +45,23 @@ class QqContextEvidence {
   );
 
   static final _external = RegExp(
-    r'(?:群友|群里|私聊|网友|别人|群成员)(?:在群里)?(?:发来|说[：:了过]?|转发|发的|提到)|(?:群聊|群记录|聊天记录)[：:]');
+    r'(?:群友|群里|群内|私聊|网友|别人|群成员)(?:在群里)?'
+    r'(?:[^\s，。！？；,;“”「」‘’"：:\n]{1,24}?\s*)?'
+    r'(?:发来|说[：:了过]?|转发|发的|提到|[：:])|(?:群聊|群记录|聊天记录)[：:]');
   static final _own = RegExp(
-    r'(?:^|[，。；,;\n])\s*(?:但(?:是)?|而|不过)?\s*((?:我自己|我本人|我个人|我的|我更|我其实|我喜欢|我不喜欢)[^，。！？；,;“”「」‘’"\n]+)');
+    r'(?:^|[，。；,;\n！？])\s*(?:但(?:是)?|而|不过|其实|更正[一下]*[：:]?)?\s*'
+    r'((?:我(?!们)|帮我|请帮我|提醒我|明天提醒我)[^，。！？；,;“”「」‘’"\n]+)');
   static String personalText(String raw) {
     if (!_external.hasMatch(raw) && !archiveRequest(raw)) return raw;
-    // Only unquoted, explicitly first-person clauses can cross this boundary.
-    final plain=raw.replaceAll(RegExp(r'“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*"|『[^』]*』'), '\uFFFC');
-    if(RegExp(r'[“”「」‘’"『』]').hasMatch(plain)) return '';
+    // Keep the original chat intact. Only independent owner clauses are
+    // usable by growth, pending-task and personality evidence checks.
+    final plain=raw.replaceAll(RegExp(r'“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*"|『[^』]*』' r"|'[^']*'"), '\uFFFC');
+    if(RegExp(r'[“”「」‘’"『』]' r"|'").hasMatch(plain)) return '';
     return _own.allMatches(plain)
-        .where((m)=>!RegExp(r'(?:说|提到|转发|说过)\s*$').hasMatch(plain.substring(0,m.start)))
+        .where((m)=>!RegExp(r'(?:说过?|提到|转发|[：:])\s*$').hasMatch(plain.substring(0,m.start)))
         .map((m)=>m[1]!.trim())
-        .where((v)=>!v.contains('\uFFFC') && !_external.hasMatch(v) && !_channel.hasMatch(v) && !archiveRequest(v)).join('。');
+        .where((v)=>!v.contains('\uFFFC') && !_external.hasMatch(v) &&
+            !_channel.hasMatch(v) && !archiveRequest(v)).join('。');
   }
 
   static ConversationSourceMaterial projected(ConversationSourceMaterial raw) {
@@ -121,6 +126,7 @@ class QqContextEvidence {
   static final _channel = RegExp(
     r'群里|群聊|群友|群消息|群记录|群内|这个群|那个群|在群|[qQ]群|私聊记录|qq(?!音乐|飞车|浏览器|邮箱|空间|输入法)', caseSensitive:false);
   static final _ask = RegExp(
+    r'(?:提到过?|聊到过?|说起过?).{1,40}(?:吗|么|呢)[?？。 ]*$|'
     r'查|翻|看|读|搜|找|回忆|记得|谁|什么|怎么样|咋样|怎么了|说了|说过|聊了|聊过|有没有|还有吗|最新|记录|消息呢|在聊|哪[个些]|[?？]');
   // "那……呢" alone also starts ordinary personal questions. Require a
   // continuation cue or a question about the preceding conversation.
@@ -140,7 +146,9 @@ class QqContextEvidence {
       if(!reply.isAssistant || !question.isUser ||
           question.createdAt.millisecondsSinceEpoch<reset) return null;
       final previous=question.content.trim();
-      if(!_continue.hasMatch(previous) && !archiveRequest(previous)) return null;
+      final namedQuestion = !archiveRequest(previous) && !_continue.hasMatch(previous);
+      if (namedQuestion && (!_ask.hasMatch(previous) || _decline.hasMatch(previous) ||
+          _narration(previous))) return null;
       final receipts=await sql.rawQuery(
           'SELECT r.source_stamp FROM qq_receipts r JOIN messages m ON m.id=r.message_id '
           'JOIN messages u ON u.id=? WHERE m.id=? AND m.source_revision=r.message_revision '
@@ -152,7 +160,7 @@ class QqContextEvidence {
         if(decoded is! List || decoded.isEmpty || decoded.length>1200) return null;
         final stamps=decoded.map((r)=>Map<String,Object?>.from(r as Map)).toList();
         for(var j=0;j<stamps.length;j+=200){
-          if(!await QqArchiveReader(sql).matches(stamps.skip(j).take(200).toList())) return null;
+          if(!await QqArchiveReader(sql).matches(stamps.skip(j).take(200).toList(),resetAt:reset)) return null;
         }
         final ids=[for(final r in stamps) if(r['table']=='qq_archive') r['id']];
         if(ids.isEmpty || ids.length>400) return null;
@@ -163,16 +171,24 @@ class QqContextEvidence {
         if(cid!=null && cid!=id) return null;
         cid=id;
         if(anchor==0) anchor=found.single['position'] as int;
-        if(archiveRequest(previous)) return (cue:previous,cid:id,anchor:anchor);
+        if (namedQuestion) {
+          final directory=await QqHistoryCatalog(sql).list(resetAt:reset);
+          final targets=QqHistoryCatalog.namedMatches(previous,directory);
+          if (targets.length!=1 || targets.single['id']!=id ||
+              (targets.single['name'] as String).runes.length<2) return null;
+        }
+        if(namedQuestion || archiveRequest(previous)) return (cue:previous,cid:id,anchor:anchor);
       } catch(_){return null;}
     }
     return null;
   }
 
-  static Future<({String text,QqContextEvidence? evidence})> read(
+  // A named archive can resolve without returning evidence. Keep this
+  // distinct from an ordinary question so a miss never expands to App chat.
+  static Future<({String text,QqContextEvidence? evidence,bool lookedUp})> read(
     DatabaseExecutor sql, String query, {String? ownerText, String? previousQuestion,List<ChatMessage> history=const []}) async {
     final user = (ownerText ?? query).trim();
-    const none = (text:'', evidence:null);
+    const none = (text:'', evidence:null, lookedUp:false);
     if (user.isEmpty || _decline.hasMatch(user) || _narration(user)) return none;
     String cue = user;
     String? pinned;
@@ -181,7 +197,11 @@ class QqContextEvidence {
     if (!archiveRequest(user)) {
       if (_continue.hasMatch(user) && history.isNotEmpty) {
         final prior=await _resume(sql,history,resetAt);
-        if(prior==null) return none;
+        if(prior==null) {
+          final previous=history.skip(1).firstOrNull;
+          return previous!=null && previous.isUser && archiveRequest(previous.content)
+              ? (text:'', evidence:null, lookedUp:true) : none;
+        }
         cue=prior.cue;
         pinned=prior.cid;
         if(user.contains('往前')) anchor=prior.anchor-1;
@@ -202,10 +222,14 @@ class QqContextEvidence {
       if (!named.any((r) => (r['name'] as String).trim().runes.length >= 2)) return none;
     }
     final topic = _archiveShortcut.firstMatch(cue)?[1];
-    final keyword = topic != null && !_ask.hasMatch(topic) ? topic : null;
+    final subject=RegExp(r'(?:提到过?|说起过?|聊到过?|说过)([^？?，。]{2,40}?)(?:吗|么|呢)?[？?。]?$')
+        .firstMatch(cue)?[1]?.trim();
+    final keyword = subject != null && subject.isNotEmpty &&
+        !RegExp('什么|哪些|谁|啥|怎么|没有').hasMatch(subject) ? subject :
+        topic != null && !_ask.hasMatch(topic) ? topic : null;
     final text=await QqArchiveReader(sql).privateContext(cue,stamp:stamps,resetAt:reset,
         keyword:keyword,pinned:pinned,through:anchor);
-    return (text:text,evidence:stamps.isEmpty?null:QqContextEvidence(stamps,BrainWorkFence(identity:identity)));
+    return (text:text,lookedUp:true,evidence:stamps.isEmpty?null:QqContextEvidence(stamps,BrainWorkFence(identity:identity)));
   }
   Future<bool> matches(DatabaseExecutor sql) async {
     if(stamps.length>1200 || !await fence.matches(sql)) return false;

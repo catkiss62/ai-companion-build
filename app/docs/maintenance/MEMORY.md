@@ -34,3 +34,10 @@
 人工/真机重点：索引 ready 后连续长查询、事实纠正、按日期追读与 App/QQ 隔离。
 
 普通聊天在正文提交事务内保存五轮实际请求取材，精简检查包提供含私人记忆的候选、提交片段和来源时间。重生成按用户轮替换，导出检查回复修订。主动话题用助手消息判断作品切换，仅用户原话可更新用户进度。悬浮、前台及 QQ 的可重建 BGE 索引按模型路径和文本哈希共享已完成的向量，只读取本次候选。测试入口为 turn_recall_trace_test.dart、proactive_topic_evidence_test.dart、local_semantic_index_test.dart。
+
+### 原话与证据回归入口
+
+- 来源撤出、部分仍有效、锁定与更正冲突见 `test/memory_withdrawal_v608_test.dart`。保留其他来源和已完成的外部行为，禁止以清空旧档修正。
+- 原话范围、日期、索引更替、相邻订正与停止请求见 `test/memory_repair_v606_test.dart`。QQ、岛和游戏须同时守住入口与最终发送材料边界。
+- 用户轮及主动消息的候选仍记检索审计。实际送入按成功回复对应的最终系统消息、记忆 ID 与版本确认，只有强文本重合才计表达，不能当成因果证明。见 `test/memory_continuity_v04266_test.dart`。
+- 日记、牵挂、梦境材料超限与自主抽样见 `test/long_review_v608_test.dart`；深反思只用通过当前来源校验的正文。旧日记不批量补写。

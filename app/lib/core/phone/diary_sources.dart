@@ -14,6 +14,24 @@ class DiarySources {
   final Map<String,int> counts;
   final LocalSourceGuard matches;
 
+  static final _correction=RegExp('更正|纠正|改成|改到|取消|不去了|不去啦|不去了吧|不约了|改期|作废');
+  static final _date=RegExp(r'(?:星期|周|礼拜)[一二三四五六日天]|今天|明天|后天|\d{1,2}[号日]');
+  static bool _samePlan(String earlier,String correction){
+    if(!RegExp('想|约|说好|一起|打算|决定|希望|去').hasMatch(earlier)) return false;
+    Set<String> days(String text)=>_date.allMatches(text)
+        .map((m)=>m[0]!.replaceAll(RegExp('星期|礼拜'),'周').replaceAll('周天','周日')).toSet();
+    final first=days(earlier),last=days(correction);
+    if(first.isNotEmpty && last.isNotEmpty && first.intersection(last).isEmpty &&
+        !RegExp('改成|改到|改期').hasMatch(correction)) return false;
+    // Require a shared subject, or a bare date-based change with exactly
+    // one possible appointment. "周六不去看电影" must not cancel a walk.
+    final subject=correction.replaceAll(_date,' ').replaceAll(_correction,' ')
+        .replaceAll(RegExp(r'[，。！？、\s,!.？]|我们|我|不去|不要|一起|打算|了|再|去'),' ');
+    final terms=RegExp(r'[一-鿿a-zA-Z0-9]{2,}').allMatches(subject);
+    if(terms.isEmpty) return first.intersection(last).isNotEmpty;
+    return terms.any((term)=>earlier.contains(term[0]!));
+  }
+
   static Future<DiarySources> collect(DatabaseExecutor sql,SimulatedDiaryMaterial base,
       {IslandService? service,DailyContinuityRecord? record}) async {
     final day=DateTime.parse(base.localDay);
@@ -28,29 +46,40 @@ class DiarySources {
     final extras=<String>[];
     final guards=<LocalSourceGuard>[];
     if(base.concreteItemCount<4 && start<next.millisecondsSinceEpoch) {
-      final ids=await sql.rawQuery(
-        "SELECT id FROM messages WHERE created_at>=? AND created_at<? AND "
-        "((role='user' AND is_proactive=0) OR (role='assistant' AND is_proactive=1 "
-        "AND proactive_intent='social_share' AND (id GLOB 'fishbowl:*' OR id GLOB 'cedar-share:*'))) "
-        "ORDER BY created_at DESC,id DESC LIMIT 96",[start,next.millisecondsSinceEpoch]);
+      // Preserve earlier parts of the day even after a long evening of
+      // short exchanges. Newest first, with the same reset fence per slice.
+      final ids=<String>[];
+      for(var hour=18;hour>=0;hour-=6){
+        final from=DateTime(day.year,day.month,day.day,hour).millisecondsSinceEpoch;
+        final until=DateTime(day.year,day.month,day.day,hour+6).millisecondsSinceEpoch;
+        if(until<=start) continue;
+        final rows=await sql.rawQuery(
+          "SELECT id FROM messages WHERE created_at>=? AND created_at<? AND "
+          "length(trim(content))>=4 AND "
+          "((role='user' AND is_proactive=0) OR (role='assistant' AND is_proactive=1 "
+          "AND proactive_intent='social_share' AND (id GLOB 'fishbowl:*' OR id GLOB 'cedar-share:*'))) "
+          "ORDER BY created_at DESC,id DESC LIMIT 48",[from<start?start:from,until]);
+        ids.addAll(rows.map((r)=>r['id'] as String));
+      }
       final candidates=<({int score,String kind,String text,LocalSourceGuard check})>[];
       final island=service ?? IslandService.instance;
       Map<String,dynamic>? binding;
       var checked=false;
-      for(final raw in await ConversationSourceStore.materialsById(sql,ids.map((r)=>r['id'] as String))){
+      for(final raw in await ConversationSourceStore.materialsById(sql,ids)){
         final m=QqContextEvidence.projected(raw).message;
         final src=raw.source;
         if(!src.mayGrow || src.stamp.ingestSeq<=0 || ExperienceSourcePolicy.report(m.id)) continue;
         final text=m.content.trim();
-        if(text.runes.length<5 || text.runes.length>260 || text.contains('http')) continue;
+        final correction=m.isUser && _correction.hasMatch(text);
+        if(text.runes.length<(correction?4:5) || text.runes.length>260 || text.contains('http')) continue;
         String kind;
         var score=1;
         LocalSourceGuard check=src.matches;
         if(m.isUser){
-          if(src.assistantMessageId==null || !RegExp('我|一起|记住|说好|改成|约好|纠正').hasMatch(text) ||
+          if(src.assistantMessageId==null || (!correction && !RegExp('我|一起|记住|说好|改成|约好|纠正').hasMatch(text)) ||
               RegExp(r'^(?:假如|假设|如果|转发|引用|[>「“])').hasMatch(text)) continue;
           kind='interaction';
-          score=RegExp('一起|说好|约好|我喜欢|我想|我希望|我决定|更正|改成|我其实|我自己').hasMatch(text)?3:1;
+          score=correction?4:RegExp('一起|说好|约好|我喜欢|我想|我希望|我决定|更正|改成|我其实|我自己').hasMatch(text)?3:1;
         }else if(m.id.startsWith('fishbowl:')){
           if(!checked){
             checked=true;
@@ -68,9 +97,24 @@ class DiarySources {
         }
         candidates.add((score:score,kind:kind,text:text,check:check));
       }
+      // A change and its earlier plan form a single item. Neither half can
+      // survive withdrawal of the other. Never infer a link by proximity.
+      for(var i=0;i<candidates.length;i++){
+        final update=candidates[i];
+        if(update.score!=4) continue;
+        final matches=<int>[
+          for(var j=i+1;j<candidates.length;j++)
+            if(candidates[j].kind=='interaction' &&
+                _samePlan(candidates[j].text,update.text)) j,
+        ];
+        if(matches.length!=1) continue;
+        final original=candidates.removeAt(matches.single);
+        candidates[i]=(score:4,kind:update.kind,
+            text:'先说「${original.text}」，后来更正为「${update.text}」（以更正为准）',
+            check:(tx) async=> await original.check(tx) && await update.check(tx));
+      }
       // One delivered ID is one candidate, including bookmarked shares.
-      // Equal priorities keep the original chronological order.
-      for(final rank in [3,1]){
+      for(final rank in [4,3,1]){
         for(final item in candidates.where((c)=>c.score==rank)){
           if(extras.length>=3 || base.concreteItemCount+extras.length>=4) break;
           if((counts[item.kind]??0)>=(item.kind=='interaction'?2:1)) continue;

@@ -485,7 +485,8 @@ class QqArchiveReader {
         final isTopic = topicTerm != null;
         if (isTopic && addedTopic) continue;
         if (isRecall && addedRecall) continue;
-        if (!await noteCurrent(note)) continue;
+        if (!await noteCurrent(note, resetAt: resetAt,
+            through: includeDeliveredAfterThrough ? null : through)) continue;
         final full = (note['content'] as String).trim();
         final content = isTopic ? relevantNoteExcerpt(full, topicTerm, preferLatest: true) :
             isRecall ? relevantNoteExcerpt(full, recallQuery) : bound(full, 900);
@@ -590,19 +591,23 @@ class QqArchiveReader {
     }
     return result.reversed.toList();
   }
-  Future<bool> noteCurrent(Map<String,Object?> note) async {
+  Future<bool> noteCurrent(Map<String,Object?> note,{int resetAt=0,int? through}) async {
     if(note['valid']!=1) return false;
     try {
       final stamps=jsonDecode(note['source_stamp'] as String);
       if(stamps is! List || stamps.any((s)=>s is! Map || !const {'qq_archive','qq_images'}.contains(s['table']))) return false;
-      return matches(stamps);
+      // Note range_start describes its primary rows only. Every quoted
+      // source (including the owner of a referenced image) has to fit too.
+      if(!stamps.any((s)=>s['table']=='qq_archive')) return false;
+      return matches(stamps,resetAt:resetAt,through:through,
+          conversation:note['conversation_id'] as String?);
     } catch (_) { return false; }
   }
   static String noteToken(Map<String,Object?> note)=>sha256.convert(utf8.encode(jsonEncode([
     note['content'],note['sources'],note['source_stamp'],note['valid'],
     // Unedited schema62 evidence keeps its existing token after upgrade.
     if((note['revision']??1)!=1 || (note['edited_at']??0)!=0) ...[note['revision']??1,note['edited_at']??0]]))).toString();
-  Future<bool> matches(Object? raw) async {
+  Future<bool> matches(Object? raw,{int resetAt=0,int? through,String? conversation}) async {
     if(raw is! List || raw.length>300) return false;
     final expanded=<Map>[];
     for(final stamp in raw) {
@@ -627,7 +632,16 @@ class QqArchiveReader {
       final ids=stamps.map((s)=>s['id'] as String).toSet().toList();final live=<String,int>{};
       for(var offset=0;offset<ids.length;offset+=200) {
         final part=ids.skip(offset).take(200).toList();
-        final rows=await sql.query(table,columns:['id','version'],where:'id IN (${List.filled(part.length,'?').join(',')})',whereArgs:part);
+        final bounded = resetAt>0 || through!=null || conversation!=null;
+        final join = table=='qq_images' && bounded;
+        final parent = join ? 'a' : 's';
+        final rows=await sql.rawQuery('SELECT s.id,s.version FROM $table s '
+          "${join?'JOIN qq_archive a ON a.seq=s.archive_seq ':''}"
+          "WHERE s.id IN (${List.filled(part.length,'?').join(',')}) "
+          "${resetAt>0?'AND $parent.observed_at>=? ':''}"
+          "${through!=null?'AND $parent.seq<=? ':''}"
+          "${conversation!=null?'AND $parent.conversation_id=?':''}",
+          [...part,if(resetAt>0)resetAt,if(through!=null)through,if(conversation!=null)conversation]);
         for(final row in rows) {live[row['id'] as String]=row['version'] as int;}
       }
       if(stamps.any((s)=>live[s['id']]!=s['version'])) return false;
@@ -678,7 +692,7 @@ class QqArchiveReader {
     for(final n in notes) {
       if(summaries.length>=3) break;
       if(filterTerms && !terms.any((t)=>'${n['content']}'.toLowerCase().contains(t.toLowerCase()))) continue;
-      if(!await noteCurrent(n)) continue;
+      if(!await noteCurrent(n,resetAt:resetAt,through:through)) continue;
       final piece=jsonEncode({'source':'QQ历史整理','edited_by_owner':(n['edited_at'] as int? ?? 0)>0,'from':n['range_start'],'to':n['range_end'],'conversation':n['conversation_id'],'text':bound(n['content'] as String,1000),'evidence':n['sources']});
       summaries.add(piece);noteChars+=piece.length+1;stamp?.add({'table':'qq_notes','id':n['id'],'token':noteToken(n)});
     }

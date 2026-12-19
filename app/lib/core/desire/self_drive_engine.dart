@@ -26,7 +26,7 @@ abstract final class SelfReviewSourceFingerprint {
     required int factVersion,
     required String content,
   }) =>
-      sha256.convert(utf8.encode('$id|$factVersion|$content')).toString();
+      MemoryThoughtSource.fingerprint(id, factVersion, content);
 }
 
 abstract final class SelfReviewDrivePolicy {
@@ -247,8 +247,10 @@ class SelfDriveEngine {
     }
 
     if (candidate.sourceKind == 'memory') {
-      final memory = await db.memoryById(candidate.sourceRef);
-      if (memory == null || !memory.isActive) {
+      final memory = await db.currentReviewMemory(
+        candidate.sourceRef, candidate.sourceHash,
+      );
+      if (memory == null) {
         await db.finishSelfReviewCandidate(
           candidate: candidate,
           status: 'discarded',
@@ -263,7 +265,7 @@ class SelfDriveEngine {
         drive: drive,
         incomingStrength:
             (0.16 + memory.importance * 0.20).clamp(0.16, 0.40).toDouble(),
-        source: 'self_drive/memory:${memory.id}',
+        source: '${MemoryThoughtSource.prefix}${memory.id}',
         topicKey: candidate.topicKey,
         now: now,
       );

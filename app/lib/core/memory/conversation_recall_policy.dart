@@ -50,7 +50,7 @@ class ConversationRecallPolicy {
       r'(?:聊|说|谈|提)(?:了|过|的|到)|聊天记录|原话|(?:聊|说)(?:啥|什么)来着',
     ).hasMatch(query);
     final asksForHistory = RegExp(
-      r'[?？]|聊天记录|原话|记得|查(?:一下|一查)|翻(?:一下|一翻)|找(?:一下|出来)'
+      r'[?？]|[吗呢]$|聊天记录|原话|记得|查(?:一下|一查)|翻(?:一下|一翻)|找(?:一下|出来)'
       r'|(?:聊|说|谈)(?:了些|了|过)?(?:啥|什么|哪些)|叫(?:啥|什么)',
     ).hasMatch(query);
     if (!asksForHistory) return null;

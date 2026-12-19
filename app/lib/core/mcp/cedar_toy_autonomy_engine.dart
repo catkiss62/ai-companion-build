@@ -2130,7 +2130,7 @@ $selectionCatalog''',
     final playProtocol = await store.loadPlayProtocol();
     final shareContext = await CedarLiveSharePolicy(db).planningContext(session, now);
     final dreamContext = await DreamStore(db).prompt(game: true);
-    final conversationContext = await CedarConversationContext.load(db, now);
+    final conversationContext = await CedarConversationContext.load(db, now, gameTitle: session.gameTitle);
     final arrangementStore = CedarGameArrangementStore(db);
     final arrangements = await arrangementStore.captureReview(session);
     if(arrangements.fence==null)return const CedarAutonomyProgress('notebook_snapshot_unavailable');

@@ -99,6 +99,62 @@ void main(){
     expect(fresh,contains('私聊提过松林闲聊群'));
   });
 
+
+  test('named QQ quotes do not own a preference or pending task',(){
+    expect(QqContextEvidence.personalText('群友小李说“我喜欢橙子”，我自己喜欢梨'),'我自己喜欢梨');
+    expect(QqContextEvidence.personalText('群友说“我喜欢橙子”，我对橙子过敏'),'我对橙子过敏');
+    expect(QqContextEvidence.personalText('群里小李：我喜欢橙子'),isEmpty);
+    expect(QqContextEvidence.personalText('群友小李说“明天提醒我交作业”'),isEmpty);
+    expect(QqContextEvidence.personalText('群友小李说“作业交完了”，帮我明天提醒交报告'),'帮我明天提醒交报告');
+    expect(QqContextEvidence.personalText('帮我明天提醒'),'帮我明天提醒');
+  });
+
+  test('natural search and directory-only follow-up stay on the receipted group',()async{
+    final sql=await db.database;
+    await seed(label:'松林客栈',text:'一起看紫色珊瑚');
+    for(var i=0;i<13;i++) {await append('new-$i','无关晚到消息$i');}
+    final natural=await QqContextEvidence.read(sql,'群里有人提到过紫色珊瑚吗');
+    expect(natural.text,contains('一起看紫色珊瑚'));
+    expect(natural.text,isNot(contains('无关晚到消息')));
+    final at=DateTime.now();
+    final u=ChatMessage(id:'q1',role:'user',content:'松林客栈有人提到过紫色珊瑚吗？',createdAt:at);
+    final a=ChatMessage(id:'r1',role:'assistant',content:'提到过',createdAt:at.add(const Duration(seconds:1)));
+    final hit=await QqContextEvidence.read(sql,u.content);
+    expect(hit.text,contains('一起看紫色珊瑚'));
+    await db.insertMessage(u);
+    await db.insertMessage(a);
+    await hit.evidence!.consume(sql,a.id,0,a.createdAt.millisecondsSinceEpoch);
+    await append('other','另一群的紫色珊瑚',target:'b');
+    final next=await QqContextEvidence.read(sql,'谁说的？',history:[a,u]);
+    expect(next.text,contains('一起看紫色珊瑚'));
+    expect(next.text,isNot(contains('另一群的紫色珊瑚')));
+    expect((await QqContextEvidence.read(sql,'那天气呢',history:[a,u])).evidence,isNull);
+  });
+
+  test('history pages and old notes enforce reset on quoted parents and permit late receipts',()async{
+    final sql=await db.database;
+    final now=DateTime.now().millisecondsSinceEpoch;
+    final ask=await append('incoming','当时你说什么',at:now);
+    final reply=await append('receipt','回执独有信息',at:now+1);
+    await sql.update('qq_archive',{'role':'assistant'},where:'seq=?',whereArgs:[reply]);
+    await sql.update('qq_archive',{'reply_to':'receipt'},where:'seq=?',whereArgs:[ask]);
+    final rows=await sql.query('qq_archive');
+    final note={'valid':1,'conversation_id':cid('a'),'range_start':now,
+      'source_stamp':jsonEncode([for(final row in rows)
+        {'table':'qq_archive','id':row['id'],'version':row['version']}])};
+    final reader=QqHistoryReader(sql);
+    final archive=QqArchiveReader(sql);
+    await db.setSetting('conversation_context_reset_at','$now');
+    expect((await reader.read(cid('a'),messageSeq:ask)).text,contains('回执独有信息'));
+    expect((await reader.read(cid('a'),beforeSeq:reply)).text,isNot(contains('回执独有信息')));
+    expect(await archive.noteCurrent(note,resetAt:now),isTrue);
+    expect(await archive.noteCurrent(note,resetAt:now,through:ask),isFalse);
+    await sql.update('qq_archive',{'observed_at':now-1},where:'seq=?',whereArgs:[reply]);
+    expect((await reader.read(cid('a'),messageSeq:ask)).text,isNot(contains('回执独有信息')));
+    expect((await reader.read(cid('a'))).text,isNot(contains('回执独有信息')));
+    expect(await archive.noteCurrent(note,resetAt:now),isFalse);
+  });
+
   test('followups stay on the receipted topic and stop after withdrawal',()async{
     final sql=await db.database;
     final at=DateTime.now();

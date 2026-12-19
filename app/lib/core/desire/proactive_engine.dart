@@ -146,7 +146,9 @@ class ProactiveDecision {
 }
 
 class _ProactiveGenerationCandidate {
+  final Map<String, Object?>? submittedRecall;
   const _ProactiveGenerationCandidate({
+    this.submittedRecall,
     required this.reasoning,
     required this.content,
     required this.drawingCue,
@@ -168,6 +170,7 @@ class _ProactiveGenerationCandidate {
         reasoning: reasoning ?? this.reasoning,
         content: content ?? this.content,
         drawingCue: drawingCue,
+        submittedRecall: submittedRecall,
         finishReason: finishReason,
         sawTerminalSignal: sawTerminalSignal,
       );
@@ -2159,6 +2162,7 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
         return _ProactiveGenerationCandidate(
           reasoning: reasoning.toString().trim(),
           content: rawContent,
+          submittedRecall: promptBuild.recallTrace?.snapshot(promptMessages, 'proactive'),
           drawingCue: canOfferDrawing ? IllustrationCue.read(rawContent) : null,
           finishReason: finishReason,
           sawTerminalSignal: sawTerminalSignal,
@@ -2796,6 +2800,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       intent: drawingCue, context: message.content, requiresAutonomy: true,
     );
     final commitBlock = await db.commitProactiveMessageIfCurrent(
+      submittedRecall: candidate.submittedRecall,
       message: message,
       illustration: illustration,
       actedThoughtId: !isCedarGameShare ? intentThought?.id : null,
@@ -2881,10 +2886,6 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
         messageId: message.id,
       );
     }
-    if(qqShare==null) await db.markRecentlyInjectedMemoriesExpressed(
-      message.content,
-      now: message.createdAt,
-    );
     if (isCedarGameShare && intentThought != null && cedarSettled && webShareCandidateId == null) {
       await thoughtLifecycle.markActed(thought: intentThought, messageId: message.id);
     }

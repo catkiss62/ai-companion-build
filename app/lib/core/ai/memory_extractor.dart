@@ -305,13 +305,6 @@ class MemoryExtractor {
     final personalText=QqContextEvidence.personalText(user.promptContent);
     final usedQqReference=personalText!=user.promptContent ||
         await QqContextEvidence.usedBy(await db.database,assistant.id,assistant.sourceRevision);
-    // Retrieval and visible expression are separate durable cursors. A
-    // roleplay answer is rejected above so it cannot reinforce an ordinary
-    // memory merely by repeating it in character.
-    await db.markRecentlyInjectedMemoriesExpressed(
-      assistant.content,
-      now: assistant.createdAt,
-    );
     // The user-facing toggle controls durable memory extraction, not the
     // Desire response loop. The latter must keep working even when the user
     // chooses not to create model-written long-term memories.
@@ -655,10 +648,13 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       automaticPermit = AutomaticMemoryPermit.decode(result['_local_automatic_memory_permit_v1']);
       memoryEnabled = automaticPermit != null && await automaticPermit!.matches(await db.database);
       final permitForWrite = automaticPermit;
+      // A quoted completion or refusal is not the owner's answer. For a
+      // mixed turn resolve only on independent explicit owner evidence.
+      final ownerOnly = personalText != user.promptContent;
       final proactiveOutcome = _parseProactiveOutcome(
         proactiveFeedback,
-        result['proactive_followup'],
-        userText: user.promptContent,
+        ownerOnly ? null : result['proactive_followup'],
+        userText: personalText,
       );
       final ordinaryDesireOutcome = OrdinaryDesireResponseOutcome.parse(
         hasPreviousOrdinaryAssistant: previousAssistant != null,
@@ -728,7 +724,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           user.id,
           proactiveFeedback: proactiveFeedback,
           proactiveOutcome: proactiveOutcome?.outcome,
-          userText:user.content,qqReference:usedQqReference,
+          userText:personalText,qqReference:usedQqReference,
         );
         await _guardPostTurnJob(job);
         if (!usedQqReference) {
@@ -756,7 +752,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
         }
         await _applyProactiveFollowup(
           proactiveFeedback,
-          result['proactive_followup'],
+          ownerOnly ? null : result['proactive_followup'],
           user.id,
           parsed: proactiveOutcome,
         );
@@ -869,6 +865,8 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
     required String endpoint,
     required PostTurnJob? job,
   }) async {
+    final personalText = QqContextEvidence.personalText(user.promptContent);
+    if (personalText.trim().isEmpty) return;
     final rawSignals = extractionResult['learning_signals'];
     if (rawSignals is! List) return;
     final handle = await db.database;
@@ -890,7 +888,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       final raw = signals[signalIndex];
       var parsed = PersonalityLearningProposal.parseDetailed(
         raw: raw,
-        userText: user.promptContent,
+        userText: personalText,
         context: context,
         existingById: existingById,
         previousAssistantText: previousAssistantText,
@@ -909,7 +907,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
         final review = await _resolvePersonalityLearningSemanticReview(
           extractionResult: extractionResult,
           signalIndex: signalIndex,
-          userText: user.promptContent,
+          userText: personalText,
           previousAssistantText: previousAssistantText,
           userSource: capturedUser,
           previousAssistantSource: previousSource,
@@ -923,7 +921,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           resolvedBarrierIds = review.resolvedBarrierIds;
           parsed = PersonalityLearningProposal.parseDetailed(
             raw: raw,
-            userText: user.promptContent,
+            userText: personalText,
             context: context,
             existingById: existingById,
             previousAssistantText: previousAssistantText,
@@ -1671,7 +1669,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     String userText='',bool qqReference=false,
   }) async {
     final settledTopics = <String>{};
-    if (rawThreads is! List) return settledTopics;
+    if (rawThreads is! List || (qqReference && userText.trim().isEmpty)) return settledTopics;
     final protectedThreadId = proactiveFeedback?.threadId?.trim();
     final protectedTopic = proactiveFeedback?.topicKey.trim().toLowerCase() ?? '';
     final protectedThread = protectedThreadId == null || protectedThreadId.isEmpty
@@ -1696,6 +1694,9 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
           ? await db.threadForClosure(id: threadId, topicKey: topicKey, title: title)
           : null;
       if (closing && target == null) continue;
+      if (qqReference && closing && !RegExp('完成|解决|结束|做完|好了|取消|办妥|不用|不必|别再|算了|放下|不做|不用管|到此为止').hasMatch(userText)) continue;
+      if (qqReference && !closing && !QqHistoryContextPolicy.futureRequest(userText) &&
+          !RegExp('帮我|请你|我想|我要|我打算|我准备|我希望').hasMatch(userText)) continue;
       if (!closing && (title.isEmpty || settledTopics.contains(topicKey) ||
           !QqHistoryContextPolicy.allowThread(
             title: title, detail: item['detail'] as String? ?? '',

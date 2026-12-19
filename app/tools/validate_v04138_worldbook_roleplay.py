@@ -49,8 +49,10 @@ require(REFERENCE, "临时娱乐扮演", "roleplay reality contract")
 require(HISTORY, "if (message.isProactive) continue", "proactive pairing guard")
 
 roleplay_guard = EXTRACTOR.index("if (worldBookContext.hasRoleplay)")
-expression_write = EXTRACTOR.index("markRecentlyInjectedMemoriesExpressed", roleplay_guard)
-assert roleplay_guard < expression_write, "roleplay must exit before ordinary expression reinforcement"
+for owner in ('assistant', 'message'):
+    guard = DB.index(f'!WorldBookTurnContext.decode({owner}.worldBookContextJson).hasRoleplay) {{\n        await TurnRecallTrace.recordSubmittedMemories')
+    assert guard >= 0, "roleplay must exit before expression reinforcement"
+assert "markRecentlyInjectedMemoriesExpressed" not in EXTRACTOR
 require(EXTRACTOR, "appendWorldBookRoleplayContinuity", "partitioned roleplay continuity")
 require(EXTRACTOR, "return;", "roleplay hard extraction exit")
 require(EXTRACTOR, "knowledgeReferenceActive", "knowledge memory gate")

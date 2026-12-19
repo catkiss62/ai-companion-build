@@ -886,7 +886,7 @@ class DurableGenerationRunner {
       final breakthrough = nsfwRoute.playfulFlustered;
       effectiveCancellation.throwIfCancelled();
       final promptBuild = await PromptBuilder(db).buildChatPrompt(
-        originalRequest:const OriginalRequest.live(),
+        originalRequest:OriginalRequest.live(check:effectiveCancellation.throwIfCancelled),
         excludedAssistantSources:{job.assistantMessageId},
         webCancellationToken: effectiveCancellation,
         skipPublicWeb: songOnly,

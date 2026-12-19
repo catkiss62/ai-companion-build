@@ -37,6 +37,9 @@ abstract final class PersonalityLearningLifecycle {
     var first = 0, last = 0, barrierAt = -1, barrierSeq = 0;
     var epoch = '';
     for (final row in rows) {
+      // A retracted vote must not advance a surviving preference's clock.
+      // Conflict barriers below remain effective even after a withdrawal.
+      if (row['source_valid'] == 0 && row['polarity'] != 'contradict') continue;
       final at = (row['observed_at'] as num?)?.toInt() ?? 0;
       if (first == 0 || at < first) first = at;
       if (at > last) last = at;
@@ -53,7 +56,6 @@ abstract final class PersonalityLearningLifecycle {
         barrierAt = at; barrierSeq = seq;
         continue;
       }
-      if (row['source_valid'] == 0) continue;
       if (barriers.isNotEmpty) {
         final resolves = (meta['resolves'] as List?)?.whereType<String>().toSet() ?? <String>{};
         final later = seq > 0 && barrierSeq > 0 ? seq > barrierSeq : at > barrierAt;

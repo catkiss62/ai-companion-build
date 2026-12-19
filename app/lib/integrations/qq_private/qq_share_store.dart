@@ -42,12 +42,13 @@ class QqShareStore {
     final sql=await db.database;
     final cooldown=await sql.rawQuery("SELECT 1 FROM qq_shares WHERE state IN ('sent','sending','send_uncertain','sent_archive_pending','sent_archive_failed','partially_sent','claimed','failed','permission_error') AND updated_at>? LIMIT 1",[now.subtract(const Duration(hours:6)).millisecondsSinceEpoch]);
     if(cooldown.isNotEmpty) return [];
-    final rows=await sql.rawQuery('SELECT s.*,n.content AS memory,n.source_stamp,n.sources,n.valid,c.target '
+    final rows=await sql.rawQuery('SELECT s.*,n.content AS memory,n.source_stamp,n.sources,n.valid,n.conversation_id,c.target '
       'FROM qq_shares s JOIN qq_notes n ON n.id=s.note_id JOIN qq_conversations c ON c.id=n.conversation_id '
       "JOIN qq_archive a ON a.seq=n.through_seq WHERE c.scope=? AND c.kind='group' AND s.state='pending' AND s.updated_at<=? AND n.valid=1 AND a.observed_at>? ORDER BY s.updated_at DESC LIMIT 12",
       [QqStore.hash([c.appId,c.namespace,c.owner]),now.millisecondsSinceEpoch,now.subtract(const Duration(hours:24)).millisecondsSinceEpoch]);
     final admitted=<Map<String,Object?>>[];final reader=QqArchiveReader(sql);
-    for(final row in rows) {if(o.groups.contains(row['target']) && await reader.noteCurrent({...row,'content':row['memory']})) admitted.add(row);}
+    final reset=int.tryParse(await BrainWorkFence.value(sql,'conversation_context_reset_at'))??0;
+    for(final row in rows) {if(o.groups.contains(row['target']) && await reader.noteCurrent({...row,'content':row['memory']},resetAt:reset)) admitted.add(row);}
     return admitted.take(2).toList();
   }
   Future<QqShareOffer?> claim(String id,String destination,DateTime now,{BrainWorkFence? fence}) async {

@@ -17,6 +17,7 @@ import '../memory/memory_revision.dart';
 import '../self/dream_contract.dart';
 import '../storage/secure_config.dart';
 import 'deep_reflection_store.dart';
+import 'deep_reflection_contract.dart';
 
 typedef ReflectionReviewer =
     Future<Map<String, dynamic>?> Function(Map<String, Object?> material);
@@ -123,7 +124,7 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
           sources.add({'id':'video:${header['id']}','kind':'read_material',
             'text':clip('此前用户分享的视频《${header['title']}》，阅读笔记：${header['reply']}'),
             'at':header['at'],'event_time_known':true});
-          manifest.add(['video',header['id'],header['at']]);
+          manifest.add(['video',header['id'],header['at'],sha256.convert(utf8.encode(raw)).toString()]);
           guards.add((handle) async => await BrainWorkFence.value(handle,key) == raw);
         }
       }
@@ -180,6 +181,7 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
       });
     }).take(DreamContract.maxInsights).toList();
     final usedRefs = used.expand((i) => DreamContract.records(i['evidence'])).toList();
+    final dreamStart = manifest.length;
     for (final id in usedRefs.map((r) => r['id'] as String).toSet()) {
       if (qualified.containsKey(id)) {
         final source = qualified[id]!;
@@ -207,7 +209,8 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
     });
     final dreamPrompt = DreamContract.prompt(used);
     manifest.add({'dream_state_hash': sha256.convert(utf8.encode(dreamRaw)).toString(),
-      'dream_enabled': dreamEnabled, 'prompt': dreamPrompt});
+      'dream_enabled': dreamEnabled, 'dream_start': dreamStart,
+      'prompt_hash': sha256.convert(utf8.encode(dreamPrompt)).toString()});
     return _ReflectionMaterialBatch(sources: sources, dreamPrompt: dreamPrompt,
       manifest: manifest, guards: guards);
   });
@@ -308,8 +311,8 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
           return reviewer({
             'sources': sources,
             'current_self_understanding': batch.dreamPrompt,
-            'current': current,
-            'history': historyForReview,
+            'current': DeepReflectionContext.forPrompt(current),
+            'history': historyForReview.map(DeepReflectionContext.forPrompt).toList(),
             'now': instant.toIso8601String(),
           });
         });
@@ -354,7 +357,14 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
         ),
       };
       if (topic != null) {
-        topic['source_manifest'] = batch.manifest;
+        // Keep the selected source and the evidence behind the supplied
+        // dream context. Other unselected candidates are not dependencies.
+        final selected = sources.indexWhere((s) => s['id']==topic['source_id']);
+        final dreamStart = (batch.manifest.last as Map)['dream_start'] as int;
+        if (selected < 0 || selected >= dreamStart) return false;
+        topic['source_manifest'] = [batch.manifest[selected],
+            ...batch.manifest.skip(dreamStart).take(batch.manifest.length-dreamStart-1)];
+        if (dreamStart < batch.manifest.length-1) topic['uses_dream'] = true;
         final history = (state['history'] as List? ?? [])
             .whereType<Map>()
             .toList();

@@ -1,4 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:ai_companion_localfirst/core/database/conversation_source_store.dart';
+import 'package:ai_companion_localfirst/core/mcp/cedar_conversation_context.dart';
+import 'package:ai_companion_localfirst/core/reflection/deep_reflection_contract.dart';
+import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
+import 'package:ai_companion_localfirst/core/memory/spoken_scope.dart';
 import 'package:ai_companion_localfirst/core/self/dream_material.dart';
 import 'package:ai_companion_localfirst/core/phone/diary_sources.dart';
 import 'package:ai_companion_localfirst/core/phone/simulated_diary_generator.dart';
@@ -26,7 +32,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _Cloud extends QwenRecallClient {
   bool failRank=false, promoteLast=false;
-  _Cloud() : super('invalid.example','offline-only');
+  _Cloud({String account='offline-only'}) : super('invalid.example',account);
+  Future<void> Function()? onQuery;
   final queries = <String>[], docs = <String>[], reranked = <String>[];
   Float32List vectorFor(String s) =>
       Float32List(1024)..[s.contains('书架') ? 1 : 0]=1;
@@ -34,6 +41,7 @@ class _Cloud extends QwenRecallClient {
   @override
   Future<Float32List> embedQuery(String text,Duration budget) async {
     queries.add(text);
+    await onQuery?.call();
     return vectorFor(text);
   }
   @override
@@ -89,6 +97,126 @@ void main() {
         cacheDirectory:()async=>dir,connect:()async=>cloud!).search(
         query:query,now:now,recent:[],excluded:{},factSources:{},alreadyQuoted:quoted);
   }
+
+  test('unrelated corrections cannot survive an ineligible primary turn', () async {
+    await pair(1,'粉色窗帘已经挂好','收到');
+    await pair(2,'更正，窗帘是米白','明白');
+    expect(await search('蓝色书架放在哪里？'),isEmpty);
+    expect(trace.originalStatus?['selected'],0);
+    await pair(3,'蓝色书架编号甲，色彩待定','记下了');
+    await pair(4,'更正，色彩改成银灰','行');
+    final hit=await search('蓝色书架编号是什么？');
+    expect(hit,contains('编号甲'));
+    expect(hit,contains('银灰'));
+  });
+
+  for(final count in [2,40]) {
+    test('one changed posting among $count keeps unchanged query frequencies', () async {
+      await pair(1,'蓝色书架编号是鲸鱼珊瑚','过时助手片段');
+      for (int i=2;i<=count;i++) {
+        await pair(i,'书架选项$i','收到');
+      }
+      final cloud=_Cloud();
+      await const RecallSettings(enabled:true,cloud:true).save();
+      const q='蓝色书架编号有哪些？';
+      await search(q,cloud:cloud);
+      if (count>20) await search(q,cloud:cloud);
+      cloud.docs.clear();
+      cloud.reranked.clear();
+      await (await db.database).insert('qq_receipts',{'id':'a1@0','message_id':'a1',
+        'message_revision':0,'source_stamp':'[]','created_at':now.millisecondsSinceEpoch});
+      expect(await search(q,cloud:cloud),contains('鲸鱼珊瑚'),reason:trace.originalStatus.toString());
+      expect(trace.originalStatus?['refreshed'],1);
+      expect(cloud.docs,hasLength(1));
+      expect(cloud.docs.single,contains('鲸鱼珊瑚'));
+      expect(cloud.reranked.join(),isNot(contains('过时助手片段')));
+      expect(trace.originalStatus?['fallback'],isNull);
+    });
+  }
+
+  test('dropping one posting keeps lexical scores for other matches',() async {
+    await pair(1,'蓝色书架编号是鲸鱼珊瑚','留存');
+    await pair(2,'他说蓝色书架编号是孔雀','旧助手');
+    const q='蓝色书架编号鲸鱼珊瑚';
+    await search(q);
+    await (await db.database).insert('qq_receipts',{'id':'a2@0','message_id':'a2',
+      'message_revision':0,'source_stamp':'[]','created_at':now.millisecondsSinceEpoch});
+    final answer=await search(q);
+    expect(trace.originalStatus?['refreshed'],1);
+    expect(answer,contains('鲸鱼珊瑚'));
+    expect(answer,isNot(contains('孔雀')));
+  });
+
+  test('explicit archive and unresolvable time requests never use ordinary search',() async {
+    await pair(1,'我的紫色珊瑚编号是私人记录','收到');
+    final cloud=_Cloud();
+    await const RecallSettings(enabled:true,cloud:true).save();
+    for (final q in ['昨天在群聊里说过紫色珊瑚的编号吗？','群里有人提到过紫色珊瑚吗？',
+        '12月1日到12月21日聊过紫色珊瑚吗？','2026年2月30日说了什么紫色珊瑚？',
+        '昨天和前天说过紫色珊瑚吗？','沉浸房间里说过紫色珊瑚吗？']) {
+      expect(await search(q,cloud:cloud),isEmpty,reason:q);
+      expect(await ConversationHistoryReader(db).recallDay(now,query:q,anchor:now),isEmpty,reason:q);
+    }
+    expect(cloud.queries,isEmpty);
+    expect(SpokenScope.resolve('昨天说的QQ音乐歌单叫什么？',now).kind,SpokenScopeKind.dated);
+    expect(SpokenScope.resolve('比较一下昨天App和QQ群里分别说过什么？',now).kind,SpokenScopeKind.dated);
+    expect(SpokenScope.resolve('今天买的东西好吃吗？',now).kind,SpokenScopeKind.ordinary);
+  });
+
+  for (final change in ['stop','connection','consent']) {
+    test('in-flight query stops before document dispatch on $change', () async {
+      await pair(1,'蓝色书架编号甲','收到');
+      await const RecallSettings(enabled:true,cloud:true).save();
+      final entered=Completer<void>(), release=Completer<void>();
+      final first=_Cloud()..onQuery=()async {entered.complete();await release.future;};
+      final second=_Cloud(account:'new-fixture');
+      var current=first;
+      final token=GenerationCancellationToken();
+      final proof=TurnRecallTrace();
+      final result=OriginalRecall(db,OriginalRequest.live(check:token.throwIfCancelled),proof,
+          connect:() async=>current,cacheDirectory:() async=>dir).search(
+          query:'蓝色书架编号',now:now,recent:[],excluded:{},factSources:{},alreadyQuoted:{});
+      await entered.future.timeout(const Duration(seconds:5));
+      if(change=='stop') token.cancel();
+      if(change=='connection') current=second;
+      if(change=='consent') await const RecallSettings().save();
+      release.complete();
+      if(change=='stop') {
+        await expectLater(result,throwsA(isA<GenerationCancelledByUserException>()));
+      } else {
+        expect(await result,isEmpty);
+      }
+      expect(first.docs,isEmpty);
+      expect(first.reranked,isEmpty);
+      expect(second.docs,isEmpty);
+      expect(proof.originalStatus?['fallback'],isNull);
+    });
+  }
+
+  test('shared originals filter each link, QQ receipts, exclusion and reset', () async {
+    await pair(1,'我的蓝色书架在南窗','群聊转述',qq:true);
+    await pair(2,'我的蓝色书架搬到北窗','我记下了');
+    final sql=await db.database;
+    for(final i in [1,2]){
+      await sql.insert('memory_items',{
+        'id':'shared$i','kind':'shared_experience','semantic_type':'shared_experience',
+        'content':'我的蓝色书架','source':'conversation_turn:a$i',
+        'source_user_message_id':'u$i','source_assistant_message_id':'a$i',
+        'status':i==2?'active':'superseded','revision_of':i==2?'shared1':'',
+        'importance':.8,'confidence':.9,'created_at':now.millisecondsSinceEpoch,
+        'updated_at':now.millisecondsSinceEpoch,
+      });
+    }
+    final seed=(await db.memoryById('shared2'))!;
+    Future<List<String>> ids({Set<String> excluded=const {}}) async =>
+        (await db.recallExperienceSources([seed],excluded:excluded)).map((m)=>m.id).toList();
+    expect(await ids(),['u1','u2','a2']);
+    expect(await ids(excluded:{'a2'}),['u1']);
+    await sql.update('memory_items',{'source_valid':0},where:"id='shared1'");
+    expect(await ids(),['u2','a2']);
+    await db.setSetting('conversation_context_reset_at',now.millisecondsSinceEpoch.toString());
+    expect(await ids(),isEmpty);
+  });
 
   test('busy QQ does not own unrelated App turns; actual archive followups retain evidence',() async {
     final store=QqStore(db);
@@ -424,6 +552,44 @@ void main() {
     final kept=await sql.query('device_events',orderBy:'occurred_at');
     expect(kept,hasLength(20));
     expect(kept.first['id'],'device805');
+  });
+
+  test('game planning uses in-range qualified chat pairs only',() async {
+    await pair(1,'游戏厅旧指令','旧回答',sent:now.subtract(const Duration(minutes:20)));
+    await db.setSetting('conversation_context_reset_at',
+        now.subtract(const Duration(minutes:10)).millisecondsSinceEpoch.toString());
+    await pair(2,'游戏厅演戏指令','演戏回答',fiction:true,sent:now.subtract(const Duration(minutes:6)));
+    await pair(3,'游戏厅打开第一关','试试这招',sent:now.subtract(const Duration(minutes:4)));
+    await db.insertMessage(ChatMessage(id:'fishbowl:test:elsewhere',role:'assistant',
+        isProactive:true,proactiveIntent:'social_share',content:'在岛上玩游戏厅',
+        createdAt:now.subtract(const Duration(minutes:2))));
+    final value=await CedarConversationContext.load(db,now);
+    expect(value,contains('打开第一关'));
+    expect(value,contains('试试这招'));
+    for(final text in ['旧指令','演戏指令','演戏回答','在岛上玩游戏厅']) {
+      expect(value,isNot(contains(text)));
+    }
+  });
+
+  test('private reflection manifest stays local and invalid dependencies block reuse',() async {
+    await pair(1,'我昨晚决定早睡','那就早点休息');
+    await pair(2,'我试着去散步了','走得慢一点');
+    final sql=await db.database;
+    final sources=await ConversationSourceStore.materialsById(sql,['u1','u2']);
+    final topic=<String,dynamic>{'id':'r','question':'是否要早点休息？',
+      'source_id':'chat:u1','source_quote':'我昨晚决定早睡',
+      'source_manifest':[for(final row in sources)row.source.toJson(),
+        {'dream_state_hash':'legacy','prompt':'旧梦境资料不得外发'}]};
+    final view=DeepReflectionContext(raw:'',reset:'',topic:topic);
+    for(final part in [view.prompt,view.invitation,jsonEncode(DeepReflectionContext.forPrompt(topic))]){
+      expect(part,contains('是否要早点休息'));
+      expect(part,isNot(contains('旧梦境资料不得外发')));
+      expect(part,isNot(contains('source_manifest')));
+    }
+    expect(await DeepReflectionStore.topicAvailable(sql,topic),isTrue);
+    expect(await DeepReflectionStore.topicAvailable(sql,{...topic,'source_quote':'原话并不存在'}),isFalse);
+    await sql.update('messages',{'content':'已被修改'},where:'id=?',whereArgs:['u2']);
+    expect(await DeepReflectionStore.topicAvailable(sql,topic),isFalse);
   });
 
   test('settled discussion stays background, rechecked before use and commit',() async {

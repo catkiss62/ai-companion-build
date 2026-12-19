@@ -336,6 +336,7 @@ class QqStore {
     final active=await AutomaticMemoryPermit.capture(txn,'auto_memory');
     if(!active.enabled) return null;
     final c=(await txn.query('qq_conversations',where:'id=?',whereArgs:[cid],limit:1)).single;
+    final reset=int.tryParse(await BrainWorkFence.value(txn,'conversation_context_reset_at'))??0;
     var job=await QqWorkQueue.due(txn,cid,'summary',now);
     Map<String,Object?>? repair;
     List<Map<String,Object?>> rows;
@@ -353,12 +354,12 @@ class QqStore {
         if(repair==null) {await QqWorkQueue.cancel(txn,job['id'] as String,now);return null;}
       }
       final ids=(jsonDecode(job['sources'] as String) as List).cast<int>();
-      rows=await txn.query('qq_archive',where:'conversation_id=? AND seq IN (${List.filled(ids.length,'?').join(',')})',whereArgs:[cid,...ids],orderBy:'seq');
+      rows=await txn.query('qq_archive',where:'conversation_id=? AND observed_at>=? AND seq IN (${List.filled(ids.length,'?').join(',')})',whereArgs:[cid,reset,...ids],orderBy:'seq');
       if(rows.length!=ids.length) {await QqWorkQueue.cancel(txn,job['id'] as String,now);return null;}
     } else {
-      repair=(await txn.query('qq_notes',where:'conversation_id=? AND valid=0',whereArgs:[cid],orderBy:'created_at,id',limit:1)).firstOrNull;
+      repair=(await txn.query('qq_notes',where:'conversation_id=? AND valid=0 AND range_start>=?',whereArgs:[cid,reset],orderBy:'created_at,id',limit:1)).firstOrNull;
       final ids=repair==null?<int>[]:(jsonDecode(repair['sources'] as String) as List).cast<int>();
-      rows=await txn.query('qq_archive',where:repair==null?'conversation_id=? AND seq>?':'conversation_id=? AND seq IN (${List.filled(ids.length,'?').join(',')})',whereArgs:repair==null?[cid,c['summary_checked_seq']]:[cid,...ids],orderBy:'seq',limit:20);
+      rows=await txn.query('qq_archive',where:repair==null?'conversation_id=? AND observed_at>=? AND seq>?':'conversation_id=? AND observed_at>=? AND seq IN (${List.filled(ids.length,'?').join(',')})',whereArgs:repair==null?[cid,reset,c['summary_checked_seq']]:[cid,reset,...ids],orderBy:'seq',limit:20);
       if(rows.isEmpty || repair==null && !idle && rows.length<20) return null;
       final first=DateTime.fromMillisecondsSinceEpoch(rows.first['observed_at'] as int);
       rows=rows.takeWhile((r) {final d=DateTime.fromMillisecondsSinceEpoch(r['observed_at'] as int);return d.year==first.year && d.month==first.month;}).toList();
@@ -369,7 +370,7 @@ class QqStore {
     var length=0;
     for(final row in rows) {
       final proof=<Map<String,Object?>>[];
-      final block=await QqArchiveReader(txn).render(row,stamp:proof);
+      final block=await QqArchiveReader(txn).render(row,stamp:proof,resetAt:reset);
       if(job==null && included.isNotEmpty && length+block.length>27500) break;
       included.add(row);blocks.add(block);stamp.addAll(proof);length+=block.length;
     }
@@ -383,7 +384,8 @@ class QqStore {
   Future<bool> saveNote(BrainWorkFence fence,String cid,List<Map<String,Object?>> rows,List<Map<String,Object?>> stamp,
     AutomaticMemoryPermit permit,String content,String share,int now,{String repairId='',int repairRevision=0,int? conversationVersion,String workId='',String runToken=''})=>write(fence,(txn) async {
     if(workId.isNotEmpty && !await QqWorkQueue.current(txn,workId,runToken))return false;
-    if(!await permit.matches(txn) || !await QqArchiveReader(txn).matches(stamp)) return false;
+    final reset=int.tryParse(await BrainWorkFence.value(txn,'conversation_context_reset_at'))??0;
+    if(!await permit.matches(txn) || !await QqArchiveReader(txn).matches(stamp,resetAt:reset,conversation:cid)) return false;
     final c=(await txn.query('qq_conversations',where:'id=?',whereArgs:[cid],limit:1)).firstOrNull;
     if(c==null || conversationVersion!=null && c['version']!=conversationVersion) return false;
     final through=rows.last['seq'] as int; final id=hash(['note',cid,through]);

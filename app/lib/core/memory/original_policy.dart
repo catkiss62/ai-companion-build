@@ -11,6 +11,7 @@ class SpokenWindow {
 
   static final _date = RegExp(
       r'(?:\d{4}年)?\d{1,2}月\d{1,2}[号日]|\d{4}-\d\d-\d\d|(?:上上|上|本|这)(?:周|星期)[一二三四五六日天]|大前天|前天|昨天|今天');
+  static bool hasDate(String query) => _date.hasMatch(query);
   static SpokenWindow? parse(String query, DateTime now) {
     if (query.length > 160 || outside(query)) return null;
     final days = _date.allMatches(query).toList();

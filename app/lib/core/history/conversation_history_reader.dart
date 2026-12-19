@@ -1,6 +1,7 @@
 import '../database/qq_context_evidence.dart';
 import '../memory/experience_source_policy.dart';
 import '../memory/original_policy.dart';
+import '../memory/spoken_scope.dart';
 import 'dart:convert';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
@@ -66,17 +67,20 @@ class ConversationHistoryReader {
 
   /// Bounded, source-checked excerpts for a day explicitly requested in chat.
   Future<String> recallDay(DateTime day, {String query="", DateTime? anchor, Set<String> excludedMessageIds = const {}}) async {
-    final fence = await db.captureBrainWorkFence();
+    final scope = SpokenScope.resolve(query,anchor??day);
+    if (!scope.admit) return '';
+    final fence = await db.captureBrainWorkFence(
+        settingKeys: const ['conversation_context_reset_at','conversation_context_reset_count']);
     if (fence == null) return '';
-    final window=SpokenWindow.parse(query,anchor??day);
+    final window=scope.window;
     final start = window?.from ?? DateTime(day.year, day.month, day.day);
     final until = window?.until ?? DateTime(day.year, day.month, day.day + 1);
     final end = anchor!=null && anchor.isBefore(until) ? anchor : until;
-    final reset=await db.conversationContextResetAt();
+    final resetMs=int.tryParse(fence.expectedSettings['conversation_context_reset_at']??'')??0;
     final lines = await db.readSourceSnapshot(workFence: fence, read: (tx) async {
       final rows = await tx.query('messages', columns: ['id'],
-        where: "role IN ('user','assistant') AND created_at >= ? AND created_at < ?",
-        whereArgs: [reset!=null && reset.isAfter(start)?reset.millisecondsSinceEpoch:start.millisecondsSinceEpoch,
+        where: "role IN ('user','assistant') AND is_proactive=0 AND created_at >= ? AND created_at < ?",
+        whereArgs: [max(resetMs,start.millisecondsSinceEpoch),
           end.millisecondsSinceEpoch],orderBy:'created_at ASC,id ASC');
       final candidates=await ConversationSourceStore.materialsById(tx,
         rows.map((r)=>r['id'] as String).where((id)=>!excludedMessageIds.contains(id)));
@@ -84,6 +88,8 @@ class ConversationHistoryReader {
       final topic=window?.topic??'';
       final focused=OriginalTerms.of(topic).isNotEmpty;
       final eligible=candidates.map(QqContextEvidence.projected).where((m)=>m.source.mayGrow &&
+          !excludedMessageIds.contains(m.source.assistantMessageId) &&
+          !excludedMessageIds.contains(m.source.userMessageId) &&
           !m.message.id.startsWith('fishbowl:') && !ExperienceSourcePolicy.report(m.message.id) &&
           !quotes.contains(m.message.id) &&
           m.message.promptContent.trim().isNotEmpty &&

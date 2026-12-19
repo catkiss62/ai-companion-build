@@ -1,4 +1,12 @@
 import '../memory/experience_source_policy.dart';
+import 'package:crypto/crypto.dart';
+import '../autonomy/public_web_share_contract.dart';
+import '../database/conversation_source_store.dart';
+import '../database/qq_context_evidence.dart';
+import '../memory/memory_revision.dart';
+import '../models/memory_item.dart';
+import '../self/dream_store.dart';
+import '../../features/video/video_records.dart';
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../database/app_database.dart';
@@ -25,12 +33,86 @@ class DeepReflectionStore {
     }
   }
 
-  // Recheck an invitation created before the fish was disabled, rebound
-  // or removed. A retained chat bubble alone is insufficient authority.
+  // Older topics persisted the whole candidate manifest, including the
+  // previous dream. Validate dependencies in batches, never replay that text.
   static Future<bool> topicAvailable(DatabaseExecutor sql, Map topic) async {
-    final key = topic['source_id'];
-    if (key is! String || !key.startsWith('chat:')) return true;
-    return ExperienceSourcePolicy.allows(sql, key.substring(5));
+    try {
+      final key=topic['source_id'];
+      final quote=topic['source_quote'];
+      final manifest=topic['source_manifest'];
+      if (topic.containsKey('reset') &&
+          await BrainWorkFence.value(sql,resetKey)!=topic['reset']) return false;
+      if (manifest==null && quote==null) {
+        // Legacy, unstamped topic. Retain the old scope check for bare probes.
+        if (key is! String || !key.startsWith('chat:')) return true;
+        final id=key.substring(5);
+        if (!await ExperienceSourcePolicy.allows(sql,id)) return false;
+        if (topic.length==1) return true;
+        return (await ConversationSourceStore.qualifyMessage(sql,id))?.mayGrow==true;
+      }
+      if (key is! String || quote is! String || quote.trim().isEmpty ||
+          (manifest!=null && (manifest is! List || manifest.length>700))) return false;
+      final chat=<String,QualifiedConversationSource>{};
+      var usesDream=topic['uses_dream']==true;
+      var matched=false;
+      for (final item in (manifest as List? ?? const [])) {
+        if (item is Map && item.containsKey('stamp')) {
+          final source=QualifiedConversationSource.fromJson(item);
+          if (source==null || !source.mayGrow) return false;
+          chat[source.stamp.id]=source;
+        } else if (item is Map && item.containsKey('dream_state_hash')) {
+          if ((item['prompt']??'')!='') usesDream=true;
+        } else if (item is Map) {
+          final snapshot=MemoryRevisionSnapshot.decode(item);
+          if (snapshot==null) return false;
+          if (key!='memory:${snapshot.id}') continue;
+          final rows=await sql.query('memory_items',where:'id=?',whereArgs:[snapshot.id],limit:1);
+          if (rows.isEmpty) return false;
+          final memory=MemoryItem.fromDb(rows.single);
+          if (!memory.isActive || !snapshot.matches(memory)) return false;
+          matched=memory.content.contains(quote);
+        } else if (item is List && item.length>=2 && item.first is String) {
+          if (item.first=='video' && item.length>=3) {
+            if (key!='video:${item[1]}') continue;
+            final raw=await BrainWorkFence.value(sql,'${VideoRecords.headers}${item[1]}');
+            final header=decode(raw);
+            if (header['id']!=item[1] || header['at']!=item[2] ||
+                item.length>3 && sha256.convert(utf8.encode(raw)).toString()!=item[3]) return false;
+            matched='此前用户分享的视频《${header['title']}》，阅读笔记：${header['reply']}'.contains(quote);
+          } else {
+            final id=item.first as String;
+            final webKey=id.startsWith('web:') ? id : 'web:$id';
+            if (webKey!=key && item.length!=2) continue;
+            final web=await sql.query('public_web_candidates',where:'id=?',
+                whereArgs:[webKey.substring(4)],limit:1);
+            if (web.isEmpty || DreamStore.webSource(web.first)==null ||
+                PublicWebSourceStamp.hashRow(web.first)!=item[1]) return false;
+            if (webKey==key) matched='${web.first['title']}\n${web.first['summary']}'.contains(quote);
+          }
+        } else {
+          return false;
+        }
+      }
+      if (usesDream && await BrainWorkFence.value(sql,DreamStore.enabledKey)=='0') return false;
+      final ids=chat.keys.toSet();
+      if (key.startsWith('chat:') && manifest==null) ids.add(key.substring(5));
+      final materials=await ConversationSourceStore.materialsById(sql,ids);
+      if (materials.length!=ids.length) return false;
+      for (final material in materials) {
+        final live=material.source;
+        final id=live.stamp.id;
+        final saved=chat[id];
+        if (!live.mayGrow || !await ExperienceSourcePolicy.allows(sql,id)) return false;
+        if (saved!=null && (saved.eligibilityToken!=live.eligibilityToken ||
+            saved.stamp.contentHash!=live.stamp.contentHash ||
+            saved.stamp.revision!=live.stamp.revision ||
+            saved.stamp.ingestSeq!=live.stamp.ingestSeq)) return false;
+        if (key=='chat:$id') matched=QqContextEvidence.projected(material).message.content.contains(quote);
+      }
+      return matched;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<DeepReflectionContext?> context({
@@ -161,7 +243,7 @@ class DeepReflectionStore {
         final replyQuote = (u['reply_quote'] as String).trim();
         if (u['related'] != true ||
             userQuote.isEmpty ||
-            !userText.contains(userQuote) ||
+            !QqContextEvidence.personalText(userText).contains(userQuote) ||
             replyQuote.length < 4 ||
             !visibleReply.contains(replyQuote) ||
             (u['view'] as String).trim().isEmpty ||

@@ -126,6 +126,8 @@ void main() {
         hasLength(1),
       );
       expect(await service.chatIdentity('岛上怎么样了'), contains('已到达岛上书店'));
+      expect(await service.chatIdentity('不用查鱼缸岛的记录'),isEmpty);
+      expect(await service.chatIdentity('查一下岛上泡芙的记录'),isNot(contains('已到达岛上书店')));
       expect(await service.chatIdentity('今天天气如何'), isEmpty);
       expect(count('agency'), 0);
     },

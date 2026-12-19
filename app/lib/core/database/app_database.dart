@@ -19,7 +19,6 @@ import '../memory/memory_successor_recall.dart';
 import '../models/room_background_config.dart';
 import '../ai/final_reply_control.dart';
 import 'derived_source_store.dart';
-import '../memory/personality_learning_lifecycle.dart';
 import '../models/immersive_room.dart';
 import '../agent/turn_execution_store.dart';
 import '../mcp/cedar_timed_play_task.dart';
@@ -2997,28 +2996,7 @@ class AppDatabase {
     DatabaseExecutor txn,
     String candidateId,
     int nowMs,
-  ) async {
-    final rows = await txn.query(
-      'personality_learning_evidence',
-      where: 'candidate_id = ?',
-      whereArgs: [candidateId],
-      orderBy: 'observed_at DESC',
-    );
-    if (rows.isEmpty) {
-      await txn.update(
-        'personality_learning_candidates',
-        {'status': 'retired', 'updated_at': nowMs},
-        where: 'id = ?',
-        whereArgs: [candidateId],
-      );
-      return;
-    }
-    final aggregate = PersonalityLearningLifecycle.reduce(rows);
-    await txn.update('personality_learning_candidates', {
-      ...aggregate, 'updated_at': nowMs,
-    }, where: 'id = ?', whereArgs: [candidateId]);
-  }
-
+  ) => DerivedSourceStore.recomputePersonalityCandidate(txn, candidateId, nowMs);
 
   Future<void> _createV31Tables(Database db) async {
     await db.execute('''
@@ -8258,8 +8236,7 @@ class AppDatabase {
       ]);
       final oldSource = await ConversationSourceStore.captureMessage(txn, assistantMessageId);
       if (oldSource != null) {
-        final affected = await DerivedSourceStore.revoke(txn, assistantMessageId, oldSource.revision);
-        for (final candidate in affected) await _recomputePersonalityLearningCandidate(txn, candidate, now);
+        await DerivedSourceStore.revoke(txn, assistantMessageId, oldSource.revision);
       }
       await MoodStore.removeTurn(txn, replyId: assistantMessageId);
       await DeepReflectionStore.undo(txn, replyId: assistantMessageId);
@@ -8591,7 +8568,10 @@ class AppDatabase {
       }
       committedSource = await ConversationSourceStore.captureMessage(txn, assistant.id);
       requireTurnNotCancelled(isCancelled);
-      if (recallSnapshot != null) {
+      if (recallSnapshot != null &&
+          !WorldBookTurnContext.decode(assistant.worldBookContextJson).hasRoleplay) {
+        await TurnRecallTrace.recordSubmittedMemories(
+            txn, recallSnapshot, assistant.content, assistant.createdAt);
         await TurnRecallTrace.record(txn, recallSnapshot, turn: job.userMessageId,
           reply: assistant.id, revision: finalSource.revision, at: now, model: assistant.model);
         requireTurnNotCancelled(isCancelled);
@@ -8749,6 +8729,7 @@ class AppDatabase {
   ///
   /// Returns null on success, otherwise a compact reason key.
   Future<String?> commitProactiveMessageIfCurrent({
+    Map<String, Object?>? submittedRecall,
     required ChatMessage message,
     PendingMediaOwner? pendingMediaOwner,
     IllustrationJob? illustration,
@@ -8921,6 +8902,11 @@ class AppDatabase {
       if(qqEvidence!=null) {
         final saved=(await txn.query('messages',columns:['source_revision'],where:'id=?',whereArgs:[message.id],limit:1)).single;
         await qqEvidence.consume(txn,message.id,saved['source_revision'] as int,message.createdAt.millisecondsSinceEpoch);
+      }
+      if (submittedRecall != null && qqShare == null &&
+          !WorldBookTurnContext.decode(message.worldBookContextJson).hasRoleplay) {
+        await TurnRecallTrace.recordSubmittedMemories(
+            txn, submittedRecall, message.content, message.createdAt);
       }
       if(qqShare!=null) await qqShare.delivered(txn,'app:${message.id}',message.createdAt.millisecondsSinceEpoch);
       if (backgroundRecall != null) {
@@ -9466,7 +9452,8 @@ class AppDatabase {
         if (sourceUserMessageId.isNotEmpty) {
           final user = await ConversationSourceStore.captureMessage(txn, sourceUserMessageId);
           if (user != null) await DerivedSourceStore.link(txn, kind: 'memory_evidence', ownerId: evidenceId,
-            sourceId: user.id, revision: user.revision, hash: user.contentHash, role: 'user_basis');
+            sourceId: user.id, revision: user.revision, hash: user.contentHash,
+            role: dependency == 'external_outcome' ? 'external_outcome' : 'user_basis');
         }
         if (dependency != 'user_basis' && sourceAssistantMessageId.isNotEmpty) {
           final assistant = await ConversationSourceStore.captureMessage(txn, sourceAssistantMessageId);
@@ -9596,7 +9583,7 @@ class AppDatabase {
             whereArgs: [targetId, source, normalized], limit: 1);
         if (applied.isNotEmpty) return true;
         final targetRows = await txn.query('memory_items',
-            where: 'id = ?', whereArgs: [targetId], limit: 1);
+            where: 'id = ? AND ${DerivedSourceStore.readableMemory}', whereArgs: [targetId], limit: 1);
         if (targetRows.isEmpty) return false;
         final target = MemoryItem.fromDb(targetRows.single);
         if (!target.isActive || target.pinned || !expectedTarget.matches(target) ||
@@ -9626,7 +9613,7 @@ class AppDatabase {
         if (normalizedSubject.isNotEmpty && semantic == 'current_fact') {
           final otherCurrent = await txn.query('memory_items', columns: ['id'],
               where: "kind = ? AND subject_key = ? AND status = 'active' "
-                  "AND semantic_type = 'current_fact' AND id <> ?",
+                  "AND semantic_type = 'current_fact' AND id <> ? AND ${DerivedSourceStore.readableMemory}",
               whereArgs: [kind, normalizedSubject, targetId], limit: 1);
           if (otherCurrent.isNotEmpty) return false;
         }
@@ -9640,7 +9627,7 @@ class AppDatabase {
         final targetId = targetMemoryId?.trim() ?? '';
         if (targetId.isEmpty || expectedTarget == null || revisionKind.isNotEmpty) return false;
         final targetRows = await txn.query(
-          'memory_items', where: 'id = ? AND status = ?',
+          'memory_items', where: 'id = ? AND status = ? AND ${DerivedSourceStore.readableMemory}',
           whereArgs: [targetId, 'active'], limit: 1,
         );
         if (targetRows.isEmpty) return false;
@@ -9667,7 +9654,7 @@ class AppDatabase {
       // or be rewritten by an ordinary exact-text reinforcement.
       final duplicate = await txn.query(
         'memory_items',
-        where: 'kind = ? AND content = ? AND status = ? AND source_valid = 1 '
+        where: 'kind = ? AND content = ? AND status = ? AND ${DerivedSourceStore.readableMemory} '
           'AND (tags NOT LIKE ? OR (source = ? AND subject_key = ?))'
           '${isolateSourceIdentity ? ' AND source = ? AND subject_key = ?' : ''}',
         whereArgs: [kind, normalized, 'active', '%source_bound_identity_v1%', source, normalizedSubject,
@@ -9703,7 +9690,7 @@ class AppDatabase {
             evidenceText: userEvidenceQuote.trim(), relation: '${revisionKind}_to:$id');
       } else if (semantic == 'current_fact' && normalizedSubject.isNotEmpty) {
         final sameSubject = await txn.query('memory_items',
-            where: 'kind = ? AND subject_key = ? AND status = ? AND source_valid = 1',
+            where: 'kind = ? AND subject_key = ? AND status = ? AND ${DerivedSourceStore.readableMemory}',
             whereArgs: [kind, normalizedSubject, 'active']);
         if (sameSubject.any((row) => (row['pinned'] as int? ?? 0) == 1)) return false;
         if (sameSubject.any((row) => row['semantic_type'] == 'current_fact')) {
@@ -9798,7 +9785,7 @@ class AppDatabase {
     final semantic = kind == 'shared_experience' ? 'shared_experience' : 'current_fact';
     final rows = await db.query(
       'memory_items',
-      where: 'source_valid = 1 AND kind = ? AND status = ? AND semantic_type = ? AND (retention_score >= ? OR pinned = 1)',
+      where: '${DerivedSourceStore.readableMemory} AND kind = ? AND status = ? AND semantic_type = ? AND (retention_score >= ? OR pinned = 1)',
       whereArgs: [kind, 'active', semantic, 0.14],
       orderBy: 'pinned DESC, importance DESC, retention_score DESC, confidence DESC, updated_at DESC',
       limit: limit,
@@ -9813,7 +9800,7 @@ class AppDatabase {
     final db = await database;
     final rows = await db.query(
       'memory_items',
-      where: 'source_valid = 1 AND kind = ? AND status = ? AND semantic_type = ? AND retention_score >= ?',
+      where: '${DerivedSourceStore.readableMemory} AND kind = ? AND status = ? AND semantic_type = ? AND retention_score >= ?',
       whereArgs: [kind, 'active', 'inference', 0.18],
       orderBy: 'importance DESC, confidence DESC, updated_at DESC',
       limit: limit,
@@ -9831,7 +9818,7 @@ class AppDatabase {
     final match = "$textColumn LIKE ? ESCAPE '\\'";
     final patterns = terms.map(ConversationRecallPolicy.likePattern).toList();
     return database.query(table,
-        where: '$baseWhere${table == 'memory_items' ? ' AND source_valid = 1' : ''} AND (${terms.map((_) => match).join(' OR ')})',
+        where: '$baseWhere${table == 'memory_items' ? ' AND ${DerivedSourceStore.readableMemory}' : ''} AND (${terms.map((_) => match).join(' OR ')})',
         whereArgs: [...args, ...patterns, ...patterns],
         orderBy: '${terms.map((_) => '(CASE WHEN $match THEN 1 ELSE 0 END)').join(' + ')} DESC, $order',
         limit: limit);
@@ -9841,7 +9828,8 @@ class AppDatabase {
     DateTime? before, int limit = 2,
   }) async {
     final rows = await _lexicalRecallRows('conversation_summaries',
-        before == null ? 'source_valid = 1' : 'source_valid = 1 AND to_at < ?',
+        before == null ? DerivedSourceStore.readableSummary :
+            '${DerivedSourceStore.readableSummary} AND to_at < ?',
         [if (before != null) before.millisecondsSinceEpoch],
         ConversationRecallPolicy.searchTerms(query), "summary || ' ' || key_points",
         'to_at DESC', limit: 100);
@@ -9854,84 +9842,109 @@ class AppDatabase {
   /// time or a broad topic. Old reasoning and roleplay never enter this lane.
   Future<List<ChatMessage>> recallExperienceSources(List<MemoryItem> seeds, {
     DateTime? before,
+    DateTime? notBefore,
+    Set<String> excluded = const {},
+    bool requireStoredSeed = false,
   }) async {
-    final db = await database;
-    final result = <ChatMessage>[];
-    final seen = <String>{};
-    var chars = 0;
-    final sources = <MemoryItem>[];
-    for (final seed in seeds.where((m) => m.isSharedExperience && m.isActive).take(2)) {
-      sources.add(seed);
-      // Preserve the original experience as well as the correction turn.
-      // A revision chain is explicit provenance, never inferred chronology.
-      var previousId = seed.revisionOf;
-      final visited = <String>{seed.id};
-      for (var depth = 0; depth < 4 && previousId.isNotEmpty; depth++) {
-        if (!visited.add(previousId)) break;
-        final rows = await db.query('memory_items', where: 'id = ?',
-            whereArgs: [previousId], limit: 1);
-        if (rows.isEmpty) break;
-        final previous = MemoryItem.fromDb(rows.single);
-        if (!previous.isSharedExperience) break;
-        sources.add(previous);
-        previousId = previous.revisionOf;
+    final roots = seeds.where((m) => m.isSharedExperience && m.isActive).take(2).toList();
+    if (roots.isEmpty) return const [];
+    final fence = await captureBrainWorkFence(
+        settingKeys: const ['conversation_context_reset_at','conversation_context_reset_count']);
+    if (fence == null) return const [];
+    final reset = int.tryParse(fence.expectedSettings['conversation_context_reset_at'] ?? '') ?? 0;
+    final result = await readSourceSnapshot<List<ChatMessage>>(workFence: fence, read: (db) async {
+      final messages = <ChatMessage>[];
+      final seen = <String>{};
+      var chars = 0;
+      Future<MemoryItem?> stored(String id) async {
+        final rows = await db.query('memory_items', where: 'id = ? AND ${DerivedSourceStore.readableMemory}', whereArgs: [id], limit: 1);
+        return rows.isEmpty ? null : MemoryItem.fromDb(rows.single);
       }
-    }
-    for (final seed in sources) {
-      if (result.length >= 4) break;
-      // Special-style provenance remains isolated exactly as before.
-      if (seed.source.contains('|special_style:')) continue;
-      var userId = seed.sourceUserMessageId;
-      var assistantId = seed.sourceAssistantMessageId;
-      var legacyAdjacentPair = false;
-      if (userId.isEmpty || assistantId.isEmpty) {
-        final match = RegExp(r'^conversation_turn:([^|]+)$').firstMatch(seed.source);
-        if (match == null) continue;
-        final legacy = await messageById(match.group(1)!);
-        if (legacy == null) continue;
-        final pairs = await db.rawQuery(
-          'SELECT user_message_id, assistant_message_id FROM post_turn_jobs '
-          'WHERE user_message_id = ? OR assistant_message_id = ? '
-          'UNION SELECT user_message_id, assistant_message_id FROM generation_jobs '
-          'WHERE user_message_id = ? OR assistant_message_id = ?',
-          [legacy.id, legacy.id, legacy.id, legacy.id]);
-        if (pairs.length == 1) {
-          userId = pairs.single['user_message_id'] as String;
-          assistantId = pairs.single['assistant_message_id'] as String;
-        } else if (pairs.isEmpty && legacy.isUser) {
-          // Older user-bound records predate durable pairing. Retain the
-          // established adjacent complete-turn fallback only for those rows.
-          final next = await messagesAfter(legacy.createdAt, limit: 1);
-          if (next.isEmpty || !next.single.isAssistant) continue;
-          userId = legacy.id;
-          assistantId = next.single.id;
-          legacyAdjacentPair = true;
-        } else {
-          continue; // Never guess a preceding user for an assistant-only source.
+      final sources = <MemoryItem>[];
+      for (final seed in roots) {
+        final current = await stored(seed.id);
+        // Standalone legacy source handles have no stored memory row.
+        if (current == null && (requireStoredSeed || seed.sourceUserMessageId.isNotEmpty ||
+            seed.sourceAssistantMessageId.isNotEmpty || seed.revisionOf.isNotEmpty)) continue;
+        if (current != null && !MemoryRevisionSnapshot.capture(seed).matches(current)) continue;
+        var item = current ?? seed;
+        final visited = <String>{};
+        for (var depth = 0; depth <= 4; depth++) {
+          if (!visited.add(item.id) || !item.isSharedExperience || !item.sourceValid ||
+              item.source.contains('|special_style:')) break;
+          sources.add(item);
+          if (item.revisionOf.isEmpty || depth == 4) break;
+          final previous = await stored(item.revisionOf);
+          if (previous == null) break;
+          item = previous;
         }
       }
-      final user = await messageById(userId);
-      final assistant = await messageById(assistantId);
-      if (user == null || !user.isUser || assistant == null || !assistant.isAssistant ||
-          assistant.isProactive || seen.contains(user.id) ||
-          assistant.createdAt.isBefore(user.createdAt) ||
-          (legacyAdjacentPair &&
-              assistant.createdAt.difference(user.createdAt) > const Duration(minutes: 30)) ||
-          WorldBookTurnContext.decode(user.worldBookContextJson).hasRoleplay ||
-          WorldBookTurnContext.decode(assistant.worldBookContextJson).hasRoleplay ||
-          (before != null && (!user.createdAt.isBefore(before) ||
-              !assistant.createdAt.isBefore(before)))) continue;
-      final pair = [user, assistant];
-      if (!MemoryRetrievalPolicy.hasDirectTextEvidence(seed.content,
-          pair.map((m) => m.promptContent).join(' '))) continue;
-      final size = pair.fold<int>(0, (sum, m) => sum + m.promptContent.length);
-      if (chars + size > 2400) continue;
-      result.addAll(pair);
-      seen.add(user.id);
-      chars += size;
-    }
-    result.sort((a, b) => a.createdAt.compareTo(b.createdAt));
-    return result;
+      for (final seed in sources) {
+        if (messages.length >= 4) break;
+        var userId = seed.sourceUserMessageId;
+        var assistantId = seed.sourceAssistantMessageId;
+        var legacyAdjacentPair = false;
+        final explicitPair = userId.isNotEmpty && assistantId.isNotEmpty;
+        if (!explicitPair) {
+          final match = RegExp(r'^conversation_turn:([^|]+)$').firstMatch(seed.source);
+          if (match == null) continue;
+          final id = match.group(1)!;
+          final pairs = await db.rawQuery(
+            'SELECT user_message_id, assistant_message_id FROM post_turn_jobs '
+            'WHERE user_message_id = ? OR assistant_message_id = ? '
+            'UNION SELECT user_message_id, assistant_message_id FROM generation_jobs '
+            'WHERE user_message_id = ? OR assistant_message_id = ?',
+            [id, id, id, id]);
+          if (pairs.length == 1) {
+            userId = pairs.single['user_message_id'] as String;
+            assistantId = pairs.single['assistant_message_id'] as String;
+          } else if (pairs.isEmpty) {
+            final legacy = await ConversationSourceStore.captureMaterial(db, id);
+            if (legacy == null || !legacy.message.isUser || legacy.source.reason != 'legacy_pair') continue;
+            userId = id;
+            assistantId = legacy.source.assistantMessageId!;
+            legacyAdjacentPair = true;
+          } else {
+            continue;
+          }
+          if ((seed.sourceUserMessageId.isNotEmpty && seed.sourceUserMessageId != userId) ||
+              (seed.sourceAssistantMessageId.isNotEmpty && seed.sourceAssistantMessageId != assistantId)) continue;
+        }
+        if (seen.contains(userId) || excluded.contains(userId) || excluded.contains(assistantId)) continue;
+        final raw = await ConversationSourceStore.materialsById(db, [userId, assistantId]);
+        if (raw.length != 2 || !raw.first.message.isUser || !raw.last.message.isAssistant ||
+            !raw.first.source.mayGrow || !raw.last.source.isOrdinary ||
+            raw.any((r) => r.message.isProactive || r.message.createdAt.millisecondsSinceEpoch < reset ||
+                (notBefore != null && r.message.createdAt.isBefore(notBefore)) ||
+                (before != null && !r.message.createdAt.isBefore(before)))) continue;
+        final elapsed = raw.last.message.createdAt.difference(raw.first.message.createdAt);
+        if (elapsed.isNegative || (legacyAdjacentPair && elapsed > const Duration(minutes: 30))) continue;
+        // An explicit, persisted pair can outlive a long retry. Only the
+        // absence of either inferred peer is permitted, never a conflicting
+        // durable or legacy pairing, unresolved job, or roleplay.
+        final exact = raw.every((r) => r.source.userMessageId == userId &&
+            r.source.assistantMessageId == assistantId);
+        if (!exact && !(explicitPair && raw.every((r) => r.source.reason == 'legacy_unmarked'))) continue;
+        if ((await QqContextEvidence.externalQuotes(db, raw)).contains(userId)) continue;
+        final user = QqContextEvidence.projected(raw.first).message;
+        if (user.content.trim().isEmpty) continue;
+        final assistant = raw.last;
+        final userOnly = !assistant.source.mayGrow || assistant.message.content.trim().isEmpty;
+        if (userOnly && (!QqContextEvidence.independentOriginal(user.content) ||
+            (!assistant.source.mayGrow && assistant.source.reason != 'qq_reference_assistant'))) continue;
+        final pair = [user, if (!userOnly) assistant.message];
+        if (messages.length + pair.length > 4 || !MemoryRetrievalPolicy.hasDirectTextEvidence(
+            seed.content, pair.map((m) => m.promptContent).join(' '))) continue;
+        final size = pair.fold<int>(0, (sum, m) => sum + m.promptContent.length);
+        if (chars + size > 2400) continue;
+        messages.addAll(pair);
+        seen.add(user.id);
+        chars += size;
+      }
+      messages.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      return messages;
+    });
+    return result ?? const [];
   }
 
   Future<List<MemoryItem>> relevantMemories(
@@ -9939,6 +9952,7 @@ class AppDatabase {
     int limit = 12,
     String retrievalMode = 'userTurn',
     bool recordRecall = true,
+    bool deferUntilCommit = false,
     bool promptAdmission = false,
     IslandRecallScope? islandScope,
     void Function(List<MemoryItem>)? onRanked,
@@ -9952,7 +9966,7 @@ class AppDatabase {
     final terms = ConversationRecallPolicy.searchTerms(query);
     final rows = proactive
         ? await db.query('memory_items',
-            where: "source_valid = 1 AND status = ? AND semantic_type IN ('current_fact','shared_experience') "
+            where: "${DerivedSourceStore.readableMemory} AND status = ? AND semantic_type IN ('current_fact','shared_experience') "
                 "AND attention_state = 'closed' "
                 "AND recall_policy IN ('reminiscence','identity') AND spontaneous_salience >= ?",
             whereArgs: const ['active', 0.68],
@@ -9997,7 +10011,7 @@ class AppDatabase {
     scored.sort((left, right) => right.score.compareTo(left.score));
     final possibleSuccessors = proactive ? <MemoryItem>[] : await MemorySuccessorRecall.find(db,query);
     final candidates = proactive ? <MemoryItem>[] : (await db.query('memory_items',
-      where: "source_valid = 1 AND status = 'active' AND semantic_type IN ('current_fact','shared_experience')"))
+      where: "${DerivedSourceStore.readableMemory} AND status = 'active' AND semantic_type IN ('current_fact','shared_experience')"))
       .map(MemoryItem.fromDb).where((item) => !promptAdmission || MemoryAdmissionPolicy.forPrompt(item)).toList();
     if (scope.pending && possibleSuccessors.followedBy(candidates).any((m) => m.source.startsWith('fishbowl:'))) {
       await scope.resolve();
@@ -10021,7 +10035,7 @@ class AppDatabase {
         .toSet();
     final associationRows = !proactive && seedTopics.isNotEmpty
         ? await db.query('memory_items',
-            where: "source_valid = 1 AND status = 'active' AND semantic_type IN ('current_fact','shared_experience') "
+            where: "${DerivedSourceStore.readableMemory} AND status = 'active' AND semantic_type IN ('current_fact','shared_experience') "
                 "AND topic_key IN (${List.filled(seedTopics.length, '?').join(',')})",
             whereArgs: seedTopics.toList(),
             orderBy: 'importance DESC, updated_at DESC', limit: 60)
@@ -10053,7 +10067,7 @@ class AppDatabase {
     }
 
     if (recordRecall) await db.transaction((txn) async {
-      for (final item in selected) {
+      if (!deferUntilCommit) for (final item in selected) {
         await txn.update(
           'memory_items',
           {
@@ -10124,50 +10138,6 @@ class AppDatabase {
             : item.lastExpressedAt;
     return lastUse != null &&
         now.difference(lastUse) < MemoryRetrievalPolicy.cooldownFor(item);
-  }
-
-  Future<void> markRecentlyInjectedMemoriesExpressed(
-    String assistantText, {
-    DateTime? now,
-  }) async {
-    if (assistantText.trim().isEmpty) return;
-    final db = await database;
-    final instant = now ?? DateTime.now();
-    final cutoff =
-        instant.subtract(const Duration(minutes: 20)).millisecondsSinceEpoch;
-    final rows = await db.query(
-      'memory_items',
-      where: "status = 'active' AND last_recalled_at >= ? "
-          'AND (last_expressed_at IS NULL OR last_expressed_at < last_recalled_at)',
-      whereArgs: [cutoff],
-      orderBy: 'last_recalled_at DESC',
-      limit: 24,
-    );
-    final expressed = <MemoryItem>[];
-    for (final row in rows) {
-      final item = MemoryItem.fromDb(row);
-      final decision = MemoryRetrievalPolicy.evaluate(
-        query: assistantText,
-        item: item,
-        now: instant,
-        enforceCooldown: false,
-      );
-      if (decision.direct && decision.strongEvidence) expressed.add(item);
-    }
-    if (expressed.isEmpty) return;
-    final batch = db.batch();
-    for (final item in expressed) {
-      batch.update(
-        'memory_items',
-        {
-          'last_expressed_at': instant.millisecondsSinceEpoch,
-          'expression_count': item.expressionCount + 1,
-        },
-        where: 'id = ?',
-        whereArgs: [item.id],
-      );
-    }
-    await batch.commit(noResult: true);
   }
 
   Future<Map<String, Object?>> memoryRetrievalDiagnosticStats({
@@ -10618,6 +10588,9 @@ class AppDatabase {
           'resolves': resolvesBarrierIds}),
       });
 
+      if (userSource != null) await DerivedSourceStore.link(txn, kind: 'personality_evidence',
+        ownerId: evidenceId, sourceId: userSource.id, revision: userSource.revision,
+        hash: userSource.contentHash, role: 'user_basis');
       if (previousAssistantSource != null) await DerivedSourceStore.link(txn, kind: 'personality_evidence',
         ownerId: evidenceId, sourceId: previousAssistantSource.id, revision: previousAssistantSource.revision,
         hash: previousAssistantSource.contentHash, role: 'interpretation_context');
@@ -10819,31 +10792,84 @@ class AppDatabase {
     };
   }
 
+  // This cursor is only an in-process fairness hint. A restart always
+  // rechecks the highest-ranked page. Version hashes remain authoritative.
+  int _selfReviewScanOffset = 0;
+
   Future<List<MemoryItem>> memoryCandidatesForSelfDrive({int limit = 24}) async {
-    return memoryCandidatesForSelfDriveInTransaction(await database, limit: limit);
+    if (limit <= 0) return const [];
+    final sql = await database;
+    final size = limit.clamp(1, 128).toInt();
+    final result = <MemoryItem>[];
+    // Always reconsider the leaders (including changed versions). Spend at
+    // most three further pages per heartbeat if they've already been seen.
+    for (var page = 0; page < 4; page++) {
+      final offset = page == 0 ? 0 : max(size, _selfReviewScanOffset);
+      final rows = await _selfDriveRows(sql, size, offset);
+      if (rows.length < size) {
+        _selfReviewScanOffset = 0;
+      } else if (page > 0) {
+        _selfReviewScanOffset = offset + size;
+      }
+      final eligible = await _eligibleDriveRows(rows);
+      if (eligible.isNotEmpty) {
+        final hashes = <String, MemoryItem>{
+          for (final item in eligible)
+            MemoryThoughtSource.fingerprint(item.id, item.factVersion, item.content): item,
+        };
+        final reviewed = await sql.query('self_review_candidates',
+          columns: ['source_hash'],
+          where: "source_kind='memory' AND status <> 'pending' AND "
+              "source_hash IN (${List.filled(hashes.length, '?').join(',')})",
+          whereArgs: hashes.keys.toList());
+        for (final row in reviewed) {
+          hashes.remove(row['source_hash']);
+        }
+        result.addAll(hashes.values.take(size - result.length));
+      }
+      if (result.length >= size || rows.length < size) break;
+    }
+    return result;
   }
 
-  Future<List<MemoryItem>> memoryCandidatesForSelfDriveInTransaction(
-      DatabaseExecutor db, {int limit = 24}) async {
-    final rows = await db.query(
-      'memory_items',
-      where: "source_valid = 1 AND status = ? AND retention_score >= ? "
-          "AND semantic_type IN ('current_fact','shared_experience') "
-          "AND attention_state = 'closed' "
-          "AND recall_policy IN ('reminiscence','identity') "
-          'AND spontaneous_salience >= ?',
-      whereArgs: ['active', 0.18, 0.68],
-      orderBy: 'spontaneous_salience DESC, importance DESC, '
-          'retention_score DESC, updated_at DESC',
-      limit: limit,
-    );
+  static const _memoryDriveCriteria =
+      "${DerivedSourceStore.readableMemory} AND status='active' AND retention_score >= 0.18 "
+      "AND semantic_type IN ('current_fact','shared_experience') "
+      "AND attention_state='closed' AND recall_policy IN ('reminiscence','identity') "
+      "AND spontaneous_salience >= 0.68";
+
+  Future<List<Map<String,Object?>>> _selfDriveRows(
+      DatabaseExecutor db, int limit, int offset) => db.query(
+    'memory_items', where: _memoryDriveCriteria,
+    orderBy: 'spontaneous_salience DESC, importance DESC, '
+        'retention_score DESC, updated_at DESC, id ASC',
+    limit: limit, offset: offset,
+  );
+
+  Future<List<MemoryItem>> _eligibleDriveRows(
+      List<Map<String,Object?>> rows) async {
     final scope = IslandRecallScope(mode: 'proactive');
     await scope.resolveFor(rows);
-    return rows
-        .where((row) => row['source_valid'] != 0).map(MemoryItem.fromDb)
+    return rows.map(MemoryItem.fromDb)
         .where((item) => scope.allows(item.source))
         .where(MemoryLifecyclePolicy.eligibleForSpontaneousRecall)
         .toList(growable: false);
+  }
+
+  // Wishes and reflection are independent of self-review completion.
+  Future<List<MemoryItem>> memoryCandidatesForSelfDriveInTransaction(
+      DatabaseExecutor db, {int limit = 24}) async =>
+      _eligibleDriveRows(await _selfDriveRows(db, limit, 0));
+
+  Future<MemoryItem?> currentReviewMemory(String id, String expectedHash) async {
+    final rows = await (await database).query('memory_items',
+        where: 'id = ? AND $_memoryDriveCriteria', whereArgs: [id], limit: 1);
+    final item = (await _eligibleDriveRows(rows)).firstOrNull;
+    if (item == null ||
+        MemoryThoughtSource.fingerprint(id, item.factVersion, item.content) != expectedHash) {
+      return null;
+    }
+    return item;
   }
 
   Future<bool> memorySourcesForSelfDriveMatch(DatabaseExecutor txn,
@@ -10866,7 +10892,7 @@ class AppDatabase {
     final db = await database;
     final rows = await db.query(
       'memory_items',
-      where: 'id = ?',
+      where: 'id = ? AND ${DerivedSourceStore.readableMemory}',
       whereArgs: [normalized],
       limit: 1,
     );
@@ -11166,7 +11192,7 @@ class AppDatabase {
     int limit = 300,
   }) async {
     final db = await database;
-    final clauses = <String>['source_valid = 1', 'status = ?'];
+    final clauses = <String>[DerivedSourceStore.readableMemory, 'status = ?'];
     final args = <Object?>[status];
     if (kind != null && kind.isNotEmpty && kind != 'all') {
       clauses.add('kind = ?');
@@ -11223,7 +11249,8 @@ class AppDatabase {
         final conflicts = await txn.query(
           'memory_items',
           columns: ['id'],
-          where: "kind = ? AND subject_key = ? AND status = 'active' AND semantic_type = 'current_fact' AND id <> ?",
+          where: "kind = ? AND subject_key = ? AND status = 'active' "
+              "AND semantic_type = 'current_fact' AND id <> ? AND ${DerivedSourceStore.readableMemory}",
           whereArgs: [existing.kind, normalizedSubject, id],
           limit: 1,
         );
@@ -11265,6 +11292,7 @@ class AppDatabase {
             'confidence': confidence.clamp(0.0, 1.0),
             'relation': 'manual_edit',
             'observed_at': now,
+            'source_observed_at': now,
           },
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );
@@ -11312,7 +11340,8 @@ class AppDatabase {
         final conflicts = await txn.query(
           'memory_items',
           columns: ['id'],
-          where: "kind = ? AND subject_key = ? AND status = 'active' AND semantic_type = 'current_fact' AND id <> ?",
+          where: "kind = ? AND subject_key = ? AND status = 'active' "
+              "AND semantic_type = 'current_fact' AND id <> ? AND ${DerivedSourceStore.readableMemory}",
           whereArgs: [existing.kind, existing.subjectKey, id],
           limit: 1,
         );
@@ -11414,13 +11443,47 @@ class AppDatabase {
       where: "lifecycle_state IN ('active','fixation') AND "
           '(snoozed_until IS NULL OR snoozed_until <= ?)' +
           (dated ? " AND updated_at>=? AND updated_at<? AND (source GLOB 'relationship/*' "
-            "OR source GLOB 'conversation_turn:*' OR source IN "
+            "OR source GLOB 'conversation_turn:*' OR source GLOB '${MemoryThoughtSource.prefix}?*' OR source IN "
             "('self_drive/thread','self_drive/memory','deferred_followup'))" : ''),
       whereArgs: [now,if(dated) start.millisecondsSinceEpoch,if(dated) end.millisecondsSinceEpoch],
       orderBy: 'strength DESC, updated_at DESC',
-      limit: limit,
+      limit: limit + 24,
     );
-    return rows.map(CompanionThought.fromDb).toList();
+    final thoughts = rows.map(CompanionThought.fromDb).toList();
+    final ids = <String, String>{
+      for (final t in thoughts)
+        if (MemoryThoughtSource.id(t.source) case final id?) t.id: id,
+    };
+    if (ids.isEmpty) return thoughts.where((t) =>
+        !t.source.startsWith(MemoryThoughtSource.prefix)).take(limit).toList();
+    final memoryRows = await db.query('memory_items',
+      where: 'id IN (${List.filled(ids.length, '?').join(',')}) AND $_memoryDriveCriteria',
+      whereArgs: ids.values.toList());
+    final allowed = {
+      for (final item in await _eligibleDriveRows(memoryRows)) item.id: item,
+    };
+    // A later maintenance timestamp does not invalidate a thought. Its
+    // original, completed review must refer to this exact fact version.
+    final reviews = await db.query('self_experiences',
+      columns: ['thought_id','source_hash'],
+      where: "source_kind='memory' AND status='completed' AND expires_at>? AND "
+          "thought_id IN (${List.filled(ids.length, '?').join(',')})",
+      whereArgs: [now, ...ids.keys]);
+    final proven = <String>{};
+    for (final row in reviews) {
+      final thought = row['thought_id'] as String;
+      final item = allowed[ids[thought]];
+      if (item != null && row['source_hash'] ==
+          MemoryThoughtSource.fingerprint(item.id, item.factVersion, item.content)) {
+        proven.add(thought);
+      }
+    }
+    return thoughts.where((t) {
+      if (!t.source.startsWith(MemoryThoughtSource.prefix)) return true;
+      final item = allowed[ids[t.id]];
+      return item != null && proven.contains(t.id) &&
+          t.text == MemoryGroundingPolicy.recalledThoughtText(item, now: t.lastFedAt ?? t.bornAt);
+    }).take(limit).toList();
   }
 
   Future<void> upsertThought({
@@ -16077,7 +16140,7 @@ class AppDatabase {
     final db = await database;
     final rows = await db.query(
       'conversation_summaries',
-      where: 'source_valid = 1',
+      where: DerivedSourceStore.readableSummary,
       orderBy: 'to_at DESC',
       limit: limit,
     );

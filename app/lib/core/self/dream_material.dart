@@ -125,9 +125,19 @@ class DreamMaterial {
       orderBy: 'read_at ASC, id ASC',
       limit: batchLimit < 240 ? 4 : 12,
     );
+    // Web originals share the fresh-source budget. Do not advance the web
+    // cursor over the first page deferred for the next batch. Always allow
+    // one (already clipped) item so busy chat cannot starve the web lane.
+    var pagesRead = 0;
     for (final row in pages) {
       final source = DreamStore.webSource(row, fresh: true);
-      if (source != null) sources.add(source);
+      if (source != null) {
+        final cost = jsonEncode(source.toJson()).length;
+        if (chars + cost > characterLimit && pagesRead > 0) break;
+        sources.add(source);
+        chars += cost;
+      }
+      pagesRead++;
       webAt = DreamContract.number(row['read_at']);
       webId = DreamContract.string(row['id']);
     }
@@ -271,7 +281,7 @@ class DreamMaterial {
       hasBacklog:
           consumed < ordered.length ||
           (!bootstrap && rows.length == batchLimit.clamp(1,240)) ||
-          pages.length == (batchLimit < 240 ? 4 : 12),
+          pagesRead < pages.length || pages.length == (batchLimit < 240 ? 4 : 12),
     );
   }
 }

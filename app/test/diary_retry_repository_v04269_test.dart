@@ -66,6 +66,42 @@ void main() {
     expect(SimulatedDiaryMaterial.fromJson({...old,'cares':['今天的事']}).quietDay, false);
   });
 
+  test('a fallback beyond the recent 14 records stays intact without a pending retry', () async {
+    final root = await Directory.systemTemp.createTemp('old-diary-');
+    final paths = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _Paths(root.path);
+    FlutterSecureStorage.setMockInitialValues({});
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    final generator = _Diary();
+    final repo = SimulatedPhoneRepository(db, diaryGenerator: generator, cartGenerator: _Cart());
+    final now = DateTime(2026, 10, 17, 8);
+    try {
+      for (var i = 1; i <= 15; i++) {
+        final start = DateTime(2026, 10, i);
+        final end = DateTime(2026, 10, i + 1);
+        await db.upsertDailyContinuityIfBrainOwned(
+          localDay: start.toIso8601String().substring(0,10),
+          windowStart: start, windowEnd: end, finalizedAt: end,
+          sharedMomentsJson: jsonEncode([{'id':'m$i', 'label':'讨论',
+             'summary':'用户讨论AI自主性', 'created_at':start.millisecondsSinceEpoch}]),
+          carriedThreadsJson:'[]', caresJson:'[]', awarenessJson:'[]',
+          messageCount:2, relationshipEventCount:0, quietDay:false, sourceFingerprint:'fixture$i');
+      }
+      final old = SimulatedPhoneEntry(id:'old',kind:'diary',title:'旧日记',body:'过去的一天。',
+        localDay:'2026-10-01',createdAt:DateTime(2026,10,1),provenance:'daily_continuity:old',
+        metadata:const {'generation_mode':'factual_fallback'});
+      await db.setSetting('simulated_phone_diary_json',jsonEncode([old.toJson()]));
+      await repo.refreshIfDue(now:now);
+      expect(generator.calls,0);
+      expect((jsonDecode((await db.getSetting('simulated_phone_diary_json'))!) as List)
+          .single['body'],old.body);
+    } finally {
+      await db.closeForTesting();
+      PathProviderPlatform.instance = paths;
+      await root.delete(recursive:true);
+    }
+  });
+
   test('failed diary keeps source, respects cooldown, and repairs old date without blocking other columns', () async {
     final root = await Directory.systemTemp.createTemp('diary-retry-');
     final paths = PathProviderPlatform.instance;

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
+import '../memory/personality_learning_lifecycle.dart';
 
 /// Links derived records to the exact expression used to produce them.
 /// User facts and external effects remain independent of a rewritten reply.
@@ -21,6 +22,83 @@ abstract final class DerivedSourceStore {
       'source_hash': hash}, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
 
+  // A correction records an outgoing edge on the old item, not a vote
+  // supporting it. Manual snapshots likewise describe the *previous* text.
+  static const _positive = """
+      e.relation NOT GLOB 'correction_to:*'
+      AND e.relation NOT GLOB 'change_to:*'
+      AND e.relation <> 'manual_edit_previous'""";
+
+  // Read-only compatibility for withdrawals predating source invalidation.
+  // Start with explicit cancellation receipts (not all messages or memories).
+  // Ordinary history retention and resetting context are not withdrawals.
+  static const _withdrawn = """
+    WITH stopped AS (
+      SELECT user_message_id AS id FROM generation_jobs
+        WHERE status IN ('cancelled_by_user','interrupted')
+      UNION
+      SELECT source_message_id FROM interrupted_turn_displays
+        WHERE surface='ordinary' AND source_message_id <> ''
+    )
+    SELECT l.owner_id FROM stopped s CROSS JOIN derived_source_links l
+    WHERE l.source_id=s.id AND l.owner_kind='memory_evidence'
+      AND l.dependency_role='user_basis' AND l.valid=1
+      AND NOT EXISTS (SELECT 1 FROM derived_source_links x
+        WHERE x.owner_kind=l.owner_kind AND x.owner_id=l.owner_id
+          AND x.dependency_role='external_outcome' AND x.valid=1)
+      AND NOT EXISTS (SELECT 1 FROM messages m
+        WHERE m.id=l.source_id AND m.source_revision=l.source_revision)""";
+
+  static const readableMemory = """
+    source_valid = 1 AND (pinned = 1 OR id NOT IN (
+      WITH withdrawn AS ($_withdrawn)
+      SELECT bad.memory_id FROM withdrawn w CROSS JOIN memory_evidence bad
+      WHERE bad.id=w.owner_id AND bad.source_valid=1
+        AND NOT EXISTS (SELECT 1 FROM memory_evidence e
+          WHERE e.memory_id=bad.memory_id AND e.source_valid=1 AND $_positive
+            AND e.id NOT IN (SELECT owner_id FROM withdrawn))
+    ))""";
+
+  // In a restored database a batch may still say "valid" even though one
+  // of its exact inputs is missing. Legacy range-only rows have no links.
+  static const readableSummary = """
+    source_valid = 1 AND NOT EXISTS (
+      SELECT 1 FROM derived_source_links l
+      WHERE l.owner_kind='summary' AND l.owner_id=conversation_summaries.id
+        AND (l.valid=0 OR NOT EXISTS (SELECT 1 FROM messages m
+          WHERE m.id=l.source_id AND m.source_revision=l.source_revision))
+    )""";
+
+  static Future<void> _refreshSupport(DatabaseExecutor txn, String id) async {
+    final totals = (await txn.rawQuery("""
+      SELECT COUNT(*) AS n, MIN(source_observed_at) AS first_at,
+             MAX(source_observed_at) AS last_at
+      FROM memory_evidence e
+      WHERE e.memory_id=? AND e.source_valid=1 AND $_positive
+        AND e.id NOT IN ($_withdrawn)""", [id])).single;
+    // Locking an item preserves its text even if the last source goes away.
+    // It does not manufacture a fresh observation or a confirmation time.
+    await txn.rawUpdate("""
+      UPDATE memory_items SET evidence_count=?, first_observed_at=?,
+        last_evidence_at=?, evidence_time_known=?,
+        source_valid=CASE WHEN ?=0 AND pinned=0 THEN 0 ELSE source_valid END
+      WHERE id=?""", [totals['n'], totals['first_at'], totals['last_at'],
+      totals['last_at'] == null ? 0 : 1, totals['n'], id]);
+  }
+
+  static Future<void> recomputePersonalityCandidate(
+      DatabaseExecutor txn, String candidateId, int nowMs) async {
+    final rows = await txn.query('personality_learning_evidence',
+        where: 'candidate_id = ?', whereArgs: [candidateId],
+        orderBy: 'observed_at DESC');
+    final aggregate = rows.isEmpty
+        ? const <String, Object?>{'status': 'retired'}
+        : PersonalityLearningLifecycle.reduce(rows);
+    await txn.update('personality_learning_candidates', {
+      ...aggregate, 'updated_at': nowMs,
+    }, where: 'id = ?', whereArgs: [candidateId]);
+  }
+
   static Future<Set<String>> revoke(DatabaseExecutor txn, String sourceId, int revision, {bool keepUserBasis = true}) async {
     final tables = (await txn.rawQuery("SELECT name FROM sqlite_master WHERE type='table'")).map((r) => r['name']).toSet();
     if (!tables.contains('derived_source_links')) return const <String>{};
@@ -31,14 +109,19 @@ abstract final class DerivedSourceStore {
       if (keepUserBasis && link['dependency_role'] == 'user_basis' || link['dependency_role'] == 'external_outcome') continue;
       final kind = link['owner_kind'], id = link['owner_id'];
       if (kind == 'memory_evidence') {
-        final rows = await txn.query('memory_evidence', columns: ['memory_id'], where: 'id = ?', whereArgs: [id]);
+        final rows = await txn.query('memory_evidence', columns: ['memory_id'],
+          where: "id = ? AND source_valid=1 AND NOT EXISTS (SELECT 1 FROM derived_source_links x "
+            "WHERE x.owner_kind='memory_evidence' AND x.owner_id=memory_evidence.id "
+            "AND x.dependency_role='external_outcome' AND x.valid=1)", whereArgs: [id]);
+        if (rows.isEmpty) continue;
         memories.addAll(rows.map((r) => r['memory_id'] as String));
         await txn.update('memory_evidence', {'source_valid': 0}, where: 'id = ?', whereArgs: [id]);
       } else if (kind == 'summary') {
         await txn.update('conversation_summaries', {'source_valid': 0}, where: 'id = ?', whereArgs: [id]);
         if (tables.contains('conversation_summary_sources')) {
           await txn.rawUpdate("UPDATE conversation_summary_sources SET state = 'pending', covered_batch_hash = '' "
-            "WHERE covered_batch_hash IN (SELECT source_batch_hash FROM conversation_summaries WHERE id = ? AND source_batch_hash <> '')", [id]);
+            "WHERE covered_batch_hash IN (SELECT source_batch_hash FROM conversation_summaries WHERE id = ? AND source_batch_hash <> '') "
+            "AND message_id <> ? AND EXISTS (SELECT 1 FROM messages m WHERE m.id=conversation_summary_sources.message_id)", [id, sourceId]);
         }
       } else if (kind == 'personality_evidence') {
         final rows = await txn.query('personality_learning_evidence', columns: ['candidate_id'], where: 'id = ?', whereArgs: [id]);
@@ -49,23 +132,54 @@ abstract final class DerivedSourceStore {
     await txn.update('derived_source_links', {'valid': 0},
       where: keepUserBasis ? 'source_id = ? AND source_revision = ? AND dependency_role NOT IN (?, ?)' : 'source_id = ? AND source_revision = ? AND dependency_role != ?',
       whereArgs: [sourceId, revision, if (keepUserBasis) 'user_basis', 'external_outcome']);
-    // Legacy evidence has no invented historical hash. Target only the turn
-    // actually being withdrawn; preserve independently grounded user material.
-    final legacy = !tables.containsAll(['memory_evidence', 'memory_items']) ? const <Map<String, Object?>>[] : await txn.rawQuery('SELECT e.id,e.memory_id,e.source_context_json,m.kind,m.source_user_message_id '
-      'FROM memory_evidence e JOIN memory_items m ON m.id=e.memory_id '
-      'WHERE e.source LIKE ? AND e.source_valid = 1', ['conversation_turn:$sourceId%']);
-    for (final row in legacy) {
-      Map data = const {};
-      try { final raw = jsonDecode(row['source_context_json'] as String? ?? ''); if (raw is Map) data = raw; } catch (_) {}
-      if (data['dependency'] == 'user_basis' ||
-          (const {'user_profile','preference'}.contains(row['kind']) && (row['source_user_message_id'] as String? ?? '').isNotEmpty)) continue;
-      await txn.update('memory_evidence', {'source_valid': 0}, where: 'id = ?', whereArgs: [row['id']]);
-      memories.add(row['memory_id'] as String);
+    if (!keepUserBasis && tables.contains('personality_learning_evidence')) {
+      // Before user stamps had their own links only interpretation context
+      // was linked. Verify the archived user stamp, never match by wording.
+      final rows = await txn.query('personality_learning_evidence',
+        columns: ['id','candidate_id','source_stamp_json'],
+        where: 'source_message_id=? AND source_valid=1', whereArgs: [sourceId]);
+      for (final row in rows) {
+        final raw = row['source_stamp_json'] as String? ?? '';
+        final stamp = PersonalityLearningLifecycle.metadata(raw);
+        if (raw.isEmpty ? revision != 0 :
+            stamp['id'] != sourceId || stamp['revision'] != revision) continue;
+        await txn.update('personality_learning_evidence', {'source_valid': 0},
+          where: 'id=?', whereArgs: [row['id']]);
+        candidates.add(row['candidate_id'] as String);
+      }
+    }
+    // Legacy rows have no per-source links. Match only the exact ID and
+    // revision. IDs may contain SQL wildcard characters or share a prefix.
+    if (tables.containsAll(['memory_evidence', 'memory_items']) &&
+        (keepUserBasis || revision == 0)) {
+      final keys = ['conversation_turn:$sourceId@r$revision',
+        if (revision==0) 'conversation_turn:$sourceId'];
+      final match = keepUserBasis
+          ? List.filled(keys.length, '(e.source=? OR (e.source>=? AND e.source<?))').join(' OR ')
+          : "m.source_user_message_id=? AND m.source=e.source AND e.source GLOB 'conversation_turn:*'";
+      final legacy = await txn.rawQuery("""
+        SELECT e.id,e.memory_id,e.source_context_json,m.kind,m.source_user_message_id
+        FROM memory_evidence e JOIN memory_items m ON m.id=e.memory_id
+        WHERE e.source_valid=1 AND ($match)
+        AND NOT EXISTS (SELECT 1 FROM derived_source_links l
+          WHERE l.owner_kind='memory_evidence' AND l.owner_id=e.id)""",
+        keepUserBasis ? [for (final k in keys) ...[k,'$k|','$k}']] : [sourceId]);
+      for (final row in legacy) {
+        Map data = const {};
+        try { final raw = jsonDecode(row['source_context_json'] as String? ?? ''); if (raw is Map) data = raw; } catch (_) {}
+        if (data['dependency']=='external_outcome' || (keepUserBasis &&
+            (data['dependency']=='user_basis' ||
+            (const {'user_profile','preference'}.contains(row['kind']) &&
+             (row['source_user_message_id'] as String? ?? '').isNotEmpty)))) continue;
+        await txn.update('memory_evidence', {'source_valid': 0}, where: 'id = ?', whereArgs: [row['id']]);
+        memories.add(row['memory_id'] as String);
+      }
     }
     for (final id in memories) {
-      final valid = Sqflite.firstIntValue(await txn.rawQuery(
-        'SELECT COUNT(*) FROM memory_evidence WHERE memory_id = ? AND source_valid = 1', [id])) ?? 0;
-      if (valid == 0) await txn.update('memory_items', {'source_valid': 0}, where: 'id = ?', whereArgs: [id]);
+      await _refreshSupport(txn, id);
+    }
+    for (final id in candidates) {
+      await recomputePersonalityCandidate(txn, id, DateTime.now().millisecondsSinceEpoch);
     }
     // Legacy summaries are range-only: withdraw affected material without
     // manufacturing a precise source manifest retroactively.

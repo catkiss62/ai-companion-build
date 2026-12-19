@@ -1,5 +1,6 @@
 import '../memory/turn_recall_trace.dart';
 import '../memory/original_recall.dart';
+import '../memory/spoken_scope.dart';
 import '../fishbowl/island_service.dart';
 import '../fishbowl/island_notebook.dart';
 import '../rules/user_address_policy.dart';
@@ -206,7 +207,7 @@ class PromptBuilder {
             ? 'user:${instant.millisecondsSinceEpoch}'
             : latestUserMessageId)
         : 'proactive:${instant.millisecondsSinceEpoch ~/ 60000}';
-    final recallTrace = mode == PromptGenerationMode.userTurn ? TurnRecallTrace() : null;
+    final TurnRecallTrace? recallTrace = TurnRecallTrace();
     final memoryContext = freshTopicSourceOnly
         ? null
         : await memoryBrain.buildContext(
@@ -252,9 +253,11 @@ class PromptBuilder {
       ],
       activeSession: session,
     );
+    final spokenScope = SpokenScope.resolve(baseQuery, instant,
+        qqLookup: memoryContext?.qqLookup ?? false);
     final requestedHistoryDay = mode == PromptGenerationMode.userTurn &&
             retrievalQuery == null && !freshTopicSourceOnly && !worldBookContext.hasRoleplay
-        ? ConversationRecallPolicy.historyDay(baseQuery, now: instant)
+        ? spokenScope.window?.from
         : null;
     final promptRecent = worldBookContext.hasRoleplay
         ? WorldBookHistoryPolicy.forActiveRoleplay(
@@ -263,7 +266,7 @@ class PromptBuilder {
           )
         : WorldBookHistoryPolicy.withoutRoleplayTurns(recent);
     var originals='';
-    if(originalRequest!=null && recallTrace!=null && memoryContext!=null &&
+    if(spokenScope.admit && originalRequest!=null && recallTrace!=null && memoryContext!=null &&
         !worldBookContext.hasRoleplay && !freshTopicSourceOnly && retrievalQuery==null &&
         nsfwActive!=true && nsfwReferenceActive!=true && !directVideoShare &&
         promptRecent.isNotEmpty && promptRecent.last.isUser && !promptRecent.last.hasAttachments){
@@ -684,8 +687,12 @@ ANSWERED_HISTORY_ONLY = true
         '出门|到哪|走到|没动|到了吗|你在哪|还在家|哪家店|在路上|刚才那家|那是你|是你自己|你自己吗|你叫什么|你叫啥|'
         '你.{0,4}(?:网名|昵称)|那条鱼|谁约的|谁跟谁|哪个是你|不是你|不就是你|是你吗|那是(?:谁|哪位)|你.{0,4}自己打招呼',
       ).hasMatch(latestUserText);
-      final islandHistory = promptRecent.reversed.take(8).where((m) =>
-        instant.difference(m.createdAt).abs() < const Duration(hours:2));
+      // Only the immediately preceding turn can establish continuity.
+      // An unrelated exchange in between closes a story's implicit scope.
+      final islandHistory = promptRecent.reversed
+          .skipWhile((m) => m.id == latestUserMessageId)
+          .take(2).takeWhile((m) => !m.createdAt.isAfter(instant) &&
+              instant.difference(m.createdAt) < const Duration(hours:2));
       final islandName = db.isSimulation || worldBookContext.hasRoleplay || freshTopicSourceOnly ? '' :
           await IslandService.instance.chatIdentity(latestUserText,
             followUp: islandFollowUp && islandHistory.any((m) =>
@@ -700,7 +707,7 @@ ANSWERED_HISTORY_ONLY = true
       final islandNotes = mode != PromptGenerationMode.userTurn || retrievalQuery != null ||
           db.isSimulation || worldBookContext.hasRoleplay || freshTopicSourceOnly ? '' :
           await IslandNotebook.prompt(db,latestUserText,instant,
-              recent:islandHistory.where((m)=>m.isAssistant).map((m)=>m.id));
+              recent:islandHistory.take(1).where((m)=>m.isAssistant).map((m)=>m.id));
       final islandIdentity = [islandName,islandNotes].where((s)=>s.isNotEmpty).join('\n');
       if (history.isEmpty) {
         if (islandIdentity.isNotEmpty) messages.add({'role': 'system', 'content': islandIdentity});
@@ -788,7 +795,7 @@ ANSWERED_HISTORY_ONLY = true
         'content': '【形态衔接事实】${formContext.transitionLabel}。'
           '恢复前后的经历属于同一人；历史形态只说明当时情境，不是另一套记忆或偏好，也不要求播报变身。'});
     }
-    if (recallTrace != null && !worldBookContext.hasRoleplay) {
+    if (mode == PromptGenerationMode.userTurn && recallTrace != null && !worldBookContext.hasRoleplay) {
       await recallTrace.resolveSourceTimes(await db.database);
     }
     return PromptBuildResult(

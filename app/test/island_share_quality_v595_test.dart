@@ -321,6 +321,8 @@ void main() {
     }
     for(final name in ['日月','朝日','十月的汐','八号']) {await note(name,18);}
     await note('十月的汐',16);
+    await note('泡芙酱',18);
+    await note('小鹿',18);
     await note('3号',3);
     await note('3号',18);
     Future<String> ask(String q)=>IslandNotebook.prompt(app,q,clock,service:service,
@@ -334,6 +336,12 @@ void main() {
     expect(await ask('昨天和八号聊了什么？'),contains('和八号看灯'));
     expect(await ask('3号在岛上见过“3号”吗？'),contains('看灯 3'));
     expect(await ask('查一下岛上泡芙的记录'),isEmpty);
+    expect(await ask('昨天在 QQ 群跟泡芙酱聊了什么？'),isEmpty);
+    expect(await ask('查一下岛上泡芙酱的记录'),contains('和泡芙酱看灯'));
+    expect(await ask('岛上见过小鹿酱吗？'),isEmpty);
+    expect(await IslandNotebook.prompt(app,'昨天跟小鹿聊了什么？',clock,service:service),isEmpty);
+    expect(await IslandNotebook.prompt(app,'昨天跟小鹿聊了什么？',clock,
+        service:service,recent:['fishbowl:other:last']),isEmpty);
     expect(await ask('查一下岛上朝日的记录'),contains('和朝日看灯'));
     expect(await ask('2月30日岛上遇到日月了吗？'),isEmpty);
     expect(await ask('别查岛上的日月'),isEmpty);

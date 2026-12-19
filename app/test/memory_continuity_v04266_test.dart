@@ -1,3 +1,4 @@
+import '../lib/core/memory/turn_recall_trace.dart';
 import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
@@ -111,6 +112,39 @@ void main() {
         'created_at': at.millisecondsSinceEpoch, 'updated_at': at.millisecondsSinceEpoch,
       });
     }
+    test('only successful submitted revision advances recall, never its neighbors', () async {
+      const text = '海边拾到蓝色贝壳';
+      for (final id in ['kept', 'removed', 'changed']) {
+        await rawMemory(id, text);
+      }
+      final trace = TurnRecallTrace();
+      for (final id in ['kept', 'removed', 'changed']) {
+        final item = (await db.memoryById(id))!;
+        trace.section('memory', 'section-$id', TurnRecallTrace.provenance(item));
+      }
+      await db.relevantMemories(text, deferUntilCommit: true, now: at);
+      expect((await db.memoryById('kept'))!.recallCount, 0);
+      final request = trace.snapshot([
+        {'role':'system', 'content':'section-kept section-changed'},
+        {'role':'user', 'content':'section-removed'},
+      ], 'first');
+      final sql = await db.database;
+      await sql.update('memory_items', {'updated_at': at.millisecondsSinceEpoch + 1},
+          where: 'id=?', whereArgs: ['changed']);
+      await expectLater(sql.transaction<void>((txn) async {
+        await TurnRecallTrace.recordSubmittedMemories(txn, request, text, at);
+        throw StateError('cancelled');
+      }), throwsStateError);
+      expect((await db.memoryById('kept'))!.recallCount, 0);
+      await sql.transaction((txn) =>
+          TurnRecallTrace.recordSubmittedMemories(txn, request, text, at));
+      expect((await db.memoryById('kept'))!.recallCount, 1);
+      for (final id in ['removed', 'changed']) {
+        final item = (await db.memoryById(id))!;
+        expect(item.recallCount, 0);
+        expect(item.expressionCount, 0);
+      }
+    });
     test('specific old low importance memory survives more than 180 unrelated pinned facts', () async {
       for (var i = 0; i < 200; i++) { await rawMemory('unrelated$i', '园艺花盆$i', pinned: true); }
       await rawMemory('old', '海边拾到蓝色贝壳', importance: .15);

@@ -494,7 +494,9 @@ class SimulatedPhoneRepository {
       final item = pending[day];
       return item is! Map || ((item['next_at'] as num?)?.toInt() ?? 0) <= now.millisecondsSinceEpoch;
     }
-    final continuity = await db.latestDailyContinuity(limit: 180);
+    // Only the recent 14 continuity records are eligible for unsolicited
+    // repairs. Explicit pending retries keep their own source and schedule.
+    final continuity = await db.latestDailyContinuity(limit: 14);
     bool needsRepair(SimulatedPhoneEntry entry) =>
         entry.metadata['generation_mode'] == 'factual_fallback' ||
         (entry.metadata.isEmpty && SimulatedDiaryQuality.forbiddenBoilerplate.any(entry.body.contains));

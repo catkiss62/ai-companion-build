@@ -206,6 +206,7 @@
 # .ci/v0376-monitor.txt
 # Historical v0.37.5 monitor compatibility: .ci/v0375-monitor.txt
 # Historical v0.37.7 compatibility:
+# Historical source contract app/tools/validate_v0377_layered_memory_retrieval.py
 # Build AI Companion v0.37.7+96 APK (Layered Memory Retrieval)
 # AI-Companion-v0.37.7-96-Layered-Memory-Retrieval-APK.apk
 # .ci/v0377-monitor.txt

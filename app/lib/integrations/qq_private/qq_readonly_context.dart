@@ -7,6 +7,7 @@ import '../../core/fishbowl/island_recall.dart';
 import 'qq_archive_reader.dart';
 import '../../core/memory/memory_successor_recall.dart';
 import '../../core/database/app_database.dart';
+import '../../core/database/derived_source_store.dart';
 import '../../core/database/brain_work_fence.dart';
 import '../../core/memory/memory_grounding_policy.dart';
 import '../../core/memory/memory_retrieval_policy.dart';
@@ -72,7 +73,7 @@ class QqReadOnlyContext {
     final terms = ConversationRecallPolicy.searchTerms(query).take(16).toList();
     if (terms.isEmpty) return [];
     final rows = await _sql.query('memory_items',
-      where: "source_valid = 1 AND status = 'active' AND semantic_type IN ('current_fact','shared_experience') AND ("
+      where: "${DerivedSourceStore.readableMemory} AND status = 'active' AND semantic_type IN ('current_fact','shared_experience') AND ("
         '${List.filled(terms.length, "instr(lower(content || ' ' || tags || ' ' || subject_key || ' ' || topic_key), ?) > 0").join(' OR ')})',
       whereArgs: terms.map((s) => s.toLowerCase()).toList(),
       orderBy: 'importance DESC, retention_score DESC, updated_at DESC', limit: 400);
@@ -125,7 +126,7 @@ class QqReadOnlyContext {
     for (final value in raw['memories'] as List) {
       final stamp = MemoryRevisionSnapshot.decode(value);
       if (stamp == null) return false;
-      final rows = await _sql.query('memory_items', where: 'id = ?', whereArgs: [stamp.id], limit: 1);
+      final rows = await _sql.query('memory_items', where: 'id = ? AND ${DerivedSourceStore.readableMemory}', whereArgs: [stamp.id], limit: 1);
       if (rows.isEmpty) return false;
       final item = MemoryItem.fromDb(rows.single);
       await scope.resolveFor(rows);

@@ -14,6 +14,7 @@ import 'dream_material.dart';
 import 'dream_store.dart';
 import 'dream_catchup.dart';
 import 'dream_review_diagnostic.dart';
+import 'dream_review_budget.dart';
 
 typedef DreamReviewer = Future<Map<String, dynamic>?> Function(Map<String, Object?> material);
 
@@ -25,13 +26,6 @@ class DreamEngine {
   final DreamReviewer? reviewer;
   final SecureConfig secureConfig;
   final DeepSeekClient Function(Future<bool> Function() abort)? clientFactory;
-  static String _citedExcerpt(String text, String quote) {
-    if (text.length <= 480) return text;
-    final at = quote.isEmpty ? 0 : text.indexOf(quote);
-    final start = (at - 80).clamp(0, text.length - 480).toInt();
-    return text.substring(start, start + 480);
-  }
-
   static const requestBudgetKey = 'nightly_dream_request_budget_v1';
   static const catchupBatchKey = 'nightly_dream_catchup_batch_limit_v1';
 
@@ -170,7 +164,7 @@ class DreamEngine {
       }
       Map<String, dynamic>? payload = {'changes': <Object?>[]};
       Map<String, Object?>? requestAttempt;
-      Map<String,String>? excerptsSent;
+      Map<String,List<String>>? excerptsSent;
       if (needsReview) {
         final rules = (await db.listRuleLayers()).where((r) => r.key == '04_memory_rules');
         bool scopedEvidence(Map<String, dynamic> insight) {
@@ -208,26 +202,23 @@ class DreamEngine {
         final reviewModel = await FirstChannelModel.read(db);
         diagnostic['model'] = reviewModel.apiName;
         var inputText = jsonEncode(input);
-        if (phase == 'catchup_integrate' && inputText.length > 155000) {
-          // Retain every original's identity and its cited passage. The full
-          // originals remain available for final quote and revision checks.
-          final citations = <String,String>{};
-          for (final insight in [...usable, ...DreamContract.records((catchup!['draft'] as Map)['insights'])]) {
-            for (final ref in DreamContract.records(insight['evidence'])) {
-              citations[DreamContract.string(ref['id'])] = DreamContract.string(ref['quote']);
-            }
-          }
-          final excerpts = {for (final source in material.sources) source.id: _citedExcerpt(source.text, citations[source.id] ?? '')};
-          excerptsSent = excerpts;
-          input['sources'] = [for (final source in material.sources) {
-            'id':source.id, 'kind':source.kind, 'at':source.at, 'conditioned':source.conditioned,
-            'fresh':source.fresh, 'may_be_excerpt':true, 'text':excerpts[source.id],
-            if (source.formContextJson.isNotEmpty) 'form_context':DreamContract.decode(source.formContextJson),
-          }];
+        final budgetChars = 180000 - DreamContract.instruction.length -
+            DreamCatchup.instruction(phase).length - 1;
+        if (inputText.length > budgetChars ||
+            (phase == 'catchup_integrate' && inputText.length > 155000)) {
+          excerptsSent = DreamReviewBudget.compact(
+            input: input, sources: material.sources, budget: budgetChars,
+            insights: [
+              ...DreamContract.records(input['current']),
+              if (phase == 'catchup_integrate')
+                ...DreamContract.records((catchup!['draft'] as Map)['insights']),
+            ],
+          );
           inputText = jsonEncode(input);
+          diagnostic['historical_excerpts'] = true;
         }
         // Includes existing evidence and background, not just new chat text.
-        if (inputText.length + DreamContract.instruction.length + DreamCatchup.instruction(phase).length > 180000) {
+        if (inputText.length > budgetChars) {
           await db.setSettingsAtomically({
             phase == 'catchup_read' ? catchupBatchKey : 'nightly_dream_batch_limit_v1': '${(batchLimit ~/ 2).clamp(6,240)}',
             DreamStore.diagnosticKey: jsonEncode({...diagnostic, 'status': 'input_limit', 'failure_category': 'input_limit'}),
@@ -289,9 +280,8 @@ class DreamEngine {
       }
       // Integration has one overall mutation budget, not two changes per old batch.
       final tooMany = phase == 'catchup_integrate' && payload?['changes'] is List && (payload!['changes'] as List).length > 2;
-      final outsideExcerpt = excerptsSent != null && DreamContract.records(payload?['changes']).any((change) =>
-          DreamContract.records(change['evidence']).any((ref) =>
-              excerptsSent![ref['id']]?.contains(DreamContract.string(ref['quote'])) != true));
+      final outsideExcerpt = excerptsSent != null &&
+          !DreamReviewBudget.permits(excerptsSent, payload);
       final proposed = tooMany || outsideExcerpt ? null : DreamContract.apply(payload: payload, state: working,
           sources: material.sources, now: instant);
       if (proposed == null) {

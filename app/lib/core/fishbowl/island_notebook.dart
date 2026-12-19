@@ -53,10 +53,6 @@ abstract final class IslandNotebook {
         if(value is String && value.trim().length>=2) known.add(islandNickname(value));
       }
     }
-    for(final name in known.toList()..sort((a,b)=>b.length.compareTo(a.length))){
-      if(!q.contains(name) || _dayOnly.hasMatch(name) || _date.hasMatch(name)) continue;
-      q=q.replaceAll(name,save(name));
-    }
     final position=RegExp(r'(遇到|碰到|遇见|见过|见了|和|跟|与)(?:了)?'
         r'([^\s，。！？?、]{1,32}?)(?=了?吗|了?没|聊|说过|一起|的记录|[，。！？?]|$)');
     q=q.replaceAllMapped(position,(m){
@@ -70,7 +66,21 @@ abstract final class IslandNotebook {
       if(_history.hasMatch(name) || _date.hasMatch(name) || _dayOnly.hasMatch(name)) return m[0]!;
       return '岛上${save(name)}的记录';
     });
+    // Parse a full addressed name first. A known short name is not a
+    // prefix licence for a different person, even if the longer name is new.
+    for(final name in known.toList()..sort((a,b)=>b.length.compareTo(a.length))){
+      if(!q.contains(name) || _dayOnly.hasMatch(name) || _date.hasMatch(name)) continue;
+      final token=RegExp(RegExp.escape(name)+r'(?=$|[\s，。！？?、]|的|呢|吗|在|去|有没有|怎么样|怎么|是否|后来|最近|和|跟|与|聊|说|还|来了)');
+      if(token.hasMatch(q)) q=q.replaceAll(token,save(name));
+    }
     return (remaining:q,names:names.toList());
+  }
+
+  static bool _mentionsName(String body,String name) {
+    final pattern=RegExp(r'(?:^|[\s，。！？?、；：:「“‘『《]|遇到|遇见|看见|见过|见了|碰到|撞见|跟|与|和|找|叫|约|是|给|对|向|邀请|问|认识|还有|拜访|拜访了|告诉|又遇到|岛友|朋友|了)'
+        +RegExp.escape(name)+
+        r'(?=$|[\s，。！？?、；：:」”’』》]|一起|在|去|的|看|聊|又|还|说|见|回|玩|吃|做|约|喝|邀|来|也|坐|走|送|问|到|有|没|给|和|跟|与|打|开|了|拿|分享|讲|带|碰|逛|跑|把|想|吹|听|发|笑|买|准备|已经)');
+    return pattern.hasMatch(body.toLowerCase());
   }
 
   static Future<String> prompt(AppDatabase db,String question, DateTime now,
@@ -78,7 +88,8 @@ abstract final class IslandNotebook {
     if (db.isSimulation || question.isEmpty || question.length>240 || _stop.hasMatch(question)) return '';
     final explicit = _island.hasMatch(question);
     final follow = _follow.hasMatch(question) && recent.any((id)=>id.startsWith('fishbowl:'));
-    if (!follow && !explicit && !(_query.hasMatch(question) && _history.hasMatch(question))) return '';
+    if (!explicit && (!follow ||
+        RegExp(r'QQ|[qQ]群|群聊|群里|群友|私聊|游戏厅|沉浸房间',caseSensitive:false).hasMatch(question))) return '';
     final api = service ?? IslandService.instance;
     try {
       final profile=await api.current();
@@ -102,7 +113,7 @@ abstract final class IslandNotebook {
       // specific old name should not have to compete against 96 newer notes.
       String match(String column) => tokens.isEmpty ? '' :
           " AND (${List.filled(tokens.length,'instr(lower($column),?)>0') .join(parsed.names.isEmpty ? ' OR ' : ' AND ')})";
-      if (!explicit && !linked && tokens.isEmpty) return '';
+      if (!explicit && !linked) return '';
       var date = '';
       final relative = RegExp('大前天|前天|昨天|今天').firstMatch(rest);
       if (relative!=null) {
@@ -128,7 +139,7 @@ abstract final class IslandNotebook {
       void consider(String body,int at,bool archived){
         final hit=tokens.where(body.toLowerCase().contains).length;
         if (tokens.isNotEmpty && hit==0) return;
-        if (!explicit && !linked && tokens.length>2 && hit<2) return;
+        if (parsed.names.any((name)=>!_mentionsName(body,name))) return;
         if (body.trim().isEmpty || (archived && body.length>400)) return;
         final excerpt=String.fromCharCodes(body.runes.take(220));
         scored.add((rank:hit*3+(archived?0:1),at:at,

@@ -4,6 +4,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/memory_item.dart';
 import 'memory_revision.dart';
+import 'memory_retrieval_policy.dart';
 
 /// Transient, per-request evidence. Only the generation that commits may
 /// publish this snapshot. The redacted diagnostics do not read its setting.
@@ -20,6 +21,7 @@ class TurnRecallTrace {
     final source = MemorySourceContext.decode(item.sourceContextJson);
     return {
       'id': item.id,
+      'memory_updated_ms': item.updatedAt.millisecondsSinceEpoch,
       'actor': item.actorKey,
       'source_turn': <Map<String, Object?>>[
         for (final role in ['user', 'assistant'])
@@ -167,6 +169,41 @@ class TurnRecallTrace {
             },
       ],
     };
+  }
+
+  // Count only the selected answer's submitted sections, in the same
+  // transaction as that answer. A candidate, failed draft, or delayed
+  // post-turn job must never advance the cooldown of another turn.
+  static Future<void> recordSubmittedMemories(DatabaseExecutor txn,
+      Map<String, Object?> snapshot, String reply, DateTime at) async {
+    final sections = snapshot['request_sections'];
+    if (sections is! List) return;
+    final versions = <String, int>{
+      for (final row in sections.whereType<Map>())
+        if (row['kind'] == 'memory' && row['status'] == null &&
+            row['id'] is String && row['memory_updated_ms'] is int)
+          row['id'] as String: row['memory_updated_ms'] as int,
+    };
+    if (versions.isEmpty) return;
+    final rows = await txn.query('memory_items',
+      where: "source_valid=1 AND status='active' AND id IN (${List.filled(versions.length, '?').join(',')})",
+      whereArgs: versions.keys.toList());
+    final timestamp = at.millisecondsSinceEpoch;
+    for (final row in rows) {
+      final item = MemoryItem.fromDb(row);
+      if (versions[item.id] != item.updatedAt.millisecondsSinceEpoch) continue;
+      final match = MemoryRetrievalPolicy.evaluate(query: reply, item: item,
+          now: at, enforceCooldown: false);
+      // A strong textual match is evidence of expression, not proof of causality.
+      final expressed = match.direct && match.strongEvidence;
+      await txn.update('memory_items', {
+        'last_recalled_at': timestamp,
+        'recall_count': item.recallCount + 1,
+        'retention_checked_at': timestamp,
+        if (expressed) 'last_expressed_at': timestamp,
+        if (expressed) 'expression_count': item.expressionCount + 1,
+      }, where: 'id = ?', whereArgs: [item.id]);
+    }
   }
 
   static Future<List<dynamic>> read(DatabaseExecutor db) async {

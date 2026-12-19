@@ -17,7 +17,7 @@ class MemoryContext {
     required this.threads,
     this.experienceSources = const [],
     this.islandIdentity = IslandIdentity.empty,
-    this.qqContext='',this.qqEvidence,
+    this.qqContext='',this.qqEvidence,this.qqLookup=false,
   });
 
   final List<MemoryItem> stableUser;
@@ -32,6 +32,7 @@ class MemoryContext {
   final IslandIdentity islandIdentity;
   final String qqContext;
   final QqContextEvidence? qqEvidence;
+  final bool qqLookup;
 
   bool get isEmpty => stableUser.isEmpty && aiSelf.isEmpty && preferences.isEmpty &&
       relevant.isEmpty && inferences.isEmpty && history.isEmpty &&
