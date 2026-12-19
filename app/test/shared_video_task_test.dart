@@ -606,4 +606,39 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  test('audit-foreground', () async {
+    saved['phase']='waiting';
+    host.setMockMethodCallHandler(WifiVideoClient.channel,(c) async {
+      calls.add(c.method);
+      if(c.method=='loadJob') return jsonEncode(saved);
+      if(c.method=='saveJob') {saved=jsonDecode(c.arguments['value']);return null;}
+      if(c.method=='network') return true;
+      if(c.method=='begin') throw PlatformException(code:'foreground',message:'return to foreground');
+      return null;
+    });
+    final task=SharedVideoTask(database:db);
+    addTearDown(task.dispose);
+    await task.initialize();
+    await Future<void>.delayed(const Duration(milliseconds:10800));
+    int count(String k)=>calls.where((s)=>s==k).length;
+    print("AUD612 foreground post=${count('begin')} saves=${count('saveJob')} status=${task.shortStatus}");
+  });
+  test('audit-uniform', () async {
+    var n=0;
+    host.setMockMethodCallHandler(WifiVideoClient.channel,(c) async {
+      if (c.method=='pickLocal') return {'uri':'content://test/${++n}', 'bytes':300, 'duration':150000,'filename':'clip$n.mp4'};
+      return null;
+    });
+    final task=SharedVideoTask(database:db);
+    addTearDown(task.dispose);
+    await task.pickLocal((_)async=>true);
+    expect(task.uniform,isFalse);
+    task.setUniform(true);
+    task.note.text='only first';
+    await task.pickLocal((_)async=>true);
+    expect(n,2);
+    print('AUD612 uniform second=${task.uniform} noteempty=${task.note.text.isEmpty}');
+  });
+
 }
