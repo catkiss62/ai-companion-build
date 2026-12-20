@@ -1,8 +1,3 @@
-import 'package:ai_companion_localfirst/core/perception/current_device_context_refresher.dart';
-import 'package:ai_companion_localfirst/core/platform/android_bridge.dart';
-import 'package:ai_companion_localfirst/core/desire/fatigue_affect_controller.dart';
-import 'package:ai_companion_localfirst/core/memory/monthly_rest_days.dart';
-import 'package:ai_companion_localfirst/core/perception/weather_context.dart';
 import 'dart:convert';
 import 'dart:math';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -22,32 +17,6 @@ import 'package:ai_companion_localfirst/core/models/proactive_frequency.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-
-class _AuditApp4 extends Fake implements AndroidBridge {
-  _AuditApp4(this.mode,this.stamp);
-  final String mode;
-  final DateTime stamp;
-  int retries=0;
-  UsageEventInfo event(String label,int ms)=>UsageEventInfo(
-    packageName:label=='Edge'?'com.microsoft.emmx':'com.test.video',
-    timestamp:stamp.add(Duration(milliseconds:ms)),eventType:'foreground',
-    appLabel:label,appCategory:label=='Edge'?'browser':'video',
-    contextSource:ms<0?'usage_events':'accessibility_window');
-  @override
-  Future<DevicePerceptionState> getPerceptionState() async=>DevicePerceptionState(
-    usageAccess:mode=='stale',screenInteractive:true,deviceLocked:false,
-    notificationListenerConnected:false,accessibilityConnected:true);
-  @override
-  Future<List<UsageEventInfo>> getRecentUsage({int minutes=60}) async=>[
-    if(mode=='stale')event('Video',-60000),
-    if(!mode.startsWith('retry'))event('Edge',mode=='same'?0:8)
-  ];
-  @override
-  Future<UsageEventInfo?> resolveCurrentAppWithRetries() async {
-    retries++;
-    return event('Edge',mode=='retrySame'?0:230);
-  }
-}
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
@@ -93,57 +62,6 @@ void main() {
         cedarShareThoughtId: thoughtId,
         cedarShareGameId: thoughtId == null ? null : 'market',
       );
-
-  for(final scenario in ['quiet','firstChat','preSettled','awakeAllNight']){
-    test('AUD4 rhythm sleep $scenario', () async {
-      final c=FatigueAffectController(db);
-      await wake(8,30,6);
-      await c.recordAutonomousExertion(bodyFatigue:.80, source:'test',now:time(0,10,6));
-      final before=(await c.snapshot(now:time(0,11,6))).sleepDebt;
-      if(scenario=='preSettled') await c.snapshot(now:time(8,29,6));
-      if(scenario=='awakeAllNight'){
-        for(int i=1;i<=8;i++){
-          await db.insertMessage(ChatMessage(id:'m-$i',role:'user',content:'我还没睡',createdAt:time(i,0,6)));
-        }
-      }
-      if(scenario!='quiet')await db.insertMessage(ChatMessage(id:'chat',role:'user',content:'早上好',createdAt:time(8,31,6)));
-      final after=(await c.snapshot(now:time(8,32,6))).sleepDebt;
-      final later=(await c.snapshot(now:time(10,31,6))).sleepDebt;
-      print('AUD4 rhythm sleep=$scenario before=$before morning=$after later=$later');
-    });
-  }
-  test('AUD4 rhythm three dates, different wake and roster', () async {
-    await wake(8,0,5);
-    await wake(8,37,6);
-    await wake(9,0,7);
-    await MonthlyRestDays(time(0),[6]).save(db);
-    final trace=<String>[];
-    for(final d in [5,6,7]){
-      final t=time(8,36,d);
-      final b=await budget(t);
-      final schedule=await DailyWakeStore.read(await db.database,t);
-      final floor=DesireCorePolicy.circadianFatigueFloor(t,wakeAt:schedule.wakeAt);
-      final roster=await MonthlyRestDays.forPrompt(db,t);
-      trace.add('$d:${schedule.wakeAt.hour}:${schedule.wakeAt.minute}/night=${b.night}/floor=${floor.toStringAsFixed(3)}/${roster?.split("\n")[1].split("；").first}');
-    }
-    print("AUD4 rhythm roster=$trace");
-  });
-  test('AUD4 rhythm weather display timestamp', () async {
-    final weather=WeatherContext.describe(city:'测试市',fetchedAt:time(8,35,6),
-      current:{'condition':{'text':'小雨'},'temperature':{'value':12,'unit':'°C'}});
-    print('AUD4 rhythm weather=$weather');
-  });
-
-  for(final mode in ['same','late','retrySame','retryLate','stale']){
-    test('AUD4 rhythm bridge $mode',()async{
-      final instant=time(14);
-      final android=_AuditApp4(mode,instant);
-      final capture=await CurrentDeviceContextRefresher(db:db,android:android)
-          .refresh(reason:'prompt_proactive',now:instant);
-      final saved=await db.activeAwarenessObservations(now:instant);
-      print('AUD4 rhythm bridge=$mode capture=${capture!=null} seen=${capture?.usage.map((e)=>e.appLabel).toList()} selected=${capture?.interpretation.currentAppLabel} retries=${android.retries} saved=${saved.where((e)=>e.kind=="current_app").map((e)=>e.summary).toList()}');
-    });
-  }
   Future<CedarGameSession> session({bool shared = false, DateTime? at}) async {
     final game = CedarGameSession(
       id: 'session-market',

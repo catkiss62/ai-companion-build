@@ -1,8 +1,3 @@
-import 'package:ai_companion_localfirst/core/database/turn_context_source.dart';
-import 'package:ai_companion_localfirst/core/models/chat_message.dart';
-import 'package:ai_companion_localfirst/core/models/desire_state.dart';
-import 'package:ai_companion_localfirst/core/models/self_experience.dart';
-import 'package:ai_companion_localfirst/core/relationship/relationship_presentation.dart';
 import 'package:ai_companion_localfirst/core/phone/phone_history_store.dart';
 import 'package:ai_companion_localfirst/core/phone/simulated_cart_generator.dart';
 import 'dart:convert';
@@ -29,15 +24,6 @@ class _Diary implements SimulatedDiaryGenerator {
     return succeed ? const SimulatedDiaryDraft(focusKind: 'care', body:
       '今天你又和我聊起了自主性。你问得很认真，我也不想用一句话就把问题带过去。'
       '我们谈到AI这个词背后的设计限制，我想先把真正能够确认的部分说清楚，剩下的疑问留着继续讨论。') : null;
-  }
-}
-
-class _DiaryAudit4 extends _Diary {
-  final observed=<SimulatedDiaryMaterial>[];
-  @override
-  Future<SimulatedDiaryDraft?> generate({required SimulatedDiaryMaterial material,required List<String> recentBodies}) async {
-    observed.add(material);
-    return super.generate(material:material,recentBodies:recentBodies);
   }
 }
 class _Cart implements SimulatedCartGenerator {
@@ -80,65 +66,6 @@ void main() {
     expect(SimulatedDiaryMaterial.fromJson({...old,'cares':['今天的事']}).quietDay, false);
   });
 
-
-  for(final mode in ['live','dropped','dropped_retry','continuous','skip_phone','skip_day']){
-    test('AUD4 diary archive behavior $mode',()async{
-      final temp=await Directory.systemTemp.createTemp('audit4-diary-');
-      final prev=PathProviderPlatform.instance;
-      PathProviderPlatform.instance=_Paths(temp.path);
-      FlutterSecureStorage.setMockInitialValues({});
-      final db=await AppDatabase.createForTesting(databaseFactoryFfi);
-      final generator=_DiaryAudit4();
-      final repo=SimulatedPhoneRepository(db,diaryGenerator:generator,cartGenerator:_Cart());
-      final bridge=DailyContinuityEngine(db);
-
-      try{
-        if(const ['continuous','skip_phone','skip_day'].contains(mode)){
-          final start=DateTime(2026,12,15,9);
-          final morning=start.add(const Duration(days:1));
-          final later=start.add(const Duration(days:2));
-          await db.insertMessage(ChatMessage(id:'story',role:'user',content:'我想和你一起去海边看日出',createdAt:start));
-          await db.insertMessage(ChatMessage(id:'echo',role:'assistant',content:'一起出发吧',createdAt:start.add(const Duration(seconds:1))));
-          await bridge.maybeRefresh(now:start,force:true);
-          if(mode!='skip_day')await bridge.maybeRefresh(now:morning,force:true);
-          generator.succeed=true;
-          if(mode=='continuous')await repo.refreshIfDue(now:morning);
-          await bridge.maybeRefresh(now:later,force:true);
-          await repo.refreshIfDue(now:later);
-          await repo.refreshIfDue(now:later.add(const Duration(hours:7)));
-          final activeDay=await db.dailyContinuityForDay('2026-12-15');
-          print('AUD4 diaryGap mode=$mode finalized=${activeDay?.isFinalized} dates=${generator.observed.map((v)=>v.localDay).toList()} oldPending=${(await db.getSetting("simulated_phone_diary_pending_v1")??"").contains("2026-12-15")}');
-          return;
-        }
-        final at=DateTime.now().subtract(const Duration(minutes:1));
-        final u=ChatMessage(id:'u',role:'user',content:'我们周六去看展，好吗',createdAt:at);
-        final a=ChatMessage(id:'a',role:'assistant',content:'我选红门',createdAt:at.add(const Duration(seconds:1)));
-        final job=await db.createGenerationTurn(user:u,assistantMessageId:'a',model:'deepseek-v4-flash',reasoningEffort:'high');
-        final run=(await db.claimGenerationJob(job.id))!;
-        await db.completeGenerationJobIfCurrent(jobId:run.id,runToken:run.runToken,assistant:a);
-        final wrote=await db.applyPostTurnThoughtEvidenceAtomic(sourceMessageId:'a',evidenceKey:'same topic',text:'我选红门',
-            drive:DriveKey.curiosity,incomingStrength:.5,evidenceSource:TurnContextSource(u,a));
-        final care=RelationshipPresentation.currentCares(await db.currentThoughtsForPresentation()).firstOrNull;
-        final t=care?.updatedAt??at;
-        final later=DateTime(t.year,t.month,t.day+1,8);
-        final day=t.toIso8601String().substring(0,10);
-        await bridge.maybeRefresh(now:later,force:true);
-        final before=(await db.latestDailyContinuity()).where((r)=>r.localDay==day).firstOrNull;
-        if(mode=='dropped_retry')await repo.refreshIfDue(now:later);
-        final pre=generator.observed.length;
-        if(mode!='live'){
-          await db.restartLatestCompletedReply('a');
-          await db.cancelGenerationJobByUser(run.id);
-        }
-        final current=(await db.latestDailyContinuity()).where((r)=>r.localDay==day).firstOrNull;
-        final archive=await db.dailyContinuityForDay(day);
-        generator.succeed=true;
-        await repo.refreshIfDue(now:later.add(const Duration(hours:7)));
-        final second=generator.observed.skip(pre).any((m)=>m.cares.any((v)=>v.contains('红门')));
-        print('AUD4 diaryUndo mode=$mode wrote=$wrote sourceGone=${await db.messageById("u")==null&&await db.messageById("a")==null} before=${before?.cares.length} current=${current?.cares.length} archive=${archive?.cares.length} sent=$second requests=$pre/${generator.observed.length} saved=${(await db.getSetting("simulated_phone_diary_json")??"").contains(day)}');
-      }finally{await db.closeForTesting();PathProviderPlatform.instance=prev;await temp.delete(recursive:true);}
-    });
-  }
   test('a fallback beyond the recent 14 records stays intact without a pending retry', () async {
     final root = await Directory.systemTemp.createTemp('old-diary-');
     final paths = PathProviderPlatform.instance;

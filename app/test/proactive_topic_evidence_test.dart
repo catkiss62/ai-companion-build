@@ -182,20 +182,6 @@ void main() {
     expect(corrected.prompt, contains('"status":"unfinished"'));
   });
 
-
-  for(final line in ['第十集看完了','第10集看完了','刚看完两集','前十集看完了','刚看完10集','这季看完了',
-    '大结局看完了','我明天看完','我明天再看完吧','我下周再看完','我看完了吗？','朋友小明把《潮汐邮局》看完了',
-    '我还没看完','我本来打算看完','今天把它看完了']) {
-    test('AUD4 delivery topic $line',()async {
-      await say('progress','《潮汐邮局》看到第十集',0);
-      await say('update',line,93);
-      final out=await recall();
-      final check=await recall(withSeed:false);
-      final progress=ProactiveTopicEvidence.progressIn(line,viewing:true);
-      print('AUD4 delivery topic=$line progress=${progress?.name} done=${out.completed} inPrompt=${out.prompt.contains(line)} named=${check.completed}');
-    });
-  }
-
   test('episode completion is independent of word order', () {
     for (final text in ['第十集看完了', '看完第十集了']) {
       expect(ProactiveTopicEvidence.progressIn(text, viewing: true), TopicProgress.ongoing);
