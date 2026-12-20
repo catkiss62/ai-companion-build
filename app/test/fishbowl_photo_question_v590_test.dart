@@ -245,6 +245,26 @@ void main() {
       eraseCredential: () async {},
     );
   });
+
+  test('AUD6 recall decisions',()async{
+    for (final text in ['看看你刚发的那张照片里有什么','看看你刚发的那张照片里有什么，不用再发给我',
+      '看看你刚发的那张照片，先别给我发','我不想看鱼缸岛的那张照片','鱼缸岛这张照片不要给我看',
+      '鱼缸岛这张照片不要发给我','给我看看你刚发的那张岛照','你看看这张岛照，别发给我',
+      '不用再给我发鱼缸岛的照片','你刚发的岛照里有谁，别再发一次','鱼缸岛那张照片发给我，算了，别发了',
+      '鱼缸岛那张照片发给我，算了，取消','鱼缸岛你上次给我看过的那张照片真漂亮',
+      '你刚发的那张合影看看就行，不要分享给我','鱼缸岛昨天那张照片里是什么？','鱼缸岛那张照片不用再看了',
+      '我没让你看这张岛照','这张岛照好看，给我看看','看看这张岛照，不用识图']){
+      String plan(bool? view){
+        final owner=DshOwner.parse(text);
+        final q=IslandPhotoQuestion.detect(owner,recentPhotoId:'last_image',hasNewImage:false,view:view,inIslandThread:true);
+        final local=DshAppTools(service:service,owner:owner,nonce:'n',messageId:'m',at:now,stopped:()async=>false,
+          attach:(_)async{},recent:const [],photoQuestion:q,readPhoto:(_,q,query,stopped)async=>'合成描述');
+        return '${q?.inspect}/${q?.send}/${q?.fromChat}/${local.contains("app_island_attach")}';
+      }
+      print('AUD6 recall send=$text auto=${plan(null)} yes=${plan(true)} no=${plan(false)}');
+    }
+  });
+
   test(
     'direct inspection reaches the private answer with no publish, catalog or second request',
     () async {

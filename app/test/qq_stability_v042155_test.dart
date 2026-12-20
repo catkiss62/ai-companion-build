@@ -1,3 +1,4 @@
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_reply_tasks.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:qq_private_bridge/qq_private_bridge.dart';
@@ -21,6 +22,68 @@ void main() {
     final seq=(await store.append(fence:fence,scope:'fixture',kind:'group',target:'g',platformId:id,sender:'peer',text:'合成问题',observedAt:now,receivedAt:now,policy:'policy'))!;
     return (await store.claim(fence,cid,seq,now,policy:'policy'))!;
   }
+
+  for(final mode in ['normal','mention','unknown','partial','archFail','consumed','sentBefore','fresh','changed','watch','restart']){
+    test('AUD6 qsend delayed AT $mode',()async{
+      final b=await batch('original'),fence=await store.capture(conversationId:cid),retry=QqReplyRecovery(store),tasks=QqReplyTasks(store);
+      final at=now;
+      var scheduled=false;
+      if(mode=='sentBefore'){await store.mark(b,'sent');}
+      else {
+        if(mode=='consumed')await tasks.addressed(b);
+        scheduled=await retry.markFailedAndDefer(b,now);
+      }
+      now+=1000;
+      final later=mode=='fresh';
+      final seq=mode=='normal'||mode=='changed'?null:await store.append(fence:fence,scope:'fixture',kind:'group',target:'g',platformId:later?'other':'original',sender:'peer',
+        text:later?'新的消息':'合成问题',observedAt:later?now:at,receivedAt:now,mentioned:true,policy:'policy');
+      final next=seq==null?null:await store.claim(fence,cid,seq,now,policy:'policy');
+      var priorVisible=false;
+      if(next!=null){
+        final prior=await tasks.pending(next,now,'policy');
+        priorVisible=prior!=null;
+        if(mode=='consumed'&&prior!=null)await tasks.consume(next,prior,cancel:false);
+        final state=switch(mode){
+          'unknown'=>'send_uncertain','partial'=>'partially_sent','archFail'=>'sent_archive_failed','watch'=>'watching',_=>'sent'};
+        if(state=='sent'||state=='partially_sent'){
+          await tasks.plan(next,state=='sent'?1:2);
+          store.received(next,1,platformId:'reply-sim1');
+          await tasks.confirmed(next,1,'已经回了',false,'');
+          await store.sentPart(next,1,'已经回了','',now);
+        }
+        await store.mark(next,state);
+      }
+      if(mode=='restart')await store.recover(fence);
+      var polls=0,claims=0,original=false,atRead=false;
+      for(var tick=0;tick<5;tick++){
+        now=at+15000+5000*tick;
+        final due=await retry.due(fence,now,{});
+        if(due.contains(cid)){
+          polls++;
+          final active=await retry.claim(fence,cid,now,mode=='changed'?'changed':'policy');
+          if(active!=null){
+            claims++;original=active.id==b.id;atRead=await store.mentioned(active);
+            await store.mark(active,'watching');
+          }
+        }
+      }
+      final all=await (await db.database).query('qq_archive',columns:['seq','role'],where:'conversation_id=?',whereArgs:[cid]);
+      print('AUD6 qsend late=$mode deferred=$scheduled seqSame=${next?.through==b.through} prior=$priorVisible msgs=${all.length} polls=$polls claims=$claims original=$original direct=$atRead');
+    });
+  }
+  test('AUD6 qsend queue same-id two targets',()async{
+    final fence=await store.capture();
+    final buffer=QqIngressBuffer();
+    final events=<String>[];
+    for(final g in ['A','B','A']){
+      await buffer.hold({'id':'s','group_openid':g,'_trusted_event_type':'GROUP_AT_MESSAGE_CREATE'},true,fence,'policy',now);
+      await store.append(fence:fence,scope:'fixture',kind:'group',target:g,platformId:'s',sender:'peer',text:'q',observedAt:now,receivedAt:now,policy:'policy');
+    }
+    await buffer.drain(fence,'policy',now,(e,_,_)async{events.add(e['group_openid'] as String);return true;});
+    final a=await store.pending(QqStore.conversationId('fixture','group','A'));
+    final b=await store.pending(QqStore.conversationId('fixture','group','B'));
+    print('AUD6 qsend buffered=$events direct=${a.length}/${b.length}');
+  });
   test('only a known unsent transport failure or temporary HTTP error is retryable',() {
     expect(QqFailure.retryable(QqApiException('network')),true);
     expect(QqFailure.retryable(QqApiException('http_429')),true);

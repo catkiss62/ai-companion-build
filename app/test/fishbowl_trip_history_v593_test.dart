@@ -104,6 +104,57 @@ void main() {
     'ts': now.millisecondsSinceEpoch ~/ 1000,
   };
 
+
+  for(final mode in ['match','simple','activity','separator','wrong','wrongSpot','enroute','stale','late','old','offsite','sameTime']){
+    test('AUD6 social location $mode',()async{
+      await trip('test_me','书店',mode=='late'?121:5);
+      final timestamp=now.millisecondsSinceEpoch~/1000;
+      status.addAll({
+        'isle':{'here':true,'where':mode=='wrongSpot'?'码头':'书店',
+          if(mode=='enroute')'traveling':true},
+        'now_line':switch(mode){
+          'simple'=>'正在书店',
+          'activity'=>'正在书店看书',
+          'separator'=>'正在书店 · 看书',
+          'wrong'=>'正在码头',
+          'wrongSpot'=>'正在书店',
+          'offsite'=>'在路上，预计十分钟后到达书店',
+          _=>''},
+        'now_at':timestamp-(mode=='old'?100:mode=='sameTime'?300:0),
+        if(mode=='stale')'stale':true,
+      });
+      await service.refresh(nonce);
+      final current=await wish('test_me');
+      print('AUD6 social location=$mode stage=${await state("test_me")} report=${current["report"]} closed=${current["phase"]} writes=$writes');
+    });
+  }
+  for(final mode in ['ok','only','not','before','wait','future','detour','other','stale','queued','denied','accept','pending_time','negative','question','fee']){
+    test('AUD6 social status $mode',()async{
+      await trip('order','书店',5);
+      final row={...arrival('r_order', mode=='other'?'花店':'书店'),
+        'ref':'order','ok':true,'state':switch(mode){
+         'queued'=>'queued','denied'=>'failed','accept'=>'accepted','only'=>'arrived',_=>'done'},
+        'facts':switch(mode){
+         'not'=>'还没到达书店','before'=>'到达之前请耐心等待','wait'=>'等待抵达书店',
+         'future'=>'到达书店后会通知你。','detour'=>'已改道，在去码头的路上。',
+         'negative'=>'未能抵达书店','question'=>'是否到达书店？','fee'=>'停车已扣费。','pending_time'=>'已出发',
+         'only'=>'',_=>'已到达书店'},
+        if(mode=='fee')'spent_coin':1,
+        if(mode=='pending_time')'arrived_at':now.millisecondsSinceEpoch~/1000+600,
+        if(mode=='stale')'stale':true,
+      };
+      ledger=[row];
+      await service.syncReceiptsOnce();
+      final current=await wish('order');
+      final first=await state('order');
+      final history=(await db.query('island_stories')).length;
+      now=now.add(const Duration(minutes:6));
+      ledger=[{...arrival('r_order','书店'),'ok':true,'facts':'已到达书店。','ref':'order'}];
+      await service.syncReceiptsOnce();
+      print('AUD6 social status=$mode raw=${islandReceiptStage(row)} first=$first report=${current["report"]} phase=${current["phase"]} stories=$history final=${await state("order")} writes=$writes');
+    });
+  }
+
   test('identified final evidence does not require a second success flag', () {
     expect(islandReceiptPlaces({
       'where': {'place_name': '广场', 'to': '渡口'},

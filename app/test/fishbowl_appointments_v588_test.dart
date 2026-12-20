@@ -167,6 +167,59 @@ void main() {
   });
   tearDown(() async => db.close());
 
+
+  for(final mode in ['accepted','proposed','cancelled','started','stale','asleep','already','nearby','planonly','negated','otherBusy','overlap','different','promise','promiseCancelled','promiseConflict']){
+    test('AUD6 social meeting $mode',() async{
+      if(['proposed','cancelled','started'].contains(mode)) meets=[meet(mode)];
+      if(mode=='stale') stale=true;
+      if(mode=='asleep') resting=true;
+      if(mode=='already') line='在山间书店';
+      if(mode=='nearby') line='在山间书店旁的花店';
+      if(mode=='planonly') line='在码头，打算晚点去山间书店';
+      if(mode=='negated') line='在港口，尚未到达山间书店';
+      if(mode=='otherBusy') line='正在前往花店';
+      if(mode=='overlap'||mode=='different'){
+        meets.add({...meet(),'meet_id':'meet2','with':'小橙子','due':due~/1000+240,
+            'place_name':'灯塔公园','place':'B-0199'});
+        if(mode=='different')line='在山间书店';
+      }
+      if(mode.startsWith('promise')){
+        meets=[];
+        ties=[{'kind':'promise','who_name':'小橙子','what':switch(mode){
+          'promiseCancelled'=>'今天不去灯塔公园见面了',
+          'promiseConflict'=>'今天不去灯塔公园见面，明天再约',
+          _=>'今天一起去灯塔公园见面'},'due':due~/1000}];
+      }
+      await check();
+      final initial=await cue();
+      final early=host.attempts;
+      if(mode=='otherBusy')line='在花店';
+      if(mode!='asleep'){await online(1);await check();}
+      final second=host.attempts;
+      if(['accepted','overlap','different','proposed'].contains(mode)){
+        await online(10);
+        await check();
+      }
+      final journal=(await db.rawQuery("SELECT name FROM sqlite_master WHERE name='island_meeting_checks'")).isNotEmpty ? await db.query('island_meeting_checks') : <Map<String,Object?>>[];
+      print('AUD6 social meeting=$mode wake=$early/$second/${host.attempts} agency=${calls.where((e)=>e=="agency").length} count=${await count("confirmed")}/${await count("arrived")} cue=${initial.contains("山间书店")}/${initial.contains("灯塔公园")} marked=${journal.map((e)=>e["requested"]).toList()}');
+    });
+  }
+  for(final mode in ['matching','changed','proposed','cancelled','busy','other']){
+    test('AUD6 social change $mode',()async{
+      busy=true;await check();busy=false;
+      if(mode=='other'||mode=='matching'){
+        await service.recordAppointmentPlan('fish',epoch,{'answer':{'world':{'do':'walk','to':mode=='other'?'其他书店':'山间书店'}}});
+      }
+      if(mode=='changed')meets=[{...meet(),'place':'B-2','place_name':'灯塔公园'}];
+      if(mode=='proposed'||mode=='cancelled')meets=[meet(mode)];
+      if(mode=='busy')busy=true;
+      await online(1);await check();
+      final first=host.attempts;
+      await online(1);busy=false;await check();
+      print('AUD6 social change=$mode wake=$first/${host.attempts} cue=${(await cue()).contains("灯塔公园")} planned=${await count("planned")}');
+    });
+  }
+
   const lunch = {
     'kind': 'promise',
     'who_name': '邻居',

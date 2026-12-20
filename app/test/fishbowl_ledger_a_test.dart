@@ -80,6 +80,110 @@ void main() {
   const known = {'kind': 'known', 'coin': '100.01'};
   const open = {'kind': 'open'};
 
+
+  for(final mode in ['timeout','nestedTimeout','duplicate','unknown','unavailable','quote','refusal','pendingFlag','ackLateNo','ackLateYes','charged','chargedLate','mixed']){
+    test('AUD6 settlement $mode',() async {
+      const ref='audit_order';
+      const charged={'state':'done','ok':true,'spent_coin':'65','receipt_id':'receipt_a6'};
+      const denial={'ok':false,'code':'WORLD_REFUSED'};
+      await reserve('a6',ref:ref,charge:known);
+      final row=<String,dynamic>{
+        'ref':ref,
+        if(mode=='timeout')...{'ok':false,'code':'timeout'}
+        else if(mode=='refusal')...denial
+        else if(mode=='quote')...{'ok':true,'code':'quoted','amount_coin':20,'paid':false}
+        else if(mode.startsWith('ack'))...{'ok':true,'receipt_id':'receipt_a6'}
+        else if(mode=='charged')...charged
+        else if(mode=='chargedLate')...{'ok':false,'code':'timeout'}
+        else ...{'ok':true,'receipts':[
+          if(mode=='mixed')charged else
+            {'ok':false,'code':mode=='nestedTimeout'?'timeout':mode,if(mode=='pendingFlag')'receipt_pending':true},
+          denial,
+        ]},
+      };
+      final result=mode.startsWith('ack')||mode=='charged'?'confirmed':
+        mode=='mixed'||mode=='chargedLate'?'pending':mode=='quote'?'quoted':'refused';
+      await settle('a6',result,row);
+      final initial=(await db.query('island_dsh_effects')).first['phase'];
+      if(mode=='ackLateNo')await settle('a6','refused',{'ref':ref,...denial,'receipt_id':'receipt_a6'});
+      if(mode=='ackLateYes'||mode=='chargedLate'||mode=='charged'){
+        await settle('a6','confirmed',{'ref':ref,...charged});
+        await settle('a6','confirmed',{'ref':ref,...charged});
+      }
+      final current=await profile();
+      final phase=(await db.query('island_dsh_effects')).first['phase'];
+      final retry=await reserve('a6',ref:'new_ref',charge:known);
+      print('AUD6 money settle=$mode from=$initial to=$phase paid=${current["coinSpent"]} pending=${current["coinPending"]} retryAllowed=${retry==null}');
+    });
+  }
+  for(final mode in ['idle','walk','act','door_join','zero','late','nonzero','refused','timedOut']){
+    test('AUD6 wallet read frequency $mode',() async {
+      var reads=0;
+      final wallet=IslandService(store:store,readCredential:service.readCredential,
+        writeCredential:service.writeCredential,eraseCredential:service.eraseCredential,clock:()=>now,
+        client:IslandClient(open:()=>MockClient((request)async{
+          final path=request.url.pathSegments.last;
+          if(path=='spending')reads++;
+          return http.Response.bytes(utf8.encode(jsonEncode({'ok':true,'fish_id':'f','currency':'CNY','items':[]})),200);
+        })));
+      final verdict=IslandPolicy.evaluate('wire','isle/act',{'world':{'do':mode=='walk'||mode=='door_join'?mode:'act','what':'吃鱼面','go':'港口','stay':15}});
+      if(mode!='idle'){
+        await reserve('tick',ref:'tick_ref',charge:mode=='timedOut'?known:verdict.charge);
+        if(mode=='refused'){
+          await settle('tick','refused',{'ok':false,'code':'WORLD_REFUSED'});
+        }else if(mode=='timedOut'){
+          await settle('tick','pending');
+        }else{
+          await settle('tick','confirmed',{'ok':true,'state':'done','ref':'tick_ref',
+            if(mode=='zero')'spent_coin':'0',
+            if(mode=='nonzero')'spent_coin':'25'});
+        }
+      }
+      final initial=await profile();
+      final counts=<int>[];
+      for(var i=0;i<=12;i++){
+        if(i==5 && mode=='late')await settle('tick','confirmed',{'ok':true,'state':'done','ref':'tick_ref','spent_coin':'25'});
+        await wallet.syncIslandWallet();
+        if(i.isEven) counts.add(reads);
+        now=now.add(const Duration(seconds:30));
+      }
+      final result=await profile();
+      final rows=await db.query('island_coin_orders');
+      print('AUD6 money tick=$mode observe=${verdict.charge?["receiptOnly"]} order=${rows.map((r)=>[r["kind"],r["phase"]]).toList()} online=${wallet.dshOnline} pending=${initial["coinPending"]} reads=$counts paid=${result["coinSpent"]}');
+    });
+  }
+  for(final mode in ['same','differentStamp','entryId','bill','later','duplicate','distinct','partial','over']){
+    test('AUD6 charges $mode',() async {
+      await reserve('first',ref:'r0',charge:open);
+      final cost=mode=='over'?285:95;
+      final receipt={'ref':'r0','receipt_id':'r_id','state':'done','ok':true,'spent_coin':cost};
+      await settle('first','confirmed',receipt);
+      await settle('first','confirmed',receipt);
+      final before=await profile();
+      now=now.add(const Duration(seconds:65));
+      if(mode=='over'||mode=='duplicate'||mode=='distinct'){
+        final status=await reserve(mode=='duplicate'?'first':'second',ref:mode=='duplicate'?'r0':'r1',charge:known);
+        if(status==null)await settle('second','confirmed',{...receipt,'ref':'r1','receipt_id':'second_id','spent_coin':95});
+      }else{
+        for(var i=0;i<2;i++){
+          final ts=now.millisecondsSinceEpoch+(mode=='differentStamp'?i*1000:0);
+          if(mode=='later' && i==1) now=now.add(const Duration(days:1));
+          if(mode=='bill'&&i==1){
+            await IslandCoinLedger.sync(db,'f',now,{'coinStatementFish':'f','coinHistory':[{
+              'kind':'refund','finalState':'refund','coins':'15','receipt':'r_id','at':ts,'entryId':'bill_id'
+            }]});
+          }else if(mode!='partial'||i==0){
+            await settle('first','confirmed',{'ref':'r0','receipt_id':'r_id','state':'refunded','ok':true,
+              'spent_coin':15,if(mode!='same')'ts':ts,if(mode=='entryId')'entry_id':'one'});
+          }
+          now=now.add(const Duration(seconds:1));
+        }
+      }
+      final current=await profile();
+      final earlier=await IslandCoinLedger.summary(db,'f',DateTime.utc(2026,12,13,11));
+      print('AUD6 money payment=$mode before=${before["coinSpent"]} net=${current["coinSpent"]} day1=${earlier["coinSpent"]} ref=${current["coinReferenceUsed"]} over=${current["coinReferenceOver"]} rows=${(await db.query("island_coin_entries")).length}');
+    });
+  }
   test('new DSH activities, racing callbacks and official ref dedup', () async {
     final results = await Future.wait([
       reserve('A私聊原话', ref: 'r1', charge: known),

@@ -685,6 +685,83 @@ void main() {
     expect(await app.messageById(story.id), isNull);
     await app.releaseProactiveLease();
   });
+  for (final user in [
+    '鱼缸岛相册里跟「同伴」一起拍的合影给我看',
+    '鱼缸岛相册里和同伴的合照，别发给我',
+    '鱼缸岛那张照片发给我，算了，取消',
+    '鱼缸岛相册里最新的照片，不要发给我',
+    '鱼缸岛相册里最新的照片，先别给我发',
+    '鱼缸岛相册里的那张照片，你看看就行，别给我发',
+    '看看鱼缸岛照片，不用分享给我',
+    '鱼缸岛相册里最新的照片，上次你给我看过了',
+    '鱼缸岛相册里最新的照片，先不要看，也别发',
+    '鱼缸岛先不要发相册里最新的照片',
+    '鱼缸岛相册里最新的照片里是什么',
+  ]) {
+  test('AUD6 recall forwarding $user',
+    () async {
+      expect(await app.tryAcquireProactiveLease(), isTrue);
+      final fence = (await app.captureBrainWorkFence(
+        leaseKey: 'proactive_lease_until',
+      ))!;
+      final pending = PendingMediaOwner.proactive(
+        messageId: 'reply',
+        fence: fence,
+      );
+      addTearDown(() => app.releasePendingMedia(pending));
+      final q=IslandPhotoQuestion.detect(DshOwner.parse(user),recentPhotoId:null,hasNewImage:false,inIslandThread:true);
+      var reads=0;
+      final offline = IslandService(
+        store: service.store,
+        client: service.client,
+        clock: service.clock,
+        readCredential: service.readCredential,
+        writeCredential: service.writeCredential,
+        eraseCredential: service.eraseCredential,
+        dshTransport: DshTestTransport(),
+      );
+      var attached = 0;
+      final session = IslandPrivateAgent(
+        service: offline,
+        user: user,
+        owner: DshOwner.parse(user),
+        recent: const [],
+        messageId: 'album_read',
+        messageAt: now,
+        cancelled: () async => false,
+        allowWrites: false,
+        restoreEpoch: 'epoch',
+        photoLibrary: library,
+        photoQuestion:q,
+        readPhoto:(_,q,query,stopped)async{reads++;return '模拟图中的灯';},
+        attach: (id) async {
+          final image = await library.prepare(id, 'reply', pending);
+          expect(image.byteSize, body.length);
+          attached++;
+        },
+      );
+      expect(session.ungrounded('照片已经发给你了。'), isTrue);
+      var err='';try{await session.run(
+        rounds: 1,
+        calls: 1,
+        plan: (messages, tools) async => (
+          reasoning: '',
+          calls: [
+            DeepSeekToolCall(
+              id: 'a',
+              name: 'app_island_attach',
+              arguments: '{"query":"最新"}',
+            ),
+          ],
+        ),
+        execute: (task, execute) async => [await execute(task.calls.single)],
+      );
+
+      }catch(e){err=e.runtimeType.toString();}
+      print('AUD6 recall forwarding=$user inspect=${q?.inspect} send=${q?.send} reads=$reads pending=$attached files=${files.length} guard=${session.ungrounded("照片已经发给你了。")} err=$err');
+    },
+  );
+  }
   test(
     'quoted album request attaches real bytes and grounds only the owner caption',
     () async {

@@ -12,6 +12,54 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
 
+
+  for(final mode in ['own','foreign','shared','signal','stale','same','lateBill','car','plate','quoted','transfer','paidOther','hidden']){
+    test('AUD6 statement $mode',()async{
+      final f=IslandFixture();
+      await f.open();
+      final db=await f.store.db;
+      await f.store.configure('me',150,islandQuotas);
+      final asset=mode=='car'||mode=='plate';
+      if(asset){
+        await db.transaction((txn)async{
+          for(final (scope,value) in [('wire','ref_a6'),('receipt','receipt_a6')]){
+            await txn.insert('island_dsh_ids',{'fish':'me','scope':scope,'value':value,'request':'request_a6'});
+          }
+          await IslandCoinLedger.registerAsset(txn,'me','request_a6',mode,f.now);
+        });
+      }
+      final line=<String,dynamic>{
+        'kind':'isle_coin','coin':asset?550:40,'ts':f.now.millisecondsSinceEpoch,
+        if(mode=='foreign')'fish_id':'other',
+        if(mode=='paidOther')'paid_by':{'fish_id':'other'},
+        if(mode=='signal')'receipt_pending':true,
+        if(mode=='quoted')'state':'quoted',
+        if(mode=='transfer')'action':'isle:fx_buy',
+        if(mode!='hidden')'receipt_id':'receipt_a6',
+        if(asset)'action':mode=='car'?'isle:buy':'isle:build',
+      };
+      final bill={'items':[line],'currency':'CNY',if(mode!='shared')'fish_id':'me',if(mode=='stale')'stale':true};
+      final wallet=IslandWallet.snapshot({'fish_id':'me','balance_coin':5000,'yuan_per_coin':0.005},bill);
+      await IslandCoinLedger.sync(db,'me',f.now,wallet);
+      final initial=await IslandCoinLedger.summary(db,'me',f.now);
+      if(mode=='lateBill')f.now=f.now.add(const Duration(days:1));
+      await IslandCoinLedger.sync(db,'me',f.now,IslandWallet.snapshot(null,bill));
+      final end=await IslandCoinLedger.summary(db,'me',f.now);
+      print('AUD6 money statement=$mode parsed=${wallet["coinHistory"]!=null} before=${initial["coinSpent"]} daily=${end["coinReferenceUsed"]} asset=${end["assetSpent"]} cap=${end["coinLimit"]}');
+    });
+  }
+  test('AUD6 day remapping',()async{
+    final f=IslandFixture();
+    await f.open();
+    await f.store.configure('me',150,islandQuotas);
+    final db=await f.store.db;
+    for(final (minute,rate) in [(0,'0.005'),(5,'0.003'),(420,'0.006'),(425,'0.007')]){
+      final at=f.now.add(Duration(minutes:minute));
+      await IslandCoinLedger.sync(db,'me',at,{'coinRate':rate});
+      final s=await IslandCoinLedger.summary(db,'me',at);
+      print('AUD6 money rate=$minute server=$rate kept=${s["coinRateDay"]} cap=${s["coinLimit"]}');
+    }
+  });
   test(
     'wallet headers separate a grouped family balance from a split quote',
     () {

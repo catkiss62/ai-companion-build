@@ -1,3 +1,6 @@
+import 'package:ai_companion_localfirst/core/agent/turn_task_intent.dart';
+import 'package:ai_companion_localfirst/core/mcp/cedar_game_protocol.dart';
+import 'package:ai_companion_localfirst/core/mcp/cedar_play_outcome_bookkeeper.dart';
 import 'support/cedar_task_fixture.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -49,6 +52,70 @@ void main() {
     final periods = CedarPlaySessionStore(db);
     final period = (await periods.load())!;
     expect(await periods.save(period.tick(base.add(Duration(seconds: seconds)))), true);
+  }
+
+
+  test('AUD6 game duration candidates', () async {
+    final state=await CedarToyActivityStore(db).loadState();
+    for(final text in ['玩十分钟','玩三十分钟','玩半个小时','玩半小时','玩一刻钟','玩五分钟再聊','玩5分钟','玩30分','玩三十分钟，不，五分钟','玩二十五分钟','玩一个小时','玩15分钟，改成20分钟','玩20分钟，算了，只看看进度','玩1小时30分钟','玩45分钟','玩三分钟，看看11分钟时的消息']){
+      final q=TurnTaskQuestionSet(userText:text,state:state,works:const []);
+      print('AUD6 game duration=$text has=${CedarTimedPlayTaskStore.hasDuration(text)} options=${q.durations.values.map((v)=>CedarTimedPlayTaskStore.durationMinutes(v,text)).toList()}');
+    }
+  });
+  for(final scenario in ['normal','query','cmdRead','ack','refusal','unchanged','badParam','rejected','exit','result','message','poll','pending','wait']){
+    test('AUD6 game action $scenario',()async{
+      final now=DateTime.now().subtract(const Duration(seconds:2));
+      await start(minutes:1,at:now);
+      final store=CedarToyActivityStore(db);
+      final tasks=CedarTimedPlayTaskStore(db);
+      final action=switch(scenario){
+        'query'||'message'=>'status','cmdRead'=>'cmd','exit'=>'quit','result'=>'get_result','poll'=>'poll','wait'=>'wait',_=>'explore'};
+      final label=switch(scenario){
+        'refusal'=>'答错了','unchanged'=>'局面没有变化','badParam'=>'未知命令：explore',
+        'rejected'=>'参数无效','exit'=>'已退出','pending'=>'还有客人在等酒',
+        'query'||'message'||'cmdRead'=>'当前状态：挂钟还在转','result'=>'查看上次存档结果','ack'=>'OK',_=>'向前走了一步'};
+      final params=<String,Object?>{if(scenario=='cmdRead')'command':'status',if(scenario=='message')'message':'你好'};
+      final outcome=CedarPlatformActionPolicy.normalizeOutcome(McpToolOutcome(isError:false,
+        content:[McpContentBlock(kind:McpContentKind.text,text:label)]));
+      final session=await store.recordPlay(gameId:'white_room',action:action,submittedParams:params,
+        outcome:outcome,mode:CedarParticipationMode.solo,nextActor:'companion',shareLevel:'quiet',invitationApproved:false);
+      await CedarPlayOutcomeBookkeeper(db).record(now:DateTime.now(),session:session,action:action,
+        outcome:outcome,origin:CedarPlayBookkeepingOrigin.autonomous);
+      final task=(await tasks.active())!;
+      final state=await store.loadState();
+      await tasks.reconcile(now.add(const Duration(seconds:60)));
+      final reports=await tasks.pendingReports();
+      final report=reports.firstOrNull;
+      final queued=await tasks.queueReport();
+      final ack=report!=null&&await tasks.acknowledge(report['id'].toString());
+      final after=await tasks.pendingReports();
+      print('AUD6 game progress=$scenario kind=${session.events.last.kind} ro=${session.events.last.isReadOnly} noProgress=${CedarActionFeedback.noProgress(label)} rounds=${state.completedPlayRounds} live=${task["progressCount"]} final=${report?["progressCount"]} reason=${report?["reason"]} outcomes=${(report?["outcomes"] as List?)?.length} thought=${queued!=null} ack=$ack remains=${after.length}');
+    });
+  }
+  for(final mode in ['active','waitUser','clockRestart','screenPause','blocked','lease','disabled']){
+    test('AUD6 game time $mode',()async{
+      await start(minutes:10);
+      final tasks=CedarTimedPlayTaskStore(db);
+      final periods=CedarPlaySessionStore(db);
+      final store=CedarToyActivityStore(db);
+      final session=(await store.load())!;
+      await tasks.reconcile(base.add(const Duration(seconds:30)));
+      if(mode=='clockRestart')epoch='runtime-two';
+      if(mode=='screenPause')await periods.pause(base.add(const Duration(seconds:30)));
+      if(mode=='disabled')await db.setSetting('cedar_toy_enabled','0');
+      if(mode=='waitUser')await store.save(session.copyWith(phase:CedarActivityPhase.waitingUser,nextActor:'user'));
+      if(mode=='lease')await db.tryAcquireLocalLease('chat_turn_lease');
+      if(mode=='blocked')await db.setSetting('${CedarToyActivityStore.uncertainWritePrefix}white_room',jsonEncode({'state':'dispatching'}));
+      for(final t in [60,90,120,150]){await tasks.reconcile(base.add(Duration(seconds:t)));}
+      final during=(await tasks.active())?['usedMs'];
+      if(mode=='lease')await db.releaseLocalLease('chat_turn_lease');
+      if(mode=='waitUser')await store.save(session.copyWith(phase:CedarActivityPhase.active,nextActor:'companion'));
+      if(mode=='blocked')await db.setSetting('${CedarToyActivityStore.uncertainWritePrefix}white_room','');
+      await tasks.reconcile(base.add(const Duration(seconds:165)));
+      final renewed=await tasks.active();
+      final rep=await tasks.pendingReports();
+      print('AUD6 game clock=$mode during=$during end=${renewed?["usedMs"]} paused=${(await periods.load())?.paused} report=${rep.firstOrNull?["reason"]}');
+    });
   }
 
   test('a two-minute step plus eight seconds of requests counts all 128 seconds', () {

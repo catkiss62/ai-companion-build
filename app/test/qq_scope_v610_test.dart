@@ -54,6 +54,19 @@ void main() {
     await db.closeForTesting();
   });
 
+
+  test('AUD6 named lookup',()async{
+    await put('twoGroup','昨日的蓝纸',previous,group:'river');
+    await sql.transaction((tx)=>QqDisplayNames.write(tx,owner,group:'river',name:'蓝湾'));
+    for(final q in ['昨天松林客栈群里说了什么？','查昨天蓝湾群里说了什么','昨天蓝湾群里说了什么，改查昨天松林客栈群','看看昨天松林客栈群里说了什么，算了别查了','别查昨天松林客栈群里说了什么','昨天松林客栈群里说了什么，不用查记录','只查昨天蓝湾群，不要查松林客栈群','我说的是台词“查查昨天松林客栈群里说了什么”','昨天蓝鲸群里说了什么？','查一下昨天松林客栈群和蓝湾群里说了什么','看昨天松林客栈群的聊天记录','查昨天蓝湾群里的白纸']){
+      final c=await QqContextEvidence.read(sql,q);
+      final a=await call(q,'qq_history.read',{'conversation_id':cid('pine')});
+      final b=await call(q,'qq_history.search',{'query':'昨天松林客栈群里说了什么'});
+      String shown(String s)=>'${s.contains("昨日的白纸")?"W":""}${s.contains("昨日的蓝纸")?"B":""}${s.contains("今天的黄纸")?"Y":""}';
+      print('AUD6 qhist=$q wanted=${QqContextEvidence.archiveRequest(q)} lookup=${c.lookedUp} auto=${shown(c.text)} read=${a.status.name}:${shown(a.promptData)} search=${b.status.name}:${shown(b.promptData)}');
+    }
+  });
+
   test('unknown bare group never widens to another archive, even with a rewritten tool query',() async {
     const unknown='昨天蓝鲸群里说了什么？';
     final context=await QqContextEvidence.read(sql,unknown);

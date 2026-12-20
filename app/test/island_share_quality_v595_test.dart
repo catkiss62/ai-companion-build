@@ -1,3 +1,4 @@
+import 'package:ai_companion_localfirst/core/memory/experience_source_policy.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_notebook.dart';
 import 'dart:convert';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
@@ -137,6 +138,77 @@ void main() {
   Future<String?> deliver(IslandStory ticket) async {
     final fence = (await app.captureBrainWorkFence())!;
     return (await stories.share(ticket, now, fence))?.id;
+  }
+
+
+  for (final choice in ['real','short','no','empty','legacy','cancel','edit','wrongSpeech','synonym','copied','rebound']) {
+    test('AUD6 recall selection $choice',() async {
+      await add('b6','与蓝胖子在海边偶遇，他把最后一盏灯送给我了。');
+      final sql=await app.database;
+      const key='fishbowl:fish1:b6';
+      decision['thought']='最后一盏灯也太暖了';
+      decision['remember']=choice!='short';
+      if(choice=='no') decision['share']=false;
+      if(choice=='empty') decision['thought']='';
+      if(choice=='legacy') {decision.remove('thought'); decision.remove('remember');}
+      if(choice=='wrongSpeech') decision['text']='我跟蓝胖子说了最后一盏灯的故事。';
+      if(choice=='synonym') decision['text']='我当场告诉蓝胖子最后一盏灯的故事，他竟然笑了。';
+      if(choice=='copied') decision['text']='蓝胖子在海边送了我一盏灯，绿豆又送了我一艘绿色潜艇。';
+      if(choice=='cancel') duringDecision=()async{await service.store.setEnabled('fish1',false);};
+      final ticket=await stories.offer(now);
+      final result=ticket==null ? null : await deliver(ticket);
+      final stored=(await local.query('island_stories',where:"rid='b6'")).firstOrNull?['shared'] as int? ?? 0;
+      final fresh=await stories.offer(now);
+      final raw=(await sql.query('island_keepsakes')).length;
+      if(choice=='edit') await sql.update('messages',{'content':'新内容'},where:'id=?',whereArgs:[key]);
+      final policy=await ExperienceSourcePolicy.allows(sql,key,activeFish:()async=>choice=='rebound'?'fish2':'fish1');
+      final note=await IslandNotebook.prompt(app,'岛上最近遇到什么好玩的？',now,service:service);
+      final history=await IslandNotebook.prompt(app,'查一下鱼缸岛的记录',now,service:service);
+      final memory=(await sql.query('memory_items',where:"source GLOB 'fishbowl:*'")).length;
+      print('AUD6 recall choice=$choice delivered=${result!=null} state=${stored.sign} next=${fresh!=null} keep=$raw policy=$policy note=${note.isNotEmpty} history=${history.isNotEmpty} general=$memory extra=${note.contains("潜艇")}');
+    });
+  }
+  for(final mode in ['same','different','editBody','oldArchive','only','long','masked','off']) {
+    test('AUD6 recall history $mode',() async {
+      final sql=await app.database;
+      now=DateTime.parse('2026-12-19T12:00:00+08:00');
+      final stamp=now.subtract(const Duration(minutes:10));
+      if(mode!='only' && mode!='oldArchive'){
+        const id='fishbowl:fish1:orig';
+        final quote=mode=='long' ? '和蓝胖子在海边看灯。'+'海风吹过。'*50+'绿豆送了蓝星吊坠。'
+          :mode=='masked'?'和蓝胖子鱼在海边看灯。':'和蓝胖子在海边看灯。';
+        await app.insertMessage(ChatMessage(id:id,role:'assistant',content:quote,
+            createdAt:stamp,isProactive:true,proactiveIntent:'social_share'));
+        await IslandKeepsakes.add(sql,'fish1',id,stamp.millisecondsSinceEpoch);
+      }
+      await add('raw','和蓝胖子在书店找到了紫色小纸船。',minutes:mode=='different'?11:10);
+      if(mode=='oldArchive')await app.setSetting('island_archive_floor_v1',now.millisecondsSinceEpoch.toString());
+      if(mode=='editBody')await sql.update('messages',{'content':'新内容'},where:'id=?',whereArgs:['fishbowl:fish1:orig']);
+      if(mode=='off')await service.store.setEnabled('fish1',false);
+      Future<String> ask(String q)=>IslandNotebook.prompt(app,q,now,service:service);
+      final request=await ask('今天在岛上和蓝胖子聊了什么？');
+      final date=await ask('12月19日岛上见过蓝胖子吗？');
+      final all=await ask('查一下鱼缸岛的记录');
+      final person=await ask('岛上之前遇到绿豆了吗？');
+      final specific=await ask('鱼缸岛查查蓝胖子的记录');
+      final surprise=await ask('今天在岛上遇到谁了？不用帮我查记录。');
+      final generic=await ask('最近岛上有什么趣事？');
+      print('AUD6 recall hist=$mode raw=${request.contains("纸船")} note=${request.contains("看灯")} dateRaw=${date.contains("纸船")} allRaw=${all.contains("纸船")} specific=${specific.contains("纸船")} targetFound=${person.isNotEmpty}/${person.contains("绿豆")} denied=${surprise.isNotEmpty} genericRaw=${generic.contains("纸船")}');
+    });
+  }
+  test('AUD6 recall pointers', () async {
+    final sql=await app.database;
+    for (final (i,name) in ['星宁','蓝胖子','绿豆','秋天','橘子'].indexed){
+      final t=now.subtract(Duration(minutes:11-i));
+      final id='fishbowl:fish1:piece$i';
+      await app.insertMessage(ChatMessage(id:id,role:'assistant',content:'和$name在书店看灯。标记$i',
+          createdAt:t,isProactive:true,proactiveIntent:'social_share'));
+      await IslandKeepsakes.add(sql,'fish1',id,t.millisecondsSinceEpoch);
+    }
+    for(final q in ['后来呢','她呢','你们后来聊了什么？','星宁后来怎么样了？','昨天在群里聊了什么？','你今天在游戏厅干什么了？','这道题做得怎么样？','你觉得这条裙子怎么样？','普通聊天','别查岛上的记录','别再查岛上的记录','不用回忆鱼缸岛的经历']){
+      final result=await IslandNotebook.prompt(app,q,now,service:service,recent:const ['fishbowl:fish1:piece0']);
+      print('AUD6 recall pointer=$q visible=${result.isNotEmpty} anchor=${result.contains("星宁")} other=${result.contains("橘子")}');
+    }
   }
 
   test('one comparison, distinct facts and selection owns the correct receipt', () async {
