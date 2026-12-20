@@ -428,17 +428,29 @@ class PortableCompanionStorage {
             fillEmptyOnly: true,
           );
         }
-        if (live2d == null) {
-          // A historical package may have only the three original preference
-          // groups. Retain the complete installed profiles and active choice
-          // so that native apply and crash recovery use the same settings.
-          preferences = {
-            ...snapshot.preferences,
-            for (final group in ['overlay_state', 'companion_runtime'])
-              if (preferences.containsKey(group)) group: preferences[group],
-          };
-          await native.validatePreferences(preferences);
-        }
+        // Old packages have no authority over a separately installed
+        // DeepSeek profile. Keep the local active profile, even when filling
+        // an empty Caicai slot. Pass the same merged map to crash recovery.
+        final localProfiles = snapshot.preferences['live2d_profiles_v1'];
+        final savedProfiles = preferences['live2d_profiles_v1'];
+        preferences = {
+          ...snapshot.preferences,
+          for (final group in ['overlay_state', 'companion_runtime'])
+            if (preferences.containsKey(group)) group: preferences[group],
+          if (live2d != null) ...{
+            'caicai_stage': preferences['caicai_stage'],
+            if (localProfiles is Map) ...{
+              'caicai_appearance': preferences['caicai_appearance'] ?? <String, dynamic>{},
+              'live2d_profiles_v1': {
+                for (final entry in localProfiles.entries)
+                  if (entry.key != 'caicaiFingerprint') entry.key: entry.value,
+                if (savedProfiles is Map && savedProfiles.containsKey('caicaiFingerprint'))
+                  'caicaiFingerprint': savedProfiles['caicaiFingerprint'],
+              },
+            },
+          },
+        };
+        await native.validatePreferences(preferences);
         if (legacyMode == LegacyResourceMode.addMissing) {
           final local = await stickerRoot;
           if (await FileSystemEntity.type(local.path, followLinks: false) ==

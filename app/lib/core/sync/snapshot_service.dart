@@ -496,16 +496,15 @@ class SnapshotService {
     }
   }
 
-  Future<LegacyResourceMode?> _reviewLocalFiles(
-    _ValidatedSnapshot validated, LocalResourceReview review,
-  ) async {
+  Future<({LegacyResourcePreview? resources, Iterable<Object?> recordings})>
+      _localFiles(_ValidatedSnapshot validated) async {
     final tables = validated.backup['tables'] as Map;
     final rows = (tables['settings'] as List).where((row) =>
         row is Map && row['key'] is String &&
         (row['key'] as String).startsWith('singing_record_v1:'));
     final preview = await portableStorage.previewLegacyResources(
         validated.backup['portable_state']);
-    return review(preview, rows);
+    return (resources: preview, recordings: rows);
   }
 
   Future<SnapshotMetadata> inspectBundle(
@@ -516,10 +515,8 @@ class SnapshotService {
     final validated = await _readValidatedBundle(zipPath, allowLegacy: allowLegacy);
     try {
       if (onLocalFiles != null) {
-        await _reviewLocalFiles(validated, (preview, rows) async {
-          await onLocalFiles(preview, rows);
-          return LegacyResourceMode.keepDevice;
-        });
+        final local = await _localFiles(validated);
+        await onLocalFiles(local.resources, local.recordings);
       }
       return validated.metadata;
     } finally {
@@ -561,10 +558,13 @@ class SnapshotService {
       if (!validated.metadata.isBackup) {
         throw const FormatException('这不是普通备份，请使用设备接管入口导入。');
       }
-      final mode = reviewLocalFiles == null
-          ? LegacyResourceMode.addMissing
-          : await _reviewLocalFiles(validated, reviewLocalFiles);
-      if (mode == null) return null;
+      var mode = LegacyResourceMode.addMissing;
+      if (reviewLocalFiles != null) {
+        final local = await _localFiles(validated);
+        final selected = await reviewLocalFiles(local.resources, local.recordings);
+        if (selected == null) return null;
+        mode = selected;
+      }
       if (confirmRestore != null &&
           !await confirmRestore(validated.metadata)) {
         return null;

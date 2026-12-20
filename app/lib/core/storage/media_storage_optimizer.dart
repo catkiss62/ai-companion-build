@@ -84,6 +84,9 @@ class MediaStorageOptimizer {
         deletedLegacyFiles: deleted,
       );
     }
+    // Keep the previous completion marker if older owners already disagree.
+    // Export uses it to identify the narrowly repairable preview mismatch.
+    await _verifySharedReferences();
     // An empty marker makes an interrupted run discoverable on the next scan,
     // even when every DB reference was already migrated before termination.
     await db.setSetting('media_storage_optimizer_last_completed_at', '');
@@ -150,7 +153,7 @@ class MediaStorageOptimizer {
     await verify(stored.thumbnailPath, stored.thumbnailSha256);
   }
 
-  Future<int> _pruneUnreferencedStorage() async {
+  Future<void> _verifySharedReferences() async {
     // Never remove the only remaining preview of an inconsistent older owner.
     final sql = await db.database;
     for (final table in ['message_attachments', 'companion_album_candidates']) {
@@ -165,6 +168,10 @@ class MediaStorageOptimizer {
       ''');
       if (invalid.isNotEmpty) throw StateError('共享图片引用不一致，已停止删除文件。');
     }
+  }
+
+  Future<int> _pruneUnreferencedStorage() async {
+    await _verifySharedReferences();
     await db.rebuildMediaBlobRefCounts();
     var deleted = 0;
     for (final orphan in await db.takeUnreferencedMediaBlobs()) {

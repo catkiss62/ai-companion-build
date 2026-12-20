@@ -4890,9 +4890,10 @@ class AppDatabase {
       // Submission receipts include the restore scope in the owner, while
       // actual song jobs carry it as a sibling field. A stale receipt, old
       // archive, or unapproved QQ request must never hold up a backup.
+      final scope = data['scope'];
       if (!identity.entries.every((e) =>
-          (e.key == videoRestoreScopeKey && !pending ? data['scope'] : owner[e.key])
-              == e.value)) continue;
+          (e.key == videoRestoreScopeKey && !pending ? scope : owner[e.key]) ==
+          e.value)) continue;
       if (pending) {
         if (data['request'] is! Map) continue;
         final message = await txn.query('messages', columns: const ['id'],

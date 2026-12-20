@@ -29,7 +29,19 @@ class PreparedDirectorySwap {
     'staged': stagedDirectory.path,
     'previous': backupDirectory.path,
     'hadTarget': hadTarget,
+    if (fillEmptyOnly) 'fillEmptyOnly': true,
   };
+
+  // Only new add-only resource trees carry this private proof. The absence
+  // of a stage alone cannot distinguish a successful rename from a cancelled
+  // swap whose destination was populated by another installer.
+  static File _marker(Directory dir, Directory stage) =>
+      File(p.join(dir.path, p.basename(stage.path)));
+
+  static Future<void> _clearMarker(Directory target, Directory stage) async {
+    final marker = _marker(target, stage);
+    if (await marker.exists()) await marker.delete();
+  }
 
   bool _activated = false;
   bool _committed = false;
@@ -69,6 +81,7 @@ class PreparedDirectorySwap {
         await target.parent.create(recursive: true);
         await source.copy(target.path);
       }
+      if (fillEmptyOnly) await _marker(staged, staged).create(exclusive: true);
       return PreparedDirectorySwap._(
         targetDirectory: targetDirectory,
         stagedDirectory: staged,
@@ -132,13 +145,20 @@ class PreparedDirectorySwap {
       if (!await target.exists()) {
         throw const FileSystemException('已提交的恢复目录缺失，保留恢复日志');
       }
+      if (record['fillEmptyOnly'] == true) await _clearMarker(target, staged);
       if (await previous.exists()) await previous.delete(recursive: true);
     } else if (await previous.exists()) {
       if (await target.exists()) await target.delete(recursive: true);
       await afterTargetRemoved?.call();
       await previous.rename(target.path);
     } else if (record['hadTarget'] == false && !await staged.exists()) {
-      if (await target.exists()) await target.delete(recursive: true);
+      if (record['fillEmptyOnly'] == true) {
+        // An unactivated add-only swap can already have been rolled back.
+        // Never erase an unrelated install which arrived after preparation.
+        if (await _marker(target, staged).exists()) await target.rename(staged.path);
+      } else if (await target.exists()) {
+        await target.delete(recursive: true);
+      }
     }
     if (await staged.exists()) await staged.delete(recursive: true);
   }
@@ -146,6 +166,11 @@ class PreparedDirectorySwap {
   Future<void> rollback() async {
     if (_committed) return;
     if (_activated) {
+      if (fillEmptyOnly) {
+        await recover(Map<String, dynamic>.from(recoveryRecord), committed: false);
+        _activated = false;
+        return;
+      }
       if (await targetDirectory.exists()) {
         await targetDirectory.delete(recursive: true);
       }
@@ -161,6 +186,7 @@ class PreparedDirectorySwap {
   Future<void> commit() async {
     if (!_activated) throw StateError('状态包目录尚未启用');
     _committed = true;
+    if (fillEmptyOnly) await _clearMarker(targetDirectory, stagedDirectory);
     try {
       if (await backupDirectory.exists()) {
         await backupDirectory.delete(recursive: true);

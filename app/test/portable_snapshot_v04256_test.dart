@@ -106,8 +106,14 @@ class _Native extends NativePortableBackend {
 
   @override
   Future<void> validatePreferences(Map<String, dynamic> preferences) async {
-    if (preferences.keys.toSet().length != 3)
+    const old = {'caicai_stage', 'overlay_state', 'companion_runtime'};
+    const profiles = {...old, 'deepseek_stage', 'deepseek_appearance',
+      'deepseek_motion', 'caicai_appearance', 'live2d_profiles_v1'};
+    final expected = preferences.length == old.length ? old : profiles;
+    if (preferences.length != expected.length ||
+        !preferences.keys.toSet().containsAll(expected)) {
       throw const FormatException('prefs');
+    }
   }
 
   @override
@@ -939,6 +945,42 @@ void main() {
     expect(await collected.readAsString(), 'local collection');
     expect(await localOnly.readAsString(), 'device');
     expect(await File(p.join(second.path, 'memes/1.png')).readAsBytes(), expected);
+  });
+
+  test('R02 a late local pack survives pre-activation rejection and journal replay', () async {
+    await fixture();
+    final full = await legacyBackup();
+    final target = Directory(p.join((await portable.stickerRoot).path, 'fixture-pack'));
+    await target.delete(recursive: true);
+    final arriving = File(p.join(target.path, 'installed-after-preflight'));
+    await expectLater(service.restoreBackupBundle(full.filePath, onStage: (stage) async {
+      if (stage == 'activate') {
+        await target.create(recursive: true);
+        await arriving.writeAsString('keep me');
+      }
+    }), throwsA(isA<FileSystemException>()));
+    expect(await arriving.readAsString(), 'keep me');
+    expect(await db.getSetting(SnapshotRestoreCoordinator.pendingKey), '');
+    expect(native.busy, isFalse);
+  });
+
+  test('R02 adding a legacy model preserves the active independent profile', () async {
+    await fixture();
+    final full = await legacyBackup();
+    await native.models.delete(recursive: true);
+    final fingerprint = List.filled(64, 'c').join();
+    native.prefs.addAll({
+      'live2d_profiles_v1': {'active': 'deepseek-avatar', 'deepseekFingerprint': fingerprint},
+      'deepseek_stage': {'legPivot': .95}, 'deepseek_motion': {'jevEnabled': true},
+      'deepseek_appearance': {}, 'caicai_appearance': {},
+    });
+    await service.restoreBackupBundle(full.filePath);
+    expect(native.restoredModels, true);
+    expect(native.prefs['live2d_profiles_v1']['active'], 'deepseek-avatar');
+    expect(native.prefs['live2d_profiles_v1']['deepseekFingerprint'], fingerprint);
+    expect(native.prefs['deepseek_stage']['legPivot'], .95);
+    expect(native.prefs['caicai_stage']['legPivot'], .87);
+    expect(await native.models.list().map((e) => p.basename(e.path)).toList(), ['女仆']);
   });
 
   test('R02 legacy cancellation and keep-device choices leave vacant slots empty', () async {
