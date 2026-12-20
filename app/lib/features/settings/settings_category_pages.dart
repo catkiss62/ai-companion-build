@@ -35,6 +35,7 @@ import '../../core/platform/android_bridge.dart';
 import '../../core/perception/weather_context.dart';
 import '../../core/presentation/chat_visuals.dart';
 import '../../core/storage/secure_config.dart';
+import '../../core/sync/device_takeover.dart';
 import '../../widgets/chat_portrait_stage.dart';
 import '../chat/chat_quick_settings_pages.dart';
 import 'first_channel_model_list.dart';
@@ -1914,7 +1915,9 @@ class PresentationSettingsPage extends StatelessWidget {
 }
 
 class DeviceDataSettingsPage extends StatefulWidget {
-  const DeviceDataSettingsPage({super.key});
+  const DeviceDataSettingsPage({super.key, this.database});
+
+  final AppDatabase? database;
 
   @override
   State<DeviceDataSettingsPage> createState() =>
@@ -1922,10 +1925,12 @@ class DeviceDataSettingsPage extends StatefulWidget {
 }
 
 class _DeviceDataSettingsPageState extends State<DeviceDataSettingsPage> with InlineFeedbackState<DeviceDataSettingsPage> {
-  final _db = AppDatabase.instance;
+  late final _db = widget.database ?? AppDatabase.instance;
   final _android = AndroidBridge.instance;
   bool _activeBrain = true;
   bool _loading = true;
+  bool _changingBrain = false;
+  String? _ownershipStatus;
   bool _resetting = false;
   String? get _status => inlineFeedback.text;
   set _status(String? value) => inlineFeedback.replace(value);
@@ -1937,78 +1942,73 @@ class _DeviceDataSettingsPageState extends State<DeviceDataSettingsPage> with In
   }
 
   Future<void> _load() async {
-    _activeBrain = (await _db.getSetting('active_brain')) != '0';
-    if (mounted) setState(() => _loading = false);
+    final active = (await _db.getSetting('active_brain')) != '0';
+    if (mounted) {
+      setState(() {
+        _activeBrain = active;
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _openTransfer() async {
+    if (_changingBrain) return;
+    await Navigator.of(context).pushNamed('/transfer');
+    if (!mounted) return;
+    setState(() {
+      _loading = true;
+      _ownershipStatus = null;
+    });
+    await _load();
   }
 
   Future<void> _changeActiveBrain(bool next) async {
-    if (next == _activeBrain) return;
-    if (!next) {
-      final confirmed = await showDialog<bool>(
-            context: context,
-            builder: (context) => AlertDialog(
-              title: const Text('主动下线这台设备？'),
-              content: const Text(
-                '本机会停止生成回复和主动联系；聊天、记忆和关系数据不会删除。',
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context, false),
-                  child: const Text('取消'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(context, true),
-                  child: const Text('主动下线'),
-                ),
-              ],
-            ),
-          ) ??
-          false;
-      if (!confirmed) return;
-      await _db.setSetting('active_brain', '0');
-      try {
-        await _android.stopOverlay();
-      } catch (_) {}
-      if (mounted) {
-        setState(() {
-          _activeBrain = false;
-          _status = '本机已主动下线；本地数据仍保留。';
-        });
-      }
-      return;
-    }
-    if ((await _db.getSetting('transfer_lock')) == '1') {
-      if (mounted) setState(() => _status = '设备转移尚未完成，不能强行上线。');
-      return;
-    }
-    if (!mounted) return;
-    final confirmed = await showDialog<bool>(
+    if (_changingBrain || next == _activeBrain) return;
+    setState(() => _changingBrain = true);
+    final takeover = DeviceTakeover(_db);
+    final warnings = <String>[];
+    try {
+      if (next) {
+        final generation = await takeover.confirmAndActivate(context, warn: warnings.add);
+        if (generation == null) return;
+        if (mounted) {
+          setState(() {
+            _activeBrain = true;
+            _ownershipStatus = '本机已接管，第 $generation 代。${warnings.join()}';
+          });
+        }
+      } else {
+        final confirmed = await showDialog<bool>(
           context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('在本机手动上线？'),
-            content: const Text(
-              '仅在确认另一台设备已经下线、关机或不再运行 Active Brain 时使用。换机请使用“备份与恢复”。',
-            ),
+          builder: (dialog) => AlertDialog(
+            title: const Text('主动下线这台设备？'),
+            content: const Text('本机会停止生成回复和主动联系。聊天、记忆和关系数据都会保留。'),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(context, false),
+                onPressed: () => Navigator.pop(dialog, false),
                 child: const Text('取消'),
               ),
               FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('确认另一台已下线'),
+                onPressed: () => Navigator.pop(dialog, true),
+                child: const Text('主动下线'),
               ),
             ],
           ),
-        ) ??
-        false;
-    if (!confirmed) return;
-    await _db.setSetting('active_brain', '1');
-    if (mounted) {
-      setState(() {
-        _activeBrain = true;
-        _status = '本机已手动上线为 Active Brain。';
-      });
+        );
+        if (confirmed != true || !mounted) return;
+        await takeover.enterStandby(warn: warnings.add);
+        if (mounted) {
+          setState(() {
+            _activeBrain = false;
+            _ownershipStatus = '本机已主动下线，本地数据仍保留。${warnings.join()}';
+          });
+        }
+      }
+    } catch (error) {
+      if (mounted) setState(() => _ownershipStatus = '设备状态切换失败，$error');
+      if (mounted) await _load();
+    } finally {
+      if (mounted) setState(() => _changingBrain = false);
     }
   }
 
@@ -2087,15 +2087,16 @@ class _DeviceDataSettingsPageState extends State<DeviceDataSettingsPage> with In
                               : '本机当前处于待机/下线状态。',
                         ),
                         value: _activeBrain,
-                        onChanged: _changeActiveBrain,
+                        onChanged: _changingBrain ? null : _changeActiveBrain,
                       ),
+                      if (_ownershipStatus != null) Text(_ownershipStatus!),
                     ],
                   ),
                   _SettingsRouteCard(
                     icon: Icons.swap_horiz_rounded,
                     title: '备份与恢复',
                     subtitle: '正常换设备、保存备份或恢复单个 .aibackup 文件',
-                    onTap: () => Navigator.of(context).pushNamed('/transfer'),
+                    onTap: _openTransfer,
                   ),
                   _SettingsRouteCard(
                     icon: Icons.perm_media_outlined,

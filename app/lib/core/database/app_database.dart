@@ -127,6 +127,8 @@ import '../models/somatic_state.dart';
 import '../somatic/somatic_policy.dart';
 import '../sync/transfer_identity.dart';
 
+part 'manual_transfer.dart';
+
 class ConversationContextResetResult {
   const ConversationContextResetResult({
     required this.applied,
@@ -4924,33 +4926,17 @@ class AppDatabase {
     final token =
         '$ownerEpoch:${safePurpose.isEmpty ? 'transfer' : safePurpose}:${_uuid.v4()}';
     return db.transaction<String>((txn) async {
-      final rows = await txn.query(
-        'settings',
-        columns: const ['key', 'value'],
-        where: 'key IN (?, ?, ?, ?, ?)',
-        whereArgs: const [
-          'active_brain',
-          'transfer_lock',
-          'transfer_lock_owner',
-          'pending_outbound_snapshot_id',
-          'pending_import_snapshot_id',
-        ],
-      );
-      final settings = <String, String>{
-        for (final row in rows)
-          if (row['key'] is String)
-            row['key'] as String: row['value'] as String? ?? '',
-      };
-      if (settings['active_brain'] == '0') {
-        throw StateError('当前设备不是 Active Brain，不能冻结本机写入。');
+      final settings = await _transferFields(txn);
+      final receiving = safePurpose == 'manual_import';
+      if (settings['active_brain'] == '0' && !receiving) {
+        throw StateError('本机正待机，请先在“备份与恢复”确认接管。');
       }
-      final locked = settings['transfer_lock'] == '1';
       final owner = settings['transfer_lock_owner'] ?? '';
-      final hasDurableTransfer =
-          (settings['pending_outbound_snapshot_id'] ?? '').isNotEmpty ||
-              (settings['pending_import_snapshot_id'] ?? '').isNotEmpty;
-      if (locked &&
-          (owner.startsWith('$ownerEpoch:') || hasDurableTransfer)) {
+      if (_hasPending(settings, 'snapshot_recovery_pending_v1') ||
+          _hasPending(settings, 'pending_import_snapshot_id') ||
+          (_hasPending(settings, 'pending_outbound_snapshot_id') &&
+              !(receiving && _standbySource(settings))) ||
+          settings['transfer_lock'] == '1') {
         final operation = owner.contains(':backup_export:')
             ? '保存备份'
             : owner.contains(':backup_restore:')
@@ -5000,6 +4986,15 @@ class AppDatabase {
       );
       final owner = rows.isEmpty ? '' : rows.first['value'] as String? ?? '';
       if (owner != token) return false;
+      // A handoff may have reached the user's document provider. Only its
+      // confirmed result or the explicit recovery action may retire it.
+      if (token.contains(':manual_export:') &&
+          (await BrainWorkFence.value(txn, 'pending_outbound_snapshot_id')).isNotEmpty) {
+        return false;
+      }
+      if ((await BrainWorkFence.value(txn, 'snapshot_recovery_pending_v1')).isNotEmpty) {
+        return false;
+      }
       for (final entry in const <String, String>{
         'transfer_lock': '0',
         'transfer_lock_owner': '',
@@ -5027,24 +5022,37 @@ class AppDatabase {
     if (processEpoch.isEmpty) return false;
     final db = await database;
     return db.transaction<bool>((txn) async {
-      final rows = await txn.query('settings',
-          columns: const ['key', 'value'],
-          where: 'key IN (?, ?, ?, ?, ?)',
-          whereArgs: const ['transfer_lock', 'transfer_lock_owner',
-            'pending_outbound_snapshot_id', 'pending_import_snapshot_id',
-            'snapshot_recovery_pending_v1']);
-      final settings = <String, String>{
-        for (final row in rows) row['key'] as String: row['value'] as String? ?? '',
-      };
+      final settings = await _transferFields(txn);
+      if (_hasPending(settings, 'snapshot_recovery_pending_v1') ||
+          _hasPending(settings, 'pending_import_snapshot_id')) return false;
       final owner = settings['transfer_lock_owner'] ?? '';
-      final match = RegExp(r'^(.+):(backup_export|backup_restore):([a-zA-Z0-9-]+)$')
+      final outbound = _hasPending(settings, 'pending_outbound_snapshot_id');
+      if (settings['transfer_lock'] != '1') {
+        // A legacy failed decrypt could clear the lock without resolving
+        // the outbound id. Preserve true standby, fence ambiguous active work.
+        if (outbound && settings['active_brain'] != '0' && owner.isEmpty) {
+          await _writeControlledSetting(txn, 'transfer_lock', '1');
+        }
+        return false;
+      }
+      final match = RegExp(r'^(.+):(backup_export|backup_restore|manual_export|manual_import):([a-zA-Z0-9-]+)$')
           .firstMatch(owner);
-      if (settings['transfer_lock'] != '1' || match == null ||
-          match.group(1) == processEpoch || match.group(1)!.startsWith('dart-') ||
-          (settings['pending_outbound_snapshot_id'] ?? '').isNotEmpty ||
-          (settings['pending_import_snapshot_id'] ?? '').isNotEmpty ||
-          (settings['snapshot_recovery_pending_v1'] ?? '').isNotEmpty) return false;
-      for (final entry in const {'transfer_lock': '0', 'transfer_lock_owner': ''}.entries) {
+      if (match == null || match[1] == processEpoch || match[1]!.startsWith('dart-')) {
+        return false;
+      }
+      final undelivered = outbound && match[2] == 'manual_export' &&
+          settings[_outboundPhase] == 'preparing';
+      final receivingOnStandby = match[2] == 'manual_import' && settings['active_brain'] == '0' &&
+          (settings[_outboundPhase] == 'delivered' || !_hasPending(settings, _outboundPhase));
+      if (outbound && !undelivered && !receivingOnStandby) return false;
+      for (final entry in {
+        'transfer_lock': '0', 'transfer_lock_owner': '',
+        if (undelivered) ...{
+          'state_generation': '${(int.tryParse(settings['state_generation'] ?? '') ?? 0) + 1}',
+          'pending_outbound_snapshot_id': '', 'pending_outbound_generation': '0',
+          _outboundPhase: '',
+        },
+      }.entries) {
         await txn.insert('settings', {'key': entry.key, 'value': entry.value},
             conflictAlgorithm: ConflictAlgorithm.replace);
       }
@@ -5080,6 +5088,12 @@ class AppDatabase {
       if (await setting('active_brain') == '0') {
         throw StateError('只有当前 Active Brain 可以生成接管状态包。');
       }
+      final owner = await setting('transfer_lock_owner');
+      if ((owner.isNotEmpty && !owner.contains(':manual_export:')) ||
+          (await setting('pending_outbound_snapshot_id')).isNotEmpty ||
+          (await setting('pending_import_snapshot_id')).isNotEmpty) {
+        throw StateError('请先完成上一次接管。');
+      }
       final currentLineage = await setting('state_lineage_id');
       if (currentLineage.isNotEmpty && currentLineage != lineageId) {
         throw StateError('关系谱系在生成状态包时发生变化。');
@@ -5091,6 +5105,7 @@ class AppDatabase {
         'state_generation': '$next',
         'pending_outbound_snapshot_id': snapshotId,
         'pending_outbound_generation': '$next',
+        _outboundPhase: 'preparing',
       }.entries) {
         await txn.insert(
           'settings',
@@ -5107,8 +5122,8 @@ class AppDatabase {
   }
 
   /// Cancel exactly the currently prepared outbound snapshot. The generation
-  /// bump makes any cache/file copy of that canceled package stale.
-  Future<bool> cancelPreparedTransferSnapshot(String snapshotId) async {
+  /// bump protects local ordering only; remote offline copies cannot be revoked.
+  Future<bool> cancelPreparedTransferSnapshot(String snapshotId, {String? pickerOwner}) async {
     if (snapshotId.trim().isEmpty) return false;
     final db = await database;
     return db.transaction<bool>((txn) async {
@@ -5123,7 +5138,12 @@ class AppDatabase {
         return rows.isEmpty ? '' : rows.first['value'] as String? ?? '';
       }
 
-      if (await setting('pending_outbound_snapshot_id') != snapshotId) {
+      final phase = await setting(_outboundPhase);
+      final pickerCanceled = phase == 'saving' && pickerOwner != null &&
+          pickerOwner.isNotEmpty && await setting('transfer_lock_owner') == pickerOwner;
+      if ((phase != 'preparing' && !pickerCanceled) ||
+          await setting('transfer_lock') != '1' ||
+          await setting('pending_outbound_snapshot_id') != snapshotId) {
         return false;
       }
       final current = int.tryParse(await setting('state_generation')) ?? 0;
@@ -5131,6 +5151,7 @@ class AppDatabase {
         'state_generation': '${current + 1}',
         'pending_outbound_snapshot_id': '',
         'pending_outbound_generation': '0',
+        _outboundPhase: '',
         'transfer_lock': '0',
         'transfer_lock_owner': '',
       }.entries) {
@@ -5246,6 +5267,11 @@ class AppDatabase {
       if (await setting('active_brain') != '0') {
         throw StateError('本机已经是 Active Brain，拒绝重复接管。');
       }
+      if ((await setting('snapshot_recovery_pending_v1')).isNotEmpty ||
+          (await setting('transfer_lock_owner')).isNotEmpty ||
+          (await setting('pending_outbound_snapshot_id')).isNotEmpty) {
+        throw StateError('恢复或转移还未完成，请稍后再接管。');
+      }
       final nextGeneration = importedGeneration + 1;
       final now = DateTime.now().millisecondsSinceEpoch;
       for (final entry in <String, String>{
@@ -5260,6 +5286,7 @@ class AppDatabase {
         'pending_import_state_sha256': '',
         'pending_outbound_snapshot_id': '',
         'pending_outbound_generation': '0',
+        _outboundPhase: '',
         'last_takeover_snapshot_id': snapshotId,
         'last_takeover_source_device_id': sourceDeviceId,
         'last_takeover_at': '$now',
@@ -5276,20 +5303,15 @@ class AppDatabase {
 
   /// Explicit local recovery for a device that was intentionally pushed to
   /// standby (for example after exporting an encrypted manual transfer file).
-  /// Bumping generation invalidates the exported snapshot if the user chooses
-  /// to resume this device instead.
+  /// Generation checks apply only on this installation.
   Future<int> forceLocalBrainTakeover() async {
     final db = await database;
     return db.transaction<int>((txn) async {
-      final rows = await txn.query(
-        'settings',
-        columns: ['key', 'value'],
-        where: 'key IN (?, ?, ?)',
-        whereArgs: const ['active_brain', 'state_generation', 'state_lineage_id'],
-      );
-      final settings = <String, String>{};
-      for (final row in rows) {
-        settings[row['key'] as String] = row['value'] as String? ?? '';
+      final settings = await _transferFields(txn);
+      if (_hasPending(settings, 'pending_import_snapshot_id') ||
+          _hasPending(settings, 'snapshot_recovery_pending_v1') ||
+          !_standbySource(settings)) {
+        throw StateError('存在待接管资料或未完成的转移，请先确认当前状态。');
       }
       if (settings['active_brain'] != '0') {
         throw StateError('本机已经是 Active Brain。');
@@ -5308,6 +5330,7 @@ class AppDatabase {
         'pending_import_state_sha256': '',
         'pending_outbound_snapshot_id': '',
         'pending_outbound_generation': '0',
+        _outboundPhase: '',
       }.entries) {
         await txn.insert(
           'settings',
@@ -5323,6 +5346,7 @@ class AppDatabase {
     required String snapshotId,
     required String lineageId,
     required int generation,
+    String? pickerOwner,
   }) async {
     final db = await database;
     await db.transaction((txn) async {
@@ -5336,13 +5360,16 @@ class AppDatabase {
         );
         return rows.isEmpty ? '' : rows.first['value'] as String? ?? '';
       }
-      if (await setting('state_lineage_id') != lineageId ||
+      final owner = await setting('transfer_lock_owner');
+      if ((owner.isNotEmpty && (owner != pickerOwner || await setting(_outboundPhase) != 'saving')) ||
+          await setting('state_lineage_id') != lineageId ||
           (int.tryParse(await setting('state_generation')) ?? -1) != generation ||
           await setting('pending_outbound_snapshot_id') != snapshotId ||
           await setting('transfer_lock') != '1') {
         throw StateError('手动接管包已经不是本机当前冻结的状态。');
       }
       await _writeControlledSetting(txn, 'active_brain', '0');
+      await _writeControlledSetting(txn, _outboundPhase, 'delivered');
       await txn.insert(
         'settings',
         {'key': 'transfer_lock', 'value': '0'},
@@ -19022,9 +19049,11 @@ class AppDatabase {
     );
   }
 
-  /// Atomically selects and owns one due post-turn job. The returned run token
-  /// is the only authority allowed to checkpoint or complete that attempt.
-  Future<PostTurnJob?> claimNextPostTurnJob() async {
+  static const _postTurnLease = 'post_turn_memory_lease';
+
+  /// Atomically selects and owns one due post-turn job. Only the owning
+  /// worker may checkpoint, finish or yield this attempt.
+  Future<PostTurnJob?> claimNextPostTurnJob({bool requireLease = false}) async {
     final db = await database;
     final now = DateTime.now().millisecondsSinceEpoch;
     final token = _uuid.v4();
@@ -19038,6 +19067,13 @@ class AppDatabase {
         limit: 1,
       );
       if (rows.isEmpty) return null;
+      // The private exam database has no scheduler. Real drains require the
+      // same live lease here and when finalizing or yielding this exact run.
+      final hasLease = requireLease || _ownedLeaseTokens.containsKey(_postTurnLease);
+      final fence = hasLease
+          ? await captureBrainWorkFenceInTransaction(txn, leaseKey: _postTurnLease)
+          : null;
+      if (hasLease && fence == null) return null;
       final current = PostTurnJob.fromDb(rows.first);
       final changed = await txn.update(
         'post_turn_jobs',
@@ -19063,7 +19099,7 @@ class AppDatabase {
         whereArgs: [current.id, 'running', token],
         limit: 1,
       );
-      return claimed.isEmpty ? null : PostTurnJob.fromDb(claimed.first);
+      return claimed.isEmpty ? null : PostTurnJob.fromDb(claimed.first, workFence: fence);
     });
   }
 
@@ -19080,60 +19116,67 @@ class AppDatabase {
     return rows.isNotEmpty;
   }
 
-  Future<bool> heartbeatPostTurnJob(String id, String runToken) async {
+  // One bounded read per heartbeat. The only mutation permitted under an
+  // owned transfer freeze is returning this worker's row to retry_wait. A
+  // different epoch, lease or run token is never eligible for that exception.
+  Future<bool> _postTurnOwnerCurrent(
+    DatabaseExecutor txn, BrainWorkFence? fence, {bool yielding = false}
+  ) async {
+    if (fence == null) return !yielding && await BrainWorkFence.workAllowed(txn);
+    final token = fence.leaseToken;
+    if (fence.leaseKey != _postTurnLease || token == null ||
+        token != _ownedLeaseTokens[_postTurnLease]) return false;
+    final rows = await txn.query('settings', columns: const ['key', 'value'],
+        where: 'key IN (?, ?, ?, ?, ?, ?, ?, ?)',
+        whereArgs: const ['active_brain', 'transfer_lock', 'transfer_lock_owner',
+          'snapshot_recovery_pending_v1', 'state_lineage_id', 'state_generation',
+          'runtime_state_epoch_v1', _postTurnLease]);
+    final current = {for (final row in rows) row['key']: row['value'] as String? ?? ''};
+    if (current['active_brain'] == '0' ||
+        (current['snapshot_recovery_pending_v1'] ?? '').isNotEmpty) return false;
+    if (current['transfer_lock'] == '1' &&
+        (!yielding || (current['transfer_lock_owner'] ?? '').isEmpty)) return false;
+    final lease = current[_postTurnLease] ?? '';
+    return lease.startsWith('$token|') &&
+        _leaseUntil(lease) > DateTime.now().millisecondsSinceEpoch &&
+        fence.identity.entries.every((e) => (current[e.key] ?? '') == e.value);
+  }
+
+  Future<bool> _updatePostTurnRun(
+    String id, String runToken, BrainWorkFence? workFence, Map<String, Object?> values,
+  ) async {
     if (runToken.isEmpty) return false;
     final db = await database;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final changed = await db.update(
-      'post_turn_jobs',
-      {'heartbeat_at': now, 'updated_at': now},
-      where: 'id = ? AND status = ? AND run_token = ?',
-      whereArgs: [id, 'running', runToken],
-    );
-    return changed == 1;
+    return db.transaction((txn) async {
+      if (!await _postTurnOwnerCurrent(txn, workFence)) return false;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      return await txn.update('post_turn_jobs',
+          {...values, 'heartbeat_at': now, 'updated_at': now},
+          where: 'id = ? AND status = ? AND run_token = ?',
+          whereArgs: [id, 'running', runToken]) == 1;
+    });
   }
+
+  Future<bool> heartbeatPostTurnJob(String id, String runToken, {BrainWorkFence? workFence}) =>
+      _updatePostTurnRun(id, runToken, workFence, const {});
 
   Future<bool> checkpointPostTurnProposal({
     required String id,
     required String runToken,
     required String resultJson,
-  }) async {
-    if (runToken.isEmpty || resultJson.trim().isEmpty) return false;
-    final db = await database;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final changed = await db.update(
-      'post_turn_jobs',
-      {
-        'result_json': resultJson,
-        'model_completed_at': now,
-        'heartbeat_at': now,
-        'updated_at': now,
-      },
-      where: 'id = ? AND status = ? AND run_token = ?',
-      whereArgs: [id, 'running', runToken],
-    );
-    return changed == 1;
-  }
+    BrainWorkFence? workFence,
+  }) => _updatePostTurnRun(id, runToken, workFence, {
+    'result_json': resultJson,
+    'model_completed_at': DateTime.now().millisecondsSinceEpoch,
+  });
 
-  Future<bool> markPostTurnJobDone(String id, String runToken) async {
-    if (runToken.isEmpty) return false;
-    final db = await database;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final changed = await db.update(
-      'post_turn_jobs',
-      {
+  Future<bool> markPostTurnJobDone(String id, String runToken, {BrainWorkFence? workFence}) =>
+      _updatePostTurnRun(id, runToken, workFence, const {
         'status': 'done',
         'run_token': '',
         'next_retry_at': null,
         'last_error': '',
-        'heartbeat_at': now,
-        'updated_at': now,
-      },
-      where: 'id = ? AND status = ? AND run_token = ?',
-      whereArgs: [id, 'running', runToken],
-    );
-    return changed == 1;
-  }
+      });
 
   static const _postTurnPausePrefix = 'generation_suspended_by_runtime_gate:';
 
@@ -19158,9 +19201,7 @@ class AppDatabase {
         assistant.id != job.assistantMessageId) return false;
     final db = await database;
     return db.transaction((txn) async {
-      final fence = await captureBrainWorkFenceInTransaction(txn,
-          leaseKey: 'post_turn_memory_lease');
-      if (fence == null) return false;
+      if (!await _postTurnOwnerCurrent(txn, job.workFence, yielding: true)) return false;
       final now = DateTime.now();
       // Refund only this claim. Preserve prior failures, the proposal and
       // any already applied desire pulse, even with max_attempts set to 1.
@@ -19187,12 +19228,14 @@ class AppDatabase {
     required String runToken,
     required String error,
     required bool recoverable,
+    BrainWorkFence? workFence,
   }) async {
     if (runToken.isEmpty) return null;
     final db = await database;
     final maxAttempts =
         int.tryParse(await getSetting('post_turn_max_attempts') ?? '') ?? 0;
     return db.transaction<PostTurnJob?>((txn) async {
+      if (!await _postTurnOwnerCurrent(txn, workFence)) return null;
       final rows = await txn.query(
         'post_turn_jobs',
         where: 'id = ? AND status = ? AND run_token = ?',
@@ -19257,6 +19300,7 @@ class AppDatabase {
     required String jobId,
     required String runToken,
     required Map<DriveKey, double> pulses,
+    BrainWorkFence? workFence,
     DriveKey? satisfiedDrive,
     String satisfiedAction = '',
     double satisfactionIntensity = 0,
@@ -19271,6 +19315,7 @@ class AppDatabase {
     }
     final db = await database;
     return db.transaction<bool>((txn) async {
+      if (!await _postTurnOwnerCurrent(txn, workFence)) return false;
       final jobs = await txn.query(
         'post_turn_jobs',
         where: 'id = ? AND status = ? AND run_token = ?',
@@ -21374,7 +21419,7 @@ class AppDatabase {
       for (final table in tables) {
         if (table == 'settings') {
           result[table] = (await SqliteSettingsReader.readAll(txn))
-              .where((r) => !const {singingAuthorityRevisionKey, 'qq_master_enabled_v2', 'qq_master_owner_v2', 'bili_video_current_v1', 'video_chat_thread_v1', 'video_share_receipt_v1'}.contains(r['key']) && !(r['key'] as String).startsWith('video_response_v1:')
+              .where((r) => !const {_outboundPhase, singingAuthorityRevisionKey, 'qq_master_enabled_v2', 'qq_master_owner_v2', 'bili_video_current_v1', 'video_chat_thread_v1', 'video_share_receipt_v1'}.contains(r['key']) && !(r['key'] as String).startsWith('video_response_v1:')
                   && !(r['key'] as String).startsWith(planAttemptPrefix)
                   && !(r['key'] as String).startsWith(pendingSongPrefix) && !(r['key'] as String).startsWith(qqSingingLocalPrefix))
               .map(IllustrationJob.forPortableSnapshot).toList();
@@ -21837,6 +21882,7 @@ class AppDatabase {
         'auto_memory': '1',
         'transfer_lock': '0',
         'transfer_lock_owner': '',
+        _outboundPhase: '',
         'perception_enabled': '1',
         'ai_self_reflection_enabled': '1',
         'tts_enabled': '0',

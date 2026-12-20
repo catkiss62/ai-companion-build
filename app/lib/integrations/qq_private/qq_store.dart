@@ -1,4 +1,5 @@
 import '../../core/database/qq_singing_cleanup.dart';
+import '../../core/database/qq_archive_schema.dart';
 import '../../core/ai/qq_vision_observation.dart';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
@@ -171,14 +172,14 @@ class QqStore {
         if((await txn.query('qq_ingress',columns:['id'],where:'id=?',whereArgs:[id],limit:1)).isNotEmpty)return null;
         await txn.insert('qq_ingress',{'id':id,'expires_at':receivedAt+const Duration(days:1).inMilliseconds});
       }
-      if((Sqflite.firstIntValue(await txn.rawQuery('SELECT COUNT(*) FROM qq_archive'))??0)>=250000) throw StateError('archive_full');
+      if((Sqflite.firstIntValue(await txn.rawQuery('SELECT COUNT(*) FROM qq_archive'))??0)>=QqArchiveSchema.ingressArchiveThreshold) throw StateError('archive_full');
       await txn.insert('qq_conversations',{'id':cid,'scope':scope,'kind':kind,'target':target},conflictAlgorithm:ConflictAlgorithm.ignore);
       await txn.rawInsert('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)',['qq_style_cursor_v1:$cid','0']);
       if(kind=='group') await initializeGroupLearning(txn,cid);
       final seq=await txn.insert('qq_archive',{'id':id,'conversation_id':cid,'platform_id':platformId,'sender':sender,
         'owner':owner?1:0,'role':role,'content':QqArchiveReader.bound(text,16000),'context_meta':contextMeta,'observed_at':observedAt,'received_at':receivedAt,
         'mentioned':mentioned?1:0,'reply_to':replyTo,'accepted_identity':ingressIdentity(fence),'accepted_policy':policy});
-      for(var i=0;i<images.clamp(0,8);i++) { await txn.insert('qq_images',{'id':'$id:$i','archive_seq':seq,'ordinal':i}); }
+      for(var i=0;i<images.clamp(0,QqArchiveSchema.imagesPerMessage);i++) { await txn.insert('qq_images',{'id':'$id:$i','archive_seq':seq,'ordinal':i}); }
       return seq;
     });
   // Merge the two indexed sequences before reading message bodies. Late mention

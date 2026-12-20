@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'package:flutter/services.dart';
 
 import '../database/app_database.dart';
+import '../database/sqlite_settings_reader.dart';
 import '../platform/android_bridge.dart';
 
 class CalendarReminder {
@@ -110,6 +112,21 @@ class CalendarReminder {
       );
 }
 
+/// A failed alarm request can still have replaced the previous mirror.
+/// Standby intentionally has no scheduled alarms.
+class CalendarMirrorResult {
+  const CalendarMirrorResult(this.active, this.replaced, this.scheduled);
+
+  final bool active;
+  final bool replaced;
+  final bool? scheduled;
+  bool get ok => replaced && (!active || scheduled == true);
+
+  String get warning => !replaced
+      ? 'alarm_mirror_unconfirmed'
+      : scheduled == false ? 'alarm_schedule_unavailable' : '';
+}
+
 /// The SQLite setting is the backed-up source of truth. Android keeps an
 /// independently restorable scheduling mirror for process death and reboot.
 class CalendarReminderStore {
@@ -120,9 +137,12 @@ class CalendarReminderStore {
   final AppDatabase db;
   final AndroidBridge android;
 
-  Future<List<CalendarReminder>> load() async {
+  Future<List<CalendarReminder>> load() async =>
+      _decode(await db.getSetting(settingKey));
+
+  static List<CalendarReminder> _decode(String? raw) {
     try {
-      final decoded = jsonDecode(await db.getSetting(settingKey) ?? '[]');
+      final decoded = jsonDecode(raw ?? '[]');
       if (decoded is! List) return const [];
       return decoded.whereType<Map>().map((item) => CalendarReminder.fromJson(
             Map<String, Object?>.from(item),
@@ -136,17 +156,65 @@ class CalendarReminderStore {
 
   Future<bool> save(List<CalendarReminder> entries) async {
     await db.setSetting(settingKey, jsonEncode(entries.map((e) => e.toJson()).toList()));
-    return sync(entries);
+    return sync();
   }
 
-  Future<bool> sync([List<CalendarReminder>? entries]) async {
-    if ((await db.getSetting('snapshot_recovery_pending_v1') ?? '').isNotEmpty) return false;
-    final revision = '${await db.getSetting('state_lineage_id') ?? ''}:'
-        '${await db.getSetting('runtime_state_epoch_v1') ?? ''}';
-    return android.syncCalendarReminders(
-      (entries ?? await load()).map((entry) => entry.toJson()).toList(),
-      revision: revision,
-    );
+  Future<bool> sync() async => (await _sync())?.ok ?? false;
+
+  /// Only the owner of a committed restore may update alarms while ordinary
+  /// work remains blocked. Recovery replays the same operation after a crash.
+  Future<CalendarMirrorResult?> syncAfterCommit(String id) => _sync(restore: id);
+
+  Future<CalendarMirrorResult?> _sync({String? restore}) async {
+    final sql = await db.database;
+    Future<CalendarMirrorResult>? dispatched;
+    await sql.transaction((txn) async {
+      final rows = await txn.query(
+        'settings',
+        columns: const ['key', 'value'],
+        where: 'key IN (?, ?, ?, ?, ?)',
+        whereArgs: const [
+          'snapshot_recovery_pending_v1', 'snapshot_restore_commit_v1',
+          'runtime_state_epoch_v1', 'state_lineage_id', 'active_brain',
+        ],
+      );
+      final state = {for (final item in rows) item['key']: item['value']};
+      final pending = state['snapshot_recovery_pending_v1'] ?? '';
+      final epoch = state['runtime_state_epoch_v1'] ?? '';
+      if (restore == null) {
+        if (pending != '') return;
+      } else if (restore.isEmpty || pending != restore || epoch != restore ||
+          state['snapshot_restore_commit_v1'] != restore) {
+        return;
+      }
+      final active = state['active_brain'] != '0';
+      // Never pair a delayed page load from the old database with a new
+      // revision. Standby clears Android only, retaining the calendar in SQL.
+      final entries = active
+          ? _decode(await SqliteSettingsReader.read(txn, settingKey))
+          : const <CalendarReminder>[];
+      final revision = "${state['state_lineage_id'] ?? ''}:$epoch";
+      // Enqueue before releasing the SQLite snapshot. Do not hold the DB
+      // transaction while waiting for AlarmManager or a platform callback.
+      dispatched = _replace(entries, revision, active);
+    });
+    return await dispatched;
+  }
+
+  Future<CalendarMirrorResult> _replace(
+    List<CalendarReminder> entries, String revision, bool active,
+  ) async {
+    try {
+      final success = await android.syncCalendarReminders(
+        entries.map((entry) => entry.toJson()).toList(), revision: revision,
+      );
+      // Android commits the replacement before attempting to set any alarm.
+      return CalendarMirrorResult(active, active || success, active ? success : null);
+    } on MissingPluginException {
+      return CalendarMirrorResult(active, false, null);
+    } on PlatformException {
+      return CalendarMirrorResult(active, false, null);
+    }
   }
 
   Future<List<CalendarReminder>> today([DateTime? now]) async {

@@ -287,6 +287,17 @@ class AndroidBridge {
   static final AndroidBridge instance = AndroidBridge._();
 
   static const MethodChannel _channel = MethodChannel('ai_companion/system');
+  // Neither headless engines nor older hosts necessarily expose this reading.
+  static Future<int?> snapshotAvailableBytes() async {
+    try {
+      return await _channel.invokeMethod<int>('snapshotAvailableBytes');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   final StreamController<void> _openChatLaunchController =
       StreamController<void>.broadcast();
 

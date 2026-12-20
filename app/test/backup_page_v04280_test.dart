@@ -20,6 +20,9 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'r02_recording_recovery_cases.dart';
+import 'r03_takeover_cases.dart';
+import 'r03_post_turn_cases.dart';
+import 'r03_calendar_cases.dart';
 
 class _Paths extends PathProviderPlatform {
   _Paths(this.root);
@@ -32,6 +35,9 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
   group('local recordings across restores', registerRecordingRecoveryCases);
+  group('device takeover', registerTakeoverCases);
+  group('post-turn handoff', registerR03PostTurnCases);
+  group('calendar restore', registerR03CalendarCases);
   group('backup page', _backupPageTests);
 }
 
@@ -171,6 +177,110 @@ void _backupPageTests() {
     expect(jsonEncode(report), isNot(contains(nonce)));
     expect(jsonEncode(report), isNot(contains(currentProcess)));
     expect(jsonEncode(report), isNot(contains(previousProcess)));
+  });
+
+  for (final saving in [false, true]) {
+    test('manual export restart distinguishes unoffered and ambiguous files, saving=$saving', () async {
+      final path = '${root.path}/handoff.db';
+      processEpoch = previousProcess;
+      final before = await AppDatabase.createForTesting(databaseFactoryFfi, path: path);
+      final token = await before.acquireTransferFreeze(purpose: 'manual_export');
+      final reserved = await before.reserveTransferSnapshot('outbound');
+      if (saving) expect(await before.markManualExportSaving(token, 'outbound'), isTrue);
+      expect((await before.transferPageState()).interrupted, isNull);
+      expect(await before.recoverAbandonedBackupFreeze(), isFalse);
+      await before.closeForTesting();
+
+      processEpoch = currentProcess;
+      final after = await AppDatabase.createForTesting(databaseFactoryFfi,
+          path: path, reopenExisting: true);
+      addTearDown(after.closeForTesting);
+      expect(await after.recoverAbandonedBackupFreeze(), !saving);
+      expect(await after.brainWorkAllowed(), !saving);
+      if (saving) {
+        expect(await after.releaseTransferFreeze(token), isFalse);
+        expect(await after.cancelPreparedTransferSnapshot('outbound'), isFalse);
+        await expectLater(after.acquireTransferFreeze(purpose: 'manual_import'), throwsStateError);
+        await expectLater(after.enterLocalStandby(), throwsStateError);
+        final unknown = (await after.transferPageState()).interrupted!;
+        await after.resolveInterruptedExport(unknown, stayOnThisDevice: true);
+        await expectLater(after.resolveInterruptedExport(unknown, stayOnThisDevice: false),
+            throwsStateError);
+      }
+      expect(await after.brainWorkAllowed(), isTrue);
+      expect(await after.getSetting('pending_outbound_snapshot_id'), '');
+      expect((await after.transferStateIdentity()).generation, reserved.generation + 1);
+      final own = await after.acquireTransferFreeze(purpose: 'backup_export');
+      expect(await after.releaseTransferFreeze(token), isFalse);
+      expect(await after.ownsTransferFreeze(own), isTrue);
+    });
+  }
+
+  test('save callback must own the reservation and a delivered package leaves standby', () async {
+    final first = await db.acquireTransferFreeze(purpose: 'manual_export');
+    await db.reserveTransferSnapshot('first');
+    expect(await db.markManualExportSaving(first, 'first'), isTrue);
+    expect(await db.cancelPreparedTransferSnapshot('first', pickerOwner: 'wrong'), isFalse);
+    expect(await db.cancelPreparedTransferSnapshot('first', pickerOwner: first), isTrue);
+    expect(await db.brainWorkAllowed(), isTrue);
+    final next = await db.acquireTransferFreeze(purpose: 'manual_export');
+    final state = await db.reserveTransferSnapshot('second');
+    expect(await db.markManualExportSaving(next, 'second'), isTrue);
+    Future<void> complete(String token) => db.pauseAfterManualTransferExport(
+        pickerOwner: token, snapshotId: 'second',
+        lineageId: state.lineageId, generation: state.generation);
+    await expectLater(complete(first), throwsStateError);
+    await complete(next);
+    expect(await db.cancelPreparedTransferSnapshot('second', pickerOwner: next), isFalse);
+    expect(await db.brainWorkAllowed(), isFalse);
+    expect((await db.transferPageState()).interrupted, isNull);
+    final incoming = await db.acquireTransferFreeze(purpose: 'manual_import');
+    await expectLater(db.forceLocalBrainTakeover(), throwsStateError);
+    expect(await db.releaseTransferFreeze(incoming), isTrue);
+    expect(await db.forceLocalBrainTakeover(), state.generation + 1);
+  });
+
+  test('failed save after picker remains fenced until an explicit choice', () async {
+    final token = await db.acquireTransferFreeze(purpose: 'manual_export');
+    await db.reserveTransferSnapshot('unknown');
+    expect(await db.markManualExportSaving(token, 'unknown'), isTrue);
+    expect(await db.markManualExportUnknown(token, 'unknown'), isTrue);
+    final pending = (await db.transferPageState()).interrupted!;
+    expect(await db.releaseTransferFreeze(token), isFalse);
+    await db.resolveInterruptedExport(pending, stayOnThisDevice: false);
+    expect(await db.getSetting('active_brain'), '0');
+    expect(await db.brainWorkAllowed(), isFalse);
+    expect((await db.transferPageState()).interrupted, isNull);
+  });
+
+  test('legacy reservation with dropped lock can be recovered without a new export', () async {
+    processEpoch = currentProcess;
+    await db.setSettingsAtomically({
+      'pending_outbound_snapshot_id': 'legacy', 'pending_outbound_generation': '5',
+      'state_generation': '5', 'transfer_lock': '0', 'transfer_lock_owner': '',
+    });
+    await db.recoverAbandonedBackupFreeze();
+    expect(await db.brainWorkAllowed(), isFalse);
+    await expectLater(db.acquireTransferFreeze(purpose: 'backup_restore'), throwsStateError);
+    final pending = (await db.transferPageState()).interrupted!;
+    await db.resolveInterruptedExport(pending, stayOnThisDevice: true);
+    expect(await db.getSetting('state_generation'), '6');
+    expect(await db.brainWorkAllowed(), isTrue);
+  });
+
+  testWidgets('standby cannot start the ordinary picker or export', (tester) async {
+    await tester.runAsync(() async {
+      await db.enterLocalStandby();
+      await show(tester, standby: true);
+      for (final title in ['保存备份', '恢复备份']) {
+        await tester.tap(find.text(title));
+      }
+      await tester.pumpAndSettle();
+      expect(calls, isNot(contains('openPlainBackup')));
+      expect(calls, isNot(contains('savePlainBackup')));
+      expect(await db.getSetting('transfer_lock'), '0');
+      await tester.pumpWidget(const SizedBox());
+    });
   });
 
   test('backup skips only abandoned process writers, never a live sibling engine', () async {
@@ -420,6 +530,7 @@ void _backupPageTests() {
       final before = (await db.transferStateIdentity()).generation;
       await show(tester, standby: true);
       await tester.tap(find.text('确认另一台已下线，手动接管本机'));
+      await waitForUi(tester, find.text('另一台已下线，接管'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('另一台已下线，接管'));
       await waitForUi(tester, find.textContaining('已手动接管，本机现在是第'));

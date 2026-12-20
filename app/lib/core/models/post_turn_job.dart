@@ -1,3 +1,5 @@
+import '../database/brain_work_fence.dart';
+
 class PostTurnJob {
   const PostTurnJob({
     required this.id,
@@ -9,6 +11,7 @@ class PostTurnJob {
     required this.updatedAt,
     this.lastError = '',
     this.runToken = '',
+    this.workFence,
     this.resultJson = '',
     this.startedAt,
     this.heartbeatAt,
@@ -27,6 +30,10 @@ class PostTurnJob {
   final int attempts;
   final String lastError;
   final String runToken;
+
+  // Captured when the worker claims the row. This is never serialized or
+  // reconstructed from a backup, and cannot be inherited by a later claim.
+  final BrainWorkFence? workFence;
   final String resultJson;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -42,7 +49,8 @@ class PostTurnJob {
   bool get isRunning => status == 'running' && runToken.isNotEmpty;
   bool get hasProposal => resultJson.trim().isNotEmpty;
 
-  factory PostTurnJob.fromDb(Map<String, Object?> row) => PostTurnJob(
+  factory PostTurnJob.fromDb(Map<String, Object?> row, {BrainWorkFence? workFence}) => PostTurnJob(
+        workFence: workFence,
         id: row['id'] as String,
         userMessageId: row['user_message_id'] as String,
         assistantMessageId: row['assistant_message_id'] as String,

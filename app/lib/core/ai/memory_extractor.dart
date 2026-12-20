@@ -192,47 +192,51 @@ class MemoryExtractor {
         )) {
           return;
         }
-        final job = await db.claimNextPostTurnJob();
+        final job = await db.claimNextPostTurnJob(requireLease: true);
         if (job == null) break;
         processed += 1;
+        ChatMessage? user, assistant;
         try {
-          final user = await db.messageById(job.userMessageId);
-          final assistant = await db.messageById(job.assistantMessageId);
+          user = await db.messageById(job.userMessageId);
+          assistant = await db.messageById(job.assistantMessageId);
           if (user == null || assistant == null) {
             throw StateError('post_turn_missing_message');
           }
           if (!db.matchesPostTurnHandoff(job, user, assistant)) {
             throw StateError('post_turn_handoff_source_changed');
           }
-          try {
-            await _extractTurnNow(
-              user: user,
-              assistant: assistant,
-              job: job,
-              specialStyleTrialId: job.specialStyleTrialId,
-              specialStyleKey: job.specialStyleKey,
-              runDeferredMaintenance: false,
-            );
-          } on GenerationSuspendedByRuntimeGateException {
-            // A replaced/closed client cannot safely process the next turn
-            // either. Yield the lease in finally and let recovery take over.
-            await db.suspendPostTurnJob(job, user, assistant);
-            return;
-          }
-          final done = await db.markPostTurnJobDone(job.id, job.runToken);
+          await _extractTurnNow(
+            user: user,
+            assistant: assistant,
+            job: job,
+            specialStyleTrialId: job.specialStyleTrialId,
+            specialStyleKey: job.specialStyleKey,
+            runDeferredMaintenance: false,
+          );
+          final done = await db.markPostTurnJobDone(job.id, job.runToken, workFence: job.workFence);
           if (!done) throw const _PostTurnOwnershipLost();
 
           // Maintenance/self-reflection have their own cross-engine guards and
           // must never keep the durable extraction job "running" for minutes.
           trackMaintenance(_runPostTurnMaintenanceSafely());
         } catch (e) {
-          if (e is _PostTurnOwnershipLost) continue;
-          await db.failPostTurnJob(
-            job.id,
-            runToken: job.runToken,
-            error: e.toString(),
-            recoverable: _isRecoverablePostTurnError(e, attempts: job.attempts),
-          );
+          if (e is! _PostTurnOwnershipLost && e is! GenerationSuspendedByRuntimeGateException) {
+            final failed = await db.failPostTurnJob(
+              job.id,
+              runToken: job.runToken,
+              error: e.toString(),
+              recoverable: _isRecoverablePostTurnError(e, attempts: job.attempts),
+              workFence: job.workFence,
+            );
+            if (failed != null) continue;
+          }
+          // The transfer may have frozen the worker during a model call,
+          // between checkpoints, or just before the error handler ran. Return
+          // only the original claim, before allowing the snapshot to proceed.
+          if (user != null && assistant != null && db.matchesPostTurnHandoff(job, user, assistant)) {
+            await db.suspendPostTurnJob(job, user, assistant);
+          }
+          return;
         }
       }
     } finally {
@@ -257,6 +261,7 @@ class MemoryExtractor {
           : assistant.worldBookContextJson,
     );
     if (worldBookContext.hasRoleplay) {
+      await _guardPostTurnJob(job);
       // Roleplay is a visible entertainment transcript, not an ordinary
       // growth event. Its source-bound Session owns continuity; no model
       // proposal may escape into the normal memory/growth graph.
@@ -671,6 +676,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
         if (job != null) {
           final saved = await db.checkpointPostTurnProposal(
             id: job.id,
+            workFence: job.workFence,
             runToken: job.runToken,
             resultJson: jsonEncode(result),
           );
@@ -802,6 +808,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
             : const <DriveKey, double>{};
         final applied = await db.applyPostTurnDesirePulsesOnce(
           jobId: job.id,
+          workFence: job.workFence,
           runToken: job.runToken,
           pulses: pulses,
           satisfiedDrive: ordinaryDesireOutcome?.satisfiedDrive,
@@ -1137,6 +1144,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
     if (job != null) {
       final saved = await db.checkpointPostTurnProposal(
         id: job.id,
+        workFence: job.workFence,
         runToken: job.runToken,
         resultJson: jsonEncode(extractionResult),
       );
@@ -1941,8 +1949,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
 
   Future<void> _guardPostTurnJob(PostTurnJob? job) async {
     if (job == null) return;
-    if (!await db.brainWorkAllowed()) throw const _PostTurnOwnershipLost();
-    final owned = await db.heartbeatPostTurnJob(job.id, job.runToken);
+    final owned = await db.heartbeatPostTurnJob(job.id, job.runToken, workFence: job.workFence);
     if (!owned) throw const _PostTurnOwnershipLost();
   }
 

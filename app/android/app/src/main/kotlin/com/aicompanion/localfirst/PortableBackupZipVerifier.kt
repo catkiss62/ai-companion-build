@@ -20,7 +20,8 @@ object PortableBackupZipVerifier {
 
     private const val MAX_ARCHIVE_BYTES = 8L * 1024L * 1024L * 1024L
     private const val MAX_STATE_BYTES = 480L * 1024L * 1024L
-    private const val MAX_MANIFEST_BYTES = 1L * 1024L * 1024L
+    private const val MAX_MANIFEST_BYTES = 32L * 1024L * 1024L
+    private const val MAX_BUNDLED_FILE_BYTES = 8L * 1024L * 1024L * 1024L
     private const val MAX_EXPANDED_BYTES = 9L * 1024L * 1024L * 1024L
     private const val MAX_ENTRY_COUNT = 200_000
 
@@ -31,6 +32,7 @@ object PortableBackupZipVerifier {
         val seen = hashSetOf<String>()
         var entryCount = 0
         var expandedBytes = 0L
+        var bundledBytes = 0L
         var stateBytes = -1L
         var manifestBytes = -1L
 
@@ -59,6 +61,20 @@ object PortableBackupZipVerifier {
                 }
                 require(declaredSize <= MAX_ARCHIVE_BYTES) {
                     "portable_backup_entry_too_large:$name"
+                }
+                when (name) {
+                    "state.json" -> require(declaredSize in 1..MAX_STATE_BYTES) {
+                        "portable_backup_state_missing_or_invalid"
+                    }
+                    "manifest.json" -> require(declaredSize in 1..MAX_MANIFEST_BYTES) {
+                        "portable_backup_manifest_missing_or_invalid"
+                    }
+                    else -> {
+                        bundledBytes = safeAdd(bundledBytes, declaredSize)
+                        require(bundledBytes <= MAX_BUNDLED_FILE_BYTES) {
+                            "portable_backup_files_too_large"
+                        }
+                    }
                 }
                 expandedBytes = safeAdd(expandedBytes, declaredSize)
                 require(expandedBytes <= MAX_EXPANDED_BYTES) {

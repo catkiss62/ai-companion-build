@@ -67,9 +67,12 @@ class SnapshotRecoveryRequired implements Exception {
 /// SQLite. The commit marker is written IN the import transaction. Recovery is
 /// serialized across Flutter engines with the existing process-aware DB lease.
 class SnapshotRestoreCoordinator {
-  SnapshotRestoreCoordinator(this.db, this.portableStorage, {this.journal});
+  SnapshotRestoreCoordinator(this.db, this.portableStorage, {this.journal,
+    CalendarReminderStore? reminders,
+  }) : _reminders = reminders ?? (Platform.isAndroid ? CalendarReminderStore(db) : null);
   final AppDatabase db;
   final PortableCompanionStorage portableStorage;
+  final CalendarReminderStore? _reminders;
   SnapshotRestoreJournal? journal;
   static const leaseKey = 'snapshot_restore_lease_v1';
   static const pendingKey = 'snapshot_recovery_pending_v1';
@@ -125,7 +128,8 @@ class SnapshotRestoreCoordinator {
         throw const SnapshotRecoveryRequired();
       }
       // The media lock excludes journal creation/prepare in another engine.
-      // Only a proven old-process ordinary backup may be unfrozen here.
+      // Recover only proven old-process owners, including imports and
+      // exports known not to have been delivered. Never guess delivery.
       await log.cleanAbandonedMediaStages();
       await db.recoverAbandonedBackupFreeze();
       await resumeLocalQq(db);
@@ -158,36 +162,51 @@ class SnapshotRestoreCoordinator {
     await log.clear();
   }
 
-  Future<void> _markConsistent(Map<String, dynamic> record, {
+  Future<String> _markConsistent(Map<String, dynamic> record, {
     required bool committed,
     bool recovered = false,
   }) async {
     final id = record['id'] as String;
-    if (Platform.isAndroid) {
-      final scheduled = await CalendarReminderStore(db).sync();
-      await db.setSetting('calendar_native_sync_warning', scheduled ? '' : 'alarm_schedule_unavailable');
-    }
     final pending = await db.getSetting(pendingKey) ?? '';
     if (pending.isNotEmpty && pending != id) throw const SnapshotRecoveryRequired();
+    // A rollback never published the new calendar. A committed restore
+    // replaces the Android mirror before releasing other writers, including
+    // on a new device where takeover can be deferred indefinitely.
+    final reminders = _reminders;
+    CalendarMirrorResult? calendar;
+    if (committed && pending == id && reminders != null) {
+      calendar = await reminders.syncAfterCommit(id);
+      if (calendar == null) throw const SnapshotRecoveryRequired();
+    }
     final marked = await db.setSettingsAtomically({
       pendingKey: '',
+      if (calendar != null) 'calendar_native_sync_warning': calendar.warning,
       'snapshot_restore_outcome_v1': jsonEncode({
         'committed': committed, 'recoveredOnRestart': recovered,
+        if (calendar != null) ...{
+          'calendarMirrorReplaced': calendar.replaced,
+          'calendarActive': calendar.active,
+          'calendarScheduled': calendar.scheduled,
+        },
         'at': DateTime.now().millisecondsSinceEpoch,
       }),
     }, expectedSettings: {pendingKey: pending});
     if (!marked) throw const SnapshotRecoveryRequired();
     if (!committed) {
       final owner = record['freezeOwner'] as String? ?? '';
-      // Only release the exact abandoned local-backup freeze, never another
-      // operation's lock or a durable transfer awaiting remote acknowledgement.
-      if (owner.contains(':backup_restore:')) {
+      // Only release this restore's exact freeze, never another operation's
+      // lock or a durable transfer awaiting remote acknowledgement.
+      if (owner.contains(':backup_restore:') || owner.contains(':manual_import:')) {
         await db.setSettingsAtomically({'transfer_lock': '0', 'transfer_lock_owner': ''},
             expectedSettings: {'transfer_lock_owner': owner});
       }
     }
     await resumeLocalQq(db);
     if (committed && _restored.hasListener) _restored.add(db);
+    if (calendar == null || calendar.ok) return '';
+    return calendar.replaced
+        ? '日历已更新，部分提醒未能排入系统，请检查闹钟权限。'
+        : '未能确认旧提醒已清除，请重新打开应用同步日历。';
   }
 
   Future<SnapshotCommitOutcome> install({
@@ -269,7 +288,7 @@ class SnapshotRestoreCoordinator {
           warning = '数据已恢复，本机显示设置已重新同步。';
         }
         await log.recoverDirectories(record, committed: true);
-        await _markConsistent(record, committed: true);
+        final reminderWarning = await _markConsistent(record, committed: true);
         try {
           await log.clear();
         } catch (_) {
@@ -277,7 +296,7 @@ class SnapshotRestoreCoordinator {
           // needs deletion; it must not be reported as a blocked half-restore.
           warning = '数据已恢复，恢复日志将在下次启动时清理。';
         }
-        return SnapshotCommitOutcome(warning: warning);
+        return SnapshotCommitOutcome(warning: '$warning$reminderWarning');
       } catch (_) {
         return const SnapshotCommitOutcome(
           warning: '数据已恢复，但本机设置或文件收尾尚未完成。请重新打开应用，自动完成恢复后再继续。',

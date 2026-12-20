@@ -31,6 +31,22 @@ class PortableBackupZipVerifierTest {
     }
 
     @Test
+    fun manifestLimitMatchesDartAndStillRejectsOneByteOver() = withTempDirectory { directory ->
+        val limit = 32 * 1024 * 1024
+        val archive = File(directory, "media.aibackup")
+        fun write(size: Int) {
+            writeZip(archive, listOf(
+                Entry("state.json", "{}".toByteArray()),
+                Entry("manifest.json", ByteArray(size)),
+            ))
+        }
+        write(limit)
+        assertEquals(limit.toLong() + 2, PortableBackupZipVerifier.verify(archive).expandedBytes)
+        write(limit + 1)
+        assertThrows(IllegalArgumentException::class.java) { PortableBackupZipVerifier.verify(archive) }
+    }
+
+    @Test
     fun directoryEntriesAreRejectedEvenWhenTheirZipEncodingIsValid() =
         withTempDirectory { directory ->
             val archive = File(directory, "directory.aibackup")

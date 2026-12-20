@@ -38,7 +38,7 @@ class _CalendarReminderPageState extends State<CalendarReminderPage> with Widget
   Future<void> _load() async {
     final loaded = await store.load();
     final exact = await AndroidBridge.instance.canScheduleExactReminders();
-    await store.sync(loaded);
+    await store.sync();
     final permissions = await AndroidBridge.instance.calendarReminderPresentationStatus();
     final runtime = await CalendarReminderStateStore.read(await store.db.database);
     if (!mounted) return;

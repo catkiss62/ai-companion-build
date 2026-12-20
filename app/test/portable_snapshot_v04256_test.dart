@@ -13,6 +13,8 @@ import 'package:ai_companion_localfirst/core/history/conversation_history_reader
 import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
 import 'support/cedar_task_fixture.dart';
 import 'r02_media_recovery_cases.dart';
+import 'r03_limits_cases.dart';
+import 'r03_space_cases.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -1245,6 +1247,8 @@ void main() {
     }
   }
 
+  registerR03LimitsCases(() => db, () => service, () => root, () => legacyMediaFixture());
+  registerR03SpaceCases(() => db, () => service, () => root, () => fixture());
   registerR02MediaCases(() => db, () => service, () => root, () => legacyMediaFixture());
 
   test('optimizer cannot change owners or bytes after exportAll until archive is complete', () async {

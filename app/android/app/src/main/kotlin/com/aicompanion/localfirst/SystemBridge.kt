@@ -426,6 +426,7 @@ class SystemBridge(
                         result.success(null)
                     }
                 }
+                "snapshotAvailableBytes" -> result.success(snapshotFreeBytes(activity.filesDir))
                 "backupRestoreRecent" -> result.success(BackupRestoreTrace.diagnostic(activity))
                 "openPlainBackup" -> startPlainBackupOpen(call.argument<String>("attempt"), result)
                 "saveMultipartBackup" -> startMultipartBackupSave(
@@ -735,6 +736,9 @@ class SystemBridge(
                 runCatching {
                     when (operation) {
                         "plain_backup_save", "sticker_zip_save" -> {
+                            if (operation == "plain_backup_save") {
+                                checkSnapshotCopySpace(uri, File(requireNotNull(sourcePath)).length())
+                            }
                             try {
                                 val source = File(requireNotNull(sourcePath))
                                 require(source.isFile) { "plain_backup_source_missing" }
@@ -782,6 +786,7 @@ class SystemBridge(
                             }
                         }
                         "plain_backup_open" -> {
+                            checkSnapshotCopySpace(uri)
                             val destination = File(
                                 activity.cacheDir,
                                 "ai_companion_backup_file_${System.currentTimeMillis()}.aibackup",
@@ -918,11 +923,13 @@ class SystemBridge(
                     "save" -> {
                         val source = File(requireNotNull(sourcePath))
                         require(source.exists() && source.isFile) { "manual_snapshot_source_missing" }
+                        checkSnapshotCopySpace(uri, source.length())
                         val output = requireNotNull(activity.contentResolver.openOutputStream(uri, "w"))
                         ManualSnapshotCrypto.encrypt(source.inputStream(), output, passphrase)
                         mapOf("saved" to true, "uri" to uri.toString())
                     }
                     "open" -> {
+                        checkSnapshotCopySpace(uri)
                         val input = requireNotNull(activity.contentResolver.openInputStream(uri))
                         val destination = File(
                             activity.cacheDir,
@@ -943,7 +950,9 @@ class SystemBridge(
             }.onFailure { error ->
                 activity.runOnUiThread {
                     result.error(
-                        "manual_snapshot_failed",
+                        if (operation == "save" && error is SnapshotSpaceUnavailable)
+                            "manual_snapshot_no_space_before_write"
+                        else "manual_snapshot_failed",
                         error.message ?: error.javaClass.simpleName,
                         null,
                     )
@@ -1299,6 +1308,51 @@ class SystemBridge(
         manualSourcePath = sourcePath
         manualOperation = operation
         return true
+    }
+
+    private fun snapshotFreeBytes(directory: File): Long? = runCatching {
+        android.os.StatFs(directory.absolutePath).availableBytes
+    }.getOrNull()
+
+    // Only thrown by preflight, before opening any output. An I/O exception
+    // after the provider has opened the destination cannot make this claim.
+    private class SnapshotSpaceUnavailable(message: String) : java.io.IOException(message)
+
+    // The cache ZIP still exists while saving. Query the selected volume only
+    // when the provider identifies local primary storage. Never block a remote
+    // or removable destination just because internal storage is low.
+    private fun checkSnapshotCopySpace(uri: Uri, outputBytes: Long? = null) {
+        val destination: File
+        val bytes: Long
+        if (outputBytes == null) {
+            destination = activity.cacheDir
+            val size = android.provider.OpenableColumns.SIZE
+            bytes = runCatching {
+                activity.contentResolver.query(uri, arrayOf(size), null, null, null)?.use { cursor ->
+                    val index = cursor.getColumnIndex(size)
+                    if (index >= 0 && cursor.moveToFirst() && !cursor.isNull(index)) {
+                        cursor.getLong(index)
+                    } else null
+                }
+            }.getOrNull() ?: return
+        } else {
+            val primary = when (uri.authority) {
+                "com.android.externalstorage.documents" -> runCatching {
+                    DocumentsContract.getDocumentId(uri).startsWith("primary:", ignoreCase = true)
+                }.getOrDefault(false)
+                "com.android.providers.downloads.documents" -> true
+                else -> false
+            }
+            if (!primary) return
+            destination = runCatching { activity.getExternalFilesDir(null) }.getOrNull() ?: return
+            bytes = outputBytes
+        }
+        if (bytes <= 0L) return
+        val free = snapshotFreeBytes(destination) ?: return
+        val mib = 1024L * 1024L
+        if (bytes > free - 64L * mib) {
+            throw SnapshotSpaceUnavailable("可用空间不足，备份文件约 ${bytes / mib} MiB，剩余 ${free / mib} MiB，请预留 64 MiB 后重试。")
+        }
     }
 
     private fun digestStream(input: InputStream, maxBytes: Long): Pair<Long, String> {

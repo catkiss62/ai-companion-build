@@ -4,6 +4,38 @@ import '../qq/qq_message_material.dart';
 
 /// Portable QQ history, with no dependency on main-message/growth consumers.
 abstract final class QqArchiveSchema {
+  // Admission of *new* messages stops at the existing archive threshold.
+  // Previously delivered multipart replies must still be recorded, and
+  // attachments have a separate table. The receipt path cannot use this
+  // threshold to reject recording a reply that has already been sent.
+  static const ingressArchiveThreshold = 250000;
+  static const imagesPerMessage = 8;
+
+  // Provision for up to three reply segments and one reply image per input.
+  // The full state.json byte bound, field checks and provenance still apply.
+  static int portableRowLimit(String table) => switch (table) {
+    'qq_archive' => ingressArchiveThreshold * (1 + 3),
+    'qq_images' => ingressArchiveThreshold * (imagesPerMessage + 1),
+    _ => ingressArchiveThreshold,
+  };
+
+  static void validatePortableCapacity(Map raw, {required int version}) {
+    if (version < 62) return;
+    for (final table in tables) {
+      if (version < 64 && additions.contains(table)) continue;
+      if (version < 66 && table == 'qq_voices') continue;
+      if (version < 67 && (table == 'qq_attention_events' || table == 'qq_reply_tasks')) {
+        continue;
+      }
+      final rows = raw[table];
+      if (rows is! List) throw FormatException('QQ 分区缺失或格式无效（$table）');
+      final maximum = portableRowLimit(table);
+      if (rows.length > maximum) {
+        throw FormatException('QQ 分区 $table 超出可恢复限制（${rows.length} / $maximum 行）');
+      }
+    }
+  }
+
   static const additions=['qq_ingress','qq_work_items','qq_styles','qq_sketches','qq_voices','qq_attention_events','qq_reply_tasks'];
   static const tables = ['qq_conversations','qq_archive','qq_images','qq_notes','qq_deliveries','qq_shares','qq_receipts',...additions];
   static const columns = <String,Set<String>>{
@@ -137,11 +169,11 @@ abstract final class QqArchiveSchema {
     if(version<64) {for(final t in additions)raw[t]=<Object?>[];}
     if(version<66)raw['qq_voices']=<Object?>[];
     if(version<67) {raw['qq_attention_events']=<Object?>[];raw['qq_reply_tasks']=<Object?>[];}
+    validatePortableCapacity(raw, version: version);
     final conversations=<String,Map>{}; final seqs=<int,String>{}; final maxima=<String,int>{};
     final noteIds=<String>{}; final observed=<int,int>{};final roles=<int,String>{};final voiceSeqs=<int>{};
     for(final table in tables) {
-      final rows=raw[table];
-      if(rows is! List || rows.length>250000) throw const FormatException('QQ分区缺失或过大');
+      final rows=raw[table] as List;
       final ids=<String>{};
       for(final row in rows) {
         if(table=='qq_archive' && version<65 && row is Map) row.putIfAbsent('context_meta',()=> '');
@@ -228,9 +260,11 @@ abstract final class QqArchiveSchema {
         }
       }
     }
-    final archiveById={for(final r in raw['qq_archive'] as List)(r as Map)['id']:r};
-    final imageById={for(final r in raw['qq_images'] as List)(r as Map)['id']:r};
-    for(final profile in raw['qq_styles'] as List) {
+    final profiles = raw['qq_styles'] as List;
+    // Avoid building duplicate full-table indexes when there are no styles.
+    final archiveById={if (profiles.isNotEmpty) for(final r in raw['qq_archive'] as List)(r as Map)['id']:r};
+    final imageById={if (profiles.isNotEmpty) for(final r in raw['qq_images'] as List)(r as Map)['id']:r};
+    for(final profile in profiles) {
       final sources=(jsonDecode(profile['sources'] as String) as List).toSet();
       final proof=jsonDecode(profile['source_stamp'] as String) as List;
       final covered=<int>{};

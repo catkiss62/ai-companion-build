@@ -2,6 +2,7 @@ import '../stickers/sticker_pack_storage.dart';
 import '../stickers/collected_sticker_storage.dart';
 import '../stickers/collected_sticker_archive.dart';
 import '../database/cedar_media_schema.dart';
+import '../database/qq_archive_schema.dart';
 import '../models/room_background_config.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -23,6 +24,7 @@ import '../storage/portable_companion_storage.dart';
 import 'transfer_identity.dart';
 import 'snapshot_restore_coordinator.dart';
 import 'snapshot_archive_limits.dart';
+import 'snapshot_space_guard.dart';
 
 enum SnapshotArchiveKind {
   takeover('takeover'),
@@ -148,11 +150,17 @@ class _ValidatedSnapshot {
   const _ValidatedSnapshot(
     this.metadata,
     this.backup,
-    this.workDirectory,
-  );
+    this.workDirectory, {
+    required this.stagedBytes,
+    required this.portableBytes,
+    required this.entries,
+  });
   final SnapshotMetadata metadata;
   final Map<String, dynamic> backup;
   final Directory workDirectory;
+  final int stagedBytes;
+  final int portableBytes;
+  final int entries;
 
   Directory get attachmentsDirectory =>
       Directory(p.join(workDirectory.path, 'attachments'));
@@ -184,6 +192,7 @@ class SnapshotService {
     MediaBlobStorage? blobStorage,
     PortableCompanionStorage? portableStorage,
     SnapshotArchiveLimits archiveLimits = const SnapshotArchiveLimits(),
+    this.spaceGuard = const SnapshotSpaceGuard(),
   }) : attachmentStorage = attachmentStorage ?? MessageAttachmentStorage(db: db),
        albumStorage = albumStorage ?? CompanionAlbumStorage(db: db),
        blobStorage = blobStorage ?? MediaBlobStorage(db: db),
@@ -196,6 +205,7 @@ class SnapshotService {
   final MediaBlobStorage blobStorage;
   final PortableCompanionStorage portableStorage;
   final SnapshotArchiveLimits _archiveLimits;
+  final SnapshotSpaceGuard spaceGuard;
   final Uuid _uuid = const Uuid();
 
   SnapshotRestoreCoordinator get _restoreCoordinator =>
@@ -238,6 +248,7 @@ class SnapshotService {
       final exported = await db.exportPortableState();
       final filtered=_collectionSettings(exported,{},false);
       final tables=exported['tables'] as Map;
+      QqArchiveSchema.validatePortableCapacity(tables, version: AppDatabase.schemaVersion);
       _repairMigratedPreviews(exported);
       _compactIslandPreviews(tables);
       tables['settings']=[for(final row in tables['settings'] as List)
@@ -290,79 +301,28 @@ class SnapshotService {
         throw StateError('导出事务的状态身份与冻结身份不一致。');
       }
 
-        await stateFile.writeAsBytes(jsonBytes, flush: true);
-      final attachmentFiles = <String, String>{};
-      final missingAttachmentFiles = <String>[];
-      var attachmentBytes = 0;
       final paths = _expectedAttachmentPaths(exported);
-      for (final rawPath in paths) {
-        final relative = MessageAttachmentStorage.requireSafeRelativePath(rawPath);
-        final source = await attachmentStorage.fileFor(relative);
-        if (!await source.exists()) {
-          missingAttachmentFiles.add(relative);
-          continue;
-        }
-        final length = await source.length();
-        attachmentBytes += length;
-        final target = File(
-          p.joinAll([attachmentExportDirectory.path, ...relative.split('/')]),
-        );
-        await target.parent.create(recursive: true);
-        await source.copy(target.path);
-        attachmentFiles[relative] =
-            (await sha256.bind(target.openRead()).first).toString();
-      }
-      final albumFiles = <String, String>{};
-      final missingAlbumFiles = <String>[];
-      var albumBytes = 0;
-      for (final rawPath in _expectedAlbumPaths(exported)) {
-        final relative = CompanionAlbumStorage.requireSafeRelativePath(rawPath);
-        final source = await albumStorage.fileFor(relative);
-        if (!await source.exists()) {
-          missingAlbumFiles.add(relative);
-          continue;
-        }
-        final length = await source.length();
-        albumBytes += length;
-        final target = File(
-          p.joinAll([albumExportDirectory.path, ...relative.split('/')]),
-        );
-        await target.parent.create(recursive: true);
-        await source.copy(target.path);
-        albumFiles[relative] =
-            (await sha256.bind(target.openRead()).first).toString();
-      }
-      final mediaFiles = <String, String>{};
-      final missingMediaFiles = <String>[];
-      var mediaBytes = 0;
-      for (final rawPath in _expectedMediaPaths(exported)) {
-        final relative = MediaBlobStorage.requireSafeRelativePath(rawPath);
-        final source = await blobStorage.fileFor(relative);
-        if (!await source.exists()) {
-          missingMediaFiles.add(relative);
-          continue;
-        }
-        final length = await source.length();
-        mediaBytes += length;
-        final target = File(
-          p.joinAll([mediaExportDirectory.path, ...relative.split('/')]),
-        );
-        await target.parent.create(recursive: true);
-        await source.copy(target.path);
-        mediaFiles[relative] =
-            (await sha256.bind(target.openRead()).first).toString();
-      }
-      if (missingMediaFiles.isNotEmpty) {
+      final albumPaths = _expectedAlbumPaths(exported);
+      final mediaPaths = _expectedMediaPaths(exported);
+      _archiveLimits.validateEntryCount(2 + mediaPaths.length + portable.hashes.length);
+      final attachmentRoot = await attachmentStorage.rootDirectory;
+      final albumRoot = await albumStorage.rootDirectory;
+      final mediaRoot = await blobStorage.rootDirectory;
+      final attachmentInfo = await SnapshotSpaceGuard.inventory(paths, attachmentRoot);
+      final albumInfo = await SnapshotSpaceGuard.inventory(albumPaths, albumRoot);
+      final mediaInfo = await SnapshotSpaceGuard.inventory(mediaPaths, mediaRoot);
+      if (mediaInfo.missing.isNotEmpty) {
         throw StateError('共享媒体文件不完整，已拒绝生成可能破图的状态包。');
       }
-      _requireCompleteMediaDeclaration(paths, attachmentFiles.keys, missingAttachmentFiles);
-      _requireCompleteMediaDeclaration(_expectedAlbumPaths(exported), albumFiles.keys, missingAlbumFiles);
-      _requireCompleteMediaDeclaration(_expectedMediaPaths(exported), mediaFiles.keys, missingMediaFiles);
-      // Apply the same reference checks as restore to the actual copied bytes.
-      _validateMediaReferences(exported, mediaFiles);
+      final attachmentFiles = <String, String>{};
+      final albumFiles = <String, String>{};
+      final mediaFiles = <String, String>{};
+      final missingAttachmentFiles = attachmentInfo.missing.toList();
+      final missingAlbumFiles = albumInfo.missing.toList();
+      final missingMediaFiles = <String>[];
       final manifest = {
         'format': 'ai-companion-snapshot-zip',
-          'protocol_version': 7,
+        'protocol_version': 7,
         'archive_kind': archiveKind.key,
         'schema_version': AppDatabase.schemaVersion,
         'snapshot_id': snapshotId,
@@ -375,21 +335,96 @@ class SnapshotService {
         'state_bytes': jsonBytes.length,
         'attachment_files': attachmentFiles,
         'missing_attachment_files': missingAttachmentFiles,
-        'attachment_bytes': attachmentBytes,
+        'attachment_bytes': attachmentInfo.bytes,
         'album_files': albumFiles,
         'missing_album_files': missingAlbumFiles,
-        'album_bytes': albumBytes,
+        'album_bytes': albumInfo.bytes,
         'media_files': mediaFiles,
         'missing_media_files': missingMediaFiles,
-        'media_bytes': mediaBytes,
-          'portable_files': portable.hashes,
-          'portable_bytes': portable.bytes,
+        'media_bytes': mediaInfo.bytes,
+        'portable_files': portable.hashes,
+        'portable_bytes': portable.bytes,
         'encryption': archiveKind.manifestEncryption,
         'zip_layout': 'files_only',
       };
-      final manifestBytes = utf8.encode(
-        const JsonEncoder.withIndent('  ').convert(manifest),
+      // Preflight the compact UTF-8 manifest, including missing legacy files,
+      // before any of the original / preview trees are copied. The file maps
+      // above are filled with the actual SHA-256 digests during copying.
+      final estimatedManifestBytes = _archiveLimits.projectManifestBytes(manifest, [
+        paths.where((name) => !attachmentInfo.missing.contains(name)),
+        albumPaths.where((name) => !albumInfo.missing.contains(name)),
+        mediaPaths,
+      ]);
+      final estimatedBundledBytes =
+          attachmentInfo.bytes + albumInfo.bytes + mediaInfo.bytes + portable.bytes;
+      final estimatedEntries = 2 + paths.length - missingAttachmentFiles.length +
+          albumPaths.length - missingAlbumFiles.length + mediaPaths.length + portable.hashes.length;
+      final expanded = jsonBytes.length + estimatedManifestBytes + estimatedBundledBytes;
+      _archiveLimits.validatePayload(
+        stateBytes: jsonBytes.length,
+        manifestBytes: estimatedManifestBytes,
+        bundledFileBytes: estimatedBundledBytes,
+        expandedBytes: expanded,
+        entryCount: estimatedEntries,
       );
+      // Portable files are already staged. Other files and the ZIP coexist
+      // until export finishes. Android rechecks the chosen target separately.
+      await spaceGuard.requireRoom(
+        '生成备份', expanded - portable.bytes + SnapshotSpaceGuard.zipEstimate(expanded, estimatedEntries),
+        files: estimatedEntries - portable.hashes.length,
+      );
+      await stateFile.writeAsBytes(jsonBytes, flush: true);
+      var attachmentBytes = 0;
+      for (final rawPath in paths) {
+        final relative = MessageAttachmentStorage.requireSafeRelativePath(rawPath);
+        if (attachmentInfo.missing.contains(relative)) continue;
+        final source = File(p.join(attachmentRoot.path, relative));
+        final target = File(
+          p.joinAll([attachmentExportDirectory.path, ...relative.split('/')]),
+        );
+        await target.parent.create(recursive: true);
+        await source.copy(target.path);
+        attachmentBytes += await target.length();
+        attachmentFiles[relative] =
+            (await sha256.bind(target.openRead()).first).toString();
+      }
+      var albumBytes = 0;
+      for (final rawPath in albumPaths) {
+        final relative = CompanionAlbumStorage.requireSafeRelativePath(rawPath);
+        if (albumInfo.missing.contains(relative)) continue;
+        final source = File(p.join(albumRoot.path, relative));
+        final target = File(
+          p.joinAll([albumExportDirectory.path, ...relative.split('/')]),
+        );
+        await target.parent.create(recursive: true);
+        await source.copy(target.path);
+        albumBytes += await target.length();
+        albumFiles[relative] =
+            (await sha256.bind(target.openRead()).first).toString();
+      }
+      var mediaBytes = 0;
+      for (final rawPath in mediaPaths) {
+        final relative = MediaBlobStorage.requireSafeRelativePath(rawPath);
+        final source = File(p.join(mediaRoot.path, relative));
+        final target = File(
+          p.joinAll([mediaExportDirectory.path, ...relative.split('/')]),
+        );
+        await target.parent.create(recursive: true);
+        await source.copy(target.path);
+        mediaBytes += await target.length();
+        mediaFiles[relative] =
+            (await sha256.bind(target.openRead()).first).toString();
+      }
+      if (attachmentBytes != attachmentInfo.bytes || albumBytes != albumInfo.bytes ||
+          mediaBytes != mediaInfo.bytes) {
+        throw StateError('图片文件在备份期间发生变化，请重新保存。');
+      }
+      _requireCompleteMediaDeclaration(paths, attachmentFiles.keys, missingAttachmentFiles);
+      _requireCompleteMediaDeclaration(albumPaths, albumFiles.keys, missingAlbumFiles);
+      _requireCompleteMediaDeclaration(mediaPaths, mediaFiles.keys, missingMediaFiles);
+      // Apply the same reference checks as restore to the actual copied bytes.
+      _validateMediaReferences(exported, mediaFiles);
+      final manifestBytes = JsonUtf8Encoder().convert(manifest);
       final bundledBytes = attachmentBytes + albumBytes + mediaBytes + portable.bytes;
       _archiveLimits.validatePayload(
         stateBytes: jsonBytes.length,
@@ -398,6 +433,13 @@ class SnapshotService {
         expandedBytes: jsonBytes.length + manifestBytes.length + bundledBytes,
         entryCount: 2 + attachmentFiles.length + albumFiles.length +
             mediaFiles.length + portable.hashes.length,
+      );
+      await spaceGuard.requireRoom(
+        '压缩备份',
+        manifestBytes.length + SnapshotSpaceGuard.zipEstimate(
+          jsonBytes.length + manifestBytes.length + bundledBytes, estimatedEntries,
+        ),
+        files: 2,
       );
       await manifestFile.writeAsBytes(manifestBytes, flush: true);
 
@@ -651,7 +693,10 @@ class SnapshotService {
         'state_lineage_id': metadata.lineageId,
         'state_generation': '${metadata.sourceGeneration}',
         'active_brain': '0',
-        'transfer_lock': '1',
+        // Standby itself prevents work. Neither a sender's freeze owner nor
+        // a dead importer should block explicit activation after the commit.
+        'transfer_lock': '0',
+        'transfer_lock_owner': '',
         'pending_outbound_snapshot_id': '',
         'pending_outbound_generation': '0',
         'pending_import_snapshot_id': metadata.snapshotId,
@@ -805,6 +850,20 @@ class SnapshotService {
     required String transactionId,
     Future<void> Function(String)? onStage,
   }) async {
+    // Recheck under the media lease before creating any swap. The selected
+    // ZIP and unpacked tree are still on disk. Reserve room for the incoming
+    // database and the journal of the database being replaced.
+    final mediaPaths = _expectedMediaPaths(validated.backup);
+    final local = await blobStorage.localSnapshotExtras(mediaPaths);
+    final currentDb = await File((await db.database).path).stat();
+    final stateBytes = validated.metadata.stateBytes;
+    final journalBytes = currentDb.size > stateBytes ? currentDb.size : stateBytes;
+    final portableBytes = legacyMode == LegacyResourceMode.addMissing ? validated.portableBytes : 0;
+    await spaceGuard.requireRoom(
+      '准备恢复',
+      validated.stagedBytes + portableBytes + local.bytes + stateBytes + journalBytes,
+      files: validated.entries + local.files,
+    );
     await onStage?.call('attachments');
     final attachments = await attachmentStorage.prepareSnapshotInstall(
       extractedAttachments: validated.attachmentsDirectory,
@@ -822,7 +881,7 @@ class SnapshotService {
         await onStage?.call('shared_media');
         final media = await blobStorage.prepareSnapshotInstall(
           extractedMedia: validated.mediaDirectory,
-          expectedPaths: _expectedMediaPaths(validated.backup),
+          expectedPaths: mediaPaths,
           snapshotId: transactionId,
         );
         try {
@@ -1007,6 +1066,7 @@ class SnapshotService {
         entryCount: seen.length,
       );
 
+      await spaceGuard.requireRoom('解压备份', totalExpanded, files: seen.length);
       await extractArchiveToDisk(archive, target.path);
       final stateFile = File(p.join(target.path, 'state.json'));
       final manifestFile = File(p.join(target.path, 'manifest.json'));
@@ -1018,11 +1078,11 @@ class SnapshotService {
         throw const FormatException('状态包解压结果大小不一致');
       }
 
-      final manifestRaw = jsonDecode(await manifestFile.readAsString());
-      if (manifestRaw is! Map) {
-        throw const FormatException('manifest.json 格式不正确');
-      }
-      final manifest = Map<String, dynamic>.from(manifestRaw);
+      final manifest = await decodeSnapshotManifest(
+        manifestFile.path,
+        maxBytes: _archiveLimits.maxManifestBytes,
+        declaredBytes: manifestSize,
+      );
       if (manifest['format'] != 'ai-companion-snapshot-zip') {
         throw const FormatException('状态包格式不正确');
       }
@@ -1071,6 +1131,7 @@ class SnapshotService {
         throw const FormatException('旧版状态包不能携带新版可迁移数据');
       }
       _normalizeArchiveStateDomains(backup, protocolVersion);
+      QqArchiveSchema.validatePortableCapacity(backup['tables'] as Map, version: manifestVersion);
       await _validateAttachmentPayload(
         target: target,
         manifest: manifest,
@@ -1155,6 +1216,9 @@ class SnapshotService {
           ),
           backup,
           target,
+          stagedBytes: attachmentSize + albumSize + mediaSize,
+          portableBytes: portableSize,
+          entries: seen.length,
         );
       }
 
@@ -1185,6 +1249,9 @@ class SnapshotService {
         ),
         backup,
         target,
+        stagedBytes: attachmentSize + albumSize + mediaSize,
+        portableBytes: portableSize,
+        entries: seen.length,
       );
     } finally {
       if (archive != null) {

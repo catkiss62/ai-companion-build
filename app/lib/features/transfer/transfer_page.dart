@@ -3,6 +3,7 @@ import '../video/shared_video_task.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:uuid/uuid.dart';
 
 import '../../core/database/app_database.dart';
@@ -13,6 +14,7 @@ import '../../core/sync/snapshot_cache_janitor.dart';
 import '../../core/sync/check_pack_export.dart';
 import '../../core/sync/backup_restore_summary.dart';
 import '../../core/sync/snapshot_service.dart';
+import '../../core/sync/device_takeover.dart';
 import '../../core/sync/snapshot_restore_coordinator.dart';
 import '../../core/phone/calendar_reminder_store.dart';
 
@@ -33,7 +35,9 @@ class _TransferPageState extends State<TransferPage> {
   final android = AndroidBridge.instance;
   late final SnapshotService snapshots = SnapshotService(db);
 
-  SnapshotBundle? outboundBundle;
+  InterruptedExport? _interrupted;
+  bool _pendingImport = false;
+  bool get _ordinaryUnavailable => importedStandby || _pendingImport || _interrupted != null;
   final _log = <({String text, _LogKind kind})>[];
   bool busy = false;
   bool importedStandby = false;
@@ -65,22 +69,19 @@ class _TransferPageState extends State<TransferPage> {
     }
   }
 
-  Future<void> _restoreStandbyUiState() async {
-    final active = await db.getSetting('active_brain');
-    if (!mounted) return;
-    if (active == '0') {
-      setState(() {
-        importedStandby = true;
-      });
+  Future<bool> _restoreStandbyUiState({bool requireActive = false}) async {
+    final state = await db.transferPageState();
+    if (!mounted) return false;
+    setState(() {
+      importedStandby = state.standby;
+      _interrupted = state.interrupted;
+      _pendingImport = state.pendingImport;
+    });
+    if (requireActive && _ordinaryUnavailable) {
+      _append('本机当前不能保存或恢复普通备份，请先处理接管状态。');
+      return false;
     }
-  }
-
-  @override
-  void dispose() {
-    if (outboundBundle != null) {
-      unawaited(_clearSourceSnapshot());
-    }
-    super.dispose();
+    return true;
   }
 
   Future<void> _deleteCachePath(String path) async {
@@ -89,22 +90,6 @@ class _TransferPageState extends State<TransferPage> {
       if (await file.exists()) await file.delete();
     } catch (_) {
       // App-private cache cleanup is best effort and must never break takeover.
-    }
-  }
-
-  Future<void> _clearSourceSnapshot({
-    bool unlock = true,
-    bool invalidatePending = true,
-  }) async {
-    final bundle = outboundBundle;
-    outboundBundle = null;
-    try {
-      if (bundle != null && invalidatePending) {
-        await db.cancelPreparedTransferSnapshot(bundle.metadata.snapshotId);
-      }
-    } finally {
-      if (bundle != null) await _deleteCachePath(bundle.filePath);
-      if (unlock) await db.setSetting('transfer_lock', '0');
     }
   }
 
@@ -264,85 +249,117 @@ class _TransferPageState extends State<TransferPage> {
       return null;
     }
 
-    await db.setSetting('transfer_lock', '1');
-    await _waitForStateWriters();
-    final result = await snapshots.importBundle(
-      path,
-      legacyMode: mode,
-      allowLineageReplacement: true,
-      allowLegacy: allowLegacy,
+    if (!mounted) return null;
+    final time = metadata.createdAt.toLocal().toString().split('.').first;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('导入加密接管包？'),
+        content: SingleChildScrollView(child: Text(
+          '来源设备 ${metadata.sourceDeviceId}\n创建时间 $time\n'
+          '来源第 ${metadata.sourceGeneration} 代，接管后本机进入第 ${metadata.sourceGeneration + 1} 代。'
+          '\n\n导入会替换本机资料，完成后先保持待机。请确认这是最后导出的文件。其他设备上的离线副本仍可能可用。',
+        )),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('确认导入')),
+        ],
+      ),
     );
-    if (result.recoveryPending) throw const SnapshotRecoveryRequired();
-    if (result.metadata.missingMediaWarning.isNotEmpty) _append(result.metadata.missingMediaWarning);
-    if (result.completionWarning.isNotEmpty) _append(result.completionWarning);
-    final pending = await db.pendingImportedTransfer();
-    if (result.duplicate && pending?.snapshotId != result.metadata.snapshotId) {
-      // The same snapshot was successfully imported in the past and this device
-      // has already advanced beyond it. Replay is a true no-op.
-      await db.setSetting('transfer_lock', '0');
-      _append('检测到已经处理过的同一状态包，已忽略重放，没有覆盖当前数据。');
+    if (confirmed != true || !mounted) return null;
+    final token = await db.acquireTransferFreeze(purpose: 'manual_import');
+    try {
+      await _waitForStateWriters();
+      if (!await db.ownsTransferFreeze(token)) throw StateError('接管状态已变化。');
+      final result = await snapshots.importBundle(
+        path,
+        legacyMode: mode,
+        allowLineageReplacement: true,
+        allowLegacy: allowLegacy,
+      );
+      if (result.recoveryPending) throw const SnapshotRecoveryRequired();
+      if (result.metadata.missingMediaWarning.isNotEmpty) _append(result.metadata.missingMediaWarning);
+      if (result.completionWarning.isNotEmpty) _append(result.completionWarning);
+      if (result.duplicate) {
+        _append('已经处理过该接管包，未重复替换当前资料。');
+      } else {
+        try {
+          await android.suspendOverlayForStandby();
+        } catch (_) {}
+        _append('状态已导入，本机保持待机。确认源设备已下线后可手动接管。', kind: _LogKind.success);
+      }
       return result;
+    } finally {
+      // A successful import already replaced the token inside the commit.
+      await db.releaseTransferFreeze(token);
     }
-
-    if (!mounted) return result;
-    setState(() => importedStandby = true);
-    await db.setSetting('active_brain', '0');
-    await _syncRemindersSafely();
-    await db.setSetting('transfer_lock', '0');
-    _append(
-      result.metadata.legacy
-          ? '旧版状态包已安全导入，本机保持待机；确认旧设备下线后再手动接管。'
-          : '状态已导入，本机保持待机；确认源设备已下线后可手动接管。',
-      kind: _LogKind.success,
-    );
-    return result;
   }
 
   Future<void> _forceTakeover() async {
-    if (!mounted) return;
-    final confirmed = await showDialog<bool>(
-          context: context,
-          barrierDismissible: false,
-          builder: (context) => AlertDialog(
-            title: const Text('确认手动接管'),
-            content: const Text(
-              '只有在你已经确认另一台设备处于下线/standby 状态时才继续。'
-              '\n\n手动接管会创建新的状态代次，使之前导出的旧状态包失效。',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('另一台已下线，接管'),
-              ),
-            ],
-          ),
-        ) ??
-        false;
-    if (!confirmed) return;
+    if (busy) return;
+    setState(() => busy = true);
     try {
-      final pending = await db.pendingImportedTransfer();
-      final generation = pending != null
-          ? await db.activatePendingImportedBrain(expectedSnapshotId: pending.snapshotId)
-          : await db.forceLocalBrainTakeover();
-      await SnapshotRestoreCoordinator.resumeLocalQq(db);
-      try {
-        await _syncRemindersSafely();
-          await android.reconcileOverlayAfterTakeover();
-      } catch (_) {
-        // The database ownership epoch is authoritative; overlay restoration
-        // remains best effort.
+      final generation = await DeviceTakeover(db).confirmAndActivate(context,
+          warn: (message) => _append(message));
+      if (generation != null) {
+        _append('已手动接管，本机现在是第 $generation 代 Active Brain。请勿再使用已复制的旧接管包。');
       }
-      if (!mounted) return;
-      setState(() {
-        importedStandby = false;
-      });
-      _append('已手动接管，本机现在是第 $generation 代 Active Brain。');
     } catch (e) {
       _append('手动接管失败：$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+      await _restoreStandbyUiState();
+    }
+  }
+
+  Future<void> _standbyServices() async {
+    await _syncRemindersSafely();
+    try {
+      await android.suspendOverlayForStandby();
+    } catch (_) {
+      _append('本机已待机，请检查悬浮窗是否已暂停。');
+    }
+  }
+
+  Future<void> _reviewInterruptedExport() async {
+    final pending = _interrupted;
+    if (pending == null || busy) return;
+    setState(() => busy = true);
+    try {
+      final stay = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => AlertDialog(
+          title: const Text('上次接管包可能已经保存'),
+          content: const SingleChildScrollView(child: Text(
+            '如果已在其他设备使用接管包，或无法确认，请让本机待机。\n\n'
+            '只有确认其他设备均已下线、没有使用该包时，才继续使用本机。此操作会更新本机代次，无法撤销其他设备上的离线副本，请勿再使用旧包。',
+          )),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('暂不处理')),
+            TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('已确认仅本机运行')),
+            FilledButton(onPressed: () => Navigator.pop(context, false), child: const Text('让本机待机')),
+          ],
+        ),
+      );
+      if (stay == null) return;
+      await db.resolveInterruptedExport(pending, stayOnThisDevice: stay);
+      if (stay) {
+        await SnapshotRestoreCoordinator.resumeLocalQq(db);
+        await _syncRemindersSafely();
+        try {
+          await android.reconcileOverlayAfterTakeover();
+        } catch (_) {}
+        _append('本机已恢复运行，请勿再使用上次的接管包。');
+      } else {
+        await _standbyServices();
+        _append('本机已待机。');
+      }
+    } catch (e) {
+      _append('处理接管状态失败：$e', kind: _LogKind.failure);
+    } finally {
+      if (mounted) setState(() => busy = false);
+      await _restoreStandbyUiState();
     }
   }
 
@@ -418,67 +435,71 @@ class _TransferPageState extends State<TransferPage> {
   }
 
   Future<void> _manualExport() async {
+    if (busy) return;
     final passphrase = await _askPassphrase(confirm: true);
     if (passphrase == null || !mounted) return;
     setState(() => busy = true);
     SnapshotBundle? bundle;
+    String? token;
+    var saving = false;
     try {
-      await db.setSetting('transfer_lock', '1');
+      final freeze = await db.acquireTransferFreeze(purpose: 'manual_export');
+      token = freeze;
       await _waitForStateWriters();
+      if (!await db.ownsTransferFreeze(freeze)) throw StateError('接管状态已变化。');
       bundle = await snapshots.exportBundle();
-      outboundBundle = bundle;
-      final bundleBytes = await File(bundle.filePath).length();
-      if (bundleBytes > _maxManualBytes) {
-        await _clearSourceSnapshot();
-        bundle = null;
-        _append(
-          '接管包超过 512 MiB，已取消本次接管冻结；本机保持 Active。'
-          '请使用“保存备份”，它会保存成一个可直接选择的备份文件。',
-          kind: _LogKind.failure,
-        );
+      final id = bundle.metadata.snapshotId;
+      if (await File(bundle.filePath).length() > _maxManualBytes) {
+        throw StateError('接管包超过 512 MiB，请改用“保存备份”。');
+      }
+      if (!mounted) {
+        await db.cancelPreparedTransferSnapshot(id);
         return;
       }
+      if (!await db.markManualExportSaving(freeze, id)) throw StateError('接管状态已变化。');
+      saving = true;
       final saved = await android.saveManualSnapshot(
         sourcePath: bundle.filePath,
         passphrase: passphrase,
         suggestedName: 'ai_companion_gen_${bundle.metadata.sourceGeneration}.aicomp',
       );
       if (!saved) {
-        await _clearSourceSnapshot();
+        if (!await db.cancelPreparedTransferSnapshot(id, pickerOwner: freeze)) {
+          throw StateError('本机转移状态已变化。');
+        }
         _append('已取消保存手动接管包，本机继续运行。');
         return;
       }
       await db.pauseAfterManualTransferExport(
-        snapshotId: bundle.metadata.snapshotId,
+        snapshotId: id,
         lineageId: bundle.metadata.lineageId,
         generation: bundle.metadata.sourceGeneration,
+        pickerOwner: freeze,
       );
-      await _syncRemindersSafely();
-      try {
-        await android.suspendOverlayForStandby();
-      } catch (_) {
-        // The source is already fenced in SQLite. Stopping the visual overlay
-        // is best effort and must not reactivate or invalidate the export.
-      }
-      await _clearSourceSnapshot(
-        unlock: false,
-        invalidatePending: false,
-      );
-      if (!mounted) return;
-      setState(() => importedStandby = true);
-      _append(
-        '加密手动接管包已保存。本机已主动进入 standby；把 .aicomp 文件传到目标设备后再导入。',
-        kind: _LogKind.success,
-      );
+      await _standbyServices();
+      _append('加密手动接管包已保存，本机已进入待机。请将 .aicomp 文件传到目标设备后再导入。',
+          kind: _LogKind.success);
     } catch (e) {
-      if (bundle != null) {
-        await _clearSourceSnapshot();
-      } else {
-        await db.setSetting('transfer_lock', '0');
+      final beforeWrite = e is PlatformException && e.code == 'manual_snapshot_no_space_before_write';
+      if (bundle != null && token != null) {
+        if (saving && !beforeWrite) {
+          // A write could have succeeded without a callback. Never unlock on
+          // navigation, a platform exception or an ambiguous late result.
+          await db.markManualExportUnknown(token, bundle.metadata.snapshotId);
+          _append('无法确认接管包是否已保存，请先核对接管状态。', kind: _LogKind.failure);
+          return;
+        }
+        await db.cancelPreparedTransferSnapshot(bundle.metadata.snapshotId, pickerOwner: token);
       }
-      _append('手动导出失败：$e', kind: _LogKind.failure);
+      _append(beforeWrite ? '保存位置空间不足，尚未写入接管包。' : '手动导出失败：$e', kind: _LogKind.failure);
     } finally {
-      if (mounted) setState(() => busy = false);
+      try {
+        if (token != null) await db.releaseTransferFreeze(token);
+        if (bundle != null) await _deleteCachePath(bundle.filePath);
+      } finally {
+        if (mounted) setState(() => busy = false);
+        await _restoreStandbyUiState();
+      }
     }
   }
 
@@ -501,12 +522,11 @@ class _TransferPageState extends State<TransferPage> {
         _append('加密包与内部状态 SHA-256 校验通过。');
       }
     } catch (e) {
-      final active = await db.getSetting('active_brain');
-      if (active != '0') await db.setSetting('transfer_lock', '0');
-      _append('手动导入失败（口令错误、文件损坏或状态包不兼容）：$e', kind: _LogKind.failure);
+      _append('手动导入未完成：$e', kind: _LogKind.failure);
     } finally {
       if (decryptedPath != null) await _deleteCachePath(decryptedPath);
       if (mounted) setState(() => busy = false);
+      await _restoreStandbyUiState();
     }
   }
 
@@ -546,6 +566,7 @@ class _TransferPageState extends State<TransferPage> {
     SnapshotBundle? bundle;
     String? freezeToken;
     try {
+      if (!await _restoreStandbyUiState(requireActive: true)) return;
       if (widget.database == null) await SharedVideoTask.instance.initialize();
       await SnapshotCacheJanitor.clean();
       _progress('等待后台写入结束');
@@ -655,6 +676,10 @@ class _TransferPageState extends State<TransferPage> {
     String? restoredPath;
     String? freezeToken;
     try {
+      if (!await _restoreStandbyUiState(requireActive: true)) {
+        outcome = 'canceled';
+        return;
+      }
       await stage('prepare');
       await SnapshotCacheJanitor.clean();
       await stage('picker');
@@ -663,6 +688,10 @@ class _TransferPageState extends State<TransferPage> {
       if (restoredPath == null) {
         outcome = 'canceled';
         _append(cancelMessage);
+        return;
+      }
+      if (!await _restoreStandbyUiState(requireActive: true)) {
+        outcome = 'canceled';
         return;
       }
       await stage('validate');
@@ -705,12 +734,12 @@ class _TransferPageState extends State<TransferPage> {
       if (result.metadata.missingMediaWarning.isNotEmpty) _append(result.metadata.missingMediaWarning);
       if (result.completionWarning.isNotEmpty) _append(result.completionWarning);
       if (result.requiresManualTakeover) {
+        try { await android.suspendOverlayForStandby(); } catch (_) {}
         if (mounted) setState(() => importedStandby = true);
         _append('备份已恢复并通过校验。这是另一台设备的备份，本机先保持待机；确认原设备已停用后再手动接管。', kind: _LogKind.success);
       } else {
         await stage('sync');
         try {
-          await _syncRemindersSafely();
           await android.reconcileOverlayAfterTakeover();
         } catch (_) {}
         if (mounted) setState(() => importedStandby = false);
@@ -752,13 +781,24 @@ class _TransferPageState extends State<TransferPage> {
       children: [
         Text('备份与恢复', style: Theme.of(context).textTheme.headlineSmall),
         _TransferProgress(key: ValueKey(_restoreStatus), label: _restoreStatus),
-        if (importedStandby) ...[
+        if (_interrupted != null) ...[
+          const SizedBox(height: 10),
+          const Text('上一次加密导出没有确认结果。请先检查其他设备是否已使用接管包。'),
+          OutlinedButton.icon(
+            onPressed: busy ? null : _reviewInterruptedExport,
+            icon: const Icon(Icons.sync_problem),
+            label: const Text('处理上次接管'),
+          ),
+        ] else if (importedStandby) ...[
+          const Text('本机正在待机。请先确认另一台设备已下线，接管后再保存或恢复普通备份。'),
           const SizedBox(height: 10),
           OutlinedButton.icon(
             onPressed: busy ? null : _forceTakeover,
             icon: const Icon(Icons.power_settings_new),
             label: const Text('确认另一台已下线，手动接管本机'),
           ),
+        ] else if (_pendingImport) ...[
+          const Text('仍有未完成的接管。请在“设备与数据”主动下线，再回此处确认接管。'),
         ],
         const SizedBox(height: 22),
         const Divider(),
@@ -771,7 +811,7 @@ class _TransferPageState extends State<TransferPage> {
           children: [
             Expanded(
               child: OutlinedButton.icon(
-                onPressed: busy ? null : _backupExport,
+                onPressed: busy || _ordinaryUnavailable ? null : _backupExport,
                 icon: const Icon(Icons.save_alt),
                 label: const Text('保存备份'),
               ),
@@ -779,7 +819,7 @@ class _TransferPageState extends State<TransferPage> {
             const SizedBox(width: 10),
             Expanded(
               child: OutlinedButton.icon(
-                onPressed: busy ? null : _backupImport,
+                onPressed: busy || _ordinaryUnavailable ? null : _backupImport,
                 icon: const Icon(Icons.restore),
                 label: const Text('恢复备份'),
               ),
@@ -864,7 +904,7 @@ class _TransferPageState extends State<TransferPage> {
           expandedCrossAxisAlignment: CrossAxisAlignment.start,
           children: [
             TextButton.icon(
-              onPressed: busy ? null : _legacyBackupImport,
+              onPressed: busy || _ordinaryUnavailable ? null : _legacyBackupImport,
               icon: const Icon(Icons.folder_open),
               label: const Text('恢复旧版文件夹备份'),
             ),
@@ -876,12 +916,12 @@ class _TransferPageState extends State<TransferPage> {
               runSpacing: 8,
               children: [
                 OutlinedButton.icon(
-                  onPressed: busy ? null : _manualExport,
+                  onPressed: busy || _ordinaryUnavailable ? null : _manualExport,
                   icon: const Icon(Icons.phonelink_erase),
                   label: const Text('导出加密接管包'),
                 ),
                 OutlinedButton.icon(
-                  onPressed: busy ? null : _manualImport,
+                  onPressed: busy || _interrupted != null || _pendingImport ? null : _manualImport,
                   icon: const Icon(Icons.phonelink_setup),
                   label: const Text('打开加密接管包'),
                 ),

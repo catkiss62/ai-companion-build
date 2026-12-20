@@ -124,32 +124,60 @@ class MediaBlobStorage {
     return removed;
   }, db: db);
 
+  // Called under the restore's shared-media lease. Include installed packs
+  // and their unfinished swaps, but never double-count an incoming original.
+  Future<({int bytes, int files})> localSnapshotExtras(Set<String> incoming) async {
+    final media = await rootDirectory;
+    var bytes = 0, files = 0;
+    for (final path in await stickerFiles.ownedOriginals()) {
+      if (incoming.contains(path)) continue;
+      final file = File(p.join(media.path, StickerSharedFiles.safeOriginal(path)));
+      final stat = await file.stat();
+      if (stat.type != FileSystemEntityType.file || stat.size <= 0) {
+        throw const FileSystemException('本机表情原图缺失或损坏，已停止恢复');
+      }
+      bytes += stat.size;
+      files++;
+    }
+    return (bytes: bytes, files: files);
+  }
+
   Future<PreparedDirectorySwap> prepareSnapshotInstall({
     required Directory extractedMedia,
     required Iterable<String> expectedPaths,
     required String snapshotId,
   }) async {
-    // The validated backup excludes full installed packs. Preserve local pack
-    // originals in the same staged directory so rollback covers the union.
-    final union = expectedPaths.toSet();
-    for (final path in await stickerFiles.ownedOriginals()) {
-      if (union.contains(path)) continue;
-      final source = await fileFor(path);
-      if (!await source.exists() || await contentSha256(source) != p.basenameWithoutExtension(path)) {
-        throw const FileSystemException('本机表情原图缺失或损坏，已停止恢复');
-      }
-      final target = File(p.join(extractedMedia.path, path));
-      await target.parent.create(recursive: true);
-      await source.copy(target.path);
-      union.add(path);
-    }
-    return PreparedDirectorySwap.prepare(
+    final incoming = expectedPaths.toSet();
+    final media = await rootDirectory;
+    final swap = await PreparedDirectorySwap.prepare(
       sourceDirectory: extractedMedia,
-      targetDirectory: await rootDirectory,
-      expectedPaths: union,
+      targetDirectory: media,
+      expectedPaths: incoming,
       validatePath: requireSafeRelativePath,
       token: '${snapshotId}_${DateTime.now().microsecondsSinceEpoch}',
     );
+    try {
+      // Do not add device-only originals to the extracted backup. Copy them
+      // once into the same rollback unit and verify the bytes we will install.
+      for (final path in await stickerFiles.ownedOriginals()) {
+        if (incoming.contains(path)) continue;
+        final safe = StickerSharedFiles.safeOriginal(path);
+        final source = File(p.join(media.path, safe));
+        if (!await source.exists() || await FileSystemEntity.isLink(source.path)) {
+          throw const FileSystemException('本机表情原图缺失或损坏，已停止恢复');
+        }
+        final target = File(p.join(swap.stagedDirectory.path, safe));
+        await target.parent.create(recursive: true);
+        await source.copy(target.path);
+        if (await contentSha256(target) != p.basenameWithoutExtension(safe)) {
+          throw const FileSystemException('本机表情原图缺失或损坏，已停止恢复');
+        }
+      }
+      return swap;
+    } catch (_) {
+      await swap.rollback();
+      rethrow;
+    }
   }
 
   Future<MediaBlob> storeSharedImage({required File original,

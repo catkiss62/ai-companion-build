@@ -26,3 +26,20 @@ Future<({Map<String, dynamic> state, String hash, int bytes})> decodeSnapshotSta
   if (decoded is! Map) throw const FormatException('state.json 格式不正确');
   return (state: Map<String, dynamic>.from(decoded), hash: hash, bytes: bytes.length);
 });
+
+/// Expanded image inventories can be tens of MiB. Keep parsing off the UI
+/// isolate and avoid an additional, complete decoded String in the caller.
+Future<Map<String, dynamic>> decodeSnapshotManifest(
+  String path, {
+  required int maxBytes,
+  required int declaredBytes,
+}) => Isolate.run(() async {
+  final file = File(path);
+  final size = await file.length();
+  if (size <= 0 || size > maxBytes || size != declaredBytes) {
+    throw const FormatException('manifest.json 声明大小与实际内容不一致或超出限制');
+  }
+  final raw = await utf8.decoder.fuse(json.decoder).bind(file.openRead(0, size)).single;
+  if (raw is! Map) throw const FormatException('manifest.json 格式不正确');
+  return Map<String, dynamic>.from(raw);
+});
