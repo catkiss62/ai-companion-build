@@ -72,37 +72,6 @@ void main() {
     ),
   );
 
-
-  for (final mode in ['assistant','assistant_edit','counter','counter_edit','user']) {
-    test('AUD3 two-night dream evidence $mode',() async {
-      final store = DreamStore(db);
-      await seed(id:'old',at:night.subtract(const Duration(hours:1)));
-      final initial=await DreamEngine(db,reviewer:(_)async=>_payload(_change(source:'chat:old')))
-          .maybeDream(now:night,manual:true);
-      expect(initial,isTrue);
-      final before=DreamContract.records((await store.load())['insights']).single;
-      expect(before['stance'],'tentative');
-      final assistant=mode.startsWith('assistant');
-      final counter=mode.startsWith('counter');
-      final later=night.add(const Duration(hours:4));
-      final words=assistant?'我也说过，停下来看看也很好。':counter?'这次我不希望停下来，请直接赶到终点。':'这次我特别期待你再停下来看看海边风景。';
-      await db.insertMessage(ChatMessage(id:'later',role:assistant?'assistant':'user',
-        content:words,createdAt:later,isProactive:assistant));
-      final change=_change(source:'chat:old',stance:'considered');
-      if(mode.endsWith('_edit')) change['uncertainty']='也可能只是今天更想轻松一点！';
-      (change['evidence'] as List).add(<String,String>{'id':'chat:later','quote':words,
-        'role':counter?'counter':'support'});
-      String kinds='';
-      final saved=await DreamEngine(db,reviewer:(m)async{
-        kinds=DreamContract.records(m['sources']).map((v)=>"${v['kind']}/${v['fresh']}").join(',');
-        return _payload(change);
-      }).maybeDream(now:night.add(const Duration(days:1)),manual:true);
-      final after=DreamContract.records((await store.load())['insights']).single;
-      final prompt=await store.prompt();
-      print("AUD3 dreamPromotion mode=$mode source=$kinds saved=$saved stance=${after['stance']} revision=${after['revision']} used=${prompt.contains(_view)} considered=${prompt.contains('considered')}");
-    });
-  }
-
   test('legacy and current quiet passes keep the same day open for a genuine ordinary review', () async {
     final store = DreamStore(db);
     var calls = 0;

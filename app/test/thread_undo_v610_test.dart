@@ -1,4 +1,3 @@
-import 'package:ai_companion_localfirst/core/relationship/relationship_brain.dart';
 import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -128,52 +127,4 @@ void main() {
     expect(await db.activeUnfinishedThreads(),isEmpty);
     expect(await db.getSetting(ThreadUndo.key),isNull);
   });
-
-  for (final scenario in ['same','own','different']) {
-    test('AUD3 event source $scenario',() async {
-      const summary='用户分享看展计划';
-      await db.addRelationshipEvent(kind:'shared_discovery',summary:summary,sourceMessageId:first.id,
-          intensity:.5,evidenceSource:TurnContextSource(first,null));
-      Future<int> visible() async => (await db.recentRelationshipEvents()).where((e)=>e.summary==summary).length;
-      Future<int> sources() async => (await sql.query('derived_source_links',where:"owner_kind='relationship_event' AND source_id='first' AND valid=1")).length;
-      final before=await visible();
-      final refs=await sources();
-      await db.addRelationshipEvent(kind:'shared_discovery',summary:scenario=='different'?'用户再次分享看展计划':summary,
-          sourceMessageId:user.id,intensity:.8,evidenceSource:scenario=='own'?own:joint);
-      final merged=await visible();
-      final mergedRefs=await sources();
-      final rows=(await sql.query('relationship_events')).length;
-      expect(await db.restartLatestCompletedReply(reply.id),isNotNull);
-      final during=await visible();
-      expect(await db.cancelGenerationJobByUser(jobId),isTrue);
-      final finalCount=await visible();
-      final pending=(await db.pendingRelationshipEvents()).length;
-      final original=(await db.messageById(first.id))!=null;
-      print('AUD3 event path=$scenario original=$original refs=$refs/$mergedRefs rows=$rows oldVisible=$before/$merged/$during/$finalCount pending=$pending');
-    });
-  }
-
-  for (final scenario in ['open','update','independent']) {
-    test('AUD3 session withdrawal $scenario',() async {
-      if(scenario!='open') {
-        await db.applyInteractionSessionUpdate(action:'open',kind:'roleplay',title:'展览',premise:'周六看展',continuityNote:'保留旧场景',sourceMessageId:first.id);
-      }
-      Future<String> prompt() async {
-        final ctx=await RelationshipBrain(db).buildContext();
-        final full=ctx.formatForPrompt();
-        return full.contains('周日临时改期')?'new':full.contains('保留旧场景')?'old':'empty';
-      }
-      final start=await prompt();
-      if(scenario!='independent') {
-        await db.applyInteractionSessionUpdate(action:scenario,kind:'roleplay',title:'展览',premise:'改到周日',continuityNote:'周日临时改期',sourceMessageId:user.id);
-      }
-      final changed=await prompt();
-      expect(await db.restartLatestCompletedReply(reply.id),isNotNull);
-      final during=await prompt();
-      expect(await db.cancelGenerationJobByUser(jobId),isTrue);
-      final finalState=await prompt();
-      final gone=(await db.messageById(user.id))==null&&(await db.messageById(reply.id))==null;
-      print('AUD3 session path=$scenario gone=$gone prompt=$start/$changed/$during/$finalState');
-    });
-  }
 }

@@ -1,8 +1,3 @@
-import 'package:ai_companion_localfirst/core/ai/memory_extractor.dart';
-import 'package:ai_companion_localfirst/core/memory/local_semantic_index.dart';
-import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
-import 'package:ai_companion_localfirst/core/models/world_book_turn_context.dart';
-import 'package:ai_companion_localfirst/core/reference/world_book_history_policy.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -93,7 +88,6 @@ void main() {
   }
 
   for (final scenario in [
-    'roleplay_ok', 'roleplay_draft',
     'manual_plan', 'plan_to_official', 'plan_draft', 'second_draft',
     'third_after_plan', 'tool_eof', 'tool_bad_tail', 'tool_done_partial', 'thought_eof',
   ]) {
@@ -108,8 +102,6 @@ void main() {
       final db = await AppDatabase.createForTesting(databaseFactoryFfi);
       FlutterSecureStorage.setMockInitialValues({});
       final secure = SecureConfig.forTesting(const FlutterSecureStorage());
-      final roleplay = scenario.startsWith('roleplay_');
-      var promptSawBook = false;
       final third = scenario == 'third_after_plan';
       final manual = scenario == 'manual_plan';
       final second = scenario == 'second_draft';
@@ -137,9 +129,6 @@ void main() {
         if (host != 'third.invalid' &&
             (body.containsKey('max_tokens') || body.containsKey('max_completion_tokens'))) {
           return _events({'content':'{}'});
-        }
-        if (roleplay && jsonEncode(body['messages']).contains('AUDIT612_MAGIC_FOREST')) {
-          promptSawBook = true;
         }
         calls.add(body['model'] as String);
         if (host == 'third.invalid') return _events({'content':'「我在听，继续聊。」'});
@@ -185,7 +174,7 @@ void main() {
         await db.tryAcquireLocalLease('chat_turn_lease');
         final job = await db.createGenerationTurn(
           user: ChatMessage(id: 'u', role: 'user', createdAt: DateTime.now(),
-            content: roleplay ? '我住在银叶城南街。' : third ? '帮我上网搜一下 REDMI K80 Ultra 的公开资料' : '继续聊吧'),
+            content: third ? '帮我上网搜一下 REDMI K80 Ultra 的公开资料' : '继续聊吧'),
           assistantMessageId: 'a', model: 'job-official', reasoningEffort: 'high');
         // Keep only the router decision deterministic. All transport and
         // generation, draft and confirmation code below is production code.
@@ -194,51 +183,8 @@ void main() {
           'nsfw_route_turn_id':'u',
           'nsfw_route_source_key_v2':'${source.contentHash}:${source.revision}',
         });
-        if (roleplay) {
-          await db.setSettingsAtomically({'reference_library_enabled':'1', 'post_turn_queue_enabled':'1'});
-          final doc = await db.upsertReferenceDocument(id:'audit-card',name:'早场',kind:'roleplay',
-            rawContent:'AUDIT612_MAGIC_FOREST', entryType:'roleplay',activationMode:'manual');
-          await db.setWorldBookManualActive(doc,true);
-        }
         if (manual) expect(await db.selectDeepSeekForGeneration(job.id), isTrue);
         final result = await runner.run(job).timeout(const Duration(seconds: 30));
-        if (roleplay) {
-          final before=await db.activeInteractionSession();
-          final draftKind=result.status;
-          final end=draft && result.status=='incomplete' ? await runner.confirmIncompleteDraft(job.id) : result;
-          final message=await db.messageById('a');
-          final saved=WorldBookTurnContext.decode(message?.worldBookContextJson ?? '');
-          await db.setWorldBookManualActive('audit-card',false);
-          final retained=WorldBookHistoryPolicy.withoutRoleplayTurns(await db.recentMessages(limit:6));
-          final pending=await (await db.database).query('post_turn_jobs',where:'assistant_message_id = ?',whereArgs:['a']);
-
-          FlutterSecureStorage.setMockInitialValues({'deepseek_api_key':'test-only'});
-          final sim=await AppDatabase.simulation(databaseFactoryFfi,LocalSemanticIndex(enabled:false));
-          var requests=0;
-          Future<http.Response> handler(http.Request request)async{
-            requests++;
-            return http.Response.bytes(utf8.encode(jsonEncode({'choices':[{'message':{'content':jsonEncode({'memories':[
-              {'kind':'user_profile','content':'用户住在银叶城南街','importance':.94,'confidence':.95,
-               'subject_key':'user.home.location','semantic':'current_fact','actor':'user','owner':'user',
-               'action':'append','user_evidence_quote':'我住在银叶城南街'}
-            ]})},'finish_reason':'stop'}]})),200,headers:{'content-type':'application/json; charset=utf-8'});
-          }
-          final auditClient=DeepSeekClient(client:MockClient(handler),jsonClientFactory:()=>MockClient(handler),
-            streamClientFactory:()=>MockClient(handler),runCostRecorder:(e)async{});
-          try {
-            await sim.setSettingsAtomically({'auto_memory':'1','personality_learning_enabled':'0',
-              'memory_fading_enabled':'0','memory_consolidation_enabled':'0','daily_continuity_enabled':'0'});
-            await sim.insertMessage((await db.messageById('u'))!);
-            await sim.insertMessage(message!);
-            await MemoryExtractor(db:sim,client:auditClient,desireEngine:DesireEngine(sim)).extractSimulationTurn(
-              (await sim.messageById('u'))!,(await sim.messageById('a'))!);
-            final rows=await sim.listMemories();
-            final hits=await sim.relevantMemories('我住在银叶城南街吗',retrievalMode:'explicitRecall',recordRecall:false,promptAdmission:true);
-            print('AUD3 carry=$scenario promptBook=$promptSawBook session=${before!=null} initial=$draftKind end=${end.status} savedBook=${saved.hasRoleplay} visible=${retained.any((m)=>m.id=="a")} pending=${pending.length} requests=$requests fact=${rows.any((m)=>m.content.contains("银叶城"))} hit=${hits.any((m)=>m.content.contains("银叶城"))}');
-          }finally{auditClient.close();await sim.close();}
-          expect(calls,isNotEmpty);
-          return;
-        }
         if (interrupted) {
           expect(result.status, 'failed', reason: '${result.error}');
           expect(calls, ['Plan-Selected']);
