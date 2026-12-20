@@ -139,7 +139,7 @@ void main() {
         try{await bg.save(stale,const RoomBackgroundConfig(mode:'none'));}on StateError{staleBlocked=true;}
         final shared=(await bg.load()).blobId==blob;
         final exported=await db.exportPortableState();
-        final kept=(exported['media_blobs'] as List).whereType<Map>().any((m)=>m['id']==blob);
+        final kept=((exported['tables'] as Map)['media_blobs'] as List).whereType<Map>().any((m)=>m['id']==blob);
         final loaded=(await CreativeIllustration.load(db,id,html)).isNotEmpty;
         await store.delete(id);
         final dropped=(await db.getSetting(CreativeIllustration.owner(id,blob))??'').isEmpty;

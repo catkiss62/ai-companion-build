@@ -1,3 +1,6 @@
+import 'package:ai_companion_localfirst/core/agent/semantic_tool_route.dart';
+import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
+import 'package:ai_companion_localfirst/core/grounding/operational_claim_grounding_guard.dart';
 import 'dart:io';
 import 'dart:convert';
 import 'package:flutter/services.dart';
@@ -57,13 +60,24 @@ void main() {
       PathProviderPlatform.instance=old;
       await root.delete(recursive:true);
     });
+
+    test('AUD5 tools archive read guard',(){
+      for(final tool in ['chat_history.read','chat_history.search','none']){
+        for(final line in ['我查了昨天那段聊天记录。','我翻看了我们的聊天。','我没查过聊天记录。']){
+          final value=OperationalClaimGroundingGuard.evaluate(text:line,currentToolResults:[
+            if(tool!='none') AgentToolResult(toolId:tool,status:AgentToolStatus.succeeded,displayText:'已读取指定原话',promptData:'合成的历史片段',resultCount:1)
+          ]);
+          print('AUD5 files guard=$tool line=$line allowed=${value.allowed} reason=${value.reason}');
+        }
+      }
+    });
     test('lookup',()async{
       var i=0;
       for(final q in ['读一下工作区的报告-潮汐.md','别读工作区的报告-潮汐.md','不用读工作区的报告-潮汐.md',
         '不要读工作区的报告-潮汐.md','读工作区的报告-潮汐.md，算了，别读了',
         '我说的是台词“读一下工作区的报告-潮汐.md”','读工作区的报告-潮汐.md，改成报告-海岛.md',
         '请读工作区的报告-海岛年度总结.md','读工作区的潮汐，不要读海岛','先别查工作区','工作模式怎么设置']) {
-        final plan=AgentToolPlanner.routeLocally(q);
+        final plan=AgentToolPlanner.routeForTurn(q,const SemanticToolRoute(available:true));
         final call=plan?.calls.where((e)=>e.toolId==WorkHistoryLookup.tool).firstOrNull;
         final r=await WorkHistoryLookup.run(d,q,'msg${i++}',call?.arguments??{'query':q});
         print('AUD5 files ask=$q planned=${call!=null} status=${r.status.name} tidal=${r.promptData.contains("TIDAL1")} island=${r.promptData.contains("ISLAND1")}');
