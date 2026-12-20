@@ -1,7 +1,7 @@
+import 'package:flutter/services.dart';
 import 'overlay_generation_snapshot_test.dart' as auditEntry13;
 import 'pet_autonomy_snapshot_test.dart' as auditEntry12;
 import 'small_form_presentation_test.dart' as auditEntry11;
-import 'room_motion_frame_lifecycle_test.dart' as auditEntry10;
 import 'room_motion_smoother_test.dart' as auditEntry9;
 import 'room_device_motion_render_test.dart' as auditEntry8;
 import 'room_depth_background_test.dart' as auditEntry7;
@@ -36,11 +36,55 @@ void main() {
   group('batch7 room_depth_background',auditEntry7.main);
   group('batch7 room_device_motion_render',auditEntry8.main);
   group('batch7 room_motion_smoother',auditEntry9.main);
-  group('batch7 room_motion_frame_lifecycle',auditEntry10.main);
   group('batch7 small_form_presentation',auditEntry11.main);
   group('batch7 pet_autonomy_snapshot',auditEntry12.main);
   group('batch7 overlay_generation_snapshot',auditEntry13.main);
 
+  for(final q in [false,true]){
+    testWidgets('AUD7 menu dismiss $q',(t)async {
+      int index=1,calls=0;
+      const channel=MethodChannel('ai_companion/task_navigation');
+      final mock=TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      mock.setMockMethodCallHandler(channel,(call)async{if(call.method=='background')calls++;return null;});
+      addTearDown(()=>mock.setMockMethodCallHandler(channel,null));
+      OverlayEntry? entry;
+      await t.pumpWidget(MaterialApp(home: Builder(builder:(context){
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop) return;
+        if (MediaQuery.viewInsetsOf(context).bottom > 0) {
+          FocusManager.instance.primaryFocus?.unfocus();
+          return;
+        }
+        if (index != 1) {
+          index = 1;
+          return;
+        }
+        await const MethodChannel('ai_companion/task_navigation')
+            .invokeMethod<void>('background');
+      },
+
+      child: Scaffold(body:TextButton(child:const Text('plus'),onPressed:(){
+        if(q){
+          showGeneralDialog<void>(context:context,barrierDismissible:true,barrierLabel:'close',pageBuilder:(c,_,__)=>const Material(child:Text('tools')));
+        }else{
+          entry=OverlayEntry(builder:(c)=>Stack(children:[
+            Positioned.fill(child:GestureDetector(behavior:HitTestBehavior.translucent,onTap:(){entry?.remove();entry=null;})),
+            const Material(child:Text('tools'))]));
+          Overlay.of(context,rootOverlay:true).insert(entry!);
+        }
+      })));
+      })));
+      await t.tap(find.text('plus'));await t.pumpAndSettle();
+      final before=find.text('tools').evaluate().length;
+      await t.binding.handlePopRoute();await t.pumpAndSettle();
+      final after=find.text('tools').evaluate().length;
+      print('AUD7 ui back=dialog$q before=$before after=$after background=$calls');
+      entry?.remove();
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
   testWidgets('AUD7 ui keyboard across tabs and drawer', (t) async {
     final focus = FocusNode();
     addTearDown(focus.dispose);

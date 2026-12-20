@@ -20,11 +20,15 @@ void main() {
       ));
       final paint = find.descendant(of: find.byType(RoomDepthBackground),
           matching: find.byType(CustomPaint));
+      final clockAudit=Stopwatch()..start();
       await tester.pumpWidget(page());
       for (var attempt = 0; attempt < 100 && paint.evaluate().isEmpty; attempt++) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
         await tester.pump();
       }
+      final msAudit=clockAudit.elapsedMilliseconds;
+      final madeAudit=paint.evaluate().length;
+      print('AUD7 ui backgroundMs=$msAudit count=$madeAudit');
       expect(paint, findsOneWidget);
       await tester.pumpAndSettle();
       var frames = 0;

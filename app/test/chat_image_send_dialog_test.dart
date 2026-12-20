@@ -1,3 +1,4 @@
+import 'room_motion_frame_lifecycle_test.dart' as auditEntry10;
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,6 +9,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  group('batch7 room_motion_frame_lifecycle',auditEntry10.main);
+
   for (final (width, scale, qwenConfigured) in [
     (320.0, 2.0, true),
     (360.0, 1.0, false),
