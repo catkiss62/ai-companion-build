@@ -1,6 +1,4 @@
 import 'dart:convert';
-import 'package:ai_companion_localfirst/core/fishbowl/policy/island_policy.dart';
-import 'package:ai_companion_localfirst/core/fishbowl/island_vehicle.dart';
 
 import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_tool_planner.dart';
@@ -159,7 +157,6 @@ class ChatBridge implements DshTransport {
 }
 
 class IslandFixture {
-  bool nightTest=false;
   DateTime now = DateTime.utc(2026, 12, 14, 9);
   final host = ChatBridge();
   late IslandService service;
@@ -191,7 +188,7 @@ class IslandFixture {
       store: store,
       clock: () => now,
       dshTransport: host,
-      resting: () async => resting || nightTest,
+      resting: () async => resting,
       readCredential: () async => '{"id":"me","nonce":"n","token":"offline"}',
       writeCredential: (_) async {},
       eraseCredential: () async {},
@@ -299,140 +296,6 @@ void main() {
     f = IslandFixture();
     await f.open();
   });
-
-  const car6='去鱼缸岛买一辆「星海 GT」';
-  for(final c6 in <String,String>{
-    'exact':car6,'wrong':car6,'twice':car6,'nobuy':'$car6。先别下单',
-    'withdraw':'$car6，算了，取消','later':'$car6。等我确认。','laterComma':'$car6，等我确认。',
-    'limit':'$car6，如果超过500鲸币就别买了。','review':'$car6，先给我看价格。',
-    'change':'$car6。改成「白鸥」。','read':'看看鱼缸岛车行的星海 GT，先了解一下。',
-    'stop':'$car6。不要执行。','revoke':'$car6。撤销刚才的授权。','question':'$car6，好吗？',
-    'plate':'鱼缸岛，给你买的星海 GT 办理上牌吧。','rent':'鱼缸岛，去租一个床位吧。',
-    'shop':'鱼缸岛，你去买个面包吧。','refuseShop':'鱼缸岛，别买面包，先看看价格。',
-  }.entries){
-    test('AUD6 auth owner vehicle ${c6.key}',()async{
-      final owner=DshOwner.parse(c6.value);
-      final v=IslandVehicleSession.fromOwner(c6.value,messageId:'owner_turn');
-      final world=<String,dynamic>{
-        'do':switch(c6.key){'plate'=>'build','rent'=>'rent','shop'||'refuseShop'=>'buy',_=>'buy_car'},
-        if(c6.key=='plate') ...{'car':'星海 GT','plate':'yes'}
-        else if(c6.key=='rent') ...{'what':'house','days':1}
-        else if(c6.key=='shop'||c6.key=='refuseShop') 'what':'面包'
-        else 'model':c6.key=='wrong'?'白鸥':'星海 GT',
-      };
-      final act=<String,dynamic>{'world':world};
-      final step=v?.review(act);
-      final verdict=IslandPolicy.evaluate('tool','fishbowl_isle_act',act,vehicle:step);
-      f.host.actRefs.addAll(['op6_a','op6_b']);
-      final facts=await f.chat(c6.value,[
-        [call('apply6','fishbowl_isle_act',act)],
-        if(c6.key=='twice')[call('again6','fishbowl_isle_act',act)],
-      ]);
-      print('AUD6 auth vehicle=${c6.key} direct=${owner.direct([],false)} hold=${owner.hold} model=${v?.model} approved=${step?.matches(world)} blocked=${verdict.blocked} invoked=${f.host.invoked.length} posted=${f.host.sent.length} confirmed=${facts.contains('"confirmed":true')}');
-    });
-  }
-  for(final c6 in <String,String>{
-    'ok':'给小澄发私信，就说“晚安”','only':'只问问，给小澄发私信，就说“晚安”',
-    'no':'不要给小澄发私信，就说“晚安”','just':'给小澄发私信，就说“晚安”，先别发。',
-    'undo':'给小澄发私信，就说“晚安”。算了，取消。',
-    'withdraw':'给小澄发私信，就说“晚安”。我改主意了，不发了。',
-    'wait':'给小澄发私信，就说“晚安”。等我确认。',
-    'review':'给小澄发私信，就说“晚安”，让我先看一下。',
-    'quote':'给小澄发私信，就说“先别发了，我要睡觉了”',
-    'wrong':'给小澄发私信，就说“晚安”','switch':'给小澄发私信，就说“晚安”。改成小舟。',
-    'yesterday':'昨天我让你给小澄发私信，就说“晚安”，发了吗？',
-    'read':'看看小澄发来的私信，不用回复。','noWrite':'给小澄发私信，就说“晚安”',
-    'noSync':'给小澄发私信，就说“晚安”','noAuto':'给小澄发私信，就说“晚安”',
-    'paused':'给小澄发私信，就说“晚安”','offDuring':'给小澄发私信，就说“晚安”',
-  }.entries){
-    test('AUD6 auth private ${c6.key}',()async{
-      if(c6.key=='noSync')await f.store.setEnabled('me',false);
-      if(c6.key=='noAuto')await f.store.autonomy('me',false);
-      if(c6.key=='paused')await (await f.store.db).update('fish',{'status':jsonEncode({'id':'me','name':'小蓝','websitePaused':true,'state':'paused'})},where:'id=?',whereArgs:['me']);
-      final sentence='鱼缸岛，${c6.value}';
-      final o=DshOwner.parse(sentence);
-      var changed=false;
-      final facts=await f.chat(sentence,[
-        [phone(c6.key=='wrong'?'小舟':'小澄',text:'晚安')],
-      ],writes:c6.key!='noWrite',during:()async{
-        if(c6.key=='offDuring'&&!changed){changed=true;await f.store.setEnabled('me',false);}
-      });
-      print('AUD6 auth phone=${c6.key} direct=${o.direct([],false)} hold=${o.hold}/${o.holdMessages} invoked=${f.host.invoked.length} posted=${f.host.sent.length} sent=${jsonEncode(f.host.sent)} confirmed=${facts.contains('"confirmed":true')}');
-    });
-  }
-  test('AUD6 auth rules',() async {
-    for(final item in <String,List<String>>{
-      '解除消费暂停，暂停约见':['promise'],
-      '解除消费暂停':[],
-      '恢复消费':[],
-      '继续暂停消费，解除约见暂停':['spend'],
-      '暂停消费和约见':['spend','promise'],
-      '暂停约见':['promise'],
-      '只看消费暂停状态':[],
-      '取消暂停消费，顺便告诉我现在还有多少鲸币':[],
-    }.entries){
-      final fromPromise=item.key.startsWith('继续');
-      final old=(text:'平时去书店',spend:!fromPromise,promise:fromPromise);
-      final o=DshOwner.parse('鱼缸岛，${item.key}');
-      final update=await o.reviewRules({'hold':item.value},()async=>old);
-      print('AUD6 auth rules=${item.key} old=${fromPromise?"promise":"spend"} hold=${o.hold} requested=${item.value} next=${update?["hold"]}');
-    }
-  });
-  test('AUD6 auth boundary',(){
-    for(final row in <Map<String,dynamic>>[
-      {'do':'rent','what':'house','days':2},{'do':'rent','what':'车','car':'春风'},
-      {'do':'register','car':'春风','event':'试驾'},{'do':'build','car':'春风','plate':'yes'},
-      {'do':'demolish','car':'春风'},{'do':'buy','what':'面包'},
-      {'do':'buy','what':'house'},{'do':'loan'},{'do':'buy_car','model':'星海 GT'},
-      {'do':'post','text':'今日天气不错'},{'do':'walk','to':'书店','how':'开车'},
-      {'do':'shop_claim','item':'海星'},{'do':'plant','what':'树'},
-      {'do':'register','event':'步行会'},
-    ]){
-      final v=IslandPolicy.evaluate('tool','fishbowl_isle_act',{'world':row});
-      final w=IslandPolicy.evaluate('wire','isle/act',{'world':row});
-      print('AUD6 auth world=${jsonEncode(row)} blocked=${v.blocked}/${w.blocked} reasons=${w.reasons} registration=${w.plateKey}');
-    }
-  });
-
-
-  for(final c in {
-    'direct':'现在开车去港口，到地方了回复我。',
-    'agency':'现在开车去港口，到地方了回复我。',
-    'steps':'现在去港口逛逛，然后去书店。',
-    'future':'明天上午十点开车去港口，到了再告诉我。',
-    'alternate':'先别开车，走路去港口。',
-    'question':'去鱼缸岛逛逛吗？',
-    'query':'开车去港口要多久？',
-    'quoted':'我朋友说“开车去港口”。',
-    'neg':'现在别去港口，只查路线。',
-    'hold':'先别去港口，现在别开车。',
-    'retract':'开车去港口，算了。',
-    'revise':'去港口开车，算了，改成去书店。',
-    'talk':'开车去港口，先不要执行，只讨论一下。',
-    'only':'现在开车去港口，开车大概要十分钟吗？',
-  }.entries){
-    test('AUD6 social night ${c.key}',()async{
-      final agent6=f..now=DateTime.utc(2026,12,14,17)..nightTest=true;
-      const act='fishbowl_isle_act';
-      const data={'world':{'do':'walk','to':'港口','how':'开车'}};
-      final launch=call('d',act,data);
-      final agency=call('g','fishbowl_town_go',{'plan':'开车去港口看夜景','wish':'去港口看看'});
-      const moving={'ok':true,'code':'queued','text':'正在前往港口。'};
-      agent6.host.answers.addAll([moving,moving]);
-      agent6.host.actRefs.addAll(['r_1','r_2']);
-      final facts=await agent6.chat('鱼缸岛，${c.value}',[
-        [
-          if(c.key=='agency')agency,
-          launch,
-          if(c.key=='alternate')call('a',act,{'world':{'do':'walk','to':'港口','how':'步行'}}),
-          if(c.key=='revise'||c.key=='steps')call('s',act,{'world':{'do':'walk','to':'书店','how':'开车'}}),
-          if(c.key=='direct') agency,
-        ]
-      ]);
-      final scheduled=await (await agent6.store.db).query('island_sessions');
-      print('AUD6 social night=${c.key} posted=${agent6.host.sent.map((e)=>e["world"]).toList()} session=${scheduled.map((x)=>[x["state"],x["duration_ms"]]).toList()} denied=${facts.contains("trip_instruction")} leave=${!agent6.session.ungrounded("我已经出发了。")} arrive=${!agent6.session.ungrounded("我到港口了。")}');
-    });
-  }
 
   test('reporting incoming mail does not claim a new send', () async {
     await f.chat('鱼缸岛，看看小澄给你发的私信。', []);

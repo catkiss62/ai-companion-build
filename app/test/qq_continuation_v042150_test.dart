@@ -14,23 +14,6 @@ class _Api extends QqApi {
   @override Future<void> sendMessage({required bool group,required String target,required String messageId,
     required int sequence,String text='',String fileInfo='',Future<bool> Function()? current}) async {calls++;}
 }
-
-class _Send6 extends _Api {
-  _Send6(this.mode);
-  final String mode;
-  final wire=<String>[];
-  @override Future<void> sendMessage({required bool group,required String target,required String messageId,
-      required int sequence,String text='',String fileInfo='',Future<bool> Function()? current})async{
-    if(current!=null && !await current())throw QqApiException('stopped');
-    calls++;
-    wire.add('$sequence:${fileInfo.isEmpty?"T":"I"}:${text.isEmpty?"-":text}');
-    if(mode=='badMix'&&fileInfo.isNotEmpty&&text.isNotEmpty)throw QqApiException('api_22006');
-    if(mode=='denied'&&fileInfo.isNotEmpty)throw QqApiException('http_403');
-    if(mode=='unknown'&&fileInfo.isNotEmpty || mode=='tailLost'&&calls==2)throw QqApiException('network',uncertain:true);
-    if(mode=='tailReject'&&calls==2)throw QqApiException('http_400');
-  }
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();sqfliteFfiInit();
   late AppDatabase db;late QqStore store;late QqReplyTasks tasks;late int clock;
@@ -41,47 +24,6 @@ void main() {
     kind:private?'private':'group',target:target,platformId:id,sender:'peer',text:'问题$id',observedAt:clock,receivedAt:clock,mentioned:mention,policy:'p'))!;
   Future<QqBatch> claim(int seq,{bool private=false}) async => (await store.claim(await store.capture(),
     private?QqStore.conversationId(scope,'private',target):cid,seq,clock,policy:'p'))!;
-
-  for(final private in [false,true]){
-    for(final mode in ['ok','badMix','denied','unknown','tailLost','tailReject','archiveOnce','archiveTwice','statusFact']){
-      test('AUD6 qsend delivery $mode $private',()async{
-        final b=await claim(await add('mix',mention:true,private:private),private:private);
-        final api=_Send6(mode=='statusFact'?'unknown':mode);
-        final chunks=mode.startsWith('tail')?['先发第一段','第二段']:['图注'];
-        final file=mode.startsWith('tail')?'':'fake';
-        await store.mark(b,'generated',text:chunks.join('/'));
-        var status='',commits=0;
-        try{
-          await QqReplyDelivery(api,pause:(_)async{}).send(group:b.group,target:b.target,messageId:'mix',text:chunks.join('/'),
-            messages:chunks,fileInfo:file,requireMedia:file.isNotEmpty,current:()async=>true,
-            beforeSend:()=>store.mark(b,'sending'),
-            planned:(count)=>tasks.plan(b,count),
-            received:(seq,_)=>store.received(b,seq,platformId:'sim-$seq',platformIndex:'test-$seq'),
-            confirmed:()=>store.mark(b,'sent_archive_pending'),
-            confirmedPart:(seq,text,image,language)=>tasks.confirmed(b,seq,text,image,language),
-            sent:(seq,text,image)async{
-              commits++;
-              if(mode=='archiveTwice'||mode=='statusFact'||mode=='archiveOnce'&&commits==1)throw StateError('fixture');
-              await store.sentPart(b,seq,text,image?'图片':'',clock);
-            });
-          status='sent';
-          await store.mark(b,status);
-        }on QqDeliveryFailure catch(e){
-          status=e.state;
-          await tasks.failure(b,e.archiveFailed?'archive':'send');
-          await store.mark(b,status,confirmedParts:e.confirmed);
-        }on QqApiException catch(e){
-          status=e.uncertain?'send_uncertain':'failed';
-          await tasks.failure(b,'send');await store.mark(b,status);
-        }finally{api.close();}
-        clock+=1000;
-        final next=await claim(await add('next',private:private),private:private);
-        final hint=(await tasks.pending(next,clock,'p'))?.hint;
-        final archived=await (await db.database).query('qq_archive',columns:['content'],where:"conversation_id=? AND role='assistant'",whereArgs:[b.cid]);
-        print('AUD6 qsend delivery=$mode private=$private wire=${api.wire} status=$status saved=${archived.length} commits=$commits all=${hint?["all_parts_confirmed"]} unfinished=${hint?["previous_request_unfinished"]} unknown=${hint?["delivery_unknown"]} texts=${hint?["confirmed_delivered"]}');
-      });
-    }
-  }
   for(final terminal in ['sent','partially_sent','send_uncertain','sent_archive_failed']) {
     test('successor $terminal consumes original semantic-direct source before a late AT',() async {
       final seq=await add('original'),first=await claim(seq);await tasks.addressed(first);await store.mark(first,'failed');

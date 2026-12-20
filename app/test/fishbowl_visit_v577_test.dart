@@ -222,31 +222,6 @@ void main() {
       expect((await db.query('island_stream')).single['cursor'], 'after_1');
     });
   }
-
-  for(final mode in ['sent','pending','cancelled','rejected','failed','stale','deleted','none','incomplete','accepted','missing','late','social','staleVisit']){
-    test('AUD6 social speech $mode',()async{
-      final lines=[
-        {'fish_id':mode=='none'?'other':'self','text':'小店送了花','seq':1,
-          if(['pending','cancelled','rejected','failed','sent'].contains(mode))'state':mode,
-          if(mode=='stale')'stale':true, if(mode=='deleted')'deleted':true}
-      ];
-      final raw=<String,dynamic>{...visit,'dialogue':lines,if(mode=='incomplete')'lines':4,
-        if(mode=='accepted')'state':'accepted', if(mode=='staleVisit')'stale':true};
-      if(mode=='missing')raw.remove('state');
-      if(mode=='late'||mode=='social'){
-        final empty={...visit,'visit_id':'v_4'};
-        final complete={...empty,'dialogue':lines};
-        events=mode=='late'?[event(empty),event(complete,2)]:[event(complete),event(empty,2)];
-      }else{events=[event(raw)];}
-      replies.remove('v_1');
-      await sync();
-      final stories=await db.query('island_stories');
-      final refs=await db.query('receipts');
-      final text=stories.firstOrNull?['detail']?.toString()??'';
-      print('AUD6 social visit=$mode calls=${requests.join(",")} receipts=${refs.map((r)=>r["label"]).toList()} stories=${stories.length} spoke=${text.startsWith(IslandVisitSpeech.spoke.label)} quiet=${text.startsWith(IslandVisitSpeech.silent.label)} unknown=${text.startsWith(IslandVisitSpeech.unknown.label)}');
-    });
-  }
-
   test('no visit reads for a pending or declined invitation', () async {
     events = [
       event({...visit, 'state': 'not_home'}),

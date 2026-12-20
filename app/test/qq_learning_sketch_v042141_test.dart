@@ -177,35 +177,6 @@ void main() {
     expect((await (await db.database).query('qq_sketches')).single['svg'],svg);
     await store.forget(await store.capture(),cid);expect(await (await db.database).query('qq_sketches'),isEmpty);
   });
-
-  test('AUD6 scoped learning',()async{
-    final l=QqGroupLearning(store);
-    var calls=0;
-    final retained=<String>[];
-    DeepSeekClient make(Future<bool> Function() abort)=>DeepSeekClient(abortWhen:abort,jsonClientFactory:()=>MockClient((r)async{
-      calls++;
-      final body=jsonEncode((jsonDecode(r.body) as Map)['messages']);
-      retained.add([for(final tag in ['批次一','批次二','其他群独特','禁学','恢复学习'])if(body.contains(tag))tag].join('-'));
-      return http.Response(jsonEncode({'choices':[{'message':{'content':jsonEncode({'habits':['接梗时偶尔重复一两个词']})},'finish_reason':'stop'}]}),200,headers:{'content-type':'application/json'});
-    }));
-    Future<void> learn(int hours)=>l.learn(cid,now:at+Duration(hours:hours).inMilliseconds,secure:_Secure(),clientFactory:make,allowed:()async=>true);
-    for(var i=0;i<12;i++){await add('test$i',text:'批次一观察$i');await add('other$i',text:'其他群独特$i',target:'b');}
-    await learn(0);
-    final counts=[calls];
-    for(var i=0;i<12;i++)await add('more$i',text:'批次二观察$i');
-    await learn(5);counts.add(calls);
-    await learn(6);counts.add(calls);
-    await l.setEnabled(cid,false);
-    final hidden=(await l.projection(cid)).text;
-    for(var i=0;i<12;i++)await add('off$i',text:'禁学$i');
-    await learn(13);counts.add(calls);
-    await l.setEnabled(cid,true);
-    await learn(13);counts.add(calls);
-    for(var i=0;i<12;i++)await add('on$i',text:'恢复学习$i');
-    await learn(14);counts.add(calls);
-    print('AUD6 qlearn calls=$counts hidden=${hidden.isEmpty} inputs=$retained');
-  });
-
   test('real learner only consumes new human group messages once and honors midflight disable',() async {
     final learning=QqGroupLearning(store); await learning.setEnabled(cid,false);
     await add('before',text:'旧发言不应自动学');await learning.setEnabled(cid,true);

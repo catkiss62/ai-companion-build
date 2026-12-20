@@ -52,40 +52,6 @@ void main() {
     await db.closeForTesting();
   });
 
-
-  for(final mode in ['keep','ask','answer','stop','postpone','unrelated']){
-    test('AUD6 game puzzle $mode',()async{
-      final activity=CedarToyActivityStore(db);
-      final tasks=CedarTimedPlayTaskStore(db);
-      final periods=CedarPlaySessionStore(db);
-      final session=await activity.recordGuide(gameId:'soup',guide:'ask host questions');
-      final staged=await stageCedarTask(db,turnId:'user',assistantId:'reply',session:session,minutes:5);
-      final ok=await commitCedarTask(db,staged);
-      if(!ok){print('AUD6 game puzzle=$mode setup=false');return;}
-      await tasks.activateCommitted(turnId:'user');
-      final active=(await activity.load())!;
-      final id=await activity.beginExecution(gameId:'soup',action:'规划');
-      final ask=mode!='keep';
-      final saved=await activity.savePuzzleChoice(active,executionId:id,text:ask?'这题有方向吗':'先把这题放一下',ask:ask);
-      await activity.finishExecution(executionId:id);
-      final first=(await activity.load())!;
-      final now=DateTime.now();
-      final period=await periods.load();
-      if(period!=null)await periods.save(period.tick(now,pause:!first.needsContinuation));
-      if(mode=='unrelated')await activity.rememberUserAdvice('今天天气不错');
-      if(mode=='answer')await activity.rememberUserAdvice('再自己想想',answeredQuestion:first.puzzle.questionId);
-      if(mode=='stop')await activity.pauseAndRelease();
-      if(mode=='postpone')await activity.deferContinuation(gameId:'soup',delay:const Duration(minutes:30),now:now);
-      for(final seconds in [30,60,90,120,150,180,210,240,270,300,330]){
-        await tasks.reconcile(now.add(Duration(seconds:seconds)));
-      }
-      final after=await tasks.active();
-      final reports=await tasks.pendingReports();
-      final current=await activity.loadSession('soup');
-      print('AUD6 game puzzle=$mode saved=$saved first=${first.phase.name} due=${first.nextActionAt?.difference(first.updatedAt).inSeconds} pending=${first.puzzle.questionId.isNotEmpty} last=${current?.phase.name} paused=${(await periods.load())?.paused} used=${after?["usedMs"]??reports.firstOrNull?["usedMs"]} report=${reports.firstOrNull?["reason"]} moves=${reports.firstOrNull?["progressCount"]}');
-    });
-  }
-
   test('duration is a verbatim bounded request, never an invented default', () {
     expect(CedarTimedPlayTaskStore.durationMinutes('半小时', '你去玩半小时白色房间'), 30);
     expect(CedarTimedPlayTaskStore.durationMinutes('三十分钟', '现在玩三十分钟'), 30);

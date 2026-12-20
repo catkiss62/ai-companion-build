@@ -1,4 +1,3 @@
-import 'package:ai_companion_localfirst/core/mcp/cedar_conversation_target.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:ai_companion_localfirst/core/database/conversation_source_store.dart';
@@ -478,42 +477,6 @@ void main() {
     expect(await DreamStore.originals(sql,['chat:$id']),isEmpty);
     expect(await DeepReflectionStore.topicAvailable(sql,{'source_id':'chat:$id'}),isFalse);
     expect(await DeepReflectionStore.topicAvailable(sql,{'source_id':'chat:u1'}),isTrue);
-  });
-
-
-  for (final mode in ['live','task','terminal','report','ordinary','inactive','unrelated','party']){
-    test('AUD6 memory $mode',()async{
-      final sql=await db.database;
-      final id=switch(mode){
-        'terminal'=>'cedar-share:cedar-terminal:finish',
-        'report'=>'cedar-share:cedar-report:cedar-task:123',
-        'task'=>'cedar-share:cedar-task:123',
-        'party'=>'cedar-share:cedar-invite-123',
-        'unrelated'=>'fishbowl:test:withdrawn',
-        _=>'cedar-share:cedar-play-test',
-      };
-      await db.insertMessage(ChatMessage(id:id,role:'assistant',isProactive:mode!='ordinary',
-        proactiveIntent:mode=='inactive'?'curiosity':'social_share',content:'我来和你一起拆今天的盲盒啦',createdAt:now));
-      const data=SimulatedDiaryMaterial(localDay:'2026-12-15',sharedMoments:[],cares:[],carriedThreads:[],awareness:[],messageCount:2,relationshipEventCount:0,quietDay:true);
-      final selected=await DiarySources.collect(sql,data);
-      final sources=await DreamStore.originals(sql,['chat:$id']);
-      final topic=await DeepReflectionStore.topicAvailable(sql,{'source_id':'chat:$id'});
-      final fence=(await db.captureBrainWorkFence(settingKeys:const ['conversation_context_reset_at','conversation_context_reset_count']))!;
-      await pair(1,'今天过得如何','很好');
-      final work=await db.prepareConversationSummary(workFence:fence,minimumMessages:1);
-      print('AUD6 cmemory=$mode diary=${selected.counts} dreams=${sources.isNotEmpty} reflect=$topic summary=${work?.materials.any((m)=>m.message.id==id)}');
-    });
-  }
-  test('AUD6 game reference',(){
-    const catalog='小游戏: fishing·钓鱼模拟，抛竿卖鱼·作者 | white_room·白房间自由输入互动叙事·作者';
-    for(final text in ['钓鱼模拟','白房间','继续','不是钓鱼，换个游戏','钓鱼还是白房间','别玩钓鱼了','刚才玩的那个','继续玩白房间']){
-      for(final hours in [0,48]){
-        final target=CedarConversationTarget.recentGameId(latestUserText:text,now:now,catalog:catalog,previous:[
-          ChatMessage(id:'old',role:'user',content:'去玩钓鱼模拟吧',createdAt:now.subtract(Duration(hours:hours,minutes:3)))]);
-        final conflict=CedarConversationTarget.conflictsWithPlan(targetGameId:target,calls:[(toolId:'cedar_toy.play',gameId:'white_room')]);
-        print('AUD6 ctarget=$text gap=$hours target=$target conflict=$conflict');
-      }
-    }
   });
 
   test('delivered game share and human conversation survive, automatic report does not',() async {

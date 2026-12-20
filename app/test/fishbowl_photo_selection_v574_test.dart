@@ -3,24 +3,6 @@ import 'package:ai_companion_localfirst/core/fishbowl/island_photo_library.dart'
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-
-  test('AUD6 recall photo constraints',(){
-    final clock=DateTime.parse('2026-12-19T14:00:00+08:00');
-    final items=[for(var i=0;i<12;i++){'kind':'photo','what':'普通照（合影）','with':[i==2?'星宁':'蓝胖子'],
-       'place':i==1?'西街':'东街','ts':clock.subtract(Duration(days:i)).millisecondsSinceEpoch~/1000,'position':i+1}];
-    for(final text in ['看看鱼缸岛相册第二张照片','看看鱼缸岛相册第11张照片','看看鱼缸岛相册第十一张照片',
-     '昨天的岛照里有谁','12月18日的照片里有什么？','18号的照片里有什么？','上周的照片里有什么？','看看昨天最新的照片',
-     '看看星宁的合照','看看蓝胖子和星宁的合照','看看和蓝胖子的第一张合影','不要第一张，我要第二张照片',
-     '相册第二张照片，算了，改成第三张','昨天那张，不是今天的照片','看看相册里第一张普通照','最早一张照片',
-     '看看最早跟蓝胖子的合影','看看蓝胖子最近的合影','看看相册里的最后一张照片']){
-      String find(String plan){
-        try{return IslandPhotoLibrary.selectForVision(items,plan,text,reference:clock)?['position']?.toString()??'-';}
-        on IslandError {return 'ask';}
-      }
-      print('AUD6 recall select=$text blank=${find("")} plannedFirst=${find("第一张照片")} second=${find("第二张照片")}');
-    }
-  });
-
   test('album inspection separates conversational lead-ins from the requested photo', () {
     final a = {'kind': 'photo', 'what': '普通照（合影）', 'with': ['星宁']};
     final b = {'kind': 'photo', 'what': '普通照（合影）', 'with': ['星宁鱼']};
