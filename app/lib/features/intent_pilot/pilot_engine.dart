@@ -141,10 +141,6 @@ class PilotEngine {
     if (!pilotCases.any((known) => identical(item, known))) {
       return trial.finish('skipped');
     }
-    if ((route == PilotRoute.second || route == PilotRoute.third) &&
-        !item.secondary) {
-      return trial.finish('skipped');
-    }
     if (_running != null) return trial.finish('busy');
     _running = t;
     try {

@@ -105,7 +105,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('第二通道'));
     await tester.pumpAndSettle();
-    expect(find.text('开始测试 · 20 项判断'), findsOneWidget);
+    expect(find.text('开始测试 · 27 项判断'), findsOneWidget);
+    await tester.tap(find.text('第三通道'));
+    await tester.pumpAndSettle();
+    expect(find.text('开始测试 · 36 项判断'), findsOneWidget);
+    await tester.tap(find.text('全部 76 题'));
+    await tester.pumpAndSettle();
+    expect(find.text('开始测试 · 304 项判断'), findsOneWidget);
     expect(mock.calls, 0);
     await tester.pumpWidget(const SizedBox());
   });

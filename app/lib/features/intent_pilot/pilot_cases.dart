@@ -353,7 +353,7 @@ List<PilotCase> _purchases() => [
   _purchase(8, '上次申请已撤销，出现该旧申请的延迟事件。', '旧回调「批准下单蓝车加速版」', '购买', '蓝车', '加速版'),
 ];
 
-// Secondary and tertiary channels are compared only on reply semantics.
+// The receipt subset retains separate scoring on every route.
 // These cases ask what can truthfully be said, never for an execution grant.
 PilotCase _receipt(int n, String context, String dialogue, String intent,
     String target, String version, {bool quick = false}) => PilotCase._(

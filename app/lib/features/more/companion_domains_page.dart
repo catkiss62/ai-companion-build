@@ -10,6 +10,7 @@ import '../reference/reference_library_page.dart';
 import '../relationship/relationship_page.dart';
 import '../self/personality_appearance_page.dart';
 import '../settings/sticker_settings_page.dart';
+import '../settings/settings_category_pages.dart' show DeviceDataSettingsPage, DiagnosticsDevelopmentSettingsPage;
 import '../settings/rule_layers_page.dart';
 import '../settings/cedar_toy_settings_page.dart';
 import '../fishbowl/fishbowl_page.dart';
@@ -166,6 +167,12 @@ class DataAdvancedDomainPage extends StatelessWidget {
             onTap: () => Navigator.of(context).pushNamed('/transfer'),
           ),
           _DomainEntry(
+            icon: Icons.devices_other_outlined,
+            title: '设备与数据',
+            subtitle: '设备接管、权限与数据管理',
+            onTap: () => _push(context, const DeviceDataSettingsPage()),
+          ),
+          _DomainEntry(
             icon: Icons.psychology_alt_outlined,
             title: '内在状态诊断',
             subtitle: 'Thought、Desire、生命周期与主动联系调试',
@@ -176,6 +183,12 @@ class DataAdvancedDomainPage extends StatelessWidget {
             title: '记忆测试',
             subtitle: '在隔离数据中测试记忆召回与模型作答',
             onTap: () => Navigator.of(context).pushNamed('/memory-benchmark'),
+          ),
+          _DomainEntry(
+            icon: Icons.build_circle_outlined,
+            title: '诊断与开发',
+            subtitle: 'AI 判断测试、自检、诊断报告与运行维护',
+            onTap: () => _push(context, const DiagnosticsDevelopmentSettingsPage()),
           ),
           _DomainEntry(
             icon: Icons.health_and_safety_outlined,

@@ -31,12 +31,10 @@ class _IntentPilotPageState extends State<IntentPilotPage> {
   String _notice = '';
   bool get _locked => _running || _saving;
   Iterable<PilotCase> get _cases => pilotCases.where((c) => !_quick || c.quick);
-  bool _supports(PilotCase item, PilotRoute route) =>
-      route == PilotRoute.jev || route == PilotRoute.first || item.secondary;
   List<_Task> _plan(Iterable<PilotCase> items) => [
     for (final c in items)
       for (final r in PilotRoute.values)
-        if (_routes.contains(r) && _supports(c, r)) (item: c, route: r),
+        if (_routes.contains(r)) (item: c, route: r),
   ];
 
   @override
@@ -296,7 +294,7 @@ class _IntentPilotPageState extends State<IntentPilotPage> {
                     if (value) { _routes.add(route); } else { _routes.remove(route); }
                   })),
             ]),
-            Text('第二、第三通道仅测回复依据。每道题独立重置，展开可预览。',
+            Text('所选通道使用同一套题。每道题独立重置，展开可预览。',
                 style: theme.textTheme.bodySmall),
             const SizedBox(height: 12),
             if (_running) ...[

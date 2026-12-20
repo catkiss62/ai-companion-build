@@ -48,7 +48,7 @@ void main() {
     for (final (page, labels) in [
       (const CapabilitiesDomainPage(), ['模型、联网、识图与 TTS', '表情包', '生图', 'Cedar Toy 游戏厅', 'QQ 接入']),
       (const CompanionDomainPage(), ['外观与动态状态', '七大规则', '世界书']),
-      (const DataAdvancedDomainPage(), ['七大规则']),
+      (const DataAdvancedDomainPage(), ['七大规则', '备份与恢复', '设备与数据', '记忆测试', '诊断与开发', '真机自检']),
     ]) {
       await tester.pumpWidget(MaterialApp(home: Scaffold(body: page)));
       var previous = double.negativeInfinity;
@@ -62,4 +62,14 @@ void main() {
     }
   });
 
+  testWidgets('data and advanced opens the same diagnostics and offline pilot preview', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(420, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: DataAdvancedDomainPage())));
+    await tester.tap(find.text('诊断与开发'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('AI 判断测试'));
+    await tester.pumpAndSettle();
+    expect(find.text('快速 9 题'), findsOneWidget);
+  });
 }

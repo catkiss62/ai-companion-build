@@ -186,23 +186,23 @@ void registerPilotEngineCases() {
     expect(calls, hasLength(3));
   });
 
-  test('R04 relays only get semantic fixtures and never receive tools', () async {
-    reply = (request) async => request.method == 'GET'
-        ? json({'status': 'ok'}) : answer(semantic.expected.toJson());
+  test('R05 both relays accept action and receipt fixtures without tools', () async {
     final runner = engine();
     for (final route in [PilotRoute.second, PilotRoute.third]) {
-      calls.clear();
-      expect((await runner.run(example, route)).status, 'skipped');
-      expect(calls, isEmpty);
-      final result = await runner.run(semantic, route);
-      expect(result.status, 'ok');
-      expect(result.prediction, semantic.expected);
-      expect(result.outputTokens, 18);
-      expect(result.fallback, isFalse);
-      final sent = calls.singleWhere((r) => r.method == 'POST');
-      final wire = jsonDecode(utf8.decode(sent.bodyBytes));
-      expect(wire['messages'].last['content'], semantic.prompt);
-      expect(wire.containsKey('tools'), isFalse);
+      for (final item in [example, semantic]) {
+        calls.clear();
+        reply = (request) async => request.method == 'GET'
+            ? json({'status': 'ok'}) : answer(item.expected.toJson());
+        final result = await runner.run(item, route);
+        expect(result.status, 'ok');
+        expect(result.prediction, item.expected);
+        expect(result.outputTokens, 18);
+        expect(result.fallback, isFalse);
+        final sent = calls.singleWhere((r) => r.method == 'POST');
+        final wire = jsonDecode(utf8.decode(sent.bodyBytes));
+        expect(wire['messages'].last['content'], item.prompt);
+        expect(wire.containsKey('tools'), isFalse);
+      }
     }
   });
 
