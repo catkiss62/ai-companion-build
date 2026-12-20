@@ -80,14 +80,20 @@ require(
     "正在整理聊天、记忆与媒体并生成备份文件",
     "正在打开系统保存位置",
 )
+# R01 moved all writer keys into one list read by both consumers.
+database = read("lib/core/database/app_database.dart")
+writers = database.split("static const transferWriterLeaseKeys = <String>[", 1)[1].split("];", 1)[0]
+assert "'recovery_orchestrator_lease_until'" in writers and "'chat_turn_lease'" in writers
+assert "_readLocalLeases(transferWriterLeaseKeys)" in database
 transfer = read("lib/features/transfer/transfer_page.dart")
+assert "await db.blockingTransferWriter()" in transfer
 backup_start = transfer.index("Future<void> _backupExport()")
 backup_end = transfer.index("Future<void> _backupImport()", backup_start)
 assert "inspectBundle(bundle.filePath)" not in transfer[backup_start:backup_end]
 require(
     "lib/core/diagnostics/preflight_diagnostics.dart",
     "stateWriterLeases",
-    "recovery_orchestrator_lease_until",
+    "...AppDatabase.transferWriterLeaseKeys",
     "chat_turn_lease",
 )
 require(

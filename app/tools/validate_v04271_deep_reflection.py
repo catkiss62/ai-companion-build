@@ -22,8 +22,12 @@ assert 'source_quote' in engine and 'fingerprint' in engine
 assert 'reviewGap' in engine and 'generationGap' in engine and 'invitationGap' in store
 assert 'captureBrainWorkFence' in engine and 'expectedSettings' in engine
 assert 'DeepReflectionEngine(db).maybePrepare()' in read('lib/core/desire/proactive_engine.dart')
-for path in ['lib/core/sync/snapshot_service.dart', 'lib/features/transfer/transfer_page.dart', 'lib/core/diagnostics/preflight_diagnostics.dart']:
-    assert 'deep_reflection_prepare_lease_until' in read(path)
+assert 'deep_reflection_prepare_lease_until' in read('lib/core/sync/snapshot_service.dart')
+writers = db.split("static const transferWriterLeaseKeys = <String>[", 1)[1].split("];", 1)[0]
+assert "'deep_reflection_prepare_lease_until'" in writers
+assert '_readLocalLeases(transferWriterLeaseKeys)' in db
+assert 'await db.blockingTransferWriter()' in read('lib/features/transfer/transfer_page.dart')
+assert '...AppDatabase.transferWriterLeaseKeys' in read('lib/core/diagnostics/preflight_diagnostics.dart')
 assert 'Icons.lightbulb_outline' in read('lib/widgets/thinking_icon.dart')
 assert 'Color(0xFFB388FF)' in read('lib/widgets/thinking_icon.dart')
 w = (r.parent / '.github/workflows/stability-checks.yml').read_text()

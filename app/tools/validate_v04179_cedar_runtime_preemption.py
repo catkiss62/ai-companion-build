@@ -76,9 +76,13 @@ require(
     "store.suspendForSwitch()",
     "store.resumeAfterSwitchIfNeeded()",
 )
+database = read("lib/core/database/app_database.dart")
+writers = database.split("static const transferWriterLeaseKeys = <String>[", 1)[1].split("];", 1)[0]
+assert "'cedar_toy_action_lease_until'" in writers
+assert "_readLocalLeases(transferWriterLeaseKeys)" in database
 require(
     "lib/features/transfer/transfer_page.dart",
-    "'cedar_toy_action_lease_until'",
+    "await db.blockingTransferWriter()",
 )
 require(
     "lib/core/sync/snapshot_service.dart",
@@ -87,7 +91,7 @@ require(
 )
 require(
     "lib/core/diagnostics/preflight_diagnostics.dart",
-    "'cedar_toy_action_lease_until'",
+    "...AppDatabase.transferWriterLeaseKeys",
     "lastPreemptReason",
     "continuationGate",
 )

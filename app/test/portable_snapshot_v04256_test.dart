@@ -1247,6 +1247,62 @@ void main() {
     }
   }
 
+  test('R03 offline transfer honors target generation, explicit takeover and replay receipt', () async {
+    await db.setSetting('transfer_lock', '0');
+    await db.setSetting('state_generation', '11');
+    final outgoing = await db.acquireTransferFreeze(purpose: 'manual_export');
+    final bundle = await service.exportBundle();
+    final meta = bundle.metadata;
+    expect(meta.sourceGeneration, 12);
+    expect(await db.markManualExportSaving(outgoing, meta.snapshotId), isTrue);
+    await db.pauseAfterManualTransferExport(
+      snapshotId: meta.snapshotId, lineageId: meta.lineageId,
+      generation: meta.sourceGeneration, pickerOwner: outgoing,
+    );
+    // This device cannot revoke the offline file on a different installation.
+    expect(await db.forceLocalBrainTakeover(), 13);
+    await db.enterLocalStandby();
+
+    final other = Directory(p.join(root.path, 'receiver'));
+    await Directory(p.join(other.path, 'temp')).create(recursive: true);
+    PathProviderPlatform.instance = _Paths(other);
+    final target = await AppDatabase.createForTesting(databaseFactoryFfi,
+        path: p.join(other.path, 'receiver.db'));
+    try {
+      final receiver = SnapshotService(target, portableStorage: PortableCompanionStorage(
+        stickers: StickerPackStorage(db: target),
+        native: _Native(Directory(p.join(other.path, 'native', 'current'))),
+        secure: secure, stickerDirectory: Directory(p.join(other.path, 'support', 'sticker_packs')),
+      ));
+      await target.setSetting('state_lineage_id', meta.lineageId);
+      for (final generation in [13, 12]) {
+        await target.setSetting('state_generation', '$generation');
+        final owner = await target.acquireTransferFreeze(purpose: 'manual_import');
+        await expectLater(receiver.importBundle(bundle.filePath),
+            throwsA(isA<SnapshotStaleException>()));
+        expect(await target.releaseTransferFreeze(owner), isTrue);
+      }
+      await target.setSetting('state_generation', '11');
+      final owner = await target.acquireTransferFreeze(purpose: 'manual_import');
+      final imported = await receiver.importBundle(bundle.filePath);
+      expect(imported.imported, isTrue);
+      expect(await target.releaseTransferFreeze(owner), isFalse);
+      expect(await target.getSetting('transfer_lock_owner'), '');
+      expect(await target.getSetting('transfer_lock'), '0');
+      expect(await target.brainWorkAllowed(), isFalse);
+      await expectLater(target.forceLocalBrainTakeover(), throwsStateError);
+      expect(await target.activatePendingImportedBrain(expectedSnapshotId: meta.snapshotId), 13);
+      expect(await target.brainWorkAllowed(), isTrue);
+      final retry = await target.acquireTransferFreeze(purpose: 'manual_import');
+      expect((await receiver.importBundle(bundle.filePath)).duplicate, isTrue);
+      expect(await target.releaseTransferFreeze(retry), isTrue);
+      expect(await target.getSetting('state_generation'), '13');
+      expect(await target.pendingImportedTransfer(), isNull);
+    } finally {
+      await target.closeForTesting();
+    }
+  });
+
   registerR03LimitsCases(() => db, () => service, () => root, () => legacyMediaFixture());
   registerR03SpaceCases(() => db, () => service, () => root, () => fixture());
   registerR02MediaCases(() => db, () => service, () => root, () => legacyMediaFixture());

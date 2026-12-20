@@ -246,11 +246,17 @@ APP = Path(__file__).resolve().parents[1]
 # files remain protected. Transfer authority and restore protocol are unchanged.
 # +610 reviewed: scoped task updates, bounded turn undo, fact change metadata
 # and fenced job handoff only. Schema and transfer/restore authority unchanged.
-PROTECTED = {'lib/core/database/app_database.dart': '08e8438115ae027a713afb8b09c1e0a606deb97eefd84e88dc2f524a796f28c5', 'lib/core/sync/snapshot_service.dart': '9ddc2b23a9490a8d39d4639744fa1051b0db77555c1111bcb7d0f39bc386344f', 'lib/core/sync/snapshot_restore_coordinator.dart': '2dc50d86517b3b9559b7f9d5654db9e57490c27368272c1a4da6d0883b025eb2', 'lib/core/sync/snapshot_cache_janitor.dart': '9e9dc7e44747f184b9359565512906ef24cb88666ac7c6456a92a9dfbd5f1d9b', 'android/app/src/main/kotlin/com/aicompanion/localfirst/NativeEventStore.kt': '6cead2621c92ab42701dbe3e7081089e4a37648abb63fb2f96b1bad90f221002', 'android/app/src/main/kotlin/com/aicompanion/localfirst/ManualSnapshotCrypto.kt': '3497404b13f2c388a276545db6342d16a44d8c17e18e2318dabfb84248a5dc84', 'android/app/src/main/kotlin/com/aicompanion/localfirst/PortableCompanionState.kt': 'c8c6905f1c25616a8d5cc499a380d9401de491f78909a896c1ee479a0ca232af'}
+# +612 R01–R03 reviewed from fc55fdb. Writer ownership, idle claim
+# handoff, local media and installed-pack rollback, read-only model export,
+# bounded archives, reminder mirroring and explicit offline takeover changed.
+# The transport stays retired. Pin the new local decision paths as well.
+PROTECTED = {'lib/core/database/app_database.dart': 'cc92291b2b948fddfc59f5836dbb5fd3fe0cb5528f74b65d085993b51af52797', 'lib/core/sync/snapshot_service.dart': '04017b0049abaede93bcdbd772dccf58e01bfb638851986794aa6a58d1f16b5e', 'lib/core/sync/snapshot_restore_coordinator.dart': 'e1a898c31fd7e16586909d7b7abb5e0951e47b02287517d4bbebb622877bcf0f', 'lib/core/sync/snapshot_cache_janitor.dart': '9e9dc7e44747f184b9359565512906ef24cb88666ac7c6456a92a9dfbd5f1d9b', 'android/app/src/main/kotlin/com/aicompanion/localfirst/NativeEventStore.kt': '6cead2621c92ab42701dbe3e7081089e4a37648abb63fb2f96b1bad90f221002', 'android/app/src/main/kotlin/com/aicompanion/localfirst/ManualSnapshotCrypto.kt': '3497404b13f2c388a276545db6342d16a44d8c17e18e2318dabfb84248a5dc84', 'android/app/src/main/kotlin/com/aicompanion/localfirst/PortableCompanionState.kt': '0a70c9c0e1f214d4f111aadfcf39f4f403c0b5758c40923b0e5233bac4070eff'}
 # +384 reviewed: additive QQ schema63 note source ranges and edit revision, with
 # old-source token compatibility; no encryption/restore-journal/transfer-owner changes.
 # QQ raw/note migration, cross-month cleanup and existing restore CI cover it.
 PROTECTED['lib/core/fishbowl/island_keepsakes.dart'] = '4b88601628703a3f8bb3f695dbca6a561e98284db1a19e7fc2ee179db1d31873'
+PROTECTED['lib/core/sync/device_takeover.dart'] = '503a8c5c8d0a59fa42c6506717a7530e253c9c531645b0f94d2ecbebb29fb0cd'
+PROTECTED['lib/core/database/manual_transfer.dart'] = '1db72d439a00cf256dd98b16ae40ca76ae633396af3dd6a108d33baa6e32ca68'
 for path, digest in PROTECTED.items():
     assert hashlib.sha256((APP / path).read_bytes()).hexdigest() == digest, path
 native = APP / 'android/app/src/main/kotlin/com/aicompanion/localfirst'

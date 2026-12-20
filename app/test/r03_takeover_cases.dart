@@ -101,7 +101,10 @@ void registerTakeoverCases() {
       await tester.pumpAndSettle();
       await imported();
       Navigator.of(tester.element(find.text('transfer fixture'))).pop();
-      await tester.pumpAndSettle();
+      // The route reload shows an indeterminate spinner while SQLite reads.
+      // Let real I/O complete before settling animation frames.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       await waitSwitch(tester, false);
       await request(tester);
       expect(find.textContaining('source-id'), findsOneWidget);
