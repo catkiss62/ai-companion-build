@@ -149,7 +149,10 @@ void main(){
           }else{
             expect(names,everyElement('agent_request'));
             if(action!='withdraw')expect(jsonEncode(body['messages']),contains('system_self.read'));
-            if(action=='withdraw')expect(jsonEncode(body['messages']),contains('"outcomes":[]'));
+            if(action=='withdraw'){
+              final tool=(body['messages'] as List).lastWhere((m)=>m['role']=='tool') as Map;
+              expect(jsonDecode(tool['content'] as String)['outcomes'],isEmpty);
+            }
             expect(jsonEncode(body['messages']),contains('outcomes'));
           }
           return _reply({'content':'「嗯，我知道了。」'});

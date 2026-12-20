@@ -111,7 +111,7 @@ class QqHistoryCatalog {
     final instruction = ReadInstruction(raw);
     if (instruction.noTools) return '';
     final text = instruction.text;
-    if (text != raw.trim() && !RegExp(r'群|私聊|QQ|查|看|翻|找|搜|读',caseSensitive:false).hasMatch(text)) return '';
+    if (text != raw.trim() && !RegExp(r'查|看|翻|找|搜|读|消息|记录|说了|聊了|什么|谁').hasMatch(text)) return '';
     final normalized = text.replaceAll(RegExp(r'(?:只|仅)(?=查|看|翻|搜|读)'), '');
     if (!ReadInstruction.decline.hasMatch(normalized)) return normalized;
     final kept = <String>[];

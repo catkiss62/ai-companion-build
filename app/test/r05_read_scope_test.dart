@@ -51,12 +51,12 @@ void main(){
       expect(AgentToolPlanner.routeLocally(text)?.calls.any((c)=>c.toolId==WorkHistoryLookup.tool)??false,isFalse);
       expect(await run(text),isNot(contains('SENTINEL')),reason:text);
     }
-    for(final text in ['读工作区的$a，不要读$b','别读$b，读工作区的$a','读工作区的$b，改读$a','读工作区的“$a”']){
+    for(final text in ['读工作区的$a，不要读$b','别读$b，读工作区的$a','读工作区的$b，改读$a','读工作区的“$a”','读工作区的潮汐，不要读海岛']){
       final result=await run(text);
       expect(result,contains('TIDE_SENTINEL'),reason:text);
       expect(result,isNot(contains('ISLAND_SENTINEL')));
     }
-    for(final text in ['读工作区的报告-海岛年度总结.md','看看工作区的$b，只确认文件名，不要读内容','别读正文，只看工作区文件名']){
+    for(final text in ['读工作区的报告-海岛年度总结.md','看看工作区的$b，只确认文件名，不要读内容','别读正文，只看工作区文件名','只确认工作区文件名']){
       final result=await run(text);
       expect(result,contains(b),reason:text);
       expect(result,isNot(contains('SENTINEL')));
