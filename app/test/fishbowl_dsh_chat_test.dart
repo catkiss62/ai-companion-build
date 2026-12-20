@@ -159,6 +159,7 @@ class ChatBridge implements DshTransport {
 }
 
 class IslandFixture {
+  bool nightTest=false;
   DateTime now = DateTime.utc(2026, 12, 14, 9);
   final host = ChatBridge();
   late IslandService service;
@@ -190,7 +191,7 @@ class IslandFixture {
       store: store,
       clock: () => now,
       dshTransport: host,
-      resting: () async => resting,
+      resting: () async => resting || nightTest,
       readCredential: () async => '{"id":"me","nonce":"n","token":"offline"}',
       writeCredential: (_) async {},
       eraseCredential: () async {},
@@ -411,8 +412,7 @@ void main() {
     'only':'现在开车去港口，开车大概要十分钟吗？',
   }.entries){
     test('AUD6 social night ${c.key}',()async{
-      final agent6=IslandFixture()..now=DateTime.utc(2026,12,14,17);
-      await agent6.open(resting:true);
+      final agent6=f..now=DateTime.utc(2026,12,14,17)..nightTest=true;
       const act='fishbowl_isle_act';
       const data={'world':{'do':'walk','to':'港口','how':'开车'}};
       final launch=call('d',act,data);

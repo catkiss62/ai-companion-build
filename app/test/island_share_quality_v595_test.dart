@@ -209,7 +209,7 @@ void main() {
       final result=await IslandNotebook.prompt(app,q,now,service:service,recent:const ['fishbowl:fish1:piece0']);
       print('AUD6 recall pointer=$q visible=${result.isNotEmpty} anchor=${result.contains("星宁")} other=${result.contains("橘子")}');
     }
-  }
+  });
 
   test('one comparison, distinct facts and selection owns the correct receipt', () async {
     await add('older', '她竟然把最后一盏灯留给我了。', minutes: 54);
