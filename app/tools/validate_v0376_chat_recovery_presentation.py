@@ -89,7 +89,10 @@ assert '\\"[^\\\"' not in overlay
 assert "OverlayDialogueFormatter.dialogueRanges(visible)" in overlay
 
 assert "emotionDiagnosticStats" in database
-assert "localLeaseDiagnostic('chat_turn_lease')" in diagnostics
+assert 'db.localLeaseDiagnostics(' in diagnostics
+assert '...AppDatabase.transferWriterLeaseKeys' in diagnostics
+assert "'chat_turn_lease'" in database.split('static const transferWriterLeaseKeys = <String>[',1)[1].split('];',1)[0]
+assert "stateWriterLeases['chat_turn_lease']" in diagnostics
 assert "'emotionObservability': emotionDiagnostics" in diagnostics
 assert "'messageBodiesIncluded': false" in database
 assert "'triggerMessageIdsIncluded': false" in database

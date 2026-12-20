@@ -9,9 +9,13 @@ export = storage.split('Future<PortableExport> exportTo(', 1)[1].split('static M
 assert "'resource_files': 'external'" in export and "'version': 2" in export
 assert 'CollectedStickerStorage.packId' not in export
 assert "raw['version']==3" in storage
-assert 'final local = Directory(p.join(rootPacks.path,id))' in storage
+assert 'final target = Directory(p.join(local.path, entry.key))' in storage
+assert 'for (final entry in _legacyPacks(state).entries)' in storage
+assert 'if (!await _vacant(target)) continue' in storage
+assert storage.count('fillEmptyOnly: true') >= 2
 assert "domain=='live2d' && values.isNotEmpty" in storage
-assert 'restoreModels: includesResourceFiles(state)' in storage
+assert 'bool get restoreModels => live2d != null' in storage
+assert 'native.apply(snapshot, preferences, restoreModels: restoreModels)' in storage
 assert 'if (includesResourceFiles(state))' in storage
 assert 'if (_reloadAfterFinish.remove(snapshot.token))' in storage
 native = read('android/app/src/main/kotlin/com/aicompanion/localfirst/PortableCompanionState.kt')

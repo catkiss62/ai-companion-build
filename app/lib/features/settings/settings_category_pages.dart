@@ -1229,7 +1229,8 @@ class _ModelNetworkSettingsPageState
                           keyboardType: TextInputType.url,
                           decoration: const InputDecoration(
                             labelText: '第二通道 Chat Completions 地址',
-                            helperText: '密钥请单独填写。带签名或登录参数的地址只留在本机。',
+                            helperText: '预填原玩游地址，只发送第二通道 Key。签名地址仅留本机。',
+                            helperMaxLines: 2,
                             helperMaxLines: 2,
                             border: OutlineInputBorder(),
                           ),

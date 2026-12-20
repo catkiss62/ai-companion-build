@@ -2078,7 +2078,7 @@ class PreflightDiagnosticsService {
     final version = app is Map ? app['versionName'] : null;
     final code = app is Map ? app['versionCode'] : null;
     final safe = version is String && RegExp(r'^[0-9]{1,5}(\.[0-9]{1,5}){1,4}$').hasMatch(version);
-    final label = safe ? 'v$version${code is int && code > 0 ? '+$code' : ''}' : 'unknown build';
+    final buildLabel = safe ? 'v$version${code is int && code > 0 ? '+$code' : ''}' : 'unknown build';
     final raw = report['database'];
     final database = raw is Map ? raw : const {};
     final health = database['restoreHealth'];
@@ -2135,7 +2135,7 @@ class PreflightDiagnosticsService {
     final header = technical
         ? '技术摘要 · 不含 JEV 上下文、聊天原文或原始日志。'
         : '私人完整诊断 · 附有 $count 条 JEV 判断记录（最多 ${JevUsageLog.limit} 条）。判断问题和上下文可能包含聊天原话，请勿公开。';
-    return 'AI Companion $label · $header\n\n${const JsonEncoder.withIndent('  ').convert(output)}';
+    return 'AI Companion $buildLabel · $header\n\n${const JsonEncoder.withIndent('  ').convert(output)}';
   }
 
   Future<bool> export(PreflightSnapshot snapshot, {bool technical = false}) async {
