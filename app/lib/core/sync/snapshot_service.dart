@@ -687,6 +687,7 @@ class SnapshotService {
       commitDatabase: (journalRuntime) async {
       await db.importAll(
         validated.backup,
+        preserveFirstModels: await _keepFirstModels(validated.backup),
         runtimeSettingOverrides: <String, String>{
         ...await _localCollectionSettings(validated.backup),
         'device_id': localDeviceId,
@@ -818,6 +819,7 @@ class SnapshotService {
         await onStage?.call('database');
         preparedMs = watch.elapsedMilliseconds;
         await db.importAll(validated.backup,
+          preserveFirstModels: await _keepFirstModels(validated.backup),
           runtimeSettingOverrides: {...runtime, ...journalRuntime,...await _localCollectionSettings(validated.backup)},
         );
         databaseMs = watch.elapsedMilliseconds - preparedMs;
@@ -940,6 +942,14 @@ class SnapshotService {
     final packs=Set<String>.from(jsonDecode(get(StickerPackStorage.enabledPacksSetting,'[]')) as List)..remove(id);
     if(enabled)packs.add(id);
     return {StickerPackStorage.captionOverridesSetting:jsonEncode(edits),StickerPackStorage.enabledPacksSetting:jsonEncode(packs.toList())};
+  }
+
+  // Secure activation already kept the local connection when origins
+  // differed. Apply the same decision to all three SQLite model names.
+  Future<bool> _keepFirstModels(Map backup) async {
+    final secure = portableStorage.secure;
+    if (secure == null) return false;
+    return secure.keepLocalFirstModels(backup['portable_state'] as Map?);
   }
 
   Future<Map<String,String>> _localCollectionSettings(Map backup) async {

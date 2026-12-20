@@ -88,12 +88,18 @@ class NotificationBridgeService : NotificationListenerService() {
         // Detach from Android's live objects. Never enqueue an SBN, Bundle,
         // raw message body, unfiltered title or original notification key.
         val notificationId = item.id
-        val category = notification.category ?: ""
+        val category = PrivacyFilter.notificationCategory(notification.category.orEmpty())
         val ongoing = item.isOngoing
         val foreground = notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0
         val messaging = latestMessage != null
         val messageTime = latestMessage?.getLong("time", 0L) ?: 0L
-        val messageHash = latestMessage?.getCharSequence("text")?.toString()?.let { digest(it) }
+        // Hash before handing off to the worker. Do not capture text in a
+        // delayed callback or store content in a device event or its metadata.
+        val messageHash = if (PrivacyFilter.needsNotificationDigest(
+                sourcePackage, category, messaging, ongoing, foreground, groupSummary,
+            )) {
+            digest(latestMessage?.getCharSequence("text")?.toString() ?: summary)
+        } else null
         val context = applicationContext
         // Ignore the playback clock. Changes in play/pause controls, text,
         // foreground or summary flags start a new state immediately.
@@ -107,25 +113,25 @@ class NotificationBridgeService : NotificationListenerService() {
                 groupSummary, controls).joinToString("\u0000"))
         } else null
         events.offer(keyHash, progress, SystemClock.elapsedRealtime(), mediaState) { intermediate ->
-            // Progress updates that have been coalesced never hash the text,
-            // allocate metadata or do any work against the device database.
-            val metadata = mapOf(
-                "notification_id" to notificationId,
-                "notification_key_hash" to keyHash,
-                "category" to category,
-                "ongoing" to ongoing,
-                "foreground_service" to foreground,
-                "group_summary" to groupSummary,
-                "messaging_style" to messaging,
-                "message_time" to messageTime,
-                "message_digest" to (messageHash ?: digest(summary)),
-            )
+            val metadata = buildMap<String, Any> {
+                put("category", category)
+                if (ongoing) put("ongoing", true)
+                if (foreground) put("foreground_service", true)
+                if (groupSummary) put("group_summary", true)
+                if (messaging) put("messaging_style", true)
+                if (messageHash != null) {
+                    if (keyHash.isNotEmpty()) put("notification_key_hash", keyHash)
+                    else put("notification_id", notificationId)
+                    if (messageTime > 0) put("message_time", messageTime)
+                    put("message_digest", messageHash)
+                }
+            }
             NativeEventStore.addDeviceEvent(
                 context,
                 source = "notification",
                 eventType = "notification_posted",
                 appPackage = sourcePackage,
-                summary = summary,
+                summary = null,
                 metadata = metadata,
             )
             // Intermediate samples should not take the shared wake slot

@@ -75,13 +75,20 @@ class ModelNetworkConfigTransfer {
       // Never show a corrupt JSON fragment containing credentials in the UI.
       throw const FormatException('本机接口配置格式有误，请检查并重新保存');
     }
+    final settings = await _readSettings();
+    final weatherKey = credentials['weather_api_key']!;
+    final host = WeatherContext.parseApiHost(settings['weather_api_host']!);
+    if (weatherKey.isNotEmpty && host != null &&
+        await secure.verifiedWeatherApiKey(host) != weatherKey.trim()) {
+      throw const FormatException('请先在「天气认知」核对 API Host 和 Key，再保存本小节。');
+    }
     final text = encoder.convert(<String, Object?>{
       'schema': 'ai_companion_model_network_settings',
       'version': 2,
       'exported_at': DateTime.now().toIso8601String(),
       'contains_api_keys': true,
       'secure': credentials,
-      'settings': await _readSettings(),
+      'settings': settings,
     });
     // A half-saved local profile must not produce a file we cannot restore.
     // Validate a decoded copy, preserving unset/default fields in the export.
@@ -206,7 +213,7 @@ class ModelNetworkConfigTransfer {
     return (secure: credentials, settings: settings);
   }
 
-  Future<void> _writeSecure(Map<String, String> values) async {
+  Future<void> _writeSecure(Map<String, String> values, String weatherHost) async {
     await secure.writeThirdChannel(ThirdChannelConfig.decode(values['third_connection']));
     await secure.saveFirstProfile(values['deepseek_api_key']!, values['deepseek_endpoint']!);
     await secure.saveSecondProfile(values['final_api_key']!, values['final_endpoint']!, values['final_model']!);
@@ -215,7 +222,7 @@ class ModelNetworkConfigTransfer {
     await secure.saveAgnesProfile(values['agnes_api_key']!, values['agnes_endpoint']!, values['agnes_model']!);
     await secure.writeOpenRouterApiKey(values['jev_api_key']!);
     await secure.writeJevEnabled(values['jev_enabled'] == '1');
-    await secure.writeWeatherApiKey(values['weather_api_key']!);
+    await secure.saveWeatherProfile(values['weather_api_key']!, WeatherContext.parseApiHost(weatherHost));
     await secure.writeChatProvider(
       ChatApiProvider.fromStorage(values['chat_provider']),
     );
@@ -233,10 +240,10 @@ class ModelNetworkConfigTransfer {
     final incoming = parse(text); // Validate the whole file before any write.
     await db.ensureReady();
     await secure.withModelConfigRollback(() async {
-      await _writeSecure(incoming.secure);
+      await _writeSecure(incoming.secure, incoming.settings['weather_api_host']!);
       // One SQLite transaction, last. A failed transaction already preserves
       // missing settings and must not be followed by a write of empty strings.
-      if (!await db.setSettingsAtomically(incoming.settings)) {
+      if (!await db.setSettingsAtomically({...incoming.settings, ...WeatherContext.resetCache()})) {
         throw StateError('设置事务没有提交');
       }
     });

@@ -97,6 +97,7 @@ class _ModelNetworkSettingsPageState
   final _weatherHost = TextEditingController();
   final _weatherKey = TextEditingController();
   final _weatherCity = TextEditingController();
+  bool _weatherNeedsConfirmation = false;
 
   ChatApiProvider _chatProvider = ChatApiProvider.deepSeek;
   DeepSeekModelProfile _model = DeepSeekModelProfile.pro;
@@ -307,6 +308,9 @@ class _ModelNetworkSettingsPageState
     _weatherCity.text = await _db.getSetting('weather_city') ?? '';
     _weatherKey.text = await _secure.readWeatherApiKey() ?? '';
     _weatherEnabled = await _db.getSetting('weather_enabled') == '1';
+    _weatherNeedsConfirmation = _weatherKey.text.isNotEmpty &&
+        ((await _db.getSetting(WeatherContext.revisionKey) ?? '').isEmpty ||
+         await _secure.verifiedWeatherApiKey(WeatherContext.parseApiHost(_weatherHost.text)) == null);
     _jevEnabled = await _secure.readJevEnabled();
     final activeModel = await _db.getSetting('model');
     final storedDeepSeekModel = (await _db.getSetting('deepseek_model'))?.trim() ?? '';
@@ -819,14 +823,12 @@ class _ModelNetworkSettingsPageState
       }
     }
     try {
-      await _secure.writeWeatherApiKey(key);
-      final savedHost = _weatherEnabled ? host!.origin : rawHost;
-      await _db.setSetting('weather_api_host', savedHost);
-      await _db.setSetting('weather_city', city);
-      await _db.setSetting('weather_enabled', _weatherEnabled ? '1' : '0');
+      final enabled = _weatherEnabled;
+      await WeatherContext.save(_db, _secure, apiKey: key, host: rawHost, city: city, enabled: enabled);
       if (mounted) setState(() {
-        _weatherHost.text = savedHost;
-        feedback.brief = '天气设置已保存；实况每 10 分钟按需刷新。';
+        _weatherHost.text = host?.origin ?? rawHost;
+        _weatherNeedsConfirmation = key.isNotEmpty && host == null;
+        feedback.brief = enabled ? '天气已保存。实况每 10 分钟按需刷新。' : '天气已关闭。';
       });
       return true;
     } catch (_) {
@@ -1132,6 +1134,8 @@ class _ModelNetworkSettingsPageState
                         keyboardType: TextInputType.url,
                         decoration: const InputDecoration(
                           labelText: 'Chat Completions API 地址',
+                          helperText: '密钥请单独填写。带签名或登录参数的地址只留在本机。',
+                          helperMaxLines: 2,
                           border: OutlineInputBorder(),
                         ),
                       ),
@@ -1224,7 +1228,8 @@ class _ModelNetworkSettingsPageState
                           keyboardType: TextInputType.url,
                           decoration: const InputDecoration(
                             labelText: '第二通道 Chat Completions 地址',
-                            helperText: '预填原玩游地址；只发送第二通道 Key。',
+                            helperText: '密钥请单独填写。带签名或登录参数的地址只留在本机。',
+                            helperMaxLines: 2,
                             border: OutlineInputBorder(),
                           ),
                         ),
@@ -1421,6 +1426,8 @@ class _ModelNetworkSettingsPageState
                         keyboardType: TextInputType.url,
                         decoration: const InputDecoration(
                           labelText: '千问视觉 API 地址',
+                          helperText: '密钥请单独填写。带签名或登录参数的地址只留在本机。',
+                          helperMaxLines: 2,
                           border: OutlineInputBorder(),
                         ),
                       ),
@@ -1531,6 +1538,8 @@ class _ModelNetworkSettingsPageState
                         keyboardType: TextInputType.url,
                         decoration: const InputDecoration(
                           labelText: 'Agnes API 地址',
+                          helperText: '密钥请单独填写。带签名或登录参数的地址只留在本机。',
+                          helperMaxLines: 2,
                           border: OutlineInputBorder(),
                         ),
                       ),
@@ -1554,7 +1563,9 @@ class _ModelNetworkSettingsPageState
                   ),
                   _ModelFold(
                     title: '天气认知',
-                    subtitle: '按城市读取和风天气实况；只作为可选现实背景，不额外触发主动聊天。',
+                    subtitle: _weatherNeedsConfirmation
+                        ? '天气同步已暂停。请核对本机和风天气 API Host 和 Key，再点「保存本小节」。'
+                        : '按城市读取和风天气实况。备份仅迁移城市，本机保留地址、密钥和开关。',
                     children: [
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
@@ -2162,7 +2173,7 @@ class DiagnosticsDevelopmentSettingsPage extends StatelessWidget {
             _SettingsRouteCard(
               icon: Icons.health_and_safety_outlined,
               title: '快速自检与诊断报告',
-              subtitle: '读取权限、后台、Active Brain、存储和 TTS；可保存脱敏报告',
+              subtitle: '查看权限、后台和存储，保存技术摘要或完整诊断',
               onTap: () => Navigator.of(context).pushNamed('/preflight'),
             ),
             _SettingsRouteCard(

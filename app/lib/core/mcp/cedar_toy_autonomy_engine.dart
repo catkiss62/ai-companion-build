@@ -2233,8 +2233,11 @@ ${arrangements.prompt}'''.trim(),
       if (saved && ask) {
         try {
           await AndroidBridge.instance.incrementOverlayUnread();
-          await AndroidBridge.instance.postCompanionNotification(title: session.displayName, body: text,
-            messageId:'cedar-puzzle-${scope.executionId}',intentKind:'cedar_puzzle_help',soundKey:'silent');
+          final messageId = 'cedar-puzzle-${scope.executionId}';
+          await AndroidBridge.instance.postCompanionNotification(
+            replyScope: await db.notificationReplyScope(messageId, origin: arrangements.fence!),
+            title: session.displayName, body: text,
+            messageId:messageId,intentKind:'cedar_puzzle_help',soundKey:'silent');
         } catch (_) { /* The question is already available in chat. */ }
       }
       return CedarAutonomyProgress(saved ? 'puzzle_${decision.localChoice}' : 'planning_or_write_fenced');

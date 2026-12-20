@@ -37,6 +37,7 @@ class SecureConfig {
   static const _openRouterApiKeyName = 'openrouter_jev_api_key';
   static const _jevEnabledName = 'openrouter_jev_short_judgments_enabled';
   static const _weatherApiKeyName = 'qweather_api_key';
+  static const _weatherBinding = 'qweather_confirmed_origin_v1';
   static const defaultAgnesEndpoint =
       'https://apihub.agnes-ai.com/v1/chat/completions';
   static const defaultAgnesModel = 'agnes-2.5-flash';
@@ -220,7 +221,7 @@ class SecureConfig {
         for (final field in _portableServices.keys) _bindingKey(field),
         ...portableKeys, _apiKeyName, _aiWangYouApiKeyName, _visionApiKeyName,
         _thirdChannelName, _tavilyApiKeyName, _agnesApiKeyName,
-        _openRouterApiKeyName, _weatherApiKeyName, _firstPlanName,
+        _openRouterApiKeyName, _weatherBinding, _weatherApiKeyName, _firstPlanName,
         ..._planCooldowns.values,
       };
       final before = <String, String?>{
@@ -361,18 +362,44 @@ class SecureConfig {
     caseSensitive: false,
   ).hasMatch(key);
 
-  Future<Map<String, String?>> exportPortableSettings() async {
+  // Do not guess every possible credential name. Only a short scalar
+  // region label is portable. The live address is never edited here.
+  static bool _safeRegion(MapEntry<String, List<String>> param) =>
+      param.key == 'region' && param.value.length == 1 &&
+      RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$').hasMatch(param.value.single);
+
+  static bool _privateUrl(Uri uri) => uri.userInfo.isNotEmpty || uri.hasFragment ||
+      (uri.hasQuery && (uri.queryParametersAll.isEmpty ||
+        !uri.queryParametersAll.entries.every(_safeRegion)));
+
+  static Set<String> localOnlyEndpoints(Map? state) {
+    final raw = state?['local_only_endpoints'];
+    if (raw == null) return const {};
+    if (raw is! List || raw.length > _portableServices.length ||
+        !raw.every(_portableServices.containsKey)) {
+      throw const FormatException('存档中的本机接口标记无效');
+    }
+    return raw.cast<String>().toSet();
+  }
+
+  Future<Map<String, String?>> exportPortableSettings({Set<String>? localOnly}) async {
     final values = await readPortableSettings();
-    for (final key in portableKeys.where((key) => key.endsWith('_endpoint'))) {
+    for (final key in _portableServices.keys) {
       final value = values[key];
       if (value == null || value.isEmpty) continue;
       final uri = Uri.parse(value);
-      if (uri.userInfo.isEmpty && !uri.hasFragment &&
-          !uri.queryParameters.keys.any(_credentialParameter)) continue;
-      final query = {
-        for (final entry in uri.queryParametersAll.entries)
-          if (!_credentialParameter(entry.key)) entry.key: entry.value,
-      };
+      if (!_privateUrl(uri)) continue;
+      // Transfer archives skip the complete connection instead of treating a
+      // sanitized endpoint as usable. A redacted preview is safe for display.
+      if (localOnly != null) {
+        localOnly.add(key);
+        values[key] = null;
+        for (final entry in _modelEndpoints.entries) {
+          if (entry.value == key) values[entry.key] = null;
+        }
+        continue;
+      }
+      final query = Map.fromEntries(uri.queryParametersAll.entries.where(_safeRegion));
       values[key] = Uri(scheme: uri.scheme, host: uri.host,
           port: uri.hasPort ? uri.port : null, path: uri.path,
           queryParameters: query.isEmpty ? null : query).toString();
@@ -400,11 +427,11 @@ class SecureConfig {
     _agnesModelName: _agnesEndpointName,
   };
 
-  Future<bool> _keepLocalEndpoint(String key, String? incoming) async {
+  Future<bool> _keepLocalEndpoint(String key, String? incoming,
+      {bool restoringArchive = false}) async {
     final service = _portableServices[key];
     if (service == null) return false;
     final secret = await _storage.read(key: service.secret);
-    if (secret == null || secret.trim().isEmpty) return false;
     Uri? effective(String? raw) {
       final url = raw?.trim() ?? '';
       return Uri.tryParse(url.isEmpty ? service.fallback : url);
@@ -412,14 +439,30 @@ class SecureConfig {
 
     final local = effective(await _storage.read(key: key));
     final next = effective(incoming);
-    return local == null || next == null || local.scheme != next.scheme ||
+    // Older archives may still contain session/signature parameters. Do
+    // not accept any such URL or replace a signed local URL with a bare path.
+    if (next == null || _privateUrl(next)) return true;
+    if (local != null && _privateUrl(local) &&
+        (restoringArchive || (secret ?? '').trim().isNotEmpty)) return true;
+    if ((secret ?? '').trim().isEmpty) return false;
+    return local == null || local.scheme != next.scheme ||
         local.host != next.host || local.port != next.port;
+  }
+
+  Future<bool> keepLocalFirstModels(Map? state) async {
+    if (localOnlyEndpoints(state).contains(_endpointName)) return true;
+    final raw = state?['secure_config'];
+    if (raw is! Map) return (await readApiKey() ?? '').trim().isNotEmpty;
+    return _keepLocalEndpoint(_endpointName, raw[_endpointName] as String?,
+        restoringArchive: true);
   }
 
   Future<void> replacePortableSettings(
     Map<String, String?> values, {
     bool restoringLocal = false,
     Map<String, String?>? beforeRestore,
+    Set<String> localOnly = const {},
+    bool recovering = false,
   }) async {
     // Local rollback may contain an endpoint with credentials. It remains local
     // and must be restored byte-for-byte, rather than exported or sanitized.
@@ -436,7 +479,9 @@ class SecureConfig {
         continue;
       }
       final endpoint = _modelEndpoints[key] ?? key;
-      if (!restoringLocal && await _keepLocalEndpoint(endpoint, values[endpoint])) {
+      if (!restoringLocal && (localOnly.contains(endpoint) ||
+          await _keepLocalEndpoint(endpoint, values[endpoint],
+              restoringArchive: beforeRestore != null || recovering))) {
         continue;
       }
       if (value == null) {
@@ -539,6 +584,24 @@ class SecureConfig {
   Future<String?> readApiKey() => readDeepSeekApiKey();
 
   Future<String?> readDeepSeekApiKey() => _storage.read(key: _apiKeyName);
+
+  // Legacy weather keys have no trustworthy host binding. Only an explicit
+  // save or model-configuration import may confirm the pair for network use.
+  Future<void> saveWeatherProfile(String key, Uri? host) async {
+    await _writeRaw(_weatherBinding, host == null || key.trim().isEmpty
+        ? null : _binding(key, host.origin));
+    await writeWeatherApiKey(key);
+  }
+
+  Future<String?> verifiedWeatherApiKey(Uri? host) async {
+    if (host == null || host.scheme != 'https') return null;
+    final proof = await _storage.read(key: _weatherBinding);
+    if (proof == null) return null;
+    final key = (await readWeatherApiKey() ?? '').trim();
+    if (key.isEmpty || proof != _binding(key, host.origin) ||
+        proof != await _storage.read(key: _weatherBinding)) return null;
+    return key;
+  }
 
   Future<String?> readWeatherApiKey() => _storage.read(key: _weatherApiKeyName);
 

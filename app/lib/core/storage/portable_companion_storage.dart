@@ -249,14 +249,16 @@ class PortableCompanionStorage {
     NativePortableSnapshot snapshot,
   ) async {
     final paths = <String, List<String>>{'live2d': [], 'stickers': []};
+    final localOnly = <String>{};
     final config = secure == null
         ? {for (final key in SecureConfig.portableKeys) key: null}
-        : await secure!.exportPortableSettings();
+        : await secure!.exportPortableSettings(localOnly: localOnly);
     return PortableExport(
       {
         'version': 2,
         'resource_files': 'external',
         'secure_config': config,
+        if (localOnly.isNotEmpty) 'local_only_endpoints': localOnly.toList(),
         'native_preferences': snapshot.preferences,
         'file_paths': paths,
       },const <String,String>{},0,
@@ -271,6 +273,7 @@ class PortableCompanionStorage {
       throw const FormatException('状态包缺少可迁移配置');
     }
     SecureConfig.validatePortableSettings(raw['secure_config']);
+    SecureConfig.localOnlyEndpoints(raw);
     final paths = raw['file_paths'] as Map;
     if (paths.length != 2 ||
         paths['live2d'] is! List ||
@@ -472,6 +475,7 @@ class PortableCompanionStorage {
         native, snapshot, secure, live2d, packs, preferences,
         SecureConfig.validatePortableSettings(state['secure_config']),
         await secure?.readPortableSettings(),
+        SecureConfig.localOnlyEndpoints(state),
       );
     } catch (_) {
       try {
@@ -498,7 +502,8 @@ class PortableCompanionStorage {
     final config = record[committed ? 'config' : 'previousConfig'];
     if (config is Map) {
       await secure?.replacePortableSettings(Map<String, String?>.from(config),
-          restoringLocal: !committed);
+          restoringLocal: !committed, recovering: true,
+          localOnly: SecureConfig.localOnlyEndpoints(record));
     }
   }
 
@@ -526,6 +531,7 @@ class PreparedPortableState {
     this.preferences,
     this.config,
     this.previousConfig,
+    this.localOnly,
   );
   final NativePortableBackend native;
   final NativePortableSnapshot snapshot;
@@ -536,11 +542,13 @@ class PreparedPortableState {
   final Map<String, dynamic> preferences;
   final Map<String, String?> config;
   final Map<String, String?>? previousConfig;
+  final Set<String> localOnly;
   Map<String, Object?> get recoveryRecord => {
     'preferences': preferences,
     'previousPreferences': snapshot.preferences,
     'config': config,
     'previousConfig': previousConfig,
+    if (localOnly.isNotEmpty) 'local_only_endpoints': localOnly.toList(),
     'localState': snapshot.localRecoveryState,
     'restoreModels': restoreModels,
   };
@@ -554,7 +562,7 @@ class PreparedPortableState {
     if (target == null) return;
     await onStage?.call('secure');
     _configTouched = true;
-    await target.replacePortableSettings(config, beforeRestore: previousConfig);
+    await target.replacePortableSettings(config, beforeRestore: previousConfig, localOnly: localOnly);
   }
 
   Future<void> rollback() async {

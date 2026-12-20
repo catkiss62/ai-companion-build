@@ -134,6 +134,7 @@ class BackgroundSystemBridge(
                         call.argument<String>("intentKind") ?: "",
                         call.argument<String>("deliveryStyle") ?: "normal",
                         call.argument<String>("soundKey") ?: "chime",
+                        replyScope = call.argument<String>("replyScope"),
                     )
                     result.success(null)
                 }

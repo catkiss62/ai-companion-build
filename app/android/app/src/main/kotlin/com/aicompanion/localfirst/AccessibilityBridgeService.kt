@@ -175,16 +175,16 @@ class AccessibilityBridgeService : AccessibilityService() {
         )
         CompanionRuntimeState.noteAccessibilityDeviceEvent(persistEvent)
         if (persistEvent) {
-            val safeClass = e.className?.toString()
+            // Only the transient dedupe signature above needs the visible text.
+            // Presence consumes counts by event time, never the window class.
             runCatching {
                 eventWriter.execute {
                     NativeEventStore.addDeviceEvent(
                         this,
                         source = "accessibility",
                         eventType = eventType,
-                        appPackage = sourcePackage,
-                        summary = summary,
-                        metadata = mapOf("class" to safeClass),
+                        appPackage = null,
+                        summary = null,
                     )
                 }
             }.onFailure {

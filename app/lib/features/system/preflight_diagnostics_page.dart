@@ -52,7 +52,7 @@ class _PreflightDiagnosticsPageState extends State<PreflightDiagnosticsPage> {
             ? result.warnings == 0
                 ? '当前自检没有发现阻断项。'
                 : '没有阻断项，但有 ${result.warnings} 个真机条件需要留意。'
-            : '发现 ${result.failures} 个阻断项；导出脱敏报告可用于定位。';
+            : '发现 ${result.failures} 个阻断项；可保存报告定位问题。';
       });
     } catch (e) {
       if (!mounted) return;
@@ -62,17 +62,17 @@ class _PreflightDiagnosticsPageState extends State<PreflightDiagnosticsPage> {
     }
   }
 
-  Future<void> _export() async {
+  Future<void> _export({bool technical = false}) async {
     final current = snapshot;
     if (current == null || busy || current.report['quickOnly'] == true) return;
     setState(() {
       busy = true;
-      note = '正在生成脱敏诊断报告…';
+      note = technical ? '正在生成技术摘要…' : '正在生成私人完整诊断…';
     });
     try {
-      final saved = await service.export(current);
+      final saved = await service.export(current, technical: technical);
       if (!mounted) return;
-      setState(() => note = saved ? '脱敏报告已保存。' : '已取消保存。');
+      setState(() => note = saved ? '诊断文件已保存。' : '已取消保存。');
     } on PlatformException catch (e) {
       if (!mounted) return;
       setState(() => note = switch (e.code) {
@@ -106,7 +106,7 @@ class _PreflightDiagnosticsPageState extends State<PreflightDiagnosticsPage> {
         Text('真机测试前自检', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 6),
         Text(
-          '这里只检查 Android/TTS/Nearby/Active Brain 等运行条件。报告不导出完整聊天和记忆库或 API Key；完整预检按既有授权包含 JEV 判断问题、输入上下文及判定记录，可能含对话片段，分享前请检查内容。',
+          '检查 Android、语音、后台和设备状态。技术摘要仅供初查，完整诊断可能含聊天原话，请私下保管。',
           style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
@@ -159,7 +159,7 @@ class _PreflightDiagnosticsPageState extends State<PreflightDiagnosticsPage> {
                   Text('给后续排错用', style: Theme.of(context).textTheme.titleMedium),
                   const SizedBox(height: 6),
                   const Text(
-                    '如果第一次实机测试某一层失败，保存这份报告再发回即可。设备/关系谱系/状态包 ID 只保留短 SHA-256 指纹，Native 历史最多保留 160 条、30 天。',
+                    '完整诊断用于版本验收，含最近最多 120 条 JEV 判断记录及对话上下文，分享前请检查内容。Native 历史最多保留 160 条、30 天。',
                   ),
                   const SizedBox(height: 12),
                   SizedBox(
@@ -167,7 +167,18 @@ class _PreflightDiagnosticsPageState extends State<PreflightDiagnosticsPage> {
                     child: FilledButton.tonalIcon(
                       onPressed: busy || current.report['quickOnly'] == true ? null : _export,
                       icon: const Icon(Icons.save_alt_rounded),
-                      label: const Text('保存脱敏诊断报告'),
+                      label: const Text('保存完整诊断（可能含对话）'),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text('技术摘要只含版本、检查状态和恢复阶段等信息，不含 JEV 上下文。'),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: busy || current.report['quickOnly'] == true
+                          ? null : () => _export(technical: true),
+                      icon: const Icon(Icons.privacy_tip_outlined),
+                      label: const Text('保存脱敏诊断报告（技术摘要）'),
                     ),
                   ),
                   const SizedBox(height: 4),

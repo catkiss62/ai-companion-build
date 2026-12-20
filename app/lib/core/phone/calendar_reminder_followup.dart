@@ -155,7 +155,9 @@ class CalendarReminderFollowup {
       if (await CalendarReminderStateStore.userSpokeSince(sql,startedAt)) return;
       await android.incrementOverlayUnread();
       try {
-        await android.postCompanionNotification(title:'她的待办提醒',body:visible,
+        await android.postCompanionNotification(
+          replyScope: await db.notificationReplyScope(messageId, origin: fence),
+          title:'她的待办提醒',body:visible,
             messageId:messageId,intentKind:'calendar_reminder',soundKey:'silent');
       } catch (_) { /* The committed message is the durable delivery evidence. */ }
     } finally { await db.releaseLocalLease('calendar_reminder_followup_lease_until'); }

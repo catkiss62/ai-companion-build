@@ -16,8 +16,8 @@ import 'screen_off_contact_policy.dart';
 /// Captures Android signals and routes them through a bounded local
 /// interpretation layer before anything reaches ordinary relationship context.
 ///
-/// Raw notification/accessibility text and package names remain short-lived
-/// device-event data. The model sees only expiring human-level awareness.
+/// Notification counts use hashes, and accessibility activity uses timestamps.
+/// The model sees only expiring human-level awareness.
 class PerceptionEngine {
   PerceptionEngine({
     required this.db,

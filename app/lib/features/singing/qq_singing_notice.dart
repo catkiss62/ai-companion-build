@@ -147,6 +147,7 @@ class QqSingingNotice {
         try {
           await AndroidBridge.instance.incrementOverlayUnread();
           await AndroidBridge.instance.postCompanionNotification(
+            replyScope: await db.notificationReplyScope(id, origin: fence),
             title: 'QQ群点歌申请',
             body: msg.content,
             messageId: id,

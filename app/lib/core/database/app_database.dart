@@ -98,6 +98,7 @@ import '../reference/world_book_presets.dart';
 import '../reference/world_book_content_v04155_user.dart';
 import '../reference/world_book_content_v04156_user.dart';
 import '../models/perception_snapshot.dart';
+import '../perception/device_event_privacy.dart';
 import '../models/personality_trial.dart';
 import '../models/personality_learning.dart';
 import '../models/self_experience.dart';
@@ -128,6 +129,9 @@ import '../somatic/somatic_policy.dart';
 import '../sync/transfer_identity.dart';
 
 part 'manual_transfer.dart';
+
+/// Native retries keep the source id and its immutable, content-free stamp.
+typedef NotificationReplyTarget = ({String messageId, String scope});
 
 class ConversationContextResetResult {
   const ConversationContextResetResult({
@@ -7363,6 +7367,49 @@ class AppDatabase {
     ]);
   }
 
+  /// Capture the committed source while still tied to its original publisher.
+  /// Do not fingerprint transient locks: a plain backup can delay, but must
+  /// not invalidate, a pending reply. Restoration always changes the epoch.
+  Future<String?> notificationReplyScope(String messageId, {BrainWorkFence? origin}) async {
+    final sql = await database;
+    return sql.transaction((txn) => _notificationReplyScope(txn, messageId, origin: origin));
+  }
+
+  static Future<String?> _notificationReplyScope(
+    DatabaseExecutor txn, String messageId, {BrainWorkFence? origin},
+  ) async {
+    if (messageId.isEmpty) return null;
+    final messages = await txn.query('messages',
+      columns: const ['source_revision', 'created_at'],
+      where: "id = ? AND role = 'assistant'", whereArgs: [messageId], limit: 1);
+    if (messages.isEmpty) return null;
+    const keys = [
+      'state_lineage_id', 'state_generation', 'runtime_state_epoch_v1',
+      'conversation_context_reset_at', 'conversation_context_reset_count',
+    ];
+    final rows = await txn.query('settings', columns: const ['key', 'value'],
+        where: 'key IN (?, ?, ?, ?, ?)', whereArgs: keys);
+    final identity = {
+      for (final row in rows) row['key'] as String: row['value'] as String? ?? '',
+    };
+    if ((identity['state_lineage_id'] ?? '').isEmpty) return null;
+    final message = messages.single;
+    final reset = int.tryParse(identity['conversation_context_reset_at'] ?? '') ?? 0;
+    if ((message['created_at'] as int) < reset) return null;
+    if (origin != null) {
+      // Sending a notification follows the message commit. Do not give an
+      // old publisher a new binding if the same id survived a restore.
+      for (final key in keys) {
+        final expected = origin.identity[key] ?? origin.expectedSettings[key];
+        if (expected != null && expected != (identity[key] ?? '')) return null;
+      }
+    }
+    return sha256.convert(utf8.encode(jsonEncode([
+      'notification-reply/v1', messageId, message['source_revision'], message['created_at'],
+      for (final key in keys) identity[key] ?? '',
+    ]))).toString();
+  }
+
   Future<GenerationJob> createGenerationTurn({
     required ChatMessage user,
     required String assistantMessageId,
@@ -7373,6 +7420,7 @@ class AppDatabase {
     Map<String, dynamic>? creativeContext,
     BrainWorkFence? creativeFence,
     bool Function()? isCancelled,
+    NotificationReplyTarget? notificationTarget,
     Map<String, dynamic>? singingIntent,
   }) async {
     if (creativeContext != null) CreativeContract.validateSnapshot(creativeContext);
@@ -7400,6 +7448,17 @@ class AppDatabase {
       }
       if (settings['active_brain'] == '0') {
         throw StateError('当前设备不是 Active Brain。');
+      }
+      if (notificationTarget != null) {
+        // No check made by a previous engine, or before a model/settings
+        // lookup, can authorize this write. Verify inside the user + job txn.
+        if (await _notificationReplyScope(txn, notificationTarget.messageId) !=
+                notificationTarget.scope ||
+            (await BrainWorkFence.value(txn, 'snapshot_recovery_pending_v1')).isNotEmpty) {
+          throw const BrainWorkInvalidated();
+        }
+      } else if (user.id.startsWith('notification-reply:')) {
+        throw const BrainWorkInvalidated();
       }
       final blocking = await txn.query(
         'generation_jobs',
@@ -16983,7 +17042,7 @@ class AppDatabase {
     DateTime? occurredAt,
   }) async {
     final db = await database;
-    await db.insert('device_events', {
+    await db.insert('device_events', DeviceEventPrivacy.forStorage({
       'id': _uuid.v4(),
       'device_id': await ensureDeviceId(),
       'source': source,
@@ -16992,7 +17051,7 @@ class AppDatabase {
       'summary': summary,
       'occurred_at': (occurredAt ?? DateTime.now()).millisecondsSinceEpoch,
       'metadata_json': jsonEncode(metadata),
-    });
+    }));
   }
 
   // Only presence readers opt in. Malformed/legacy metadata remains visible.
@@ -21344,6 +21403,18 @@ class AppDatabase {
   /// files or altering the full in-process snapshot used by other callers.
   Future<Map<String, Object?>> exportPortableState() => _exportTables(portable: true);
 
+  // The weather origin was never portable authority for a device key.
+  // Keep local consent across restores, including old archives. A city's
+  // coordinates and observations must be fetched again for the selected host.
+  static const _localWeatherSettings = {
+    'weather_enabled', 'weather_api_host', 'weather_config_revision_v1',
+  };
+  static const _weatherCacheSettings = {
+    'weather_lat', 'weather_lon', 'weather_cached_city', 'weather_updated_at',
+    'weather_observation',
+  };
+  static const _firstModelSettings = {'model', 'deepseek_model', 'creative_work_model'};
+
   Future<Map<String, Object?>> _exportTables({required bool portable}) async {
     final identity = await transferStateIdentity();
     final db = await database;
@@ -21419,6 +21490,8 @@ class AppDatabase {
       for (final table in tables) {
         if (table == 'settings') {
           result[table] = (await SqliteSettingsReader.readAll(txn))
+              .where((r) => !portable || (!_localWeatherSettings.contains(r['key']) &&
+                  !_weatherCacheSettings.contains(r['key'])))
               .where((r) => !const {_outboundPhase, singingAuthorityRevisionKey, 'qq_master_enabled_v2', 'qq_master_owner_v2', 'bili_video_current_v1', 'video_chat_thread_v1', 'video_share_receipt_v1'}.contains(r['key']) && !(r['key'] as String).startsWith('video_response_v1:')
                   && !(r['key'] as String).startsWith(planAttemptPrefix)
                   && !(r['key'] as String).startsWith(pendingSongPrefix) && !(r['key'] as String).startsWith(qqSingingLocalPrefix))
@@ -21430,6 +21503,10 @@ class AppDatabase {
               'message_ref_count > 0 OR album_ref_count > 0 OR '
               'EXISTS (SELECT 1 FROM pending_media_owners p WHERE p.blob_id = media_blobs.id) OR '
               'NOT (${_backgroundOwnerGuard('media_blobs')})');
+        } else if (portable && table == 'device_events') {
+          // Both ordinary backups and encrypted handoffs use this projection.
+          result[table] = (await txn.query(table))
+              .map(DeviceEventPrivacy.forStorage).toList(growable: false);
         } else if (table == 'post_turn_jobs') {
           // Completed maintenance jobs are device-local bookkeeping; only carry
           // unfinished work across a phone/tablet Active Brain transfer.
@@ -21460,6 +21537,7 @@ class AppDatabase {
     Map<String, dynamic> backup, {
     Map<String, String> runtimeSettingOverrides = const <String, String>{},
     TransferReceipt? localTransferReceipt,
+    bool preserveFirstModels = false,
   }) async {
     final videoScope = _uuid.v4();
     if (backup['format'] != 'ai-companion-localfirst') {
@@ -21568,6 +21646,10 @@ class AppDatabase {
         'desire_state',
         'settings',
       ];
+      final localKeys = <String>{
+        ..._localWeatherSettings,
+        if (preserveFirstModels) ..._firstModelSettings,
+      };
       await txn.delete('pending_media_owners');
       await txn.delete(CedarMediaSchema.table);
       for(final table in QqArchiveSchema.tables.reversed) { await txn.delete(table); }
@@ -21575,8 +21657,9 @@ class AppDatabase {
         if (table == 'settings') {
           // Keep this device's subscription receipts across restore. Use a
           // literal prefix, since underscores are wildcards in SQL LIKE.
-          await txn.delete(table, where: 'substr(key, 1, ?) <> ?',
-              whereArgs: [planAttemptPrefix.length, planAttemptPrefix]);
+          final slots = List.filled(localKeys.length, '?').join(',');
+          await txn.delete(table, where: 'substr(key, 1, ?) <> ? AND key NOT IN ($slots)',
+              whereArgs: [planAttemptPrefix.length, planAttemptPrefix, ...localKeys]);
         } else {
           await txn.delete(table);
         }
@@ -21585,7 +21668,8 @@ class AppDatabase {
         var batchRows = 0;
         var batchCharacters = 0;
         for (final raw in rows) {
-          final row = Map<String, Object?>.from(raw as Map);
+          final copy = Map<String, Object?>.from(raw as Map);
+          final row = table == 'device_events' ? DeviceEventPrivacy.forStorage(copy) : copy;
           if (table == 'memory_items' && version < 2) {
             final created = row['created_at'] as int;
             row.addAll({
@@ -21758,7 +21842,8 @@ class AppDatabase {
             continue;
           }
           if (table == 'settings' &&
-              (row['key'] == singingAuthorityRevisionKey ||
+              (localKeys.contains(row['key']) || _weatherCacheSettings.contains(row['key']) ||
+                  row['key'] == singingAuthorityRevisionKey ||
                   (row['key'] as String? ?? '').startsWith(planAttemptPrefix) ||
                   (row['key'] as String? ?? '').startsWith(qqSingingLocalPrefix) ||
                   (row['key'] as String? ?? '').startsWith(pendingSongPrefix) ||

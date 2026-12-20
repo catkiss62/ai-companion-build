@@ -379,17 +379,17 @@ class OverlayBubbleService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        submissions.restore(submissionPrefs.getString("request_id", "").orEmpty(),
-            submissionPrefs.getString("text", "").orEmpty())
-        runCatching {
-            val rows = org.json.JSONArray(submissionPrefs.getString("notification_replies", "[]"))
-            for (i in 0 until rows.length()) {
-                val row = rows.getJSONObject(i)
-                pendingInlineReplies.add(PendingInlineReply(replyId = row.getString("id"),
-                    text = row.getString("text"), sourceMessageId = row.optString("source"),
-                    attempts = row.optInt("attempts", 0)))
-            }
-        }
+        // Earlier versions could promote an exhausted notification to an
+        // unscoped composer draft. Do not reveal such text to a different DB.
+        val draftId = submissionPrefs.getString("request_id", "").orEmpty()
+        val legacyDraft = draftId.startsWith(PendingInlineReply.ID_PREFIX)
+        if (legacyDraft) clearPersistedOverlay()
+        else submissions.restore(draftId, submissionPrefs.getString("text", "").orEmpty())
+        var skipped = false
+        pendingInlineReplies.addAll(PendingInlineReply.decode(
+            submissionPrefs.getString("notification_replies", "[]")) { skipped = true })
+        if (skipped) persistInlineReplies {}
+        if (legacyDraft || skipped) CompanionReplyReceiver.notifyUnconfirmed(this)
         if (!CompanionRuntimeState.isOverlayUserEnabled(this) || !Settings.canDrawOverlays(this)) {
             destroyReason = "startup_precondition_failed"
             stopSelf()
@@ -492,26 +492,19 @@ class OverlayBubbleService : Service() {
                 return START_STICKY
             }
             ACTION_NOTIFICATION_REPLY -> {
-                val text = intent.getStringExtra(EXTRA_REPLY_TEXT)?.trim().orEmpty()
-                val replyId = intent.getStringExtra(EXTRA_REPLY_ID)?.trim().orEmpty()
-                val sourceMessageId = intent.getStringExtra(EXTRA_REPLY_TO_MESSAGE_ID)?.trim().orEmpty()
-                if (text.isNotEmpty() && replyId.isNotEmpty() &&
-                    pendingInlineReplies.none { it.replyId == replyId }) {
-                    pendingInlineReplies.add(
-                        PendingInlineReply(
-                            replyId = replyId,
-                            text = text,
-                            sourceMessageId = sourceMessageId,
-                        ),
-                    )
+                val item = PendingInlineReply.fromService(intent)
+                if (item == null) {
+                    CompanionReplyReceiver.notifyUnconfirmed(this)
+                    return START_STICKY
+                }
+                if (pendingInlineReplies.none { it.replyId == item.replyId }) {
+                    pendingInlineReplies.add(item)
                     persistInlineReplies { flushInlineReplies() }
                 }
-                setUnread(0)
-                pendingBrainWakeReason = "notification_inline_reply"
-                brainWakeAttempt = 0
+                // Dart wakes the scheduler only after accepting the bound reply.
+                // An expired notification must not wake work in the new archive.
                 if (backgroundEngine == null) startBackgroundBrain()
                 flushInlineReplies()
-                signalBackgroundBrainWake()
                 return START_REDELIVER_INTENT
             }
             ACTION_SET_ENTRY_MODE -> {
@@ -1512,8 +1505,6 @@ class OverlayBubbleService : Service() {
                         historyRefresh.messagesChanged()
                         if (accepted) {
                             clearPersistedOverlay()
-                            pendingInlineReplies.removeAll { it.replyId == submission.requestId }
-                            persistInlineReplies {}
                         }
                         noteOverlaySubmission(if (accepted) "accepted" else "rejected", submission.epoch)
                         if (!accepted) restoreOverlayDraft()
@@ -2876,6 +2867,10 @@ class OverlayBubbleService : Service() {
     }
 
     private fun clearBackgroundCommands() {
+        // A replacement engine must retry with the original scoped identity,
+        // without waiting for an old command callback that can no longer arrive.
+        inlineReplyRequest++
+        inlineReplyInFlight = false
         startupCommands?.setMethodCallHandler(null)
         startupCommands = null
         backgroundCommands?.setMethodCallHandler(null)
@@ -3103,24 +3098,34 @@ class OverlayBubbleService : Service() {
             if (!current()) return@persistInlineReplies
             mainHandler.postDelayed({ failed("acceptance confirmation timed out") }, 15_000L)
             try {
-                channel.invokeMethod("notificationReply", mapOf(
-                    "text" to item.text, "replyId" to item.replyId,
-                    "sourceMessageId" to item.sourceMessageId), object : MethodChannel.Result {
+                channel.invokeMethod("notificationReply", item.arguments(), object : MethodChannel.Result {
                     override fun success(result: Any?) {
                         mainHandler.post {
                             if (!current()) return@post
-                            if ((result as? Map<*, *>)?.get("accepted") == true) {
-                                completed = true
-                                inlineReplyInFlight = false
-                                pendingInlineReplies.removeAll { it.replyId == item.replyId }
-                                persistInlineReplies {}
+                            val delivery = PendingInlineReply.delivery(result)
+                            if (delivery == PendingInlineReply.Delivery.RETRY) {
+                                failed("reply not accepted")
+                                return@post
+                            }
+                            completed = true
+                            inlineReplyInFlight = false
+                            pendingInlineReplies.removeAll { it.replyId == item.replyId }
+                            persistInlineReplies {}
+                            if (delivery == PendingInlineReply.Delivery.RETIRED) {
+                                CompanionReplyReceiver.notifyUnconfirmed(this@OverlayBubbleService)
+                            } else {
+                                runCatching {
+                                    if (CompanionNotification.acknowledgeReply(this@OverlayBubbleService, item.target)) {
+                                        setUnread(0)
+                                    }
+                                }
                                 if (chatExpanded) refreshOverlayMessages(opened = false, attempt = 0)
-                                flushInlineReplies()
-                            } else failed((result as? Map<*, *>)?.get("error") as? String ?: "reply not accepted")
+                            }
+                            flushInlineReplies()
                         }
                     }
                     override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
-                        mainHandler.post { failed("$errorCode: ${errorMessage ?: "unknown"}") }
+                        mainHandler.post { failed("reply transport error") }
                     }
                     override fun notImplemented() {
                         mainHandler.post { failed("background command not implemented") }
@@ -3135,26 +3140,23 @@ class OverlayBubbleService : Service() {
         if (index < 0) return
         val nextAttempts = pendingInlineReplies[index].attempts + 1
         if (nextAttempts >= INLINE_REPLY_MAX_ATTEMPTS) {
-            pendingInlineReplies[index] = item.copy(attempts = nextAttempts)
+            // Timeouts can also mean accepted without a callback. Do not move
+            // the reply into an unscoped draft or prompt a blind duplicate.
+            pendingInlineReplies.removeAt(index)
             persistInlineReplies {}
-            if (chatExpanded) {
-                restoreOverlayDraft()
-                setChatStatus("通知回复尚未发送，文本已保留，可在输入框重试。", true)
-            }
+            CompanionReplyReceiver.notifyUnconfirmed(this)
             NativeEventStore.addDeviceEvent(
                 context = this,
                 source = "system",
                 eventType = "notification_inline_reply_delivery_failed",
                 appPackage = packageName,
-                summary = error.take(240),
-                metadata = mapOf(
-                    "reply_id" to item.replyId,
-                    "source_message_id" to item.sourceMessageId,
-                ),
+                summary = error.take(80),
             )
+            flushInlineReplies()
             return
         }
         pendingInlineReplies[index] = pendingInlineReplies[index].copy(attempts = nextAttempts)
+        persistInlineReplies {}
         val delayMs = when (nextAttempts) {
             1 -> 5_000L
             2 -> 15_000L
@@ -3322,11 +3324,9 @@ class OverlayBubbleService : Service() {
 
     private fun persistInlineReplies(after: () -> Unit) {
         if (submissionIo.isShutdown) return
-        val encoded = org.json.JSONArray()
-        pendingInlineReplies.forEach { item -> encoded.put(JSONObject().put("id", item.replyId)
-            .put("text", item.text).put("source", item.sourceMessageId).put("attempts", item.attempts)) }
+        val encoded = PendingInlineReply.encode(pendingInlineReplies)
         submissionIo.execute {
-            val saved = runCatching { submissionPrefs.edit().putString("notification_replies", encoded.toString()).commit() }.getOrDefault(false)
+            val saved = runCatching { submissionPrefs.edit().putString("notification_replies", encoded).commit() }.getOrDefault(false)
             mainHandler.post {
                 if (!lifetime.alive) return@post
                 if (saved) try { after() } catch (error: Exception) { inlineReplyInFlight = false }
@@ -3337,11 +3337,6 @@ class OverlayBubbleService : Service() {
 
     private fun restoreOverlayDraft() {
         val input = chatInput ?: return
-        if (submissions.retryText == null && input.text.isNullOrBlank()) {
-            pendingInlineReplies.firstOrNull { it.attempts >= INLINE_REPLY_MAX_ATTEMPTS }?.let {
-                submissions.restore(it.replyId, it.text)
-            }
-        }
         val draft = submissions.retryText ?: return
         if (input.text.isNullOrBlank()) {
             input.setText(draft)
@@ -3543,13 +3538,6 @@ class OverlayBubbleService : Service() {
             }
         }.getOrDefault("")
     }
-
-    private data class PendingInlineReply(
-        val replyId: String,
-        val text: String,
-        val sourceMessageId: String,
-        val attempts: Int = 0,
-    )
 
     private data class NativeChatMessage(
         val id: String,
@@ -4152,7 +4140,7 @@ class OverlayBubbleService : Service() {
             "com.aicompanion.localfirst.SYSTEM_COVER_EXIT"
         private const val ACTION_PET_VISUAL_MANAGER_READY =
             "com.aicompanion.localfirst.PET_VISUAL_MANAGER_READY"
-        private const val INLINE_REPLY_MAX_ATTEMPTS = 5
+        private const val INLINE_REPLY_MAX_ATTEMPTS = PendingInlineReply.MAX_ATTEMPTS
         private const val BUBBLE_WINDOW_DP = 62
         private const val BUBBLE_AVATAR_DP = 50
         private const val BUBBLE_BADGE_DP = 20

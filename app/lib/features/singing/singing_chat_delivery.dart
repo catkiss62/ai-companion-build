@@ -265,6 +265,7 @@ class SingingChatDelivery {
         try {
           await AndroidBridge.instance.incrementOverlayUnread();
           await AndroidBridge.instance.postCompanionNotification(
+            replyScope: await db.notificationReplyScope(id, origin: fence),
             title: '她的唱歌记录',
             body: message.content,
             messageId: id,

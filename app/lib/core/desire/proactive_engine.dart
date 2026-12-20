@@ -1191,7 +1191,9 @@ class ProactiveEngine {
           final popup=ProactivePopupMode.fromSetting(await db.getSetting('proactive_popup_mode'));
           final sound=ProactiveNotificationSound.fromSetting(await db.getSetting('proactive_notification_sound'));
           await android.incrementOverlayUnread();
-          await android.postCompanionNotification(title:'小鲸鱼',body:'她和你分享了一段岛上经历',messageId:message.id,intentKind:'social_share',deliveryStyle:popup.effectiveDeliveryStyle('quiet'),soundKey:sound.key);
+          await android.postCompanionNotification(
+            replyScope: await db.notificationReplyScope(message.id, origin: evaluationFence),
+            title:'小鲸鱼',body:'她和你分享了一段岛上经历',messageId:message.id,intentKind:'social_share',deliveryStyle:popup.effectiveDeliveryStyle('quiet'),soundKey:sound.key);
         } catch(_){ /* The chat message is already committed. */ }
         return ProactiveDecision(sent:true,reason:'鱼缸岛经历',message:message);
       }
@@ -2985,6 +2987,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
     );
     try {
       await android.postCompanionNotification(
+        replyScope: await db.notificationReplyScope(message.id, origin: wishDeliveryFence),
         title: intentKind.notificationTitle,
         body: notificationBody,
         messageId: message.id,

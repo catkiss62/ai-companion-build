@@ -1401,6 +1401,7 @@ class ChatController extends ChangeNotifier {
 
   Future<bool> sendText(
     String raw, {
+    NotificationReplyTarget? notificationTarget,
     String? requestedMessageId,
     StickerPackMeta? userStickerPack,
     StickerRecord? userSticker,
@@ -1558,6 +1559,7 @@ class ChatController extends ChangeNotifier {
         );
         checkSubmission();
         final job = await db.createGenerationTurn(
+          notificationTarget: notificationTarget,
           user: user,
           assistantMessageId: _uuid.v4(),
           model: model.apiName,

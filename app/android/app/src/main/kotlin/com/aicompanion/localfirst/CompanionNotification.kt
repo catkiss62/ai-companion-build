@@ -28,6 +28,7 @@ object CompanionNotification {
     const val CONVERSATION_NOTIFICATION_ID = 41003
     const val REMOTE_INPUT_REPLY = "companion_inline_reply"
     const val EXTRA_MESSAGE_ID = "companion_message_id"
+    private const val VISIBLE_REPLY_SCOPE = "visible_reply_scope"
     private const val DIAGNOSTIC_PREFS = "companion_notification_diagnostics"
 
     fun ensureChannels(context: Context) {
@@ -134,6 +135,14 @@ object CompanionNotification {
         }
     }
 
+    internal fun replyPendingIntent(context: Context, target: NotificationReplyTarget): PendingIntent {
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        return requireNotNull(PendingIntent.getBroadcast(
+            context, target.messageId.hashCode() xor 0x51A7, target.inputIntent(context), flags,
+        ))
+    }
+
     fun postMessage(
         context: Context,
         title: String,
@@ -142,6 +151,7 @@ object CompanionNotification {
         intentKind: String = "",
         deliveryStyle: String = "normal",
         soundKey: String = "chime",
+        replyScope: String? = null,
     ): Map<String, Any> {
         ensureChannels(context)
         val pending = overlayPendingIntent(
@@ -161,26 +171,21 @@ object CompanionNotification {
         } else {
             @Suppress("DEPRECATION") android.app.Notification.Builder(context)
         }
-        val replyIntent = Intent(context, CompanionReplyReceiver::class.java)
-            .putExtra(EXTRA_MESSAGE_ID, messageId)
-        val replyFlags = PendingIntent.FLAG_UPDATE_CURRENT or
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-        val replyPending = PendingIntent.getBroadcast(
-            context,
-            messageId.hashCode() xor 0x51A7,
-            replyIntent,
-            replyFlags,
-        )
-        val remoteInput = RemoteInput.Builder(REMOTE_INPUT_REPLY)
-            .setLabel("回复她")
-            .build()
-        val replyAction = android.app.Notification.Action.Builder(
-            android.R.drawable.ic_menu_send,
-            "回复",
-            replyPending,
-        )
-            .addRemoteInput(remoteInput)
-            .build()
+        val target = NotificationReplyTarget.from(messageId, replyScope)
+        if (target != null) {
+            val replyPending = replyPendingIntent(context, target)
+            val remoteInput = RemoteInput.Builder(REMOTE_INPUT_REPLY)
+                .setLabel("回复她")
+                .build()
+            val replyAction = android.app.Notification.Action.Builder(
+                android.R.drawable.ic_menu_send,
+                "回复",
+                replyPending,
+            )
+                .addRemoteInput(remoteInput)
+                .build()
+            builder.addAction(replyAction)
+        }
         val label = intentLabel(intentKind)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             @Suppress("DEPRECATION")
@@ -226,7 +231,6 @@ object CompanionNotification {
             .setCategory(android.app.Notification.CATEGORY_MESSAGE)
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
-            .addAction(replyAction)
             .build()
         val manager = context.getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !manager.areNotificationsEnabled()) {
@@ -255,6 +259,8 @@ object CompanionNotification {
             // A single relationship conversation replaces its previous banner;
             // durable chat history remains in SQLite, not in NotificationManager.
             manager.notify(CONVERSATION_NOTIFICATION_ID, notification)
+            context.getSharedPreferences(DIAGNOSTIC_PREFS, Context.MODE_PRIVATE)
+                .edit().putString(VISIBLE_REPLY_SCOPE, target?.scope).apply()
         }
         result.onSuccess {
             recordOutcome(
@@ -329,11 +335,21 @@ object CompanionNotification {
         )
     }
 
+    // The banner may have been replaced while input was queued or retrying.
+    internal fun acknowledgeReply(context: Context, target: NotificationReplyTarget): Boolean {
+        val visible = context.getSharedPreferences(DIAGNOSTIC_PREFS, Context.MODE_PRIVATE)
+            .getString(VISIBLE_REPLY_SCOPE, null)
+        if (target.scope != visible) return false
+        acknowledgeMessages(context, "notification_inline_reply")
+        return true
+    }
+
     fun acknowledgeMessages(context: Context, reason: String) {
         context.getSystemService(NotificationManager::class.java)
             .cancel(CONVERSATION_NOTIFICATION_ID)
         context.getSharedPreferences(DIAGNOSTIC_PREFS, Context.MODE_PRIVATE)
             .edit()
+            .remove(VISIBLE_REPLY_SCOPE)
             .putLong("last_acknowledged_at", System.currentTimeMillis())
             .putString("last_acknowledge_reason", reason.take(80))
             .apply()

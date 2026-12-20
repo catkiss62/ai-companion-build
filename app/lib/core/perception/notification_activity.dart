@@ -11,6 +11,18 @@ class NotificationActivity {
   int countSince(DateTime since) => messageTimes.where((t) => t > since.millisecondsSinceEpoch).length;
   int recentCount(DateTime now) => countSince(now.subtract(const Duration(minutes: 5)));
 
+  static const ignoredCategories = {
+    'service', 'transport', 'progress', 'promo', 'recommendation', 'sys', 'status',
+  };
+
+  // Legacy Android rows did not always identify MessagingStyle. A missing
+  // category alone is insufficient to classify a browser event as chat.
+  static bool communication(String package, String category, bool messaging) =>
+      category == 'msg' || messaging || (category.isEmpty && const {
+        'com.tencent.mobileqq', 'com.tencent.mm', 'org.telegram.messenger',
+        'com.whatsapp', 'com.google.android.apps.messaging',
+      }.contains(package));
+
   static NotificationActivity collect(List<Map<String, Object?>> rows, DateTime now) {
     final end = now.millisecondsSinceEpoch;
     final start = now.subtract(const Duration(minutes: 30)).millisecondsSinceEpoch;
@@ -27,17 +39,12 @@ class NotificationActivity {
       final package = (row['app_package'] ?? '').toString();
       if (meta['ongoing'] == true || meta['foreground_service'] == true ||
           meta['group_summary'] == true || package == 'com.aicompanion.localfirst' ||
-          const {'service', 'transport', 'progress', 'promo', 'recommendation', 'sys', 'status'}.contains(category)) {
+          ignoredCategories.contains(category)) {
         ignored++; continue;
       }
-      final communication = category == 'msg' || meta['messaging_style'] == true ||
-          // Conservative compatibility for old rows, whose source did not save
-          // Android category flags. Other packages need actual message metadata.
-          (category.isEmpty && const {
-            'com.tencent.mobileqq', 'com.tencent.mm', 'org.telegram.messenger',
-            'com.whatsapp', 'com.google.android.apps.messaging',
-          }.contains(package));
-      if (!communication) { unknown++; continue; }
+      if (!communication(package, category, meta['messaging_style'] == true)) {
+        unknown++; continue;
+      }
       final messageAt = meta['message_time'] is num ? (meta['message_time'] as num).toInt() : 0;
       // MessagingStyle timestamps prevent a re-post of old conversation content
       // from making old messages look newly received.

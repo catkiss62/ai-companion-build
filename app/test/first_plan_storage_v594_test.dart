@@ -4,7 +4,9 @@ import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/chat_api_provider.dart';
 import 'package:ai_companion_localfirst/core/ai/app_delivery_writer.dart';
+import 'dart:async';
 import 'dart:convert';
+import 'package:ai_companion_localfirst/core/perception/weather_context.dart';
 
 import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -274,6 +276,110 @@ void main() {
       transfer = ModelNetworkConfigTransfer(db, secure);
     });
 
+
+    test('R04 legacy weather credentials require confirmation and mismatches never send', () async {
+      await db.setSettingsAtomically({
+        'weather_api_host': 'https://legacy.invalid', 'weather_city': 'a', 'weather_enabled': '1',
+      });
+      await secure.writeWeatherApiKey('legacy-fixture');
+      var requests = 0;
+      Future<String?> refresh() => WeatherContext.refresh(db, force: true,
+          secure: SecureConfig.forTesting(storage),
+          clientFactory: () => MockClient((request) async {
+            requests++;
+            expect(request.url.host, 'trusted.invalid');
+            expect(request.headers['X-QW-Api-Key'], 'trusted-fixture');
+            expect(request.followRedirects, isFalse);
+            return http.Response(request.url.path.startsWith('/geo/')
+                ? '{"code":"200","location":[{"lat":"12","lon":"34"}]}'
+                : '{"condition":{"text":"Sunny"},"temperature":{"value":20}}', 200);
+          }));
+      expect(await refresh(), isNull);
+      expect(requests, 0);
+      await expectLater(transfer.exportSaved(), throwsFormatException);
+      await WeatherContext.save(db, secure, host: 'trusted.invalid', city: 'a',
+          apiKey: 'trusted-fixture', enabled: true);
+      expect(await refresh(), contains('Sunny'));
+      expect(requests, 2);
+      await db.setSetting('weather_api_host', 'https://other.invalid');
+      expect(await refresh(), isNull);
+      expect(requests, 2);
+      await db.setSetting('weather_api_host', 'https://trusted.invalid');
+      await secure.writeWeatherApiKey('unconfirmed');
+      expect(await refresh(), isNull);
+      expect(requests, 2);
+    });
+
+    for (final change in ['new-profile', 'restore']) {
+      test('R04 late weather responses cannot cross $change', () async {
+        await WeatherContext.save(db, secure, host: 'old.invalid',
+            city: 'a', apiKey: 'old-key', enabled: true);
+        final asked = Completer<void>();
+        final response = Completer<http.Response>();
+        final fetch = WeatherContext.refresh(db, force: true, secure: secure,
+            clientFactory: () => MockClient((request) async {
+              if (request.url.path.startsWith('/geo/')) {
+                return http.Response('{"code":"200","location":[{"lat":"12","lon":"34"}]}', 200);
+              }
+              asked.complete();
+              return response.future;
+            }));
+        await asked.future.timeout(const Duration(seconds: 5));
+        if (change == 'restore') {
+          await db.setSetting('runtime_state_epoch_v1', 'another-archive');
+        } else {
+          await WeatherContext.save(db, secure, host: 'new.invalid',
+              city: 'a', apiKey: 'new-key', enabled: true);
+        }
+        response.complete(http.Response('{"condition":{"text":"old"},"temperature":{"value":20}}', 200));
+        expect(await fetch, isNull);
+        expect(await db.getSetting('weather_observation'), '');
+      });
+    }
+
+    test('R04 explicit configuration imports a whole signed URL and weather pair or rolls back', () async {
+      const signed = 'https://example.invalid/v1?session=fixture&region=cn';
+      await secure.saveFirstProfile('incoming-key', signed);
+      await WeatherContext.save(db, secure, host: 'incoming.invalid',
+          city: 'sender', apiKey: 'incoming-weather', enabled: true);
+      final incoming = await transfer.exportSaved();
+      expect(ModelNetworkConfigTransfer.parse(incoming).secure['deepseek_endpoint'], signed);
+      await secure.saveFirstProfile('local-key', 'https://local.invalid');
+      await WeatherContext.save(db, secure, host: 'local.invalid',
+          city: 'local', apiKey: 'local-weather', enabled: true);
+      final sql = await db.database;
+      await sql.execute('''CREATE TRIGGER reject_weather BEFORE INSERT ON settings
+          WHEN NEW.key='weather_city' AND NEW.value='sender'
+          BEGIN SELECT RAISE(ABORT, 'interrupted import'); END''');
+      await expectLater(transfer.importSaved(incoming), throwsA(anything));
+      expect(await db.getSetting('weather_city'), 'local');
+      expect(await secure.verifiedWeatherApiKey(Uri.parse('https://local.invalid')), 'local-weather');
+      expect((await secure.readFirstProfile()).apiKey, 'local-key');
+      await sql.execute('DROP TRIGGER reject_weather');
+      await transfer.importSaved(incoming);
+      expect(await db.getSetting('weather_city'), 'sender');
+      expect(await secure.verifiedWeatherApiKey(Uri.parse('https://incoming.invalid')), 'incoming-weather');
+      expect((await secure.readFirstProfile()).endpoint, signed);
+    });
+
+    test('R04 ordinary settings restrict query names while allowing region and exact rollback', () async {
+      const local = 'https://host.invalid/api?signature=local';
+      await secure.saveFirstProfile('local-key', local);
+      final saved = await secure.readPortableSettings();
+      for (final key in ['key', 'signature', 'AUTH', 'session', 'access', 'unknown', '%6bey']) {
+        await secure.writeEndpoint('https://other.invalid/v1?$key=private&region=cn');
+        final exported = await secure.exportPortableSettings();
+        expect(exported['deepseek_chat_endpoint'], 'https://other.invalid/v1?region=cn');
+        await secure.replacePortableSettings(saved, restoringLocal: true);
+        await secure.replacePortableSettings(exported);
+        expect((await secure.readFirstProfile()).endpoint, local);
+      }
+      await secure.replacePortableSettings({...saved, 'deepseek_chat_endpoint': 'https://host.invalid/v1'});
+      expect((await secure.readFirstProfile()).endpoint, local);
+      await secure.saveFirstProfile('local-key', 'https://host.invalid/local');
+      await secure.replacePortableSettings({...saved, 'deepseek_chat_endpoint': 'https://host.invalid/v1?key=legacy'});
+      expect((await secure.readFirstProfile()).endpoint, 'https://host.invalid/local');
+    });
 
     test('review provider switch while a delivery is being prepared', () async {
       await secure.writeChatProvider(ChatApiProvider.aiWangYouGemini);

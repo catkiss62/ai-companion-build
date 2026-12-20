@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
+
+import '../database/brain_work_fence.dart';
 
 import '../database/app_database.dart';
 import '../storage/secure_config.dart';
@@ -13,7 +16,32 @@ class WeatherContext {
 
   static const interval = Duration(minutes: 10);
   static const maxAge = Duration(minutes: 40);
-  static Future<String?>? _refreshing;
+  static const revisionKey = 'weather_config_revision_v1';
+  static const _requestFields = ['weather_enabled', 'weather_city', 'weather_api_host', revisionKey];
+  static final _refreshing = <String, Future<String?>>{};
+
+  static Map<String, String> resetCache() => {
+    revisionKey: const Uuid().v4(),
+    'weather_cached_city': '', 'weather_updated_at': '', 'weather_observation': '',
+    'weather_lat': '', 'weather_lon': '',
+  };
+
+  static Future<void> save(AppDatabase db, SecureConfig secure, {
+    required String apiKey, required String host, required String city, required bool enabled,
+  }) async {
+    final origin = parseApiHost(host);
+    if (enabled && (origin == null || apiKey.trim().isEmpty || city.trim().isEmpty)) {
+      throw const FormatException('请核对和风天气 API Host、Key 和城市');
+    }
+    await secure.withModelConfigRollback(() async {
+      await secure.saveWeatherProfile(apiKey, origin);
+      if (!await db.setSettingsAtomically({
+        'weather_api_host': origin?.origin ?? host.trim(),
+        'weather_city': city.trim(), 'weather_enabled': enabled ? '1' : '0',
+        ...resetCache(),
+      })) throw StateError('天气设置未保存');
+    });
+  }
 
   static Uri? parseApiHost(String input) {
     final raw = input.trim();
@@ -26,7 +54,8 @@ class WeatherContext {
   }
 
   static Future<String> forPrompt(AppDatabase db, DateTime now) async {
-    if (await db.getSetting('weather_enabled') != '1') return '';
+    if (await db.getSetting('weather_enabled') != '1' ||
+        (await db.getSetting(revisionKey) ?? '').isEmpty) return '';
     try {
       // A weather HTTP timeout must never hold a user reply or autonomous
       // generation. Refresh for the next prompt and use only fresh cached data.
@@ -47,48 +76,63 @@ class WeatherContext {
     }
   }
 
-  static Future<String?> refresh(AppDatabase db, {DateTime? now, bool force = false}) async {
+  static Future<String?> refresh(AppDatabase db, {
+    DateTime? now, bool force = false, SecureConfig? secure,
+    http.Client Function()? clientFactory,
+  }) async {
     final time = now ?? DateTime.now();
-    if (await db.getSetting('weather_enabled') != '1') return null;
+    final fence = await db.captureBrainWorkFence(settingKeys: _requestFields);
+    if (fence == null || fence.expectedSettings['weather_enabled'] != '1') return null;
+    final config = fence.expectedSettings;
+    final city = config['weather_city']!.trim();
+    if (city.isEmpty || config[revisionKey]!.isEmpty) return null;
     final last = int.tryParse(await db.getSetting('weather_updated_at') ?? '');
-    final city = (await db.getSetting('weather_city') ?? '').trim();
     final cachedCity = await db.getSetting('weather_cached_city');
     final cached = await db.getSetting('weather_observation');
-    if (city.isEmpty) return null;
     if (!force && city == cachedCity && last != null &&
         time.difference(DateTime.fromMillisecondsSinceEpoch(last)) < interval) {
-      return cached;
+      return await db.brainWorkFenceCurrent(fence) ? cached : null;
     }
-    final pending = _refreshing;
+    final id = jsonEncode([identityHashCode(db), fence.identity, config]);
+    final pending = _refreshing[id];
     if (pending != null) return pending;
-    final task = _fetch(db, city, time);
-    _refreshing = task;
+    final task = _fetch(db, city, time, fence, secure ?? SecureConfig.instance, clientFactory);
+    _refreshing[id] = task;
     try {
       return await task;
     } catch (_) {
-      if (city == cachedCity && last != null &&
+      if (!await db.brainWorkFenceCurrent(fence)) return null;
+      if (!force && city == cachedCity && last != null &&
           time.difference(DateTime.fromMillisecondsSinceEpoch(last)) < maxAge) {
         return cached;
       }
       rethrow;
     } finally {
-      if (identical(_refreshing, task)) _refreshing = null;
+      if (identical(_refreshing[id], task)) _refreshing.remove(id);
     }
   }
 
-  static Future<String> _fetch(AppDatabase db, String city, DateTime time) async {
-    final key = (await SecureConfig.instance.readWeatherApiKey() ?? '').trim();
-    final host = parseApiHost(await db.getSetting('weather_api_host') ?? '');
-    if (key.isEmpty || host == null) {
-      throw const FormatException('请配置有效的和风天气 HTTPS API Host 和 Key');
+  static Future<String?> _fetch(AppDatabase db, String city, DateTime time,
+      BrainWorkFence fence, SecureConfig secure, http.Client Function()? clientFactory) async {
+    final host = parseApiHost(fence.expectedSettings['weather_api_host']!);
+    final key = await secure.verifiedWeatherApiKey(host);
+    if (key == null || host == null) {
+      return null;
     }
-    final client = http.Client();
+    final client = clientFactory?.call() ?? http.Client();
     Future<Map<String, dynamic>> get(String path, Map<String, String> params,
         {bool geo = false}) async {
+      if (!await db.brainWorkFenceCurrent(fence) ||
+          await secure.verifiedWeatherApiKey(host) != key) {
+        throw StateError('天气连接已更改');
+      }
+      // The key is scoped to this exact HTTPS origin, never to a redirect.
       final uri = host.replace(path: path, queryParameters: params);
-      final response = await client.get(
-        uri, headers: {'X-QW-Api-Key': key},
-      ).timeout(const Duration(seconds: 12));
+      final request = http.Request('GET', uri)
+        ..followRedirects = false
+        ..headers['X-QW-Api-Key'] = key;
+      final response = await client.send(request).then(http.Response.fromStream)
+          .timeout(const Duration(seconds: 12));
       final value = jsonDecode(response.body);
       if (response.statusCode != 200 || value is! Map ||
           (geo && value['code'] != '200')) {
@@ -123,12 +167,12 @@ class WeatherContext {
         current: current,
         fetchedAt: time,
       );
-      await db.setSetting('weather_observation', result);
-      await db.setSetting('weather_updated_at', time.millisecondsSinceEpoch.toString());
-      await db.setSetting('weather_lat', latitude);
-      await db.setSetting('weather_lon', longitude);
-      await db.setSetting('weather_cached_city', city);
-      return result;
+      if (await secure.verifiedWeatherApiKey(host) != key) return null;
+      final saved = await db.setSettingsAtomically({
+        'weather_observation': result, 'weather_updated_at': time.millisecondsSinceEpoch.toString(),
+        'weather_lat': latitude, 'weather_lon': longitude, 'weather_cached_city': city,
+      }, workFence: fence);
+      return saved ? result : null;
     } finally {
       client.close();
     }

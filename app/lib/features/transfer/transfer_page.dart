@@ -805,7 +805,7 @@ class _TransferPageState extends State<TransferPage> {
         const SizedBox(height: 10),
         Text('备份', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 4),
-        const Text('备份会自动校验。歌曲仅保存记录，重要录音请另存 WAV。'),
+        const Text('备份会自动校验，含私人记录、应用活动和通知去重摘要。歌曲仅保存记录，重要录音请另存 WAV。'),
         const SizedBox(height: 10),
         Row(
           children: [

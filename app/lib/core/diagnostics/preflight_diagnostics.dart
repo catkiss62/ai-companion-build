@@ -4,6 +4,7 @@ import '../fishbowl/island_service.dart';
 import '../fishbowl/island_life_context.dart';
 import 'chat_display_trace.dart';
 import 'jev_usage_log.dart';
+import '../sync/backup_restore_summary.dart';
 import 'third_channel_diagnostics.dart';
 import '../ai/third_channel_event.dart';
 import '../../integrations/qq_private/qq_failure_history.dart';
@@ -201,9 +202,7 @@ class PreflightDiagnosticsService {
       'createdAt': now.toUtc().toIso8601String(),
       'deep': deep,
       'privacy': {
-        'relationshipPlaintextIncluded': false,
-        'messageBodiesIncluded': false,
-        'jevDecisionContextIncluded': true,
+        ..._decisionPrivacy(false),
         'memoryBodiesIncluded': false,
         'memoryRetrievalQueriesIncluded': false,
         'visionImageBytesIncluded': false,
@@ -626,9 +625,12 @@ class PreflightDiagnosticsService {
       // The owner explicitly requested full Jev questions, input context,
       // probabilities, chosen/applied answers and cost to audit accuracy.
       try {
-        report['jevShortUsage'] = await JevUsageLog.recent(await db.database);
+        final events = await JevUsageLog.recent(await db.database);
+        report['jevShortUsage'] = events;
+        (report['privacy'] as Map).addAll(_decisionPrivacy(events.isNotEmpty));
       } catch (_) {
         report['jevShortUsage'] = const <Object>[];
+        report['jevReadFailed'] = true;
       }
       try {
         final trace = jsonDecode(await db.getSetting('playful_heat_trace_v1') ?? '[]');
@@ -746,6 +748,10 @@ class PreflightDiagnosticsService {
         'stateGeneration': identity.generation,
         'activeBrain': active,
         'transferLock': transferLock,
+        'restoreHealth': restoreHealth(
+          await db.getSetting('manual_outbound_phase_v1'),
+          await db.getSetting('snapshot_restore_outcome_v1'),
+        ),
         'pendingOutbound': pendingOutboundId.isEmpty
             ? null
             : {
@@ -2031,34 +2037,117 @@ class PreflightDiagnosticsService {
     );
   }
 
-  Future<bool> export(PreflightSnapshot snapshot) async {
+  // Treat every JEV entry as potentially containing private dialogue. No
+  // attempt to infer the absence of personal text from a model's response.
+  static Map<String, Object> _decisionPrivacy(bool included) => {
+    'relationshipPlaintextIncluded': included,
+    'messageBodiesIncluded': included,
+    'chatExcerptsMayBePresent': included,
+    'jevDecisionContextIncluded': included,
+    'jevDecisionLimit': JevUsageLog.limit,
+    'fullConversationArchiveIncluded': false,
+  };
+
+  static Map<String, Object> restoreHealth(String? phase, String? raw) {
+    final result = <String, Object>{
+      if (const {'preparing', 'saving', 'unknown', 'delivered'}.contains(phase))
+        'outboundStage': phase!,
+    };
+    if (raw != null && raw.length <= 4096) {
+      try {
+        final value = jsonDecode(raw);
+        if (value is Map) {
+          for (final key in const ['committed', 'recoveredOnRestart',
+              'calendarMirrorReplaced', 'calendarActive', 'calendarScheduled']) {
+            if (value[key] is bool) result[key] = value[key] as bool;
+          }
+        }
+      } on FormatException {
+        // A broken diagnostic is not a reason to lose the rest of the report.
+      }
+    }
+    return result;
+  }
+
+  /// Build the technical report from a closed list. New full-report keys,
+  /// strings from providers, diagnostics history and JEV context stay out.
+  static String formatExport(PreflightSnapshot snapshot, {required bool technical}) {
+    final report = snapshot.report;
+    final native = report['native'];
+    final app = native is Map ? native['app'] : null;
+    final version = app is Map ? app['versionName'] : null;
+    final code = app is Map ? app['versionCode'] : null;
+    final safe = version is String && RegExp(r'^[0-9]{1,5}(\.[0-9]{1,5}){1,4}$').hasMatch(version);
+    final label = safe ? 'v$version${code is int && code > 0 ? '+$code' : ''}' : 'unknown build';
+    final raw = report['database'];
+    final database = raw is Map ? raw : const {};
+    final health = database['restoreHealth'];
+    final attempts = report['backupRestoreAttempts'];
+    final entries = report['jevShortUsage'];
+    final count = entries is List ? entries.length : 0;
+    final output = technical ? <String, Object?>{
+      'format': 'ai-companion-technical-summary-v1',
+      'createdAt': snapshot.createdAt.toUtc().toIso8601String(),
+      'deep': snapshot.deep,
+      'privacy': {
+        'relationshipPlaintextIncluded': false,
+        'messageBodiesIncluded': false,
+        'jevDecisionContextIncluded': false,
+        'chatExcerptsMayBePresent': false,
+        'apiSecretsIncluded': false,
+        'rawNotificationTextIncluded': false,
+        'rawAccessibilityTextIncluded': false,
+      },
+      'checks': {
+        'count': snapshot.checks.length,
+        'failures': snapshot.failures,
+        'warnings': snapshot.warnings,
+        'attention': [
+          for (final check in snapshot.checks)
+            if ((check.level == 'fail' || check.level == 'warn') &&
+                RegExp(r'^[a-z0-9_]{1,70}$').hasMatch(check.id))
+              {'id': check.id, 'level': check.level},
+        ],
+      },
+      'database': {
+        for (final k in const ['available', 'activeBrain', 'transferLock'])
+          if (database[k] is bool) k: database[k],
+        for (final k in const ['schemaVersion', 'stateGeneration'])
+          if (database[k] is int) k: database[k],
+        'pendingOutbound': database['pendingOutbound'] is Map,
+        'pendingImport': database['pendingImport'] is Map,
+        if (health is Map) 'restoreHealth': {
+          for (final k in const ['committed', 'recoveredOnRestart',
+              'calendarMirrorReplaced', 'calendarActive', 'calendarScheduled'])
+            if (health[k] is bool) k: health[k],
+          if (const {'preparing', 'saving', 'unknown', 'delivered'}.contains(health['outboundStage']))
+            'outboundStage': health['outboundStage'],
+        },
+      },
+      'backupRestoreAttempts': backupRestoreSummary(attempts is List ? attempts : const []),
+    } : {
+      ...report,
+      'privacy': {
+        if (report['privacy'] is Map) ...(report['privacy'] as Map),
+        ..._decisionPrivacy(count > 0),
+      },
+    };
+    final header = technical
+        ? '技术摘要 · 不含 JEV 上下文、聊天原文或原始日志。'
+        : '私人完整诊断 · 附有 $count 条 JEV 判断记录（最多 ${JevUsageLog.limit} 条）。判断问题和上下文可能包含聊天原话，请勿公开。';
+    return 'AI Companion $label · $header\n\n${const JsonEncoder.withIndent('  ').convert(output)}';
+  }
+
+  Future<bool> export(PreflightSnapshot snapshot, {bool technical = false}) async {
     final temp = await getTemporaryDirectory();
-    final stamp = snapshot.createdAt
-        .toUtc()
-        .toIso8601String()
-        .replaceAll(':', '-')
-        .replaceAll('.', '-');
-    final file = File(p.join(temp.path, 'ai_companion_diagnostics_$stamp.txt'));
-    final encoder = const JsonEncoder.withIndent('  ');
-    final native = _asMap(snapshot.report['native']);
-    final app = _asMap(native['app']);
-    final versionName = (app['versionName'] as String? ?? '').trim();
-    final versionCode = (app['versionCode'] as num?)?.toInt() ?? 0;
-    final buildLabel = versionName.isEmpty
-        ? 'unknown build'
-        : versionCode > 0
-            ? 'v$versionName+$versionCode'
-            : 'v$versionName';
-    final text = StringBuffer()
-      ..writeln('AI Companion $buildLabel · REDACTED LOCAL DIAGNOSTIC REPORT')
-      ..writeln('This report intentionally excludes relationship/chat/reference plaintext and API secrets.')
-      ..writeln()
-      ..writeln(encoder.convert(snapshot.report));
-    await file.writeAsString(text.toString(), flush: true);
+    final stamp = snapshot.createdAt.toUtc().toIso8601String().replaceAll(':', '-').replaceAll('.', '-');
+    final name = technical ? 'ai_companion_technical_$stamp.txt' : 'ai_companion_diagnostics_$stamp.txt';
+    final file = File(p.join(temp.path, name));
+    await file.writeAsString(formatExport(snapshot, technical: technical), flush: true);
     try {
       return await android.saveDiagnosticReport(
         sourcePath: file.path,
-        suggestedName: 'ai_companion_diagnostics_$stamp.txt',
+        suggestedName: name,
       );
     } finally {
       try {

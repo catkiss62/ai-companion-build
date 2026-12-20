@@ -18,6 +18,31 @@ object PrivacyFilter {
         return blockedFragments.none { p.contains(it) }
     }
 
+    // Android permits app-defined strings here. Only the categories needed
+    // by NotificationActivity and the transport filter may reach storage.
+    private val categories = setOf(
+        "", "msg", "service", "transport", "progress", "promo",
+        "recommendation", "sys", "status",
+    )
+
+    fun notificationCategory(category: String): String =
+        if (category in categories) category else "other"
+
+    // Keep the empty category distinct from an unknown non-empty one: the
+    // former can be a legacy chat app without a declared category.
+    private val legacyChatPackages = setOf(
+        "com.tencent.mobileqq", "com.tencent.mm", "org.telegram.messenger",
+        "com.whatsapp", "com.google.android.apps.messaging",
+    )
+
+    fun needsNotificationDigest(
+        packageName: String, category: String, messaging: Boolean,
+        ongoing: Boolean, foreground: Boolean, groupSummary: Boolean,
+    ): Boolean = !ongoing && !foreground && !groupSummary && (
+        category == "msg" || (category.isEmpty() && packageName in legacyChatPackages) ||
+            (messaging && (category.isEmpty() || category == "other"))
+        )
+
     private val whitespace = Regex("\\s+")
 
     fun sanitize(text: CharSequence?, max: Int = 500): String {

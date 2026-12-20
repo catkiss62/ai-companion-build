@@ -123,7 +123,7 @@ class _RealDeviceCheckpointPageState extends State<RealDeviceCheckpointPage> {
       setState(() {
         note = ok
             ? '测试语音已提交播放。请确认 token/DeepSeek 轻音、首句等待和是否有爆音/断句异常。'
-            : '测试语音未能播放。请先运行深度自检，再导出脱敏诊断报告。';
+            : '测试语音未能播放。请先运行深度自检，再导出诊断报告。';
       });
     } catch (e) {
       if (!mounted) return;
@@ -175,7 +175,7 @@ class _RealDeviceCheckpointPageState extends State<RealDeviceCheckpointPage> {
         Text('第一次综合真机验收', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 6),
         Text(
-          '这是长期运行 Checkpoint 的测试顺序。先确认单机底层，再测试双设备顶号；任何一项失败都优先保存脱敏诊断报告，不需要盲试多个 APK。',
+          '这是长期运行 Checkpoint 的测试顺序。先确认单机底层，再测试双设备顶号；任何一项失败都优先保存诊断报告，不需要盲试多个 APK。',
           style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
@@ -270,7 +270,7 @@ class _RealDeviceCheckpointPageState extends State<RealDeviceCheckpointPage> {
                 Text('失败时怎么做', style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 6),
                 const Text(
-                  '不要反复改权限或重装猜原因。进入“真机测试前自检”，运行一次对应级别的自检并保存脱敏报告。报告不含聊天正文、长期记忆、Reference、通知/Accessibility 原文或 API Key。',
+                  '进入“真机测试前自检”保存报告。技术摘要不含聊天原文，完整诊断可能包含 JEV 判断时使用的聊天原话，请勿公开。',
                 ),
                 const SizedBox(height: 10),
                 SizedBox(

@@ -561,14 +561,17 @@ class AndroidBridge {
   Future<void> postCompanionNotification({
     required String title,
     required String body,
+    required String? replyScope,
     required String messageId,
     String intentKind = '',
     String deliveryStyle = 'normal',
     String soundKey = 'chime',
   }) {
+    if (replyScope == null) return Future<void>.value();
     return _channel.invokeMethod<void>('postCompanionNotification', {
       'title': title,
       'body': body,
+      'replyScope': replyScope,
       'messageId': messageId,
       'intentKind': intentKind,
       'deliveryStyle': deliveryStyle,

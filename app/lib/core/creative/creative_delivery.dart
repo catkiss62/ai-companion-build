@@ -123,7 +123,7 @@ class CreativeDelivery {
           creativeShare: share, proactiveTriggerReason: 'creative_share:${share.id}',
           enforceProactiveBudget: false);
         if (block != null) return false;
-        if (await db.brainWorkFenceCurrent(fence)) await _notifyGift(message);
+        if (await db.brainWorkFenceCurrent(fence)) await _notifyGift(message, fence);
         return true;
       }
       return false;
@@ -132,7 +132,7 @@ class CreativeDelivery {
     }
   }
 
-  Future<void> _notifyGift(ChatMessage message) async {
+  Future<void> _notifyGift(ChatMessage message, BrainWorkFence fence) async {
     try {
       final popup = ProactivePopupMode.fromSetting(await db.getSetting('proactive_popup_mode'));
       final sound = ProactiveNotificationSound.fromSetting(await db.getSetting('proactive_notification_sound'));
@@ -140,6 +140,7 @@ class CreativeDelivery {
       const kind = ProactiveIntentKind.socialShare;
       await AndroidBridge.instance.incrementOverlayUnread();
       await AndroidBridge.instance.postCompanionNotification(
+        replyScope: await db.notificationReplyScope(message.id, origin: fence),
         title: kind.notificationTitle,
         body: ProactivePresentationPolicy.notificationBody(kind: kind, fullText: message.content, privacy: privacy),
         messageId: message.id, intentKind: message.proactiveIntent,
@@ -258,7 +259,9 @@ class CreativeDelivery {
         if (committed && await db.brainWorkFenceCurrent(fence)) {
           try {
             await AndroidBridge.instance.incrementOverlayUnread();
-            await AndroidBridge.instance.postCompanionNotification(title: '她的小作品', body: visible,
+            await AndroidBridge.instance.postCompanionNotification(
+              replyScope: await db.notificationReplyScope(messageId, origin: fence),
+              title: '她的小作品', body: visible,
               messageId: messageId, intentKind: 'creative_ready', soundKey: 'silent');
           } catch (_) { /* The chat message is the durable receipt. */ }
         }

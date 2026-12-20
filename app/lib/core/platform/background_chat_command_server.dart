@@ -53,10 +53,14 @@ class BackgroundChatCommandServer {
 
   /// Acceptance completes at the durable user+job transaction, not at the
   /// end of a possibly long model reply. Completion remains owned by controller.
-  Future<bool> _submit(ChatController controller, String text, String requestId, {bool Function()? isCancelled}) async {
+  Future<bool> _submit(ChatController controller, String text, String requestId, {
+    bool Function()? isCancelled,
+    NotificationReplyTarget? notificationTarget,
+  }) async {
     final accepted = Completer<bool>();
     unawaited(controller.sendText(text,
       requestedMessageId: requestId.isEmpty ? null : requestId,
+      notificationTarget: notificationTarget,
       onAccepted: () { if (!accepted.isCompleted) accepted.complete(true); },
       submissionCancelled: isCancelled,
     ).then((value) { if (!accepted.isCompleted) accepted.complete(value); },
@@ -160,15 +164,26 @@ class BackgroundChatCommandServer {
       case 'notificationReply':
         final text = _stringArg(call.arguments, 'text').trim();
         final replyId = _stringArg(call.arguments, 'replyId').trim();
-        if (text.isEmpty || replyId.isEmpty) {
-          return <String, Object?>{
-            'ok': false,
-            'error': '通知快捷回复缺少正文或稳定消息 ID。',
-          };
+        final target = (
+          messageId: _stringArg(call.arguments, 'sourceMessageId').trim(),
+          scope: _stringArg(call.arguments, 'replyScope').trim(),
+        );
+        final retired = <String, Object?>{
+          'ok': false, 'accepted': false, 'retired': true, 'request_id': replyId,
+          'error': '原通知已失效，请在当前对话中重新输入。',
+        };
+        if (text.isEmpty || replyId.isEmpty || target.scope.length != 64 ||
+            await db.notificationReplyScope(target.messageId) != target.scope) {
+          return retired;
         }
         final controller = await _ensureController();
-        final accepted = await _submit(controller, text, replyId);
-        if (accepted) onWake?.call('notification_inline_reply');
+        final accepted = await _submit(controller, text, replyId, notificationTarget: target);
+        if (accepted) {
+          onWake?.call('notification_inline_reply');
+        } else if (await db.notificationReplyScope(target.messageId) != target.scope) {
+          // An import, edit or reset could have won the transaction race.
+          return retired;
+        }
         return <String, Object?>{
           'ok': accepted, 'accepted': accepted, 'request_id': replyId,
           'error': accepted ? '' : controller.error ?? controller.temporaryHint ?? '回复通道正忙，消息尚未接受。',

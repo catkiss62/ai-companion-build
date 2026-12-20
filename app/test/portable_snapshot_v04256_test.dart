@@ -14,6 +14,7 @@ import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
 import 'support/cedar_task_fixture.dart';
 import 'r02_media_recovery_cases.dart';
 import 'r03_limits_cases.dart';
+import 'r04_connection_restore_cases.dart';
 import 'r03_space_cases.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -1303,6 +1304,7 @@ void main() {
     }
   });
 
+  registerR04ConnectionCases(() => db, () => service, () => secure);
   registerR03LimitsCases(() => db, () => service, () => root, () => legacyMediaFixture());
   registerR03SpaceCases(() => db, () => service, () => root, () => fixture());
   registerR02MediaCases(() => db, () => service, () => root, () => legacyMediaFixture());

@@ -21,6 +21,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'r02_recording_recovery_cases.dart';
 import 'r03_takeover_cases.dart';
+import 'r04_device_event_cases.dart';
 import 'r03_post_turn_cases.dart';
 import 'r03_calendar_cases.dart';
 
@@ -36,6 +37,7 @@ void main() {
   sqfliteFfiInit();
   group('local recordings across restores', registerRecordingRecoveryCases);
   group('device takeover', registerTakeoverCases);
+  group('device event privacy', registerR04DeviceEventCases);
   group('post-turn handoff', registerR03PostTurnCases);
   group('calendar restore', registerR03CalendarCases);
   group('backup page', _backupPageTests);
