@@ -360,6 +360,69 @@ void main(){
       if (scenario=='disabled' || scenario=='revoked') expect(await storage.enabled(),isFalse);
     });
   }
+
+  for(final mode in [
+    'artistBare','artistMarked','link','linkStop','linkWait','linkOther','linkAsk','bvStop','titleStop',
+    'pitchChange','pitchSame','pitchSuccess','pitchFresh','pitchOther','follow','followAsk',
+    'menu','menuShift','menuMix','menuDry','menuArtist','menuChorus','menuExpired','menuOther',
+    'compliment','ordinary','progress','time','quoted','aside','ask','cannot',
+  ]){
+    test('AUD7 intent runtime $mode',()async{
+      final flow=await songRuntime();
+      const net='https://music.163.com/song?id=12345';
+      const bv='https://www.bilibili.com/video/BV17x411w7KC?p=2';
+      Future<void> take(String id,Map<String,Object?> options)async{
+        await recording(id);
+        final key='singing_record_v1:${SingingJob.idForRequest(id)}';
+        final raw=jsonDecode((await db.getSetting(key))!) as Map<String,dynamic>;
+        await db.setSetting(key,jsonEncode({...raw,...options}));
+      }
+      final pitch=mode.startsWith('pitch')||mode=='menuShift';
+      final source=mode=='bvStop'?bv:net;
+      await take('晴窗',{
+        'pageUrl':source,'sourceLink':source,
+        if(pitch)'pitchMode':'shift:4'
+      });
+      if(['menuMix','menuDry','menuArtist','menuChorus'].contains(mode)){
+        await take('备用',{
+          'recordingTitle':'晴窗','sourceTitle':'晴窗',
+          'pageUrl':'https://music.163.com/song?id=67890',
+          if(mode=='menuMix')'pitchMode':'shift:4',
+          if(mode=='menuDry')'aCappella':true,
+          if(mode=='menuArtist')'artist':'另一位',
+          if(mode=='menuChorus')'segmentMode':'chorus',
+        });
+      }
+      final prompt=switch(mode){
+        'artistBare'=>'唱叶里的晴窗','artistMarked'=>'唱叶里的《晴窗》','link'=>'点歌 $net','linkStop'=>'点歌 $net，算了别唱了','linkWait'=>'唱 $net，先别唱',
+        'linkOther'=>'点歌 $net，改成《另一首》','linkAsk'=>'点歌 $net，只想问问，不要唱',
+        'bvStop'=>'唱 BV17x411w7KC P2，算了','titleStop'=>'唱《晴窗》，算了别唱了',
+        'compliment'=>'唱好了就发给我','ordinary'=>'唱得挺好听的','progress'=>'唱到哪里了',
+        'time'=>'唱一首歌要多久','quoted'=>'你唱过这首吗','aside'=>'唱《晴窗》的人是谁',
+        'ask'=>'你唱好了吗','cannot'=>'唱不出来也没事',
+        'pitchFresh'=>'唱《晴窗》，原调',_=>mode.startsWith('menu')?'歌单':'唱《晴窗》'
+      };
+      flow.media.uncertain=const ['pitchChange','pitchSame','pitchOther','follow','followAsk'].contains(mode);
+      await accept('a',prompt,mention:true);
+      await runtime.process(cid());
+      final first=flow.media.anchors.length;
+      final text=api.sent.isEmpty?'-':api.sent.first['text'].toString().replaceAll('\n','/');
+      final next=switch(mode){
+        'pitchChange'||'pitchSuccess'||'pitchOther'=>'唱《晴窗》，原调',
+        'pitchSame'=>'唱《晴窗》','follow'=>'唱好了吗','followAsk'=>'唱得怎么样了',
+        'menuShift'||'menuMix'=>'《晴窗》+4 半音',_=>mode.startsWith('menu')?'晴窗':''
+      };
+      if(next.isNotEmpty){
+        clock=clock.add(Duration(seconds:mode=='menuExpired'?301:3));
+        flow.media.uncertain=false;
+        await runtime.accept(event('b',next,sender:['pitchOther','menuOther'].contains(mode)?'other':'peer',mention:true),group:true);
+        await runtime.process(cid());
+      }
+      final rows=await (await db.database).query('qq_archive',where:"role='assistant' AND platform_id LIKE 'song-receipt-%'");
+      final tickets=await flow.tickets.appTickets();
+      print('AUD7 intent runtime=$mode first=$first sends=${flow.media.anchors} tickets=${tickets.map((t)=>[t.messageId,t.state,t.request.pitchSpecified,t.title]).toList()} archive=${rows.map((r)=>r["content"]).toList()} text=$text');
+    });
+  }
   test('QQ song anchors multiple requesters separately and keeps new songs pending',()async {
     final flow=await songRuntime();
     await runtime.accept(event('s1','唱《无归》',sender:'member-a',mention:true),group:true);

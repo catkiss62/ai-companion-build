@@ -1,7 +1,205 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:ai_companion_localfirst/core/ai/caicai_chat_motion.dart';
+import 'package:ai_companion_localfirst/core/ai/caicai_motion_planner.dart';
+import 'package:ai_companion_localfirst/core/ai/deepseek_chat_motion.dart';
+import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
+import 'package:ai_companion_localfirst/core/tts/spoken_text_index.dart';
+import 'package:ai_companion_localfirst/widgets/caicai_live2d_stage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_motion_planner.dart';
 
+class _DsPlanner extends DeepseekMotionPlanner {
+  int calls = 0;
+  String spoken = '';
+  Completer<Map<String, Object?>?>? pending;
+  @override
+  Future<Map<String, Object?>?> plan({required String user, required String reply,
+    required String emotion, required Map<String, dynamic> parameters, String spokenText = '', bool strongExpression = true,
+    GenerationCancellationToken? cancellationToken}) async {
+    calls++; spoken = spokenText;
+    return pending != null ? pending!.future : result;
+  }
+  Map<String, Object?> get result => {
+    'frames': [{'time': 0, 'duration': .5, 'parameters': {'AngleY': 10}}],
+    'emotion': 'playful',
+    'speech': [
+      {'start': 0, 'end': 3, 'emotion': 'shy', 'delivery': 'nod',
+        'face': '脸红', 'wink': '吐舌wink', 'action': '扶胸',
+        'effects':['脸红','流冷汗'],'comic':'装懂小老师','lean':true},
+      {'start': 3, 'end': 6, 'emotion': '', 'delivery': 'hold'},
+    ],
+  };
+}
+
+class _DsHarness {
+  final planner = _DsPlanner();
+  final commands = <(String, Map)>[];
+  Map<Object?, Object?> snapshot = {};
+  final settings = <String, String>{'tts_reading_scope': 'full_text'};
+  late final motion = DeepseekChatMotion(planner: planner,
+    pollInterval: const Duration(milliseconds: 3),
+    setting: (key) async => settings[key],
+    playbackSnapshot: () async => snapshot,
+    command: (method, args) async {
+      if (method == 'parameters') return jsonEncode({'AngleY': {'min': -30, 'max': 30}});
+      if (method == 'claimDeepseekMotion') {
+        claims++;if(notReady>0) {notReady--;return false;}
+        return {'execution_id': 'stage', 'epoch': ++epoch};
+      }
+      commands.add((method, args is Map ? args : {}));
+      return true;
+    });
+  var epoch = 0, claims = 0, notReady = 0;
+  Future<void> present({int revision = 0}) => motion.present(id: 'message', user: '你好',
+    reply: '前半句，后半句。', emotion: 'normal', revision: revision);
+  void audio({int lease = 1, bool audible = true, double position = 1, String? fingerprint}) {
+    snapshot = {'lease': lease, 'message_id': 'message', 'phase': 'playing',
+      'playing': true, 'audible': audible, 'playhead': 100 + position.toInt(),
+      'spoken_language': 'zh', 'spoken_fingerprint': fingerprint ?? SpokenTextIndex.fingerprint('前半句，后半句。'),
+      'spoken_position': position};
+    motion.playbackChanged(ownerId: 'message', running: true);
+  }
+  List<Map> get cues => commands.where((c) => c.$1 == 'deepseekSpeechCue').map((c) => c.$2).toList();
+}
+
+
+class _CcPlanner extends CaicaiMotionPlanner {
+  int calls = 0;
+  String spoken = '';
+  Completer<Map<String, Object?>?>? pending;
+  @override
+  Future<Map<String, Object?>?> plan({required String user, required String reply,
+    required String emotion, required Map<String, dynamic> parameters, String spokenText = '',
+    GenerationCancellationToken? cancellationToken}) async {
+    calls++; spoken = spokenText;
+    return pending != null ? pending!.future : result;
+  }
+  Map<String, Object?> get result => {
+    'frames': [{'time': 0, 'duration': .5, 'parameters': {'ParamAngleY2': 10}}],
+    'emotion': 'playful',
+    'speech': [
+      {'start': 0, 'end': 3, 'emotion': 'shy', 'delivery': 'nod',
+        'face': '1红脸', 'wink': 'wink吐舌', 'action': '2奶茶'},
+      {'start': 3, 'end': 6, 'emotion': '', 'delivery': 'hold'},
+    ],
+  };
+}
+
+class _CcHarness {
+  final planner = _CcPlanner();
+  final commands = <(String, Map)>[];
+  Map<Object?, Object?> snapshot = {};
+  final settings = <String, String>{'tts_reading_scope': 'full_text'};
+  late final motion = CaicaiChatMotion(planner: planner,
+    pollInterval: const Duration(milliseconds: 3),
+    setting: (key) async => settings[key],
+    playbackSnapshot: () async => snapshot,
+    command: (method, args) async {
+      if (method == 'parameters') return jsonEncode({'ParamAngleY2': {'min': -30, 'max': 30}});
+      if (method == 'claimMotion') return {'execution_id': 'stage', 'epoch': ++epoch};
+      commands.add((method, args is Map ? args : {}));
+      return true;
+    });
+  var epoch = 0;
+  Future<void> present({int revision = 0}) => motion.present(id: 'message', user: '你好',
+    reply: '前半句，后半句。', emotion: 'normal', revision: revision);
+  void audio({int lease = 1, bool audible = true, double position = 1, String? fingerprint}) {
+    snapshot = {'lease': lease, 'message_id': 'message', 'phase': 'playing',
+      'playing': true, 'audible': audible, 'playhead': 100 + position.toInt(),
+      'spoken_language': 'zh', 'spoken_fingerprint': fingerprint ?? SpokenTextIndex.fingerprint('前半句，后半句。'),
+      'spoken_position': position};
+    motion.playbackChanged(ownerId: 'message', running: true);
+  }
+  List<Map> get cues => commands.where((c) => c.$1 == 'speechCue').map((c) => c.$2).toList();
+}
+
+
+
 void main() {
+
+  for(final sample in ['early','muted','earlyMute','audible','lateNoSegments','idle','other','stopped','matchingAgain','ja','hidden']) {
+    testWidgets('AUD7 avatar Ds $sample', (tester) async {
+      final old=CaicaiLive2DService.activeProfile;
+      CaicaiLive2DService.activeProfile='deepseek-avatar';
+      final h=_DsHarness();
+      try {
+        if(sample=='ja') h.settings['tts_language']='ja';
+        h.planner.pending=Completer();
+        final action=h.present();
+        await tester.pump();
+        final early=sample=='early'||sample=='earlyMute';
+        final mute=sample=='muted'||sample=='earlyMute'||sample=='matchingAgain';
+        if(!early && sample!='idle'){
+          h.audio(audible:!mute);
+          if(sample=='other') h.snapshot['message_id']='other';
+          if(sample=='ja') h.snapshot['spoken_language']='ja';
+        }
+        await tester.pump(const Duration(milliseconds:15));
+        if(sample=='stopped'){
+          h.snapshot={'phase':'idle'};
+          h.motion.playbackChanged(ownerId:null,running:false);
+        }
+        if(sample=='hidden') await h.motion.stop();
+        final plan=h.planner.result;
+        if(sample=='lateNoSegments') plan['speech']=<Object?>[];
+        h.planner.pending!.complete(plan);
+        await tester.pump();
+        await action;
+        if(early || sample=='matchingAgain') h.audio(audible:sample!='earlyMute');
+        await tester.pump(const Duration(milliseconds:15));
+        final opens=h.commands.where((c)=>c.$1=='deepseekMotionPlan').length;
+        final states=h.commands.where((c)=>c.$1=='setEmotion'||c.$1=='setDeepseekEmotion').map((c)=>c.$2['emotion']).toList();
+        final cues=h.cues.map((e)=>e['cue']).toSet();
+        print('AUD7 live=Ds mode=$sample opens=$opens cues=$cues states=$states plans=${h.planner.calls} spans=${h.planner.spoken.isNotEmpty}');
+      } finally {
+        await h.motion.stop();
+        CaicaiLive2DService.activeProfile=old;
+      }
+    });
+  }
+
+  for(final sample in ['early','muted','earlyMute','audible','lateNoSegments','idle','other','stopped','matchingAgain','ja','hidden']) {
+    testWidgets('AUD7 avatar Cc $sample', (tester) async {
+      final old=CaicaiLive2DService.activeProfile;
+      CaicaiLive2DService.activeProfile='caicai';
+      final h=_CcHarness();
+      try {
+        if(sample=='ja') h.settings['tts_language']='ja';
+        h.planner.pending=Completer();
+        final action=h.present();
+        await tester.pump();
+        final early=sample=='early'||sample=='earlyMute';
+        final mute=sample=='muted'||sample=='earlyMute'||sample=='matchingAgain';
+        if(!early && sample!='idle'){
+          h.audio(audible:!mute);
+          if(sample=='other') h.snapshot['message_id']='other';
+          if(sample=='ja') h.snapshot['spoken_language']='ja';
+        }
+        await tester.pump(const Duration(milliseconds:15));
+        if(sample=='stopped'){
+          h.snapshot={'phase':'idle'};
+          h.motion.playbackChanged(ownerId:null,running:false);
+        }
+        if(sample=='hidden') await h.motion.stop();
+        final plan=h.planner.result;
+        if(sample=='lateNoSegments') plan['speech']=<Object?>[];
+        h.planner.pending!.complete(plan);
+        await tester.pump();
+        await action;
+        if(early || sample=='matchingAgain') h.audio(audible:sample!='earlyMute');
+        await tester.pump(const Duration(milliseconds:15));
+        final opens=h.commands.where((c)=>c.$1=='motionPlan').length;
+        final states=h.commands.where((c)=>c.$1=='setEmotion'||c.$1=='setDeepseekEmotion').map((c)=>c.$2['emotion']).toList();
+        final cues=h.cues.map((e)=>e['cue']).toSet();
+        print('AUD7 live=Cc mode=$sample opens=$opens cues=$cues states=$states plans=${h.planner.calls} spans=${h.planner.spoken.isNotEmpty}');
+      } finally {
+        await h.motion.stop();
+        CaicaiLive2DService.activeProfile=old;
+      }
+    });
+  }
+
   final parameters = <String, dynamic>{for (final id in [
     'AngleX','AngleY','AngleZ','PositionX','PositionY','PositionZ','LeanInput',
     'ParamEyeBallX','ParamEyeBallY','ParamBrowLY','ParamBrowRY','BrowInnerUp',

@@ -1,3 +1,6 @@
+import 'package:ai_companion_localfirst/core/ai/message_language_variant_service.dart';
+import 'package:ai_companion_localfirst/core/models/chat_segment.dart';
+import 'package:ai_companion_localfirst/core/tts/tts_structured_stream_parser.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -135,7 +138,70 @@ class _FakeQueueService implements TtsQueueService {
 
 Future<void> _turn() => Future<void>.delayed(Duration.zero);
 
+
+class _AuditQueue7 extends _FakeQueueService {
+  _AuditQueue7(this.reject);
+  final String reject;
+  var attempts=0;
+  @override
+  Future<void> beginPlayback() async {
+    await super.beginPlayback();
+    if(reject=='begin') throw StateError('lease');
+  }
+  @override
+  Future<void> enqueuePlayback(Uint8List wavBytes,{double speedMultiplier=1.0, int segmentIndex=-1}) async {
+    attempts++;
+    if(reject=='first' || (reject=='second' && attempts==2)) throw StateError('lease');
+    await super.enqueuePlayback(wavBytes,speedMultiplier:speedMultiplier);
+  }
+  @override
+  Future<void> finishPlayback() async {
+    await super.finishPlayback();
+    if(reject=='finish') throw StateError('lease');
+  }
+}
+
 void main() {
+
+  for(final count in [1,3]){
+    for(final fault in ['normal','stop','noAudio','begin','first','second','finish']){
+      test('AUD7 tts lease control $count $fault',()async{
+        final f=_AuditQueue7(fault)
+          ..failFirstGeneration=fault=='noAudio'
+          ..preparedUnitsOverride=List.generate(count, (i)=>TtsPreparedUnit(text:'第$i段。',role:TtsSpeechRole.dialogue));
+        final q=TtsPlaybackQueue(service:f);
+        final gate=Completer<void>();
+        await q.playText('对照',leadIn:gate.future,ownerId:'first');
+        await _turn();
+        if(fault=='stop')await q.stop();
+        gate.complete();
+        final idle=await q.waitUntilIdle().then((_)=>true).timeout(const Duration(milliseconds:120),onTimeout:()=>false);
+        print('AUD7 tts queue=$count/$fault generated=${f.generated.length} begin=${f.playbackBeginCount} attempts=${f.attempts} accepted=${f.played.length} finished=${f.playbackFinishCount} idle=$idle phase=${q.state.phase.name} pending=${q.state.pending} played=${q.playedAny} owner=${q.state.ownerId}');
+        await q.stop();
+      });
+    }
+  }
+  test('AUD7 tts roles, prepared wording, translation acceptance',(){
+    for(final s in ['「我说“等一下”，你听清了吗？」','「我说等一下，你听清了吗？」','她笑了。\n「好啊！」','她笑了。「好啊！」','（她笑了）「好啊！」','她笑了。','她等了（整整一夜）\n「晚安」','「那我说“早安”好了。」\n「还有明天。」']){
+      final p=TtsStructuredStreamParser();
+      final live=[for(final c in s.split(''))...p.add(c),...p.finish()];
+      final replay=const TtsTextProcessor().processUnits(s);
+      String dialogue(List<TtsPreparedUnit> us)=>us.where((u)=>u.role==TtsSpeechRole.dialogue).map((u)=>u.text).join();
+      print('AUD7 tts roles=${s.replaceAll("\n","|")} live=${dialogue(live)} replay=${dialogue(replay)} units=${live.map((u)=>[u.role.name,u.text]).toList()}');
+    }
+    for(final value in <Object>['我今天去书店了。','明日','おかえり。','Today is fine.','你好，我刚才看到了你呀。',{'value':'hello'},['Hello'],42,'']){
+      final result=<String>[];
+      for(final language in [ChatLanguage.japanese,ChatLanguage.english]){
+        try {
+          final segments=MessageLanguageVariantDecoder.decode({'segments':[{'text':value}]}, ChatSegmentCodec.parseAssistantText('「我今天去书店了。」'),language);
+          final variant=ChatLanguageVariant(messageId:'A',language:language,content:ChatSegmentCodec.displayText(segments),segments:segments);
+          result.add('${language.key}=${MessageLanguageVariantDecoder.isPlausibleVariant(variant,language)}/${const TtsTextProcessor().process(variant.content,language:language)}');
+        } catch(_){result.add('${language.key}=rejected');}
+      }
+      print('AUD7 tts translation=$value $result');
+    }
+  });
+
   test('presentation offsets retain failed speech and use actual prepared text', () async {
     final fake = _PresentedQueueService()
       ..failFirstGeneration = true

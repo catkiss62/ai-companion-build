@@ -1,3 +1,5 @@
+import 'package:ai_companion_localfirst/core/models/chat_language_variant.dart';
+import 'package:ai_companion_localfirst/core/models/chat_segment.dart';
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/services.dart';
@@ -11,6 +13,7 @@ import 'package:ai_companion_localfirst/core/tts/proactive_speech_delivery.dart'
 import 'package:ai_companion_localfirst/core/tts/tts_playback_queue.dart';
 import 'package:ai_companion_localfirst/core/tts/tts_service.dart';
 import 'package:ai_companion_localfirst/features/chat/chat_controller.dart';
+
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized(); sqfliteFfiInit();
@@ -85,6 +88,44 @@ void main() {
     expect(cues, isNot(contains('play')));
     expect(await db.getSetting(ProactiveSpeechDelivery.spokenKey),isNot('A'));
   });
+
+  for(final mode in ['open','silent','disabled','noAuto','stop','next','manual']){
+    test('AUD7 tts proactive $mode',()async{
+      await db.setSettingsAtomically({
+        'tts_language':'en',
+        if(mode=='silent')'proactive_tts_policy':'silent',
+        if(mode=='disabled')'tts_enabled':'0',
+        if(mode=='noAuto')'auto_tts':'0',
+      });
+      final chat=controller();addTearDown(chat.dispose);
+      const lang=ChatLanguage.english;
+      final a=message('A',1000,proactive:true).copyWith(languageVariants:{
+        lang: ChatLanguageVariant(messageId:'A',language:lang,content:'「Good morning」',segments:ChatSegmentCodec.parseAssistantText('「Good morning」'))
+      });
+      await db.insertMessage(a);chat.messages=await db.recentMessages();
+      final cached=chat.messages.last.languageVariants.containsKey(lang);
+      if(mode=='stop'||mode=='next'){
+        generationEntered=Completer<void>();generationRelease=Completer<void>();
+        final p=chat.onChatOpened();
+        await generationEntered!.future.timeout(const Duration(seconds:2),onTimeout:(){});
+        if(mode=='stop'){await chat.stopSpeech();}else{await advance();}
+        generationRelease!.complete();
+        await p;
+      }else if(mode=='manual'){
+        await chat.speakMessage(chat.messages.last,language:lang);
+        await chat.ttsPlayback.waitUntilIdle();
+      }else{
+        await chat.onChatOpened();
+      }
+      final consumed=(await db.getSetting(ProactiveSpeechDelivery.spokenKey))=='A';
+      final before=enqueued().length;
+      await chat.onOverlayOpened();
+      final texts=generated().map((c)=>(c.arguments as Map)['text']).toList();
+      final langs=generated().map((c)=>(c.arguments as Map)['language']).toList();
+      print('AUD7 tts proactive=$mode cached=$cached consumed=$consumed before=$before after=${enqueued().length} languages=$langs texts=$texts');
+    });
+  }
+
   test('current proactive opening still speaks once, including its cue',() async {
     final chat=controller(); addTearDown(chat.dispose);
     await db.insertMessage(message('A',1000,proactive:true));

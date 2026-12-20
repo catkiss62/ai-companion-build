@@ -64,6 +64,64 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  for (final t in <String,String>{
+    'good':'《西风颂》已经唱好了，点开卡片听听。',
+    'waiting':'《西风颂》还没唱好，你再等等。',
+    'failed':'没找到《西风颂》的音源，这次没能唱成。',
+    'other':'《小星星》已经唱好了，给你听听。',
+    'partial':'《西风颂》的副歌唱好了，来听听。',
+    'partialWrong':'整首已经唱好了，给你听。',
+    'partialSynonym':'《西风颂》完整版录制完成，点开听听。',
+    'partialNeg':'没有录整首，只给你唱了副歌。',
+    'changed':'《西风颂》录好了，给你听。',
+    'cancelled':'唱好啦。',
+    'mix':'清唱版《西风颂》已经录好，给你听。'
+  }.entries) {
+    test('AUD7 delivery facts ${t.key}',() async {
+      final job=t.key.startsWith('partial')?song.update(segmentMode:'chorus',segmentStartMs:0,segmentEndMs:100):song;
+      await save(job);
+      var requests=0,invalid=false;
+      final delivery=SingingChatDelivery(db,writer:(entry,id,valid) async{
+        requests++;
+        if(t.key=='changed')await save(entry.update(recordingTitle:'新标题',artist:'新署名'));
+        if(t.key=='cancelled')await save(entry.update(status:'cancelled'));
+        return msg(id,'assistant',t.value);
+      });
+      try {await delivery.run(job);await delivery.run(job);}on FormatException {invalid=true;}
+      final saved=await db.messageById(SingingChatRecords.deliveryId(job));
+      final marked=(await db.getSetting(SingingChatRecords.deliveredKey(job)))?.isNotEmpty==true;
+      print('AUD7 sing delivery=${t.key} requests=$requests posted=${saved!=null} marked=$marked rejected=$invalid offered=${SingingChatRecords.offersRecording(job,t.value)}');
+    });
+  }
+  for (final t in <String,String>{
+    'good':'《西风颂》唱好啦，给你听。',
+    'future':'等我找到音源之后，再唱给你听。',
+    'no':'这次没唱完，所以没法给你听。',
+    'ambiguous':'可以给我听听原唱吗？',
+    'unrelated':'刚刚那首《小星星》真好听，来听听。',
+    'wait':'还没唱好，先等一下。'
+  }.entries) {
+    test('AUD7 ordinary acknowledgment ${t.key}',() async{
+      final initial=await records.acknowledgement(song.requestId);
+      await SingingChatRecords.commitTurn(await db.database,'audit-ack',initial,t.value);
+      final marked=(await db.getSetting(SingingChatRecords.deliveredKey(song)))?.isNotEmpty==true;
+      var follow=0;
+      final d=SingingChatDelivery(db,writer:(_,id,_) async{
+        follow++;
+        return msg(id,'assistant','《西风颂》唱好啦，在卡片里。');
+      });
+      await d.run(song);
+      print('AUD7 sing ack=${t.key} can=${initial.canDeliver} marked=$marked follow=$follow');
+    });
+  }
+  test('AUD7 catalog labels used for a question',() async{
+    final selection=song.update(status:'awaiting_confirmation',outputPath:'',localChoices:['a','b'],
+      error:'想听哪一个？1. 《西风颂》 · 清唱；2. 《西风颂》 · 带伴奏');
+    for(final q in ['想听哪一个？1. 《西风颂》 · 清唱；2. 《西风颂》 · 带伴奏','想听哪一个？2. 《西风颂》 · 清唱；1. 《西风颂》 · 带伴奏','想听哪一个？1. 《西风颂》 · 带伴奏；2. 《西风颂》 · 清唱','想听哪一个？《西风颂》 · 清唱；《西风颂》 · 带伴奏']){
+      print('AUD7 sing labels=$q accepted=${SingingChatRecords.asks(selection,q)}');
+    }
+  });
+
   test(
     'actual App final writer sends real facts and stores its returned words',
     () async {

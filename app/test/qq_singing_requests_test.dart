@@ -526,4 +526,84 @@ void main() {
       expect(request.aCappella, isTrue);
     },
   );
+
+  test('AUD7 intent text and replay controls', () async {
+    const net = 'https://music.163.com/song?id=12345';
+    for (final text in [
+      '唱《晴窗》','给我唱晴窗吧','唱《晴窗》，原调','重唱《晴窗》','重唱《晴窗》，只唱副歌',
+      '唱《晴窗》，升4个半音','唱晴窗+4','唱《晴窗》+4 半音','唱晴窗升四个半音','唱《晴窗》，人声升八度',
+      '清唱晴窗的副歌','来一首晴窗的副歌','播放《晴窗》的副歌','再发一次《晴窗》',
+      '唱周杰伦的稻香','唱周杰伦的《稻香》','唱《稻香》，周杰伦的','唱《晴窗》的伴奏版',
+      '唱《晴窗》，算了别唱了','唱晴窗，算了','播放晴窗，算了','播放晴窗就算了','播放晴窗的时候你在想什么',
+      '唱完了吗','唱得怎么样了','唱好了就发给我','你唱过这首吗','唱到哪里了','唱一首歌要多久',
+      '点歌 $net','点歌 $net，算了别唱了','唱 $net，先别唱','点歌 $net，只想问问，不要唱',
+      '点歌 $net，只唱副歌，人声升八度，清唱','唱 $net，改成《晴窗》','点歌 $net，换成 https://music.163.com/song?id=67890',
+      '唱 BV17x411w7KC P2，算了','唱 BV17x411w7KC P2','唱《不要说话》','“唱《晴窗》”是上次的原话',
+    ]) {
+      final app=SingingRequest.parse(text);
+      final q=QqSingingIntent.fromRow({'role':'user','content':text,'mentioned':1});
+      final song=q?.request;
+      final ticket=song==null?null:await submit('cmd-$text',requester:'u-$text',song:song);
+      String desc(SingingRequest? a)=>a==null?'-':'${a.title}/${a.artist}/${a.sourceLink}/${a.pitchMode}/${a.segmentMode}/${a.aCappella}/${a.replayOnly}/${a.forceNew}';
+      print('AUD7 intent cmd=$text app=${desc(app)} qq=${desc(song)} menu=${q?.menu} ticket=${ticket?.state}');
+    }
+  });
+  for (final which in ['plain','uncertain','failed','sent','pending','other','otherGroup','octave']) {
+    test('AUD7 intent explicit pitch after prior request $which',()async{
+      final copy=await record('晴窗',id:'copy');
+      await db.setSetting('singing_record_v1:${copy.id}',jsonEncode(copy.update(pitchMode:'shift:4').toMap()));
+      final a=QqSingingIntent.fromRow({'role':'user','content':'唱《晴窗》'})!.request!;
+      final b=QqSingingIntent.fromRow({'role':'user','content':which=='octave'?'唱《晴窗》，人声升八度':'唱《晴窗》，原调'})!.request!;
+      final first=await submit('a',song:a);
+      if(['uncertain','failed','sent'].contains(which)){
+        final lease=await store.claim(first);
+        if(lease!=null)await store.finish(first,lease.token,delivered:which=='sent',
+            receipt:which=='sent'?'ok':'',uncertain:which=='uncertain');
+      }
+      final before=await store.stateOf(first);
+      final again=await submit('b',requester:which=='other'?'alt':'m',group:which=='otherGroup'?'other':'g',song:which=='plain'?a:b);
+      final picked=await store.claim(again);
+      print('AUD7 intent pitch=$which before=$before same=${first.id==again.id} requested=${again.request.pitchSpecified}/${again.request.pitchMode} state=${again.state} actual=${picked?.job.pitchMode}');
+    });
+  }
+  for(final which in ['single','artist','dry','chorus','shift']){
+    test('AUD7 intent menu or replay variants $which',()async{
+      final first=await record('晴窗',artist:'甲',id:'first');
+      if(which!='single'){
+        final next=await record('晴窗',artist:which=='artist'?'乙':'甲',id:'next',dry:which=='dry',mode:which=='chorus'?'chorus':'full');
+        if(which=='shift')await db.setSetting('singing_record_v1:${next.id}',jsonEncode(next.update(pitchMode:'shift:4').toMap()));
+      }
+      final available=await store.playableMenu();
+      final labels=available.map((j)=>j.pitchMode=='original'?j.displayTitle:'《${j.displayTitle}》${j.pitchLabel}').toSet();
+      final t=await submit('menu',song:const SingingRequest('晴窗',aCappella:false,replayOnly:true,pitchSpecified:true));
+      final sing=await submit('sing',song:const SingingRequest('晴窗',aCappella:false,artist:'甲'));
+      final direct=await submit('release',song:const SingingRequest('晴窗',aCappella:false,replayOnly:true,styleSpecified:true,segmentSpecified:true,artist:'甲',pitchSpecified:true));
+      print('AUD7 intent menu=$which count=${available.length} shown=$labels selected=${t.state} direct=${sing.state} detailed=${direct.state} first=${first.id==t.jobId}');
+    });
+  }
+  for(final which in ['same','other','off','file','changed','archive','network']){
+    test('AUD7 intent delivery attempts $which',()async{
+      final j=await record('晴窗');
+      final t=await submit('call');
+      final lease=await store.claim(t);
+      if(lease==null){print('AUD7 intent delivery=$which noClaim');return;}
+      final token=lease.token;
+      final c=await store.claim(t);
+      if(which=='off')await db.setSetting('qq_master_enabled_v2','0');
+      if(which=='file')await File('${root.path}/singing/songs/${j.id}.${j.attempt}.wav').delete();
+      if(which=='changed')await db.setSetting('singing_record_v1:${j.id}',jsonEncode({...j.toMap(),'attempt':'00000000-0000-0000-0000-000000000002'}));
+      final ok=await store.isClaimCurrent(t,token);
+      var archives=0;
+      Future<bool> save() => store.finish(t,token,delivered:which!='network',receipt:which=='network'?'':'receipt',
+          uncertain:which=='network',onDelivered:(tx)async{
+            archives++;
+            if(which=='archive'&&archives==1)throw StateError('test');
+          });
+      bool complete;
+      try {complete=await save();} catch(_){complete=await save();}
+      final twice=await save();
+      final duplicated=which=='off'?'-':(await submit('call',group:which=='other'?'alt':'g')).state;
+      print('AUD7 intent delivery=$which doubleClaim=${c!=null} current=$ok complete=$complete twice=$twice archives=$archives state=${await store.stateOf(t)} duplicate=$duplicated');
+    });
+  }
 }

@@ -1,3 +1,5 @@
+import 'package:ai_companion_localfirst/core/models/chat_language_variant.dart';
+import 'package:ai_companion_localfirst/core/models/chat_segment.dart';
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -33,7 +35,18 @@ class _DurableAccept extends _Chat {
   }
 }
 
+
+class _VoiceAudit extends _Chat {
+  _VoiceAudit(super.db);
+  final played=<String>[];
+  @override
+  Future<void> speakMessage(ChatMessage message, {ChatLanguage language=ChatLanguage.chinese,
+      bool rememberLanguage=true}) async {
+    played.add('${message.id}/${language.key}/$rememberLanguage');
+  }
+}
 void main() {
+
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
   const channel = MethodChannel('ai_companion/background_commands');
@@ -47,6 +60,103 @@ void main() {
       (ByteData? bytes) { reply.complete(codec.decodeEnvelope(bytes!) as Map); });
     return reply.future;
   }
+
+
+  Future<dynamic> petCall(String name,[Map<String,Object?>? args]) async {
+    final reply=Completer<dynamic>();
+    await messenger.handlePlatformMessage(channel.name,
+      codec.encodeMethodCall(MethodCall(name,args)),(ByteData? bytes){
+        try {reply.complete(codec.decodeEnvelope(bytes!));}
+        catch(e){reply.completeError(e);}
+      });
+    return reply.future;
+  }
+  for(final mode in ['own','other','stale','supersede']){
+    test('AUD7 pet stop replay $mode',()async{
+      final db=await AppDatabase.createForTesting(databaseFactoryFfi);
+      final app=_Chat(db), overlay=_Chat(db);
+      const tts=MethodChannel('ai_companion/tts');
+      const system=MethodChannel('ai_companion/system');
+      var active=0;
+      var owner='';
+      final stops=<Object?>[];
+      messenger.setMockMethodCallHandler(channel, (_) async=>true);
+      messenger.setMockMethodCallHandler(system, (_) async=>null);
+      messenger.setMockMethodCallHandler(tts,(call) async {
+        final a=call.arguments is Map?call.arguments as Map:const {};
+        if(call.method=='claimPlayback'){owner=a['message_id'] as String; return ++active;}
+        if(call.method=='playbackSnapshot')return {'phase':owner.isEmpty?'idle':'playing','lease':active,'message_id':owner};
+        if(call.method=='stop'){
+          stops.add(a['lease']);
+          if(a['lease']==null||a['lease']==active)owner='';
+        }
+        return null;
+      });
+      try{
+        BackgroundChatCommandServer(db:db,controller:overlay).start();
+        if(mode=='stale')await overlay.ttsPlayback.createIntent(ownerId:'old',formForPlayback:false).service;
+        final queue=(mode=='own'||mode=='supersede')?overlay:app;
+        await queue.ttsPlayback.createIntent(ownerId:'visible',formForPlayback:false).service;
+        final before=await petCall('ttsSnapshot') as Map;
+        if(mode=='supersede')await overlay.ttsPlayback.createIntent(ownerId:'new',formForPlayback:false).service;
+        stops.clear();
+        await petCall('stopSpeech');
+        final after=await petCall('ttsSnapshot') as Map;
+        print('AUD7 pet stop=$mode visible=${before["message_id"]} stops=$stops native=${after["message_id"]}/${after["lease"]} after=${after["phase"]}');
+      } finally {
+        await Future.wait([app.stopSpeech(),overlay.stopSpeech()]);
+        app.dispose();overlay.dispose();await Future<void>.delayed(Duration.zero);
+        channel.setMethodCallHandler(null);
+        for(final ch in [channel,tts,system]){messenger.setMockMethodCallHandler(ch,null);}
+        await db.closeForTesting();
+      }
+    });
+  }
+  test('AUD7 pet language, cursor and outstanding job',()async{
+    final db=await AppDatabase.createForTesting(databaseFactoryFfi);
+    final chat=_VoiceAudit(db);
+    const system=MethodChannel('ai_companion/system');
+    messenger.setMockMethodCallHandler(channel, (_) async=>true);
+    messenger.setMockMethodCallHandler(system, (_) async=>null);
+    try{
+      BackgroundChatCommandServer(db:db,controller:chat).start();
+      final now=DateTime.now();
+      for(var i=0;i<3;i++){
+        final id='a$i';
+        await db.insertMessage(ChatMessage(id:id,role:i==0?'user':'assistant',
+          content:'第$i条',createdAt:now.add(Duration(seconds:i)),languageVariants:{
+            if(i==2)ChatLanguage.english:ChatLanguageVariant(messageId:id,language:ChatLanguage.english,
+            content:'Hello there',segments:ChatSegmentCodec.parseAssistantText('Hello there')),
+          }));
+      }
+      for(final keys in ['zh0','en0','en1','ja1']){
+        await db.setSetting('chat_last_presented_assistant_id','a1');
+        await db.setSetting('tts_language',keys.substring(0,2));
+        await db.setSetting('show_foreign_replies',keys.substring(2));
+        final visible=await petCall('loadRecentMessages') as List;
+        final cursor=await db.getSetting('chat_last_presented_assistant_id');
+        chat.played.clear();
+        for(final id in ['a0','a1','a2','missing']){
+          await petCall('speakMessage',{'messageId':id});
+        }
+        print('AUD7 pet lang=$keys english=${visible.last["content"].toString().contains("Hello")} speech=${chat.played} cursor=$cursor');
+      }
+      final job=await db.createGenerationTurn(user:ChatMessage(id:'u2',role:'user',content:'新的任务',
+        createdAt:now.add(const Duration(seconds:4))),assistantMessageId:'a3',
+        model:'deepseek-v4-flash',reasoningEffort:'high');
+      for(final state in ['pending','running','retry_wait','awaiting_confirmation','failed']){
+        await (await db.database).update('generation_jobs',
+          {'status':state,'partial_content':'隐藏的候选','partial_reasoning':'准备中'},where:'id=?',whereArgs:[job.id]);
+        final snap=await petCall('generationSnapshot') as Map;
+        print('AUD7 pet job=$state sending=${snap["sending"]} phase=${snap["phase"]} candidate=${snap["content"]} same=${snap["generation_job_id"]==job.id} hint=${snap["status_text"]}');
+      }
+    } finally {
+      chat.dispose();
+      channel.setMethodCallHandler(null);
+      for(final ch in [channel,system]){messenger.setMockMethodCallHandler(ch,null);}
+      await db.closeForTesting();
+    }
+  });
 
   test('bridge acknowledges the durable turn while full reply remains unfinished', () async {
     final db = await AppDatabase.createForTesting(databaseFactoryFfi);

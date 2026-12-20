@@ -1,3 +1,10 @@
+import 'singing_model_lock_test.dart' as auditEntry6;
+import 'singing_performance_test.dart' as auditEntry5;
+import 'singing_checkpoint_resume_test.dart' as auditEntry4;
+import 'singing_chat_request_test.dart' as auditEntry3;
+import 'singing_chat_delivery_test.dart' as auditEntry2;
+import 'singing_authority_revision_test.dart' as auditEntry1;
+import 'singing_job_lifecycle_test.dart' as auditEntry0;
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
@@ -8,6 +15,14 @@ import 'package:ai_companion_localfirst/features/video/bili_source.dart';
 import 'package:ai_companion_localfirst/features/video/video_dialogue.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  group('batch7 singing_job_lifecycle',auditEntry0.main);
+  group('batch7 singing_authority_revision',auditEntry1.main);
+  group('batch7 singing_chat_delivery',auditEntry2.main);
+  group('batch7 singing_chat_request',auditEntry3.main);
+  group('batch7 singing_checkpoint_resume',auditEntry4.main);
+  group('batch7 singing_performance',auditEntry5.main);
+  group('batch7 singing_model_lock',auditEntry6.main);
   TestWidgetsFlutterBinding.ensureInitialized();
   test('one early cue leaves audible gaps available for transcription', () {
     expect(

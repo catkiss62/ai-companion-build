@@ -1,3 +1,10 @@
+import 'tts_text_processor_test.dart' as auditEntry6;
+import 'tts_structured_stream_parser_test.dart' as auditEntry5;
+import 'tts_sentence_segmenter_test.dart' as auditEntry4;
+import 'tts_queued_segment_packer_test.dart' as auditEntry3;
+import 'tts_provider_status_test.dart' as auditEntry2;
+import 'tts_policy_test.dart' as auditEntry1;
+import 'tts_genie_policy_test.dart' as auditEntry0;
 import 'dart:convert';
 import 'dart:io';
 
@@ -10,6 +17,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  group('batch7 tts_genie_policy',auditEntry0.main);
+  group('batch7 tts_policy',auditEntry1.main);
+  group('batch7 tts_provider_status',auditEntry2.main);
+  group('batch7 tts_queued_segment_packer',auditEntry3.main);
+  group('batch7 tts_sentence_segmenter',auditEntry4.main);
+  group('batch7 tts_structured_stream_parser',auditEntry5.main);
+  group('batch7 tts_text_processor',auditEntry6.main);
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(

@@ -48,6 +48,46 @@ void main() {
   Future<({int startMs, int endMs})?> resolve(SongChorusSource source) =>
       source.resolveChorus(recording(), isCancelled: () => false);
 
+
+  for(final qqReady in [true,false]){
+    test('AUD7 chorus routing $qqReady',()async{
+      final work=await Directory.systemTemp.createTemp('audit-chorus-');
+      addTearDown(()async{await work.delete(recursive:true);});
+      const title='测试歌曲';
+      final sample=[...ascii.encode('ID3'),...List<int>.filled(2048,0)];
+      var net=0,markers=0;
+      final src=SongSource(clientFactory:()=>MockClient((r)async{
+        if(r.url.host=='c.y.qq.com'){
+          return json({'data':{'song':{'list':[
+            if(qqReady){'songmid':'best','songname':title,'singer':[{'name':'歌手'}],'pay':{'payplay':0}}
+          ]}}});
+        }
+        if(r.url.host=='u.y.qq.com'){
+          return json({'req_0':{'data':{'sip':['http://media.qq.com/'],'midurlinfo':[
+            {'songmid':'best','result':0,'purl':'C400best.m4a'}
+          ]}}});
+        }
+        if(r.url.host=='media.qq.com'||r.url.host=='music.126.net') return http.Response.bytes(sample,200);
+        if(r.url.host=='music.163.com'){
+          net++;
+          if(r.url.path=='/api/song/enhance/player/url'){
+            return json({'data':[{'id':13,'url':'https://music.126.net/source.mp3','size':sample.length,'code':200}]});
+          }
+          return json({'result':{'songs':[{'id':13,'name':title,'artists':[{'name':'歌手'}],'duration':180000}]}});
+        }
+        return json({'code':-1});
+      }));
+      try{
+        final matched=await src.downloadSelection(title:title,directory:work,isCancelled:()=>false);
+        final chorus=withRequest((r)async{
+          markers++;
+          return json({'code':200,'chorus':[marker(31000,67000)]});
+        });
+        final range=await chorus.resolveChorus(matched,isCancelled:()=>false);
+        print('AUD7 sing chorus=$qqReady selected=${matched.provider} net=$net markers=$markers from=${range?.startMs} to=${range?.endMs}');
+      } on SongSourceException {print('AUD7 sing chorus=$qqReady failed');}
+    });
+  }
   test('只查询已取得的完整录音 ID，重复副歌选择最早的一整段', () async {
     var count = 0;
     final source = withRequest((req) async {
