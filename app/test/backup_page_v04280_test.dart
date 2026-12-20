@@ -143,6 +143,26 @@ void main() {
     expect(await db.getSetting(key), '0');
   });
 
+  test('lease report distinguishes deadline, actual blocker and protected media', () async {
+    processEpoch = currentProcess;
+    const writer = 'immersive_room_lease';
+    const media = SharedMediaLock.leaseKey;
+    const nonce = '33333333-3333-4333-8333-333333333333';
+    await db.setSetting(writer, '$previousProcess:$nonce|9999999999999');
+    await db.setSetting(media, '$currentProcess:$nonce|1');
+    final report = await db.localLeaseDiagnostics(const [
+      ...AppDatabase.transferWriterLeaseKeys, media, SnapshotRestoreCoordinator.leaseKey,
+    ]);
+    expect(report[writer]!['held'], isTrue);
+    expect(report[writer]!['blocksTransfer'], isFalse);
+    expect(report[media]!['held'], isFalse);
+    expect(report[media]!['expiredButProtected'], isTrue);
+    expect(report[SnapshotRestoreCoordinator.leaseKey]!['ownerCategory'], 'none');
+    expect(jsonEncode(report), isNot(contains(nonce)));
+    expect(jsonEncode(report), isNot(contains(currentProcess)));
+    expect(jsonEncode(report), isNot(contains(previousProcess)));
+  });
+
   test('backup skips only abandoned process writers, never a live sibling engine', () async {
     // Use real lease acquisition and an on-disk reopen. No expiry or
     // post-restart worker activity is required to unblock the backup.

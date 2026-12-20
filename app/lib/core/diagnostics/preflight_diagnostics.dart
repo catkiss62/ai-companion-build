@@ -311,17 +311,13 @@ class PreflightDiagnosticsService {
           await db.memoryLifecycleDiagnosticStats();
       final visionDiagnostics = await db.attachmentVisionDiagnosticStats();
       attachmentPipeline = await AttachmentPipelineTelemetry.snapshot(db);
-      final chatTurnLease =
-          await db.localLeaseDiagnostic('chat_turn_lease');
-      const stateWriterLeaseKeys = <String>[
+      final stateWriterLeases = await db.localLeaseDiagnostics(const [
         ...AppDatabase.transferWriterLeaseKeys,
+        DreamStore.leaseKey,
         AppDatabase.sharedMediaLeaseKey,
         SnapshotRestoreCoordinator.leaseKey,
-      ];
-      final stateWriterLeases = <String, Object?>{};
-      for (final key in stateWriterLeaseKeys) {
-        stateWriterLeases[key] = await db.localLeaseDiagnostic(key);
-      }
+      ]);
+      final chatTurnLease = stateWriterLeases['chat_turn_lease'];
       final autonomousActions =
           await db.autonomousActionDiagnosticStats(now: now);
       final autonomousBehaviors =

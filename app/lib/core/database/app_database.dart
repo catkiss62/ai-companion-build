@@ -20226,24 +20226,29 @@ class AppDatabase {
     'long_running_maintenance_lease',
   ];
 
+  Future<Map<String, String>> _readLocalLeases(List<String> keys) async {
+    if (keys.isEmpty) return const {};
+    final db = await database;
+    final placeholders = List.filled(keys.length, '?').join(',');
+    final rows = await db.query(
+      'settings',
+      columns: const ['key', 'value'],
+      where: 'key IN ($placeholders)',
+      whereArgs: keys,
+    );
+    return <String, String>{
+      for (final row in rows)
+        row['key'] as String: row['value'] as String? ?? '',
+    };
+  }
+
   /// Read the ordinary writers in one SQLite snapshot after freezing new work.
   /// The Android engines that issue these leases share the app process epoch.
   /// Skip a leftover lease only when both epochs are verifiably native and
   /// different. Never delete, release or renew a different engine's token.
   Future<String?> blockingTransferWriter() async {
-    final db = await database;
     final epoch = await _leaseOwnerEpoch();
-    final placeholders = List.filled(transferWriterLeaseKeys.length, '?').join(',');
-    final rows = await db.query(
-      'settings',
-      columns: const ['key', 'value'],
-      where: 'key IN ($placeholders)',
-      whereArgs: transferWriterLeaseKeys,
-    );
-    final leases = <String, String>{
-      for (final row in rows)
-        row['key'] as String: row['value'] as String? ?? '',
-    };
+    final leases = await _readLocalLeases(transferWriterLeaseKeys);
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final key in transferWriterLeaseKeys) {
       final raw = leases[key] ?? '';
@@ -20260,9 +20265,26 @@ class AppDatabase {
 
   Future<Map<String, Object?>> localLeaseDiagnostic(String key) async {
     final raw = await getSetting(key) ?? '';
+    return _leaseDiagnostic(key, raw, await _leaseOwnerEpoch(),
+        DateTime.now().millisecondsSinceEpoch);
+  }
+
+  /// Use one read and one reference time so entries can be compared, even
+  /// when several engines release their leases during preflight.
+  Future<Map<String, Map<String, Object?>>> localLeaseDiagnostics(
+      List<String> keys) async {
+    final epoch = await _leaseOwnerEpoch();
+    final leases = await _readLocalLeases(keys);
     final now = DateTime.now().millisecondsSinceEpoch;
+    return {
+      for (final key in keys)
+        key: _leaseDiagnostic(key, leases[key] ?? '', epoch, now),
+    };
+  }
+
+  Map<String, Object?> _leaseDiagnostic(
+      String key, String raw, String ownerEpoch, int now) {
     final until = _leaseUntil(raw);
-    final ownerEpoch = await _leaseOwnerEpoch();
     final relation = _leaseRelation(raw, ownerEpoch);
     return <String, Object?>{
       'held': until > now,
