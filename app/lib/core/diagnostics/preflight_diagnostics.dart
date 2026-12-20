@@ -2133,7 +2133,7 @@ class PreflightDiagnosticsService {
       },
     };
     final header = technical
-        ? '技术摘要 · 不含 JEV 上下文、聊天原文或原始日志。'
+        ? 'REDACTED LOCAL DIAGNOSTIC REPORT · 技术摘要 · 不含 JEV 上下文、聊天原文或原始日志。'
         : '私人完整诊断 · 附有 $count 条 JEV 判断记录（最多 ${JevUsageLog.limit} 条）。判断问题和上下文可能包含聊天原话，请勿公开。';
     return 'AI Companion $buildLabel · $header\n\n${const JsonEncoder.withIndent('  ').convert(output)}';
   }
