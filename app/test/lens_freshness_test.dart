@@ -1,8 +1,3 @@
-import 'singing_chat_surfaces_test.dart' as auditEntry4;
-import 'singing_request_panel_test.dart' as auditEntry3;
-import 'singing_record_playback_test.dart' as auditEntry2;
-import 'singing_song_chorus_test.dart' as auditEntry1;
-import 'singing_song_source_test.dart' as auditEntry0;
 import 'dart:typed_data';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -12,12 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-  group('batch7 singing_song_source',auditEntry0.main);
-  group('batch7 singing_song_chorus',auditEntry1.main);
-  group('batch7 singing_record_playback',auditEntry2.main);
-  group('batch7 singing_request_panel',auditEntry3.main);
-  group('batch7 singing_chat_surfaces',auditEntry4.main);
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
 

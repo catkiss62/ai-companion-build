@@ -1,7 +1,3 @@
-import 'singing_completion_chat_integration_test.dart' as auditEntry4;
-import 'qq_song_voice_v042305_test.dart' as auditEntry2;
-import 'qq_singing_portable_scope_test.dart' as auditEntry1;
-import 'qq_singing_requests_test.dart' as auditEntry0;
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/features/video/shared_video_task.dart';
@@ -13,11 +9,6 @@ import 'package:ai_companion_localfirst/features/video/video_reader.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-  group('batch7 qq_singing_requests',auditEntry0.main);
-  group('batch7 qq_singing_portable_scope',auditEntry1.main);
-  group('batch7 qq_song_voice_v042305',auditEntry2.main);
-  group('batch7 singing_completion_chat_integration',auditEntry4.main);
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
     '500 MiB gallery source stays in place; copying requires explicit consent',

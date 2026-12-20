@@ -1,5 +1,3 @@
-import 'package:ai_companion_localfirst/features/singing/singing_service.dart' show SingingJob, SingingService;
-import 'support/singing_wave.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_photo_library.dart';
 import 'package:ai_companion_localfirst/features/video/video_records.dart';
 import 'package:ai_companion_localfirst/core/sync/snapshot_restore_coordinator.dart';
@@ -234,47 +232,6 @@ void main() {
       );
   Future<void> writeArchive(Archive archive, String path) async =>
       File(path).writeAsBytes(ZipEncoder().encode(archive));
-
-
-  for(final mode in ['same','older']){
-    test('AUD7 sing restore $mode',()async{
-      final a=await service.exportBackupBundle();
-      final dir=await Directory(p.join(root.path,'support','singing','songs')).create(recursive:true);
-      const req='song-at-snapshot-b';
-      const attempt='00000000-0000-0000-0000-000000000001';
-      final id=SingingJob.idForRequest(req);
-      final wav=await File(p.join(dir.path,'$id.$attempt.wav')).writeAsBytes(testSingingWave(channels:2));
-      final job=SingingJob(id:id,requestId:req,attempt:attempt,createdAt:DateTime.now().millisecondsSinceEpoch,
-        scope:await db.getSetting(AppDatabase.videoRestoreScopeKey)??'',title:'临时演唱',aCappella:false,
-        status:'completed',durationMs:100,outputPath:wav.path);
-      final key='singing_record_v1:$id';
-      await db.setSetting(key,jsonEncode(job.toMap()));
-      final b=await service.exportBackupBundle();
-      final zip=await decode(b.filePath);
-      final containsAudio=zip.files.any((entry)=>entry.name.toLowerCase().endsWith('.wav'));
-      final settings=object(zip,'state.json')['tables']['settings'] as List;
-      final stored=settings.any((row)=>row['key']==key);
-      Future<String> reopen() async {
-        final f=SingingService(database:db,supportDirectory:()async=>Directory(p.join(root.path,'support')),
-          cacheDirectory:()async=>Directory(p.join(root.path,'temp')));
-        try{
-          await f.initialize();
-          return f.byId(id)?.status??'none';
-        }finally{f.dispose();}
-      }
-      final initial=await reopen();
-      await service.restoreBackupBundle(mode=='same'?b.filePath:a.filePath);
-      final firstIndex=(await db.getSetting(key))?.isNotEmpty==true;
-      final before=await wav.exists();
-      final first=await reopen();
-      final after=await wav.exists();
-      await service.restoreBackupBundle(b.filePath);
-      final secondIndex=(await db.getSetting(key))?.isNotEmpty==true;
-      final second=await reopen();
-      final last=await wav.exists();
-      print('AUD7 sing restore=$mode zipWav=$containsAudio zipIndex=$stored init=$initial firstIndex=$firstIndex wavBefore=$before first=$first wavAfter=$after secondIndex=$secondIndex second=$second last=$last');
-    });
-  }
 
   test('video archive follows ZIP timeline and rejects late or deleted results', () async {
     final records=VideoRecords(db);

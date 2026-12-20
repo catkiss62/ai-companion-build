@@ -1,8 +1,3 @@
-import 'dart:typed_data';
-import 'package:flutter/services.dart';
-import 'package:ai_companion_localfirst/core/ai/message_language_variant_service.dart';
-import 'package:ai_companion_localfirst/core/models/chat_language_variant.dart';
-import 'package:ai_companion_localfirst/core/models/chat_segment.dart';
 import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/ai/final_reply_route.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
@@ -132,25 +127,6 @@ class _DelegationObservedController extends ImmersiveRoomController {
   }
 }
 
-
-class _TranslatorAudit7 implements MessageLanguageVariantGateway {
-  int calls=0;
-  Completer<void>? reached, release;
-  @override
-  Future<List<ChatSegment>> translate({
-    required DeepSeekModelProfile model,
-    required String apiKey,
-    required String endpoint,
-    required List<ChatSegment> source,
-    required ChatLanguage target,
-  }) async {
-    calls++;
-    reached?.complete();
-    if(release!=null)await release!.future;
-    return source.map((segment)=>ChatSegment(kind:segment.kind,text:target==ChatLanguage.english?'Good morning!':'おはよう。')).toList();
-  }
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
@@ -216,89 +192,6 @@ void main() {
     // Explicit chronology avoids timestamp ties in the legacy regeneration query.
     await sql.update('immersive_messages', {'created_at': 2}, where: 'id = ?', whereArgs: [user.id]);
     await sql.update('immersive_messages', {'created_at': 3}, where: 'id = ?', whereArgs: [assistant.id]);
-  }
-
-
-
-  for(final mode in ['keep','regen','cutAgain','control']){
-    test('AUD7 tts late draft $mode',()async{
-      await seedDraft();
-      final messenger=TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      const channel=MethodChannel('ai_companion/tts');
-      messenger.setMockMethodCallHandler(channel,(call) async =>call.method=='claimPlayback'?1:null);
-      addTearDown(()=>messenger.setMockMethodCallHandler(channel,null));
-      final entered=Completer<void>(), release=Completer<void>();
-      final gateway=_TranslatorAudit7()..reached=entered..release=release;
-      final c=ImmersiveRoomController(roomId:room.id,db:db,client:_ReplyClient(truncate:mode=='cutAgain'),languageVariantGateway:gateway);
-      controllers.add(c);
-      await c.initialize();
-      final old=c.incompleteReplyDraft!;
-      final t=c.speakMessage(old,language:ChatLanguage.english);
-      await entered.future.timeout(const Duration(seconds:2),onTimeout:(){});
-      await c.stopSpeech();
-      if(mode=='regen'||mode=='cutAgain'){
-        await c.regenerateIncompleteReply();
-      }else if(mode=='keep'){
-        await c.confirmIncompleteReply();
-      }
-      final before=c.incompleteReplyDraft?.content;
-      final raw=await db.getSetting(draftKey());
-      release.complete();
-      await t;
-      final after=c.incompleteReplyDraft?.content;
-      if(mode=='cutAgain'){ await c.confirmIncompleteReply(); }
-      if(mode=='regen'||mode=='keep')await c.send('再聊一句。');
-      final stored=await repository.messagesForRoom(room.id);
-      print('AUD7 tts lateDraft=$mode entered=${entered.isCompleted} before=$before rawHasNew=${raw?.contains("她轻轻点头")} after=$after block=${c.error?.contains("请先处理")} saved=${stored.where((m)=>m.isAssistant).map((m)=>m.content).toList()}');
-    });
-  }
-  for (final path in ['send','regenerate','regenerateLatest','confirm']) {
-    for (final lang in ['zh','en']) {
-      test('AUD7 tts immersive $path $lang',()async{
-        await db.setSettingsAtomically({'tts_language':lang,'tts_enabled':'1','auto_tts':'1','tts_reading_scope':'full_text'});
-        final messenger=TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-        const channel=MethodChannel('ai_companion/tts');
-        var lease=0;
-        final played=<String>[];
-        final ended=Completer<void>(), release=Completer<void>();
-        messenger.setMockMethodCallHandler(channel,(call)async{
-          final a=call.arguments is Map?call.arguments as Map:const {};
-          if(call.method=='claimPlayback')return ++lease;
-          if(const {'initialize','prepareLanguage','configureAutoAffinity','status'}.contains(call.method)){
-            return {'available':true,'initialized':true,'autoAffinityEnabled':a['enabled']==true};
-          }
-          if(call.method=='generate'){
-            played.add('${a["language"]}/${a["text"]}');
-            return Uint8List.fromList([1,2,3]);
-          }
-          if(call.method=='finishAudioStream'){
-            if(!ended.isCompleted)ended.complete();
-            await release.future;
-            return true;
-          }
-          if(const {'beginAudioStream','enqueueAudio'}.contains(call.method))return true;
-          return null;
-        });
-        addTearDown((){
-          if(!release.isCompleted)release.complete();
-          messenger.setMockMethodCallHandler(channel,null);
-        });
-        await seedExisting(path);
-        final gateway=_TranslatorAudit7();
-        final c=ImmersiveRoomController(roomId:room.id,db:db,client:_ReplyClient(),languageVariantGateway:gateway);
-        controllers.add(c);
-        await c.initialize();
-        await start(c,path);
-        await ended.future.timeout(const Duration(milliseconds:850),onTimeout:(){});
-        final reply=c.messages.where((m)=>m.isAssistant).lastOrNull;
-        final id=reply?.id??'missing';
-        final at=c.ttsState;
-        print('AUD7 tts immersive=$path/$lang committed=${reply!=null} err=${c.error!=null} translated=${gateway.calls} variants=${reply?.languageVariants.length} claims=$lease generated=$played didFinish=${ended.isCompleted} active=${at.phase.name} stream=${at.ownerId?.startsWith("stream:")} matches=${at.ownerId==id} bubble=${c.ttsPhaseForMessage(id).name}');
-        release.complete();
-        await c.ttsPlayback.waitUntilIdle().timeout(const Duration(seconds:2),onTimeout:(){});
-        await Future<void>.delayed(const Duration(milliseconds:10));
-      });
-    }
   }
 
   for (final path in ['send', 'regenerate', 'regenerateLatest', 'confirm']) {

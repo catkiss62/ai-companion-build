@@ -191,12 +191,6 @@ void main() {
     expect(find.text('0:00 / 0:12'), findsOneWidget);
     await tester.tap(find.byTooltip('暂停'));
     await tester.pump();
-
-    int states()=>calls.where((c)=>c.method=='state').length;
-    final first=states();
-    for(var j=0;j<20;j++){await tester.pump(const Duration(milliseconds:500));}
-    final paused=states()-first;
-    print('AUD7 sing paused=10s playing=$playing state=$paused');
     expect(find.byTooltip('播放'), findsOneWidget);
     await tester.tap(find.text('关闭'));
     await tester.pumpAndSettle();

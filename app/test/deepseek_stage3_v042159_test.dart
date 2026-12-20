@@ -19,40 +19,6 @@ void main() {
     CaicaiLive2DService.acceptProfile({'profile':'caicai','profile_generation':0});
     CaicaiLive2DService.editor.value=null;
   });
-
-  for(final ok in [true,false]) {
-    testWidgets('AUD7 live UI persistence $ok', (tester) async {
-      final calls=<Map>[];
-      CaicaiLive2DService.acceptProfile({'profile':'deepseek-avatar','profile_generation':77});
-      messenger.setMockMethodCallHandler(channel,(call) async {calls.add(call.arguments as Map); return ok;});
-      var failed=false;
-      Future<void> show(double v) => tester.pumpWidget(MaterialApp(home:Scaffold(body:SingleChildScrollView(child:DeepseekCalibrationControls(
-        status:{'deepseek_appearance':{'smallForm':v}}, busy:false,
-        run:(fn) async {try{await fn();}catch(_){failed=true;}},
-        preview:(method,[v]) async {},
-      )))));
-      Slider slider()=>tester.widgetList<Slider>(find.byType(Slider)).firstWhere((s)=>s.divisions==100);
-      await show(.63);
-      final start=slider().value;
-      slider().onChanged!(.29);
-      slider().onChangeEnd!(.29);
-      await tester.pumpAndSettle();
-      await show(ok ? .29 : .63);
-      final after=slider().value;
-      await show(.77);
-      final restored=slider().value;
-      await tester.pumpWidget(const MaterialApp(home:Scaffold(body:SizedBox.shrink())));
-      await show(.77);
-      final reopened=slider().value;
-      print('AUD7 live=ui ok=$ok start=$start after=$after restored=$restored reopened=$reopened failed=$failed calls=${calls.map((m)=>m["method"]).toList()}');
-      CaicaiLive2DService.editor.value={'mode':'head'};
-      await tester.pumpWidget(const MaterialApp(home:Scaffold(body:CaicaiStageEditor(mode:'head',initial:{
-        'scale':1.0,'headRect':[.2,.1,.7,.35],
-      }))));
-      await tester.tap(find.text('确认'));await tester.pumpAndSettle();
-      print('AUD7 live=editor ok=$ok last=${calls.last["method"]} closed=${CaicaiLive2DService.editor.value==null} error=${find.textContaining("保存失败").evaluate().isNotEmpty}');
-    });
-  }
   test('JEV offers independent full lean and visible head/body in the same one request', () async {
     var calls=0;Map? sent;
     final gateway=JevDecisionGateway(enabledReader:() async=>true,keyReader:() async=>'test',

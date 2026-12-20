@@ -686,47 +686,6 @@ void main() {
     expect(visited, ['b23.tv']);
   });
 
-
-  for(final mode in ['direct','accepted','search','audio','large','searchLarge']){
-    test('AUD7 song transfer $mode',()async{
-      const id='BV1234567890';
-      const title='测试歌曲';
-      final audio=container('soun');
-      final downloads=<String>[];
-      final hosts=<String>[];
-      final source=SongSource(clientFactory:()=>MockClient((r)async{
-        hosts.add(r.url.host);
-        if(r.url.host=='c.y.qq.com') return json({'data':'来源格式暂已改变'});
-        if(r.url.host=='music.163.com') return json({'result':{}});
-        if(r.url.path=='/x/web-interface/search/type'){
-          return json({'code':0,'data':{'result':[{'bvid':id,'title':'官方 MV《测试歌曲》'}]}});
-        }
-        if(r.url.path=='/x/web-interface/view'){
-          return json({'code':0,'data':{'bvid':id,'videos':1,'title':'官方 MV《测试歌曲》',
-            'pages':[{'page':1,'duration':200,'cid':12,'part':title}]}});
-        }
-        if(r.url.path=='/x/player/playurl'){
-          return json({'code':0,'data':{'cid':12,'timelength':200000,
-            if(mode=='audio')'dash':{'audio':[{'baseUrl':'https://media.test/audio'}]}
-            else 'durl':[{'url':'https://media.test/combined','size':mode.toLowerCase().endsWith('large')?140*1024*1024:audio.length}]}});
-        }
-        if(r.url.host=='media.test'){
-          downloads.add(r.url.path);
-          return http.Response.bytes(audio,200);
-        }
-        return json({'code':-1});
-      }));
-      var outcome='';
-      try{
-        final result=await source.downloadSelection(title:title,
-          sourceLink:mode.startsWith('search')||mode=='audio'?'':'https://www.bilibili.com/video/$id',
-          allowMuxed:mode=='accepted',directory:work,isCancelled:()=>false);
-        outcome=result.provider;
-      }on SongSourceConfirmation {outcome='asked';}
-       on SongSourceException {outcome='refused';}
-      print('AUD7 sing bili=$mode downloads=$downloads result=$outcome hosts=${hosts.toSet()}');
-    });
-  }
   for (final muxed in [false, true]) {
     test('指定 B 站分 P 用实际标题，合流在传输前征求同意：$muxed', () async {
       final downloads = <String>[];
