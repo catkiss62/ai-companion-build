@@ -1,3 +1,4 @@
+import 'package:ai_companion_localfirst/core/perception/perception_interpreter.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -46,6 +47,39 @@ void main() {
     deviceEvents: states,
     signals: signals,
   );
+
+
+  for(final scenario in ['pickup','afterPickup','steady','locked','off','sameApp','shortVisits']){
+    test('AUD4 rhythm activity $scenario',() {
+      final ref=DateTime(2026,10,6,14);
+      DateTime atSec(int seconds)=>ref.add(Duration(seconds:seconds));
+      UsageEventInfo e(int sec, [String type='foreground'])=>UsageEventInfo(
+        packageName:'com.microsoft.emmx',appLabel:'Edge',appCategory:'browser',
+        timestamp:atSec(sec),eventType:type);
+      final stale=scenario=='pickup'||scenario=='afterPickup';
+      final events=<UsageEventInfo>[
+        if(stale)e(-15*60) else e(0),
+        if(scenario=='sameApp')for(int min=2;min<40;min+=2)e(min*60),
+        if(scenario=='shortVisits')for(int min=0;min<40;min++)...[
+          if(min>0)e(min*60),e(min*60+55,'background')]
+      ];
+      final on=scenario!='off',locked=scenario=='locked';
+      final now=atSec(40*60);
+      final device=<Map<String,Object?>>[
+        if(stale)...[
+          {'event_type':'screen_off','occurred_at':atSec(-600).millisecondsSinceEpoch},
+          {'event_type':'user_present','occurred_at':atSec((scenario=='pickup'?39:35)*60).millisecondsSinceEpoch},
+        ],
+      ];
+      final info=const PerceptionInterpreter().interpret(usage:events,deviceStateEvents:device,
+        recentSignals:const [],deviceState:DevicePerceptionState(usageAccess:true,screenInteractive:on,
+        deviceLocked:locked,notificationListenerConnected:false,accessibilityConnected:false),now:now);
+      final fresh=PhoneActivityEvidence.collect(now:now,previousAt:atSec(36*60),
+        wasInteractive:true,interactive:on&&!locked,usage:events,deviceEvents:device,signals:const []);
+      final facts=info.observations.where((o)=>o.kind=='current_app'||o.kind=='recent_activity').map((o)=>o.summary).toList();
+      print('AUD4 rhythm phone=$scenario reset=${fresh.reset} minutes=${fresh.activeMinutes.toStringAsFixed(2)} current=${info.currentAppLabel} dominant=${info.dominantActivityMinutes} busy=${info.busyScore.toStringAsFixed(3)} facts=$facts');
+    });
+  }
 
   test('cold start, upgrade and long unobserved gaps establish a baseline', () {
     for (final evidence in [

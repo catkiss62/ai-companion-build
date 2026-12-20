@@ -447,6 +447,48 @@ void main() {
     });
   }
 
+
+  for (final mode in ['success','notify_error','preempt','wait']) {
+    test('AUD4 delivery transport $mode',() async {
+      final (id,thoughtId)=await seedReady();
+      var notice=0,calls=0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel,(call) async {
+          if(call.method=='postCompanionNotification') {
+            notice++;
+            if(mode=='notify_error') throw PlatformException(code:'synthetic');
+          }
+          return null;
+        });
+      final e=engine(writer:(_)async{
+        calls++;
+        if (mode=='preempt' && calls==1) {
+          await db.insertMessage(ChatMessage(id:'interrupted',role:'user',
+            content:'我回来啦',createdAt:DateTime.now().add(const Duration(seconds:1))));
+        }
+        return _answer(mode=='wait'?'WAIT':_reply);
+      });
+      String result='pending';
+      try {
+        final r=await e.evaluate(forceForDebug:true,forcedThoughtIdForDebug:thoughtId);
+        result='${r.sent}';
+      } catch (error) {
+        result='exception-${error.runtimeType}';
+      }
+      final sql=await db.database;
+      final m=await sql.query('messages',where:'is_proactive=1');
+      final f=await sql.query('proactive_feedback');
+      final page=(await sql.query('public_web_candidates',where:'id=?',whereArgs:[id])).firstOrNull;
+      final thought=await db.thoughtById(thoughtId);
+      var n=m.length;
+      if(mode=='notify_error'||mode=='success') {
+        try {await e.evaluate(forceForDebug:true,forcedThoughtIdForDebug:thoughtId);} catch(_){}
+        n=(await sql.query('messages',where:'is_proactive=1')).length;
+      }
+      print('AUD4 delivery transport=$mode result=$result messages=${m.length}/$n prompts=$calls notifications=$notice actions=${thought?.actionCount} page=${page?["lifecycle_state"]} feedback=${f.length}');
+    });
+  }
+
   test('real evaluate commits a current ready page and its thought once', () async {
     final (id, thoughtId) = await seedReady();
     var calls = 0;

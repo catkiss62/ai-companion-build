@@ -1,3 +1,4 @@
+import 'package:ai_companion_localfirst/core/desire/deferred_followup_engine.dart';
 import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
@@ -71,6 +72,46 @@ void main() {
     } finally { client.close(); }
   }
 
+  Future<void> auditRespond(String text, String reported, {bool withFeedback=true,
+      String question='车票买好了吗？', String? thread='ticket'}) async {
+    final then = DateTime.now().subtract(const Duration(minutes:1));
+    final outgoing = ChatMessage(id:'ask',role:'assistant',content:question,
+      isProactive:withFeedback,createdAt:then);
+    final user = ChatMessage(id:'u',role:'user',content:text,
+      createdAt:then.add(const Duration(seconds:1)));
+    final reply = ChatMessage(id:'a',role:'assistant',content:'知道啦。',
+      createdAt:then.add(const Duration(seconds:2)));
+    for (final m in [if (question.isNotEmpty) outgoing,user,reply]) { await db.insertMessage(m); }
+    if(withFeedback) {
+      await db.createProactiveFeedback(proactiveMessageId:outgoing.id,
+        topicKey:topic, threadId:thread, sentAt:then);
+      final feedback = (await db.latestPendingProactiveFeedback())!;
+      await db.resolveProactiveFeedback(id:feedback.id,userResponseMessageId:user.id,
+          latencySeconds:1,responseBucket:'quick',userTextLength:text.length,responseQuality:.8);
+    }
+    final result = {
+      'threads':[], 'thoughts':[], 'relationship_events':[], 'desire_pulses':{},
+      'memories':[], 'proactive_followup':{'outcome':reported, 'resolution':.35},
+    };
+    final client = DeepSeekClient(client:MockClient((_) async => http.Response(
+      jsonEncode({'choices':[{'message':{'content':jsonEncode(result)},'finish_reason':'stop'}]}),
+      200,headers:{'content-type':'application/json; charset=utf-8'})));
+    try {
+      await MemoryExtractor(db:db,client:client,desireEngine:DesireEngine(db))
+          .extractFromTurn(user:user,assistant:reply);
+    } finally { client.close(); }
+  }
+
+
+  for(final text in ['车票还没买，作业已经做完了','车票还在挑，会议已经取消了',
+      '车票已经买好了','车票搞定了','作业已经做完了']) {
+    test('AUD4 delivery neutral $text',()async {
+      await auditRespond(text, 'acknowledged');
+      final thread=(await db.unfinishedThreadById('ticket'))!;
+      final f=await sql.query('proactive_feedback',columns:['outcome']);
+      print('AUD4 delivery neutral=$text state=${thread.status} scheduled=${thread.followupDueAt!=null} feedback=$f');
+    });
+  }
   for (final testCase in [
     ('我打算明天做完','resolved'),('我没取消，照旧','dismissed'),
     ('什么时候能做完？','resolved'),('我还在办公室','resolved'),
@@ -83,6 +124,44 @@ void main() {
       expect(thread.isActive,isTrue);
       expect(thread.followupDueAt,isNotNull);
       expect(await sql.query('memory_items',where:"fact_state IN ('completed','cancelled')"),isEmpty);
+    });
+  }
+
+
+  for (final text in ['车票已经搞定了','车票已经买好了','买好了','车票还没买','作业已经做完了',
+      '车票还没买，作业已经做完了','车票还在挑，会议已经取消了','车票还在挑，作业别再问我了',
+      '车票别再问了','暂时别再问我了','车票还没买，作业已经做完了，车票下周再买']) {
+    test('AUD4 delivery object $text', () async {
+      await respond(text,'resolved');
+      final thread=(await db.unfinishedThreadById('ticket'))!;
+      final m=await sql.query('memory_items',columns:['fact_state','content']);
+      final f=await sql.query('proactive_feedback',columns:['outcome']);
+      print('AUD4 delivery object=$text state=${thread.status} scheduled=${thread.followupDueAt!=null} result=$f facts=$m');
+    });
+  }
+  for (final mode in ['onlyTicket','bookOnly','both','distinct']) {
+    test('AUD4 delivery seed $mode', () async {
+      final bookTopic=mode=='distinct'?'book.review':topic;
+      if(mode!='onlyTicket') {
+        await db.upsertUnfinishedThread(id:'book',title:'买课本',
+          detail:'等主人反馈课本情况',importance:.65,topicKey:bookTopic);
+        await db.scheduleUnfinishedThreadFollowup('book',
+          dueAt:DateTime.now().subtract(const Duration(hours:2)));
+      }
+      if(mode!='bookOnly') await db.scheduleUnfinishedThreadFollowup('ticket',
+        dueAt:DateTime.now().subtract(const Duration(hours:1)));
+      final e=DeferredFollowupEngine(db:db);
+      final first=await e.seedDue();
+      final second=await e.seedDue();
+      final thoughts=await sql.query('thoughts',columns:['text','topic_key','fed_count'],
+        where:"source='deferred_followup'");
+      final found=<String>[];
+      for(final row in thoughts) {
+        final linked=await db.activeUnfinishedThreadByTopic(row['topic_key'] as String);
+        found.add('${row["text"]}/${row["fed_count"]}=>${linked?.id}');
+      }
+      final rows=await sql.query('unfinished_threads',where:'followup_seeded_at IS NOT NULL',columns:['id'],orderBy:'id');
+      print('AUD4 delivery seed=$mode seeds=$first/$second rows=$rows targets=$found');
     });
   }
 

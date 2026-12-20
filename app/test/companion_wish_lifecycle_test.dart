@@ -1,3 +1,6 @@
+import 'package:ai_companion_localfirst/core/wishes/wish_shared_play.dart';
+import 'package:ai_companion_localfirst/core/mcp/cedar_toy_activity.dart';
+import 'package:ai_companion_localfirst/core/wishes/wish_review_material.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -648,6 +651,114 @@ void main() {
       await db.importAll(snapshot);
       expect((await WishStore(db).load()).single.state, 'abandoned');
       expect(await WishStore(db).prompt(gameOnly: true, now: now), '');
+    });
+
+    for(final phrase in ['算了','不玩','不玩了','今天不玩了']) {
+      test('AUD4 wish short refusal $phrase',()async{
+        await seed();
+        await db.insertMessage(ChatMessage(id:'offer',role:'assistant',isProactive:true,
+          content:'咱们继续去钓新图鉴吗？',createdAt:at.add(const Duration(minutes:2))));
+        await db.insertMessage(ChatMessage(id:'user-1',role:'user',content:phrase,createdAt:at.add(const Duration(minutes:3))));
+        var calls=0, seen=false;
+        final engine=WishEngine(db,reviewer:(material)async{
+          calls++;seen=seen||jsonEncode(material).contains(phrase);
+          return {'updates':[{'id':'w','state':'paused','quote':phrase,'evidence_id':'chat:user-1',
+            'progress':'用户说先停一下钓鱼','same_target':true,'confidence':.97,'observed':true}]};
+        });
+        final ok=await engine.maybeRefresh(now:at.add(const Duration(minutes:5)));
+        final result=(await WishStore(db).load()).single;
+        final diag=jsonDecode(await db.getSetting(WishEngine.diagnosticKey)??'{}');
+        print('AUD4 wish refusal=$phrase calls=$calls seen=$seen ok=$ok status=${result.state} hold=${result.manualHold} reason=${diag["reason"]}');
+      });
+    }
+    for(final action in ['active','completed','abandoned']) {
+      test('AUD4 wish removed source $action',()async{
+        final store=WishStore(db);
+        await store.initialize();
+        final w=CompanionWish(id:'w',goal:'想听你分享最喜欢的颜色',reason:'想多了解你',route:'user',participation:'user',
+          criterion:'用户说出最喜欢的颜色和缘由',completionKind:'user_text',createdAt:at,updatedAt:at);
+        await store.save([w],expected:await db.getSetting(WishStore.stateKey)??'',fence:(await db.captureBrainWorkFence())!);
+        final phrase=action=='active'?'我最喜欢薄荷绿，原因下次跟你说':action=='completed'?'我最喜欢薄荷绿，因为像春天':'我不想再聊喜欢的颜色了，放下这个愿望吧';
+        final u=ChatMessage(id:'u',role:'user',content:phrase,createdAt:at.add(const Duration(minutes:1)));
+        final job=await db.createGenerationTurn(user:u,assistantMessageId:'a',model:'test',reasoningEffort:'high');
+        final claimed=(await db.claimGenerationJob(job.id))!;
+        await db.completeGenerationJobIfCurrent(jobId:claimed.id,runToken:claimed.runToken,
+          assistant:ChatMessage(id:'a',role:'assistant',content:'我听到了。',createdAt:at.add(const Duration(minutes:2))));
+        final now=at.add(const Duration(minutes:5));
+        final engine=WishEngine(db,reviewer:(material)async=>{'updates':[{
+          'id':'w','state':action,'evidence_id':'chat:u','quote':phrase,'wish_quote':'最喜欢的颜色',
+          'progress':action=='abandoned'?'已放下颜色话题':'用户最喜欢薄荷绿','same_target':true,'confidence':.97,'observed':true,
+        }]});
+        final ok=await engine.maybeRefresh(now:now);
+        final before=(await store.load()).single;
+        final redo=await db.restartLatestCompletedReply('a');
+        final stop=await db.cancelGenerationJobByUser(job.id);
+        final after=(await store.load()).single;
+        final prompt=await store.prompt(now:now,includeCompleted:true);
+        final ev=await engine.collect(now,wishes:[after]);
+        final gone=(await db.messageById('u'))==null;
+        print('AUD4 wish withdrawal=$action ok=$ok redo=${redo!=null} stop=$stop gone=$gone raw=${ev.any((e)=>e.id=="chat:u")} state=${before.state}/${after.state} source=${after.evidenceIds.contains("chat:u")} notes=${after.notes.length} progress=${after.progress} visible=${after.progress.isNotEmpty&&prompt.contains(after.progress)}');
+      });
+    }
+    for(final n in [0,1,3]){
+      test('AUD4 wish active truncation $n',()async{
+        final now=at.add(const Duration(days:1));
+        final store=WishStore(db);
+        await store.initialize();
+        CompanionWish goal(String id,String status)=>CompanionWish(id:id,goal:'一起讨论$id',reason:'一起读书',
+          criterion:'收到用户实际感想',state:status,route:'user',participation:'user',completionKind:'user_text',createdAt:at,updatedAt:now);
+        final all=[for(var i=0;i<n;i++)goal('finished-$i','completed'),for(var i=0;i<4;i++)goal('current-$i','active')];
+        await store.save(all,expected:await db.getSetting(WishStore.stateKey)??'',fence:(await db.captureBrainWorkFence())!);
+        final main=await store.prompt(now:now,includeCompleted:true);
+        final explicit=await store.prompt(now:now,selectedId:'current-3');
+        print('AUD4 wish entries recent=$n active=${all.where((w)=>w.active&&main.contains(w.id)).length} named=${explicit.contains("current-3")}');
+      });
+    }
+    test('AUD4 wish lens photo and game contrasts',() {
+      for(final phrase in ['桌上有蓝鲸玩偶','桌上有蓝鲸玩偶，旁边没有人','桌上没有蓝鲸玩偶','桌上疑似有蓝鲸玩偶']) {
+        for(final kind in ['lens_observation','user_photo']) {
+          final w=CompanionWish(id:'w',goal:'想亲眼看看蓝鲸玩偶',reason:'很好奇',route:'user',
+            criterion:'看到桌上的蓝鲸玩偶',completionKind:'user_visual',createdAt:at,updatedAt:at);
+          final e=WishEvidence(id:'e',kind:kind,text:phrase,vision:phrase,at:at.add(const Duration(hours:1)));
+          final payload=update(quote:phrase);
+          payload['updates'][0]['visual_suffices']=true;
+          final err=WishReviewMaterial.responseError([w],payload,{'e'});
+          final result=apply(w,e,payload).single;
+          print('AUD4 wish visual=$kind phrase=$phrase invalid=$err result=${result.state}');
+        }
+      }
+      for(final criterion in ['猜中这局谜底','猜出这局谜底','在本局获得胜利','赢下这场比赛','本局赢一次']){
+        final w=CompanionWish(id:'w',goal:'想体验新挑战',reason:'想试试看',route:'game',
+            criterion:criterion,completionKind:'game_result',gameId:'fishing',createdAt:at,updatedAt:at);
+        const reply='{"success":false,"correct":false,"won":false}';
+        final result=apply(w,event(text:reply),update(quote:reply)).single;
+        print('AUD4 wish game criterion=$criterion result=${result.state}');
+      }
+    });
+
+    test('AUD4 wish contrast real game actions and successful outcome',() {
+      final now=at.add(const Duration(hours:2));
+      final user=<String,Object?>{'role':'human','round_id':'one','answer':'蓝色信封','at':at.add(const Duration(hours:1)).toIso8601String()};
+      final ai=<String,Object?>{...user,'role':'bound_machine','answer':'白色信封'};
+      List<WishEvidence> collect(List<Map<String,Object?>> rows) {
+        final event=CedarGameEvent(id:'game-event',kind:'outcome',createdAt:now,
+          summary:jsonEncode({'room_id':'room','won':false,'solved':false,'events':rows}));
+        final game=CedarGameSession(id:'session',gameId:'puzzle',guide:'',guideComplete:false,
+          mode:CedarParticipationMode.coPlay,phase:CedarActivityPhase.active,updatedAt:now,events:[event]);
+        return WishSharedPlay.collect(game,now);
+      }
+      final both=collect([user,ai]);
+      print('AUD4 wish players single=${collect([user]).length} cross=${collect([user,{...ai,"round_id":"two"}]).length} together=${both.length}');
+      for(final criterion in ['一起在同一局猜一次','一起猜中这局谜底','一起猜出这局谜底','一起解开这局谜题','一起赢下这局比赛']){
+        final w=CompanionWish(id:'w',goal:'想和你玩游戏',reason:'想一起试试',route:'user',participation:'both',
+          criterion:criterion,completionKind:'shared_play',gameId:'puzzle',createdAt:at,updatedAt:at);
+        final e=both.firstOrNull;
+        if(e==null)continue;
+        final result=WishPolicy.apply(wishes:[w],payload:{'updates':[{
+          'id':w.id,'state':'completed','evidence_id':e.id,'quote':'蓝色信封','confidence':.98,'observed':true,'same_target':true
+        }]},evidence:both,now:now,canGenerate:false,catalogIds:{'puzzle'}).single;
+        print('AUD4 wish shared=$criterion hasVerdict=${e.text.contains("solved")} result=${result.state}');
+      }
     });
     test('disabled phone makes no call and exposes no wish prompt', () async {
       await seed();
