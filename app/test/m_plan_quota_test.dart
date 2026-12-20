@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ai_companion_localfirst/core/ai/background_cost_policy.dart';
+import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/ai/m_plan_quota.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -235,6 +236,53 @@ void main() {
       expect(await BackgroundCostPolicy.deferredUntil(db, instant, config: secure), isNull);
       await db.setSetting(BackgroundCostPolicy.enabledKey, '0');
       expect(await BackgroundCostPolicy.deferrable(db, () => check('creative_build')), isNull);
+    });
+
+    test('audit612b-usage', () async {
+      Future<void> post(String tag, String lane) => ModelUsageTelemetry.record(db, DeepSeekUsageEvent(
+        lane: lane, executionId: tag, inputTokens: 15, outputTokens: 2,
+        cacheHitTokens: 4, cacheMissTokens: 11, streaming: true, provider: 'deepseek',
+        promptShape: const DeepSeekPromptShape(messages: [],toolCount:0,toolCharacters:0,toolHash:'')));
+      Future<int> count() async => (jsonDecode((await db.getSetting(ModelUsageTelemetry.settingKey))!) as List).length;
+      await post('s1','final_reply');
+      await post('s2','qq_private_reply');
+      final before=await count();
+      expect(before,2);
+      final delta=<int>[];
+      for (int i=0;i<3;i++) {
+        final n=await count();
+        await Future.wait([post('x$i','final_reply'),post('y$i','qq_private_reply')]);
+        delta.add((await count())-n);
+      }
+      final now=DateTime.now();
+      await Future.wait([for (int k=0;k<2;k++) ModelUsageTelemetry.recordPlanAttempt(db,{
+        'at':now.millisecondsSinceEpoch, 'id':'receipt$k', 'lane':'final_reply',
+        'usage':{'prompt_tokens':15,'completion_tokens':2}})]);
+      final held=(await ModelUsageTelemetry.planDaily(db,now:now))['total'];
+      print('AUD612B charge serial=$before parallelPairIncrements=$delta separatePlan=$held');
+    });
+
+    test('audit612b-credits', () async {
+      final paths=<String>[];
+      for (final credits in [false,true]) {
+        await FirstChannelPlan(enabled:true, apiKey:plan.apiKey, model:plan.model,
+            allowCredits:credits).save(secure);
+        for (final q in [1,2,0]) {
+          MPlanQuota.invalidate(plan.apiKey);
+          var gets=0;
+          final picked=await http.runWithClient(() => FirstChannelSession().request<String>(
+            secure:secure, apiKey:'official-test',endpoint:official, model:'deepseek-v4-flash',
+            timeout:const Duration(seconds:10),usageLane:'final_reply',
+            send:(target,budget) async => target.isPlan?'plan':'official'),
+            ()=>MockClient((req) async {
+              gets++;
+              return q==0?http.Response('',429):http.Response(jsonEncode(_quota(status:q)),200);
+            }));
+          paths.add('$credits/$q:$picked(get$gets)');
+        }
+      }
+      MPlanQuota.invalidate(plan.apiKey);
+      print('AUD612B charge creditsWeekly=$paths');
     });
 
     test('record on request and usage report once, never bill the plan as unpriced official', () async {

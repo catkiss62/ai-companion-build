@@ -137,4 +137,13 @@ void main() {
     final jobs = await sql.query('settings', where: 'key LIKE ?', whereArgs: ['${ModelDialogueRepository.archivePrefix}%']);
     expect(jobs, isEmpty);
   });
+
+  test('AUD612B single participant summary',() async {
+    final r=await create();
+    await turn(r);
+    await repository.end(r.id);
+    await ModelDialogueArchiveWorker(db,generate:(a,b,c)async=>result()..['gemini_view']='').drainOne();
+    final items=await memories();
+    print('AUD612B oneSpeaker count=${items.length} content=${items.map((m)=>m["content"])}');
+  });
 }

@@ -1,3 +1,5 @@
+import 'package:ai_companion_localfirst/core/models/world_book_turn_context.dart';
+import 'package:ai_companion_localfirst/core/reference/world_book_history_policy.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -47,6 +49,50 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
 
+
+  for (final mode in ['http','ok','open','length','wait']) {
+    test('AUD2 background delivery $mode', () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+      final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(db.closeForTesting);
+      final secure = SecureConfig.instance;
+      await secure.saveFirstProfile('first','https://first.invalid/v1/chat/completions');
+      await secure.writeChatProvider(ChatApiProvider.aiWangYouGemini);
+      await secure.writeAiWangYouApiKey('second');
+      await secure.writeAiWangYouEndpoint('https://second.invalid/v1/chat/completions');
+      await secure.writeAiWangYouModel('second-selected');
+      await secure.writeThirdChannel(const ThirdChannelConfig(enabled: true, modelName: 'third-selected',
+          baseUrl: 'https://third.invalid/v1', apiKey: 'third'));
+      final posts=<String>[];
+      final notices=<String>[];
+      Future<http.Response> reply(http.Request r) async {
+        if(r.url.path=='/health') return http.Response('{"status":"ok"}',200);
+        posts.add(r.url.host);
+        if(r.url.host=='third.invalid') {
+          if(mode=='http') return http.Response('no',503);
+          if(mode=='wait') return _events({'content':'WAIT'});
+          if(mode=='open') return _events({'content':'「我完成了'});
+          if(mode=='length') return _events({'content':'「我完成了'},finish:'length');
+        }
+        return _events({'content':'「我完成了。」'});
+      }
+      final client=DeepSeekClient(secureConfig:secure,
+         streamClientFactory:()=>MockClient(reply),
+         thirdClientFactory:()=>ThirdChannelClient(clientFactory:()=>MockClient(reply)));
+      addTearDown(client.close);
+      String status;
+      try {
+        final result=await writeAppDelivery(db:db,client:client,model:DeepSeekModelProfile.flash,
+          messages:const [{'role':'user','content':'交付这件作品'}],current:()async=>true,
+          lane:'creative_completion',executionId:'test-$mode',
+          onSecondaryFailure:(reason) async {notices.add(reason);});
+        status=result.model;
+      }catch(e){status=e.runtimeType.toString();}
+      expect(posts,isNotEmpty);
+      print('AUD2 delivery=$mode status=$status posts=$posts notices=$notices');
+    });
+  }
   for (final usePlan in [false, true]) {
     test('delivery snapshots first profile before saving other settings, plan=$usePlan', () async {
       FlutterSecureStorage.setMockInitialValues({});
@@ -88,7 +134,11 @@ void main() {
   }
 
   for (final scenario in [
+    'roleplay_ok', 'roleplay_draft',
     'manual_plan', 'plan_to_official', 'plan_draft', 'second_draft',
+    'audit_official_err', 'audit_second_err', 'audit_plan_err',
+    'audit_second_done', 'audit_second_eof', 'audit_second_open_err',
+    'audit_second_http429', 'audit_second_sse429', 'audit_plan_sse429',
     'third_after_plan', 'tool_eof', 'tool_bad_tail', 'tool_done_partial', 'thought_eof',
   ]) {
     test('first-channel durable generation / $scenario', () async {
@@ -102,14 +152,16 @@ void main() {
       final db = await AppDatabase.createForTesting(databaseFactoryFfi);
       FlutterSecureStorage.setMockInitialValues({});
       final secure = SecureConfig.forTesting(const FlutterSecureStorage());
+      final roleplay = scenario.startsWith('roleplay_');
+      var promptSawBook = false;
       final third = scenario == 'third_after_plan';
       final manual = scenario == 'manual_plan';
-      final second = scenario == 'second_draft';
+      final second = scenario == 'second_draft' || scenario.startsWith('audit_second_');
       final draft = scenario.endsWith('_draft');
       final interrupted = scenario.startsWith('tool_') || scenario == 'thought_eof';
       await secure.writeApiKey('official-fixture');
       await secure.writeEndpoint('https://official.invalid/v1/chat/completions');
-      await const FirstChannelPlan(enabled: true, apiKey: 'plan-fixture', model: 'Plan-Selected').save(secure);
+      await FirstChannelPlan(enabled: !scenario.startsWith('audit_official_'), apiKey: 'plan-fixture', model: 'Plan-Selected').save(secure);
       if (manual || third) {
         await secure.writeThirdChannel(const ThirdChannelConfig(enabled: true, modelName: 'third-selected',
             baseUrl: 'https://third.invalid/v1', apiKey: 'third-fixture'));
@@ -130,7 +182,23 @@ void main() {
             (body.containsKey('max_tokens') || body.containsKey('max_completion_tokens'))) {
           return _events({'content':'{}'});
         }
+        if (roleplay && jsonEncode(body['messages']).contains('AUDIT612_MAGIC_FOREST')) {
+          promptSawBook = true;
+        }
         calls.add(body['model'] as String);
+        if (scenario.startsWith('audit_') && (scenario.endsWith('_err') || scenario.endsWith('_done') || scenario.endsWith('_eof'))) {
+          final text = scenario.endsWith('_open_err') ? '「先告诉你第一点' : '「先告诉你第一点。」';
+          final tail = scenario.endsWith('_eof') ? ''
+              : scenario.endsWith('_done') ? 'data: [DONE]\n\n'
+              : 'data: {"error":{"code":503,"message":"interrupted"}}\n\ndata: [DONE]\n\n';
+          return _events({'content':text},finish:null,tail:tail);
+        }
+        if (scenario.endsWith('_http429') && host == 'second.invalid') {
+          return http.Response('{"error":{"code":429,"message":"limited"}}',429);
+        }
+        if (scenario.endsWith('_sse429') && host == (second ? 'second.invalid' : 'api.minimax.cn')) {
+          return http.Response('data: {"error":{"code":429,"message":"limited"}}\n\ndata: [DONE]\n\n',200);
+        }
         if (host == 'third.invalid') return _events({'content':'「我在听，继续聊。」'});
         if (third) return _events({'content':'内部规划已经结束。'});
         if (scenario == 'plan_to_official' && host == 'api.minimax.cn') {
@@ -183,8 +251,34 @@ void main() {
           'nsfw_route_turn_id':'u',
           'nsfw_route_source_key_v2':'${source.contentHash}:${source.revision}',
         });
+        if (roleplay) {
+          await db.setSettingsAtomically({'reference_library_enabled':'1', 'post_turn_queue_enabled':'1'});
+          final doc = await db.upsertReferenceDocument(id:'audit-card',name:'早场',kind:'roleplay',
+            rawContent:'AUDIT612_MAGIC_FOREST', entryType:'roleplay',activationMode:'manual');
+          await db.setWorldBookManualActive(doc,true);
+        }
         if (manual) expect(await db.selectDeepSeekForGeneration(job.id), isTrue);
         final result = await runner.run(job).timeout(const Duration(seconds: 30));
+        if (roleplay) {
+          final before=await db.activeInteractionSession();
+          final draftKind=result.status;
+          final end=draft && result.status=='incomplete' ? await runner.confirmIncompleteDraft(job.id) : result;
+          final message=await db.messageById('a');
+          final saved=WorldBookTurnContext.decode(message?.worldBookContextJson ?? '');
+          await db.setWorldBookManualActive('audit-card',false);
+          final retained=WorldBookHistoryPolicy.withoutRoleplayTurns(await db.recentMessages(limit:6));
+          final pending=await (await db.database).query('post_turn_jobs',where:'assistant_message_id = ?',whereArgs:['a']);
+          print('AUD612B roleplayConfirm=$scenario promptBook=$promptSawBook session=${before!=null} initial=$draftKind end=${end.status} savedBook=${saved.hasRoleplay} match=${saved.roleplaySessionId==before?.id} visibleAfterExit=${retained.any((m)=>m.id=="a")} postQueue=${pending.length} userEligible=${(await ConversationSourceStore.qualifyMessage(await db.database,'u'))?.mayGrow} assistantEligible=${(await ConversationSourceStore.qualifyMessage(await db.database,'a'))?.mayGrow}');
+          expect(calls,isNotEmpty);
+          return;
+        }
+        if (scenario.startsWith('audit_')) {
+          final saved = await db.messageById('a');
+          final pending = await db.generationDraftSource(job.id);
+          expect(calls, isNotEmpty);
+          print('AUD2 route=$scenario status=${result.status} saved=${saved!=null} draft=${pending!=null} model=${saved?.model} calls=$calls notice=${result.notice}');
+          return;
+        }
         if (interrupted) {
           expect(result.status, 'failed', reason: '${result.error}');
           expect(calls, ['Plan-Selected']);

@@ -174,6 +174,80 @@ void main() {
     },
   );
 
+
+  for (final action in ['stop','failed','retry_wait','success']) {
+    test('B2TURN regenerate $action', () async {
+      final id=await start();
+      await complete(id,'OLD_CONFIRMED_REPLY');
+      final before=(await db.messageById('reply'))?.content;
+      final reopened=await db.restartLatestCompletedReply('reply');
+      expect(reopened, isNotNull);
+      final hasOldDuring=(await db.messageById('reply'))!=null;
+      final next=(await db.claimGenerationJob(id))!;
+      if (action=='stop') {
+        expect(await db.cancelGenerationJobByUser(id),isTrue);
+      } else if (action=='success') {
+        expect(await db.completeGenerationJobIfCurrent(
+          jobId:id,runToken:next.runToken,assistant:message('assistant','NEW_REPLY')
+              .copyWith(sourceRevision:next.assistantSourceRevision)),isTrue);
+      } else {
+        await db.failGenerationJob(id,runToken:next.runToken,
+            error:'synthetic failure',recoverable:action=='retry_wait');
+      }
+      final userAfter=await db.messageById('user');
+      final after=await db.messageById('reply');
+      final state=(await db.generationJobById(id))?.status;
+      final markers=await db.recentGenerationInterruptions(limit:10);
+      print('AUD612 B2TURN regen=$action before=$before during=$hasOldDuring user=${userAfter!=null} reply=${after?.content} state=$state markers=${markers.length}');
+    });
+  }
+  for (final reload in [false,true]) {
+    test('B2TURN quick reply reads deep switch reload $reload', () async {
+      final secure=SecureConfig.forTesting(const FlutterSecureStorage());
+      await secure.writeApiKey('fixture');
+      final chat=ChatController(db:db,secureConfig:secure,externalRecoveryOrchestrator:true);
+      addTearDown(chat.dispose);
+      await db.setSetting('deep_thinking_enabled','0');
+      await chat.reload();
+      await db.setSetting('deep_thinking_enabled','1');
+      if(reload) await chat.reload();
+      final accepted=await chat.sendText('fixture',requestedMessageId:'inline_test',
+        onAccepted:(){throw StateError('offline probe ends immediately after durable acceptance');});
+      final job=await db.generationJobForUserMessage('inline_test');
+      print('AUD612 B2TURN deep reload=$reload accepted=$accepted stored=${job?.deepThinking} configured=${await db.getSetting('deep_thinking_enabled')}');
+    });
+  }
+  for (final previous in ['awaiting_confirmation','failed','completed']) {
+    test('B2TURN accept image with old $previous', () async {
+      final id=await start();
+      if(previous=='completed') {
+        await complete(id,'old');
+      } else {
+        final first=(await db.claimGenerationJob(id))!;
+        if(previous=='failed'){
+          await db.failGenerationJob(id,runToken:first.runToken,error:'bad shape',recoverable:false);
+        } else {
+          await db.holdGenerationJobForUserDecision(id,runToken:first.runToken,
+            partialContent:'fragment',partialReasoning:'');
+        }
+      }
+      final failedBefore=await db.failedGenerationNeedingAttention();
+      final user=ChatMessage(id:'picture_turn',role:'user',content:'read this',createdAt:DateTime.now(),expectsReply:false);
+      final image=MessageAttachment(id:'img',messageId:user.id,kind:'image',originalPath:'original.png',
+        thumbnailPath:'thumbnail.png',mimeType:'image/png',byteSize:3,width:1,height:1,source:'gallery',createdAt:user.createdAt);
+      await db.insertMessageWithAttachments(user,[image]);
+      final failedAfter=await db.failedGenerationNeedingAttention();
+      expect(await db.markAttachmentVisionAnalyzing('img'),isTrue);
+      String outcome;
+      try {
+        final r=await db.completeAttachmentVisionAndCreateGeneration(attachmentId:'img',summary:'already recognized',
+          visionModel:'fixture',assistantMessageId:'picture_reply',model:'fixture',reasoningEffort:'high');
+        outcome=r?.status??'none';
+      } on StateError catch(e){outcome=e.message;}
+      print('AUD612 B2TURN image old=$previous attention_before=${failedBefore!=null} attention_after=${failedAfter!=null} new_status=$outcome');
+    });
+  }
+
   test('a suspended generation displays the four-second hint above the composer', () async {
     final reply = await complete(await start(), '旧回复');
     final chat = ChatController(db: db, secureConfig: _SuspendBeforeStream(db),

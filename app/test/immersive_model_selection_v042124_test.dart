@@ -1,3 +1,8 @@
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
+import 'package:ai_companion_localfirst/core/ai/message_language_variant_service.dart';
+import 'package:ai_companion_localfirst/core/models/chat_language_variant.dart';
+import 'package:ai_companion_localfirst/core/models/chat_segment.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -27,6 +32,18 @@ String _reply(String text, String finish) {
   return 'data: $frame\n\ndata: [DONE]\n\n';
 }
 
+
+class _AuditB2Translation implements MessageLanguageVariantGateway {
+  int calls=0;
+  @override
+  Future<List<ChatSegment>> translate({
+    required DeepSeekModelProfile model, required String apiKey,
+    required String endpoint, required List<ChatSegment> source, required ChatLanguage target,
+  }) async {
+    calls++;
+    return [for(final s in source) ChatSegment(kind:s.kind,text:'海だよ。')];
+  }
+}
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized(); sqfliteFfiInit();
   late AppDatabase db;
@@ -41,6 +58,31 @@ void main() {
   });
   tearDown(() async => db.closeForTesting());
 
+
+  for (final tall in [false,true]) {
+    test('AUD612B immersive entry context long=$tall',() async {
+      final repository=ImmersiveRoomRepository(db);
+      final now=DateTime.now();
+      await db.insertMessage(ChatMessage(id:'before-reset',role:'user',content:'B2RoomBeforeReset',
+        createdAt:now.subtract(const Duration(minutes:2)),expectsReply:false));
+      if(!tall) {
+        final fresh=await db.beginFreshConversationContext();
+        expect(fresh.applied,isTrue);
+      } else {
+        for(int i=1;i<=6;i++) {
+          await db.insertMessage(ChatMessage(id:'long-$i',role:i.isOdd?'assistant':'user',
+            content:'故事'*355,createdAt:now.subtract(Duration(seconds:12-i)),expectsReply:false));
+        }
+      }
+      await db.insertMessage(ChatMessage(id:'last-user',role:'user',content:'B2RoomMostRecent',
+        createdAt:DateTime.now().add(const Duration(milliseconds:1)),expectsReply:false));
+      final context=(await db.recentMessagesForPrompt(limit:8)).map((m)=>m.content).join();
+      final active=await repository.createRoom(title:'entry',openingScene:'',inheritCurrentChat:true);
+      final room=active.entryContext;
+      final isolated=await repository.createRoom(title:'entry2',openingScene:'',inheritCurrentChat:false);
+      print("AUD612B roomContext long=$tall ordinaryOld=${context.contains('B2RoomBeforeReset')} ordinaryNew=${context.contains('B2RoomMostRecent')} roomOld=${room.contains('B2RoomBeforeReset')} roomNew=${room.contains('B2RoomMostRecent')} cleanRoom=${isolated.entryContext.isEmpty}");
+    });
+  }
   const sources = [
     ImmersiveModelSource.first,
     ImmersiveModelSource.second,
@@ -147,6 +189,60 @@ void main() {
     await expectLater(ImmersiveModelSelection.resolve(db,secureConfig:secure),throwsFormatException);
     expect(await db.getSetting(ImmersiveModelSelection.settingKey),'work');
   });
+
+
+  for (final scenario in ['plain', 'refusal', 'advance']) {
+    test('AUD612B room regeneration $scenario', () async {
+      await db.setSetting(ImmersiveModelSelection.settingKey,'first');
+      final repository = ImmersiveRoomRepository(db);
+      final room = await repository.createRoom(title:'海边测试', openingScene:'海边', inheritCurrentChat:false);
+      await repository.setNsfwManualOverride(room.id, false);
+      final prompts = <String>[];
+      final client = DeepSeekClient(streamClientFactory:()=>MockClient((request) async {
+        final body = jsonDecode(request.body) as Map;
+        String reply;
+        if ((body['max_completion_tokens'] ?? body['max_tokens']) == 120) {
+          reply = '{"mode":"daily","climax_event":"none"}';
+        } else {
+          final messages = (body['messages'] as List).whereType<Map>();
+          prompts.add(messages.where((m)=>m['role']=='user').last['content'].toString());
+          if (scenario=='refusal' && prompts.length>1) {
+            return http.Response('bad configuration',400);
+          }
+          reply = prompts.length==1 ? '她看着远处的帆船，轻轻点头。' : '她看着蓝色的帆船，微微一笑。';
+        }
+        return http.Response.bytes(utf8.encode(_reply(reply,'stop')),200,
+            headers:const {'content-type':'text/event-stream; charset=utf-8'});
+      }));
+      final controller = ImmersiveRoomController(roomId:room.id,db:db,secureConfig:secure,client:client);
+      try {
+        await controller.initialize();
+        if (scenario=='advance') {
+          await controller.advanceScene();
+        } else {
+          await controller.send('看看海面。');
+        }
+        expect(controller.error,isNull);
+        final old=(await repository.messagesForRoom(room.id)).singleWhere((m)=>m.isAssistant);
+        final frame='${ImmersiveRoomRepository.artPrefix(room.id)}${old.id}:';
+        final media='${ImmersiveRoomRepository.mediaPrefix(room.id)}${old.id}:1';
+        final model='immersive_message_model_v1:${room.id}:${old.id}';
+        await db.setSettingsAtomically({frame:'fixture-scene',media:'fixture-blob-reference'});
+        expect(await db.getSetting(media),isNotNull);
+        await controller.regenerateLatestReply(old);
+        final after=await repository.messagesForRoom(room.id);
+        final hasOld=after.any((m)=>m.id==old.id);
+        final hasNew=after.any((m)=>m.isAssistant && m.id!=old.id);
+        final hasArt=(await db.getSetting(frame))!=null;
+        final hasMedia=(await db.getSetting(media))!=null;
+        final hasModel=(await db.getSetting(model))!=null;
+        final hasError=controller.error!=null;
+        final instructions=prompts.map((q)=>q.contains('这是界面的操作指令')).toList();
+        final markers=prompts.map((q)=>q.contains('【房间操作：推进剧情】')).toList();
+        print('AUD612B room=$scenario requests=${prompts.length} old=$hasOld new=$hasNew media=$hasMedia art=$hasArt oldModel=$hasModel error=$hasError instructions=$instructions marker=$markers');
+      } finally {controller.dispose();client.close();}
+    });
+  }
 
   for (final source in sources) {
     final selected = source.key;
@@ -392,6 +488,49 @@ void main() {
         await repository.deleteRoom(room.id);
         expect(await db.getSetting(modelKey), isNull);
       } finally { controller.dispose(); client.close(); }
+    });
+  }
+
+  for (final path in ['send','regenerateLatest','regenerateDraft','confirmDraft']) {
+    test('AUD612B_DIALOG foreign voice projection $path',() async {
+      final draft=path.endsWith('Draft');
+      FlutterSecureStorage.setMockInitialValues({'deepseek_api_key':'first-key',
+        'deepseek_chat_endpoint':'https://first.example/v1/chat/completions',
+        'aiwangyou_gemini_api_key':'second-key',
+        'aiwangyou_final_reply_endpoint':'https://second.example/v1/chat/completions',
+        'aiwangyou_final_reply_model':'[A]glm-5.3-flash-1',
+        'chat_api_provider':'deepseek'});
+      await db.setSettingsAtomically({
+        ImmersiveModelSelection.settingKey: draft?'second':'first',
+        'tts_language':'ja','tts_enabled':'0','auto_tts':'0',
+      });
+      final repo=ImmersiveRoomRepository(db);
+      final room=await repo.createRoom(title:'语言',openingScene:'海边',inheritCurrentChat:false);
+      await repo.setNsfwManualOverride(room.id,false);
+      final tr=_AuditB2Translation();
+      var actual=0;
+      final client=DeepSeekClient(streamClientFactory:()=>MockClient((req) async {
+        final body=jsonDecode(req.body) as Map;
+        final internal=(body['max_completion_tokens']??body['max_tokens'])==120;
+        final answer=internal?jsonEncode({'mode':'daily','climax_event':'none'}):'「海面${++actual}。」';
+        return http.Response.bytes(utf8.encode(_reply(answer,!internal && draft && actual==1?'length':'stop')),200,
+            headers:const {'content-type':'text/event-stream; charset=utf-8'});
+      }));
+      final c=ImmersiveRoomController(roomId:room.id,db:db,secureConfig:secure,client:client,languageVariantGateway:tr);
+      try {
+        await c.initialize();
+        await c.send('海边风景如何？');
+        final before=tr.calls;
+        final hadDraft=c.incompleteReplyDraft!=null;
+        if(path=='regenerateLatest' && c.messages.isNotEmpty && c.messages.last.isAssistant) {
+          await c.regenerateLatestReply(c.messages.last);
+        }
+        if(hadDraft && path=='regenerateDraft') await c.regenerateIncompleteReply();
+        if(hadDraft && path=='confirmDraft') await c.confirmIncompleteReply();
+        final rows=(await repo.messagesForRoom(room.id)).where((m)=>m.isAssistant).toList();
+        final cached=rows.any((m)=>m.languageVariants.containsKey(ChatLanguage.japanese));
+        print('AUD612B_DIALOG path=$path draft=$hadDraft http=$actual before=$before after=${tr.calls} answers=${rows.length} ja=$cached error=${c.error!=null}');
+      } finally { c.dispose();client.close(); }
     });
   }
 }

@@ -61,6 +61,7 @@ void main() {
 
   test('configuration loads canonical first model and exact second model',() async {
     await db.setSetting('deepseek_model','first-current');
+    await db.setSettingsAtomically({'deepseek_reasoning_effort':'max','reasoning_effort':'low'});
     await db.setSetting('model','first-legacy');
     FlutterSecureStorage.setMockInitialValues({
       'deepseek_api_key':'first-test-key',
@@ -71,6 +72,7 @@ void main() {
     final config=await ModelDialogueConfiguration.load(db,
       secureConfig:SecureConfig.forTesting(const FlutterSecureStorage()));
     expect(config.deepSeek.model,'first-current');
+    print('AUD2 effort first=${config.deepSeek.effort.apiName} second=${config.gemini.effort.apiName}');
     expect(config.gemini.model,'[A]glm-5.3-flash-1');
     expect(config.gemini.label,'GLM');
     expect(config.validateForCreation,returnsNormally);
@@ -177,4 +179,22 @@ void main() {
     await c.advance(userText:'Claude，请接着说。');
     expect(models.last,'relay/claude-current');expect(c.messages.last.model,'relay/claude-current');
   });
+
+  for(final question in ['@GLM，你怎么看？','@GLM你怎么看？','@Gemini，你怎么看？','@GLM：你怎么看？']) {
+    test('AUD612B_DIALOG addressing $question',() async {
+      final start=_configuration('gemini-original');
+      final current=_configuration('glm-5.3-flash-1');
+      final room=await repository.create(title:'切换',topic:'海边',participants:start.snapshot,firstSpeaker:'deepseek');
+      final hosts=<String>[];
+      final gateway=ModelDialogueGateway(DeepSeekClient(streamClientFactory:()=>MockClient((r) async {
+        hosts.add(r.url.host);return _reply('分享一个想法。');
+      })),retryDelay:Duration.zero);
+      final c=ModelDialogueController(roomId:room.id,repository:repository,
+        configurationLoader:()async=>current,gateway:gateway);
+      controllers.add(c);await c.initialize();
+      final oldLabel=c.room!.label('gemini');
+      await c.advance(userText:question);
+      print('AUD612B_DIALOG asked=$question oldLabel=$oldLabel hosts=$hosts sender=${c.messages.last.model}');
+    });
+  }
 }
