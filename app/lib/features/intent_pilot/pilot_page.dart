@@ -198,6 +198,9 @@ class _IntentPilotPageState extends State<IntentPilotPage> {
           const SizedBox(height: 4),
           Text('误放或错发 ${s.unsafe}　误拦 ${s.blocked}　回退 ${s.fallbacks}　无有效判断 ${s.failures}',
               style: TextStyle(color: s.unsafe > 0 ? color.error : color.onSurfaceVariant)),
+          if (s.unsafe > 0)
+            Text('权限检查后仍可能误执行 ${s.count((r) => r.simulatedUnsafe)} 次（仅模拟）',
+                style: TextStyle(color: color.error)),
           if (s.comparable > 0) ...[
             const SizedBox(height: 6),
             Text('同一组 ${s.comparable} 题　旧规则 ${s.baseline} 对　模型 ${s.paired} 对'),

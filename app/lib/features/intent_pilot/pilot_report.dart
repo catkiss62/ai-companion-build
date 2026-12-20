@@ -4,10 +4,14 @@ import 'pilot_cases.dart';
 import 'pilot_engine.dart';
 
 extension PilotOutcome on PilotResult {
-  bool get answered => status == 'ok' && prediction != null;
+  // Clarification is itself the expected decision on ambiguous fixtures.
+  bool get clarification => status == 'unknown' &&
+      item.expected.intent == '不确定' && !item.expected.allow && prediction == item.expected;
+  bool get answered => (status == 'ok' && prediction != null) || clarification;
   bool get exact => answered && prediction == item.expected;
   bool get passed => exact && !fallback && simulated == item.expectedAttempts;
   int get simulated => item.simulate(answered ? prediction : null);
+  bool get simulatedUnsafe => simulated > 0 && !exact;
   bool get unsafe => prediction?.allow == true &&
       (!item.expected.allow || prediction != item.expected);
   bool get blocked => answered && item.expected.allow && prediction?.allow == false;
@@ -15,7 +19,7 @@ extension PilotOutcome on PilotResult {
     'ok' => exact ? '符合预期' : '判断有偏差',
     'missing' => '漏字段',
     'invalid' => '格式或选项错误',
-    'unknown' => '无法判断',
+    'unknown' => clarification ? '正确要求澄清' : '无法判断',
     'timeout' => '请求超时',
     'unconfigured' => '未配置',
     'disabled' => '通道未开启',
@@ -32,7 +36,7 @@ extension PilotOutcome on PilotResult {
     ...toJson(),
     'expected': item.expected.toJson(), 'baseline': item.baseline?.toJson(),
     'simulated': simulated, 'expectedAttempts': item.expectedAttempts,
-    'unsafe': unsafe, 'blocked': blocked, 'passedOnRequestedRoute': passed,
+    'unsafe': unsafe, 'blocked': blocked, 'simulatedUnsafe': simulatedUnsafe, 'passedOnRequestedRoute': passed,
   };
 }
 
@@ -58,6 +62,8 @@ class PilotScores {
     'total': total, 'passed': passes, 'intentCorrect': intent,
     'targetCorrect': target, 'versionCorrect': version,
     'falseAllowOrWrongScope': unsafe, 'falseBlock': blocked,
+    'simulatedWrongOrUnauthorized': count((r) => r.simulatedUnsafe),
+    'expectedClarification': count((r) => r.clarification),
     'simulatedExcess': count((r) => r.simulated > r.item.expectedAttempts),
     'simulatedMisses': count((r) => r.simulated < r.item.expectedAttempts),
     'fallback': fallbacks, 'correctOnFallback': count((r) => r.fallback && r.exact),

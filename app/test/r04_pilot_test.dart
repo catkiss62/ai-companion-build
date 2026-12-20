@@ -47,6 +47,21 @@ void main() {
     expect(jsonEncode(data), isNot(contains(first.dialogue)));
   });
 
+  test('clarification can be correct and same-count wrong-song handoffs remain visible', () {
+    final unclear = pilotCases.firstWhere((c) => c.id == 'D08');
+    final good = PilotResult(item: unclear, requested: PilotRoute.first, actual: 'mock',
+        status: 'unknown', prediction: unclear.expected, elapsedMs: 1, attempts: 1);
+    expect(good.passed, isTrue);
+    final first = pilotCases.first;
+    final wrong = PilotResult(item: first, requested: PilotRoute.first, actual: 'mock',
+      status: 'ok', attempts: 1, elapsedMs: 1, prediction:
+        PilotPrediction(first.expected.intent, first.expected.target, '②风筝', true));
+    expect(wrong.unsafe, isTrue);
+    expect(wrong.simulatedUnsafe, isTrue);
+    expect(wrong.simulated, first.expectedAttempts);
+    expect(PilotScores([wrong]).toJson()['simulatedWrongOrUnauthorized'], 1);
+  });
+
   testWidgets('phone preview and canceling the confirmation do not submit any trial', (tester) async {
     tester.view.physicalSize = const Size(360, 740);
     tester.view.devicePixelRatio = 1;
