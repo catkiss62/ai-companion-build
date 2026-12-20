@@ -70,6 +70,81 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
     host.setMockMethodCallHandler(WifiVideoClient.channel, null);
   });
+  for (final key in ['active_brain','transfer_lock','snapshot_recovery_pending_v1']) {
+    test('an online route waits for device permission and retains the checkpoint: $key',()async{
+      saved['phase']='waiting';
+      saved['mobile']=true;
+      await db.setSetting(key,key=='active_brain'?'0':'1');
+      final opened=Completer<void>();
+      host.setMockMethodCallHandler(WifiVideoClient.channel,(c)async{
+        calls.add(c.method);
+        switch(c.method){
+          case 'loadJob': return jsonEncode(saved);
+          case 'saveJob': saved=jsonDecode(c.arguments['value']);return null;
+          case 'network': return true;
+          case 'begin':
+            expect(c.arguments['mobile'],isTrue);
+            opened.complete();
+            return begin.future;
+          default: return null;
+        }
+      });
+      final task=SharedVideoTask(database:db);
+      addTearDown(task.dispose);
+      await task.initialize();
+      for(var i=0;i<200 && !task.shortStatus.contains('本机');i++){
+        await Future<void>.delayed(const Duration(milliseconds:5));
+      }
+      expect(task.shortStatus,contains('本机'));
+      expect(task.phase,'waiting');
+      expect(calls,isNot(contains('begin')));
+      expect(calls,isNot(contains('request')));
+      expect(saved['checkpoint']['segments'],['首段已分析']);
+      await db.setSetting(key,key=='active_brain'?'1':key=='transfer_lock'?'0':'');
+      task.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await opened.future.timeout(const Duration(seconds:3));
+      await db.setSetting(key,key=='active_brain'?'0':'1');
+      begin.complete('relocked');
+      for(var i=0;i<200 && !calls.contains('finishJob');i++){
+        await Future<void>.delayed(const Duration(milliseconds:5));
+      }
+      expect(task.phase,'waiting');
+      expect(calls.where((m)=>m=='begin'),hasLength(1));
+      expect(calls,isNot(contains('request')));
+      expect(calls,isNot(contains('download')));
+      expect(saved['checkpoint']['segments'],['首段已分析']);
+      expect(saved['mobile'],isTrue);
+      await task.cancel();
+    });
+  }
+
+  test('a network retry never adopts a changed archive identity',()async{
+    saved['phase']='waiting';
+    final first=Completer<void>();
+    host.setMockMethodCallHandler(WifiVideoClient.channel,(c)async{
+      calls.add(c.method);
+      if (c.method=='loadJob')return jsonEncode(saved);
+      if (c.method=='network') {
+        if(first.isCompleted)return true;
+        first.complete();
+        return false;
+      }
+      return null;
+    });
+    final task=SharedVideoTask(database:db);
+    addTearDown(task.dispose);
+    await task.initialize();
+    await first.future.timeout(const Duration(seconds:3));
+    await db.setSetting('runtime_state_epoch_v1','changed');
+    task.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    for(var i=0;i<200 && !task.shortStatus.contains('本机');i++){
+      await Future<void>.delayed(const Duration(milliseconds:5));
+    }
+    expect(task.shortStatus,contains('本机'));
+    expect(calls,isNot(contains('begin')));
+    await task.cancel();
+  });
+
   test(
     'manual pause survives process recovery and a network permission change',
     () async {

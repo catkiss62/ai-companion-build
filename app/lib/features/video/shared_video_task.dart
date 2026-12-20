@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 import '../../core/database/app_database.dart';
+import '../../core/database/brain_work_fence.dart';
+import '../../core/ai/generation_cancellation.dart';
 import '../../core/ai/deepseek_client.dart';
 import '../../core/desire/desire_engine.dart';
 import '../../core/desire/proactive_engine.dart';
@@ -342,6 +344,24 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   int? _lastRouteRevision, _failedRouteRevision;
   Object? _vpnWaitReason;
   VideoReader? _reader;
+  BrainWorkFence? _readingOwner;
+  bool _waitingForDevice = false;
+
+  // The native manifest already carries the restore scope across launches.
+  // Never renew a running reader's identity during a network retry.
+  Future<bool> _eligible(int generation) async {
+    if (_disposed || generation != _generation) return false;
+    final owner = _readingOwner;
+    if (owner != null) {
+      return await _db.brainWorkFenceCurrent(owner) && !_disposed && generation == _generation;
+    }
+    final captured = await _db.captureBrainWorkFence(settingKeys:[AppDatabase.videoRestoreScopeKey]);
+    if (_disposed || generation != _generation || captured == null ||
+        captured.expectedSettings[AppDatabase.videoRestoreScopeKey] != _scope) return false;
+    _readingOwner = captured;
+    return true;
+  }
+
   Future<void>? _ready;
   bool get busy => changing || phase == 'resolving' ||
       phase == 'checkingDuration' || phase == 'running';
@@ -355,11 +375,11 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   bool get locked => _finishing || busy || pending || phase == 'catalogPaused';
   bool get showCard => id.isNotEmpty && (pending || phase == 'completed');
   ({String short, String full})? get vpnWait =>
-      phase == 'waiting' && !mobile ? videoVpnWaitHint(_vpnWaitReason) : null;
+      phase == 'waiting' && !_waitingForDevice && !mobile ? videoVpnWaitHint(_vpnWaitReason) : null;
   String get panelStatus => vpnWait?.full ?? status;
   String get shortStatus => switch (phase) {
     'paused' => '视频已暂停',
-    'waiting' => vpnWait?.short ?? (mobile ? '视频等待网络' : '视频等待 Wi-Fi'),
+    'waiting' => _waitingForDevice ? '等待本机恢复工作' : vpnWait?.short ?? (mobile ? '视频等待网络' : '视频等待 Wi-Fi'),
     'failed' || 'changed' => '视频待处理',
     'completed' => '视频阅读完成',
     _ =>
@@ -392,6 +412,8 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     _forgetLocal();
     _finishing = false;
     _scope = scope;
+    _readingOwner = null;
+    _waitingForDevice = false;
     _retry?.cancel();
     final reader = _reader;
     _reader = null;
@@ -421,6 +443,9 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     _disposed = true;
+    ++_generation;
+    final reader = _reader;
+    if (reader != null) unawaited(reader.close().catchError((Object _) {}));
     _replies.cancel();
     _scopeChanges?.cancel();
     _retry?.cancel();
@@ -796,6 +821,8 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     final verifyBeforeShare = _needsDurationCheck;
     if (!verifyBeforeShare) _replies.cancel();
     percent = 0;
+    _readingOwner = null;
+    _waitingForDevice = false;
     id = _draftJob ?? const Uuid().v4();
     _draftJob = null;
     _followup = true;
@@ -824,6 +851,16 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         if (phase != 'waiting' || changing) return;
         final g = _generation;
         try {
+          final waitForDevice = !await _eligible(g);
+          if (_disposed || g != _generation || phase != 'waiting' || changing) return;
+          if (_waitingForDevice != waitForDevice) {
+            _waitingForDevice = waitForDevice;
+            _stage(shortStatus);
+          }
+          if (waitForDevice) {
+            _schedule();
+            return;
+          }
           final network = await _host.invokeMethod<Object?>('network', {
             'mobile': mobile, 'withReason': true,
           });
@@ -883,6 +920,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   }) async {
     _retry?.cancel();
     final g = ++_generation;
+    final resuming = pending;
     _failedRouteRevision = null;
     _vpnWaitReason = null;
     phase = verifyBeforeShare ? 'checkingDuration' : 'running';
@@ -890,6 +928,17 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     pauseRequested = false;
     _stage(verifyBeforeShare ? '正在核对视频实际时长' : '正在准备阅读');
     VideoReader? reader;
+    var suspended = false;
+    Future<bool> current() async {
+      if (suspended || !await _eligible(g)) {
+        suspended = true;
+        return false;
+      }
+      return true;
+    }
+    Future<void> requireOwner() async {
+      if (!await current()) throw const GenerationSuspendedByRuntimeGateException();
+    }
     var cardCommitted = false;
     var durationCleared = !_needsDurationCheck;
     void committedCard() {
@@ -912,15 +961,20 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       return true;
     }
     try {
+      if (resuming) await requireOwner();
       if (!verifyBeforeShare && !await storeCard()) return;
       if (pauseRequested) throw const _PauseAtBoundary();
+      await requireOwner();
+      _waitingForDevice = false;
       reader = await VideoReader.begin(
+        current: current,
         job: id,
         mobile: mobile,
         localUri: _localUri,
       );
       if (g != _generation) return;
       _reader = reader;
+      await requireOwner();
       final value = await reader.read(
         listing!,
         part!,
@@ -956,11 +1010,13 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         },
         save: (data) async {
           if (g != _generation) throw StateError('这次阅读已结束');
+          await requireOwner();
           _checkpoint = data;
           _advance(_analysisPercent(data));
           await _persist();
         },
       );
+      await requireOwner();
       if (g != _generation) return;
       _finishing = true;
       final job = id, scope = _scope, uri = _localUri;
@@ -1016,6 +1072,14 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         phase = 'idle';
         return;
       }
+      if (suspended && !pauseRequested) {
+        // Leave the last durable checkpoint intact while writes are frozen.
+        // A committed restore retires this generation through _afterRestore.
+        _waitingForDevice = true;
+        phase = 'waiting';
+        error = '';
+        return;
+      }
       if (e is _PauseAtBoundary ||
           pauseRequested &&
               !(e is PlatformException &&
@@ -1063,7 +1127,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       await reader?.close();
       if (g == _generation) {
         _reader = null;
-        if (phase != 'waiting') await _host.invokeMethod<void>('finishJob');
+        if (phase != 'waiting' || suspended) await _host.invokeMethod<void>('finishJob');
         if (g == _generation) {
           _finishing = false;
           _stage(phase == 'waiting' ? shortStatus : '');
@@ -1164,8 +1228,11 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       }
       return;
     }
-    if (!changing && {'paused', 'failed', 'waiting'}.contains(phase))
+    if (!changing && {'paused', 'failed', 'waiting'}.contains(phase)) {
+      // A manual resume can reacquire the same archive after a role change.
+      _readingOwner = null;
       await _run();
+    }
   }
 
   Future<void> cancel() async {

@@ -28,7 +28,8 @@ class _StoppedVideoRequest extends PlatformException
 }
 
 class WifiVideoClient extends http.BaseClient {
-  WifiVideoClient(this.session);
+  WifiVideoClient(this.session, {this.current});
+  final Future<bool> Function()? current;
   final String session;
   static const channel = MethodChannel('ai_companion/shared_video');
   final _keys = <String>{};
@@ -36,6 +37,11 @@ class WifiVideoClient extends http.BaseClient {
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final body = await request.finalize().toBytes();
+    // Multipart encoding is asynchronous. Recheck immediately before handing
+    // the bytes to Android, even on a retry of the same clip.
+    if (current != null && !await current!()) {
+      throw const GenerationSuspendedByRuntimeGateException();
+    }
     if (_closed) throw StateError('这次阅读已结束');
     final key = const Uuid().v4();
     _keys.add(key);
@@ -150,22 +156,25 @@ class VideoReading {
 }
 
 class VideoReader {
-  VideoReader._(this.id) : wifi = WifiVideoClient(id);
+  VideoReader._(this.id, [this._ownerCurrent]);
+  final Future<bool> Function()? _ownerCurrent;
+  Future<bool> _current() async =>
+      !closed && (_ownerCurrent == null || await _ownerCurrent()) && !closed;
   final String id;
-  final WifiVideoClient wifi;
+  late final wifi = WifiVideoClient(id, current: _current);
   late final source = BiliSource(wifi);
   late final asr = VideoAsr(
     secure: SecureConfig.instance,
-    clientFactory: () => WifiVideoClient(id),
-    current: () async => !closed,
+    clientFactory: () => WifiVideoClient(id, current: _current),
+    current: _current,
   );
   late final vision = VisionRoutingTransport(
     secure: SecureConfig.instance,
     db: AppDatabase.instance,
     qq: false,
     route: ImageVisionRoute.first,
-    current: () async => !closed,
-    clientFactory: () => WifiVideoClient(id),
+    current: _current,
+    clientFactory: () => WifiVideoClient(id, current: _current),
   );
   bool closed = false;
   String? _suggestedTitle;
@@ -174,12 +183,13 @@ class VideoReader {
     String? job,
     bool mobile = false,
     String? localUri,
+    Future<bool> Function()? current,
   }) async => VideoReader._(
     (await WifiVideoClient.channel.invokeMethod<String>('begin', {
       'job': job,
       if (localUri != null) 'localUri': localUri,
       'mobile': mobile,
-    }))!,
+    }))!, current,
   );
   static Future<VideoReader> beginReview({required String job, required bool mobile, String? localUri}) async =>
       VideoReader._((await WifiVideoClient.channel.invokeMethod<String>('beginReview', {
@@ -196,6 +206,9 @@ class VideoReader {
   }
 
   Future<Map> native(String method, Map<String, Object> args) async {
+    if (method == 'download' && !await _current()) {
+      throw const GenerationSuspendedByRuntimeGateException();
+    }
     if (closed) throw StateError('这次阅读已结束');
     return (await WifiVideoClient.channel.invokeMapMethod<String, dynamic>(
       method,
@@ -394,7 +407,7 @@ class VideoReader {
       try {
         subs = await source.subtitles(video.bvid, part);
       } catch (e) {
-        if (closed || e is PlatformException && e.code == 'network') rethrow;
+        if (closed || e is GenerationSuspendedByRuntimeGateException || e is PlatformException && e.code == 'network') rethrow;
       }
     } else if (hasUnread) {
       try {
@@ -408,7 +421,7 @@ class VideoReader {
           }
         }
       } catch (e) {
-        if (closed || e is PlatformException && e.code == 'network') rethrow;
+        if (closed || e is GenerationSuspendedByRuntimeGateException || e is PlatformException && e.code == 'network') rethrow;
         warnings.add('内嵌字幕未能读取，继续检查音轨');
       }
     }
@@ -428,7 +441,7 @@ class VideoReader {
       try {
         tracks = await source.tracks(video.bvid, part, audioOnly: true);
       } catch (e) {
-        if (closed || e is PlatformException && e.code == 'network') rethrow;
+        if (closed || e is GenerationSuspendedByRuntimeGateException || e is PlatformException && e.code == 'network') rethrow;
         warnings.add(videoError(e));
       }
     }
@@ -444,7 +457,7 @@ class VideoReader {
         downloadBytes += info['bytes'] as int;
         canDecodeAudio = true;
       } catch (e) {
-        if (closed ||
+        if (closed || e is GenerationSuspendedByRuntimeGateException ||
             e is PlatformException &&
                 {'network', 'source_changed', 'no_space'}.contains(e.code))
           rethrow;
@@ -534,7 +547,7 @@ class VideoReader {
           });
           subtitleStripImage = strip['image'] as Uint8List?;
         } catch (e) {
-          if (closed || e is PlatformException && e.code == 'network') rethrow;
+          if (closed || e is GenerationSuspendedByRuntimeGateException || e is PlatformException && e.code == 'network') rethrow;
           if (explicitStrip) warnings.add('$label 未能取得画面字幕区域');
         }
       }

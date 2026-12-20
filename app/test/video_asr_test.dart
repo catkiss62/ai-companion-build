@@ -53,6 +53,36 @@ void main() {
     MPlanQuota.invalidate(_plan.apiKey);
   });
 
+  test('a withdrawn device gate stops the actual Android handoff after encoding', () async {
+    final client=WifiVideoClient('gate',current:()async=>false);
+    addTearDown(client.close);
+    final messenger=TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var sent=0;
+    messenger.setMockMethodCallHandler(WifiVideoClient.channel,(_)async{sent++;return null;});
+    addTearDown(()=>messenger.setMockMethodCallHandler(WifiVideoClient.channel,null));
+    final upload=http.MultipartRequest('POST',VideoAsr.planUri)
+      ..files.add(http.MultipartFile.fromBytes('file',wav,filename:'clip.wav'));
+    await expectLater(client.send(upload),throwsA(isA<GenerationSuspendedByRuntimeGateException>()));
+    expect(sent,0);
+  });
+
+  for(final code in [404,503]){
+    test('device lost during subscription response prevents retry and paid fallback: $code',()async{
+      var allowed=true;
+      final bridge=VideoAsr(secure:secure,current:()async=>allowed,
+          clientFactory:()=>MockClient((request)async{
+            requests.add(request);
+            allowed=false;
+            return http.Response('stopped',code);
+          }));
+      addTearDown(bridge.close);
+      await expectLater(bridge.transcribe(wav),throwsA(isA<GenerationSuspendedByRuntimeGateException>()));
+      expect(requests.map((r)=>r.url.toString()),[_asr]);
+      await expectLater(bridge.transcribe(wav),throwsA(isA<GenerationSuspendedByRuntimeGateException>()));
+      expect(requests,hasLength(1));
+    });
+  }
+
   test('native MiniMax multipart, seconds to ms, private receipt', () async {
     respond = (_) async => transcript(' 转写结果 ');
     expect(await asr.transcribe(wav), (text: '转写结果', durationMs: 1125));
