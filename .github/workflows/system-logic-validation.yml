@@ -40,6 +40,7 @@ jobs:
         working-directory: app
         run: >-
           flutter test --timeout 150s --reporter expanded
+          test/r04_pilot_cases_test.dart test/r04_pilot_test.dart
           test/r04_preflight_test.dart test/overlay_submission_v042133_test.dart
           test/first_plan_storage_v594_test.dart test/notification_activity_v04286_test.dart
           test/snapshot_process_recovery_test.dart test/media_ownership_v042104_test.dart

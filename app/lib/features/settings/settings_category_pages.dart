@@ -1,4 +1,5 @@
 import '../memory/recall_settings_page.dart';
+import '../intent_pilot/pilot_page.dart';
 import 'account_access.dart';
 import '../../core/presentation/section_icon.dart';
 import 'package:ai_companion_localfirst/core/presentation/inline_feedback.dart';
@@ -2175,6 +2176,14 @@ class DiagnosticsDevelopmentSettingsPage extends StatelessWidget {
               title: '快速自检与诊断报告',
               subtitle: '查看权限、后台和存储，保存技术摘要或完整诊断',
               onTap: () => Navigator.of(context).pushNamed('/preflight'),
+            ),
+            _SettingsRouteCard(
+              icon: Icons.rule_rounded,
+              title: 'AI 判断测试',
+              subtitle: '对照模拟对话与旧规则，查看通道表现。手动开始，可能计费。',
+              onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => const IntentPilotPage(),
+              )),
             ),
             _SettingsRouteCard(
               icon: Icons.fact_check_outlined,
