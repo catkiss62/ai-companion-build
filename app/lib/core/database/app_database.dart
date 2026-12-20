@@ -7376,8 +7376,8 @@ class AppDatabase {
   }
 
   static Future<String?> _notificationReplyScope(
-    DatabaseExecutor txn, String messageId, {BrainWorkFence? origin},
-  ) async {
+    DatabaseExecutor txn, String messageId, {BrainWorkFence? origin,
+  }) async {
     if (messageId.isEmpty) return null;
     final messages = await txn.query('messages',
       columns: const ['source_revision', 'created_at'],
