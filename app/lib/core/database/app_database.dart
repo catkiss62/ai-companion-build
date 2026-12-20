@@ -139,6 +139,13 @@ class ConversationContextResetResult {
   final DateTime? resetAt;
 }
 
+class BackupSongInProgress implements Exception {
+  const BackupSongInProgress();
+
+  @override
+  String toString() => '有歌曲正在准备或制作，本次未开始备份。请等制作完成后再保存，或先到唱歌记录中取消制作。';
+}
+
 class AppDatabase {
   static const videoRestoreScopeKey = 'shared_video_restore_scope_v1';
   // Device-local generation. A freeze can begin and end between worker polls.
@@ -4849,6 +4856,57 @@ class AppDatabase {
     );
   }
 
+  /// A successful freeze revokes song workers even if the user later dismisses
+  /// the file picker. Check *before* that revocation, in the same transaction
+  /// as the freeze, so a worker cannot be admitted in between.
+  Future<bool> _songNeedsBackupDeferral(DatabaseExecutor txn) async {
+    const records = 'singing_record_v1:';
+    final candidates = await txn.query(
+      'settings',
+      columns: const ['key', 'value'],
+      where: 'key GLOB ? OR (key GLOB ? AND '
+          '(instr(value, ?) > 0 OR instr(value, ?) > 0))',
+      whereArgs: const ['$pendingSongPrefix*', '$records*', '"queued"', '"running"'],
+    );
+    if (candidates.isEmpty) return false;
+    final fence = await captureBrainWorkFenceInTransaction(txn,
+        settingKeys: const [singingAuthorityRevisionKey, videoRestoreScopeKey]);
+    if (fence == null) return false;
+    final identity = {...fence.identity, ...fence.expectedSettings};
+    for (final row in candidates) {
+      final raw = row['value'];
+      if (raw is! String) continue;
+      final Object? data;
+      try {
+        data = jsonDecode(raw);
+      } on FormatException {
+        continue;
+      }
+      if (data is! Map) continue;
+      final key = row['key'] as String;
+      final pending = key.startsWith(pendingSongPrefix);
+      final owner = data[pending ? 'owner' : 'executionIdentity'];
+      if (owner is! Map) continue;
+      // Submission receipts include the restore scope in the owner, while
+      // actual song jobs carry it as a sibling field. A stale receipt, old
+      // archive, or unapproved QQ request must never hold up a backup.
+      if (!identity.entries.every((e) =>
+          (e.key == videoRestoreScopeKey && !pending ? data['scope'] : owner[e.key])
+              == e.value)) continue;
+      if (pending) {
+        if (data['request'] is! Map) continue;
+        final message = await txn.query('messages', columns: const ['id'],
+            where: "id = ? AND role = 'user'",
+            whereArgs: [key.substring(pendingSongPrefix.length)], limit: 1);
+        if (message.isNotEmpty) return true;
+      } else if (key == '$records${data['id']}' &&
+          (data['status'] == 'queued' || data['status'] == 'running')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Freezes all companion-state writers for one transfer operation.
   ///
   /// `transfer_lock` remains the compatibility gate read by every subsystem,
@@ -4898,6 +4956,9 @@ class AppDatabase {
                 ? '恢复备份'
                 : '设备接管';
         throw StateError('另一项$operation仍在处理中，请等待当前任务完成后重试。');
+      }
+      if (safePurpose == 'backup_export' && await _songNeedsBackupDeferral(txn)) {
+        throw const BackupSongInProgress();
       }
       for (final entry in <String, String>{
         'transfer_lock': '1',
@@ -6543,23 +6604,34 @@ class AppDatabase {
     });
   }
 
-  Future<void> migrateMediaBlobReferences({
+  Future<({int messages, int albums})> migrateMediaBlobReferences({
     required MediaBlob blob,
     Iterable<String> messageAttachmentIds = const <String>[],
     Iterable<String> albumItemIds = const <String>[],
   }) async {
     final messageIds = messageAttachmentIds.toSet().toList(growable: false);
     final albumIds = albumItemIds.toSet().toList(growable: false);
-    if (messageIds.isEmpty && albumIds.isEmpty) return;
+    if (messageIds.isEmpty && albumIds.isEmpty) return (messages: 0, albums: 0);
     final db = await database;
-    await db.transaction((txn) async {
+    return db.transaction((txn) async {
+      var messages = 0;
+      var albums = 0;
       await txn.insert(
         'media_blobs',
         blob.toDb(),
         conflictAlgorithm: ConflictAlgorithm.ignore,
       );
-      final originalReference = 'media/${blob.originalPath}';
-      final thumbnailReference = 'media/${blob.thumbnailPath}';
+      // Registration is keyed by the original bytes. A room background,
+      // sticker or chat may already own a different preview for this SHA.
+      // Resolve both owners from the row that actually won INSERT OR IGNORE.
+      final registered = MediaBlob.fromDb((await txn.query('media_blobs',
+          where: 'id = ?', whereArgs: [blob.id], limit: 1)).single);
+      if (registered.id.isEmpty || registered.id != registered.originalSha256 ||
+          registered.originalPath.isEmpty || registered.thumbnailPath.isEmpty) {
+        throw StateError('invalid_media_blob_binding');
+      }
+      final originalReference = 'media/${registered.originalPath}';
+      final thumbnailReference = 'media/${registered.thumbnailPath}';
       final changedSources = <String>{};
       for (final id in messageIds) {
         final before = await txn.query('message_attachments', columns: ['message_id'],
@@ -6574,22 +6646,30 @@ class AppDatabase {
           where: "id = ? AND blob_id = ''",
           whereArgs: <Object?>[id],
         );
+        messages += changed;
         if (changed > 0 && before.isNotEmpty) changedSources.add(before.single['message_id'] as String);
       }
       for (final sourceId in changedSources) {
         await ConversationSourceStore.sourceChanged(txn, sourceId);
       }
       for (final id in albumIds) {
-        await txn.update(
+        // Saved/retained album preview digests must be unique. Preserve a
+        // second candidate and its legacy files rather than merging metadata.
+        final occupied = await txn.query('companion_album_candidates',
+          columns: ['id'],
+          where: "id != ? AND content_sha256 = ? AND lifecycle_state IN ('saved','soft_deleted')",
+          whereArgs: [id, registered.thumbnailSha256], limit: 1);
+        if (occupied.isNotEmpty) continue;
+        albums += await txn.update(
           'companion_album_candidates',
           <String, Object?>{
             'blob_id': blob.id,
             'original_path': originalReference,
             'thumbnail_path': thumbnailReference,
-            'original_content_sha256': blob.originalSha256,
-            'content_sha256': blob.thumbnailSha256,
-            'original_mime_type': blob.mimeType,
-            'original_byte_size': blob.byteSize,
+            'original_content_sha256': registered.originalSha256,
+            'content_sha256': registered.thumbnailSha256,
+            'original_mime_type': registered.mimeType,
+            'original_byte_size': registered.byteSize,
             'original_status': 'stored',
           },
           where:
@@ -6598,6 +6678,7 @@ class AppDatabase {
         );
       }
       await _rebuildMediaBlobRefCountsInTransaction(txn);
+      return (messages: messages, albums: albums);
     });
   }
 

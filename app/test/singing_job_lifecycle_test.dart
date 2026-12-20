@@ -631,6 +631,7 @@ void main() {
       final base = full.toMap();
       // Existing files, including legacy trial recordings, can predate the fields.
       final preSegment = Map<String, Object?>.from(base)
+        ..remove('outputSha256')
         ..remove('segmentMode')
         ..remove('pitchMode')
         ..remove('segmentStartMs')

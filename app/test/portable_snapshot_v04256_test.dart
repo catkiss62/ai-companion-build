@@ -12,6 +12,7 @@ import 'package:ai_companion_localfirst/core/database/conversation_history_catal
 import 'package:ai_companion_localfirst/core/history/conversation_history_reader.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
 import 'support/cedar_task_fixture.dart';
+import 'r02_media_recovery_cases.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -880,13 +881,107 @@ void main() {
     );
   });
 
-  test('an empty v7 model domain restores absence instead of retaining a foreign model', () async {
-    final bundle = await legacyBackup();
+  test('R02 empty legacy trees do not erase installs across a current/legacy/current restore', () async {
+    final empty = await legacyBackup();
     await fixture();
-    await service.restoreBackupBundle(bundle.filePath);
-    expect(await native.models.list().isEmpty, true);
-    expect(await (await portable.stickerRoot).list().isEmpty, true);
+    final model = File(p.join(native.models.path, '女仆', 'model.moc3'));
+    final image = File(p.join((await portable.stickerRoot).path,
+        'fixture-pack', 'memes', '1.png'));
+    final expected = [await _digest(await model.readAsBytes()), await _digest(await image.readAsBytes())];
+    final current = await service.exportBackupBundle();
+    for (final bundle in [current, empty, current]) {
+      await db.setSetting('transfer_lock', '1');
+      await service.restoreBackupBundle(bundle.filePath);
+      expect(await _digest(await model.readAsBytes()), expected[0]);
+      expect(await _digest(await image.readAsBytes()), expected[1]);
+      expect(native.restoredModels, isFalse);
+    }
     expect(await secure.readApiKey(), 'LOCAL_SECRET_KEEP');
+  });
+
+  test('R02 legacy fills only missing whole packs, preserving local variants and collection', () async {
+    await fixture();
+    final local = await portable.stickerRoot;
+    final first = Directory(p.join(local.path, 'fixture-pack'));
+    final second = Directory(p.join(local.path, 'other-pack'));
+    await Directory(p.join(second.path,'memes')).create(recursive: true);
+    await File(p.join(second.path,'manifest.json'))
+        .writeAsString('{"id":"other-pack","name":"Other"}');
+    for (final path in ['index.db', 'memes/1.png']) {
+      await File(p.join(first.path,path)).copy(p.join(second.path,path));
+    }
+    final expected = await File(p.join(second.path,'memes/1.png')).readAsBytes();
+    final old = await legacyBackup();
+    await second.delete(recursive: true);
+    final model = File(p.join(native.models.path, '女仆','model.moc3'));
+    await model.writeAsString('local model');
+    native.prefs['caicai_stage'] = {'legPivot': .94};
+    final distinct = File(p.join(first.path, 'memes','1.png'));
+    await distinct.writeAsBytes([...expected, 123]);
+    final collected = File(p.join(local.path, CollectedStickerStorage.packId,'kept.txt'));
+    await collected.parent.create(recursive: true);
+    await collected.writeAsString('local collection');
+    final localOnly = File(p.join(local.path,'only-on-device','mine.txt'));
+    await localOnly.parent.create(recursive: true);
+    await localOnly.writeAsString('device');
+    final result = await service.restoreBackupBundle(old.filePath,
+      reviewLocalFiles: (preview, rows) async {
+        expect(preview!.canAddModel, false);
+        expect(preview.existingPacks, 1);
+        expect(preview.missingPacks, 1);
+        return LegacyResourceMode.addMissing;
+      });
+    expect(result!.restoredFromBackup, true);
+    expect(await model.readAsString(), 'local model');
+    expect(native.restoredModels, false);
+    expect(native.prefs['caicai_stage']['legPivot'], .94);
+    expect(await distinct.readAsBytes(), [...expected, 123]);
+    expect(await collected.readAsString(), 'local collection');
+    expect(await localOnly.readAsString(), 'device');
+    expect(await File(p.join(second.path, 'memes/1.png')).readAsBytes(), expected);
+  });
+
+  test('R02 legacy cancellation and keep-device choices leave vacant slots empty', () async {
+    await fixture();
+    final full = await legacyBackup();
+    await native.models.delete(recursive: true);
+    await (await portable.stickerRoot).delete(recursive: true);
+    await db.setSetting('remembered_user_facts_v1', 'after');
+    final result = await service.restoreBackupBundle(full.filePath,
+      reviewLocalFiles: (preview, rows) async {
+        expect(preview!.canAddModel, true);
+        expect(preview.missingPacks, 1);
+        return null;
+      },
+      confirmRestore: (_) async => fail('cancel must precede transfer freeze'));
+    expect(result, isNull);
+    expect(await db.getSetting('remembered_user_facts_v1'), 'after');
+    expect(native.busy, isFalse);
+    await service.restoreBackupBundle(full.filePath,
+      reviewLocalFiles: (_, __) async => LegacyResourceMode.keepDevice);
+    expect(await db.getSetting('remembered_user_facts_v1'), contains('中午一点吃饭'));
+    expect(await native.models.exists(), isFalse);
+    expect(await (await portable.stickerRoot).exists(), isFalse);
+    expect(native.restoredModels, false);
+  });
+
+  test('R02 failed legacy install rolls back only the newly staged pack and model', () async {
+    await fixture();
+    final full = await legacyBackup();
+    await native.models.delete(recursive: true);
+    final local = await portable.stickerRoot;
+    final existing = Directory(p.join(local.path, 'fixture-pack'));
+    await existing.delete(recursive: true);
+    final survivor = File(p.join(local.path, 'local-only','kept'));
+    await survivor.parent.create(recursive: true);
+    await survivor.writeAsString('keep');
+    native.failApply = true;
+    await expectLater(service.restoreBackupBundle(full.filePath), throwsStateError);
+    expect(await survivor.readAsString(), 'keep');
+    expect(await existing.exists(), isFalse);
+    expect(await native.models.exists(), isFalse);
+    expect(await local.list().length, 1);
+    expect(native.busy, isFalse);
   });
 
   test('collection ZIP restores images and edited meanings independently of main backup', () async {
@@ -1107,6 +1202,8 @@ void main() {
       }
     }
   }
+
+  registerR02MediaCases(() => db, () => service, () => root, () => legacyMediaFixture());
 
   test('optimizer cannot change owners or bytes after exportAll until archive is complete', () async {
     await legacyMediaFixture();

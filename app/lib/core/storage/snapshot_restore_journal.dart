@@ -53,7 +53,12 @@ class SnapshotRestoreJournal {
     if (await file.exists()) throw StateError('上次恢复尚未完成');
     await directory.create(recursive: true);
     final temporary = File('${file.path}.writing');
-    await temporary.writeAsString(jsonEncode(record), flush: true);
+    final bytes = utf8.encode(jsonEncode(record));
+    // A journal must always fit the recovery reader before any rename starts.
+    if (bytes.length > 1024 * 1024) {
+      throw const FormatException('恢复项目过多，请保留本机资源后重试');
+    }
+    await temporary.writeAsBytes(bytes, flush: true);
     await temporary.rename(file.path);
   }
 

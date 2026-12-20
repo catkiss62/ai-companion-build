@@ -131,6 +131,77 @@ class CaicaiProfileIsolationTest {
         assertThrows(IllegalArgumentException::class.java) {portable.begin()}
         CaicaiModelRepository(context,Live2DProfiles.DEEPSEEK).confirmPendingImport()
     }
+    @Test fun exportUsesConfirmedProfileWithoutPromotingAnUnrenderedPackage() {
+        val caicai = CaicaiModelRepository(context)
+        val deep = CaicaiModelRepository(context, Live2DProfiles.DEEPSEEK)
+        val registry = context.getSharedPreferences(Live2DProfiles.REGISTRY, 0)
+        val zip = Uri.fromFile(deepseekZip())
+        deep.importZip(zip)
+        val candidate = deep.fingerprint()
+        val confirmed = "a".repeat(64)
+        registry.edit().putString("active", Live2DProfiles.CAICAI)
+            .putString("caicaiFingerprint", confirmed).putString("deepseekFingerprint", candidate).commit()
+        Live2DProfiles.request(context, Live2DProfiles.DEEPSEEK)
+        val generation = Live2DProfiles.generation
+        val state = PortableCompanionState(context, caicai,
+            releaseModel = { fail("unexpected release") }, refreshPreferences = { fail("unexpected refresh") })
+        val snapshot = state.begin(exporting = true)
+        val token = snapshot["token"] as String
+        try {
+            val values = snapshot["preferences"] as Map<*, *>
+            val saved = PortableCompanionState.validatedPreferences(values).getValue(Live2DProfiles.REGISTRY)
+            assertEquals(Live2DProfiles.CAICAI, saved["active"])
+            assertEquals(confirmed, saved["caicaiFingerprint"])
+            assertFalse(saved.containsKey("deepseekFingerprint"))
+            assertThrows(IllegalArgumentException::class.java) { state.apply(token, values, restoreModels = false) }
+            assertThrows(IllegalArgumentException::class.java) { state.apply(token, values, restoreModels = true) }
+            assertThrows(IllegalArgumentException::class.java) { caicai.installPortableIndex(token) }
+            assertThrows(IllegalArgumentException::class.java) { caicai.finishPortableInstall(token) }
+            assertThrows(IllegalArgumentException::class.java) { deep.importZip(zip) }
+            assertThrows(IllegalArgumentException::class.java) { deep.clearImportedModels() }
+        } finally { state.finish(token, true) }
+        assertEquals(generation, Live2DProfiles.generation)
+        assertTrue(Live2DProfiles.selectionPending)
+        assertTrue(deep.isPending())
+        assertEquals(candidate, registry.getString("deepseekFingerprint", null))
+        assertEquals(candidate, deep.fingerprint())
+        assertThrows(IllegalArgumentException::class.java) { state.begin() }
+        assertFalse(state.busy)
+        assertTrue(Live2DProfiles.confirm(context, Live2DProfiles.DEEPSEEK, generation))
+        deep.confirmPendingImport()
+        val next = state.begin(exporting = true)
+        try {
+            val saved = (next["preferences"] as Map<*, *>)[Live2DProfiles.REGISTRY] as Map<*, *>
+            assertEquals(Live2DProfiles.DEEPSEEK, saved["active"])
+            assertEquals(candidate, saved["deepseekFingerprint"])
+        } finally { state.finish(next["token"] as String, true) }
+    }
+
+    @Test fun inactiveCaicaiPendingImportDoesNotBlockExportOrLoseRollback() {
+        val repo = CaicaiModelRepository(context)
+        val index = context.getSharedPreferences("caicai_live2d", 0)
+        index.edit().putBoolean("pending", true).putString("old_maid", "original.json").commit()
+        val sentinel = File(context.filesDir, "caicai-live2d/backup/old").apply {
+            parentFile!!.mkdirs()
+            writeText("original")
+        }
+        context.getSharedPreferences(Live2DProfiles.REGISTRY, 0).edit()
+            .putString("active", Live2DProfiles.DEEPSEEK)
+            .putString("caicaiFingerprint", "b".repeat(64)).commit()
+        Live2DProfiles.restored(context)
+        val state = PortableCompanionState(context, repo) { fail("unexpected release") }
+        val snapshot = state.begin(exporting = true)
+        try {
+            val saved = (snapshot["preferences"] as Map<*, *>)[Live2DProfiles.REGISTRY] as Map<*, *>
+            assertEquals(Live2DProfiles.DEEPSEEK, saved["active"])
+            assertFalse(saved.containsKey("caicaiFingerprint"))
+        } finally { state.finish(snapshot["token"] as String, false) }
+        assertTrue(repo.isPending())
+        assertEquals("original.json", index.getString("old_maid", null))
+        assertEquals("original", sentinel.readText())
+        assertThrows(IllegalArgumentException::class.java) { state.begin() }
+        assertFalse(state.busy)
+    }
     @Test fun pendingSelectionCannotCommitInTheMiddleOfRestore() {
         val repo=CaicaiModelRepository(context,Live2DProfiles.DEEPSEEK)
         repo.importZip(Uri.fromFile(deepseekZip()));repo.confirmPendingImport()

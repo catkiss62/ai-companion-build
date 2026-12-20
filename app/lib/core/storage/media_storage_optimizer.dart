@@ -87,8 +87,6 @@ class MediaStorageOptimizer {
     // An empty marker makes an interrupted run discoverable on the next scan,
     // even when every DB reference was already migrated before termination.
     await db.setSetting('media_storage_optimizer_last_completed_at', '');
-    final legacyMessagePaths = <String>{};
-    final legacyAlbumPaths = <String>{};
     var migratedMessages = 0;
     var migratedAlbums = 0;
     for (final group in plan.groups.values) {
@@ -101,6 +99,7 @@ class MediaStorageOptimizer {
         height: canonical.height,
         createdAt: canonical.createdAt,
       );
+      await _verifyRegisteredFiles(blob);
       final messageIds = group.records
           .where((record) => record.messageAttachment != null)
           .map((record) => record.messageAttachment!.id)
@@ -109,43 +108,17 @@ class MediaStorageOptimizer {
           .where((record) => record.albumItem != null)
           .map((record) => record.albumItem!.id)
           .toSet();
-      await db.migrateMediaBlobReferences(
+      final migrated = await db.migrateMediaBlobReferences(
         blob: blob,
         messageAttachmentIds: messageIds,
         albumItemIds: albumIds,
       );
-      migratedMessages += messageIds.length;
-      migratedAlbums += albumIds.length;
-      for (final record in group.records) {
-        if (record.messageAttachment != null) {
-          legacyMessagePaths
-            ..add(record.originalRelative)
-            ..add(record.thumbnailRelative);
-        } else {
-          legacyAlbumPaths
-            ..add(record.originalRelative)
-            ..add(record.thumbnailRelative);
-        }
-      }
+      migratedMessages += migrated.messages;
+      migratedAlbums += migrated.albums;
     }
-    var deleted = 0;
-    for (final relative in legacyMessagePaths) {
-      if (MediaBlobStorage.isMediaReference(relative)) continue;
-      final file = await attachmentStorage.fileFor(relative);
-      if (await file.exists()) {
-        await file.delete();
-        deleted++;
-      }
-    }
-    for (final relative in legacyAlbumPaths) {
-      if (MediaBlobStorage.isMediaReference(relative)) continue;
-      final file = await albumStorage.fileFor(relative);
-      if (await file.exists()) {
-        await file.delete();
-        deleted++;
-      }
-    }
-    deleted += await _pruneUnreferencedStorage();
+    // Prune from the post-migration owner set. A skipped record can still
+    // reference a legacy file that appeared in another record's plan.
+    final deleted = await _pruneUnreferencedStorage();
     await _markCompleted();
     return MediaOptimizationResult(
       before: plan.report,
@@ -155,7 +128,43 @@ class MediaStorageOptimizer {
     );
   }
 
+  Future<void> _verifyRegisteredFiles(MediaBlob candidate) async {
+    final stored = await db.mediaBlobById(candidate.id);
+    if (stored == null || stored.originalSha256 != candidate.id) {
+      throw StateError('共享图片登记异常，已保留旧文件。');
+    }
+    // store() already verified the new files, including any same-path hits.
+    // Check alternate registered files before moving a single legacy owner.
+    final verified = {
+      candidate.originalPath: candidate.originalSha256,
+      candidate.thumbnailPath: candidate.thumbnailSha256,
+    };
+    Future<void> verify(String path, String digest) async {
+      if (verified[path] == digest) return;
+      final file = await blobStorage.fileFor(path);
+      if (!await file.exists() || await MediaBlobStorage.contentSha256(file) != digest) {
+        throw StateError('已登记的共享图片缺失或校验失败，已保留旧文件。');
+      }
+    }
+    await verify(stored.originalPath, stored.originalSha256);
+    await verify(stored.thumbnailPath, stored.thumbnailSha256);
+  }
+
   Future<int> _pruneUnreferencedStorage() async {
+    // Never remove the only remaining preview of an inconsistent older owner.
+    final sql = await db.database;
+    for (final table in ['message_attachments', 'companion_album_candidates']) {
+      final active = table == 'message_attachments' ? '' :
+          "AND a.lifecycle_state IN ('saved','soft_deleted')";
+      final invalid = await sql.rawQuery('''
+        SELECT 1 FROM $table a LEFT JOIN media_blobs b ON b.id = a.blob_id
+        WHERE a.blob_id != '' $active AND (
+          b.id IS NULL OR a.original_path != 'media/' || b.original_path
+          OR a.thumbnail_path != 'media/' || b.thumbnail_path)
+        LIMIT 1
+      ''');
+      if (invalid.isNotEmpty) throw StateError('共享图片引用不一致，已停止删除文件。');
+    }
     await db.rebuildMediaBlobRefCounts();
     var deleted = 0;
     for (final orphan in await db.takeUnreferencedMediaBlobs()) {
@@ -206,8 +215,6 @@ class MediaStorageOptimizer {
         final record = _LegacyMediaRecord(
           original: original,
           thumbnail: thumbnail,
-          originalRelative: attachment.originalPath,
-          thumbnailRelative: attachment.thumbnailPath,
           mimeType: attachment.mimeType,
           width: attachment.width,
           height: attachment.height,
@@ -244,8 +251,6 @@ class MediaStorageOptimizer {
         final record = _LegacyMediaRecord(
           original: original,
           thumbnail: thumbnail,
-          originalRelative: item.originalPath,
-          thumbnailRelative: item.thumbnailPath,
           mimeType: item.originalMimeType,
           width: item.width,
           height: item.height,
@@ -300,8 +305,6 @@ class _LegacyMediaRecord {
   const _LegacyMediaRecord({
     required this.original,
     required this.thumbnail,
-    required this.originalRelative,
-    required this.thumbnailRelative,
     required this.mimeType,
     required this.width,
     required this.height,
@@ -312,8 +315,6 @@ class _LegacyMediaRecord {
 
   final File original;
   final File thumbnail;
-  final String originalRelative;
-  final String thumbnailRelative;
   final String mimeType;
   final int width;
   final int height;

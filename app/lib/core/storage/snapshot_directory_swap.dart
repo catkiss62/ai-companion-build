@@ -15,12 +15,14 @@ class PreparedDirectorySwap {
     required this.stagedDirectory,
     required this.backupDirectory,
     required this.hadTarget,
+    required this.fillEmptyOnly,
   });
 
   final Directory targetDirectory;
   final Directory stagedDirectory;
   final Directory backupDirectory;
   final bool hadTarget;
+  final bool fillEmptyOnly;
 
   Map<String, Object?> get recoveryRecord => {
     'target': targetDirectory.path,
@@ -38,6 +40,7 @@ class PreparedDirectorySwap {
     required Iterable<String> expectedPaths,
     required SnapshotPathValidator validatePath,
     required String token,
+    bool fillEmptyOnly = false,
   }) async {
     final safeToken = token.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
     if (safeToken.isEmpty) {
@@ -58,7 +61,10 @@ class PreparedDirectorySwap {
         final source = File(
           p.joinAll([sourceDirectory.path, ...relative.split('/')]),
         );
-        if (!await source.exists()) continue;
+        if (!await source.exists()) {
+          if (fillEmptyOnly) throw const FileSystemException('旧备份中的资源文件不完整');
+          continue;
+        }
         final target = File(p.joinAll([staged.path, ...relative.split('/')]));
         await target.parent.create(recursive: true);
         await source.copy(target.path);
@@ -68,6 +74,7 @@ class PreparedDirectorySwap {
         stagedDirectory: staged,
         backupDirectory: backup,
         hadTarget: await targetDirectory.exists(),
+        fillEmptyOnly: fillEmptyOnly,
       );
     } catch (_) {
       if (await staged.exists()) await staged.delete(recursive: true);
@@ -78,6 +85,13 @@ class PreparedDirectorySwap {
   Future<void> activate({Future<void> Function()? afterPreviousMoved}) async {
     if (_committed) throw StateError('状态包目录已经提交');
     if (_activated) return;
+    if (fillEmptyOnly) {
+      final type = await FileSystemEntity.type(targetDirectory.path, followLinks: false);
+      if (type != FileSystemEntityType.notFound &&
+          (type != FileSystemEntityType.directory || !await targetDirectory.list().isEmpty)) {
+        throw const FileSystemException('本机资源已更新，未覆盖该目录，请重新检查备份');
+      }
+    }
     var movedPrevious = false;
     try {
       if (await targetDirectory.exists()) {

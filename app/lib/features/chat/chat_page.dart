@@ -24,6 +24,7 @@ import '../../core/presentation/whale_motion.dart';
 import 'chat_attachment_gallery.dart';
 import 'chat_attachment_thumbnail.dart';
 import 'chat_image_send_dialog.dart';
+import 'chat_appearance_settings.dart';
 import '../../widgets/caicai_stage_viewport.dart';
 import '../../widgets/room_depth_background.dart';
 import '../../widgets/caicai_stage_editor.dart';
@@ -682,93 +683,104 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     return false;
   }
 
+  int _visualSettingsRevision = 0;
+
+  void refreshRestoredAppearance() {
+    // Display refresh cannot change the outcome of an already committed
+    // restore. A subsequent settings visit can retry a transient read error.
+    if (mounted) _loadVisualSettings().ignore();
+  }
+
   Future<void> _loadVisualSettings() async {
     final db = AppDatabase.instance;
+    final revision = ++_visualSettingsRevision;
+    final age = await db.relationshipAge();
+    final prefs = await ChatAppearanceSettings.read(db);
+    if (!mounted || revision != _visualSettingsRevision) return;
     _visualStageEnabled =
-        (await db.getSetting('chat_visual_stage_enabled')) != '0';
+        prefs['chat_visual_stage_enabled'] != '0';
     _emotionAnimationEnabled =
-        (await db.getSetting('emotion_animation_enabled')) != '0';
+        prefs['emotion_animation_enabled'] != '0';
     _emotionSoundEnabled =
-        (await db.getSetting('emotion_sound_enabled')) == '1';
+        prefs['emotion_sound_enabled'] == '1';
     _emotionSoundVolume = (double.tryParse(
-              await db.getSetting('emotion_sound_volume') ?? '',
+              prefs['emotion_sound_volume'] ?? '',
             ) ??
             0.15)
         .clamp(0.0, 1.0)
         .toDouble();
     _showEmotionLabel =
-        (await db.getSetting('show_emotion_label')) != '0';
+        prefs['show_emotion_label'] != '0';
     _typewriterEnabled =
-        (await db.getSetting('chat_typewriter_enabled')) != '0';
+        prefs['chat_typewriter_enabled'] != '0';
     _dialogueColor = ChatDialogueColorOption.fromSetting(
-      await db.getSetting(ChatDialogueColorOption.settingKey),
+      prefs[ChatDialogueColorOption.settingKey],
     );
-    _relationshipAge = await db.relationshipAge();
-    await _android.setOverlayDialogueColor(_dialogueColor.key);
-    _ttsEnabled = (await db.getSetting('tts_enabled')) == '1';
+    _relationshipAge = age;
+    _ttsEnabled = prefs['tts_enabled'] == '1';
     _showForeignReplies =
-        (await db.getSetting('show_foreign_replies')) == '1';
+        prefs['show_foreign_replies'] == '1';
     _selectedLanguage =
-        ChatLanguage.tryParse(await db.getSetting('tts_language')) ??
+        ChatLanguage.tryParse(prefs['tts_language']) ??
             ChatLanguage.chinese;
     _notificationSound = ProactiveNotificationSound.fromSetting(
-      await db.getSetting('proactive_notification_sound'),
+      prefs['proactive_notification_sound'],
     );
     _proactiveFrequency = ProactiveFrequencyMode.fromSetting(
-      await db.getSetting(ProactiveFrequencyPolicy.settingKey),
+      prefs[ProactiveFrequencyPolicy.settingKey],
     );
     _ttsReadingScope = TtsReadingScope.fromSetting(
-      await db.getSetting('tts_reading_scope'),
+      prefs['tts_reading_scope'],
     );
     _panelOpacity = (double.tryParse(
-              await db.getSetting('chat_panel_opacity') ?? '',
+              prefs['chat_panel_opacity'] ?? '',
             ) ??
             0.75)
         .clamp(0.45, 0.95)
         .toDouble();
     _panelFraction = (double.tryParse(
-              await db.getSetting('chat_panel_fraction') ?? '',
+              prefs['chat_panel_fraction'] ?? '',
             ) ??
             0.62)
         .clamp(0.42, 0.94)
         .toDouble();
     _portraitSet = chatPortraitSetFromKey(
-      await db.getSetting('chat_portrait_set'),
+      prefs['chat_portrait_set'],
     );
-    _caicaiEnabled = (await db.getSetting('chat_portrait_mode')) == 'caicai_live2d';
+    _caicaiEnabled = prefs['chat_portrait_mode'] == 'caicai_live2d';
     if (!_caicaiEnabled) unawaited(_caicaiMotion.stop());
-    await _loadPortraitTransform(_portraitSet);
+    _applyPortraitTransform(_portraitSet, prefs);
     _typewriterMs = (int.tryParse(
-              await db.getSetting('chat_typewriter_ms') ?? '',
+              prefs['chat_typewriter_ms'] ?? '',
             ) ??
             48)
         .clamp(20, 120)
         .toInt();
     _backgroundMode =
-        await db.getSetting('chat_background_mode') ?? 'auto';
-    _backgroundDepth = await db.getSetting('chat_background_depth') == '1';
+        prefs['chat_background_mode'] ?? 'auto';
+    _backgroundDepth = prefs['chat_background_depth'] == '1';
     _backgroundDepthStrength = RoomDepthBackground.parseStrength(
-        await db.getSetting('chat_background_depth_strength'));
-    if (mounted && !_initializingMessages) setState(() {});
+        prefs['chat_background_depth_strength']);
+    if (!_initializingMessages) setState(() {});
+    await _android.setOverlayDialogueColor(_dialogueColor.key);
   }
 
   String _portraitSettingKey(String field, ChatPortraitSet set) =>
       'chat_portrait_${field}_${set.key}';
 
-  Future<void> _loadPortraitTransform(ChatPortraitSet set) async {
-    final db = AppDatabase.instance;
+  void _applyPortraitTransform(ChatPortraitSet set, Map<String, String?> prefs) {
     final defaults = ChatPortraitTransform.defaultsFor(set);
     final legacyScale = set == ChatPortraitSet.smallWhale
-        ? await db.getSetting('chat_portrait_scale')
+        ? prefs['chat_portrait_scale']
         : null;
     final legacyX = set == ChatPortraitSet.smallWhale
-        ? await db.getSetting('chat_portrait_offset_x')
+        ? prefs['chat_portrait_offset_x']
         : null;
     final legacyY = set == ChatPortraitSet.smallWhale
-        ? await db.getSetting('chat_portrait_offset_y')
+        ? prefs['chat_portrait_offset_y']
         : null;
     _portraitScale = (double.tryParse(
-              await db.getSetting(_portraitSettingKey('scale', set)) ??
+              prefs[_portraitSettingKey('scale', set)] ??
                   legacyScale ??
                   '',
             ) ??
@@ -777,7 +789,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
         .toDouble();
     _portraitOffset = Offset(
       (double.tryParse(
-                await db.getSetting(_portraitSettingKey('offset_x', set)) ??
+                prefs[_portraitSettingKey('offset_x', set)] ??
                     legacyX ??
                     '',
               ) ??
@@ -785,7 +797,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
           .clamp(-0.45, 0.45)
           .toDouble(),
       (double.tryParse(
-                await db.getSetting(_portraitSettingKey('offset_y', set)) ??
+                prefs[_portraitSettingKey('offset_y', set)] ??
                     legacyY ??
                     '',
               ) ??
@@ -797,13 +809,16 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
 
   Future<void> _selectPortraitSet(ChatPortraitSet set) async {
     if (set == _portraitSet) return;
-    await _loadPortraitTransform(set);
-    if (!mounted) return;
+    final revision = ++_visualSettingsRevision;
+    final prefs = await ChatAppearanceSettings.read(AppDatabase.instance);
+    if (!mounted || revision != _visualSettingsRevision) return;
+    _applyPortraitTransform(set, prefs);
     setState(() => _portraitSet = set);
     await AppDatabase.instance.setSetting('chat_portrait_set', set.key);
   }
 
   Future<void> _setVisualSetting(String key, String value) async {
+    _visualSettingsRevision++;
     await AppDatabase.instance.setSetting(key, value);
     if (mounted) setState(() {});
   }
@@ -1838,7 +1853,10 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                       child: Center(
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
-                          onVerticalDragStart: (_) => _draggingPanel = true,
+                          onVerticalDragStart: (_) {
+                            _visualSettingsRevision++;
+                            _draggingPanel = true;
+                          },
                           onVerticalDragUpdate: (details) {
                             final next = (_panelFraction -
                                     details.delta.dy / constraints.maxHeight)
@@ -1968,6 +1986,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
           onPressed: () async {
             await controller.stopSpeech();
             if (!mounted) return;
+            _visualSettingsRevision++;
             setState(() => _selectedLanguage = language);
             await AppDatabase.instance.setSetting('tts_language', language.key);
           },

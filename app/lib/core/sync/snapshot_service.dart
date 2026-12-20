@@ -170,6 +170,12 @@ class _ValidatedSnapshot {
   }
 }
 
+/// Invoked by the restore UI only, after archive validation. It never runs on
+/// backup export verification or background startup. Null cancels before freeze.
+typedef LocalResourceReview = Future<LegacyResourceMode?> Function(
+  LegacyResourcePreview? resources, Iterable<Object?> recordingRows,
+);
+
 class SnapshotService {
   SnapshotService(
     this.db, {
@@ -232,6 +238,7 @@ class SnapshotService {
       final exported = await db.exportPortableState();
       final filtered=_collectionSettings(exported,{},false);
       final tables=exported['tables'] as Map;
+      _repairMigratedPreviews(exported);
       _compactIslandPreviews(tables);
       tables['settings']=[for(final row in tables['settings'] as List)
         if(filtered.containsKey(row['key'])) {...row as Map,'value':filtered[row['key']]} else row];
@@ -351,6 +358,8 @@ class SnapshotService {
       _requireCompleteMediaDeclaration(paths, attachmentFiles.keys, missingAttachmentFiles);
       _requireCompleteMediaDeclaration(_expectedAlbumPaths(exported), albumFiles.keys, missingAlbumFiles);
       _requireCompleteMediaDeclaration(_expectedMediaPaths(exported), mediaFiles.keys, missingMediaFiles);
+      // Apply the same reference checks as restore to the actual copied bytes.
+      _validateMediaReferences(exported, mediaFiles);
       final manifest = {
         'format': 'ai-companion-snapshot-zip',
           'protocol_version': 7,
@@ -487,12 +496,31 @@ class SnapshotService {
     }
   }
 
+  Future<LegacyResourceMode?> _reviewLocalFiles(
+    _ValidatedSnapshot validated, LocalResourceReview review,
+  ) async {
+    final tables = validated.backup['tables'] as Map;
+    final rows = (tables['settings'] as List).where((row) =>
+        row is Map && row['key'] is String &&
+        (row['key'] as String).startsWith('singing_record_v1:'));
+    final preview = await portableStorage.previewLegacyResources(
+        validated.backup['portable_state']);
+    return review(preview, rows);
+  }
+
   Future<SnapshotMetadata> inspectBundle(
     String zipPath, {
     bool allowLegacy = false,
+    Future<void> Function(LegacyResourcePreview?, Iterable<Object?>)? onLocalFiles,
   }) async {
     final validated = await _readValidatedBundle(zipPath, allowLegacy: allowLegacy);
     try {
+      if (onLocalFiles != null) {
+        await _reviewLocalFiles(validated, (preview, rows) async {
+          await onLocalFiles(preview, rows);
+          return LegacyResourceMode.keepDevice;
+        });
+      }
       return validated.metadata;
     } finally {
       await validated.dispose();
@@ -503,6 +531,7 @@ class SnapshotService {
     String zipPath, {
     bool allowLineageReplacement = false,
     bool allowLegacy = false,
+    LegacyResourceMode legacyMode = LegacyResourceMode.addMissing,
   }) async {
     final validated = await _readValidatedBundle(zipPath, allowLegacy: allowLegacy);
     try {
@@ -510,7 +539,7 @@ class SnapshotService {
         throw const FormatException('这是普通备份，请使用“恢复加密备份”导入。');
       }
       return await _importValidatedBundle(
-        validated,
+        validated, legacyMode: legacyMode,
         allowLineageReplacement: allowLineageReplacement,
       );
     } finally {
@@ -523,6 +552,7 @@ class SnapshotService {
     bool allowLineageReplacement = false,
     Future<void> Function(String)? onStage,
     Future<bool> Function(SnapshotMetadata metadata)? confirmRestore,
+    LocalResourceReview? reviewLocalFiles,
   }) async {
     final validationWatch = Stopwatch()..start();
     final validated = await _readValidatedBundle(zipPath, allowLegacy: false);
@@ -531,12 +561,16 @@ class SnapshotService {
       if (!validated.metadata.isBackup) {
         throw const FormatException('这不是普通备份，请使用设备接管入口导入。');
       }
+      final mode = reviewLocalFiles == null
+          ? LegacyResourceMode.addMissing
+          : await _reviewLocalFiles(validated, reviewLocalFiles);
+      if (mode == null) return null;
       if (confirmRestore != null &&
           !await confirmRestore(validated.metadata)) {
         return null;
       }
       final result = await _restoreValidatedBackup(
-        validated,
+        validated, legacyMode: mode,
         allowLineageReplacement: allowLineageReplacement,
         validationMs: validationMs,
         onStage: onStage,
@@ -550,6 +584,7 @@ class SnapshotService {
 
   Future<SnapshotImportResult> _importValidatedBundle(
     _ValidatedSnapshot validated, {
+    required LegacyResourceMode legacyMode,
     required bool allowLineageReplacement,
   }) async {
     final metadata = validated.metadata;
@@ -571,7 +606,7 @@ class SnapshotService {
           pending?.sourceGeneration == metadata.sourceGeneration &&
           pending?.stateSha256 == metadata.stateSha256;
       if (mayRepairPending) {
-        await _replaceValidatedFiles(validated);
+        await _replaceValidatedFiles(validated, legacyMode);
       }
       return SnapshotImportResult(
         metadata: metadata,
@@ -606,7 +641,7 @@ class SnapshotService {
     );
 
     final outcome = await _restoreCoordinator.install(
-      prepare: (id) => _prepareValidatedFiles(validated, transactionId: id),
+      prepare: (id) => _prepareValidatedFiles(validated, legacyMode: legacyMode, transactionId: id),
       commitDatabase: (journalRuntime) async {
       await db.importAll(
         validated.backup,
@@ -683,6 +718,7 @@ class SnapshotService {
 
   Future<SnapshotImportResult> _restoreValidatedBackup(
     _ValidatedSnapshot validated, {
+    required LegacyResourceMode legacyMode,
     required bool allowLineageReplacement,
     int validationMs = 0,
     Future<void> Function(String)? onStage,
@@ -731,7 +767,7 @@ class SnapshotService {
       onStage: onStage,
       prepare: (id) async {
         await onStage?.call('files');
-        return _prepareValidatedFiles(validated, transactionId: id, onStage: onStage);
+        return _prepareValidatedFiles(validated, legacyMode: legacyMode, transactionId: id, onStage: onStage);
       },
       commitDatabase: (journalRuntime) async {
         await onStage?.call('database');
@@ -765,6 +801,7 @@ class SnapshotService {
 
   Future<SnapshotInstallPlan> _prepareValidatedFiles(
     _ValidatedSnapshot validated, {
+    required LegacyResourceMode legacyMode,
     required String transactionId,
     Future<void> Function(String)? onStage,
   }) async {
@@ -795,6 +832,7 @@ class SnapshotService {
                   Directory(p.join(validated.workDirectory.path, 'portable')),
                   validated.backup['portable_state'],
                   transactionId,
+                  legacyMode: legacyMode,
                 )
               : null;
           return SnapshotInstallPlan([attachments, album, media], portable: portable);
@@ -812,9 +850,9 @@ class SnapshotService {
     }
   }
 
-  Future<void> _replaceValidatedFiles(_ValidatedSnapshot validated) async {
+  Future<void> _replaceValidatedFiles(_ValidatedSnapshot validated, LegacyResourceMode legacyMode) async {
     final outcome = await _restoreCoordinator.install(
-      prepare: (id) => _prepareValidatedFiles(validated, transactionId: id),
+      prepare: (id) => _prepareValidatedFiles(validated, legacyMode: legacyMode, transactionId: id),
       commitDatabase: (runtime) async { await db.setSettingsAtomically(runtime); },
     );
     if (outcome.recoveryPending) throw const SnapshotRecoveryRequired();
@@ -1447,7 +1485,6 @@ class SnapshotService {
       }
       hashes[relative] = digest;
     }
-    _validateMediaReferences(backup, hashes);
     final missing = <String>{
       for (final item in rawMissing)
         MediaBlobStorage.requireSafeRelativePath(item.toString()),
@@ -1485,6 +1522,65 @@ class SnapshotService {
     final declaredBytes = (manifest['media_bytes'] as num?)?.toInt();
     if (actualBytes != observedMediaBytes || declaredBytes != actualBytes) {
       throw const FormatException('共享媒体总大小与清单不一致');
+    }
+    _repairMigratedPreviews(backup);
+    _validateMediaReferences(backup, hashes);
+  }
+
+  // Old manual deduplication sometimes stored a freshly computed preview on
+  // the owner even though the original already had a different one. Repair
+  // that exact orphan pattern only in the detached snapshot. Never trust the
+  // stale file or rewrite a source ZIP, the live DB or an original reference.
+  static void _repairMigratedPreviews(Map<String, dynamic> state) {
+    final completed = _settingFromBackup(state, 'media_storage_optimizer_last_completed_at');
+    if ((int.tryParse(completed) ?? 0) <= 0) return;
+    final tables = state['tables'];
+    if (tables is! Map || tables['media_blobs'] is! List) return;
+    final blobs = <String, Map>{};
+    final used = <String>{};
+    for (final row in (tables['media_blobs'] as List).whereType<Map>()) {
+      final id = row['id'];
+      if (id is String) blobs[id] = row;
+      used.add("media/${row['thumbnail_path']}");
+      used.add("media/${row['original_path']}");
+    }
+    final stale = RegExp(r'^media/thumbnails/([0-9a-f]{64})\.png$');
+    const albumTable = 'companion_album_candidates';
+    bool retained(Map row) =>
+        row['lifecycle_state'] == 'saved' || row['lifecycle_state'] == 'soft_deleted';
+    for (final name in ['message_attachments', albumTable]) {
+      final rows = tables[name];
+      if (rows is! List) continue;
+      final album = name == albumTable;
+      final occupied = <Object?>{
+        if (album) for (final row in rows.whereType<Map>().where(retained)) row['content_sha256'],
+      };
+      List<Object?>? copy;
+      for (var i = 0; i < rows.length; i++) {
+        final row = rows[i];
+        if (row is! Map || (album && !retained(row))) continue;
+        final id = row['blob_id'];
+        final blob = blobs[id];
+        if (blob == null || id is! String || id != blob['original_sha256']) continue;
+        final original = blob['original_path'];
+        final preview = blob['thumbnail_path'];
+        final hash = blob['thumbnail_sha256'];
+        final old = row['thumbnail_path'];
+        if (old is! String || used.contains(old) ||
+            original is! String || !original.startsWith('originals/$id.') ||
+            row['original_path'] != 'media/$original' ||
+            (preview == original ? hash != id : preview != 'thumbnails/$hash.png')) continue;
+        final match = stale.firstMatch(old);
+        if (match == null) continue;
+        if (album && (row['original_content_sha256'] != id ||
+            row['content_sha256'] != match[1] || occupied.contains(hash))) continue;
+        if (album) occupied.add(hash);
+        copy ??= List<Object?>.of(rows);
+        copy[i] = Map<String, Object?>.from(row)
+          ..['thumbnail_path'] = 'media/$preview';
+        if (album) (copy[i] as Map)['content_sha256'] = hash;
+      }
+      if (copy != null) tables[name] = copy;
     }
   }
 

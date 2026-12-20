@@ -29,6 +29,7 @@ class SingingJob {
     this.progress = 0,
     this.error = '',
     this.outputPath = '',
+    this.outputSha256 = '',
     this.sourceTitle = '',
     this.recordingTitle = '',
     this.artist = '',
@@ -57,6 +58,7 @@ class SingingJob {
       stage,
       error,
       outputPath,
+      outputSha256,
       sourceTitle,
       recordingTitle,
       artist,
@@ -204,6 +206,7 @@ class SingingJob {
       outputPath: done && songsPath.isNotEmpty
           ? '$songsPath/$id.$attempt.wav'
           : '',
+      outputSha256: done ? m['outputSha256'] as String? ?? '' : '',
     );
   }
 
@@ -229,6 +232,8 @@ class SingingJob {
     if (replayOnly) 'replayOnly': true,
     if (forceNew) 'forceNew': true,
     'status': status,
+    if (status == 'completed' && outputSha256.isNotEmpty)
+      'outputSha256': outputSha256,
     'stage': stage,
     'progress': progress,
     'error': error,
@@ -262,6 +267,7 @@ class SingingJob {
     double? progress,
     String? error,
     String? outputPath,
+    String? outputSha256,
     String? sourceTitle,
     String? recordingTitle,
     String? artist,
@@ -299,6 +305,8 @@ class SingingJob {
     progress: progress ?? this.progress,
     error: error ?? this.error,
     outputPath: outputPath ?? this.outputPath,
+    outputSha256: outputSha256 ??
+        (attempt == null || attempt == this.attempt ? this.outputSha256 : ''),
     recordingTitle: recordingTitle ?? this.recordingTitle,
     sourceTitle: sourceTitle ?? this.sourceTitle,
     artist: artist ?? this.artist,

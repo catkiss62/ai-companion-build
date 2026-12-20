@@ -1,3 +1,12 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/presentation/whale_motion.dart';
+import 'package:ai_companion_localfirst/core/storage/snapshot_restore_journal.dart';
+import 'package:ai_companion_localfirst/core/sync/snapshot_restore_coordinator.dart';
+import 'package:ai_companion_localfirst/features/chat/chat_appearance_settings.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:ai_companion_localfirst/core/storage/portable_companion_storage.dart';
 import 'package:ai_companion_localfirst/widgets/caicai_live2d_stage.dart';
 import 'package:flutter/services.dart';
@@ -34,6 +43,84 @@ void main() {
     });
   });
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+  test('only a consistent restore refreshes the mounted appearance and motion',
+      () async {
+    sqfliteFfiInit();
+    final root = await Directory.systemTemp.createTemp('appearance-restore-');
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    final coordinator = SnapshotRestoreCoordinator(db, PortableCompanionStorage(),
+        journal: SnapshotRestoreJournal(root));
+    final original = WhaleMotion.preference.value;
+    WhaleMotion.preference.value = true;
+    var refreshed = 0;
+    final observations = Completer<Map<String, String?>>();
+    final subscription = ChatAppearanceSettings.listenForRestore(db, () {
+      refreshed++;
+      if (!observations.isCompleted) {
+        observations.complete(ChatAppearanceSettings.read(db));
+      }
+    });
+    try {
+      await coordinator.ensureRecovered();
+      await expectLater(
+        coordinator.install(
+          prepare: (_) async => SnapshotInstallPlan([]),
+          commitDatabase: (_) async => throw StateError('abort before commit'),
+        ),
+        throwsStateError,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(refreshed, 0);
+      expect(WhaleMotion.preference.value, isTrue);
+      final result = await coordinator.install(
+        prepare: (_) async => SnapshotInstallPlan([]),
+        commitDatabase: (runtime) async {
+          await db.setSettingsAtomically({
+            ...runtime,
+            WhaleMotion.settingKey: '0',
+            'chat_background_mode': 'night',
+            'chat_panel_fraction': '0.71',
+            'chat_panel_opacity': '0.56',
+            'chat_typewriter_ms': '68',
+            'chat_portrait_mode': 'caicai_live2d',
+            'chat_portrait_offset_x_small_whale': '0.12',
+            'chat_portrait_offset_y_large_whale': '-0.14',
+            'unrelated': 'do-not-load',
+          });
+          expect(refreshed, 0);
+        },
+      );
+      expect(result.recoveryPending, isFalse);
+      final settings = await observations.future.timeout(const Duration(seconds: 5));
+      expect(settings['chat_background_mode'], 'night');
+      expect(settings['chat_panel_fraction'], '0.71');
+      expect(settings['chat_panel_opacity'], '0.56');
+      expect(settings['chat_typewriter_ms'], '68');
+      expect(settings['chat_portrait_mode'], 'caicai_live2d');
+      expect(settings['chat_portrait_offset_x_small_whale'], '0.12');
+      expect(settings['chat_portrait_offset_y_large_whale'], '-0.14');
+      expect(settings.containsKey('unrelated'), isFalse);
+      expect(WhaleMotion.preference.value, isFalse);
+      expect(refreshed, 1);
+      expect(CaicaiLive2DService.revision.value, revision);
+
+      await subscription.cancel();
+      await coordinator.install(
+        prepare: (_) async => SnapshotInstallPlan([]),
+        commitDatabase: (runtime) async {
+          await db.setSettingsAtomically({...runtime, WhaleMotion.settingKey: '1'});
+        },
+      );
+      expect(refreshed, 1);
+      expect(WhaleMotion.preference.value, isFalse);
+    } finally {
+      await subscription.cancel();
+      WhaleMotion.preference.value = original;
+      await db.closeForTesting();
+      await root.delete(recursive: true);
+    }
+  });
 
   test('read-only export commits and releases the lease without stage reload', () async {
     final snapshot = await backend.begin(exporting: true);

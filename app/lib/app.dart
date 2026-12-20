@@ -13,6 +13,7 @@ import 'core/platform/android_bridge.dart';
 import 'core/presentation/app_theme.dart';
 import 'core/presentation/chat_route_observer.dart';
 import 'features/chat/chat_page.dart';
+import 'features/chat/chat_appearance_settings.dart';
 import 'features/home/companion_home_page.dart';
 import 'features/inner/inner_page.dart';
 import 'features/more/companion_more_page.dart';
@@ -109,11 +110,16 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   int index = 0;
   final _chatKey = GlobalKey<ChatPageState>();
   StreamSubscription<void>? _openChatSubscription;
+  late final StreamSubscription<bool?> _restoredAppearance;
 
   @override
   void initState() {
     super.initState();
     singingBackdrop.addListener(_updateBackdrop);
+    _restoredAppearance = ChatAppearanceSettings.listenForRestore(
+      AppDatabase.instance,
+      () => _chatKey.currentState?.refreshRestoredAppearance(),
+    );
     WidgetsBinding.instance.addObserver(this);
     _openChatSubscription = AndroidBridge.instance.openChatLaunches.listen((_) {
       _openChat();
@@ -147,6 +153,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     singingBackdrop.removeListener(_updateBackdrop);
     WidgetsBinding.instance.removeObserver(this);
     _openChatSubscription?.cancel();
+    unawaited(_restoredAppearance.cancel());
     super.dispose();
   }
 

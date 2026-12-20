@@ -7,6 +7,8 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/database/app_database.dart';
 import '../../core/platform/android_bridge.dart';
+import '../../core/storage/portable_companion_storage.dart';
+import '../singing/singing_service.dart';
 import '../../core/sync/snapshot_cache_janitor.dart';
 import '../../core/sync/check_pack_export.dart';
 import '../../core/sync/backup_restore_summary.dart';
@@ -193,11 +195,65 @@ class _TransferPageState extends State<TransferPage> {
         false;
   }
 
+  Future<LegacyResourceMode?> _reviewLocalFiles(
+    LegacyResourcePreview? resources, Iterable<Object?> rows,
+  ) async {
+    final songs = await SingingService.inspectBackupRecordings(rows);
+    if (!mounted) return null;
+    final canAdd = resources != null &&
+        (resources.canAddModel || resources.missingPacks > 0);
+    if (resources == null && songs.missing == 0) {
+      return LegacyResourceMode.keepDevice;
+    }
+    final paragraphs = <String>[
+      if (songs.missing > 0)
+        '这份备份只含歌曲记录。本机有 ${songs.available} 首录音可用，另有 ${songs.missing} 首找不到匹配的 WAV，恢复后无法直接播放。',
+      if (resources != null) ...[
+        '旧备份不会覆盖本机已安装的立绘和表情包，也不会更改收集的表情。',
+        if (resources.hasModel)
+          resources.canAddModel ? '可以补入菜菜立绘。' : '保留本机立绘，不替换菜菜模型。',
+        if (resources.missingPacks + resources.existingPacks > 0)
+          '普通表情包可补入 ${resources.missingPacks} 个，同名保留 ${resources.existingPacks} 个。',
+        if (canAdd) '选择「只保留本机」会跳过旧包内的立绘和表情文件。',
+      ],
+    ];
+    return showDialog<LegacyResourceMode>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text('恢复前检查'),
+        content: SingleChildScrollView(child: Text(paragraphs.join('\n\n'))),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+          if (canAdd)
+            TextButton(
+              onPressed: () => Navigator.pop(context, LegacyResourceMode.keepDevice),
+              child: const Text('只保留本机'),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, canAdd
+                ? LegacyResourceMode.addMissing : LegacyResourceMode.keepDevice),
+            child: Text(canAdd ? '补入缺少的资源' : '继续'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<SnapshotImportResult?> _importPath(
     String path, {
     required bool allowLegacy,
   }) async {
-    final metadata = await snapshots.inspectBundle(path, allowLegacy: allowLegacy);
+    LegacyResourceMode? selected;
+    final metadata = await snapshots.inspectBundle(path, allowLegacy: allowLegacy,
+        onLocalFiles: (resources, rows) async {
+          selected = await _reviewLocalFiles(resources, rows);
+        });
+    final mode = selected;
+    if (mode == null) {
+      _append('已取消导入，不改变本机数据。');
+      return null;
+    }
     if (!await _confirmIncompleteArchive(metadata)) {
       _append('已取消导入，不改变本机数据。');
       return null;
@@ -212,6 +268,7 @@ class _TransferPageState extends State<TransferPage> {
     await _waitForStateWriters();
     final result = await snapshots.importBundle(
       path,
+      legacyMode: mode,
       allowLineageReplacement: true,
       allowLegacy: allowLegacy,
     );
@@ -492,7 +549,7 @@ class _TransferPageState extends State<TransferPage> {
       if (widget.database == null) await SharedVideoTask.instance.initialize();
       await SnapshotCacheJanitor.clean();
       _progress('等待后台写入结束');
-      _append('正在冻结本机写入并等待当前任务安全停下…');
+      _append('正在检查歌曲制作和后台写入状态…');
       final acquiredFreeze =
           await db.acquireTransferFreeze(purpose: 'backup_export');
       freezeToken = acquiredFreeze;
@@ -522,7 +579,7 @@ class _TransferPageState extends State<TransferPage> {
         suggestedName: 'AI_Companion_Backup_$stamp.aibackup',
       );
       if (saved == null || saved['saved'] != true) {
-        _append('已取消保存备份，本机数据没有改变，仍可继续使用。');
+        _append('已取消保存备份，本机仍可继续使用。');
         return;
       }
       if (saved['verified'] != true || saved['zipVerified'] != true) {
@@ -536,8 +593,10 @@ class _TransferPageState extends State<TransferPage> {
         kind: _LogKind.success,
       );
       if (bundle.metadata.missingMediaWarning.isNotEmpty) _append(bundle.metadata.missingMediaWarning);
+    } on BackupSongInProgress catch (e) {
+      _append(e.toString());
     } catch (e) {
-      _append('保存备份失败：$e。本机数据和主设备状态没有改变。', kind: _LogKind.failure);
+      _append('保存备份失败：$e。', kind: _LogKind.failure);
     } finally {
       try {
         try {
@@ -609,6 +668,7 @@ class _TransferPageState extends State<TransferPage> {
       await stage('validate');
       final result = await snapshots.restoreBackupBundle(
         restoredPath,
+        reviewLocalFiles: _reviewLocalFiles,
         allowLineageReplacement: true,
         onStage: stage,
         confirmRestore: (metadata) async {
@@ -705,7 +765,7 @@ class _TransferPageState extends State<TransferPage> {
         const SizedBox(height: 10),
         Text('备份', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 4),
-        const Text('备份会自动校验，恢复时直接选择保存的文件。'),
+        const Text('备份会自动校验。歌曲仅保存记录，重要录音请另存 WAV。'),
         const SizedBox(height: 10),
         Row(
           children: [

@@ -183,6 +183,17 @@ class PortableExport {
   final int bytes;
 }
 
+/// Resource-bearing archives predate external installations. A restore can
+/// fill vacant slots, but it never has permission to replace a local install.
+enum LegacyResourceMode { keepDevice, addMissing }
+
+typedef LegacyResourcePreview = ({
+  bool hasModel,
+  bool canAddModel,
+  int missingPacks,
+  int existingPacks,
+});
+
 /// Exports native preferences and non-secret configuration. Externally imported
 /// model/sticker files remain local; legacy resource-bearing packages can restore.
 class PortableCompanionStorage {
@@ -342,72 +353,117 @@ class PortableCompanionStorage {
     }
   }
 
+  static Future<bool> _vacant(Directory target) async {
+    final type = await FileSystemEntity.type(target.path, followLinks: false);
+    return type == FileSystemEntityType.notFound ||
+        (type == FileSystemEntityType.directory && await target.list().isEmpty);
+  }
+
+  static Map<String, List<String>> _legacyPacks(Map<String, dynamic> state) {
+    final packs = <String, List<String>>{};
+    for (final path in (state['file_paths']['stickers'] as List).cast<String>()) {
+      final id = path.split('/').first;
+      if (id == CollectedStickerStorage.packId) continue;
+      if (!path.contains('/') || !RegExp(r'^[a-z0-9][a-z0-9._-]{0,63}$').hasMatch(id)) {
+        throw const FormatException('旧备份中的表情包目录无效');
+      }
+      (packs[id] ??= []).add(path.substring(id.length + 1));
+    }
+    return packs;
+  }
+
+  /// Inspect file presence only. Re-check under both locks at installation.
+  Future<LegacyResourcePreview?> previewLegacyResources(Object? raw) async {
+    if (raw is! Map || raw['version'] != 1) return null;
+    final state = validateState(raw);
+    final packs = _legacyPacks(state);
+    final hasModel = (state['file_paths']['live2d'] as List).isNotEmpty;
+    var canAdd = false;
+    if (hasModel) {
+      final snapshot = await native.begin(exporting: true);
+      try {
+        final directory = snapshot.live2dDirectory;
+        canAdd = directory != null && await _vacant(directory);
+      } finally {
+        await native.finish(snapshot, commit: true);
+      }
+    }
+    var missing = 0;
+    final local = await stickerRoot;
+    for (final id in packs.keys) {
+      if (await _vacant(Directory(p.join(local.path, id)))) missing++;
+    }
+    return (hasModel: hasModel, canAddModel: canAdd,
+        missingPacks: missing, existingPacks: packs.length - missing);
+  }
+
   Future<PreparedPortableState> prepare(
     Directory root,
     Object? raw,
-    String token,
-  ) async {
+    String token, {
+    LegacyResourceMode legacyMode = LegacyResourceMode.addMissing,
+  }) async {
     final state = validateState(raw);
-    final preferences = Map<String, dynamic>.from(state['native_preferences']);
+    var preferences = Map<String, dynamic>.from(state['native_preferences']);
     await native.validatePreferences(preferences);
     final snapshot = await native.begin();
     PreparedDirectorySwap? live2d;
-    PreparedDirectorySwap? packs;
+    final packs = <PreparedDirectorySwap>[];
     try {
       if (includesResourceFiles(state)) {
         final models = Directory(p.join(root.path, 'live2d'));
+        final incoming = Directory(p.join(root.path, 'stickers'));
+        // A conflict or an explicit keep-local choice is never a reason to
+        // accept a corrupt external tree. Never validate local shared maps
+        // as if they had come from the external archive.
         await native.validateModels(snapshot, models);
-        final incomingStickers = Directory(p.join(root.path, 'stickers'));
-        await stickers.validateSnapshotDirectory(incomingStickers);
-        if (snapshot.live2dDirectory != null) {
+        await stickers.validateSnapshotDirectory(incoming);
+        final paths = List<String>.from(state['file_paths']['live2d']);
+        final destination = snapshot.live2dDirectory;
+        if (legacyMode == LegacyResourceMode.addMissing && paths.isNotEmpty &&
+            destination != null && await _vacant(destination)) {
           live2d = await PreparedDirectorySwap.prepare(
-            sourceDirectory: models,
-            targetDirectory: snapshot.live2dDirectory!,
-            expectedPaths: List<String>.from(state['file_paths']['live2d']),
-            validatePath: safePath,
-            token: token,
+            sourceDirectory: models, targetDirectory: destination,
+            expectedPaths: paths, validatePath: safePath, token: token,
+            fillEmptyOnly: true,
           );
         }
-        // Preserve the device collection even for legacy whole-directory restores.
-        final rootPacks = await stickerRoot;
-        final id = CollectedStickerStorage.packId;
-        final incomingCollection = Directory(p.join(incomingStickers.path, id));
-        if (await incomingCollection.exists()) await incomingCollection.delete(recursive: true);
-        final paths = List<String>.from(state['file_paths']['stickers'])
-          ..removeWhere((path) => path.startsWith('$id/'));
-        final local = Directory(p.join(rootPacks.path,id));
-        if (await local.exists()) {
-          await for (final file in local.list(recursive: true, followLinks: false)) {
-            if (file is! File) continue;
-            final relative = p.relative(file.path, from: rootPacks.path);
-            final target = File(p.join(incomingStickers.path, relative));
-            await target.parent.create(recursive:true);
-            await file.copy(target.path);
-            paths.add(relative);
+        if (live2d == null) {
+          // A historical package may have only the three original preference
+          // groups. Retain the complete installed profiles and active choice
+          // so that native apply and crash recovery use the same settings.
+          preferences = {
+            ...snapshot.preferences,
+            for (final group in ['overlay_state', 'companion_runtime'])
+              if (preferences.containsKey(group)) group: preferences[group],
+          };
+          await native.validatePreferences(preferences);
+        }
+        if (legacyMode == LegacyResourceMode.addMissing) {
+          final local = await stickerRoot;
+          if (await FileSystemEntity.type(local.path, followLinks: false) ==
+              FileSystemEntityType.link) {
+            throw const FormatException('本机表情包目录异常，已停止恢复');
+          }
+          for (final entry in _legacyPacks(state).entries) {
+            final target = Directory(p.join(local.path, entry.key));
+            if (!await _vacant(target)) continue;
+            packs.add(await PreparedDirectorySwap.prepare(
+              sourceDirectory: Directory(p.join(incoming.path, entry.key)),
+              targetDirectory: target, expectedPaths: entry.value,
+              validatePath: safePath, token: token, fillEmptyOnly: true,
+            ));
           }
         }
-        packs = await PreparedDirectorySwap.prepare(
-          sourceDirectory: incomingStickers,
-          targetDirectory: rootPacks,
-          expectedPaths: paths,
-          validatePath: safePath,
-          token: token,
-        );
       }
       return PreparedPortableState(
-        native,
-        snapshot,
-        secure,
-        live2d,
-        packs,
-        preferences,
+        native, snapshot, secure, live2d, packs, preferences,
         SecureConfig.validatePortableSettings(state['secure_config']),
         await secure?.readPortableSettings(),
-        restoreModels: includesResourceFiles(state),
       );
     } catch (_) {
       try {
-        await packs?.rollback();
+        await _rollbackPacks(packs);
       } finally {
         try {
           await live2d?.rollback();
@@ -418,6 +474,7 @@ class PortableCompanionStorage {
       rethrow;
     }
   }
+
   Future<void> recover(Map<String, dynamic> record, {required bool committed}) async {
     final preferences = Map<String, dynamic>.from(record[
       committed ? 'preferences' : 'previousPreferences'] as Map);
@@ -435,24 +492,35 @@ class PortableCompanionStorage {
 
 }
 
+Future<void> _rollbackPacks(List<PreparedDirectorySwap> packs) async {
+  Object? error;
+  for (final pack in packs.reversed) {
+    try {
+      await pack.rollback();
+    } catch (e) {
+      error ??= e;
+    }
+  }
+  if (error != null) throw error;
+}
+
 class PreparedPortableState {
   PreparedPortableState(
     this.native,
     this.snapshot,
     this.secure,
     this.live2d,
-    this.stickers,
+    this.stickerPacks,
     this.preferences,
     this.config,
-    this.previousConfig, {
-    this.restoreModels = true,
-  });
+    this.previousConfig,
+  );
   final NativePortableBackend native;
   final NativePortableSnapshot snapshot;
   final SecureConfig? secure;
   final PreparedDirectorySwap? live2d;
-  final PreparedDirectorySwap? stickers;
-  final bool restoreModels;
+  final List<PreparedDirectorySwap> stickerPacks;
+  bool get restoreModels => live2d != null;
   final Map<String, dynamic> preferences;
   final Map<String, String?> config;
   final Map<String, String?>? previousConfig;
@@ -468,7 +536,7 @@ class PreparedPortableState {
   bool _configTouched = false;
   Future<void> activate({Future<void> Function(String)? onStage}) async {
     await live2d?.activate();
-    await stickers?.activate();
+    for (final pack in stickerPacks) { await pack.activate(); }
     await native.apply(snapshot, preferences, restoreModels: restoreModels);
     final target = secure;
     if (target == null) return;
@@ -480,7 +548,7 @@ class PreparedPortableState {
   Future<void> rollback() async {
     if (_finished) return;
     try {
-      await stickers?.rollback();
+      await _rollbackPacks(stickerPacks);
     } finally {
       try {
         await live2d?.rollback();
@@ -506,6 +574,6 @@ class PreparedPortableState {
     await native.finish(snapshot, commit: true);
     _finished = true;
     await live2d?.commit();
-    await stickers?.commit();
+    for (final pack in stickerPacks) { await pack.commit(); }
   }
 }

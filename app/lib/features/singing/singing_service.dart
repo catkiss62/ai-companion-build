@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -43,6 +44,10 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   static const _channel = MethodChannel('com.aicompanion.localfirst/singing');
   static const _prefix = 'singing_record_v1:';
   static const _linkPrefix = 'singing_link_v1:';
+  static const _uuidName = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+  static final _finishedName = RegExp(
+    '^' + _uuidName + r'\.' + _uuidName + r'\.wav$',
+  );
   static const _missingModel = '请先在「能力 → 唱歌记录」导入歌声模型包，再重试。';
   static const _devicePaused = '本机已待机或正在交接。请在当前主设备重试。';
   final AppDatabase _db;
@@ -271,7 +276,6 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     _needsReconcile = false;
     _jobs.clear();
     _links.clear();
-    final kept = <String>{};
     for (final row in rows) {
       final key = row['key'] as String;
       if (key.startsWith(_linkPrefix)) {
@@ -303,12 +307,22 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
             if (duration != null) await part.rename(out.path);
           }
         }
+        String? digest;
         if (duration != null) {
+          try {
+            digest = await _hashRecording(out);
+          } on FileSystemException {
+            // One unreadable take must not prevent the rest of the catalog
+            // from opening.
+          }
+        }
+        if (duration != null && digest != null) {
           job = job.update(
             status: 'completed',
             stage: '已完成',
             progress: 1,
             outputPath: out.path,
+            outputSha256: digest,
             durationMs: duration,
             error: '',
           );
@@ -325,12 +339,16 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
           }.contains(job.status) &&
           job.scope != scope) {
         job = job.update(status: 'cancelled', stage: '原存档中的确认已结束', error: '');
-      } else if (job.playable &&
-          await recordingDuration(File(job.outputPath), job) == null) {
+      } else if (job.playable && await recordingDuration(
+          File(job.outputPath), job,
+          // Keep ordinary cold opens header-only. A live restore, preflight
+          // and every use (including QQ delivery) check the recording digest.
+          verifyDigest: epoch != 0 || _verified.containsKey(job.outputPath),
+        ) == null) {
         job = job.update(
           status: 'failed',
           stage: '音频不在本机',
-          error: '这条记录已恢复，歌曲文件不在本机，可以重新生成。',
+          error: '本机缺少这份录音或文件不匹配，可以重新生成。',
           outputPath: '',
         );
       }
@@ -345,13 +363,14 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         _jobs[job.id] = job;
         _needsReconcile = true;
       }
-      if (job.playable) kept.add(job.outputPath);
     }
-    // This directory contains only this feature's outputs. On rollback, test
-    // songs which have disappeared from the restored index release their space.
-    for (final entry in await _songs.list(followLinks: false).toList()) {
+    // Backups carry an index, never the WAV. Another snapshot can still own
+    // a finished take. Only DB rows populate _jobs, never files on disk.
+    await for (final entry in _songs.list(followLinks: false)) {
       if (epoch != _epoch || _closed) return;
-      if (entry is File && !kept.contains(entry.path)) await _discard(entry);
+      if (entry is File && !_finishedName.hasMatch(entry.uri.pathSegments.last)) {
+        await _discard(entry);
+      }
     }
     for (final entry in await _cache.list(followLinks: false).toList()) {
       if (epoch != _epoch || _closed) return;
@@ -997,12 +1016,17 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       if (_running == null) await _drainWorker();
       final fence = await _captureOwner();
       if (fence == null) throw StateError(_devicePaused);
+      // A different snapshot can contain an earlier, unfinished version of
+      // this exact attempt. Deleting that card must not delete the later WAV.
+      final removeAudio = job.playable &&
+          await recordingDuration(_output(job), job, refreshDigest: true) != null;
       if (!await _db.setSettingsAtomically(
         {},
         workFence: fence,
         guardKey: AppDatabase.videoRestoreScopeKey,
         expectedGuardValue: _scope,
         sourceGuard: (txn) async {
+          if (!await SingingChatRecords.stillSame(txn, job)) return false;
           await txn.delete(
             'settings',
             where: 'key = ?',
@@ -1021,7 +1045,10 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       _jobs.remove(id);
       _links.removeWhere((_, target) => target == id);
       notifyListeners();
-      await _discard(_output(job));
+      if (removeAudio) {
+        await _discard(_output(job));
+        _verified.remove(job.outputPath);
+      }
       await _checkpoints.forget(job);
     });
   }
@@ -1120,16 +1147,76 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// Inspect the validated settings table without starting a renderer, a job,
+  /// the chat delivery pump, or touching local DB state. Ignore embedded paths.
+  static Future<({int available, int missing})> inspectBackupRecordings(
+    Iterable<Object?> settings, {
+    Directory? supportDirectory,
+  }) async {
+    String? root;
+    var available = 0, missing = 0;
+    for (final row in settings) {
+      if (row is! Map) continue;
+      final key = row['key'], value = row['value'];
+      if (key is! String || !key.startsWith(_prefix) || value is! String) continue;
+      root ??= (supportDirectory ?? await getApplicationSupportDirectory()).path;
+      final job = _decode(value, '$root/singing/songs');
+      if (job == null || !job.playable || key != '$_prefix${job.id}') continue;
+      final file = File(job.outputPath);
+      if (await recordingDuration(file, job, refreshDigest: true) != null) {
+        available++;
+      } else {
+        missing++;
+      }
+    }
+    return (available: available, missing: missing);
+  }
+
+  // Immutable render names include the attempt. Repeated menu / delivery
+  // checks reuse only the digest of a file whose stat has not changed.
+  static final _verified = <String, ({FileStat stat, String digest})>{};
+  static bool _unchanged(FileStat a, FileStat b) =>
+      a.size == b.size && a.modified == b.modified && a.changed == b.changed;
+
+  static Future<String> _hashRecording(File file, {bool refresh = false}) async {
+    final before = await file.stat();
+    final prior = _verified[file.path];
+    if (!refresh && prior != null && _unchanged(before, prior.stat)) {
+      return prior.digest;
+    }
+    final digest = (await sha256.bind(file.openRead()).first).toString();
+    final after = await file.stat();
+    if (!_unchanged(before, after)) {
+      throw FileSystemException('录音在校验期间已发生变化');
+    }
+    if (_verified.length >= 128) _verified.remove(_verified.keys.first);
+    _verified[file.path] = (stat: after, digest: digest);
+    return digest;
+  }
+
   // Mirrors the native renderer's fixed canonical PCM16 WAV header. Check the
   // physical length, format and complete frames before publishing any artifact.
-  static Future<int?> recordingDuration(File file, SingingJob job) async {
-    final int? ms;
+  static Future<int?> recordingDuration(File file, SingingJob job, {
+    bool verifyDigest = true,
+    bool refreshDigest = false,
+  }) async {
+    final int ms;
     try {
-      ms = await waveDuration(file);
+      if (await FileSystemEntity.isLink(file.path)) return null;
+      final duration = await waveDuration(file);
+      if (duration == null) return null;
+      ms = duration;
+      if (job.status == 'completed') {
+        if (job.durationMs > 0 && (job.durationMs - ms).abs() > 1) return null;
+        if (verifyDigest && job.outputSha256.isNotEmpty &&
+            await _hashRecording(file, refresh: refreshDigest) != job.outputSha256) {
+          return null;
+        }
+      }
     } on FileSystemException {
       return null;
     }
-    if (ms == null || job.segmentMode == 'full') return ms;
+    if (job.segmentMode == 'full') return ms;
     final expected = job.segmentEndMs - job.segmentStartMs;
     return expected > 0 && (expected - ms).abs() <= 1 ? ms : null;
   }
@@ -1384,6 +1471,8 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         await _discard(nativeDir);
         throw const FormatException('生成未返回符合本次演唱范围的 WAV 文件');
       }
+      final digest = (await sha256.bind(part.openRead()).first).toString();
+      if (!await _canRun(job, fence)) return;
       await part.rename(out.path);
       final kept = await _change(
         job,
@@ -1393,6 +1482,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
           stage: '已完成',
           progress: 1,
           outputPath: out.path,
+          outputSha256: digest,
           durationMs: duration,
         ),
       );

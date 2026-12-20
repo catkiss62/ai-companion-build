@@ -9,12 +9,17 @@ import 'package:ai_companion_localfirst/core/storage/snapshot_restore_journal.da
 import 'package:ai_companion_localfirst/core/sync/snapshot_restore_coordinator.dart';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_models.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_request.dart';
 import 'package:ai_companion_localfirst/features/transfer/transfer_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'r02_recording_recovery_cases.dart';
 
 class _Paths extends PathProviderPlatform {
   _Paths(this.root);
@@ -26,6 +31,11 @@ class _Paths extends PathProviderPlatform {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
+  group('local recordings across restores', registerRecordingRecoveryCases);
+  group('backup page', _backupPageTests);
+}
+
+void _backupPageTests() {
   late AppDatabase db;
   late Directory root;
   late PathProviderPlatform previousPaths;
@@ -226,6 +236,97 @@ void main() {
       expect(await db.blockingTransferWriter(), isNull);
       expect(await db.getSetting(install), raw);
     }
+  });
+
+  const revision = AppDatabase.singingAuthorityRevisionKey;
+  Future<SingingJob> stageSong(String status) async {
+    final owner = (await db.captureBrainWorkFence(settingKeys: [revision]))!;
+    final song = SingingJob(
+      id: SingingJob.idForRequest('backup-song'),
+      requestId: 'backup-song',
+      title: 'Test recording',
+      aCappella: false,
+      status: status,
+      scope: await db.getSetting(AppDatabase.videoRestoreScopeKey) ?? '',
+      executionIdentity: {...owner.identity, ...owner.expectedSettings},
+      attempt: '11111111-1111-4111-8111-111111111111',
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    await db.setSetting('singing_record_v1:${song.id}', jsonEncode(song.toMap()));
+    return song;
+  }
+
+  test('ordinary export defers before revoking an active song, then succeeds', () async {
+    await db.setSetting(revision, 'live-song');
+    final owner = (await db.captureBrainWorkFence(settingKeys: [revision]))!;
+    for (final status in ['queued', 'running']) {
+      final job = await stageSong(status);
+      await expectLater(db.acquireTransferFreeze(purpose: 'backup_export'),
+          throwsA(isA<BackupSongInProgress>()));
+      expect(await db.getSetting('transfer_lock'), '0');
+      expect(await db.getSetting(revision), 'live-song');
+      expect(await db.setSettingsAtomically({
+        'singing_record_v1:${job.id}':
+            jsonEncode(job.update(status: 'completed').toMap()),
+      }, workFence: owner), isTrue);
+    }
+    final token = await db.acquireTransferFreeze(purpose: 'backup_export');
+    expect(await db.releaseTransferFreeze(token), isTrue);
+    expect(await db.brainWorkFenceCurrent(owner), isFalse);
+  });
+
+  test('accepted song survives export request, but restore retires it', () async {
+    const id = 'accepted-for-backup';
+    const key = '${AppDatabase.pendingSongPrefix}$id';
+    const request = SingingRequest('test song', aCappella: false);
+    await db.createGenerationTurn(
+      user: ChatMessage(id: id, role: 'user', content: 'test song', createdAt: DateTime.now()),
+      assistantMessageId: 'answer',
+      model: 'test',
+      reasoningEffort: 'high',
+      singingIntent: request.toMap(),
+    );
+    final receipt = await db.getSetting(key);
+    expect(receipt, isNotNull);
+    await expectLater(db.acquireTransferFreeze(purpose: 'backup_export'),
+        throwsA(isA<BackupSongInProgress>()));
+    expect(await db.getSetting(key), receipt);
+    final owner = (await db.captureBrainWorkFence(settingKeys: [revision]))!;
+    await stageSong('running');
+    final restore = await db.acquireTransferFreeze(purpose: 'backup_restore');
+    expect(await db.releaseTransferFreeze(restore), isTrue);
+    expect(await db.brainWorkFenceCurrent(owner), isFalse);
+    // Neither the receipt nor the running row has been cleaned up yet.
+    final token = await db.acquireTransferFreeze(purpose: 'backup_export');
+    expect(await db.releaseTransferFreeze(token), isTrue);
+  });
+
+  test('old-scope jobs and requests awaiting consent do not block ordinary backups', () async {
+    await db.setSetting('${AppDatabase.pendingSongPrefix}invalid', '{');
+    await stageSong('running');
+    await db.setSetting(AppDatabase.videoRestoreScopeKey, 'replaced');
+    final token = await db.acquireTransferFreeze(purpose: 'backup_export');
+    expect(await db.releaseTransferFreeze(token), isTrue);
+    for (final status in ['failed', 'interrupted', 'awaiting_segment', 'awaiting_confirmation']) {
+      await stageSong(status);
+      final freeze = await db.acquireTransferFreeze(purpose: 'backup_export');
+      expect(await db.releaseTransferFreeze(freeze), isTrue);
+    }
+  });
+
+  testWidgets('saving during a recording leaves the worker running and the page usable',
+      (tester) async {
+    await tester.runAsync(() async {
+      await stageSong('running');
+      await show(tester);
+      await tester.tap(find.text('保存备份'));
+      await waitForUi(tester, find.textContaining('本次未开始备份'));
+      await tester.pumpAndSettle();
+      expect(calls, isNot(contains('savePlainBackup')));
+      expect(await db.getSetting('transfer_lock'), '0');
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
   });
 
   testWidgets('backup actions stay in place while picking and after cancel',

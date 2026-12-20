@@ -45,7 +45,7 @@ class CaicaiLive2DBridge(
                     when (call.method) {
                         "portableBegin" -> {
                             require(pending == null && !mutating) { "模型导入正在进行" }
-                            result.success(portable.begin())
+                            result.success(portable.begin(exporting = call.argument<Boolean>("exporting") == true))
                         }
                         "portableValidatePreferences" -> { PortableCompanionState.validatedPreferences(call.argument<Map<*, *>>("preferences") ?: emptyMap<Any, Any>()); result.success(null) }
                         "portableValidate" -> { portable.validate(token, call.argument<String>("directory").orEmpty()); result.success(null) }
@@ -59,8 +59,14 @@ class CaicaiLive2DBridge(
                                 result.success(null)
                             }
                         }
-                        "portableFinish" -> { portable.finish(token, call.argument<Boolean>("commit") == true)
-                            result.success(mapOf("profile" to Live2DProfiles.selected(activity), "profile_generation" to Live2DProfiles.generation)) }
+                        "portableFinish" -> {
+                            val exporting = repository.isPortableExport(token)
+                            portable.finish(token, call.argument<Boolean>("commit") == true)
+                            // Reporting a still-unconfirmed selection here would
+                            // let read-only export replace the Flutter stage.
+                            result.success(if (exporting) null else mapOf("profile" to Live2DProfiles.selected(activity),
+                                "profile_generation" to Live2DProfiles.generation))
+                        }
                         else -> result.notImplemented()
                     }
                 } catch (error: Exception) { result.error("portable_state_failed", error.message, null) }

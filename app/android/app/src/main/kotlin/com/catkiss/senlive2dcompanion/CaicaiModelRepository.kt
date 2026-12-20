@@ -77,7 +77,21 @@ class CaicaiModelRepository(context: Context, val profile: String = Live2DProfil
     }
 
     fun importZip(uri: Uri): Models {
-        synchronized(lock) { require(portableLease == null) { "存档操作正在进行" } }
+        // The activity can be recreated while a worker is unpacking. Keep
+        // imports exclusive across hosts without holding the monitor over IO.
+        synchronized(lock) {
+            require(portableLease == null) { "存档操作正在进行" }
+            require(!importing) { "模型导入正在进行" }
+            importing = true
+        }
+        try {
+            return importReservedZip(uri)
+        } finally {
+            synchronized(lock) { importing = false }
+        }
+    }
+
+    private fun importReservedZip(uri: Uri): Models {
         if (!root.exists() && !root.mkdirs()) throw IOException("无法创建模型目录")
         remove(staging)
         if (!staging.mkdirs()) throw IOException("无法创建模型暂存目录")
@@ -155,6 +169,7 @@ class CaicaiModelRepository(context: Context, val profile: String = Live2DProfil
 
     fun clearImportedModels() = synchronized(lock) {
         require(portableLease == null) { "存档操作正在进行" }
+        require(!importing) { "模型导入正在进行" }
         remove(root)
         if (!prefs.edit().clear().commit()) throw IOException("无法清除模型索引")
         CaicaiDiagnostics.record(app, "models_deleted")
@@ -296,16 +311,22 @@ class CaicaiModelRepository(context: Context, val profile: String = Live2DProfil
         }
     }
 
-    fun beginPortableSnapshot(): String = synchronized(lock) {
+    fun beginPortableSnapshot(exporting: Boolean = false): String = synchronized(lock) {
         require(portableLease == null) { "存档操作正在进行" }
-        require(!prefs.getBoolean("pending", false)) { "模型导入尚未完成渲染确认，请稍后再存档" }
-        java.util.UUID.randomUUID().toString().also { portableLease = it }
+        require(!importing) { "模型导入正在进行" }
+        require(exporting || !prefs.getBoolean("pending", false)) { "模型导入尚未完成渲染确认，请稍后再恢复" }
+        java.util.UUID.randomUUID().toString().also { portableLease = PortableLease(it, exporting) }
+    }
+    fun isPortableExport(token: String): Boolean = synchronized(lock) {
+        val lease = requireNotNull(portableLease)
+        require(lease.token == token)
+        lease.exporting
     }
     fun endPortableSnapshot(token: String) = synchronized(lock) {
-        require(portableLease == token); portableLease = null
+        require(portableLease?.token == token); portableLease = null
     }
     fun portableDirectory(token: String, validateInstalled: Boolean = true): File = synchronized(lock) {
-        require(portableLease == token)
+        require(portableLease?.token == token)
         // Import can repair a damaged existing package. Preserve its exact
         // tree for rollback; validate only the incoming package in that case.
         if (!validateInstalled) return@synchronized current
@@ -331,7 +352,7 @@ class CaicaiModelRepository(context: Context, val profile: String = Live2DProfil
         return Models(maid, accessory)
     }
     fun installPortableIndex(token: String) = synchronized(lock) {
-        require(portableLease == token)
+        require(!isPortableExport(token)) { "只读备份不能安装模型" }
         val restored = validatePortableDirectory(current)
         val edit = prefs.edit().remove("maid").remove("accessory").remove("old_maid")
             .remove("old_accessory").remove("pending")
@@ -340,9 +361,14 @@ class CaicaiModelRepository(context: Context, val profile: String = Live2DProfil
         if (!edit.commit()) throw IOException("无法保存存档模型索引")
     }
     fun finishPortableInstall(token: String) = synchronized(lock) {
-        require(portableLease == token)
+        require(!isPortableExport(token)) { "只读备份不能完成模型安装" }
         // Stale import rollback candidates are not part of the restored user state.
         runCatching { remove(backup); remove(staging) }
     }
-    companion object { private val lock = Any(); private var portableLease: String? = null }
+    private data class PortableLease(val token: String, val exporting: Boolean)
+    companion object {
+        private val lock = Any()
+        private var portableLease: PortableLease? = null
+        private var importing = false
+    }
 }

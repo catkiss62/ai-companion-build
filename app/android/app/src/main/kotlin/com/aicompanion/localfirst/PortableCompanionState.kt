@@ -21,20 +21,32 @@ class PortableCompanionState(
     private var modelsTouched = false
     val busy: Boolean get() = token != null
 
-    fun begin(): Map<String, Any> {
+    fun begin(exporting: Boolean = false): Map<String, Any> {
         check(!busy) { "存档操作正在进行" }
-        require(!Live2DProfiles.selectionPending ||
-            !CaicaiModelRepository(context,Live2DProfiles.selected(context)).currentModels().available) {
-            "模型切换尚未显示确认，请先打开聊天后再存档"
-        }
-        require(!CaicaiModelRepository(context,Live2DProfiles.DEEPSEEK).isPending()) { "DeepSeek导入尚未完成渲染确认，请先打开聊天" }
-        val lease = models.beginPortableSnapshot()
+        val lease = models.beginPortableSnapshot(exporting = exporting)
         try {
+            val deepseek = CaicaiModelRepository(context, Live2DProfiles.DEEPSEEK)
+            if (!exporting) {
+                require(!Live2DProfiles.selectionPending ||
+                    !CaicaiModelRepository(context, Live2DProfiles.selected(context)).currentModels().available) {
+                    "模型切换尚未显示确认，请先打开聊天后再恢复"
+                }
+                require(!deepseek.isPending()) { "DeepSeek导入尚未完成渲染确认，请先打开聊天" }
+            }
+            // "active" is the persisted last confirmed profile. The requested
+            // selection lives in memory only. A ZIP fingerprint, on the other
+            // hand, can be written before the first frame; don't export it yet.
+            val pendingFingerprints = buildSet {
+                if (exporting && models.isPending()) add("caicaiFingerprint")
+                if (exporting && deepseek.isPending()) add("deepseekFingerprint")
+            }
             previous = allFields.mapValues { (group, keys) ->
                 val all = prefs(group).all
-                keys.keys.filter { all.containsKey(it) }.associateWith { all[it] }
+                keys.keys.filter { all.containsKey(it) &&
+                    (group != Live2DProfiles.REGISTRY || it !in pendingFingerprints)
+                }.associateWith { all[it] }
             }
-            previousIndex = prefs("caicai_live2d").all.toMap()
+            previousIndex = if (exporting) emptyMap() else prefs("caicai_live2d").all.toMap()
             token = lease
             applied = false
             modelsTouched = false
@@ -51,6 +63,7 @@ class PortableCompanionState(
 
     fun validate(lease: String, directory: String) {
         requireToken(lease)
+        require(!models.isPortableExport(lease)) { "只读备份不能导入模型" }
         val file = File(directory).canonicalFile
         require(file.path.startsWith(context.filesDir.canonicalPath + File.separator) ||
             file.path.startsWith(context.cacheDir.canonicalPath + File.separator)) { "模型暂存路径无效" }
@@ -59,6 +72,7 @@ class PortableCompanionState(
 
     fun apply(lease: String, raw: Map<*, *>, restoreModels: Boolean = true) {
         requireToken(lease)
+        require(!models.isPortableExport(lease)) { "只读备份不能恢复设置" }
         val values = validatedPreferences(raw) // Validate the entire input before any write.
         if (restoreModels) releaseModel()
         applied = true // Partial preference/index writes must also roll back.

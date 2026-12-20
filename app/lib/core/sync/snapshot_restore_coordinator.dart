@@ -22,9 +22,8 @@ class SnapshotInstallPlan {
   Iterable<PreparedDirectorySwap> get allDirectories sync* {
     yield* directories;
     final models = portable?.live2d;
-    final stickers = portable?.stickers;
     if (models != null) yield models;
-    if (stickers != null) yield stickers;
+    if (portable != null) yield* portable!.stickerPacks;
   }
 
   Future<void> activate({Future<void> Function(String)? onStage}) async {
@@ -75,6 +74,12 @@ class SnapshotRestoreCoordinator {
   static const leaseKey = 'snapshot_restore_lease_v1';
   static const pendingKey = 'snapshot_recovery_pending_v1';
   static const commitKey = 'snapshot_restore_commit_v1';
+
+  // The active UI can survive a restore in the same engine. Cold starts and
+  // other engines load their settings independently. Never replay old events.
+  static final _restored = StreamController<AppDatabase>.broadcast();
+  static Stream<void> committedRestoresFor(AppDatabase target) =>
+      _restored.stream.where((db) => identical(db, target)).map<void>((_) {});
 
   Future<SnapshotRestoreJournal> _journal() async => journal ??=
       SnapshotRestoreJournal(await getApplicationSupportDirectory());
@@ -182,6 +187,7 @@ class SnapshotRestoreCoordinator {
       }
     }
     await resumeLocalQq(db);
+    if (committed && _restored.hasListener) _restored.add(db);
   }
 
   Future<SnapshotCommitOutcome> install({
