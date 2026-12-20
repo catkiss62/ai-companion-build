@@ -1,3 +1,5 @@
+import 'package:ai_companion_localfirst/core/memory/memory_browse_repository.dart';
+import 'package:ai_companion_localfirst/core/memory/memory_galaxy_projection.dart';
 import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -36,6 +38,27 @@ void main() {
     ), isTrue);
   }
 
+
+  for (final mode in ['nochange','activeEdit','withdraw','editAfter','locked','unpin','archive','restore','independent']){
+    test('AUD3 galaxy $mode', () async {
+      if(mode=='independent') await db.insertMemory(kind:'preference',content:flower,source:'independent',importance:.8,sourceObservedAt:at.subtract(const Duration(days:2)));
+      final job=await db.createGenerationTurn(user:user('u'),assistantMessageId:'a',model:'deepseek-v4-flash',reasoningEffort:'high');
+      await evidence('u',flower,pinned:mode=='locked'||mode=='unpin');
+      final old=(await db.listMemories()).firstWhere((m)=>m.content==flower);
+      if(const ['withdraw','editAfter','locked','unpin','independent'].contains(mode)) await db.cancelGenerationJobByUser(job.id);
+      if(mode=='archive'||mode=='restore')await db.setMemoryStatus(old.id,'archived');
+      if(mode=='restore')await db.setMemoryStatus(old.id,'active');
+      final edit=mode=='activeEdit'||mode=='editAfter';
+      if(edit||mode=='unpin') await db.updateMemoryItem(id:old.id,content:mode=='unpin'?flower:'用户喜欢蓝色水母',tags:const [],confidence:.94,importance:.9,pinned:false);
+      final browser=MemoryBrowseRepository(db);
+      final page=await browser.page(status:mode=='archive'?'archived':'active');
+      final visible=page.items.where((m)=>m.id==old.id).firstOrNull;
+      final stars=(MemoryGalaxyProjection.fromItems(await browser.allActive())['stars'] as List);
+      final details=await db.memoryEvidenceFor(old.id,limit:8);
+      final hits=await db.relevantMemories(edit?'我喜欢蓝色水母吗？':'我喜欢紫色珊瑚吗？',retrievalMode:'explicitRecall',recordRecall:false,promptAdmission:true);
+      print('AUD3 galaxy mode=$mode shown=${visible?.content} valid=${visible?.sourceValid} support=${visible?.evidenceCount} pinned=${visible?.pinned} details=${details.length} withdrawn=${details.where((r)=>r["source_valid"]==0).length} stars=${stars.length} hit=${hits.any((m)=>m.id==old.id)}');
+    });
+  }
   for (final interrupt in [false, true]) {
     test('withdraw user evidence on ${interrupt ? 'transport failure' : 'stop'} '
         'without dropping remote outcomes or pinned content', () async {

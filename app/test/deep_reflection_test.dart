@@ -1,3 +1,5 @@
+import 'package:ai_companion_localfirst/core/phone/diary_sources.dart';
+import 'package:ai_companion_localfirst/core/phone/simulated_diary_generator.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
@@ -426,6 +428,53 @@ void main() {
         expect(calls, 0);
       },
     );
+
+    test('AUD3 quietReflection', () async {
+      await db.insertMessage(ChatMessage(id:'source',role:'user',content:userText,createdAt:at));
+      const dreamKey = 'nightly_dream_state_v1';
+      var calls = 0;
+      final inputs = <String>{};
+      final engine=DeepReflectionEngine(db,reviewer:(payload) async {
+        calls++;
+        inputs.add(jsonEncode({...payload}..remove('now')));
+        return {'topic': null};
+      });
+      final trace=<int>[];
+      for (var i=0;i<4;i++){
+        final instant=at.add(Duration(days:i));
+        if(i!=1) await db.setSetting(dreamKey,jsonEncode({
+           'schema':1,'insights': [],'history': [],'evidence_policy':2,
+           'last_quiet_day':instant.toIso8601String().substring(0,10),
+           'last_completed_at':instant.millisecondsSinceEpoch,
+        }));
+        await engine.maybePrepare(now:instant);
+        trace.add(calls);
+      }
+      print('AUD3 quietReflection calls=$trace distinctExceptNow=${inputs.length}');
+    });
+
+    for(final change in ['none','看电影改到周日','改到周日']) {
+      test('AUD3 diaryChange $change',() async {
+        final noon = DateTime(at.year,at.month,at.day,12);
+        final entries=['我们说好周六一起去看电影',if(change!='none')change,'不去了'];
+        for(var i=0;i<entries.length;i++){
+          final t=noon.add(Duration(minutes:i));
+          final pending=await db.createGenerationTurn(user:ChatMessage(
+            id:'du$i',role:'user',content:entries[i],createdAt:t),
+            assistantMessageId:'da$i',model:'deepseek-flash',reasoningEffort:'high');
+          final job=(await db.claimGenerationJob(pending.id))!;
+          expect(await db.completeGenerationJobIfCurrent(jobId:job.id,runToken:job.runToken,
+            assistant:ChatMessage(id:'da$i',role:'assistant',content:'听到啦。',createdAt:t.add(const Duration(seconds:1)))),isTrue);
+        }
+        final sql=await db.database;
+        final base=SimulatedDiaryMaterial(localDay:noon.toIso8601String().substring(0,10),
+          sharedMoments:[],cares:[],carriedThreads:[],awareness:[],messageCount:entries.length*2,
+          relationshipEventCount:0,quietDay:true);
+        final selected=await DiarySources.collect(sql,base);
+        final words=selected.material.sharedMoments.join(' / ');
+        print('AUD3 diaryChange mid=$change cancelled=${words.contains("不去了")} guard=${await selected.matches(sql)} material=$words');
+      });
+    }
     test('late preparation cannot write after reset', () async {
       await db.insertMessage(
         ChatMessage(

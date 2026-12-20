@@ -1,3 +1,4 @@
+import 'package:ai_companion_localfirst/core/memory/memory_retrieval_policy.dart';
 import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -140,4 +141,43 @@ void main() {
     await sql.transaction((tx) => DerivedSourceStore.revoke(tx, 'u1', 0, keepUserBasis:false));
     expect((await db.listMemories()).single.id, third.item.id);
   });
+
+  for (final scenario in ['reply', 'user', 'independent']) {
+    test('AUD3 metadata withdrawal $scenario',() async {
+      const tag='海蓝美术馆';
+      final first=await seed();
+      final firstHit=MemoryRetrievalPolicy.evaluate(query:tag,item:first,enforceCooldown:false).direct;
+      Future<bool> recall() async => (await db.relevantMemories(tag,recordRecall:false,
+          now: at.add(const Duration(hours: 3)))).any((m)=>m.id==first.id);
+      final before=await recall();
+      if (scenario=='independent') {
+        await db.insertMessage(ChatMessage(id:'other',role:'user',content:tag,
+            createdAt:at.add(const Duration(minutes:5))));
+        await db.insertMemory(kind:first.kind,content:first.content,importance:.85,
+            subjectKey:subject,source:'independent',tags:[tag],objectKey:'blue.gallery',
+            sourceUserMessageId:'other',sourceContextJson:jsonEncode({'dependency':'user_basis'}),
+            sourceObservedAt:at.add(const Duration(minutes:5)));
+      }
+      final prior=(await db.memoryById(first.id))!;
+      final when=at.add(const Duration(hours:1));
+      final user=ChatMessage(id:'u1',role:'user',content:scenario=='user'?'周六去海蓝美术馆看展':'周六是去哪儿看展来着？',createdAt:when);
+      final bot=ChatMessage(id:'a1',role:'assistant',content:'周六去海蓝美术馆看展。',createdAt:when.add(const Duration(seconds:1)));
+      final j=await db.createGenerationTurn(user:user,assistantMessageId:bot.id,model:'deepseek-v4-flash',reasoningEffort:'high');
+      final run=(await db.claimGenerationJob(j.id))!;
+      expect(await db.completeGenerationJobIfCurrent(jobId:run.id,runToken:run.runToken,assistant:bot),isTrue);
+      final wrote=await db.insertMemory(kind:first.kind,content:first.content,subjectKey:subject,importance:.85,tags:[tag],
+          objectKey:'blue.gallery',actorKey:'user',evidenceMode:'reinforce',targetMemoryId:prior.id,
+          expectedTarget:MemoryRevisionSnapshot.capture(prior),source:'conversation_turn:a1@r0',
+          sourceUserMessageId:'u1',sourceAssistantMessageId:'a1',sourceObservedAt:when,
+          sourceContextJson:jsonEncode({'dependency':scenario=='user'?'user_basis':'joint_basis'}));
+      final now=(await db.memoryById(first.id))!;
+      final reopened=await db.restartLatestCompletedReply('a1');
+      final during=(await db.memoryById(first.id))!;
+      final stopped=await db.cancelGenerationJobByUser(j.id);
+      final end=(await db.memoryById(first.id))!;
+      final hit=MemoryRetrievalPolicy.evaluate(query:tag,item:end,enforceCooldown:false).direct;
+      final after=await recall();
+      print('AUD3 metadata path=$scenario wrote=$wrote reroll=${reopened!=null} stop=$stopped votes=${prior.evidenceCount}/${now.evidenceCount}/${during.evidenceCount}/${end.evidenceCount} tag=${prior.tags.contains(tag)}/${end.tags.contains(tag)} object=${end.objectKey} text=${end.content} direct=$firstHit/$hit recalled=$before/$after');
+    });
+  }
 }

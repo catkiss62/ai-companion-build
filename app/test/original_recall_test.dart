@@ -1,3 +1,5 @@
+import '../lib/core/memory/conversation_recall_policy.dart';
+import '../lib/core/ai/prompt_builder.dart';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
@@ -41,6 +43,27 @@ class _Fake extends QwenRecallClient {
   }
 }
 
+
+class _Audit3Picker extends _Fake {
+  @override
+  Future<List<double>> rank(String query,List<String> texts,Duration budget) async {
+    rankings++;
+    return [for(final t in texts) t.contains('小敏')?0.98:0.10];
+  }
+}
+class _Audit3Topic extends _Fake {
+  final inputs=<String>[];
+  @override
+  Future<Float32List> embedQuery(String text,Duration budget) async {
+    inputs.add(text);
+    return (await embed([text],budget)).single;
+  }
+  @override
+  Future<List<double>> rank(String query,List<String> texts,Duration budget) async {
+    inputs.add(query);
+    return [for(final t in texts) query.contains('雾港') && t.contains('雾港')?0.98:0.01];
+  }
+}
 void main(){
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
@@ -135,6 +158,90 @@ void main(){
         check:(){},show:(_){}),trace).search(query:query,now:at??now,
         recent:const [],excluded:skip,factSources:{},alreadyQuoted:{});
     }
+
+    for(final count in [1,3]){
+      test('AUD3 recall affinity $count',()async{
+        await add('target','小敏从我这拿了300，说下周归还',DateTime(2025,12,1));
+        for(int i=0;i<count;i++) {
+          await add('other-$i','${['阿明','小宇','小梦'][i]}的借款金额是${i+4}00元',DateTime(2025,12,3+i));
+        }
+        final api=_Audit3Picker();
+        final proof=TurnRecallTrace();
+        final text=await OriginalRecall(db,OriginalRequest.exam(qwen:true,
+          cachePath:'${dir.path}/qwen.sqlite',check:(){},show:(_){}),proof,connect:()async=>api)
+          .search(query:'小敏的借款金额是多少',now:now,recent:[],excluded:{},factSources:{},alreadyQuoted:{});
+        final rank=proof.originalCandidates.where((m)=>m['source_turn'].toString().contains('target')).map((e)=>[e['rerank'],e['final_rank']]).toList();
+        print('AUD3 recall affinity=$count targetRank=$rank actual=${text.split("REAL_USER_HISTORY").skip(1).map((s)=>s.split("]").skip(1).join().trim()).toList()}');
+      });
+    }
+    test('AUD3 recall repeated correction and action',()async{
+      await add('previous','小敏的船票座位编号是G421',DateTime(2025,12,5));
+      await add('correction','不是，改成G528了',DateTime(2025,12,5,0,1));
+      await add('later','小敏的船票座位编号是G806，改成G528了',DateTime(2025,12,7));
+      final text=await find('小敏的船票座位编号是多少');
+      print('AUD3 recall control hasUpdated=${text.contains("G528")} hasOld=${text.contains("G421")}');
+    });
+    test('AUD3 recall date of speech and activity',()async{
+      await add('spoken-am','晚上聚餐的时间定在七点半，海湾餐厅',DateTime(2025,12,31,9));
+      await add('spoken-pm','快递放在楼下',DateTime(2025,12,31,19));
+      for(final q in ['昨天说的聚餐时间是几点？','昨天说的晚上聚餐时间是几点？','昨天晚上说的聚餐时间是几点？']){
+        final window=SpokenScope.resolve(q,now).window;
+        final text=await find(q);
+        final backup=await ConversationHistoryReader(db).recallDay(DateTime(2025,12,31),query:q,anchor:now);
+        print('AUD3 recall date=$q hour=${window?.from.hour} catalog=${trace.originalStatus?["visible"]} selected=${text.contains("七点半")} backup=${backup.contains("七点半")}');
+      }
+    });
+    test('AUD3 recall repeated identical phrase on two dates',()async{
+      for(final day in [30,31]) {
+        await add('day-$day','今天去了星海公园',DateTime(2025,12,day,9));
+      }
+      final output=await find('12月30日到12月31日说过哪些星海公园的事？');
+      print('AUD3 recall identical catalog=${trace.originalStatus?["visible"]} candidates=${trace.originalCandidates.length} dates=${[30,31].where((i)=>output.contains("2025-12-$i")).toList()}');
+    });
+    for(final wording in ['今天所有事都别提醒我','今天所有事都不要提醒我','今天所有事都不要再提醒我']){
+      test('AUD3 recall stopped event $wording',()async{
+        final when=DateTime(2025,12,31,9);
+        final refused=DateTime(2026,1,1,9);
+        const plan='小夜灯快递明天到驿站';
+        await add('planning',plan,when);
+        await add('refusal',wording,refused);
+        final direct=MentionDate.openToday([(text:plan,at:when),(text:wording,at:refused)],now);
+        final text=await find('下班了');
+        print('AUD3 recall stop=$wording direct=$direct indexed=${trace.originalStatus?["event_candidates"]} actual=${text.contains("小夜灯")}');
+      });
+    }
+
+    for(final full in [true,false]) {
+      test('AUD3 promptRecall abbreviated correction $full',()async{
+        const q='上次我告诉你的船票座位编号是多少？';
+        final when=DateTime(2025,12,4,9);
+        await add('previous','船票座位编号是G471',when);
+        await add('amend',full?'说错了，船票座位编号是M582':'说错了，是M582',when.add(const Duration(minutes:1)));
+        final raw=await find(q);
+        final user=ChatMessage(id:'live-now-u',role:'user',content:q,createdAt:now);
+        final built=await PromptBuilder(db).buildChatPrompt(latestUserText:q,
+          originalRequest:OriginalRequest.exam(qwen:false,cachePath:'${dir.path}/derived.db',
+              check:(){},show:(_){}),recent:[user],desire:await db.loadDesire(),thoughts:const [],
+          skipPublicWeb:true,now:now,nsfwActive:false,nsfwReferenceActive:false);
+        final actual=built.messages.map((m)=>m['content']).join('\n');
+        print('AUD3 promptRecall full=$full originalOld=${raw.contains("G471")} originalNew=${raw.contains("M582")} sentOld=${actual.contains("G471")} sentNew=${actual.contains("M582")} role=${built.messages.last["role"]}');
+      });
+    }
+
+
+    test('AUD3 followRecall topic gets stripped',()async{
+      await add('earlier','我看完《雾港》了，最后船长回家了',DateTime(2025,12,4));
+      for(final q in ['后来呢','《雾港》后来呢']){
+        final api=_Audit3Topic();
+        final proof=TurnRecallTrace();
+        final recent=[ChatMessage(id:'before',role:'user',content:'你还记得我看过《雾港》吗',createdAt:now.subtract(const Duration(minutes:2))),ChatMessage(id:'latest',role:'user',content:q,createdAt:now)];
+        final contextual=ConversationRecallPolicy.contextualQuery(q,recent,currentMessageId:'latest',now:now);
+        final text=await OriginalRecall(db,OriginalRequest.exam(qwen:true,
+          cachePath:'${dir.path}/qwen.sqlite',check:(){},show:(_){}),proof,connect:()async=>api)
+          .search(query:q,now:now,recent:recent,excluded:{'latest'},factSources:{},alreadyQuoted:{});
+        print('AUD3 followRecall contextual=$contextual embeddedAndRanked=${api.inputs} hasTarget=${text.contains("船长")} lexical=${proof.originalCandidates.map((e)=>e["lexical"]).toList()}');
+      }
+    });
     test('whole day, topic outside latest 32, fiction excluded, role and actual evidence',()async{
       final early=DateTime(2025,12,31,7);
       await add('p-1-u','渡轮船票座位编号是Z193',early);
