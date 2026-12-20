@@ -1,4 +1,3 @@
-import 'package:ai_companion_localfirst/core/agent/semantic_tool_route.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_tool_planner.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_tool_registry.dart';
@@ -7,23 +6,6 @@ import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('B2 crosscheck existing album and resend cases', () {
-    for(final text in ['重发上一条','刚才的回复重新说一遍','把相册里那张海边照片再发一次',
-      '相册里那张海边照片别发给我','不要保存这张图片','帮我保存这张图片','联网找一张海边图片，不要保存',
-      '你能不能联网找图但不要收藏图片','那张照片已经收藏过了']) {
-      final flags=<String>[];
-      for(final r in const [
-        SemanticToolRoute(),SemanticToolRoute(available:true),
-        SemanticToolRoute(kind:'album',available:true,singleRead:true),
-        SemanticToolRoute(kind:'album',available:true,uncertain:true)
-      ]) {
-        final plan=AgentToolPlanner.routeForTurn(text,r);
-        flags.add(plan?.calls.map((c)=>c.toolId).join(',')??'-');
-      }
-      print('AUD2 planner=$text decisions=$flags');
-    }
-  });
-
   test('ordinary companionship turns have no local tool command', () {
     expect(AgentToolPlanner.routeLocally('今天有点累，抱抱我'), isNull);
     expect(AgentToolPlanner.routeLocally('随便和我聊点什么'), isNull);

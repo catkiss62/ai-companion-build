@@ -1,7 +1,3 @@
-import 'package:ai_companion_localfirst/core/memory/conversation_recall_policy.dart';
-import 'package:ai_companion_localfirst/core/models/world_book_turn_context.dart';
-import 'package:ai_companion_localfirst/core/reference/reference_library.dart';
-import 'package:ai_companion_localfirst/core/reference/world_book_history_policy.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -215,60 +211,6 @@ void main() {
         expect(replay.playfulInteraction, PlayfulInteraction.mutual); expect(calls, 1);
       });
     }
-
-    for (final scope in ['active','ended','switched']) {
-      test('audit612b roleplay scope before JEV $scope', () async {
-        await db.setSetting('reference_library_enabled','1');
-        await db.setSetting('nsfw_manual_override','off');
-        Future<String> openCard(String name) async {
-          final key = await db.upsertReferenceDocument(name:name, kind:'roleplay',
-            rawContent:'温柔的守林员', entryType:'roleplay', activationMode:'manual');
-          await db.setWorldBookManualActive(key,true);
-          return key;
-        }
-        final key = await openCard('早场');
-        Future<WorldBookTurnContext> currentBook() async => WorldBookTurnContext.fromDocuments(
-          (await ReferenceLibrary(db).roleplayForPrompt(scope:'chat')).documents,
-          activeSession: await db.activeInteractionSession());
-        final oldBook=await currentBook();
-        expect(oldBook.roleplaySessionId,isNotEmpty);
-        final current = ChatMessage(id:'audit-u',role:'user',content:'行，就这样',createdAt:now.add(const Duration(seconds:3)));
-        for (final msg in [
-          ChatMessage(id:'audit-u0',role:'user',content:'STORY_U 帮我寄一只星星',createdAt:now),
-          ChatMessage(id:'audit-a0',role:'assistant',content:'STORY_A 要寄去海边吗',
-            worldBookContextJson:oldBook.encode(),createdAt:now.add(const Duration(seconds:1))),
-        ]) { await db.insertMessage(msg); }
-        if (scope=='ended') await db.setWorldBookManualActive(key,false);
-        if (scope=='switched') await openCard('晚场');
-        final active=await currentBook();
-        expect(active.hasRoleplay,scope!='ended');
-        expect(active.roleplaySessionId==oldBook.roleplaySessionId,scope=='active');
-        await db.insertMessage(current);
-        final previous=await db.messagesBefore(current.createdAt,limit:96,notBefore:await db.conversationContextResetAt());
-        final recent=ConversationRecallPolicy.recentWindow([...previous,current]);
-        final visibleHistory=active.hasRoleplay
-          ? WorldBookHistoryPolicy.forActiveRoleplay(recent,active.roleplaySessionId)
-          : WorldBookHistoryPolicy.withoutRoleplayTurns(recent);
-        final calls=<String>[];
-        final gateway=JevDecisionGateway(enabledReader:()async=>true,keyReader:()async=>'fixture',
-          clientFactory:()=>MockClient((request)async{
-            final body=jsonDecode(utf8.decode(request.bodyBytes)) as Map;
-            calls.add((body['state'] as Map)['recent_context'] as String);
-            const picks={'mode':'daily','interaction':'mutual','flustered':'no','initiative':'closed'};
-            return http.Response(jsonEncode({'answers':picks.map((key,value)=> MapEntry(key,
-              {'type':'choice','choice':value,'confidence':1.0,'probabilities':{value:1.0}}))}),200);
-          }));
-        http.Client blocked()=>MockClient((request)async=>http.Response('no external HTTP',400));
-        final router=NsfwContextRouter(db:db,client:DeepSeekClient(client:blocked(),streamClientFactory:blocked,jsonClientFactory:blocked),jevGateway:gateway);
-        await router.decide(apiKey:'fixture',endpoint:'https://fixture.invalid',turnId:current.id,
-          latestUserText:current.promptContent,recent:recent);
-        expect(calls,isNotEmpty);
-        final body=calls.first;
-        final kept=visibleHistory.map((m)=>m.id).toList();
-        print('AUD612B roleplay=$scope filtered=$kept routedUser=${body.contains("REAL_USER_MESSAGE: STORY_U")} routedAssistant=${body.contains("ASSISTANT_HISTORY: STORY_A")}');
-      });
-    }
-
     Future<GenerationJob> prepare() async {
       await db.setSetting(PlayfulFormState.settingKey, const PlayfulFormState(heat: 50).encode());
       final pending = await db.createGenerationTurn(user: ChatMessage(id: 'u', role: 'user', content: '开玩笑', createdAt: now),
