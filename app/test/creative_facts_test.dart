@@ -54,6 +54,74 @@ void main() {
   Map<String, dynamic> projection(String text) =>
       Map<String, dynamic>.from(jsonDecode(text.substring(text.indexOf('\n{') + 1)) as Map);
 
+
+  for(final state in ['same','newTitle','restarted','deleted']){
+    test('AUD5 play session $state',() async{
+      final w=await work('星光迷宫');
+      final id=w['id'] as String;
+      final play=CreativePlay(db,id);
+      final first=await play.open();
+      final ver=first['version'] as String;
+      final now=DateTime.now();
+      final previous=await play.read();
+      await db.setSetting(play.stateKey,jsonEncode({...previous,
+        'turns':{'one':{'choice':'blue','playerChoice':'red','at':now.millisecondsSinceEpoch},
+          'two':{'choice':'SEALED_FIVE','at':now.millisecondsSinceEpoch}}}));
+      await play.event(ver,jsonEncode({'kind':'save','data':{'score':71,'winner':'player','code':'OLD_FIVE'}}));
+      final snap=await play.captureSnapshot(observation:const {'available':true,'text':'旧画面 SUNSET5'});
+      await db.createGenerationTurn(user:ChatMessage(id:'snapshot5',role:'user',content:'这局呢',createdAt:now),
+        assistantMessageId:'bot5',model:'fixture',reasoningEffort:'high',creativeContext:snap.data,creativeFence:snap.fence);
+      if(state=='newTitle'){
+        final current=await store.get(id);
+        const html='<p>重新制作的蓝山</p>';
+        final fresh=CreativeContract.hash(html);
+        await store.write(current,{...current,'current':fresh,'title':'蓝山新作','intro':'蓝山重制',
+          'versions':[ver,fresh],'status':'ready'},extra:{'${CreativeContract.sourcePrefix}$fresh':html});
+      }
+      if(state=='restarted'){
+        final fresh=CreativePlay(db,id);
+        await fresh.open(restart:true);
+        await fresh.event(ver,jsonEncode({'kind':'save','data':{'score':0,'code':'NEW_FIVE'}}));
+      }
+      if(state=='deleted')await store.delete(id);
+      final oldContext=await CreativePlay.chatContext(db,userMessageId:'snapshot5');
+      final plain=await CreativeFacts(db).read(query:'星光迷宫');
+      final scoped=await CreativeFacts(db).read(userMessageId:'snapshot5');
+      final at=now.add(const Duration(seconds:10));
+      bool allow(CreativeFactRead read,String line)=>OperationalClaimGroundingGuard.evaluate(
+        text:line,creativePlayEvidence:read.playEvidence,now:at).allowed;
+      const win='这局我赢了。';
+      const other='刚才玩了蓝山新作这个游戏。';
+      const named='刚才玩了星光迷宫这个游戏。';
+      const unrelated='刚才玩了月亮公园这个游戏。';
+      print('AUD5 play state=$state old=${oldContext.contains("OLD_FIVE")} warns=${oldContext.contains("上一会话")} plainDetail=${plain.prompt.contains("OLD_FIVE")} sealed=${oldContext.contains("SEALED_FIVE")} oldVersion=${plain.prompt.contains("earlier_version")} win=${allow(scoped,win)} named=${allow(plain,named)} newTitle=${allow(plain,other)} unrelated=${allow(scoped,unrelated)} unrelatedPlain=${allow(plain,unrelated)}');
+      if(state=='restarted'){
+        var rejected=false;
+        try{await play.event(ver,jsonEncode({'kind':'save','data':{'score':99}}),sessionId:first['session_id'] as String);}
+        catch(_){rejected=true;}
+        final current=await play.read();
+        print('AUD5 play late rejected=$rejected current=${current["public"]}');
+      }
+    });
+  }
+  for(final mode in ['empty','scalar','map','many']){
+    test('AUD5 play display $mode',()async{
+      final w=await work('蓝色星谷');
+      final play=CreativePlay(db,w['id'] as String);
+      final initial=await play.open();
+      final ver=initial['version'] as String;
+      if(mode!='empty')await play.event(ver,jsonEncode({'kind':'save','data':mode=='scalar'?33:{'score':33}}));
+      if(mode=='many'){
+        final before=await play.read();
+        await db.setSetting(play.stateKey,jsonEncode({...before,'turns':{
+          for(final i in List.generate(12,(n)=>n)) 'turn$i':{'choice':'a','playerChoice':'b','reveal_order':i+1,'at':100+i}}}));
+      }
+      final snap=await play.captureSnapshot();
+      final read=await CreativeFacts(db).read();
+      final facts=(projection(read.prompt)['works'] as List).single as Map;
+      print('AUD5 play public=$mode state=${snap.data["public_state"]} saved=${facts["use_evidence"]?["saved_progress"]} n=${snap.data["revealed_total"]} short=${snap.data["history_truncated"]} last=${snap.data["latest_revealed"]?["turn_id"]}');
+    });
+  }
   test('legacy completed work needs no delivery text; usage is coarse and does not leak details', () async {
     final w = await work('星光迷宫'); await played(w);
     final text = await store.chatContext();

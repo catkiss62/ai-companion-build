@@ -1,3 +1,4 @@
+import 'package:ai_companion_localfirst/core/creative/creative_release.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -72,6 +73,110 @@ void main() {
     createdAt: clock, isProactive: true);
   Future<Map<String, dynamic>> backup() async =>
       Map<String, dynamic>.from(jsonDecode(jsonEncode(await db.exportAll())) as Map);
+
+
+  for(final entry in <String,String>{
+    'self':'我的生日是10月13日，我一直喜欢金色树叶',
+    'third':'我朋友的生日是10月13日，我一直喜欢金色树叶',
+    'neg':'我的生日不是10月13日，是10月16日',
+    'otherYear':'我的生日庆祝安排在2027年10月13日',
+    'next':'我的生日是明天，最喜欢金色树叶',
+    'relative':'明天去看树叶，后天才是我的生日',
+    'none':'10月13日我要去看金色树叶',
+    'other':'10月13日我要去看金色树叶',
+  }.entries) {
+    test('AUD5 create gift source ${entry.key}',()async{
+      await source(entry.value);await store.setAutonomyEnabled(true);
+      final engine=CreativeInspirationEngine(db,reviewer:(m)async=>{
+        ...decision(m),'gift_for_partner':true,'target_day':'2026-10-13',
+        'occasion':entry.key=='other'?'约定':'生日'});
+      final made=await engine.maybeThink(now:clock,manual:true);
+      final item=(await store.list(includePrivate:true)).firstOrNull;
+      final target=item?['target_day'];
+      var sent=false;
+      if(item!=null){
+        final id=item['id'] as String;
+        await worker([fixture.plan(),fixture.write(fixture.repaired),fixture.previewCall(),fixture.call('work_finish',{})]).runOnce();
+        final day=DateTime(2026,10,13,22,5);
+        sent=await CreativeDelivery(db,now:()=>day).deliverGift();
+        print('AUD5 create gift=${entry.key} started=$made target=$target status=${(await store.get(id))["status"]} delivered=$sent');
+      }else{print('AUD5 create gift=${entry.key} started=$made none');}
+    });
+  }
+  for(final scenario in ['live','withdrawn']){
+    test('AUD5 create held provenance $scenario',()async{
+      await store.setAutonomyEnabled(true);
+      final at=clock.subtract(const Duration(hours:1));
+      const words='我的生日是10月13日，喜欢峭壁上的山樱花';
+      final u=ChatMessage(id:'old',role:'user',content:words,createdAt:at);
+      final a=ChatMessage(id:'reply',role:'assistant',content:'记下啦。',createdAt:at.add(const Duration(seconds:1)));
+      final job=await db.createGenerationTurn(user:u,assistantMessageId:a.id,model:'test',reasoningEffort:'high');
+      final run=(await db.claimGenerationJob(job.id))!;
+      await db.completeGenerationJobIfCurrent(jobId:run.id,runToken:run.runToken,assistant:a);
+      final held=await CreativeInspirationEngine(db,reviewer:(m)async{
+        final r=(m['sources'] as List).whereType<Map>().where((e)=>e['text']==words).firstOrNull;
+        if(r==null)return null;
+        return {...decision({...m,'sources':[r]},action:'hold'),'gift_for_partner':true,
+          'target_day':'2026-10-13','occasion':'生日'};
+      }).maybeThink(now:clock,manual:true);
+      if(scenario=='withdrawn'){
+        final re=await db.restartLatestCompletedReply('reply');
+        if(re!=null)await db.cancelGenerationJobByUser(re.id);
+      }
+      final gone=await db.messageById('old')==null;
+      await db.insertMessage(ChatMessage(id:'fresh',role:'user',content:'刚看了湖面的夕阳',createdAt:clock.add(const Duration(minutes:1))));
+      var sawOld=false,sawIdea=false,reviewed=false;
+      final started=await CreativeInspirationEngine(db,reviewer:(m)async{
+        reviewed=true;
+        sawOld=jsonEncode(m['sources']).contains('山樱花');
+        sawIdea=jsonEncode(m['ideas']).contains('山樱花');
+        final r=(m['sources'] as List).whereType<Map>().where((e)=>e['id']=='chat:fresh').firstOrNull;
+        final idea=(m['ideas'] as List).whereType<Map>().firstOrNull;
+        if(r==null||idea==null)return null;
+        return {...decision({...m,'sources':[r]}),'idea_id':idea['id']};
+      }).maybeThink(now:clock.add(const Duration(hours:7)),manual:true);
+      final item=(await store.list(includePrivate:true)).firstOrNull;
+      print('AUD5 create retained=$scenario held=$held gone=$gone reviewed=$reviewed direct=$sawOld cachedQuote=$sawIdea started=$started day=${item?["target_day"]}');
+    });
+  }
+  for(final mode in ['early','quiet9','quiet10','disabled','broken','afterDay','ordinary71','ordinary72']){
+    test('AUD5 create clock $mode',()async{
+      final w=await privateWork(ready:true);
+      final id=w['id'] as String;
+      final target=DateTime(2026,10,12,22);
+      final when=switch(mode){
+        'early'=>target.subtract(const Duration(minutes:1)),
+        'afterDay'=>DateTime(2026,10,13),
+        'ordinary71'=>clock.add(const Duration(hours:71)),
+        'ordinary72'=>clock.add(const Duration(hours:72)),
+        _=>target,
+      };
+      if(!mode.startsWith('ordinary'))await store.write(w,{...w,'target_day':'2026-10-12'});
+      if(mode=='disabled')await store.setAutonomyEnabled(false);
+      if(mode=='broken')await db.setSetting('${CreativeContract.sourcePrefix}${w['current']}','');
+      if(mode=='quiet9'||mode=='quiet10'){
+        await db.insertMessage(ChatMessage(id:'talk',role:'user',content:'今天过得开心',createdAt:when.subtract(Duration(minutes:mode=='quiet9'?9:10))));
+      }
+      final next=CreativeDelivery(db,now:()=>when);
+      final first=await next.deliverGift();
+      final second=await next.deliverGift();
+      final shelf=await CreativeRelease.shelveExpired(await db.database,when);
+      final state=await store.get(id);
+      print('AUD5 create timer=$mode delivered=$first/$second shelf=$shelf visibility=${state["visibility"]} active=${(await store.shareCandidates(when)).length}');
+    });
+  }
+  for(final mode in ['ok','badHash','noStep','lateWrite']){
+    test('AUD5 create verification $mode',()async{
+      final w=await privateWork();final id=w['id'] as String;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+          CreativeWorker.preview,(m)async=>fixture.nativePreviewResult(m.arguments,{if(mode=='badHash')'source_hash':'old'}));
+      await worker([fixture.plan(),fixture.write(fixture.repaired),if(mode!='noStep')fixture.previewCall(),
+        if(mode=='lateWrite')fixture.call('work_write',{'path':'index.html','expected_hash':CreativeContract.hash(fixture.repaired),'mode':'replace','content':fixture.broken},id:'edit'),
+        fixture.call('work_finish',{})]).runOnce();
+      final end=await store.get(id);
+      print('AUD5 create verify=$mode status=${end["status"]} version=${end["current"]==CreativeContract.hash(fixture.repaired)} wrong=${end["current"]==CreativeContract.hash(fixture.broken)}');
+    });
+  }
 
   test('default off; ordinary thinking switch does not grant autonomy', () async {
     await source(); await db.setSetting('deep_thinking_enabled', '1');

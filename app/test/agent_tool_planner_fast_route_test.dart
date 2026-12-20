@@ -6,6 +6,18 @@ import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+
+  test('AUD5 tool bound distinct reads',(){
+    for(final scenario in ['web','same','memory','mixed','bad','extra']){
+      final first=scenario=='memory'?'memory_search':'public_web_search';
+      final second=scenario=='mixed'?'phone_search':first;
+      final proposed=[DeepSeekToolCall(id:'first',name:first,arguments:scenario=='bad'?'{':'{"query":"海港"}'),
+        DeepSeekToolCall(id:'second',name:second,arguments:scenario=='same'?'{"query":"海港"}':'{"query":"远山"}')];
+      final plan=AgentToolPlanner.fromNativeToolCalls(proposed,maxCalls:scenario=='extra'?1:2,latestUserText:'查一下海港和远山两部作品');
+      final bound=AgentToolPlanner.bindNativeCalls(plan,proposed);
+      print('AUD5 tool batch=$scenario kept=${plan.calls.map((c)=>[c.toolId,c.arguments["query"],c.validationError]).toList()} returned=${bound.map((e)=>e.id).toList()}');
+    }
+  });
   test('ordinary companionship turns have no local tool command', () {
     expect(AgentToolPlanner.routeLocally('今天有点累，抱抱我'), isNull);
     expect(AgentToolPlanner.routeLocally('随便和我聊点什么'), isNull);

@@ -1,3 +1,6 @@
+import 'package:ai_companion_localfirst/core/agent/semantic_tool_route.dart';
+import 'package:ai_companion_localfirst/core/stickers/sticker_reply_choice.dart';
+import 'package:ai_companion_localfirst/core/phone/companion_album_search_policy.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -156,6 +159,70 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
 
+
+  for(final status in [200,400,401,402,403,429,503]){
+    test('AUD5 art mocked storage and retry $status', () async {
+      final directory=await Directory.systemTemp.createTemp('art-fixture');
+      final original=PathProviderPlatform.instance;
+      PathProviderPlatform.instance=_Paths(directory.path);
+      FlutterSecureStorage.setMockInitialValues({});
+      final db=await AppDatabase.createForTesting(databaseFactoryFfi);
+      try{
+        await SecureConfig.instance.writeIllustration(const IllustrationConnection(
+          baseUrl:'https://illustration.invalid',apiKey:'fixture',enabled:true,autonomous:false));
+        final png=base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8//8/AwMDEwMDAwMDAwAkBgMB/DXemwAAAABJRU5ErkJggg==');
+        final seeds=<Object?>[];
+        final worker=IllustrationWorker(db,client:IllustrationClient(clientFactory:()=>MockClient((r)async{
+          final params=(jsonDecode(r.body) as Map)['parameters'] as Map;
+          seeds.add(params['seed']);
+          if(status!=200)return http.Response('failed',status);
+          return http.Response.bytes(png,200);
+        })));
+        const intent='画一张雨天窗边的插画，只发给我，不要存到相册';
+        final when=DateTime.now();
+        final job=await db.createGenerationTurn(user:ChatMessage(id:'u',role:'user',content:intent,createdAt:when),
+           assistantMessageId:'reply',model:'test',reasoningEffort:'high');
+        final running=(await db.claimGenerationJob(job.id))!;
+        const artJob=IllustrationJob(source:IllustrationSource.chat,ownerId:'reply',intent:intent,plan:_plan);
+        final ready=await db.completeGenerationJobIfCurrent(jobId:running.id,runToken:running.runToken,
+              assistant:ChatMessage(id:'reply',role:'assistant',content:'只发这一次',createdAt:when.add(const Duration(seconds:1))),illustration:artJob);
+        await worker.drainOne();
+        final raw=IllustrationJob.decode(await db.getSetting(artJob.key));
+        final photos=await db.companionAlbumItems();
+        final msg=await db.messageAttachmentsFor('reply');
+        print('AUD5 art worker=$status ready=$ready calls=${seeds.length} uniqueSeed=${seeds.toSet().length} state=${raw?["state"]} error=${raw?["error"]} message=${msg.length} album=${photos.map((v)=>v.lifecycle).toList()}');
+        if(status==200&&photos.isNotEmpty){
+          final runner=AgentToolRunner(db:db,android:AndroidBridge.instance);
+          for(final q in ['把相册里那张雨天窗边的插画发给我','把相册里那张你在雪山的自拍发给我','把相册里那张雪山的风景发给我','把相册里那张秋天窗边的照片发给我','把相册里红色跑车发给我']){
+            final plan=AgentToolPlanner.routeLocally(q);
+            final call=plan?.calls.firstOrNull;
+            final query=call?.arguments['query']??q;
+            final ranked=CompanionAlbumSearchPolicy.rank(query:query,items:photos);
+            AgentToolResult? r;
+            if(plan!=null&&call?.toolId=='album.image_send'){
+              r=(await runner.runPlan(plan,userMessageId:'u',assistantMessageId:'candidate',latestUserText:q)).firstOrNull;
+            }
+            print('AUD5 art selection=$q route=${call?.toolId} query=$query rank=${ranked.firstOrNull?.score} confidence=${ranked.firstOrNull?.confidence} status=${r?.status} error=${r?.errorCode} prepared=${r?.attachments.length} pending=${r?.terminalCommitPending} source=${photos.first.title}/${photos.first.summary}');
+          }
+        }
+      }finally{
+        await db.closeForTesting();FlutterSecureStorage.setMockInitialValues({});
+        PathProviderPlatform.instance=original;
+        if(await directory.exists())await directory.delete(recursive:true);
+      }
+    });
+  }
+
+  test('AUD5 art savegate',() {
+    for(final text in ['帮我联网找一张海边风景图片发给我','帮我联网找一张海边风景图片发给我，只发不保存','找张蓝鲸图片发给我，不要收藏','把你保存过的海边照片发给我','把你存过的海边照片发给我','上次我让你保存的那张图片好漂亮','先别保存海边风景图片','帮我找张海边图片保存','把相册里那张海边照片发给我','把相册里那张海边照片先别发','把这张图发给我，别保存']){
+      String plan(SemanticToolRoute semantic)=>AgentToolPlanner.routeForTurn(text,semantic)?.calls.map((c)=>c.toolId).join(',')??'-';
+      print('AUD5 art savegate=$text local=${plan(const SemanticToolRoute())} modelNone=${plan(const SemanticToolRoute(available:true))}');
+    }
+    for(final selection in ['<sticker_choice>only:s1</sticker_choice>','<sticker_choice>none</sticker_choice>','<sticker_choice>only:s1','<sticker_choice>only:s1</sticker_choice><sticker_choice>only:s2</sticker_choice>']){
+      final value=StickerReplyChoice.parse(selection);
+      print('AUD5 art sticker=${selection.length} mode=${value.mode} value=${value.id} visible=${StickerReplyChoice.visible("文字$selection")}');
+    }
+  });
   test('free camera and outfit override old framing without losing style', () {
     final prompt = IllustrationPrompt.compose(_plan);
     expect(prompt.positive, contains('artist:fuzichoco'));

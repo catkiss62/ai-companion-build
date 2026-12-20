@@ -50,7 +50,10 @@ http.Response _toolSse(String name, Map<String, Object?> args, int round) => htt
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
-  for (final scenario in ['timed_no_call', 'negated_pause', 'pause_target', 'wrong_target', 'unrelated_terminal', 'timed_report', 'unrelated_report']) {
+  for (final scenario in ['timed_no_call', 'negated_pause', 'pause_target', 'wrong_target', 'unrelated_terminal', 'timed_report', 'unrelated_report',
+      'probe_pause','probe_pause_no','probe_pause_retract','probe_pause_meta','probe_pause_uncertain','probe_pause_none','probe_no_timer','probe_no_timer_denied']) {
+    final audit=scenario.startsWith('probe_');
+    final probeTimed=scenario.startsWith('probe_no_timer');
     test('real ordinary runner respects goals/target/delivery: $scenario', () async {
       final files = await Directory.systemTemp.createTemp('turn-goal-runner-');
       final originalPaths = PathProviderPlatform.instance;
@@ -71,6 +74,10 @@ void main() {
         final prompt = jsonEncode(body['messages']);
         if (prompt.contains('本轮仍未获得执行证据的目标')) finalContainsMissingGoal = true;
         if (prompt.contains('Classify only the actual ASSISTANT_REPLY')) return _sse('{}');
+        if(audit){
+          if(probeTimed)return _sse(scenario=='probe_no_timer'?'「白色房间的二十分钟定时任务已经登记成功，已经开始计时了。」':'「还没有登记任务。」');
+          return _sse('「知道啦。」');
+        }
         return _sse(scenario == 'timed_no_call' ? '「这次还没把定时任务登记好，暂时没有开始计时。」'
           : scenario == 'pause_target' ? '「已经暂停这局了。」'
           : scenario == 'timed_report' ? '「白色房间的二十分钟任务已经结束，累计玩了二十分钟。」' : '「嗯，我们聊聊今天的晚饭。」');
@@ -102,6 +109,11 @@ void main() {
           expect(await CedarTimedPlayTaskStore(db).pendingReports(), hasLength(1));
         }
         final text = switch (scenario) {
+          'probe_pause'||'probe_pause_none'||'probe_pause_uncertain'=>'现在把白色房间暂停一下。',
+          'probe_pause_no'=>'不要暂停白色房间，继续聊吧。',
+          'probe_pause_meta'=>'我只是问白色房间可不可以暂停，不要实际操作。',
+          'probe_pause_retract'=>'暂停白色房间，算了，别暂停了。',
+          'probe_no_timer'||'probe_no_timer_denied'=>'现在去白色房间玩20分钟',
           'timed_no_call' => '现在去白色房间玩20分钟',
           'timed_report' => '之前白色房间的二十分钟任务结果怎么样？',
           'negated_pause' => '不要暂停游戏，我们只是讨论暂停按钮。',
@@ -109,6 +121,11 @@ void main() {
           _ => '晚饭吃什么好呢？',
         };
         final intent = switch (scenario) {
+          'probe_pause'||'probe_pause_no'||'probe_pause_meta'||'probe_pause_retract'||'probe_pause_uncertain'=>
+            TurnTaskIntent(available:true,gameAction:'pause',gameId:original.gameId,sessionId:original.id,
+              unresolvedFields:scenario=='probe_pause_uncertain'?{'task_game'}:const <String>{}),
+          'probe_no_timer'||'probe_no_timer_denied'=>TurnTaskIntent(available:true,gameAction:'play',
+            gameId:original.gameId,sessionId:original.id,durationText:'20分钟',minutes:20),
           'timed_report' => TurnTaskIntent(available: true, gameAction: 'report', gameId: original.gameId),
           'timed_no_call' => TurnTaskIntent(available: true, gameAction: 'play',
             gameId: original.gameId, sessionId: original.id, durationText: '20分钟', minutes: 20),
@@ -124,7 +141,7 @@ void main() {
         final sourceKey = '${source.contentHash}:${source.revision}';
         await db.setSetting('nsfw_route_turn_id', 'user');
         await db.setSetting('nsfw_route_source_key_v2', sourceKey);
-        await db.setSetting('cedar_route_intent_v1', scenario == 'timed_no_call' ? 'act_now' : 'chat');
+        await db.setSetting('cedar_route_intent_v1', (scenario == 'timed_no_call'||probeTimed) ? 'act_now' : 'chat');
         await db.setSetting('route_task_intent_v1', jsonEncode({
           'turn_id': 'user', 'source_key': sourceKey, 'intent': intent.toJson()}));
         final judge = PlayfulSelfJudge(client: client, jevGateway: JevDecisionGateway(
@@ -144,6 +161,14 @@ void main() {
           })));
         final result = await DurableGenerationRunner(db: db, client: client, secureConfig: secure, selfJudge: judge)
           .run(job, cancellationToken: cancellation).timeout(const Duration(seconds: 20));
+        if(audit){
+          final item=(await activity.loadState()).sessions['white_room'];
+          final receipt=await TurnExecutionStore(db).readEffect('user',probeTimed?TurnEffectSlot.cedarTimedRegistration:TurnEffectSlot.cedarControl);
+          final timer=await CedarTimedPlayTaskStore(db).active();
+          final reply=await db.messageById('reply');
+          print('AUD5 tool task=$scenario result=${result.status} plans=$plans pending=$finalContainsMissingGoal paused=${item?.phase==CedarActivityPhase.paused} receipt=${receipt?.committed} timer=${timer!=null} reply=${reply?.content}');
+          return;
+        }
         expect(result.status, 'completed', reason: '${result.error}');
         expect(await db.messageById('reply'), isNotNull);
         final state = await activity.loadState();
