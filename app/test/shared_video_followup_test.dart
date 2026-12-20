@@ -1,9 +1,3 @@
-import 'shared_video_source_test.dart' as auditEntry5;
-import 'persona_defaults_v590_test.dart' as auditEntry4;
-import 'rule_layer_migration_v590_test.dart' as auditEntry3;
-import 'shared_wish_upgrade_test.dart' as auditEntry2;
-import 'wish_review_material_cost_test.dart' as auditEntry1;
-import 'work_delivery_workspace_test.dart' as auditEntry0;
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/features/video/shared_video_task.dart';
@@ -15,13 +9,6 @@ import 'package:ai_companion_localfirst/features/video/video_reader.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-  group('batch8 work_delivery_workspace',auditEntry0.main);
-  group('batch8 wish_review_material_cost',auditEntry1.main);
-  group('batch8 shared_wish_upgrade',auditEntry2.main);
-  group('batch8 rule_layer_migration_v590',auditEntry3.main);
-  group('batch8 persona_defaults_v590',auditEntry4.main);
-  group('batch8 shared_video_source',auditEntry5.main);
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
     '500 MiB gallery source stays in place; copying requires explicit consent',

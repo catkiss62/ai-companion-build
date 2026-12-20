@@ -221,16 +221,4 @@ void main() {
     await pending;
     expect(methods, ['request', 'abortRequest']);
   });
-  test('audit8 repeated base ASR denial across distinct caption gaps', () async {
-    respond=(request) async=>http.Response('denied', request.url.toString()==_asr ? 404 : 403);
-    var failures=0;
-    for(var second=0;second<6;second++){
-      final clip=Uint8List.fromList(wav)..[44]=second+1;
-      try{await asr.transcribe(clip);}catch(_){failures++;}
-    }
-    final plans=requests.where((r)=>r.url.toString()==_asr).length;
-    final bases=requests.where((r)=>r.url.toString()==_official).length;
-    print('AUD8 ASR denied plan=$plans base=$bases failedGaps=$failures');
-  });
-
 }

@@ -1,8 +1,3 @@
-import 'dart:async' as audit32async;
-import 'dart:math' as audit32math;
-import 'dart:typed_data' as audit32data;
-import 'dart:ui' as audit32ui;
-import 'package:ai_companion_localfirst/core/media/chat_image_tiles.dart' as audit32;
 import 'dart:convert';
 import 'dart:io';
 
@@ -13,32 +8,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-
-  TestWidgetsFlutterBinding.ensureInitialized();
-  test('offline long screenshot crop budget comparison', () async {
-    const width = 1080, height = 3600;
-    for (final levels in [1, 64]) {
-      final pixels = audit32data.Uint8List(width * height * 4);
-      final rng = audit32math.Random(612);
-      for (int i = 0; i < pixels.length; i += 4) {
-        final stripe = ((i ~/ (width*4)) ~/ 20).isEven ? 40 : 140;
-        pixels[i] = stripe + rng.nextInt(levels);
-        pixels[i+1] = stripe + rng.nextInt(levels);
-        pixels[i+2] = stripe + rng.nextInt(levels);
-        pixels[i+3] = 255;
-      }
-      final ready = audit32async.Completer<audit32ui.Image>();
-      audit32ui.decodeImageFromPixels(pixels, width, height, audit32ui.PixelFormat.rgba8888, ready.complete);
-      final frame = await ready.future;
-      final png = await frame.toByteData(format: audit32ui.ImageByteFormat.png);
-      frame.dispose();
-      final encoded = png!.buffer.asUint8List();
-      final tiles = await audit32.ChatImageTiles.render(encoded, width, height);
-      final detail = audit32.ChatImageTiles.wantsDetail(width, height, '');
-      print('AUD8 tiles levels=$levels original=${encoded.length} wanted=$detail count=${tiles.length} chunks=${tiles.map((e)=>e.length).toList()}');
-    }
-  });
-
   for (final (width, scale, qwenConfigured) in [
     (320.0, 2.0, true),
     (360.0, 1.0, false),

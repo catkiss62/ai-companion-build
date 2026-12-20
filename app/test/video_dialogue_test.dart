@@ -1,8 +1,3 @@
-import 'snapshot_archive_contract_v0411_test.dart' as auditEntry4;
-import 'snapshot_archive_limits_test.dart' as auditEntry3;
-import 'snapshot_cache_janitor_test.dart' as auditEntry2;
-import 'snapshot_directory_swap_test.dart' as auditEntry1;
-import 'snapshot_process_recovery_test.dart' as auditEntry0;
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
@@ -13,12 +8,6 @@ import 'package:ai_companion_localfirst/features/video/bili_source.dart';
 import 'package:ai_companion_localfirst/features/video/video_dialogue.dart';
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-  group('batch8 snapshot_process_recovery',auditEntry0.main);
-  group('batch8 snapshot_directory_swap',auditEntry1.main);
-  group('batch8 snapshot_cache_janitor',auditEntry2.main);
-  group('batch8 snapshot_archive_limits',auditEntry3.main);
-  group('batch8 snapshot_archive_contract_v0411',auditEntry4.main);
   TestWidgetsFlutterBinding.ensureInitialized();
   test('one early cue leaves audible gaps available for transcription', () {
     expect(

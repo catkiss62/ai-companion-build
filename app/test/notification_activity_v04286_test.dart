@@ -1,5 +1,3 @@
-import 'package:ai_companion_localfirst/core/database/app_database.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'dart:convert';
 import 'package:ai_companion_localfirst/core/platform/android_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,31 +5,6 @@ import 'package:ai_companion_localfirst/core/perception/notification_activity.da
 import 'package:ai_companion_localfirst/core/perception/perception_interpreter.dart';
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-  test('audit8 concurrent foreground and notification evidence',() async {
-    sqfliteFfiInit();
-    final db=await AppDatabase.createForTesting(databaseFactoryFfi);
-    addTearDown(()=>db.closeForTesting());
-    final t=DateTime.now();
-    final start=t.subtract(const Duration(seconds:192));
-    for (int i=1;i<=6;i++){
-      await db.addDeviceEvent(source:'notification', eventType:'notification_posted',appPackage:'com.tencent.mobileqq',summary:'mock$i',metadata:{'category':'msg'},occurredAt:start.subtract(Duration(seconds:i)));
-    }
-    for (int i=0;i<120;i++){
-      await db.addDeviceEvent(source:'accessibility',eventType:'TYPE_WINDOW_CONTENT_CHANGED',appPackage:'com.microsoft.emmx',summary:'page$i',occurredAt:start.add(Duration(milliseconds:1600*i)));
-    }
-    for (int j=0;j<3;j++){
-      if(j>0)for(int i=0;i<64;i++){
-        await db.addDeviceEvent(source:'notification',eventType:'notification_posted',appPackage:'com.microsoft.emmx',summary:'$j-$i',metadata:{'category':'progress','ongoing':true},occurredAt:start.add(Duration(seconds:3*i,milliseconds:j)));
-      }
-      final rec=await db.recentDeviceEvents(minutes:30,activityOnly:true,limit:240);
-      final after=await db.deviceEventsAfter(t.subtract(const Duration(minutes:4)),activityOnly:true,limit:240);
-      final all=await db.recentDeviceEvents(minutes:30,activityOnly:true,limit:400);
-      final a=NotificationActivity.collect([...rec,...after],t);
-      print('AUD8 31 downloads=$j rows=${rec.length} recent=${NotificationActivity.collect(rec,t).recentCount(t)} merged=${a.recentCount(t)} ref=${NotificationActivity.collect(all,t).recentCount(t)}');
-    }
-  });
-
   final now = DateTime(2026, 10, 8, 9, 21);
   Map<String, Object?> row(String body, {int seconds = 30, String package = 'com.tencent.mobileqq',
       Map<String, Object?> meta = const {}}) => {

@@ -66,7 +66,6 @@ void main() {
     ws.moved = '会话-${id(2)}.json';
     final rows = await ws.conversation(target);
     expect(rows.single['answer'], body);
-    print('AUD8 work24 selectedFiles=${ws.reads.length} selectedBytes=${ws.bytes}');
     expect(ws.reads, [target]);
     expect(ws.bytes, await File('${root.path}/$target').length());
   });

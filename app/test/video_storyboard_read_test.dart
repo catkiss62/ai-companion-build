@@ -1,9 +1,3 @@
-import 'pending_media_ownership_v042104_test.dart' as auditEntry5;
-import 'media_ownership_v042104_test.dart' as auditEntry4;
-import 'background_presence_policy_test.dart' as auditEntry3;
-import 'proactive_maintenance_lease_test.dart' as auditEntry2;
-import 'proactive_notification_settings_test.dart' as auditEntry1;
-import 'android_lifecycle_status_test.dart' as auditEntry0;
 import 'dart:convert';
 import 'dart:io';
 
@@ -16,13 +10,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-  group('batch8 android_lifecycle_status',auditEntry0.main);
-  group('batch8 proactive_notification_settings',auditEntry1.main);
-  group('batch8 proactive_maintenance_lease',auditEntry2.main);
-  group('batch8 background_presence_policy',auditEntry3.main);
-  group('batch8 media_ownership_v042104',auditEntry4.main);
-  group('batch8 pending_media_ownership_v042104',auditEntry5.main);
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(

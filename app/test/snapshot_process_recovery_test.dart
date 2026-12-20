@@ -32,59 +32,6 @@ void main() {
   });
   tearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
       .setMockMethodCallHandler(channel, null));
-  test('AUD8 QQ missing system bridge during media ownership then cold reopen', () async {
-    final root = await Directory.systemTemp.createTemp('batch8-qqlock-');
-    final path = p.join(root.path, 'state.db');
-    const key = 'shared_media_files_lease_v1';
-    final bridge = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    bridge.setMockMethodCallHandler(channel, null);
-    final first = await AppDatabase.createForTesting(databaseFactoryFfi, path: path);
-    String stale = '';
-    try {
-      expect(await first.tryAcquireLocalLease(key, holdFor: Duration.zero,
-          requireProcessExitBeforeSteal: true), isTrue);
-      stale = (await first.getSetting(key)) ?? '';
-    } finally {
-      await first.closeForTesting();
-    }
-    try {
-      for (final epoch in ['native-restart-1', 'native-restart-2']) {
-        bridge.setMockMethodCallHandler(channel, (call) async =>
-            call.method == 'runtimeProcessEpoch' ? epoch : null);
-        final db = await AppDatabase.createForTesting(databaseFactoryFfi, path: path, reopenExisting: true);
-        try {
-          final blocked = !await db.tryAcquireLocalLease(key, requireProcessExitBeforeSteal: true);
-          if (!blocked) await db.releaseLocalLease(key);
-          print('AUD8 orphan29 epoch=$epoch fallback=${stale.startsWith("dart-")} blocked=$blocked unchanged=${await db.getSetting(key)==stale}');
-          final flow = SnapshotRestoreCoordinator(db, _Preferences(root), journal: SnapshotRestoreJournal(root));
-          if (epoch == 'native-restart-1') {
-            final sw = Stopwatch()..start();
-            var result = 'opened';
-            try {
-              await flow.ensureRecovered();
-            } on StateError catch (e) {
-              result = e.toString().contains('图片保存') ? 'media_busy' : 'different_state';
-            }
-            print('AUD8 orphan29 coldRecovery=$result ms=${sw.elapsedMilliseconds}');
-          }
-          if (epoch == 'native-restart-2') {
-            await db.setSetting(key, 'old-native:11111111-1111-4111-8111-111111111111|1');
-            final allowed = await db.tryAcquireLocalLease(key, requireProcessExitBeforeSteal: true);
-            if (allowed) await db.releaseLocalLease(key);
-            print('AUD8 orphan29 previousNativeReclaimed=$allowed');
-            if (allowed) {
-              await flow.ensureRecovered();
-              print('AUD8 orphan29 cleanRecovery=opened');
-            }
-          }
-        } finally {
-          await db.closeForTesting();
-        }
-      }
-    } finally {
-      await root.delete(recursive: true);
-    }
-  });
   for (final standby in [false, true]) {
     test('QQ resumes only after restore is consistent; standby=$standby', () async {
       final folder = await Directory.systemTemp.createTemp('qq-restore-');

@@ -1,7 +1,3 @@
-import 'package:flutter/services.dart' show MethodChannel;
-import 'package:ai_companion_localfirst/core/ai/chat_api_provider.dart';
-import 'package:ai_companion_localfirst/core/ai/third_channel_config.dart';
-import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show FrameTiming;
@@ -19,34 +15,6 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
-  test('audit8 idle timeline and host callbacks', () async {
-    FlutterSecureStorage.setMockInitialValues({});
-    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
-    final secure = _Audit8ChatPoll();
-    final chat = ChatController(db:db, secureConfig:secure, externalRecoveryOrchestrator:true);
-    const channel = MethodChannel('ai_companion/system');
-    final bridge = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    int clear=0, ack=0, changed=0;
-    bridge.setMockMethodCallHandler(channel, (call) async {
-      if (call.method=='clearOverlayUnread') clear++;
-      if (call.method=='acknowledgeCompanionNotifications') ack++;
-      return null;
-    });
-    addTearDown(() async {
-      chat.dispose();
-      bridge.setMockMethodCallHandler(channel, null);
-      await db.closeForTesting();
-    });
-    await chat.syncExternalMessages();
-    final reads=chat.timelineReads, second=secure.provider, third=secure.third;
-    clear=0;ack=0;
-    chat.addListener(()=>changed++);
-    for (var i=0; i<150; i++) {
-      await chat.syncExternalMessages();
-      if (!chat.generationActive) await chat.acknowledgeOverlayUnread();
-    }
-    print('AUD8 31 idle=150 full=${chat.timelineReads-reads} changes=$changed provider=${secure.provider-second} third=${secure.third-third} clear=$clear ack=$ack');
-  });
   test(
     'polls and reasoning updates retain history; edit and cancellation invalidate',
     () async {
@@ -208,11 +176,4 @@ void main() {
     expect(row['slowFrames'], 1);
     expect(row['maxBuildUs'], 33000);
   });
-}
-
-class _Audit8ChatPoll extends SecureConfig {
-  _Audit8ChatPoll():super.forTesting(const FlutterSecureStorage());
-  int provider=0, third=0;
-  @override Future<ChatApiProvider> readChatProvider(){provider++;return super.readChatProvider();}
-  @override Future<ThirdChannelConfig> readThirdChannel(){third++;return super.readThirdChannel();}
 }
