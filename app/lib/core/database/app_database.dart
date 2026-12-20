@@ -1,6 +1,6 @@
 import '../fishbowl/island_keepsakes.dart';
 import 'dart:async';
-import 'dart:io' show Directory;
+import 'dart:io' show Directory, Platform;
 import '../fishbowl/island_recall.dart';
 import '../memory/turn_recall_trace.dart';
 import '../phone/phone_history_store.dart';
@@ -19992,8 +19992,41 @@ class AppDatabase {
     );
   }
 
-  Future<String> _leaseOwnerEpoch() =>
-      _leaseOwnerEpochFuture ??= _resolveLeaseOwnerEpoch();
+  static const sharedMediaLeaseKey = 'shared_media_files_lease_v1';
+  static const _leaseUuid =
+      r'[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}';
+  static final _nativeEpochPattern =
+      RegExp(r'^[0-9a-z]{7,10}-' + _leaseUuid + r'$');
+  static final _leasePattern =
+      RegExp(r'^([^:|]+):' + _leaseUuid + r'\|[0-9]{1,18}$');
+  static final _legacyEpochPattern = RegExp(r'^dart-[0-9]{1,10}$');
+
+  static String _storedLeaseEpoch(String raw) =>
+      _leasePattern.firstMatch(raw)?.group(1) ?? '';
+  static bool _nativeLeaseEpoch(String epoch) =>
+      _nativeEpochPattern.hasMatch(epoch);
+
+  static String _leaseRelation(String raw, String epoch) {
+    if (raw.isEmpty || raw == '0') return 'none';
+    final held = _storedLeaseEpoch(raw);
+    if (held.isEmpty) return 'unknown';
+    if (held == epoch) return 'current';
+    if (_legacyEpochPattern.hasMatch(held)) return 'legacy';
+    return _nativeLeaseEpoch(epoch) && _nativeLeaseEpoch(held)
+        ? 'previous'
+        : 'unknown';
+  }
+
+  Future<String> _leaseOwnerEpoch() async {
+    final pending = _leaseOwnerEpochFuture ??= _resolveLeaseOwnerEpoch();
+    final epoch = await pending;
+    // A transiently unavailable engine bridge must not poison this process.
+    if (Platform.isAndroid && !_nativeLeaseEpoch(epoch) &&
+        identical(_leaseOwnerEpochFuture, pending)) {
+      _leaseOwnerEpochFuture = null;
+    }
+    return epoch;
+  }
 
   Future<String> _resolveLeaseOwnerEpoch() async {
     try {
@@ -20009,6 +20042,8 @@ class AppDatabase {
     String key, {
     Duration holdFor = const Duration(seconds: 120),
     bool requireProcessExitBeforeSteal = false,
+    bool allowLegacyRecovery = false,
+    void Function(String category)? onMediaBlocked,
   }) async {
     // Do not let this isolate re-acquire a lease it still logically owns, even
     // after the database TTL expires. Without this guard, an overlapping task
@@ -20018,6 +20053,15 @@ class AppDatabase {
     final db = await database;
     final now = DateTime.now().millisecondsSinceEpoch;
     final ownerEpoch = await _leaseOwnerEpoch();
+    final media = key == sharedMediaLeaseKey;
+    final strict = media || requireProcessExitBeforeSteal;
+    if (strict && Platform.isAndroid && !_nativeLeaseEpoch(ownerEpoch)) {
+      // Never create a new unidentifiable Android file owner.
+      unawaited(AndroidBridge.instance.noteLeaseRecovery(
+          'media_timeout', 0, 'identity_missing'));
+      throw StateError('无法确认本机媒体写入进程，请完全关闭应用后重新打开。');
+    }
+    String? recovered;
     final token = '$ownerEpoch:${_uuid.v4()}';
     bool acquired;
     try {
@@ -20035,13 +20079,19 @@ class AppDatabase {
         // A live lease from this process protects the other FlutterEngine. A
         // lease from an older process is orphan evidence and may be reclaimed
         // immediately instead of blocking chat for the old three-minute TTL.
-        if (requireProcessExitBeforeSteal && raw.isNotEmpty && raw != '0') {
-          // File installs cannot be preempted merely because a Dart timer was
-          // suspended. Only a proven different native process may take over.
-          final held = RegExp(r'^(.+):[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\|[0-9]+$').firstMatch(raw);
-          final heldEpoch = held?.group(1) ?? '';
-          if (heldEpoch.isEmpty || ownerEpoch.startsWith('dart-') ||
-              heldEpoch.startsWith('dart-') || heldEpoch == ownerEpoch) return false;
+        if (strict && raw.isNotEmpty && raw != '0') {
+          final relation = _leaseRelation(raw, ownerEpoch);
+          // UI, overlay and QQ share the Android app process. Updating the
+          // package ends the old host, and the guard above prevents all
+          // current engines from creating the old dart-<hash> media token.
+          // Consume only that exact format at the journal recovery entry.
+          final legacy = media && allowLegacyRecovery && relation == 'legacy' &&
+              _nativeLeaseEpoch(ownerEpoch);
+          if (relation != 'previous' && !legacy) {
+            if (media) onMediaBlocked?.call(relation);
+            return false;
+          }
+          if (media) recovered = relation;
         } else if (until > now && heldByCurrentProcess) {
           return false;
         }
@@ -20079,6 +20129,10 @@ class AppDatabase {
     }
     if (acquired) {
       _ownedLeaseTokens[key] = token;
+      if (recovered != null) {
+        unawaited(AndroidBridge.instance.noteLeaseRecovery(
+            'media_reclaimed', 0, recovered!));
+      }
     }
     return acquired;
   }
@@ -20145,6 +20199,60 @@ class AppDatabase {
     return int.tryParse(value) ?? 0;
   }
 
+  // Only ordinary, time-limited state writers belong here. Snapshot installs
+  // and media files have their own exclusion and recovery protocols.
+  static const transferWriterLeaseKeys = <String>[
+    'chat_turn_lease',
+    'image_vision_lease',
+    'immersive_room_lease',
+    'calendar_reminder_followup_lease_until',
+    'immersive_archive_lease_until',
+    'simulated_phone_refresh_lease_until',
+    'simulated_phone_media_lease_until',
+    'cedar_toy_action_lease_until',
+    'recovery_orchestrator_lease_until',
+    'post_turn_memory_lease',
+    'proactive_lease_until',
+    'relationship_assimilation_lease_until',
+    'deferred_followup_lease_until',
+    'self_drive_lease_until',
+    'companion_wish_review_lease_until',
+    'deep_reflection_prepare_lease_until',
+    'thought_lifecycle_lease_until',
+    'memory_maintenance_lease_until',
+    'thought_consolidation_lease_until',
+    'ai_self_reflection_lease_until',
+    'conversation_summary_lease_until',
+    'long_running_maintenance_lease',
+  ];
+
+  /// Read the ordinary writers in one SQLite snapshot after freezing new work.
+  /// The Android engines that issue these leases share the app process epoch.
+  /// Skip a leftover lease only when both epochs are verifiably native and
+  /// different. Never delete, release or renew a different engine's token.
+  Future<String?> blockingTransferWriter() async {
+    final db = await database;
+    final epoch = await _leaseOwnerEpoch();
+    final placeholders = List.filled(transferWriterLeaseKeys.length, '?').join(',');
+    final rows = await db.query(
+      'settings',
+      columns: const ['key', 'value'],
+      where: 'key IN ($placeholders)',
+      whereArgs: transferWriterLeaseKeys,
+    );
+    final leases = <String, String>{
+      for (final row in rows)
+        row['key'] as String: row['value'] as String? ?? '',
+    };
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final key in transferWriterLeaseKeys) {
+      final raw = leases[key] ?? '';
+      if (_leaseUntil(raw) <= now) continue;
+      if (_leaseRelation(raw, epoch) != 'previous') return key;
+    }
+    return null;
+  }
+
   Future<bool> isLocalLeaseHeld(String key) async {
     final raw = await getSetting(key) ?? '';
     return _leaseUntil(raw) > DateTime.now().millisecondsSinceEpoch;
@@ -20155,8 +20263,18 @@ class AppDatabase {
     final now = DateTime.now().millisecondsSinceEpoch;
     final until = _leaseUntil(raw);
     final ownerEpoch = await _leaseOwnerEpoch();
+    final relation = _leaseRelation(raw, ownerEpoch);
     return <String, Object?>{
       'held': until > now,
+      'ownerCategory': relation,
+      if (transferWriterLeaseKeys.contains(key))
+        'blocksTransfer': until > now && relation != 'previous',
+      if (key == sharedMediaLeaseKey) ...{
+        'nativeIdentityAvailable': _nativeLeaseEpoch(ownerEpoch),
+        'blocksOrdinaryMedia': relation != 'none' && relation != 'previous',
+        'expiredButProtected': until <= now && relation != 'none' &&
+            relation != 'previous',
+      },
       'sameRuntime': raw.startsWith('$ownerEpoch:'),
       'expiresInMs': (until - now).clamp(0, 24 * 60 * 60 * 1000),
       'tokenIncluded': false,

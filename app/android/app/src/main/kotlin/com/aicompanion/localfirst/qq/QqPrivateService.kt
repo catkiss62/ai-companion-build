@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import com.aicompanion.localfirst.MainActivity
+import com.aicompanion.localfirst.CompanionRuntimeState
 import com.aicompanion.localfirst.NativeTtsBridge
 import com.aicompanion.localfirst.R
 import io.flutter.FlutterInjector
@@ -23,6 +24,7 @@ import io.flutter.plugin.common.MethodChannel
 class QqPrivateService : Service() {
     private var engine: FlutterEngine? = null
     private var channel: MethodChannel? = null
+    private var leaseBridge: MethodChannel? = null
     private var voiceBridge: NativeTtsBridge? = null
     private val main = Handler(Looper.getMainLooper())
     private var alive = false
@@ -74,6 +76,20 @@ class QqPrivateService : Service() {
             loader.ensureInitializationComplete(applicationContext, null)
             val created = FlutterEngine(applicationContext)
             engine = created
+            // The QQ engine shares media with UI and overlay. Expose only
+            // the process epoch and bounded recovery diagnostics here.
+            leaseBridge = MethodChannel(created.dartExecutor.binaryMessenger, "ai_companion/system").also { bridge ->
+                bridge.setMethodCallHandler { call, result ->
+                    when (call.method) {
+                        "runtimeProcessEpoch" -> result.success(CompanionRuntimeState.runtimeProcessEpoch)
+                        "noteLeaseRecovery" -> {
+                            CompanionRuntimeState.noteLeaseRecovery(applicationContext, call.arguments)
+                            result.success(null)
+                        }
+                        else -> result.notImplemented()
+                    }
+                }
+            }
             MemoryEmbeddingBridge(applicationContext, created)
             voiceBridge = NativeTtsBridge(applicationContext, created, exportOnly = true)
             channel = MethodChannel(created.dartExecutor.binaryMessenger, RUNTIME).also { ch ->
@@ -113,6 +129,8 @@ class QqPrivateService : Service() {
     }
 
     private fun disposeRuntime() {
+        leaseBridge?.setMethodCallHandler(null)
+        leaseBridge = null
         channel?.setMethodCallHandler(null)
         channel = null
         voiceBridge?.dispose()

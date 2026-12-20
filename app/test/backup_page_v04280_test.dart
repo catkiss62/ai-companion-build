@@ -3,6 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ai_companion_localfirst/core/sync/check_pack_export.dart';
+import 'package:ai_companion_localfirst/core/storage/portable_companion_storage.dart';
+import 'package:ai_companion_localfirst/core/storage/shared_media_lock.dart';
+import 'package:ai_companion_localfirst/core/storage/snapshot_restore_journal.dart';
+import 'package:ai_companion_localfirst/core/sync/snapshot_restore_coordinator.dart';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/features/transfer/transfer_page.dart';
@@ -29,6 +33,9 @@ void main() {
   Completer<void>? filePicker;
   var attempts = '[]';
   String? checkPack;
+  String? processEpoch;
+  const previousProcess = 'mxi6p4pc-11111111-1111-4111-8111-111111111111';
+  const currentProcess = 'mxi6p9b4-22222222-2222-4222-8222-222222222222';
   const channel = MethodChannel('ai_companion/system');
   setUp(() async {
     root = await Directory.systemTemp.createTemp('backup-page-');
@@ -41,9 +48,11 @@ void main() {
     filePicker = null;
     attempts = '[]';
     checkPack = null;
+    processEpoch = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
       calls.add(call.method);
+      if (call.method == 'runtimeProcessEpoch') return processEpoch;
       if (call.method == 'openPlainBackup') {
         await filePicker?.future;
         return null;
@@ -82,6 +91,123 @@ void main() {
     }
     await tester.pumpAndSettle();
   }
+  test('old QQ fallback media token is recovered only at journal entry', () async {
+    processEpoch = currentProcess;
+    const key = SharedMediaLock.leaseKey;
+    const token = 'dart-172000:11111111-1111-4111-8111-111111111111|1';
+    await db.setSetting(key, token);
+    final before = await db.localLeaseDiagnostic(key);
+    expect(before['ownerCategory'], 'legacy');
+    expect(before['expiredButProtected'], isTrue);
+    expect(jsonEncode(before), isNot(contains('172000')));
+    expect(await db.tryAcquireLocalLease(key), isFalse);
+    expect(await db.getSetting(key), token);
+    final coordinator = SnapshotRestoreCoordinator(db, PortableCompanionStorage(),
+        journal: SnapshotRestoreJournal(root));
+    await coordinator.ensureRecovered().timeout(const Duration(seconds: 5));
+    expect(await db.getSetting(key), '0');
+    await coordinator.ensureRecovered().timeout(const Duration(seconds: 5));
+    expect(calls.where((e) => e == 'noteLeaseRecovery'), hasLength(1));
+    expect(await SharedMediaLock.run(() async => 42, db: db), 42);
+  });
+
+  test('media recovery preserves live and malformed ownership across expiry', () async {
+    processEpoch = currentProcess;
+    const key = SharedMediaLock.leaseKey;
+    const nonce = '33333333-3333-4333-8333-333333333333';
+    for (final raw in [
+      '$currentProcess:$nonce|1', 'other:$nonce|1', 'dart-unknown:$nonce|1',
+      'dart-234:broken|1', '$previousProcess:$nonce|broken', '1',
+    ]) {
+      await db.setSetting(key, raw);
+      expect(await db.tryAcquireLocalLease(key, allowLegacyRecovery: true), isFalse);
+      expect(await db.getSetting(key), raw);
+    }
+    await db.setSetting(key, '$previousProcess:$nonce|9999999999999');
+    expect(await db.tryAcquireLocalLease(key), isTrue);
+    expect((await db.localLeaseDiagnostic(key))['ownerCategory'], 'current');
+    await db.releaseLocalLease(key);
+    expect(await db.getSetting(key), '0');
+  });
+
+  test('recovery may replace orphaned media but cannot skip an incomplete restore', () async {
+    processEpoch = currentProcess;
+    const key = SharedMediaLock.leaseKey;
+    await db.setSetting(key, 'dart-57:11111111-1111-4111-8111-111111111111|1');
+    await db.setSetting(SnapshotRestoreCoordinator.pendingKey, 'pending');
+    final coordinator = SnapshotRestoreCoordinator(db, PortableCompanionStorage(),
+        journal: SnapshotRestoreJournal(root));
+    await expectLater(coordinator.recoverIfPending().timeout(const Duration(seconds: 5)),
+        throwsA(isA<SnapshotRecoveryRequired>()));
+    expect(await db.getSetting(SnapshotRestoreCoordinator.pendingKey), 'pending');
+    expect(await db.getSetting(key), '0');
+  });
+
+  test('backup skips only abandoned process writers, never a live sibling engine', () async {
+    // Use real lease acquisition and an on-disk reopen. No expiry or
+    // post-restart worker activity is required to unblock the backup.
+    final path = '${root.path}/writers.db';
+    const key = 'immersive_archive_lease_until';
+    processEpoch = previousProcess;
+    final old = await AppDatabase.createForTesting(databaseFactoryFfi, path: path);
+    expect(await old.tryAcquireLocalLease(key, holdFor: const Duration(minutes: 15)), isTrue);
+    final token = await old.getSetting(key);
+    expect(token, startsWith('$previousProcess:'));
+    await old.closeForTesting();
+
+    processEpoch = currentProcess;
+    final main = await AppDatabase.createForTesting(databaseFactoryFfi,
+        path: path, reopenExisting: true);
+    addTearDown(main.closeForTesting);
+    final sibling = await AppDatabase.createForTesting(databaseFactoryFfi,
+        path: path, reopenExisting: true);
+    addTearDown(sibling.closeForTesting);
+    const live = 'long_running_maintenance_lease';
+    expect(await sibling.tryAcquireLocalLease(live), isTrue);
+    final freeze = await main.acquireTransferFreeze(purpose: 'backup_export');
+    expect(await main.blockingTransferWriter(), live);
+    await sibling.releaseLocalLease(live);
+    expect(await main.blockingTransferWriter(), isNull);
+    expect(await main.isLocalLeaseHeld(key), isTrue);
+    expect(await main.getSetting(key), token);
+    expect(await main.releaseTransferFreeze(freeze), isTrue);
+  });
+
+  test('restore waits for unexpired legacy and unidentified writers', () async {
+    processEpoch = currentProcess;
+    const key = 'post_turn_memory_lease';
+    const nonce = '33333333-3333-4333-8333-333333333333';
+    final until = DateTime.now().add(const Duration(minutes: 12)).millisecondsSinceEpoch;
+    final freeze = await db.acquireTransferFreeze(purpose: 'backup_restore');
+    for (final raw in [
+      '$until',
+      'dart-123:$nonce|$until',
+      'unknown:$nonce|$until',
+      '$previousProcess:broken|$until',
+      '$currentProcess:$nonce|$until',
+    ]) {
+      await db.setSetting(key, raw);
+      expect(await db.blockingTransferWriter(), key);
+    }
+    await db.setSetting(key, 'dart-123:$nonce|1');
+    expect(await db.blockingTransferWriter(), isNull);
+    expect(await db.releaseTransferFreeze(freeze), isTrue);
+  });
+
+  test('no native process proof keeps active deadlines and strict locks intact', () async {
+    const key = 'immersive_room_lease';
+    final until = DateTime.now().add(const Duration(minutes: 10)).millisecondsSinceEpoch;
+    final raw = '$previousProcess:33333333-3333-4333-8333-333333333333|$until';
+    await db.setSetting(key, raw);
+    expect(await db.blockingTransferWriter(), key);
+    await db.setSetting(key, '0');
+    for (final install in ['shared_media_files_lease_v1', 'snapshot_restore_lease_v1']) {
+      await db.setSetting(install, raw);
+      expect(await db.blockingTransferWriter(), isNull);
+      expect(await db.getSetting(install), raw);
+    }
+  });
+
   testWidgets('backup actions stay in place while picking and after cancel',
       (tester) async {
     await tester.runAsync(() async {

@@ -21,6 +21,7 @@ import 'package:crypto/crypto.dart';
 import 'package:ai_companion_localfirst/core/stickers/sticker_pack_storage.dart';
 import 'package:ai_companion_localfirst/core/storage/message_attachment_storage.dart';
 import 'package:ai_companion_localfirst/core/storage/media_storage_optimizer.dart';
+import 'package:ai_companion_localfirst/core/storage/shared_media_lock.dart';
 import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_play_session_policy.dart';
@@ -285,6 +286,30 @@ void main() {
     expect(await records.segments('second'),hasLength(1));
     expect(await records.chatContext('刚才那条看完了吗',now),contains('第 2 集摘要'));
     expect(await records.segments('first',offset:1),['片尾笔记\n01:12 水獭']);
+  });
+
+  test('background startup reports media recovery only after the active writer releases', () async {
+    final held = Completer<void>();
+    final release = Completer<void>();
+    final writer = SharedMediaLock.run(() async {
+      held.complete();
+      await release.future;
+    }, db: db);
+    await _waitForBarrier(held.future, writer);
+    var starts = 0;
+    final operation = SnapshotRestoreCoordinator(db, portable).ensureRecovered(
+      onMediaAcquired: () { starts++; },
+      retryLimit: const Duration(seconds: 90),
+    );
+    try {
+      await Future<void>.delayed(Duration.zero);
+      expect(starts, 0);
+    } finally {
+      release.complete();
+      await Future.wait([writer, operation]).timeout(_barrierTimeout);
+    }
+    expect(starts, 1);
+    expect(await db.getSetting(SharedMediaLock.leaseKey), '0');
   });
 
   test('orphan media staging cleanup protects previous, foreign names and live files',() async {

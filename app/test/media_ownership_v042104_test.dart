@@ -61,7 +61,7 @@ void main() {
     db = await AppDatabase.createForTesting(databaseFactoryFfi);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async =>
-            call.method == 'runtimeProcessEpoch' ? 'current-process' : null);
+            call.method == 'runtimeProcessEpoch' ? 'mxi6p9b4-22222222-2222-4222-8222-222222222222' : null);
   });
   tearDown(() async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -245,7 +245,7 @@ void main() {
     }
   });
   test('strict media lease reclaims a proven old process but preserves an unknown identity', () async {
-    await db.setSetting(SharedMediaLock.leaseKey, 'dead-process:11111111-1111-4111-8111-111111111111|1');
+    await db.setSetting(SharedMediaLock.leaseKey, 'mxi6p4pc-11111111-1111-4111-8111-111111111111:11111111-1111-4111-8111-111111111111|1');
     expect(await db.tryAcquireLocalLease(SharedMediaLock.leaseKey,
       requireProcessExitBeforeSteal: true), isTrue);
     await db.releaseLocalLease(SharedMediaLock.leaseKey);
@@ -266,7 +266,7 @@ void main() {
       expect(await recovery.recoverIfPending(), isTrue);
     });
   }
-  for (final owner in ['current-process:backup_export:token', 'current-process:backup_restore:token',
+  for (final owner in ['mxi6p9b4-22222222-2222-4222-8222-222222222222:backup_export:token', 'mxi6p9b4-22222222-2222-4222-8222-222222222222:backup_restore:token',
     'dead-process:transfer:token', 'dart-old:backup_export:token', 'malformed']) {
     test('startup preserves live or unprovable freeze $owner', () async {
       await db.setSettingsAtomically({'transfer_lock': '1', 'transfer_lock_owner': owner});

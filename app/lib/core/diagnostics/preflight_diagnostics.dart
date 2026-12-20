@@ -25,6 +25,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:flutter/services.dart';
 
 import '../database/app_database.dart';
+import '../sync/snapshot_restore_coordinator.dart';
 import 'conversation_initiative_telemetry.dart';
 import 'attachment_pipeline_telemetry.dart';
 import 'video_reply_diagnostic.dart';
@@ -313,23 +314,9 @@ class PreflightDiagnosticsService {
       final chatTurnLease =
           await db.localLeaseDiagnostic('chat_turn_lease');
       const stateWriterLeaseKeys = <String>[
-        'chat_turn_lease',
-        'cedar_toy_action_lease_until',
-        'recovery_orchestrator_lease_until',
-        'post_turn_memory_lease',
-        'proactive_lease_until',
-        'relationship_assimilation_lease_until',
-        'deferred_followup_lease_until',
-        'self_drive_lease_until',
-        'companion_wish_review_lease_until',
-        'deep_reflection_prepare_lease_until',
-        'thought_lifecycle_lease_until',
-        'memory_maintenance_lease_until',
-        'thought_consolidation_lease_until',
-        'ai_self_reflection_lease_until',
-        DreamStore.leaseKey,
-        'conversation_summary_lease_until',
-        'long_running_maintenance_lease',
+        ...AppDatabase.transferWriterLeaseKeys,
+        AppDatabase.sharedMediaLeaseKey,
+        SnapshotRestoreCoordinator.leaseKey,
       ];
       final stateWriterLeases = <String, Object?>{};
       for (final key in stateWriterLeaseKeys) {

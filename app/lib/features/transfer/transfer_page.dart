@@ -113,45 +113,23 @@ class _TransferPageState extends State<TransferPage> {
   }
 
   Future<void> _waitForStateWriters({Future<void> Function(String)? onBlocked}) async {
-    final deadline = DateTime.now().add(const Duration(seconds: 90));
-    const keys = <String>[
-      'chat_turn_lease',
-      'image_vision_lease',
-      'immersive_room_lease',
-      'calendar_reminder_followup_lease_until',
-      'immersive_archive_lease_until',
-      'simulated_phone_refresh_lease_until',
-      'simulated_phone_media_lease_until',
-      'cedar_toy_action_lease_until',
-      'recovery_orchestrator_lease_until',
-      'post_turn_memory_lease',
-      'proactive_lease_until',
-      'relationship_assimilation_lease_until',
-      'deferred_followup_lease_until',
-      'self_drive_lease_until',
-      'companion_wish_review_lease_until',
-      'deep_reflection_prepare_lease_until',
-      'thought_lifecycle_lease_until',
-      'memory_maintenance_lease_until',
-      'thought_consolidation_lease_until',
-      'ai_self_reflection_lease_until',
-      'conversation_summary_lease_until',
-      'long_running_maintenance_lease',
-    ];
+    final wait = Stopwatch()..start();
     var lastHeldKey = '';
-    while (DateTime.now().isBefore(deadline)) {
-      var held = false;
-      for (final key in keys) {
-        if (await db.isLocalLeaseHeld(key)) {
-          held = true;
-          if (key != lastHeldKey) await onBlocked?.call(key);
-          lastHeldKey = key;
-          break;
+    while (wait.elapsed < const Duration(seconds: 90)) {
+      final key = await db.blockingTransferWriter();
+      if (key == null) {
+        if (wait.elapsedMilliseconds >= 3000) {
+          unawaited(AndroidBridge.instance.noteLeaseRecovery(
+              'transfer_slow', wait.elapsedMilliseconds, 'writer'));
         }
+        return;
       }
-      if (!held) return;
+      if (key != lastHeldKey) await onBlocked?.call(key);
+      lastHeldKey = key;
       await Future<void>.delayed(const Duration(milliseconds: 400));
     }
+    unawaited(AndroidBridge.instance.noteLeaseRecovery(
+        'transfer_timeout', wait.elapsedMilliseconds, 'writer'));
     throw StateError(
       '当前仍有聊天、记忆或后台整理正在写入（阻塞项：'
       '${lastHeldKey.isEmpty ? 'unknown' : lastHeldKey}），'

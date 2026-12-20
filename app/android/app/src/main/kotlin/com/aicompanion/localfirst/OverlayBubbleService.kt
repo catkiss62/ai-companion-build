@@ -69,6 +69,41 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
 
+/** One instance per engine. Only forward transitions extend the deadline.
+ * Uptime excludes deep sleep. A timeout while Dart may own a media lease is
+ * diagnostic only: destroying the isolate cannot cancel native file I/O. */
+internal class OverlayStartupWatchdog(
+    private val handler: Handler,
+    private val expired: (stage: String, mayOwnLease: Boolean) -> Unit,
+) {
+    private var stage = "launch"
+    private val timeout = Runnable { expired(stage, stage == "waiting_media" || stage == "recovering") }
+
+    init { handler.postDelayed(timeout, 12_000L) }
+
+    fun advance(next: String): Boolean {
+        val recovery = stage == "waiting_media" || stage == "recovering"
+        val delay = when {
+            stage == "launch" && next == "waiting_media" -> 45_000L
+            stage == "waiting_media" && next == "recovering" -> 120_000L
+            recovery && next == "recovery_failed" -> 500L // lease released
+            recovery && next == "services" -> 45_000L
+            else -> return false
+        }
+        handler.removeCallbacks(timeout)
+        stage = next
+        handler.postDelayed(timeout, delay)
+        return true
+    }
+
+    fun ready(): Boolean {
+        if (stage != "services" && stage != "ready") return false
+        stage = "ready"
+        handler.removeCallbacks(timeout)
+        return true
+    }
+}
+
 /**
  * Foreground companion service hosting two real Android overlay windows:
  *
@@ -150,6 +185,7 @@ class OverlayBubbleService : Service() {
     private var backgroundSystemBridge: BackgroundSystemBridge? = null
     private var backgroundTtsBridge: NativeTtsBridge? = null
     private var backgroundEmotionSoundBridge: EmotionSoundBridge? = null
+    private var startupCommands: MethodChannel? = null
     private var backgroundCommands: MethodChannel? = null
     private var pendingBrainWakeReason: String? = null
     private var brainWakeAttempt = 0
@@ -164,7 +200,8 @@ class OverlayBubbleService : Service() {
     private var inlineReplyInFlight = false
     private var backgroundEngineStarting = false
     private var backgroundEngineStartAttempts = 0
-    private var backgroundEngineRestartScheduled = false
+    private var backgroundEngineRestart: Runnable? = null
+    private var nextVisibleBrainProbeAt = 0L
     private var inputRecoveryScheduled = false
     private var inputRecoveryInProgress = false
     private var scheduledRecoverySessionId = 0
@@ -500,6 +537,9 @@ class OverlayBubbleService : Service() {
             }
             ACTION_RECONCILE -> {
                 val reconcileReason = intent.getStringExtra(EXTRA_REASON) ?: "service_reconcile"
+                if (reconcileReason == "visible_activity_reconcile" && CompanionRuntimeState.isAppVisible()) {
+                    probeMissingBackgroundBrain()
+                }
                 if (reconcileReason == "visible_activity_reconcile" &&
                     (CompanionRuntimeState.isOverlaySystemCoverActive() ||
                         CompanionRuntimeState.overlayInputSuspect)
@@ -614,7 +654,7 @@ class OverlayBubbleService : Service() {
         invalidateBrainWakeRequest()
         brainWakeAttempt = 0
         backgroundEngineStarting = false
-        backgroundEngineRestartScheduled = false
+        backgroundEngineRestart = null
         inputRecoveryScheduled = false
         inputRecoveryInProgress = false
         scheduledRecoverySessionId = 0
@@ -642,8 +682,7 @@ class OverlayBubbleService : Service() {
             bubbleRoot?.let { runCatching { windowManager.removeView(it) } }
         }
         bubbleRoot = null
-        backgroundCommands?.setMethodCallHandler(null)
-        backgroundCommands = null
+        clearBackgroundCommands()
         backgroundTtsBridge?.dispose()
         backgroundTtsBridge = null
         backgroundEmotionSoundBridge?.dispose()
@@ -2836,9 +2875,29 @@ class OverlayBubbleService : Service() {
             .onFailure { logChatWindowFailure("update", it) }
     }
 
+    private fun clearBackgroundCommands() {
+        startupCommands?.setMethodCallHandler(null)
+        startupCommands = null
+        backgroundCommands?.setMethodCallHandler(null)
+        backgroundCommands = null
+    }
+
+    private fun probeMissingBackgroundBrain() {
+        if (!lifetime.alive || !running || backgroundBrainReady || backgroundEngineStarting ||
+            backgroundEngine != null || backgroundEngineRestart != null) return
+        val now = SystemClock.uptimeMillis()
+        if (now < nextVisibleBrainProbeAt || !NativeEventStore.isActiveBrain(this)) return
+        // A visible return may try once after exhaustion. Do not refill the
+        // four-attempt budget or create an onResume/reconcile loop on HyperOS.
+        nextVisibleBrainProbeAt = now + 60_000L
+        startBackgroundBrain()
+    }
+
     private fun startBackgroundBrain() {
         if (!lifetime.alive) return
         if (backgroundEngine != null || backgroundEngineStarting) return
+        backgroundEngineRestart?.let(mainHandler::removeCallbacks)
+        backgroundEngineRestart = null
         backgroundEngineStarting = true
         invalidateBrainWakeRequest()
         var engine: FlutterEngine? = null
@@ -2859,18 +2918,47 @@ class OverlayBubbleService : Service() {
                 createdEngine.dartExecutor.binaryMessenger,
                 BACKGROUND_COMMAND_CHANNEL,
             )
-            backgroundCommands = commandChannel
+            // Until Dart installs its handler, only accept its startup signals.
+            // Polling, TTS and chat must not enqueue commands against this engine.
+            startupCommands = commandChannel
+            val startedAt = SystemClock.uptimeMillis()
+            val startup = OverlayStartupWatchdog(mainHandler) { stage, mayOwnLease ->
+                if (lifetime.alive && backgroundEngine === createdEngine && !backgroundBrainReady) {
+                    val reason = if (stage == "recovery_failed") stage else "timeout_$stage"
+                    RuntimeDiagnosticStore.record(this, category = "background", phase = "startup",
+                        severity = "warning", code = reason, metadata = mapOf(
+                            "windowAgeMs" to (SystemClock.uptimeMillis() - startedAt),
+                            "count" to (backgroundEngineStartAttempts + 1),
+                            "stage" to stage,
+                        ))
+                    if (mayOwnLease) {
+                        CompanionRuntimeState.noteBackgroundBrainFailure(this, reason)
+                    } else {
+                        restartBackgroundEngineIfUnready(createdEngine, reason)
+                    }
+                }
+            }
             // "Engine object exists" is not the same as "Dart recovery loop is
             // alive". Wait for an explicit Dart-side handshake before exposing
             // backgroundBrainReady to diagnostics or consuming pending wakes.
             commandChannel.setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "backgroundStartupStage" -> result.success(
+                        backgroundEngine === createdEngine && lifetime.alive &&
+                            startup.advance(call.arguments as? String ?: ""),
+                    )
                     "backgroundDartReady" -> {
-                        if (backgroundEngine === createdEngine && lifetime.alive) {
+                        if (backgroundEngine === createdEngine && lifetime.alive && startup.ready()) {
+                            if (backgroundBrainReady) {
+                                result.success(true)
+                                return@setMethodCallHandler
+                            }
+                            backgroundCommands = commandChannel
+                            startupCommands = null
                             backgroundBrainReady = true
                             CompanionRuntimeState.noteBackgroundBrainReady(this)
                             backgroundEngineStartAttempts = 0
-                            backgroundEngineRestartScheduled = false
+                            nextVisibleBrainProbeAt = 0L
                             brainWakeAttempt = 0
                             result.success(true)
                             if (petOverlayWindow != null) {
@@ -2915,17 +3003,8 @@ class OverlayBubbleService : Service() {
             backgroundEngine = createdEngine
             backgroundBrainReady = false
             createdEngine.dartExecutor.executeDartEntrypoint(entrypoint)
-            // If Dart never reaches its MethodChannel handshake (for example a
-            // startup exception before companionBackgroundMain finishes
-            // installing handlers), do not leave a dead Engine looking healthy
-            // forever. Recreate it with a bounded retry budget.
-            mainHandler.postDelayed({
-                if (!lifetime.alive) return@postDelayed
-                restartBackgroundEngineIfUnready(createdEngine)
-            }, BACKGROUND_READY_TIMEOUT_MS)
         } catch (error: Throwable) {
-            backgroundCommands?.setMethodCallHandler(null)
-            backgroundCommands = null
+            clearBackgroundCommands()
             backgroundTtsBridge?.dispose()
             backgroundTtsBridge = null
             backgroundEmotionSoundBridge?.dispose()
@@ -2955,18 +3034,17 @@ class OverlayBubbleService : Service() {
         }
     }
 
-    private fun restartBackgroundEngineIfUnready(expectedEngine: FlutterEngine, reason: String = "ready_timeout") {
+    private fun restartBackgroundEngineIfUnready(expectedEngine: FlutterEngine, reason: String) {
         if (!lifetime.alive || backgroundEngine !== expectedEngine || backgroundBrainReady) return
         invalidateBrainWakeRequest()
         NativeEventStore.addDeviceEvent(
             context = this,
             source = "system",
-            eventType = if (reason == "ready_timeout") "background_brain_ready_timeout" else "background_brain_wake_unresponsive",
+            eventType = if (reason == "wake_timeout") "background_brain_wake_unresponsive" else "background_brain_ready_timeout",
             appPackage = packageName,
             summary = "后台 Dart 未在有限探测内确认就绪，准备有限重建。",
         )
-        backgroundCommands?.setMethodCallHandler(null)
-        backgroundCommands = null
+        clearBackgroundCommands()
         backgroundTtsBridge?.dispose()
         backgroundTtsBridge = null
         backgroundEmotionSoundBridge?.dispose()
@@ -2989,22 +3067,21 @@ class OverlayBubbleService : Service() {
     }
 
     private fun scheduleBackgroundEngineRestart() {
-        if (!lifetime.alive || backgroundEngine != null || backgroundEngineRestartScheduled) return
+        if (!lifetime.alive || backgroundEngine != null || backgroundEngineRestart != null) return
         if (backgroundEngineStartAttempts >= 4) return
-        backgroundEngineRestartScheduled = true
         val delay = when (backgroundEngineStartAttempts) {
             1 -> 5_000L
             2 -> 15_000L
             else -> 30_000L
         }
-        mainHandler.postDelayed({
-            if (!lifetime.alive) return@postDelayed
-            backgroundEngineRestartScheduled = false
-            if (!lifetime.alive) return@postDelayed
-            if (!CompanionRuntimeState.isOverlayUserEnabled(this)) return@postDelayed
-            if (!Settings.canDrawOverlays(this)) return@postDelayed
+        val restart = Runnable {
+            backgroundEngineRestart = null
+            if (!lifetime.alive || !CompanionRuntimeState.isOverlayUserEnabled(this)) return@Runnable
+            if (!Settings.canDrawOverlays(this)) return@Runnable
             startBackgroundBrain()
-        }, delay)
+        }
+        backgroundEngineRestart = restart
+        mainHandler.postDelayed(restart, delay)
     }
 
     private fun flushInlineReplies() {
@@ -4108,7 +4185,6 @@ class OverlayBubbleService : Service() {
         private const val PERMISSION_WATCH_MS = 30_000L
         private const val BUBBLE_SAFE_MARGIN_DP = 6
         private const val BACKGROUND_COMMAND_CHANNEL = "ai_companion/background_commands"
-        private const val BACKGROUND_READY_TIMEOUT_MS = 12_000L
         private const val GENERATION_POLL_MS = 140L
         private const val TTS_POLL_MS = 160L
         private const val PET_AUTONOMY_POLL_MS = 30_000L

@@ -32,6 +32,10 @@ class BackgroundSystemBridge(
     init {
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "noteLeaseRecovery" -> {
+                    CompanionRuntimeState.noteLeaseRecovery(context, call.arguments)
+                    result.success(null)
+                }
                 "recordDartRuntimeError" -> {
                     RuntimeDiagnosticStore.recordDartError(context,
                         call.argument<String>("runtime").orEmpty(),

@@ -17,6 +17,14 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object CompanionRuntimeState {
     private const val PREFS = "companion_runtime"
+    private val leaseKinds = setOf(
+        "media_timeout", "media_slow", "media_reclaimed", "transfer_timeout", "transfer_slow",
+    )
+    private val leaseReasons = setOf(
+        "current", "previous", "legacy", "unknown", "identity_missing", "queue",
+        "recovery", "files", "writer", "busy", "none",
+    )
+    private const val LEASE_HISTORY_MS = 30L * 24 * 60 * 60 * 1000
     private const val KEY_OVERLAY_USER_ENABLED = "overlay_user_enabled"
     private const val KEY_LAST_SERVICE_START = "last_service_start"
     private const val KEY_LAST_SERVICE_STOP = "last_service_stop"
@@ -284,6 +292,43 @@ object CompanionRuntimeState {
             .apply()
     }
 
+    fun noteLeaseRecovery(context: Context, arguments: Any?) {
+        val args = arguments as? Map<*, *> ?: return
+        noteLeaseRecovery(context, args["kind"] as? String ?: return,
+            (args["elapsedMs"] as? Number)?.toLong() ?: return, args["reason"] as? String ?: return)
+    }
+
+    // Separate fixed slots survive noisy TTS logs. A single preference per kind
+    // keeps a concurrent reader from mixing fields from two different attempts.
+    fun noteLeaseRecovery(context: Context, kind: String, elapsedMs: Long, reason: String) {
+        if (kind !in leaseKinds || reason !in leaseReasons || elapsedMs < 0) return
+        runCatching {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString("lease_$kind", "${System.currentTimeMillis()}|$elapsedMs|$reason").apply()
+        }
+    }
+
+    fun clearLeaseRecovery(context: Context) {
+        val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        for (kind in leaseKinds) edit.remove("lease_$kind")
+        edit.apply()
+    }
+
+    private fun leaseRecoverySnapshot(prefs: android.content.SharedPreferences): Map<String, Any> {
+        val now = System.currentTimeMillis()
+        val slots = mutableMapOf<String, Any>()
+        for (kind in leaseKinds) {
+            val fields = runCatching { prefs.getString("lease_$kind", null) }.getOrNull()
+                ?.split('|', limit = 3) ?: continue
+            if (fields.size != 3 || fields[2] !in leaseReasons) continue
+            val at = fields[0].toLongOrNull() ?: continue
+            val elapsed = fields[1].toLongOrNull() ?: continue
+            if (at !in (now - LEASE_HISTORY_MS)..now || elapsed < 0) continue
+            slots[kind] = mapOf("at" to at, "elapsedMs" to elapsed, "reason" to fields[2])
+        }
+        return slots
+    }
+
     fun runtimeInfo(context: Context): Map<String, Any> {
         flushAccessibilityEventTelemetry(context, force = true)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -292,6 +337,7 @@ object CompanionRuntimeState {
             ?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) }
             ?: -1L
         return mapOf(
+            "leaseRecovery" to leaseRecoverySnapshot(prefs),
             "overlayUserEnabled" to prefs.getBoolean(KEY_OVERLAY_USER_ENABLED, false),
             "overlayVisible" to overlayVisible,
             "overlayChatExpanded" to overlayChatExpanded,

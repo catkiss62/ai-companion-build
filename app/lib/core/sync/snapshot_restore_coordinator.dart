@@ -79,8 +79,19 @@ class SnapshotRestoreCoordinator {
   Future<SnapshotRestoreJournal> _journal() async => journal ??=
       SnapshotRestoreJournal(await getApplicationSupportDirectory());
 
-  Future<void> ensureRecovered() async {
-    while (!await recoverIfPending()) {
+  Future<void> ensureRecovered({
+    void Function()? onMediaAcquired,
+    Duration? retryLimit,
+  }) async {
+    final elapsed = retryLimit == null ? null : (Stopwatch()..start());
+    var report = onMediaAcquired;
+    while (!await recoverIfPending(onMediaAcquired: report)) {
+      // Only bound retries BETWEEN attempts. Never time out an active swap or
+      // abandon SharedMediaLock.run before its finally has released the lease.
+      if (retryLimit != null && elapsed!.elapsed >= retryLimit) {
+        throw TimeoutException('等待其他恢复任务完成超时', retryLimit);
+      }
+      report = null; // A lease retry is not progress.
       await Future<void>.delayed(const Duration(milliseconds: 250));
     }
   }
@@ -96,7 +107,11 @@ class SnapshotRestoreCoordinator {
     }
   }
 
-  Future<bool> recoverIfPending() => SharedMediaLock.run(_recoverIfPending, db: db);
+  Future<bool> recoverIfPending({void Function()? onMediaAcquired}) =>
+      SharedMediaLock.run(() {
+        onMediaAcquired?.call();
+        return _recoverIfPending();
+      }, db: db, allowLegacyRecovery: true);
 
   Future<bool> _recoverIfPending() async {
     final log = await _journal();

@@ -7,6 +7,7 @@ import 'core/diagnostics/unhandled_error_recorder.dart';
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'core/ai/deepseek_client.dart';
@@ -27,13 +28,37 @@ import 'core/storage/secure_config.dart';
 import 'core/storage/portable_companion_storage.dart';
 import 'core/sync/snapshot_restore_coordinator.dart';
 
+const _startupChannel = MethodChannel('ai_companion/background_commands');
+
+// The native watchdog must acknowledge the protected section BEFORE this
+// engine can take the media lease. Progress never enables chat commands.
+Future<bool> _startupStage(String phase) async {
+  if (!Platform.isAndroid) return true;
+  return await _startupChannel.invokeMethod<bool>(
+    'backgroundStartupStage', phase,
+  ) == true;
+}
+
 @pragma('vm:entry-point')
 Future<void> companionBackgroundMain() async {
   WidgetsFlutterBinding.ensureInitialized();
   DailySpend.install(AppDatabase.instance);
   UnhandledErrorRecorder(runtime: 'background').install();
   final db = AppDatabase.instance;
-  await SnapshotRestoreCoordinator(db, PortableCompanionStorage()).ensureRecovered();
+  if (!await _startupStage('waiting_media')) return;
+  try {
+    await SnapshotRestoreCoordinator(db, PortableCompanionStorage()).ensureRecovered(
+      onMediaAcquired: () {
+        _startupStage('recovering').ignore();
+      },
+      retryLimit: const Duration(seconds: 90),
+    );
+  } catch (_) {
+    // Recovery has unwound and released its leases. Native retries are safe.
+    await _startupStage('recovery_failed');
+    rethrow;
+  }
+  if (!await _startupStage('services')) return;
   await CedarGameArrangementStore(db).migrateLegacy();
   DeepSeekBalance.installDailySampling(db);
   if (Platform.isAndroid) {

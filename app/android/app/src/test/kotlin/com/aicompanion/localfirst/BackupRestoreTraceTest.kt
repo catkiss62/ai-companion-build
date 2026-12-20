@@ -17,6 +17,29 @@ import java.time.Duration
 @Config(sdk = [35], manifest = Config.NONE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class BackupRestoreTraceTest {
+    @Test fun leaseDiagnosticsKeepOnlyLatestValidEventPerKindAndClearIndependently() {
+        val ctx: Context = RuntimeEnvironment.getApplication()
+        val state = CompanionRuntimeState
+        fun slots() = state.runtimeInfo(ctx)["leaseRecovery"] as Map<*, *>
+        state.clearLeaseRecovery(ctx)
+        state.noteLeaseRecovery(ctx, "media_timeout", 30001L, "current")
+        state.noteLeaseRecovery(ctx, "transfer_slow", 8000L, "writer")
+        state.noteLeaseRecovery(ctx, mapOf("kind" to "media_timeout", "elapsedMs" to 31000,
+            "reason" to "legacy", "text" to "private-body"))
+        state.noteLeaseRecovery(ctx, "media_timeout", 30002L, "private-token")
+        state.noteLeaseRecovery(ctx, "media_success", 1L, "current")
+        state.noteLeaseRecovery(ctx, "media_slow", -1L, "current")
+        state.noteLeaseRecovery(ctx, mapOf("kind" to "transfer_timeout", "elapsedMs" to "text"))
+        val snapshot = slots()
+        assertEquals(setOf("media_timeout", "transfer_slow"), snapshot.keys)
+        val timeout = snapshot["media_timeout"] as Map<*, *>
+        assertEquals(setOf("at", "reason", "elapsedMs"), timeout.keys)
+        assertEquals(31000L, timeout["elapsedMs"])
+        assertEquals("legacy", timeout["reason"])
+        state.clearLeaseRecovery(ctx)
+        assertTrue(slots().isEmpty())
+    }
+
     @Test fun separatesLocalSettingsSecureStoreAndIslandBeforeDatabase() {
         val ctx: Context = RuntimeEnvironment.getApplication()
         val stages = listOf("preferences", "secure", "island_binding", "island_store", "island_epoch", "island_inbox", "island_photos", "island_recheck", "island_stage", "island_memories")

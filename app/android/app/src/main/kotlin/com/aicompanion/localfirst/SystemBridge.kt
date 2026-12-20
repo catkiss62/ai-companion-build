@@ -87,6 +87,10 @@ class SystemBridge(
                         result.error("snapshot_recovery_failed", "恢复本机设置未完成", null)
                     }
                 }
+                "noteLeaseRecovery" -> {
+                    CompanionRuntimeState.noteLeaseRecovery(activity, call.arguments)
+                    result.success(null)
+                }
                 "recordDartRuntimeError" -> {
                     RuntimeDiagnosticStore.recordDartError(activity,
                         call.argument<String>("runtime").orEmpty(),
@@ -162,6 +166,7 @@ class SystemBridge(
                 )
                 "clearRuntimeDiagnostics" -> {
                     RuntimeDiagnosticStore.clear(activity)
+                    CompanionRuntimeState.clearLeaseRecovery(activity)
                     result.success(null)
                 }
                 "recordTtsClientFailure" -> {

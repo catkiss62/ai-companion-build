@@ -27,6 +27,54 @@ import org.robolectric.annotation.LooperMode
 @Config(manifest = Config.NONE, sdk = [28])
 @LooperMode(LooperMode.Mode.PAUSED)
 class OverlayServiceRecoveryTest {
+    @Test fun slowMediaWaitAndRecoveryDoNotImplyReadinessOrDestroyAnActiveWriter() {
+        val timer = shadowOf(Looper.getMainLooper())
+        val events = mutableListOf<Pair<String, Boolean>>()
+        val startup = OverlayStartupWatchdog(Handler(Looper.getMainLooper())) { phase, held ->
+            events.add(phase to held)
+        }
+        assertTrue(startup.advance("waiting_media"))
+        timer.idleFor(Duration.ofSeconds(29))
+        assertFalse(startup.ready())
+        assertTrue(startup.advance("recovering"))
+        timer.idleFor(Duration.ofSeconds(80))
+        assertTrue(events.isEmpty())
+        assertFalse(startup.advance("recovering"))
+        assertFalse(startup.advance("waiting_media"))
+        timer.idleFor(Duration.ofSeconds(41))
+        assertEquals(listOf("recovering" to true), events)
+        assertTrue(startup.advance("services"))
+        assertTrue(startup.ready())
+        assertFalse(startup.advance("waiting_media"))
+        timer.idleFor(Duration.ofMinutes(4))
+        assertEquals(1, events.size)
+    }
+
+    @Test fun missingHandshakeAndFailedRecoveryAllowBoundedRestartButSlowLockDoesNot() {
+        val timer = shadowOf(Looper.getMainLooper())
+        val events = mutableListOf<Pair<String, Boolean>>()
+        fun launch() = OverlayStartupWatchdog(Handler(Looper.getMainLooper())) { stage, held ->
+            events.add(stage to held)
+        }
+        launch()
+        timer.idleFor(Duration.ofSeconds(13))
+        assertEquals(listOf("launch" to false), events)
+        val waiting = launch()
+        assertTrue(waiting.advance("waiting_media"))
+        timer.idleFor(Duration.ofSeconds(46))
+        assertEquals("waiting_media" to true, events.last())
+        assertTrue(waiting.advance("recovery_failed"))
+        timer.idleFor(Duration.ofSeconds(1))
+        assertEquals("recovery_failed" to false, events.last())
+        val stalled = launch()
+        assertTrue(stalled.advance("waiting_media"))
+        assertTrue(stalled.advance("recovering"))
+        assertTrue(stalled.advance("services"))
+        timer.idleFor(Duration.ofSeconds(46))
+        assertEquals("services" to false, events.last())
+        assertEquals(4, events.size)
+    }
+
     private class Channel(var throwOnInvoke: Boolean = false) : MethodChannel(object : BinaryMessenger {
         override fun send(channel: String, message: ByteBuffer?) {}
         override fun send(channel: String, message: ByteBuffer?, callback: BinaryMessenger.BinaryReply?) {}

@@ -631,6 +631,17 @@ class AndroidBridge {
   Future<String> runtimeProcessEpoch() async =>
       await _channel.invokeMethod<String>('runtimeProcessEpoch') ?? '';
 
+  /// Best effort. Only fixed categories and a duration reach the native store.
+  Future<void> noteLeaseRecovery(String kind, int elapsedMs, String reason) async {
+    try {
+      await _channel.invokeMethod<void>('noteLeaseRecovery', {
+        'kind': kind, 'elapsedMs': elapsedMs, 'reason': reason,
+      });
+    } catch (_) {
+      // Diagnostics must never prevent recovery or release of a lease.
+    }
+  }
+
   Future<void> setImmersiveChatPageVisible(bool visible) async {
     try {
       await _channel.invokeMethod<void>(

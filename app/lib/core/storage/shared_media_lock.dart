@@ -1,5 +1,6 @@
 import 'dart:async';
 import '../database/app_database.dart';
+import '../platform/android_bridge.dart';
 
 /// Serializes file ownership changes with restore directory swaps in this engine.
 /// Reentrant only for awaited work belonging to the current operation.
@@ -10,8 +11,11 @@ class SharedMediaLock {
   static final Object _zoneKey = Object();
   static Future<void> _tail = Future<void>.value();
 
-  static const leaseKey = 'shared_media_files_lease_v1';
-  static Future<T> run<T>(Future<T> Function() action, {AppDatabase? db}) async {
+  static const leaseKey = AppDatabase.sharedMediaLeaseKey;
+  static Future<T> run<T>(Future<T> Function() action, {
+    AppDatabase? db,
+    bool allowLegacyRecovery = false,
+  }) async {
     if (Zone.current[_zoneKey] == true) return action();
     final previous = _tail;
     final done = Completer<void>();
@@ -19,18 +23,33 @@ class SharedMediaLock {
     _tail = previous.then((_) => done.future);
     final database = db ?? AppDatabase.instance;
     var acquired = false;
-    final deadline = DateTime.now().add(const Duration(seconds: 30));
+    const limit = Duration(seconds: 30);
+    final wait = Stopwatch()..start();
+    var reason = 'queue';
     try {
       try {
-        await previous.timeout(const Duration(seconds: 30));
+        await previous.timeout(limit);
       } on TimeoutException {
+        unawaited(AndroidBridge.instance.noteLeaseRecovery(
+            'media_timeout', wait.elapsedMilliseconds, reason));
         throw _busyError();
       }
+      reason = 'busy';
       while (!(acquired = await database.tryAcquireLocalLease(leaseKey,
           holdFor: const Duration(minutes: 30),
+          allowLegacyRecovery: allowLegacyRecovery,
+          onMediaBlocked: (category) => reason = category,
           requireProcessExitBeforeSteal: true))) {
-        if (DateTime.now().isAfter(deadline)) throw _busyError();
+        if (wait.elapsed >= limit) {
+          unawaited(AndroidBridge.instance.noteLeaseRecovery(
+              'media_timeout', wait.elapsedMilliseconds, reason));
+          throw _busyError();
+        }
         await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      if (wait.elapsedMilliseconds >= 3000) {
+        unawaited(AndroidBridge.instance.noteLeaseRecovery(
+            'media_slow', wait.elapsedMilliseconds, reason));
       }
       return await runZoned(action, zoneValues: {_zoneKey: true});
     } finally {
