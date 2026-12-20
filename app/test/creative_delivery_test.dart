@@ -131,6 +131,19 @@ void main() {
     expect(calls, 0); expect(await delivered(), isEmpty);
   });
 
+
+  for(final change in ['normal','offline','toggle','restore']){
+    test('batch9 delivery receipt $change',()async{
+      final held=runner((_) async{
+        if(change=='offline'||change=='toggle')await db.setSetting('active_brain','0');
+        if(change=='toggle')await db.setSetting('active_brain','1');
+        if(change=='restore')await db.importAll(await db.exportAll());
+        return answer();
+      });
+      await held.runOnce();
+      print('AUD9 creative35 case=$change status=${(await notice())["status"]} sent=${(await delivered()).length} calls=$calls');
+    });
+  }
   test('checkpointed body survives a restart and commits once without another API request', () async {
     await runner((_) async {
       await db.tryAcquireLocalLease('chat_turn_lease');

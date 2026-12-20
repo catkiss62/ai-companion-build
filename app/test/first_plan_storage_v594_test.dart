@@ -1,3 +1,5 @@
+import 'package:ai_companion_localfirst/core/perception/weather_context.dart' as weather9;
+import 'package:ai_companion_localfirst/core/ai/first_channel_model.dart' as first9;
 import 'package:http/testing.dart';
 import 'package:http/http.dart' as http;
 import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
@@ -473,6 +475,50 @@ void main() {
         expect(await db.getSetting('deepseek_model'), 'original-first');
       });
     }
+
+    test('audit9 page settings replace coverage', () async {
+      await secure.writeTavilyApiKey('old-source-tavily');
+      await secure.writeBaiduSearchApiKey('old-source-baidu');
+      final text = await transfer.exportSaved();
+      await secure.writeTavilyApiKey('target-source-tavily');
+      await secure.writeBaiduSearchApiKey('target-source-baidu');
+      await transfer.importSaved(text);
+      print('AUD9 37 page hasBaidu=${text.contains("old-source-baidu")} hasTavily=${text.contains("old-source-tavily")} retainedTargetBaidu=${await secure.readBaiduSearchApiKey()=="target-source-baidu"} importedTavily=${await secure.readTavilyApiKey()=="old-source-tavily"}');
+    });
+
+    test('offline audit9 public settings and device-only credentials', () async {
+      const old = 'https://before.invalid';
+      const now = 'https://current.invalid';
+      await secure.saveFirstProfile('a', '$old/v1/chat/completions');
+      await secure.saveSecondProfile('b', '$old/final', 'old-second');
+      await secure.writeWeatherApiKey('old-fixture');
+      await db.setSettingsAtomically({
+        'weather_enabled':'1','weather_api_host':old,'weather_city':'A',
+        'deepseek_model':'old-first','model':'old-first','creative_work_model':'old-work',
+      });
+      final settings = await secure.exportPortableSettings();
+      await db.addDeviceEvent(source:'notification',eventType:'notification_posted',appPackage:'com.tencent.mobileqq',summary:'通知样本37');
+      await db.addDeviceEvent(source:'accessibility',eventType:'TYPE_VIEW_CLICKED',appPackage:'com.microsoft.emmx',summary:'界面样本37');
+      final snap = await db.exportPortableState();
+      final eventRows = jsonEncode((snap['tables'] as Map)['device_events']);
+      print('AUD9 37 portable notification=${eventRows.contains("通知样本37")} accessibility=${eventRows.contains("界面样本37")}');
+
+      await secure.saveFirstProfile('c', '$now/v1/chat/completions');
+      await secure.saveSecondProfile('d', '$now/final', 'current-second');
+      await secure.writeWeatherApiKey('current-fixture');
+      await db.setSettingsAtomically({
+        'weather_enabled':'0','weather_api_host':now,'weather_city':'B',
+        'deepseek_model':'current-first','model':'current-first','creative_work_model':'current-work',
+      });
+      await secure.replacePortableSettings(settings);
+      await db.importAll(Map<String,dynamic>.from(snap));
+      final host = weather9.WeatherContext.parseApiHost(await db.getSetting('weather_api_host') ?? '');
+      final first = await secure.readFirstProfile();
+      final second = await secure.readSecondProfile();
+      final model = await first9.FirstChannelModel.read(db);
+      final work = await first9.FirstChannelModel.work(db);
+      print('AUD9 37 restore weatherOn=${await db.getSetting("weather_enabled")=="1"} oldHost=${host?.origin==old} retainedCredential=${await secure.readWeatherApiKey()=="current-fixture"} firstBound=${first.endpoint.startsWith(now) && first.apiKey=="c"} firstModel=${model.apiName} workModel=${work.apiName} secondBound=${second.endpoint.startsWith(now) && second.apiKey=="d"} secondModel=${second.model}');
+    });
 
     test('ordinary restore keeps local attempts and ignores incoming ones', () async {
       const local = '${AppDatabase.planAttemptPrefix}local';

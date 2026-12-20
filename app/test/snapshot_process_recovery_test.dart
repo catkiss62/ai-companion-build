@@ -32,6 +32,44 @@ void main() {
   });
   tearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
       .setMockMethodCallHandler(channel, null));
+
+  test('batch9 manual export interrupted while picking a destination',() async{
+    final root=await Directory.systemTemp.createTemp('hold36-');
+    final path=p.join(root.path,'state.db');
+    final source=await AppDatabase.createForTesting(databaseFactoryFfi,path:path);
+    await source.setSetting('active_brain','1');
+    await source.setSetting('transfer_lock','1');
+    await source.reserveTransferSnapshot('fixture-36');
+    await source.closeForTesting();
+    final db=await AppDatabase.createForTesting(databaseFactoryFfi,path:path,reopenExisting:true);
+    try{
+      final flow=SnapshotRestoreCoordinator(db,_Preferences(root),journal:SnapshotRestoreJournal(root));
+      await flow.ensureRecovered();
+      final owner=await db.getSetting('transfer_lock_owner');
+      final active=await db.getSetting('active_brain');
+      final pending=await db.getSetting('pending_outbound_snapshot_id');
+      final work=await db.brainWorkAllowed();
+      var success=0;
+      for(final purpose in ['backup_export','backup_restore']){
+        try{
+          final token=await db.acquireTransferFreeze(purpose:purpose);
+          success++;
+          await db.releaseTransferFreeze(token);
+        }on StateError{}
+      }
+      var force=true;
+      try{await db.forceLocalBrainTakeover();}on StateError{force=false;}
+      await db.setSetting('active_brain','0');
+      final applied=await db.forceLocalBrainTakeover();
+      final resumed=await db.brainWorkAllowed();
+      final cleared=(await db.getSetting('pending_outbound_snapshot_id'))=='';
+      print('AUD9 takeover36 recovered=$resumed cleared=$cleared generation=$applied');
+      print('AUD9 interrupted36 active=$active ownerEmpty=${owner==null||owner.isEmpty} pending=${pending=="fixture-36"} work=$work freezes=$success takeover=$force');
+    }finally{
+      await db.closeForTesting();
+      await root.delete(recursive:true);
+    }
+  });
   for (final standby in [false, true]) {
     test('QQ resumes only after restore is consistent; standby=$standby', () async {
       final folder = await Directory.systemTemp.createTemp('qq-restore-');

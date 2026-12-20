@@ -1,3 +1,7 @@
+import 'rule_layer_migration_v590_test.dart' as auditEntry6;
+import 'shared_wish_upgrade_test.dart' as auditEntry5;
+import 'transfer_freeze_presentation_test.dart' as auditEntry2;
+import 'sqlite_settings_backup_v04255_test.dart' as auditEntry0;
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/features/video/shared_video_task.dart';
@@ -9,6 +13,11 @@ import 'package:ai_companion_localfirst/features/video/video_reader.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  group('batch9 sqlite_settings_backup_v04255',auditEntry0.main);
+  group('batch9 transfer_freeze_presentation',auditEntry2.main);
+  group('batch9 shared_wish_upgrade',auditEntry5.main);
+  group('batch9 rule_layer_migration_v590',auditEntry6.main);
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
     '500 MiB gallery source stays in place; copying requires explicit consent',

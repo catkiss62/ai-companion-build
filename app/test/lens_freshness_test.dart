@@ -1,3 +1,8 @@
+import 'pending_media_ownership_v042104_test.dart' as auditEntry4;
+import 'stop_transfer_interlock_v04178_test.dart' as auditEntry3;
+import 'proactive_maintenance_lease_test.dart' as auditEntry2;
+import 'generation_wait_restore_v04262_test.dart' as auditEntry1;
+import 'brain_work_fence_test.dart' as auditEntry0;
 import 'dart:typed_data';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -7,6 +12,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  group('batch9 brain_work_fence',auditEntry0.main);
+  group('batch9 generation_wait_restore_v04262',auditEntry1.main);
+  group('batch9 proactive_maintenance_lease',auditEntry2.main);
+  group('batch9 stop_transfer_interlock_v04178',auditEntry3.main);
+  group('batch9 pending_media_ownership_v042104',auditEntry4.main);
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
 

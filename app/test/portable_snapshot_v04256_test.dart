@@ -855,6 +855,29 @@ void main() {
     );
   });
 
+  test('batch9 verify external resources across v2 to v1 to v2', () async {
+    final old=await legacyBackup();
+    final legacy=await File(old.filePath).copy(p.join(root.path,'a-old-9.zip'));
+    await fixture();
+    final now=await service.exportBackupBundle();
+    final current=await File(now.filePath).copy(p.join(root.path,'b-current-9.zip'));
+    Future<String> count() async {
+      final model=File(p.join(native.models.path,'女仆','model.moc3'));
+      final pack=File(p.join((await portable.stickerRoot).path,'fixture-pack','memes','1.png'));
+      return '${await model.exists()}/${await pack.exists()}';
+    }
+    final base=await count();
+    await service.restoreBackupBundle(current.path);
+    final direct=await count();
+    await db.setSetting('transfer_lock','1');
+    await service.restoreBackupBundle(legacy.path);
+    final first=await count();
+    await db.setSetting('transfer_lock','1');
+    await service.restoreBackupBundle(current.path);
+    final last=await count();
+    print('AUD9 cycle36 model/pack base=$base current=$direct old=$first back=$last');
+  });
+
   test('an empty v7 model domain restores absence instead of retaining a foreign model', () async {
     final bundle = await legacyBackup();
     await fixture();
@@ -1082,6 +1105,62 @@ void main() {
       }
     }
   }
+
+
+  for(final other in [false,true]){
+    test('batch9 ordinary ZIP restore and second ZIP other=$other',() async{
+      await fixture();
+      await legacyMediaFixture();
+      final first=await db.ensureDeviceId();
+      final bundle=await service.exportBackupBundle();
+      await db.setSetting('transfer_lock','0');
+      if(other) await db.setSetting('device_id','new-device');
+      await db.setSetting('remembered_user_facts_v1','{}');
+      await db.insertMessage(ChatMessage(id:'post-export',role:'user',content:'post export',createdAt:DateTime(2026,2)));
+      final fence=await db.captureBrainWorkFence();
+      await db.setSetting('transfer_lock','1');
+      final before=await db.getSetting('state_generation');
+      final restored=await service.restoreBackupBundle(bundle.filePath);
+      final pre=await db.getSetting('state_generation');
+      final active=await db.getSetting('active_brain');
+      final pending=await db.getSetting('pending_import_snapshot_id');
+      if(other && pending!=null && pending.isNotEmpty){
+        await db.activatePendingImportedBrain(expectedSnapshotId:pending);
+      }
+      final gen=await db.getSetting('state_generation');
+      final old=fence==null?null:await db.brainWorkFenceCurrent(fence);
+      final id=await db.ensureDeviceId();
+      await db.setSetting('transfer_lock','1');
+      final b2=await service.exportBackupBundle();
+      final inspected=await service.inspectBundle(b2.filePath);
+      final zip=await decode(b2.filePath);
+      final tbl=object(zip,'state.json')['tables'] as Map;
+      final m=(tbl['messages'] as List);
+      final man=object(zip,'manifest.json');
+      final a=(man['attachment_files'] as Map),b=(man['album_files'] as Map);
+      final fact=(await db.getSetting('remembered_user_facts_v1'))?.contains('中午一点吃饭');
+      print('AUD9 restore36 other=$other takeover=${restored?.requiresManualTakeover} active=$active pending=${pending?.isNotEmpty} gen=$before/$pre/$gen oldFence=$old id=${id==(other?'new-device':first)} msgs=${m.length} stale=${m.any((e)=>e['id']=='post-export')} attachments=${a.length} album=${b.length} missing=${inspected.missingLegacyMediaFiles} fact=$fact');
+    });
+  }
+  test('batch9 legacy missing media and local copies',() async{
+    await legacyMediaFixture(missing:true);
+    final zip=await service.exportBackupBundle();
+    final files=<File>[];
+    for (final path in ['chat_attachments/originals/legacy.jpg', 'chat_attachments/thumbnails/legacy.png',
+        'companion_album/originals/album.jpg', 'companion_album/thumbnails/album.png']) {
+      final file = File(p.join(root.path,'support',path));
+      await file.parent.create(recursive:true);
+      await file.writeAsBytes([1,2,3,4]);
+      files.add(file);
+    }
+    await service.restoreBackupBundle(zip.filePath,confirmRestore:(_)async=>false);
+    final kept=files.where((f)=>f.existsSync()).length;
+    final result=await service.restoreBackupBundle(zip.filePath);
+    final after=files.where((f)=>f.existsSync()).length;
+    await db.setSetting('transfer_lock','1');
+    final again=await service.exportBackupBundle();
+    print('AUD9 missing36 zipMissing=${result?.metadata.missingLegacyMediaFiles} cancel=$kept restored=$after next=${again.metadata.missingLegacyMediaFiles}');
+  });
 
   test('optimizer cannot change owners or bytes after exportAll until archive is complete', () async {
     await legacyMediaFixture();

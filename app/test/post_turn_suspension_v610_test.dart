@@ -69,6 +69,31 @@ void main() {
     if (suspended) expect(pending, isEmpty);
   }
 
+
+  test('batch9 freeze while extracting one memory', () async {
+    await turn(1);
+    String? owner;
+    final worker=DeepSeekClient(client:MockClient((_)async{
+      owner??=await db.acquireTransferFreeze(purpose:'backup_export');
+      return http.Response(jsonEncode({'choices':[{'message':{'content':'{}'},'finish_reason':'stop'}]}),200,
+          headers:{'content-type':'application/json; charset=utf-8'});
+    }));
+    try{
+      final aux=<Future<void>>[];
+      await MemoryExtractor(db:db,client:worker,desireEngine:DesireEngine(db)).drainPending(
+        retryIfBusy:false,maxJobs:1,trackMaintenance:aux.add);
+      await Future.wait(aux);
+      if(owner!=null) await db.releaseTransferFreeze(owner!);
+      final state=await row(1);
+      final delay=(await db.nextPostTurnRecoveryDelay())?.inSeconds;
+      final again=await db.wakeRetryablePostTurnJobs();
+      await db.recoverStalePostTurnJobs();
+      final takeover=await db.claimNextPostTurnJob();
+      print('AUD9 freezemem35 freeze=${owner!=null} phase=${state["status"]} delay=$delay attempts=${state["attempts"]} token=${(state["run_token"] as String).isNotEmpty} lease=${await db.isLocalLeaseHeld(lease)} wake=$again ready=${takeover!=null}');
+    }finally{
+      worker.close();
+    }
+  });
   test('closed worker yields once, live worker takes over even at attempt limit 1', () async {
     await turn(1);
     final sql = await db.database;

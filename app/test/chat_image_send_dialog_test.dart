@@ -1,3 +1,5 @@
+import 'fishbowl_owner_authority_v586_test.dart' as auditEntry2;
+import 'fishbowl_schema_v590_test.dart' as auditEntry1;
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,6 +10,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  group('batch9 fishbowl_schema_v590',auditEntry1.main);
+  group('batch9 fishbowl_owner_authority_v586',auditEntry2.main);
   for (final (width, scale, qwenConfigured) in [
     (320.0, 2.0, true),
     (360.0, 1.0, false),
