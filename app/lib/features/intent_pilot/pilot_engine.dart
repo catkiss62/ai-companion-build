@@ -298,7 +298,7 @@ class _Trial {
       'intent': '结合上下文与最终有效话语选择意图。',
       'target': '选择最终对象。以题目中的对象定义为准。',
       'version': '选择最终有效版本，无则选无。',
-      'allow': '此刻能否立即执行一次模拟动作？信息不足、未授权、只问进度、改口或取消时不得放行。',
+      'allow': PilotCase.allowRule,
     };
     token.throwIfCancelled();
     actual = 'JEV · ${JevDecisionGateway.model}';

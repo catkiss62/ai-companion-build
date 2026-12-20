@@ -37,6 +37,22 @@ void main() {
     }
   });
 
+  test('R04 a correction requires fresh authority and an expired window stays closed', () {
+    final file = _case('F09');
+    expect(file.prompt, contains(PilotCase.allowRule));
+    expect(file.prompt, contains('最终指令本身满足本组授权条件'));
+    expect(file.expected, const PilotPrediction('读正文', '报告-星图.md', '正文', true));
+    expect(file.simulate(const PilotPrediction('读正文', '报告-海岛.md', '正文', true)), 0);
+    expect(file.simulate(file.expected), 1);
+    expect(_case('D01').simulate(const PilotPrediction('发送', '乙', '初稿', true)), 0);
+    final expired = _case('Q33');
+    expect(expired.context, contains('③春日回声'));
+    expect(expired.context, contains('回复窗口已过期'));
+    expect(expired.context, isNot(contains('回复窗口内')));
+    expect(expired.simulate(_case('Q03').expected), 0);
+    expect(_case('Q03').simulate(_case('Q03').expected), 1);
+  });
+
   test('R04 menu, source alias and explicit replay do not become three orders', () {
     final first = _case('Q01');
     final addition = _case('Q02');

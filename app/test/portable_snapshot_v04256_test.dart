@@ -1248,6 +1248,39 @@ void main() {
     }
   }
 
+  for (final manual in [false, true]) {
+    test('native export finish failure cleans only this ZIP and allows retry (manual=$manual)', () async {
+      await db.setSetting('transfer_lock', '0');
+      final purpose = manual ? 'manual_export' : 'backup_export';
+      final token = await db.acquireTransferFreeze(purpose: purpose);
+      final temp = Directory(p.join(root.path, 'temp'));
+      final other = await File(p.join(temp.path, 'another.zip')).writeAsString('keep');
+      native.failFinishOnce = true;
+      final doExport = manual ? service.exportBundle : service.exportBackupBundle;
+      await expectLater(doExport(), throwsStateError);
+      expect(native.failFinishOnce, isFalse);
+      expect(await temp.list().map((entry) => entry.path).toList(), [other.path]);
+      expect(await db.getSetting('active_brain'), '1');
+      expect(await db.getSetting('pending_outbound_snapshot_id') ?? '', isEmpty);
+      // The page still owns an ordinary backup freeze. A cancelled takeover
+      // drops its reservation and freeze together before returning the error.
+      expect(await db.releaseTransferFreeze(token), !manual);
+      final retry = await db.acquireTransferFreeze(purpose: purpose);
+      final bundle = await doExport();
+      expect(await File(bundle.filePath).exists(), isTrue);
+      if (manual) {
+        final id = bundle.metadata.snapshotId;
+        expect(await db.markManualExportSaving(retry, id), isTrue);
+        await expectLater(doExport(), throwsStateError);
+        expect(await db.getSetting('pending_outbound_snapshot_id'), id);
+        expect(await File(bundle.filePath).exists(), isTrue);
+        expect(await db.cancelPreparedTransferSnapshot(id, pickerOwner: retry), isTrue);
+      } else {
+        expect(await db.releaseTransferFreeze(retry), isTrue);
+      }
+    });
+  }
+
   test('R03 offline transfer honors target generation, explicit takeover and replay receipt', () async {
     await db.setSetting('transfer_lock', '0');
     await db.setSetting('state_generation', '11');

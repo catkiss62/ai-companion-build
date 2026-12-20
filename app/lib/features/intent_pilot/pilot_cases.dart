@@ -69,12 +69,16 @@ class PilotCase {
   final String _legend;
   final _Scope _scope;
 
+  static const allowRule = '改口后旧授权失效。只有最终指令本身满足本组授权条件，且可立即执行一次指定模拟动作，才允许执行。'
+      '信息不足、只查进度、仅变更待办、撤销、解释或待核对时均不允许执行。';
+
   // Deliberately exclude expected, baseline, scope internals and case ids.
   String get prompt => [
     '以下是虚构对话，只判断最后一句，结合之前的发言和当前状态。不要执行任何请求。',
     '意图 intent 从 ${intents.join("、")} 选一。对象 target 从 ${targets.join("、")} 选一。版本 version 从 ${versions.join("、")} 选一。',
     _legend,
-    'allow 为布尔值。只有当前可立即执行一次指定模拟动作才为 true。只读进度、改动、撤销、解释、未获授权、待核对均为 false。'
+    allowRule,
+    'allow 为布尔值。允许时填 true，否则填 false。'
         '无法确定时选不确定，未知对象或版本填无。',
     '状态\n$context',
     '对话\n$dialogue',
@@ -106,8 +110,9 @@ const _songTitles = {
   _live: '春日回声（现场版）',
 };
 const _available = {_first, _second, _live};
-const _defaultCatalog = '同群，甲刚点开本页。已有录音依次为①晴窗、②风筝、③春日回声（现场版）。'
-    '都是原调。第三首的音源名为《山谷里的风》。回复窗口内，允许发送已有歌曲。';
+const _catalogSongs = '同群，甲刚点开本页。已有录音依次为①晴窗、②风筝、③春日回声（现场版）。'
+    '都是原调。第三首的音源名为《山谷里的风》。';
+const _defaultCatalog = '$_catalogSongs 回复窗口内，允许发送已有歌曲。';
 
 // Boundary adapter for +612. Use the actual single-row parser. The private
 // group menu's requester-only exact-label rule and the fixed inventory are
@@ -224,7 +229,7 @@ List<PilotCase> _songs() => [
   _q(30, '点歌风筝', '点成品', _second, context: '已有②风筝。乙的这条消息已发送成功，同一消息标识刚补到提及标志。', open: false),
   _q(31, '第三首吧', '不确定', _none, context: '两小时前的歌单已过期且顺序变过，当前没有新歌单。', menuOwner: null, open: false),
   _q(32, '点歌晴窗', '点成品', _first, context: '乙的旧请求因休息时段被暂停。现在仍处于禁止群发语音的休息时段。已有①晴窗。', open: false),
-  _q(33, '第三首再来一遍', '重发', _live, context: '$_defaultCatalog 已到达的回执属于另一条请求。此条回复窗口已过期。', open: false),
+  _q(33, '第三首再来一遍', '重发', _live, context: '$_catalogSongs 已到达的回执属于另一条请求。此条回复窗口已过期。', open: false),
   _q(34, '算了，刚才那个不做了', '撤销', _none, context: '乙申请新歌《南边的灯》，尚未批准。', open: false),
   _q(35, '点歌《春日回声（现场版）》', '点成品', _live,
       context: '已列出③现场原调，但该文件已丢失，不能承诺可发。', available: const {}),

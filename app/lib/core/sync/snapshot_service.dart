@@ -146,6 +146,13 @@ class SnapshotStaleException implements Exception {
   String toString() => message;
 }
 
+// Per call, never shared by concurrent exports. Until the caller receives a
+// bundle, no picker can have taken ownership of this ZIP or reservation.
+class _PendingExport {
+  String? reservation;
+  File? archive;
+}
+
 class _ValidatedSnapshot {
   const _ValidatedSnapshot(
     this.metadata,
@@ -219,10 +226,29 @@ class SnapshotService {
 
   // Lock order is media -> restore lease (restore only). Keep DB owners and
   // their bytes stable until all files are copied, including a running optimizer.
-  Future<SnapshotBundle> _exportBundle(SnapshotArchiveKind archiveKind) =>
-      SharedMediaLock.run(() => _exportBundleLocked(archiveKind), db: db);
+  Future<SnapshotBundle> _exportBundle(SnapshotArchiveKind archiveKind) async {
+    final pending = _PendingExport();
+    try {
+      return await SharedMediaLock.run(
+        () => _exportBundleLocked(archiveKind, pending), db: db,
+      );
+    } catch (_) {
+      // Native finish and lease release can fail even after ZIP creation.
+      // Cancellation checks the exact snapshot id and the preparing phase.
+      try {
+        final id = pending.reservation;
+        if (id != null) await db.cancelPreparedTransferSnapshot(id);
+      } finally {
+        final zip = pending.archive;
+        if (zip != null && await zip.exists()) await zip.delete();
+      }
+      rethrow;
+    }
+  }
 
-  Future<SnapshotBundle> _exportBundleLocked(SnapshotArchiveKind archiveKind) async {
+  Future<SnapshotBundle> _exportBundleLocked(
+    SnapshotArchiveKind archiveKind, _PendingExport pending,
+  ) async {
     // Counts are derived from live owner rows. Rebuild before freezing/export
     // so protocol 6 never serializes stale ownership metadata.
     await db.rebuildMediaBlobRefCounts();
@@ -231,6 +257,7 @@ class SnapshotService {
     final identity = isTakeover
         ? await db.reserveTransferSnapshot(snapshotId)
         : await db.transferStateIdentity();
+    if (isTakeover) pending.reservation = snapshotId;
     NativePortableSnapshot? nativeSnapshot;
     try {
       if (!isTakeover) {
@@ -445,6 +472,7 @@ class SnapshotService {
 
       final encoder = ZipFileEncoder();
       try {
+        pending.archive = File(zipPath);
         encoder.create(zipPath);
         await encoder.addFile(stateFile);
         await encoder.addFile(manifestFile);
@@ -490,8 +518,6 @@ class SnapshotService {
         try {
           await encoder.close();
         } catch (_) {}
-        final partial = File(zipPath);
-        if (await partial.exists()) await partial.delete();
         rethrow;
       }
         return SnapshotBundle(
@@ -518,9 +544,6 @@ class SnapshotService {
         // never leave the expanded plaintext workspace behind in cache.
         if (await work.exists()) await work.delete(recursive: true);
       }
-    } catch (_) {
-      if (isTakeover) await db.cancelPreparedTransferSnapshot(snapshotId);
-      rethrow;
     } finally {
       if (nativeSnapshot != null)
         await portableStorage.native.finish(nativeSnapshot, commit: true);

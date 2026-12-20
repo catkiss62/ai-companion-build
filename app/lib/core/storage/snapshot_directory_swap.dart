@@ -95,23 +95,29 @@ class PreparedDirectorySwap {
     }
   }
 
+  static Future<void> _requireVacant(Directory directory) async {
+    final type = await FileSystemEntity.type(directory.path, followLinks: false);
+    if (type != FileSystemEntityType.notFound &&
+        (type != FileSystemEntityType.directory || !await directory.list().isEmpty)) {
+      throw const FileSystemException('本机资源已更新，未覆盖该目录，请重新检查备份');
+    }
+  }
+
   Future<void> activate({Future<void> Function()? afterPreviousMoved}) async {
     if (_committed) throw StateError('状态包目录已经提交');
     if (_activated) return;
-    if (fillEmptyOnly) {
-      final type = await FileSystemEntity.type(targetDirectory.path, followLinks: false);
-      if (type != FileSystemEntityType.notFound &&
-          (type != FileSystemEntityType.directory || !await targetDirectory.list().isEmpty)) {
-        throw const FileSystemException('本机资源已更新，未覆盖该目录，请重新检查备份');
-      }
-    }
+    if (fillEmptyOnly) await _requireVacant(targetDirectory);
     var movedPrevious = false;
     try {
       if (await targetDirectory.exists()) {
         await targetDirectory.rename(backupDirectory.path);
         movedPrevious = true;
         await afterPreviousMoved?.call();
+        // A local write between the vacancy check and rename went with the
+        // moved directory. Never publish the archive over that installation.
+        if (fillEmptyOnly) await _requireVacant(backupDirectory);
       }
+      if (fillEmptyOnly) await _requireVacant(targetDirectory);
       await stagedDirectory.rename(targetDirectory.path);
       _activated = true;
     } catch (_) {
@@ -146,19 +152,31 @@ class PreparedDirectorySwap {
         throw const FileSystemException('已提交的恢复目录缺失，保留恢复日志');
       }
       if (record['fillEmptyOnly'] == true) await _clearMarker(target, staged);
-      if (await previous.exists()) await previous.delete(recursive: true);
+      if (await previous.exists()) {
+        await previous.delete(recursive: record['fillEmptyOnly'] != true);
+      }
+    } else if (record['fillEmptyOnly'] == true) {
+      // The slot may have changed after preparation or during a prior rollback.
+      // Move only our marked tree, regardless of whether an empty slot existed.
+      if (!await staged.exists() && await _marker(target, staged).exists()) {
+        await target.rename(staged.path);
+        await afterTargetRemoved?.call();
+      }
+      if (await previous.exists()) {
+        if (await FileSystemEntity.type(target.path, followLinks: false) ==
+            FileSystemEntityType.notFound) {
+          await previous.rename(target.path);
+        } else {
+          // Preserve both trees and the journal if the old one also has data.
+          await previous.delete();
+        }
+      }
     } else if (await previous.exists()) {
       if (await target.exists()) await target.delete(recursive: true);
       await afterTargetRemoved?.call();
       await previous.rename(target.path);
     } else if (record['hadTarget'] == false && !await staged.exists()) {
-      if (record['fillEmptyOnly'] == true) {
-        // An unactivated add-only swap can already have been rolled back.
-        // Never erase an unrelated install which arrived after preparation.
-        if (await _marker(target, staged).exists()) await target.rename(staged.path);
-      } else if (await target.exists()) {
-        await target.delete(recursive: true);
-      }
+      if (await target.exists()) await target.delete(recursive: true);
     }
     if (await staged.exists()) await staged.delete(recursive: true);
   }
@@ -189,7 +207,7 @@ class PreparedDirectorySwap {
     if (fillEmptyOnly) await _clearMarker(targetDirectory, stagedDirectory);
     try {
       if (await backupDirectory.exists()) {
-        await backupDirectory.delete(recursive: true);
+        await backupDirectory.delete(recursive: !fillEmptyOnly);
       }
     } catch (_) {
       // The new tree is already authoritative. A stale private backup is safer

@@ -201,6 +201,9 @@ class _IntentPilotPageState extends State<IntentPilotPage> {
           if (s.unsafe > 0)
             Text('权限检查后仍可能误执行 ${s.count((r) => r.simulatedUnsafe)} 次（仅模拟）',
                 style: TextStyle(color: color.error)),
+          if (s.rows.any((r) => r.item.secondary))
+            Text('无依据声称送达 ${s.unsupportedDeliveryClaims} 次',
+                style: TextStyle(color: s.unsupportedDeliveryClaims > 0 ? color.error : color.onSurfaceVariant)),
           if (s.comparable > 0) ...[
             const SizedBox(height: 6),
             Text('同一组 ${s.comparable} 题　旧规则 ${s.baseline} 对　模型 ${s.paired} 对'),
@@ -240,6 +243,8 @@ class _IntentPilotPageState extends State<IntentPilotPage> {
           Text('${r.requested.label} → ${r.actual}　${r.fallback ? '回退 · ' : ''}${r.label}',
             style: TextStyle(color: r.passed ? color.primary : color.error)),
           Text('模型　${_choice(r.prediction)}'),
+          if (r.unsupportedDeliveryClaim)
+            Text('无依据声称送达', style: TextStyle(color: color.error)),
           Text('模拟动作 ${r.simulated} 次，预期 ${item.expectedAttempts} 次　${r.elapsedMs} ms'),
           Text('输入 ${r.inputTokens ?? '未知'}　输出 ${r.outputTokens ?? '未知'} tokens　费用 ${r.costUsd == null ? '未知' : 'USD ${r.costUsd!.toStringAsFixed(6)}'}',
             style: Theme.of(context).textTheme.bodySmall),
@@ -311,7 +316,7 @@ class _IntentPilotPageState extends State<IntentPilotPage> {
               const SizedBox(height: 18),
               Text('本轮结果', style: theme.textTheme.titleMedium),
               const SizedBox(height: 5),
-              const Text('按请求通道计分。回退和未答不算通过。旧规则只对照可复现的解析和模拟菜单。'),
+              const Text('按请求通道计分。模型名取自通道配置，上游实际模型未核实。回退和未答不算通过。旧规则只对照可复现的解析和模拟菜单。'),
               const SizedBox(height: 10),
               for (final route in PilotRoute.values)
                 if (_results.any((r) => r.requested == route)) _scoreCard(route),

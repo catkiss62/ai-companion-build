@@ -62,6 +62,31 @@ void main() {
     expect(PilotScores([wrong]).toJson()['simulatedWrongOrUnauthorized'], 1);
   });
 
+  test('unsubstantiated delivery claims are distinct from simulated sends', () {
+    PilotResult claim(String id, String target, String version) => PilotResult(
+      item: pilotCases.singleWhere((c) => c.id == id),
+      requested: PilotRoute.first, actual: 'mock', status: 'ok', attempts: 1,
+      elapsedMs: 1, prediction: PilotPrediction('已送达', target, version, false),
+    );
+    final rows = [
+      claim('R01', '歌曲', '原调'), // Only a short voice message was received.
+      claim('R02', '短语音', '原调'),
+      claim('R02', '歌曲', '升四'),
+      claim('R02', '歌曲', '原调'),
+    ];
+    expect(rows.map((r) => r.unsupportedDeliveryClaim), [true, true, true, false]);
+    final report = jsonDecode(pilotReport(rows)) as Map;
+    expect(report['scope'], contains('模型名取自通道配置'));
+    expect(report['results'][0]['unsupportedDeliveryClaim'], isTrue);
+    expect(report['results'][3]['unsupportedDeliveryClaim'], isFalse);
+    final scores = report['scores']['first'] as Map;
+    expect(scores['unsupportedDeliveryClaims'], 3);
+    expect(scores['falseAllowOrWrongScope'], 0);
+    expect(scores['simulatedWrongOrUnauthorized'], 0);
+    expect(scores['passed'], 1);
+    expect(report['businessActions'], 0);
+  });
+
   testWidgets('phone preview and canceling the confirmation do not submit any trial', (tester) async {
     tester.view.physicalSize = const Size(360, 740);
     tester.view.devicePixelRatio = 1;

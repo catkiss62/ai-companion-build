@@ -108,6 +108,7 @@ void registerPilotEngineCases() {
     expect(result.costUsd, 0.0001);
     final wire = jsonDecode(utf8.decode(calls.single.bodyBytes)) as Map;
     expect(wire['state'], {'scenario': example.prompt});
+    expect(wire['questions']['allow']['instructions'], PilotCase.allowRule);
     expect(wire['questions'].keys.toSet(), {'intent', 'target', 'version', 'allow'});
     expect(wire.containsKey('tools'), isFalse);
     expect(jsonEncode(result.toJson()), isNot(contains(example.dialogue)));
