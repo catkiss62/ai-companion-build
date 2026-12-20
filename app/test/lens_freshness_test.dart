@@ -1,3 +1,10 @@
+import 'room_device_motion_render_test.dart' as auditEntry7;
+import 'room_motion_frame_lifecycle_test.dart' as auditEntry6;
+import 'chat_composer_tools_test.dart' as auditEntry4;
+import 'chat_panel_keyboard_test.dart' as auditEntry3;
+import 'chat_tail_follower_test.dart' as auditEntry2;
+import 'chat_window_probe_test.dart' as auditEntry1;
+import 'chat_display_refresh_test.dart' as auditEntry0;
 import 'dart:typed_data';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -7,6 +14,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  group('batch8 chat_display_refresh',auditEntry0.main);
+  group('batch8 chat_window_probe',auditEntry1.main);
+  group('batch8 chat_tail_follower',auditEntry2.main);
+  group('batch8 chat_panel_keyboard',auditEntry3.main);
+  group('batch8 chat_composer_tools',auditEntry4.main);
+  group('batch8 room_motion_frame_lifecycle',auditEntry6.main);
+  group('batch8 room_device_motion_render',auditEntry7.main);
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
 

@@ -11,6 +11,46 @@ import 'package:sqflite_common/sqflite_logger.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
+  test('AUD8 repeated ready calls and imported old default', () async {
+    final sqls = <String>[];
+    final factory = SqfliteDatabaseFactoryLogger(
+      databaseFactoryFfi,
+      options: SqfliteLoggerOptions(log: (event) {
+        if (event is SqfliteLoggerSqlEvent) {
+          sqls.add(event.sql.trimLeft().toUpperCase());
+        }
+      }),
+    );
+    final db = await AppDatabase.createForTesting(factory);
+    addTearDown(db.closeForTesting);
+    final handle = await db.database;
+    Future<Object?> edits() async =>
+        (await handle.rawQuery('SELECT total_changes() AS n')).single['n'];
+    Future<void> probe(String phase, int times) async {
+      final before = await edits();
+      sqls.clear();
+      for (var i = 0; i < times; i++) {
+        await db.ensureReady();
+      }
+      final counts = <String, int>{};
+      for (final sql in sqls) {
+        final key = sql.split(RegExp(r'\s+')).first;
+        counts[key] = (counts[key] ?? 0) + 1;
+      }
+      final n = sqls.length;
+      final after = await edits();
+      print('AUD8 wake29 $phase repeats=$times sql=$n byVerb=$counts changes=$before->$after');
+    }
+    await probe('first', 1);
+    await probe('repeat', 1);
+    await probe('replay', 24);
+    await db.setSetting('tts_replacements_json', '{"Yuki":"有希"}');
+    await probe('legacyExact', 1);
+    expect(await db.getSetting('tts_replacements_json'), contains('DeepSeek'));
+    await db.setSetting('tts_replacements_json', '{"Yuki":"我的词"}');
+    await probe('customized', 1);
+    expect(await db.getSetting('tts_replacements_json'), '{"Yuki":"我的词"}');
+  });
   test(
     'unchanged source reads stay bounded and revised old evidence still reaches review',
     () async {
@@ -97,6 +137,7 @@ void main() {
       // The +545 implementation issued 713 SELECTs for each of
       // these two unchanged heartbeats with the same 64-message archive.
       expect(calls, 1);
+      print('AUD8 wish64 cold=$cold a=$a b=$b reviews=$calls');
       expect(a, lessThan(100));
       expect(b, lessThan(100));
       expect(cold, greaterThan(a));

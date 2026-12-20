@@ -236,6 +236,24 @@ void main(){
     await File('${root.path}/$id.$attempt.wav').writeAsBytes(raw);
     await db.setSetting('singing_record_v1:$id',jsonEncode(job.toMap()));
   }
+  for(final idleCount in [0,1,6,12]){
+    test('batch8 idle conversations $idleCount',() async {
+      await runtime.stop();
+      var checks=0,configs=0,policies=0;
+      runtime=QqRuntime(store:store,api:api,secure:secure,config:config,
+        allowed:()async{checks++;return true;},now:()=>clock,
+        configReader:()async{configs++;return config;},
+        optionsReader:()async{policies++;return const QqOptions(voiceSetting:false);},
+        status:statuses.add,vision:vision);
+      final fence=await store.capture();
+      for(var i=0;i<idleCount;i++){
+        await store.discover(fence,QqRuntime.scope(config),'group','history-$i');
+      }
+      await runtime.wakeReplies();
+      print('AUD8 idleQQ conversations=$idleCount checks=$checks config=$configs policy=$policies status=$statuses');
+    });
+  }
+
   test('QQ collection selects outer commands only and leaves ordinary chat alone',() {
     for (final text in ['存','帮我存图','存一下吧','把这张表情存起来','小鲸鱼存表情包','存第二张','存他刚发的图','第一张有点糊，存第二张']) {
       expect(QqCollectionRequest.comment({'content':text}), isNotNull,reason:text);

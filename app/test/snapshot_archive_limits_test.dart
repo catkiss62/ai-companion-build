@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:ai_companion_localfirst/core/sync/snapshot_archive_limits.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -49,4 +50,25 @@ void main() {
       ), throwsFormatException);
     }
   });
+  test('audit8 content-addressed manifest size under nominal limits',(){
+    const limits=SnapshotArchiveLimits();
+    for(final count in [3000,3400]){
+      final files=<String,String>{};
+      for(var i=0;i<count;i++){
+        final a=(i*2).toRadixString(16).padLeft(64,'0');
+        final b=(i*2+1).toRadixString(16).padLeft(64,'0');
+        files['originals/$a.jpg']=a;
+        files['thumbnails/$b.png']=b;
+      }
+      final manifest=utf8.encode(const JsonEncoder.withIndent('  ').convert({'media_files':files})).length;
+      final media=count*128*1024;
+      var allowed=true;
+      try{
+        limits.validatePayload(stateBytes:10485760,manifestBytes:manifest,bundledFileBytes:media,
+          expandedBytes:10485760+manifest+media,entryCount:2+files.length);
+      }on FormatException {allowed=false;}
+      print('AUD8 manifest count=$count minBytes=$manifest allowed=$allowed');
+    }
+  });
+
 }

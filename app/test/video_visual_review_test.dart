@@ -444,4 +444,43 @@ void main() {
       expect(await read('再看 BV1abcDefGhi 第26秒', message: 'previous'), 'b1');
     },
   );
+
+  test('audit8 review after source expiry without any real transfer', () async {
+    for(final mobile in [true,false]) {
+      final id = mobile ? 'remote-all' : 'remote-wifi';
+      final yesterday = at.subtract(const Duration(hours:26)).millisecondsSinceEpoch;
+      await records.complete('',{
+        ...h, 'id':id,'source':'bili','bv':'BV1abcDefGhi','number':2,'cid':91,
+        'part':'demo', 'at':yesterday, if(mobile) 'reviewMobile':true,
+      }, ['fixture'], [], completedAt:yesterday);
+      final saved=(await records.list()).singleWhere((row)=>row['id']==id);
+      final drafts=<String>{};
+      final flags=<bool>[];
+      int downloads=0,clear=0,frames=0;
+      channel.setMockMethodCallHandler(WifiVideoClient.channel,(call) async {
+        final arg=call.arguments is Map ? Map.from(call.arguments as Map) : {};
+        switch(call.method){
+          case 'beginReview':
+            drafts.add(arg['job'] as String);
+            flags.add(arg['mobile']==true);
+            if(arg['mobile']!=true) throw PlatformException(code:'network');
+            return 'review-fixture';
+          case 'downloadPlan':return {'html5':true};
+          case 'request':return {'status':200,'location':'','body':Uint8List.fromList(utf8.encode(jsonEncode({
+            'code':0,'data':{'cid':91,'durl':[{'url':'https://media.bilivideo.com/p2','size':16777216}]}
+          })))};
+          case 'download': downloads++;return {'bytes':16777216};
+          case 'duration': return 32000;
+          case 'reviewFrame':frames++; return null;
+          case 'clearJob':clear++; return null;
+          default: return null;
+        }
+      });
+      for(final t in [24000,26000]){
+        await VideoVisualReview(db).read(header:saved,scope:'',timeMs:t,question:'再看画面',current:() async=>true);
+      }
+      print('AUD8 review mobile=$mobile flags=$flags drafts=${drafts.length} downloads=$downloads frames=$frames clear=$clear');
+    }
+  });
+
 }

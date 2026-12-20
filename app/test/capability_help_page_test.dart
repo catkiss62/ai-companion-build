@@ -1,3 +1,5 @@
+import 'pet_autonomy_snapshot_test.dart' as auditEntry5;
+import 'overlay_generation_snapshot_test.dart' as auditEntry3;
 import 'package:ai_companion_localfirst/core/models/desire_state.dart';
 import 'package:ai_companion_localfirst/core/moe/domain/moe_models.dart';
 import 'package:ai_companion_localfirst/features/settings/capability_help_page.dart';
@@ -5,6 +7,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  group('batch8 overlay_generation_snapshot',auditEntry3.main);
+  group('batch8 pet_autonomy_snapshot',auditEntry5.main);
   for (final scale in [1.0, 1.5]) {
     testWidgets('help sections remain readable at 320 dp and scale $scale', (tester) async {
       tester.view.physicalSize = const Size(320, 800);
