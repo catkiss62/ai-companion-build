@@ -340,53 +340,6 @@ void main() {
     expect(shared.findFile(old.originalPath), isNotNull);
     expect(shared.findFile(next.originalPath), isNotNull);
   });
-  for(final path in ['fresh','same','different','originalPreview']){
-    test('AUD5 media zip $path',()async{
-      await db.setSetting('transfer_lock','0');
-      final png=base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==');
-      final attachments=service.attachmentStorage;
-
-      final oldOriginal=await attachments.fileFor('originals/picked.png');
-      final oldThumbnail=await attachments.fileFor('thumbnails/picked.png');
-      await oldOriginal.parent.create(recursive:true);await oldThumbnail.parent.create(recursive:true);
-      await oldOriginal.writeAsBytes(png,flush:true);await oldThumbnail.writeAsBytes(png,flush:true);
-      if(path!='fresh'){
-        final alias=File('${root.path}/preview.png');
-        await alias.writeAsBytes(path=='same'?png:base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2lGAAAAAASUVORK5CYII='));
-        final bg=RoomBackgroundStorage(db);
-        await bg.save(await bg.load(),const RoomBackgroundConfig(mode:'custom'),
-          image:PreparedImageAttachment(id:'room',originalFile:oldOriginal,thumbnailFile:path=='originalPreview'?oldOriginal:alias,
-          originalExtension:'.png',mimeType:'image/png',byteSize:png.length,width:2,height:2,
-          source:'immersive_background',createdAt:DateTime.now()));
-      }
-      await db.insertMessageWithAttachments(ChatMessage(id:'old',role:'user',content:'此前',createdAt:DateTime.now()),[
-        MessageAttachment(id:'a',messageId:'old',kind:'image',originalPath:'originals/picked.png',
-          thumbnailPath:'thumbnails/picked.png',mimeType:'image/png',byteSize:png.length,
-          width:2,height:2,source:'gallery',createdAt:DateTime.now())]);
-      final result=await MediaStorageOptimizer(db:db).optimize();
-      final a=(await db.allMessageAttachments()).single;
-      final canonical=await db.mediaBlobById(a.blobId);
-      final thumb=(await attachments.fileFor(a.thumbnailPath));
-      final original=await attachments.fileFor(a.originalPath);
-
-      final pathsMatch=a.thumbnailPath=='media/${canonical?.thumbnailPath}';
-      final actualThumb=await thumb.exists();
-      final actualFull=await original.exists();
-      await db.setSetting('transfer_lock','1');
-      var phase='export';
-      try {
-        final bundle=await service.exportBackupBundle();
-        phase='inspect';
-        await service.inspectBundle(bundle.filePath);
-        phase='restore';
-        await service.restoreBackupBundle(bundle.filePath);
-        phase='restored';
-      } catch(error) {
-        phase='$phase rejected=$error';
-      }
-      print('AUD5 media zip=$path migrated=${result.migratedMessageReferences} matches=$pathsMatch full=$actualFull preview=$actualThumb phase=$phase');
-    });
-  }
   test('island ZIP restores repeated chat-only photos from one original', () async {
     await db.setSetting('transfer_lock', '0');
     final storage = service.attachmentStorage;

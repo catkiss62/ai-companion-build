@@ -1,5 +1,3 @@
-import 'package:ai_companion_localfirst/core/autonomy/public_web_read_service.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -32,30 +30,6 @@ void main() {
     refreshBeforeShare:true,reader:(page,_,__) async=>page.copyWith(readState:'summary_failed',semanticState:'pending_appraisal',
       appraisalState:'discard',appraisalReason:error));
 
-
-  for(final mode in ['noKey','malformed','negative','history','valid']){
-    test('AUD5 web review $mode',()async{
-      FlutterSecureStorage.setMockInitialValues({});
-      final id=await seed();
-      final page=(await db.publicWebCandidateForRefresh(id))!.copyWith(readState:'verified',semanticState:'pending_appraisal',pageBody:_body);
-      var n=0;
-      Future<http.Response> reply(http.Request r) async{
-        n++;
-        final result=mode=='malformed'?<String,Object?>{'other':true}:<String,Object?>{'items':[
-          {'id':0,'index':0,'semantic_state':mode=='negative'?'mismatch':mode=='history'?'history_only':'valid','share_score':.8,'learning_score':.8,'interest_score':.8,'reason':'observed'}
-        ]};
-        return http.Response.bytes(utf8.encode(jsonEncode({'choices':[{'finish_reason':'stop','message':{'content':jsonEncode(result)}}]})),200,headers:{'content-type':'application/json; charset=utf-8'});
-      }
-      final client=DeepSeekClient(client:MockClient(reply),jsonClientFactory:()=>MockClient(reply),
-        streamClientFactory:()=>MockClient(reply),runCostRecorder:(e)async{});
-      try{
-        final judged=(await DeepSeekPublicWebAppraiser(model:DeepSeekModelProfile.flash,apiKey:mode=='noKey'?'':'test-only',endpoint:'https://example.invalid/api',
-          client:client).appraise(query:'测试',candidates:[page],sourceIntent:const DesireIntent(drive:DriveKey.curiosity,score:.8,reason:'合成',wantAction:'answer_user_with_tool'),socialExcess:0)).single;
-        final shareReady=judged.isVerifiedRead && judged.semanticState=='valid' && judged.shareScore>=.68 && judged.appraisalState=='share_candidate';
-        print('AUD5 web review=$mode calls=$n reason=${judged.appraisalReason} semantic=${judged.semanticState} state=${judged.appraisalState} usable=${PublicWebReadService.usable(judged)} share=$shareReady');
-      }finally{client.close();}
-    });
-  }
   test('transient share refresh keeps verified history, defers once, then stops within its bound',() async {
     final id=await seed(),sql=await db.database;var calls=0;
     final coordinator=PublicWebShareCoordinator(db:db,desire:DesireEngine(db),refreshBeforeShare:true,reader:(page,_,__) async {

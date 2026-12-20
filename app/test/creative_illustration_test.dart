@@ -1,7 +1,3 @@
-import 'package:ai_companion_localfirst/core/storage/room_background_storage.dart';
-import 'package:ai_companion_localfirst/core/models/room_background_config.dart';
-import 'package:ai_companion_localfirst/core/storage/message_attachment_storage.dart';
-import 'package:ai_companion_localfirst/core/storage/media_blob_storage.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -125,28 +121,6 @@ void main() {
         await db.importAll(snapshot);
         expect((await CreativeIllustration.load(db, id, html)).keys, [url]);
         expect(await db.removeUnreferencedMediaBlob(blob), isNull);
-
-        final media=MediaBlobStorage(db:db);
-        final original=await media.fileFor((await db.mediaBlobById(blob))!.originalPath);
-        final bg=RoomBackgroundStorage(db);
-        await db.setSettingsAtomically({'active_brain':'1','transfer_lock':'0'});
-        final stale=await bg.load();
-        await bg.save(stale,const RoomBackgroundConfig(mode:'custom'),
-          image:PreparedImageAttachment(id:'copy',originalFile:original,thumbnailFile:original,
-            originalExtension:'.png',mimeType:'image/png',byteSize:await original.length(),
-            width:32,height:32,source:'immersive_background',createdAt:DateTime.now()));
-        var staleBlocked=false;
-        try{await bg.save(stale,const RoomBackgroundConfig(mode:'none'));}on StateError{staleBlocked=true;}
-        final shared=(await bg.load()).blobId==blob;
-        final exported=await db.exportPortableState();
-        final kept=((exported['tables'] as Map)['media_blobs'] as List).whereType<Map>().any((m)=>m['id']==blob);
-        final loaded=(await CreativeIllustration.load(db,id,html)).isNotEmpty;
-        await store.delete(id);
-        final dropped=(await db.getSetting(CreativeIllustration.owner(id,blob))??'').isEmpty;
-        final cache=(await db.takeUnreferencedMediaBlobs()).length;
-        final retained=await original.exists()&&await db.mediaBlobById(blob)!=null;
-        await bg.save(await bg.load(), const RoomBackgroundConfig(mode:'none'));
-        print('AUD5 media creative restored=$loaded roomShared=$shared staleBlocked=$staleBlocked portable=$kept workDropped=$dropped cleared=$cache retained=$retained lastFile=${await original.exists()}');
       } finally {
         messenger.setMockMethodCallHandler(CreativeWorker.preview, null);
         PathProviderPlatform.instance = originalPaths;

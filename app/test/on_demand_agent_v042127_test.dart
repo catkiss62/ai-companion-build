@@ -99,10 +99,7 @@ void main(){
   });
   for(final route in ['first','second','plan']){
     final second = route == 'second';
-    for(final action in ['direct','choose','switch_family','cancel',
-      if(route=='first') ...['probe_dual','probe_separate','probe_normal','probe_no','probe_change','probe_back','probe_duplicate','probe_wrong_success'],
-      if(second) ...['probe_no','probe_wrong_success']]){
-      final checking=action.startsWith('probe_');
+    for(final action in ['direct','choose','switch_family','cancel']){
       test('real $route channel $action chooses the optional entry without per-turn planning',()async{
         final files=await Directory.systemTemp.createTemp('optional-agent-');
         final previous=PathProviderPlatform.instance;PathProviderPlatform.instance=_Paths(files.path);
@@ -129,23 +126,6 @@ void main(){
             if (route=='plan') expect(request.url.host,'api.minimax.cn');
             plans++;expect(request.url.host,isNot('relay.invalid'));
             if(action=='cancel')token.cancel();
-            if(checking){
-              if(action=='probe_dual' && plans==1){
-                return _reply({'tool_calls':[
-                  for(var index=0;index<2;index++)
-                    {'index':index, 'id':'pair-$index','type':'function','function':{
-                      'name':'system_self_read','arguments':jsonEncode({'scope':index==0?'facts':'outcomes'})}}
-                ]},finish:'tool_calls');
-              }
-              if(action=='probe_separate'&&plans==2){
-                return _reply(_call('system_self_read',{'scope':'outcomes'}),finish:'tool_calls');
-              }
-              if(plans==1 || (plans==2 && action=='probe_duplicate')){
-                if(action=='probe_wrong_success')return _reply(_call('album_search',{'order':'latest'}),finish:'tool_calls');
-                return _reply(_call('system_self_read',{'scope':'facts'}),finish:'tool_calls');
-              }
-              return _reply({'content':'已经足够。'});
-            }
             if(plans==1)return _reply(_call('system_self_read',{'scope':'facts'}),finish:'tool_calls');
             if(plans==2 && action=='switch_family'){
               expect(names,contains('album_search'));
@@ -158,12 +138,6 @@ void main(){
           writerRequests.add(body);
           if (route=='plan') expect(request.url.host,'api.minimax.cn');
           finals++;expect(request.url.host=='relay.invalid',second);
-          if(checking){
-            if(finals==1&&names.contains('agent_request')){
-              return _reply(_call('agent_request',{'goal':'确认实际情况','families':['system']}),finish:'tool_calls');
-            }
-            return _reply({'content':action=='probe_wrong_success'?'「找到了你说的照片，我已经看过小鹿和花了。」':'「嗯，我知道了。」'});
-          }
           if(finals==1){
             expect(names,['agent_request']);
             if(action!='direct')return _reply(_call('agent_request',
@@ -177,14 +151,7 @@ void main(){
           jsonEncode({'choices':[{'message':{'content':'{}'},'finish_reason':'stop'}]}),200)));
         try{
           await db.tryAcquireLocalLease('chat_turn_lease');
-          final job=await db.createGenerationTurn(user:ChatMessage(id:'u',role:'user',content:switch(action){
-            'probe_dual'||'probe_separate'=>'请分别查一下你的系统能力和最近工具记录。',
-            'probe_normal'||'probe_duplicate'=>'请查一下你的系统能力。',
-            'probe_no'=>'这轮不要调用任何工具，也不要检查系统，和我聊聊天。',
-            'probe_change'=>'请检查一下你的系统能力，算了别查了。',
-            'probe_back'=>'刚才检查过系统了，这次不用检查，聊聊天吧。',
-            'probe_wrong_success'=>'你相册里有我说的那张照片吗？',
-            _=>'今天就随便聊聊吧'},createdAt:DateTime.now()),
+          final job=await db.createGenerationTurn(user:ChatMessage(id:'u',role:'user',content:'今天就随便聊聊吧',createdAt:DateTime.now()),
             assistantMessageId:'a',model:'first-configured',reasoningEffort:'high');
           final source=(await ConversationSourceStore.captureMessage(await db.database,'u'))!;
           final key='${source.contentHash}:${source.revision}';
@@ -196,13 +163,6 @@ void main(){
           final result=await DurableGenerationRunner(db:db,client:client,
             secureConfig:secure).run(job,cancellationToken:token)
             .timeout(const Duration(seconds:25));
-          if(checking){
-            final records=await db.recentAgentToolOutcomeRecords(limit:10);
-            final received=jsonEncode(writerRequests.lastOrNull?['messages']);
-            final finalMsg=await db.messageById('a');
-            print('AUD5 tool entry=$route/$action status=${result.status} rounds=$finals/$plans observed=${records.map((r)=>[r.toolId,r.status.name,r.resultCount]).toList()} writer=${received.contains("outcomes")} pair=${jsonEncode(plannerRequests).contains("pair-1")} text=${finalMsg?.content}');
-            return;
-          }
           if(action=='cancel'){
             expect(result.status,'cancelled_by_user');expect(await db.messageById('a'),isNull);
           }else{

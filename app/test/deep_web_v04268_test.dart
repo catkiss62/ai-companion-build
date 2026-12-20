@@ -19,35 +19,6 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
-
-  for(final mode in ['ordinary','tiny','long','paywall','shortWall','login','truncated','length','providerTrim','partFailure','nullField']){
-    test('AUD5 web source extraction $mode',()async{
-      final original=switch(mode){
-        'tiny'=>'网页标题',
-        'paywall'=>'登录后查看全文。'+'导航和推荐阅读。'*460,
-        'shortWall'=>'登录后查看全文。'+'导航和推荐阅读。'*40,
-        'login'=>'请登录后继续阅读。'+'目录以及推荐阅读。'*35,
-        'long'||'partFailure'=>'开头正文。'*9400+'原始尾注',
-        'truncated'=>'研究背景。'*140+'[Content truncated]',
-        _=>'研究资料与文献。'*40+'原始尾注'
-      };
-      int summaries=0;
-      bool tail=false;
-      final mock=MockClient((r)async{
-        final request=jsonDecode(utf8.decode(r.bodyBytes)) as Map;
-        http.Response result(Object payload)=>http.Response.bytes(utf8.encode(jsonEncode(payload)),200,headers:{'content-type':'application/json; charset=utf-8'});
-        if(r.url.path=='/extract')return result({'results':[{'url':_page().url,'raw_content':original,if(mode=='providerTrim')'truncated':true}]});
-        summaries++;
-        final text=jsonEncode(request['messages']);
-        tail=tail||text.contains('原始尾注');
-        return result({'choices':[{'finish_reason':mode=='length'||(mode=='partFailure'&&text.contains('原始尾注'))?'length':'stop',
-          'message':{'content':jsonEncode({'reader_summary':mode=='nullField'?['导航']: '导航概要','key_points':['概述'],'uncertainties':[]})}}]});
-      });
-      final page=await LayeredPublicWebProvider(tavilyApiKey:'fixture',agnesApiKey:'fixture',client:mock)
-          .rereadCandidate(candidate:_page(),query:'研究资料',now:DateTime.now());
-      print('AUD5 web extracted=$mode length=${original.length} summaries=$summaries tail=$tail state=${page.readState} exact=${page.pageBody==original} accepted=${PublicWebReadService.usable(page.copyWith(semanticState:"valid"))}');
-    });
-  }
   test('search and subsequent page read share a turn while separate turns stay isolated', () async {
     final db=await AppDatabase.createForTesting(databaseFactoryFfi);
     addTearDown(db.closeForTesting);

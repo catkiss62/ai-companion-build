@@ -1,6 +1,3 @@
-import 'package:ai_companion_localfirst/core/illustration/illustration_client.dart';
-import 'package:ai_companion_localfirst/core/illustration/illustration_job.dart';
-import 'package:ai_companion_localfirst/core/illustration/illustration_cue.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -90,19 +87,7 @@ void main() {
     });
   }
 
-  const artCases={
-    'art_yes':'帮我画一张海边的插画',
-    'art_no':'不要画一张海边的插画',
-    'art_cancel':'帮我画一张海边的插画，算了，取消',
-    'art_discuss':'如果让你画一张海边的插画，你会怎么构图？',
-    'art_only':'我只是想聊聊怎么画一张海边的插画',
-    'art_veto':'帮我画一张海边的插画，先不要生成',
-    'art_old':'上次你画给我的海边插画真好看',
-    'art_style':'帮我画一张蓝钟花，使用成熟画风',
-    'art_long':'帮我画一张蓝钟花，使用成熟画风',
-  };
   for (final scenario in [
-    ...artCases.keys,
     'manual_plan', 'plan_to_official', 'plan_draft', 'second_draft',
     'third_after_plan', 'tool_eof', 'tool_bad_tail', 'tool_done_partial', 'thought_eof',
   ]) {
@@ -117,16 +102,6 @@ void main() {
       final db = await AppDatabase.createForTesting(databaseFactoryFfi);
       FlutterSecureStorage.setMockInitialValues({});
       final secure = SecureConfig.forTesting(const FlutterSecureStorage());
-      final artText=artCases[scenario];
-      if(artText!=null){
-        await secure.writeIllustration(const IllustrationConnection(baseUrl:'https://illustration.invalid',apiKey:'synthetic',enabled:true,autonomous:false));
-        expect(await db.tryAcquireLocalLease('illustration_worker_lease_until'),isTrue);
-        if(scenario=='art_long'){
-          final at=DateTime.now().subtract(const Duration(minutes:2));
-          await db.insertMessage(ChatMessage(id:'old_u',role:'user',content:List.filled(60,'我昨天说过海边的天气不错，').join(),createdAt:at));
-          await db.insertMessage(ChatMessage(id:'old_a',role:'assistant',content:List.filled(70,'我也想和你一起看看那里的风景。').join(),createdAt:at.add(const Duration(seconds:1))));
-        }
-      }
       final third = scenario == 'third_after_plan';
       final manual = scenario == 'manual_plan';
       final second = scenario == 'second_draft';
@@ -154,10 +129,6 @@ void main() {
         if (host != 'third.invalid' &&
             (body.containsKey('max_tokens') || body.containsKey('max_completion_tokens'))) {
           return _events({'content':'{}'});
-        }
-        if(artText!=null){
-          return _events({'content':scenario=='art_long'||scenario=='art_style'
-            ?'「那我来构图。」<illustrate>花朵和沙滩</illustrate>':'「我们先聊聊构图，暂时不动笔。」'});
         }
         calls.add(body['model'] as String);
         if (host == 'third.invalid') return _events({'content':'「我在听，继续聊。」'});
@@ -203,7 +174,7 @@ void main() {
         await db.tryAcquireLocalLease('chat_turn_lease');
         final job = await db.createGenerationTurn(
           user: ChatMessage(id: 'u', role: 'user', createdAt: DateTime.now(),
-            content: artText ?? (third ? '帮我上网搜一下 REDMI K80 Ultra 的公开资料' : '继续聊吧')),
+            content: third ? '帮我上网搜一下 REDMI K80 Ultra 的公开资料' : '继续聊吧'),
           assistantMessageId: 'a', model: 'job-official', reasoningEffort: 'high');
         // Keep only the router decision deterministic. All transport and
         // generation, draft and confirmation code below is production code.
@@ -214,13 +185,6 @@ void main() {
         });
         if (manual) expect(await db.selectDeepSeekForGeneration(job.id), isTrue);
         final result = await runner.run(job).timeout(const Duration(seconds: 30));
-        if(artText!=null){
-          final key=IllustrationJob.keyFor(IllustrationSource.chat,'a');
-          final state=IllustrationJob.decode(await db.getSetting(key));
-          final caption=(await db.messageById('a'))?.content;
-          print('AUD5 art route=$scenario input=$artText status=${result.status} explicit=${IllustrationCue.explicitRequest(artText)} task=${state?["state"]} caption=$caption intent=${state?["intent"]} context=${state?["context"]?.toString().length} currentStyle=${state?["context"]?.toString().contains("成熟画风")}');
-          return;
-        }
         if (interrupted) {
           expect(result.status, 'failed', reason: '${result.error}');
           expect(calls, ['Plan-Selected']);

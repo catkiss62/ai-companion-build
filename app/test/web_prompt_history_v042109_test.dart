@@ -1,5 +1,3 @@
-import 'dart:convert';
-import 'package:ai_companion_localfirst/core/autonomy/web_page_evidence.dart';
 import 'dart:async';
 
 import 'package:ai_companion_localfirst/core/ai/prompt_builder.dart';
@@ -55,57 +53,6 @@ void main() {
   });
   tearDown(() async => db.closeForTesting());
 
-
-  for (final mode in ['history','candidate','share','key','short','fail','stale','fresh']) {
-    test('AUD5 web stored body vs actual query $mode', () async {
-      final thought=(await db.thoughtById('selected-web-thought'))!;
-      final years=DateTime.now().subtract(const Duration(days:1));
-      final prior=DateTime.now().subtract(Duration(seconds:mode=='fresh'?20:600));
-      const wanted='海湾蓝鲸的迁徙编号';
-      const answer='MIGRATION-217';
-      const q='海湾蓝鲸的迁徙编号是什么';
-      final key=mode=='key'?wanted:'研究背景';
-      String section(int i, String main) => ('目录第$i段'+'引言'*60+main).padRight(3000,'甲');
-      final material=section(1,'研究背景一')+section(2,'研究背景二')+
-        section(3,'$wanted 是 $answer')+(mode=='short'?'':section(4,'其他事')+section(5,'最后结论尾注'));
-      final share=mode=='share';
-      final candidate=mode=='candidate';
-      await sql.update('public_web_candidates',{'page_body':material,'key_points_json':jsonEncode([key]),
-        'read_at':prior.millisecondsSinceEpoch,'discovered_at':years.millisecondsSinceEpoch,
-        if(share||candidate)'lifecycle_state':share?'share_ready':'unread',if(share||candidate)'shared_message_id':''},
-        where:'id=?',whereArgs:[id]);
-      var sawQuery=false;
-      final built=await PromptBuilder(db,webReader:(page,query,_)async{
-        reads++;sawQuery=query.contains(wanted);
-        if(mode=='fail')return page.copyWith(readState:'unreadable',semanticState:'unreadable');
-        return page.copyWith(readAt:DateTime.now(),pageBody:material,keyPoints:[key]);
-      }).buildChatPrompt(latestUserText:q,recent:const [],desire:await db.loadDesire(),thoughts:[thought],
-        historicalWebIds:const [],mode:share?PromptGenerationMode.proactive:PromptGenerationMode.userTurn,
-        selectedPublicWebCandidateId:share||candidate?id:null,selectedPublicWebThoughtId:share?'selected-web-thought':null,
-        conversationInitiativeOverride:const ConversationInitiativePlan(
-          primary:ConversationInitiativeMode.shareOwnView,topicMove:ConversationTopicMove.stay,
-          speechAct:ConversationSpeechAct.selfShare,drive:DriveKey.curiosity,action:'share_thought',
-          scoreBand:'high',hasThought:true,sourceProvenance:'public_web_candidate',
-          askAuthorized:false,curiosityGateReason:'no_specific_gap',questionPressureBand:'none',
-          alternatives:[],sourceThoughtId:'selected-web-thought'));
-      final text=built.messages.map((m)=>m['content']).join('\n');
-      final dates=RegExp(r'read_at[:=]\s*([0-9T\-:.]+)').allMatches(text).map((m)=>m[1]).toSet();
-      print('AUD5 web prompt=$mode reads=$reads query=$sawQuery pages=${built.publicWebSources.length} expected=${built.expectedPublicWebShare!=null} sent=${text.contains(answer)} direct=${WebPageEvidence.render(body:material,query:q).contains(answer)} tail=${text.contains("最后结论尾注")} distinctReadAt=${dates.length} oldReadDate=${text.contains(years.toIso8601String().substring(0,19))}');
-    });
-  }
-
-  test('AUD5 web rewrite indexing',()async{
-    await sql.update('public_web_knowledge',{'summary':'木星冰卫星观测记录'},where:'candidate_id=?',whereArgs:[id]);
-    final old=await db.activePublicWebKnowledgeContext(query:'木星冰卫星');
-    final fresh=PublicWebReadService(db,reader:(page,_,__) async=>page.copyWith(
-      summary:'云雀迁徙编队记录',pageBody:'云雀迁徙编队记录。'*60,keyPoints:['云雀迁徙编队记录'],
-      contentSha256:'c'*64,readAt:DateTime.now()));
-    final first=await fresh.preparePromptBundle(historicalKnowledgeIds:[id]);
-    final oldHits=await db.activePublicWebKnowledgeContext(query:'木星冰卫星');
-    final newHits=await db.activePublicWebKnowledgeContext(query:'云雀迁徙');
-    final second=await fresh.preparePromptBundle(historicalKnowledgeIds:oldHits.map((v)=>v.id));
-    print('AUD5 web rewrite first=${old.length} newBody=${first.knowledgeItems.any((v)=>v.pageBody.contains("云雀迁徙"))} oldHits=${oldHits.length} newHits=${newHits.length} staleQuestionNewBody=${second.knowledgeItems.any((v)=>v.pageBody.contains("云雀迁徙"))}');
-  });
   test('actual ordinary prompt includes selected history body and specific expression evidence', () async {
     final thought = (await db.thoughtById('selected-web-thought'))!;
     final built = await PromptBuilder(db, webReader: (page, _, __) async {

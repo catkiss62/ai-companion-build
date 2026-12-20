@@ -60,35 +60,6 @@ void main() {
   Future<Map<String, dynamic>> notice() => CreativeDelivery(db).read(id);
   Future<void> tick(CreativeDelivery runtime) async { clock = clock.add(const Duration(minutes: 5)); await runtime.runOnce(); }
 
-
-  for(final scenario in ['normal','one','three','resetLive','resetBody','newTurn']){
-    test('AUD5 create completion $scenario',()async{
-      var applied=false;
-      final engine=runner((req)async{
-        if(calls==1 && (scenario=='resetBody'||scenario=='newTurn')){
-          await db.tryAcquireLocalLease('chat_turn_lease');
-        }
-        if(calls==1 && scenario=='resetLive'){
-          applied=(await db.beginFreshConversationContext()).applied;
-        }
-        if((scenario=='one'&&calls==1)||(scenario=='three'&&calls<=3)){
-          await (await db.database).insert('messages',{'id':'talk$calls','role':'user','content':'新消息$calls','created_at':calls+1});
-        }
-        return answer(calls==1?'做好了，接着上文那只紫色水母聊。':'点亮作品做好了，新一轮说明。');
-      });
-      await engine.runOnce();
-      if(scenario=='resetBody'||scenario=='newTurn'){
-        await db.releaseLocalLease('chat_turn_lease');
-        if(scenario=='resetBody')applied=(await db.beginFreshConversationContext()).applied;
-        if(scenario=='newTurn')await (await db.database).insert('messages',{'id':'fresh','role':'user','content':'新的消息','created_at':3});
-      }
-      for(var i=0;i<4;i++)await tick(engine);
-      final n=await notice();
-      final sent=await delivered();
-      print('AUD5 create completion=$scenario reset=$applied sent=${sent.length} stale=${sent.any((r)=>r["content"].toString().contains("紫色水母"))} calls=$calls attempts=${n["attempts"]} failures=${n["failures"]} status=${n["status"]} reason=${n["preempt"]}');
-    });
-  }
-
   for (final validThird in [true, false]) {
   test('completion routes third response before the relay (valid=$validThird)', () async {
     await HttpOverrides.runWithHttpOverrides(() async {

@@ -1,9 +1,3 @@
-import 'package:ai_companion_localfirst/core/storage/room_background_storage.dart';
-import 'package:ai_companion_localfirst/core/models/room_background_config.dart';
-import 'package:ai_companion_localfirst/core/storage/media_blob_storage.dart';
-import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
-import 'package:ai_companion_localfirst/core/storage/media_storage_optimizer.dart';
-import 'package:ai_companion_localfirst/core/storage/shared_media_lock.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -38,87 +32,6 @@ void main(){
     storage=CollectedStickerStorage(db:db);packs=StickerPackStorage(db:db);
   });
   tearDown(()async{await db.closeForTesting();PathProviderPlatform.instance=previous;await root.delete(recursive:true);});
-
-  for(final path in ['chatFirst','stickerFirst','roomFirst']) {
-    test('AUD5 media sticker and background $path',()async{
-      final attachments=MessageAttachmentStorage(db:db);
-      final backgrounds=RoomBackgroundStorage(db);
-      await storage.collect(png,caption:'桌上花',source:'user',sourceId:'fixture');
-      final pack=(await packs.scanPacks()).single;
-      final record=(await packs.loadPickerCatalog()).items.single.record;
-      final original=await packs.fileFor(pack,record);
-      final attachment=await packs.prepareAttachment(pack:pack,record:record,messageId:'m1',source:'user_sticker:shared',attachments:attachments);
-      await db.insertMessageWithAttachments(ChatMessage(id:'m1',role:'user',content:'看',createdAt:DateTime.now()),[attachment]);
-      final draft=PreparedImageAttachment(id:'room',originalFile:original,thumbnailFile:original,
-        originalExtension:'.png',mimeType:'image/png',byteSize:await original.length(),
-        width:2,height:2,source:'immersive_background',createdAt:DateTime.now());
-      await backgrounds.save(await backgrounds.load(),const RoomBackgroundConfig(mode:'custom'),image:draft);
-      final id=attachment.blobId;
-      final shared=(await backgrounds.load()).blobId==id;
-      final early=(await db.deleteMediaCacheBlobs({id})).length;
-      final checkpoints=<String>[];
-      Future<void> recordState()async{
-        final bytes=await original.exists()&&base64Encode(await original.readAsBytes())==base64Encode(png);
-        final b=await db.mediaBlobById(id);
-        final room=await backgrounds.load();
-        final gallery=await packs.scanPacks();
-        checkpoints.add('$bytes/${b?.messageRefCount}/${room.blobId==id}/${gallery.length}');
-      }
-      await recordState();
-      final order=path=='chatFirst'?['chat','room','sticker']:path=='roomFirst'?['room','sticker','chat']:['sticker','chat','room'];
-      for(final key in order){
-        if(key=='chat'){
-          final removed=await db.deleteAttachmentMessage('m1');
-          for(final a in removed){await attachments.deleteAttachmentFiles(a);}
-        }else if(key=='sticker'){await storage.remove(record.path);}
-        else{await backgrounds.save(await backgrounds.load(),const RoomBackgroundConfig(mode:'none'));}
-        await recordState();
-      }
-      print('AUD5 media shared=$path same=$shared earlyCache=$early filesRefsRoomPack=$checkpoints');
-    });
-  }
-  for(final path in ['fresh','same','different']){
-    test('AUD5 media legacy attachment optimizer $path',()async{
-      final attachments=MessageAttachmentStorage(db:db);
-      final blobs=MediaBlobStorage(db:db);
-      final oldOriginal=await attachments.fileFor('originals/picked.png');
-      final oldThumbnail=await attachments.fileFor('thumbnails/picked.png');
-      await oldOriginal.parent.create(recursive:true);await oldThumbnail.parent.create(recursive:true);
-      await oldOriginal.writeAsBytes(png,flush:true);await oldThumbnail.writeAsBytes(png,flush:true);
-      if(path!='fresh'){
-        final alias=File('${root.path}/preview.png');
-        await alias.writeAsBytes(path=='same'?png:base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2lGAAAAAASUVORK5CYII='));
-        final bg=RoomBackgroundStorage(db);
-        await bg.save(await bg.load(),const RoomBackgroundConfig(mode:'custom'),
-          image:PreparedImageAttachment(id:'room',originalFile:oldOriginal,thumbnailFile:alias,
-          originalExtension:'.png',mimeType:'image/png',byteSize:png.length,width:2,height:2,
-          source:'immersive_background',createdAt:DateTime.now()));
-      }
-      await db.insertMessageWithAttachments(ChatMessage(id:'old',role:'user',content:'此前',createdAt:DateTime.now()),[
-        MessageAttachment(id:'a',messageId:'old',kind:'image',originalPath:'originals/picked.png',
-          thumbnailPath:'thumbnails/picked.png',mimeType:'image/png',byteSize:png.length,
-          width:2,height:2,source:'gallery',createdAt:DateTime.now())]);
-      final result=await MediaStorageOptimizer(db:db).optimize();
-      final a=(await db.allMessageAttachments()).single;
-      final canonical=await db.mediaBlobById(a.blobId);
-      final thumb=(await attachments.fileFor(a.thumbnailPath));
-      final original=await attachments.fileFor(a.originalPath);
-      final stored=canonical!=null&&await (await blobs.fileFor(canonical.thumbnailPath)).exists();
-      final next=await MediaStorageOptimizer(db:db).scan();
-      print('AUD5 media migration=$path migrated=${result.migratedMessageReferences} canonical=$stored matches=${a.thumbnailPath=="media/${canonical?.thumbnailPath}"} full=${await original.exists()} preview=${await thumb.exists()} missingCount=${next.missingFiles}');
-    });
-  }
-  test('AUD5 media lease conflict and nested owner',()async{
-    final log=<String>[];
-    Future<void> run(String tag)=>SharedMediaLock.run(()async{
-      log.add('$tag-enter');
-      await Future<void>.delayed(const Duration(milliseconds:12));
-      await SharedMediaLock.run(()async{log.add('$tag-child');},db:db);
-      log.add('$tag-exit');
-    },db:db);
-    await Future.wait([run('X'),run('Y')]);
-    print('AUD5 media lock=$log active=${await db.isLocalLeaseHeld(SharedMediaLock.leaseKey)}');
-  });
   test('single imports append and deduplicate across sources, retaining GIF bytes',()async{
     expect(await storage.collect(png,caption:'困得想摸鱼',source:'qq',sourceId:'group:a'),true);
     expect(await storage.collect(gif,caption:'无语',source:'user',sourceId:'manual'),true);
