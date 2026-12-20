@@ -1,4 +1,3 @@
-import 'package:ai_companion_localfirst/core/agent/agent_tool_planner.dart';
 import 'dart:io';
 
 import 'package:ai_companion_localfirst/core/agent/agent_self_reader.dart';
@@ -8,22 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 // Historical validator compatibility: build=v0.41.31+170 schema=45
 
 void main() {
-  test('inspect capability grouping and scope selection in isolation', () {
-    final line=AgentSelfReader.composePromptData(scope:AgentSelfReadScope.facts,activeBrain:true,currentDeviceId:'local',currentDeviceLabel:'test').promptData;
-    final groups=line.split('\n').where((x)=>x.contains('分享视频')).toList();
-    final blocked=groups.where((x)=>x.contains('status=not_implemented')).length;
-    final enabled=line.contains('id=video.read status=executable');
-    final details=<String>[];
-    for(final prompt in ['看看你有哪些真实功能','最近调用结果','成长与人格学习','看看你有哪些真实功能和成长状态','有哪些视频功能','有哪些学习功能','看看系统功能和最近调用结果']){
-      final plan=AgentToolPlanner.routeLocally('【检查系统】$prompt')!;
-      final key=plan.calls.single.arguments['scope'] ?? '';
-      final scope=AgentSelfReadScopeKey.fromArgument(key);
-      final parts=AgentSelfReader.composePromptData(scope:scope,activeBrain:true,currentDeviceId:'local',currentDeviceLabel:'test');
-      details.add('$key/${parts.factCount}');
-    }
-    print('AUD9 self38 groups=${groups.length} blocked=$blocked read=$enabled scopes=${details.join(",")}');
-  });
-
   // Historical validator compatibility: build=v0.41.69+213 schema=61
   // Historical validator compatibility: build=v0.41.70+214 schema=61
   test('facts distinguish executable capabilities from future placeholders', () {

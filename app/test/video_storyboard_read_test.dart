@@ -1,8 +1,3 @@
-import 'generation_cancellation_test.dart' as auditEntry5;
-import 'chat_api_provider_test.dart' as auditEntry3;
-import 'model_profile_test.dart' as auditEntry2;
-import 'settings_information_architecture_test.dart' as auditEntry1;
-import 'provider_health_v0402_test.dart' as auditEntry0;
 import 'dart:convert';
 import 'dart:io';
 
@@ -15,12 +10,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-  group('batch9 provider_health_v0402',auditEntry0.main);
-  group('batch9 settings_information_architecture',auditEntry1.main);
-  group('batch9 model_profile',auditEntry2.main);
-  group('batch9 chat_api_provider',auditEntry3.main);
-  group('batch9 generation_cancellation',auditEntry5.main);
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(

@@ -1,4 +1,3 @@
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -31,20 +30,6 @@ class _DurableAccept extends _Chat {
     await generation.future;
     sending = false;
     return true;
-  }
-}
-
-
-class _OfflineReplyStop extends _Chat {
-  _OfflineReplyStop(super.db);
-  Future<bool>? pending;
-  @override Future<bool> sendText(String raw, {String? requestedMessageId,
-      dynamic userStickerPack, dynamic userSticker, dynamic workContext, SingingRequest? singingRequest,
-      void Function()? onAccepted, bool Function()? submissionCancelled}) {
-    var stop=false;
-    return pending=super.sendText(raw,requestedMessageId:requestedMessageId,
-      onAccepted:(){stop=true;onAccepted?.call();},
-      submissionCancelled:()=>stop);
   }
 }
 
@@ -121,43 +106,6 @@ void main() {
         messenger.setMockMethodCallHandler(const MethodChannel('ai_companion/system'), null);
         chat.dispose();
         await db.closeForTesting();
-      }
-    });
-  }
-  for (final restore in [false,true]){
-    test('batch9 retry from native notification queue $restore',()async{
-      FlutterSecureStorage.setMockInitialValues({'deepseek_api_key':'test-no-network'});
-      final db=await AppDatabase.createForTesting(databaseFactoryFfi);
-      final chat=_OfflineReplyStop(db)..analyzingImage=true;
-      messenger.setMockMethodCallHandler(channel, (_)async=>true);
-      messenger.setMockMethodCallHandler(const MethodChannel('ai_companion/system'), (_)async=>null);
-      try {
-        final old=await db.exportAll();
-        await db.insertMessage(ChatMessage(id:'sourceA',role:'assistant',content:'旧档提问',createdAt:DateTime.now()));
-        BackgroundChatCommandServer(db:db,controller:chat).start();
-        Future<bool> dispatch() async {
-          final res=Completer<Map>();
-          await messenger.handlePlatformMessage(channel.name,
-              codec.encodeMethodCall(const MethodCall('notificationReply',{
-                'text':'给旧档的答复','replyId':'inlineA','sourceMessageId':'sourceA'})),
-              (ByteData? bytes)=>res.complete(codec.decodeEnvelope(bytes!) as Map));
-          final result=await res.future;
-          await chat.pending;
-          return result['accepted']==true;
-        }
-        final first=await dispatch();
-        chat.analyzingImage=false;
-        if(restore) await db.importAll(Map<String,dynamic>.from(old));
-        final before=await db.messageById('sourceA')!=null;
-        final second=await dispatch();
-        final found=await db.messageById('inlineA')!=null;
-        print('AUD9 pendingInline restore=$restore first=$first source=$before retry=$second durable=$found');
-      } finally {
-        channel.setMethodCallHandler(null);
-        messenger.setMockMethodCallHandler(channel,null);
-        messenger.setMockMethodCallHandler(const MethodChannel('ai_companion/system'),null);
-        chat.dispose();await db.closeForTesting();
-        FlutterSecureStorage.setMockInitialValues({});
       }
     });
   }

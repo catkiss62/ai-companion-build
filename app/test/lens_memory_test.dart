@@ -1,6 +1,3 @@
-import 'package:ai_companion_localfirst/features/video/video_records.dart' show VideoRecords;
-import 'package:ai_companion_localfirst/integrations/qq_private/qq_store.dart' show QqStore;
-import 'package:ai_companion_localfirst/core/models/message_attachment.dart' show MessageAttachment;
 import 'dart:convert';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/database/brain_work_fence.dart';
@@ -16,59 +13,6 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
-  for (final mode in ['steady','badArchive','restored']) {
-    test('batch9 old media ownership $mode',() async {
-      final db=await AppDatabase.createForTesting(databaseFactoryFfi);
-      addTearDown(db.closeForTesting);
-      final at=DateTime.now();
-      final m=ChatMessage(id:'m',role:'user',content:'图片',createdAt:at);
-      await db.insertMessageWithAttachments(m,[MessageAttachment(id:'ia',messageId:'m',
-          kind:'image',originalPath:'originals/one.png',thumbnailPath:'thumbnails/one.png',
-          mimeType:'image/png',byteSize:4,width:1,height:1,source:'gallery',createdAt:at)]);
-      final backup=await db.exportAll();
-      final video=VideoRecords(db);
-      final qq=QqStore(db);
-      final handle=await db.database;
-      Future<void> deliver(String stage, Future<void> Function() transition) async {
-        final tag=await db.getSetting(AppDatabase.videoRestoreScopeKey) ?? '';
-        final q=await qq.capture();
-        final song=(await db.captureBrainWorkFence(settingKeys:const [AppDatabase.singingAuthorityRevisionKey]))!;
-        final live=LensSession()..remember(LensTurn('', '隔离测试盆栽$stage', '',keep:true));
-        await live.memory.bind(db);
-        const lease='image_vision_lease';
-        expect(await db.tryAcquireLocalLease(lease),isTrue);
-        final pic=(await db.captureBrainWorkFence(leaseKey:lease))!;
-        await db.markAttachmentVisionAnalyzing('ia',fence:pic);
-        await transition();
-        final v=await video.complete(tag,{
-          'id':'v-$stage','title':'fixture','source':'local','seconds':10,'at':at.millisecondsSinceEpoch,
-          'filename':'sample.mp4','reply':'stub','note':'','followup':false,
-        },['note'],['fixture']);
-        var l=true, g=true;
-        try{await live.memory.save(db,travel:false);} on BrainWorkInvalidated {l=false;}
-        try{await qq.discover(q,'local','group','q-$stage');} on BrainWorkInvalidated {g=false;}
-        final singing=await db.setSettingsAtomically({'song_fixture':'$stage'},workFence:song);
-        var img=false;
-        try{
-          img=(await db.completeAttachmentVisionAndCreateGeneration(attachmentId:'ia',
-            summary:'sample $stage',visionModel:'fixture',assistantMessageId:'rp$stage',
-            model:'fixture',reasoningEffort:'high',visionFence:pic))!=null;
-        } on BrainWorkInvalidated {img=false;}
-        await db.releaseLocalLease(lease);
-        final n=(await handle.query('memory_items',where:"source='lens'")).length;
-        final gcount=(await handle.query('qq_conversations')).length;
-        final jobs=(await handle.query('generation_jobs')).length;
-        final nvid=(await video.list()).length;
-        print('AUD9 cross mode=$mode stage=$stage video=$v lens=$l qq=$g song=$singing pic=$img rows=$nvid/$n/$gcount/$jobs');
-      }
-      await deliver('old',() async {
-        if(mode=='badArchive') await expectLater(db.importAll({}),throwsFormatException);
-        if(mode=='restored') await db.importAll(Map<String,dynamic>.from(backup));
-      });
-      if(mode=='restored') await deliver('new',() async {});
-    });
-  }
-
   test('分段排除同时撤回回看的派生描述，其他现场仍可保存', () async {
     final db = await AppDatabase.createForTesting(databaseFactoryFfi);
     addTearDown(db.closeForTesting);

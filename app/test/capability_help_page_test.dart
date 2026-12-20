@@ -1,7 +1,3 @@
-import 'qq_singing_portable_scope_test.dart' as auditEntry3;
-import 'overlay_generation_snapshot_test.dart' as auditEntry2;
-import 'singing_job_lifecycle_test.dart' as auditEntry1;
-import 'singing_authority_revision_test.dart' as auditEntry0;
 import 'package:ai_companion_localfirst/core/models/desire_state.dart';
 import 'package:ai_companion_localfirst/core/moe/domain/moe_models.dart';
 import 'package:ai_companion_localfirst/features/settings/capability_help_page.dart';
@@ -9,11 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-  group('batch9 singing_authority_revision',auditEntry0.main);
-  group('batch9 singing_job_lifecycle',auditEntry1.main);
-  group('batch9 overlay_generation_snapshot',auditEntry2.main);
-  group('batch9 qq_singing_portable_scope',auditEntry3.main);
   for (final scale in [1.0, 1.5]) {
     testWidgets('help sections remain readable at 320 dp and scale $scale', (tester) async {
       tester.view.physicalSize = const Size(320, 800);

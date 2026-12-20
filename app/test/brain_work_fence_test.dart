@@ -43,34 +43,6 @@ void main() {
     createdAt: DateTime.now(),
   );
 
-
-  for (final change in ['live','offline','toggle','stop','restore','replace']) {
-    test('batch9 cross-window simultaneous receipts $change',() async {
-      final t=DateTime.now();
-      await db.insertMessage(ChatMessage(id:'older-user',role:'user',content:'旧问题',createdAt:t.subtract(const Duration(minutes:2))));
-      await db.insertMessage(ChatMessage(id:'older-bot',role:'assistant',content:'旧回复',createdAt:t.subtract(const Duration(minutes:1))));
-      await db.enqueuePostTurnJob(userMessageId:'older-user',assistantMessageId:'older-bot');
-      final old=(await db.claimNextPostTurnJob())!;
-      final fence=await capture();
-      await db.tryAcquireLocalLease('chat_turn_lease');
-      final turn=await db.createGenerationTurn(user:ChatMessage(id:'turn-u',role:'user',content:'看看窗外',createdAt:t),
-        assistantMessageId:'turn-a',model:'deepseek-flash',reasoningEffort:'high');
-      final running=(await db.claimGenerationJob(turn.id))!;
-      final attempt=(await db.captureGenerationAttemptFence(running))!;
-      if(change=='offline'||change=='toggle')await db.setSetting('active_brain','0');
-      if(change=='toggle')await db.setSetting('active_brain','1');
-      if(change=='stop')await db.cancelGenerationJobByUser(turn.id);
-      if(change=='restore')await db.importAll(await db.exportAll());
-      if(change=='replace')await db.setSetting('chat_turn_lease','other-owner|9999999999999');
-      final updated=await db.setSettingsAtomically({'verify_35':'fixture'},workFence:fence);
-      final background=await db.insertBackgroundMessage(message('提醒'),fence);
-      final ended=await db.markPostTurnJobDone(old.id,old.runToken);
-      final ok=await db.completeGenerationJobIfCurrent(jobId:turn.id,runToken:running.runToken,
-        assistant:ChatMessage(id:'turn-a',role:'assistant',content:'模拟回复',createdAt:t),generationAttempt:attempt);
-      final status=(await db.generationJobById(turn.id))?.status;
-      print('AUD9 boundary35 case=$change setting=$updated reminder=$background postmark=$ended replied=$ok status=$status');
-    });
-  }
   test('late reminder and settings cannot cross a real database restore', () async {
     final backup = await db.exportAll();
     final fence = await capture();
