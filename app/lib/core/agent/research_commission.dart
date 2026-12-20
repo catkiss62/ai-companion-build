@@ -60,9 +60,11 @@ class ResearchCommission {
   }
 
   static final _attachmentRestriction = RegExp(
-    r'(?:只|仅)(?:允许|需要|能|可)?(?:基于|依据|根据|使用|用|看|读|参考)(?:我(?:提供|上传)的|这份|这些|这个|所选|本地|现有|所附|上传的|给的)*(?:附件|文件|旧资料)',
+    r'(?:只|仅)(?:允许|需要|能|可)?(?:基于|依据|根据|按|使用|用|看|读|参考)(?:我(?:提供|上传)的|这份|这些|这个|所选|本地|现有|所附|上传的|给的)*(?:附件|文件|旧资料)',
   );
+  static String _maskQuotes(String goal) => goal.replaceAllMapped(RegExp(r'「[^」]*」|“[^”]*”|『[^』]*』|"[^"]*"|`[^`]*`'), (m) => 'Ｘ' * m[0]!.length);
   static bool attachmentOnly(String goal) {
+    goal = _maskQuotes(goal);
     var restricted = false;
     for (final match in _attachmentRestriction.allMatches(goal)) {
       final before = goal.substring(0, match.start).trimRight();
@@ -72,29 +74,40 @@ class ResearchCommission {
   }
 
   static List<String> sourceTasks(String goal) {
-    final masked = goal.replaceAllMapped(RegExp(r'「[^」]*」|“[^”]*”|"[^"]*"|`[^`]*`'), (m) => 'Ｘ' * m[0]!.length);
-    if (!attachmentOnly(masked) || RegExp(r'(?:全程|整单|整个任务|两[件项](?:事)?都|全部任务|所有任务)[^，。；;\n]{0,12}(?:只|仅|不|禁|离线)').hasMatch(masked)) return const [];
+    final masked = _maskQuotes(goal);
+    if (!_localSource(masked) || RegExp(r'(?:全程|整单|整个任务|两[件项份](?:事)?都|全部任务|所有任务)[^，。；;\n]{0,12}(?:只|仅|不|禁|离线)').hasMatch(masked)) return const [];
     final separators = RegExp(r'(?:^|[。；;，,\n]\s*)(?:第[一二12][项件步](?:事)?[：:、]?|另外[一另]?[件项]?(?:事)?[：:]?|同时(?=请?联网))');
     final explicit = separators.allMatches(masked).map((m) => m.start).where((i) => i > 0).toList();
     final fallback = RegExp(r'[。；;\n](?=\s*(?:请|再|然后)?(?:联网|上网|在线核对|只根据附件|仅根据附件))');
     final cuts = explicit.isEmpty ? fallback.allMatches(masked).map((m) => m.start).toList() : explicit;
     if (cuts.length != 1) return const [];
     final parts = [goal.substring(0,cuts.single), goal.substring(cuts.single).replaceFirst(RegExp(r'^[。；;，,\n]\s*'),'')];
-    final local = parts.where(attachmentOnly).toList();
+    final local = parts.where(_localSource).toList();
     if (local.length != 1) return const [];
     final remote = parts.firstWhere((p) => p != local.single);
     final remoteInstruction = masked.substring(parts.first == remote ? 0 : cuts.single,
         parts.first == remote ? cuts.single : masked.length);
     if (_explicitOffline(remoteInstruction) ||
         !RegExp(r'(?:联网|上网|在线)(?:去|来|再|帮我)?(?:查|读|核|搜|看|获取|确认|对照|比较|访问|打开)').hasMatch(remoteInstruction)) return const [];
-    if (RegExp(r'(?:[，,。；;]\s*)(?:不要|不用|禁止|全程不)(?:联网|上网)[。！!\s]*$').hasMatch(goal)) return const [];
+    if (RegExp(r'(?:[，,。；;]\s*)(?:不要|不用|不准|禁止|全程不|不)(?:联网|上网)[。！!\s]*$').hasMatch(goal)) return const [];
     return parts;
   }
 
-  static bool offline(String goal) => sourceTasks(goal).isEmpty && (attachmentOnly(goal) || _explicitOffline(goal));
+  static bool _localSource(String goal) => attachmentOnly(goal) || _explicitOffline(_maskQuotes(goal));
+  static bool offline(String goal) => _localSource(goal) && sourceTasks(goal).isEmpty;
   static bool _explicitOffline(String goal) => RegExp(
-    r'(?:不需要|不允许|不要|不用|不必|无需|禁止|别|不得|不能)(?:再|去|主动)?(?:联网|上网|网络搜索|外部检索)|离线(?:完成|整理|处理)',
+    r'(?:不需要|不允许|不要|不用|不必|无需|禁止|别|不得|(?<!能)不能|不准|(?<!能)不)(?:再|去|主动)?(?:联网|上网|网络搜索|外部检索)|离线(?:完成|整理|处理)',
   ).hasMatch(goal);
+
+  // A rewritten or resumed order must enforce the same limit when executing
+  // tools as when offering them. Preserve it in the saved order itself.
+  static String preserveOffline(String previous,String latest,String rewritten) {
+    final permit = RegExp(r'(?:现在|这次|改为|改成)(?:可以|允许)?(?:联网|上网)').hasMatch(_maskQuotes(latest));
+    if (!offline(rewritten) && (offline(latest) || offline(previous) && !permit)) {
+      return '全程不联网。$rewritten';
+    }
+    return rewritten;
+  }
 
   static const _reportVerb =
       r'保存|写入|写回|存为|另存|输出|生成|交付|写成|写一份|创建|修改|更新|覆盖|落盘';
@@ -324,7 +337,7 @@ class ResearchCommission {
       for (var i=0; i<tasks.length; i++) {
         final task = tasks[i];
         cancellation.throwIfCancelled();
-        final local = attachmentOnly(task);
+        final local = offline(task);
         final named = reportTargets(task);
         final childActions = WorkHostActions.requested(task);
         Map<String,Object?> result;

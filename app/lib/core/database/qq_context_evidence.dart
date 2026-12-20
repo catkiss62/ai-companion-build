@@ -28,7 +28,7 @@ class QqContextEvidence {
   // App chat and the QQ client have different defaults. The client already
   // has an explicit conversation scope. App chat needs a user-owned cue.
   static bool archiveRequest(String raw) {
-    final q = raw.trim();
+    final q = QqHistoryCatalog.ownerCue(raw);
     if (q.isEmpty || _decline.hasMatch(q) || _narration(q)) return false;
     if (!_channel.hasMatch(q) && RegExp('qq(音乐|飞车|浏览器|邮箱|空间|输入法)',caseSensitive:false).hasMatch(q)) return false;
     return _archiveShortcut.hasMatch(q) || QqHistoryCatalog.request(q) ||
@@ -170,7 +170,8 @@ class QqContextEvidence {
       final reply=history[i], question=history[i+1];
       if(!reply.isAssistant || !question.isUser ||
           question.createdAt.millisecondsSinceEpoch<reset) return null;
-      final previous=question.content.trim();
+      final previous=QqHistoryCatalog.ownerCue(question.content);
+      if (previous.isEmpty) return null;
       final namedQuestion = !archiveRequest(previous) && !_continue.hasMatch(previous);
       if (namedQuestion && (!_ask.hasMatch(previous) || _decline.hasMatch(previous) ||
           _narration(previous))) return null;
@@ -229,7 +230,7 @@ class QqContextEvidence {
   // distinct from an ordinary question so a miss never expands to App chat.
   static Future<({String text,QqContextEvidence? evidence,bool lookedUp})> read(
     DatabaseExecutor sql, String query, {String? ownerText, String? previousQuestion,DateTime? now,List<ChatMessage> history=const []}) async {
-    final user = (ownerText ?? query).trim();
+    final user = QqHistoryCatalog.ownerCue(ownerText ?? query);
     const none = (text:'', evidence:null, lookedUp:false);
     if (user.isEmpty || _decline.hasMatch(user) || _narration(user)) return none;
     String cue = user;
@@ -250,7 +251,7 @@ class QqContextEvidence {
         if(user.contains('往前')) anchor=prior.anchor-1;
       } else if (_continue.hasMatch(user) && previousQuestion != null &&
           archiveRequest(previousQuestion)) {
-        cue = previousQuestion;
+        cue = QqHistoryCatalog.ownerCue(previousQuestion);
       } else if (!_ask.hasMatch(user)) {
         return none;
       }

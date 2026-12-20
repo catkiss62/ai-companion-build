@@ -99,7 +99,7 @@ void main(){
   });
   for(final route in ['first','second','plan']){
     final second = route == 'second';
-    for(final action in ['direct','choose','switch_family','cancel']){
+    for(final action in ['direct','choose','switch_family','cancel','withdraw','no_tools']){
       test('real $route channel $action chooses the optional entry without per-turn planning',()async{
         final files=await Directory.systemTemp.createTemp('optional-agent-');
         final previous=PathProviderPlatform.instance;PathProviderPlatform.instance=_Paths(files.path);
@@ -139,11 +139,17 @@ void main(){
           if (route=='plan') expect(request.url.host,'api.minimax.cn');
           finals++;expect(request.url.host=='relay.invalid',second);
           if(finals==1){
+            if(action=='no_tools'){
+              expect(names,isEmpty);
+              return _reply({'content':'「好。」'});
+            }
             expect(names,['agent_request']);
             if(action!='direct')return _reply(_call('agent_request',
               {'goal':'我想核实一下自己有哪些实际能力','families':['system']}),finish:'tool_calls');
           }else{
-            expect(names,everyElement('agent_request'));expect(jsonEncode(body['messages']),contains('system_self.read'));
+            expect(names,everyElement('agent_request'));
+            if(action!='withdraw')expect(jsonEncode(body['messages']),contains('system_self.read'));
+            if(action=='withdraw')expect(jsonEncode(body['messages']),contains('"outcomes":[]'));
             expect(jsonEncode(body['messages']),contains('outcomes'));
           }
           return _reply({'content':'「嗯，我知道了。」'});
@@ -151,7 +157,10 @@ void main(){
           jsonEncode({'choices':[{'message':{'content':'{}'},'finish_reason':'stop'}]}),200)));
         try{
           await db.tryAcquireLocalLease('chat_turn_lease');
-          final job=await db.createGenerationTurn(user:ChatMessage(id:'u',role:'user',content:'今天就随便聊聊吧',createdAt:DateTime.now()),
+          final job=await db.createGenerationTurn(user:ChatMessage(id:'u',role:'user',content:switch(action){
+            'withdraw'=>second?'这次不用检查':'算了别查了',
+            'no_tools'=>'不要调用任何工具，也不要检查系统',
+            _=>'今天就随便聊聊吧'},createdAt:DateTime.now()),
             assistantMessageId:'a',model:'first-configured',reasoningEffort:'high');
           final source=(await ConversationSourceStore.captureMessage(await db.database,'u'))!;
           final key='${source.contentHash}:${source.revision}';
@@ -167,8 +176,8 @@ void main(){
             expect(result.status,'cancelled_by_user');expect(await db.messageById('a'),isNull);
           }else{
             expect(result.status,'completed',reason:result.error?.toString());
-            expect(finals,action=='direct'?1:2);
-            expect(plans,switch(action){'direct'=>0,'switch_family'=>3,_=>2});
+            expect(finals,action=='direct'||action=='no_tools'?1:2);
+            expect(plans,switch(action){'direct'||'withdraw'||'no_tools'=>0,'switch_family'=>3,_=>2});
             for (final requests in [plannerRequests,writerRequests]) {
               for (var i=1;i<requests.length;i++) {
                 final previous=requests[i-1];
@@ -190,7 +199,7 @@ void main(){
               expect(messages.where((m)=>m['content']==OnDemandAgentEntry.prompt),isEmpty);
             }
             final records=await db.recentAgentToolOutcomeRecords(limit:10);
-            expect(records.where((r)=>r.toolId=='system_self.read'),hasLength(action=='direct'?0:1));
+            expect(records.where((r)=>r.toolId=='system_self.read'),hasLength(plans==0?0:1));
             expect(records.where((r)=>r.toolId=='album.search'),hasLength(action=='switch_family'?1:0));
             expect((await db.messageById('a'))!.content,isNot(contains('agent_request')));
           }

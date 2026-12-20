@@ -1,3 +1,4 @@
+import 'read_instruction.dart';
 import 'fishbowl_tools.dart';
 import '../mcp/cedar_outcome_attachments.dart';
 import '../ai/first_channel_model.dart';
@@ -327,6 +328,11 @@ class AgentToolRunner {
     PendingMediaOwner? pendingMediaOwner,
   }) async {
     cancellationToken?.throwIfCancelled();
+    if (origin == AgentToolOrigin.userTurn && ReadInstruction(latestUserText).blocks(call.toolId)) {
+      return AgentToolResult(toolId:call.toolId, status:AgentToolStatus.blocked,
+          errorCode:'user_declined_tool', displayText:'已按本轮要求跳过',
+          promptData:'用户已明确排除此操作，未执行。不要改写参数重试。');
+    }
     if (call.validationError.isNotEmpty) return AgentToolResult(
       toolId:call.toolId,status:AgentToolStatus.blocked,displayText:'工具参数需要修正',
       errorCode:call.validationError,continuationRecommended:true,
@@ -2272,11 +2278,14 @@ ${lines.join('\n')}
 
   Future<AgentToolResult> _readQq(AgentToolCall call,String latest,String userMessageId,GenerationCancellationToken? cancellation) async {
     cancellation?.throwIfCancelled();
+    final ownerCue=QqHistoryCatalog.ownerCue(latest);
+    if (ownerCue.isEmpty) return AgentToolResult(toolId:call.toolId,status:AgentToolStatus.blocked,
+        errorCode:'qq_owner_scope',displayText:'本轮未读取 QQ 档案',promptData:'用户未授权此读取，不要重试。');
     final instant=await _historyAnchor(userMessageId);
     final result=await (await db.database).transaction((txn) async {
       final reader=QqHistoryReader(txn);
       final prior=await QqContextEvidence.resumeForTool(txn,latest,userMessageId);
-      final cue=prior?.cue??latest;
+      final cue=prior?.cue??ownerCue;
       final boundary=prior!=null && latest.contains('往前')?prior.anchor:null;
       final window=QqHistoryCatalog.windowFor(cue,prior?.reference??instant);
       final requestedKind=QqHistoryCatalog.kindFor(cue);

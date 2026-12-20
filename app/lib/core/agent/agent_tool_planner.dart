@@ -1,3 +1,4 @@
+import 'read_instruction.dart';
 import 'fishbowl_tools.dart';
 import 'semantic_tool_route.dart';
 import '../../integrations/qq_private/qq_history_catalog.dart';
@@ -25,13 +26,14 @@ class AgentToolPlanner {
 
   static AgentToolPlan? routeLocally(String latestUserText) {
     final text = latestUserText.replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (text.isEmpty) return null;
+    final limits = ReadInstruction(text);
+    if (text.isEmpty || limits.noTools) return null;
 
     // A deliberately explicit escape hatch for deterministic self-inspection.
     // Only a prefix on the latest user turn qualifies; quoted/mid-sentence
     // mentions remain ordinary conversation.
     const systemCommand = '【检查系统】';
-    if (text.startsWith(systemCommand)) {
+    if (!limits.noSystem && text.startsWith(systemCommand)) {
       final request = text.substring(systemCommand.length).trim();
       final wantsOutcomes = RegExp(
         r'(最近|刚才|上次|结果|记录|调用|行动|执行|工具|联网|搜索|mcp)',
@@ -242,7 +244,7 @@ class AgentToolPlanner {
     if (explicitDevice) {
       add(AgentToolRegistry.deviceContextRead.id, const {});
     }
-    if (explicitSystemSelf) {
+    if (explicitSystemSelf && !limits.noSystem) {
       add(
         AgentToolRegistry.systemSelfRead.id,
         {
@@ -395,6 +397,7 @@ class AgentToolPlanner {
     }
     // Island schemas are available only in the scoped private-agent session.
     toolIds.removeWhere(FishbowlTools.owns);
+    toolIds.removeWhere(ReadInstruction(text).blocks);
     if (toolIds.isEmpty) return const <Map<String, Object?>>[];
     return AgentToolRegistry.userTurnModelCallable
           .where((tool) => toolIds.contains(tool.id))

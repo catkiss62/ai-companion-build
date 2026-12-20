@@ -1,5 +1,6 @@
 import 'package:sqflite/sqflite.dart';
 import '../../core/memory/original_policy.dart';
+import '../../core/agent/read_instruction.dart';
 import 'qq_display_names.dart';
 
 /// Read-only directory shared by App retrieval and the owner's QQ adapter.
@@ -105,8 +106,34 @@ class QqHistoryCatalog {
     final clause=_targetClause(query);
     return _explicitGroup(clause)!=null || RegExp(r'这个群|那个群|名为|叫.{1,80}的群').hasMatch(clause);
   }
+  // Resolve the owner's words before accepting any model query or cursor.
+  static String ownerCue(String raw) {
+    final instruction = ReadInstruction(raw);
+    if (instruction.noTools) return '';
+    final text = instruction.text;
+    if (text != raw.trim() && !RegExp(r'群|私聊|QQ|查|看|翻|找|搜|读',caseSensitive:false).hasMatch(text)) return '';
+    final normalized = text.replaceAll(RegExp(r'(?:只|仅)(?=查|看|翻|搜|读)'), '');
+    if (!ReadInstruction.decline.hasMatch(normalized)) return normalized;
+    final kept = <String>[];
+    for (final clause in normalized.split(ReadInstruction.split)) {
+      final denial = ReadInstruction.decline.firstMatch(clause);
+      if (denial == null) {
+        kept.add(clause);
+        continue;
+      }
+      final object = clause.substring(denial.end);
+      if (RegExp(r'系统|工作区|报告-|天气').hasMatch(object) && !object.contains('群')) continue;
+      final denied = _explicitGroup('查$object');
+      final allowed = _explicitGroup(_targetClause(kept.join('，')));
+      if (denied != null && allowed != null && denied != allowed) continue;
+      kept.clear();
+    }
+    final cue = kept.join('，').trim();
+    return _explicitGroup(cue) != null || kindFor(cue)=='private' ? cue : '';
+  }
+
   static bool request(String query) {
-    final text=query.trim();
+    final text=ownerCue(query);
     if(RegExp(r'^(?:请|先|你)?(?:不要|不用|别|无需)|^(?:如果|假如|假设|比如|[>“「"])').hasMatch(text)) return false;
     if(RegExp(r'开发|实现|设计|新增功能|修改代码|接口怎么|怎么接入|如何接入').hasMatch(text)) return false;
     return (kindFor(text)!='all' || RegExp(r'QQ.{0,10}(历史|记录|说过|聊过)',caseSensitive:false).hasMatch(text)) &&

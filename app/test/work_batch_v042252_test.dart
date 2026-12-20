@@ -463,6 +463,27 @@ void main() {
       expect(result['tasks'],hasLength(2));
     });
   }
+  test('offline constraint survives a rewritten goal and refuses external I/O',()async{
+    final revised=ResearchCommission.preserveOffline('不联网完成','把摘要缩短','重新整理摘要');
+    final amended=ResearchCommission.preserveOffline('整理两份资料','不准联网','重新整理摘要');
+    expect(ResearchCommission.offline(ResearchCommission.preserveOffline(revised,'现在可以联网','联网查项目')),isFalse);
+    for(final goal in ['不联网完成','两份都只读，不准联网','只按附件概括',revised,amended]){
+      expect(ResearchCommission.offline(goal),isTrue,reason:goal);
+      var attempts=0,requests=0;
+      await ResearchCommission.run(goal:goal,context:[],cancellation:GenerationCancellationToken(),progress:(_,__){},
+        transport:MockClient((_)async{requests++;return http.Response('unexpected',200);}),
+        plan:(_)async=>plan(attempts++==0?call(ResearchCommission.read,{'repository':'octocat/hello-world'}):null));
+      expect(requests,0,reason:goal);
+    }
+    for(final goal in ['第一项只按附件，第二项联网查项目','第一项不联网完成。第二项联网核对项目']){
+      final split=ResearchCommission.sourceTasks(goal);
+      expect(split.map(ResearchCommission.offline),[true,false]);
+      expect(ResearchCommission.offline(goal),isFalse);
+    }
+    expect(ResearchCommission.offline('查一下“不联网完成”的出处'),isFalse);
+    expect(ResearchCommission.offline('能不能联网查看'),isFalse);
+  });
+
   test('global offline clause still covers both goals',(){
     expect(ResearchCommission.offline('第一项只根据附件。第二项联网核对项目。全程不要联网'),true);
   });

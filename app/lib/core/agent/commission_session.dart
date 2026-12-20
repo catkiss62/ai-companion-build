@@ -318,6 +318,7 @@ class CommissionSession {
             effectiveGoal = '只根据附件。$effectiveGoal';
           }
         }
+        effectiveGoal = ResearchCommission.preserveOffline(previousGoal,latestInstruction,effectiveGoal);
         record['orderGoal'] = effectiveGoal;
         record['htmlExpected'] = ResearchCommission.requestsHtml(effectiveGoal);
       }
@@ -328,8 +329,7 @@ class CommissionSession {
         previousTargets.clear();
         savedReadmes.clear();
       }
-      final offline = ResearchCommission.offline(effectiveGoal) ||
-          previousGoal != null && (ResearchCommission.offline(previousGoal) || ResearchCommission.offline(goal));
+      final offline = ResearchCommission.offline(effectiveGoal);
       final requestedActions = recentContext ? <String>{} : WorkHostActions.requested(effectiveGoal).difference(omitted);
       // A workspace JSON can be imported or edited outside the app. Only the
       // original user request on this installation can authorize a resumed action.
@@ -534,7 +534,7 @@ class CommissionSession {
         catalog.add(imageMessage);
       }
       final sourceTasks = ResearchCommission.sourceTasks(effectiveGoal);
-      final quizGoal = sourceTasks.isEmpty ? effectiveGoal : sourceTasks.firstWhere((s) => !ResearchCommission.attachmentOnly(s));
+      final quizGoal = sourceTasks.isEmpty ? effectiveGoal : sourceTasks.firstWhere((s) => !ResearchCommission.offline(s));
       final quiz = recentContext || offline ? null : (resuming && quizChoices.isNotEmpty && quizChoices.first.containsKey('options')
           ? WorkQuiz.requested(quizGoal) ?? Uri.parse(WorkQuiz.example) : WorkQuiz.requested(quizGoal));
       if(quiz != null) {

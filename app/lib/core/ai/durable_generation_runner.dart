@@ -1,3 +1,4 @@
+import '../agent/read_instruction.dart';
 import '../memory/original_recall.dart';
 import '../reference/world_book_history_policy.dart';
 import '../fishbowl/island_photo_library.dart';
@@ -1638,8 +1639,9 @@ class DurableGenerationRunner {
         // Never send its optional entry or sticker instructions to the planner.
         final exchanges = <Map<String,Object?>>[];
         final entryKeys=<String>{};
+        final limits = ReadInstruction(user.content);
         while(true) {
-          final offer=!songOnly && !agentProgress.stalled && agentPlanningRounds<planningRoundLimit() &&
+          final offer=!songOnly && !limits.noTools && !agentProgress.stalled && agentPlanningRounds<planningRoundLimit() &&
               agentToolCalls<toolCallLimit();
           final commissionOutcome = agentToolResults
               .where((r) => r.toolId == 'creative_work.commission').lastOrNull;
@@ -1662,7 +1664,8 @@ class DurableGenerationRunner {
           final request=OnDemandAgentEntry.parse(result.toolCalls);
           final key=request==null ? '' : '${request.goal}|${(request.families.toList()..sort()).join(',')}|${agentProgress.revision}';
           final entryResults=<AgentToolResult>[];
-          if(request!=null && entryKeys.add(key)) {
+          if(request!=null && entryKeys.add(key) &&
+              !(limits.noSystem && request.families.length == 1 && request.families.contains('system'))) {
             final reads=request.toolIds(cedarConfigured:cedarConfigured,
               cedarBlindPlay:blindPlayRequested || agentToolResults.any((r)=>r.toolId.startsWith('cedar_toy.')));
             final readOrder = PlanningToolOrder();
@@ -1685,6 +1688,7 @@ class DurableGenerationRunner {
                 if(goal.slot==TurnEffectSlot.creativeControl) ids.add('creative_work.stop');
               }
               ids.removeAll(deferredToolIds);
+              ids.removeWhere(limits.blocks);
               final definitions=readOrder.arrange(request.definitions(ids));
               if(definitions.isEmpty) break;
               agentPlanningRounds++;

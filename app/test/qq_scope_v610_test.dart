@@ -54,6 +54,39 @@ void main() {
     await db.closeForTesting();
   });
 
+  test('a withdrawn or quoted request cannot be restored by the planner',()async{
+    for(final text in ['别查$question','看看昨天松林客栈群里说了什么，算了别查了',
+        '昨天松林客栈群里说了什么，不用查记录','他说「$question」','不要调用任何工具，$question']){
+      expect(QqHistoryCatalog.request(text),isFalse,reason:text);
+      final context=await QqContextEvidence.read(sql,question,ownerText:text);
+      expect(context.lookedUp,isFalse,reason:text);
+      expect(context.text,isEmpty);
+      for(final result in [await call(text,'qq_history.search',{'query':question}),
+          await call(text,'qq_history.read',{'conversation_id':cid('pine')})]){
+        expect(result.succeeded,isFalse,reason:text);
+        expect(result.promptData,isNot(contains('白纸')));
+      }
+    }
+    for(final text in ['【检查系统】查系统，算了别查了','这次不用检查','不要调用任何工具，也不要检查系统']){
+      expect((await call(text,'system_self.read',{'scope':'facts'})).succeeded,isFalse,reason:text);
+    }
+  });
+
+  test('scoped exclusion preserves an allowed archive and its date, even on a forced read',()async{
+    await put('bay1','蓝湾昨夜',previous,group:'bay');
+    await put('bay2','蓝湾今天',today,group:'bay');
+    await sql.transaction((tx)=>QqDisplayNames.write(tx,owner,group:'bay',name:'蓝湾'));
+    for(final text in ['只查昨天蓝湾群，不要查松林客栈群','不要查松林客栈群，只查昨天蓝湾群']){
+      final context=await QqContextEvidence.read(sql,question,ownerText:text);
+      expect(context.text,contains('蓝湾昨夜'),reason:text);
+      expect(context.text,isNot(contains('白纸')));
+      expect(context.text,isNot(contains('蓝湾今天')));
+      expect((await call(text,'qq_history.read',{'conversation_id':cid('bay')})).promptData,contains('蓝湾昨夜'));
+      expect((await call(text,'qq_history.read',{'conversation_id':cid('pine')})).succeeded,isFalse);
+      expect((await call(text,'qq_history.search',{'query':question})).promptData,isNot(contains('白纸')));
+    }
+  });
+
   test('unknown bare group never widens to another archive, even with a rewritten tool query',() async {
     const unknown='昨天蓝鲸群里说了什么？';
     final context=await QqContextEvidence.read(sql,unknown);
