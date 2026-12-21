@@ -56,7 +56,8 @@ class _Exam extends MemoryExam22 {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
-  for (final scenario in ['continue','resume','wrong-scope','wrong-input']) {
+  for (final scenario in ['continue','resume','wrong-scope','wrong-input',
+      'changed-tail','changed-judge','changed-legacy']) {
     test('R12 2.2 $scenario keeps paid scope isolated and counts actual extractions',() async {
       final temp = await Directory.systemTemp.createTemp('exam-r12-');
       final paths = PathProviderPlatform.instance;
@@ -71,6 +72,10 @@ void main() {
         await settings.close();
         await temp.delete(recursive:true);
       });
+      late final _Exam exam;
+      final judgeOnly = scenario=='changed-judge';
+      var changed = false;
+      var summaries = 0;
       messenger.setMockMethodCallHandler(OfficialMemoryExam.channel,(call) async {
         final d = jsonDecode(call.arguments as String);
         switch (d['op']) {
@@ -82,16 +87,23 @@ void main() {
               {'turn':n,'time':'2026-09-01T12:00:0$n+08:00','user':'history $n','assistant':'ok $n'}]});
           case 'timeline':
             return jsonEncode({'tail':[
-              {'turn':3,'time':'2026-09-01T12:01:01+08:00','user':'TAIL-ONLY','assistant':'ok'}],
+              {'turn':3,'time':'2026-09-01T12:01:01+08:00',
+                'user':changed && scenario=='changed-tail' ? 'REPLACED' : 'TAIL-ONLY','assistant':'ok'}],
               'steps':[for(int n=0;n<2;n++)
-                {'time':'2026-09-01T12:02:0$n+08:00','user':'hello $n','visible':3+n}]});
+                {'time':changed && scenario=='changed-legacy' && n==0
+                    ? '2026-09-01T12:01:59+08:00' : '2026-09-01T12:02:0$n+08:00',
+                  if(changed && judgeOnly && n==1) 'suffix':'new question',
+                  'user':'hello $n','visible':3+n}]});
           case 'judge':
             if ((d['calls'] as List).isEmpty) {
               return jsonEncode({'call':{'prompt':'judge','tag':'judge','stamp':'abc','maxTokens':500}});
             }
+            if (judgeOnly && d['k']==0) exam.stop();
             return jsonEncode({'result':{'id':d['id'],'k':d['k'],'score':1}});
           case 'item_report':return jsonEncode({'id':d['id'],'score':1.0});
-          case 'summary':return jsonEncode({'complete':d['results'].length==2});
+          case 'summary':
+            summaries++;
+            return jsonEncode({'complete':d['results'].length==2});
           case 'release':return '{}';
           default:throw StateError('Unexpected operation');
         }
@@ -100,17 +112,17 @@ void main() {
       final scratch = Directory('$root/question');
       final calls = <String>[], prompts = <String>[];
       int count(String lane) => calls.where((e)=>e==lane).length;
-      late final _Exam exam;
       exam = _Exam(settings,calls,prompts,(stage) {
-        if (scenario!='continue' && stage.contains('作答 2 / 2')) exam.stop();
+        if (scenario!='continue' && !judgeOnly && stage.contains('作答 2 / 2')) exam.stop();
       });
       await exam.run();
       if (scenario!='continue') {
         final paused = await exam.status();
         expect(paused['state'],'paused',reason:paused.toString());
-        expect(paused['answered'],1);
+        expect(paused['answered'],judgeOnly ? 2 : 1);
+        expect(paused['judged'],judgeOnly ? 1 : 0);
         expect(count('memory_extraction'),4);
-        expect(await scratch.exists(),isTrue);
+        expect(await scratch.exists(),!judgeOnly);
         expect(await MemoryExam22('dev','NAT',(_){},useQwen:true).status(),isEmpty);
         expect(await MemoryExam22('dev','NAT',(_){}).status(),isEmpty);
         if (scenario.startsWith('wrong-')) {
@@ -124,6 +136,30 @@ void main() {
                   where:"id='live-4-a'"),1);
             }
           } finally { await db.close(); }
+        }
+        if (scenario.startsWith('changed-')) {
+          if (scenario=='changed-legacy') {
+            final db = await databaseFactoryFfi.openDatabase('$root/journal.sqlite');
+            try {
+              const where = "key='answer:one:0'";
+              final row = (await db.query('records',where:where)).single;
+              final answer = jsonDecode(row['value'] as String) as Map;
+              expect(answer.remove('question_scope_v1'),isNotEmpty);
+              await db.update('records',{'value':jsonEncode(answer)},where:where);
+            } finally { await db.close(); }
+          }
+          changed = true;
+          final previousCalls = calls.length, previousSummaries = summaries;
+          await _Exam(settings,calls,prompts,(_){}).run();
+          final blocked = await exam.status();
+          expect(blocked['state'],'paused');
+          expect(blocked['error'],contains('试卷'));
+          for (final key in ['answered','judged','done','turns','usage','summary']) {
+            expect(blocked[key],paused[key]);
+          }
+          expect(calls,hasLength(previousCalls));
+          expect(summaries,previousSummaries);
+          changed = false; // The original paper still resumes without re-paying.
         }
         await _Exam(settings,calls,prompts,(_){}).run();
       }

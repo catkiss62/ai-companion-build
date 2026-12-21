@@ -1,5 +1,11 @@
 part of 'memory_benchmark.dart';
 
+class _QuestionMismatch22 implements Exception {
+  const _QuestionMismatch22();
+}
+
+typedef _Timeline22 = ({List tail, List steps, String scope, bool complete});
+
 /// The official Python package owns the release, script, rubrics, judge
 /// conversation and scores. Only the system under test and transport live here.
 class MemoryExam22 with _ExamJournal {
@@ -249,6 +255,7 @@ class MemoryExam22 with _ExamJournal {
     OfficialMemoryExam.occupied = true;
     Database? journal;
     DeepSeekClient? transport;
+    var mismatch = false;
     try {
       _plan = await plan();
       final items = _plan['items'] as List;
@@ -294,7 +301,8 @@ class MemoryExam22 with _ExamJournal {
             final cutoff = q['cutoff'] as int;
             final id = q['id'] as String;
             final steps = q['steps'] as int;
-            if (await get(db,'answer:$id:${steps-1}') == null) {
+            final timeline = await _checkedTimeline(q);
+            if (!timeline.complete) {
               final base = live ??= await AppDatabase.simulation(databaseFactory,index,directory:home);
               for (final k in ['deepseek_model','model','deepseek_reasoning_effort','reasoning_effort']) {
                 final setting = await settings.getSetting(k);
@@ -324,7 +332,7 @@ class MemoryExam22 with _ExamJournal {
               await index.waitForIndex();
               await base.close();
               live = null;
-              await _answer(dir,home,q,index);
+              await _answer(dir,home,q,index,timeline);
             }
             _check();
             await _judge(id,steps);
@@ -351,9 +359,10 @@ class MemoryExam22 with _ExamJournal {
       await put(db,'state','completed');
     } catch (error) {
       if (journal == null) rethrow;
-      final pause = error is _Stopped || _session.stopped;
+      mismatch = error is _QuestionMismatch22;
+      final pause = mismatch || error is _Stopped || _session.stopped;
       await put(journal,'state',pause?'paused':'error');
-      await put(journal,'error',pause?null:
+      await put(journal,'error',mismatch?'试卷与已保存的答题记录不匹配，已暂停并保留原答案、判分和用量。':pause?null:
           error is RecallFailure?'${error.message} 已保留断点，未混用其他检索结果。':
           error is PlatformException?'原卷校验或判分格式异常，已保留断点':error.runtimeType.toString());
     } finally {
@@ -363,7 +372,7 @@ class MemoryExam22 with _ExamJournal {
           try {
             await put(journal,'stage',_stage);
             if (_meterFailed) await put(journal,'missing',true);
-            if (await get(journal,'state')!='completed') await _summarize();
+            if (!mismatch && await get(journal,'state')!='completed') await _summarize();
           } finally { await journal.close(); }
         }
       } finally {
@@ -384,6 +393,45 @@ class MemoryExam22 with _ExamJournal {
           createdAt:time.add(const Duration(milliseconds:1))));
     await e.dailyContinuity.maybeRefresh(now:time);
     await e.memoryMaintenance.maybeRun(at:time);
+  }
+
+  // Check paid answers before any replay, even if only judging is left.
+  // The SQLite schema can change independently of the original paper.
+  Future<_Timeline22> _checkedTimeline(Map q) async {
+    final id = q['id'] as String;
+    final script = await _native('timeline',{'id':id});
+    final steps = script['steps'] as List;
+    final tail = script['tail'] as List;
+    if (steps.isEmpty || steps.length != q['steps']) throw const _QuestionMismatch22();
+    final scope = sha256.convert(utf8.encode(jsonEncode([
+      revision, split, board, track, await get(_log,'run_id'), id, q['persona'], q['cutoff'],
+      [for (final t in tail) [t['turn'],t['time'],t['user'],t['assistant']]],
+      [for (final t in steps) [t['visible'],t['time'],t['user'],t['suffix']]],
+    ]))).toString();
+    final prefix = 'answer:$id:';
+    final saved = Sqflite.firstIntValue(await _log.rawQuery(
+        'SELECT COUNT(*) FROM records WHERE substr(key,1,?)=?',[prefix.length,prefix]))!;
+    // Judging only begins after every answer was stored. A prior judge or
+    // review with an incomplete answer set cannot be reused after a script
+    // grew, even for journals that predate the fingerprint.
+    if (saved > steps.length || (saved < steps.length &&
+        (await get(_log,'judge:$id:0') != null || await get(_log,'review:$id:0') != null))) {
+      throw const _QuestionMismatch22();
+    }
+    for (int k=0;k<saved;k++) {
+      final answer = await get(_log,'$prefix$k');
+      final turn = steps[k];
+      // Legacy journals have no script hash. Check every field they did
+      // record, without inventing provenance for an unrecorded tail.
+      if (answer is! Map || answer['id']!=id || answer['k']!=k ||
+          answer['persona']!=q['persona'] || answer['cutoff']!=q['cutoff'] ||
+          answer['visible']!=turn['visible'] || answer['user']!=turn['user'] ||
+          answer['now']!=turn['time'] || answer['answer'] is! String ||
+          (answer.containsKey('question_scope_v1') && answer['question_scope_v1']!=scope)) {
+        throw const _QuestionMismatch22();
+      }
+    }
+    return (tail:tail, steps:steps, scope:scope, complete:saved==steps.length);
   }
 
   // The scratch database already contains the extracted memories and the
@@ -423,15 +471,13 @@ class MemoryExam22 with _ExamJournal {
 
   // The persistent person database is closed before copying. A paused or
   // interrupted question can retain only its own working copy.
-  Future<void> _answer(Directory root,Directory home,Map q,LocalSemanticIndex index) async {
+  Future<void> _answer(Directory root,Directory home,Map q,LocalSemanticIndex index,
+      _Timeline22 timeline) async {
     final id = q['id'] as String;
-    final script = await _native('timeline',{'id':id});
-    final steps = script['steps'] as List;
-    final tail = script['tail'] as List;
-    if (steps.length!=q['steps']) throw StateError('脚本不完整');
+    final steps = timeline.steps;
+    final tail = timeline.tail;
     final scratch = Directory('${root.path}/question');
-    final scope = sha256.convert(utf8.encode(jsonEncode([revision, AppDatabase.schemaVersion,
-      split, board, track, await get(_log,'run_id'), q, tail, steps]))).toString();
+    final scope = '${AppDatabase.schemaVersion}:${timeline.scope}';
     // For live scripts a different vector cache also protects the base index.
     final local = board=='NAT' ? LocalSemanticIndex(
         cacheFile:() async=>File('${scratch.path}/vectors.json')) : index;
@@ -517,6 +563,7 @@ class MemoryExam22 with _ExamJournal {
           if (_events==before) await _missingUsage();
           final trace=built.recallTrace?.snapshot(messages,'exam');
           answer={'id':id,'k':k,'persona':q['persona'],'cutoff':q['cutoff'],
+            'question_scope_v1':timeline.scope,
             'visible':visible,'user':text,'now':t['time'],'answer':reply['text'],
             'model':reply['model'],'provider':reply['provider'],'fallback':reply['fallback'],
             'trace':trace,'semantic_index':local.status};
