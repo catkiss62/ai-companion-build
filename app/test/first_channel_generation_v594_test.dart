@@ -321,7 +321,10 @@ void main() {
           expect(result.assistant!.model, expected);
           if (scenario.endsWith('_error_draft')) {
             expect(calls, [expected]);
-            expect(result.assistant!.content, contains('我在听，继续聊。'));
+            // The existing draft renderer may break a line at punctuation.
+            // All text, punctuation and quotes must survive once, in order.
+            expect(result.assistant!.content.replaceAll('\n', ''), '「我在听，继续聊。」');
+            expect((await db.generationJobById(job.id))!.partialContent, result.assistant!.content);
             expect((await db.generationJobById(job.id))!.status, 'awaiting_confirmation');
           }
           expect((await db.generationJobById(job.id))!.model, 'job-official');
