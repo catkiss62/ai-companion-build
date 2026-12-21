@@ -43,7 +43,8 @@ jobs:
         run: >
           flutter test --timeout 150s --reporter expanded
           test/r125_song_backup_test.dart test/song_cloud_store_test.dart
-          test/r126_island_media_test.dart test/fishbowl_ui_v567_test.dart test/fishbowl_album_v567_test.dart test/fishbowl_gallery_v577_test.dart
+          test/r126_island_media_test.dart test/fishbowl_ui_v567_test.dart test/fishbowl_fee_v569_test.dart
+          test/fishbowl_album_v567_test.dart test/fishbowl_gallery_v577_test.dart
           test/singing_job_lifecycle_test.dart test/singing_record_playback_test.dart
           test/singing_performance_test.dart test/singing_authority_revision_test.dart
           test/singing_chat_surfaces_test.dart test/qq_singing_portable_scope_test.dart
