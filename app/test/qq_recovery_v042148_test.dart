@@ -59,6 +59,29 @@ void main() {
       expect(await restarted.claim(old.fence,cid,now,'policy'),isNull);
     });
   }
+  for(final stage in ['sent','send_uncertain','partially_sent','failed']) {
+    test('follow-up after late AT uses the latest receipt, never the superseded draft: $stage',()async{
+      final tasks=QqReplyTasks(store);
+      final seq=(await add('late'))!;
+      final old=await claim(seq);
+      await tasks.addressed(old);
+      await tasks.saveDraft(old,{'raw':'待核对的原稿'});
+      await tasks.failure(old,'group_boundary');
+      expect(await QqReplyRecovery(store).markFailedAndDefer(old,now),isTrue);
+      now+=2000;
+      expect(await add('late',mention:true),seq);
+      final latest=await claim(seq);
+      expect((await tasks.pending(latest,now,'policy'))?.draft?['raw'],'待核对的原稿');
+      // No explicit continuation decision was made. Both journals survive.
+      await store.mark(latest,stage);
+      now+=1000;
+      final fresh=await claim((await add('follow',text:'刚才怎么样了？'))!);
+      final pending=await tasks.pending(fresh,now,'policy');
+      expect(pending?.id,stage=='sent'?null:latest.id);
+      expect(pending?.draft,isNull);
+      if(stage=='send_uncertain')expect(pending?.hint['delivery_unknown'],isTrue);
+    });
+  }
   for(final reason in ['later','policy','normal']) {
     test('timer and claim agree, without losing a follow-up receipt: $reason',() async{
       final recovery=QqReplyRecovery(store);

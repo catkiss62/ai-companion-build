@@ -27,6 +27,7 @@ extension QqGroupSingingRuntime on QqRuntime {
     QqSingingIntent intent,
     Map<String, Object?> row,
     Future<bool> Function() current,
+    _QqSongMenu? menu,
   ) async {
     if (intent.menu) return (state: '', fact: '当前 QQ 语音发送开关关闭，暂时没法在群里发歌。');
     if (intent.localCancel) return (state:'',fact:'这条点歌没有提交。');
@@ -66,8 +67,15 @@ extension QqGroupSingingRuntime on QqRuntime {
           final preceding=await (await store.db.database).query('qq_archive',
               where:"conversation_id=? AND role='user' AND sender=? AND seq<? AND accepted_policy=? AND accepted_identity=?",
               whereArgs:[b.cid,requester,row['seq'],row['accepted_policy'],row['accepted_identity']],orderBy:'seq DESC',limit:1);
-          final previous=preceding.isEmpty?null:QqSingingIntent.fromRow(preceding.single)?.request;
-          final original=previous??prior?.request;
+          final previous=preceding.firstOrNull;
+          var original=prior?.request;
+          if(original==null && previous!=null &&
+              now().millisecondsSinceEpoch-QqBatch.eventTime(previous)<QqSingingIntent.replyWindowMs){
+            final direct=QqSingingIntent.fromRow(previous);
+            final selection=direct ?? (menu!=null && menu.expires>now().millisecondsSinceEpoch
+                ? menu.answer(previous) : null);
+            if(selection!=null && !selection.alias)original=selection.request;
+          }
           if(original!=null)request=QqSingingIntent.asOriginal(original);
         }
         if (prior!=null && (intent.replace || request!=null &&
@@ -113,6 +121,11 @@ extension QqGroupSingingRuntime on QqRuntime {
       ),
     );
     if (!await current()) throw const BrainWorkInvalidated();
+    // A full command can select a recording without naming its job ID.
+    // Remember the actual take so a follow-up source title is not a replay.
+    if (ticket.jobId.isNotEmpty && const {'ready','sent','sending','uncertain'}.contains(ticket.state)) {
+      menu?.attempted[requester]=ticket.jobId;
+    }
     if (ticket.state == 'ready') {
       final result = await _deliverGroupSong(ticket, c, o, b.fence);
       if (result == 'sent') return (state: 'sent', fact: '');
@@ -374,7 +387,8 @@ class _QqSongMenu {
     if(hasMore && text=='下一页')return const QqSingingIntent(null,menu:true,menuAnswer:true);
     final key=SongTitleMatch.normalize(text);
     if(key.isEmpty || text.contains('？') || text.contains('?'))return null;
-    final ordinal=RegExp(r'^第?([一二三四五六七八九十]|\d{1,3})(?:首|个|号)?$').firstMatch(key)?[1];
+    // Title normalization would turn ordinary "+1" messages into "1".
+    final ordinal=RegExp(r'^第?([一二三四五六七八九十]|\d{1,3})(?:首|个|号)?[！!。]*$').firstMatch(text)?[1];
     var matches=<SingingJob>[];
     var shorthand=false;
     if(ordinal!=null){

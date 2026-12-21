@@ -157,6 +157,19 @@ class QqReplyTasks {
     final ids={...b.rows.map((r)=>r['seq']),...(jsonDecode(pending.row['sources'] as String) as List)};
     return ids.length<=maxSources && jsonEncode(_inherited(pending)).length<=16000;
   }
+  // A late mention may use the original draft while handling that same
+  // message. A subsequent follow-up must see the replacement's own receipt.
+  static Future<bool> superseded(DatabaseExecutor sql,Map<String,Object?> row,{String currentId=''}) async {
+    final cid=row['conversation_id'], through=row['through_seq'];
+    final sibling=await sql.rawQuery("""
+      SELECT 1 FROM qq_reply_tasks t
+      WHERE t.conversation_id=? AND t.id<>? AND t.id<>? AND t.through_seq>=?
+        AND (t.stage IN ('sending','sent','sent_archive_pending','sent_archive_failed',
+                         'partially_sent','send_uncertain') OR t.id=?)
+        AND EXISTS(SELECT 1 FROM json_each(t.sources) WHERE value=?) LIMIT 1
+    """,[cid,row['id'],currentId,through,QqStore.hash([cid,through,'mention_evidence']),through]);
+    return sibling.isNotEmpty;
+  }
   Future<QqPendingReply?> pending(QqBatch b, int now, String policy) async {
     final sql = await store.db.database;
     final rows = await sql.query('qq_reply_tasks',
@@ -165,6 +178,8 @@ class QqReplyTasks {
       whereArgs:[b.cid,b.id,now,b.through], orderBy:'source_at DESC', limit:8);
     for (final row in rows) {
       if (row['policy'] != policy || !QqStore.acceptsIngress(row['identity'] as String, b.fence)) continue;
+      if ((row['stage']=='failed' || row['stage']=='interrupted') &&
+          await superseded(sql,row,currentId:b.id)) continue;
       final stamps = (jsonDecode(row['source_stamp'] as String) as List)
           .map((e) => Map<String,Object?>.from(e as Map)).toList();
       if (!await QqArchiveReader(sql).matches(stamps)) continue;

@@ -56,14 +56,7 @@ class QqReplyRecovery {
     final later = await sql.query('qq_archive',columns:['seq'],
       where:"conversation_id=? AND role='user' AND seq>?",whereArgs:[cid,through],limit:1);
     if (later.isNotEmpty) return false;
-    final sibling = await sql.rawQuery("""
-      SELECT 1 FROM qq_reply_tasks t
-      WHERE t.conversation_id=? AND t.id<>? AND t.through_seq>=?
-        AND (t.stage IN ('sending','sent','sent_archive_pending','sent_archive_failed',
-                         'partially_sent','send_uncertain') OR t.id=?)
-        AND EXISTS(SELECT 1 FROM json_each(t.sources) WHERE value=?) LIMIT 1
-    """,[cid,row['id'],through,QqStore.hash([cid,through,'mention_evidence']),through]);
-    if (sibling.isNotEmpty) return false;
+    if (await QqReplyTasks.superseded(sql,row)) return false;
     final stamps=(jsonDecode(row['source_stamp'] as String) as List).map((x)=>Map<String,Object?>.from(x as Map)).toList();
     return QqArchiveReader(sql).matches(stamps);
   }

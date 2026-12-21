@@ -396,6 +396,27 @@ void main(){
     expect(flow.media.anchors,hasLength(3));
     expect((await flow.tickets.appTickets()).where((t)=>t.state=='pending'),isEmpty);
   });
+  test('a direct song request and a source-title supplement only send once',()async{
+    final flow=await songRuntime();
+    await recording('春日回声（现场版）',source:'山谷里的风');
+    await accept('menu','点歌',mention:true);await runtime.process(cid());
+    await accept('direct','唱《春日回声（现场版）》',mention:true);await runtime.process(cid());
+    await accept('detail','山谷里的风！');await runtime.process(cid());
+    expect(flow.media.anchors,['group-a:direct:5']);
+    expect((await flow.tickets.appTickets()).single.messageId,'direct');
+    await accept('again','重发一下呗，点歌春日回声（现场版）',mention:true);await runtime.process(cid());
+    expect(flow.media.anchors,['group-a:direct:5','group-a:again:5']);
+  });
+  test('signed numbers are not song selections',()async{
+    final flow=await songRuntime();await recording('晴窗');
+    await accept('menu','点歌',mention:true);await runtime.process(cid());
+    await accept('agree','+1');await runtime.process(cid());
+    await accept('disagree','-1');await runtime.process(cid());
+    expect(flow.media.anchors,isEmpty);
+    expect(await flow.tickets.appTickets(),isEmpty);
+    await accept('ordinal','第一首！');await runtime.process(cid());
+    expect(flow.media.anchors,['group-a:ordinal:5']);
+  });
   test('a weak substring without a song decision cannot send, an ordinal still works',()async{
     final flow=await songRuntime();await recording('春日回声');
     await accept('menu','点歌',mention:true);await runtime.process(cid());
@@ -475,6 +496,35 @@ void main(){
       expect(flow.media.anchors,isEmpty);
     });
   }
+  test('stopping a queued second request cannot withdraw an existing order',()async{
+    final flow=await songRuntime();
+    await accept('older','唱《无归》',mention:true);await runtime.process(cid());
+    await accept('new','唱《红豆》',mention:true);
+    await accept('stop','别唱了',mention:true);
+    await runtime.process(cid());await runtime.process(cid());
+    final older=(await flow.tickets.appTickets()).single;
+    expect(older.messageId,'older');expect(older.state,'pending');
+    expect(flow.media.anchors,isEmpty);
+  });
+  test('a pitch correction cannot reuse a different song across a menu selection',()async{
+    final flow=await songRuntime();
+    await recording('晴窗',pitch:'shift:4');
+    clock=clock.add(const Duration(seconds:1));await recording('红豆');
+    await accept('old','唱《红豆》',mention:true);await runtime.process(cid());
+    await accept('menu','点歌',mention:true);await runtime.process(cid());
+    expect(api.sent.last['text'],contains('2. 《晴窗》'));
+    await accept('unresolved','第二首，改回原调',mention:true);await runtime.process(cid());
+    expect((await flow.tickets.appTickets()).single.messageId,'old');
+    await accept('pick','第二首',mention:true);
+    await accept('change','改回原调',mention:true);
+    await runtime.process(cid());await runtime.process(cid());
+    final tickets=await flow.tickets.appTickets();
+    expect(tickets,hasLength(2));
+    final corrected=tickets.firstWhere((t)=>t.messageId=='change');
+    expect(corrected.title,'晴窗');expect(corrected.state,'pending');
+    expect(corrected.request.pitchMode,'original');expect(corrected.request.pitchSpecified,isTrue);
+    expect(flow.media.anchors,['group-a:old:5']);
+  });
   test('links respect the complete request and positive control sends just once',()async{
     final flow=await songRuntime();
     const url='https://music.163.com/song?id=12345';
@@ -586,6 +636,9 @@ void main(){
     expect(intent('<@friend> 唱《无归》'),isNull);expect(intent('做好了吗？'),isNull);
     expect(intent('我上次点的歌做好了吗？'),isNotNull);
     expect(intent('请唱《无归》的副歌')?.request?.segmentMode,'chorus');
+    expect(intent('唱《晴窗》，改回原调')?.request?.title,'晴窗');
+    expect(intent('唱《晴窗》，改回原调')?.request?.pitchSpecified,isTrue);
+    expect(intent('第二首，改回原调')?.clarification,isNotEmpty);
     expect(intent('<@bot> 唱 BV16s411C7Fm',mine:true)?.request?.sourceLink,contains('BV16s411C7Fm'));
     expect(intent('看 BV16s411C7Fm'),isNull);
   });

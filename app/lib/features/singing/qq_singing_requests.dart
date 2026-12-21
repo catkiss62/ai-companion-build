@@ -526,7 +526,7 @@ class QqSingingRequests {
         final next=QqSingingIntent.fromRow(row);
         if(next==null || next.menu){sameTopic=false;continue;}
         if(next.status)continue;
-        if(next.localCancel)return true;
+        if(next.localCancel || next.originalPitch && !sameTopic)return true;
         if(next.changesOrder && (sameTopic || QqSingingIntent.namesSongContext(row)))return false;
         if(next.request!=null){
           final first=QqSingingIntent.fromRow(source)?.request;
@@ -555,7 +555,7 @@ class QqSingingRequests {
     final sql=await db.database;
     if(!await _any(sql,_ticketKey(scope,'')))return null;
     final epoch=await BrainWorkFence.value(sql,AppDatabase.videoRestoreScopeKey);
-    final implicit=!QqSingingIntent.namesSongContext(row);
+    final implicit=!QqSingingIntent.namesSongContext(row) || QqSingingIntent.fromRow(row)?.originalPitch==true;
     await for(final messages in _memberPages(sql,row,before:true)){
       final keys=[for(final m in messages)_anchorKey(scope,group,m['platform_id'] as String,epoch)];
       final anchors=await sql.query('settings',columns:['key','value'],
@@ -565,7 +565,9 @@ class QqSingingRequests {
         final id=ids[keys[i]];
         if(id==null){
           final preceding=QqSingingIntent.fromRow(messages[i]);
-          if(preceding?.localCancel==true)return null;
+          // A queued order can be superseded before it gets an anchor. Its
+          // correction must not fall through and withdraw an older order.
+          if(preceding?.localCancel==true || preceding?.request!=null)return null;
           // “重发一下” can follow a progress question but cannot reach
           // through another conversation to revive an unrelated recording.
           if(implicit && preceding?.status!=true)return null;

@@ -612,10 +612,7 @@ class QqRuntime {
             if (songIntent.menuAnswer && (menu==null || menu.expires<=now().millisecondsSinceEpoch)) {
               await store.mark(b,'context_invalidated');return;
             }
-            final disposition = await _groupSongRequest(b,c,o,songIntent,replyRow,current);
-            if (songIntent.jobId.isNotEmpty && const {'sent','song_notice','song_delivery_pending'}.contains(disposition.state)) {
-              menu?.attempted[replyRow['sender'] as String] = songIntent.jobId;
-            }
+            final disposition = await _groupSongRequest(b,c,o,songIntent,replyRow,current,menu);
             if (disposition.state.isNotEmpty && disposition.state!='song_notice') {
               await store.mark(b,disposition.state);
               return;

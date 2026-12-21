@@ -62,10 +62,15 @@ class QqSingingIntent {
       // A request revoked in its own sentence never owned an earlier order.
       return QqSingingIntent(null,cancel:true,localCancel:stop.start>0);
     }
-    if (_original.hasMatch(outside)) {
-      final prefix=text.substring(0,_original.firstMatch(outside)!.start);
-      final old = prefix.isEmpty ? null : _parse(prefix)?.request;
-      return QqSingingIntent(old==null?null:asOriginal(old),originalPitch:true);
+    final original = _original.firstMatch(outside);
+    if (original != null) {
+      final prefix=text.substring(0,original.start).trim();
+      if(prefix.isEmpty)return const QqSingingIntent(null,originalPitch:true);
+      // An explicit but unresolved subject cannot refer to a previous song.
+      final target=_parse(prefix)?.request;
+      return target==null
+          ? const QqSingingIntent(null,clarification:'请说明要改回原调的歌名。')
+          : QqSingingIntent(asOriginal(target));
     }
     if (_followup.hasMatch(text) || _status.hasMatch(text)) return const QqSingingIntent(null,status:true);
     final replay=_replay.firstMatch(text);
