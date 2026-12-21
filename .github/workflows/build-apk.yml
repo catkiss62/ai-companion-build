@@ -2054,14 +2054,14 @@ jobs:
               --target "${GITHUB_SHA}" \
               --draft \
               --title 'AI Companion v0.42.373+617 Companion Logic' \
-              --notes 'R12.6 歌曲备份移至唱歌记录，鱼缸岛支持拖动歌曲进度、在线浏览最近照片和绘画、手动保存到手机。沿用 +616 的原始 WAV 云备份和回档下载。数据库结构保持 67。'
+              --notes 'R12.6 歌曲备份移至唱歌记录，岛上歌曲支持拖动进度。点鱼缸岛活动窗顶部的相册图标可查看最近照片和绘画，按需保存到手机。沿用 +616 的原始 WAV 云备份和回档下载。数据库结构保持 67。'
           else
             test "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft')" = true
             gh release edit "${TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
               --title 'AI Companion v0.42.373+617 Companion Logic' \
-              --notes 'R12.6 歌曲备份移至唱歌记录，鱼缸岛支持拖动歌曲进度、在线浏览最近照片和绘画、手动保存到手机。沿用 +616 的原始 WAV 云备份和回档下载。数据库结构保持 67。'
+              --notes 'R12.6 歌曲备份移至唱歌记录，岛上歌曲支持拖动进度。点鱼缸岛活动窗顶部的相册图标可查看最近照片和绘画，按需保存到手机。沿用 +616 的原始 WAV 云备份和回档下载。数据库结构保持 67。'
           fi
           test "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft')" = true || exit 1
           RELEASE_URL="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json url --jq '.url')"
@@ -2160,7 +2160,7 @@ jobs:
               --target "${GITHUB_SHA}" \
               --draft \
               --title 'AI Companion v0.42.373+617 Companion Logic' \
-              --notes 'R12.6 歌曲备份移至唱歌记录，鱼缸岛支持拖动歌曲进度、在线浏览最近照片和绘画、手动保存到手机。沿用 +616 的原始 WAV 云备份和回档下载。数据库结构保持 67。'
+              --notes 'R12.6 歌曲备份移至唱歌记录，岛上歌曲支持拖动进度。点鱼缸岛活动窗顶部的相册图标可查看最近照片和绘画，按需保存到手机。沿用 +616 的原始 WAV 云备份和回档下载。数据库结构保持 67。'
           fi
           test "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft')" = true || exit 1
           RELEASE_URL="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json url --jq '.url')"
