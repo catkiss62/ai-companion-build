@@ -220,7 +220,7 @@ class SecureConfig {
         // Restore guards last, after both key and address are back in place.
         for (final field in _portableServices.keys) _bindingKey(field),
         ...portableKeys, _apiKeyName, _aiWangYouApiKeyName, _visionApiKeyName,
-        _thirdChannelName, _tavilyApiKeyName, _agnesApiKeyName,
+        _thirdChannelName, _tavilyApiKeyName, _baiduSearchApiKeyName, _agnesApiKeyName,
         _openRouterApiKeyName, _weatherBinding, _weatherApiKeyName, _firstPlanName,
         ..._planCooldowns.values,
       };

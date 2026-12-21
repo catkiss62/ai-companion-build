@@ -110,7 +110,7 @@ void main() {
       expect(result.content, '独立的新回答'); expect(posts, 2);
     } finally { client.close(); }
   });
-  for (final mode in ['missing_usage', 'quota', 'error_frame']) {
+  for (final mode in ['missing_usage', 'quota', 'error_frame', 'choice_error', 'event_error']) {
     test('$mode immediately fails without paid client retries', () async {
       var posts = 0;
       final config = await gateway((request, _) async {
@@ -118,6 +118,12 @@ void main() {
         if (mode == 'quota') {
           request.response.statusCode = 503;
           request.response.write(jsonEncode({'error': {'code': 'all_accounts_limited'}}));
+        } else if (mode == 'choice_error' || mode == 'event_error') {
+          request.response.write(frame({'content': '「我在听。」'}, finish: 'stop', accounting: true));
+          request.response.write(mode == 'choice_error'
+              ? 'data: {"choices":[{"error":{"code":503}}]}\n\n'
+              : 'event: error\ndata: {"choices":[]}\n\n');
+          request.response.write('data: [DONE]\n\n');
         } else if (mode == 'error_frame') {
           request.response.write('data:{"error":{"code":"fixture"}}\n\n');
         } else {

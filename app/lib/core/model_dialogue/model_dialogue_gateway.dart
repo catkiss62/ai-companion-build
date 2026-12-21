@@ -48,15 +48,17 @@ class ModelDialogueConfiguration {
   Map<String,Object?> get snapshot => {'deepseek':deepSeek.snapshot,'gemini':gemini.snapshot};
   static Future<ModelDialogueConfiguration> load(AppDatabase db,{SecureConfig? secureConfig}) async {
     final secure=secureConfig??SecureConfig.instance;
-    final effort=ReasoningEffort.fromApiName(await db.getSetting('reasoning_effort'));
+    final firstEffort=await FirstChannelModel.readEffort(db);
+    final secondEffort=ChatApiProvider.aiWangYouGemini.normalizeEffort(
+      ReasoningEffort.fromApiName((await db.getSetting('reasoning_effort'))?.trim()));
     final first = await secure.readFirstProfile();
     final second = await secure.readSecondProfile();
     return ModelDialogueConfiguration(
       ModelDialogueEndpoint(speaker:'deepseek',endpoint:first.endpoint,
         model:(await FirstChannelModel.read(db)).apiName,
-        apiKey:first.apiKey,effort:effort),
+        apiKey:first.apiKey,effort:firstEffort),
       ModelDialogueEndpoint(speaker:'gemini',endpoint:second.endpoint,
-        model:second.model,apiKey:second.apiKey,effort:effort),
+        model:second.model,apiKey:second.apiKey,effort:secondEffort),
       secondChannelEnabled:(await secure.readChatProvider()).isGeminiRelay);
   }
 }

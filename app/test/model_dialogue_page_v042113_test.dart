@@ -120,6 +120,35 @@ void main(){
     });
   });
 
+  testWidgets('R10 stale participant names preserve draft and cannot trigger a scheduled retry', (tester) async {
+    await tester.runAsync(() async {
+      final room=await repository.create(title:'旧房间',topic:'',
+          participants:_config.snapshot,firstSpeaker:'gemini');
+      final glm=ModelDialogueConfiguration(_config.deepSeek,const ModelDialogueEndpoint(
+        speaker:'gemini',endpoint:'https://second.example/chat',model:'glm-5.3',apiKey:'test'));
+      var calls=0;
+      final gateway=ModelDialogueGateway(DeepSeekClient(streamClientFactory:()=>MockClient((r) async {
+        calls++;
+        return _response('',503);
+      })),retryDelay:Duration.zero);
+      await tester.pumpWidget(MaterialApp(home:ModelDialogueRoomPage(roomId:room.id,
+        repository:repository,configurationLoader:() async=>glm,gateway:gateway)));
+      await waitFor(tester,find.text('下一位：GLM'));
+      const draft='@Gemini，你怎么看？';
+      await tester.enterText(find.byType(TextField),draft);
+      await tester.tap(find.byTooltip('发送'));await tester.pump();
+      await waitFor(tester,find.textContaining('@第二通道（GLM）'));
+      await waitFor(tester,find.text('开始对谈'));
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,draft);
+      expect(find.text('重试本方'),findsNothing);
+      expect(tester.widget<FilledButton>(find.ancestor(of:find.text('开始对谈'),
+          matching:find.byWidgetPredicate((w)=>w is FilledButton))).onPressed,isNull);
+      expect(calls,0);
+      expect(await repository.messagesForRoom(room.id),isEmpty);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+
   testWidgets('room renders three speakers, streams body only and uses the supplied background', (tester) async {
     await tester.runAsync(() async {
       final room=await seed();

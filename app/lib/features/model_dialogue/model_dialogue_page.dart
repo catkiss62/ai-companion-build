@@ -211,9 +211,11 @@ class _ModelDialogueRoomPageState extends State<ModelDialogueRoomPage> with Widg
     super.initState();WidgetsBinding.instance.addObserver(this);
     unawaited(AndroidBridge.instance.setImmersiveChatPageVisible(true));
     controller.addListener(_changed);unawaited(controller.initialize());unawaited(_loadPanel());
+    unawaited(controller.refreshParticipants());
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state) {
     if(state!=AppLifecycleState.resumed)unawaited(controller.pause());
+    else unawaited(controller.refreshParticipants());
   }
   void _changed(){
     if(!mounted)return;setState((){});
@@ -248,7 +250,9 @@ class _ModelDialogueRoomPageState extends State<ModelDialogueRoomPage> with Widg
     if(!accepted&&mounted&&input.text.isEmpty)input.text=text;
   }
   Future<void> _menu(String action) async {
-    final room=controller.room;if(room==null)return;
+    if (action=='info') await controller.refreshParticipants();
+    if (!mounted) return;
+    final room=controller.displayRoom;if(room==null)return;
     if(action=='leave') {await _leave();if(mounted)Navigator.pop(context);}
     if(action=='end') {
       final approved=await showDialog<bool>(context:context,builder:(dialog)=>AlertDialog(
@@ -263,7 +267,7 @@ class _ModelDialogueRoomPageState extends State<ModelDialogueRoomPage> with Widg
       else if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('当前状态暂时无法删除。')));
     }
     if(action=='info'&&mounted)await showDialog<void>(context:context,builder:(dialog)=>AlertDialog(
-      title:const Text('本场模型'),content:Text('${room.label('deepseek')}\n${room.modelName('deepseek')}\n\n${room.label('gemini')}\n${room.modelName('gemini')}\n\n每次继续使用当前通道设置；历史发言保留当时模型来源。共享小鲸鱼已有记忆；结束后按发言者整理，选择性保留讨论经历。'),
+      title:const Text('本场模型'),scrollable:true,content:Text('@第一通道 · ${room.label('deepseek')}\n${room.modelName('deepseek')}\n\n@第二通道 · ${room.label('gemini')}\n${room.modelName('gemini')}\n\n每次继续使用当前通道设置；历史发言保留当时模型来源。共享小鲸鱼已有记忆；结束后按发言者整理，选择性保留讨论经历。'),
       actions:[TextButton(onPressed:()=>Navigator.pop(dialog),child:const Text('知道了'))]));
   }
   @override Widget build(BuildContext context)=>WillPopScope(onWillPop:_leave,child:Scaffold(
@@ -341,7 +345,7 @@ class _ModelDialogueRoomPageState extends State<ModelDialogueRoomPage> with Widg
           style:const TextStyle(fontSize:11,color:Colors.white)))):null);
   }
   Widget _footer() {
-    final room=controller.room;
+    final room=controller.displayRoom;
     return Container(width:double.infinity,color:Colors.white.withValues(alpha:.22),padding:const EdgeInsets.fromLTRB(12,9,12,12),
       child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
         if(controller.error.isNotEmpty)Padding(padding:const EdgeInsets.only(bottom:8),
@@ -354,7 +358,7 @@ class _ModelDialogueRoomPageState extends State<ModelDialogueRoomPage> with Widg
             style:const TextStyle(color:_ink))),
         if(room!=null&&!room.ended) ...[
           if(room.closingSpeaker.isNotEmpty)Padding(padding:const EdgeInsets.only(bottom:6),child:Text(
-            '${room.label(room.closingSpeaker)} 准备结束，可再继续一次收尾；你也可以插话。',
+            '${controller.room!.label(room.closingSpeaker)} 准备结束，可再继续一次收尾；你也可以插话。',
             style:const TextStyle(color:_ink,fontSize:12))),
           Row(children:[Expanded(child:TextField(controller:input,enabled:!controller.busy,
             minLines:1,maxLines:3,maxLength:6000,style:const TextStyle(color:_ink,fontSize:14),
@@ -372,12 +376,19 @@ class _ModelDialogueRoomPageState extends State<ModelDialogueRoomPage> with Widg
             if(controller.busy)OutlinedButton.icon(onPressed:()=>controller.pause(),
               style:OutlinedButton.styleFrom(foregroundColor:const Color(0xFF8B2635)),
               icon:const Icon(Icons.stop_rounded,size:18),label:const Text('停止'))
-            else FilledButton.icon(onPressed:(){_follow=true;unawaited(controller.advance().then((_) {}));},
-              icon:const Icon(Icons.play_arrow_rounded,size:18),
-              label:Text(controller.error.isNotEmpty?'重试本方':controller.messages.isEmpty?'开始对谈':room.closingSpeaker.isNotEmpty?'继续收尾':'继续对谈')),
+            else ValueListenableBuilder<TextEditingValue>(valueListenable:input,builder:(_,value,child) {
+              // An unresolved address is still an unsent edit. Do not offer a
+              // retry that drops the address and calls the scheduled speaker.
+              final unresolved = controller.addressIssue && value.text.trim().isNotEmpty;
+              return FilledButton.icon(onPressed:unresolved ? null : (){
+                _follow=true;unawaited(controller.advance().then((_) {}));
+              },
+                icon:const Icon(Icons.play_arrow_rounded,size:18),
+                label:Text(controller.error.isNotEmpty&&!controller.addressIssue?'重试本方':controller.messages.isEmpty?'开始对谈':room.closingSpeaker.isNotEmpty?'继续收尾':'继续对谈'));
+            }),
             const SizedBox(width:10),Expanded(child:Text(controller.busy?
-              controller.attempt==0?'准备对谈…':'${room.label(controller.speaking.isEmpty?room.nextSpeaker:controller.speaking)} · 请求 ${controller.attempt}/2':
-              '下一位：${room.label(room.nextSpeaker)}',maxLines:2,overflow:TextOverflow.ellipsis,
+              controller.attempt==0?'准备对谈…':'${room.displayName(controller.speaking.isEmpty?room.nextSpeaker:controller.speaking)} · 请求 ${controller.attempt}/2':
+              '下一位：${room.displayName(room.nextSpeaker)}',maxLines:2,overflow:TextOverflow.ellipsis,
               style:const TextStyle(color:_ink,fontSize:12))),
           ]),
         ],

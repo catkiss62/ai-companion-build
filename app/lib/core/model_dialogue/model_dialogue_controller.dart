@@ -25,6 +25,29 @@ class ModelDialogueController extends ChangeNotifier {
   late final Future<ModelDialogueConfiguration> Function() loadConfiguration;
   late final ModelDialogueGateway gateway;
   ModelDialogueRoom? room;
+  bool addressIssue = false;
+  Map<String, Object?>? _participants;
+  int _read = 0;
+  // Display refreshed model names without rewriting a historical room or
+  // retaining credentials. A running request owns its frozen configuration.
+  ModelDialogueRoom? get displayRoom {
+    final current = room;
+    if (current == null || current.ended || _participants == null) return current;
+    return ModelDialogueRoom({...current.data, 'participants': _participants});
+  }
+
+  Future<void> refreshParticipants() async {
+    if (busy || _disposed || room?.ended == true) return;
+    final read = ++_read;
+    try {
+      final snapshot = (await loadConfiguration()).snapshot;
+      if (busy || _disposed || read != _read) return;
+      _participants = snapshot;
+      _notify();
+    } catch (_) {
+      // A settings read failure cannot block access to historical records.
+    }
+  }
   List<ModelDialogueMessage> messages=const [];
   bool loading=true,busy=false;
   String preview='',speaking='',error='';
@@ -53,6 +76,8 @@ class ModelDialogueController extends ChangeNotifier {
   /// Return true once user text has been durably accepted, even if HTTP fails.
   Future<bool> advance({String userText=''}) async {
     if(_disposed||busy||loading||room==null||room!.ended)return false;
+    ++_read;
+    addressIssue=false;
     busy=true;preview='';speaking='';error='';_hint.replace(null);attempt=0;
     final cancellation=GenerationCancellationToken();_cancellation=cancellation;
     var accepted=false,leased=false;
@@ -61,6 +86,10 @@ class ModelDialogueController extends ChangeNotifier {
       final config=await loadConfiguration();cancellation.throwIfCancelled();config.validate();
       final current=await repository.roomById(roomId);
       if(current==null||current.ended)throw StateError('room_not_ready');
+      _participants = config.snapshot;
+      // Reject an obsolete or ambiguous @ before recall or any HTTP call.
+      // begin() repeats the same check before inserting the user message.
+      ModelDialogueRoom({...current.data, 'participants': _participants}).speakerForText(userText);
       for(final speaker in modelDialogueSpeakers) {
         if(!config.forSpeaker(speaker).matches(current)) {
           _hint.replace('本轮使用当前模型设置；历史发言保留原模型来源。', temporary: true);
@@ -116,7 +145,8 @@ class ModelDialogueController extends ChangeNotifier {
       error='运行状态已变化，本次对谈已停止。重新打开房间后可继续。';
     } on BrainWorkInvalidated {
       error='数据或运行权限已变化，本次结果未写入。请重新打开房间。';
-    } on ModelDialogueConfigurationError catch(e){error=e.message;}
+    } on ModelDialogueAddressError catch(e){addressIssue=true;error=e.message;}
+      on ModelDialogueConfigurationError catch(e){error=e.message;}
       on ModelDialogueRequestFailure catch(e){error=e.toString();}
       on FormatException {error='输入过长或房间参数无效，请检查后再试。';}
       catch(_){error='本次对谈未完成，请重新打开房间后重试。';}

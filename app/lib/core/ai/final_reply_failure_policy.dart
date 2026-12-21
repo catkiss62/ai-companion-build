@@ -156,7 +156,7 @@ class FinalReplyFailurePolicy {
       };
     }
     if (error is DeepSeekException) {
-      if (error.statusCode == 429) return '服务繁忙（429）';
+      if (error.statusCode == 429) return '请求受限（429）';
       if (error.statusCode >= 500) return '中转服务异常（${error.statusCode}）';
       if (error.statusCode == 401 || error.statusCode == 403) {
         return 'Key 或权限错误（${error.statusCode}）';

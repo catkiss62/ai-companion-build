@@ -46,7 +46,10 @@ class OperationalClaimGroundingGuard {
     r'(人格学习|人格成长|学习成长|成长学习|学习系统|成长系统|成长状态|学习候选|成长候选|成熟度|证据计数)',
   );
   static final RegExp _systemObject = RegExp(
-    r'(自身系统|自己的系统|系统事实|系统状态|能力状态|功能状态|近期工具结果|近期行动结果)',
+    r'(自身系统|自己的系统|系统事实|(?<!成长)(?<!学习)系统状态|系统功能|系统能力|能力状态|功能状态)',
+  );
+  static final RegExp _outcomeObject = RegExp(
+    r'(?:近期|最近|上次)(?:的)?(?:工具|行动|调用|工具调用|执行)(?:的)?(?:结果|记录)',
   );
   static final RegExp _screenObject = RegExp(
     r'(当前屏幕|现在的屏幕|手机屏幕|屏幕画面|屏幕内容|当前画面|截图)',
@@ -316,6 +319,7 @@ class OperationalClaimGroundingGuard {
       final readClaim = _completedRead.hasMatch(sentence);
       final growthClaim = readClaim && _growthObject.hasMatch(sentence);
       final systemClaim = readClaim && _systemObject.hasMatch(sentence);
+      final outcomeClaim = readClaim && _outcomeObject.hasMatch(sentence);
       final screenClaim = readClaim && _screenObject.hasMatch(sentence);
       final screenContentClaim = _screenContentClaim.hasMatch(sentence);
       final chatArchiveClaim =
@@ -327,7 +331,7 @@ class OperationalClaimGroundingGuard {
           requiredToolId: 'conversation_archive.read',
         );
       }
-      if (growthClaim || systemClaim || screenClaim || screenContentClaim) {
+      if (growthClaim || systemClaim || outcomeClaim || screenClaim || screenContentClaim) {
         final requiredTool = screenClaim || screenContentClaim
             ? 'screen_observation.inspect'
             : 'system_self.read';
@@ -338,16 +342,19 @@ class OperationalClaimGroundingGuard {
             requiredToolId: requiredTool,
           );
         }
-        final matchingSuccess = successfulResults.any((result) {
-          if (result.toolId != requiredTool) return false;
-          if (growthClaim) {
-            return result.promptData.contains('PERSONALITY LEARNING STATUS') &&
-                (result.promptData.contains('phase=observation_only') ||
-                    result.promptData
-                        .contains('phase=phase2b_bounded_bias'));
-          }
-          return true;
-        });
+        // Verify every named section. A successful sibling read or runtime
+        // diagnostic is not a receipt for the requested information.
+        bool readSection(String header, {bool growth = false}) =>
+            successfulResults.any((r) => r.toolId == 'system_self.read' &&
+                r.promptData.contains('【$header') &&
+                (!growth || r.promptData.contains('phase=observation_only') ||
+                    r.promptData.contains('phase=phase2b_bounded_bias')));
+        final matchingSuccess = (!growthClaim ||
+                readSection('PERSONALITY LEARNING STATUS', growth: true)) &&
+            (!systemClaim || readSection('SYSTEM FACTS')) &&
+            (!outcomeClaim || readSection('RECENT OUTCOMES')) &&
+            (!(screenClaim || screenContentClaim) ||
+                successfulResults.any((r) => r.toolId == 'screen_observation.inspect'));
         if (!matchingSuccess) {
           return OperationalClaimGroundingResult(
             allowed: false,

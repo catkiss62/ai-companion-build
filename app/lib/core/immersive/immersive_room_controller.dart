@@ -1,6 +1,7 @@
 import 'room_art_service.dart';
 import 'package:ai_companion_localfirst/core/presentation/inline_feedback.dart';
 import '../diagnostics/third_channel_diagnostics.dart';
+import '../diagnostics/model_usage_telemetry.dart';
 import '../ai/first_channel_model.dart';
 import '../ai/first_channel_route.dart';
 import 'dart:async';
@@ -50,11 +51,14 @@ class ImmersiveRoomController extends ChangeNotifier {
   })  : db = db ?? AppDatabase.instance,
         secureConfig = secureConfig ?? SecureConfig.instance {
     repository = roomRepository ?? ImmersiveRoomRepository(this.db);
-    this.client = client ?? DeepSeekClient(abortWhen: () async {
-      final fence = repository.stateFence;
-      return fence == null ? !await this.db.brainWorkAllowed()
-          : !await this.db.brainWorkFenceCurrent(fence);
-    });
+    this.client = client ?? DeepSeekClient(
+      abortWhen: () async {
+        final fence = repository.stateFence;
+        return fence == null ? !await this.db.brainWorkAllowed()
+            : !await this.db.brainWorkFenceCurrent(fence);
+      },
+      onUsage: (event) => ModelUsageTelemetry.record(this.db, event, room: true),
+    );
     languageVariantService = ImmersiveMessageLanguageVariantService(
       store: RepositoryImmersiveMessageLanguageVariantStore(repository),
       gateway: languageVariantGateway ??

@@ -139,6 +139,59 @@ void main() {
     expect(hosts(),[planHost,official,official]);
     expect(jsonEncode(officialCharges),isNot(contains('minimax')));
   });
+  for (final provider in [ChatApiProvider.deepSeek, ChatApiProvider.aiWangYouGemini]) {
+    test('R10 direct SSE errors precede empty choices, usage and stop: $provider', () async {
+      final failures = {
+        'data: {"error":{"code":"401","message":"secret"},"choices":[]}': 401,
+        'data: {"error":{"type":"permission_error"},"usage":{"prompt_tokens":5,"completion_tokens":1}}': 403,
+        'data: {"error":{"status":429},"choices":[{"delta":{"content":"bad"},"finish_reason":"stop"}]}': 429,
+        'data: {"choices":[{"error":{"code":503},"finish_reason":"error"}]}': 503,
+        'event: error\ndata: {"code":"invalid_api_key"}': 401,
+        '{"error":{"status_code":403}}': 403,
+      };
+      for (final frame in failures.entries) {
+        session = FirstChannelSession();
+        responder = (_) async => sse('${frame.key}\n\ndata: [DONE]\n\n');
+        await expectLater(send(role: FirstChannelRole.direct, provider: provider).drain<void>(),
+            throwsA(isA<DeepSeekException>()
+              .having((e) => e.statusCode, 'explicit code', frame.value)
+              .having((e) => e.message, 'no raw provider text', isNot(contains('secret')))));
+      }
+      expect(calls, hasLength(failures.length));
+      expect(usage, isEmpty);
+      session = FirstChannelSession();
+      responder = (_) async => sse('data: {"error":{"message":"401 tokens"}}\n\ndata: [DONE]\n\n');
+      await expectLater(send(role: FirstChannelRole.direct, provider: provider).drain<void>(),
+          throwsFormatException);
+    });
+
+    test('R10 ordinary keepalive, empty choices and usage still work: $provider', () async {
+      responder = (_) async => sse(': keepalive\n\ndata: \n\ndata: {"choices":[]}\n\n'
+          'data: {"error":null,"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
+          'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}\n\n'
+          'data: [DONE]\n\n');
+      final deltas = await send(role: FirstChannelRole.direct, provider: provider).toList();
+      expect(deltas.map((d) => d.content).join(), 'ok');
+      expect(deltas.last.done, isTrue);
+      expect(usage, hasLength(1));
+    });
+  }
+  test('R10 embedded subscription authentication uses the ordinary official fallback', () async {
+    responder = (req) async => req.url.host == planHost
+        ? sse('data: {"error":{"code":"invalid_api_key"}}\n\ndata: [DONE]\n\n')
+        : sse();
+    final deltas = await send().toList();
+    expect(deltas.map((d) => d.content).join(), 'ok');
+    expect(hosts(), [planHost, official]);
+    expect(session.fallbackReason, '订阅认证失败');
+  });
+  test('R10 non-stream JSON error cannot masquerade as a valid answer', () async {
+    await const FirstChannelPlan().save(secure);
+    responder = (_) async => http.Response('{"error":{"code":401},"choices":[{"message":{"content":"{}"}}]}', 200);
+    await expectLater(jsonCall(), throwsA(isA<DeepSeekException>().having((e) => e.statusCode, 'status', 401)));
+    expect(hosts(), [official]);
+  });
+
   test('no rerun after text, reasoning or a partial tool',()async{
     for(final delta in [
       {'content':'partial'}, {'reasoning_content':'partial'},

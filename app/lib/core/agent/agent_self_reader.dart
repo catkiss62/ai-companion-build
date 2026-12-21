@@ -5,7 +5,7 @@ import '../personality/playful_form_state.dart';
 import 'agent_tool.dart';
 import 'agent_tool_registry.dart';
 
-enum AgentSelfReadScope { facts, outcomes, growth, all }
+enum AgentSelfReadScope { facts, outcomes, growth, all, factsOutcomes, factsGrowth, outcomesGrowth }
 
 extension AgentSelfReadScopeKey on AgentSelfReadScope {
   String get key => switch (this) {
@@ -13,7 +13,14 @@ extension AgentSelfReadScopeKey on AgentSelfReadScope {
         AgentSelfReadScope.outcomes => 'outcomes',
         AgentSelfReadScope.growth => 'growth',
         AgentSelfReadScope.all => 'all',
+        AgentSelfReadScope.factsOutcomes => 'facts+outcomes',
+        AgentSelfReadScope.factsGrowth => 'facts+growth',
+        AgentSelfReadScope.outcomesGrowth => 'outcomes+growth',
       };
+
+  bool get readsFacts => this == AgentSelfReadScope.all || key.contains('facts');
+  bool get readsGrowth => this == AgentSelfReadScope.all || key.contains('growth');
+  bool get readsOutcomes => this == AgentSelfReadScope.all || key.contains('outcomes');
 
   static AgentSelfReadScope fromArgument(String value) => switch (
         value.trim().toLowerCase()) {
@@ -21,6 +28,9 @@ extension AgentSelfReadScopeKey on AgentSelfReadScope {
         'outcomes' || 'outcome' || 'recent' => AgentSelfReadScope.outcomes,
         'growth' || 'learning' || 'personality_learning' =>
           AgentSelfReadScope.growth,
+        'facts+outcomes' => AgentSelfReadScope.factsOutcomes,
+        'facts+growth' => AgentSelfReadScope.factsGrowth,
+        'outcomes+growth' => AgentSelfReadScope.outcomesGrowth,
         _ => AgentSelfReadScope.all,
       };
 }
@@ -118,8 +128,14 @@ class AgentSelfReader {
       id: 'image_batches_qq', title: '图片与QQ接入', status: 'implemented_bounded',
       detail: 'App每批图片可选DS或千问识图，多图一次回复，App和悬浮聊天同批附件可左右滑动查看；千问需视觉凭据，失败可回退DS。QQ本人绑定、群聊、主动消息、语音和生图各受对应配置约束。QQ图片画面和可辨文字分别记录，不完整时标注，长资料按需追读；引用图片和动图仅在可获取材料与预算内读取，部分帧不代表通用视频理解。'),
     AgentSystemFact(
+      id: 'video_sharing', title: '分享视频、留存资料与条件复看', status: 'implemented_bounded',
+      detail: '普通聊天加号里的「工具 → 分享视频」可分享 B 站分 P 或手机相册视频，每条最多 30 分钟（含）。在分享卡查看进度与结果。已读原片在本机最多保留 24 小时、最近 2 条，临时文件受容量限制。能力里的视频记录保存文字摘要及分段资料，随存档恢复。首次分享可回应附言、看完择机回聊，续读沿用原卡。视频分析、音轨转写和镜头模式均跟随第一通道，订阅不可用时可回退基础接口。整理视频时可对照前后画面、文字与声音理解剧情。查字幕时可用 video.read 按分钟和字符位置追读留存资料。快闪画面和未采样字幕可能漏读。普通聊天支持用“4分14”“四分十四秒”“14秒”等位置查同一视频，最多同时对照两处笔记。明确要求复看时可从同一原片取一个位置的邻近帧，用第一通道核对。原片不可取时说明现有证据。用户纠正和实际视觉复核分别标来源。video.search/video.read 可按话题或时间段读已存资料。'),
+    AgentSystemFact(
+      id: 'work_reminders', title: '工作模式代办', status: 'implemented_bounded',
+      detail: '工作模式可以通过受控的代办操作设置真实提醒，实际执行以授权和操作回执为准。'),
+    AgentSystemFact(
       id: 'development_boundary', title: '未开放的扩展与自修改', status: 'not_implemented',
-      detail: '普通聊天加号里的「工具 → 分享视频」可分享 B 站分 P 或手机相册视频，每条最多 30 分钟（含）。在分享卡查看进度与结果。已读原片在本机最多保留 24 小时、最近 2 条，临时文件受容量限制。能力里的视频记录保存文字摘要及分段资料，随存档恢复。首次分享可回应附言、看完择机回聊，续读沿用原卡。视频分析、音轨转写和镜头模式均跟随第一通道，订阅不可用时可回退基础接口。整理视频时可对照前后画面、文字与声音理解剧情。查字幕时可用 video.read 按分钟和字符位置追读留存资料。快闪画面和未采样字幕可能漏读。普通聊天支持用“4分14”“四分十四秒”“14秒”等位置查同一视频，最多同时对照两处笔记。明确要求复看时可从同一原片取一个位置的邻近帧，用第一通道核对。原片不可取时说明现有证据。用户纠正和实际视觉复核分别标来源。video.search/video.read 可按话题或时间段读已存资料。App插件化、Agent修改自身代码和通用视频理解尚未开放；制作HTML小作品、QQ动图选帧及Cedar专用MCP不等于这些能力。'),
+      detail: 'App插件化、Agent修改自身代码、通用视频理解和普通聊天的通用提醒工具尚未开放；制作HTML小作品、QQ动图选帧及Cedar专用MCP不等于这些能力。'),
     AgentSystemFact(id:'qq_history',title:'QQ历史档案读取',status:'implemented_bounded',
       detail:'可用qq_history.search/read按中文群名定位已收到的QQ私聊/群聊档案并分页追读。指定群名或日期后，按该范围核对原话，群名不明确时先确认。连接关闭或读档暂停发送后仍可查询历史；未收到的QQ历史不在其中。群成员与本人分开，群名/昵称不认主。当前能力及真实查询结果优先于旧的接口未接通描述；只读取，不发送、不改记忆或欲望。'),
     AgentSystemFact(id:'room_history',title:'房间历史回看',status:'implemented_bounded',
@@ -229,26 +245,26 @@ class AgentSelfReader {
     DateTime? now,
   }) async {
     final instant = now ?? DateTime.now();
-    final currentDeviceId = await db.ensureDeviceId();
+    final currentDeviceId = scope.readsOutcomes ? await db.ensureDeviceId() : '';
     var currentDeviceLabel = 'Android device';
-    try {
-      currentDeviceLabel = _oneLine(await android.deviceLabel(), 80);
-    } catch (_) {}
-    final activeBrain = (await db.getSetting('active_brain')) != '0';
+    if (scope.readsFacts) {
+      try {
+        currentDeviceLabel = _oneLine(await android.deviceLabel(), 80);
+      } catch (_) {}
+    }
+    final activeBrain = scope.readsFacts && (await db.getSetting('active_brain')) != '0';
     final since = instant.subtract(const Duration(days: 14));
-    final includesOutcomes =
-        scope == AgentSelfReadScope.outcomes || scope == AgentSelfReadScope.all;
+    final includesOutcomes = scope.readsOutcomes;
     final userRows = !includesOutcomes
         ? const <Map<String, Object?>>[]
         : await db.recentAgentToolOutcomes(limit: 12, since: since);
     final autonomousRows = !includesOutcomes
         ? const <Map<String, Object?>>[]
         : await db.recentAutonomousActionOutcomes(limit: 12, since: since);
-    final growthStats = scope == AgentSelfReadScope.growth ||
-            scope == AgentSelfReadScope.all
+    final growthStats = scope.readsGrowth
         ? await db.personalityLearningDiagnosticStats()
         : const <String, Object?>{};
-    final form = (scope == AgentSelfReadScope.facts || scope == AgentSelfReadScope.all)
+    final form = scope.readsFacts
         ? await PlayfulFormStore(db).load()
         : null;
     return composePromptData(
@@ -259,7 +275,7 @@ class AgentSelfReader {
       userRows: userRows,
       autonomousRows: autonomousRows,
       growthStats: growthStats,
-      dreamStats: scope == AgentSelfReadScope.growth || scope == AgentSelfReadScope.all
+      dreamStats: scope.readsGrowth
           ? await DreamStore(db).diagnostics() : const {},
       form: form,
     );
@@ -279,7 +295,7 @@ class AgentSelfReader {
     PlayfulFormState? form,
   }) {
     final factLines = <String>[];
-    if (scope == AgentSelfReadScope.facts || scope == AgentSelfReadScope.all) {
+    if (scope.readsFacts) {
       if (form != null) {
         factLines.add('[FORM_STATE form=${form.qForm ? 'q' : 'normal'} '
             'heat=${form.heat} locked=${form.locked}] '
@@ -306,8 +322,7 @@ class AgentSelfReader {
     }
 
     final outcomeLines = <String>[];
-    if (scope == AgentSelfReadScope.outcomes ||
-        scope == AgentSelfReadScope.all) {
+    if (scope.readsOutcomes) {
       final outcomes = <AgentRecentOutcome>[
         ...userRows.map(AgentRecentOutcome.fromUserToolRow),
         ...autonomousRows.map(AgentRecentOutcome.fromAutonomousRow),
@@ -332,7 +347,7 @@ class AgentSelfReader {
     }
 
     final growthLines = <String>[];
-    if (scope == AgentSelfReadScope.growth || scope == AgentSelfReadScope.all) {
+    if (scope.readsGrowth) {
       if (dreamStats.isNotEmpty) growthLines.add(
         '[DREAM_RUNTIME enabled=${dreamStats['enabled'] == true} '
         'completed_at=${_safeCount(dreamStats['last_completed_at'])} '
@@ -363,12 +378,13 @@ class AgentSelfReader {
     }
 
     final sections = <String>[
+      '[SELF_READ sections=${scope.key}] 仅以下实际返回的栏目可作为本次检查依据。',
       if (factLines.isNotEmpty) '''
 【SYSTEM FACTS / 当前系统事实】
 这些是 App 代码提供的当前能力元数据，不是当前设备开关、权限或服务可用性的逐项检测；implemented 不代表此刻已开启或执行成功。可以据此说明“用户和项目为你做了哪些能力”，但不得声称这些功能是你自己编写的，也不得把未实现工具说成可用。
 ${factLines.join('\n')}
 '''.trim(),
-      if (outcomeLines.isNotEmpty || scope == AgentSelfReadScope.outcomes) '''
+      if (scope.readsOutcomes) '''
 【RECENT OUTCOMES / 近期真实工具结果】
 这些只证明对应工具曾以所列状态结束，不包含当时的搜索词、网页、相册、记忆、规则正文或模型思考。不得补写未提供的具体内容；失败、阻止和无结果必须照实表达。
 ${outcomeLines.isEmpty ? '最近 14 天没有可读取的 terminal tool Outcome。' : outcomeLines.join('\n')}
@@ -381,7 +397,7 @@ ${growthLines.join('\n')}
       '''
 【系统自读边界】
 system_self.read 是本轮真实执行的本地只读接口，不是根据上下文猜测；不得声称该接口不存在，也不得把它降格为角色扮演设定。只能根据上面实际返回的条目回答：没有列出的能力说“本次结果无法确认”，标记 not_implemented 的能力说“尚未实现”，失败、阻止或零结果必须照实表达。
-本结果没有读取密钥、API endpoint、原始日志、数据库路径、聊天正文、规则正文、学习候选/证据正文、工具参数、URL、Provider payload 或隐藏 reasoning。视频、修改提案、真实提醒与 MCP 若标记 not_implemented，就只能说尚未实现。
+本结果没有读取密钥、API endpoint、原始日志、数据库路径、聊天正文、规则正文、学习候选/证据正文、工具参数、URL、Provider payload 或隐藏 reasoning。通用工具的限制不覆盖另列的受限入口。
 '''.trim(),
     ];
     return AgentSelfReadResult(
@@ -393,7 +409,8 @@ system_self.read 是本轮真实执行的本地只读接口，不是根据上下
   }
 
   static String _fallbackToolTitle(String id) => switch (id) {
-        'public_web.search' || 'public_web' => '公开网页发现',
+        'public_web.search' => '搜索公开网页',
+        'public_web' => '公开网页',
         'screen_observation.inspect' || 'screen_observation' => '当前屏幕观察',
         'video_understanding.inspect' || 'video_understanding' => '视频理解',
         _ => '本地工具',
@@ -465,7 +482,7 @@ class AgentRecentOutcome {
   factory AgentRecentOutcome.fromAutonomousRow(Map<String, Object?> row) {
     final toolKind = row['tool_kind'] as String? ?? '';
     final toolId = switch (toolKind) {
-      'public_web' => AgentToolRegistry.publicWebSearch.id,
+      'public_web' => AgentToolRegistry.publicWebDiscovery.id,
       'screen_observation' => 'screen_observation.inspect',
       'video_understanding' => AgentToolRegistry.videoUnderstanding.id,
       _ => toolKind,

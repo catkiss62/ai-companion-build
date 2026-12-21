@@ -34,26 +34,8 @@ class AgentToolPlanner {
     // mentions remain ordinary conversation.
     const systemCommand = '【检查系统】';
     if (!limits.noSystem && text.startsWith(systemCommand)) {
-      final request = text.substring(systemCommand.length).trim();
-      final wantsOutcomes = RegExp(
-        r'(最近|刚才|上次|结果|记录|调用|行动|执行|工具|联网|搜索|mcp)',
-        caseSensitive: false,
-      ).hasMatch(request);
-      final wantsGrowth = RegExp(
-        r'(人格|学习|成长|候选|证据|成熟度)',
-        caseSensitive: false,
-      ).hasMatch(request);
-      final wantsFacts = RegExp(
-        r'(系统|功能|能力|状态|实现|支持|边界|可以|能否|有没有)',
-        caseSensitive: false,
-      ).hasMatch(request);
-      final scope = wantsGrowth && !wantsOutcomes
-          ? 'growth'
-          : wantsOutcomes && !wantsGrowth && !wantsFacts
-              ? 'outcomes'
-              : wantsFacts && !wantsOutcomes && !wantsGrowth
-                  ? 'facts'
-                  : 'all';
+      final scope = InspectionSections.resolve(latestUserText);
+      if (scope == null) return null;
       return AgentToolPlan(calls: [
         AgentToolCall(
           toolId: AgentToolRegistry.systemSelfRead.id,
@@ -134,7 +116,7 @@ class AgentToolPlanner {
       r'((最近|刚才|上次|之前).{0,16}(你|自己)?.{0,10}(做了什么|干了什么|工具|行动|执行|搜索|联网|mcp))|'
       r'((工具|行动|搜索|联网|mcp).{0,12}(结果|记录|做了什么|干了什么))',
       caseSensitive: false,
-    ).hasMatch(text);
+    ).hasMatch(limits.text);
     final explicitSystemFacts = RegExp(
       r'(我.{0,8}(给|帮).{0,8}你.{0,12}(做了|加了|实现了).{0,8}(什么|哪些).{0,6}(功能|能力)?)|'
       r'(你.{0,10}(有什么功能|有哪些功能|会什么|能做什么|系统能力|真实能力))|'
@@ -142,12 +124,12 @@ class AgentToolPlanner {
       r'((查|查询|查看|检查).{0,5}(你|你的).{0,8}(已经有的|已有的|真实的|真实|当前的|当前|能查看的)?.{0,6}(系统|能力|功能|状态))|'
       r'(你.{0,6}(能不能|可以).{0,6}(看|读|查).{0,6}(自己|自身).{0,6}(系统|能力|功能))',
       caseSensitive: false,
-    ).hasMatch(text);
+    ).hasMatch(limits.text);
     final explicitGrowthStatus = RegExp(
       r'((看|读|查|检查).{0,10}(人格学习|人格成长|学习成长|学习系统|成长系统).{0,8}(状态|进度|候选|证据|成熟度|现在)?)|'
       r'((人格学习|人格成长|学习成长|学习系统|成长系统).{0,10}(状态|进度|候选|证据|成熟度).{0,8}(什么|如何|怎样|多少)?)',
       caseSensitive: false,
-    ).hasMatch(text);
+    ).hasMatch(limits.text);
     final explicitSystemSelf =
         explicitRecentOutcomes || explicitSystemFacts || explicitGrowthStatus;
     final phoneSection = _phoneSection(text);
@@ -296,7 +278,12 @@ class AgentToolPlanner {
   /// CHAT_LIGHT returns no tool schema. Task-like turns receive only the small
   /// capability subset relevant to their wording, so companionship does not
   /// inherit planning/reporting pressure from a permanent toolbox prompt.
-  static AgentToolPlan? routeForTurn(String text, SemanticToolRoute semantic) {
+  static AgentToolPlan? routeForTurn(String text, SemanticToolRoute semantic,
+      {bool deepThinking = false}) {
+    // This command is a user-selected local read even in deep thinking.
+    // A denied command must not be restored by a semantic plan.
+    if (text.trimLeft().startsWith(InspectionSections.command)) return routeLocally(text);
+    if (deepThinking) return null;
     final local = routeLocally(text);
     final explicit = local?.calls.any((c)=>c.reasonTag == 'explicit_system_command' || (c.reasonTag=='qq_history_recall' || c.reasonTag=='workspace_recall')) ?? false;
     if (explicit) return local;
@@ -398,6 +385,9 @@ class AgentToolPlanner {
     // Island schemas are available only in the scoped private-agent session.
     toolIds.removeWhere(FishbowlTools.owns);
     toolIds.removeWhere(ReadInstruction(text).blocks);
+    if (text.trimLeft().startsWith(InspectionSections.command)) {
+      toolIds.remove(AgentToolRegistry.systemSelfRead.id);
+    }
     if (toolIds.isEmpty) return const <Map<String, Object?>>[];
     return AgentToolRegistry.userTurnModelCallable
           .where((tool) => toolIds.contains(tool.id))
@@ -444,6 +434,9 @@ class AgentToolPlanner {
       if (calls.length >= boundedMaxCalls) break;
       final toolId = _toolIdByNativeName[native.name];
       if (toolId == null) continue;
+      // A provider may propose a non-advertised tool or change its scope.
+      if (toolId == AgentToolRegistry.systemSelfRead.id &&
+          latestUserText.trimLeft().startsWith(InspectionSections.command)) continue;
       if (semanticTaskToolIds != null && toolId.startsWith('creative_work.') &&
           !semanticTaskToolIds.contains(toolId)) continue;
       if (toolId.startsWith('cedar_toy.') && cedarStageToolIds != null &&

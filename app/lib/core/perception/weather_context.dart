@@ -34,6 +34,17 @@ class WeatherContext {
       throw const FormatException('请核对和风天气 API Host、Key 和城市');
     }
     await secure.withModelConfigRollback(() async {
+      // The manual refresh button saves first. Re-saving the very same
+      // confirmed profile must not erase recent dialogue context on an outage.
+      if (enabled && origin != null) {
+        final prior = await db.captureBrainWorkFence(settingKeys: _requestFields);
+        final config = prior?.expectedSettings;
+        if (prior != null && config != null && config[revisionKey]!.isNotEmpty &&
+            config['weather_enabled'] == '1' && config['weather_city'] == city.trim() &&
+            config['weather_api_host'] == origin.origin &&
+            await secure.verifiedWeatherApiKey(origin) == apiKey.trim() &&
+            await db.brainWorkFenceCurrent(prior)) return;
+      }
       await secure.saveWeatherProfile(apiKey, origin);
       if (!await db.setSettingsAtomically({
         'weather_api_host': origin?.origin ?? host.trim(),
@@ -53,21 +64,31 @@ class WeatherContext {
     return Uri.parse(uri.origin);
   }
 
+  // Read a single observation from one snapshot. The city may change
+  // between any two awaits if settings are imported in another engine.
+  static Future<String?> _cached(AppDatabase db, BrainWorkFence fence,
+      DateTime time, Duration limit) =>
+      db.readSourceSnapshot<String>(workFence: fence, read: (txn) async {
+        final city = fence.expectedSettings['weather_city']!;
+        if (city.isEmpty || city != await BrainWorkFence.value(txn, 'weather_cached_city')) return null;
+        final last = int.tryParse(await BrainWorkFence.value(txn, 'weather_updated_at'));
+        if (last == null) return null;
+        final age = time.difference(DateTime.fromMillisecondsSinceEpoch(last));
+        if (age.isNegative || age >= limit) return null;
+        final observation = await BrainWorkFence.value(txn, 'weather_observation');
+        return observation.isEmpty ? null : observation;
+      });
+
   static Future<String> forPrompt(AppDatabase db, DateTime now) async {
-    if (await db.getSetting('weather_enabled') != '1' ||
-        (await db.getSetting(revisionKey) ?? '').isEmpty) return '';
     try {
+      final fence = await db.captureBrainWorkFence(settingKeys: _requestFields);
+      if (fence == null || fence.expectedSettings['weather_enabled'] != '1' ||
+          fence.expectedSettings[revisionKey]!.isEmpty) return '';
       // A weather HTTP timeout must never hold a user reply or autonomous
       // generation. Refresh for the next prompt and use only fresh cached data.
       unawaited(refresh(db, now: now).catchError((Object _) => null));
-      final last = int.tryParse(await db.getSetting('weather_updated_at') ?? '');
-      final city = await db.getSetting('weather_city');
-      if (last == null || city != await db.getSetting('weather_cached_city') ||
-          now.difference(DateTime.fromMillisecondsSinceEpoch(last)) >= maxAge) {
-        return '';
-      }
-      final observation = await db.getSetting('weather_observation');
-      if (observation == null || observation.isEmpty) return '';
+      final observation = await _cached(db, fence, now, maxAge);
+      if (observation == null) return '';
       return '【现实天气 · 和风天气】$observation。'
           '这是带读取时间的外部天气资料，供你自行判断是否与当前话题有关；'
           '不要求谈论天气，也不产生主动联系任务。预报不是已发生的事实。';
@@ -86,25 +107,22 @@ class WeatherContext {
     final config = fence.expectedSettings;
     final city = config['weather_city']!.trim();
     if (city.isEmpty || config[revisionKey]!.isEmpty) return null;
-    final last = int.tryParse(await db.getSetting('weather_updated_at') ?? '');
-    final cachedCity = await db.getSetting('weather_cached_city');
-    final cached = await db.getSetting('weather_observation');
-    if (!force && city == cachedCity && last != null &&
-        time.difference(DateTime.fromMillisecondsSinceEpoch(last)) < interval) {
-      return await db.brainWorkFenceCurrent(fence) ? cached : null;
+    if (!force) {
+      final recent = await _cached(db, fence, time, interval);
+      if (recent != null) return recent;
     }
+    // Share the network request only. A manual refresh joining an automatic
+    // refresh must still fail explicitly, while dialogue may use a recent fact.
     final id = jsonEncode([identityHashCode(db), fence.identity, config]);
-    final pending = _refreshing[id];
-    if (pending != null) return pending;
-    final task = _fetch(db, city, time, fence, secure ?? SecureConfig.instance, clientFactory);
-    _refreshing[id] = task;
+    final task = _refreshing.putIfAbsent(id,
+        () => _fetch(db, city, time, fence, secure ?? SecureConfig.instance, clientFactory));
     try {
       return await task;
     } catch (_) {
       if (!await db.brainWorkFenceCurrent(fence)) return null;
-      if (!force && city == cachedCity && last != null &&
-          time.difference(DateTime.fromMillisecondsSinceEpoch(last)) < maxAge) {
-        return cached;
+      if (!force) {
+        final recent = await _cached(db, fence, time, maxAge);
+        if (recent != null) return recent;
       }
       rethrow;
     } finally {
@@ -159,7 +177,9 @@ class WeatherContext {
       }
       final current = await get('/weather/v1/current/$latitude/$longitude',
           {'lang': 'zh'});
-      if (current['condition'] is! Map || current['temperature'] is! Map) {
+      if (current['condition'] is! Map || current['temperature'] is! Map ||
+          (current['condition']['text']?.toString().trim() ?? '').isEmpty &&
+          (current['temperature']['value']?.toString().trim() ?? '').isEmpty) {
         throw StateError('天气实况缺少数据');
       }
       final result = describe(

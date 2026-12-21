@@ -7,6 +7,8 @@ import '../../core/database/app_database.dart';
 import '../../core/perception/weather_context.dart';
 import '../../core/storage/secure_config.dart';
 
+enum ModelNetworkImport { complete, retainedLocalBaidu }
+
 /// The settings owned by the Model & Network page only. No chat, Cedar token,
 /// media, memories or other device state enters this portable JSON file.
 class ModelNetworkConfigTransfer {
@@ -32,6 +34,7 @@ class ModelNetworkConfigTransfer {
     'jev_api_key', 'jev_enabled', 'weather_api_key',
   ];
   static const secureKeysV2 = <String>[...secureKeys, 'first_plan'];
+  static const secureKeysV3 = <String>[...secureKeysV2, 'baidu_search_api_key'];
 
   Future<Map<String, String>> _readSecure() async {
     final (:first, :second, :vision, :agnes) = await secure.readProfilesForExport();
@@ -52,6 +55,7 @@ class ModelNetworkConfigTransfer {
       'vision_endpoint': vision.endpoint,
       'vision_model': vision.model,
       'tavily_api_key': await secure.readTavilyApiKey() ?? '',
+      'baidu_search_api_key': await secure.readBaiduSearchApiKey() ?? '',
       'agnes_api_key': agnes.apiKey,
       'agnes_endpoint': agnes.endpoint,
       'agnes_model': agnes.model,
@@ -84,7 +88,7 @@ class ModelNetworkConfigTransfer {
     }
     final text = encoder.convert(<String, Object?>{
       'schema': 'ai_companion_model_network_settings',
-      'version': 2,
+      'version': 3,
       'exported_at': DateTime.now().toIso8601String(),
       'contains_api_keys': true,
       'secure': credentials,
@@ -133,7 +137,7 @@ class ModelNetworkConfigTransfer {
     final data = jsonDecode(text);
     if (data is! Map ||
         data['schema'] != 'ai_companion_model_network_settings' ||
-        !const {1, 2}.contains(data['version'])) {
+        !const {1, 2, 3}.contains(data['version'])) {
       throw const FormatException('这不是受支持的模型与联网配置文件');
     }
     final legacy = data['version'] == 1;
@@ -144,7 +148,7 @@ class ModelNetworkConfigTransfer {
         'work_connection': jsonEncode({'mode':'follow'}),
         ...rawSecure,
       } : rawSecure,
-      legacy ? secureKeys : secureKeysV2,
+      legacy ? secureKeys : (data['version'] == 2 ? secureKeysV2 : secureKeysV3),
     );
     if (!legacy) {
       final raw = credentials['first_plan']!;
@@ -219,6 +223,10 @@ class ModelNetworkConfigTransfer {
     await secure.saveSecondProfile(values['final_api_key']!, values['final_endpoint']!, values['final_model']!);
     await secure.saveVisionProfile(values['vision_api_key']!, values['vision_endpoint']!, values['vision_model']!);
     await secure.writeTavilyApiKey(values['tavily_api_key']!);
+    // Versions 1 and 2 could not express a Baidu selection. Version 3
+    // requires the field, including an explicit empty string to remove it.
+    final baidu = values['baidu_search_api_key'];
+    if (baidu != null) await secure.writeBaiduSearchApiKey(baidu);
     await secure.saveAgnesProfile(values['agnes_api_key']!, values['agnes_endpoint']!, values['agnes_model']!);
     await secure.writeOpenRouterApiKey(values['jev_api_key']!);
     await secure.writeJevEnabled(values['jev_enabled'] == '1');
@@ -236,7 +244,7 @@ class ModelNetworkConfigTransfer {
     }
   }
 
-  Future<void> importSaved(String text) async {
+  Future<ModelNetworkImport> importSaved(String text) async {
     final incoming = parse(text); // Validate the whole file before any write.
     await db.ensureReady();
     await secure.withModelConfigRollback(() async {
@@ -247,5 +255,8 @@ class ModelNetworkConfigTransfer {
         throw StateError('设置事务没有提交');
       }
     });
+    return incoming.secure.containsKey('baidu_search_api_key')
+        ? ModelNetworkImport.complete
+        : ModelNetworkImport.retainedLocalBaidu;
   }
 }

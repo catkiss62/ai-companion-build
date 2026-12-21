@@ -734,8 +734,8 @@ class DurableGenerationRunner {
         return results;
       }
 
-      var localPlan = (songOnly || islandDirect) ? null : AgentToolPlanner.routeForTurn(user.content, nsfwRoute.toolRoute);
-      if (job.deepThinking) localPlan = null;
+      var localPlan = (songOnly || islandDirect) ? null : AgentToolPlanner.routeForTurn(
+          user.content, nsfwRoute.toolRoute, deepThinking: job.deepThinking);
       if (blindPlayRequested &&
           (localPlan?.calls.any((call) => const <String>{
                     'public_web.search',
@@ -772,10 +772,11 @@ class DurableGenerationRunner {
         cedarPlayProtocol = await cedarActivityStore.loadPlayProtocol();
       }
 
-      if (taskIntent.gameControl && taskIntent.gameExecutionResolved) {
+      final inspecting = localPlan?.calls.any((c) => c.reasonTag == 'explicit_system_command') ?? false;
+      if (!inspecting && taskIntent.gameControl && taskIntent.gameExecutionResolved) {
         localPlan = AgentToolPlan(calls: [AgentToolCall(toolId: 'cedar_toy.manage_activity',
           arguments: {'operation': taskIntent.gameAction, 'game': taskIntent.gameId}, reasonTag: 'explicit_request')]);
-      } else if (taskIntent.creativeAction == 'stop' && taskIntent.creativeExecutionResolved) {
+      } else if (!inspecting && taskIntent.creativeAction == 'stop' && taskIntent.creativeExecutionResolved) {
         localPlan = AgentToolPlan(calls: [AgentToolCall(toolId: 'creative_work.stop',
           arguments: {'work_id': taskIntent.workId}, reasonTag: 'explicit_request')]);
       }
@@ -1510,7 +1511,7 @@ class DurableGenerationRunner {
           {List<Map<String,Object?>> tools = const []}) async {
         if (takeover.requested || !finalRoute.useSecondChannel) {
           finalTextFromGemini = false;
-          if (takeover.requested) providerNotice = '本轮已按你的选择使用 DeepSeek 回复。';
+          if (takeover.requested) providerNotice = '已选择第一通道。';
           try {
             return await generateCheckedDeepSeek(messages, tools: tools);
           } on GenerationCancelledByUserException {
@@ -1518,7 +1519,7 @@ class DurableGenerationRunner {
             if (!takeover.requested) rethrow;
             finalTextFromGemini = false;
             finalTextFromThird = false;
-            providerNotice = '本轮已按你的选择使用 DeepSeek 回复。';
+            providerNotice = '已选择第一通道。';
             return generateCheckedDeepSeek(messages, tools: tools);
           }
         }
@@ -1615,12 +1616,12 @@ class DurableGenerationRunner {
         }
         if (takeover.requested) {
           finalTextFromGemini = false;
-          providerNotice = '本轮已按你的选择使用 DeepSeek 回复。';
+          providerNotice = '已选择第一通道。';
           return generateCheckedDeepSeek(messages, tools: tools);
         }
         finalRoute.recordFailure(lastError!);
         providerNotice =
-            '第二通道调用失败（${FinalReplyFailurePolicy.userCategory(lastError!)}），本轮已由 DeepSeek 兜底。';
+            '第二通道调用失败（${FinalReplyFailurePolicy.userCategory(lastError!)}）。';
         finalTextFromGemini = false;
         return generateCheckedDeepSeek(messages, tools: tools);
       }
@@ -2631,9 +2632,7 @@ $finalGenerationReminder
           operationGuard = initialOperationGuard;
           repetitionGuard = initialRepetitionGuard;
           ablationTransformation = 'grounded_reply_retry_unavailable_pass';
-          providerNotice = finalProvider.isGeminiRelay
-              ? '第二通道回复需要修正，但重试失败；本轮已保留原模型回复。'
-              : '回复自然重答失败；本轮已保留原模型回复。';
+          providerNotice = '重答失败，本轮已保留原模型回复。';
         }
         if (!operationGuard.allowed || !repetitionGuard.allowed) {
           // User turns are reply-live: validation may request one natural
@@ -3020,12 +3019,24 @@ $finalGenerationReminder
           timedNotice = '本轮定时任务未登记，尚未开始计时。';
         }
       }
+      // The selected channel is an intent. Only the committed candidate
+      // identifies which configured provider and request model actually won.
+      final winner = replySource;
+      final firstProvider = winner?.provider == FirstChannelPlan.provider
+          ? 'M Plan' : DeepSeekClient.isOfficialEndpoint(endpoint) ? 'DeepSeek' : '自定义接口';
+      final firstAuthor = winner == null ? '第一通道' : '第一通道（$firstProvider · ${winner.model}）';
       final completionNotices = [
         if (finalRoute.thirdChannelFailure != null)
           ThirdChannelFailureNotice.message(finalRoute.thirdFailureCode,
             fallback: finalTextFromThird ? '此前已完成的第三通道回复'
-                : finalTextFromGemini ? '第二通道' : '第一通道（DeepSeek）'),
-        if (providerNotice?.trim().isNotEmpty == true) providerNotice!,
+                : finalTextFromGemini ? '第二通道（${assistant.model}）' : firstAuthor),
+        if (winner?.reason == 'manual_deepseek')
+          '本轮已按你的选择使用${firstAuthor}回复。'
+        else if (winner?.reason == 'api_failure_fallback')
+          '${providerNotice ?? '第二通道调用失败。'}本轮已由${firstAuthor}兜底。'
+        else if (winner?.reason == 'first_channel' && winner?.firstFallbackReason != null)
+          '本轮订阅未作答，已由${firstAuthor}回复。'
+        else if (providerNotice?.trim().isNotEmpty == true) providerNotice!,
         if (timedNotice != null) timedNotice,
       ];
       if (committedMoeSource != null) {
@@ -3141,15 +3152,16 @@ $finalGenerationReminder
       final failed = await db.failGenerationJob(
         job.id,
         runToken: job.runToken,
-        error: _compactError(e),
+        error: isModelAccessRejected(e) ? GenerationJob.accessDenied : _compactError(e),
         recoverable: _recoverable(e) && !mutationStarted,
+        waitForAccess: isModelAccessRejected(e) && !mutationStarted,
       );
       if (failed == null) {
         return GenerationRunResult(status: 'suspended', error: e);
       }
       return GenerationRunResult(
         status: failed.status,
-        error: e,
+        error: isModelAccessRejected(e) ? GenerationJob.accessDenied : e,
         retryAt: failed.nextRetryAt,
       );
     } finally {
@@ -3404,11 +3416,9 @@ $finalGenerationReminder
   }
 
   bool _recoverable(Object error) {
-    if (error is _InterruptedModelStep) return false;
+    if (error is _InterruptedModelStep || isModelAccessRejected(error)) return false;
     if (error is DeepSeekException) {
-      return error.statusCode == 401 ||
-          error.statusCode == 402 ||
-          error.statusCode == 403 ||
+      return error.statusCode == 402 ||
           error.statusCode == 408 ||
           error.statusCode == 409 ||
           error.statusCode == 425 ||

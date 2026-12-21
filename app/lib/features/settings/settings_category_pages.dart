@@ -129,6 +129,19 @@ class _ModelNetworkSettingsPageState
   bool _testingWeather = false;
   late final _feedback = SectionFeedback(() => setState(() {}));
 
+  // Compare only in memory. Do not wake a denied job after importing
+  // changes confined to a search account, work model or another channel.
+  Future<Object?> _firstAccessProfile() async {
+    try {
+      final first = await _secure.readFirstProfile();
+      final plan = await FirstChannelPlan.read(_secure);
+      return (first, await _db.getSetting('deepseek_model'), plan.active,
+          plan.active ? plan.apiKey : '', plan.active ? plan.model : '');
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _transferConfig(String action) async {
     final exporting = action == 'export';
     final accepted = await showDialog<bool>(
@@ -136,8 +149,8 @@ class _ModelNetworkSettingsPageState
       builder: (dialogContext) => AlertDialog(
         title: Text(exporting ? '导出模型与联网配置' : '导入模型与联网配置'),
         content: Text(exporting
-            ? '导出当前已保存的本页设置，包括 API Key。请妥善保管生成的 JSON 文件；未保存的输入请先点对应的保存按钮。'
-            : '将使用文件中的设置替换本页已保存的模型、联网与 API Key 配置；聊天、记忆和游戏存档不会改变。'),
+            ? '导出已保存的模型与联网设置，包括百度搜索和 Tavily 等 API Key。请妥善保管 JSON 文件。未保存的输入请先保存。'
+            : '导入会替换本页已保存的模型、联网与 API Key 配置。旧版文件不含百度搜索，导入时保留本机百度设置。聊天、记忆和游戏存档不会改变。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
@@ -174,7 +187,12 @@ class _ModelNetworkSettingsPageState
           if (mounted) setState(() => feedback.brief = '已取消导入。');
           return;
         }
-        await transfer.importSaved(text);
+        final before = await _firstAccessProfile();
+        final imported = await transfer.importSaved(text);
+        final after = await _firstAccessProfile();
+        if (before != null && after != null && before != after) {
+          await _db.resumeAfterFirstChannelSave();
+        }
         await _db.wakeRetryableGenerationJobs();
         await _db.wakeRetryablePostTurnJobs();
         try {
@@ -183,7 +201,13 @@ class _ModelNetworkSettingsPageState
         if (!mounted) return;
         setState(() => _loading = true);
         await _load();
-        if (mounted) setState(() => feedback.brief = '模型与联网配置导入完成，页面已刷新。');
+        if (mounted) setState(() {
+          if (imported == ModelNetworkImport.retainedLocalBaidu) {
+            feedback.persistent = '已导入旧版配置。百度搜索沿用本机设置，请在联网设置中核对账号。';
+          } else {
+            feedback.brief = '模型与联网配置导入完成，页面已刷新。';
+          }
+        });
       }
     } catch (error) {
       if (mounted) setState(() => feedback.persistent = '配置${exporting ? '导出' : '导入'}失败：$error');
@@ -396,15 +420,16 @@ class _ModelNetworkSettingsPageState
         if (mounted) setState(() => feedback.brief = message);
         // Android can delay the wake-up while the profile is already usable.
         // Never leave the other cards disabled waiting for its acknowledgement.
-        unawaited(_wakeSavedProfile());
+        unawaited(_wakeSavedProfile(section));
       });
     } finally {
       if (mounted) setState(() => _savingModel = false);
     }
   }
 
-  Future<void> _wakeSavedProfile() async {
+  Future<void> _wakeSavedProfile(String section) async {
     try {
+      if (section == 'first') await _db.resumeAfterFirstChannelSave();
       await _db.wakeRetryableGenerationJobs();
       await _db.wakeRetryablePostTurnJobs();
       await _android.wakeBackgroundBrain(reason: 'api_config_saved');
@@ -728,15 +753,17 @@ class _ModelNetworkSettingsPageState
 
   Future<void> _savePublicWeb(InlineFeedback feedback) async {
     try {
-      await _secure.writeTavilyApiKey(_tavilyKey.text);
-      await _secure.writeBaiduSearchApiKey(_baiduSearchKey.text);
-      await _db.setSetting(
-        'public_web_extra_sources',
-        _extraSources.text.trim(),
-      );
+      final tavily = _tavilyKey.text;
+      final baidu = _baiduSearchKey.text;
+      final sources = _extraSources.text.trim();
+      await _secure.withModelConfigRollback(() async {
+        await _secure.writeTavilyApiKey(tavily);
+        await _secure.writeBaiduSearchApiKey(baidu);
+        await _db.setSetting('public_web_extra_sources', sources);
+      });
       if (mounted) setState(() => feedback.brief = '公开网页来源配置已保存。');
-    } catch (error) {
-      if (mounted) setState(() => feedback.persistent = '网页来源保存失败：$error');
+    } catch (_) {
+      if (mounted) setState(() => feedback.persistent = '网页来源保存失败，请检查配置后重试。');
     }
   }
 
@@ -827,7 +854,7 @@ class _ModelNetworkSettingsPageState
       final enabled = _weatherEnabled;
       await WeatherContext.save(_db, _secure, apiKey: key, host: rawHost, city: city, enabled: enabled);
       if (mounted) setState(() {
-        _weatherHost.text = host?.origin ?? rawHost;
+        if (_weatherHost.text.trim() == rawHost) _weatherHost.text = host?.origin ?? rawHost;
         _weatherNeedsConfirmation = key.isNotEmpty && host == null;
         feedback.brief = enabled ? '天气已保存。实况每 10 分钟按需刷新。' : '天气已关闭。';
       });
@@ -839,16 +866,30 @@ class _ModelNetworkSettingsPageState
   }
 
   Future<void> _testWeather(InlineFeedback feedback) async {
-    if (!await _saveWeather(feedback) || !mounted || !_weatherEnabled) return;
-    setState(() {
-      _testingWeather = true;
-      feedback.persistent = '正在获取天气实况…';
-    });
+    if (_testingWeather) return;
+    final host = WeatherContext.parseApiHost(_weatherHost.text);
+    final city = _weatherCity.text.trim();
+    final key = _weatherKey.text.trim();
+    bool unchanged() => _weatherEnabled && _weatherCity.text.trim() == city &&
+        WeatherContext.parseApiHost(_weatherHost.text) == host && _weatherKey.text.trim() == key;
+    const changed = '天气配置已变化，请核对后重新同步。';
+    setState(() => _testingWeather = true);
     try {
+      if (!await _saveWeather(feedback) || !mounted || !_weatherEnabled) return;
+      if (!unchanged()) {
+        setState(() => feedback.persistent = changed);
+        return;
+      }
+      setState(() => feedback.persistent = '正在获取天气实况…');
       final result = await WeatherContext.refresh(_db, force: true);
-      if (mounted) setState(() => feedback.persistent = result == null ? '请先启用天气。' : '天气同步成功：$result');
-    } catch (error) {
-      if (mounted) setState(() => feedback.persistent = '天气同步失败：$error');
+      if (mounted) setState(() {
+        feedback.persistent = !unchanged() ? changed : result == null
+            ? '未获得新实况，请核对天气开关、主机、密钥和城市后重试。'
+            : '天气同步成功：$result';
+      });
+    } catch (_) {
+      if (mounted) setState(() => feedback.persistent = unchanged()
+          ? '天气同步失败，未获得新实况。请检查网络和天气配置。' : changed);
     } finally {
       if (mounted) setState(() => _testingWeather = false);
     }

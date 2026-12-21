@@ -6,6 +6,7 @@ import '../ai/deepseek_client.dart';
 import '../ai/first_channel_route.dart';
 import 'daily_spend.dart';
 import '../database/app_database.dart';
+import '../database/sqlite_settings_reader.dart';
 
 /// Stores provider accounting only. Prompt text, model output, credentials and
 /// tool parameters are deliberately absent from this diagnostic stream.
@@ -237,22 +238,22 @@ class ModelUsageTelemetry {
 
   static Future<void> record(
     AppDatabase db,
-    DeepSeekUsageEvent event,
-  ) async {
-    final raw = await db.getSetting(settingKey) ?? '';
-    final events = <Object?>[];
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is List) events.addAll(decoded.whereType<Map>());
-    } catch (_) {}
-    events.add(<String, Object?>{
-      'lane': event.lane,
+    DeepSeekUsageEvent event, {
+    bool room = false,
+  }) async {
+    // A stream may report cumulative counts more than once. Never key on
+    // executionId, since continuations and retries share that identifier.
+    final attempt = event.attemptId.isEmpty ? null
+        : sha256.convert(utf8.encode(event.attemptId)).toString();
+    final row = <String, Object?>{
+      if (attempt != null) 'attempt_hash': attempt,
+      'lane': room ? _roomLane(event.lane) : event.lane,
       'provider': event.provider,
-      'model_hash': event.modelHash,
-      'endpoint_hash': event.endpointHash,
+      if (!room) 'model_hash': event.modelHash,
+      if (!room) 'endpoint_hash': event.endpointHash,
       'usage_latency_ms': event.usageLatencyMs,
       'cache_usage_available': event.cacheUsageAvailable,
-      'execution_id': event.executionId,
+      if (!room) 'execution_id': event.executionId,
       'input_tokens': event.inputTokens,
       'output_tokens': event.outputTokens,
       'reasoning_tokens': event.reasoningTokens,
@@ -261,7 +262,7 @@ class ModelUsageTelemetry {
       'cache_hit_tokens': event.cacheHitTokens,
       'cache_miss_tokens': event.cacheMissTokens,
       'streaming': event.streaming,
-      'prompt_shape': <String, Object?>{
+      if (!room) 'prompt_shape': <String, Object?>{
         'version': DeepSeekPromptShape.version,
         'messages': event.promptShape.messages
             .map((segment) => <String, Object?>{
@@ -279,10 +280,33 @@ class ModelUsageTelemetry {
         },
       },
       'at': DateTime.now().millisecondsSinceEpoch,
+    };
+    // Serialize the entire read-modify-write across foreground and background
+    // engines. Preserve chunked reads for existing large prompt-shape samples.
+    final handle = await db.database;
+    await handle.transaction((txn) async {
+      final raw = await SqliteSettingsReader.read(txn, settingKey);
+      final events = <Map>[];
+      if (raw != null && raw.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is List) events.addAll(decoded.whereType<Map>());
+        } on FormatException { /* Replace corrupt diagnostics, never a bill. */ }
+      }
+      if (attempt != null) {
+        events.removeWhere((item) => item['attempt_hash'] == attempt);
+      }
+      events.add(row);
+      if (events.length > maxEvents) events.removeRange(0, events.length - maxEvents);
+      await txn.rawInsert('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)',
+          [settingKey, jsonEncode(events)]);
     });
-    final bounded = events.length <= maxEvents
-        ? events
-        : events.sublist(events.length - maxEvents);
-    await db.setSetting(settingKey, jsonEncode(bounded));
   }
+
+  static String _roomLane(String lane) => switch (lane) {
+    'immersive_reply' || 'immersive_summary' || 'immersive_route' ||
+    'immersive_archive' || 'room_art_tags' || 'room_art_planning' => lane,
+    'message_translation' => 'immersive_translation',
+    _ => 'immersive_other',
+  };
 }

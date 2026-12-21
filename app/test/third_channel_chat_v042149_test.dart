@@ -250,7 +250,7 @@ void main() {
         expect(secondPosts, scenario == 'both_fallback' ? 2 : scenario.endsWith('_fallback') ? 1 : 0);
         if (scenario == 'health_first' || scenario == 'both_fallback') {
           expect(assistant.model, 'deepseek-v4-flash');
-          expect(result.notice, contains('第三通道调用失败（健康检查 HTTP 503），本轮已改用第一通道（DeepSeek）'));
+          expect(result.notice, contains('第三通道调用失败（健康检查 HTTP 503），本轮已改用第一通道（自定义接口 · deepseek-v4-flash）'));
           if (scenario == 'both_fallback') expect(result.notice, contains('第二通道调用失败'));
           expect(assistant.content, isNot(contains('第三通道调用失败')));
         } else if (scenario.endsWith('_fallback')) {

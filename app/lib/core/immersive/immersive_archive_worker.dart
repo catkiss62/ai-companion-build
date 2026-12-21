@@ -81,7 +81,7 @@ class ImmersiveArchiveWorker {
     final client = DeepSeekClient(
         abortWhen: () async => !await db.brainWorkFenceCurrent(fence) ||
             await db.isLocalLeaseHeld('chat_turn_lease'),
-        onUsage: (event) => ModelUsageTelemetry.record(db, event));
+        onUsage: (event) => ModelUsageTelemetry.record(db, event, room: true));
     try {
       final batches = transcriptBatches(messages);
       // A long room may have ended before its next rolling summary. Rebuild

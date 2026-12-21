@@ -71,6 +71,9 @@ class GenerationReplySource {
 }
 
 class GenerationJob {
+  // Fixed local reason. Never store an authentication response or a key.
+  static const accessDenied = '第一通道认证或权限被拒绝。请检查密钥和模型权限，修正后保存第一通道或手动重试。';
+  static const accessPaused = 'awaiting_first_channel_access';
   const GenerationJob({
     required this.id,
     required this.userMessageId,

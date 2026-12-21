@@ -7,6 +7,7 @@ import 'deepseek_client.dart';
 import 'final_reply_failure_policy.dart';
 import 'final_reply_route.dart';
 import 'model_profile.dart';
+import 'third_channel_event.dart';
 
 /// Visible replies to a completed background task share the App's normal final
 /// channels. Each caller owns its task, admission and transactional receipt.
@@ -25,14 +26,20 @@ Future<({String text, String model})> writeAppDelivery({
   final replyProfile = await config.readReplyProfile();
   final provider = replyProfile.provider;
 
+  final diagnostics = await ThirdChannelDiagnostics.capture(db, lane: lane);
+  ThirdChannelEvent? thirdResponse;
   final route = FinalReplyRoute(
     secondChannelEnabled: provider.isGeminiRelay,
-    onThirdDiagnostic: (await ThirdChannelDiagnostics.capture(
-      db,
-      lane: lane,
-    ))?.record,
+    onThirdDiagnostic: (event) {
+      // An HTTP success can still be a rejected completion. Emit one record
+      // for this request, after the delivery-specific body check.
+      if (event.outcome == 'success') {
+        thirdResponse = event;
+      } else {
+        diagnostics?.record(event);
+      }
+    },
   );
-  String text = '';
   String modelName = model.apiName;
   Future<String> request(bool second) async {
     if (!await current()) throw const BrainWorkInvalidated();
@@ -89,21 +96,43 @@ Future<({String text, String model})> writeAppDelivery({
     return body;
   }
 
-  if (route.useSecondChannel) {
+  // streamChat first attempts the optional third channel and only then
+  // falls through to the requested channel. A rejected third-channel body
+  // must advance past that author, not mark the untouched relay as failed.
+  late final String text;
+  while (true) {
+    final second = route.useSecondChannel;
+    String? rejectedBody;
     try {
-      text = await request(true);
+      text = await request(second);
+      break;
     } on BrainWorkInvalidated {
       rethrow;
     } catch (error) {
       if (!await current()) throw const BrainWorkInvalidated();
       if (route.thirdChannelIncomplete) rethrow;
+      if (route.usedThirdChannel) {
+        final code = switch (error) {
+          EmptyFinalReplyException() => 'empty',
+          GenerationStreamIncompleteException(reason: GenerationIncompleteReason.incompleteStructure)
+              => 'structured_incomplete',
+          FormatException(message: 'completion_too_long') => 'response_too_large',
+          _ => null,
+        };
+        if (code == null) rethrow; // Never replay an interrupted body.
+        route.recordThirdFailure(error, code: code);
+        rejectedBody = code;
+        continue;
+      }
+      if (!second) rethrow;
       route.recordFailure(error);
-      await onSecondaryFailure?.call(
-        FinalReplyFailurePolicy.userCategory(error),
-      );
+      await onSecondaryFailure?.call(FinalReplyFailurePolicy.userCategory(error));
+    } finally {
+      final event = thirdResponse;
+      thirdResponse = null;
+      if (event != null) diagnostics?.record(event, rejectedBody: rejectedBody);
     }
   }
-  if (text.isEmpty) text = await request(false);
   if (route.usedThirdChannel) {
     modelName = route.thirdModelName;
   } else if (route.firstModelName != null) {

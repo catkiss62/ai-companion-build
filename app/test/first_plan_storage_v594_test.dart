@@ -491,14 +491,14 @@ void main() {
       }
     });
 
-    test('only v2 carries a subscription and keeps empty models empty', () async {
+    test('v2 and v3 carry a subscription and keep empty models empty', () async {
       await secure.writeApiKey('official-fixture');
       await plan.save(secure);
       await secure.writeAiWangYouApiKey('reply-key');
       await db.setSetting('creative_work_model', '');
       final saved = await transfer.exportSaved();
       final data = jsonDecode(saved) as Map;
-      expect(data['version'], 2);
+      expect(data['version'], 3);
       final values = data['secure'] as Map;
       expect(values['first_plan'], plan.encode());
       for (final name in ['final_model', 'vision_model', 'agnes_model']) {
@@ -514,6 +514,9 @@ void main() {
       expect(await db.getSetting('creative_work_model'), isEmpty);
 
       await secure.writePlanBackoff('account', 'cooldown');
+      data['version'] = 2;
+      values.remove('baidu_search_api_key');
+      expect(ModelNetworkConfigTransfer.parse(jsonEncode(data)).secure['first_plan'], plan.encode());
       data['version'] = 1;
       await expectLater(transfer.importSaved(jsonEncode(data)), throwsFormatException);
       expect(await secure.readFirstPlanRaw(), plan.encode());

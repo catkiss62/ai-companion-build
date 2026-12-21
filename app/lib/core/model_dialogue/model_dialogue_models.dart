@@ -26,6 +26,11 @@ String modelDialogueLabel(String speaker, {String model = ''}) {
 }
 String otherModelDialogueSpeaker(String speaker) => speaker == 'deepseek' ? 'gemini' : 'deepseek';
 
+class ModelDialogueAddressError implements Exception {
+  const ModelDialogueAddressError(this.message);
+  final String message;
+}
+
 class ModelDialogueRoom {
   const ModelDialogueRoom(this.data);
   final Map<String, dynamic> data;
@@ -49,6 +54,44 @@ class ModelDialogueRoom {
       Map<String, dynamic>.from((data['participants'] as Map?)?[speaker] as Map? ?? const {});
   String modelName(String speaker) => participant(speaker)['model'] as String? ?? '';
   String label(String speaker) => modelDialogueLabel(speaker, model: modelName(speaker));
+  String channelName(String slot) => slot == 'deepseek' ? '第一通道' : '第二通道';
+
+  String displayName(String slot) {
+    final name = label(slot);
+    return name.toLowerCase() == label(otherModelDialogueSpeaker(slot)).toLowerCase()
+        ? '$name（${channelName(slot)}）' : name;
+  }
+
+  /// Resolve only a leading address against the current request snapshot.
+  /// Persisted slot IDs may name a model family that has since been replaced.
+  String speakerForText(String input) {
+    final text = input.trim();
+    final explicit = text.startsWith('@') || text.startsWith('＠');
+    final body = explicit ? text.substring(1).trimLeft() : text;
+    if (text.isEmpty) return nextSpeaker;
+    final matched = <String>{};
+    final separator = RegExp(r'^[\s，,:：、！!？?。]');
+    final han = RegExp(r'^[\u3400-\u9fff]');
+    final another = RegExp(r'^[\s，,:：、！!？?。]*[@＠]');
+    var multiple = false;
+    for (final slot in modelDialogueSpeakers) {
+      final names = {label(slot), modelName(slot).trim(), if (explicit) channelName(slot)};
+      for (final name in names) {
+        if (name.isEmpty || body.length < name.length ||
+            body.substring(0,name.length).toLowerCase() != name.toLowerCase()) continue;
+        final rest = body.substring(name.length);
+        if (rest.isNotEmpty && !separator.hasMatch(rest) &&
+            !(explicit && han.hasMatch(rest))) continue;
+        matched.add(slot);
+        if (another.hasMatch(rest)) multiple = true;
+      }
+    }
+    if (matched.length == 1 && !multiple) return matched.single;
+    if (!explicit) return nextSpeaker;
+    throw ModelDialogueAddressError(
+      '请只点名一位当前参与者。@第一通道（${label('deepseek')}）或 @第二通道（${label('gemini')}）。');
+  }
+
   static ModelDialogueRoom? decode(String? raw) {
     try {
       final m = Map<String, dynamic>.from(jsonDecode(raw ?? '') as Map);

@@ -48,6 +48,7 @@ import '../memory/unfinished_thread_policy.dart';
 import '../memory/shared_growth_policy.dart';
 import '../mcp/cedar_game_arrangements.dart';
 import 'deepseek_client.dart';
+import '../models/generation_job.dart';
 
 /// One low-cost post-turn pass that turns a transient chat turn into durable
 /// local state: memories, thoughts, unfinished threads and small desire pulses.
@@ -143,7 +144,7 @@ class MemoryExtractor {
       // A delayed async drain can collide with a phone↔tablet freeze/import.
       // Never let best-effort diagnostics become a standby/transfer writer.
       if (await db.brainWorkAllowed()) {
-        final raw = e.toString();
+        final raw = isModelAccessRejected(e) ? GenerationJob.accessDenied : e.toString();
         await db.setSetting(
           'last_memory_error',
           raw.length <= 320 ? raw : raw.substring(0, 320),
@@ -224,7 +225,7 @@ class MemoryExtractor {
             final failed = await db.failPostTurnJob(
               job.id,
               runToken: job.runToken,
-              error: e.toString(),
+              error: isModelAccessRejected(e) ? GenerationJob.accessDenied : e.toString(),
               recoverable: _isRecoverablePostTurnError(e, attempts: job.attempts),
               workFence: job.workFence,
             );
@@ -848,7 +849,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       if (e is! _PostTurnOwnershipLost &&
           e is! GenerationSuspendedByRuntimeGateException &&
           await db.brainWorkAllowed()) {
-        final raw = e.toString();
+        final raw = isModelAccessRejected(e) ? GenerationJob.accessDenied : e.toString();
         await db.setSetting(
           'last_memory_error',
           raw.length <= 320 ? raw : raw.substring(0, 320),
@@ -2013,14 +2014,17 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       return attempts < 3;
     }
     if (error is _RetryablePostTurnException) return true;
+    if (isModelAccessRejected(error)) return false;
+    if (error is FirstChannelFailure && error.temporaryRestriction) return true;
+    if (error is DeepSeekException) {
+      return const {408, 409, 425, 429}.contains(error.statusCode) || error.statusCode >= 500;
+    }
     final text = error.toString().toLowerCase();
     return text.contains('timeout') ||
         text.contains('socket') ||
         text.contains('connection') ||
         text.contains('network') ||
         text.contains('429') ||
-        text.contains('401') ||
-        text.contains('403') ||
         text.contains('500') ||
         text.contains('502') ||
         text.contains('503') ||

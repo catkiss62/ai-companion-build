@@ -247,6 +247,9 @@ class ThirdChannelClient {
                 final line = iterator.current;
                 await check();
                 if (done) continue;
+                if (line.startsWith('event:') && line.substring(6).trim() == 'error') {
+                  throw const ThirdChannelFailure('error_frame');
+                }
                 if (line.isEmpty) { await event(); }
                 else if (line.startsWith('data:')) {
                   var value = line.substring(5); if (value.startsWith(' ')) value = value.substring(1);
@@ -382,11 +385,15 @@ class _ThirdCollector {
   ThirdChannelUsage? usage;
   Future<void> add(Object? raw, {bool streaming = true}) async {
     if (raw is! Map || raw['error'] != null) throw const ThirdChannelFailure('error_frame');
+    final choices = raw['choices'];
+    if (raw['type'] == 'error' || choices is List && choices.whereType<Map>().any(
+        (choice) => choice['error'] != null || choice['finish_reason'] == 'error')) {
+      throw const ThirdChannelFailure('error_frame');
+    }
     if (raw['usage'] != null) {
       final parsed = ThirdChannelUsage.parse(raw['usage']);
       if (usage == null) { usage = parsed; await onUsage(parsed); }
     }
-    final choices = raw['choices'];
     if (choices is! List) throw const ThirdChannelFailure('choices');
     for (final choice in choices.whereType<Map>()) {
       if (choice['index'] != null && choice['index'] != 0) continue;

@@ -64,6 +64,7 @@ void main() {
     expect(calls, 1); expect(await memories(), hasLength(1));
     final memory = (await memories()).single;
     expect(memory['source'], 'model_dialogue:${room.id}'); expect(memory['kind'], 'shared_experience');
+    expect(memory['content'], contains('通过DeepSeek和Gemini交换过看法'));
     expect(memory['evidence_count'], 1); expect(memory['content'], contains('Gemini一侧的观点'));
     expect(memory['content'], contains('真实用户在本场的原话')); expect(memory['content'], contains('不代表永久偏好、现实事实'));
     expect(MemorySourceContext.format(memory['source_context_json'] as String), contains('模型对谈经历'));
@@ -114,10 +115,37 @@ void main() {
     final brain = MemoryBrain(db);
     final context = await brain.buildContext('模型对谈 花园布置');
     final prompt = brain.formatForPrompt(context);
-    expect(prompt, contains('模型对谈经历（两个模型交换观点'));
+    expect(prompt, contains('模型对谈经历（发言者和观点以本场记录为准'));
     expect(prompt, contains('用户是否参与以记录为准'));
     expect(prompt, isNot(contains('相关共同经历（只证明曾发生')));
   });
+
+  for(final speaker in modelDialogueSpeakers) {
+    test('R10 a single participant memory only attributes the actual speaker: $speaker', () async {
+      final room=await repository.create(title:'花园',topic:'花园',firstSpeaker:speaker,
+          participants:const {'deepseek':{'model':'deepseek-test'},'gemini':{'model':'[A]glm-5.3-flash-1'}});
+      await turn(room);
+      await repository.end(room.id);
+      var calls=0;
+      await ModelDialogueArchiveWorker(db,generate:(r,m,f) async {
+        calls++;
+        return result()..['${otherModelDialogueSpeaker(speaker)}_view']='';
+      }).drainOne();
+      expect(calls,1);
+      final saved=(await memories()).single;
+      final content=saved['content'] as String;
+      final source=MemorySourceContext.format(saved['source_context_json'] as String);
+      expect(source,contains('按实际发言者区分观点'));
+      expect(source,isNot(contains('Gemini')));
+      expect(content,contains(speaker=='deepseek'?'只有DeepSeek一侧发言':'只有GLM一侧发言'));
+      expect(content,isNot(contains(speaker=='deepseek'?'GLM':'DeepSeek')));
+      expect(content,isNot(contains('交换过看法')));
+      final brain=MemoryBrain(db);
+      final prompt=brain.formatForPrompt(await brain.buildContext('模型对谈 花园布置'));
+      expect(prompt,contains('用户是否参与以记录为准'));
+      expect(prompt,isNot(contains('两个模型交换观点')));
+    });
+  }
 
   test('a summary cannot invent a viewpoint for a participant who never spoke', () async {
     final room = await create(); await turn(room); await repository.end(room.id);

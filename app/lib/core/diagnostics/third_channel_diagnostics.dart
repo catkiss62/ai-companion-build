@@ -27,13 +27,15 @@ class ThirdChannelDiagnostics {
       return fence == null ? null : ThirdChannelDiagnostics(db, fence, lane);
     } catch (_) { return null; }
   }
-  void record(ThirdChannelEvent event) {
+  void record(ThirdChannelEvent event, {String? rejectedBody}) {
+    final outcome = rejectedBody == null ? event.outcome : 'failed';
+    final code = ThirdChannelEvent.safeCode(rejectedBody ?? event.code);
     _pending = _pending.then((_) async {
       final handle = await db.database;
       await handle.transaction((txn) async {
         if (!await fence.matches(txn)) return;
         final rows = decode(await BrainWorkFence.value(txn, settingKey));
-        rows.add(sanitize({...event.toJson(), 'lane': lane}));
+        rows.add(sanitize({...event.toJson(), 'lane': lane, 'outcome': outcome, 'code': code}));
         final bounded = rows.length <= maxEvents ? rows : rows.sublist(rows.length - maxEvents);
         await txn.insert('settings', {'key': settingKey, 'value': jsonEncode(bounded)},
           conflictAlgorithm: ConflictAlgorithm.replace);
@@ -43,11 +45,11 @@ class ThirdChannelDiagnostics {
         final dismissedAt = int.tryParse(await BrainWorkFence.value(
           txn, ThirdChannelFailureNotice.dismissedAtKey)) ?? 0;
         if (lanes.contains(lane) && lane != 'connection_test' &&
-            event.outcome == 'failed' && event.at > dismissedAt &&
-            !{'user_cancelled', 'not_current'}.contains(event.code)) {
+            outcome == 'failed' && event.at > dismissedAt &&
+            !{'user_cancelled', 'not_current'}.contains(code)) {
           await txn.insert('settings', {
             'key': ThirdChannelFailureNotice.settingKey,
-            'value': ThirdChannelFailureNotice.message(event.code),
+            'value': ThirdChannelFailureNotice.message(code),
           }, conflictAlgorithm: ConflictAlgorithm.replace);
         }
       });

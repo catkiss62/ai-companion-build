@@ -113,12 +113,7 @@ class ModelDialogueRepository {
       var speaker=room.nextSpeaker;
       if(userText.trim().isNotEmpty) {
         final text=userText.trim();
-        final addressed=modelDialogueSpeakers.where((slot) => RegExp(
-          '^\\s*@?${RegExp.escape(turnRoom.label(slot))}(?:\\s|[，,:：、！!？?]|\$)',
-          caseSensitive:false).hasMatch(text)).toList();
-        // A shared family name (e.g. two DeepSeek models) is ambiguous; keep
-        // the scheduled participant instead of silently choosing the left one.
-        if(addressed.length==1)speaker=addressed.single;
+        speaker=turnRoom.speakerForText(text);
         await _add(txn,ModelDialogueMessage(id:_uuid.v4(),roomId:roomId,sequence:++sequence,
           speaker:'user',text:text,model:'',createdAt:DateTime.now().millisecondsSinceEpoch));
         data['closing_speaker']='';

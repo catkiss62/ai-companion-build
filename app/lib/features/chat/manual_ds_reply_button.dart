@@ -23,8 +23,8 @@ class _ManualDsReplyButtonState extends State<ManualDsReplyButton> {
     final approved = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('使用DS回复？'),
-        content: const Text('确认后会停止第二通道的本轮回复，改用第一通道重新生成回复。'),
+        title: const Text('改用第一通道？'),
+        content: const Text('确认后会停止当前回复，按第一通道的订阅和回退设置重新生成。'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialogContext, false),
             child: const Text('取消')),
@@ -49,6 +49,6 @@ class _ManualDsReplyButtonState extends State<ManualDsReplyButton> {
       minimumSize: Size.zero,
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
     ),
-    child: Text(widget.selected ? '已切换 DS' : '使用DS回复'),
+    child: Text(widget.selected ? '已选第一通道' : '改用第一通道'),
   );
 }

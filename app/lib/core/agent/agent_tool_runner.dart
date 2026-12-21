@@ -457,7 +457,14 @@ class AgentToolRunner {
       return _readDeviceContext();
     }
     if (call.toolId == AgentToolRegistry.systemSelfRead.id) {
-      return _readSystemSelf(call.arguments['scope'] ?? 'all');
+      final scope = InspectionSections.resolve(latestUserText,
+          proposed: call.arguments['scope'] ?? 'all');
+      if (scope == null) {
+        return AgentToolResult(toolId: call.toolId, status: AgentToolStatus.blocked,
+            errorCode: 'user_declined_tool', displayText: '已按本轮要求跳过',
+            promptData: '本次没有允许读取的自查栏目，未查询。');
+      }
+      return _readSystemSelf(scope);
     }
     if (call.toolId == AgentToolRegistry.chatHistorySearch.id ||
         call.toolId == AgentToolRegistry.chatHistoryRead.id) {
@@ -1732,6 +1739,9 @@ ${CedarToyClient.redactSecrets(outcome.text)}''',
           '已读取 ${result.outcomeCount} 条近期真实结果',
         AgentSelfReadScope.growth => '已读取人格学习与成长状态元数据',
         AgentSelfReadScope.facts => '已读取当前系统能力',
+        AgentSelfReadScope.factsGrowth => '已读取当前能力与成长状态',
+        AgentSelfReadScope.factsOutcomes => '已读取当前能力与 ${result.outcomeCount} 条近期结果',
+        AgentSelfReadScope.outcomesGrowth => '已读取成长状态与 ${result.outcomeCount} 条近期结果',
         AgentSelfReadScope.all =>
           '已读取当前能力、成长状态与 ${result.outcomeCount} 条近期结果',
       },

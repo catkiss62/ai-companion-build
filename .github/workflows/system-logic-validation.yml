@@ -36,6 +36,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Provider errors, actual authors, isolated usage, dialogue and self-inspection
+        working-directory: app
+        run: |
+          python3 tools/validate_v04280_connection_retirement.py
+          python3 tools/validate_first_channel_routes.py
+          flutter test --timeout 150s --reporter expanded \
+            test/r10_*_test.dart test/model_dialogue_*_test.dart test/first_channel_generation_v594_test.dart \
+            test/first_channel_route_v594_test.dart test/first_channel_trace_v595_test.dart test/first_channel_trace_storage_v595_test.dart \
+            test/first_plan_storage_v594_test.dart test/first_channel_settings_test.dart test/creative_delivery_test.dart \
+            test/manual_ds_reply_confirmation_v042125_test.dart test/manual_deepseek_takeover_v042123_test.dart test/third_channel_chat_v042149_test.dart \
+            test/third_channel_v042149_test.dart test/final_reply_failure_policy_test.dart test/final_reply_route_v04241_test.dart \
+            test/model_network_config_transfer_test.dart test/weather_context_v04228_test.dart test/post_turn_suspension_v610_test.dart \
+            test/post_turn_job_v12_test.dart test/agent_self_reader_v0416_test.dart test/agent_tool_planner_fast_route_test.dart \
+            test/operational_claim_grounding_guard_test.dart test/immersive_boundary_v04136_test.dart test/r05_read_scope_test.dart \
+            test/qq_scope_v610_test.dart test/public_web_discovery_policy_v0348_test.dart
       - name: Committed reply replacement, input ownership and room isolation
         working-directory: app
         run: |

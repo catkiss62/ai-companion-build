@@ -86,6 +86,7 @@ class DeepSeekUsageEvent {
     this.endpointHash = '',
     this.usageLatencyMs = -1,
     this.cacheUsageAvailable = false,
+    this.attemptId = '',
     this.reasoningTokens = 0,
   });
 
@@ -103,6 +104,8 @@ class DeepSeekUsageEvent {
   /// Request start to provider usage report; not first-token latency.
   final int usageLatencyMs;
   final bool cacheUsageAvailable;
+  /// One physical request. An execution can include several billed requests.
+  final String attemptId;
   final int reasoningTokens;
 }
 
@@ -214,8 +217,10 @@ class DeepSeekClient {
       (current == null || await current()) &&
       (_abortWhen == null || !await _abortWhen!()) &&
       (await configStore.readThirdChannel()).encode() == config.encode();
+    final requestId = const Uuid().v4();
     final client = _thirdClientFactory?.call() ?? ThirdChannelClient(onUsage: (usage, attempt, elapsed) async {
       await _onUsage?.call(DeepSeekUsageEvent(lane: usageLane, executionId: usageExecutionId,
+        attemptId: '$requestId:$attempt',
         inputTokens: usage.input, outputTokens: usage.output, reasoningTokens: usage.reasoning,
         cacheHitTokens: 0, cacheMissTokens: 0, streaming: true, promptShape: shape,
         provider: 'third_channel', modelHash: sha256.convert(utf8.encode(config.requestedModel)).toString(),
@@ -501,28 +506,43 @@ class DeepSeekClient {
         });
       }
       var received = false;
+      var errorEvent = false;
       final deltas = lines
           .asyncMap<DeepSeekDelta?>((rawLine) async {
           cancellationToken?.throwIfCancelled();
           final line = rawLine.trim();
-          if (plan && line.startsWith('{')) {
-            FirstChannelFailure.check(200, line);
-            throw const FormatException('订阅接口未返回流式数据');
+          if (line.startsWith('{')) {
+            // Some OpenAI-compatible endpoints send a single JSON error
+            // instead of SSE, still with HTTP 200.
+            if (plan) FirstChannelFailure.check(200, line);
+            final frame = jsonDecode(line);
+            if (frame is Map) _checkResponseError(frame);
+            throw const FormatException('接口未返回流式数据');
+          }
+          if (errorEvent && (line.isEmpty || line.startsWith('event:'))) {
+            throw const FormatException('接口返回错误事件');
+          }
+          if (line.startsWith('event:')) {
+            errorEvent = line.substring(6).trim() == 'error';
+            return null;
           }
           if (line.isEmpty || !line.startsWith('data:')) return null;
           final payload = line.substring(5).trim();
-          if (plan && payload.isEmpty) return null;
+          if (payload.isEmpty) return null;
           if (payload == '[DONE]') {
+            if (errorEvent) throw const FormatException('接口返回错误事件');
             return DeepSeekDelta(done: true, streamEndReason:
                 tailDeadline ? 'relay_tail_deadline' : 'done');
           }
           final json = plan ? FirstChannelFailure.decodeEnvelope(payload) : jsonDecode(payload);
           if (json is! Map<String,dynamic>) throw const FormatException('流式响应格式有误');
           if (plan) FirstChannelFailure.checkFrame(200, json);
+          _checkResponseError(json, errorEvent: errorEvent);
           final usage = _usageEvent(
             json['usage'],
             lane: usageLane,
             executionId: usageExecutionId,
+            attemptId: costAttempt['id'] as String,
             streaming: true,
             promptShape: promptShape,
             provider: plan ? FirstChannelPlan.provider : provider.storageValue,
@@ -609,7 +629,10 @@ class DeepSeekClient {
       try {
         while (true) {
           final wait = received ? requestTimeout : startupLeft();
-          if (!await iterator.moveNext().timeout(wait)) break;
+          if (!await iterator.moveNext().timeout(wait)) {
+            if (errorEvent) throw const FormatException('接口返回错误事件');
+            break;
+          }
           var delta = iterator.current;
           if (plan && !received) {
             if (delta.content.trim().isEmpty && delta.reasoning.trim().isEmpty &&
@@ -650,6 +673,7 @@ class DeepSeekClient {
         await iterator.cancel();
       }
     } catch (error) {
+      if (error is DeepSeekException) attempt?.status(error.statusCode);
       attempt?.failed(error, cancelled: cancellationToken?.isCancelled ?? false,
           suspended: runtimeGateAborted, incomplete: error is IncompleteJsonCompletionException);
       if (cancellationToken?.isCancelled ?? false) {
@@ -784,6 +808,7 @@ class DeepSeekClient {
         } on FormatException {
           throw const MalformedJsonCompletionException();
         }
+        _checkResponseError(root);
         if (plan) {
           if (root['usage'] is Map) await _planCost({...costAttempt, 'usage': root['usage']});
         } else if (billable || runCostRecorder != null) {
@@ -795,6 +820,7 @@ class DeepSeekClient {
           root['usage'],
           lane: usageLane,
           executionId: usageExecutionId,
+          attemptId: costAttempt['id'] as String,
           streaming: false,
           promptShape: promptShape,
           provider: plan ? FirstChannelPlan.provider : provider.storageValue,
@@ -845,6 +871,7 @@ class DeepSeekClient {
           throw const MalformedJsonCompletionException();
         }
       } catch (error) {
+        if (error is DeepSeekException) attempt?.status(error.statusCode);
         attempt?.failed(error, cancelled: cancellationToken?.isCancelled ?? false,
             suspended: runtimeGateAborted, empty: error is EmptyJsonCompletionException,
             incomplete: error is IncompleteJsonCompletionException);
@@ -881,6 +908,21 @@ class DeepSeekClient {
     );
   }
 
+  // Fail before a same-frame stop, tool fragment or usage-only frame can
+  // mask the error. The generation owner keeps any already displayed text.
+  static void _checkResponseError(Map frame, {bool errorEvent = false}) {
+    final choices = frame['choices'];
+    final choice = choices is List && choices.isNotEmpty ? choices.first : null;
+    final failedChoice = choice is Map &&
+        (choice['error'] != null || choice['finish_reason'] == 'error');
+    final status = FirstChannelFailure.embeddedStatus(frame) ??
+        (failedChoice ? FirstChannelFailure.embeddedStatus(choice as Map) : null);
+    if (status != null) throw DeepSeekException(status, '接口拒绝了本次请求');
+    if (errorEvent || frame['type'] == 'error' || frame['error'] != null || failedChoice) {
+      throw const FormatException('接口返回错误事件');
+    }
+  }
+
   String _extractError(String body) {
     try {
       final parsed = jsonDecode(body) as Map<String, dynamic>;
@@ -898,6 +940,7 @@ class DeepSeekClient {
     Object? raw, {
     required String lane,
     required String executionId,
+    required String attemptId,
     required bool streaming,
     required DeepSeekPromptShape promptShape,
     required String provider,
@@ -933,6 +976,7 @@ class DeepSeekClient {
     return DeepSeekUsageEvent(
       lane: lane.trim().isEmpty ? 'unclassified' : lane.trim(),
       executionId: executionId.trim(),
+      attemptId: attemptId,
       inputTokens: prompt,
       outputTokens: completion,
       cacheHitTokens: hit,
@@ -1049,6 +1093,15 @@ class IncompleteJsonCompletionException extends MalformedJsonCompletionException
   @override
   String toString() => 'incomplete_json_completion:$finishReason';
 }
+
+/// Apply only after the route has exhausted its own fallbacks. A number
+/// printed in provider prose is never a credential decision.
+bool isModelAccessRejected(Object error) => switch (error) {
+  DeepSeekException e => e.statusCode == 401 || e.statusCode == 403,
+  FirstChannelFailure e => !e.temporaryRestriction && !e.quotaDenied &&
+      (e.status == 401 || e.status == 403 || (e.structuredCode && e.code == 1004)),
+  _ => false,
+};
 
 class DeepSeekException implements Exception {
   const DeepSeekException(this.statusCode, this.message);

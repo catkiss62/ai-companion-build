@@ -156,6 +156,98 @@ void main() {
     expect(encoded,isNot(contains('second-test-key')));
   });
 
+  test('R10 current addresses accept Chinese joins and reject stale and shared names before admission',() async {
+    var config=_configuration('[A]glm-5.3-flash-1');
+    final room=await repository.create(title:'点名',topic:'',
+      participants:_configuration('gemini-old').snapshot);
+    final sent=<String>[];
+    final gateway=ModelDialogueGateway(DeepSeekClient(streamClientFactory:()=>MockClient((r) async {
+      sent.add(r.url.host);
+      return _reply('答复');
+    })),retryDelay:Duration.zero);
+    final c=ModelDialogueController(roomId:room.id,repository:repository,
+        configurationLoader:() async=>config,gateway:gateway);
+    controllers.add(c);
+    await c.initialize();
+    await c.refreshParticipants();
+    expect(c.displayRoom!.label('gemini'),'GLM');
+    expect(c.room!.label('gemini'),'Gemini');
+    for (final stale in ['@Gemini，你怎么看？','@GLM7  hello','@GLM-Pro','@GLM，@DeepSeek 你们好','@未知']) {
+      expect(await c.advance(userText:stale),isFalse);
+      expect(c.error,contains('@第二通道（GLM）'));
+      expect(c.addressIssue,isTrue);
+      expect(c.room!.nextSpeaker,'deepseek');
+      expect(c.room!.requestId,isEmpty);
+      expect(c.messages,isEmpty);
+    }
+    expect(sent,isEmpty);
+    for (final valid in ['@GLM你怎么看？','＠glm：你怎么看？','@[A]glm-5.3-flash-1 你好','GLM，你呢？']) {
+      expect(await c.advance(userText:valid),isTrue);
+      expect(c.addressIssue,isFalse);
+      expect(c.error,isEmpty);
+      expect(c.room!.nextSpeaker,'deepseek');
+    }
+    expect(sent,List.filled(4,'second.example'));
+    config=_configuration('deepseek-peer');
+    final length=c.messages.length;
+    expect(await c.advance(userText:'@DeepSeek，你来说'),isFalse);
+    expect(c.messages,hasLength(length));
+    expect(c.error,contains('@第一通道（DeepSeek）'));
+    expect(c.displayRoom!.displayName('gemini'),'DeepSeek（第二通道）');
+    expect(sent,hasLength(4));
+    expect(await c.advance(userText:'@第二通道你来'),isTrue);
+    expect(sent.last,'second.example');
+    expect(await c.advance(userText:'大家好'),isTrue);
+    expect(sent.last,'first.example');
+    expect(await c.advance(userText:'@第一通道：继续'),isTrue);
+    expect(sent.last,'first.example');
+    expect(await c.advance(userText:'@deepseek-peer：说吧'),isTrue);
+    expect(sent.last,'second.example');
+    expect(sent,hasLength(8));
+  });
+
+  test('R10 direct requests use separate efforts and preserve legacy normalization',() async {
+    FlutterSecureStorage.setMockInitialValues({
+      'deepseek_api_key':'first-test-key',
+      'aiwangyou_gemini_api_key':'second-test-key',
+      'aiwangyou_final_reply_model':'gemini-test',
+      'chat_api_provider':'aiwangyou_gemini',
+    });
+    addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+    final secure=SecureConfig.forTesting(const FlutterSecureStorage());
+    Future<ModelDialogueConfiguration> load()=>ModelDialogueConfiguration.load(db,secureConfig:secure);
+    await db.setSetting('reasoning_effort','medium');
+    var config=await load();
+    expect(config.deepSeek.effort.apiName,'high');
+    expect(config.gemini.effort.apiName,'medium');
+    await db.setSetting('reasoning_effort','max');
+    config=await load();
+    expect(config.deepSeek.effort.apiName,'max');
+    expect(config.gemini.effort.apiName,'high');
+    await db.setSetting('deepseek_reasoning_effort','max');
+    await db.setSetting('reasoning_effort','low');
+    config=await load();
+    expect(config.deepSeek.effort.apiName,'max');
+    expect(config.gemini.effort.apiName,'low');
+    final sent=<Map>[];
+    final gateway=ModelDialogueGateway(DeepSeekClient(streamClientFactory:()=>MockClient((r) async {
+      sent.add(jsonDecode(r.body) as Map);
+      return _reply('回复');
+    })),retryDelay:Duration.zero);
+    final room=await repository.create(title:'独立配置',topic:'',participants:config.snapshot);
+    final c=ModelDialogueController(roomId:room.id,repository:repository,
+        configurationLoader:load,gateway:gateway);
+    controllers.add(c);
+    await c.initialize();
+    await c.advance();
+    await c.advance();
+    expect(c.error,isEmpty);
+    expect(sent,hasLength(2));
+    expect(sent.first['reasoning_effort'],'max');
+    expect(sent.last['extra_body']['google']['thinking_config']['thinking_level'],'low');
+    expect(sent.last.containsKey('reasoning_effort'),isFalse);
+  });
+
   test('two HTTP attempts freeze the same model; next click reloads current config',() async {
     var config=_configuration('[A]glm-5.3-flash-1');
     final room=await repository.create(title:'重试',topic:'',

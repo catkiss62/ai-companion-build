@@ -163,7 +163,37 @@ class FirstChannelFailure implements Exception {
     checkFrame(status, root);
   }
 
+  /// A provider may report a failure *inside* a successful HTTP response.
+  /// Read structured fields only. Numbers in prose are not status codes.
+  static int? embeddedStatus(Map frame) {
+    final error = frame['error'];
+    final base = frame['base_resp'];
+    if (error == null && base == null && frame['status_code'] == null &&
+        frame['status'] == null && frame['code'] == null) return null;
+    final codes = [
+      if (error is Map) ...[error['status_code'], error['status'], error['code'], error['type']],
+      if (base is Map) base['status_code'],
+      frame['status_code'], frame['status'], frame['code'],
+    ];
+    for (final raw in codes) {
+      if (raw == null) continue;
+      final n = raw is int ? raw : int.tryParse('$raw');
+      if (n != null && n >= 400 && n <= 599) return n;
+    }
+    for (final raw in codes) {
+      switch (raw) {
+        case 'invalid_api_key' || 'authentication_error' || 'UNAUTHENTICATED': return 401;
+        case 'permission_denied' || 'permission_error' || 'PERMISSION_DENIED': return 403;
+        case 'rate_limit_exceeded' || 'rate_limit_error' || 'RESOURCE_EXHAUSTED': return 429;
+      }
+    }
+    return null;
+  }
+
   static void checkFrame(int status, Object? root) {
+    if (root is Map && status >= 200 && status < 300) {
+      status = embeddedStatus(root) ?? status;
+    }
     final base = root is Map ? root['base_resp'] : null;
     final error = root is Map ? root['error'] : null;
     var code = 0;

@@ -19,6 +19,9 @@ class ThirdChannelFailureNotice {
       'health_connection' || 'connection' => '无法连接网关',
       'health_response' => '健康检查返回异常',
       'timeout' => '请求超时',
+      'empty' => '没有可交付的正文',
+      'structured_incomplete' => '正文结构不完整',
+      'response_too_large' => '返回内容过长',
       'not_configured' => '连接配置不完整',
       'invalid_url' => '地址格式错误',
       'all_accounts_limited' => '网关账号暂不可用',
@@ -31,5 +34,6 @@ class ThirdChannelFailureNotice {
       '可在设置中手动关闭第三通道，避免后续等待。';
 
   static bool shouldPersist(String notice) =>
-      notice.contains(prefix) || notice.contains('本轮已由 DeepSeek 兜底');
+      notice.contains(prefix) || notice.contains('第二通道调用失败（') ||
+      notice.contains('本轮已由 DeepSeek 兜底');
 }

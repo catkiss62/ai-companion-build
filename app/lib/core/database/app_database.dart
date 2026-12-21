@@ -8863,10 +8863,11 @@ class AppDatabase {
     required String runToken,
     required String error,
     required bool recoverable,
+    bool waitForAccess = false,
   }) async {
     if (runToken.isEmpty) return null;
     final db = await database;
-    // 0 means unlimited retries for transient/credential failures. A durable
+    // 0 means unlimited retries for transient failures. A durable
     // user turn must not become a permanent conversation hole just because the
     // phone stayed offline for a few hours. Non-recoverable protocol/format
     // errors still fail immediately.
@@ -8882,7 +8883,7 @@ class AppDatabase {
       if (rows.isEmpty) return null;
       final job = GenerationJob.fromDb(rows.first);
       final configuredLimit = maxAttempts <= 0 ? null : maxAttempts.clamp(1, 100);
-      final canRetry = recoverable &&
+      final canRetry = recoverable && !waitForAccess &&
           (configuredLimit == null || job.attempts < configuredLimit);
       final now = DateTime.now();
       DateTime? retryAt;
@@ -8902,6 +8903,7 @@ class AppDatabase {
         'generation_jobs',
         {
           'status': canRetry ? 'retry_wait' : 'failed',
+          if (waitForAccess) 'resume_reason': GenerationJob.accessPaused,
           'next_retry_at': retryAt?.millisecondsSinceEpoch,
           'last_error': error.length <= 360 ? error : error.substring(0, 360),
           'run_token': '',
@@ -8948,6 +8950,33 @@ class AppDatabase {
       whereArgs: [id],
     );
     return changed > 0 ? retryAt : null;
+  }
+
+  /// Called only after saving the first channel or importing a changed
+  /// connection. A generic network wake cannot requeue these failures.
+  Future<int> resumeAfterFirstChannelSave() async {
+    final db = await database;
+    return db.transaction<int>((txn) async {
+      if (!await BrainWorkFence.workAllowed(txn)) return 0;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      var count = 0;
+      if (await _blockingGenerationJob(txn) == null) {
+        final failed = await _failedGenerationNeedingAttention(txn);
+        if (failed != null && failed.resumeReason == GenerationJob.accessPaused &&
+            failed.lastError == GenerationJob.accessDenied) {
+          count += await txn.update('generation_jobs', {
+            'status': 'pending', 'updated_at': now, 'run_token': '',
+            'last_error': '', 'next_retry_at': null, 'resume_reason': 'access_config_saved',
+          }, where: "id = ? AND status = 'failed'", whereArgs: [failed.id]);
+        }
+      }
+      count += await txn.update('post_turn_jobs', {
+        'status': 'retry_wait', 'run_token': '', 'next_retry_at': now,
+        'updated_at': now, 'last_error': '',
+      }, where: "status = 'failed' AND last_error = ?",
+          whereArgs: const [GenerationJob.accessDenied]);
+      return count;
+    });
   }
 
   Future<int> wakeRetryableGenerationJobs() async {

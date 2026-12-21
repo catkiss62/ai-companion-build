@@ -158,6 +158,8 @@ class FirstChannelAttempt {
 
   void failed(Object error, {bool cancelled = false, bool suspended = false,
       bool empty = false, bool incomplete = false}) {
+    // A finish_reason can precede a provider error in the same response.
+    _row['complete'] = false;
     if (error is FirstChannelFailure) {
       status(error.status);
       if (error.structuredCode && error.code != 0) _row['code'] = error.code;

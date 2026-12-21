@@ -111,7 +111,7 @@ void main() {
     expect(result.outcomeCount, 8);
     expect(
       result.promptData,
-      contains('origin=autonomous tool=public_web.search'),
+      contains('origin=autonomous tool=public_web.discover_autonomous'),
     );
     expect(result.promptData, contains('device=本机'));
     expect(result.promptData, contains('device=其他设备'));

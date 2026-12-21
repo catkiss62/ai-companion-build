@@ -91,7 +91,10 @@ void main() {
   }
 
   for (final scenario in [
+    'access_401', 'access_403', 'access_429', 'access_503',
     'manual_plan', 'plan_to_official', 'plan_draft', 'second_draft',
+    'second_to_plan', 'second_to_official',
+    'official_error_draft', 'second_error_draft', 'plan_error_draft', 'tool_error',
     'role_same', 'role_off', 'role_switch', 'role_leave_draft',
     'role_change_draft', 'role_plain_draft', 'role_restart_draft',
     'third_after_plan', 'tool_eof', 'tool_bad_tail', 'tool_done_partial', 'thought_eof',
@@ -109,8 +112,11 @@ void main() {
       final secure = SecureConfig.forTesting(const FlutterSecureStorage());
       final third = scenario == 'third_after_plan';
       final manual = scenario == 'manual_plan';
-      final second = scenario == 'second_draft';
+      final secondFallback = scenario == 'second_to_plan' || scenario == 'second_to_official';
+      final planFallback = scenario == 'plan_to_official' || scenario == 'second_to_official';
+      final second = scenario == 'second_draft' || scenario == 'second_error_draft' || secondFallback;
       final draft = scenario.endsWith('_draft');
+      final access = scenario.startsWith('access_') ? int.parse(scenario.substring(7)) : null;
       final roleCase = scenario.startsWith('role_');
       final routing = <String>[], replies = <String>[];
       const ordinaryMarker = '日常检验橙花';
@@ -124,8 +130,10 @@ void main() {
           entryType: 'roleplay', activationMode: 'manual', manualActive: true);
       final interrupted = scenario.startsWith('tool_') || scenario == 'thought_eof';
       await secure.writeApiKey('official-fixture');
-      await secure.writeEndpoint('https://official.invalid/v1/chat/completions');
+      await secure.writeEndpoint(planFallback ? DeepSeekClient.defaultEndpoint
+          : 'https://official.invalid/v1/chat/completions');
       await const FirstChannelPlan(enabled: true, apiKey: 'plan-fixture', model: 'Plan-Selected').save(secure);
+      if (scenario == 'official_error_draft' || access != null) await const FirstChannelPlan().save(secure);
       if (manual || third) {
         await secure.writeThirdChannel(const ThirdChannelConfig(enabled: true, modelName: 'third-selected',
             baseUrl: 'https://third.invalid/v1', apiKey: 'third-fixture'));
@@ -150,11 +158,28 @@ void main() {
           return _events({'content':'{}'});
         }
         calls.add(body['model'] as String);
+        if (access != null && request.headers['Authorization'] != 'Bearer changed-fixture') {
+          return http.Response('{"error":{"message":"401 429 not-a-real-key"}}', access);
+        }
         if (roleCase) replies.add(jsonEncode(body['messages']));
         if (host == 'third.invalid') return _events({'content':'「我在听，继续聊。」'});
         if (third) return _events({'content':'内部规划已经结束。'});
-        if (scenario == 'plan_to_official' && host == 'api.minimax.cn') {
+        if (secondFallback && host == 'second.invalid') {
+          if (scenario == 'second_to_plan') {
+            return http.Response('data: {"error":{"code":429,"message":"private upstream detail"}}\n\n'
+                'data: [DONE]\n\n', 200, headers: {'content-type': 'text/event-stream'});
+          }
+          return http.Response('{"error":{"message":"private upstream detail"}}', 429);
+        }
+        if (planFallback && host == 'api.minimax.cn') {
           return http.Response('{"base_resp":{"status_code":2056}}', 429);
+        }
+        const errorTail = 'data: {"error":{"code":503,"message":"fixture error"},"choices":[]}\n\n'
+            'data: [DONE]\n\n';
+        if (scenario.endsWith('_error_draft')) {
+          // A finished sentence and even an apparent stop are not proof of
+          // success when the provider explicitly rejects the stream.
+          return _events({'content':'「我在听，继续聊。」'}, tail: errorTail);
         }
         if (draft) {
           return _events({'content':'「窗外刚刚'}, finish: null, tail: 'data: {bad-json\n\n');
@@ -168,7 +193,7 @@ void main() {
             'tool_calls':[{'index':0, 'id':'partial', 'function':{
               'name':'agent_request','arguments':'{"goal":"未结束',
             }}],
-          }, finish: null, tail: scenario == 'tool_eof' ? '' :
+          }, finish: null, tail: scenario == 'tool_error' ? errorTail : scenario == 'tool_eof' ? '' :
               scenario == 'tool_done_partial' ? null : 'data: {bad-json\n\n');
         }
         return _events({'content':'「我想先安静地看看窗外。」'});
@@ -233,6 +258,36 @@ void main() {
         });
         if (manual) expect(await db.selectDeepSeekForGeneration(job.id), isTrue);
         final result = await runner.run(job).timeout(const Duration(seconds: 30));
+        if (access != null) {
+          final failed = (await db.generationJobById(job.id))!;
+          if (access == 429 || access == 503) {
+            expect(result.status, 'retry_wait', reason: '${result.error}');
+            expect(failed.nextRetryAt, isNotNull);
+            expect(await db.resumeAfterFirstChannelSave(), 0);
+            return;
+          }
+          expect(result.status, 'failed', reason: '${result.error}');
+          expect(failed.lastError, GenerationJob.accessDenied);
+          expect(failed.resumeReason, GenerationJob.accessPaused);
+          expect(failed.nextRetryAt, isNull);
+          expect(await db.wakeRetryableGenerationJobs(), 0);
+          expect(await db.nextRecoverableGenerationJob(), isNull);
+          expect(await db.messageById('u'), isNotNull);
+          expect(await db.messageById('a'), isNull);
+          if (access == 403) {
+            expect(await db.cancelGenerationJobByUser(job.id), isTrue);
+            expect(await db.resumeAfterFirstChannelSave(), 0);
+            expect(await db.messageById('u'), isNull);
+            return;
+          }
+          await secure.saveFirstProfile('changed-fixture', 'https://official.invalid/v1/chat/completions');
+          expect(await db.resumeAfterFirstChannelSave(), 1);
+          expect(await db.resumeAfterFirstChannelSave(), 0);
+          final recovered = await runner.run((await db.generationJobById(job.id))!);
+          expect(recovered.status, 'completed', reason: '${recovered.error}');
+          expect(calls, ['job-official', 'job-official']);
+          return;
+        }
         if (roleCase) {
           expect(result.status, draft ? 'incomplete' : 'completed', reason: '${result.error}');
           for (final sent in [routing.single, replies.single]) {
@@ -255,14 +310,20 @@ void main() {
           return;
         }
         final expected = switch (scenario) {
-          'plan_to_official' => 'job-official',
-          'second_draft' => 'second-selected',
+          'plan_to_official' || 'second_to_official' => 'job-official',
+          'second_draft' || 'second_error_draft' => 'second-selected',
+          'official_error_draft' => 'job-official',
           'third_after_plan' => 'third-selected',
           _ => 'Plan-Selected',
         };
         if (draft) {
           expect(result.status, 'incomplete', reason: '${result.error}');
           expect(result.assistant!.model, expected);
+          if (scenario.endsWith('_error_draft')) {
+            expect(calls, [expected]);
+            expect(result.assistant!.content, contains('我在听，继续聊。'));
+            expect((await db.generationJobById(job.id))!.status, 'awaiting_confirmation');
+          }
           expect((await db.generationJobById(job.id))!.model, 'job-official');
           expect((await db.generationDraftSource(job.id))!.model, expected);
           expect(await db.messageById('a'), isNull);
@@ -320,8 +381,21 @@ void main() {
         expect(jsonEncode(route), isNot(contains('-fixture')));
         if (manual) expect(route['reason'], 'manual_deepseek');
         if (expected == 'Plan-Selected') expect(route['provider'], FirstChannelPlan.provider);
-        if (scenario == 'plan_to_official') expect(route['provider'], 'deepseek');
-        expect(calls, [if (third || scenario == 'plan_to_official') 'Plan-Selected', expected]);
+        if (planFallback) expect(route['provider'], 'deepseek');
+        expect(calls, [
+          if (secondFallback) ...['second-selected', 'second-selected'],
+          if (third || planFallback) 'Plan-Selected', expected,
+        ]);
+        if (manual || secondFallback || planFallback) {
+          final provider = planFallback ? 'DeepSeek' : 'M Plan';
+          expect(result.notice, contains('第一通道（$provider · $expected）'));
+          expect(result.notice, isNot(contains('private upstream detail')));
+          if (!planFallback) expect(result.notice, isNot(contains('DeepSeek')));
+        }
+        if (secondFallback) {
+          expect(route['reason'], 'api_failure_fallback');
+          expect(result.notice, contains('第二通道调用失败（请求受限（429））'));
+        }
         if (manual) {
           final reopened = (await db.restartLatestCompletedReply('a'))!;
           expect(await db.cancelGenerationJobByUser(job.id), isTrue);

@@ -876,7 +876,9 @@ class ChatController extends ChangeNotifier {
   Future<bool> canStartTurn() async {
     final failedTurn = await db.failedGenerationNeedingAttention();
     if (failedTurn != null) {
-      error = '上一轮回复需要你处理一下。请到“更多”→“权限与系统状态”→“长期运行诊断”选择重新尝试或放弃这一轮后再继续。';
+      error = failedTurn.resumeReason == GenerationJob.accessPaused
+          ? GenerationJob.accessDenied
+          : '上一轮回复需要你处理一下。请到“更多”→“权限与系统状态”→“长期运行诊断”选择重新尝试或放弃这一轮后再继续。';
       _safeNotify();
       return false;
     }

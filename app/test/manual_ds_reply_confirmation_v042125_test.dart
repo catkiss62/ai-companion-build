@@ -15,7 +15,7 @@ void main() {
       child: child!), home: Scaffold(body: Center(child: ManualDsReplyButton(
         replyIdentity: reply, enabled: true, selected: false,
         onConfirmed: (id) async { confirmed.add(id); })))));
-    await tester.tap(find.text('使用DS回复'));
+    await tester.tap(find.text('改用第一通道'));
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsOneWidget);
     expect(find.text('取消'), findsOneWidget);
@@ -25,13 +25,13 @@ void main() {
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(confirmed, isEmpty);
-    await tester.tap(find.text('使用DS回复'));
+    await tester.tap(find.text('改用第一通道'));
     await tester.pumpAndSettle();
     await tester.tapAt(const Offset(5, 5));
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
     expect(confirmed, isEmpty);
-    await tester.tap(find.text('使用DS回复'));
+    await tester.tap(find.text('改用第一通道'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('确认回复'));
     await tester.pumpAndSettle();
@@ -52,7 +52,7 @@ void main() {
             enabled: enabled, selected: selected,
             onConfirmed: (_) async { calls++; }) : const SizedBox();
         }))));
-      await tester.tap(find.text('使用DS回复'));
+      await tester.tap(find.text('改用第一通道'));
       await tester.pumpAndSettle();
       update(() {
         if (change == 'next_reply') identity = Object();
@@ -71,8 +71,8 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: ManualDsReplyButton(
       replyIdentity: Object(), enabled: false, selected: true,
       onConfirmed: (_) async { fail('Disabled takeover must not run'); }))));
-    expect(find.text('已切换 DS'), findsOneWidget);
-    await tester.tap(find.text('已切换 DS'));
+    expect(find.text('已选第一通道'), findsOneWidget);
+    await tester.tap(find.text('已选第一通道'));
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
   });
