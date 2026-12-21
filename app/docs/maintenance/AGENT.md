@@ -15,6 +15,8 @@
 
 ## 状态与边界
 
+明确的「【检查系统】」请求在深度思考下也走原有只读路径。按能力事实、近期结果和成长分别核对请求范围、排除项和结果回执。分享视频、工作模式和自主网页发现的来源要分清。
+
 工具声明、调用成功、目标完成是不同状态。网页候选/标题不等于正文已读取；来源内容是资料，不应升级为系统指令。后台自主行为不全由工具注册表表示。自查中自主创作/Cedar 状态有已确认过时文字，留第四步修正。
 
 ## 小改动如何落点
@@ -22,6 +24,8 @@
 小工具修改先看声明→执行→结果回执→目标核验。网络失败、空结果和取消不能伪报完成；不要把修复某一工具变成每轮强制规划。
 
 ## 回归入口
+
+[r10_self_inspection](../../test/r10_self_inspection_test.dart) · [agent_self_reader_v0416](../../test/agent_self_reader_v0416_test.dart) · [agent_tool_planner_fast_route](../../test/agent_tool_planner_fast_route_test.dart)
 
 - [agent_tool_registry_test.dart](../../test/agent_tool_registry_test.dart)
 - [agent_tool_outcome_record_test.dart](../../test/agent_tool_outcome_record_test.dart)

@@ -15,6 +15,8 @@
 
 ## 状态与边界
 
+替换回复期间，原回合的记忆任务暂停唤醒、调度和领取。取消替换后可继续原任务。认证拒绝保留失败任务，普通网络唤醒不重放。模型与联网配置 v3 在专用导出中纳入百度搜索密钥，旧版导入保留本机值。
+
 当前 schema67；当前身份校验已改为读取真实声明，历史 schema62 注释不再参与该项判断。写入必须在实际事务内检查主脑身份/冻结与租约。媒体长复制不能只因 TTL 过期就抢锁。恢复采用日志及数据库标记，不能任意删中间目录。
 
 ## 小改动如何落点
@@ -22,6 +24,8 @@
 这类改动不是安全的纯文案小修。先画出提交前/后与进程退出点，验证幂等、锁等待、存档引用与空间限制。恢复轮询和心跳各自时钟不能随意合并。
 
 ## 回归入口
+
+[r09_completed_reply](../../test/r09_completed_reply_test.dart) · [post_turn_suspension_v610](../../test/post_turn_suspension_v610_test.dart) · [r10_access](../../test/r10_access_test.dart) · [r10_settings](../../test/r10_settings_test.dart)
 
 - [brain_work_fence_test.dart](../../test/brain_work_fence_test.dart)
 - [snapshot_process_recovery_test.dart](../../test/snapshot_process_recovery_test.dart)

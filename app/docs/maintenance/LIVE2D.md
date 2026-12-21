@@ -14,6 +14,8 @@
 
 ## 状态与边界
 
+悬浮展开或重连先查已存在的任务。翻到历史后保留阅读位置，点「回到底部」恢复跟随。通知与角标分开核对所属消息。工作面板挡住主聊、悬浮加载失败或旧快捷回复不能核销新角标。Android 端同时检查 OverlayServiceRecoveryTest 和 OverlayNotificationReplyTest。
+
 菜菜与 DeepSeek 两套模型参数、动作、中心点、保存及口型策略须隔离。悬浮窗口、桌宠、App 舞台生命周期不同；UI 可见不代表生成已提交。大素材和 Cubism 接入不为小修顺带重构。
 
 ## 小改动如何落点
@@ -21,6 +23,8 @@
 位置问题先看预览/正式窗口坐标与缩放；动作问题检查参数所有者、持续时间与恢复。语音只移交嘴部时不能关闭其他表情。悬浮发送保留完整文字及提交回执。
 
 ## 回归入口
+
+[r09_chat](../../test/r09_chat_test.dart) · [overlay_generation_snapshot](../../test/overlay_generation_snapshot_test.dart)
 
 - [caicai_live2d_stage_test.dart](../../test/caicai_live2d_stage_test.dart)
 - [portable_live2d_refresh_v04258_test.dart](../../test/portable_live2d_refresh_v04258_test.dart)

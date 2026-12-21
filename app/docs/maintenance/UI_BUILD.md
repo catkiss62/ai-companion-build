@@ -16,6 +16,8 @@
 
 ## 状态与边界
 
+通道提示展示实际接口与请求模型。手动同步天气以本次结果为准。诊断按物理请求合并累计回执，不将多次尝试当作一次请求。房间只记来源、耗时、计数和无内容的去重标识，不能含正文、原图或提示结构。
+
 帮助 UI、Agent 自查、工具注册表与后台能力需分别核对，不能由其中一个自动代表全部能力。第四步已同步通道/图片/作品/QQ/记忆/房间/语音/备份说明，修正自主创作、Cedar和表情包状态。implemented只表示程序实现，不代表当前设备已启用或调用成功。诊断页面与帮助均说明完整预检中的JEV上下文例外。版本/源码/CI/APK/真机是不同证据层级；本轮纯文档不产生新 APK。
 
 ## 小改动如何落点
@@ -23,6 +25,8 @@
 UI 小修覆盖窄屏、输入法、长文案及返回栈。新增能力在同一任务更新维护卡和帮助；若暂缓，写明缺口。构建按照活动清单运行，不扫描执行所有历史校验脚本。
 
 ## 回归入口
+
+[r10_settings](../../test/r10_settings_test.dart) · [r10_usage](../../test/r10_usage_test.dart) · [r10_delivery](../../test/r10_delivery_test.dart)
 
 - 分享视频涉及 B 站当前分 P 与相册单文件两个入口。检查标题小字、30 分钟临界值、长片拒绝后附言与面板、已读文字与原片保留提示，参见 [分享卡测试](../../test/shared_video_panel_commit_test.dart) 和 [阅读任务测试](../../test/shared_video_task_test.dart)。
 - [capability_help_page_test.dart](../../test/capability_help_page_test.dart)

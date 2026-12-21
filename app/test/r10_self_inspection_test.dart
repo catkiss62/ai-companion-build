@@ -76,6 +76,8 @@ void main() {
       '只看成长，不查最近工具结果': 'growth',
       '只看最近工具结果，排除成长和功能': 'outcomes',
       '看看功能、成长和调用记录': 'all',
+      '全部都查，排除成长': 'facts+outcomes',
+      '列出所有功能': 'facts',
       '': 'all',
     }.entries) {
       final call = AgentToolPlanner.routeForTurn('$prefix${pair.key}', route)!.calls.single;

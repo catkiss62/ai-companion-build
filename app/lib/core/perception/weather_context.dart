@@ -68,7 +68,7 @@ class WeatherContext {
   // between any two awaits if settings are imported in another engine.
   static Future<String?> _cached(AppDatabase db, BrainWorkFence fence,
       DateTime time, Duration limit) =>
-      db.readSourceSnapshot<String>(workFence: fence, read: (txn) async {
+      db.readSourceSnapshot<String?>(workFence: fence, read: (txn) async {
         final city = fence.expectedSettings['weather_city']!;
         if (city.isEmpty || city != await BrainWorkFence.value(txn, 'weather_cached_city')) return null;
         final last = int.tryParse(await BrainWorkFence.value(txn, 'weather_updated_at'));

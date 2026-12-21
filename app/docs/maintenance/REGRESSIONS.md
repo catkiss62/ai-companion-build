@@ -4,6 +4,9 @@
 
 | 领域 | 已有问题/容易回归的边界 | 修改时核对 | 证据 |
 | --- | --- | --- | --- |
+| 重答与恢复 | 先撤原答或提前唤醒其整理任务 | 停止、断流、回档、成功替换、旧窗口和重复提交 | [主聊](../../test/r09_completed_reply_test.dart) · [房间](../../test/immersive_stop_commit_v042104_test.dart) |
+| 通道与诊断 | 流内错误被结束帧覆盖，认证拒绝反复重试，用量明细并发覆盖 | 已输出正文入草稿，显式拒绝暂停，临时故障可恢复，同次请求只留最终累计值 | [请求](../../test/first_channel_generation_v594_test.dart) · [认证](../../test/r10_access_test.dart) · [用量](../../test/r10_usage_test.dart) |
+| 系统自查 | 选到排除的栏目或仅凭同名工具判成功 | 深度思考、混合栏目、排除和实际返回范围 | [自查](../../test/r10_self_inspection_test.dart) |
 | 视频追问与连续观察 | 时码已解析却按采样数字找错段，镜头失败后可能重放旧图 | 双时点、回看意图、三段剧情、转写回退、静默观察和上一条互动的排除 | [定位](../../test/video_story_time_test.dart) · [剧情](../../test/video_story_test.dart) · [音轨](../../test/video_asr_test.dart) · [镜头](../../test/lens_freshness_test.dart) |
 | 已有委托与自动答复 | 否定未撤旧单，私信写反，误称已约好 | 模拟次日、发送前改口、相反约见答复、带前后缀的两种鲸遇数据 | [撤回](../../test/fishbowl_dsh_scheduling_test.dart)、[社交](../../test/fishbowl_dsh_turns_a_test.dart)、[私聊](../../test/fishbowl_dsh_chat_test.dart) |
 | 岛上时限与支付 | 轮询先于心跳结算，订单并行读旧账 | 到时再来回合、开关暂停、拒绝和未知结果分开验证 | [时钟](../../test/fishbowl_clock_v573_test.dart)、[支付](../../test/fishbowl_ledger_a_test.dart) |

@@ -15,6 +15,10 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
   test('R10 reject only structured access failures, not quota or prose', () {
+    expect(() => FirstChannelFailure.checkFrame(200, {
+      'base_resp': {'status_code': 1004},
+      'error': {'message': '2053'},
+    }), throwsA(isA<FirstChannelFailure>().having(isModelAccessRejected, 'typed auth', true)));
     expect(isModelAccessRejected(const FirstChannelFailure(200, 1004)), isTrue);
     expect(isModelAccessRejected(const FirstChannelFailure(200, 1004, false)), isFalse);
     expect(isModelAccessRejected(const FirstChannelFailure(403, 2062)), isFalse);
@@ -79,6 +83,20 @@ void main() {
       expect(retry.attempts, 2);
     });
   }
+  test('R09/R10 a rejected replacement keeps the original and is not auto-submitted again', () async {
+    final run = await turn('r');
+    expect(await db.completeGenerationJobIfCurrent(jobId: run.id, runToken: run.runToken,
+        assistant: ChatMessage(id: 'ar', role: 'assistant', content: '旧答', createdAt: DateTime.now())), isTrue);
+    final job = (await db.restartLatestCompletedReply('ar'))!;
+    final retry = (await db.claimGenerationJob(job.id))!;
+    await db.failGenerationJob(job.id, runToken: retry.runToken, error: GenerationJob.accessDenied,
+        recoverable: false, waitForAccess: true);
+    expect(await db.resumeAfterFirstChannelSave(), 0);
+    expect(await db.nextRecoverableGenerationJob(), isNull);
+    expect((await db.messageById('ar'))!.content, '旧答');
+    expect(await db.restartLatestCompletedReply('ar'), isNotNull);
+  });
+
   test('R10 access repair cannot wake an unsafe, unrelated or superseded failure', () async {
     final unsafe = await turn('1');
     await db.failGenerationJob(unsafe.id, runToken: unsafe.runToken,

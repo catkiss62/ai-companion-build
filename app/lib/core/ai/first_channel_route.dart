@@ -206,8 +206,8 @@ class FirstChannelFailure implements Exception {
       if (n >= 2000) { code = n; break; }
       if (code == 0) code = n;
     }
-    final structured = code >= 2000;
-    if (code < 2000 && error is Map && error['message'] is String) {
+    final structured = code >= 2000 || code == 1004;
+    if (!structured && error is Map && error['message'] is String) {
       final m = RegExp(r'\b(2053|2056|2057|2061|2062|2064|2066|2067|2068|2069)\b')
           .firstMatch(error['message'] as String);
       code = int.tryParse(m?[1] ?? '') ?? code;

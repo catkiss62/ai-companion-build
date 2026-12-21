@@ -4,6 +4,12 @@
 
 ## 按变更选择
 
+主聊、房间与模型通道交叉变更时，在 app 目录运行以下测试。同步核对系统逻辑验证的通道组与重答组。含悬浮或通知变化时，另核对签名构建中的原生测试报告及真机表现。
+
+~~~sh
+flutter test --timeout 150s test/r09_*_test.dart test/r10_*_test.dart test/first_channel_generation_v594_test.dart test/immersive_stop_commit_v042104_test.dart test/model_dialogue_*_test.dart
+~~~
+
 | 变更 | 必要核对 |
 | --- | --- |
 | 仅维护文档 | 相对链接/源码路径、git diff、历史正文保留及冻结哈希；运行读取受影响文档的活动门禁 |

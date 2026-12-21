@@ -15,6 +15,8 @@
 
 ## 状态与边界
 
+主聊重答保留旧答及其来源，最后一次提交同时替换旧影响。处理草稿要核对版本和当前尝试。流中出现显式错误时不能按结束标记发布正文，工具参数不完整不得执行。第一通道选择与实际响应接口分别记录。明确拒绝权限后仅恢复可安全重试的任务。
+
 内部系统调用与正文调用有不同职责和费用边界。改提示词前查装配位置与调用者；字符裁剪不是准确 token 计数，模型输出额度也不是上下文总容量。length 或缺终止标记不能当成功正文。普通、沉浸、QQ、模型对谈分别核对；对谈不采用普通聊天的跨模型兜底。
 
 普通聊天遇到换档或重生成，识图结果依赖当前租约与存档代次；配图任务和结果卡依赖本次回复修订；外语译文还须对应实际提交的正文、段落及目标语种。旧气泡撤下时保留相册已经收藏的原图。待确认草稿只在同一次等待确认期间接收翻译。回归入口见 [回复修订与写入归属](../../test/reply_revision_ownership_test.dart)。
@@ -24,6 +26,8 @@
 文案改对应提示词来源；预算改动同时检查输入选片、游标推进、输出终止判定及重试。不要通过扩大每轮规划次数解决单一工具漏触发。第一通道统一力度与部分旧直接读取路径仍需专项核对，不能直接视为已修复。
 
 ## 回归入口
+
+[r09_completed_reply](../../test/r09_completed_reply_test.dart) · [r09_chat](../../test/r09_chat_test.dart) · [r10_access](../../test/r10_access_test.dart) · [first_channel_generation_v594](../../test/first_channel_generation_v594_test.dart) · [r10_delivery](../../test/r10_delivery_test.dart)
 
 - [model_routing_v042123_test.dart](../../test/model_routing_v042123_test.dart)
 - [final_reply_failure_policy_test.dart](../../test/final_reply_failure_policy_test.dart)

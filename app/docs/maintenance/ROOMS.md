@@ -14,6 +14,8 @@
 
 ## 状态与边界
 
+房间接续遵守主聊重置时间与扮演边界。重答失败保留原答和插图，截断后可选原答，旧窗口无权消费新版草稿。模型对谈点名按当前参与者解析，未知或不唯一时保留输入，各自使用对应通道的思考力度，禁止跨模型代答。归档按实际发言者标记。
+
 两类房间的记录、总结与结束归档不能混入普通聊天进度。沉浸摘要从最早未处理完整消息推进；结束归档按原文分批，不能信任旧摘要已覆盖全部。模型对谈重试固定对应模型，不跨服务商兜底。
 
 ## 小改动如何落点
@@ -21,6 +23,8 @@
 改上下文或整理限制须核对实际发送消息与游标增量；单条超大消息、批次累计时间和失败重试仍需关注。布局改动检查输入法、窄屏和房间状态持久化。
 
 ## 回归入口
+
+[immersive_stop_commit_v042104](../../test/immersive_stop_commit_v042104_test.dart) · [r09_room_boundaries](../../test/r09_room_boundaries_test.dart) · [model_dialogue_dynamic_channel](../../test/model_dialogue_dynamic_channel_test.dart) · [model_dialogue_memory_v042114](../../test/model_dialogue_memory_v042114_test.dart) · [model_dialogue_page_v042113](../../test/model_dialogue_page_v042113_test.dart)
 
 - [immersive_stop_commit_v042104_test.dart](../../test/immersive_stop_commit_v042104_test.dart)
 - [model_dialogue_recovery_v042117_test.dart](../../test/model_dialogue_recovery_v042117_test.dart)

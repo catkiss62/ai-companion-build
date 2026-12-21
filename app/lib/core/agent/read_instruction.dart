@@ -60,6 +60,7 @@ class InspectionSections {
     if (_growth.hasMatch(nouns)) result.add('growth');
     if (_outcomes.hasMatch(nouns) ||
         (result.isEmpty && _recent.hasMatch(nouns))) result.add('outcomes');
+    if (result.isEmpty && RegExp(r'全部|所有|全面').hasMatch(nouns)) result.addAll(_sections);
     if (result.isEmpty && RegExp(r'系统|状态').hasMatch(nouns)) result.add('facts');
     return result;
   }
