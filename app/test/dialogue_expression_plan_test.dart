@@ -43,6 +43,7 @@ void main() {
       expect(plan.mode, DialogueResponseMode.challenge);
       expect(plan.render(), contains('决定接受时认真完成内容要求'));
       expect(plan.render(), contains('题面没有直接暴露答案'));
+      expect(plan.render(), contains('不要改写成标准助手答题模板'));
     }
   });
 
