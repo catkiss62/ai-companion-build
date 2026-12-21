@@ -18,6 +18,7 @@ import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
 import 'package:ai_companion_localfirst/core/models/companion_album.dart';
 import 'package:ai_companion_localfirst/core/storage/pending_media_owner.dart';
+import 'package:ai_companion_localfirst/features/fishbowl/island_photos.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -205,6 +206,35 @@ void main() {
       });
     }
   }
+
+  test('R12.6 only explicit export stages original bytes, and always cleans up', () async {
+    final album = await service.browseIslandAlbum('n');
+    final bytes = await album.photos.single.original();
+    var calls = 0;
+    var saved = true;
+    late File staged;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'saveImageToGallery') return null;
+      calls++;
+      expect(call.arguments['mimeType'], 'image/png');
+      staged = File(call.arguments['sourcePath'] as String);
+      expect(await staged.readAsBytes(), orderedEquals(body));
+      return {'saved': saved};
+    });
+    expect(await saveIslandOriginal(bytes, album.current), isTrue);
+    expect(await staged.parent.exists(), isFalse);
+    saved = false;
+    expect(await saveIslandOriginal(bytes, album.current), isFalse);
+    expect(await staged.parent.exists(), isFalse);
+    var checks = 0;
+    expect(await saveIslandOriginal(bytes, () async => ++checks == 1), isFalse);
+    expect(calls, 2);
+    expect(files, [imageId]);
+    expect(await app.companionAlbumItems(), isEmpty);
+    expect(await app.allMediaBlobs(), isEmpty);
+    expect(await root.list().where((e) => e.path.contains('island-export-')).isEmpty, isTrue);
+  });
 
   test('R12.6 album browsing is lazy, isolated and does not store images', () async {
     const art = 'al_00000000000000ac';

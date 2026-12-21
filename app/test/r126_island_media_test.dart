@@ -75,6 +75,14 @@ void main() {
     await tester.pump();
     expect(originals, [0]);
     expect(find.text('1 / 60'), findsOneWidget);
+    // Let the engine decode the actual PNG, then swipe over the zoomable
+    // image itself, rather than swiping an empty loading page.
+    for (var tries = 0; tries < 50 && find.byType(InteractiveViewer).evaluate().isEmpty; tries++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    expect(find.text('保存到手机相册'), findsOneWidget);
     await tester.fling(find.byType(PageView), const Offset(-630, 0), 1000);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 650));

@@ -11,6 +11,30 @@ import '../../core/fishbowl/island_photo_library.dart';
 import '../../core/fishbowl/island_service.dart';
 import '../../core/platform/android_bridge.dart';
 
+/// Called only by an explicit save. The existing Android gallery bridge
+/// needs a path, so keep a private staging file only until it returns.
+Future<bool> saveIslandOriginal(Uint8List bytes, Future<bool> Function() current) async {
+  Directory? temp;
+  try {
+    final mime = IslandPhotoLibrary.mime(bytes);
+    if (!await current()) return false;
+    temp = await (await getTemporaryDirectory()).createTemp('island-export-');
+    final source = await File('${temp.path}/original').writeAsBytes(bytes);
+    if (!await current()) return false;
+    return await AndroidBridge.instance.saveImageToGallery(
+      sourcePath: source.path, suggestedName: '鱼缸岛', mimeType: mime,
+    );
+  } catch (_) {
+    return false;
+  } finally {
+    try {
+      await temp?.delete(recursive: true);
+    } on FileSystemException {
+      // The OS can also reclaim files in the private temporary directory.
+    }
+  }
+}
+
 class IslandPhotosPage extends StatefulWidget {
   const IslandPhotosPage({super.key, required this.load});
   final Future<IslandOnlineAlbum> Function() load;
@@ -291,32 +315,14 @@ class _PictureState extends State<_Picture> {
     final bytes = _original;
     if (_saving || bytes == null) return;
     setState(() => _saving = true);
-    Directory? temp;
-    var saved = false;
-    try {
-      if (!await widget.album.current() || !mounted) return;
-      temp = await (await getTemporaryDirectory()).createTemp('island-export-');
-      final source = await File('${temp.path}/original').writeAsBytes(bytes);
-      if (!mounted || !await widget.album.current() || !mounted) return;
-      saved = await AndroidBridge.instance.saveImageToGallery(
-        sourcePath: source.path, suggestedName: '鱼缸岛',
-        mimeType: IslandPhotoLibrary.mime(bytes),
-      );
-    } catch (_) {
-      saved = false;
-    } finally {
-      try {
-        await temp?.delete(recursive: true);
-      } on FileSystemException {
-        // This file is in Android's private temporary cache.
-      }
-      if (mounted) {
-        setState(() => _saving = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(saved ? '已保存到手机相册' : '未能保存，请检查同步状态和存储空间')),
-        );
-      }
-    }
+    final album = widget.album;
+    final saved = await saveIslandOriginal(bytes, () async =>
+        mounted && await album.current() && mounted);
+    if (!mounted) return;
+    setState(() => _saving = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(saved ? '已保存到手机相册' : '未能保存，请检查同步状态和存储空间')),
+    );
   }
 
   @override
