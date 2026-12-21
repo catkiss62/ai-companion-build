@@ -141,7 +141,9 @@ def main() -> None:
     require(footer, "Icons.refresh_rounded", "SpeechActionButton(")
 
     immersive_page = read("lib/features/immersive/immersive_room_page.dart")
-    immersive_footer_start = immersive_page.index("footer: Row(")
+    immersive_footer_start = immersive_page.index(
+        "footer: SizedBox(", immersive_page.index("class _ImmersiveMessageView ")
+    )
     immersive_footer_end = immersive_page.index(
         "class _ImmersiveStreamingView", immersive_footer_start
     )
@@ -149,6 +151,11 @@ def main() -> None:
     assert "const SizedBox(width: 2)" not in immersive_footer
     require(
         immersive_footer,
+        "child: Wrap(",
+        "alignment: WrapAlignment.end",
+        "onPressed: onKeepOriginal",
+        "onPressed: onConfirmIncomplete",
+        "onPressed: onRegenerate",
         "Icons.refresh_rounded",
         "_ImmersiveSpeechActionButton(",
     )

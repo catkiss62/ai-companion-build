@@ -68,7 +68,13 @@ def main() -> None:
         "generateInternal",
         "generateFinal",
         "FinalReplyFailurePolicy.isTransient",
-        "本轮已由 DeepSeek 兜底",
+        "final winner = replySource;",
+        "winner?.provider == FirstChannelPlan.provider",
+        "'M Plan' : DeepSeekClient.isOfficialEndpoint(endpoint) ? 'DeepSeek' : '自定义接口'",
+        "第一通道（$firstProvider · ${winner.model}）",
+        "winner?.reason == 'api_failure_fallback'",
+        "本轮已由${firstAuthor}兜底",
+        "本轮已按你的选择使用${firstAuthor}回复",
         "FinalReplyIncompleteException",
         "holdGenerationJobForUserDecision",
         "confirmIncompleteDraft",
@@ -114,7 +120,9 @@ def main() -> None:
     )
     # Explicit room authors do not participate in the ordinary reply chain.
     # Do not let a global third channel override an explicit first/work/second.
+    assert "本轮已由 DeepSeek 兜底" not in runner
     assert "本轮已由 DeepSeek 兜底" not in immersive
+    assert "本轮已由${firstAuthor}兜底" not in immersive
     assert "finalReplyRoute:" not in immersive
     require(read("lib/core/immersive/immersive_model_selection.dart"),
         "readFirstProfile()", "readSecondProfile(configuredOnly:true)", "first.apiKey", "second.apiKey",
