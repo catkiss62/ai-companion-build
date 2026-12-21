@@ -418,6 +418,10 @@ class QqSingingRequests {
           }
           continue;
         }
+        if ({'pending','approved','ready'}.contains(r.state) && !await _sourceCurrent(txn,r)) {
+          r = r.withFields({'state':'withdrawn'});
+          await _put(txn,r);
+        }
         if (r.state == 'sending' &&
             DateTime.now().millisecondsSinceEpoch - r.claimedAt >
                 const Duration(minutes: 5).inMilliseconds) {
@@ -488,6 +492,7 @@ class QqSingingRequests {
           (r) => !{
             'sent',
             'declined',
+            'withdrawn',
             'unavailable',
             'ambiguous',
           }.contains(r.state),
@@ -504,10 +509,12 @@ class QqSingingRequests {
       where:"conversation_id=? AND sender=? AND seq>? AND role='user' AND accepted_identity=? AND accepted_policy=?",
       whereArgs:[source['conversation_id'],source['sender'],source['seq'],source['accepted_identity'],source['accepted_policy']],
       orderBy:'seq',limit:81);
+    var sameTopic=true;
     for(final row in later){
       final next=QqSingingIntent.fromRow(row);
-      if(next==null || next.status || next.menu)continue;
-      if(next.changesOrder)return false;
+      if(next==null || next.menu){sameTopic=false;continue;}
+      if(next.status)continue;
+      if(next.changesOrder && (sameTopic || QqSingingIntent.namesSongContext(row)))return false;
       if(next.request!=null){
         final first=QqSingingIntent.fromRow(source)?.request;
         if(first!=null && next.request!.pitchSpecified &&
@@ -528,22 +535,37 @@ class QqSingingRequests {
     return rows.isNotEmpty && await stillRequested(sql,rows.single);
   }
 
-  // Read-only question about this member, including terminal receipts.
-  // A later request can share a timestamp, so break ties by actual ingress.
-  Future<QqSingingTicket?> latestFor(String scope,String group,String requester) async {
+  // Resolve only this member's preceding anchors. Reading a progress
+  // question never polls production, changes a lease or renews a ticket.
+  Future<QqSingingTicket?> latestFor(String scope,String group,Map<String,Object?> row) async {
     if(await _currentScope()!=scope)return null;
-    final candidates=(await _currentRows(scope)).where((r)=>r.group==group && r.requester==requester).toList();
-    if(candidates.length<2)return candidates.firstOrNull;
-    final byId={for(final t in candidates)t.messageId:t};
     final sql=await db.database;
-    final rows=await sql.query('qq_archive',columns:['platform_id'],
-        where:"conversation_id=? AND sender=? AND role='user'",whereArgs:[candidates.first.conversationId,requester],
-        orderBy:'seq DESC',limit:80);
-    for(final row in rows){
-      final found=byId[row['platform_id']];
-      if(found!=null)return found;
+    final messages=await sql.query('qq_archive',columns:['platform_id','role','content','mentioned'],
+      where:"conversation_id=? AND sender=? AND role='user' AND seq<? AND accepted_identity=? AND accepted_policy=?",
+      whereArgs:[row['conversation_id'],row['sender'],row['seq'],row['accepted_identity'],row['accepted_policy']],
+      orderBy:'seq DESC',limit:80);
+    if(messages.isEmpty)return null;
+    final epoch=await BrainWorkFence.value(sql,AppDatabase.videoRestoreScopeKey);
+    final keys=[for(final m in messages)_anchorKey(scope,group,m['platform_id'] as String,epoch)];
+    final anchors=await sql.query('settings',columns:['key','value'],
+      where:'key IN (${List.filled(keys.length,'?').join(',')})',whereArgs:keys);
+    final ids={for(final a in anchors)a['key']:a['value'] as String};
+    final implicit=!QqSingingIntent.namesSongContext(row);
+    for(var i=0;i<keys.length;i++){
+      final id=ids[keys[i]];
+      if(id==null){
+        // “重发一下” can follow a progress question but cannot reach
+        // through another conversation to revive an unrelated recording.
+        if(implicit && QqSingingIntent.fromRow(messages[i])?.status!=true)return null;
+        continue;
+      }
+      final t=await _get(sql,scope,id);
+      if(t==null || t.group!=group || t.requester!=row['sender'] ||
+          t.conversationId!=row['conversation_id'] || t.messageId!=messages[i]['platform_id'] ||
+          !await _authority(sql,t,await db.ensureDeviceId()))return null;
+      return t;
     }
-    return candidates.first;
+    return null;
   }
 
   Future<bool> withdraw(QqSingingTicket t,int controlSeq) async {

@@ -228,7 +228,7 @@ void main(){
     final media=_RecordedSongVoice(api);
     runtime=create(singingRequests:tickets,songVoice:media);
     handler=(r,b)async=>b['stream']==true?_sse('我去跟本人申请。'):
-      _json(b['max_tokens']==60?{'safe':true}:{'participation':'direct'});
+      _json(b['max_tokens']==60?{'safe':true}:{'participation':'direct','song_action':'existing'});
     return (tickets:tickets,media:media);
   }
   Future<void> recording(String title,{String artist='叶里',String source='',String pitch='original',String key='',String url=''}) async {
@@ -395,6 +395,37 @@ void main(){
     await say('stale','第三首','d');
     expect(flow.media.anchors,hasLength(3));
     expect((await flow.tickets.appTickets()).where((t)=>t.state=='pending'),isEmpty);
+  });
+  test('a weak substring without a song decision cannot send, an ordinal still works',()async{
+    final flow=await songRuntime();await recording('春日回声');
+    await accept('menu','点歌',mention:true);await runtime.process(cid());
+    handler=(r,b)async=>b['stream']==true?_sse('你想听哪首？'):
+      _json(b['max_tokens']==60?{'safe':true}:{'participation':'direct'});
+    await accept('missing','回声');await runtime.process(cid());
+    expect(flow.media.anchors,isEmpty);
+    expect(await flow.tickets.appTickets(),isEmpty);
+    await accept('index','第一首');await runtime.process(cid());
+    expect(flow.media.anchors,['group-a:index:5']);
+  });
+  test('a progress query preserves the ticket and an explicit retry pins the actual recording',()async{
+    final flow=await songRuntime();
+    await recording('晴窗',pitch:'shift:4',key:'shifted');
+    await accept('music','唱《晴窗》',mention:true);await runtime.process(cid());
+    final original=(await flow.tickets.appTickets()).single;
+    expect(original.state,'sent');
+    clock=clock.add(const Duration(seconds:2));
+    await recording('晴窗',key:'natural');
+    await accept('check','刚才发了吗',mention:true);await runtime.process(cid());
+    expect((await flow.tickets.appTickets()).single.encode(),original.encode());
+    expect(api.sent.last['text'],contains('平台发送回执'));
+    await accept('replay','重发一下',mention:true);await runtime.process(cid());
+    expect(flow.media.anchors,['group-a:music:5','group-a:replay:5']);
+    final replay=(await flow.tickets.appTickets()).firstWhere((r)=>r.messageId=='replay');
+    expect(replay.jobId,original.jobId);
+    expect(replay.attempt,original.attempt);
+    await accept('topic','今天的天气如何',mention:true);await runtime.process(cid());
+    await accept('other','重发一下',mention:true);await runtime.process(cid());
+    expect(flow.media.anchors,hasLength(2));
   });
   test('distinct recordings are individually selectable, with no guessed choice for a shared name',()async{
     final flow=await songRuntime();

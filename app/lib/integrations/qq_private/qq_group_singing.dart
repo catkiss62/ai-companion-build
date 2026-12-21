@@ -36,13 +36,14 @@ extension QqGroupSingingRuntime on QqRuntime {
       return (state:'context_invalidated',fact:'');
     }
     var request = intent.request;
+    var jobId=intent.jobId,attempt=intent.attempt;
     if (intent.status || intent.changesOrder || request==null && intent.resend) {
-      final prior = await singingRequests.latestFor(scope,b.target,requester);
+      final prior = await singingRequests.latestFor(scope,b.target,row);
       if (!await current()) throw const BrainWorkInvalidated();
+      if (prior==null && !intent.menuAnswer && !QqSingingIntent.namesSongContext(row)) {
+        return (state:'',fact:'');
+      }
       if (intent.status) {
-        if (prior==null && !intent.menuAnswer && !RegExp('唱|歌|发了吗').hasMatch(row['content'] as String)) {
-          return (state:'',fact:'');
-        }
         // No submit, anchor refresh, reissue, or conversion of TTS to a receipt.
         return (state:'',fact:switch(prior?.state){
           'sent' when prior!.receipt.isNotEmpty => '这首歌的语音已经收到平台发送回执了。',
@@ -73,7 +74,12 @@ extension QqGroupSingingRuntime on QqRuntime {
           await singingRequests.withdraw(prior,row['seq'] as int);
         }
       } else if (intent.resend && prior!=null && prior.jobId.isNotEmpty) {
-        request=SingingRequest.fromMap({...prior.request.toMap(),'new':false,'replay':true});
+        final exact=(await singingRequests.playableMenu()).where((j)=>
+            j.id==prior.jobId && j.attempt==prior.attempt).firstOrNull;
+        if(exact==null)return (state:'song_notice',fact:'上次的那份录音不可用了，请重新选歌。');
+        request=_QqSongMenu.recording(exact);
+        jobId=exact.id;
+        attempt=exact.attempt;
       }
     }
     if (intent.clarification.isNotEmpty) return (state:'',fact:intent.clarification);
@@ -91,7 +97,7 @@ extension QqGroupSingingRuntime on QqRuntime {
       messageId: row['platform_id'] as String,
       receivedAt: QqBatch.eventTime(row),
       request: request,
-      selectedJob:intent.jobId,selectedAttempt:intent.attempt,
+      selectedJob:jobId,selectedAttempt:attempt,
       sourceSeq:row['seq'] as int,sourceVersion:row['version'] as int,
       fence: b.fence,
       guard: (sql) async => await _songAnchorCurrent(
@@ -240,7 +246,7 @@ extension QqGroupSingingRuntime on QqRuntime {
           await anchor(await store.db.database);
     }
 
-    if (!await allowedNow()) return 'unavailable';
+    if (await resting() || !await allowedNow()) return 'unavailable';
     final lease = await singingRequests.claim(t, guard: anchor);
     if (lease == null) {
       final state = await singingRequests.stateOf(t);
@@ -263,7 +269,7 @@ extension QqGroupSingingRuntime on QqRuntime {
         recording: File(lease.job.outputPath),
         current: valid,
         beforeSend: () async {
-          if (!await valid()) throw QqApiException('stopped');
+          if (await resting() || !await valid()) throw QqApiException('stopped');
           sending = true;
         },
       );
@@ -355,7 +361,7 @@ class _QqSongMenu {
   final List<String> labels;
   final int next, through, expires;
   final bool hasMore;
-  final sent=<String,String>{};
+  final attempted=<String,String>{};
   String get text => shown.isEmpty ? '我这儿还没有录好的歌。'
       : [...labels, if(hasMore)'还有一页，可以说“下一页”。','想听哪首？'].join('\n');
 
@@ -369,6 +375,7 @@ class _QqSongMenu {
     if(key.isEmpty || text.contains('？') || text.contains('?'))return null;
     final ordinal=RegExp(r'^第?([一二三四五六七八九十]|\d{1,3})(?:首|个|号)?$').firstMatch(key)?[1];
     var matches=<SingingJob>[];
+    var shorthand=false;
     if(ordinal!=null){
       final n=int.tryParse(ordinal)??'一二三四五六七八九十'.indexOf(ordinal)+1;
       if(n<1 || n>shown.length)return null;
@@ -377,6 +384,7 @@ class _QqSongMenu {
       matches=shown.where((s)=>s.catalogTitles.any((t)=>SongTitleMatch.exact(text,t)) ||
           s.versionTitle.replaceAll(' ','')==text.replaceAll(' ','')).toList();
       if(matches.isEmpty && key.runes.length>=2){
+        shorthand=true;
         matches=shown.where((s)=>SongTitleMatch.normalize(s.displayTitle).contains(key)).toList();
       }
     }
@@ -384,13 +392,16 @@ class _QqSongMenu {
     if(matches.length!=1)return const QqSingingIntent(null,menuAnswer:true,
         clarification:'有多个版本，请按这页歌单的序号指定。');
     final song=matches.single;
-    if(ordinal==null && sent[row['sender']]==song.id) {
+    if(ordinal==null && attempted[row['sender']]==song.id) {
       return const QqSingingIntent(null,menuAnswer:true,status:true);
     }
-    return QqSingingIntent(SingingRequest(song.displayTitle,aCappella:song.aCappella,
+    return QqSingingIntent(recording(song),menuAnswer:true,alias:shorthand,
+        jobId:song.id,attempt:song.attempt);
+  }
+
+  static SingingRequest recording(SingingJob song) =>
+      SingingRequest(song.displayTitle,aCappella:song.aCappella,
         artist:song.artist,replayOnly:true,pitchMode:song.pitchMode,pitchSpecified:true,
         styleSpecified:true,segmentMode:song.segmentMode,segmentSpecified:true,
-        segmentStartMs:song.segmentStartMs,segmentEndMs:song.segmentEndMs),
-        menuAnswer:true,alias:ordinal==null,jobId:song.id,attempt:song.attempt);
-  }
+        segmentStartMs:song.segmentStartMs,segmentEndMs:song.segmentEndMs);
 }

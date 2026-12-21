@@ -569,13 +569,16 @@ class QqRuntime {
         // Re-read evidence after the async judge; the claimed row is a snapshot.
         mentioned=await store.mentioned(b);
         // An optional answer can disambiguate shorthand, never grant permission.
-        if (songIntent?.alias == true &&
-            const {'discussion','status','cancel'}.contains(judge.songAction)) songIntent=null;
+        if (songIntent?.alias == true && !const {'existing','request','resend'}.contains(judge.songAction)) {
+          songIntent=judge.songAction=='unclear' && QqGroupParticipation.addressed(decision,mentioned:mentioned)
+              ? const QqSingingIntent(null,menuAnswer:true,clarification:'请按歌单序号或完整歌名确认。')
+              : null;
+        }
         if (songIntent?.menuAnswer == true) decision='direct';
         // A cancellation on the sender's own order must not depend on a
         // participation score. Silence may still suppress the public reply.
-        if (songIntent?.changesOrder==true && decision=='watch' && !mentioned) {
-          final old=await singingRequests.latestFor(scope(c),b.target,replyRow['sender'] as String);
+        if (songIntent?.changesOrder==true && !QqGroupParticipation.addressed(decision,mentioned:mentioned)) {
+          final old=await singingRequests.latestFor(scope(c),b.target,replyRow);
           if(old!=null && await current())await singingRequests.withdraw(old,b.through);
         }
         if(mentioned && decision=='watch')decision='direct';
@@ -610,8 +613,8 @@ class QqRuntime {
               await store.mark(b,'context_invalidated');return;
             }
             final disposition = await _groupSongRequest(b,c,o,songIntent,replyRow,current);
-            if (songIntent.jobId.isNotEmpty && disposition.state=='sent') {
-              menu?.sent[replyRow['sender'] as String] = songIntent.jobId;
+            if (songIntent.jobId.isNotEmpty && const {'sent','song_notice','song_delivery_pending'}.contains(disposition.state)) {
+              menu?.attempted[replyRow['sender'] as String] = songIntent.jobId;
             }
             if (disposition.state.isNotEmpty && disposition.state!='song_notice') {
               await store.mark(b,disposition.state);
@@ -797,6 +800,8 @@ class QqRuntime {
       if (songFact.isNotEmpty) {
         prompt+='\n这是一次已处理的点歌请求。按本轮真实结果用你自己的口吻回复，直接说给点歌的人听，只发简短文字。';
         data+='\n【本次点歌实际结果】$songFact';
+      } else if (songIntent?.status==true) {
+        data+='\n未查到这位发言人在本群的歌曲投递回执。日常说话的语音不能证明发过歌。';
       }
       var collectionFact = '本轮没有收藏图片。';
       final checkingCollection = b.group && b.rows.any((row) =>

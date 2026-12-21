@@ -37,6 +37,9 @@ class QqSingingIntent {
   static final _status = RegExp(
     r'^(?:小鲸鱼[，, ]*)?(?:这首歌?|那首歌?|刚才(?:那首歌?)?)?(?:唱到哪(?:里|儿)?了|唱(?:一首)?歌(?:还)?(?:要|需要)多久|唱好(?:了)?(?:再|就)发给我|还要多久|卡住了吗|发了吗|发出来了吗|发出去了没|进度怎么样了)[呀啊呢吗？?。！!]*$');
   static final _replay = RegExp(r'^(?:请|能不能|帮我|麻烦你)?(?:重发|再发)(?:一下|一次|一遍)?(?:呗|吧|嘛)?[，,。！!？?\s]*');
+  static bool namesSongContext(Map<String,Object?> row) =>
+      RegExp('唱|歌|首|原调').hasMatch(QqMentionTargets.withoutLeadingMentions(row['content'] as String? ?? ''));
+
   static QqSingingIntent? fromRow(Map<String, Object?> row) {
     if (row['role'] != 'user') return null;
     final outer = row['content'] as String? ?? '';
@@ -54,6 +57,7 @@ class QqSingingIntent {
           clarification:fresh?.request == null ? '请说明新的歌名或版本。' : '');
     }
     if (stop != null) {
+      if (stop.start==0 && !RegExp(r'唱|点歌|发歌|发了|首').hasMatch(outside))return null;
       if (stop.start>0 && !RegExp(r'唱|点歌|重发|发歌').hasMatch(outside.substring(0,stop.start))) return null;
       return const QqSingingIntent(null,cancel:true);
     }
