@@ -405,7 +405,8 @@ void main() {
           final late = await runner.run(reopened);
           expect(late.status, 'cancelled_by_user');
           expect(late.assistant, isNull);
-          expect((await db.messageById('a'))!.content, result.assistant!.content);
+          expect(await db.messageById('a'), isNull);
+          expect(await db.messageById('u'), isNull);
           expect(calls, [expected]);
         }
       } finally {

@@ -91,9 +91,8 @@ void main() {
       return running.id;
     }
 
-    test('R09 first draft has no prior answer action and clears its restored notice on commit', () async {
+    test('R09 first draft clears its restored notice on commit', () async {
       final id = await parkDraft(replacement: false);
-      expect(chat.replacementDraft, isNull);
       expect(chat.incompleteReplyDraft!.content, '尚未写完');
       expect(chat.notice, contains('回复已截断'));
       final claimed = (await db.claimGenerationDraftForConfirmation(id))!;
@@ -105,37 +104,100 @@ void main() {
       expect(chat.incompleteReplyDraft, isNull);
     });
 
-    test('R09 keep original resolves only the parked replacement and clears its notices', () async {
+    test('R10.5 reroll removes the answer before generation and stopping offers the question for editing', () async {
+      final turn = await db.createGenerationTurn(user: user('上个问题', 0),
+          assistantMessageId: 'a', model: 'test', reasoningEffort: 'high');
+      final running = (await db.claimGenerationJob(turn.id))!;
+      final old = ChatMessage(id: 'a', role: 'assistant', content: '原来的回复',
+          createdAt: now.add(const Duration(seconds: 1)));
+      expect(await db.completeGenerationJobIfCurrent(jobId: turn.id,
+          runToken: running.runToken, assistant: old), isTrue);
+      await chat.reload();
+      expect(chat.messages.last.content, old.content);
+      // Hold the other endpoint's lease. No provider request can be started.
+      expect(await db.tryAcquireLocalLease('chat_turn_lease'), isTrue);
+      try {
+        await chat.regenerateLatestReply(old);
+        expect(await db.messageById(old.id), isNull);
+        expect(chat.timelineItems.single.message!.content, '上个问题');
+      } finally {
+        await db.releaseLocalLease('chat_turn_lease');
+      }
+      await chat.cancelCurrentGeneration(targetJobId: turn.id);
+      expect(chat.messages, isEmpty);
+      final marker = chat.timelineItems.single.interruption!;
+      expect(marker.hasDisplayOnlyUserContent, isTrue);
+      final input = ChatInputController();
+      addTearDown(input.dispose);
+      expect(input.reedit(marker.userContent), isTrue);
+      expect(input.text, '上个问题');
+      expect(await chat.canStartTurn(), isTrue);
+    });
+
+    test('R10.5 the first stop action already owns the reroll before provider setup', () async {
+      final turn = await db.createGenerationTurn(user: user('提问', 0),
+          assistantMessageId: 'a', model: 'test', reasoningEffort: 'high');
+      final running = (await db.claimGenerationJob(turn.id))!;
+      final old = ChatMessage(id: 'a', role: 'assistant', content: '旧回答',
+          createdAt: now.add(const Duration(seconds: 1)));
+      expect(await db.completeGenerationJobIfCurrent(jobId: turn.id,
+          runToken: running.runToken, assistant: old), isTrue);
+      await chat.reload();
+      Future<void>? stop;
+      String? bound;
+      chat.addListener(() {
+        if (!chat.sending || chat.cancellingGeneration || stop != null) return;
+        bound = chat.generationJobId;
+        stop = chat.cancelCurrentGeneration();
+      });
+      await chat.regenerateLatestReply(old);
+      expect(bound, turn.id);
+      await stop!;
+      expect(chat.generationActive, isFalse);
+      expect(chat.messages, isEmpty);
+      expect(chat.timelineItems.single.interruption!.userContent, '提问');
+      expect(await db.isLocalLeaseHeld('chat_turn_lease'), isFalse);
+    });
+
+    test('R10.5 a stale reroll dialog cannot delete a newer reply sharing its id', () async {
+      final id = await parkDraft(replacement: true);
+      final claimed = (await db.claimGenerationDraftForConfirmation(id))!;
+      final next = chat.incompleteReplyDraft!;
+      expect(await db.completeGenerationJobIfCurrent(jobId: id, runToken: claimed.runToken,
+          assistant: next), isTrue);
+      await chat.reload();
+      expect(next.sourceRevision, greaterThan(0));
+      expect(await db.tryAcquireLocalLease('chat_turn_lease'), isTrue);
+      try {
+        await chat.regenerateLatestReply(next.copyWith(sourceRevision: 0));
+      } finally {
+        await db.releaseLocalLease('chat_turn_lease');
+      }
+      expect(chat.temporaryHint, contains('只能重新生成'));
+      expect((await db.messageById('a'))!.sourceRevision, next.sourceRevision);
+      expect((await db.generationJobById(id))!.status, 'completed');
+    });
+
+    test('R10.5 interrupted reroll only offers its new draft and clears the draft notice on stop', () async {
       await parkDraft(replacement: true);
-      final selected = chat.replacementDraft!;
-      expect(chat.notice, contains('保留原回复'));
+      expect(chat.notice, contains('保留这段回复'));
+      expect(chat.notice, isNot(contains('保留原回复')));
       expect(chat.timelineItems.where((item) => item.message?.id == 'a').single.message!.content,
           '尚未写完');
       expect(await chat.canStartTurn(), isFalse);
-      expect(await chat.keepPreviousAnswer(selected), isTrue);
+      await chat.cancelCurrentGeneration();
       expect(chat.error, isNull);
       expect(chat.notice, isNull);
-      expect(chat.replacementDraft, isNull);
       expect(chat.incompleteReplyDraft, isNull);
-      expect(chat.timelineItems.where((item) => item.message?.id == 'a').single.message!.content,
-          '原来的回复');
+      expect(chat.messages, isEmpty);
+      expect(chat.timelineItems.single.interruption!.userContent, 'u');
       expect(await chat.canStartTurn(), isTrue);
-      expect(await chat.keepPreviousAnswer(selected), isFalse);
     });
 
-    test('R09 stale dialog cannot discard a later draft sharing both IDs and text', () async {
-      final id = await parkDraft(replacement: true);
-      final selected = chat.replacementDraft!;
-      expect(await db.restartGenerationDraft(id), isTrue);
-      final retry = (await db.claimGenerationJob(id))!;
-      await db.holdGenerationJobForUserDecision(id, runToken: retry.runToken,
-          partialReasoning: '', partialContent: selected.partialContent);
-      expect(await chat.keepPreviousAnswer(selected), isFalse);
-      expect((await db.blockingGenerationJob())!.status, 'awaiting_confirmation');
-      expect(chat.replacementDraft!.attempts, greaterThan(selected.attempts));
-      expect(await chat.keepPreviousAnswer(selected), isFalse);
+    test('R10.5 clearing a reroll draft preserves unrelated channel notices', () async {
+      await parkDraft(replacement: true);
       chat.notice = '另一条通道提示';
-      expect(await chat.keepPreviousAnswer(chat.replacementDraft!), isTrue);
+      await chat.cancelCurrentGeneration();
       expect(chat.notice, '另一条通道提示');
     });
 

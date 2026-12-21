@@ -7723,56 +7723,17 @@ class AppDatabase {
     );
   }
 
-  /// A stopped replacement only discards the candidate. Unlike an unfinished
-  /// first reply, neither member of the committed pair may be withdrawn.
-  Future<bool> _restorePreviousAnswer(DatabaseExecutor txn,
+  // +615 could leave a previous reply alongside a paused reroll. Only
+  // retire the exact earlier revision. New rerolls have no completed_at.
+  Future<bool> _retireParkedOriginal(DatabaseExecutor txn,
       Map<String, Object?> job, int now) async {
-    if (job['completed_at'] == null || job['status'] == 'completed') return false;
-    final old = await txn.query('messages',
-      columns: const ['content', 'reasoning_content', 'form_context_json', 'source_revision'],
-      where: "id = ? AND role = 'assistant'", whereArgs: [job['assistant_message_id']], limit: 1);
-    if (old.isEmpty) return false;
-    final answer = old.single;
-    final id = job['id'] as String;
-    final restored = await txn.update('generation_jobs', {
-      'status': 'completed', 'run_token': '', 'next_retry_at': null,
-      'partial_content': answer['content'], 'partial_reasoning': answer['reasoning_content'] ?? '',
-      'form_context_json': answer['form_context_json'] ?? '',
-      'assistant_source_revision': answer['source_revision'],
-      'updated_at': now, 'last_error': '', 'resume_reason': 'kept_previous_answer',
-    }, where: "id = ? AND status IN ('pending','running','retry_wait','awaiting_confirmation','failed')",
-       whereArgs: [id]);
-    if (restored != 1) return false;
-    await txn.delete('settings', where: 'key = ?', whereArgs: [GenerationReplySource.draftKey(id)]);
-    await ConversationSourceStore.sourceChanged(txn, job['user_message_id'] as String,
-        qualificationChanged: true);
+    if (job['completed_at'] == null) return true;
+    final id = job['assistant_message_id'] as String;
+    final revision = (job['assistant_source_revision'] as int) - 1;
+    final source = await ConversationSourceStore.captureMessage(txn, id);
+    if (source == null || source.role != 'assistant' || source.revision != revision) return false;
+    await _retireReplacedReply(txn, id, revision, now);
     return true;
-  }
-
-  /// A replacement shares the same job ID across retries. A button on an
-  /// obsolete draft must never cancel a newer attempt or withdraw a first turn.
-  Future<bool> keepPreviousAnswerForDraft(GenerationJob expected) async {
-    if (expected.status != 'awaiting_confirmation' || expected.completedAt == null ||
-        expected.assistantSourceRevision < 1) return false;
-    final db = await database;
-    return db.transaction<bool>((txn) async {
-      if (await BrainWorkFence.value(txn, 'active_brain') == '0' ||
-          await BrainWorkFence.value(txn, 'transfer_lock') == '1') return false;
-      final rows = await txn.query('generation_jobs',
-          where: 'id = ? AND status = ? AND completed_at IS NOT NULL',
-          whereArgs: [expected.id, 'awaiting_confirmation'], limit: 1);
-      if (rows.isEmpty) return false;
-      final actual = GenerationJob.fromDb(rows.single);
-      if (actual.userMessageId != expected.userMessageId ||
-          actual.assistantMessageId != expected.assistantMessageId ||
-          actual.assistantSourceRevision != expected.assistantSourceRevision ||
-          actual.attempts != expected.attempts || actual.updatedAt != expected.updatedAt ||
-          actual.completedAt != expected.completedAt || actual.partialContent != expected.partialContent ||
-          actual.partialReasoning != expected.partialReasoning) return false;
-      final original = await ConversationSourceStore.captureMessage(txn, actual.assistantMessageId);
-      if (original?.revision != expected.assistantSourceRevision - 1) return false;
-      return _restorePreviousAnswer(txn, rows.single, DateTime.now().millisecondsSinceEpoch);
-    });
   }
 
   /// Terminally fences one reply and withdraws its user turn when Stop wins.
@@ -7791,17 +7752,18 @@ class AppDatabase {
     return db.transaction<bool>((txn) async {
       final rows = await txn.query(
         'generation_jobs',
-        columns: ['id', 'status', 'user_message_id', 'assistant_message_id', 'completed_at'],
+        columns: ['status', 'user_message_id', 'assistant_message_id', 'completed_at', 'assistant_source_revision'],
         where: 'id = ?',
         whereArgs: [id],
         limit: 1,
       );
       if (rows.isEmpty) return false;
-      if (await _restorePreviousAnswer(txn, rows.first, now)) return true;
       final status = rows.first['status'] as String? ?? '';
       final userMessageId = rows.first['user_message_id'] as String? ?? '';
       var cancelled = status == 'cancelled_by_user';
       if (!cancelled) {
+        if (!const {'pending', 'running', 'retry_wait', 'awaiting_confirmation', 'failed'}.contains(status) ||
+            !await _retireParkedOriginal(txn, rows.first, now)) return false;
         final changed = await txn.update(
           'generation_jobs',
           {
@@ -7888,14 +7850,14 @@ class AppDatabase {
     return db.transaction<bool>((txn) async {
       final rows = await txn.query(
         'generation_jobs',
-        columns: ['id', 'status', 'user_message_id', 'assistant_message_id', 'completed_at'],
+        columns: ['status', 'user_message_id', 'assistant_message_id', 'completed_at', 'assistant_source_revision'],
         where: 'id = ? AND status = ? AND run_token = ?',
         whereArgs: [id, 'running', runToken],
         limit: 1,
       );
       if (rows.isEmpty) return false;
-      if (await _restorePreviousAnswer(txn, rows.first, now)) return true;
       final userMessageId = rows.first['user_message_id'] as String? ?? '';
+      if (!await _retireParkedOriginal(txn, rows.first, now)) return false;
       final compactReason = reason.length <= 160 ? reason : reason.substring(0, 160);
       final changed = await txn.update(
         'generation_jobs',
@@ -8375,6 +8337,12 @@ class AppDatabase {
   Future<bool> restartGenerationDraft(String id) async {
     final db = await database;
     return db.transaction<bool>((txn) async {
+      if (!await BrainWorkFence.workAllowed(txn)) return false;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final drafts = await txn.query('generation_jobs',
+          columns: ['assistant_message_id', 'completed_at', 'assistant_source_revision'],
+          where: "id = ? AND status = 'awaiting_confirmation'", whereArgs: [id], limit: 1);
+      if (drafts.isEmpty || !await _retireParkedOriginal(txn, drafts.single, now)) return false;
       final changed = await txn.update(
         'generation_jobs',
         {
@@ -8386,7 +8354,8 @@ class AppDatabase {
           'next_retry_at': null,
           'last_error': '',
           'resume_reason': 'user_regenerated_incomplete_reply',
-          'updated_at': DateTime.now().millisecondsSinceEpoch,
+          'completed_at': null,
+          'updated_at': now,
         },
         where: 'id = ? AND status = ?',
         whereArgs: [id, 'awaiting_confirmation'],
@@ -8398,12 +8367,12 @@ class AppDatabase {
     });
   }
 
-  /// Reserve the next revision. Keep the committed row and its side effects
-  /// until the replacement has passed the final write guards. A nonterminal
-  /// job with completed_at still owns that earlier, completed version.
+  /// Withdraw the selected latest reply when starting a reroll. Keep
+  /// the question and stable message ID, advancing the revision for late work.
   Future<GenerationJob?> restartLatestCompletedReply(
-    String assistantMessageId,
-  ) async {
+    String assistantMessageId, {
+    int? expectedRevision,
+  }) async {
     final db = await database;
     final now = DateTime.now().millisecondsSinceEpoch;
     final reopened = await db.transaction<bool>((txn) async {
@@ -8459,7 +8428,9 @@ class AppDatabase {
         return false;
       }
       final oldSource = await ConversationSourceStore.captureMessage(txn, assistantMessageId);
-      if (oldSource == null) return false;
+      if (oldSource == null ||
+          (expectedRevision != null && oldSource.revision != expectedRevision)) return false;
+      await _retireReplacedReply(txn, assistantMessageId, oldSource.revision, now);
       final changed = await txn.update(
         'generation_jobs',
         {
@@ -8470,7 +8441,7 @@ class AppDatabase {
           'form_context_json': '',
           'run_token': '',
           'started_at': null,
-          'completed_at': jobs.first['completed_at'] ?? now,
+          'completed_at': null,
           'last_checkpoint_at': null,
           'next_retry_at': null,
           'last_error': '',
@@ -8495,8 +8466,8 @@ class AppDatabase {
     return rows.isEmpty ? null : GenerationJob.fromDb(rows.first);
   }
 
-  // Always called inside completeGenerationJobIfCurrent. A late rejection
-  // must roll back everything below, including ownership and media counts.
+  // Inside the restart transaction, or when settling a +615 parked reroll.
+  // A failed write rolls back all withdrawals, including media ownership.
   Future<void> _retireReplacedReply(DatabaseExecutor txn, String assistantMessageId,
       int revision, int now) async {
     final attachments = await txn.query(
@@ -8665,6 +8636,7 @@ class AppDatabase {
         'messages', columns: ['role', 'source_revision'],
         where: 'id = ?', whereArgs: [assistant.id], limit: 1,
       );
+      // Only a reroll already started under +615 can still own a prior answer.
       if (job.completedAt != null) {
         if (existing.isEmpty || existing.single['role'] != 'assistant' ||
             existing.single['source_revision'] != job.assistantSourceRevision - 1) {
@@ -8886,6 +8858,7 @@ class AppDatabase {
       final canRetry = recoverable && !waitForAccess &&
           (configuredLimit == null || job.attempts < configuredLimit);
       final now = DateTime.now();
+      if (!canRetry && !await _retireParkedOriginal(txn, rows.first, now.millisecondsSinceEpoch)) return null;
       DateTime? retryAt;
       if (canRetry) {
         final seconds = job.attempts <= 1
@@ -8903,6 +8876,7 @@ class AppDatabase {
         'generation_jobs',
         {
           'status': canRetry ? 'retry_wait' : 'failed',
+          if (!canRetry) 'completed_at': null,
           if (waitForAccess) 'resume_reason': GenerationJob.accessPaused,
           'next_retry_at': retryAt?.millisecondsSinceEpoch,
           'last_error': error.length <= 360 ? error : error.substring(0, 360),
@@ -8919,9 +8893,7 @@ class AppDatabase {
         whereArgs: [id],
         limit: 1,
       );
-      // Report the failure of this attempt to its caller even if the old
-      // completed version is now available for another explicit retry.
-      if (!canRetry && !await _restorePreviousAnswer(txn, rows.first, now.millisecondsSinceEpoch)) {
+      if (!canRetry) {
         await _rollbackPlayfulFormTurn(txn, job.userMessageId);
       }
       return updated.isEmpty ? null : GenerationJob.fromDb(updated.first);
@@ -8962,7 +8934,9 @@ class AppDatabase {
       var count = 0;
       if (await _blockingGenerationJob(txn) == null) {
         final failed = await _failedGenerationNeedingAttention(txn);
-        if (failed != null && failed.resumeReason == GenerationJob.accessPaused &&
+        // Never resubmit an explicitly regenerated answer on a settings save.
+        if (failed != null && failed.assistantSourceRevision == 0 &&
+            failed.resumeReason == GenerationJob.accessPaused &&
             failed.lastError == GenerationJob.accessDenied) {
           count += await txn.update('generation_jobs', {
             'status': 'pending', 'updated_at': now, 'run_token': '',

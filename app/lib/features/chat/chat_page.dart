@@ -48,7 +48,6 @@ import '../../core/ai/reasoning_translation_service.dart';
 import '../../core/agent/agent_tool.dart';
 import '../../core/agent/agent_tool_registry.dart';
 import '../../core/models/chat_message.dart';
-import '../../core/models/generation_job.dart';
 import '../../core/models/chat_language_variant.dart';
 import '../../core/models/chat_segment.dart';
 import '../../core/database/app_database.dart';
@@ -695,6 +694,15 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
             _lastStreamingContent != controller.streamingContent;
     _lastStreamingReasoning = controller.streamingReasoning;
     _lastStreamingContent = controller.streamingContent;
+    // Rerolls reuse the reply ID. Once its old row is gone, the replacement
+    // should get the same typewriter presentation as any other new answer.
+    final activeId = controller.activeGenerationAssistantMessageId;
+    if (activeId != null && controller.generationActive &&
+        _knownMessageIds.contains(activeId) &&
+        !controller.messages.any((message) => message.id == activeId)) {
+      _knownMessageIds.remove(activeId);
+      if (_animatedMessageId == activeId) _animatedMessageId = null;
+    }
     var discoveredUser = false;
     var discoveredAssistant = false;
     for (final message in controller.messages) {
@@ -1635,7 +1643,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
           context: context,
           builder: (dialogContext) => AlertDialog(
             title: const Text('重新生成最新回复？'),
-            content: const Text('当前回复会被替换，并使用原来的用户消息重新生成。'),
+            content: const Text('确认后立即删除这条回复，用原来的消息重新生成。'),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(dialogContext, false),
@@ -1655,23 +1663,6 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       await controller.regenerateLatestReply(message);
       _anchorTimelineTail();
     }
-  }
-
-  Future<void> _confirmKeepPreviousAnswer(GenerationJob draft) async {
-    final approved = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('保留原回复？'),
-        content: const Text('将丢弃这次截断的重答，原回复和记忆保持不变。'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('保留原回复')),
-        ],
-      ),
-    );
-    if (mounted && approved == true) await controller.keepPreviousAnswer(draft);
   }
 
   Future<void> _confirmAcceptIncompleteReply() async {
@@ -1703,7 +1694,6 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   @override
   Widget build(BuildContext context) {
     final timeline = controller.timelineItems;
-    final replacementDraft = controller.replacementDraft;
     final ids = controller.messages.where((m) => m.isAssistant).map((m) => m.id).toSet();
     _assistantRows.removeWhere((id, _) => !ids.contains(id));
     if (_chatVisible) _scheduleReadCheck();
@@ -1879,12 +1869,6 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                         onConfirmIncomplete: item.message!.id ==
                                 controller.incompleteReplyDraft?.id
                             ? _confirmAcceptIncompleteReply
-                            : null,
-                        onKeepPrevious: replacementDraft != null &&
-                                item.message!.id == replacementDraft.assistantMessageId &&
-                                item.message!.sourceRevision == replacementDraft.assistantSourceRevision &&
-                                !controller.generationActive
-                            ? () => _confirmKeepPreviousAnswer(replacementDraft)
                             : null,
                         onSpeechAction: item.message!.isAssistant
                             ? () {
@@ -3505,7 +3489,6 @@ class _MessageBubble extends StatelessWidget {
     this.onSpeechAction,
     this.onRegenerate,
     this.onConfirmIncomplete,
-    this.onKeepPrevious,
     this.onDelete,
     this.onRetryVision,
   });
@@ -3527,7 +3510,6 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback? onSpeechAction;
   final VoidCallback? onRegenerate;
   final VoidCallback? onConfirmIncomplete;
-  final VoidCallback? onKeepPrevious;
   final VoidCallback? onDelete;
   final VoidCallback? onRetryVision;
 
@@ -3541,16 +3523,6 @@ class _MessageBubble extends StatelessWidget {
                 ),
           ),
           if (message.isAssistant && onSpeechAction != null) ...[
-            if (onKeepPrevious != null)
-              TextButton(
-                onPressed: onKeepPrevious,
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  minimumSize: const Size(0, 30),
-                  padding: const EdgeInsets.symmetric(horizontal: 5),
-                ),
-                child: const Text('保留原回复'),
-              ),
             if (onConfirmIncomplete != null)
               TextButton(
                 onPressed: onConfirmIncomplete,
@@ -3587,10 +3559,6 @@ class _MessageBubble extends StatelessWidget {
               icon: const Icon(Icons.delete_outline),
             ),
     ];
-    if (onKeepPrevious != null) {
-      return Wrap(alignment: WrapAlignment.end, crossAxisAlignment: WrapCrossAlignment.center,
-          children: actions);
-    }
     return Row(mainAxisAlignment: MainAxisAlignment.end, children: actions);
   }
 

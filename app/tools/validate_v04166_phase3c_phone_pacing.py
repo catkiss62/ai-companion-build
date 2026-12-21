@@ -139,6 +139,7 @@ def main() -> None:
     footer = chat[footer_start:footer_end]
     assert "const SizedBox(width: 2)" not in footer
     require(footer, "Icons.refresh_rounded", "SpeechActionButton(")
+    assert "保留原回复" not in chat
 
     immersive_page = read("lib/features/immersive/immersive_room_page.dart")
     immersive_footer_start = immersive_page.index(
@@ -149,11 +150,12 @@ def main() -> None:
     )
     immersive_footer = immersive_page[immersive_footer_start:immersive_footer_end]
     assert "const SizedBox(width: 2)" not in immersive_footer
+    assert "保留原回复" not in immersive_page and "onKeepOriginal" not in immersive_page
     require(
         immersive_footer,
         "child: Wrap(",
         "alignment: WrapAlignment.end",
-        "onPressed: onKeepOriginal",
+        "保留这段回复",
         "onPressed: onConfirmIncomplete",
         "onPressed: onRegenerate",
         "Icons.refresh_rounded",

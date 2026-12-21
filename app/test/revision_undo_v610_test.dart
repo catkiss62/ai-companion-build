@@ -61,8 +61,10 @@ void main() {
     return (job: job.id, item: (await db.listMemories()).single);
   }
 
-  Future<void> stopThenWithdrawSource(String job, {bool interrupted = false}) async {
+  Future<void> stop(String job, {bool interrupted = false}) async {
     expect(await db.restartLatestCompletedReply('a1'), isNotNull);
+    expect(await db.messageById('a1'), isNull);
+    expect(await db.messageById('u1'), isNotNull);
     expect((await db.listMemories()).single.content, newText);
     if (interrupted) {
       final running = (await db.claimGenerationJob(job))!;
@@ -71,10 +73,7 @@ void main() {
     } else {
       expect(await db.cancelGenerationJobByUser(job), isTrue);
     }
-    // Cancelling a replacement no longer withdraws the user's source.
-    expect(await db.messageById('a1'), isNotNull);
-    expect((await db.listMemories()).single.content, newText);
-    await sql.transaction((tx) => DerivedSourceStore.revoke(tx, 'u1', 0, keepUserBasis:false));
+    expect(await db.messageById('u1'), isNull);
   }
 
   for (final interrupted in [false, true]) {
@@ -82,7 +81,7 @@ void main() {
       final prior = await seed();
       final changed = await replace(prior);
       expect((await MemorySuccessorRecall.find(sql, '周六去看展')).single.id, changed.item.id);
-      await stopThenWithdrawSource(changed.job, interrupted: interrupted);
+      await stop(changed.job, interrupted: interrupted);
       final live = (await db.listMemories()).single;
       expect(live.id, prior.id);
       expect(live.content, oldText);
@@ -98,14 +97,14 @@ void main() {
 
   test('a withdrawn confirmation may restore only the original inference', () async {
     final changed = await replace(await seed(inference:true));
-    await stopThenWithdrawSource(changed.job);
+    await stop(changed.job);
     expect((await db.listMemories()).single.isInference, isTrue);
   });
 
   test('a withdrawn correction is not proof that a known error was true', () async {
     final prior = await seed();
     final changed = await replace(prior, wrong: true);
-    await stopThenWithdrawSource(changed.job);
+    await stop(changed.job);
     expect(await db.listMemories(), isEmpty);
     expect((await db.listMemories(status: 'superseded')).single.supersessionReason, 'correction');
   });
@@ -125,7 +124,6 @@ void main() {
       }
       expect(await db.restartLatestCompletedReply('a1'), isNotNull);
       expect(await db.cancelGenerationJobByUser(changed.job), isTrue);
-      await sql.transaction((tx) => DerivedSourceStore.revoke(tx, 'u1', 0, keepUserBasis:false));
       expect((await db.listMemories()).single.id, changed.item.id);
     });
   }
@@ -135,7 +133,7 @@ void main() {
     final changed = await replace(prior);
     await db.updateMemoryItem(id: prior.id, content:'用户已手工改过此旧版',
         importance: .8, confidence: .9, tags: []);
-    await stopThenWithdrawSource(changed.job);
+    await stop(changed.job);
     expect(await db.listMemories(), isEmpty);
   });
 

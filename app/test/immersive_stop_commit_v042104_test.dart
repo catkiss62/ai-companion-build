@@ -264,7 +264,7 @@ void main() {
     });
   }
 
-  test('R09 failed regeneration retains the source, artwork, translation and model', () async {
+  test('R10.5 failed regeneration keeps the question only and retires the original art, translation and model', () async {
     await seedExisting('regenerateLatest');
     final original = (await repository.messagesForRoom(room.id)).last;
     final keys = [
@@ -277,36 +277,40 @@ void main() {
         where: 'id = ?', whereArgs: [original.id]);
     final client = _ReplyClient(fail: true);
     final controller = await setupRoom(client);
+    List<String>? visibleAtStart;
+    controller.addListener(() {
+      if (controller.sending && client.prompts.isEmpty) {
+        visibleAtStart ??= controller.messages.map((m) => m.id).toList();
+      }
+    });
     await controller.regenerateLatestReply(controller.messages.last);
     expect(client.prompts, isNotEmpty);
     expect(controller.error, isNotNull);
     expect(controller.canSubmit, isTrue);
     expect(controller.incompleteReplyDraft, isNull);
     final saved = await repository.messagesForRoom(room.id);
-    expect(saved, hasLength(2));
-    expect(saved.first.isUser, isTrue);
-    expect(saved.last.id, original.id);
-    expect(saved.last.content, original.content);
-    final row = (await (await db.database).query('immersive_messages',
-        where: 'id = ?', whereArgs: [original.id])).single;
-    expect(row['en_content'], 'Original answer.');
-    for (final key in keys) { expect(await db.getSetting(key), '{}'); }
+    expect(saved.single.isUser, isTrue);
+    expect(visibleAtStart, [saved.single.id]);
+    expect(controller.messages.single.id, saved.single.id);
+    expect(await repository.messageById(original.id), isNull);
+    for (final key in keys) { expect(await db.getSetting(key), isNull); }
     expect(await repository.interruptionsForRoom(room.id), isEmpty);
   });
 
-  test('R09 truncated replacement only displaces the original on explicit confirmation after reopen', () async {
+  test('R10.5 only the new truncated reply is confirmable after reopen', () async {
     await seedExisting('regenerateLatest');
     final controller = await setupRoom(_ReplyClient(truncate: true));
     final prior = controller.messages.last;
     await controller.regenerateLatestReply(prior);
     expect(controller.incompleteReplyDraft, isNotNull, reason: controller.error);
-    expect(await repository.messageById(prior.id), isNotNull);
+    expect(await repository.messageById(prior.id), isNull);
+    expect((jsonDecode((await db.getSetting(draftKey()))!) as Map).containsKey('replaces'), isFalse);
     final reopened = await setupRoom(_ReplyClient());
     expect(reopened.canSubmit, isFalse);
     var accepted = false;
     await reopened.send('不能丢的输入', onAccepted: () { accepted = true; });
     expect(accepted, isFalse);
-    expect((await repository.messagesForRoom(room.id)).length, 2);
+    expect((await repository.messagesForRoom(room.id)).single.isUser, isTrue);
     await reopened.confirmIncompleteReply();
     expect(await repository.messageById(prior.id), isNull, reason: reopened.error);
     final messages = await repository.messagesForRoom(room.id);
@@ -314,53 +318,47 @@ void main() {
     expect(reopened.canSubmit, isTrue);
   });
 
-  test('R09 keep original after reopen clears just the replacement without a new request', () async {
+  Future<ImmersiveMessage> seedLegacyReplacement() async {
     await seedExisting('regenerateLatest');
-    final old = (await repository.messagesForRoom(room.id)).last;
-    final keys = [
-      '${ImmersiveRoomRepository.artPrefix(room.id)}${old.id}:',
-      '${ImmersiveRoomRepository.mediaPrefix(room.id)}${old.id}:1',
-      'immersive_message_model_v1:${room.id}:${old.id}',
-    ];
-    for (final key in keys) { await db.setSetting(key, '{}'); }
-    final first = await setupRoom(_ReplyClient(truncate: true));
-    await first.regenerateLatestReply(old);
-    expect(first.canKeepOriginalReply, isTrue, reason: first.error);
-    final stale = first.incompleteReplyDraft!;
-    final client = _ReplyClient(fail: true);
-    final reopened = await setupRoom(client);
-    FlutterSecureStorage.setMockInitialValues({});
-    expect(await reopened.keepOriginalReply(reopened.incompleteReplyDraft!), isTrue);
-    expect(client.prompts, isEmpty);
-    expect(await db.getSetting(draftKey()), '');
-    expect(reopened.canSubmit, isTrue);
-    expect(reopened.canKeepOriginalReply, isFalse);
-    expect(reopened.incompleteReplyDraft, isNull);
-    expect(await first.keepOriginalReply(stale), isFalse);
-    final saved = await repository.messagesForRoom(room.id);
-    expect(saved, hasLength(2));
-    expect(saved.first.isUser, isTrue);
-    expect(saved.last.id, old.id);
-    expect(saved.last.content, old.content);
-    for (final key in keys) { expect(await db.getSetting(key), '{}'); }
-  });
+    final pair = await repository.messagesForRoom(room.id);
+    final user = pair.first;
+    await db.setSetting(draftKey(), jsonEncode({
+      'room_id': room.id, 'user_message_id': user.id, 'content': '升级前的截断稿。',
+      'replaces': pair.last.id, 'created_at': 5,
+      'source_user': {
+        'id': user.id, 'room_id': user.roomId, 'role': 'user', 'content': user.content,
+        'reasoning_content': user.reasoningContent, 'form_context_json': user.formContextJson,
+        'created_at': user.createdAt.millisecondsSinceEpoch,
+      },
+    }));
+    return pair.last;
+  }
 
-  test('R09 a first-answer draft never offers keep original', () async {
-    await seedDraft();
-    final first = await setupRoom(_ReplyClient());
-    final raw = await db.getSetting(draftKey());
-    expect(first.canKeepOriginalReply, isFalse);
-    expect(await first.keepOriginalReply(first.incompleteReplyDraft!), isFalse);
-    expect(await db.getSetting(draftKey()), raw);
-    expect(first.canSubmit, isFalse);
-  });
+  for (final confirm in [false, true]) {
+    test('R10.5 +615 replacement draft remains actionable after upgrade: confirm=$confirm', () async {
+      final old = await seedLegacyReplacement();
+      final client = _ReplyClient();
+      final controller = await setupRoom(client);
+      expect(controller.incompleteReplyDraft, isNotNull);
+      if (confirm) {
+        await controller.confirmIncompleteReply();
+      } else {
+        await controller.regenerateIncompleteReply();
+      }
+      expect(await repository.messageById(old.id), isNull, reason: controller.error);
+      expect((await repository.messagesForRoom(room.id)).last.content,
+          confirm ? '升级前的截断稿。' : '她轻轻点头。');
+      expect(client.prompts, hasLength(confirm ? 0 : 1));
+      expect(await db.getSetting(draftKey()), '');
+      expect(controller.canSubmit, isTrue);
+    });
+  }
 
-  for (final change in ['newDraft', 'changedUser', 'missingOriginal', 'restore']) {
-    test('R09 a stale keep-original action cannot clear a pending draft: $change', () async {
-      await seedExisting('regenerateLatest');
-      final first = await setupRoom(_ReplyClient(truncate: true));
-      final old = first.messages.last;
-      await first.regenerateLatestReply(old);
+  for (final change in ['newDraft', 'changedUser', 'missingOriginal', 'restore', 'summarized']) {
+    test('R10.5 a stale redo cannot retire a different reply or pending draft: $change', () async {
+      final old = await seedLegacyReplacement();
+      final client = _ReplyClient();
+      final first = await setupRoom(client);
       final draft = first.incompleteReplyDraft!;
       final sql = await db.database;
       if (change == 'newDraft') {
@@ -372,13 +370,18 @@ void main() {
             where: "room_id = ? AND role = 'user'", whereArgs: [room.id]);
       } else if (change == 'missingOriginal') {
         await sql.delete('immersive_messages', where: 'id = ?', whereArgs: [old.id]);
+      } else if (change == 'summarized') {
+        await sql.update('immersive_rooms', {'summarized_message_count': 2},
+            where: 'id = ?', whereArgs: [room.id]);
       } else {
         await db.setSetting('runtime_state_epoch_v1', 'after-restore');
       }
       final raw = await db.getSetting(draftKey());
-      expect(await first.keepOriginalReply(draft), isFalse);
+      await first.regenerateIncompleteReply();
+      expect(client.prompts, isEmpty);
       expect(await db.getSetting(draftKey()), raw);
       expect(first.incompleteReplyDraft, same(draft));
+      if (change != 'missingOriginal') expect(await repository.messageById(old.id), isNotNull);
     });
   }
 
@@ -484,11 +487,15 @@ void main() {
           await _settleBarrierOperations(pending, blocker: blocking);
           final messages = await repository.messagesForRoom(room.id);
           expect(messages.where((message) => message.isAssistant).map((message) => message.id),
-              [prior.id, if (path == 'regenerateLatest') before.last.id]);
+              [prior.id]);
           expect((await repository.roomById(room.id))!.updatedAt.millisecondsSinceEpoch, 42);
           if (path == 'regenerateLatest') {
-            expect(messages.map((m) => m.id), before.map((m) => m.id));
-            expect(await repository.interruptionsForRoom(room.id), isEmpty);
+            expect(messages.single.id, prior.id);
+            final edit = (await repository.interruptionsForRoom(room.id)).single;
+            expect(edit.sourceMessageId, before[1].id);
+            expect(edit.userContent, before[1].content);
+            expect(controller.interruptions.single.userContent, edit.userContent);
+            expect(controller.messages.single.id, prior.id);
             expect(await db.getSetting(draftKey()), initialDraft);
           } else if (path == 'confirm') {
             expect(await db.getSetting(draftKey()), initialDraft);

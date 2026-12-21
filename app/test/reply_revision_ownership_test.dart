@@ -460,7 +460,7 @@ void main() {
         language: ChatLanguage.english,
       );
       expect(translations, 1);
-      expect((await db.messageById(draft.id))!.content, '「上一版」');
+      expect(await db.messageById(draft.id), isNull);
       expect(chat.timelineItems.where((i) => i.message?.id == draft.id).single.message!.content,
           draft.content);
       await chat.ttsPlayback.stop();
@@ -569,7 +569,7 @@ void main() {
       await started.future;
       final oldAdmission = await db.getSetting(draw.key);
       expect(await db.restartLatestCompletedReply('reply'), isNotNull);
-      expect(await db.getSetting(draw.key), oldAdmission);
+      expect(await db.getSetting(draw.key), isNull);
       await complete(id, '「第二版」', illustration: draw);
       expect(await db.getSetting(draw.key), isNot(oldAdmission));
       final admission = await db.getSetting(draw.key);

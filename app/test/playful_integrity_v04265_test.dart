@@ -242,30 +242,30 @@ void main() {
       final job = await prepare(); expect(await db.cancelGenerationJobByUser(job.id), isTrue);
       expect(await commit(job), isFalse); expect((await PlayfulFormStore(db).load()).heat, 50);
     });
-    test('replacement without a new settlement retires the old heat on commit', () async {
+    test('regeneration retires the old heat before committing an answer without a new settlement', () async {
       final job = await prepare();
       expect(await commit(job), isTrue);
       final reopened = (await db.restartLatestCompletedReply('a'))!;
       final retry = (await db.claimGenerationJob(reopened.id))!;
-      expect((await PlayfulFormStore(db).load()).heat, 83);
+      expect((await PlayfulFormStore(db).load()).heat, 50);
       expect(await db.completeGenerationJobIfCurrent(
         jobId: retry.id, runToken: retry.runToken,
         assistant: ChatMessage(id: 'a', role: 'assistant', content: '重答。',
             createdAt: now.add(const Duration(seconds: 2)))), isTrue);
       expect((await PlayfulFormStore(db).load()).heat, 50);
     });
-    test('replacement keeps old heat until its own settlement commits exactly once', () async {
+    test('regeneration rolls heat back immediately and applies the new settlement exactly once', () async {
       final job = await prepare();
       expect(await commit(job), isTrue);
       final reopened = (await db.restartLatestCompletedReply('a'))!;
-      expect((await PlayfulFormStore(db).load()).heat, 83);
+      expect((await PlayfulFormStore(db).load()).heat, 50);
       final retry = (await db.claimGenerationJob(reopened.id))!;
       final preview = await PlayfulFormStore(db).onTurn(interaction: PlayfulInteraction.mutual, turn: 'u', now: now);
       expect(preview.heat, 50);
       expect(preview.pendingTurn, isTrue);
       final snapshot = FormContextSnapshot.capture(preview, now: now, kind: 'generation', generation: true);
       expect(await db.captureGenerationFormContext(retry.id, runToken: retry.runToken, snapshot: snapshot), isTrue);
-      expect((await PlayfulFormStore(db).load()).heat, 83);
+      expect((await PlayfulFormStore(db).load()).heat, 50);
       expect(await commit(retry, self: PlayfulSelfActivity.settle, formContextJson: snapshot.encode()), isTrue);
       expect((await PlayfulFormStore(db).load()).heat, 72);
       expect(await commit(retry, self: PlayfulSelfActivity.settle, formContextJson: snapshot.encode()), isTrue);

@@ -449,15 +449,9 @@ class ImmersiveRoomRepository {
         }
         await _requireReplySource(txn, roomId, sourceUser, replacingAssistantId);
         if (replacingAssistantId != null) {
-          // Keep the original, its translations, art and provenance until this
-          // transaction can install the new answer. A late Stop rolls it all back.
-          await _removeArt(txn, roomId, replacingAssistantId);
-          await txn.delete('settings', where: 'key = ?',
-              whereArgs: ['immersive_message_model_v1:$roomId:$replacingAssistantId']);
-          final removed = await txn.delete('immersive_messages',
-              where: "room_id = ? AND id = ? AND role = 'assistant'",
-              whereArgs: [roomId, replacingAssistantId]);
-          if (removed != 1) throw const BrainWorkInvalidated();
+          // Only an exact pending +615 draft may still replace on confirmation.
+          if (expectedDraft == null) throw const BrainWorkInvalidated();
+          await _removeAssistant(txn, roomId, replacingAssistantId);
         }
       }
       cancellation?.throwIfCancelled();
@@ -520,26 +514,48 @@ class ImmersiveRoomRepository {
     cancellation.throwIfCancelled();
   }, workFence: workFence);
 
-  /// Abandon only this proposed replacement. Neither the committed answer
-  /// nor any of its dependent records participate in this write.
-  Future<void> discardReplacementDraft({
+  /// Admit the redo before the first request. Removing a completed reply and
+  /// consuming its optional +615 replacement draft are a single decision.
+  Future<void> removeLatestAssistantForRegeneration({
     required ImmersiveMessage sourceUser,
-    required String assistantId,
-    required String expectedDraft,
+    required String? assistantId,
+    required String? expectedDraft,
     required BrainWorkFence workFence,
   }) => _write((txn) async {
     final roomId = sourceUser.roomId;
-    final draft = jsonDecode(expectedDraft) as Map;
-    if (draft['room_id'] != roomId || draft['user_message_id'] != sourceUser.id ||
-        draft['replaces'] != assistantId ||
-        !await _canReplace(txn, roomId, sourceUser, assistantId)) {
+    final key = 'immersive_pending_reply_${Uri.encodeComponent(roomId)}';
+    if (await BrainWorkFence.value(txn, key) != (expectedDraft ?? '')) {
       throw const BrainWorkInvalidated();
     }
-    final cleared = await txn.update('settings', {'value': ''},
-        where: 'key = ? AND value = ?',
-        whereArgs: ['immersive_pending_reply_${Uri.encodeComponent(roomId)}', expectedDraft]);
-    if (cleared != 1) throw const BrainWorkInvalidated();
+    if (expectedDraft != null) {
+      final draft = jsonDecode(expectedDraft) as Map;
+      if (draft['room_id'] != roomId || draft['user_message_id'] != sourceUser.id ||
+          draft['replaces'] != assistantId) throw const BrainWorkInvalidated();
+    } else if (assistantId == null) {
+      throw const BrainWorkInvalidated();
+    }
+    await _requireReplySource(txn, roomId, sourceUser, assistantId);
+    if (assistantId != null) {
+      await _removeAssistant(txn, roomId, assistantId);
+      await txn.update('immersive_rooms', {'updated_at': DateTime.now().millisecondsSinceEpoch},
+          where: 'id = ?', whereArgs: [roomId]);
+    }
+    if (expectedDraft != null) {
+      final cleared = await txn.update('settings', {'value': ''},
+          where: 'key = ? AND value = ?', whereArgs: [key, expectedDraft]);
+      if (cleared != 1) throw const BrainWorkInvalidated();
+    }
   }, workFence: workFence);
+
+  static Future<void> _removeAssistant(Transaction txn, String roomId, String assistantId) async {
+    await _removeArt(txn, roomId, assistantId);
+    await txn.delete('settings', where: 'key = ?',
+        whereArgs: ['immersive_message_model_v1:$roomId:$assistantId']);
+    final removed = await txn.delete('immersive_messages',
+        where: "room_id = ? AND id = ? AND role = 'assistant'",
+        whereArgs: [roomId, assistantId]);
+    if (removed != 1) throw const BrainWorkInvalidated();
+  }
 
   static Future<void> _requireReplySource(Transaction txn, String roomId,
       ImmersiveMessage source, String? replacingAssistantId) async {
@@ -566,10 +582,6 @@ class ImmersiveRoomRepository {
       (row['reasoning_content'] ?? '') == source.reasoningContent &&
       (row['form_context_json'] ?? '') == source.formContextJson &&
       row['created_at'] == source.createdAt.millisecondsSinceEpoch;
-
-  /// Preflight only. Repeat against the current tail in the commit transaction.
-  Future<bool> canRegenerate(ImmersiveMessage source, String assistantId) =>
-      _write((txn) => _canReplace(txn, source.roomId, source, assistantId));
 
   static Future<bool> _canReplace(Transaction txn, String roomId,
       ImmersiveMessage source, String assistantId) async {

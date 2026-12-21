@@ -716,7 +716,7 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
           context: context,
           builder: (dialogContext) => AlertDialog(
             title: const Text('重新生成最新回复？'),
-            content: const Text('使用原消息重新生成。新回复成功保存后才会替换当前回复。'),
+            content: const Text('开始后将删除当前回复和插图，使用原消息重新生成。停止后可重新编辑原消息。'),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(dialogContext, false),
@@ -731,22 +731,6 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
         ) ??
         false;
     if (approved) await controller.regenerateLatestReply(message);
-  }
-
-  Future<void> _confirmKeepOriginal(ImmersiveMessage draft) async {
-    final approved = await showDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        scrollable: true,
-        title: const Text('保留原回复？'),
-        content: const Text('丢弃本次截断稿，保留原回复和插图。不会再次请求模型。'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('保留原回复')),
-        ],
-      ),
-    );
-    if (approved == true && mounted) await controller.keepOriginalReply(draft);
   }
 
   Future<void> _confirmAcceptIncompleteReply() async {
@@ -1117,10 +1101,6 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
                                           item.message!,
                                         )
                                     : null,
-                            onKeepOriginal: controller.canKeepOriginalReply &&
-                                    identical(item.message, controller.incompleteReplyDraft)
-                                ? () => _confirmKeepOriginal(item.message!)
-                                : null,
                             onConfirmIncomplete: item.message!.id ==
                                     controller.incompleteReplyDraft?.id
                                 ? _confirmAcceptIncompleteReply
@@ -1523,7 +1503,6 @@ class _ImmersiveMessageView extends StatelessWidget {
     this.onSpeechAction,
     this.onRegenerate,
     this.onConfirmIncomplete,
-    this.onKeepOriginal,
   });
 
   final ImmersiveMessage message;
@@ -1536,7 +1515,6 @@ class _ImmersiveMessageView extends StatelessWidget {
   final VoidCallback? onSpeechAction;
   final VoidCallback? onRegenerate;
   final VoidCallback? onConfirmIncomplete;
-  final VoidCallback? onKeepOriginal;
 
   @override
   Widget build(BuildContext context) {
@@ -1636,16 +1614,6 @@ class _ImmersiveMessageView extends StatelessWidget {
                         ),
                   ),
                   if (onSpeechAction != null) ...[
-                    if (onKeepOriginal != null)
-                      TextButton(
-                        onPressed: onKeepOriginal,
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          minimumSize: const Size(0, 30),
-                          padding: const EdgeInsets.symmetric(horizontal: 5),
-                        ),
-                        child: const Text('保留原回复'),
-                      ),
                     if (onConfirmIncomplete != null)
                       TextButton(
                         onPressed: onConfirmIncomplete,
@@ -1654,7 +1622,7 @@ class _ImmersiveMessageView extends StatelessWidget {
                           minimumSize: const Size(0, 30),
                           padding: const EdgeInsets.symmetric(horizontal: 5),
                         ),
-                        child: Text(onKeepOriginal == null ? '保留这段回复' : '保留截断稿'),
+                        child: const Text('保留这段回复'),
                       ),
                     if (onRegenerate != null)
                       IconButton(

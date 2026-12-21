@@ -119,12 +119,15 @@ void main() {
     return user;
   }
   Future<void> replace(ImmersiveMessage user, ImmersiveMessage old) async {
-    expect(await repo.canRegenerate(user, old.id), isTrue);
-    expect(await repo.messageById(old.id), isNotNull);
-    await repo.addAssistantReply(roomId: room.id, sourceUser: user, content: '新正文。',
-      workFence: (await db.captureBrainWorkFence())!, cancellation: GenerationCancellationToken(),
-      replacingAssistantId: old.id);
+    final fence = (await db.captureBrainWorkFence())!;
+    await repo.removeLatestAssistantForRegeneration(sourceUser: user, assistantId: old.id,
+        workFence: fence, expectedDraft: null);
+    art.forget(old.id);
     expect(await repo.messageById(old.id), isNull);
+    expect(await db.getSetting(ImmersiveRoomRepository.artPrefix(room.id) + old.id + ':'), isNull);
+    expect(await db.getSetting(ImmersiveRoomRepository.mediaPrefix(room.id) + old.id + ':1'), isNull);
+    await repo.addAssistantReply(roomId: room.id, sourceUser: user, content: '新正文。',
+      workFence: fence, cancellation: GenerationCancellationToken());
   }
   test('off and small form do not dispatch, manual persists one plan and no image charge', () async {
     await save('第一幕');
@@ -303,7 +306,6 @@ void main() {
     expect(await art.image(message.id, 1), orderedEquals(png));
 
     await replace(user, message);
-    art.forget(message.id);
     expect(await db.getSetting(meta), isNull);
     expect(await db.getSetting(owner), isNull);
     expect(await art.image(message.id, 1), isNull);
@@ -322,7 +324,6 @@ void main() {
     await art.settle();
     expect(renderer.renders,1);
     await replace(user, m);
-    art.forget(m.id);
     expect(await db.getSetting(ImmersiveRoomRepository.artPrefix(room.id)+m.id+':'),isNull);
   });
 }

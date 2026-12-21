@@ -184,8 +184,7 @@ void main() {
     expect(DreamStore.chatSource(old.toDb())!.formContextJson, isEmpty);
   });
 
-  // A replacement without a new form effect isolates retirement of the old
-  // transition. Reopening or merely claiming the job cannot retire it.
+  // A new answer without a form effect must leave the rolled-back state alone.
   Future<void> replaceWithoutTransition(GenerationJob reopened) async {
     final retry = (await db.claimGenerationJob(reopened.id))!;
     expect(await db.completeGenerationJobIfCurrent(
@@ -198,19 +197,17 @@ void main() {
     expect(current.sourceRevision, retry.assistantSourceRevision);
   }
 
-  test('only committed regeneration removes the reply transition, keeping user provenance', () async {
+  test('regeneration immediately removes the reply transition, keeping user provenance', () async {
     final job = await start(const PlayfulFormState(heat: 100));
     final snapshot = await capture(job, PlayfulInteraction.strong);
     final userForm = (await db.messageById('user'))!.formContextJson;
     expect(await commit(job, snapshot), true);
-    final prior = (await db.messageById('reply'))!;
-    final transition = (await forms.load()).lastTransitionJson;
-    expect(transition, isNotEmpty);
+    expect((await forms.load()).lastTransitionJson, isNotEmpty);
     final reopened = (await db.restartLatestCompletedReply('reply'))!;
     expect(reopened.formContextJson, isEmpty);
-    expect((await db.messageById('reply'))!.formContextJson, prior.formContextJson);
-    expect((await forms.load()).qForm, true);
-    expect((await forms.load()).lastTransitionJson, transition);
+    expect(await db.messageById('reply'), isNull);
+    expect((await forms.load()).qForm, false);
+    expect((await forms.load()).lastTransitionJson, isEmpty);
     expect((await db.messageById('user'))!.formContextJson, userForm);
     await replaceWithoutTransition(reopened);
     expect((await db.messageById('user'))!.formContextJson, userForm);

@@ -71,8 +71,9 @@ void registerR03PostTurnCases() {
     expect(await db.nextPostTurnRecoveryDelay(), isNull);
     expect(await db.claimNextPostTurnJob(), isNull);
     expect(await db.cancelGenerationJobByUser(reopened.id), isTrue);
-    expect(await db.wakeRetryablePostTurnJobs(), 1);
-    expect((await db.claimNextPostTurnJob())!.id, paused['id']);
+    expect(await db.wakeRetryablePostTurnJobs(), 0);
+    expect(await db.claimNextPostTurnJob(), isNull);
+    expect(await (await db.database).query('post_turn_jobs', where: 'id = ?', whereArgs: [paused['id']]), isEmpty);
   });
 
   test('returning a frozen job keeps the exact saved proposal and prior pulse', () async {

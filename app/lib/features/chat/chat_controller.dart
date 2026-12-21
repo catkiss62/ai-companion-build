@@ -211,8 +211,7 @@ class ChatController extends ChangeNotifier {
   String? notice;
   String? _draftNotice;
   static const _blockedByDraft = '请先处理上一条截断回复，再发送新消息。';
-  GenerationJob? _replacementDraft;
-  GenerationJob? get replacementDraft => _replacementDraft;
+  (String, int, DateTime)? _draftStamp;
   String? _visionFallbackMessageId;
   bool _visionFallbackUsedPlan = false;
   String? get visionFallbackNotice => _visionFallbackMessageId == null
@@ -318,8 +317,8 @@ class ChatController extends ChangeNotifier {
 
   bool get generationActive => sending || externalGenerationActive || cancellingGeneration;
 
-  // A reroll reuses the stable bubble ID. The previous revision is still
-  // durable, but it cannot acknowledge the in-flight replacement.
+  // A pending reroll restored from +615 can still have the earlier row.
+  // It must not cover the streaming draft or appear as the new reply.
   int? _replacementRevision;
   bool _previousRevision(ChatMessage message) =>
       message.id == activeGenerationAssistantMessageId &&
@@ -334,7 +333,7 @@ class ChatController extends ChangeNotifier {
   List<ChatTimelineItem> get timelineItems {
     final items = <ChatTimelineItem>[
       for (final message in messages)
-        if (message.id != incompleteReplyDraft?.id)
+        if (message.id != incompleteReplyDraft?.id && !_previousRevision(message))
           ChatTimelineItem.message(message),
       for (final marker in generationInterruptions)
         if (messages.isEmpty || !marker.createdAt.isBefore(messages.first.createdAt))
@@ -596,7 +595,7 @@ class ChatController extends ChangeNotifier {
 
   void _clearIncompleteReplyDraft() {
     _translatedDraftOwner = null;
-    _replacementDraft = null;
+    _draftStamp = null;
     incompleteReplyDraft = null;
     incompleteReplyJobId = null;
     if (notice == _draftNotice) notice = null;
@@ -618,24 +617,12 @@ class ChatController extends ChangeNotifier {
       return;
     }
     final visible = EmotionEnvelope.streamingVisible(job.partialContent);
-    // Keep the same button identity through ordinary polling. A new attempt
-    // can have the same job, revision and even the same truncated text.
-    final owner = _replacementDraft;
-    if (job.completedAt == null) {
-      _replacementDraft = null;
-    } else if (owner == null || owner.id != job.id || owner.attempts != job.attempts ||
-        owner.updatedAt != job.updatedAt || owner.completedAt != job.completedAt ||
-        owner.assistantSourceRevision != job.assistantSourceRevision ||
-        owner.partialContent != job.partialContent || owner.partialReasoning != job.partialReasoning) {
-      _replacementDraft = job;
-    }
-    if (notice == _draftNotice || (notice == null &&
-        (incompleteReplyJobId != job.id || !identical(owner, _replacementDraft)))) {
-      _draftNotice = _replacementDraft == null
-          ? '回复已截断。当前文字尚未进入上下文或记忆，请选择“重新生成”或“保留这段回复”。'
-          : '重答已截断。你可以保留原回复、保留这段回复，或重新生成。';
+    final stamp = (job.id, job.attempts, job.updatedAt);
+    if (notice == _draftNotice || (notice == null && _draftStamp != stamp)) {
+      _draftNotice = '回复已截断。当前文字尚未进入上下文或记忆，请选择“重新生成”或“保留这段回复”。';
       notice = _draftNotice;
     }
+    _draftStamp = stamp;
     if (translated != null && sameRuntime && translated.jobId == job.id &&
         translated.attempts == job.attempts && translated.updatedAt == job.updatedAt &&
         incompleteReplyJobId == job.id && incompleteReplyDraft?.content == visible &&
@@ -738,10 +725,10 @@ class ChatController extends ChangeNotifier {
       _externalDeepSeekSelected = selected;
       _externalReplyJobId = job?.id;
       final awaitingDecision = job?.status == 'awaiting_confirmation';
-      final previousDraft = _replacementDraft;
+      final previousDraft = _draftStamp;
       if (awaitingDecision || incompleteReplyDraft != null) await _restoreIncompleteReplyDraft();
       if (_disposed || sending) return false;
-      runtimeChanged = runtimeChanged || !identical(previousDraft, _replacementDraft);
+      runtimeChanged = runtimeChanged || previousDraft != _draftStamp;
       _replacementRevision = job?.completedAt != null ? job?.assistantSourceRevision : null;
       final nextFailed = job?.status == 'failed';
       runtimeChanged = runtimeChanged || failedReplyAvailable != nextFailed;
@@ -1975,26 +1962,6 @@ class ChatController extends ChangeNotifier {
     }
   }
 
-  // The same job and bubble IDs survive retries. The dialog must still own
-  // this exact parked attempt when the user elects to keep the old answer.
-  Future<bool> keepPreviousAnswer(GenerationJob expected) async {
-    if (_disposed) return false;
-    const stale = '这份待处理回复已经发生变化，请核对当前回复。';
-    if (generationActive || !identical(_replacementDraft, expected)) {
-      _showTemporaryHint(stale);
-      return false;
-    }
-    final kept = await db.keepPreviousAnswerForDraft(expected);
-    if (_disposed) return kept;
-    if (kept && !generationActive && identical(_replacementDraft, expected) &&
-        ttsState.ownerId == expected.assistantMessageId) {
-      await _stopTurnAudio();
-    }
-    if (!_disposed && !generationActive) await reload();
-    if (!kept) _showTemporaryHint(stale);
-    return kept;
-  }
-
   Future<void> regenerateIncompleteReply() async {
     final jobId = incompleteReplyJobId;
     if (jobId == null || sending) return;
@@ -2024,7 +1991,10 @@ class ChatController extends ChangeNotifier {
       return;
     }
     await _stopTurnAudio();
-    final job = await db.restartLatestCompletedReply(assistant.id);
+    final job = await db.restartLatestCompletedReply(
+      assistant.id,
+      expectedRevision: assistant.sourceRevision,
+    );
     if (job == null) {
       _showTemporaryHint('只能重新生成当前最新回复；如果后台仍在整理，请稍后再试。');
       return;
@@ -2153,7 +2123,6 @@ class ChatController extends ChangeNotifier {
 
     messages = await db.recentMessages(limit: 160);
     sending = true;
-    nsfwRouting = (await db.getSetting('nsfw_manual_override') ?? '').isEmpty;
     _petGenerationActive = true;
     recoveringGeneration = false;
     cancellingGeneration = false;
@@ -2162,10 +2131,9 @@ class ChatController extends ChangeNotifier {
     agentActivity = null;
     agentActivities = <AgentToolActivity>[];
     error = null;
+    // The first visible Stop button must already own this job, even
+    // while the provider settings are still loading.
     final cancellation = GenerationCancellationToken();
-    _secondChannelEnabled = (await secureConfig.readChatProvider()).isGeminiRelay;
-      _thirdChannelEnabled = await _readThirdEnabled();
-    _activeReplyControl = FinalReplyControl()..onChanged = _safeNotify;
     _externalDeepSeekSelected = false;
     _activeGenerationCancellation = cancellation;
     _activeGenerationJobId = job.id;
@@ -2174,6 +2142,13 @@ class ChatController extends ChangeNotifier {
     _safeNotify();
 
     try {
+      cancellation.throwIfCancelled();
+      nsfwRouting = (await db.getSetting('nsfw_manual_override') ?? '').isEmpty;
+      _secondChannelEnabled = (await secureConfig.readChatProvider()).isGeminiRelay;
+      _thirdChannelEnabled = await _readThirdEnabled();
+      cancellation.throwIfCancelled();
+      _activeReplyControl = FinalReplyControl()..onChanged = _safeNotify;
+      _safeNotify();
       await _executeCurrentProcessGeneration(
         job: job,
         user: user,

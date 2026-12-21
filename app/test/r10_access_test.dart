@@ -83,7 +83,7 @@ void main() {
       expect(retry.attempts, 2);
     });
   }
-  test('R09/R10 a rejected replacement keeps the original and is not auto-submitted again', () async {
+  test('R10.5 access repair leaves a failed reroll available for manual retry only', () async {
     final run = await turn('r');
     expect(await db.completeGenerationJobIfCurrent(jobId: run.id, runToken: run.runToken,
         assistant: ChatMessage(id: 'ar', role: 'assistant', content: '旧答', createdAt: DateTime.now())), isTrue);
@@ -93,8 +93,10 @@ void main() {
         recoverable: false, waitForAccess: true);
     expect(await db.resumeAfterFirstChannelSave(), 0);
     expect(await db.nextRecoverableGenerationJob(), isNull);
-    expect((await db.messageById('ar'))!.content, '旧答');
-    expect(await db.restartLatestCompletedReply('ar'), isNotNull);
+    expect(await db.messageById('ar'), isNull);
+    expect((await db.failedGenerationNeedingAttention())!.id, job.id);
+    expect(await db.retryFailedGenerationJob(job.id), isTrue);
+    expect((await db.nextRecoverableGenerationJob())!.assistantSourceRevision, 1);
   });
 
   test('R10 access repair cannot wake an unsafe, unrelated or superseded failure', () async {

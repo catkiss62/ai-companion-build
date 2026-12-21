@@ -16,6 +16,19 @@ def require(text: str, *tokens: str) -> None:
     assert not missing, f"missing contract tokens: {missing}"
 
 
+def require_ordered(text: str, *tokens: str) -> None:
+    start = 0
+    for token in tokens:
+        position = text.find(token, start)
+        assert position != -1, f"missing or out-of-order token: {token}"
+        start = position + len(token)
+
+
+def method(text: str, declaration: str) -> str:
+    start = text.index(declaration)
+    return text[start:text.index("\n  }\n", start)]
+
+
 def main() -> None:
     assert any(
         version in read("pubspec.yaml")
@@ -59,35 +72,51 @@ def main() -> None:
     chat_controller = read("lib/features/chat/chat_controller.dart")
     immersive_repo = read("lib/core/immersive/immersive_room_repository.dart")
     immersive_controller = read("lib/core/immersive/immersive_room_controller.dart")
-    require(
-        database,
-        "restartLatestCompletedReply",
-        "user_regenerated_completed_reply",
-        "message_ref_count - 1",
-    )
-    require(chat_controller, "regenerateLatestReply", "restartLatestCompletedReply")
-    require(
-        immersive_repo,
-        "await _canReplace(txn, roomId, source, replacingAssistantId)",
-        "saved['replaces'] != replacingAssistantId",
-        "summarized_message_count",
-    )
-    require(
-        immersive_controller,
-        "regenerateLatestReply", "latestAssistantMessageId",
-        "await repository.canRegenerate(source, assistant.id)",
-        "_replacingAssistantId = assistant.id",
-        "replacingAssistantId: _replacingAssistantId",
-    )
-    # Do not destroy the old answer before its replacement is ready.
-    assert "removeLatestAssistantForRegeneration" not in immersive_controller
+    # R10.5: a confirmed restart retires the current answer before streaming.
+    # Stopping it must leave the question editable outside the conversation.
+    restart = method(database, "Future<GenerationJob?> restartLatestCompletedReply(")
+    require_ordered(restart, "transaction<bool>", "latest.first['id'] != assistantMessageId",
+                    "oldSource.revision != expectedRevision", "await _retireReplacedReply(",
+                    "'completed_at': null", "user_regenerated_completed_reply",
+                    "oldSource.revision + 1", "return true;")
+    retire = method(database, "Future<void> _retireReplacedReply(")
+    require(retire, "message_ref_count - 1", "DerivedSourceStore.revoke(",
+            "sourceWillBeDeleted(txn, assistantMessageId)", "[assistantMessageId, 'assistant']")
+    assert "album_ref_count" not in retire
+    stop = method(database, "Future<bool> cancelGenerationJobByUser(")
+    require_ordered(stop, "cancelled_by_user", "'interrupted_turn_displays'",
+                    "'user_content'", "sourceWillBeDeleted(txn, userMessageId)",
+                    "[userMessageId, 'user']")
+    assert "_restorePreviousAnswer(" not in database
+    assert "keepPreviousAnswerForDraft(" not in chat_controller
+    chat_retry = method(chat_controller, "Future<void> regenerateLatestReply(")
+    require_ordered(chat_retry, "await db.restartLatestCompletedReply(",
+                    "expectedRevision: assistant.sourceRevision", "messages = await db.recentMessages(",
+                    "_safeNotify()", "await _runTrustedCurrentProcessGeneration(")
+
+    require(immersive_controller, "regenerateLatestReply", "latestAssistantMessageId",
+            "await repository.interruptUserMessageForDisplay(", "expectedSourceUser: user")
+    retry = method(immersive_controller, "Future<void> regenerateIncompleteReply(")
+    require_ordered(retry, "await repository.removeLatestAssistantForRegeneration(",
+                    "art.forget(assistantId)", "_replacingAssistantId = null",
+                    "await _streamFinalRequest(")
+    require(immersive_repo, "saved['replaces'] != replacingAssistantId",
+            "await _canReplace(txn, roomId, source, replacingAssistantId)",
+            "rows.first['id'] != assistantId", "summarized_message_count <",
+            "_sameSource(rows.last, source)")
+    remove = immersive_repo.split(" removeLatestAssistantForRegeneration(", 1)[1].split(
+        "}, workFence: workFence);", 1)[0]
+    require_ordered(remove, "draft['replaces'] != assistantId",
+                    "await _requireReplySource(txn, roomId, sourceUser, assistantId)",
+                    "await _removeAssistant(txn, roomId, assistantId)")
+    require_ordered(immersive_repo, "Future<void> _removeAssistant(", "await _removeArt(",
+                    "await txn.delete('immersive_messages'", "if (removed != 1)")
+    # Replies and legacy +615 drafts still validate their original source.
     checked = immersive_repo.index("await _requireReplySource(txn, roomId, sourceUser, replacingAssistantId)")
     commit = immersive_repo[checked:immersive_repo.index("}, workFence: workFence);", checked)]
-    assert commit.index("await _removeArt(txn, roomId, replacingAssistantId)") < commit.index(
-        "await txn.delete('immersive_messages'"
-    ) < commit.index("if (removed != 1)") < commit.index(
-        "await txn.insert('immersive_messages'"
-    ) < commit.rindex("cancellation?.throwIfCancelled()")
+    require_ordered(commit, "await _requireReplySource(", "await _removeAssistant(",
+                    "await txn.insert('immersive_messages'",
+                    "cancellation?.throwIfCancelled()")
 
     presentation = read("lib/core/presentation/generation_presentation_policy.dart")
     overlay_dart = read("lib/core/platform/background_chat_command_server.dart")

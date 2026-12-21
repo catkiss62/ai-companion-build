@@ -131,17 +131,16 @@ void main() {
     await db.releaseLocalLease(lease);
   });
 
-  test('only committed regeneration withdraws the suspended job and enqueues a fresh one', () async {
+  test('regeneration drops the suspended job immediately and enqueues a fresh one on commit', () async {
     await turn(1);
     await drain(suspended: true);
     final old = await row(1);
     expect(old['status'], 'retry_wait');
     final reopened = (await db.restartLatestCompletedReply('a1'))!;
-    expect((await row(1))['id'], old['id']);
-    expect((await db.messageById('a1'))!.content, '很适合秋天。');
+    expect(await (await db.database).query('post_turn_jobs', where: 'id = ?', whereArgs: [old['id']]), isEmpty);
+    expect(await db.messageById('a1'), isNull);
     expect(await db.wakeRetryablePostTurnJobs(), 0);
     expect(await db.nextPostTurnRecoveryDelay(), isNull);
-    expect((await row(1))['next_retry_at'], old['next_retry_at']);
     expect(await db.claimNextPostTurnJob(), isNull);
     final running = (await db.claimGenerationJob(reopened.id))!;
     expect(await db.claimNextPostTurnJob(), isNull);
