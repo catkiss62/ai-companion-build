@@ -46,6 +46,8 @@ class RecallSettings {
   }
 }
 
+typedef RecallUsageSink = Future<void> Function(String? requestId, int? tokens);
+
 class QwenRecallClient {
   QwenRecallClient(this._host,this._key);
   final String _host,_key;
@@ -54,6 +56,22 @@ class QwenRecallClient {
   static const reranker='qwen3.7-text-rerank';
   static const dimensions=1024;
   int tokens=0,calls=0,missing=0;
+  RecallUsageSink? onUsage;
+
+  // A billed response can still fail validation or be followed by a pause.
+  // Commit its receipt before publishing any vector or consuming a rank.
+  Future<void> recordUsage(Map response) async {
+    final usage = response['usage'];
+    final raw = usage is Map ? usage['total_tokens'] : null;
+    final total = raw is int && raw >= 0 ? raw : null;
+    if (total == null) {
+      missing++;
+    } else {
+      tokens += total;
+    }
+    final id = response['request_id'];
+    await onUsage?.call(id is String && id.trim().isNotEmpty ? id.trim() : null, total);
+  }
 
   Future<Map> _post(String path,Map data,Duration budget) async {
     if(budget.inMilliseconds<1) throw const RecallFailure('千问检索超时');
@@ -72,13 +90,11 @@ class QwenRecallClient {
         bytes.add(block);
         if(bytes.length>2*1024*1024) throw const FormatException();
       }
-      final result=jsonDecode(utf8.decode(bytes.takeBytes())) as Map;
-      final total=result['usage']?['total_tokens'];
-      if(total is int && total>=0){tokens+=total;}else{missing++;}
-      return result;
+      return jsonDecode(utf8.decode(bytes.takeBytes())) as Map;
     }
+    final Map result;
     try{
-      return await send().timeout(budget);
+      result = await send().timeout(budget);
     } on RecallFailure {
       rethrow;
     } on TimeoutException {
@@ -88,6 +104,9 @@ class QwenRecallClient {
     } finally {
       http.close(force:true);
     }
+    // A network timeout must not leave an unawaited journal write running.
+    await recordUsage(result);
+    return result;
   }
 
   static List<T> ordered<T>(Object? raw,int size,T Function(Map) read) {

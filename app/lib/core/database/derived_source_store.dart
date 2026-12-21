@@ -55,6 +55,7 @@ abstract final class DerivedSourceStore {
         WHERE m.id=l.source_id AND m.source_revision=l.source_revision)""";
 
   static const readableMemory = """
+    (pinned = 1 OR evidence_count > 0) AND
     source_valid = 1 AND (pinned = 1 OR id NOT IN (
       WITH withdrawn AS ($_withdrawn)
       SELECT bad.memory_id FROM withdrawn w CROSS JOIN memory_evidence bad
@@ -90,6 +91,31 @@ abstract final class DerivedSourceStore {
     GROUP BY e.memory_id,u.source_id,u.source_revision,
       CASE WHEN u.owner_id IS NULL THEN e.id END""";
 
+  // The editor keeps the full audit trail. A stored source_valid bit alone
+  // misses pre-invalidation stops and old rerolls sharing one user vote.
+  static Future<List<Map<String, Object?>>> evidenceDetails(
+      DatabaseExecutor db, String id, int limit) => db.rawQuery("""
+    WITH withdrawn AS ($_withdrawn),
+    votes AS (
+      SELECT MIN(e.rowid) AS vote FROM memory_evidence e $_onlyUser
+      WHERE e.memory_id=? AND e.source_valid=1 AND $_positive
+        AND e.id NOT IN (SELECT owner_id FROM withdrawn)
+      $_voteGroup
+    )
+    SELECT e.*, CASE
+      WHEN e.relation='manual_edit_previous' THEN 'previous'
+      WHEN e.relation='manual_edit' AND (m.source_valid=0 OR e.source_valid=0) THEN 'history'
+      WHEN e.source_valid=0 OR e.id IN (SELECT owner_id FROM withdrawn) THEN 'withdrawn'
+      WHEN NOT ($_positive) THEN 'revision'
+      WHEN m.source_valid=0 THEN 'withdrawn'
+      WHEN e.rowid NOT IN (SELECT vote FROM votes) THEN 'repeat'
+      WHEN e.relation='manual_edit' THEN 'manual'
+      WHEN e.source GLOB 'manual_confirm:*' THEN 'confirmed'
+      ELSE 'valid' END AS evidence_state
+    FROM memory_evidence e JOIN memory_items m ON m.id=e.memory_id
+    WHERE e.memory_id=? ORDER BY e.observed_at DESC, e.rowid DESC LIMIT ?
+  """, [id, id, limit]);
+
   static Future<bool> alreadySupportedByUser(
       DatabaseExecutor txn, String memoryId, String userId) async {
     if (userId.isEmpty) return false;
@@ -123,6 +149,15 @@ abstract final class DerivedSourceStore {
         GROUP BY memory_id HAVING SUM(copies)>SUM(live)""", batch);
       for (final r in totals) {
         counts[r['memory_id']] = r['n'] as int;
+      }
+    }
+    // Early versions could add a vote to an already withdrawn item or
+    // leave an unpinned zero-vote record visible after unlocking it.
+    if (browsing) {
+      for (final row in rows) {
+        if (row['source_valid'] == 0 || row['evidence_count'] == 0) {
+          counts[row['id']] = 0;
+        }
       }
     }
     if (counts.isEmpty) return rows;

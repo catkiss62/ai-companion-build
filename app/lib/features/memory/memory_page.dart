@@ -47,6 +47,7 @@ class _MemoryPageState extends State<MemoryPage> {
 
   static String semanticLabel(MemoryItem item) {
     if (!item.sourceValid) return '来源已撤销，不参与记忆检索';
+    if (item.pinned && item.evidenceCount == 0) return '原依据已撤销，锁定保留';
     if (item.status == 'superseded') return switch (item.supersessionReason) {
       'correction' => '已纠正的旧说法',
       'change' => '后来改变的历史版本',
@@ -147,7 +148,7 @@ class _MemoryPageState extends State<MemoryPage> {
   }
 
   Future<void> _edit(MemoryItem item) async {
-    final evidence = await db.memoryEvidenceFor(item.id, limit: 8);
+    final evidence = await db.memoryEvidenceFor(item.id, limit: 8, withStatus: true);
     final related = await MemoryBrowseRepository(db).sameTopic(item);
     if (!mounted) return;
     final content = TextEditingController(text: item.content);
@@ -155,6 +156,8 @@ class _MemoryPageState extends State<MemoryPage> {
     var importance = item.importance;
     var confidence = item.confidence;
     var pinned = item.pinned;
+    final unsupported = !item.sourceValid || item.evidenceCount == 0;
+    var confirmAsNew = false;
     final subject = TextEditingController(text: item.subjectKey);
     final saved = await showDialog<bool>(
           context: context,
@@ -177,20 +180,33 @@ class _MemoryPageState extends State<MemoryPage> {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      TextField(
-                        controller: tags,
-                        decoration: const InputDecoration(
-                          labelText: '标签（顿号/逗号分隔）',
+                      if (unsupported && item.status == 'active')
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('确认为新记忆'),
+                          subtitle: const Text('仅用上面的文字建立独立依据。旧记录归档，原标签、事实键和来源不转入。'),
+                          value: confirmAsNew,
+                          onChanged: (v) => setLocal(() {
+                            confirmAsNew = v ?? false;
+                            if (!confirmAsNew && !item.sourceValid) pinned = false;
+                          }),
                         ),
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: subject,
-                        decoration: const InputDecoration(
-                          labelText: '事实键（可空）',
-                          helperText: '同一事实改变时用于替换旧版本，例如 user.sleep_schedule',
+                      if (!confirmAsNew) ...[
+                        TextField(
+                          controller: tags,
+                          decoration: const InputDecoration(
+                            labelText: '标签（顿号/逗号分隔）',
+                          ),
                         ),
-                      ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: subject,
+                          decoration: const InputDecoration(
+                            labelText: '事实键（可空）',
+                            helperText: '同一事实改变时用于替换旧版本，例如 user.sleep_schedule',
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 10),
                       Text(
                         '语义：${semanticLabel(item)} · 版本 v${item.factVersion} · 证据 ${item.evidenceCount} 次',
@@ -199,23 +215,37 @@ class _MemoryPageState extends State<MemoryPage> {
                       ExpansionTile(
                         tilePadding: EdgeInsets.zero,
                         title: const Text('发生时的形态与来源'),
-                        children: [Text(MemorySourceContext.format(item.sourceContextJson))],
+                        children: [Text(item.source.startsWith('manual_confirm:')
+                            ? '用户于${_date(item.createdAt)}手动确认，未继承原聊天的时间和形态。'
+                            : MemorySourceContext.format(item.sourceContextJson))],
                       ),
                       if (evidence.isNotEmpty) ...[
                         const SizedBox(height: 8),
                         ExpansionTile(
                           tilePadding: EdgeInsets.zero,
                           title: const Text('最近证据'),
-                          subtitle: const Text('重复说法会强化同一条记忆，不再堆成副本。'),
+                          subtitle: const Text('同一来源只计一次，撤销后保留记录。'),
                           children: evidence.map((row) {
                             final text = row['evidence_text'] as String? ?? '';
-                            final relation = row['relation'] as String? ?? 'created';
+                            final state = row['evidence_state'];
+                            final label = switch (state) {
+                              'withdrawn' => '已撤销',
+                              'manual' => '手动编辑 · 有效',
+                              'confirmed' => '手动确认 · 有效',
+                              'history' => '手动编辑 · 仅历史',
+                              'previous' => '编辑前记录 · 不计票',
+                              'revision' => '版本变更 · 不计票',
+                              'repeat' => '同一来源 · 不重复计票',
+                              'valid' => '有效依据',
+                              _ => '状态未知',
+                            };
                             return ListTile(
                               dense: true,
                               contentPadding: const EdgeInsets.only(left: 8, right: 4),
                               title: Text(text),
-                              subtitle: Text('来源：${row['source']} · $relation\n'
-                                  '${MemorySourceContext.format(row['source_context_json'] as String? ?? '')}'),
+                              subtitle: Text(state == 'manual' || state == 'history' || state == 'confirmed'
+                                  ? label : '$label · 来源：${row['source']}\n'
+                                      '${MemorySourceContext.format(row['source_context_json'] as String? ?? '')}'),
                             );
                           }).toList(),
                         ),
@@ -223,9 +253,14 @@ class _MemoryPageState extends State<MemoryPage> {
                       CheckboxListTile(
                         contentPadding: EdgeInsets.zero,
                         title: const Text('锁定这条记忆'),
-                        subtitle: const Text('锁定后自动记忆整理不能用同一事实键覆盖它。'),
+                        subtitle: Text(unsupported && !confirmAsNew
+                            ? item.pinned && item.sourceValid
+                                ? '解锁后只保留历史，停止召回。'
+                                : '仅修改历史不会恢复召回。'
+                            : '锁定后自动记忆整理不能用同一事实键覆盖它。'),
                         value: pinned,
-                        onChanged: (v) => setLocal(() => pinned = v ?? false),
+                        onChanged: unsupported && !confirmAsNew && !item.sourceValid
+                            ? null : (v) => setLocal(() => pinned = v ?? false),
                       ),
                       const SizedBox(height: 6),
                       Text('重要度 ${importance.toStringAsFixed(2)}'),
@@ -278,7 +313,8 @@ class _MemoryPageState extends State<MemoryPage> {
                 ),
                 FilledButton(
                   onPressed: () => Navigator.pop(context, true),
-                  child: const Text('保存'),
+                  child: Text(confirmAsNew ? '保存为新记忆'
+                      : unsupported && !pinned ? '仅保存历史' : '保存'),
                 ),
               ],
             ),
@@ -305,10 +341,21 @@ class _MemoryPageState extends State<MemoryPage> {
         tags: parsedTags,
         subjectKey: subject.text,
         pinned: pinned,
+        confirmAsNew: confirmAsNew,
+        expected: MemoryRevisionSnapshot.capture(item),
       );
       await _load();
     } on StateError catch (error) {
-      if (mounted && error.message == 'current_fact_subject_conflict') {
+      if (mounted && error.message == 'memory_changed') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('记忆已变化，请重新打开后确认。')),
+        );
+        await _load();
+      } else if (mounted && error.message == 'manual_memory_duplicate') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已有相同内容的有效记忆，未重复添加。')),
+        );
+      } else if (mounted && error.message == 'current_fact_subject_conflict') {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('已有同一事实键的当前版本，请先归档当前版本再修改。')),
         );

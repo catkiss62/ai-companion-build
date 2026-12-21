@@ -29,9 +29,8 @@ class SpokenWindow {
       r'(?:记录)?\s*(?:里|内|中)?|(?:在|从)\s*App(?![a-z])',
       caseSensitive: false);
 
-  static String _subject(String query, Iterable<String> periods) {
+  static String _subject(String query) {
     final topic = query.replaceAll(_date, ' ')
-        .replaceAll(RegExp(periods.join('|')), ' ')
         .replaceAll(appPlace, ' ')
         .replaceAll(RegExp('还记得|聊天记录|查一下|我们|咱们|哪些|什么|来着|一下|内容|原话|聊|说|提到|提过|谈|了|过|啥|吗|的|在|从|到|至|你|我'), ' ')
         .replaceAll(RegExp(r'[\s，。？！、,?!~～—]+'), ' ').trim();
@@ -86,13 +85,23 @@ class SpokenWindow {
       '凌晨':(0,6),'早上|早晨|上午':(5,12),'中午':(11,14),'下午':(12,18),
       '傍晚':(17,20),'晚上|夜里':(18,24)};
     var h = (0,24);
-    if (start == last) {
+    // Restrict the clock only when the period modifies the speech itself.
+    // In “昨天上午说的晚上聚餐” the evening belongs to the subject.
+    query = query.replaceAll(appPlace, ' ');
+    final speech = RegExp('说|聊|提过|提到|谈|原话').firstMatch(query);
+    if (start == last && speech != null) {
+      final before = query.substring(0, speech.start);
       for (final r in hours.entries) {
-        if (RegExp(r.key).hasMatch(query)) h = r.value;
+        final period = RegExp('(${r.key})'
+            r'(?:[\s，,]|我们|咱们|我俩|你|我|和|跟|给|对|都|还|曾经|的)*$').firstMatch(before);
+        if (period == null) continue;
+        h = r.value;
+        query = query.replaceRange(period.start, period.start + period[1]!.length, ' ');
+        break;
       }
     }
     return SpokenWindow(DateTime(start.year,start.month,start.day,h.$1),
-        DateTime(last.year,last.month,last.day,h.$2),_subject(query, hours.keys));
+        DateTime(last.year,last.month,last.day,h.$2),_subject(query));
   }
   // Which records are allowed is decided by the real source and session.
   // A product name in an ordinary message must never disable original search.
@@ -115,9 +124,13 @@ class MentionDate {
   static bool blocked(String text) => _stop.hasMatch(text);
   // A change that supplies a new unambiguous day supersedes the old day.
   static final _move=RegExp('改到|改成|推迟到|延期到|改期到');
+  static final _allReminders = RegExp(
+    r'^(?:(?:以后|接下来|今天)?(?:所有|任何|全部|什么)(?:事|事项)?(?:都)?|今天都)'
+    r'(?:不用|不要|别)(?:再)?提醒(?:我)?[啦了。！! ]*$');
   static bool closesPrior(String text) =>
+      _allReminders.hasMatch(text.trim()) ||
       !RegExp('没(?:有)?(?:收到|取|拿|办完|取消)|还没|没有改期|没有延期|[?？]').hasMatch(text) &&
-      RegExp('取消|别催|别提醒|别提|不用提醒|不用再|不用去|不去了|改期|改到|改成|推迟|延期|搞定了|已经取|已经拿|已经办|已取|收到了|取完|取了|不提了|拿到了|拿完了|办完了|退货|已退').hasMatch(text);
+      RegExp('取消|别催|(?:别|不用|不要)(?:再)?提醒|别提|不用再|不用去|不去了|改期|改到|改成|推迟|延期|搞定了|已经取|已经拿|已经办|已取|收到了|取完|取了|不提了|拿到了|拿完了|办完了|退货|已退').hasMatch(text);
   static bool eligible(String query) =>
       !RegExp('别(?:再)?(?:催|提醒|提起)|不(?:用|要)(?:再)?(?:提醒|催|提)|不想听').hasMatch(query) &&
       RegExp('下班|到家|回家|忙完|今天.{0,5}(有事|什么事|安排|要做)|还有什么|忘了什么|还有啥').hasMatch(query);
@@ -147,8 +160,13 @@ class MentionDate {
     final kinds=<int,String>{};
     for(int i=0;i<records.length;i++){
       final r=records[i];
-      if(RegExp(r'^(?:以后|接下来|今天)?(?:所有|任何|全部|什么)(?:事|事项)?(?:都)?(?:不用|不要|别)(?:再)?提醒(?:我)?[啦了。！! ]*$').hasMatch(r.text.trim())){
-        dueByIndex.clear();
+      if(_allReminders.hasMatch(r.text.trim())){
+        if(r.text.trimLeft().startsWith('今天')){
+          final day = key(r.at.toLocal());
+          dueByIndex.removeWhere((_, due) => due == day);
+        } else {
+          dueByIndex.clear();
+        }
         continue;
       }
       final category=kind(r.text);

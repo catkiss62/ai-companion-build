@@ -199,6 +199,13 @@ void main() {
     expect(data,isNot(contains('test-only')));
     expect(data,isNot(contains('exam-plan-key')));
     final exported=jsonDecode(data);
+    final calls = [for (final review in exported['review']) ...review['calls'] as List];
+    expect(calls,hasLength(3));
+    for (final record in [...calls, ...exported['answer'] as List]) {
+      expect(record['model'],'DeepSeek-Flash');
+      expect(record['provider'],'minimax_plan');
+      expect(record['fallback'],isFalse);
+    }
     final receipts=(exported['usage'] as List).cast<Map>();
     expect(receipts.first['cache_miss'],isNull);
     expect(receipts.first['estimate'],51.84);

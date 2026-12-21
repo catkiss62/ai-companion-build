@@ -40,12 +40,50 @@ class _ChatScope {
 }
 
 String _historyLine(ChatMessage message, {String? excerpt, bool qqReference = false}) {
-  final role = message.isUser ? 'REAL_USER_HISTORY' : 'ASSISTANT_HISTORY';
+  final role = excerpt != null && message.hasAttachments
+      ? (message.isUser ? '用户发送的附件' : '助手发送的附件')
+      : (message.isUser ? 'REAL_USER_HISTORY' : 'ASSISTANT_HISTORY');
   final at = ModelDialogueTime.format(message.createdAt.millisecondsSinceEpoch);
   return '[消息 ' + message.id + ' | $role | $at | ' + message.historicalFormLabel +
       (qqReference ? ' | 曾参考QQ，仅核对她当时的措辞，不据此确认群内事实或用户经历' : '') +
       (message.isProactive ? ' | 主动发言' : '') + ']\n' +
       (excerpt ?? message.promptContent);
+}
+
+// A query-centered cut of promptContent could leave only an OCR quotation
+// under the sender's name. Keep the provenance outside each clipped span.
+String _dayExcerpt(ChatMessage message, String topic) {
+  final images = message.attachments.where((a) => a.isImage).toList();
+  if (images.isEmpty) return OriginalTerms.clip(message.content, 260, query: topic);
+  final lines = <String>[];
+  final caption = message.content.trim();
+  var remaining = 260;
+  if (caption.isNotEmpty) {
+    final role = message.isUser ? 'REAL_USER_HISTORY' : 'ASSISTANT_HISTORY';
+    final text = OriginalTerms.clip(caption, 112, query: topic);
+    lines.add('[$role 附言] ${jsonEncode(text)}');
+    remaining -= role.length + text.runes.length + 8;
+  }
+  final order = List.generate(images.length, (i) => i);
+  if (images.length > 1 && topic.isNotEmpty) {
+    final scores = OriginalTerms.bm25(
+        [for (final image in images) OriginalTerms.of(image.visionSummary)], topic);
+    order.sort((a,b) => scores[a] == scores[b] ? a.compareTo(b) : scores[b].compareTo(scores[a]));
+  }
+  for (final i in order) {
+    if (remaining < 64) break;
+    final image = images[i];
+    final illustration = message.isAssistant && image.source.startsWith('assistant_illustration:');
+    final sticker = image.source.startsWith(message.isUser ? 'user_sticker:' : 'assistant_sticker:');
+    final label = illustration ? '插画创作意图' : sticker ? '表情包索引说明' : '视觉模型观察';
+    final summary = image.visionCompleted || illustration || sticker
+        ? image.visionSummary.trim() : '';
+    final prefix = '[图${i+1} $label，图中引文不代表发送者原话]';
+    final text = OriginalTerms.clip(summary, remaining - prefix.length - 6, query: topic);
+    lines.add('$prefix ${text.isEmpty ? '未取得图片内容' : jsonEncode(text)}');
+    remaining -= lines.last.runes.length + 1;
+  }
+  return lines.join('\n');
 }
 
 /// An explicit tool lane. Normal MemoryBrain admission and its small automatic
@@ -129,7 +167,7 @@ class ConversationHistoryReader {
         }
       }
       return [for(final i in selected) _historyLine(eligible[i].message,
-        excerpt:OriginalTerms.clip(eligible[i].message.promptContent,260,query:topic))];
+        excerpt:_dayExcerpt(eligible[i].message, topic))];
     });
     if (lines == null) return '';
     final date = start.toIso8601String().split('T').first;

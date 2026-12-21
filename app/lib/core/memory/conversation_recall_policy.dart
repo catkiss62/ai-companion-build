@@ -97,9 +97,20 @@ class ConversationRecallPolicy {
     String currentMessageId = '',
     DateTime? now,
   }) {
-    if (!isFollowup(query) || query.length > 120 || query.contains('《')) return query;
+    final topic = contextualTopic(query, recent, currentMessageId: currentMessageId, now: now);
+    if (topic == null) return query;
+    return topic.title ? '$query ${topic.text}' : '$query\n${topic.text}';
+  }
+
+  // A title and the local fallback paragraph have different disclosure rules.
+  // Keep that distinction instead of reparsing the assembled search string.
+  static ({String text, bool title})? contextualTopic(String query, List<ChatMessage> recent, {
+    String currentMessageId = '',
+    DateTime? now,
+  }) {
+    if (!isFollowup(query) || query.length > 120 || query.contains('《')) return null;
     if (recent.any((m) => m.id == currentMessageId &&
-        WorldBookTurnContext.decode(m.worldBookContextJson).hasRoleplay)) return query;
+        WorldBookTurnContext.decode(m.worldBookContextJson).hasRoleplay)) return null;
     final instant = now ?? DateTime.now();
     final prior = <ChatMessage>[];
     for (final message in recent.reversed) {
@@ -109,14 +120,14 @@ class ConversationRecallPolicy {
       prior.add(message);
       if (message.isUser || prior.length >= 3) break;
     }
-    if (prior.isEmpty) return query;
+    if (prior.isEmpty) return null;
     final text = prior.reversed.map((m) => m.promptContent).join('\n');
     // A deictic word alone cannot attach a newly introduced object to the old
     // topic (for example, a computer question following a novel discussion).
     final explicitCue = query.replaceAll(RegExp(
       r'我们|还记得|记得|刚才|之前|说过|说到|聊过|提到|那件事|这件事|这个话题|那个|那次|那台|这段|后来|接着说|继续说|怎么样|怎么了|怎样|然后|结果|到底|你|我|它|呢|吗|呀|吧|啊|了|的|是|还|就'), '');
     if (MemoryRetrievalPolicy.tokensFor(explicitCue).isNotEmpty &&
-        !MemoryRetrievalPolicy.hasDirectTextEvidence(explicitCue, text)) return query;
+        !MemoryRetrievalPolicy.hasDirectTextEvidence(explicitCue, text)) return null;
     // Prefer an explicit title over an entire assistant paragraph. If there
     // are several possible titles, do not silently decide which one was meant.
     final titles = <String>{};
@@ -124,10 +135,10 @@ class ConversationRecallPolicy {
       titles.addAll(RegExp(r'《([^《》\n]{2,60})》')
           .allMatches(message.promptContent).map((m) => m.group(1)!));
     }
-    if (titles.length > 1) return query;
-    if (titles.length == 1) return '$query ${titles.single}';
-    if (text.length > 600) return query; // No arbitrary partial topic.
-    return '$query\n$text';
+    if (titles.length > 1) return null;
+    if (titles.length == 1) return (text:titles.single, title:true);
+    if (text.length > 600) return null; // No arbitrary partial topic.
+    return (text:text, title:false);
   }
 
   static List<String> searchTerms(String query) {

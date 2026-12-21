@@ -25,9 +25,10 @@ typedef _Material = ConversationSourceMaterial;
 typedef _Rows = Map<_Doc,List<_Material>>;
 
 class OriginalRequest {
-  const OriginalRequest.live({this.check}) : exam=null,cachePath=null,show=null;
+  const OriginalRequest.live({this.check}) : exam=null,cachePath=null,show=null,onUsage=null;
   const OriginalRequest.exam({required bool qwen, required this.cachePath,
-    required this.check,required this.show}) : exam=qwen;
+    required this.check,required this.show,this.onUsage}) : exam=qwen;
+  final RecallUsageSink? onUsage;
   final bool? exam;
   final String? cachePath;
   final void Function()? check;
@@ -51,6 +52,8 @@ class _Doc {
   String kind='',stamp='';
   int due=0;
   bool stop=false, hasVector=false, dueNow=false, userOnly=false;
+  static final _reminderTerm = OriginalTerms.hash('提醒');
+  bool reminderCue = false;
   double lexical=0,semantic=-1,score=0;
   double? rerank;
   List<Map<String,Object?>> get sources=>[for(final r in userOnly ? rows.take(1) : rows)
@@ -64,6 +67,7 @@ class _Doc {
     var n=0;
     tf.forEach((k,v){pairs[n++]=k;pairs[n++]=v;});
     _matches=null;
+    reminderCue=false;
     terms=pairs.buffer.asUint8List();
     stamp=signature(items);
     final user=items.first.message;
@@ -103,6 +107,9 @@ class _Doc {
     var length=0;
     for(int i=0;i<bytes.lengthInBytes;i+=8){
       final term=bytes.getUint32(i,Endian.host);
+      // Earlier caches omitted some global opt-outs. A posting can only
+      // nominate a turn for re-reading, never establish that the user opted out.
+      if(term == _reminderTerm && rows.first['role']=='user') reminderCue=true;
       final n=bytes.getUint32(i+4,Endian.host);
       length+=n;
       if(query.contains(term)) matches[term]=n;
@@ -135,6 +142,7 @@ class OriginalRecall {
   QwenRecallClient? _api;
   late Database _cache;
   late String _path;
+  Future<void> Function()? _checkTopic;
   bool get _exam=>request.exam!=null;
 
   Future<String> search({required String query,required DateTime now,
@@ -428,6 +436,7 @@ class OriginalRecall {
     late Float32List q;
     if (cloud) {
       await _authorize();
+      await _checkTopic?.call();
       q=await _api!.embedQuery(query,_budget);
       await _authorize(dispatch:false);
       _stats['query_ms']=watch.elapsedMilliseconds;
@@ -495,6 +504,43 @@ class OriginalRecall {
     return cmp==0?b.time.compareTo(a.time):cmp;
   }
 
+  // Let the action break a near tie about the same subject. A shared
+  // predicate ("借款金额") alone is not evidence of a shared participant.
+  // Only cross neighbours, preserving the provider's order everywhere else.
+  static void _breakActionTies(List<_Doc> order,_Rows live,String query) {
+    String user(_Doc d) {
+      final m=live[d]!.first.message;
+      return m.isUser ? m.content.trimLeft() : '';
+    }
+    for(var i=1;i<order.length;i++){
+      final d=order[i];
+      final text=user(d);
+      final action=OriginalTerms.actionAlignment(query,text);
+      if(action==0 || text.length<2) continue;
+      final anchor=text.substring(0,2);
+      if(!OriginalTerms.specificOverlap(query,anchor) ||
+          OriginalTerms.actionAlignment(query,anchor)!=0) continue;
+      var j=i;
+      while(j>0){
+        final other=order[j-1];
+        final previous=user(other);
+        if(other.dueNow!=d.dueNow || (other.score-d.score).abs()>0.02 ||
+            (d.rerank==null && (other.semantic-d.semantic).abs()>0.05) ||
+            !previous.startsWith(anchor) ||
+            OriginalTerms.actionAlignment(query,previous)>=action) break;
+        order[j]=other;
+        j--;
+      }
+      order[j]=d;
+    }
+  }
+
+  // A compact replacement can omit every term of the original. Require
+  // the correction cue and the replacement itself to be contiguous, so an
+  // intervening new subject cannot borrow the preceding turn's relevance.
+  static final _replacement=RegExp(
+    r'^(?:刚才|刚刚)?(?:(?:说错了|写错了|记错了|纠正一下|更正)[，,：:\s]*(?:是|应为|应该是)|改为|改成)\s*[^，,。！？!?\s]{1,32}[。！!]?$');
+
   Future<bool> _consecutive(_Doc left,_Doc right) async {
     final a=left.rows.last,b=right.rows.first;
     final end=a['source_ingest_seq'] as int,start=b['source_ingest_seq'] as int;
@@ -516,6 +562,54 @@ class OriginalRecall {
         [a['id'],b['id']])).isNotEmpty);
   }
 
+  // Recent prompt rows can have gaps (e.g. omitted roleplay). A follow-up
+  // may reuse only the adjacent, still eligible user's own unambiguous title.
+  // The untitled lexical hint stays local, never part of a provider query.
+  Future<({String query,String hint})?> _followup(String query,DateTime now,
+      List<ChatMessage> recent,Set<String> excluded) async {
+    if(recent.isEmpty) return null;
+    final current=recent.last.isUser && recent.last.content.trim()==query ? recent.last.id : '';
+    final topic=ConversationRecallPolicy.contextualTopic(query,recent,
+        currentMessageId:current,now:now);
+    if(topic==null) return null;
+    final first=recent.lastIndexWhere((m)=>m.isUser && m.id!=current);
+    if(first<0) return null;
+    final prior=recent.sublist(first,recent.length-(current.isEmpty?0:1));
+    final owner=prior.first;
+    final since=owner.createdAt.millisecondsSinceEpoch;
+    final reset=int.tryParse(_fence.expectedSettings['conversation_context_reset_at']??'')??0;
+    if(prior.length>3 || since<reset || now.difference(owner.createdAt)>const Duration(hours:6) ||
+        prior.any((m)=>excluded.contains(m.id) || m.hasAttachments || m.isProactive ||
+            m.createdAt.isAfter(now)) ||
+        !QqContextEvidence.independentOriginal(owner.content) ||
+        QqContextEvidence.personalText(owner.content)!=owner.content ||
+        (topic.title && !owner.content.contains('《${topic.text}》'))) return null;
+
+    Future<bool> currentTurn() => _read((tx) async {
+      final ids=await tx.query('messages',columns:['id'],
+          where:'created_at>=? AND created_at<=? AND id<>?',
+          whereArgs:[since,now.millisecondsSinceEpoch,current],
+          orderBy:'created_at,rowid',limit:4);
+      if(ids.length!=prior.length) return false;
+      final rows=await ConversationSourceStore.materialsById(tx,
+          ids.map((r)=>r['id'] as String),transcriptOnly:true);
+      if(rows.length!=prior.length) return false;
+      for(int i=0;i<rows.length;i++){
+        final m=rows[i].message, old=prior[i];
+        if(!rows[i].source.mayGrow || m.id!=old.id || m.role!=old.role ||
+            m.content!=old.content || m.sourceRevision!=old.sourceRevision ||
+            m.isProactive || m.hasAttachments) return false;
+      }
+      return true;
+    });
+    if(!await currentTurn()) return null;
+    _checkTopic=() async {
+      if(!await currentTurn()) throw const _AuthorizationChanged();
+    };
+    return topic.title ? (query:'$query ${topic.text}',hint:topic.text)
+        : (query:query,hint:OriginalTerms.clip(owner.content,96));
+  }
+
   Future<String> _retrieve(String query,DateTime now,List<ChatMessage> recent,
       Set<String> excluded,Set<String> facts,Set<String> quoted) async{
     final scope=SpokenScope.resolve(query,now);
@@ -535,16 +629,16 @@ class OriginalRecall {
       'visible':catalog.length,'indexed':docs.length,'recent_excluded':near.length});
     if(docs.isEmpty) return '';
     final clean=OriginalTerms.clip(query.trim(),320);
-    final subject=window?.topic??clean;
-    final broad=dated && OriginalTerms.of(subject).isEmpty;
     final follow=!dated && ConversationRecallPolicy.isFollowup(clean);
-    final prior=recent.reversed.where((m)=>m.isUser && m.content!=query).firstOrNull;
+    final topic=follow ? await _followup(clean,now,recent,excluded) : null;
+    final searchQuery=topic?.query??clean;
+    final subject=window?.topic??searchQuery;
+    final broad=dated && OriginalTerms.of(subject).isEmpty;
     Future<void> scoreTerms() async {
       if(broad || docs.isEmpty) return;
-      final context=follow && prior!=null &&
-          now.difference(prior.createdAt).abs()<=const Duration(hours:6)
-          ? OriginalTerms.clip(prior.content,96):'';
-      final wanted={...OriginalTerms.of(subject).keys,...OriginalTerms.of(context).keys};
+      final context=topic?.hint??'';
+      final lexicalSubject=window?.topic??clean;
+      final wanted={...OriginalTerms.of(lexicalSubject).keys,...OriginalTerms.of(context).keys};
       final sizes=<int>[];
       final tf=<Map<int,int>>[];
       for(int n=0;n<docs.length;n++){
@@ -554,7 +648,7 @@ class OriginalRecall {
         }
         tf.add(docs[n].frequencies(wanted,sizes));
       }
-      final scores=OriginalTerms.bm25(tf,subject,fullSizes:sizes);
+      final scores=OriginalTerms.bm25(tf,lexicalSubject,fullSizes:sizes);
       final secondary=context.isEmpty?null:OriginalTerms.bm25(tf,context,fullSizes:sizes);
       for(int i=0;i<docs.length;i++){
         docs[i].lexical=scores[i]+(secondary?[i]??0)*0.25;
@@ -571,7 +665,7 @@ class OriginalRecall {
     if(!dated && _settings.events && MentionDate.eligible(clean)){
       // A +602 cache may hold a stale due/stop flag. Recompute only for
       // qualified event-bearing turns; reuse the existing vectors unchanged.
-      final eventDocs=docs.where((d)=>(d.kind.isNotEmpty || d.stop) &&
+      final eventDocs=docs.where((d)=>(d.kind.isNotEmpty || d.stop || d.reminderCue) &&
         d.time>=now.subtract(const Duration(days:122)).millisecondsSinceEpoch).toList();
       final eventRows=<_Doc,List<_Material>>{};
       for(int n=0;n<eventDocs.length;n+=48){
@@ -598,7 +692,8 @@ class OriginalRecall {
     if(!broad && cloud){
       try{
         _api=await connect();
-        if(_settings.dense) await _dense(docs,clean,true);
+        _api!.onUsage=request.onUsage;
+        if(_settings.dense) await _dense(docs,searchQuery,true);
         await _authorize(dispatch:false);
         ranked=_rank(docs,facts,dated);
         if(await _refresh(ranked,docs)){
@@ -612,7 +707,8 @@ class OriginalRecall {
             final start=_clock.elapsedMilliseconds;
             try {
               await _authorize();
-              final scores=await _api!.rank(clean,
+              await _checkTopic?.call();
+              final scores=await _api!.rank(searchQuery,
                   top.values.map((m)=>_text(m,subject:subject)).toList(),_budget);
               await _authorize(dispatch:false);
               if(scores.length!=top.length || scores.any((v)=>!v.isFinite)){
@@ -657,7 +753,7 @@ class OriginalRecall {
     if(!cloud && !broad){
       if(_settings.dense){
         try{
-          await _dense(docs,clean,false);
+          await _dense(docs,searchQuery,false);
         }catch(e){
           request.check?.call();
           if(_exam && db.semanticMemoryIndex.enabled) throw const RecallFailure('本地向量暂不可用，请重试。');
@@ -672,12 +768,12 @@ class OriginalRecall {
       final count=math.min(3,docs.length);
       ranked=[for(int n=0;n<count;n++) docs[count==1?0:(n*(docs.length-1)/(count-1)).round()]];
     }
-    // Keep adjacent turns only when the later user explicitly refers to the
-    // earlier one and shares a specific term. Never cross into another speaker,
-    // a hidden range, a skipped roleplay or an unrelated exchange.
+    // Never cross an excluded turn or infer who made a correction. A bare
+    // replacement must immediately follow the user's original statement.
     final adjacent=<_Doc,_Doc>{};
-    if(!dated){
-      final shortlist=ranked.take(4).toList();
+    final corrections=<_Doc>{};
+    if(!broad){
+      final shortlist=ranked.take(multi?5:4).toList();
       final neighbors=<_Doc>{...shortlist};
       for(final d in shortlist){
         final i=catalog.indexOf(d);
@@ -695,13 +791,18 @@ class OriginalRecall {
           final first=valid[pos<i?other:d]!.first.message;
           final next=valid[pos<i?d:other]!.first.message;
           if(!first.isUser || !next.isUser) continue;
-          if(OriginalTerms.isCorrection(next.content) &&
-              OriginalTerms.specificOverlap(first.content,next.content) ||
+          final overlap=OriginalTerms.specificOverlap(first.content,next.content);
+          final correction=OriginalTerms.isCorrection(next.content) &&
+              (overlap || (!d.userOnly && !other.userOnly &&
+                (other.time-d.time).abs()<=const Duration(minutes:3).inMilliseconds &&
+                _replacement.hasMatch(next.content.trim())));
+          if(correction || !dated &&
               RegExp(r'^(他|她|它|这个|那个|那件|还有|对了)').hasMatch(next.content) &&
-              OriginalTerms.specificOverlap(first.content,next.content) &&
+              overlap &&
               RegExp(r'[0-9零一二三四五六七八九十百千两半]|之前|之后|月底|截止|到期').hasMatch(first.content)){
             if(!await _consecutive(pos<i?other:d,pos<i?d:other)) continue;
             adjacent[d]=other;
+            if(correction) corrections.add(d);
             break;
           }
         }
@@ -714,6 +815,7 @@ class OriginalRecall {
     _stats['fusion_count']=initial.length;
     final candidates=await _load(pool);
     if(cloud && !broad) await _authorize(dispatch:false);
+    await _checkTopic?.call();
     final live=<_Doc,List<_Material>>{};
     for(final d in ranked){
       final m=candidates[d];
@@ -733,53 +835,18 @@ class OriginalRecall {
       }
       await repair.commit(noResult:true);
     }
-    var rank=0;
-    for(final d in candidates.keys){
-      trace.originalCandidates.add({'rank':++rank,'source_turn':d.sources,
-        'lexical':d.lexical,'semantic':d.semantic>=-0.99?d.semantic:null,
-        'rerank':d.rerank,'due':d.dueNow,
-        'fusion_rank':initial.contains(d)?initial.indexOf(d)+1:null,
-        'final_rank':ranked.contains(d)?ranked.indexOf(d)+1:null});
-    }
     final excerpts=<String>[];
-    final used=<String>{};
     final expanded = multi && !broad;
     final maxExcerpts = expanded ? 5 : 3;
     int remaining = expanded ? 1600 : 1050;
     // Same-day soft cues are not instructions to act or a claim of completion.
     final generic=RegExp(r'^(嗯+|好[的啊吧]?|哈哈+|晚安|早安|在吗|下班了?|到家了?|回来了?|忙完了?)[啦呀哎哦！。!？?~～ ]*$').hasMatch(clean);
-    final ordered=live.entries.toList();
-    final order=live.keys.toList();
-    // Surface explicit corrections of the requested subject first. Keep the
-    // historical value available with its own timestamp for retrospective asks.
-    if(!dated){
-      bool corrected(MapEntry<_Doc,List<_Material>> entry){
-        final user=entry.value.first.message;
-        return user.isUser && OriginalTerms.isCorrection(user.content) &&
-          OriginalTerms.specificOverlap(clean,user.content);
-      }
-      // For ambiguous references use both a shared subject and the action.
-      // A name on its own cannot distinguish a loan from an invitation.
-      int alignment(MapEntry<_Doc,List<_Material>> e){
-        final m=e.value.first.message;
-        if(!m.isUser || !OriginalTerms.specificOverlap(clean,m.content)) return 0;
-        return OriginalTerms.actionAlignment(clean,m.content);
-      }
-      final affinity={for(final entry in ordered)entry.key:alignment(entry)};
-      ordered.sort((a,b){
-        if(a.key.dueNow!=b.key.dueNow) return a.key.dueNow?-1:1;
-        final cmp=affinity[b.key]!.compareTo(affinity[a.key]!);
-        if(cmp!=0) return cmp;
-        final ac=corrected(a),bc=corrected(b);
-        if(ac && bc) return b.key.time.compareTo(a.key.time);
-        if(ac!=bc) return ac?-1:1;
-        return order.indexOf(a.key).compareTo(order.indexOf(b.key));
-      });
-    }
-    bool standalone(MapEntry<_Doc,List<_Material>> entry){
-      final d=entry.key;
+    final ordered=ranked.where(live.containsKey).toList();
+    if(!dated) _breakActionTies(ordered,live,subject);
+    bool standalone(_Doc d){
+      final items=live[d]!;
       if(dated && !broad && !d.ids.any(facts.contains) &&
-          !OriginalTerms.specificOverlap(subject,entry.value.map((m)=>m.message.content).join(' ')) &&
+          !OriginalTerms.specificOverlap(subject,items.map((m)=>m.message.content).join(' ')) &&
           (d.rerank != null ? d.rerank! < 0.50 : d.semantic < 0.68) &&
           (d.lexical==0 || subject.runes.length>1)) return false;
       if(!dated && !d.dueNow){
@@ -787,7 +854,7 @@ class OriginalRecall {
         // A tiny partial index must not turn generic greetings or unrelated
         // near-neighbours into evidence simply because they are in the top 3.
         if (!follow && !d.ids.any(facts.contains) &&
-            !OriginalTerms.specificOverlap(clean,entry.value.map((m)=>m.message.content).join(' ')) &&
+            !OriginalTerms.specificOverlap(clean,items.map((m)=>m.message.content).join(' ')) &&
             (d.rerank != null ? d.rerank! < 0.50 : d.semantic < 0.68)) return false;
         if(d.rerank!=null && d.rerank!<0.06 && !d.ids.any(facts.contains)) return false;
         if(d.rerank==null && d.lexical<1.5 && d.semantic<0.58 && !d.ids.any(facts.contains)) return false;
@@ -795,43 +862,83 @@ class OriginalRecall {
       return true;
     }
 
-    final emitted=<_Doc>{};
-    bool append(_Doc d,List<_Material> items,{bool companion=false}){
-      if(emitted.contains(d) || excerpts.length>=maxExcerpts || remaining<100) return false;
+    // One catalogue entry owns each (message, revision) exactly once.
+    // Identical sentences on different dates are independent evidence.
+    final emitted=<_Doc,int>{};
+    final reasons=<_Doc,String>{};
+    final primary=<_Doc>{};
+    for(final d in ordered){
+      if(emitted.containsKey(d)) continue;
+      if(!standalone(d)){
+        reasons[d]='insufficient_relevance';
+        continue;
+      }
+      if(excerpts.length>=maxExcerpts || remaining<100){
+        reasons[d]='excerpt_limit';
+        continue;
+      }
+      final other=adjacent[d];
+      final group=[d];
+      if(other!=null && live.containsKey(other) && !emitted.containsKey(other)){
+        group.add(other);
+        // Prefer the explicit correction when it names the requested topic;
+        // a shorthand answer stays alongside the identifying statement.
+        final newer=d.time>other.time?d:other;
+        if(corrections.contains(d) &&
+            OriginalTerms.specificOverlap(subject,live[newer]!.first.message.content)){
+          group[0]=newer;
+          group[1]=newer==d?other:d;
+        }
+      }
+
+      // Build the section before committing it. Reserve room for both user
+      // lines even in the last slot; never ship an orphaned correction.
       final lines=<String>[];
       final sources=<Map<String,Object?>>[];
       var truncated=false;
-      for(final item in items){
-        final m=item.message;
-        if(remaining<80 || used.contains(m.content.trim())) continue;
-        final role=m.isUser?'REAL_USER_HISTORY':'ASSISTANT_HISTORY';
-        final label=m.createdAt.toLocal().toIso8601String().substring(0,16).replaceAll('T',' ');
-        final text=OriginalTerms.clip(m.content,math.min(remaining-52,m.isUser?210:105),query:subject);
-        final line='[$role $label] ${jsonEncode(text)}';
-        if(line.length>remaining) continue;
-        used.add(m.content.trim());
-        remaining-=line.length;
-        lines.add(line);
-        truncated=truncated || text!=m.content;
-        sources.add(d.sources.firstWhere((s)=>s['message_id']==m.id));
+      if(d.dueNow) lines.add('当时预计今天，未确认是否完成，不主动催促。');
+      var left=remaining-lines.join().length;
+      for(final doc in group){
+        final reserve=group.length==2 && doc==group.first ? left~/2 : 0;
+        for(final item in live[doc]!){
+          final m=item.message;
+          final room=left-reserve;
+          if(room<80) break;
+          final role=m.isUser?'REAL_USER_HISTORY':'ASSISTANT_HISTORY';
+          final label=m.createdAt.toLocal().toIso8601String().substring(0,16).replaceAll('T',' ');
+          final text=OriginalTerms.clip(m.content,math.min(room-52,m.isUser?210:105),query:subject);
+          final line='[$role $label] ${jsonEncode(text)}';
+          if(line.length+1>room) break;
+          left-=line.length+1;
+          lines.add(line);
+          truncated=truncated || text!=m.content;
+          sources.add(doc.sources.firstWhere((s)=>s['message_id']==m.id));
+        }
       }
-      if(lines.isEmpty) return false;
-      emitted.add(d);
-      final block=[if(d.dueNow)'当时预计今天，未确认是否完成，不主动催促。',...lines].join('\n');
+      if(sources.isEmpty || group.length==2 && sources.where((s)=>s['speaker']=='user').length<2){
+        reasons[d]='insufficient_space';
+        continue;
+      }
+      remaining=left;
+      primary.add(d);
+      for(final doc in group){emitted[doc]=emitted.length+1;}
+      final block=lines.join('\n');
       excerpts.add(block);
       trace.section(dated?'spoken_date':d.dueNow?'event_date':'original_turn',block,
-          {'source_turn':sources,'truncated':truncated,'rank':candidates.keys.toList().indexOf(d)+1,'adjacent':companion});
-      return sources.any((s)=>s['speaker']=='user');
+          {'source_turn':sources,'truncated':truncated,'rank':excerpts.length,'adjacent':group.length==2});
     }
-    for(final entry in ordered){
-      if(excerpts.length>=maxExcerpts || remaining<100) break;
-      if(!standalone(entry) || !append(entry.key,entry.value)) continue;
-      // A dependent correction must follow the *actual* user statement.
-      // Two weak neighbours cannot admit one another, and a stale, duplicate
-      // or over-budget parent cannot lend its place to an unrelated turn.
-      final other=adjacent[entry.key];
-      final companion=live[other];
-      if(other!=null && companion!=null) append(other,companion,companion:true);
+
+    // A high score does not prove that the source reached the prompt.
+    var rank=0;
+    for(final d in candidates.keys){
+      trace.originalCandidates.add({'rank':++rank,'source_turn':d.sources,
+        'lexical':d.lexical,'semantic':d.semantic>=-0.99?d.semantic:null,
+        'rerank':d.rerank,'due':d.dueNow,
+        'fusion_rank':initial.contains(d)?initial.indexOf(d)+1:null,
+        'retrieval_rank':ranked.contains(d)?ranked.indexOf(d)+1:null,
+        'final_rank':emitted[d],
+        if(emitted.containsKey(d)) 'adjacent':!primary.contains(d)
+        else 'excluded_reason':reasons[d]??'outside_shortlist'});
     }
     _stats['selected']=excerpts.length;
     _stats['user_only_candidates']=live.keys.where((d)=>d.userOnly).length;

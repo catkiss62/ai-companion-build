@@ -29,6 +29,7 @@ class MemoryExam22 with _ExamJournal {
   double livePeak = 0;
   int liveCalls = 0;
   int unknownCache = 0;
+  int? liveRecallTokens, liveRecallUnknown;
   bool incompleteUsage = false;
   final results = <BenchmarkReport>[];
   static double peakPrice(int input, int output, int hits) =>
@@ -156,6 +157,13 @@ class MemoryExam22 with _ExamJournal {
                 // Keep estimate for v2.2 readers. NULL is distinct from a reported zero.
                 write(jsonEncode({...r, 'cache_miss':hit == null ? null : input - hit,
                   'peak_cny':peakPrice(input, r['output'] as int, hit ?? 0)}));
+              } else if (kind == 'review') {
+                final review = jsonDecode(r['value'] as String) as Map;
+                write(jsonEncode({...review,
+                  if (review['calls'] is List) 'calls':[
+                    for (final call in review['calls'] as List) call is Map ? _judgeRecord(call) : call,
+                  ],
+                }));
               } else {
                 write(r['value'] as String);
               }
@@ -170,6 +178,37 @@ class MemoryExam22 with _ExamJournal {
       }
       return file;
     } finally { await db.close(); }
+  }
+
+  // The journal belongs to this split and board. No text, request id or key
+  // is stored. A later complete receipt may resolve a previously missing one.
+  Future<void> recordRecallUsage(Database log, String? requestId, int? tokens) async {
+    if (useQwen != true) return;
+    final key = requestId == null ? null :
+        'recall_receipt:${sha256.convert(utf8.encode(requestId))}';
+    try {
+      final totals = await log.transaction((txn) async {
+        int known = (await get(txn,'recall_tokens') as int?) ?? 0;
+        int unknown = (await get(txn,'recall_unknown') as int?) ?? 0;
+        final previous = key == null ? null : await get(txn,key) as int?;
+        if (previous != null && (previous >= 0 || tokens == null)) return (known,unknown);
+        if (tokens == null) {
+          unknown++;
+        } else {
+          known += tokens;
+          if (previous == -1 && unknown > 0) unknown--;
+        }
+        if (key != null) await put(txn,key,tokens ?? -1);
+        await put(txn,'recall_tokens',known);
+        await put(txn,'recall_unknown',unknown);
+        return (known,unknown);
+      });
+      liveRecallTokens = totals.$1;
+      liveRecallUnknown = totals.$2;
+    } catch (_) {
+      _meterFailed = true;
+      throw const RecallFailure('千问检索用量保存失败。');
+    }
   }
 
   Future<void> _meter(DeepSeekUsageEvent event) async {
@@ -229,6 +268,8 @@ class MemoryExam22 with _ExamJournal {
       livePeak = previous['usage']['peak_cny'] as double;
       liveCalls = previous['usage']['n'] as int;
       unknownCache = previous['usage']['unknown_cache'] as int;
+      liveRecallTokens = previous['recall_tokens'] as int;
+      liveRecallUnknown = previous['recall_unknown'] as int;
       incompleteUsage = previous['unmetered'] == true;
       results.clear();
       results.addAll(await _itemHistory(db));
@@ -303,6 +344,10 @@ class MemoryExam22 with _ExamJournal {
       }
       _check();
       await _summarize();
+      // A process can exit after durably saving the last answer but before
+      // _answer closes its copy. A judging-only resume skips _answer.
+      final leftover = Directory('${dir.path}/question');
+      if (await leftover.exists()) await leftover.delete(recursive:true);
       await put(db,'state','completed');
     } catch (error) {
       if (journal == null) rethrow;
@@ -341,8 +386,43 @@ class MemoryExam22 with _ExamJournal {
     await e.memoryMaintenance.maybeRun(at:time);
   }
 
-  // The persistent person database is closed before copying. Temporary tails
-  // and live answers stay in this question only, including after a crash.
+  // The scratch database already contains the extracted memories and the
+  // durable post-turn queue. Never reconstruct them by replaying paid calls
+  // unless this particular question's checkpoint is missing or inconsistent.
+  Future<int?> _resumeVisible(AppDatabase probe, String scope, Map q,
+      List tail, List steps) async {
+    final cutoff = q['cutoff'] as int;
+    if (await probe.getSetting('bench22_question_v1') != scope ||
+        int.parse(await probe.getSetting('bench22_turn') ?? '0') != cutoff) return null;
+    final saved = int.tryParse(await probe.getSetting('bench22_visible') ?? '$cutoff');
+    if (saved == null || saved < cutoff || saved >= cutoff + tail.length + steps.length) return null;
+    final rows = await (await probe.database).rawQuery(
+        'SELECT m.id,m.role,m.content,m.created_at,j.status AS extraction '
+        'FROM messages m LEFT JOIN post_turn_jobs j ON j.assistant_message_id=m.id '
+        "WHERE m.id GLOB 'tail-*' OR m.id GLOB 'live-*'");
+    final actual = {for (final row in rows) row['id']: row};
+    // Check even a partially inserted next pair. It can be retried by the
+    // existing queue, but only for the same user input and journaled answer.
+    for (int n = cutoff+1; n <= saved+1; n++) {
+      final k = n-cutoff-tail.length-1;
+      final key = k<0 ? 'tail-$n' : 'live-$n';
+      final user = actual.remove('$key-u');
+      final reply = actual.remove('$key-a');
+      if (n > saved && user == null && reply == null) break;
+      if (k >= steps.length-1 || user == null ||
+          (n <= saved && reply?['extraction'] != 'done')) return null;
+      final turn = k<0 ? tail[n-cutoff-1] : steps[k];
+      final at = OfficialMemoryExam.wallClock(turn['time'] as String).millisecondsSinceEpoch;
+      final answer = k<0 ? turn['assistant'] : (await get(_log,'answer:${q["id"]}:$k'))?['answer'];
+      if (answer is! String || user['role']!='user' || user['content']!=turn['user'] ||
+          user['created_at']!=at || (reply!=null && (reply['role']!='assistant' ||
+          reply['content']!=answer || reply['created_at']!=at+1))) return null;
+    }
+    return actual.isEmpty ? saved : null;
+  }
+
+  // The persistent person database is closed before copying. A paused or
+  // interrupted question can retain only its own working copy.
   Future<void> _answer(Directory root,Directory home,Map q,LocalSemanticIndex index) async {
     final id = q['id'] as String;
     final script = await _native('timeline',{'id':id});
@@ -350,20 +430,54 @@ class MemoryExam22 with _ExamJournal {
     final tail = script['tail'] as List;
     if (steps.length!=q['steps']) throw StateError('脚本不完整');
     final scratch = Directory('${root.path}/question');
-    if (await scratch.exists()) await scratch.delete(recursive:true);
-    await scratch.create();
-    await File('${home.path}/simulation.sqlite').copy('${scratch.path}/simulation.sqlite');
+    final scope = sha256.convert(utf8.encode(jsonEncode([revision, AppDatabase.schemaVersion,
+      split, board, track, await get(_log,'run_id'), q, tail, steps]))).toString();
     // For live scripts a different vector cache also protects the base index.
     final local = board=='NAT' ? LocalSemanticIndex(
         cacheFile:() async=>File('${scratch.path}/vectors.json')) : index;
-    final probe = await AppDatabase.simulation(databaseFactory,local,directory:scratch);
+    final file = File('${scratch.path}/simulation.sqlite');
+    AppDatabase? prior;
+    int? saved;
+    if (await file.exists()) {
+      try {
+        prior = await AppDatabase.simulation(databaseFactory,local,directory:scratch);
+        saved = await _resumeVisible(prior,scope,q,tail,steps);
+      } on DatabaseException {
+        // A broken working copy must not poison the permanent history.
+      } on FormatException {
+        // Invalid checkpoint metadata. Rebuild through the usual metered path.
+      } finally {
+        if (saved == null) await prior?.close();
+      }
+    }
+    final AppDatabase probe;
+    if (saved != null) {
+      probe = prior!;
+    } else {
+      if (await scratch.exists()) await scratch.delete(recursive:true);
+      await scratch.create();
+      await File('${home.path}/simulation.sqlite').copy(file.path);
+      probe = await AppDatabase.simulation(databaseFactory,local,directory:scratch);
+    }
+    var finished = false;
     try {
       int visible = int.parse(await probe.getSetting('bench22_turn') ?? '0');
       if (visible!=q['cutoff']) throw StateError('题目与历史不匹配');
+      if (saved == null) {
+        await probe.setSetting('bench22_question_v1',scope);
+      } else {
+        await probe.retryFailedPostTurnJobsManually();
+      }
+      final resumeAt = saved ?? visible;
+      Future<void> append(String key, Map turn) async {
+        if (visible <= resumeAt) return;
+        await _ingest(probe,key,turn);
+        await probe.setSetting('bench22_visible','$visible');
+      }
       for (final t in tail) {
         _check();
         if (t['turn']!=++visible) throw StateError('尾段不连续');
-        await _ingest(probe,'tail-$visible',t);
+        await append('tail-$visible',t);
       }
       for (int k=0;k<steps.length;k++) {
         _check();
@@ -384,17 +498,11 @@ class MemoryExam22 with _ExamJournal {
           await local.waitForIndex();
           final built=await PromptBuilder(probe).buildChatPrompt(latestUserText:text,
             originalRequest:useQwen==null?null:OriginalRequest.exam(qwen:useQwen!,
-              cachePath:'${home.path}/original-v1.sqlite',check:_check,show:_show),
+              cachePath:'${home.path}/original-v1.sqlite',check:_check,show:_show,
+              onUsage:useQwen! ? (id,tokens)=>recordRecallUsage(_log,id,tokens) : null),
             recent:[...recent,user],desire:await probe.loadDesire(),
             thoughts:await probe.currentThoughtsForPresentation(limit:6),
             now:at,nsfwActive:false,nsfwReferenceActive:false);
-          final retrieval=built.recallTrace?.originalStatus;
-          if(retrieval!=null && useQwen==true){
-            for(final entry in const {'recall_tokens':'qwen_tokens','recall_unknown':'unknown_usage'}.entries){
-              final before=await get(_log,entry.key) as int? ?? 0;
-              await put(_log,entry.key,before+(retrieval[entry.value] as int? ?? 0));
-            }
-          }
           final messages=[for (final message in built.messages) Map<String,Object?>.of(message)];
           if (messages.last['role']!='user') throw StateError('缺少答题消息');
           final suffix=t['suffix'] as String? ?? '\n\n【现在】${t["time"]}\n用户：$text';
@@ -410,18 +518,20 @@ class MemoryExam22 with _ExamJournal {
           final trace=built.recallTrace?.snapshot(messages,'exam');
           answer={'id':id,'k':k,'persona':q['persona'],'cutoff':q['cutoff'],
             'visible':visible,'user':text,'now':t['time'],'answer':reply['text'],
-            'model':reply['model'],'provider':reply['provider'],
+            'model':reply['model'],'provider':reply['provider'],'fallback':reply['fallback'],
             'trace':trace,'semantic_index':local.status};
           await put(_log,key,answer);
         }
         if (k+1<steps.length) {
           _check();
-          await _ingest(probe,'live-${++visible}',{...t,'assistant':answer['answer']});
+          visible++;
+          await append('live-$visible',{...t,'assistant':answer['answer']});
         }
       }
+      finished = true;
     } finally {
       try { await local.waitForIndex(); } finally { await probe.close(); }
-      await scratch.delete(recursive:true);
+      if (finished) await scratch.delete(recursive:true);
     }
   }
 
@@ -454,7 +564,7 @@ class MemoryExam22 with _ExamJournal {
         sawTerminalSignal:terminal,finishReason:finish,content:text);
     if (failure != null) throw failure;
     if (text.isEmpty) throw StateError('评测作答未完成');
-    return {'text':text,'provider':session.provider ?? 'deepseek','model':session.modelName ?? model.apiName};
+    return {'text':text,..._firstRoute(session)};
   }
 
   // Source identifiers only. Never supply the questions' reference evidence to the writer.
@@ -535,12 +645,14 @@ class MemoryExam22 with _ExamJournal {
         final profile=await SecureConfig.instance.readFirstProfile();
         final model=await FirstChannelModel.read(settings);
         final before=_events;
+        final route=FirstChannelSession();
         final response=await _client.jsonCompletion(apiKey:profile.apiKey,endpoint:profile.endpoint,
+            firstChannelSession:route,
             model:model,thinking:false,maxTokens:call['maxTokens'] as int,
             usageLane:'memory_benchmark_judge',
             messages:[{'role':'user','content':call['prompt']}]);
         if (_events==before) await _missingUsage();
-        calls.add({'stamp':call['stamp'],'tag':call['tag'],'response':response,'model':model.apiName});
+        calls.add({'stamp':call['stamp'],'tag':call['tag'],'response':response,..._firstRoute(route)});
         result=await replay();
         // Never persist a malformed decision as a reusable response.
         await put(_log,savedKey,{'id':id,'k':k,'calls':calls});

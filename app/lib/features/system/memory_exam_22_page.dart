@@ -190,6 +190,8 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
     final calls=active?.liveCalls ?? usage?['n'] ?? 0;
     final peak=active?.livePeak ?? usage?['peak_cny'] ?? 0.0;
     final unknown=active?.unknownCache ?? usage?['unknown_cache'] ?? 0;
+    final recallTokens=active?.liveRecallTokens ?? report['recall_tokens'] ?? 0;
+    final recallMissing=active?.liveRecallUnknown ?? report['recall_unknown'] ?? 0;
     return PopScope(canPop:active==null && !exporting,child:Scaffold(
       appBar:AppBar(title:const Text('聊天记忆评测 2.2'),actions:[
         IconButton(tooltip:'日常检索设置',onPressed:busy?null:()=>Navigator.of(context).push(
@@ -228,7 +230,10 @@ class _MemoryExam22PageState extends State<MemoryExam22Page> {
           if(calls>0)
             Text('已统计 $calls 次用量 · 高峰参考价 ¥${peak.toStringAsFixed(4)}'),
           if(cloud==true)
-            Text('千问检索另计 · 已记录 ${report["recall_tokens"]??0} tokens，约 ¥${((report["recall_tokens"]??0)*0.0000005).toStringAsFixed(4)}（仅成功返回的用量）',
+            Text('千问检索另计 · 已记录 $recallTokens tokens，约 ¥${(recallTokens*0.0000005).toStringAsFixed(4)}（仅含已报告用量）',
+              style:Theme.of(context).textTheme.bodySmall),
+          if(cloud==true && recallMissing>0)
+            Text('千问有 $recallMissing 批未报告用量，费用估算不完整。',
               style:Theme.of(context).textTheme.bodySmall),
           if(unknown>0) Text('$unknown 次缺少缓存明细，按普通输入估算。',style:Theme.of(context).textTheme.bodySmall),
           if(active?.incompleteUsage ?? (report['unmetered']==true))

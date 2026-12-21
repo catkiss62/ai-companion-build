@@ -1,6 +1,23 @@
 part of 'memory_benchmark.dart';
 
 mixin _ExamJournal {
+  // A new session for every request records the route that actually returned
+  // the answer. Do not pin the next judge call to this provider.
+  Map<String, dynamic> _firstRoute(FirstChannelSession route) => {
+    'provider': route.provider ?? 'unknown',
+    'model': route.modelName ?? 'unknown',
+    'fallback': route.provider == null ? null :
+        !route.usedPlan && (route.fallbackReason != null || route.planAttempts > 0 ||
+            route.routeDecision == 'fallback' || route.routeDecision == 'exhausted'),
+  };
+
+  // Older journals stored the configured model even on subscription requests.
+  // Keep that information, without attributing a response to it.
+  Map _judgeRecord(Map raw) => raw['provider'] != null ? raw : {
+    ...raw, if(raw['model'] != null) 'configured_model':raw['model'],
+    'model':'unknown', 'provider':'unknown', 'fallback':null,
+  };
+
   Future<Database> _openJournal(Directory dir) async {
     await dir.create(recursive:true);
     return databaseFactory.openDatabase('${dir.path}/journal.sqlite',options:OpenDatabaseOptions(singleInstance:false,version:1,
@@ -229,7 +246,8 @@ class OfficialMemoryExam with _ExamJournal {
               try {
                 final reply=await session._reply(transport,probe,built.messages);
                 answer={'id':id,'persona':person,'now':q['now'],'cutoff_turn':cutoff,'question':text,
-                  'answer':reply['text'],'provider':reply['provider'],'model':reply['model'],'recent_turns':recent.length~/2,
+                  'answer':reply['text'],'provider':reply['provider'],'model':reply['model'],
+                  'fallback':reply['fallback'],'recent_turns':recent.length~/2,
                   'trace':built.recallTrace?.snapshot(built.messages,'exam'),'semantic_index':memoryIndex.status};
                 await put(log,'answer:$id',answer);
               } finally {
@@ -259,15 +277,17 @@ class OfficialMemoryExam with _ExamJournal {
           final reuse = samePacket && previousError == null;
           final first = reuse ? null : await config.readFirstProfile();
           if (first != null && first.apiKey.isEmpty) throw const _MissingKey();
+          final route = FirstChannelSession();
           final raw = first == null ? Map<String, dynamic>.from(cached['raw'] as Map)
               : await transport.jsonCompletion(apiKey:first.apiKey,endpoint:first.endpoint,
                   model:model,thinking:false,maxTokens:2500,usageLane:'memory_benchmark_judge',
+                  firstChannelSession:route,
                   messages:[{'role':'system','content':
                     "${materials['instruction']}\n本接口由程序填写题号和两个哈希。只输出语义判断。"
                     "required 必须恰有 $countRequired 个布尔值，每个原卷数组元素对应一个判断；同一项内的分号不能拆项。"
                     "${previousError == null ? '' : '上次未通过格式校验：$previousError'}"},
                     {'role':'user','content':jsonEncode(packet)}]);
-          final attempt = {...hashes, 'raw':raw, 'model':reuse ? cached['model'] : model.apiName};
+          final attempt = reuse ? _judgeRecord(cached) : {...hashes, 'raw':raw, ..._firstRoute(route)};
           if (!reuse) await put(log, pendingKey, attempt);
           final review = {...raw, ...hashes};
           Map<String,dynamic> judgment;
@@ -284,7 +304,10 @@ class OfficialMemoryExam with _ExamJournal {
             continue;
           }
           await log.transaction((txn) async {
-            await put(txn,'judge:$id',{'id':id,'model':attempt['model'],'rubric':packet['rubric'],'facts':packet['facts'],'sources':packet['sources'],'review':review,'judgment':judgment});
+            await put(txn,'judge:$id',{'id':id,'model':attempt['model'],
+              'provider':attempt['provider'],'fallback':attempt['fallback'],
+              if(attempt['configured_model'] != null) 'configured_model':attempt['configured_model'],
+              'rubric':packet['rubric'],'facts':packet['facts'],'sources':packet['sources'],'review':review,'judgment':judgment});
             await txn.delete('records',where:'key=?',whereArgs:[pendingKey]);
           });
         }
@@ -340,7 +363,8 @@ class OfficialMemoryExam with _ExamJournal {
             'exam_timezone':'+08:00','maintenance':['native post-turn extraction','daily continuity','memory fading at logical time'],
             'dream_replayed':false,'background_jobs_replayed':false,
             'writer':'configured app route','judge':'configured first channel; author-side semantic review'},
-          'answers':await records(txn,'answer'),'reviews':reviews,'pending_reviews':await records(txn,'pending'),'costs':costs};
+          'answers':await records(txn,'answer'),'reviews':reviews.map(_judgeRecord).toList(),
+          'pending_reviews':(await records(txn,'pending')).map(_judgeRecord).toList(),'costs':costs};
       });
       await file.writeAsBytes(gzip.encode(utf8.encode(jsonEncode(output))),flush:true);
       return file;

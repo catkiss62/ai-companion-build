@@ -10659,8 +10659,10 @@ class AppDatabase {
   Future<List<Map<String, Object?>>> memoryEvidenceFor(
     String memoryId, {
     int limit = 40,
+    bool withStatus = false,
   }) async {
     final db = await database;
+    if (withStatus) return DerivedSourceStore.evidenceDetails(db, memoryId, limit);
     return db.query(
       'memory_evidence',
       where: 'memory_id = ?',
@@ -11554,6 +11556,8 @@ class AppDatabase {
     required List<String> tags,
     String? subjectKey,
     bool? pinned,
+    bool confirmAsNew = false,
+    MemoryRevisionSnapshot? expected,
   }) async {
     final normalized = content.trim();
     if (normalized.isEmpty) return;
@@ -11566,12 +11570,40 @@ class AppDatabase {
         whereArgs: [id],
         limit: 1,
       );
-      if (rows.isEmpty) return;
-      final existing = MemoryItem.fromDb(rows.first);
+      if (rows.isEmpty) {
+        if (expected != null || confirmAsNew) throw StateError('memory_changed');
+        return;
+      }
+      final existing = MemoryItem.fromDb((await DerivedSourceStore.countedRows(
+        txn, rows, browsing: true)).single);
+      if (expected != null && !expected.matches(existing)) throw StateError('memory_changed');
+      final supported = existing.sourceValid && existing.evidenceCount > 0;
+      final keepLock = existing.pinned && existing.sourceValid && (pinned ?? true);
+      if (confirmAsNew) {
+        if (supported || existing.status != 'active') throw StateError('memory_changed');
+        // The new record owns only the explicitly confirmed text. A fresh ID
+        // prevents old references, subject links and search aliases returning.
+        await txn.update('memory_items', {
+          'source_valid': 0, 'pinned': 0, 'status': 'archived',
+          'evidence_count': 0, 'updated_at': now,
+        }, where: 'id = ?', whereArgs: [id]);
+        final duplicate = await txn.query('memory_items', columns: ['id'],
+            where: "kind=? AND content=? AND status='active' AND ${DerivedSourceStore.readableMemory}",
+            whereArgs: [existing.kind, normalized], limit: 1);
+        if (duplicate.isNotEmpty) throw StateError('manual_memory_duplicate');
+        final accepted = await insertMemory(
+          kind: existing.kind, content: normalized, importance: importance,
+          confidence: confidence, pinned: pinned ?? existing.pinned,
+          source: 'manual_confirm:${_uuid.v4()}', sourceObservedAt: DateTime.fromMillisecondsSinceEpoch(now),
+          transaction: txn,
+        );
+        if (!accepted) throw StateError('memory_changed');
+        return;
+      }
       final normalizedSubject = subjectKey != null
           ? subjectKey.trim().toLowerCase()
           : existing.subjectKey;
-      if (existing.status == 'active' &&
+      if ((supported || keepLock) && existing.status == 'active' &&
           existing.semanticType == 'current_fact' &&
           normalizedSubject.isNotEmpty) {
         final conflicts = await txn.query(
@@ -11620,7 +11652,8 @@ class AppDatabase {
             'confidence': confidence.clamp(0.0, 1.0),
             'relation': 'manual_edit',
             'observed_at': now,
-            'source_observed_at': now,
+            'source_observed_at': supported ? now : null,
+            'source_valid': supported ? 1 : 0,
           },
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );
@@ -11633,9 +11666,14 @@ class AppDatabase {
           'confidence': confidence.clamp(0.0, 1.0),
           'tags': tags.map((e) => e.trim()).where((e) => e.isNotEmpty).take(12).join('|'),
           if (subjectKey != null) 'subject_key': normalizedSubject,
-          if (pinned != null) 'pinned': pinned ? 1 : 0,
-          if (contentChanged) 'evidence_count': existing.evidenceCount + 1,
-          if (contentChanged) 'last_evidence_at': now,
+          if (pinned != null && supported) 'pinned': pinned ? 1 : 0,
+          if (!supported) ...{
+            'source_valid': keepLock ? 1 : 0,
+            'pinned': keepLock ? 1 : 0,
+            'evidence_count': 0,
+          },
+          if (contentChanged && supported) 'evidence_count': existing.evidenceCount + 1,
+          if (contentChanged && supported) 'last_evidence_at': now,
           'retention_score': 1.0,
           'retention_checked_at': now,
           'updated_at': now,
