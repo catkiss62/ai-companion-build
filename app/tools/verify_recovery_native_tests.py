@@ -6,6 +6,9 @@ import xml.etree.ElementTree as ET
 REQUIRED = {
     'BackupRestoreTraceTest': {'leaseDiagnosticsKeepOnlyLatestValidEventPerKindAndClearIndependently'},
     'OverlayServiceRecoveryTest': {
+        'openingOrFailedHistoryCannotConsumeAnUnreadMessage',
+        'returningToTheVisibleTailAcknowledgesOnlyItsMessage',
+        'acceptingAnOlderInlineReplyLeavesTheNewBadge',
         'openingWithoutALocalSendDiscoversAndTracksTheForegroundJob',
         'uncertainSubmissionOrReconnectProbesOnceWithoutResending',
         'olderPageSurvivesStreamingAndCompletionUntilExplicitFollow',

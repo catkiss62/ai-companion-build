@@ -657,8 +657,8 @@ class ImmersiveRoomController extends ChangeNotifier {
       await _saveIncompleteReplyDraft(sourceUser: user,
           cancellation: cancellation, workFence: workFence,
           content: content, reasoning: reasoning);
-      _draftNotice = message;
-      notice = message;
+      _draftNotice = _replacingAssistantId == null ? message : '${message}也可直接保留原回复。';
+      notice = _draftNotice;
       error = null;
     } on GenerationCancelledByUserException {
       await _finishStoppedTurn(user, workFence);
@@ -758,7 +758,9 @@ class ImmersiveRoomController extends ChangeNotifier {
         ),
       );
       if (notice == null) {
-        _draftNotice = '有一条截断回复尚未处理；它还没有进入房间上下文或摘要。';
+        _draftNotice = _replacingAssistantId == null
+            ? '有一条截断回复尚未处理；它还没有进入房间上下文或摘要。'
+            : '重答已截断，可直接保留原回复。';
         notice = _draftNotice;
       }
     } catch (_) {
@@ -795,6 +797,45 @@ class ImmersiveRoomController extends ChangeNotifier {
       if (route is! Map || route['model'] is! String) return null;
       return Map<String, Object?>.from(route);
     } catch (_) { return null; }
+  }
+
+  bool get canKeepOriginalReply => !sending && !ending && room?.isEnded == false &&
+      incompleteReplyDraft != null && _replacingAssistantId != null &&
+      messages.isNotEmpty && messages.last.id == _replacingAssistantId;
+
+  Future<bool> keepOriginalReply(ImmersiveMessage draft) async {
+    final expected = _incompleteReplyRaw;
+    final source = _incompleteReplySourceUser;
+    final original = _replacingAssistantId;
+    if (_disposed || !canKeepOriginalReply || !identical(draft, incompleteReplyDraft) ||
+        expected == null || source == null || original == null || !await _canWrite()) {
+      return false;
+    }
+    if (!await db.tryAcquireLocalLease('immersive_room_lease',
+        holdFor: const Duration(minutes: 2))) {
+      _hint.replace('另一个沉浸房间正在写入，请稍后再试。', temporary: true);
+      return false;
+    }
+    try {
+      final fence = await _captureTurnFence();
+      if (_disposed || !identical(draft, incompleteReplyDraft) ||
+          expected != _incompleteReplyRaw) return false;
+      await repository.discardReplacementDraft(sourceUser: source, assistantId: original,
+          expectedDraft: expected, workFence: fence);
+      if (_incompleteReplyRaw == expected) {
+        _resetDraft();
+        error = null;
+        _safeNotify();
+        await _abortStreamingSpeech();
+      }
+      return true;
+    } on BrainWorkInvalidated {
+      error = '草稿或原回复已变化，请重新打开房间核对。';
+      _safeNotify();
+      return false;
+    } finally {
+      await db.releaseLocalLease('immersive_room_lease');
+    }
   }
 
   Future<void> confirmIncompleteReply() async {

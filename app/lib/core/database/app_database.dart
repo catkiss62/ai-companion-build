@@ -7749,6 +7749,32 @@ class AppDatabase {
     return true;
   }
 
+  /// A replacement shares the same job ID across retries. A button on an
+  /// obsolete draft must never cancel a newer attempt or withdraw a first turn.
+  Future<bool> keepPreviousAnswerForDraft(GenerationJob expected) async {
+    if (expected.status != 'awaiting_confirmation' || expected.completedAt == null ||
+        expected.assistantSourceRevision < 1) return false;
+    final db = await database;
+    return db.transaction<bool>((txn) async {
+      if (await BrainWorkFence.value(txn, 'active_brain') == '0' ||
+          await BrainWorkFence.value(txn, 'transfer_lock') == '1') return false;
+      final rows = await txn.query('generation_jobs',
+          where: 'id = ? AND status = ? AND completed_at IS NOT NULL',
+          whereArgs: [expected.id, 'awaiting_confirmation'], limit: 1);
+      if (rows.isEmpty) return false;
+      final actual = GenerationJob.fromDb(rows.single);
+      if (actual.userMessageId != expected.userMessageId ||
+          actual.assistantMessageId != expected.assistantMessageId ||
+          actual.assistantSourceRevision != expected.assistantSourceRevision ||
+          actual.attempts != expected.attempts || actual.updatedAt != expected.updatedAt ||
+          actual.completedAt != expected.completedAt || actual.partialContent != expected.partialContent ||
+          actual.partialReasoning != expected.partialReasoning) return false;
+      final original = await ConversationSourceStore.captureMessage(txn, actual.assistantMessageId);
+      if (original?.revision != expected.assistantSourceRevision - 1) return false;
+      return _restorePreviousAnswer(txn, rows.single, DateTime.now().millisecondsSinceEpoch);
+    });
+  }
+
   /// Terminally fences one reply and withdraws its user turn when Stop wins.
   ///
   /// This is intentionally valid for pending, running, retry-wait,
@@ -19181,6 +19207,13 @@ class AppDatabase {
 
   static const _postTurnLease = 'post_turn_memory_lease';
 
+  // A reserved replacement suspends only the original answer's post-turn job.
+  // Wakeups and scheduling must agree with claiming, even for parked drafts.
+  static const _postTurnAvailable =
+      "NOT EXISTS (SELECT 1 FROM generation_jobs g "
+      "WHERE g.assistant_message_id = post_turn_jobs.assistant_message_id "
+      "AND g.completed_at IS NOT NULL AND g.status IN ('pending','running','retry_wait','awaiting_confirmation'))";
+
   /// Atomically selects and owns one due post-turn job. Only the owning
   /// worker may checkpoint, finish or yield this attempt.
   Future<PostTurnJob?> claimNextPostTurnJob({bool requireLease = false}) async {
@@ -19192,9 +19225,7 @@ class AppDatabase {
         'post_turn_jobs',
         where:
             "(status = 'pending' OR (status = 'retry_wait' AND (next_retry_at IS NULL OR next_retry_at <= ?))) "
-            "AND NOT EXISTS (SELECT 1 FROM generation_jobs g "
-            "WHERE g.assistant_message_id = post_turn_jobs.assistant_message_id "
-            "AND g.completed_at IS NOT NULL AND g.status IN ('pending','running','retry_wait','awaiting_confirmation'))",
+            "AND $_postTurnAvailable",
         whereArgs: [now],
         orderBy: 'created_at ASC',
         limit: 1,
@@ -19425,7 +19456,7 @@ class AppDatabase {
     return db.update(
       'post_turn_jobs',
       {'next_retry_at': now, 'updated_at': now},
-      where: "status = 'retry_wait'",
+      where: "status = 'retry_wait' AND $_postTurnAvailable",
     );
   }
 
@@ -19545,7 +19576,7 @@ class AppDatabase {
     final rows = await db.query(
       'post_turn_jobs',
       columns: ['status', 'next_retry_at', 'heartbeat_at', 'updated_at'],
-      where: "status IN ('pending','running','retry_wait')",
+      where: "status IN ('pending','running','retry_wait') AND $_postTurnAvailable",
     );
     if (rows.isEmpty) return null;
     final now = DateTime.now();

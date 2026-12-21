@@ -99,6 +99,29 @@ void main() {
     });
   }
 
+  test('R09 keeping the original is scoped to the exact replacement draft', () async {
+    await db.restartLatestCompletedReply(old.id);
+    final run = (await db.claimGenerationJob(jobId))!;
+    final stale = (await db.holdGenerationJobForUserDecision(jobId, runToken: run.runToken,
+        partialReasoning: '', partialContent: '候选一'))!;
+    expect(await db.restartGenerationDraft(jobId), isTrue);
+    final second = (await db.claimGenerationJob(jobId))!;
+    expect(await db.keepPreviousAnswerForDraft(stale), isFalse);
+    final fresh = (await db.holdGenerationJobForUserDecision(jobId, runToken: second.runToken,
+        partialReasoning: '', partialContent: '候选二'))!;
+    expect(await db.keepPreviousAnswerForDraft(stale), isFalse);
+    expect((await db.blockingGenerationJob())!.partialContent, '候选二');
+    await db.setSetting('transfer_lock', '1');
+    expect(await db.keepPreviousAnswerForDraft(fresh), isFalse);
+    await db.setSetting('transfer_lock', '0');
+    expect(await db.keepPreviousAnswerForDraft(fresh), isTrue);
+    expect(await db.keepPreviousAnswerForDraft(fresh), isFalse);
+    await checkPrevious();
+    expect(await db.blockingGenerationJob(), isNull);
+    expect((await db.generationJobById(jobId))!.status, 'completed');
+    expect(await db.claimNextPostTurnJob(), isNotNull);
+  });
+
   test('R09 rejection after all writes rolls back the entire replacement', () async {
     await db.restartLatestCompletedReply(old.id);
     final run = (await db.claimGenerationJob(jobId))!;

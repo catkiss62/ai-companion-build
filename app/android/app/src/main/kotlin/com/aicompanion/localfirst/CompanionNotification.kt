@@ -352,7 +352,9 @@ object CompanionNotification {
     // Badge and banner may belong to different messages. Only the main
     // thread updates the badge. Matching a banner alone cannot clear it.
     @Synchronized
-    internal fun acknowledgePresented(context: Context, ids: Set<String>, latestScope: String?): Boolean {
+    internal fun acknowledgePresented(
+        context: Context, ids: Set<String>, latestScope: String?, reason: String = "full_chat_visible",
+    ): Boolean {
         if (ids.isEmpty()) return false
         val banner = context.getSharedPreferences(DIAGNOSTIC_PREFS, Context.MODE_PRIVATE)
         val visible = banner.getString(VISIBLE_MESSAGE_ID, null)
@@ -360,7 +362,7 @@ object CompanionNotification {
         val legacy = visible == null && !latestScope.isNullOrEmpty() &&
             latestScope == banner.getString(VISIBLE_REPLY_SCOPE, null)
         if (legacy || (visible != null && visible in ids)) {
-            acknowledgeMessages(context, "full_chat_visible")
+            acknowledgeMessages(context, reason)
         }
         val badge = context.getSharedPreferences(OverlayBubbleService.PREFS, Context.MODE_PRIVATE)
         val owner = badge.getString(OverlayBubbleService.KEY_UNREAD_OWNER, null)

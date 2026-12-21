@@ -314,6 +314,74 @@ void main() {
     expect(reopened.canSubmit, isTrue);
   });
 
+  test('R09 keep original after reopen clears just the replacement without a new request', () async {
+    await seedExisting('regenerateLatest');
+    final old = (await repository.messagesForRoom(room.id)).last;
+    final keys = [
+      '${ImmersiveRoomRepository.artPrefix(room.id)}${old.id}:',
+      '${ImmersiveRoomRepository.mediaPrefix(room.id)}${old.id}:1',
+      'immersive_message_model_v1:${room.id}:${old.id}',
+    ];
+    for (final key in keys) { await db.setSetting(key, '{}'); }
+    final first = await setupRoom(_ReplyClient(truncate: true));
+    await first.regenerateLatestReply(old);
+    expect(first.canKeepOriginalReply, isTrue, reason: first.error);
+    final stale = first.incompleteReplyDraft!;
+    final client = _ReplyClient(fail: true);
+    final reopened = await setupRoom(client);
+    FlutterSecureStorage.setMockInitialValues({});
+    expect(await reopened.keepOriginalReply(reopened.incompleteReplyDraft!), isTrue);
+    expect(client.prompts, isEmpty);
+    expect(await db.getSetting(draftKey()), '');
+    expect(reopened.canSubmit, isTrue);
+    expect(reopened.canKeepOriginalReply, isFalse);
+    expect(reopened.incompleteReplyDraft, isNull);
+    expect(await first.keepOriginalReply(stale), isFalse);
+    final saved = await repository.messagesForRoom(room.id);
+    expect(saved, hasLength(2));
+    expect(saved.first.isUser, isTrue);
+    expect(saved.last.id, old.id);
+    expect(saved.last.content, old.content);
+    for (final key in keys) { expect(await db.getSetting(key), '{}'); }
+  });
+
+  test('R09 a first-answer draft never offers keep original', () async {
+    await seedDraft();
+    final first = await setupRoom(_ReplyClient());
+    final raw = await db.getSetting(draftKey());
+    expect(first.canKeepOriginalReply, isFalse);
+    expect(await first.keepOriginalReply(first.incompleteReplyDraft!), isFalse);
+    expect(await db.getSetting(draftKey()), raw);
+    expect(first.canSubmit, isFalse);
+  });
+
+  for (final change in ['newDraft', 'changedUser', 'missingOriginal', 'restore']) {
+    test('R09 a stale keep-original action cannot clear a pending draft: $change', () async {
+      await seedExisting('regenerateLatest');
+      final first = await setupRoom(_ReplyClient(truncate: true));
+      final old = first.messages.last;
+      await first.regenerateLatestReply(old);
+      final draft = first.incompleteReplyDraft!;
+      final sql = await db.database;
+      if (change == 'newDraft') {
+        final row = jsonDecode((await db.getSetting(draftKey()))!) as Map;
+        row['content'] = '同一条消息的新截断稿';
+        await db.setSetting(draftKey(), jsonEncode(row));
+      } else if (change == 'changedUser') {
+        await sql.update('immersive_messages', {'content': '已修改'},
+            where: "room_id = ? AND role = 'user'", whereArgs: [room.id]);
+      } else if (change == 'missingOriginal') {
+        await sql.delete('immersive_messages', where: 'id = ?', whereArgs: [old.id]);
+      } else {
+        await db.setSetting('runtime_state_epoch_v1', 'after-restore');
+      }
+      final raw = await db.getSetting(draftKey());
+      expect(await first.keepOriginalReply(draft), isFalse);
+      expect(await db.getSetting(draftKey()), raw);
+      expect(first.incompleteReplyDraft, same(draft));
+    });
+  }
+
   test('R09 another room surface cannot submit over a pending draft', () async {
     final controller = await setupRoom(_ReplyClient());
     final user = await seedDraft();

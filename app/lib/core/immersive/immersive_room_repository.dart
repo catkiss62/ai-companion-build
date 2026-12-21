@@ -520,6 +520,27 @@ class ImmersiveRoomRepository {
     cancellation.throwIfCancelled();
   }, workFence: workFence);
 
+  /// Abandon only this proposed replacement. Neither the committed answer
+  /// nor any of its dependent records participate in this write.
+  Future<void> discardReplacementDraft({
+    required ImmersiveMessage sourceUser,
+    required String assistantId,
+    required String expectedDraft,
+    required BrainWorkFence workFence,
+  }) => _write((txn) async {
+    final roomId = sourceUser.roomId;
+    final draft = jsonDecode(expectedDraft) as Map;
+    if (draft['room_id'] != roomId || draft['user_message_id'] != sourceUser.id ||
+        draft['replaces'] != assistantId ||
+        !await _canReplace(txn, roomId, sourceUser, assistantId)) {
+      throw const BrainWorkInvalidated();
+    }
+    final cleared = await txn.update('settings', {'value': ''},
+        where: 'key = ? AND value = ?',
+        whereArgs: ['immersive_pending_reply_${Uri.encodeComponent(roomId)}', expectedDraft]);
+    if (cleared != 1) throw const BrainWorkInvalidated();
+  }, workFence: workFence);
+
   static Future<void> _requireReplySource(Transaction txn, String roomId,
       ImmersiveMessage source, String? replacingAssistantId) async {
     if (replacingAssistantId != null) {

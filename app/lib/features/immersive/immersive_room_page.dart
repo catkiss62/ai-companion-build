@@ -733,6 +733,22 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
     if (approved) await controller.regenerateLatestReply(message);
   }
 
+  Future<void> _confirmKeepOriginal(ImmersiveMessage draft) async {
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        scrollable: true,
+        title: const Text('保留原回复？'),
+        content: const Text('丢弃本次截断稿，保留原回复和插图。不会再次请求模型。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('保留原回复')),
+        ],
+      ),
+    );
+    if (approved == true && mounted) await controller.keepOriginalReply(draft);
+  }
+
   Future<void> _confirmAcceptIncompleteReply() async {
     final draft = controller.incompleteReplyDraft;
     final approved = await showDialog<bool>(
@@ -1101,6 +1117,10 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
                                           item.message!,
                                         )
                                     : null,
+                            onKeepOriginal: controller.canKeepOriginalReply &&
+                                    identical(item.message, controller.incompleteReplyDraft)
+                                ? () => _confirmKeepOriginal(item.message!)
+                                : null,
                             onConfirmIncomplete: item.message!.id ==
                                     controller.incompleteReplyDraft?.id
                                 ? _confirmAcceptIncompleteReply
@@ -1503,6 +1523,7 @@ class _ImmersiveMessageView extends StatelessWidget {
     this.onSpeechAction,
     this.onRegenerate,
     this.onConfirmIncomplete,
+    this.onKeepOriginal,
   });
 
   final ImmersiveMessage message;
@@ -1515,6 +1536,7 @@ class _ImmersiveMessageView extends StatelessWidget {
   final VoidCallback? onSpeechAction;
   final VoidCallback? onRegenerate;
   final VoidCallback? onConfirmIncomplete;
+  final VoidCallback? onKeepOriginal;
 
   @override
   Widget build(BuildContext context) {
@@ -1600,45 +1622,58 @@ class _ImmersiveMessageView extends StatelessWidget {
                     messageId: message.id,
                     allowDrawing: allowDrawing,
                   ),
-            footer: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Text(
-                  ChatTimestampFormatter.time(message.createdAt),
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        fontSize: 10.5,
-                      ),
-                ),
-                if (onSpeechAction != null) ...[
-                  if (onConfirmIncomplete != null)
-                    TextButton(
-                      onPressed: onConfirmIncomplete,
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        minimumSize: const Size(0, 30),
-                        padding: const EdgeInsets.symmetric(horizontal: 5),
-                      ),
-                      child: const Text('保留这段回复'),
-                    ),
-                  if (onRegenerate != null)
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      constraints:
-                          const BoxConstraints(minWidth: 30, minHeight: 30),
-                      padding: EdgeInsets.zero,
-                      iconSize: 18,
-                      tooltip: '重新生成这条回复',
-                      onPressed: onRegenerate,
-                      icon: const Icon(Icons.refresh_rounded),
-                    ),
-                  _ImmersiveSpeechActionButton(
-                    phase: ttsPhase,
-                    onPressed: onSpeechAction!,
+            footer: SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    ChatTimestampFormatter.time(message.createdAt),
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          fontSize: 10.5,
+                        ),
                   ),
+                  if (onSpeechAction != null) ...[
+                    if (onKeepOriginal != null)
+                      TextButton(
+                        onPressed: onKeepOriginal,
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          minimumSize: const Size(0, 30),
+                          padding: const EdgeInsets.symmetric(horizontal: 5),
+                        ),
+                        child: const Text('保留原回复'),
+                      ),
+                    if (onConfirmIncomplete != null)
+                      TextButton(
+                        onPressed: onConfirmIncomplete,
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          minimumSize: const Size(0, 30),
+                          padding: const EdgeInsets.symmetric(horizontal: 5),
+                        ),
+                        child: Text(onKeepOriginal == null ? '保留这段回复' : '保留截断稿'),
+                      ),
+                    if (onRegenerate != null)
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        constraints:
+                            const BoxConstraints(minWidth: 30, minHeight: 30),
+                        padding: EdgeInsets.zero,
+                        iconSize: 18,
+                        tooltip: '重新生成这条回复',
+                        onPressed: onRegenerate,
+                        icon: const Icon(Icons.refresh_rounded),
+                      ),
+                    _ImmersiveSpeechActionButton(
+                      phase: ttsPhase,
+                      onPressed: onSpeechAction!,
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ],

@@ -164,6 +164,7 @@ class OverlayBubbleService : Service() {
     private var followChatTail = true
     private var readingGesture = false
     private var historyExtended = false
+    private var pendingReadReceipt = false
     private var reviewReplies: Button? = null
     private val replyListener: () -> Unit = { updateReplyReview() }
     private var chatParams: WindowManager.LayoutParams? = null
@@ -931,6 +932,7 @@ class OverlayBubbleService : Service() {
         followChatTail = true
         readingGesture = false
         historyExtended = false
+        pendingReadReceipt = false
         chatLatest = smallButton("回到底部") { followLatestMessages() }.apply { visibility = View.GONE }
         column.addView(LinearLayout(this).apply {
             addView(chatLoadOlder, LinearLayout.LayoutParams(0, dp(38), 1f))
@@ -946,7 +948,9 @@ class OverlayBubbleService : Service() {
             // as a single, very long streaming bubble grows.
             transcriptMode = AbsListView.TRANSCRIPT_MODE_DISABLED
             setOnScrollListener(object : AbsListView.OnScrollListener {
-                override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) = Unit
+                override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) {
+                    if (view === chatList && visible > 0 && first + visible == total) acknowledgeOverlayTail()
+                }
 
                 override fun onScrollStateChanged(view: AbsListView, state: Int) {
                     if (view !== chatList) return
@@ -1141,10 +1145,8 @@ class OverlayBubbleService : Service() {
         val reusing = chatExpanded && !chatRemovalPending && ownsChatRoot(chatRoot)
         if (!createChatWindow()) return
         if (!reusing) chatDiagnostics = OverlayChatDiagnostics.install(this, reason)
-        CompanionNotification.acknowledgeMessages(this, "overlay_chat_opened")
         closeBubbleOptions()
         pendingShowAfterUnlock = false
-        setUnread(0)
         chatExpanded = true
         updateReplyReview()
         CompanionRuntimeState.setOverlayChatExpanded(true)
@@ -1352,6 +1354,7 @@ class OverlayBubbleService : Service() {
         val request = historyRefresh.request(epoch,
             ready = chatRoot?.isAttachedToWindow == true && backgroundBrainReady,
             opened = opened) ?: return
+        pendingReadReceipt = false
         val channel = backgroundCommands
         if (channel == null) {
             historyRefresh.finish(request)
@@ -1568,7 +1571,6 @@ class OverlayBubbleService : Service() {
                         val error = map?.get("error") as? String ?: ""
                         val notice = map?.get("notice") as? String ?: ""
                         val noticeIsError = map?.get("notice_is_error") == true
-                        if (ok && chatExpanded) setUnread(0)
                         setChatStatus(
                             when {
                                 cancelled -> "已停止这轮回复。"
@@ -2174,6 +2176,7 @@ class OverlayBubbleService : Service() {
     private fun setTailFollowing(follow: Boolean) {
         followChatTail = follow
         chatLatest?.visibility = if (follow) View.GONE else View.VISIBLE
+        if (follow) acknowledgeOverlayTail()
     }
 
     private fun followLatestMessages() {
@@ -2224,6 +2227,7 @@ class OverlayBubbleService : Service() {
         }
         if (live != null) merged.add(live) else lastRenderedGeneration = null
         loadedMessages = merged
+        pendingReadReceipt = rows.isNotEmpty()
         presentMessages(position)
     }
 
@@ -3222,7 +3226,7 @@ class OverlayBubbleService : Service() {
                     }
                     when (delivery) {
                         PendingInlineReply.Delivery.ACCEPTED -> {
-                            runCatching { if (CompanionNotification.acknowledgeReply(this, item.target)) setUnread(0) }
+                            runCatching { acknowledgeInlineReply(item.target) }
                             if (chatExpanded) refreshOverlayMessages(opened = false, attempt = 0)
                         }
                         PendingInlineReply.Delivery.RETIRED -> CompanionReplyReceiver.notifyUnconfirmed(this)
@@ -3516,10 +3520,36 @@ class OverlayBubbleService : Service() {
         return removed
     }
 
+    // Opening a window or receiving a send callback is not a read receipt.
+    // Confirm only actual adapter rows after this window's successful refresh.
+    private fun acknowledgeOverlayTail() {
+        if (!pendingReadReceipt || !followChatTail || readingGesture || !isCurrentChatWindow(lifetime.windowEpoch)) return
+        val list = chatList ?: return
+        if (!list.isShown || list.windowVisibility != View.VISIBLE || list.height <= 0 ||
+            list.lastVisiblePosition != loadedMessages.lastIndex) return
+        val visible = mutableSetOf<String>()
+        for (offset in 0 until list.childCount) {
+            val child = list.getChildAt(offset)
+            if (child.bottom <= list.paddingTop || child.top >= list.height - list.paddingBottom) continue
+            val bound = (child.tag as? List<*>)?.firstOrNull() as? NativeChatMessage ?: continue
+            if (bound.role == "assistant" && bound.id != STREAMING_MESSAGE_ID &&
+                loadedMessages.getOrNull(list.firstVisiblePosition + offset) == bound) visible.add(bound.id)
+        }
+        if (visible.isEmpty()) return
+        pendingReadReceipt = false
+        if (CompanionNotification.acknowledgePresented(this, visible, null, "overlay_chat_opened")) setUnread(0)
+    }
+
+    private fun acknowledgeInlineReply(target: NotificationReplyTarget) {
+        if (!CompanionNotification.acknowledgeReply(this, target)) return
+        val owner = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_UNREAD_OWNER, null)
+        if (owner == null || owner == target.messageId) setUnread(0)
+    }
+
     private fun setUnread(count: Int) {
-        var safe = count.coerceAtLeast(0)
+        val safe = count.coerceAtLeast(0)
         if (chatExpanded && safe > 0) {
-            safe = 0
+            pendingReadReceipt = false
             mainHandler.postDelayed(
                 { if (chatExpanded) refreshOverlayMessages(opened = false, attempt = 0) },
                 120L,

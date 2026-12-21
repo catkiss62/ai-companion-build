@@ -139,7 +139,9 @@ void main() {
     final reopened = (await db.restartLatestCompletedReply('a1'))!;
     expect((await row(1))['id'], old['id']);
     expect((await db.messageById('a1'))!.content, '很适合秋天。');
-    expect(await db.wakeRetryablePostTurnJobs(), 1);
+    expect(await db.wakeRetryablePostTurnJobs(), 0);
+    expect(await db.nextPostTurnRecoveryDelay(), isNull);
+    expect((await row(1))['next_retry_at'], old['next_retry_at']);
     expect(await db.claimNextPostTurnJob(), isNull);
     final running = (await db.claimGenerationJob(reopened.id))!;
     expect(await db.claimNextPostTurnJob(), isNull);

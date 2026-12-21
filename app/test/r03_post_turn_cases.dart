@@ -66,8 +66,13 @@ void registerR03PostTurnCases() {
     expect((await db.nextPostTurnRecoveryDelay())!.inSeconds, lessThanOrEqualTo(30));
     // Cancelling the backup no longer leaves regeneration blocked for 15 min.
     expect(await db.releaseTransferFreeze(freeze!), isTrue);
-    expect(await db.restartLatestCompletedReply('a1'), isNotNull);
+    final reopened = (await db.restartLatestCompletedReply('a1'))!;
     expect(await db.wakeRetryablePostTurnJobs(), 0);
+    expect(await db.nextPostTurnRecoveryDelay(), isNull);
+    expect(await db.claimNextPostTurnJob(), isNull);
+    expect(await db.cancelGenerationJobByUser(reopened.id), isTrue);
+    expect(await db.wakeRetryablePostTurnJobs(), 1);
+    expect((await db.claimNextPostTurnJob())!.id, paused['id']);
   });
 
   test('returning a frozen job keeps the exact saved proposal and prior pulse', () async {

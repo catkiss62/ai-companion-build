@@ -210,6 +210,9 @@ class ChatController extends ChangeNotifier {
 
   String? notice;
   String? _draftNotice;
+  static const _blockedByDraft = '请先处理上一条截断回复，再发送新消息。';
+  GenerationJob? _replacementDraft;
+  GenerationJob? get replacementDraft => _replacementDraft;
   String? _visionFallbackMessageId;
   bool _visionFallbackUsedPlan = false;
   String? get visionFallbackNotice => _visionFallbackMessageId == null
@@ -591,7 +594,17 @@ class ChatController extends ChangeNotifier {
     _safeNotify();
   }
 
-  Future<void> _restoreIncompleteReplyDraft() async {
+  void _clearIncompleteReplyDraft() {
+    _translatedDraftOwner = null;
+    _replacementDraft = null;
+    incompleteReplyDraft = null;
+    incompleteReplyJobId = null;
+    if (notice == _draftNotice) notice = null;
+    _draftNotice = null;
+    if (error == _blockedByDraft) error = null;
+  }
+
+  Future<void> _restoreIncompleteReplyDraft({ChatMessage? generated}) async {
     final before = incompleteReplyDraft;
     final translated = _translatedDraftOwner;
     final sameRuntime = translated != null && await db.brainWorkFenceCurrent(translated.fence);
@@ -601,12 +614,28 @@ class ChatController extends ChangeNotifier {
     if (_disposed || !identical(before, incompleteReplyDraft)) return;
     if (job?.status != 'awaiting_confirmation' ||
         job!.partialContent.trim().isEmpty) {
-      _translatedDraftOwner = null;
-      incompleteReplyDraft = null;
-      incompleteReplyJobId = null;
+      _clearIncompleteReplyDraft();
       return;
     }
     final visible = EmotionEnvelope.streamingVisible(job.partialContent);
+    // Keep the same button identity through ordinary polling. A new attempt
+    // can have the same job, revision and even the same truncated text.
+    final owner = _replacementDraft;
+    if (job.completedAt == null) {
+      _replacementDraft = null;
+    } else if (owner == null || owner.id != job.id || owner.attempts != job.attempts ||
+        owner.updatedAt != job.updatedAt || owner.completedAt != job.completedAt ||
+        owner.assistantSourceRevision != job.assistantSourceRevision ||
+        owner.partialContent != job.partialContent || owner.partialReasoning != job.partialReasoning) {
+      _replacementDraft = job;
+    }
+    if (notice == _draftNotice || (notice == null &&
+        (incompleteReplyJobId != job.id || !identical(owner, _replacementDraft)))) {
+      _draftNotice = _replacementDraft == null
+          ? '回复已截断。当前文字尚未进入上下文或记忆，请选择“重新生成”或“保留这段回复”。'
+          : '重答已截断。你可以保留原回复、保留这段回复，或重新生成。';
+      notice = _draftNotice;
+    }
     if (translated != null && sameRuntime && translated.jobId == job.id &&
         translated.attempts == job.attempts && translated.updatedAt == job.updatedAt &&
         incompleteReplyJobId == job.id && incompleteReplyDraft?.content == visible &&
@@ -615,7 +644,10 @@ class ChatController extends ChangeNotifier {
     }
     _translatedDraftOwner = null;
     incompleteReplyJobId = job.id;
-    incompleteReplyDraft = ChatMessage(
+    incompleteReplyDraft = generated != null && generated.id == job.assistantMessageId &&
+        generated.sourceRevision == job.assistantSourceRevision && generated.content == visible &&
+        generated.reasoningContent == job.partialReasoning
+        ? generated : ChatMessage(
       sourceRevision: job.assistantSourceRevision,
       id: job.assistantMessageId,
       role: 'assistant',
@@ -627,7 +659,6 @@ class ChatController extends ChangeNotifier {
       createdAt: job.updatedAt,
       segments: ChatSegmentCodec.parseAssistantText(visible),
     );
-    notice ??= '回复已截断。当前文字尚未进入上下文或记忆，请选择“重新生成”或“保留这段回复”。';
   }
 
   Future<void> _incrementOverlayUnread(String messageId) async {
@@ -707,8 +738,10 @@ class ChatController extends ChangeNotifier {
       _externalDeepSeekSelected = selected;
       _externalReplyJobId = job?.id;
       final awaitingDecision = job?.status == 'awaiting_confirmation';
+      final previousDraft = _replacementDraft;
       if (awaitingDecision || incompleteReplyDraft != null) await _restoreIncompleteReplyDraft();
       if (_disposed || sending) return false;
+      runtimeChanged = runtimeChanged || !identical(previousDraft, _replacementDraft);
       _replacementRevision = job?.completedAt != null ? job?.assistantSourceRevision : null;
       final nextFailed = job?.status == 'failed';
       runtimeChanged = runtimeChanged || failedReplyAvailable != nextFailed;
@@ -851,7 +884,7 @@ class ChatController extends ChangeNotifier {
     if (blocking != null) {
       if (blocking.status == 'awaiting_confirmation') {
         await _restoreIncompleteReplyDraft();
-        error = '请先处理上一条截断回复：重新生成，或保留这段回复。';
+        error = _blockedByDraft;
       } else {
         _showTemporaryHint('刚才那轮回复还在恢复，请等她接回来后再发送新消息。');
         unawaited(_scheduleGenerationRecovery());
@@ -1822,8 +1855,7 @@ class ChatController extends ChangeNotifier {
     );
 
     if (result.completed) {
-      incompleteReplyDraft = null;
-      incompleteReplyJobId = null;
+      _clearIncompleteReplyDraft();
       if (result.notice != null &&
           (!ThirdChannelFailureNotice.shouldPersist(result.notice!) ||
             (int.tryParse(await db.getSetting(ThirdChannelFailureNotice.dismissedAtKey) ?? '') ?? 0)
@@ -1912,10 +1944,7 @@ class ChatController extends ChangeNotifier {
       );
     } else if (result.status == 'incomplete' && result.assistant != null) {
       await _stopTurnAudio();
-      incompleteReplyDraft = result.assistant;
-      incompleteReplyJobId = job.id;
-      _draftNotice = result.notice;
-      notice = result.notice;
+      await _restoreIncompleteReplyDraft(generated: result.assistant);
       error = null;
       _safeNotify();
     } else if (result.status == 'cancelled_by_user') {
@@ -1944,6 +1973,26 @@ class ChatController extends ChangeNotifier {
     }
   }
 
+  // The same job and bubble IDs survive retries. The dialog must still own
+  // this exact parked attempt when the user elects to keep the old answer.
+  Future<bool> keepPreviousAnswer(GenerationJob expected) async {
+    if (_disposed) return false;
+    const stale = '这份待处理回复已经发生变化，请核对当前回复。';
+    if (generationActive || !identical(_replacementDraft, expected)) {
+      _showTemporaryHint(stale);
+      return false;
+    }
+    final kept = await db.keepPreviousAnswerForDraft(expected);
+    if (_disposed) return kept;
+    if (kept && !generationActive && identical(_replacementDraft, expected) &&
+        ttsState.ownerId == expected.assistantMessageId) {
+      await _stopTurnAudio();
+    }
+    if (!_disposed && !generationActive) await reload();
+    if (!kept) _showTemporaryHint(stale);
+    return kept;
+  }
+
   Future<void> regenerateIncompleteReply() async {
     final jobId = incompleteReplyJobId;
     if (jobId == null || sending) return;
@@ -1955,9 +2004,7 @@ class ChatController extends ChangeNotifier {
       _safeNotify();
       return;
     }
-    incompleteReplyDraft = null;
-    incompleteReplyJobId = null;
-    notice = null;
+    _clearIncompleteReplyDraft();
     error = null;
     final job = await db.generationJobById(jobId);
     if (job != null) {
@@ -2012,10 +2059,7 @@ class ChatController extends ChangeNotifier {
           : await db.messageById(before.userMessageId);
       final result = await generationRunner.confirmIncompleteDraft(jobId, cancellationToken: cancellation);
       if (result.completed) {
-        incompleteReplyDraft = null;
-        incompleteReplyJobId = null;
-        if (notice == _draftNotice) notice = null;
-        _draftNotice = null;
+        _clearIncompleteReplyDraft();
         if (result.notice case final confirmation?) _showTemporaryHint(confirmation);
         _holdFinalSmallForm(result.assistant!, voice: false);
         messages = await db.recentMessages(limit: 120);
@@ -2094,7 +2138,7 @@ class ChatController extends ChangeNotifier {
       messages = await db.recentMessages(limit: 120);
       generationInterruptions =
           await db.recentGenerationInterruptions(limit: 20);
-      _showTemporaryHint('图片识别已经完成；另一处聊天窗口暂时占用回复通道，本轮会自动继续。');
+      _showTemporaryHint('另一处聊天窗口暂时占用回复通道，本轮会自动继续。');
       return;
     }
 

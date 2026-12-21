@@ -74,6 +74,71 @@ void main() {
       await db.closeForTesting();
     });
 
+    Future<String> parkDraft({required bool replacement}) async {
+      final created = await db.createGenerationTurn(user: user('u', 0),
+          assistantMessageId: 'a', model: 'test', reasoningEffort: 'high');
+      var running = (await db.claimGenerationJob(created.id))!;
+      if (replacement) {
+        expect(await db.completeGenerationJobIfCurrent(jobId: running.id,
+            runToken: running.runToken, assistant: ChatMessage(id: 'a', role: 'assistant',
+                content: '原来的回复', createdAt: now.add(const Duration(seconds: 1)))), isTrue);
+        expect(await db.restartLatestCompletedReply('a'), isNotNull);
+        running = (await db.claimGenerationJob(created.id))!;
+      }
+      expect(await db.holdGenerationJobForUserDecision(running.id, runToken: running.runToken,
+          partialReasoning: '', partialContent: '尚未写完'), isNotNull);
+      await chat.reload();
+      return running.id;
+    }
+
+    test('R09 first draft has no prior answer action and clears its restored notice on commit', () async {
+      final id = await parkDraft(replacement: false);
+      expect(chat.replacementDraft, isNull);
+      expect(chat.incompleteReplyDraft!.content, '尚未写完');
+      expect(chat.notice, contains('回复已截断'));
+      final claimed = (await db.claimGenerationDraftForConfirmation(id))!;
+      expect(await db.completeGenerationJobIfCurrent(jobId: id, runToken: claimed.runToken,
+          assistant: ChatMessage(id: 'a', role: 'assistant', content: '尚未写完',
+              createdAt: now.add(const Duration(seconds: 1)))), isTrue);
+      await chat.reload();
+      expect(chat.notice, isNull);
+      expect(chat.incompleteReplyDraft, isNull);
+    });
+
+    test('R09 keep original resolves only the parked replacement and clears its notices', () async {
+      await parkDraft(replacement: true);
+      final selected = chat.replacementDraft!;
+      expect(chat.notice, contains('保留原回复'));
+      expect(chat.timelineItems.where((item) => item.message?.id == 'a').single.message!.content,
+          '尚未写完');
+      expect(await chat.canStartTurn(), isFalse);
+      expect(await chat.keepPreviousAnswer(selected), isTrue);
+      expect(chat.error, isNull);
+      expect(chat.notice, isNull);
+      expect(chat.replacementDraft, isNull);
+      expect(chat.incompleteReplyDraft, isNull);
+      expect(chat.timelineItems.where((item) => item.message?.id == 'a').single.message!.content,
+          '原来的回复');
+      expect(await chat.canStartTurn(), isTrue);
+      expect(await chat.keepPreviousAnswer(selected), isFalse);
+    });
+
+    test('R09 stale dialog cannot discard a later draft sharing both IDs and text', () async {
+      final id = await parkDraft(replacement: true);
+      final selected = chat.replacementDraft!;
+      expect(await db.restartGenerationDraft(id), isTrue);
+      final retry = (await db.claimGenerationJob(id))!;
+      await db.holdGenerationJobForUserDecision(id, runToken: retry.runToken,
+          partialReasoning: '', partialContent: selected.partialContent);
+      expect(await chat.keepPreviousAnswer(selected), isFalse);
+      expect((await db.blockingGenerationJob())!.status, 'awaiting_confirmation');
+      expect(chat.replacementDraft!.attempts, greaterThan(selected.attempts));
+      expect(await chat.keepPreviousAnswer(selected), isFalse);
+      chat.notice = '另一条通道提示';
+      expect(await chat.keepPreviousAnswer(chat.replacementDraft!), isTrue);
+      expect(chat.notice, '另一条通道提示');
+    });
+
     test('R09 shared language follows room changes without writing a stale value', () async {
       for (final key in ['ja', 'en', 'zh', 'ja']) {
         await db.setSetting('tts_language', key);

@@ -374,6 +374,85 @@ class OverlayServiceRecoveryTest {
         }
     }
 
+    private fun seedUnread(service: OverlayBubbleService, bannerId: String, badgeId: String = bannerId) {
+        service.getSharedPreferences(OverlayBubbleService.PREFS, android.content.Context.MODE_PRIVATE).edit()
+            .putInt(OverlayBubbleService.KEY_UNREAD, 1)
+            .putString(OverlayBubbleService.KEY_UNREAD_OWNER, badgeId).commit()
+        service.getSharedPreferences("companion_notification_diagnostics", android.content.Context.MODE_PRIVATE).edit()
+            .putString("visible_message_id", bannerId)
+            .putString("visible_reply_scope", "a".repeat(64)).commit()
+    }
+
+    private fun banner(service: OverlayBubbleService) =
+        service.getSharedPreferences("companion_notification_diagnostics", android.content.Context.MODE_PRIVATE)
+            .getString("visible_message_id", null)
+
+    @Test fun openingOrFailedHistoryCannotConsumeAnUnreadMessage() = withHistory { service, channel, _ ->
+        seedUnread(service, "m7")
+        invoke(service, "setUnread", 1)
+        assertEquals(1, invoke(service, "readUnread"))
+        invoke(service, "refreshOverlayMessages", true, 8)
+        channel.calls.single().second.error("error", "offline", null)
+        shadowOf(Looper.getMainLooper()).idle()
+        invoke(service, "acknowledgeOverlayTail")
+        assertEquals(1, invoke(service, "readUnread"))
+        assertEquals("m7", banner(service))
+        assertEquals(false, get(service, "pendingReadReceipt"))
+    }
+
+    @Test fun returningToTheVisibleTailAcknowledgesOnlyItsMessage() = withHistory { service, _, _ ->
+        val root = get(service, "chatRoot") as FrameLayout
+        val list = ListView(root.context)
+        root.addView(list, FrameLayout.LayoutParams(300, 200))
+        set(service, "chatList", list)
+        val page = invoke(service, "parseMessageList", rows(7..7)) as List<*>
+        val item = requireNotNull(page.single())
+        list.adapter = object : android.widget.BaseAdapter() {
+            override fun getCount() = 1
+            override fun getItem(position: Int): Any = item
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, recycled: android.view.View?, parent: android.view.ViewGroup?) =
+                android.widget.TextView(root.context).apply {
+                    text = "visible"
+                    tag = listOf(item)
+                }
+        }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+        fun exact(size: Int) = android.view.View.MeasureSpec.makeMeasureSpec(size, android.view.View.MeasureSpec.EXACTLY)
+        list.measure(exact(300), exact(200))
+        list.layout(0, 0, 300, 200)
+        assertEquals(1, list.childCount)
+        seedUnread(service, "m7")
+        set(service, "loadedMessages", page.toMutableList())
+        invoke(service, "acknowledgeOverlayTail") // stale cache before first successful read
+        assertEquals(1, invoke(service, "readUnread"))
+        invoke(service, "setTailFollowing", false)
+        invoke(service, "applyRecentPage", page)
+        invoke(service, "acknowledgeOverlayTail") // looking at history
+        assertEquals("m7", banner(service))
+        assertEquals(1, invoke(service, "readUnread"))
+        invoke(service, "followLatestMessages")
+        assertNull(banner(service))
+        assertEquals(0, invoke(service, "readUnread"))
+        seedUnread(service, "m7", "m8")
+        invoke(service, "applyRecentPage", page)
+        invoke(service, "acknowledgeOverlayTail")
+        assertNull(banner(service))
+        assertEquals(1, invoke(service, "readUnread"))
+    }
+
+    @Test fun acceptingAnOlderInlineReplyLeavesTheNewBadge() = withHistory { service, _, _ ->
+        val target = requireNotNull(NotificationReplyTarget.from("m7", "a".repeat(64)))
+        seedUnread(service, "m7", "m8")
+        invoke(service, "acknowledgeInlineReply", target)
+        assertNull(banner(service))
+        assertEquals(1, invoke(service, "readUnread"))
+        seedUnread(service, "m7")
+        invoke(service, "acknowledgeInlineReply", target)
+        assertNull(banner(service))
+        assertEquals(0, invoke(service, "readUnread"))
+    }
+
     @Test fun olderHistoryTransportExceptionDoesNotEscapeTheUiHandler() = withHistory { service, channel, button ->
         channel.throwOnInvoke = true
         invoke(service, "loadOlderMessages")
