@@ -411,7 +411,9 @@ class _SystemPageState extends State<SystemPage> with WidgetsBindingObserver {
     try {
       final count = await db.retryFailedPostTurnJobsManually(reextractExpired: true);
       if (count == 0) {
-        note = '没有需要重新排队的记忆整理任务，或当前设备没有写入权限。';
+        note = (postTurnJobs['post_turn_memory_not_applied'] ?? 0) > 0
+            ? '未能重新排队。请检查自动记忆和当前设备的写入权限，已撤回或更改的原话不会重新提交。'
+            : '没有需要重新排队的记忆整理任务，或当前设备没有写入权限。';
       } else {
         final result = await recovery.runOnce(
           wakeReason: 'manual_post_turn_retry',

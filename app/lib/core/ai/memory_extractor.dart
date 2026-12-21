@@ -313,7 +313,7 @@ class MemoryExtractor {
         if (requested) {
           final retry = AutomaticMemoryPermit.decode(checkpoint![PostTurnReextract.requestKey]);
           if (retry == null || retry.feature != 'auto_memory' || !await retry.matches(txn)) {
-            throw PostTurnReextract.expired;
+            throw const _PostTurnPermitExpired();
           }
           if (!await PostTurnReextract.currentPair(txn, checkpoint[PostTurnReextract.sourcesKey],
               user.id, assistant.id)) throw StateError('post_turn_checkpoint_source_changed');
@@ -479,9 +479,6 @@ ${previousAssistant.content}
               }
               return true;
             });
-        if (requested && !await automaticPermit!.matches(await db.database)) {
-          throw PostTurnReextract.expired;
-        }
         if (stillCurrent != true) throw const _RetryablePostTurnException('post_turn_source_changed');
         final localMemorySnapshots = {
           for (final memory in memoryCandidates)
@@ -500,9 +497,18 @@ ${previousAssistant.content}
             (r['tool_id'] as String? ?? '').startsWith('room_history.')).map((r) => {
               'tool':r['tool_id'], 'status':r['status'], 'finished_at':r['finished_at'],
               'result_count':r['result_count']}).toList();
+        final extractionModel = await FirstChannelModel.read(db);
+        if (requested) {
+          await _guardPostTurnJob(job);
+          await (await db.database).transaction((tx) async {
+            if (!await automaticPermit!.matches(tx)) throw const _PostTurnPermitExpired();
+            if (!await PostTurnReextract.currentPair(tx, checkpoint![PostTurnReextract.sourcesKey],
+                user.id, assistant.id)) throw StateError('post_turn_checkpoint_source_changed');
+          });
+        }
         result = await client.jsonCompletion(
           apiKey: apiKey,
-          model: await FirstChannelModel.read(db),
+          model: extractionModel,
           endpoint: endpoint,
           thinking: false,
           maxTokens: 4096,
@@ -708,13 +714,14 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       await _guardPostTurnJob(job);
 
       automaticPermit = AutomaticMemoryPermit.decode(result['_local_automatic_memory_permit_v1']);
-      memoryEnabled = automaticPermit != null && await automaticPermit!.matches(await db.database);
+      memoryEnabled = automaticPermit?.feature == 'auto_memory' &&
+          await automaticPermit!.matches(await db.database);
       final permitForWrite = automaticPermit;
       // The desire receipt is written only after the memory phase. Do not
       // replay a committed phase, or report success for an uncommitted one.
       if (job != null && job.desireAppliedAt == null &&
           permitForWrite?.enabled == true && !memoryEnabled) {
-        throw PostTurnReextract.expired;
+        throw const _PostTurnPermitExpired();
       }
       // A quoted completion or refusal is not the owner's answer. For a
       // mixed turn resolve only on independent explicit owner evidence.
@@ -833,7 +840,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       } else {
         if (memoryEnabled && job.desireAppliedAt == null &&
             !await permitForWrite!.matches(await db.database)) {
-          throw PostTurnReextract.expired;
+          throw const _PostTurnPermitExpired();
         }
         final pulses = memoryEnabled
             ? _parsePulses(result['desire_pulses'])
@@ -2247,6 +2254,12 @@ JSON 格式：
     }
     return null;
   }
+}
+
+class _PostTurnPermitExpired implements Exception {
+  const _PostTurnPermitExpired();
+  @override
+  String toString() => PostTurnReextract.expired;
 }
 
 class _PostTurnOwnershipLost implements Exception {

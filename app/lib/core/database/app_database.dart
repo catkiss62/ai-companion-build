@@ -17739,7 +17739,7 @@ class AppDatabase {
             AND (thoughts.source=? OR thoughts.source GLOB 'conversation_turn:*')
             AND ${TurnContextSource.thought}
             AND (previous.created_at > incoming.created_at OR
-              (previous.created_at = incoming.created_at AND previous.source_ingest_seq > incoming.source_ingest_seq) OR
+              (previous.created_at = incoming.created_at AND previous.rowid > incoming.rowid) OR
               (previous.id=incoming.id AND thoughts.source GLOB 'conversation_turn:*'))
           LIMIT 1
         """, [currentEvent.sourceMessageId, thoughtDrive.name, topicKey, 'relationship/${currentEvent.kind}']);
@@ -20086,44 +20086,21 @@ class AppDatabase {
       if (turnSource != null && (sourceMessageId != turnSource.user.id ||
           !await turnSource.current(txn))) return;
       final owner = sourceMessageId?.isNotEmpty == true ? sourceMessageId : null;
-      // Completion time is not conversation order. Keep an independent
-      // cursor even for an end with no active row, and across undo/restore.
-      const cursorKey = 'interaction_decision_seq_v1';
-      final cursor = int.tryParse(await BrainWorkFence.value(txn, cursorKey)) ?? 0;
-      int? revision;
-      int sequence;
-      if (owner != null) {
-        final rows = await txn.query('messages', columns: ['source_revision', 'created_at', 'source_ingest_seq'],
-            where: "id=? AND role='user'", whereArgs: [owner]);
-        if (rows.isEmpty) return;
-        final reset = int.tryParse(await BrainWorkFence.value(txn, 'conversation_context_reset_at'));
-        if (reset != null && (rows.single['created_at'] as int) < reset) return;
-        revision = rows.single['source_revision'] as int;
-        sequence = rows.single['source_ingest_seq'] as int;
-        if (sequence <= 0 || sequence < cursor) return;
-      } else {
-        // A manual stop also outranks pending work not yet extracted.
-        sequence = max(cursor, int.tryParse(await BrainWorkFence.value(
-            txn, ConversationSourceStore.sequenceKey)) ?? 0);
-      }
       final active = (await txn.query('interaction_sessions',
           where: "status='active'", orderBy: 'updated_at DESC', limit: 1)).firstOrNull;
-      // Manually activated role cards own their own continuity. A delayed
-      // ordinary extraction cannot take over a subsequently activated card.
+      // Manually activated role cards own their own continuity.
       if (owner != null && active != null && active['source_reference_document_id'] != '') return;
-      if (owner != null && sequence == cursor &&
-          (action != 'end' || active?['source_message_id'] != owner)) return;
-      if (owner != null && cursor == 0) {
-        // A pre-upgrade session may have no decision cursor yet.
-        final previous = (await txn.rawQuery(
-          'SELECT s.status, m.source_ingest_seq AS seq FROM interaction_sessions s '
-          'JOIN messages m ON m.id=s.source_message_id '
-          'ORDER BY s.updated_at DESC, s.rowid DESC LIMIT 1')).firstOrNull;
-        final prior = previous?['seq'] as int? ?? 0;
-        if (sequence < prior || (sequence == prior && previous?['status'] == 'ended')) return;
+      final instruction = owner == null ? null : (await txn.rawQuery(
+          "SELECT id, source_revision, created_at, rowid AS seq FROM messages "
+          "WHERE id=? AND role='user'", [owner])).firstOrNull;
+      if (owner != null) {
+        if (instruction == null) return;
+        final reset = int.tryParse(await BrainWorkFence.value(txn, 'conversation_context_reset_at'));
+        if (reset != null && (instruction['created_at'] as int) < reset) return;
       }
-      await txn.insert('settings', {'key': cursorKey, 'value': '$sequence'},
-          conflictAlgorithm: ConflictAlgorithm.replace);
+      final revision = instruction?['source_revision'] as int?;
+      if (!await InteractionSessionUndo.acceptDecision(txn, instruction,
+          endingOwnScene: action == 'end' && active?['source_message_id'] == owner)) return;
       final now = DateTime.now().millisecondsSinceEpoch;
       final opening = action == 'open' &&
           (owner == null || active == null || active['source_message_id'] != owner);

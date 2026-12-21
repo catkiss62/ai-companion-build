@@ -34,6 +34,53 @@ abstract final class InteractionSessionUndo {
     return [];
   }
 
+  // Keep the newest decision even if the user ends an empty scene or
+  // withdraws an update. Ingest cursors change on source requalification.
+  // Compare message rowids only inside this transaction for timestamp ties.
+  static Future<bool> acceptDecision(DatabaseExecutor tx, _Row? instruction,
+      {required bool endingOwnScene}) async {
+    const key = 'interaction_decision_v1';
+    final saved = (await tx.query('settings', columns: ['value'],
+        where: 'key=?', whereArgs: [key])).firstOrNull;
+    _Row? previous;
+    if (saved == null) {
+      // Pre-upgrade sessions already have a source, but no separate cursor.
+      previous = (await tx.rawQuery(
+          'SELECT m.id, m.created_at FROM interaction_sessions s '
+          'JOIN messages m ON m.id=s.source_message_id '
+          'ORDER BY s.updated_at DESC, s.rowid DESC LIMIT 1')).firstOrNull;
+    } else {
+      try {
+        final data = jsonDecode(saved['value'] as String);
+        if (data is _Row && data['created_at'] is int && data['id'] is String) previous = data;
+      } on FormatException {
+        // Recover optional tracking metadata on the next valid decision.
+      }
+    }
+    // A manual stop outranks all already submitted user turns, including
+    // deferred proposals that have not yet opened their scene.
+    final next = instruction ?? (await tx.rawQuery(
+        "SELECT id, created_at, rowid AS seq FROM messages WHERE role='user' "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1")).firstOrNull;
+    if (next == null) return instruction == null;
+    if (previous != null) {
+      final cmp = (next['created_at'] as int).compareTo(previous['created_at'] as int);
+      if (cmp < 0) return instruction == null;
+      if (cmp == 0) {
+        if (next['id'] == previous['id']) return instruction == null || endingOwnScene;
+        final before = (await tx.rawQuery('SELECT rowid AS seq FROM messages WHERE id=?',
+            [previous['id']])).firstOrNull;
+        if (before == null || (before['seq'] as int) >= (next['seq'] as int)) {
+          return instruction == null;
+        }
+      }
+    }
+    await tx.insert('settings', {'key': key, 'value': jsonEncode({
+      'id': next['id'], 'created_at': next['created_at'],
+    })}, conflictAlgorithm: ConflictAlgorithm.replace);
+    return true;
+  }
+
   static Future<void> clear(DatabaseExecutor tx) async {
     await tx.delete('settings', where: 'key=?', whereArgs: [_key]);
   }

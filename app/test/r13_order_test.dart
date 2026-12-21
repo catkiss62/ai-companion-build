@@ -157,6 +157,26 @@ void main() {
     });
   }
 
+  test('a partly committed source is not counted again on manual extraction', () async {
+    await checkpoint();
+    final old = jsonDecode((await row(1))['result_json'] as String) as Map;
+    await MemoryExtractor(db:db, client:client, desireEngine:DesireEngine(db))
+        .applyMemoryProposals(proposal['memories'], 'a1',
+            userText:'我的书桌是橡木做的', userMessageId:'u1', localSnapshots:{},
+            localTimeSources:old[PostTurnReextract.sourcesKey],
+            requireTimeSources:true, knowledgeReferenceActive:false);
+    final before = (await db.listMemories()).single;
+    await restore();
+    await drain(maxJobs:1);
+    expect((await row(1))['status'],'failed');
+    expect(await db.retryFailedPostTurnJobsManually(reextractExpired:true),1);
+    await drain(maxJobs:1);
+    final after = (await db.listMemories()).single;
+    expect((await row(1))['status'],'done');
+    expect(after.id, before.id);
+    expect(after.evidenceCount, before.evidenceCount);
+  });
+
   test('already applied phase is not extracted twice after restore', () async {
     await checkpoint(applied:true);
     await restore();
@@ -199,6 +219,24 @@ void main() {
     await scene(4,'open');
     expect((await db.activeInteractionSession())!.title,'场景4');
   });
+
+  for (final tied in [false, true]) {
+    test('requalifying an earlier source cannot advance a scene (tie=$tied)', () async {
+      await turn(1); await turn(2);
+      final sql = await db.database;
+      if (tied) {
+        await sql.rawUpdate("UPDATE messages SET created_at=(SELECT created_at FROM messages WHERE id='u2') WHERE id='u1'");
+      }
+      await scene(2,'open');
+      await sql.rawUpdate("UPDATE messages SET source_ingest_seq=999 WHERE id='u1'");
+      await scene(1,'end');
+      expect((await db.activeInteractionSession())!.title,'场景2');
+      await db.applyInteractionSessionUpdate(action:'end');
+      await sql.rawUpdate("UPDATE messages SET source_ingest_seq=1000 WHERE id='u2'");
+      await scene(2,'open');
+      expect(await db.activeInteractionSession(),isNull);
+    });
+  }
 
   test('end without an active row survives restore and late opening', () async {
     await turn(1); await turn(2);
