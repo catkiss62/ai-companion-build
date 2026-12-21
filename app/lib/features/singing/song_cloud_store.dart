@@ -9,9 +9,14 @@ import 'package:http/io_client.dart';
 /// Only fixed messages may reach UI/diagnostics. Never include request headers,
 /// signed URLs, exception text or remote response bodies.
 class SongCloudFailure implements Exception {
-  const SongCloudFailure(this.message, {this.missing = false});
+  const SongCloudFailure(this.message, {
+    this.missing = false,
+    this.invalidRecording = false,
+  });
   final String message;
   final bool missing;
+  // Only errors confined to one asset may be skipped by a batch.
+  final bool invalidRecording;
 
   @override
   String toString() => message;
@@ -46,7 +51,10 @@ class SongCloudStore {
   static const _binary = 'application/octet-stream';
   static const _wait = Duration(seconds: 30);
   static const _missing = SongCloudFailure('云端没有对应的歌曲', missing: true);
-  static const _invalid = SongCloudFailure('云端歌曲不完整或校验不一致，未覆盖任何文件');
+  static const _invalid = SongCloudFailure(
+    '云端歌曲不完整或校验不一致，未覆盖任何文件',
+    invalidRecording: true,
+  );
   static const _permission = SongCloudFailure('请检查 Token 对歌曲仓库的访问权限及 GitHub 额度');
   static const _network = SongCloudFailure('连接 GitHub 失败，请检查网络或 VPN');
   final String _token;

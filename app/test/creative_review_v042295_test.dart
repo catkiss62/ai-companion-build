@@ -5,6 +5,7 @@ import 'package:ai_companion_localfirst/core/creative/creative_autonomy_policy.d
 import 'package:ai_companion_localfirst/core/creative/creative_contract.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_store.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_inspiration_engine.dart';
+import 'package:ai_companion_localfirst/core/self/dream_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -81,6 +82,20 @@ void main() {
     () async {
       await store.setAutonomyEnabled(true);
       final count = CreativeAutonomyPolicy.maxIdeas;
+      // R11 requires a live quote for manual resume. Keep the archive source
+      // distinct from the fresh message used for the new hold after restore.
+      await db.insertMessage(
+        ChatMessage(
+          id: 'archive-input',
+          role: 'user',
+          content: '落日把整片山坡染成了橘色。',
+          createdAt: now.subtract(const Duration(hours: 1)),
+        ),
+      );
+      final source = (await DreamStore.originals(
+        await db.database,
+        const ['chat:archive-input'],
+      )).values.single;
       await db.setSetting(
         CreativeAutonomyPolicy.stateKey,
         jsonEncode({
@@ -91,7 +106,13 @@ void main() {
                 'id': 'old-$i',
                 'brief': '旧构思$i',
                 'motive': '当时的想法',
-                'evidence': [],
+                'evidence': [
+                  {
+                    'id': source.id,
+                    'quote': source.text,
+                    'fingerprint': source.fingerprint,
+                  },
+                ],
                 'status': 'held',
               },
           ],
@@ -129,6 +150,27 @@ void main() {
       );
     },
   );
+  test('a restored idea without evidence stays frozen and cannot be resumed', () async {
+    await store.setAutonomyEnabled(true);
+    await db.setSetting(
+      CreativeAutonomyPolicy.stateKey,
+      jsonEncode({
+        'schema': 1,
+        'ideas': [
+          {
+            'id': 'unverified',
+            'brief': '旧构思',
+            'motive': '当时的想法',
+            'evidence': [],
+            'status': 'held',
+          },
+        ],
+      }),
+    );
+    await restore();
+    expect(((await state())['ideas'] as List).single['restore_frozen'], isTrue);
+    expect(await store.restoreChoices(), isEmpty);
+  });
   test(
     'an ordinary first batch of excluded material advances to newer eligible experience',
     () async {

@@ -127,10 +127,14 @@ void main() {
     await store.upload(_sha, source);
     expect(server.requests.last.method, 'GET');
     server.asset['state'] = 'starter';
-    await expectLater(store.upload(_sha, source), throwsA(isA<SongCloudFailure>()));
+    final rejected = throwsA(isA<SongCloudFailure>()
+        .having((error) => error.invalidRecording, 'isolated asset error', isTrue));
+    await expectLater(store.upload(_sha, source), rejected);
+    await expectLater(store.download(_sha, output), rejected);
+    expect(await output.exists(), isFalse);
     server.asset['state'] = 'uploaded';
     server.asset['digest'] = 'incorrect';
-    await expectLater(store.upload(_sha, source), throwsA(isA<SongCloudFailure>()));
+    await expectLater(store.upload(_sha, source), rejected);
     expect(server.requests.where((r) => r.method == 'POST'), hasLength(1));
     expect(server.requests.any((r) => r.method == 'DELETE'), isFalse);
   });

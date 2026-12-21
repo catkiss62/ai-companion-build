@@ -46,10 +46,20 @@ Uint8List _wave() {
 class _Cloud implements SongCloudStore {
   final calls = <String>[];
   final uploads = <String>[];
+  String? broken;
+  bool denied = false;
+  void _check(String digest) {
+    if (denied) throw const SongCloudFailure('权限不足');
+    if (digest == broken) {
+      throw const SongCloudFailure('云端校验失败', invalidRecording: true);
+    }
+  }
+
   Future<void> Function()? beforePublish;
   @override
   Future<void> download(String digest, File destination) async {
     calls.add(digest);
+    _check(digest);
     final bytes = _wave();
     // Same valid header and duration, wrong audio on the first request.
     if (calls.length == 1) bytes[44] = 1;
@@ -65,6 +75,7 @@ class _Cloud implements SongCloudStore {
   Future<void> upload(String digest, File source) async {
     expect(digest, sha256.convert(await source.readAsBytes()).toString());
     uploads.add(digest);
+    _check(digest);
   }
 }
 
@@ -72,6 +83,82 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
   databaseFactory = databaseFactoryFfi;
+
+  test('a bad remote asset cannot block later takes or mark a duplicate as '
+      'backed up, and a verified legacy download survives restart', () async {
+    final root = await Directory.systemTemp.createTemp('r125-batch');
+    addTearDown(() => root.delete(recursive: true));
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    await db.setSetting('active_brain', '1');
+    const channel = MethodChannel('little_whale/song_backup');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async =>
+        call.method == 'readToken' ? 'mock-local-song-credential' : true);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final cloud = _Cloud();
+    SingingService open() => SingingService(
+      database: db, cloudStore: (_) => cloud,
+      supportDirectory: () async => root,
+      cacheDirectory: () async => Directory('${root.path}/cache'),
+    );
+    final bad = _wave()..[44] = 5;
+    final broken = sha256.convert(bad).toString();
+    final good = sha256.convert(_wave()).toString();
+    cloud.broken = broken;
+    final dir = await Directory('${root.path}/singing/songs').create(recursive: true);
+    final rows = <SingingJob>[];
+    for (var i = 0; i < 3; i++) {
+      final request = 'r125-batch-$i';
+      final card = SingingJob(
+        id: SingingJob.idForRequest(request), requestId: request,
+        attempt: '12345678-1234-4321-8123-123456789ab$i', scope: 'source',
+        title: 'Take', aCappella: true, createdAt: 1700000000000 - i,
+        status: 'completed', durationMs: 100, outputSha256: i < 2 ? broken : good,
+      );
+      rows.add(card);
+      await db.setSetting('singing_record_v1:${card.id}', jsonEncode(card.toMap()));
+      await File('${dir.path}/${card.id}.${card.attempt}.wav')
+          .writeAsBytes(i < 2 ? bad : _wave());
+    }
+    final source = open();
+    try {
+      await source.initialize();
+      cloud.denied = true;
+      expect(await source.cloud.uploadAll(), contains('权限不足'));
+      expect(cloud.uploads, [broken]);
+      cloud.denied = false;
+      cloud.uploads.clear();
+      expect(await source.cloud.uploadPending(), contains('2 首录音校验失败'));
+      expect(cloud.uploads, [broken, broken, good]);
+      expect(source.jobs.map((j) => j.backedUp), [false, false, true]);
+      for (final job in source.jobs) {
+        await File(job.outputPath).delete();
+      }
+    } finally {
+      source.dispose();
+    }
+    // Simulate the older snapshot exported before the successful upload.
+    final key = 'singing_record_v1:${rows.last.id}';
+    await db.setSetting(key, jsonEncode(rows.last.toMap()));
+    final restored = open();
+    try {
+      await restored.initialize();
+      expect(restored.jobs.last.backedUp, isFalse);
+      expect(await restored.cloud.downloadAll(), contains('2 首录音校验失败'));
+      expect(cloud.calls, [broken, broken, good]);
+      expect(restored.jobs.map((j) => j.playable), [false, false, true]);
+      expect(jsonDecode((await db.getSetting(key))!)['cloudSha256'], good);
+    } finally {
+      restored.dispose();
+    }
+    final reopened = open();
+    addTearDown(reopened.dispose);
+    await reopened.initialize();
+    expect(reopened.jobs.last.backedUp, isTrue);
+    expect(reopened.jobs.last.playable, isTrue);
+    expect(await File(reopened.jobs.last.outputPath).readAsBytes(), orderedEquals(_wave()));
+  });
 
   test('R12.5 restore a missing take, re-export, reject a wrong WAV and '
       'recover the original recording with its performance data', () async {

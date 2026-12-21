@@ -150,7 +150,7 @@ class SongBackup extends ChangeNotifier {
     final generation = ++_generation;
     if (!background) _publish('正在连接 GitHub…');
     var result = '';
-    var count = 0, missing = 0, skipped = 0, damaged = 0;
+    var count = 0, missing = 0, skipped = 0, damaged = 0, invalid = 0;
     try {
       await _songs.initialize();
       await _songs._checkScope();
@@ -171,7 +171,7 @@ class SongBackup extends ChangeNotifier {
       final cards = one == null
           ? _songs.jobs.where((j) => j.status == 'completed').toList()
           : [_current(one, generation)];
-      final seen = <String>{};
+      final verified = <String>{};
       for (final card in cards) {
         final job = _current(card, generation);
         if (upload && (!job.playable || (background && job.backedUp))) continue;
@@ -186,7 +186,7 @@ class SongBackup extends ChangeNotifier {
         _publish('${upload ? "正在备份" : "正在下载"} · ${job.versionTitle}');
         try {
           if (upload) {
-            if (!await _upload(job, file, generation, store, seen)) {
+            if (!await _upload(job, file, generation, store, verified)) {
               damaged++;
               continue;
             }
@@ -195,14 +195,20 @@ class SongBackup extends ChangeNotifier {
           }
           count++;
         } on SongCloudFailure catch (error) {
-          if (!error.missing) rethrow;
-          missing++;
+          if (error.missing) {
+            missing++;
+          } else if (one == null && error.invalidRecording) {
+            invalid++;
+          } else {
+            rethrow;
+          }
         }
       }
       _require(generation);
       result = [
         if (upload) '已核对并备份 $count 首' else '已下载 $count 首',
         if (damaged > 0) '$damaged 首本地录音缺失或损坏，已跳过',
+        if (invalid > 0) '$invalid 首录音校验失败，已跳过并保留原文件',
         if (missing > 0) '云端未找到 $missing 首',
         if (skipped > 0) '$skipped 首缺少校验值，需从有原件的设备补传后重新导出存档',
       ].join('，');
@@ -224,7 +230,7 @@ class SongBackup extends ChangeNotifier {
   }
 
   Future<bool> _upload(SingingJob card, File file, int generation,
-      SongCloudStore store, Set<String> seen) async {
+      SongCloudStore store, Set<String> verified) async {
     if (await SingingService.recordingDuration(file, card, refreshDigest: true) == null) {
       return false;
     }
@@ -236,7 +242,10 @@ class SongBackup extends ChangeNotifier {
       throw const SongCloudFailure('网络已变化，等待下次自动上传');
     }
     _current(card, generation);
-    if (seen.add(digest)) await store.upload(digest, file);
+    if (!verified.contains(digest)) {
+      await store.upload(digest, file);
+      verified.add(digest);
+    }
     await _songs._serial(() async {
       final live = _current(card, generation);
       if (live.backedUp) return;
@@ -254,24 +263,39 @@ class SongBackup extends ChangeNotifier {
 
   Future<void> _download(SingingJob card, File file, int generation,
       SongCloudStore store) async {
+    final owner = card.backedUp ? null : await _songs._captureOwner();
     _current(card, generation);
     final temp = File('${file.path}.${const Uuid().v4()}.download');
     try {
       await store.download(card.outputSha256, temp);
       if (await SingingService.recordingDuration(temp, card, refreshDigest: true) == null) {
-        throw const SongCloudFailure('下载的歌曲校验失败，未替换本地文件');
+        throw const SongCloudFailure(
+          '下载的歌曲校验失败，未替换本地文件',
+          invalidRecording: true,
+        );
       }
-      // Files only. No chat replay, new jobs or imported paths. Exclude a
-      // simultaneous rollback/delete between the DB check and atomic rename.
+      // Never replay chat or enqueue a render. Serialize a restore/delete
+      // against verification, recording metadata and the atomic rename.
       await _songs._serial(() async {
         final db = await _songs._db.database;
         await db.transaction((txn) async {
           final scope = await BrainWorkFence.value(txn, AppDatabase.videoRestoreScopeKey);
-          final raw = await BrainWorkFence.value(txn, '${SingingService._prefix}${card.id}');
+          final key = '${SingingService._prefix}${card.id}';
+          final raw = await BrainWorkFence.value(txn, key);
           final saved = SingingService._decode(raw, '');
           if (scope != _songs._scope || saved == null || saved.status != 'completed' ||
+              saved.id != card.id || saved.scope != card.scope ||
               saved.attempt != card.attempt || saved.outputSha256 != card.outputSha256) {
             throw _stale;
+          }
+          // Older snapshots may predate the successful upload. Only the
+          // active device can backfill that fact. Merge into the current row
+          // so a concurrent title edit is not lost. A failed rename rolls back.
+          if (!saved.backedUp && owner != null && await owner.matches(txn)) {
+            final row = jsonDecode(raw) as Map<String, dynamic>;
+            row['cloudSha256'] = saved.outputSha256;
+            await txn.update('settings', {'value': jsonEncode(row)},
+                where: 'key = ?', whereArgs: [key]);
           }
           _current(card, generation);
           await temp.rename(file.path);
