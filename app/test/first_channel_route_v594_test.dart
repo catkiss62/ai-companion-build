@@ -159,10 +159,12 @@ void main() {
       }
       expect(calls, hasLength(failures.length));
       expect(usage, isEmpty);
-      session = FirstChannelSession();
-      responder = (_) async => sse('data: {"error":{"message":"401 tokens"}}\n\ndata: [DONE]\n\n');
-      await expectLater(send(role: FirstChannelRole.direct, provider: provider).drain<void>(),
-          throwsFormatException);
+      for (final event in ['{"error":{"message":"401 tokens"}}', '{"choices":[{"finish_reason":"error"}]}']) {
+        session = FirstChannelSession();
+        responder = (_) async => sse('data: $event\n\ndata: [DONE]\n\n');
+        await expectLater(send(role: FirstChannelRole.direct, provider: provider).drain<void>(),
+            throwsFormatException);
+      }
     });
 
     test('R10 ordinary keepalive, empty choices and usage still work: $provider', () async {

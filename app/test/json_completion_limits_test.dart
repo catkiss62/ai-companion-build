@@ -37,14 +37,30 @@ void main() {
 
   for (final reason in ['length', 'content_filter', 'safety', 'error']) {
     test('explicit $reason cannot turn parseable partial JSON into success', () async {
-      final client = DeepSeekClient(client: MockClient((_) async => reply(reason)));
+      var calls = 0;
+      final client = DeepSeekClient(retryMalformedJson: true, client: MockClient((_) async {
+        calls++;
+        return reply(reason);
+      }));
       await expectLater(client.jsonCompletion(apiKey: 'test',
         model: DeepSeekModelProfile.flash, messages: messages),
         throwsA(isA<IncompleteJsonCompletionException>().having(
           (error) => error.finishReason, 'finish reason', reason)));
+      expect(calls, 1);
       client.close();
     });
   }
+
+  test('R10 a structured rejection still takes precedence over the JSON finish reason', () async {
+    final client = DeepSeekClient(client: MockClient((_) async => http.Response(
+      '{"choices":[{"error":{"code":403},"finish_reason":"error","message":{"content":"{}"}}]}',
+      200,
+    )));
+    addTearDown(client.close);
+    await expectLater(client.jsonCompletion(apiKey: 'test',
+      model: DeepSeekModelProfile.flash, messages: messages),
+      throwsA(isA<DeepSeekException>().having((e) => e.statusCode, 'status', 403)));
+  });
 
   for (final recovers in [true, false]) {
     test('exam retries malformed JSON once, recovers=$recovers', () async {

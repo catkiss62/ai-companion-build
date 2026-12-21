@@ -808,7 +808,7 @@ class DeepSeekClient {
         } on FormatException {
           throw const MalformedJsonCompletionException();
         }
-        _checkResponseError(root);
+        _checkResponseError(root, streaming: false);
         if (plan) {
           if (root['usage'] is Map) await _planCost({...costAttempt, 'usage': root['usage']});
         } else if (billable || runCostRecorder != null) {
@@ -910,15 +910,18 @@ class DeepSeekClient {
 
   // Fail before a same-frame stop, tool fragment or usage-only frame can
   // mask the error. The generation owner keeps any already displayed text.
-  static void _checkResponseError(Map frame, {bool errorEvent = false}) {
+  static void _checkResponseError(Map frame, {bool errorEvent = false, bool streaming = true}) {
     final choices = frame['choices'];
     final choice = choices is List && choices.isNotEmpty ? choices.first : null;
-    final failedChoice = choice is Map &&
-        (choice['error'] != null || choice['finish_reason'] == 'error');
+    final choiceError = choice is Map && choice['error'] != null;
+    final failedFinish = choice is Map && choice['finish_reason'] == 'error';
     final status = FirstChannelFailure.embeddedStatus(frame) ??
-        (failedChoice ? FirstChannelFailure.embeddedStatus(choice as Map) : null);
+        (choice is Map && (choiceError || failedFinish) ? FirstChannelFailure.embeddedStatus(choice) : null);
     if (status != null) throw DeepSeekException(status, '接口拒绝了本次请求');
-    if (errorEvent || frame['type'] == 'error' || frame['error'] != null || failedChoice) {
+    // Non-streaming JSON records usage and classifies all non-stop reasons
+    // together as IncompleteJsonCompletionException before parsing content.
+    if (errorEvent || frame['type'] == 'error' || frame['error'] != null ||
+        choiceError || (streaming && failedFinish)) {
       throw const FormatException('接口返回错误事件');
     }
   }

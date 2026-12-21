@@ -42,7 +42,7 @@ jobs:
           python3 tools/validate_v04280_connection_retirement.py
           python3 tools/validate_first_channel_routes.py
           flutter test --timeout 150s --reporter expanded \
-            test/r10_*_test.dart test/model_dialogue_*_test.dart test/first_channel_generation_v594_test.dart \
+            test/r10_*_test.dart test/json_completion_limits_test.dart test/model_dialogue_*_test.dart test/first_channel_generation_v594_test.dart \
             test/first_channel_route_v594_test.dart test/first_channel_trace_v595_test.dart test/first_channel_trace_storage_v595_test.dart \
             test/first_plan_storage_v594_test.dart test/first_channel_settings_test.dart test/creative_delivery_test.dart \
             test/manual_ds_reply_confirmation_v042125_test.dart test/manual_deepseek_takeover_v042123_test.dart test/third_channel_chat_v042149_test.dart \
