@@ -46,6 +46,7 @@ Uint8List _wave() {
 class _Cloud implements SongCloudStore {
   final calls = <String>[];
   final uploads = <String>[];
+  Future<void> Function()? beforePublish;
   @override
   Future<void> download(String digest, File destination) async {
     calls.add(digest);
@@ -53,6 +54,7 @@ class _Cloud implements SongCloudStore {
     // Same valid header and duration, wrong audio on the first request.
     if (calls.length == 1) bytes[44] = 1;
     await destination.writeAsBytes(bytes);
+    await beforePublish?.call();
   }
 
   @override
@@ -84,10 +86,12 @@ void main() {
     const channel = MethodChannel('little_whale/song_backup');
     const secret = 'mock-local-song-credential';
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    bool automatic = false, wifi = false;
     messenger.setMockMethodCallHandler(channel, (call) async => switch (call.method) {
       'readToken' => secret,
-      'auto' => false,
-      'wifiOnly' || 'wifi' || 'online' => true,
+      'auto' => automatic,
+      'wifi' => wifi,
+      'wifiOnly' || 'online' => true,
       _ => null,
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
@@ -130,11 +134,20 @@ void main() {
     try {
       await original.initialize();
       expect(original.jobs.single.hasRecordingKey, isFalse);
-      final first = original.cloud.uploadAll();
+      await original.cloud.uploadPending();
+      expect(cloud.uploads, isEmpty);
+      automatic = true;
+      await original.cloud.uploadPending();
+      expect(cloud.uploads, isEmpty);
+      wifi = true;
+      final first = original.cloud.uploadPending();
       final duplicate = original.cloud.uploadAll();
       await Future.wait([first, duplicate]);
       expect(cloud.uploads, [digest]);
       expect(original.jobs.single.backedUp, isTrue);
+      await original.cloud.uploadPending();
+      expect(cloud.uploads, [digest]);
+      automatic = false;
     } finally {
       original.dispose();
     }
@@ -206,5 +219,13 @@ void main() {
     expect(ready.outputPath, file.path);
     expect(await file.readAsBytes(), orderedEquals(bytes));
     expect(await SingingService.recordingDuration(file, ready, refreshDigest: true), 100);
+
+    // Stale in-memory card cannot recreate a song removed by a different engine.
+    await file.delete();
+    cloud.beforePublish = () async { await db.setSetting(key, '{}'); };
+    await service.cloud.download(ready);
+    expect(cloud.calls.length, 3);
+    expect(await file.exists(), isFalse);
+    expect(await file.parent.list().where((e) => e.path.endsWith('.download')).isEmpty, isTrue);
   });
 }

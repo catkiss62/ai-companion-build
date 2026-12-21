@@ -48,7 +48,7 @@ class SongBackup extends ChangeNotifier {
         _schedule(const Duration(seconds: 20));
         return;
       }
-      await _transfer(upload: true, background: true);
+      await uploadPending();
       if (_pending && automatic && configured) {
         _schedule(const Duration(minutes: 15));
       }
@@ -117,6 +117,7 @@ class SongBackup extends ChangeNotifier {
   Future<String> setWifiOnly(bool enabled) =>
       _save('saveWifiOnly', enabled, enabled ? '仅在 Wi-Fi 下自动上传' : '允许使用移动网络自动上传');
   Future<String> check() => _transfer(test: true);
+  Future<String> uploadPending() => _transfer(upload: true, background: true);
   Future<String> uploadAll() => _transfer(upload: true);
   Future<String> downloadAll() => _transfer();
   Future<String> download(SingingJob job) => _transfer(one: job);
@@ -149,12 +150,13 @@ class SongBackup extends ChangeNotifier {
     final generation = ++_generation;
     if (!background) _publish('正在连接 GitHub…');
     var result = '';
-    var count = 0, missing = 0, skipped = 0;
+    var count = 0, missing = 0, skipped = 0, damaged = 0;
     try {
       await _songs.initialize();
+      await _songs._checkScope();
       final token = await _settings();
       _require(generation);
-      if (background && (!automatic || !configured)) return '';
+      if (background && (!automatic || !configured)) return result = message;
       if (!configured) throw const SongCloudFailure('请先在「数据与高级 → 歌曲云端备份」保存 Token');
       if (background && !await _connected()) {
         return result = wifiOnly ? '等待可用的 Wi-Fi' : '等待网络连接';
@@ -184,7 +186,10 @@ class SongBackup extends ChangeNotifier {
         _publish('${upload ? "正在备份" : "正在下载"} · ${job.versionTitle}');
         try {
           if (upload) {
-            await _upload(job, file, generation, store, seen);
+            if (!await _upload(job, file, generation, store, seen)) {
+              damaged++;
+              continue;
+            }
           } else {
             await _download(job, file, generation, store);
           }
@@ -197,6 +202,7 @@ class SongBackup extends ChangeNotifier {
       _require(generation);
       result = [
         if (upload) '已核对并备份 $count 首' else '已下载 $count 首',
+        if (damaged > 0) '$damaged 首本地录音缺失或损坏，已跳过',
         if (missing > 0) '云端未找到 $missing 首',
         if (skipped > 0) '$skipped 首缺少校验值，需从有原件的设备补传后重新导出存档',
       ].join('，');
@@ -217,10 +223,10 @@ class SongBackup extends ChangeNotifier {
     return result;
   }
 
-  Future<void> _upload(SingingJob card, File file, int generation,
+  Future<bool> _upload(SingingJob card, File file, int generation,
       SongCloudStore store, Set<String> seen) async {
     if (await SingingService.recordingDuration(file, card, refreshDigest: true) == null) {
-      throw const SongCloudFailure('本地歌曲缺失或校验失败，未上传');
+      return false;
     }
     final digest = await SingingService._hashRecording(file);
     final fence = await _songs._captureOwner();
@@ -240,8 +246,10 @@ class SongBackup extends ChangeNotifier {
         guard: (txn) => SingingChatRecords.stillSame(txn, live),
       );
       if (!saved) throw _stale;
+      _require(generation);
       _songs._refreshRecording(updated);
     });
+    return true;
   }
 
   Future<void> _download(SingingJob card, File file, int generation,
