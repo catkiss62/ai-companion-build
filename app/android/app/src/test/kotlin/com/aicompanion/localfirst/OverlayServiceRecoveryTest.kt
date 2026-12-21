@@ -405,7 +405,14 @@ class OverlayServiceRecoveryTest {
 
     @Test fun returningToTheVisibleTailAcknowledgesOnlyItsMessage() = withHistory { service, _, _ ->
         val root = get(service, "chatRoot") as FrameLayout
-        val list = ListView(root.context)
+        // This activity is a host, not a system overlay. Drive the window's
+        // visibility explicitly and lay out a non-empty bound row without
+        // depending on Robolectric's text metrics or a frame callback.
+        val list = object : ListView(root.context) {
+            var windowShown = true
+            override fun getWindowVisibility(): Int =
+                if (windowShown) android.view.View.VISIBLE else android.view.View.INVISIBLE
+        }
         root.addView(list, FrameLayout.LayoutParams(300, 200))
         set(service, "chatList", list)
         val page = invoke(service, "parseMessageList", rows(7..7)) as List<*>
@@ -415,8 +422,8 @@ class OverlayServiceRecoveryTest {
             override fun getItem(position: Int): Any = item
             override fun getItemId(position: Int) = position.toLong()
             override fun getView(position: Int, recycled: android.view.View?, parent: android.view.ViewGroup?) =
-                android.widget.TextView(root.context).apply {
-                    text = "visible"
+                android.view.View(root.context).apply {
+                    layoutParams = android.widget.AbsListView.LayoutParams(300, 64)
                     tag = listOf(item)
                 }
         }
@@ -424,7 +431,13 @@ class OverlayServiceRecoveryTest {
         fun exact(size: Int) = android.view.View.MeasureSpec.makeMeasureSpec(size, android.view.View.MeasureSpec.EXACTLY)
         list.measure(exact(300), exact(200))
         list.layout(0, 0, 300, 200)
+        assertTrue(root.isAttachedToWindow)
+        assertTrue(list.isShown)
         assertEquals(1, list.childCount)
+        assertEquals(0, list.lastVisiblePosition)
+        val row = list.getChildAt(0)
+        assertTrue(row.bottom > list.paddingTop && row.top < list.height - list.paddingBottom)
+        assertEquals(item, (row.tag as List<*>).first())
         seedUnread(service, "m7")
         set(service, "loadedMessages", page.toMutableList())
         invoke(service, "acknowledgeOverlayTail") // stale cache before first successful read
@@ -434,6 +447,12 @@ class OverlayServiceRecoveryTest {
         invoke(service, "acknowledgeOverlayTail") // looking at history
         assertEquals("m7", banner(service))
         assertEquals(1, invoke(service, "readUnread"))
+        list.windowShown = false
+        invoke(service, "followLatestMessages")
+        assertEquals("m7", banner(service))
+        assertEquals(1, invoke(service, "readUnread"))
+        assertEquals(true, get(service, "pendingReadReceipt"))
+        list.windowShown = true
         invoke(service, "followLatestMessages")
         assertNull(banner(service))
         assertEquals(0, invoke(service, "readUnread"))
