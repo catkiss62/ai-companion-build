@@ -36,6 +36,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Shared thinking mode, original recall and memory exam continuity
+        working-directory: app
+        run: |
+          python3 tools/validate_v04280_connection_retirement.py
+          flutter test --timeout 150s --reporter expanded \
+            test/r12_*_test.dart test/overlay_submission_v042133_test.dart test/r09_completed_reply_test.dart \
+            test/original_recall_test.dart test/conversation_history_v042126_test.dart test/memory_exam_22_test.dart \
+            test/memory_withdrawal_v608_test.dart test/r11_support_test.dart test/r11_attribution_test.dart
       - name: Memory attribution, independent evidence, interaction rollback and creative sources
         working-directory: app
         run: |

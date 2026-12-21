@@ -5569,6 +5569,14 @@ class AppDatabase {
     }
   }
 
+  // Read the switch and accept the user turn in one transaction. A second
+  // Flutter engine can stay alive across any number of foreground changes.
+  // A caller's explicit default is only for stores without a preference.
+  static bool _turnDeepThinking(Map<String, String> settings, bool fallback) =>
+      settings.containsKey('deep_thinking_enabled')
+          ? settings['deep_thinking_enabled'] == '1'
+          : fallback;
+
   Future<void> insertMessageWithAttachments(
     ChatMessage message,
     List<MessageAttachment> attachments, {
@@ -5586,8 +5594,8 @@ class AppDatabase {
       final settingsRows = await txn.query(
         'settings',
         columns: const ['key', 'value'],
-        where: 'key IN (?, ?)',
-        whereArgs: const ['active_brain', 'transfer_lock'],
+        where: 'key IN (?, ?, ?)',
+        whereArgs: const ['active_brain', 'transfer_lock', 'deep_thinking_enabled'],
       );
       final settings = <String, String>{
         for (final row in settingsRows)
@@ -5602,7 +5610,8 @@ class AppDatabase {
       if (message.isUser) await _requireImageTurnAvailable(txn);
       await ConversationSourceStore.insertMessage(
         txn,
-        {...(await _userMessageWithFormContext(txn, message)), 'deep_thinking': deepThinking ? 1 : 0},
+        {...(await _userMessageWithFormContext(txn, message)), 'deep_thinking':
+            (message.isUser ? _turnDeepThinking(settings, deepThinking) : deepThinking) ? 1 : 0},
         conflictAlgorithm: ConflictAlgorithm.abort,
       );
       await _captureUserTurnControlContext(txn, message, imageVisionRoute: imageVisionRoute);
@@ -7514,9 +7523,12 @@ class AppDatabase {
           await txn.delete('settings', where: 'key = ?', whereArgs: [row['key']]);
         }
       }
+      final turnDeepThinking = _turnDeepThinking(
+          settings, notificationTarget == null && deepThinking);
       await ConversationSourceStore.insertMessage(
         txn,
-        await _userMessageWithFormContext(txn, user),
+        {...(await _userMessageWithFormContext(txn, user)),
+          'deep_thinking': turnDeepThinking ? 1 : 0},
         conflictAlgorithm: ConflictAlgorithm.abort,
       );
       if (singingIntent != null) {
@@ -7551,10 +7563,7 @@ class AppDatabase {
         'model': model,
         'reasoning_effort': firstChannelEffort.isEmpty ? reasoningEffort : firstChannelEffort,
         'thinking': thinking ? 1 : 0,
-        // A long-lived notification engine may predate the foreground switch.
-        // Snapshot the shared value only on the first durable acceptance.
-        'deep_thinking': (notificationTarget == null
-            ? deepThinking : settings['deep_thinking_enabled'] == '1') ? 1 : 0,
+        'deep_thinking': turnDeepThinking ? 1 : 0,
         'partial_reasoning': '',
         'partial_content': '',
         'form_context_json': '',

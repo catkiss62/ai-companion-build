@@ -578,6 +578,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     unawaited(_checkNotificationReplies());
     _refreshLanguage().ignore();
     try {
+      await controller.refreshDeepThinking();
       await controller.syncExternalMessages();
       if (!mounted || !_chatVisible || epoch != _chatOpenEpoch) return;
       _scheduleReadCheck();

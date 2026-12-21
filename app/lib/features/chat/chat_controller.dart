@@ -228,9 +228,33 @@ class ChatController extends ChangeNotifier {
   String? incompleteReplyJobId;
   bool deepThinking = false;
 
-  Future<void> setDeepThinking(bool value) async {
-    await db.setSetting('deep_thinking_enabled', value ? '1' : '0');
-    deepThinking = value;
+  Future<void>? _thinkingWrite;
+  int _thinkingRevision = 0;
+
+  Future<void> setDeepThinking(bool value) {
+    final revision = ++_thinkingRevision;
+    final previous = _thinkingWrite;
+    Future<void> save() async {
+      await previous;
+      try {
+        await db.setSetting('deep_thinking_enabled', value ? '1' : '0');
+        deepThinking = value;
+        _safeNotify();
+      } catch (_) {
+        _showTemporaryHint('未能保存深度思考设置，请重试。');
+      } finally {
+        if (revision == _thinkingRevision) _thinkingWrite = null;
+      }
+    }
+    return _thinkingWrite = save();
+  }
+
+  Future<void> refreshDeepThinking() async {
+    final revision = _thinkingRevision;
+    await _thinkingWrite;
+    final enabled = await db.getSetting('deep_thinking_enabled') == '1';
+    if (_disposed || revision != _thinkingRevision || enabled == deepThinking) return;
+    deepThinking = enabled;
     _safeNotify();
   }
 
@@ -517,7 +541,7 @@ class ChatController extends ChangeNotifier {
       _secondChannelEnabled = (await secureConfig.readChatProvider()).isGeminiRelay;
       _thirdChannelEnabled = await _readThirdEnabled();
       nsfwActive = (await db.getSetting('nsfw_active')) == '1';
-      deepThinking = (await db.getSetting('deep_thinking_enabled')) == '1';
+      await refreshDeepThinking();
       messages = await db.recentMessages(limit: 120);
       generationInterruptions =
           await db.recentGenerationInterruptions(limit: 20);
@@ -584,7 +608,7 @@ class ChatController extends ChangeNotifier {
   }
 
   Future<void> reload() async {
-    deepThinking = (await db.getSetting('deep_thinking_enabled')) == '1';
+    await refreshDeepThinking();
     messages = await db.recentMessages(limit: 120);
     generationInterruptions =
         await db.recentGenerationInterruptions(limit: 20);
@@ -911,7 +935,6 @@ class ChatController extends ChangeNotifier {
   }) async {
     if (drafts.isEmpty) return false;
     final draft = drafts.first;
-    final turnDeepThinking = deepThinking;
     if (generationActive || savingImage || analyzingImage) {
       onTurnBlocked?.call();
       return false;
@@ -921,6 +944,7 @@ class ChatController extends ChangeNotifier {
     _safeNotify();
     final committed = <MessageAttachment>[];
     try {
+      await _thinkingWrite;
       if (!await canStartTurn()) {
         onTurnBlocked?.call();
         return false;
@@ -993,7 +1017,7 @@ class ChatController extends ChangeNotifier {
           expectsReply: false,
         );
         await db.insertMessageWithAttachments(message, committed,
-          deepThinking: turnDeepThinking, imageVisionRoute: visionRoute);
+          imageVisionRoute: visionRoute);
         return message;
       }, db: db);
       _visionFallbackMessageId = null;
@@ -1484,7 +1508,6 @@ class ChatController extends ChangeNotifier {
     bool Function()? submissionCancelled,
   }) async {
     final text = raw.trim();
-    final turnDeepThinking = deepThinking;
     final hasSticker = userStickerPack != null && userSticker != null;
     if (text.isEmpty && !hasSticker) {
       return false;
@@ -1522,6 +1545,7 @@ class ChatController extends ChangeNotifier {
     sending = true;
     _safeNotify();
     try {
+    await _thinkingWrite;
     await _stopTurnAudio();
     checkSubmission();
     if ((await db.getSetting('transfer_lock')) == '1') {
@@ -1620,7 +1644,6 @@ class ChatController extends ChangeNotifier {
           model: model.apiName,
           reasoningEffort: effort.apiName,
           thinking: true,
-          deepThinking: turnDeepThinking,
           singingIntent: songError == null ? newSong?.toMap() : null,
           creativeContext: workContext?.data,
           creativeFence: workContext?.fence,
