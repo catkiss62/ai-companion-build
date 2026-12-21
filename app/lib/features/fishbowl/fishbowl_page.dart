@@ -11,6 +11,7 @@ import '../../core/fishbowl/island_store.dart';
 import '../../core/fishbowl/island_guide.dart';
 import '../../core/presentation/twilight_harbor.dart';
 import 'island_songs.dart';
+import 'island_photos.dart';
 
 part 'island_activity.dart';
 part 'island_session_card.dart';
@@ -590,6 +591,21 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                   key: ValueKey((nonce, f['synced'])),
                   service: service,
                   nonce: nonce,
+                ),
+              if (f['enabled'] == true)
+                Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.photo_library_outlined),
+                    title: const Text('岛上相册'),
+                    subtitle: const Text('在线查看最近的照片和绘画'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () {
+                      final binding = nonce;
+                      final island = service;
+                      final page = IslandPhotosPage(load: () => island.browseIslandAlbum(binding));
+                      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+                    },
+                  ),
                 ),
               _ActivityTabs(showingDecisions, _selectTab),
               if (showingDecisions) ...[

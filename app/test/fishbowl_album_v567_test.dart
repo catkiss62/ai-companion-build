@@ -71,6 +71,7 @@ void main() {
   late DateTime now;
   late List<Map> items, events;
   late List<String> files;
+  late List<String> thumbs;
   late List<int> body;
   late bool stale;
   late bool rich;
@@ -124,6 +125,7 @@ void main() {
     events = [];
     items = [entry];
     files = [];
+    thumbs = [];
     body = await _photoBytes();
     stale = false;
     rich = false;
@@ -135,8 +137,8 @@ void main() {
       client: IslandClient(
         open: () => MockClient((req) async {
           final action = req.url.pathSegments.last;
-          if (action == 'file') {
-            files.add(req.url.pathSegments[3]);
+          if (action == 'file' || action == 'thumb') {
+            (action == 'file' ? files : thumbs).add(req.url.pathSegments[3]);
             expect(req.url.host, 'fishbowltown.com');
             expect(req.headers.containsKey('Authorization'), isFalse);
             return http.Response.bytes(
@@ -203,6 +205,51 @@ void main() {
       });
     }
   }
+
+  test('R12.6 album browsing is lazy, isolated and does not store images', () async {
+    const art = 'al_00000000000000ac';
+    items = [
+      {...entry, 'ts': 10},
+      {...entry, 'kind': 'paint', 'item_id': art, 'ts': 20},
+      {...entry, 'item_id': art},
+      {...entry, 'item_id': 'al_1111111111111111', 'private': true},
+      {...entry, 'item_id': 'al_2222222222222222', 'state': 'making'},
+      {...entry, 'item_id': 'al_3333333333333333', 'fish_id': 'other'},
+      {...entry, 'item_id': 'al_4444444444444444', 'kind': 'song'},
+      {...entry, 'item_id': '../file'},
+    ];
+    final album = await service.browseIslandAlbum('n');
+    expect(album.photos, hasLength(2));
+    expect(album.photos.first.painting, isTrue);
+    expect(thumbs, isEmpty);
+    expect(files, isEmpty);
+    expect(await album.photos.first.thumbnail(), orderedEquals(body));
+    expect(thumbs, [art]);
+    expect(files, isEmpty);
+    expect(await album.photos.last.original(), orderedEquals(body));
+    expect(files, [imageId]);
+    expect(await local.query('island_album_inbox'), isEmpty);
+    expect(await app.companionAlbumItems(), isEmpty);
+    expect(await app.allMediaBlobs(), isEmpty);
+    await service.store.setEnabled('f1', false);
+    await service.store.setEnabled('f1', true);
+    expect(await album.current(), isFalse);
+    await expectLater(album.photos.first.original(), throwsA(isA<IslandError>()));
+    expect(files, [imageId]);
+  });
+
+  test('R12.6 rejects stale or wrong account lists and broken images', () async {
+    stale = true;
+    await expectLater(service.browseIslandAlbum('n'), throwsA(isA<IslandError>()));
+    stale = false;
+    account = 'f2';
+    await expectLater(service.browseIslandAlbum('n'), throwsA(isA<IslandError>()));
+    account = 'f1';
+    final album = await service.browseIslandAlbum('n');
+    body = utf8.encode('<html>not a photo</html>');
+    await expectLater(album.photos.single.thumbnail(), throwsA(isA<IslandError>()));
+    expect(files, isEmpty);
+  });
 
   test(
     'upgrading an existing device preserves shares and stale offers cannot exceed the cap',

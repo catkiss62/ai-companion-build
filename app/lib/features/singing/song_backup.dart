@@ -157,7 +157,7 @@ class SongBackup extends ChangeNotifier {
       final token = await _settings();
       _require(generation);
       if (background && (!automatic || !configured)) return result = message;
-      if (!configured) throw const SongCloudFailure('请先在「数据与高级 → 歌曲云端备份」保存 Token');
+      if (!configured) throw const SongCloudFailure('请先在「唱歌记录 → 歌曲云端备份」保存 Token');
       if (background && !await _connected()) {
         return result = wifiOnly ? '等待可用的 Wi-Fi' : '等待网络连接';
       }

@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../../widgets/microphone_icon.dart';
 import '../../widgets/media_task_progress.dart';
 import 'singing_backdrop.dart';
+import 'song_backup_page.dart';
 import 'singing_playback.dart';
 import 'record_disc.dart';
 import 'qq_singing_inbox.dart';
@@ -343,6 +344,17 @@ class _SingingRecordsPageState extends State<SingingRecordsPage> {
                               ],
                             ),
                           ],
+                        ),
+                      ),
+                    ),
+                    Card(
+                      margin: const EdgeInsets.only(bottom: 5),
+                      child: ListTile(
+                        leading: const Icon(Icons.cloud_sync_outlined),
+                        title: const Text('歌曲云端备份'),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(builder: (_) => const SongBackupPage()),
                         ),
                       ),
                     ),

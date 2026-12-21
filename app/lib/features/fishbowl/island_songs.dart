@@ -34,7 +34,11 @@ class IslandSongTile extends StatelessWidget {
               trailing: const Icon(Icons.play_circle_outline),
               onTap: () => showDialog<void>(
                 context: context,
-                builder: (_) => _SongPlayer(service, nonce, song),
+                builder: (_) => IslandSongPlayer(
+                  title: song.title,
+                  load: () => service.readAlbumSong(nonce, song),
+                  current: () => service.activeBinding(nonce),
+                ),
               ),
             ),
         ],
@@ -43,21 +47,26 @@ class IslandSongTile extends StatelessWidget {
   }
 }
 
-class _SongPlayer extends StatefulWidget {
-  const _SongPlayer(this.service, this.nonce, this.song);
-  final IslandService service;
-  final String nonce;
-  final IslandAlbumSong song;
+class IslandSongPlayer extends StatefulWidget {
+  const IslandSongPlayer({
+    super.key, required this.title, required this.load, required this.current,
+  });
+  final String title;
+  final Future<List<int>> Function() load;
+  final Future<bool> Function() current;
+
   @override
-  State<_SongPlayer> createState() => _SongPlayerState();
+  State<IslandSongPlayer> createState() => _SongPlayerState();
 }
 
-class _SongPlayerState extends State<_SongPlayer> {
+class _SongPlayerState extends State<IslandSongPlayer> {
   static const _channel = MethodChannel('ai_companion/singing_playback');
   final _session = const Uuid().v4();
   Timer? _timer;
   bool _loading = true, _playing = false, _busy = false;
   int _position = 0, _duration = 0;
+  int? _preview, _pendingSeek;
+  String? _pendingControl;
   String? _error;
 
   @override
@@ -67,19 +76,25 @@ class _SongPlayerState extends State<_SongPlayer> {
   }
 
   Future<void> _command(String command) async {
-    if (_busy || !mounted) return;
+    if (!mounted || _error != null) return;
+    // Polling may already own the channel when a drag ends. Never drop
+    // the final seek or let a late poll replace the drag preview.
+    if (_busy) {
+      if (command == 'play' || command == 'pause') _pendingControl = command;
+      return;
+    }
+    final target = command == 'seek' ? _pendingSeek : null;
+    if (target != null) _pendingSeek = null;
     _busy = true;
     try {
       final opening = command == 'openIslandSong';
       final args = <String, Object>{'session': _session};
+      if (target != null) args['position'] = target;
       if (opening) {
-        final bytes = await widget.service.readAlbumSong(
-          widget.nonce,
-          widget.song,
-        );
+        final bytes = await widget.load();
         if (!mounted) return;
         args['bytes'] = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
-      } else if (!await widget.service.activeBinding(widget.nonce)) {
+      } else if (!await widget.current()) {
         throw const IslandError('绑定已变化，播放已停止。');
       }
       if (!mounted) return;
@@ -92,7 +107,8 @@ class _SongPlayerState extends State<_SongPlayer> {
         _loading = false;
         _playing = state['playing'] == true;
         _duration = (state['duration'] as num?)?.toInt() ?? 0;
-        _position = (state['position'] as num?)?.toInt() ?? 0;
+        // MediaPlayer.seekTo completes asynchronously.
+        _position = target ?? (state['position'] as num?)?.toInt() ?? 0;
       });
       _timer ??= Timer.periodic(
         const Duration(seconds: 1),
@@ -106,6 +122,15 @@ class _SongPlayerState extends State<_SongPlayer> {
       );
     } finally {
       _busy = false;
+      if (mounted && _error == null) {
+        if (_pendingSeek != null) {
+          unawaited(_command('seek'));
+        } else if (_pendingControl != null) {
+          final next = _pendingControl!;
+          _pendingControl = null;
+          unawaited(_command(next));
+        }
+      }
     }
   }
 
@@ -129,7 +154,7 @@ class _SongPlayerState extends State<_SongPlayer> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.song.title),
+    title: Text(widget.title),
     content: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -140,11 +165,25 @@ class _SongPlayerState extends State<_SongPlayer> {
           const SizedBox(height: 12),
           const Text('正在加载歌曲…'),
         ] else ...[
-          LinearProgressIndicator(
-            value: _duration > 0 ? (_position / _duration).clamp(0, 1) : 0,
+          Slider(
+            max: _duration > 0 ? _duration.toDouble() : 1.0,
+            value: _duration > 0
+                ? (_preview ?? _pendingSeek ?? _position).clamp(0, _duration).toDouble()
+                : 0.0,
+            semanticFormatterCallback: (value) => _time(value.round()),
+            onChanged: _duration <= 0 ? null : (value) {
+              setState(() => _preview = value.round());
+            },
+            onChangeEnd: (value) {
+              setState(() {
+                _preview = null;
+                _pendingSeek = value.round();
+                _position = value.round();
+              });
+              unawaited(_command('seek'));
+            },
           ),
-          const SizedBox(height: 8),
-          Text('${_time(_position)} / ${_time(_duration)}'),
+          Text('${_time(_preview ?? _pendingSeek ?? _position)} / ${_time(_duration)}'),
           IconButton.filledTonal(
             tooltip: _playing ? '暂停' : '播放',
             onPressed: () => _command(_playing ? 'pause' : 'play'),

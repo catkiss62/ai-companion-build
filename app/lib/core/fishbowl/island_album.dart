@@ -122,7 +122,67 @@ List<IslandAlbumSong> _albumSongs(Map result, String fish) {
   return List.unmodifiable(songs);
 }
 
+/// Browsing is separate from sharing, paid-order recovery and the local
+/// companion album. Only this snapshot knows the authenticated item IDs.
+final class IslandOnlinePhoto {
+  const IslandOnlinePhoto(this.caption, this.painting, this._load);
+  final String caption;
+  final bool painting;
+  final Future<Uint8List> Function(bool) _load;
+
+  Future<Uint8List> thumbnail() => _load(true);
+  Future<Uint8List> original() => _load(false);
+}
+
+final class IslandOnlineAlbum {
+  const IslandOnlineAlbum(this.photos, this.current);
+  final List<IslandOnlinePhoto> photos;
+  final Future<bool> Function() current;
+}
+
 extension IslandAlbum on IslandService {
+  Future<IslandOnlineAlbum> browseIslandAlbum(String nonce) async {
+    final b = await _require(nonce, enabled: true);
+    final fish = b['id'] as String;
+    final epoch = (await store.profile(fish, withBudget: false))['epoch'];
+    Future<bool> current() async =>
+        await activeBinding(nonce) &&
+        (await store.profile(fish, withBudget: false))['epoch'] == epoch;
+    Future<void> check() async {
+      if (!await current()) throw const IslandError('岛上账号或同步状态已变化。');
+    }
+
+    final response = await _readIslandAlbum(fish, b['token'] as String, index: false);
+    await check();
+    final seen = <String>{};
+    final items = _islandImages(response, fish)
+        .where((m) => seen.add(m['item_id'] as String))
+        .toList();
+    // Keep server order for undated items and ties.
+    int time(Map m) => islandEpoch(m['ts'] ?? m['created_at']) ?? 0;
+    final order = List<int>.generate(items.length, (i) => i)
+      ..sort((a, b) {
+        final byTime = time(items[b]).compareTo(time(items[a]));
+        return byTime == 0 ? a.compareTo(b) : byTime;
+      });
+    final photos = <IslandOnlinePhoto>[];
+    for (final index in order) {
+      final item = items[index];
+      final id = item['item_id'] as String;
+      photos.add(IslandOnlinePhoto(
+        IslandPhotoLibrary.caption(item), item['kind'] == 'paint',
+        (thumb) async {
+          await check();
+          final bytes = await _readIslandFile(fish, id, thumb: thumb);
+          await check();
+          IslandPhotoLibrary.mime(bytes);
+          return bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+        },
+      ));
+    }
+    return IslandOnlineAlbum(List.unmodifiable(photos), current);
+  }
+
   List<IslandAlbumSong> albumSongs(String nonce) {
     final cache = _songAlbums[this];
     return cache != null && cache.binding == nonce ? cache.songs : const [];
@@ -178,10 +238,10 @@ extension IslandAlbum on IslandService {
     }
   }
 
-  Future<List<int>> _readIslandFile(String fish, String id) async {
+  Future<List<int>> _readIslandFile(String fish, String id, {bool thumb = false}) async {
     await _readReady(fish, _albumReadLimit);
     try {
-      return await client.albumFile(id);
+      return await client.albumFile(id, thumb: thumb);
     } on IslandError catch (e) {
       await _readFailure(fish, _albumReadLimit, e);
       rethrow;

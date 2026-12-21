@@ -1,6 +1,5 @@
 import '../singing/singing_backdrop.dart';
 import '../singing/singing_records_page.dart';
-import '../singing/song_backup_page.dart';
 import '../video/video_records_page.dart';
 import 'package:flutter/material.dart';
 
@@ -166,12 +165,6 @@ class DataAdvancedDomainPage extends StatelessWidget {
             title: '备份与恢复',
             subtitle: '让同一个她换到另一台设备继续',
             onTap: () => Navigator.of(context).pushNamed('/transfer'),
-          ),
-          _DomainEntry(
-            icon: Icons.cloud_sync_outlined,
-            title: '歌曲云端备份',
-            subtitle: '备份演唱录音，回档后按需下载',
-            onTap: () => _push(context, const SongBackupPage()),
           ),
           _DomainEntry(
             icon: Icons.devices_other_outlined,
