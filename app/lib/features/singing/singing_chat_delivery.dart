@@ -263,7 +263,7 @@ class SingingChatDelivery {
       if (!saved) return SingingDeliveryResult.wait;
       if (writer == null && await db.brainWorkFenceCurrent(fence)) {
         try {
-          await AndroidBridge.instance.incrementOverlayUnread();
+          await AndroidBridge.instance.incrementMessageUnread(id);
           await AndroidBridge.instance.postCompanionNotification(
             replyScope: await db.notificationReplyScope(id, origin: fence),
             title: '她的唱歌记录',

@@ -260,9 +260,12 @@ void main() {
       final c = await DeepReflectionStore(db).context(now: at);
       final j = await turn();
       await commit(j, c, data: update());
+      final settled = await db.getSetting(DeepReflectionStore.stateKey);
       expect(await db.restartLatestCompletedReply('a'), isNotNull);
+      expect(await db.getSetting(DeepReflectionStore.stateKey), settled);
+      expect(await commit((await db.claimGenerationJob(j.id))!, null), isTrue);
       expect(await db.getSetting(DeepReflectionStore.stateKey), raw);
-      expect(await db.messageById('a'), isNull);
+      expect((await db.messageById('a'))!.sourceRevision, 1);
     });
     test(
       'SQLite failure rolls back reply, job and reflection together',
@@ -519,6 +522,7 @@ void main() {
           }),
         );
         expect(await db.restartLatestCompletedReply('a'), isNotNull);
+        expect(await commit((await db.claimGenerationJob(j.id))!, null), isTrue);
         final state = DeepReflectionStore.decode(
           await db.getSetting(DeepReflectionStore.stateKey) ?? '',
         );

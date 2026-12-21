@@ -188,7 +188,11 @@ class _ReferenceDocumentEditorPageState extends State<ReferenceDocumentEditorPag
                   : entryType == 'roleplay'
                       ? '例如：史莱姆，特殊扮演'
                       : '例如：有希，Yuki',
-              helperText: '多个词可用逗号或换行分开。',
+              helperText: entryType == 'behavior' && activationMode == 'keyword' &&
+                      widget.document?.builtin != true
+                  ? '逗号或换行分隔，按完整关键词触发。留空时匹配条目名称。'
+                  : '多个词可用逗号或换行分开。',
+              helperMaxLines: 3,
             ),
           ),
           const SizedBox(height: 10),

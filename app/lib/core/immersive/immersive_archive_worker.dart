@@ -9,6 +9,7 @@ import '../diagnostics/model_usage_telemetry.dart';
 import '../models/immersive_room.dart';
 import '../storage/secure_config.dart';
 import 'immersive_room_repository.dart';
+import 'immersive_scene_advance.dart';
 
 typedef ImmersiveArchiveGenerator = Future<Map<String, dynamic>> Function(
     ImmersiveRoom room, List<ImmersiveMessage> messages, BrainWorkFence fence);
@@ -125,8 +126,7 @@ ${UserAddressPolicy.memory}'''},
     final lines = <String>[];
     var used = 0;
     for (final message in messages) {
-      final line = '${message.isUser ? '用户输入' : 'AI正文'}'
-          '〔${message.historicalFormLabel}〕：${message.content}';
+      final line = '${ImmersiveSceneAdvance.transcriptPrefix(message)}${message.content}';
       if (lines.isNotEmpty && used + line.length + 2 > budget) {
         batches.add(lines.join('\n\n'));
         lines.clear(); used = 0;
@@ -143,8 +143,7 @@ ${UserAddressPolicy.memory}'''},
     final selected = <String>[];
     var remaining = 26000;
     for (final message in messages.reversed) {
-      final prefix = '${message.isUser ? '用户输入' : 'AI正文'}'
-          '〔${message.historicalFormLabel}〕：';
+      final prefix = ImmersiveSceneAdvance.transcriptPrefix(message);
       final available = remaining - prefix.length - 2;
       if (available <= 0) break;
       final text = message.content;

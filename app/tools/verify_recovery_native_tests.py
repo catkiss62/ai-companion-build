@@ -6,6 +6,11 @@ import xml.etree.ElementTree as ET
 REQUIRED = {
     'BackupRestoreTraceTest': {'leaseDiagnosticsKeepOnlyLatestValidEventPerKindAndClearIndependently'},
     'OverlayServiceRecoveryTest': {
+        'openingWithoutALocalSendDiscoversAndTracksTheForegroundJob',
+        'uncertainSubmissionOrReconnectProbesOnceWithoutResending',
+        'olderPageSurvivesStreamingAndCompletionUntilExplicitFollow',
+        'aSlowOpeningPageCannotEraseTheConfirmationSnapshot',
+        'shortOrDisjointTailMustNotInheritPriorConversation',
         'slowMediaWaitAndRecoveryDoNotImplyReadinessOrDestroyAnActiveWriter',
         'missingHandshakeAndFailedRecoveryAllowBoundedRestartButSlowLockDoesNot',
     },

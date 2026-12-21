@@ -279,6 +279,7 @@ class AndroidBridge {
       if (call.method == 'backupRestoreCopying' && call.arguments is String) {
         _backupCopy.add(call.arguments as String);
       }
+      if (call.method == 'chatAttentionChanged') _attentionChanges.add(null);
       if (call.method == 'notificationRepliesChanged') {
         _replyChanges.add(null);
       }
@@ -548,6 +549,17 @@ class AndroidBridge {
 
   Future<void> setOverlayUnread(int count) =>
       _channel.invokeMethod<void>('setOverlayUnread', {'count': count});
+
+  final _attentionChanges = StreamController<void>.broadcast();
+  Stream<void> get chatAttentionChanged => _attentionChanges.stream;
+
+  Future<void> incrementMessageUnread(String messageId) =>
+      _channel.invokeMethod<void>('incrementOverlayUnread', {'messageId': messageId});
+
+  Future<void> acknowledgePresentedChat(List<String> ids, String? scope) =>
+      _channel.invokeMethod<void>('acknowledgePresentedChat', {
+        'messageIds': ids, 'replyScope': scope,
+      });
 
   Future<void> incrementOverlayUnread() =>
       _channel.invokeMethod<void>('incrementOverlayUnread');

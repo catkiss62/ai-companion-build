@@ -36,8 +36,9 @@ class ImmersiveSharedMemoryPolicy {
       var value = proposal
           .replaceAll(RegExp(r'[\r\n\t]+'), ' ')
           .replaceAll(RegExp(r'\s{2,}'), ' ')
-          .replaceFirst(RegExp(r'^[-•\d.、\s]+'), '')
-          .trim();
+          .trim()
+          // Strip actual list markers, never a leading date, time or count.
+          .replaceFirst(RegExp(r'^(?:•|-(?!\d)|[1-9]\d?(?:[、)）]|[.．](?!\d)))\s*'), '');
       if (value.length < 6 || value.length > 180) continue;
       if (_blockedDetails.any(value.contains)) continue;
       if (value.contains('「') || value.contains('」')) continue;

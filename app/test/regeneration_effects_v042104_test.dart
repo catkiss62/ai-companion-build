@@ -41,12 +41,14 @@ void main() {
     final reopened = (await db.restartLatestCompletedReply('a'))!;
     expect(reopened.assistantSourceRevision, 1);
     expect((await effects.remoteEffect('u'))!['outcome'], '远端已执行');
-    expect((await db.listMemories()).map((m) => m.content), contains('用户喜欢花'));
-    expect((await db.listMemories()).map((m) => m.content), isNot(contains('选择了红门')));
-    expect(await db.recentConversationSummaries(), isEmpty);
+    expect(await original.matches(sql), isTrue);
+    expect((await db.listMemories()).map((m) => m.content), contains('选择了红门'));
     final retry = (await db.claimGenerationJob(reopened.id))!;
     expect(await db.completeGenerationJobIfCurrent(jobId: retry.id, runToken: retry.runToken,
       assistant: assistant.copyWith(sourceRevision: 1)), isTrue);
+    expect((await db.listMemories()).map((m) => m.content), contains('用户喜欢花'));
+    expect((await db.listMemories()).map((m) => m.content), isNot(contains('选择了红门')));
+    expect(await db.recentConversationSummaries(), isEmpty);
     expect(await original.matches(sql), isFalse);
     expect((await ConversationSourceStore.captureMessage(sql, 'a'))!.revision, 1);
   });

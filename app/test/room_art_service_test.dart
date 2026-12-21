@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -115,10 +116,15 @@ void main() {
       roomId: room.id, role: 'user', content: '一起看海',
     );
     history.add(user);
-    // Regeneration sorts by millisecond and UUID. Avoid a random order
-    // when both test messages were inserted in the same millisecond.
-    await Future<void>.delayed(const Duration(milliseconds: 2));
     return user;
+  }
+  Future<void> replace(ImmersiveMessage user, ImmersiveMessage old) async {
+    expect(await repo.canRegenerate(user, old.id), isTrue);
+    expect(await repo.messageById(old.id), isNotNull);
+    await repo.addAssistantReply(roomId: room.id, sourceUser: user, content: '新正文。',
+      workFence: (await db.captureBrainWorkFence())!, cancellation: GenerationCancellationToken(),
+      replacingAssistantId: old.id);
+    expect(await repo.messageById(old.id), isNull);
   }
   test('off and small form do not dispatch, manual persists one plan and no image charge', () async {
     await save('第一幕');
@@ -296,9 +302,7 @@ void main() {
     expect(scene()['lastRequest'], jsonDecode(requests.first.body));
     expect(await art.image(message.id, 1), orderedEquals(png));
 
-    expect(await repo.removeLatestAssistantForRegeneration(
-      roomId: room.id, assistantMessageId: message.id,
-    ), user.id);
+    await replace(user, message);
     art.forget(message.id);
     expect(await db.getSetting(meta), isNull);
     expect(await db.getSetting(owner), isNull);
@@ -313,11 +317,11 @@ void main() {
     planner.gate!.complete();
     await art.settle();
     expect(renderer.renders,0);
-    await saveUser();
+    final user = await saveUser();
     final m = await save('她点了点头。');
     await art.settle();
     expect(renderer.renders,1);
-    await repo.removeLatestAssistantForRegeneration(roomId:room.id,assistantMessageId:m.id);
+    await replace(user, m);
     art.forget(m.id);
     expect(await db.getSetting(ImmersiveRoomRepository.artPrefix(room.id)+m.id+':'),isNull);
   });

@@ -191,7 +191,7 @@ ${UserAddressPolicy.dialogue}
           (message) => <String, Object?>{
             'role': message.role,
             'content': '【历史记录·${message.historicalFormLabel}】\n'
-                '${ImmersiveSceneAdvance.isMarker(message.content)
+                '${message.isUser && ImmersiveSceneAdvance.isMarker(message.content)
                 ? ImmersiveSceneAdvance.instruction
                 : message.content}',
           },

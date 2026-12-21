@@ -18,17 +18,41 @@ class GenerationReplySource {
 
   static String draftKey(String id) => 'generation_draft_source_v1:$id';
 
-  String encode(String id) => jsonEncode({
+  String encode(String id) => jsonEncode(_fields(id));
+
+  Map<String, Object?> _fields(String id) => {
     'jobId': id, 'model': model, 'provider': provider, 'reason': reason,
     'thirdAttempted': thirdAttempted, 'thirdFailureCode': thirdFailureCode,
     if (firstFallbackReason != null) 'firstFallbackReason': firstFallbackReason,
     'contentIncluded': false,
-  });
+  };
 
-  static GenerationReplySource? decode(String id, String? raw) {
-    if (raw == null || raw.isEmpty) return null;
+  // Keep source IDs and versions beside the parked draft, never in the
+  // route diagnostic. Some failed streams have text but no provider label.
+  static String encodeDraft(String id, GenerationReplySource? source, String? worldBook) =>
+      jsonEncode({
+        if (source == null) 'jobId': id else ...source._fields(id),
+        if (worldBook != null && worldBook.isNotEmpty) 'worldBookContext': worldBook,
+      });
+
+  static ({GenerationReplySource? source, String worldBookContextJson}) decodeDraft(
+      String id, String? raw) {
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final item = jsonDecode(raw);
+        if (item is Map && item['jobId'] == id) {
+          final book = item['worldBookContext'];
+          return (source: _read(id, item), worldBookContextJson: book is String ? book : '');
+        }
+      } on FormatException { /* A legacy draft may have no metadata. */ }
+    }
+    return (source: null, worldBookContextJson: '');
+  }
+
+  static GenerationReplySource? decode(String id, String? raw) => decodeDraft(id, raw).source;
+
+  static GenerationReplySource? _read(String id, Object? item) {
     try {
-      final item = jsonDecode(raw);
       if (item is! Map || item['jobId'] != id || item['model'] is! String ||
           (item['model'] as String).trim().isEmpty) return null;
       return GenerationReplySource(

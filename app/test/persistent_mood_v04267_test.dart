@@ -430,14 +430,14 @@ void main() {
         await commit(job);
         final reopened = await db.restartLatestCompletedReply('a');
         expect(reopened, isNotNull);
-        expect(await MoodService(db).events(), isEmpty);
+        expect(await MoodService(db).events(), hasLength(1));
         final next = (await db.claimGenerationJob(reopened!.id))!;
         await (await db.database).execute(
           "CREATE TRIGGER mood_test_fail BEFORE INSERT ON settings WHEN NEW.key = '${MoodStore.eventsKey}' BEGIN SELECT RAISE(ABORT, 'test'); END",
         );
         await expectLater(commit(next), throwsA(anything));
-        expect(await db.messageById('a'), isNull);
-        expect(await MoodService(db).events(), isEmpty);
+        expect((await db.messageById('a'))!.sourceRevision, 0);
+        expect(await MoodService(db).events(), hasLength(1));
         expect((await db.generationJobById(next.id))!.status, 'running');
       },
     );

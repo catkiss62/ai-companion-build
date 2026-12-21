@@ -1,6 +1,11 @@
 import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/ai/final_reply_route.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:ai_companion_localfirst/core/ai/message_language_variant_service.dart';
+import 'package:ai_companion_localfirst/core/immersive/immersive_archive_worker.dart';
+import 'package:ai_companion_localfirst/core/immersive/immersive_scene_advance.dart';
+import 'package:ai_companion_localfirst/core/models/chat_language_variant.dart';
+import 'package:ai_companion_localfirst/core/models/chat_segment.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -47,7 +52,9 @@ Future<void> _settleBarrierOperations(Future<void> operation,
 }
 
 class _ReplyClient extends DeepSeekClient {
-  _ReplyClient({this.truncate = false});
+  _ReplyClient({this.truncate = false, this.fail = false});
+  final bool fail;
+  final prompts = <List<Map<String, Object?>>>[];
   final bool truncate;
   @override
   Stream<DeepSeekDelta> streamChat({
@@ -66,6 +73,8 @@ class _ReplyClient extends DeepSeekClient {
     FirstChannelRole firstChannelRole = FirstChannelRole.first,
     FirstChannelSession? firstChannelSession,
   }) async* {
+    prompts.add([...messages]);
+    if (fail) throw StateError('controlled failure before first token');
     yield const DeepSeekDelta(content: '她轻轻点头。');
     if (!truncate) yield const DeepSeekDelta(done: true, finishReason: 'stop');
   }
@@ -86,12 +95,13 @@ class _ObservedRepository extends ImmersiveRoomRepository {
     required GenerationCancellationToken cancellation, required BrainWorkFence workFence,
     required String content,
     String reasoningContent = '', String formContextJson = '', String? expectedDraft,
-    Map<String, Object?>? modelRoute,
+    String? replacingAssistantId, Map<String, Object?>? modelRoute,
   }) async {
     await beforeSubmission?.call();
     final pending = super.addAssistantReply(roomId: roomId, sourceUser: sourceUser,
       cancellation: cancellation, workFence: workFence, content: content, reasoningContent: reasoningContent,
-      formContextJson: formContextJson, expectedDraft: expectedDraft, modelRoute: modelRoute);
+      formContextJson: formContextJson, expectedDraft: expectedDraft,
+      replacingAssistantId: replacingAssistantId, modelRoute: modelRoute);
     submitted.complete();
     final message = await pending;
     await afterCommit?.call();
@@ -124,6 +134,20 @@ class _DelegationObservedController extends ImmersiveRoomController {
     await super.regenerateIncompleteReply(leaseAlreadyHeld: leaseAlreadyHeld);
     leaseAtDelegateReturn = await db.getSetting('immersive_room_lease');
     acquiredBetweenOwners = await db.tryAcquireLocalLease('immersive_room_lease');
+  }
+}
+
+class _DelayedTranslation implements MessageLanguageVariantGateway {
+  final started = Completer<void>();
+  final resume = Completer<void>();
+  @override
+  Future<List<ChatSegment>> translate({
+    required DeepSeekModelProfile model, required String apiKey, required String endpoint,
+    required List<ChatSegment> source, required ChatLanguage target,
+  }) async {
+    started.complete();
+    await resume.future.timeout(_barrierTimeout);
+    return [for (final segment in source) ChatSegment(kind: segment.kind, text: 'This is the old text.')];
   }
 }
 
@@ -194,6 +218,156 @@ void main() {
     await sql.update('immersive_messages', {'created_at': 3}, where: 'id = ?', whereArgs: [assistant.id]);
   }
 
+  Future<ImmersiveRoomController> setupRoom(_ReplyClient client,
+      {MessageLanguageVariantGateway? gateway}) async {
+    final controller = ImmersiveRoomController(roomId: room.id, db: db,
+        client: client, languageVariantGateway: gateway);
+    controllers.add(controller);
+    await controller.initialize();
+    return controller;
+  }
+
+  for (final advance in [false, true]) {
+    test('R09 room replay keeps event provenance and omits the old answer: $advance', () async {
+      final client = _ReplyClient();
+      final controller = await setupRoom(client);
+      var accepted = 0;
+      if (advance) {
+        await controller.advanceScene();
+      } else {
+        await controller.send('请继续。', onAccepted: () => accepted++);
+      }
+      expect(accepted, advance ? 0 : 1);
+      final before = await repository.messagesForRoom(room.id);
+      expect(before, hasLength(2), reason: controller.error);
+      final old = before.last;
+      final model = 'immersive_message_model_v1:${room.id}:${old.id}';
+      expect(await db.getSetting(model), isNotEmpty);
+      await repository.setNsfwManualOverride(room.id, false);
+      await controller.regenerateLatestReply(old);
+      final after = await repository.messagesForRoom(room.id);
+      expect(after, hasLength(2), reason: controller.error);
+      expect(after.first.id, before.first.id);
+      expect(after.last.id, isNot(old.id), reason: controller.error);
+      expect(await db.getSetting(model), isNull);
+      expect(client.prompts, hasLength(2));
+      for (final prompt in client.prompts) {
+        expect(prompt.last['content'], advance ? ImmersiveSceneAdvance.instruction : '请继续。');
+        expect(prompt.any((item) => item['role'] == 'assistant' &&
+            item['content'].toString().contains(old.content)), isFalse);
+      }
+      for (final transcript in [ImmersiveArchiveWorker.transcript(after),
+          ...ImmersiveArchiveWorker.transcriptBatches(after)]) {
+        expect(transcript.contains('界面操作'), advance);
+        expect(transcript.contains('用户输入'), !advance);
+      }
+    });
+  }
+
+  test('R09 failed regeneration retains the source, artwork, translation and model', () async {
+    await seedExisting('regenerateLatest');
+    final original = (await repository.messagesForRoom(room.id)).last;
+    final keys = [
+      '${ImmersiveRoomRepository.artPrefix(room.id)}${original.id}:1',
+      '${ImmersiveRoomRepository.mediaPrefix(room.id)}${original.id}:1',
+      'immersive_message_model_v1:${room.id}:${original.id}',
+    ];
+    for (final key in keys) { await db.setSetting(key, '{}'); }
+    await (await db.database).update('immersive_messages', {'en_content': 'Original answer.'},
+        where: 'id = ?', whereArgs: [original.id]);
+    final client = _ReplyClient(fail: true);
+    final controller = await setupRoom(client);
+    await controller.regenerateLatestReply(controller.messages.last);
+    expect(client.prompts, isNotEmpty);
+    expect(controller.error, isNotNull);
+    expect(controller.canSubmit, isTrue);
+    expect(controller.incompleteReplyDraft, isNull);
+    final saved = await repository.messagesForRoom(room.id);
+    expect(saved, hasLength(2));
+    expect(saved.first.isUser, isTrue);
+    expect(saved.last.id, original.id);
+    expect(saved.last.content, original.content);
+    final row = (await (await db.database).query('immersive_messages',
+        where: 'id = ?', whereArgs: [original.id])).single;
+    expect(row['en_content'], 'Original answer.');
+    for (final key in keys) { expect(await db.getSetting(key), '{}'); }
+    expect(await repository.interruptionsForRoom(room.id), isEmpty);
+  });
+
+  test('R09 truncated replacement only displaces the original on explicit confirmation after reopen', () async {
+    await seedExisting('regenerateLatest');
+    final controller = await setupRoom(_ReplyClient(truncate: true));
+    final prior = controller.messages.last;
+    await controller.regenerateLatestReply(prior);
+    expect(controller.incompleteReplyDraft, isNotNull, reason: controller.error);
+    expect(await repository.messageById(prior.id), isNotNull);
+    final reopened = await setupRoom(_ReplyClient());
+    expect(reopened.canSubmit, isFalse);
+    var accepted = false;
+    await reopened.send('不能丢的输入', onAccepted: () { accepted = true; });
+    expect(accepted, isFalse);
+    expect((await repository.messagesForRoom(room.id)).length, 2);
+    await reopened.confirmIncompleteReply();
+    expect(await repository.messageById(prior.id), isNull, reason: reopened.error);
+    final messages = await repository.messagesForRoom(room.id);
+    expect(messages.where((m) => m.isAssistant).single.content, '她轻轻点头。');
+    expect(reopened.canSubmit, isTrue);
+  });
+
+  test('R09 another room surface cannot submit over a pending draft', () async {
+    final controller = await setupRoom(_ReplyClient());
+    final user = await seedDraft();
+    bool accepted = false;
+    await controller.send('待发文字', onAccepted: () { accepted = true; });
+    expect(accepted, isFalse);
+    expect((await repository.messagesForRoom(room.id)).single.id, user.id);
+    expect(await db.getSetting(draftKey()), isNotEmpty);
+  });
+
+  for (final mode in ['stop', 'confirm', 'redo', 'newDraft', 'external', 'current']) {
+    test('R09 late draft translation respects playback and source: $mode', () async {
+      await seedDraft();
+      final gateway = _DelayedTranslation();
+      final controller = await setupRoom(_ReplyClient(truncate: mode == 'newDraft'), gateway: gateway);
+      final original = controller.incompleteReplyDraft!;
+      final reading = controller.speakMessage(original, language: ChatLanguage.english);
+      await _waitForBarrier(gateway.started.future, reading, 'translation');
+      if (mode == 'current') {
+        // Stop once the eligible translation is projected, before real audio.
+        void stopAfterProjection() {
+          if (controller.incompleteReplyDraft?.languageVariants.containsKey(ChatLanguage.english) == true) {
+            controller.removeListener(stopAfterProjection);
+            unawaited(controller.stopSpeech());
+          }
+        }
+        controller.addListener(stopAfterProjection);
+      } else if (mode == 'external') {
+        await db.setSetting(draftKey(), 'another draft now owns this row');
+      } else if (mode == 'confirm') {
+        await controller.confirmIncompleteReply();
+      } else if (mode == 'redo' || mode == 'newDraft') {
+        await controller.regenerateIncompleteReply();
+      } else {
+        await controller.stopSpeech();
+      }
+      gateway.resume.complete();
+      await reading.timeout(_barrierTimeout);
+      if (mode == 'current') {
+        expect(controller.incompleteReplyDraft!.languageVariants[ChatLanguage.english], isNotNull);
+      } else if (mode == 'stop' || mode == 'external') {
+        expect(controller.incompleteReplyDraft, same(original));
+      } else if (mode == 'newDraft') {
+        expect(controller.incompleteReplyDraft!.id, original.id);
+        expect(controller.incompleteReplyDraft!.content, '她轻轻点头。');
+        await controller.confirmIncompleteReply();
+        expect((await repository.messagesForRoom(room.id)).last.content, '她轻轻点头。');
+      } else {
+        expect(controller.incompleteReplyDraft, isNull, reason: controller.error);
+        expect(controller.canSubmit, isTrue);
+      }
+    });
+  }
+
   for (final path in ['send', 'regenerate', 'regenerateLatest', 'confirm']) {
     for (final cut in ['queued', 'afterWrites']) {
       test('$path: Stop at $cut rolls back assistant, room timestamp and draft consumption', () async {
@@ -202,6 +376,7 @@ void main() {
         await (await db.database).update('immersive_messages', {'created_at': 1},
           where: 'id = ?', whereArgs: [prior.id]);
         await seedExisting(path);
+        final before = await repository.messagesForRoom(room.id);
         final initialDraft = await db.getSetting(draftKey());
         final entered = Completer<void>();
         final release = Completer<void>();
@@ -240,9 +415,14 @@ void main() {
           release.complete();
           await _settleBarrierOperations(pending, blocker: blocking);
           final messages = await repository.messagesForRoom(room.id);
-          expect(messages.where((message) => message.isAssistant).map((message) => message.id), [prior.id]);
+          expect(messages.where((message) => message.isAssistant).map((message) => message.id),
+              [prior.id, if (path == 'regenerateLatest') before.last.id]);
           expect((await repository.roomById(room.id))!.updatedAt.millisecondsSinceEpoch, 42);
-          if (path == 'confirm') {
+          if (path == 'regenerateLatest') {
+            expect(messages.map((m) => m.id), before.map((m) => m.id));
+            expect(await repository.interruptionsForRoom(room.id), isEmpty);
+            expect(await db.getSetting(draftKey()), initialDraft);
+          } else if (path == 'confirm') {
             expect(await db.getSetting(draftKey()), initialDraft);
             expect(controller.incompleteReplyDraft, isNotNull);
             expect(messages.where((message) => message.isUser), hasLength(1));

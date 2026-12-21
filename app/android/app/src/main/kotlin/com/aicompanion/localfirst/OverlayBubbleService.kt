@@ -40,6 +40,7 @@ import android.view.WindowManager
 import android.view.animation.AlphaAnimation
 import android.view.animation.Animation
 import android.view.inputmethod.InputMethodManager
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -159,6 +160,10 @@ class OverlayBubbleService : Service() {
     private var chatSend: Button? = null
     private var chatStatus: TextView? = null
     private var chatLoadOlder: Button? = null
+    private var chatLatest: Button? = null
+    private var followChatTail = true
+    private var readingGesture = false
+    private var historyExtended = false
     private var reviewReplies: Button? = null
     private val replyListener: () -> Unit = { updateReplyReview() }
     private var chatParams: WindowManager.LayoutParams? = null
@@ -451,7 +456,9 @@ class OverlayBubbleService : Service() {
         }
         when (intent?.action) {
             ACTION_SET_UNREAD -> {
-                setUnread(intent.getIntExtra(EXTRA_COUNT, 0))
+                // The bridge already committed the count and owner. A delayed
+                // refresh intent must not overwrite a newer message's badge.
+                setUnread(readUnread())
                 return START_STICKY
             }
             ACTION_INCREMENT_UNREAD -> {
@@ -921,17 +928,39 @@ class OverlayBubbleService : Service() {
             minHeight = 0
             setOnClickListener { loadOlderMessages() }
         }
-        column.addView(
-            chatLoadOlder,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)),
-        )
+        followChatTail = true
+        readingGesture = false
+        historyExtended = false
+        chatLatest = smallButton("回到底部") { followLatestMessages() }.apply { visibility = View.GONE }
+        column.addView(LinearLayout(this).apply {
+            addView(chatLoadOlder, LinearLayout.LayoutParams(0, dp(38), 1f))
+            addView(chatLatest, LinearLayout.LayoutParams(0, dp(38), 1f))
+        })
 
         val adapter = NativeChatAdapter()
         chatAdapter = adapter
         chatList = ListView(this).apply {
             dividerHeight = dp(4)
             this.adapter = adapter
-            transcriptMode = ListView.TRANSCRIPT_MODE_NORMAL
+            // ListView's automatic transcript mode can override a manual scroll
+            // as a single, very long streaming bubble grows.
+            transcriptMode = AbsListView.TRANSCRIPT_MODE_DISABLED
+            setOnScrollListener(object : AbsListView.OnScrollListener {
+                override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) = Unit
+
+                override fun onScrollStateChanged(view: AbsListView, state: Int) {
+                    if (view !== chatList) return
+                    if (state == AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL) {
+                        readingGesture = true
+                        setTailFollowing(false)
+                    } else if (state == AbsListView.OnScrollListener.SCROLL_STATE_IDLE && readingGesture) {
+                        readingGesture = false
+                        val end = view.getChildAt(view.childCount - 1)?.bottom ?: 0
+                        setTailFollowing(view.lastVisiblePosition == loadedMessages.lastIndex &&
+                            end <= view.height - view.paddingBottom + dp(2))
+                    }
+                }
+            })
         }
         column.addView(
             chatList,
@@ -1123,7 +1152,7 @@ class OverlayBubbleService : Service() {
             bubbleRoot?.visibility = View.GONE
         }
         chatRoot?.visibility = View.VISIBLE
-        scrollChatToBottom()
+        if (!reusing) followLatestMessages()
         // A second notification / pet tap may target an already focused
         // editor. Preserve its IME connection, draft and pet surface.
         if (!reusing) {
@@ -1138,7 +1167,9 @@ class OverlayBubbleService : Service() {
         CompanionRuntimeState.setOverlayVisible(true)
         updateOverlayTouchHealth()
         refreshOverlayMessages(opened = true, attempt = 0)
-        if (chatSending) beginGenerationPolling()
+        // Opening mid-reply can be the first time a collapsed bubble learns
+        // of the foreground job. Never require a previous local submission.
+        beginGenerationPolling()
         beginTtsPolling()
         NativeEventStore.addDeviceEvent(
             this,
@@ -1315,8 +1346,9 @@ class OverlayBubbleService : Service() {
     private fun refreshOverlayMessages(opened: Boolean, attempt: Int) {
         val epoch = lifetime.windowEpoch
         if (!lifetime.matches(epoch) || !chatExpanded || chatRemovalPending || chatRoot == null) return
-        if (chatRoot?.isAttachedToWindow != true || !backgroundBrainReady)
-            if (clearChatHint == null) setChatStatus("正在读取聊天记录…")
+        val showLoading = clearChatHint == null && !chatSending && streamingGenerationJobId.isEmpty()
+        if ((chatRoot?.isAttachedToWindow != true || !backgroundBrainReady) && showLoading)
+            setChatStatus(HISTORY_LOADING)
         val request = historyRefresh.request(epoch,
             ready = chatRoot?.isAttachedToWindow == true && backgroundBrainReady,
             opened = opened) ?: return
@@ -1326,7 +1358,7 @@ class OverlayBubbleService : Service() {
             retryRefresh(opened, attempt)
             return
         }
-        if (clearChatHint == null) setChatStatus("正在读取聊天记录…")
+        if (showLoading) setChatStatus(HISTORY_LOADING)
         // An unresponsive isolate must not leave this window permanently busy.
         mainHandler.postDelayed({
             if (isCurrentChatWindow(epoch) && historyRefresh.current(request)) {
@@ -1355,17 +1387,10 @@ class OverlayBubbleService : Service() {
                         val parsed = parseMessageList(result)
                         val pending = historyRefresh.finish(request)
                         if (parsed != null) {
-                            lastRenderedGeneration = null
-                            val optimistic = submissions.activeRequestId?.let { id ->
-                                loadedMessages.firstOrNull { it.id == id && it.role == "user" }
-                            }
-                            loadedMessages = parsed.toMutableList()
-                            if (optimistic != null && loadedMessages.none { it.id == optimistic.id })
-                                loadedMessages.add(optimistic)
-                            chatAdapter?.notifyDataSetChanged()
-                            chatLoadOlder?.visibility = if (parsed.size >= OVERLAY_RECENT_LIMIT) View.VISIBLE else View.GONE
-                            scrollChatToBottom()
-                            if (clearChatHint == null) setChatStatus(null)
+                            applyRecentPage(parsed)
+                            // The independent snapshot may already have shown a
+                            // pending confirmation or failure before this read.
+                            if (chatStatus?.text == HISTORY_LOADING) setChatStatus(null)
                             if (pending) refreshOverlayMessages(opened = false, attempt = 0)
                         } else {
                             retryRefresh(opened, attempt)
@@ -1411,6 +1436,7 @@ class OverlayBubbleService : Service() {
         val oldest = loadedMessages.first().createdAt
         val channel = backgroundCommands ?: return
         chatLoadOlder?.isEnabled = false
+        setTailFollowing(false)
         invokeOverlayRead(channel,
             "loadOlderMessages",
             mapOf("beforeMs" to oldest, "limit" to OVERLAY_OLDER_PAGE_LIMIT),
@@ -1431,10 +1457,11 @@ class OverlayBubbleService : Service() {
                         }
                         val older = parseMessageList(result).orEmpty()
                         if (older.isNotEmpty()) {
+                            val position = readingPosition()
                             val seen = loadedMessages.mapTo(mutableSetOf()) { it.id }
                             loadedMessages.addAll(0, older.filter { seen.add(it.id) })
-                            chatAdapter?.notifyDataSetChanged()
-                            chatList?.setSelection(older.size.coerceAtMost(loadedMessages.lastIndex))
+                            historyExtended = true
+                            presentMessages(position)
                         }
                         chatLoadOlder?.visibility = if (older.size >= OVERLAY_OLDER_PAGE_LIMIT) View.VISIBLE else View.GONE
                         chatLoadOlder?.isEnabled = true
@@ -1499,7 +1526,7 @@ class OverlayBubbleService : Service() {
         streamingGenerationJobId = ""
         loadedMessages.add(optimistic)
         chatAdapter?.notifyDataSetChanged()
-        scrollChatToBottom()
+        followLatestMessages()
         setChatStatus("她正在想…")
         beginGenerationPolling()
 
@@ -1532,10 +1559,7 @@ class OverlayBubbleService : Service() {
                         val map = result as? Map<*, *>
                         val messages = parseMessageList(map?.get("messages"))
                         if (messages != null) {
-                            lastRenderedGeneration = null
-                            loadedMessages = messages.toMutableList()
-                            chatAdapter?.notifyDataSetChanged()
-                            scrollChatToBottom()
+                            applyRecentPage(messages)
                         } else {
                             refreshOverlayMessages(opened = false, attempt = 0)
                         }
@@ -1566,6 +1590,7 @@ class OverlayBubbleService : Service() {
                         overlaySubmitCommandPending = false
                         stopGenerationPolling()
                         setComposerGenerationState(sending = false)
+                        beginGenerationPolling()
                         if (!isCurrentChatWindow(submittedWindowEpoch)) {
                             if (chatExpanded) refreshOverlayMessages(opened = false, attempt = 0)
                             return@post
@@ -1584,6 +1609,7 @@ class OverlayBubbleService : Service() {
                         overlaySubmitCommandPending = false
                         stopGenerationPolling()
                         setComposerGenerationState(sending = false)
+                        beginGenerationPolling()
                         if (!isCurrentChatWindow(submittedWindowEpoch)) {
                             if (chatExpanded) refreshOverlayMessages(opened = false, attempt = 0)
                             return@post
@@ -1603,6 +1629,7 @@ class OverlayBubbleService : Service() {
                 stopGenerationPolling()
                 setComposerGenerationState(sending = false)
                 noteOverlaySubmission("submit_exception", submission.epoch, error.javaClass.simpleName)
+                beginGenerationPolling()
                 setChatStatus("发送未确认，草稿已保留，请稍后重试。", true)
             }
         }
@@ -1715,6 +1742,8 @@ class OverlayBubbleService : Service() {
         updatePetConversationCue()
     }
 
+    // One read on open, reconnect or uncertain delivery. Only the scheduler
+    // below requires evidence of work before requesting another snapshot.
     private fun beginGenerationPolling() {
         val epoch = ++generationPollEpoch
         pollGenerationState(epoch)
@@ -1725,7 +1754,7 @@ class OverlayBubbleService : Service() {
     }
 
     private fun pollGenerationState(epoch: Int) {
-        if (epoch != generationPollEpoch || !shouldPollGeneration()) return
+        if (epoch != generationPollEpoch || !generationVisible()) return
         val channel = backgroundCommands
         if (channel == null) {
             scheduleGenerationPoll(epoch)
@@ -1734,7 +1763,8 @@ class OverlayBubbleService : Service() {
         val request = ++generationPollRequest
         var completed = false
         mainHandler.postDelayed({
-            if (!completed && request == generationPollRequest && epoch == generationPollEpoch) {
+            if (!completed && request == generationPollRequest && epoch == generationPollEpoch &&
+                backgroundCommands === channel && generationVisible()) {
                 completed = true
                 if (!overlaySubmitCommandPending) {
                     appGenerationActive = false
@@ -1752,7 +1782,7 @@ class OverlayBubbleService : Service() {
                     mainHandler.post {
                         if (!lifetime.alive || completed || request != generationPollRequest) return@post
                         completed = true
-                        if (epoch != generationPollEpoch || !shouldPollGeneration()) {
+                        if (epoch != generationPollEpoch || backgroundCommands !== channel || !generationVisible()) {
                             return@post
                         }
                         applyGenerationSnapshot(result)
@@ -1785,15 +1815,16 @@ class OverlayBubbleService : Service() {
     private fun scheduleGenerationPoll(epoch: Int) {
         if (epoch != generationPollEpoch || !shouldPollGeneration()) return
         mainHandler.postDelayed({
-            if (!lifetime.alive) return@postDelayed
-            pollGenerationState(epoch)
+            if (shouldPollGeneration()) pollGenerationState(epoch)
         }, GENERATION_POLL_MS)
     }
 
     // Historical v0.35.8 validator token: (chatSending || appGenerationActive)
     private fun shouldPollGeneration(): Boolean =
-        (chatSending || overlaySubmitCommandPending || appGenerationActive) &&
-            (chatExpanded || petOverlayWindow != null)
+        (chatSending || overlaySubmitCommandPending || appGenerationActive) && generationVisible()
+
+    private fun generationVisible() =
+        lifetime.alive && (chatExpanded || petOverlayWindow != null)
 
     private fun beginTtsPolling() {
         val epoch = ++ttsPollEpoch
@@ -1895,8 +1926,9 @@ class OverlayBubbleService : Service() {
         streamingAssistantMessageId = map["assistant_message_id"] as? String ?: ""
         streamingGenerationJobId = map["generation_job_id"] as? String ?: ""
         val visible = listOf(sharedSending, composerSending, reasoning, content, phase,
-            statusText, streamingAssistantMessageId, lifetime.windowEpoch)
+            statusText, streamingAssistantMessageId, streamingGenerationJobId, lifetime.windowEpoch)
         if (lastRenderedGeneration == visible) return
+        val position = readingPosition()
         val streamingCreatedAt = loadedMessages.firstOrNull { it.id == STREAMING_MESSAGE_ID }?.createdAt
             ?: System.currentTimeMillis()
         removeStreamingMessage(notify = false)
@@ -1920,9 +1952,8 @@ class OverlayBubbleService : Service() {
             )
         }
         lastRenderedGeneration = visible
-        chatAdapter?.notifyDataSetChanged()
-        scrollChatToBottom()
-        if (!sharedSending && (clearChatHint == null || statusText.isNotBlank())) {
+        presentMessages(position)
+        if (!sharedSending && (statusText.isNotBlank() || (wasSending && clearChatHint == null))) {
             setChatStatus(statusText.takeIf { it.isNotBlank() })
         }
         if (wasSending && !composerSending) refreshOverlayMessages(opened = false, attempt = 0)
@@ -2140,12 +2171,68 @@ class OverlayBubbleService : Service() {
         }
     }
 
+    private fun setTailFollowing(follow: Boolean) {
+        followChatTail = follow
+        chatLatest?.visibility = if (follow) View.GONE else View.VISIBLE
+    }
+
+    private fun followLatestMessages() {
+        readingGesture = false
+        setTailFollowing(true)
+        scrollChatToBottom()
+    }
+
+    private fun readingPosition(): Pair<String, Int>? {
+        if (followChatTail || readingGesture) return null
+        val list = chatList ?: return null
+        val row = loadedMessages.getOrNull(list.firstVisiblePosition) ?: return null
+        val top = list.getChildAt(0)?.top ?: return null
+        return row.id to (top - list.paddingTop)
+    }
+
+    private fun presentMessages(position: Pair<String, Int>?) {
+        chatAdapter?.notifyDataSetChanged()
+        if (followChatTail) {
+            scrollChatToBottom()
+        } else if (position != null) {
+            val index = loadedMessages.indexOfFirst { it.id == position.first }
+            if (index >= 0) chatList?.setSelectionFromTop(index, position.second)
+        }
+    }
+
+    private fun applyRecentPage(rows: List<NativeChatMessage>) {
+        val position = readingPosition()
+        val optimistic = submissions.activeRequestId?.let { id ->
+            loadedMessages.firstOrNull { it.id == id && it.role == "user" }
+        }
+        // An overlapping full page replaces the authoritative tail. A short
+        // or unrelated page may follow a reset and must not inherit old rows.
+        val overlap = if ((historyExtended || !followChatTail) && rows.size >= OVERLAY_RECENT_LIMIT)
+            loadedMessages.indexOfFirst { it.id == rows.first().id } else -1
+        val merged = if (overlap > 0) loadedMessages.take(overlap).toMutableList() else mutableListOf<NativeChatMessage>()
+        historyExtended = merged.isNotEmpty()
+        if (!historyExtended) {
+            chatLoadOlder?.visibility = if (rows.size >= OVERLAY_RECENT_LIMIT) View.VISIBLE else View.GONE
+        }
+        merged.addAll(rows)
+        if (optimistic != null && merged.none { it.id == optimistic.id }) merged.add(optimistic)
+        // Progress may have arrived before the first page. Keep that one
+        // placeholder unless the corresponding durable answer is already here.
+        val live = loadedMessages.lastOrNull()?.takeIf {
+            it.id == STREAMING_MESSAGE_ID && lastRenderedGeneration != null && chatSending &&
+                rows.isNotEmpty() && rows.none { row -> row.id == streamingAssistantMessageId }
+        }
+        if (live != null) merged.add(live) else lastRenderedGeneration = null
+        loadedMessages = merged
+        presentMessages(position)
+    }
+
     private fun scrollChatToBottom() {
-        val count = loadedMessages.size
         val list = chatList ?: return
         val epoch = lifetime.windowEpoch
-        if (count > 0) list.post {
-            if (isCurrentChatWindow(epoch) && chatList === list) list.setSelection(count - 1)
+        if (loadedMessages.isNotEmpty()) list.post {
+            if (followChatTail && isCurrentChatWindow(epoch) && chatList === list && loadedMessages.isNotEmpty())
+                list.setSelection(loadedMessages.lastIndex)
         }
     }
 
@@ -2983,10 +3070,11 @@ class OverlayBubbleService : Service() {
                             mainHandler.postDelayed({
                                 if (lifetime.alive) flushInlineReplies()
                             }, 300L)
-                            if (chatExpanded) {
+                            if (chatExpanded || petOverlayWindow != null) {
                                 mainHandler.post {
-                                    if (!lifetime.alive) return@post
-                                    refreshOverlayMessages(opened = true, attempt = 0)
+                                    if (!lifetime.alive || backgroundCommands !== commandChannel) return@post
+                                    if (chatExpanded) refreshOverlayMessages(opened = true, attempt = 0)
+                                    beginGenerationPolling()
                                 }
                             }
                         } else {
@@ -3317,6 +3405,7 @@ class OverlayBubbleService : Service() {
                         restoreOverlayDraft()
                         setComposerGenerationState(sending = false)
                         noteOverlaySubmission("dispatch_exception", submission.epoch, error.javaClass.simpleName)
+                        beginGenerationPolling()
                     }
                 }
                 mainHandler.postDelayed({
@@ -3384,6 +3473,7 @@ class OverlayBubbleService : Service() {
         clearChatHint = null
         chatStatus = null
         chatLoadOlder = null
+        chatLatest = null
         reviewReplies = null
         chatParams = null
         chatRemovalPending = false
@@ -3436,7 +3526,9 @@ class OverlayBubbleService : Service() {
             )
         }
         getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putInt(KEY_UNREAD, safe).apply()
+            .edit().putInt(KEY_UNREAD, safe).apply {
+                if (safe == 0) remove(KEY_UNREAD_OWNER)
+            }.apply()
         badge?.apply {
             visibility = if (safe == 0) View.GONE else View.VISIBLE
             text = if (safe > 99) "99+" else safe.toString()
@@ -3859,8 +3951,15 @@ class OverlayBubbleService : Service() {
                     paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
                     setPadding(dp(10), 0, dp(4), 0)
                     setOnClickListener {
-                        chatInput?.setText(message.content)
-                        chatInput?.setSelection(message.content.length)
+                        val input = chatInput ?: return@setOnClickListener
+                        if (!input.text.isNullOrEmpty() && input.text.toString() != message.content) {
+                            setChatStatus("输入框里还有草稿，请先处理后再重新编辑。", true)
+                            return@setOnClickListener
+                        }
+                        if (input.text.isNullOrEmpty()) {
+                            input.setText(message.content)
+                            input.setSelection(message.content.length)
+                        }
                         enterChatInputMode()
                     }
                 })
@@ -4146,6 +4245,7 @@ class OverlayBubbleService : Service() {
         private const val BUBBLE_MENU_DP = 190
         private const val BUBBLE_RETRACTED_VISIBLE_DP = 24
         private const val BUBBLE_DOUBLE_TAP_SLOP_DP = 28
+        private const val HISTORY_LOADING = "正在读取聊天记录…"
         private const val OVERLAY_RECENT_LIMIT = 8
         private const val OVERLAY_OLDER_PAGE_LIMIT = 24
         private const val ACTION_RECONCILE = "com.aicompanion.localfirst.RECONCILE"
@@ -4162,6 +4262,7 @@ class OverlayBubbleService : Service() {
         const val EXTRA_REPLY_TO_MESSAGE_ID = "reply_to_message_id"
         const val PREFS = "overlay_state"
         const val KEY_UNREAD = "unread"
+        const val KEY_UNREAD_OWNER = "unread_message_id"
         const val KEY_ENTRY_MODE = "entry_mode"
         const val KEY_DIALOGUE_COLOR = "dialogue_color"
         const val ENTRY_MODE_BUBBLE = "bubble"

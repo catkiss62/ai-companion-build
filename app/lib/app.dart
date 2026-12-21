@@ -166,6 +166,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     Navigator.maybeOf(context, rootNavigator: true)?.popUntil(
       (route) => route.isFirst,
     );
+    _chatKey.currentState?.closeComposerToolsIfOpen();
+    _chatKey.currentState?.closeWorkPanel();
     if (index != 1) setState(() => index = 1);
   }
 
@@ -188,6 +190,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           FocusManager.instance.primaryFocus?.unfocus();
           return;
         }
+        if (index == 1 && (_chatKey.currentState?.closeComposerToolsIfOpen() ?? false)) return;
         if (index == 1 && (_chatKey.currentState?.closeWorkPanel() ?? false)) return;
         if (index != 1) {
           setState(() => index = 1);

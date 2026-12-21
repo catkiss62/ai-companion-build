@@ -1,5 +1,6 @@
 import '../agent/read_instruction.dart';
 import '../memory/original_recall.dart';
+import '../models/world_book_turn_context.dart';
 import '../reference/world_book_history_policy.dart';
 import '../fishbowl/island_photo_library.dart';
 import '../fishbowl/island_client.dart' show IslandError;
@@ -172,6 +173,7 @@ class DurableGenerationRunner {
     EmotionClassifierService? emotionClassifier,
     StickerExpressionService? stickerService,
     PlayfulSelfJudge? selfJudge,
+    NsfwContextRouter? nsfwRouter,
     IslandService? islandService,
     CedarToyClient Function(String token)? cedarClientFactory,
   })  : islandService = islandService ?? IslandService.instance,
@@ -182,7 +184,7 @@ class DurableGenerationRunner {
             emotionClassifier ?? EmotionClassifierService.instance,
         somaticEngine = SomaticEngine(db),
         emotionEpisodeEngine = EmotionEpisodeEngine(db),
-        nsfwRouter = NsfwContextRouter(db: db, client: client),
+        nsfwRouter = nsfwRouter ?? NsfwContextRouter(db: db, client: client),
         agentToolRunner = AgentToolRunner(
           db: db,
           android: AndroidBridge.instance,
@@ -364,6 +366,7 @@ class DurableGenerationRunner {
     var generationSpecialStyleKey = '';
     var creativePlayEvidence = const CreativePlayEvidence();
     var generationFormContext = const FormContextSnapshot();
+    var generationWorldBook = '';
     final preparedAgentAttachments = <MessageAttachment>[];
     final preparedAgentMediaUsageKeys = <String>[];
     final visibleTranscript = VisibleReasoningTranscript();
@@ -376,10 +379,13 @@ class DurableGenerationRunner {
       // user selects that language for a committed message.
       final finalGenerationReminder =
           PromptBuilder.visibleChineseGenerationReminder();
-      final previous = await db.messagesBefore(
-        user.createdAt,
-        limit: 96,
-        notBefore: await db.conversationContextResetAt(),
+      final builder = PromptBuilder(db);
+      final roleplay = await builder.roleplayForTurn();
+      final sessionId = roleplay.session?.id ?? '';
+      final previous = WorldBookHistoryPolicy.forActiveRoleplay(
+        await db.messagesBefore(user.createdAt, limit: 96,
+            notBefore: await db.conversationContextResetAt()),
+        sessionId,
       );
       final recent = ConversationRecallPolicy.recentWindow([...previous, user]);
       // Capture after the durable user turn exists and before prompt build.
@@ -462,6 +468,7 @@ class DurableGenerationRunner {
       // such leading replies, so use the reset-scoped messages for receipts.
       final creativeTargetSnapshot = await CreativeStore(db).conversationTargets([...previous, user]);
       final nsfwRoute = await nsfwRouter.decide(
+        roleplaySessionId: sessionId,
         apiKey: apiKey,
         endpoint: endpoint,
         turnId: user.id,
@@ -886,7 +893,8 @@ class DurableGenerationRunner {
       // short batch. State owns consecutive stimuli; no extra breakthrough call.
       final breakthrough = nsfwRoute.playfulFlustered;
       effectiveCancellation.throwIfCancelled();
-      final promptBuild = await PromptBuilder(db).buildChatPrompt(
+      final promptBuild = await builder.buildChatPrompt(
+        roleplay: roleplay,
         originalRequest:OriginalRequest.live(check:effectiveCancellation.throwIfCancelled),
         excludedAssistantSources:{job.assistantMessageId},
         webCancellationToken: effectiveCancellation,
@@ -894,6 +902,7 @@ class DurableGenerationRunner {
         historicalWebIds: nsfwRoute.historicalWebIds,
         onWebReadActivity: emitToolActivity,
         latestUserText: user.promptContent,
+        responseUserText: user.content,
         recent: recent,
         desire: desire,
         thoughts: thoughts,
@@ -914,6 +923,7 @@ class DurableGenerationRunner {
       Future<bool> thoughtCurrent() async =>
           thoughtGuard == null || await thoughtGuard(await db.database);
       generationFormContext = promptBuild.formContext;
+      generationWorldBook = promptBuild.worldBookContext.encode();
       if (!await db.captureGenerationFormContext(job.id,
           runToken: job.runToken, snapshot: generationFormContext)) {
         return const GenerationRunResult(status: 'suspended');
@@ -2692,7 +2702,7 @@ $finalGenerationReminder
         emotionConfidence: companionEmotion.confidence,
         emotionTop3Json: companionEmotion.top3Json,
         emotionSource: companionEmotion.source,
-        worldBookContextJson: promptBuild.worldBookContext.encode(),
+        worldBookContextJson: generationWorldBook,
         formContextJson: generationFormContext.encode(),
         attachments: preparedAgentAttachments,
       );
@@ -3054,6 +3064,7 @@ $finalGenerationReminder
         sourceRevision: job.assistantSourceRevision,
         role: 'assistant',
         formContextJson: generationFormContext.encode(),
+        worldBookContextJson: generationWorldBook,
         content: visible,
         reasoningContent: preserveProviderReasoning(e.reasoning),
         model: replySource?.model ?? firstModel.apiName,
@@ -3074,6 +3085,7 @@ $finalGenerationReminder
         partialReasoning: draft.reasoningContent,
         partialContent: draft.content,
         replySource: replySource,
+        worldBookContextJson: generationWorldBook,
       );
       if (held == null) {
         return const GenerationRunResult(status: 'suspended');
@@ -3085,6 +3097,9 @@ $finalGenerationReminder
       );
     } on TurnCommitRejected catch (e) {
       await db.failGenerationJob(job.id, runToken: job.runToken, error: e.reason, recoverable: false);
+      if (e.reason == 'reply_revision_changed') {
+        return const GenerationRunResult(status: 'failed', error: '原回复已发生变化，本次没有替换。');
+      }
       return const GenerationRunResult(status: 'failed',
         notice: '回复提交前游戏任务状态发生了变化，本次没有开始计时，请重新生成回复。');
     } on TurnCommitCancelled {
@@ -3187,7 +3202,8 @@ $finalGenerationReminder
       return const GenerationRunResult(status: 'incomplete',
         notice: '草稿中的定时任务已不能安全接续。尚未开始计时，请重新生成回复。');
     }
-    final draftSource = await db.generationDraftSource(job.id);
+    final draft = await db.generationDraftDetails(job.id);
+    final draftSource = draft.source;
     final envelope = EmotionEnvelope.parse(job.partialContent);
     final creativeRead = await CreativeFacts(db).read(query: user.promptContent, userMessageId: user.id);
     final visible = OperationalClaimGroundingGuard.removeUnsupportedSentences(
@@ -3216,6 +3232,7 @@ $finalGenerationReminder
         sourceRevision: job.assistantSourceRevision,
       role: 'assistant',
       formContextJson: job.formContextJson,
+      worldBookContextJson: draft.worldBookContextJson,
       content: visible,
       reasoningContent: preserveProviderReasoning(job.partialReasoning),
       model: draftSource?.model ?? job.model,
@@ -3230,7 +3247,11 @@ $finalGenerationReminder
       emotionTop3Json: companionEmotion.top3Json,
       emotionSource: companionEmotion.source,
     );
-    final recent = await db.recentMessages(limit: 6);
+    final recent = WorldBookHistoryPolicy.forActiveRoleplay(
+      await db.messagesBefore(user.createdAt, limit: 6,
+          notBefore: await db.conversationContextResetAt()),
+      WorldBookTurnContext.decode(draft.worldBookContextJson).roleplaySessionId,
+    );
     PlayfulSelfActivity? activity;
     try {
       final firstProfile = await secureConfig.readFirstProfile();
@@ -3268,7 +3289,11 @@ $finalGenerationReminder
     } on TurnCommitCancelled {
       await db.cancelGenerationJobByUser(job.id);
       return const GenerationRunResult(status: 'cancelled_by_user');
-    } on TurnCommitRejected {
+    } on TurnCommitRejected catch (e) {
+      if (e.reason == 'reply_revision_changed') {
+        await db.failGenerationJob(job.id, runToken: job.runToken, error: e.reason, recoverable: false);
+        return const GenerationRunResult(status: 'failed', error: '原回复已发生变化，本次没有替换。');
+      }
       await db.holdGenerationJobForUserDecision(job.id, runToken: job.runToken,
         partialReasoning: job.partialReasoning, partialContent: job.partialContent);
       return const GenerationRunResult(status: 'incomplete',

@@ -1190,7 +1190,7 @@ class ProactiveEngine {
         try {
           final popup=ProactivePopupMode.fromSetting(await db.getSetting('proactive_popup_mode'));
           final sound=ProactiveNotificationSound.fromSetting(await db.getSetting('proactive_notification_sound'));
-          await android.incrementOverlayUnread();
+          await android.incrementMessageUnread(message.id);
           await android.postCompanionNotification(
             replyScope: await db.notificationReplyScope(message.id, origin: evaluationFence),
             title:'小鲸鱼',body:'她和你分享了一段岛上经历',messageId:message.id,intentKind:'social_share',deliveryStyle:popup.effectiveDeliveryStyle('quiet'),soundKey:sound.key);
@@ -2953,7 +2953,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
         fatigueCost.toStringAsFixed(4),
       );
     }
-    await android.incrementOverlayUnread();
+    await android.incrementMessageUnread(message.id);
     final notificationPrivacy = ProactiveNotificationPrivacy.fromKey(
       await db.getSetting('proactive_notification_privacy'),
     );

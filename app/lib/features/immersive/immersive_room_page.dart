@@ -510,6 +510,10 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
   double _panelFraction = 0.62;
   bool _followLatest = true;
   bool _advancing = false;
+  bool _submitting = false;
+  int _inputRevision = 0;
+
+  bool get _canSend => controller.canSubmit && !_advancing && !_submitting;
   bool _programmaticScroll = false;
   bool _scrollFrameScheduled = false;
   bool _showForeignReplies = false;
@@ -642,7 +646,7 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
   }
 
   Future<void> _advance() async {
-    if (_advancing) return;
+    if (!_canSend) return;
     _followLatest = true;
     setState(() => _advancing = true);
     try {
@@ -654,10 +658,18 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
 
   Future<void> _send() async {
     final text = input.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty || !_canSend) return;
+    final revision = _inputRevision;
+    final original = input.text;
     _followLatest = true;
-    input.clear();
-    await controller.send(text);
+    setState(() => _submitting = true);
+    try {
+      await controller.send(text, onAccepted: () {
+        if (mounted && revision == _inputRevision && input.text == original) input.clear();
+      });
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
   }
 
   Future<void> _speakMessageSafely(ImmersiveMessage message) async {
@@ -675,6 +687,7 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
   }
 
   Future<void> _confirmRegenerateIncompleteReply() async {
+    final draft = controller.incompleteReplyDraft;
     final approved = await showDialog<bool>(
           context: context,
           builder: (dialogContext) => AlertDialog(
@@ -693,7 +706,9 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
           ),
         ) ??
         false;
-    if (approved) await controller.regenerateIncompleteReply();
+    if (approved && mounted && identical(draft, controller.incompleteReplyDraft)) {
+      await controller.regenerateIncompleteReply();
+    }
   }
 
   Future<void> _confirmRegenerateLatestReply(ImmersiveMessage message) async {
@@ -701,7 +716,7 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
           context: context,
           builder: (dialogContext) => AlertDialog(
             title: const Text('重新生成最新回复？'),
-            content: const Text('当前房间回复会被替换，并使用原来的用户消息重新生成。'),
+            content: const Text('使用原消息重新生成。新回复成功保存后才会替换当前回复。'),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(dialogContext, false),
@@ -719,6 +734,7 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
   }
 
   Future<void> _confirmAcceptIncompleteReply() async {
+    final draft = controller.incompleteReplyDraft;
     final approved = await showDialog<bool>(
           context: context,
           builder: (dialogContext) => AlertDialog(
@@ -737,7 +753,9 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
           ),
         ) ??
         false;
-    if (approved) await controller.confirmIncompleteReply();
+    if (approved && mounted && identical(draft, controller.incompleteReplyDraft)) {
+      await controller.confirmIncompleteReply();
+    }
   }
 
   Widget _languageSelector() => SpeechLanguageRail(
@@ -1341,11 +1359,7 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
                 child: Tooltip(
                   message: '按当前房间上下文自然推进一步，不替你说话或行动',
                   child: OutlinedButton(
-                    onPressed: _advancing || controller.loading || controller.sending ||
-                            controller.ending || controller.room?.isEnded != false ||
-                            controller.incompleteReplyDraft != null
-                        ? null
-                        : _advance,
+                    onPressed: _canSend ? _advance : null,
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size(54, 46),
                       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -1358,6 +1372,7 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
               Expanded(
                 child: TextField(
                   controller: input,
+                  onChanged: (_) => _inputRevision++,
                   focusNode: inputFocus,
                   enabled: !controller.ending,
                   minLines: 1,
@@ -1387,7 +1402,7 @@ class _ImmersiveRoomPageState extends State<ImmersiveRoomPage> {
                     ? null
                     : controller.sending
                         ? controller.stop
-                        : _send,
+                        : _canSend ? _send : null,
                 icon: Icon(
                   controller.sending ? Icons.stop_rounded : Icons.send_rounded,
                 ),

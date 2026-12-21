@@ -36,6 +36,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Committed reply replacement, input ownership and room isolation
+        working-directory: app
+        run: |
+          # Include every regression that exercises a completed-turn reroll.
+          mapfile -t reroll < <(git grep -l 'restartLatestCompletedReply' -- 'test/*_test.dart' ':!test/r09_*')
+          printf '%s\n' "${reroll[@]}"
+          flutter test --timeout 150s --reporter expanded \
+            "${reroll[@]}" test/r09_*_test.dart \
+            test/generation_cancellation_test.dart test/generation_job_test.dart \
+            test/first_channel_generation_v594_test.dart test/dialogue_expression_plan_test.dart \
+            test/prompt_candidate_capacity_test.dart test/world_book_history_policy_test.dart test/world_book_model_test.dart \
+            test/immersive_*_test.dart test/room_art_service_test.dart test/room_history_v042115_test.dart \
+            test/chat_composer_tools_test.dart test/chat_panel_keyboard_test.dart test/chat_image_send_dialog_test.dart \
+            test/overlay_submission_v042133_test.dart test/overlay_generation_snapshot_test.dart
       - name: Installation ownership, restore interruption and privacy regression
         working-directory: app
         run: >-

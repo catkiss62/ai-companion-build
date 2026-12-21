@@ -9,6 +9,7 @@ import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../database/sqlite_settings_reader.dart';
 import '../diagnostics/model_usage_telemetry.dart';
+import '../immersive/immersive_room_repository.dart';
 import '../model_dialogue/model_dialogue_models.dart';
 import '../model_dialogue/model_dialogue_repository.dart';
 import '../model_dialogue/model_dialogue_time.dart';
@@ -90,7 +91,10 @@ class RoomHistoryReader {
         firstMessageAt:(times['first_message_at'] as int?)??0,lastMessageAt:(times['last_message_at'] as int?)??0,messageTimes:messageTimes);
     }
     if(kind!='immersive')return null;
-    final rows=await tx.query('immersive_rooms',where:'id = ? AND status = ?',whereArgs:[id,'ended'],limit:1);
+    final rows=await tx.rawQuery(
+      "SELECT r.*, EXISTS(SELECT 1 FROM settings WHERE key = ? AND value != '') AS archive_pending "
+      "FROM immersive_rooms r WHERE r.id = ? AND r.status = 'ended' LIMIT 1",
+      [ImmersiveRoomRepository.archiveKey(id), id]);
     if(rows.isEmpty)return null;
     final r=rows.first;
     final list=messages?await tx.query('immersive_messages',
@@ -99,8 +103,22 @@ class RoomHistoryReader {
     final timeValues = messages ? list.map((m)=>(m['created_at'] as num).toInt()).toList()
         : timeMetadata ? (await tx.query('immersive_messages',columns:['created_at'],where:'room_id = ?',whereArgs:[id]))
             .map((m)=>(m['created_at'] as num).toInt()).toList() : <int>[];
+    // End and archive are distinct commits. Before archival the same field
+    // may still contain only an old opening scene, even after an entry edit.
+    final pending = r['archive_pending'] == 1;
+    final summary = (r['rolling_summary'] as String? ?? '').trim();
+    final scene = (r['scene_ledger'] as String? ?? '').trim();
+    final archived = !pending && summary.isNotEmpty;
+    final hasRollingState = (r['summarized_message_count'] as int? ?? 0) > 0;
     return RoomHistoryRecord(kind,id,r['title'] as String? ??'',
-      '剧情摘要：${r['rolling_summary']??''}\n结束现场：${r['scene_ledger']??''}',
+      [
+        if (!archived) !pending
+            ? '暂无归档摘要，请查房间原文。'
+            : '归档尚未完成，结局请查房间原文。',
+        if (summary.isNotEmpty) '${archived ? '剧情摘要' : '阶段摘要'}：$summary',
+        if (scene.isNotEmpty && (archived || hasRollingState))
+          '${archived ? '结束现场' : '阶段现场（非结局）'}：$scene',
+      ].join('\n'),
       [for(final m in list){'id':m['id'],'speaker':m['role']=='user'?'用户':'小鲸鱼',
         'text':m['content'],'time':m['created_at'],'form':_form(m['form_context_json'])}],
       (r['ended_at'] as num?)?.toInt()??0,

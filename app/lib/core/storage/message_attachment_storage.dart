@@ -188,10 +188,13 @@ class MessageAttachmentStorage {
     PreparedImageAttachment draft, {
     required String messageId,
     PendingMediaOwner? pendingOwner,
-  }) => SharedMediaLock.run(() => _commitDraft(draft, messageId: messageId, pendingOwner: pendingOwner), db: blobStorage.db);
+    bool keepDraft = false,
+  }) => SharedMediaLock.run(() => _commitDraft(draft, messageId: messageId,
+      pendingOwner: pendingOwner, keepDraft: keepDraft), db: blobStorage.db);
 
   Future<MessageAttachment> _commitDraft(PreparedImageAttachment draft, {
     required String messageId,
+    required bool keepDraft,
     PendingMediaOwner? pendingOwner,
   }) async {
     try {
@@ -225,10 +228,7 @@ class MessageAttachmentStorage {
       if (pendingOwner != null) await blobStorage.db.reservePendingMedia(pendingOwner, attachment);
       return attachment;
     } finally {
-      final draftDirectory = draft.originalFile.parent;
-      if (await draftDirectory.exists()) {
-        await draftDirectory.delete(recursive: true);
-      }
+      if (!keepDraft) await discardDraft(draft);
     }
   }
 

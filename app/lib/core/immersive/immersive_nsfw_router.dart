@@ -74,9 +74,8 @@ class ImmersiveNsfwRouter {
       );
     }
 
-    // Explicit climax language is a state transition, not a style guess. Do
-    // not let the small routing model blur "nearing" into "released" or
-    // return none for a clear user instruction.
+    // Preserve direct state changes inside an established scene. Only the
+    // existing context router can switch an ordinary room into that scene.
     final explicitEvent = deterministicClimaxEvent(
       latestUserText,
       nsfwContext: manual == 'on' || room.nsfwActive,
@@ -247,14 +246,19 @@ $latestUserText''',
     String text, {
     required bool nsfwContext,
   }) {
+    // Local event shortcuts maintain an established scene. They cannot
+    // open one: ordinary turns must go through the existing context router.
+    if (!nsfwContext) return ImmersiveClimaxEvent.none;
     final normalized = text.replaceAll(RegExp(r'\s+'), '');
     final explicitHold =
         RegExp(r'(憋住|别高潮|不要高潮|别射|不要射)').hasMatch(normalized) ||
             (normalized.contains('忍住') && !normalized.contains('忍不住'));
-    if (explicitHold ||
-        (nsfwContext && RegExp(r'(等一下|先别)').hasMatch(normalized))) {
+    if (explicitHold || RegExp(r'(等一下|先别)').hasMatch(normalized)) {
       return ImmersiveClimaxEvent.hold;
     }
+    // A quotation, hypothetical or denial is not a direct state change.
+    if (RegExp(r'[「」『』“”‘’"？?]|如果|假如|假设|没有|并非|不是|不要|不许|没说|别让')
+        .hasMatch(normalized)) return ImmersiveClimaxEvent.none;
     if (RegExp(r'(快射|要射了|快要射|快不行了|快忍不住)').hasMatch(normalized)) {
       return ImmersiveClimaxEvent.userNear;
     }

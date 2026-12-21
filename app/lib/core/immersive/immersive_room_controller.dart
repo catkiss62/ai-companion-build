@@ -130,6 +130,9 @@ class ImmersiveRoomController extends ChangeNotifier {
   String? incompleteReplyUserMessageId;
   ImmersiveMessage? _incompleteReplySourceUser;
   String? _incompleteReplyRaw;
+  // Keep the original authoritative until the new reply or an explicitly
+  // confirmed draft commits. It never belongs in its own replacement prompt.
+  String? _replacingAssistantId;
   GenerationCancellationToken? _cancellation;
   bool _streamingDraftVisible = false;
   final TtsStructuredStreamParser _streamSpeechParser =
@@ -222,18 +225,22 @@ class ImmersiveRoomController extends ChangeNotifier {
     _safeNotify();
   }
 
-  Future<void> send(String rawText) => _send(rawText);
+  bool get canSubmit => !loading && !sending && !ending &&
+      room?.isEnded == false && incompleteReplyDraft == null;
+
+  Future<void> send(String rawText, {VoidCallback? onAccepted}) =>
+      _send(rawText, onAccepted: onAccepted);
 
   Future<void> advanceScene() => _send(
         ImmersiveSceneAdvance.marker,
         sceneAdvance: true,
       );
 
-  Future<void> _send(String rawText, {bool sceneAdvance = false}) async {
+  Future<void> _send(String rawText, {bool sceneAdvance = false, VoidCallback? onAccepted}) async {
     if (!await _canWrite()) return;
     final text = rawText.trim();
     final currentRoom = room;
-    if (text.isEmpty || sending || currentRoom == null || currentRoom.isEnded) {
+    if (text.isEmpty || loading || ending || sending || currentRoom == null || currentRoom.isEnded) {
       return;
     }
     if (incompleteReplyDraft != null) {
@@ -274,6 +281,7 @@ class ImmersiveRoomController extends ChangeNotifier {
 
     try {
     final workFence = await _captureTurnFence();
+    if (!canSubmit || _disposed) return;
     final historyBeforeTurn = List<ImmersiveMessage>.from(messages);
     await ttsPlayback.stop();
     final user = await repository.addMessage(
@@ -282,6 +290,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       content: text,
       formContextJson: _entryFormContext.encode(),
     );
+    onAccepted?.call();
     // Immersive turns share the same internal body channel as ordinary chat.
     // The room remains fictional, but a user-authored touch must not vanish
     // merely because this surface uses a different generation controller.
@@ -618,6 +627,10 @@ class ImmersiveRoomController extends ChangeNotifier {
 
   Future<void> _finishStoppedTurn(ImmersiveMessage user, BrainWorkFence workFence) async {
     await _abortStreamingSpeech();
+    if (_replacingAssistantId != null) {
+      error = null;
+      return;
+    }
     try {
       await repository.interruptUserMessageForDisplay(
           roomId: roomId, messageId: user.id, workFence: workFence,
@@ -679,6 +692,7 @@ class ImmersiveRoomController extends ChangeNotifier {
         'room_id': roomId,
         'user_message_id': userMessageId,
         'source_user': _sourceUserSnapshot(sourceUser),
+        if (_replacingAssistantId != null) 'replaces': _replacingAssistantId,
         'content': trimmed,
         'reasoning': reasoning.trim(),
         'created_at': createdAt.millisecondsSinceEpoch,
@@ -702,7 +716,10 @@ class ImmersiveRoomController extends ChangeNotifier {
 
   Future<void> _restoreIncompleteReplyDraft() async {
     final raw = await db.getSetting(_pendingReplySettingKey);
-    if (raw == null || raw.trim().isEmpty) return;
+    if (raw == null || raw.trim().isEmpty) {
+      if (!sending) _resetDraft();
+      return;
+    }
     try {
       final data = (jsonDecode(raw) as Map).cast<String, Object?>();
       if (data['room_id'] != roomId) return;
@@ -711,6 +728,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       if (content.isEmpty || userMessageId.isEmpty) return;
       incompleteReplyUserMessageId = userMessageId;
       _incompleteReplyRaw = raw;
+      _replacingAssistantId = data['replaces'] as String?;
       final source = data['source_user'];
       if (source is Map) {
         _incompleteReplySourceUser = ImmersiveMessage.fromDb(
@@ -750,12 +768,25 @@ class ImmersiveRoomController extends ChangeNotifier {
     }
   }
 
-  Future<void> _clearIncompleteReplyDraft() async {
+  void _resetDraft() {
     incompleteReplyDraft = null;
     incompleteReplyUserMessageId = null;
     _incompleteReplySourceUser = null;
     _incompleteReplyRaw = null;
+    _replacingAssistantId = null;
+    if (notice == _draftNotice) notice = null;
+    _draftNotice = null;
+  }
+
+  Future<void> _clearIncompleteReplyDraft() async {
     await _writeRoomSetting(_pendingReplySettingKey, '');
+    _resetDraft();
+  }
+
+  void _finishReplacement() {
+    final replaced = _replacingAssistantId;
+    _resetDraft();
+    if (replaced != null) art.forget(replaced);
   }
 
   Map<String, Object?>? _draftModelRoute(String raw) {
@@ -767,11 +798,11 @@ class ImmersiveRoomController extends ChangeNotifier {
   }
 
   Future<void> confirmIncompleteReply() async {
-    if (!await _canWrite()) return;
     final draft = incompleteReplyDraft;
-    if (draft == null || sending) return;
     final sourceUser = _incompleteReplySourceUser;
     final expectedDraft = _incompleteReplyRaw;
+    if (draft == null || sending || !await _canWrite() ||
+        expectedDraft != _incompleteReplyRaw) return;
     if (sourceUser == null || expectedDraft == null) {
       error = '找不到这份草稿对应的用户消息，请重新打开房间后再确认。';
       _safeNotify();
@@ -800,8 +831,10 @@ class ImmersiveRoomController extends ChangeNotifier {
     _safeNotify();
     try {
       final workFence = await _captureTurnFence();
+      await ttsPlayback.stop();
       final assistant = await repository.addAssistantReply(
         roomId: roomId,
+        replacingAssistantId: _replacingAssistantId,
         sourceUser: sourceUser,
         cancellation: cancellation,
         workFence: workFence,
@@ -815,15 +848,10 @@ class ImmersiveRoomController extends ChangeNotifier {
       );
 
       // The durable draft was consumed with the assistant transaction.
-      incompleteReplyDraft = null;
-      incompleteReplyUserMessageId = null;
-      _incompleteReplySourceUser = null;
-      _incompleteReplyRaw = null;
+      _finishReplacement();
       messages = await repository.messagesForRoom(roomId);
       room = await repository.roomById(roomId);
       art.committed(assistant);
-      if (notice == _draftNotice) notice = null;
-      _draftNotice = null;
       _hint.replace('已确认截断回复；它现在会进入房间上下文与后续摘要。', temporary: true);
       _safeNotify();
       final endpoint = firstConnection.endpoint;
@@ -858,6 +886,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       return;
     }
     final userMessageId = incompleteReplyUserMessageId;
+    final expectedDraft = _incompleteReplyRaw;
     if (userMessageId == null || sending || room?.isEnded == true) {
       return;
     }
@@ -897,7 +926,15 @@ class ImmersiveRoomController extends ChangeNotifier {
     }
     try {
     final workFence = await _captureTurnFence();
-    await _clearIncompleteReplyDraft();
+    if (!leaseAlreadyHeld) {
+      // Only the exact draft the user chose to redo may be discarded.
+      if (expectedDraft == null || expectedDraft != _incompleteReplyRaw ||
+          !await db.setSettingsAtomically({_pendingReplySettingKey: ''},
+            guardKey: _pendingReplySettingKey, expectedGuardValue: expectedDraft,
+            workFence: workFence)) throw const BrainWorkInvalidated();
+      incompleteReplyDraft = null;
+      _incompleteReplyRaw = null;
+    }
     await ttsPlayback.stop();
     sending = true;
     nsfwRouting = true;
@@ -916,15 +953,16 @@ class ImmersiveRoomController extends ChangeNotifier {
       final routedRoom =
           (await repository.inheritActiveSpecialStyleIfNeeded(roomId))!;
       room = routedRoom;
-      final historyBeforeTurn = messages
-          .where((item) => item.createdAt.isBefore(user.createdAt))
+      final historyBeforeTurn = messages.takeWhile((item) => item.id != user.id)
           .toList(growable: false);
+      final latestUserText = ImmersiveSceneAdvance.isMarker(user.content)
+          ? ImmersiveSceneAdvance.instruction : user.content;
       final route = await nsfwRouter.decide(
           model: await FirstChannelModel.read(db),
         apiKey: internalApiKey,
         endpoint: internalEndpoint,
         room: routedRoom,
-        latestUserText: user.content,
+        latestUserText: latestUserText,
         recent: historyBeforeTurn,
         cancellationToken: cancellation,
       );
@@ -938,7 +976,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       final request = await promptBuilder.build(
         room: room!,
         history: historyBeforeTurn,
-        latestUserText: user.content,
+        latestUserText: latestUserText,
         nsfwActive: route.active,
         nsfwTurnDirective: route.turnDirective,
         formSnapshot: await _captureEntryForm(),
@@ -956,6 +994,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       cancellation.throwIfCancelled();
       final assistant = await repository.addAssistantReply(
         roomId: roomId,
+        replacingAssistantId: _replacingAssistantId,
         sourceUser: user,
         cancellation: cancellation,
         workFence: workFence,
@@ -965,6 +1004,7 @@ class ImmersiveRoomController extends ChangeNotifier {
         modelRoute: _finalModelRoute,
       );
       committed = true;
+      _finishReplacement();
 
       messages = await repository.messagesForRoom(roomId);
       art.committed(assistant);
@@ -1012,6 +1052,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       error = '重新生成未能开始: $exception';
       _safeNotify();
     } finally {
+      if (incompleteReplyDraft == null) _resetDraft();
       // A delegated regeneration borrows its caller's lease. Releasing it here
       // would let a new owner enter before the caller's own finally releases.
       if (!leaseAlreadyHeld) await db.releaseLocalLease('immersive_room_lease');
@@ -1057,24 +1098,24 @@ class ImmersiveRoomController extends ChangeNotifier {
       return;
     }
     try {
-    final userMessageId =
-        await repository.removeLatestAssistantForRegeneration(
-      roomId: roomId,
-      assistantMessageId: assistant.id,
-    );
-    if (userMessageId == null) {
+    final source = messages.length >= 2 ? messages[messages.length - 2] : null;
+    if (incompleteReplyDraft != null || source == null || !source.isUser ||
+        messages.last.id != assistant.id || !await repository.canRegenerate(source, assistant.id)) {
       _hint.replace('只能重新生成当前最新且尚未归入滚动摘要的回复。', temporary: true);
       _safeNotify();
       return;
     }
-    art.forget(assistant.id);
-    await ttsPlayback.stop();
-    messages = await repository.messagesForRoom(roomId);
-    incompleteReplyUserMessageId = userMessageId;
+    _replacingAssistantId = assistant.id;
+    _incompleteReplySourceUser = source;
+    incompleteReplyUserMessageId = source.id;
     notice = null;
     error = null;
-    _safeNotify();
-    await regenerateIncompleteReply(leaseAlreadyHeld: true);
+    try {
+      await regenerateIncompleteReply(leaseAlreadyHeld: true);
+    } finally {
+      // A failed preflight in the delegate must not leak the replacement target.
+      if (incompleteReplyDraft == null) _resetDraft();
+    }
     } catch (exception) {
       sending = false;
       nsfwRouting = false;
@@ -1111,12 +1152,17 @@ class ImmersiveRoomController extends ChangeNotifier {
     ImmersiveMessage message, {
     ChatLanguage language = ChatLanguage.chinese,
   }) async {
-    if (!message.isAssistant || message.content.trim().isEmpty) return;
+    if (_disposed || !message.isAssistant || message.roomId != roomId ||
+        message.content.trim().isEmpty) return;
+    final draft = incompleteReplyDraft;
+    final rawDraft = _incompleteReplyRaw;
+    final isDraft = message.id.startsWith('pending:');
+    if (isDraft && (sending || !identical(draft, message) || rawDraft == null)) return;
     final playbackIntent = ttsPlayback.createIntent(ownerId: message.id);
     var projected = message;
     if (language != ChatLanguage.chinese &&
         !_hasPlausibleLanguageVariant(message, language)) {
-      if (message.id == incompleteReplyDraft?.id) {
+      if (isDraft) {
         final firstConnection = await secureConfig.readFirstProfile();
         final apiKey = firstConnection.apiKey;
         if (apiKey.isEmpty) {
@@ -1131,6 +1177,9 @@ class ImmersiveRoomController extends ChangeNotifier {
           source: ChatSegmentCodec.parseAssistantText(message.content),
           target: language,
         );
+        final persisted = await db.getSetting(_pendingReplySettingKey);
+        if (_disposed || sending || !playbackIntent.valid || persisted != rawDraft ||
+            !identical(draft, incompleteReplyDraft) || _incompleteReplyRaw != rawDraft) return;
         projected = message.copyWith(
           languageVariants: <ChatLanguage, ChatLanguageVariant>{
             ...message.languageVariants,
@@ -1457,8 +1506,7 @@ ${batch.text}''',
     return (count: selected.length, text: selected
         .map(
           (message) =>
-              '${message.isUser ? '用户输入' : 'AI正文'}'
-              '〔${message.historicalFormLabel}〕：${message.content}',
+              '${ImmersiveSceneAdvance.transcriptPrefix(message)}${message.content}',
         )
         .join('\n\n'));
   }

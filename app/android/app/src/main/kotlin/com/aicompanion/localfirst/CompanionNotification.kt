@@ -29,6 +29,11 @@ object CompanionNotification {
     const val REMOTE_INPUT_REPLY = "companion_inline_reply"
     const val EXTRA_MESSAGE_ID = "companion_message_id"
     private const val VISIBLE_REPLY_SCOPE = "visible_reply_scope"
+    private const val VISIBLE_MESSAGE_ID = "visible_message_id"
+    internal val attentionListeners = mutableSetOf<() -> Unit>()
+    internal fun attentionChanged() {
+        for (listener in attentionListeners.toList()) runCatching { listener() }
+    }
     private const val DIAGNOSTIC_PREFS = "companion_notification_diagnostics"
 
     fun ensureChannels(context: Context) {
@@ -261,7 +266,9 @@ object CompanionNotification {
             // durable chat history remains in SQLite, not in NotificationManager.
             manager.notify(CONVERSATION_NOTIFICATION_ID, notification)
             context.getSharedPreferences(DIAGNOSTIC_PREFS, Context.MODE_PRIVATE)
-                .edit().putString(VISIBLE_REPLY_SCOPE, target?.scope).apply()
+                .edit().putString(VISIBLE_REPLY_SCOPE, target?.scope)
+                .putString(VISIBLE_MESSAGE_ID, messageId).apply()
+            attentionChanged()
         }
         result.onSuccess {
             recordOutcome(
@@ -336,6 +343,25 @@ object CompanionNotification {
         )
     }
 
+    // Badge and banner may belong to different messages. Only the main
+    // thread updates the badge. Matching a banner alone cannot clear it.
+    @Synchronized
+    internal fun acknowledgePresented(context: Context, ids: Set<String>, latestScope: String?): Boolean {
+        if (ids.isEmpty()) return false
+        val banner = context.getSharedPreferences(DIAGNOSTIC_PREFS, Context.MODE_PRIVATE)
+        val visible = banner.getString(VISIBLE_MESSAGE_ID, null)
+        // +614 stored only the scope. Require an exact scope match for it.
+        val legacy = visible == null && !latestScope.isNullOrEmpty() &&
+            latestScope == banner.getString(VISIBLE_REPLY_SCOPE, null)
+        if (legacy || (visible != null && visible in ids)) {
+            acknowledgeMessages(context, "full_chat_visible")
+        }
+        val badge = context.getSharedPreferences(OverlayBubbleService.PREFS, Context.MODE_PRIVATE)
+        val owner = badge.getString(OverlayBubbleService.KEY_UNREAD_OWNER, null)
+        return badge.getInt(OverlayBubbleService.KEY_UNREAD, 0) > 0 &&
+            (if (owner == null) legacy else owner in ids)
+    }
+
     // The banner may have been replaced while input was queued or retrying.
     @Synchronized
     internal fun acknowledgeReply(context: Context, target: NotificationReplyTarget): Boolean {
@@ -353,6 +379,7 @@ object CompanionNotification {
         context.getSharedPreferences(DIAGNOSTIC_PREFS, Context.MODE_PRIVATE)
             .edit()
             .remove(VISIBLE_REPLY_SCOPE)
+            .remove(VISIBLE_MESSAGE_ID)
             .putLong("last_acknowledged_at", System.currentTimeMillis())
             .putString("last_acknowledge_reason", reason.take(80))
             .apply()

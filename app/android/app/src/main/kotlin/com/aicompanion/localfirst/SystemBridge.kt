@@ -42,6 +42,7 @@ class SystemBridge(
     private val methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
     private val commissionDocuments = CommissionDocuments(activity)
     private val workQuiz = WorkQuizBrowser(activity)
+    private val attentionListener: () -> Unit = { methodChannel.invokeMethod("chatAttentionChanged", null) }
     private val replyListener: () -> Unit = { methodChannel.invokeMethod("notificationRepliesChanged", null) }
     private val reminderListener: () -> Unit = { methodChannel.invokeMethod("calendarReminderChanged", null) }
     private var permissionResult: MethodChannel.Result? = null
@@ -61,6 +62,7 @@ class SystemBridge(
     private var directPickerGuardDepth = 0
 
     init {
+        CompanionNotification.attentionListeners.add(attentionListener)
         InlineReplyStore.listeners.add(replyListener)
         CalendarReminderAlarm.addListener(reminderListener)
         SnapshotCacheCleaner.clean(activity)
@@ -320,7 +322,14 @@ class SystemBridge(
                 }
                 "incrementOverlayUnread" -> {
                     val prefs = activity.getSharedPreferences(OverlayBubbleService.PREFS, Context.MODE_PRIVATE)
-                    setOverlayUnread(prefs.getInt(OverlayBubbleService.KEY_UNREAD, 0) + 1)
+                    setOverlayUnread(prefs.getInt(OverlayBubbleService.KEY_UNREAD, 0) + 1,
+                        call.argument<String>("messageId"))
+                    result.success(null)
+                }
+                "acknowledgePresentedChat" -> {
+                    val ids = call.argument<List<String>>("messageIds").orEmpty().toSet()
+                    if (CompanionNotification.acknowledgePresented(activity, ids,
+                            call.argument<String>("replyScope"))) setOverlayUnread(0)
                     result.success(null)
                 }
                 "clearOverlayUnread" -> {
@@ -556,6 +565,7 @@ class SystemBridge(
 
     fun dispose() {
         workQuiz.close()
+        CompanionNotification.attentionListeners.remove(attentionListener)
         InlineReplyStore.listeners.remove(replyListener)
         CalendarReminderAlarm.removeListener(reminderListener)
         methodChannel.setMethodCallHandler(null)
@@ -1576,10 +1586,12 @@ class SystemBridge(
         activity.requestPermissions(permissions, requestCode)
     }
 
-    private fun setOverlayUnread(count: Int) {
+    private fun setOverlayUnread(count: Int, messageId: String? = null) {
         val safe = count.coerceAtLeast(0)
         activity.getSharedPreferences(OverlayBubbleService.PREFS, Context.MODE_PRIVATE)
-            .edit().putInt(OverlayBubbleService.KEY_UNREAD, safe).apply()
+            .edit().putInt(OverlayBubbleService.KEY_UNREAD, safe)
+            .putString(OverlayBubbleService.KEY_UNREAD_OWNER, messageId).apply()
+        if (safe > 0) CompanionNotification.attentionChanged()
         if (OverlayBubbleService.running) {
             runCatching {
                 activity.startService(

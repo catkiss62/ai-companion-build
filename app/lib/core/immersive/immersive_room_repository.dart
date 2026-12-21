@@ -7,6 +7,8 @@ import '../database/app_database.dart';
 import '../ai/generation_cancellation.dart';
 import '../database/brain_work_fence.dart';
 import '../models/immersive_room.dart';
+import '../models/chat_message.dart';
+import '../reference/world_book_history_policy.dart';
 import '../models/generation_job.dart';
 import '../models/chat_language_variant.dart';
 import '../models/chat_segment.dart';
@@ -73,13 +75,15 @@ class ImmersiveRoomRepository {
             PersonalityCatalog.isKnownSpecial(activeSpecial.styleKey)
         ? activeSpecial.styleKey
         : '';
-    final inherited = inheritCurrentChat ? await currentChatEntryContext() : '';
-    final entryParts = <String>[
-      if (openingScene.trim().isNotEmpty) '【开场设定】\n${openingScene.trim()}',
-      if (inherited.isNotEmpty) inherited,
-      if (fateWheelEntry.trim().isNotEmpty) fateWheelEntry.trim(),
-    ];
     await _write((txn) async {
+      // Read and copy the current scope in the same transaction. A reset
+      // or withdrawal between two independent calls must not leak an old turn.
+      final inherited = inheritCurrentChat ? await _entryContext(txn) : '';
+      final entryParts = <String>[
+        if (openingScene.trim().isNotEmpty) '【开场设定】\n${openingScene.trim()}',
+        if (inherited.isNotEmpty) inherited,
+        if (fateWheelEntry.trim().isNotEmpty) fateWheelEntry.trim(),
+      ];
       await txn.update(
         'immersive_rooms',
         {'status': 'paused', 'updated_at': now},
@@ -247,19 +251,29 @@ class ImmersiveRoomRepository {
     required String entryContext,
     required String novelRules,
   }) async {
-    await _write((txn) => txn.update(
-      'immersive_rooms',
-      {
-        'title': title.trim().isEmpty ? '未命名房间' : title.trim(),
-        'entry_context': entryContext.trim(),
-        'novel_rules': novelRules.trim().isEmpty
-            ? immersiveDefaultRoomNovelRules
-            : novelRules.trim(),
-        'updated_at': DateTime.now().millisecondsSinceEpoch,
-      },
-      where: "id = ? AND status != 'ended'",
-      whereArgs: [id],
-    ));
+    await _write((txn) async {
+      // Until the first rolling state, scene_ledger is just a copy of the
+      // original opening. Editing the entry must not leave that copy active.
+      await txn.rawUpdate(
+        "UPDATE immersive_rooms SET scene_ledger = '' "
+        "WHERE id = ? AND status != 'ended' AND entry_context != ? "
+        "AND summarized_message_count = 0 AND rolling_summary = ''",
+        [id, entryContext.trim()],
+      );
+      await txn.update(
+        'immersive_rooms',
+        {
+          'title': title.trim().isEmpty ? '未命名房间' : title.trim(),
+          'entry_context': entryContext.trim(),
+          'novel_rules': novelRules.trim().isEmpty
+              ? immersiveDefaultRoomNovelRules
+              : novelRules.trim(),
+          'updated_at': DateTime.now().millisecondsSinceEpoch,
+        },
+        where: "id = ? AND status != 'ended'",
+        whereArgs: [id],
+      );
+    });
   }
 
   Future<void> setNsfwManualOverride(String id, bool active) async {
@@ -300,7 +314,7 @@ class ImmersiveRoomRepository {
       'immersive_messages',
       where: 'room_id = ?',
       whereArgs: [roomId],
-      orderBy: 'created_at ASC',
+      orderBy: 'created_at ASC, rowid ASC',
     );
     return rows.map(ImmersiveMessage.fromDb).toList(growable: false);
   }
@@ -366,6 +380,7 @@ class ImmersiveRoomRepository {
     String reasoningContent = '',
     String formContextJson = '',
     String? expectedDraft,
+    String? replacingAssistantId,
     Map<String, Object?>? modelRoute,
   }) {
     if (!sourceUser.isUser || sourceUser.roomId != roomId) {
@@ -374,7 +389,8 @@ class ImmersiveRoomRepository {
     return _addMessage(roomId: roomId, role: 'assistant', content: content,
         reasoningContent: reasoningContent, formContextJson: formContextJson,
         sourceUser: sourceUser, cancellation: cancellation,
-        expectedDraft: expectedDraft, workFence: workFence, modelRoute: modelRoute);
+        replacingAssistantId: replacingAssistantId, expectedDraft: expectedDraft,
+        workFence: workFence, modelRoute: modelRoute);
   }
 
   Future<ImmersiveMessage> addMessage({
@@ -396,6 +412,7 @@ class ImmersiveRoomRepository {
     GenerationCancellationToken? cancellation,
     BrainWorkFence? workFence,
     String? expectedDraft,
+    String? replacingAssistantId,
     Map<String, Object?>? modelRoute,
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -413,13 +430,35 @@ class ImmersiveRoomRepository {
       final open = await txn.query('immersive_rooms', columns: ['id'],
           where: "id = ? AND status != 'ended'", whereArgs: [roomId], limit: 1);
       if (open.isEmpty) throw const BrainWorkInvalidated();
-      if (sourceUser != null) {
-        await _requireReplySource(txn, roomId, sourceUser);
-      }
       final draftKey = 'immersive_pending_reply_${Uri.encodeComponent(roomId)}';
-      if (expectedDraft != null &&
-          await BrainWorkFence.value(txn, draftKey) != expectedDraft) {
-        throw const BrainWorkInvalidated();
+      if (sourceUser != null || role == 'user') {
+        if (await BrainWorkFence.value(txn, draftKey) != (expectedDraft ?? '')) {
+          throw const BrainWorkInvalidated();
+        }
+      }
+      if (sourceUser != null) {
+        if (message.content.isEmpty) throw const BrainWorkInvalidated();
+        if (expectedDraft != null) {
+          // A delayed projection must not commit different prose under a valid draft key.
+          final saved = jsonDecode(expectedDraft) as Map;
+          if (saved['user_message_id'] != sourceUser.id ||
+              saved['content']?.toString().trim() != message.content ||
+              saved['replaces'] != replacingAssistantId) {
+            throw const BrainWorkInvalidated();
+          }
+        }
+        await _requireReplySource(txn, roomId, sourceUser, replacingAssistantId);
+        if (replacingAssistantId != null) {
+          // Keep the original, its translations, art and provenance until this
+          // transaction can install the new answer. A late Stop rolls it all back.
+          await _removeArt(txn, roomId, replacingAssistantId);
+          await txn.delete('settings', where: 'key = ?',
+              whereArgs: ['immersive_message_model_v1:$roomId:$replacingAssistantId']);
+          final removed = await txn.delete('immersive_messages',
+              where: "room_id = ? AND id = ? AND role = 'assistant'",
+              whereArgs: [roomId, replacingAssistantId]);
+          if (removed != 1) throw const BrainWorkInvalidated();
+        }
       }
       cancellation?.throwIfCancelled();
       await txn.insert('immersive_messages', {
@@ -466,7 +505,12 @@ class ImmersiveRoomRepository {
     required String rawDraft,
   }) => _write((txn) async {
     cancellation.throwIfCancelled();
-    await _requireReplySource(txn, roomId, sourceUser);
+    final draft = jsonDecode(rawDraft) as Map;
+    await _requireReplySource(txn, roomId, sourceUser, draft['replaces'] as String?);
+    if ((await BrainWorkFence.value(txn,
+            'immersive_pending_reply_${Uri.encodeComponent(roomId)}')).isNotEmpty) {
+      throw const BrainWorkInvalidated();
+    }
     cancellation.throwIfCancelled();
     await txn.insert('settings', {
       'key': 'immersive_pending_reply_${Uri.encodeComponent(roomId)}',
@@ -477,7 +521,13 @@ class ImmersiveRoomRepository {
   }, workFence: workFence);
 
   static Future<void> _requireReplySource(Transaction txn, String roomId,
-      ImmersiveMessage source) async {
+      ImmersiveMessage source, String? replacingAssistantId) async {
+    if (replacingAssistantId != null) {
+      if (!await _canReplace(txn, roomId, source, replacingAssistantId)) {
+        throw const BrainWorkInvalidated();
+      }
+      return;
+    }
     final room = await txn.query('immersive_rooms', columns: ['id'],
         where: "id = ? AND status != 'ended'", whereArgs: [roomId], limit: 1);
     final latest = await txn.query('immersive_messages',
@@ -496,57 +546,25 @@ class ImmersiveRoomRepository {
       (row['form_context_json'] ?? '') == source.formContextJson &&
       row['created_at'] == source.createdAt.millisecondsSinceEpoch;
 
-  /// Deletes a completed assistant reply only when it is still the newest
-  /// room message and directly follows a user turn. This keeps regeneration
-  /// on one linear room history instead of creating an unseen branch.
-  Future<String?> removeLatestAssistantForRegeneration({
-    required String roomId,
-    required String assistantMessageId,
-  }) async {
-    return _write<String?>((txn) async {
-      final rows = await txn.query(
-        'immersive_messages',
-        where: 'room_id = ?',
-        whereArgs: [roomId],
-        orderBy: 'created_at DESC, id DESC',
-        limit: 2,
-      );
-      if (rows.length < 2 ||
-          rows.first['id'] != assistantMessageId ||
-          rows.first['role'] != 'assistant' ||
-          rows[1]['role'] != 'user') {
-        return null;
-      }
-      final roomRows = await txn.query(
-        'immersive_rooms',
-        columns: const ['summarized_message_count'],
-        where: 'id = ? AND status != ?',
-        whereArgs: [roomId, 'ended'],
-        limit: 1,
-      );
-      if (roomRows.isEmpty) return null;
-      final totalRows = await txn.rawQuery(
-        'SELECT COUNT(*) AS c FROM immersive_messages WHERE room_id = ?',
-        [roomId],
-      );
-      final total = (totalRows.first['c'] as num?)?.toInt() ?? 0;
-      final summarized =
-          (roomRows.first['summarized_message_count'] as num?)?.toInt() ?? 0;
-      if (summarized >= total) return null;
-      await _removeArt(txn, roomId, assistantMessageId);
-      await txn.delete(
-        'immersive_messages',
-        where: 'id = ? AND room_id = ? AND role = ?',
-        whereArgs: [assistantMessageId, roomId, 'assistant'],
-      );
-      await txn.update(
-        'immersive_rooms',
-        {'updated_at': DateTime.now().millisecondsSinceEpoch},
-        where: 'id = ?',
-        whereArgs: [roomId],
-      );
-      return rows[1]['id'] as String;
-    });
+  /// Preflight only. Repeat against the current tail in the commit transaction.
+  Future<bool> canRegenerate(ImmersiveMessage source, String assistantId) =>
+      _write((txn) => _canReplace(txn, source.roomId, source, assistantId));
+
+  static Future<bool> _canReplace(Transaction txn, String roomId,
+      ImmersiveMessage source, String assistantId) async {
+    final rows = await txn.query('immersive_messages',
+        where: 'room_id = ?', whereArgs: [roomId],
+        orderBy: 'created_at DESC, rowid DESC', limit: 2);
+    if (rows.length != 2 || rows.first['id'] != assistantId ||
+        rows.first['role'] != 'assistant' || !_sameSource(rows.last, source)) {
+      return false;
+    }
+    final eligible = await txn.rawQuery('''
+      SELECT id FROM immersive_rooms WHERE id = ? AND status != 'ended'
+        AND summarized_message_count < (
+          SELECT COUNT(*) FROM immersive_messages WHERE room_id = ?)
+    ''', [roomId, roomId]);
+    return eligible.isNotEmpty;
   }
 
   Future<void> saveRollingState({
@@ -647,23 +665,42 @@ class ImmersiveRoomRepository {
     });
   }
 
-  Future<String> currentChatEntryContext() async {
-    final messages = await db.recentMessages(limit: 8);
-    if (messages.isEmpty) return '';
-    final buffer = StringBuffer('【进入房间前的普通聊天片段】\n');
-    var used = 0;
-    for (final message in messages) {
+  Future<String> currentChatEntryContext() async =>
+      (await db.database).transaction((txn) => _entryContext(txn));
+
+  static Future<String> _entryContext(DatabaseExecutor txn) async {
+    final reset = int.tryParse(
+        await BrainWorkFence.value(txn, 'conversation_context_reset_at')) ?? 0;
+    final rows = await txn.query(
+      'messages',
+      columns: const ['id', 'role', 'content', 'created_at', 'is_proactive',
+        'worldbook_context_json', 'form_context_json'],
+      where: "created_at >= ? AND role IN ('user','assistant')",
+      whereArgs: [reset],
+      orderBy: 'created_at DESC, rowid DESC',
+      limit: 8,
+    );
+    final messages = WorldBookHistoryPolicy.withoutRoleplayTurns(
+        rows.reversed.map((r) => ChatMessage.fromDb(r)).toList());
+    const header = '【进入房间前的普通聊天片段】';
+    final lines = <String>[];
+    var remaining = 3200 - header.length;
+    for (final message in messages.reversed) {
       final text = message.content.trim();
       if (text.isEmpty) continue;
-      final remaining = 3200 - used;
-      if (remaining <= 0) break;
-      final clipped = text.length <= remaining
-          ? text
-          : '${text.substring(0, remaining)}…';
-      buffer.writeln('${message.isUser ? '用户输入' : 'AI正文'}'
-          '〔${message.historicalFormLabel}〕：$clipped');
-      used += clipped.length;
+      final label = '${message.isUser ? '用户输入' : 'AI正文'}〔${message.historicalFormLabel}〕：';
+      remaining -= 1 + label.length;
+      if (remaining < 2) break;
+      if (text.length > remaining) {
+        // Preserve the latest instruction, including a long message's tail.
+        var start = text.length - remaining + 1;
+        if ((text.codeUnitAt(start) & 0xfc00) == 0xdc00) start++;
+        if (start < text.length) lines.add('$label…${text.substring(start)}');
+        break;
+      }
+      lines.add('$label$text');
+      remaining -= text.length;
     }
-    return buffer.toString().trim();
+    return lines.isEmpty ? '' : [header, ...lines.reversed].join('\n');
   }
 }

@@ -76,6 +76,7 @@ class NsfwContextRouter {
     required String turnId,
     required String latestUserText,
     required List<ChatMessage> recent,
+    String roleplaySessionId = '',
     List<Map<String, dynamic>>? creativeTargets,
     bool cedarConfigured = false,
     bool islandPhotoCandidate = false,
@@ -85,7 +86,8 @@ class NsfwContextRouter {
     GenerationCancellationToken? cancellationToken,
   }) async {
     final userSource = await ConversationSourceStore.captureMessage(await db.database, turnId);
-    final sourceKey = userSource == null ? '' : '${userSource.contentHash}:${userSource.revision}';
+    final roleSuffix = roleplaySessionId.isEmpty ? '' : ':roleplay:$roleplaySessionId';
+    final sourceKey = userSource == null ? '' : '${userSource.contentHash}:${userSource.revision}$roleSuffix';
     if (sourceKey.isNotEmpty && (await db.getSetting('nsfw_route_source_key_v2')) == sourceKey &&
         (await db.getSetting('nsfw_route_turn_id')) == turnId) {
       final saved = _readToolRoute(await db.getSetting('route_tool_intent_v1'), turnId, sourceKey);
@@ -142,9 +144,16 @@ class NsfwContextRouter {
     final mood = MoodService(db);
     final moodEnabled = await mood.enabled;
     final moodNow = recent.where((m) => m.id == turnId).firstOrNull?.createdAt ?? DateTime.now();
-    final pendingCause = moodEnabled ? await mood.pendingCause(moodNow) : null;
-    final causeMessage = pendingCause == null ? null
-        : await db.messageById(pendingCause.id.replaceFirst('user:', ''));
+    final candidate = moodEnabled ? await mood.pendingCause(moodNow) : null;
+    final causeId = candidate?.id.replaceFirst('user:', '') ?? '';
+    // Mood evidence outside the scoped window must not reintroduce excluded
+    // roleplay via a direct message lookup.
+    var causeMessage = candidate == null ? null : recent.where((m) => m.id == causeId).firstOrNull;
+    if (candidate != null && causeMessage == null &&
+        (await ConversationSourceStore.qualifyMessage(await db.database, causeId))?.isOrdinary == true) {
+      causeMessage = await db.messageById(causeId);
+    }
+    final pendingCause = causeMessage == null ? null : candidate;
     final taskQuestions = TurnTaskQuestionSet(userText: latestUserText,
       state: await CedarToyActivityStore(db).loadState(),
       works: creativeTargets ?? await CreativeStore(db).conversationTargets(recent),

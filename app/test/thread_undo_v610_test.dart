@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/database/thread_undo.dart';
+import 'package:ai_companion_localfirst/core/database/derived_source_store.dart';
 import 'package:ai_companion_localfirst/core/database/turn_context_source.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -55,19 +56,33 @@ void main() {
     expect(await db.getSetting(ThreadUndo.key),isNull);
   }
 
-  test('a user amendment survives a reroll but stopping the turn restores its predecessor', () async {
+  Future<void> withdrawUser() async {
+    await sql.transaction((tx) => DerivedSourceStore.revoke(tx, user.id, 0, keepUserBasis:false));
+  }
+
+  Future<void> finishReroll() async {
+    final run = (await db.claimGenerationJob(jobId))!;
+    expect(await db.completeGenerationJobIfCurrent(jobId:jobId,
+        runToken:run.runToken,assistant:reply.copyWith(content:'新答复')),isTrue);
+  }
+
+  test('a user amendment survives a cancelled reroll until source withdrawal', () async {
     await update(own);
     expect(await db.restartLatestCompletedReply(reply.id),isNotNull);
     expect((await db.activeUnfinishedThreads()).single.detail,'周日出发');
     expect(await db.cancelGenerationJobByUser(jobId),isTrue);
+    expect((await db.activeUnfinishedThreads()).single.detail,'周日出发');
+    await withdrawUser();
     await verifyRestored();
   });
 
-  test('joint amendment rolls back at reroll and cannot be applied twice', () async {
+  test('joint amendment rolls back only at replacement commit and only once', () async {
     await update(joint);
     expect(await db.restartLatestCompletedReply(reply.id),isNotNull);
+    expect((await db.activeUnfinishedThreads()).single.detail,'周日出发');
+    await finishReroll();
     await verifyRestored();
-    expect(await db.cancelGenerationJobByUser(jobId),isTrue);
+    await withdrawUser();
     await verifyRestored();
   });
 
@@ -78,8 +93,10 @@ void main() {
         evidenceSource:joint),isTrue);
     expect(await db.activeUnfinishedThreads(),isEmpty);
     expect(await db.restartLatestCompletedReply(reply.id),isNotNull);
+    expect(await db.activeUnfinishedThreads(),isEmpty);
+    await finishReroll();
     expect((await db.activeUnfinishedThreads()).single.detail,'周日出发');
-    expect(await db.cancelGenerationJobByUser(jobId),isTrue);
+    await withdrawUser();
     await verifyRestored();
   });
 
@@ -97,6 +114,8 @@ void main() {
       final run = (await db.claimGenerationJob(jobId))!;
       expect(await db.interruptGenerationJob(jobId,
           runToken:run.runToken,reason:'offline'),isTrue);
+      expect(await db.activeUnfinishedThreads(),isEmpty);
+      await withdrawUser();
       await verifyRestored();
     });
   }
@@ -115,6 +134,7 @@ void main() {
     await db.scheduleUnfinishedThreadFollowup('plan',dueAt:at);
     await db.resolveUnfinishedThreadById('plan',evidenceSource:joint);
     expect(await db.restartLatestCompletedReply(reply.id),isNotNull);
+    await finishReroll();
     await verifyRestored(scheduled:false);
     expect(await db.dueUnfinishedThreadFollowups(),isEmpty);
   });
@@ -124,6 +144,7 @@ void main() {
     await sql.update('messages',{'source_revision':1},where:"id='first'");
     expect(await db.restartLatestCompletedReply(reply.id),isNotNull);
     expect(await db.cancelGenerationJobByUser(jobId),isTrue);
+    await withdrawUser();
     expect(await db.activeUnfinishedThreads(),isEmpty);
     expect(await db.getSetting(ThreadUndo.key),isNull);
   });

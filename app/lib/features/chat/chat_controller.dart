@@ -315,15 +315,24 @@ class ChatController extends ChangeNotifier {
 
   bool get generationActive => sending || externalGenerationActive || cancellingGeneration;
 
+  // A reroll reuses the stable bubble ID. The previous revision is still
+  // durable, but it cannot acknowledge the in-flight replacement.
+  int? _replacementRevision;
+  bool _previousRevision(ChatMessage message) =>
+      message.id == activeGenerationAssistantMessageId &&
+      message.sourceRevision < (_replacementRevision ?? 0);
+
   bool get showGenerationDraft => GenerationPresentationPolicy.showDraft(
         generationActive: generationActive || failedReplyAvailable,
         assistantMessageId: activeGenerationAssistantMessageId,
-        committedMessageIds: messages.map((message) => message.id),
+        committedMessageIds: messages.where((m) => !_previousRevision(m)).map((m) => m.id),
       );
 
   List<ChatTimelineItem> get timelineItems {
     final items = <ChatTimelineItem>[
-      for (final message in messages) ChatTimelineItem.message(message),
+      for (final message in messages)
+        if (message.id != incompleteReplyDraft?.id)
+          ChatTimelineItem.message(message),
       for (final marker in generationInterruptions)
         if (messages.isEmpty || !marker.createdAt.isBefore(messages.first.createdAt))
         ChatTimelineItem.interruption(marker),
@@ -587,8 +596,8 @@ class ChatController extends ChangeNotifier {
     final translated = _translatedDraftOwner;
     final sameRuntime = translated != null && await db.brainWorkFenceCurrent(translated.fence);
     final job = await db.blockingGenerationJob();
-    final source = job?.status == 'awaiting_confirmation'
-        ? await db.generationDraftSource(job!.id) : null;
+    final draftInfo = job?.status == 'awaiting_confirmation'
+        ? await db.generationDraftDetails(job!.id) : null;
     if (_disposed || !identical(before, incompleteReplyDraft)) return;
     if (job?.status != 'awaiting_confirmation' ||
         job!.partialContent.trim().isEmpty) {
@@ -613,27 +622,17 @@ class ChatController extends ChangeNotifier {
       formContextJson: job.formContextJson,
       content: visible,
       reasoningContent: job.partialReasoning,
-      model: source?.model ?? job.model,
+      model: draftInfo?.source?.model ?? job.model,
+      worldBookContextJson: draftInfo?.worldBookContextJson ?? '',
       createdAt: job.updatedAt,
       segments: ChatSegmentCodec.parseAssistantText(visible),
     );
     notice ??= '回复已截断。当前文字尚未进入上下文或记忆，请选择“重新生成”或“保留这段回复”。';
   }
 
-  Future<void> acknowledgeOverlayUnread() async {
+  Future<void> _incrementOverlayUnread(String messageId) async {
     try {
-      await android.clearOverlayUnread();
-      await android.acknowledgeCompanionNotifications(
-        reason: 'full_chat_visible',
-      );
-    } catch (_) {
-      // Unread/notification state is cosmetic and must never block chat UI.
-    }
-  }
-
-  Future<void> _incrementOverlayUnread() async {
-    try {
-      await android.incrementOverlayUnread();
+      await android.incrementMessageUnread(messageId);
     } catch (_) {
       // The durable assistant commit is authoritative; badge delivery is
       // cosmetic and must never turn a completed reply into an error.
@@ -708,7 +707,9 @@ class ChatController extends ChangeNotifier {
       _externalDeepSeekSelected = selected;
       _externalReplyJobId = job?.id;
       final awaitingDecision = job?.status == 'awaiting_confirmation';
-      if (awaitingDecision) await _restoreIncompleteReplyDraft();
+      if (awaitingDecision || incompleteReplyDraft != null) await _restoreIncompleteReplyDraft();
+      if (_disposed || sending) return false;
+      _replacementRevision = job?.completedAt != null ? job?.assistantSourceRevision : null;
       final nextFailed = job?.status == 'failed';
       runtimeChanged = runtimeChanged || failedReplyAvailable != nextFailed;
       failedReplyAvailable = nextFailed;
@@ -839,6 +840,28 @@ class ChatController extends ChangeNotifier {
     }));
   }
 
+  Future<bool> canStartTurn() async {
+    final failedTurn = await db.failedGenerationNeedingAttention();
+    if (failedTurn != null) {
+      error = '上一轮回复需要你处理一下。请到“更多”→“权限与系统状态”→“长期运行诊断”选择重新尝试或放弃这一轮后再继续。';
+      _safeNotify();
+      return false;
+    }
+    final blocking = await db.blockingGenerationJob();
+    if (blocking != null) {
+      if (blocking.status == 'awaiting_confirmation') {
+        await _restoreIncompleteReplyDraft();
+        error = '请先处理上一条截断回复：重新生成，或保留这段回复。';
+      } else {
+        _showTemporaryHint('刚才那轮回复还在恢复，请等她接回来后再发送新消息。');
+        unawaited(_scheduleGenerationRecovery());
+      }
+      _safeNotify();
+      return false;
+    }
+    return true;
+  }
+
   Future<PreparedImageAttachment> prepareImage({
     required String sourcePath,
     required String source,
@@ -860,16 +883,26 @@ class ChatController extends ChangeNotifier {
     List<PreparedImageAttachment> drafts, {
     String caption = '',
     ImageVisionRoute? visionRoute,
+    // A page may keep the selection for review if a competing submission wins.
+    bool keepDrafts = false,
+    void Function()? onTurnBlocked,
   }) async {
     if (drafts.isEmpty) return false;
     final draft = drafts.first;
     final turnDeepThinking = deepThinking;
-    if (sending || savingImage || analyzingImage) return false;
+    if (generationActive || savingImage || analyzingImage) {
+      onTurnBlocked?.call();
+      return false;
+    }
     error = null;
     savingImage = true;
     _safeNotify();
     final committed = <MessageAttachment>[];
     try {
+      if (!await canStartTurn()) {
+        onTurnBlocked?.call();
+        return false;
+      }
       final deepSeekKey = await secureConfig.readApiKey();
       if (deepSeekKey == null || deepSeekKey.trim().isEmpty) {
         throw StateError('请先到“AI 与陪伴设置”填写所选聊天提供商的 API Key。');
@@ -899,8 +932,10 @@ class ChatController extends ChangeNotifier {
       final deviceId = await db.ensureDeviceId();
       final message = await SharedMediaLock.run(() async {
         try {
+          if (!await canStartTurn()) throw const ImageTurnBlocked();
           for (final item in drafts) {
-            committed.add(await attachmentStorage.commitDraft(item, messageId: messageId));
+            committed.add(await attachmentStorage.commitDraft(item, messageId: messageId,
+                keepDraft: keepDrafts));
           }
           await AttachmentPipelineTelemetry.record(
             db,
@@ -949,9 +984,12 @@ class ChatController extends ChangeNotifier {
       for (final item in committed) {
         try { await attachmentStorage.deleteAttachmentFiles(item); } catch (_) {}
       }
-      for (final item in drafts) {
-        try { await attachmentStorage.discardDraft(item); } catch (_) {}
+      if (!keepDrafts) {
+        for (final item in drafts) {
+          try { await attachmentStorage.discardDraft(item); } catch (_) {}
+        }
       }
+      if (exception is ImageTurnBlocked) onTurnBlocked?.call();
       error = '图片消息保存失败：$exception';
       return false;
     } finally {
@@ -975,7 +1013,7 @@ class ChatController extends ChangeNotifier {
     String messageId, {
     String telemetrySource = 'recovery',
   }) async {
-    if (_disposed || analyzingImage || sending) return;
+    if (_disposed || analyzingImage || sending || !await canStartTurn()) return;
     final acquired = await db.tryAcquireLocalLease(
       'image_vision_lease',
       holdFor: const Duration(seconds: 30),
@@ -1186,6 +1224,15 @@ class ChatController extends ChangeNotifier {
           width: attachment.width,
           height: attachment.height,
         );
+      } on ImageTurnBlocked catch (blocked) {
+        // No provider call on a blocked claim. A competing turn that wins
+        // during a request must not silently trigger a second paid request.
+        if (marked && trustedGeneration == null) {
+          await db.failAttachmentVision(attachment.id, blocked.toString(), fence: visionFence);
+          messages = await db.recentMessages(limit: 160);
+        }
+        error = blocked.toString();
+        return;
       } on BrainWorkInvalidated {
         return;
       } catch (exception) {
@@ -1465,31 +1512,13 @@ class ChatController extends ChangeNotifier {
       _safeNotify();
       return false;
     }
-    final failedTurn = await db.failedGenerationNeedingAttention();
-    if (failedTurn != null) {
-      error = '上一轮回复需要你处理一下。请到“更多”→“权限与系统状态”→“长期运行诊断”选择重新尝试或放弃这一轮后再继续。';
-      _safeNotify();
-      return false;
-    }
+    if (!await canStartTurn()) return false;
     final apiKey = await secureConfig.readApiKey();
     if (apiKey == null || apiKey.isEmpty) {
       error = '请先到“更多”→“AI 与陪伴设置”填写必填的 DeepSeek API Key。';
       _safeNotify();
       return false;
     }
-    final blocking = await db.blockingGenerationJob();
-    if (blocking != null) {
-      if (blocking.status == 'awaiting_confirmation') {
-        await _restoreIncompleteReplyDraft();
-        error = '请先处理上一条截断回复：重新生成，或保留这段回复。';
-      } else {
-        _showTemporaryHint('刚才那轮回复还在恢复，请等她接回来后再发送新消息。');
-        unawaited(_scheduleGenerationRecovery());
-      }
-      _safeNotify();
-      return false;
-    }
-
     checkSubmission();
     final chatLease = await db.tryAcquireLocalLease(
       'chat_turn_lease',
@@ -1813,9 +1842,12 @@ class ChatController extends ChangeNotifier {
         );
       }
       _holdFinalSmallForm(projectedAssistant, voice: playbackIntent != null);
-      messages = [...messages, projectedAssistant];
+      messages = [
+        for (final m in messages) if (m.id != projectedAssistant.id) m,
+        projectedAssistant,
+      ];
       await _loadToolOutcomes();
-      await _incrementOverlayUnread();
+      await _incrementOverlayUnread(projectedAssistant.id);
       _petGenerationActive = false;
       // The cue belongs to the visible reply, not to an early hidden
       // <emotion> envelope. Start it in the same UI commit that exposes the
@@ -1828,9 +1860,7 @@ class ChatController extends ChangeNotifier {
       // A selected foreign language causes one thinking-off projection of the
       // already committed Chinese body. It never reruns history, tools, memory
       // retrieval, emotion classification, or the original reasoning.
-      final latestSpeechLanguage =
-          ChatLanguage.tryParse(await db.getSetting('tts_language')) ??
-              ChatLanguage.chinese;
+      final latestSpeechLanguage = await sharedSpeechLanguage();
       if (latestSpeechLanguage != ChatLanguage.chinese) {
         try {
           projectedAssistant = await ensureLanguageVariant(
@@ -1940,7 +1970,7 @@ class ChatController extends ChangeNotifier {
 
   Future<void> regenerateLatestReply(ChatMessage assistant) async {
     if (!assistant.isAssistant || sending) return;
-    if (assistant.id == incompleteReplyDraft?.id) {
+    if (incompleteReplyDraft?.hasSameTranslationSource(assistant) == true) {
       await regenerateIncompleteReply();
       return;
     }
@@ -2094,6 +2124,7 @@ class ChatController extends ChangeNotifier {
     _activeGenerationCancellation = cancellation;
     _activeGenerationJobId = job.id;
     _activeGenerationAssistantMessageId = job.assistantMessageId;
+    _replacementRevision = job.completedAt == null ? null : job.assistantSourceRevision;
     _safeNotify();
 
     try {
@@ -2137,6 +2168,7 @@ class ChatController extends ChangeNotifier {
         _activeGenerationCancellation = null;
         _activeGenerationJobId = null;
         _activeGenerationAssistantMessageId = null;
+        _replacementRevision = null;
       }
       await db.releaseLocalLease('chat_turn_lease');
       _safeNotify();
@@ -2244,7 +2276,10 @@ class ChatController extends ChangeNotifier {
     }
     _safeNotify();
     try {
-      if (jobId != null) await db.cancelGenerationJobByUser(jobId);
+      if (jobId != null) {
+        await db.cancelGenerationJobByUser(jobId);
+        if (incompleteReplyJobId == jobId) await _restoreIncompleteReplyDraft();
+      }
       if (affectsLocal) await _stopTurnAudio();
       final rawLease = await leaseAtClick ?? '';
       final leaseToken = rawLease.contains('|') ? rawLease.split('|').first : '';
@@ -2282,6 +2317,9 @@ class ChatController extends ChangeNotifier {
     );
   }
 
+  Future<ChatLanguage> sharedSpeechLanguage() async =>
+      ChatLanguage.tryParse(await db.getSetting('tts_language')) ?? ChatLanguage.chinese;
+
   int _manualSpeechRequest = 0;
 
   Future<void> speakMessage(
@@ -2290,6 +2328,8 @@ class ChatController extends ChangeNotifier {
     bool rememberLanguage = true,
   }) async {
     if (!message.isAssistant) return;
+    if (message.id == incompleteReplyDraft?.id &&
+        !incompleteReplyDraft!.hasSameTranslationSource(message)) return;
     final request = ++_manualSpeechRequest;
     var projected = message;
     if (language != ChatLanguage.chinese && _hasPlausibleLanguageVariant(message, language)) {

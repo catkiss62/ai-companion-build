@@ -460,7 +460,9 @@ void main() {
         language: ChatLanguage.english,
       );
       expect(translations, 1);
-      expect(await db.messageById(draft.id), isNull);
+      expect((await db.messageById(draft.id))!.content, '「上一版」');
+      expect(chat.timelineItems.where((i) => i.message?.id == draft.id).single.message!.content,
+          draft.content);
       await chat.ttsPlayback.stop();
       await db.setSetting('runtime_state_epoch_v1', 'restored');
       await chat.syncExternalMessages();
@@ -501,7 +503,9 @@ void main() {
       finish.complete();
       await pending;
       expect(chat.incompleteReplyDraft, isNull);
-      expect(await db.messageById(draft.id), isNull);
+      expect((await db.messageById(draft.id))!.content, '「上一版」');
+      expect(chat.timelineItems.where((i) => i.message?.id == draft.id).single.message!.content,
+          draft.content);
       expect(await db.getSetting('tts_language'), isNot('en'));
     },
   );
@@ -564,9 +568,11 @@ void main() {
       await complete(id, '「第一版」', illustration: draw);
       final old = worker.drainOne();
       await started.future;
+      final oldAdmission = await db.getSetting(draw.key);
       expect(await db.restartLatestCompletedReply('reply'), isNotNull);
-      expect(await db.getSetting(draw.key), isNull);
+      expect(await db.getSetting(draw.key), oldAdmission);
       await complete(id, '「第二版」', illustration: draw);
+      expect(await db.getSetting(draw.key), isNot(oldAdmission));
       final admission = await db.getSetting(draw.key);
       finish.complete();
       await old;

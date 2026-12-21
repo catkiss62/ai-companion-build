@@ -91,6 +91,52 @@ import 'chat_quick_settings_pages.dart';
 import 'cedar_toy_activity_window.dart';
 import '../fishbowl/fishbowl_page.dart';
 
+/// Selection-only focus changes are harmless, but typing the same caption
+/// again after a dialog opened is a new edit and must not be cleared.
+class ChatInputController extends TextEditingController {
+  int revision = 0;
+
+  @override
+  set value(TextEditingValue next) {
+    if (next.text != text || next.composing != value.composing) revision++;
+    super.value = next;
+  }
+
+  void clearSubmitted(int submittedRevision) {
+    if (revision == submittedRevision) clear();
+  }
+
+  bool reedit(String content) {
+    if (text.isNotEmpty && content != text) return false;
+    if (content != text) value = TextEditingValue(text: content,
+        selection: TextSelection.collapsed(offset: content.length));
+    return true;
+  }
+}
+
+typedef _HeldImages = ({List<PreparedImageAttachment> images, String caption, int revision});
+
+/// A built ListView row can be cached above or below the actual viewport.
+class ChatReadWindow {
+  static bool atTail({required bool visible, required bool following,
+      required bool covered, required ScrollController scroll}) =>
+      visible && following && !covered && scroll.hasClients &&
+      scroll.positions.length == 1 && scroll.position.hasContentDimensions &&
+      scroll.position.extentAfter < 8 && scroll.position.viewportDimension > 0;
+
+  static List<String> visibleRows(GlobalKey viewport, Map<String, GlobalKey> rows) {
+    final box = viewport.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize || box.size.isEmpty) return const [];
+    final bounds = box.localToGlobal(Offset.zero) & box.size;
+    return [
+      for (final row in rows.entries)
+        if (row.value.currentContext?.findRenderObject() case final RenderBox child)
+          if (child.attached && child.hasSize && !child.size.isEmpty &&
+              bounds.overlaps(child.localToGlobal(Offset.zero) & child.size)) row.key,
+    ];
+  }
+}
+
 class ChatPage extends StatefulWidget {
   const ChatPage({super.key, this.active = false, this.onOpenMore,
       this.onSelectMainTab});
@@ -125,7 +171,8 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     }
   }
   final ChatController controller = ChatController();
-  final TextEditingController input = TextEditingController();
+  final input = ChatInputController();
+  _HeldImages? _heldImages;
   final FocusNode inputFocus = FocusNode();
   final ScrollController scroll = ScrollController();
   final ImagePicker _imagePicker = ImagePicker();
@@ -143,6 +190,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     if (!_showWork) return false;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _showWork = false);
+    unawaited(_onChatOpened());
     return true;
   }
 
@@ -205,7 +253,45 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   });
   bool _routeVisible = true;
   int _chatOpenEpoch = 0;
-  bool get _chatVisible => widget.active && _appResumed && _routeVisible;
+  bool get _chatVisible => widget.active && _appResumed && _routeVisible && !_showWork;
+  final _timelineViewport = GlobalKey();
+  final _assistantRows = <String, GlobalKey>{};
+  late final StreamSubscription<void> _attentionChanges;
+  bool _checkingRead = false;
+  int _attentionRevision = 0;
+  (String, int)? _lastRead;
+
+  bool get _readingTail => mounted && !_initializingMessages &&
+      ChatReadWindow.atTail(visible: _chatVisible, following: _mayFollowTimeline,
+        covered: singingBackdrop.value || _wordSlicePlaying || _composerToolsOverlay != null ||
+            CaicaiLive2DService.editor.value != null || _showCedarActivityWindow ||
+            !(_observedRoute?.secondaryAnimation?.isDismissed ?? true), scroll: scroll);
+
+  // Check after a real frame, never from a visibility guess in a controller
+  // callback. A late notification triggers another pass even with no new row.
+  void _scheduleReadCheck() {
+    if (!mounted || _checkingRead || !_chatVisible || _initializingMessages) return;
+    _checkingRead = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkingRead = false;
+      if (_readingTail) _acknowledgeRendered().ignore();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  Future<void> _acknowledgeRendered() async {
+    final latest = controller.messages.reversed.where((m) => m.isAssistant).firstOrNull;
+    if (latest == null) return;
+    final stamp = (latest.id, _attentionRevision);
+    if (stamp == _lastRead) return;
+    final ids = ChatReadWindow.visibleRows(_timelineViewport, _assistantRows);
+    if (!ids.contains(latest.id)) return;
+    final scope = await controller.db.notificationReplyScope(latest.id);
+    if (!_readingTail || stamp.$2 != _attentionRevision ||
+        !ChatReadWindow.visibleRows(_timelineViewport, _assistantRows).contains(latest.id)) return;
+    await _android.acknowledgePresentedChat(ids, scope);
+    _lastRead = stamp;
+  }
   bool _pickingImage = false;
   bool _visualStageEnabled = true;
   bool _emotionAnimationEnabled = true;
@@ -218,6 +304,15 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   bool _ttsEnabled = false;
   bool _showForeignReplies = false;
   ChatLanguage _selectedLanguage = ChatLanguage.chinese;
+  int _languageEdit = 0;
+
+  Future<ChatLanguage?> _refreshLanguage() async {
+    final edit = _languageEdit;
+    final language = await controller.sharedSpeechLanguage();
+    if (!mounted || !_chatVisible || edit != _languageEdit) return null;
+    if (_selectedLanguage != language) setState(() => _selectedLanguage = language);
+    return language;
+  }
   double _panelOpacity = 0.75;
   double _panelFraction = 0.62;
   ChatPortraitSet _portraitSet = ChatPortraitSet.largeWhale;
@@ -310,6 +405,10 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     inputFocus.addListener(_onComposerFocusChanged);
     controller.addListener(_onChanged);
     controller.draftProgress.addListener(_onDraftProgress);
+    _attentionChanges = _android.chatAttentionChanged.listen((_) {
+      _attentionRevision++;
+      _scheduleReadCheck();
+    });
     _notificationChanges = AndroidBridge.instance.notificationRepliesChanged.listen(
       (_) => unawaited(_checkNotificationReplies()),
     );
@@ -338,9 +437,6 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
         // mounted and active while a backup replaces its saved form.
         if (++_externalSyncTicks % 5 == 0) unawaited(_refreshPlayfulForm());
         unawaited(controller.syncExternalMessages());
-        if (!controller.generationActive) {
-          unawaited(controller.acknowledgeOverlayUnread());
-        }
       }
     });
   }
@@ -474,9 +570,11 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     final epoch = ++_chatOpenEpoch;
     if (_initializingMessages || !_chatVisible) return;
     unawaited(_checkNotificationReplies());
+    _refreshLanguage().ignore();
     try {
       await controller.syncExternalMessages();
       if (!mounted || !_chatVisible || epoch != _chatOpenEpoch) return;
+      _scheduleReadCheck();
       await controller.onChatOpened(canStart: () => mounted && _chatVisible && epoch == _chatOpenEpoch);
     } catch (_) {
       // Opening a page must not fail when optional speech is unavailable.
@@ -550,7 +648,6 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       // Refresh it when the user returns, even if no new chat turn was added.
       unawaited(_refreshPlayfulForm());
       _scrollToLatest();
-      unawaited(controller.acknowledgeOverlayUnread());
       if (!controller.analyzingImage) {
         unawaited(_onChatOpened());
       }
@@ -696,9 +793,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
         _scrollToLatest();
       }
     }
-    if (_appResumed && widget.active && !controller.generationActive) {
-      unawaited(controller.acknowledgeOverlayUnread());
-    }
+    if (discoveredAssistant || generationEnded) _scheduleReadCheck();
   }
 
   void _applyPlayfulForm(PlayfulFormState next) {
@@ -771,6 +866,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   Future<void> _loadVisualSettings() async {
     final db = AppDatabase.instance;
     final revision = ++_visualSettingsRevision;
+    final languageEdit = _languageEdit;
     final age = await db.relationshipAge();
     final prefs = await ChatAppearanceSettings.read(db);
     if (!mounted || revision != _visualSettingsRevision) return;
@@ -797,9 +893,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     _ttsEnabled = prefs['tts_enabled'] == '1';
     _showForeignReplies =
         prefs['show_foreign_replies'] == '1';
-    _selectedLanguage =
-        ChatLanguage.tryParse(prefs['tts_language']) ??
-            ChatLanguage.chinese;
+    if (_initializingMessages && languageEdit == _languageEdit) {
+      _selectedLanguage = ChatLanguage.tryParse(prefs['tts_language']) ?? ChatLanguage.chinese;
+    }
     _notificationSound = ProactiveNotificationSound.fromSetting(
       prefs['proactive_notification_sound'],
     );
@@ -950,6 +1046,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   void _scrollToLatest() => _tailFollower.request();
 
   bool _onTimelineScroll(ScrollNotification notification) {
+    if (notification.depth == 0 && notification is ScrollEndNotification) _scheduleReadCheck();
     if (notification.depth != 0 || _programmaticScroll) return false;
     if (notification is ScrollStartNotification &&
         notification.dragDetails != null) {
@@ -974,6 +1071,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       _viewportSettleTimer = Timer(const Duration(milliseconds: 100), () {
         _viewportSettleTimer = null;
         _scrollToLatest();
+        _scheduleReadCheck();
       });
     } else if (metrics.extentAfter > .5) {
       _scrollToLatest();
@@ -1036,7 +1134,6 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     if (_chatVisible &&
         !controller.analyzingImage) {
       unawaited(_refreshPlayfulForm());
-      unawaited(controller.acknowledgeOverlayUnread());
       unawaited(_onChatOpened());
       controller.wakePendingGeneration();
       unawaited(() async {
@@ -1048,6 +1145,10 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
 
   @override
   void dispose() {
+    for (final draft in _heldImages?.images ?? const <PreparedImageAttachment>[]) {
+      controller.discardPreparedImage(draft).ignore();
+    }
+    unawaited(_attentionChanges.cancel());
     unawaited(_notificationChanges.cancel());
     _sharedVideoTask.archiveRevision.removeListener(_refreshVideoHistory);
     _sharedVideoTask.cardTime.removeListener(_videoCardChanged);
@@ -1112,6 +1213,12 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       if (input.text.isEmpty) input.text = text;
       setState(() => _selectedUserSticker ??= sticker);
     }
+  }
+
+  bool closeComposerToolsIfOpen() {
+    if (_composerToolsOverlay == null) return false;
+    _closeComposerTools();
+    return true;
   }
 
   void _closeComposerTools() {
@@ -1213,6 +1320,12 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
         controller.generationActive ||
         controller.savingImage ||
         controller.analyzingImage) {
+      return;
+    }
+    if (!await controller.canStartTurn() || !mounted) return;
+    final held = _heldImages;
+    if (held != null) {
+      await _resumeImages(held);
       return;
     }
     final source = await showModalBottomSheet<ImageSource>(
@@ -1353,11 +1466,23 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     }
   }
 
-  Future<void> _prepareAndConfirmImages(List<XFile> images, {required String source}) async {
-    final drafts = <PreparedImageAttachment>[];
+  Future<void> _resumeImages(_HeldImages held) async {
+    if (!identical(held.images, _heldImages?.images) || _pickingImage) return;
+    setState(() { _heldImages = null; _pickingImage = true; });
+    try {
+      await _prepareAndConfirmImages(const [], source: 'held', held: held);
+    } finally {
+      if (mounted) setState(() => _pickingImage = false);
+    }
+  }
+
+  Future<void> _prepareAndConfirmImages(List<XFile> images,
+      {required String source, _HeldImages? held}) async {
+    final drafts = <PreparedImageAttachment>[...?held?.images];
     final selected = <PreparedImageAttachment>[];
-    var caption = input.text;
-    var saved = false;
+    var caption = held?.caption ?? input.text;
+    final inputRevision = held?.revision ?? input.revision;
+    var keep = false;
     try {
       for (final image in images) {
         await AttachmentPipelineTelemetry.record(AppDatabase.instance,
@@ -1391,17 +1516,21 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
         ),
       );
       if (accepted == null || !mounted) return;
-      saved = await controller.sendPreparedImages(selected, caption: caption,
-          visionRoute: accepted);
-      if (mounted && saved) {
-        input.clear();
+      var blocked = false;
+      final saved = await controller.sendPreparedImages(selected, caption: caption,
+          visionRoute: accepted, keepDrafts: true, onTurnBlocked: () => blocked = true);
+      if (mounted && blocked) {
+        keep = true;
+        setState(() => _heldImages = (images: selected, caption: caption, revision: inputRevision));
+      } else if (mounted && saved) {
+        input.clearSubmitted(inputRevision);
         _showMessage('图片已保存在本机，正在识别并准备回复…');
       }
     } catch (error) {
       if (mounted) _showMessage('图片准备失败：$error');
     } finally {
       for (final draft in drafts) {
-        if (!saved || !selected.contains(draft)) {
+        if (!keep || !selected.contains(draft)) {
           await controller.discardPreparedImage(draft);
         }
       }
@@ -1549,6 +1678,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   @override
   Widget build(BuildContext context) {
     final timeline = controller.timelineItems;
+    final ids = controller.messages.where((m) => m.isAssistant).map((m) => m.id).toSet();
+    _assistantRows.removeWhere((id, _) => !ids.contains(id));
+    if (_chatVisible) _scheduleReadCheck();
     final showReceiptDraft = !controller.showGenerationDraft &&
         _sharedVideoTask.receiptWriter.value != null;
     final showDraft = controller.showGenerationDraft || showReceiptDraft;
@@ -1597,6 +1729,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     final timelineList = controller.loading
         ? const Center(child: CircularProgressIndicator())
         : ListView.builder(
+            key: _timelineViewport,
             controller: scroll,
             findChildIndexCallback: (key) => indices[key],
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
@@ -1629,17 +1762,19 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                         ),
                         onReedit: item.interruption!.hasDisplayOnlyUserContent
                             ? () {
-                                input.text = item.interruption!.userContent;
-                                input.selection = TextSelection.collapsed(
-                                  offset: input.text.length,
-                                );
+                                if (!input.reedit(item.interruption!.userContent)) {
+                                  _showMessage('输入框里还有草稿，请先处理后再重新编辑。');
+                                  return;
+                                }
                                 inputFocus.requestFocus();
                               }
                             : null,
                       )
                     else
                       _MessageBubble(
-                        key: ValueKey(item.message!.id),
+                        key: item.message!.isAssistant && ids.contains(item.message!.id)
+                            ? _assistantRows.putIfAbsent(item.message!.id, () => GlobalKey())
+                            : ValueKey(item.message!.id),
                         message: item.message!,
                         acceptedTurn: controller.acceptedTurn,
                         toolOutcomes: controller.toolOutcomesForMessage(
@@ -1727,10 +1862,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                                     TtsPlaybackPhase.idle) {
                                   controller.stopSpeech();
                                 } else {
-                                  _speakMessageSafely(
-                                    item.message!,
-                                    language: _selectedLanguage,
-                                  );
+                                  _speakMessageSafely(item.message!);
                                 }
                               }
                             : null,
@@ -1900,6 +2032,12 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                               ),
                             ),
                         notices: [
+                          if (_heldImages case final held?)
+                            TextButton.icon(
+                              icon: const Icon(Icons.photo_library_outlined, size: 18),
+                              onPressed: () => _resumeImages(held),
+                              label: Text('已保留 ${held.images.length} 张图片和附言，点此核对'),
+                            ),
                           for (final (index, draft) in _notificationDrafts.indexed)
                             TextButton.icon(
                               icon: const Icon(Icons.mark_chat_unread_outlined, size: 18),
@@ -2010,12 +2148,11 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     );
   }
 
-  Future<void> _speakMessageSafely(
-    ChatMessage message, {
-    required ChatLanguage language,
-  }) async {
+  Future<void> _speakMessageSafely(ChatMessage message) async {
     try {
-      await controller.speakMessage(message, language: language);
+      final language = await _refreshLanguage();
+      if (language == null) return;
+      await controller.speakMessage(message, language: language, rememberLanguage: false);
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2070,8 +2207,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
           selected: _selectedLanguage == language,
           description: (languageName) => '选择$languageName作为后续朗读语言',
           onPressed: () async {
+            final edit = ++_languageEdit;
             await controller.stopSpeech();
-            if (!mounted) return;
+            if (!mounted || edit != _languageEdit || !_chatVisible) return;
             _visualSettingsRevision++;
             setState(() => _selectedLanguage = language);
             await AppDatabase.instance.setSetting('tts_language', language.key);

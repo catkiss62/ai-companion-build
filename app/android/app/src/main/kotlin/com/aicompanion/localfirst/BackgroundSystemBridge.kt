@@ -117,7 +117,8 @@ class BackgroundSystemBridge(
                         OverlayBubbleService.PREFS,
                         Context.MODE_PRIVATE,
                     )
-                    setOverlayUnread(prefs.getInt(OverlayBubbleService.KEY_UNREAD, 0) + 1)
+                    setOverlayUnread(prefs.getInt(OverlayBubbleService.KEY_UNREAD, 0) + 1,
+                        call.argument<String>("messageId"))
                     result.success(null)
                 }
                 "clearOverlayUnread" -> {
@@ -148,10 +149,12 @@ class BackgroundSystemBridge(
     }
 
 
-    private fun setOverlayUnread(count: Int) {
+    private fun setOverlayUnread(count: Int, messageId: String? = null) {
         val safe = count.coerceAtLeast(0)
         context.getSharedPreferences(OverlayBubbleService.PREFS, Context.MODE_PRIVATE)
-            .edit().putInt(OverlayBubbleService.KEY_UNREAD, safe).apply()
+            .edit().putInt(OverlayBubbleService.KEY_UNREAD, safe)
+            .putString(OverlayBubbleService.KEY_UNREAD_OWNER, messageId).apply()
+        if (safe > 0) CompanionNotification.attentionChanged()
         if (OverlayBubbleService.running) {
             runCatching {
                 context.startService(

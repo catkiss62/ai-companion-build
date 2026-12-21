@@ -39,6 +39,7 @@ class ReferenceLibrary {
       );
     }
     final selectedIds = <String>[];
+    final keywordQuery = query.toLowerCase();
     const pageSize = 64;
     for (var offset = 0; selectedIds.length < limit; offset += pageSize) {
       final page = await db.worldBookBehaviorMetadataPage(
@@ -49,7 +50,7 @@ class ReferenceLibrary {
         final modeActive = switch (item.activationMode) {
           'always' => true,
           'manual' => item.manualActive,
-          _ => _keywordMatch(item, query),
+          _ => _keywordMatch(item, keywordQuery),
         };
         if (!modeActive) continue;
         if (!await _probabilityAllows(item, turnKey)) continue;
@@ -165,7 +166,28 @@ ${lines.join('\n')}
         .contains(current);
   }
 
+  static final _wordChar = RegExp(r'[a-z0-9_]');
+
   bool _keywordMatch(ReferenceDocument item, String query) {
+    if (!item.builtin && item.aliases.isNotEmpty) {
+      // A title is a fallback only when no trigger was supplied. Two
+      // independently configured entries can share the same display name.
+      for (final raw in item.aliases) {
+        final key = raw.trim().toLowerCase();
+        if (key.isEmpty) continue;
+        for (final hit in key.allMatches(query)) {
+          // Keep Latin word boundaries without requiring spaces around CJK.
+          if (_wordChar.hasMatch(key[0]) && hit.start > 0 &&
+              _wordChar.hasMatch(query[hit.start - 1])) continue;
+          if (_wordChar.hasMatch(key[key.length - 1]) && hit.end < query.length &&
+              _wordChar.hasMatch(query[hit.end])) continue;
+          return true;
+        }
+      }
+      return false;
+    }
+    // Preserve title-only matching (e.g. 彗星 can activate 彗星话题)
+    // and the historical behavior of bundled entries.
     final queryTokens = _tokens(query);
     if (queryTokens.isEmpty) return false;
     // World-book keywords are explicit keys, not an implicit full-text scan

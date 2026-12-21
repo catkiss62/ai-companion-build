@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Looper
 import android.os.Handler
 import android.widget.FrameLayout
+import android.widget.ListView
 import android.widget.Button
 import android.view.WindowManager
 import java.lang.reflect.Proxy
@@ -186,6 +187,61 @@ class OverlayServiceRecoveryTest {
             assertNull(get(service, "pendingBrainWakeReason"))
         } finally { cleanup(service) }
     }
+    @Test fun openingWithoutALocalSendDiscoversAndTracksTheForegroundJob() {
+        val channel = Channel(); val service = service(channel)
+        val timer = shadowOf(Looper.getMainLooper())
+        try {
+            set(service, "chatSending", false)
+            set(service, "chatExpanded", false)
+            set(service, "appGenerationActive", true)
+            invoke(service, "beginGenerationPolling")
+            assertTrue(channel.calls.isEmpty())
+            set(service, "chatExpanded", true)
+            invoke(service, "beginGenerationPolling")
+            assertEquals("generationSnapshot", channel.calls.single().first)
+            channel.calls.single().second.success(mapOf(
+                "sending" to true, "generation_job_id" to "foreground",
+                "assistant_message_id" to "answer", "phase" to "thinking",
+            ))
+            timer.idle()
+            assertEquals("foreground", get(service, "streamingGenerationJobId"))
+            assertEquals(true, get(service, "chatSending"))
+            set(service, "appGenerationActive", false)
+            timer.idleFor(Duration.ofMillis(200))
+            assertEquals(2, channel.calls.size)
+            channel.calls.last().second.success(mapOf("sending" to false))
+            timer.idleFor(Duration.ofSeconds(1))
+            assertEquals(2, channel.calls.size)
+            assertEquals(false, get(service, "chatSending"))
+            assertEquals("", get(service, "streamingGenerationJobId"))
+        } finally { cleanup(service) }
+    }
+
+    @Test fun uncertainSubmissionOrReconnectProbesOnceWithoutResending() {
+        val channel = Channel(); val service = service(channel)
+        try {
+            val state = get(service, "submissions") as OverlaySubmissionState
+            val request = state.begin("unconfirmed")
+            state.finish(request, false)
+            set(service, "chatSending", false)
+            invoke(service, "beginGenerationPolling")
+            assertEquals("generationSnapshot", channel.calls.single().first)
+            val replacement = Channel()
+            set(service, "backgroundCommands", replacement)
+            channel.calls.single().second.success(mapOf("sending" to true, "generation_job_id" to "obsolete"))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(false, get(service, "chatSending"))
+            invoke(service, "beginGenerationPolling")
+            replacement.calls.single().second.success(mapOf("sending" to false,
+                "generation_job_id" to "confirm", "phase" to "awaiting_confirmation"))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+            assertEquals("generationSnapshot", replacement.calls.single().first)
+            assertEquals("confirm", get(service, "streamingGenerationJobId"))
+            assertEquals("unconfirmed", state.retryText)
+            assertEquals(request.requestId, state.begin("unconfirmed").requestId)
+        } finally { cleanup(service) }
+    }
+
     @Test fun readyChannelWithoutSnapshotReplyReleasesUnknownUiAndIgnoresLateReply() {
         val channel = Channel(); val service = service(channel)
         try {
@@ -240,6 +296,84 @@ class OverlayServiceRecoveryTest {
             block(service, channel, button)
         } finally { cleanup(service); activity.pause().stop().destroy() }
     }
+    private fun rows(range: IntRange) = range.map { n ->
+        mapOf("id" to "m$n", "role" to "assistant", "content" to "text $n",
+            "created_at" to n + 100L, "attachments" to if (n == 2)
+                listOf(mapOf("id" to "image", "kind" to "image", "thumbnail_path" to "photo.png"))
+                else emptyList())
+    }
+
+    @Test fun olderPageSurvivesStreamingAndCompletionUntilExplicitFollow() = withHistory { service, channel, _ ->
+        val root = get(service, "chatRoot") as FrameLayout
+        val timer = shadowOf(Looper.getMainLooper())
+        val forcedRows = mutableListOf<Int>()
+        val anchors = mutableListOf<Pair<Int, Int>>()
+        val list = object : ListView(root.context) {
+            override fun setSelection(position: Int) { forcedRows.add(position) }
+            override fun setSelectionFromTop(position: Int, y: Int) { anchors.add(position to y) }
+        }
+        root.addView(list)
+        set(service, "chatList", list)
+        fun messages() = get(service, "loadedMessages") as List<*>
+        set(service, "loadedMessages", (invoke(service, "parseMessageList", rows(24..31)) as List<*>).toMutableList())
+        invoke(service, "scrollChatToBottom") // pending post must defer to a subsequent user gesture
+        invoke(service, "loadOlderMessages")
+        channel.calls.single().second.success(rows(0..23))
+        timer.idle()
+        assertEquals(32, messages().size)
+        assertEquals(false, get(service, "followChatTail"))
+        repeat(10) { i ->
+            val snapshot = mapOf("sending" to true, "generation_job_id" to "job", "reasoning" to "step $i")
+            invoke(service, "applyGenerationSnapshot", snapshot)
+            invoke(service, "applyGenerationSnapshot", snapshot)
+            timer.idle()
+            assertEquals(33, messages().size)
+        }
+        invoke(service, "applyGenerationSnapshot", mapOf("sending" to false))
+        assertEquals("loadRecentMessages", channel.calls.last().first)
+        channel.calls.last().second.success(rows(25..32))
+        timer.idle()
+        assertEquals(33, messages().size)
+        assertTrue(messages()[2].toString().contains("photo.png"))
+        assertTrue(messages().last().toString().contains("text 32"))
+        assertTrue(forcedRows.isEmpty())
+        invoke(service, "presentMessages", "m2" to -11)
+        assertEquals(2 to -11, anchors.last())
+        invoke(service, "followLatestMessages")
+        timer.idle()
+        assertEquals(32, forcedRows.last())
+        assertEquals(true, get(service, "followChatTail"))
+    }
+
+    @Test fun aSlowOpeningPageCannotEraseTheConfirmationSnapshot() = withHistory { service, channel, _ ->
+        val label = android.widget.TextView(service)
+        set(service, "chatStatus", label)
+        set(service, "chatSending", false)
+        invoke(service, "refreshOverlayMessages", true, 0)
+        invoke(service, "beginGenerationPolling")
+        channel.calls.single { it.first == "generationSnapshot" }.second.success(mapOf(
+            "sending" to false, "generation_job_id" to "unresolved",
+            "phase" to "awaiting_confirmation", "status_text" to "等待确认",
+        ))
+        shadowOf(Looper.getMainLooper()).idle()
+        channel.calls.single { it.first == "overlayOpened" }.second.success(rows(24..31))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("等待确认", label.text.toString())
+        assertEquals("unresolved", get(service, "streamingGenerationJobId"))
+        assertEquals(2, channel.calls.size)
+    }
+
+    @Test fun shortOrDisjointTailMustNotInheritPriorConversation() = withHistory { service, _, _ ->
+        for (fresh in listOf(rows(29..31), rows(50..57))) {
+            val old = (invoke(service, "parseMessageList", rows(0..31)) as List<*>).toMutableList()
+            set(service, "loadedMessages", old)
+            set(service, "historyExtended", true)
+            val replacement = invoke(service, "parseMessageList", fresh)
+            invoke(service, "applyRecentPage", replacement)
+            assertEquals(replacement, get(service, "loadedMessages"))
+        }
+    }
+
     @Test fun olderHistoryTransportExceptionDoesNotEscapeTheUiHandler() = withHistory { service, channel, button ->
         channel.throwOnInvoke = true
         invoke(service, "loadOlderMessages")

@@ -8,7 +8,10 @@ import 'package:ai_companion_localfirst/core/ai/durable_generation_runner.dart';
 import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/ai/jev_decision_gateway.dart';
 import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
+import 'package:ai_companion_localfirst/core/ai/nsfw_context_router.dart';
 import 'package:ai_companion_localfirst/core/ai/playful_self_judge.dart';
+import 'package:ai_companion_localfirst/core/models/world_book_turn_context.dart';
+import 'package:ai_companion_localfirst/core/reference/world_book_history_policy.dart';
 import 'package:ai_companion_localfirst/core/ai/third_channel_client.dart';
 import 'package:ai_companion_localfirst/core/ai/third_channel_config.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -89,6 +92,8 @@ void main() {
 
   for (final scenario in [
     'manual_plan', 'plan_to_official', 'plan_draft', 'second_draft',
+    'role_same', 'role_off', 'role_switch', 'role_leave_draft',
+    'role_change_draft', 'role_plain_draft', 'role_restart_draft',
     'third_after_plan', 'tool_eof', 'tool_bad_tail', 'tool_done_partial', 'thought_eof',
   ]) {
     test('first-channel durable generation / $scenario', () async {
@@ -106,6 +111,17 @@ void main() {
       final manual = scenario == 'manual_plan';
       final second = scenario == 'second_draft';
       final draft = scenario.endsWith('_draft');
+      final roleCase = scenario.startsWith('role_');
+      final routing = <String>[], replies = <String>[];
+      const ordinaryMarker = '日常检验橙花';
+      const userMarker = '寄送剧情墨兰';
+      const actorMarker = '虚构邮局白桦';
+      const roleA = '蓝星站长';
+      const roleB = '金星领航员';
+      final expectsRoleA = roleCase && !const {'role_off', 'role_switch', 'role_plain_draft'}.contains(scenario);
+      Future<String> activate(String marker) => db.saveReferenceDocumentWithChunks(
+          name: marker, kind: 'text', rawContent: '扮演$marker', chunks: const [],
+          entryType: 'roleplay', activationMode: 'manual', manualActive: true);
       final interrupted = scenario.startsWith('tool_') || scenario == 'thought_eof';
       await secure.writeApiKey('official-fixture');
       await secure.writeEndpoint('https://official.invalid/v1/chat/completions');
@@ -126,11 +142,15 @@ void main() {
         if (request.url.path == '/health') return http.Response('{"status":"ok"}', 200);
         final body = jsonDecode(request.body) as Map;
         final host = request.url.host;
+        if (roleCase && jsonEncode(body['messages']).contains('RECENT_CONTEXT:')) {
+          return _events({'content':'{"mode":"daily","interaction":"ordinary"}'});
+        }
         if (host != 'third.invalid' &&
             (body.containsKey('max_tokens') || body.containsKey('max_completion_tokens'))) {
           return _events({'content':'{}'});
         }
         calls.add(body['model'] as String);
+        if (roleCase) replies.add(jsonEncode(body['messages']));
         if (host == 'third.invalid') return _events({'content':'「我在听，继续聊。」'});
         if (third) return _events({'content':'内部规划已经结束。'});
         if (scenario == 'plan_to_official' && host == 'api.minimax.cn') {
@@ -163,7 +183,17 @@ void main() {
       final judge = PlayfulSelfJudge(client: client,
         jevGateway: JevDecisionGateway(enabledReader: () async => false),
         fallbackClassifier: (_, text) async => PlayfulSelfActivity.none);
-      final runner = DurableGenerationRunner(db: db, client: client, secureConfig: secure, selfJudge: judge);
+      final runner = DurableGenerationRunner(db: db, client: client, secureConfig: secure, selfJudge: judge,
+        nsfwRouter: !roleCase ? null : NsfwContextRouter(db: db, client: client,
+          jevGateway: JevDecisionGateway(
+            enabledReader: () async => true, keyReader: () async => 'fixture',
+            clientFactory: () => MockClient((request) async {
+              final state = (jsonDecode(utf8.decode(request.bodyBytes)) as Map)['state'] as Map;
+              routing.add(state['recent_context'] as String);
+              return http.Response('{}', 400); // Exercise the existing offline fallback too.
+            }),
+          )));
+
       try {
         await db.setSettingsAtomically({
           'deepseek_model':'current-official', 'tts_enabled':'0', 'auto_tts':'0',
@@ -171,6 +201,24 @@ void main() {
           'daily_continuity_enabled':'0', 'memory_fading_enabled':'0', 'memory_consolidation_enabled':'0',
           'relationship_continuity_enabled':'0', 'personality_learning_enabled':'0',
         });
+        String firstCard = '', firstSession = '';
+        if (roleCase) {
+          firstCard = await activate(roleA);
+          firstSession = (await db.activeInteractionSession())!.id;
+          final stamp = WorldBookTurnContext(roleplaySessionId: firstSession,
+            sources: [WorldBookSourceRef(documentId: firstCard, entryType: 'roleplay', version: 1)]);
+          final now = DateTime.now();
+          for (final (id, role, text, ago) in [
+            ('ou', 'user', ordinaryMarker, 5), ('oa', 'assistant', '是橙花呀。', 4),
+            ('ru', 'user', userMarker, 3), ('ra', 'assistant', actorMarker, 2),
+          ]) {
+            await db.insertMessage(ChatMessage(id: id, role: role, content: text,
+              worldBookContextJson: id == 'ra' ? stamp.encode() : '',
+              createdAt: now.subtract(Duration(seconds: ago))));
+          }
+          if (!expectsRoleA) await db.setWorldBookManualActive(firstCard, false);
+          if (scenario == 'role_switch') await activate(roleB);
+        }
         await db.tryAcquireLocalLease('chat_turn_lease');
         final job = await db.createGenerationTurn(
           user: ChatMessage(id: 'u', role: 'user', createdAt: DateTime.now(),
@@ -179,12 +227,22 @@ void main() {
         // Keep only the router decision deterministic. All transport and
         // generation, draft and confirmation code below is production code.
         final source = (await ConversationSourceStore.captureMessage(await db.database, 'u'))!;
-        await db.setSettingsAtomically({
+        if (!roleCase) await db.setSettingsAtomically({
           'nsfw_route_turn_id':'u',
           'nsfw_route_source_key_v2':'${source.contentHash}:${source.revision}',
         });
         if (manual) expect(await db.selectDeepSeekForGeneration(job.id), isTrue);
         final result = await runner.run(job).timeout(const Duration(seconds: 30));
+        if (roleCase) {
+          expect(result.status, draft ? 'incomplete' : 'completed', reason: '${result.error}');
+          for (final sent in [routing.single, replies.single]) {
+            expect(sent, contains(ordinaryMarker));
+            expect(sent.contains(userMarker), expectsRoleA);
+            expect(sent.contains(actorMarker), expectsRoleA);
+          }
+          expect(replies.single.contains(roleA), expectsRoleA);
+          expect(replies.single.contains(roleB), scenario == 'role_switch');
+        }
         if (interrupted) {
           expect(result.status, 'failed', reason: '${result.error}');
           expect(calls, ['Plan-Selected']);
@@ -209,6 +267,30 @@ void main() {
           expect((await db.generationDraftSource(job.id))!.model, expected);
           expect(await db.messageById('a'), isNull);
           expect(await db.nextRecoverableGenerationJob(), isNull);
+          if (roleCase) {
+            final details = await db.generationDraftDetails(job.id);
+            expect(details.worldBookContextJson, result.assistant!.worldBookContextJson);
+            final captured = WorldBookTurnContext.decode(details.worldBookContextJson);
+            expect(captured.roleplaySessionId, expectsRoleA ? firstSession : '');
+            if (expectsRoleA) expect(captured.roleplaySources.single.documentId, firstCard);
+            if (scenario == 'role_leave_draft') {
+              await db.setWorldBookManualActive(firstCard, false);
+            } else {
+              await activate(roleB);
+            }
+            if (scenario == 'role_restart_draft') {
+              expect(await db.restartGenerationDraft(job.id), isTrue);
+              expect(await db.getSetting(GenerationReplySource.draftKey(job.id)), isNull);
+              final replacement = await runner.run((await db.generationJobById(job.id))!);
+              expect(replacement.status, 'incomplete', reason: '${replacement.error}');
+              expect(routing, hasLength(2));
+              expect(routing.last, isNot(contains(userMarker)));
+              final replacementStamp = WorldBookTurnContext.decode(replacement.assistant!.worldBookContextJson);
+              expect(replacementStamp.roleplaySessionId, (await db.activeInteractionSession())!.id);
+              expect(replacementStamp.roleplaySessionId, isNot(firstSession));
+              return;
+            }
+          }
           // New settings must not relabel an earlier answer on confirmation.
           await const FirstChannelPlan().save(secure);
           await secure.writeAiWangYouModel('changed-after-draft');
@@ -222,6 +304,19 @@ void main() {
         final route = jsonDecode((await db.getSetting('generation_final_route_v1'))!) as Map;
         expect(route['model'], expected);
         expect(route['contentIncluded'], isFalse);
+        if (roleCase) {
+          final stored = (await db.messageById('a'))!;
+          expect(stored.worldBookContextJson, result.assistant!.worldBookContextJson);
+          final role = expectsRoleA || scenario == 'role_switch';
+          final ordinary = WorldBookHistoryPolicy.withoutRoleplayTurns(await db.recentMessages(limit: 10));
+          for (final id in ['u', 'a']) {
+            expect(ordinary.any((m) => m.id == id), !role);
+            final qualified = await ConversationSourceStore.qualifyMessage(await db.database, id);
+            expect(qualified!.eligibility,
+                role ? ConversationSourceEligibility.roleplay : ConversationSourceEligibility.ordinary);
+          }
+          expect(route.containsKey('worldBookContext'), isFalse);
+        }
         expect(jsonEncode(route), isNot(contains('-fixture')));
         if (manual) expect(route['reason'], 'manual_deepseek');
         if (expected == 'Plan-Selected') expect(route['provider'], FirstChannelPlan.provider);

@@ -57,6 +57,7 @@ import '../models/reference_item.dart';
 import '../models/thought.dart';
 import '../models/self_experience.dart';
 import '../database/conversation_source_store.dart' show LocalSourceGuard;
+import '../models/interaction_session.dart';
 import '../models/world_book_turn_context.dart';
 import '../perception/current_device_context_refresher.dart';
 import '../perception/festival_context.dart';
@@ -117,6 +118,8 @@ class PromptBuildResult {
   final QqContextEvidence? qqEvidence;
 }
 
+typedef PromptRoleplay = ({WorldBookPromptBundle book, InteractionSession? session});
+
 class PromptBuilder {
   // Historical Phase 1 validator tokens: OBSERVATION ONLY;
   // Phase 2/3 尚未开启.
@@ -157,8 +160,19 @@ class PromptBuilder {
   static QqContextEvidence? qqEvidenceFor(PromptBuildResult initial,Iterable<AgentToolResult> results)=>
     QqContextEvidence.merge([initial.qqEvidence,for(final result in results)result.qqEvidence]);
 
+  // Freeze the selected card together with its matching session before the
+  // first routing request. A switch mid-turn applies to the following turn.
+  Future<PromptRoleplay> roleplayForTurn({String scope = 'chat'}) async {
+    final book = await referenceLibrary.roleplayForPrompt(scope: scope);
+    final active = book.documents.isEmpty ? null : await db.activeInteractionSession();
+    return (book: book, session: active != null && active.isActive &&
+        book.contains(active.sourceReferenceDocumentId) ? active : null);
+  }
+
   Future<PromptBuildResult> buildChatPrompt({
+    PromptRoleplay? roleplay,
     required String latestUserText,
+    String? responseUserText,
     required List<ChatMessage> recent,
     required DesireSnapshot desire,
     required List<CompanionThought> thoughts,
@@ -242,13 +256,14 @@ class PromptBuilder {
       turnKey: worldBookTurnKey,
       scope: mode == PromptGenerationMode.proactive ? 'proactive' : 'chat',
     );
-    final roleplayWorldBook = await referenceLibrary.roleplayForPrompt(
+    final scope = roleplay ?? await roleplayForTurn(
       scope: mode == PromptGenerationMode.proactive ? 'proactive' : 'chat',
     );
+    final roleplayWorldBook = scope.book;
     final knowledgeDocuments = await db.referenceDocumentsByIds(
       references.map((item) => item.documentId ?? ''),
     );
-    final session = await db.activeInteractionSession();
+    final session = scope.session;
     final worldBookContext = WorldBookTurnContext.fromDocuments(
       <ReferenceDocument>[
         ...knowledgeDocuments.where((item) => item.isKnowledge && item.enabled),
@@ -334,8 +349,14 @@ class PromptBuilder {
         ? await DeepReflectionStore(db).context(now: instant) : null;
     final wishContext = !freshTopicSourceOnly && !worldBookContext.hasRoleplay
         ? await WishStore(db).prompt(now: instant, includeCompleted: true) : '';
+    // Keep all attachment observations in the full prompt. Only the user's
+    // own words (including an empty caption) can select a response hint.
+    final dialogueExpressionPlan = DialogueExpressionPlan.select(
+      latestUserText: responseUserText ?? latestUserText,
+      proactive: mode == PromptGenerationMode.proactive,
+    );
     final backgroundRecall = !freshTopicSourceOnly && !worldBookContext.hasRoleplay && nsfwActive != true &&
-        DialogueExpressionPlan.select(latestUserText: latestUserText).mode == DialogueResponseMode.casual
+        dialogueExpressionPlan.mode == DialogueResponseMode.casual
         ? await BackgroundRecallStore(db).select(now: instant) : null;
     final dreamContext = await DreamStore(db).prompt(
       freshSourceOnly: freshTopicSourceOnly, roleplay: worldBookContext.hasRoleplay);
@@ -388,11 +409,6 @@ class PromptBuilder {
         (offerInitiative
             ? '\n这轮如果你自己想逗对方，可以先开一个轻巧的玩笑；也可以自然地不逗。'
             : '');
-    final dialogueExpressionPlan = DialogueExpressionPlan.select(
-      latestUserText:
-          mode == PromptGenerationMode.userTurn ? latestUserText : '',
-      proactive: mode == PromptGenerationMode.proactive,
-    );
     final expressionChoiceEnabled = await db.getSetting(AutonomousExpressionChoice.settingKey) != '0';
     final expressionChoice = AutonomousExpressionChoice.render(
       enabled: expressionChoiceEnabled, roleplay: worldBookContext.hasRoleplay,
