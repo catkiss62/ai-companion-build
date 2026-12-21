@@ -123,9 +123,12 @@ class QqHistoryCatalog {
       }
       final object = clause.substring(denial.end);
       if (RegExp(r'系统|工作区|报告-|天气').hasMatch(object) && !object.contains('群')) continue;
-      final denied = _explicitGroup('查$object');
-      final allowed = _explicitGroup(_targetClause(kept.join('，')));
-      if (denied != null && allowed != null && denied != allowed) continue;
+      final denied = _explicitGroup('查$object')?.toLowerCase();
+      final allowed = _explicitGroup(_targetClause(kept.join('，')))?.toLowerCase();
+      // Before resolving directory IDs, either label may have the spoken
+      // suffix accepted by namedMatches. Only retain a distinct group.
+      if (denied != null && allowed != null && denied != allowed &&
+          denied != '${allowed}群' && allowed != '${denied}群') continue;
       kept.clear();
     }
     final cue = kept.join('，').trim();

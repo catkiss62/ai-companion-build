@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
 
+import '../models/companion_album.dart';
 import 'illustration_prompt.dart';
 
 enum IllustrationSource { chat, proactive, diary }
@@ -46,8 +47,17 @@ class IllustrationJob {
     if (plan != null) 'plan': plan!.toJson(),
   };
 
-  Future<void> admit(DatabaseExecutor db) async {
+  Future<void> admit(DatabaseExecutor db, {String? userMessageId}) async {
     final state = initial();
+    if (source == IllustrationSource.chat && userMessageId != null) {
+      // Use this turn's unabridged instruction, never a rewritten drawing cue
+      // or earlier messages in the prompt. Retries reuse this queued decision.
+      final user = await db.query('messages', columns: ['content'],
+        where: "id = ? AND role = 'user'", whereArgs: [userMessageId], limit: 1);
+      state['save_to_album'] = user.isNotEmpty &&
+          ChatImageAlbumChoice.forCaption(user.single['content'] as String? ?? '') !=
+              ChatImageAlbumChoice.skip;
+    }
     if (source != IllustrationSource.diary) {
       final rows = await db.query('messages', columns: ['source_revision'],
         where: "id = ? AND role = 'assistant'", whereArgs: [ownerId], limit: 1);

@@ -1,5 +1,69 @@
 import 'dart:convert';
 
+/// Only an explicit choice for this image overrides the normal album policy.
+enum ChatImageAlbumChoice {
+  skip,
+  save,
+  preference;
+
+  static final _action = RegExp(
+    r'保存|收藏|(?:收|放|加)(?:进|到|入)相册|'
+    r'存(?=下|到|进|入|起来|一下|着|这|第|图|照片|相册|吗|过|了|吧|呀|$)',
+  );
+  static final _negative = RegExp(
+    r'不$|不要|不用|不必|不准|不许|不需要|不想|不得|不允许|(?:^|[^能])不能|(?:^|[^特分])别|勿|禁止|无需',
+  );
+  static final _ordinal = RegExp(
+    r'第([0-9]+|[一二三四五六七八九十])(?=张|幅|个|图)|图([0-9]+|[一二三四五六七八九十])',
+  );
+  static final _question = RegExp(
+    r'存过|收藏过|收过|了[吗没]|有没有|是否|之前|以前|上次',
+  );
+  static final _bareRequest = RegExp(
+    r'^(?:请|你|帮我|给我|都|只|也|先|可以|能不能)*'
+    r'(?:保存|收藏|存)(?:一下|起来|下来|下|着|吧|吗|呀)*$',
+  );
+
+  /// [number] is one-based in the original message, including failed siblings.
+  static ChatImageAlbumChoice forCaption(
+    String caption, {
+    int number = 1,
+    int total = 1,
+  }) {
+    final text = caption.replaceAll('\n', '，').replaceAll(RegExp(r'\s+'), '');
+    // An individual observation cannot select a winner across images.
+    if (total > 1 && RegExp(r'(?:挑|选|最喜欢|最好看).{0,8}一张').hasMatch(text)) {
+      return skip;
+    }
+    var choice = preference;
+    for (final part in text.split(RegExp(r'[，,。！？!?；;]'))) {
+      final action = _action.firstMatch(part);
+      if (action == null) {
+        if (RegExp(r'仅供阅读|只看不留|只发给我').hasMatch(part)) return skip;
+        continue;
+      }
+      final targets = _ordinal.allMatches(part).map((match) {
+        final value = (match[1] ?? match[2])!;
+        return int.tryParse(value) ?? '零一二三四五六七八九十'.indexOf(value);
+      }).toSet();
+      final applies = targets.isEmpty || targets.contains(number);
+      final prefix = part.substring(0, action.start);
+      if (_negative.hasMatch(prefix) || _question.hasMatch(part)) {
+        if (applies) return skip;
+        continue;
+      }
+      if (targets.isNotEmpty && !applies) {
+        if (choice != save) choice = skip;
+      } else if (targets.isNotEmpty ||
+          RegExp(r'这张|图片|照片|相册|张图').hasMatch(part) ||
+          _bareRequest.hasMatch(part)) {
+        choice = save;
+      }
+    }
+    return choice;
+  }
+}
+
 class CompanionAlbumItem {
   const CompanionAlbumItem({
     required this.id,

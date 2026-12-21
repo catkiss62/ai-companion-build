@@ -37,6 +37,11 @@ class DshAppTools {
   final IslandPhotoReader? readPhoto;
   Future<Map<String, dynamic>>? _reading;
 
+  bool get _canAttach =>
+      attach != null &&
+      !IslandPhotoQuestion.declinesSend(owner) &&
+      (photoQuestion?.inspect != true || photoQuestion?.send == true);
+
   bool get canLook =>
       readPhoto != null &&
       photoQuestion != null &&
@@ -181,7 +186,7 @@ class DshAppTools {
         '只在主人要求你看已有岛照或询问画面时查看原图，不发送。query 仅填选片条件，如第二张、合照对象、地点或照片编号。回看刚发的照片时留空。查目录、问进度或评价星数不识图。',
         'query',
       ),
-    if (attach != null && (photoQuestion?.inspect != true || photoQuestion?.send == true))
+    if (_canAttach)
       _tool(
         'app_island_attach',
         '主人要看已有的岛上照片或画时，在本次私聊中附上原图。query 填作品标识或描述。',
@@ -275,7 +280,8 @@ class DshAppTools {
     if (name == 'app_island_look' && canLook) {
       return inspectPhoto(args['query']?.toString() ?? '');
     }
-    if (name == 'app_island_attach' && attach != null) {
+    if (name == 'app_island_attach') {
+      if (!_canAttach) return result('本轮未授权附图。', status: 'blocked');
       var attached = false;
       final question = photoQuestion;
       final library = photoLibrary;

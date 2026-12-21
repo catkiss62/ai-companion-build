@@ -29,7 +29,7 @@ void main(){
     expect(ReadInstruction('不用检查系统').blocks('album.search'),isFalse);
   });
 
-  test('workspace raw request bounds a rewritten query and a conflicting file argument',() async {
+  Future<({AppDatabase db,CommissionWorkspace workspace})> openWorkspace() async {
     final root=await Directory.systemTemp.createTemp('scope-');
     final old=PathProviderPlatform.instance;
     PathProviderPlatform.instance=_Paths(root.path);
@@ -39,7 +39,11 @@ void main(){
       PathProviderPlatform.instance=old;
       await root.delete(recursive:true);
     });
-    final workspace=await CommissionWorkspace.open();
+    return (db:db,workspace:await CommissionWorkspace.open());
+  }
+
+  test('workspace raw request bounds a rewritten query and a conflicting file argument',() async {
+    final (:db,:workspace)=await openWorkspace();
     const a='报告-潮汐.md',b='报告-海岛.md';
     await workspace.write(a,'TIDE_SENTINEL');
     await workspace.write(b,'ISLAND_SENTINEL');
@@ -61,6 +65,39 @@ void main(){
       expect(result,contains(b),reason:text);
       expect(result,isNot(contains('SENTINEL')));
       expect(result,isNot(contains('"tasks"')));
+    }
+    const trip='报告-海岛旅行.md';
+    await workspace.write(trip,'TRIP_SENTINEL');
+    final direct=await WorkHistoryLookup.run(db,'读工作区的旅行报告','',{});
+    expect(direct.promptData,contains('TRIP_SENTINEL'));
+    for(final text in ['别读“$trip”，读工作区的旅行报告','不要查看$trip，读工作区的旅行报告']){
+      expect(await run(text),isNot(contains('TRIP_SENTINEL')),reason:text);
+    }
+  });
+
+  test('workspace exclusions also apply to recent and dated task summaries',() async {
+    final (:db,:workspace)=await openWorkspace();
+    const thread='00000000-0000-0000-0000-000000000001';
+    final now=DateTime.now().millisecondsSinceEpoch;
+    Map<String,dynamic> turn(int i,String goal,String answer)=> {
+      'id':'00000000-0000-0000-0000-00000000000$i','threadId':thread,
+      'at':now,'state':'completed','goal':goal,'answer':answer,
+    };
+    await workspace.mergeTurns('会话-$thread.json',[
+      turn(1,'海岛','PRIVATE_GOAL'),
+      {...turn(2,'旅行报告','PRIVATE_ARTIFACT'),'evidence':[{'saved':'报告-海岛.md'}]},
+      turn(3,'潮汐','PUBLIC_TIDE'),
+    ]);
+    for(final period in ['最近','今天']){
+      final query='看看工作区${period}做了什么';
+      Future<String> read(String text) async =>
+          (await WorkHistoryLookup.run(db,text,'',{'query':query})).promptData;
+      final all=await read(query);
+      expect(all,contains('PRIVATE_GOAL'));
+      expect(all,contains('PRIVATE_ARTIFACT'));
+      final scoped=await read('不要查看海岛，$query');
+      expect(scoped,contains('PUBLIC_TIDE'),reason:query);
+      expect(scoped,isNot(contains('PRIVATE_')),reason:query);
     }
   });
 }

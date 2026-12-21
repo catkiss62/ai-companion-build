@@ -45,6 +45,7 @@ import '../../core/integration/moe_shadow_coordinator.dart';
 import '../../core/memory/memory_maintenance_engine.dart';
 import '../../core/memory/phase2b_consolidation_engine.dart';
 import '../../core/models/chat_message.dart';
+import '../../core/models/companion_album.dart';
 import '../../core/models/chat_language_variant.dart';
 import '../../core/models/chat_segment.dart';
 import '../../core/models/message_attachment.dart';
@@ -1258,6 +1259,13 @@ class ChatController extends ChangeNotifier {
     required BrainWorkFence visionFence,
   }) => SharedMediaLock.run(() async {
     if (!await db.brainWorkFenceCurrent(visionFence)) return;
+    final choice = ChatImageAlbumChoice.forCaption(
+      message.content,
+      number: message.attachments.indexOf(attachment) + 1,
+      total: message.attachments.length,
+    );
+    if (choice == ChatImageAlbumChoice.skip) return;
+    final explicitlyRequested = choice == ChatImageAlbumChoice.save;
     final started = DateTime.now();
     final candidateId = _uuid.v4();
     final begun = await db.beginCompanionAlbumCandidate(
@@ -1276,10 +1284,6 @@ class ChatController extends ChangeNotifier {
     String originalSha = '';
     int originalByteSize = 0;
     String perceptualHash = '';
-    final explicitlyRequested = RegExp(
-      r'(保存|存下|存进|收藏|收进).{0,10}(这张|这个|图片|照片|相册)|'
-      r'(这张|这个|图片|照片).{0,10}(保存|存下|存进|收藏|收进)',
-    ).hasMatch(message.content);
     final shouldSave = observation.albumSave || explicitlyRequested;
     if (shouldSave) {
       if (attachment.blobId.isNotEmpty) {

@@ -7435,8 +7435,8 @@ class AppDatabase {
       final settingsRows = await txn.query(
         'settings',
         columns: ['key', 'value'],
-        where: 'key IN (?, ?)',
-        whereArgs: const ['active_brain', 'transfer_lock'],
+        where: 'key IN (?, ?, ?)',
+        whereArgs: const ['active_brain', 'transfer_lock', 'deep_thinking_enabled'],
       );
       final settings = <String, String>{};
       for (final row in settingsRows) {
@@ -7541,7 +7541,10 @@ class AppDatabase {
         'model': model,
         'reasoning_effort': firstChannelEffort.isEmpty ? reasoningEffort : firstChannelEffort,
         'thinking': thinking ? 1 : 0,
-        'deep_thinking': deepThinking ? 1 : 0,
+        // A long-lived notification engine may predate the foreground switch.
+        // Snapshot the shared value only on the first durable acceptance.
+        'deep_thinking': (notificationTarget == null
+            ? deepThinking : settings['deep_thinking_enabled'] == '1') ? 1 : 0,
         'partial_reasoning': '',
         'partial_content': '',
         'form_context_json': '',
@@ -8599,7 +8602,7 @@ class AppDatabase {
           conflictAlgorithm: ConflictAlgorithm.abort,
         );
         await _insertLanguageVariants(txn, assistant);
-        await illustration?.admit(txn);
+        await illustration?.admit(txn, userMessageId: job.userMessageId);
         for (final attachment in assistant.attachments) {
           await txn.insert(
             'message_attachments',
@@ -14870,9 +14873,11 @@ class AppDatabase {
       if (blobs.isEmpty) return false;
       final blob = MediaBlob.fromDb(blobs.single);
       final suffix = diary || revision == 0 ? '' : ':revision:$revision';
-      await _saveGeneratedAlbumImage(txn, blob, id: '$jobKey$suffix', ownerId: '$ownerId$suffix',
-        description: description, depictsCompanion: depictsCompanion,
-        reason: diary ? '她为日记绘制的插画' : '她为这次聊天绘制的插画', diary: diary);
+      if (source != IllustrationSource.chat || state?['save_to_album'] != false) {
+        await _saveGeneratedAlbumImage(txn, blob, id: '$jobKey$suffix', ownerId: '$ownerId$suffix',
+          description: description, depictsCompanion: depictsCompanion,
+          reason: diary ? '她为日记绘制的插画' : '她为这次聊天绘制的插画', diary: diary);
+      }
       if (diary) {
         await txn.insert('settings', {
           'key': '${IllustrationJob.diaryMediaPrefix}$ownerId', 'value': blob.id,

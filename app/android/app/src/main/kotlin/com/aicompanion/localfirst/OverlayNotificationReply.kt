@@ -54,8 +54,14 @@ internal data class PendingInlineReply(
     val text: String,
     val target: NotificationReplyTarget,
     val attempts: Int = 0,
+    val route: Route = Route.OVERLAY,
 ) {
+    enum class Route { OVERLAY, MAIN, MANUAL }
     enum class Delivery { ACCEPTED, RETIRED, RETRY }
+
+    fun afterFailure(): PendingInlineReply =
+        if (attempts + 1 >= MAX_ATTEMPTS) copy(route = Route.MANUAL)
+        else copy(attempts = attempts + 1)
 
     fun arguments(): Map<String, String> = mapOf(
         "text" to text,
@@ -77,11 +83,12 @@ internal data class PendingInlineReply(
             }
         }
 
-        private fun create(id: String?, text: String?, source: String?, scope: String?, attempts: Int): PendingInlineReply? {
+        private fun create(id: String?, text: String?, source: String?, scope: String?, attempts: Int,
+                           route: Route = Route.OVERLAY): PendingInlineReply? {
             val target = NotificationReplyTarget.from(source, scope) ?: return null
             if (id.isNullOrBlank() || !id.startsWith(ID_PREFIX) || text.isNullOrBlank() ||
                 attempts !in 0 until MAX_ATTEMPTS) return null
-            return PendingInlineReply(id, text, target, attempts)
+            return PendingInlineReply(id, text, target, attempts, route)
         }
 
         fun fromService(intent: Intent): PendingInlineReply? = create(
@@ -97,7 +104,7 @@ internal data class PendingInlineReply(
             for (item in items) rows.put(JSONObject()
                 .put("id", item.replyId).put("text", item.text)
                 .put("source", item.target.messageId).put("scope", item.target.scope)
-                .put("attempts", item.attempts))
+                .put("attempts", item.attempts).put("route", item.route.name))
             return rows.toString()
         }
 
@@ -116,6 +123,12 @@ internal data class PendingInlineReply(
                     row.opt("id") as? String, row.opt("text") as? String,
                     row.opt("source") as? String, row.opt("scope") as? String,
                     row.optInt("attempts", -1),
+                    when (row.optString("route", "OVERLAY")) {
+                        "OVERLAY" -> Route.OVERLAY // Includes scoped replies saved before routing.
+                        "MAIN" -> Route.MAIN
+                        "MANUAL" -> Route.MANUAL
+                        else -> continue
+                    },
                 ) ?: continue
                 results.add(item)
             }

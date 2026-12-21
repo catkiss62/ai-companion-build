@@ -17,15 +17,18 @@ class WorkHostActions {
     this.token, {
     this.goal = '',
     this.relatedOrders = const [],
+    this.audioAuthority = const {},
   });
   final String goal;
   final List<String> relatedOrders;
+  final Map<String, String> audioAuthority;
 
   Future<WorkHostActions> forTask(List<String> tasks, int index) async {
     final ids = [for (var i = 0; i < tasks.length; i++) '$order-part-${i+1}'];
     final actions = allowed.intersection(requested(tasks[index]));
     final child = WorkHostActions(db, ids[index], thread, actions, token,
-        goal: tasks[index], relatedOrders: [order, ...ids]);
+        goal: tasks[index], relatedOrders: [order, ...ids],
+        audioAuthority: audioAuthority);
     // Old multi-part orders shared a key. Only reuse receipts uniquely attributable
     // to this part; leave original data intact for an interrupted upgrade.
     for (final action in actions) {
@@ -101,8 +104,14 @@ class WorkHostActions {
     r'(?:别|不要|不用|不必|无需|不再|不)(?:再)?(取消|撤销|删除|关闭|改动|修改|调整|改期|改|提醒|设置|朗读|响铃)',
   );
 
-  static Set<String> requested(String goal) {
-    final actions = _positiveActions(goal);
+  static final _audioWithdrawal = RegExp(
+    r'(?:别|不要|不用|不必|无需|不再|不需要|禁止|不)(?:再)?(朗读|读出来|响铃|响了|响一声|响一下)|(朗读|响铃)(?:就|也|都)?(?:不用|无需|不要|不必|不需要)',
+  );
+
+  static Set<String> requested(String goal, {Set<String>? withdrawnAudio}) {
+    final actions = _positiveActions(goal, withdrawnAudio: withdrawnAudio);
+    // A later explicit request in the same user message can restore playback.
+    withdrawnAudio?.removeAll(actions);
     for (final action in ['cancel', 'reschedule', 'remind']) {
       if (actions.contains(action)) {
         final scope = _scope(goal, action, const {});
@@ -112,16 +121,19 @@ class WorkHostActions {
     return actions;
   }
 
-  static Set<String> _positiveActions(String goal) {
+  static Set<String> _positiveActions(String goal, {Set<String>? withdrawnAudio}) {
     final result = <String>{};
     final instruction = goal
         .replaceAll(RegExp(r'「[^」]*」|“[^”]*”|"[^"]*"|《[^》]*》'), 'Ｘ')
         .replaceAll(RegExp(r'(?:别|不要)忘(?:了|记)?'), '记得');
     for (final part in instruction.split(_clauses)) {
-      final withdrawal = _withdrawal.firstMatch(part);
-      if (withdrawal?[1] == '朗读') result.remove('speak');
-      if (withdrawal?[1] == '响铃') result.remove('ring');
-      if (RegExp(
+      final withdrawals = _audioWithdrawal.allMatches(part);
+      for (final match in withdrawals) {
+        final action = (match[1] ?? match[2]!).startsWith('响') ? 'ring' : 'speak';
+        result.remove(action);
+        withdrawnAudio?.add(action);
+      }
+      if (withdrawals.isNotEmpty || RegExp(
         r'不要|不用|不必|无需|不想|禁止|不(?:取消|撤销|删除|关闭|改动|修改|调整|设置|建立|朗读|响铃|播放|提醒)|(?<!分)(?<!特)别(?!人|的|处|名|致)',
       ).hasMatch(part))
         continue;
@@ -227,8 +239,8 @@ class WorkHostActions {
         token.throwIfCancelled();
         final claimed = await db.setSettingsAtomically({
           key: '{"state":"dispatching"}',
-        }, guardKey: key);
-        if (!claimed) throw const FormatException('该播放已在处理中');
+        }, guardKey: key, expectedSettings: audioAuthority);
+        if (!claimed) throw const FormatException('该播放已在处理中或任务授权已变更');
         if (token.isCancelled) {
           await db.setSetting(key, '');
           token.throwIfCancelled();

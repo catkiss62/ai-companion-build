@@ -17,8 +17,9 @@ class QqVisionReview {
   final _originals = Expando<Map<int, String>>();
 
   void rememberOriginal(String cid, int seq, int ordinal, String hash) {
-    final source = _groupSources[cid]?[seq];
-    if (source == null || source.urls[ordinal] == null) return;
+    final source = _groupSources[cid]?[seq] ?? _privateSources[seq];
+    if (source == null || source.row['conversation_id'] != cid ||
+        ordinal >= source.urls.length || source.urls[ordinal] == null) return;
     (_originals[source.urls] ??= {})[ordinal] = hash;
   }
 
@@ -31,14 +32,15 @@ class QqVisionReview {
     if (meta.kind == 'quote' || (row['reply_to'] as String? ?? '').isNotEmpty) {
       return resolve(row, now, resetAt) != null;
     }
-    return _groupSources[row['conversation_id']]?.values.any((source) {
+    return (_groupSources[row['conversation_id']] ?? _privateSources).values.any((source) {
       final earlier = source.row;
-      return earlier['accepted_identity'] == row['accepted_identity'] &&
+      return earlier['conversation_id'] == row['conversation_id'] &&
+          earlier['accepted_identity'] == row['accepted_identity'] &&
           earlier['accepted_policy'] == row['accepted_policy'] &&
           (earlier['seq'] as int) < (row['seq'] as int) &&
           (earlier['observed_at'] as int) >= resetAt &&
           now - (earlier['received_at'] as int) <= _recentMs;
-    }) ?? false;
+    });
   }
 
   /// A wake can consult at most one outer attachment. An explicit reference
@@ -90,13 +92,13 @@ class QqVisionReview {
 
   QqCollectionTarget? collectionTarget(Map<String, Object?> focus, String text,
       int now, int resetAt) {
-    final sources = _groupSources[focus['conversation_id']];
-    if (sources == null) return null;
+    final sources = _groupSources[focus['conversation_id']] ?? _privateSources;
     final material = QqMessageMaterial.fromRow(focus);
     final seq = focus['seq'] as int;
     bool eligible(QqReviewSource source) {
       final row = source.row;
-      return row['accepted_identity'] == focus['accepted_identity'] &&
+      return row['conversation_id'] == focus['conversation_id'] &&
+          row['accepted_identity'] == focus['accepted_identity'] &&
           row['accepted_policy'] == focus['accepted_policy'] &&
           (row['observed_at'] as int) >= resetAt;
     }
@@ -119,6 +121,9 @@ class QqVisionReview {
         (focus['reply_to'] as String? ?? '').isNotEmpty) {
       return select(resolve(focus, now, resetAt));
     }
+    // A replacement needs its own attachment, quote or explicit ordinal.
+    // Never reinterpret a bare “换这张” as the previous picture.
+    if (text.startsWith('换') && material.imageOrigins.isEmpty && !text.contains('第')) return null;
     // Pronouns and unverified nicknames cannot identify another member.
     // Ask for a quote instead of reusing the requesting member's last image.
     if (RegExp(r'(?:他|她|它|对方|别人|群友|人家).{0,8}(?:发|传|图|表情|张)').hasMatch(text) ||

@@ -53,7 +53,7 @@ class BackgroundChatCommandServer {
 
   /// Acceptance completes at the durable user+job transaction, not at the
   /// end of a possibly long model reply. Completion remains owned by controller.
-  Future<bool> _submit(ChatController controller, String text, String requestId, {
+  static Future<bool> submitTurn(ChatController controller, String text, String requestId, {
     bool Function()? isCancelled,
     NotificationReplyTarget? notificationTarget,
   }) async {
@@ -119,7 +119,7 @@ class BackgroundChatCommandServer {
           };
         }
         final requestId = _stringArg(call.arguments, 'request_id').trim();
-        final accepted = await _submit(controller, text, requestId,
+        final accepted = await submitTurn(controller, text, requestId,
           isCancelled: () => sendEpoch != _overlaySendEpoch);
         if (accepted) onWake?.call('overlay_send');
         return <String, Object?>{
@@ -177,7 +177,7 @@ class BackgroundChatCommandServer {
           return retired;
         }
         final controller = await _ensureController();
-        final accepted = await _submit(controller, text, replyId, notificationTarget: target);
+        final accepted = await submitTurn(controller, text, replyId, notificationTarget: target);
         if (accepted) {
           onWake?.call('notification_inline_reply');
         } else if (await db.notificationReplyScope(target.messageId) != target.scope) {

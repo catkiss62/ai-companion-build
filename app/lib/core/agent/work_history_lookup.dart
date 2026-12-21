@@ -10,9 +10,11 @@ class WorkHistoryLookup {
   static final _filename = RegExp(r'(?:报告|停用技能|技能|作品)-[^/\\，。；！？,;?\n「」“”"]+?\.(?:md|html)',caseSensitive:false);
   static final _namesOnly = RegExp(r'(?:只|仅)(?:要|需|想|用)?(?:看|查|列出?|确认|显示|告诉我|核对)?(?:[^，。；\n]{0,36})?(?:文件名|名称|目录|清单)|' +
       ReadInstruction.negative + r'(?:看|查|打开|读[取出]?)(?:文件的?|报告的?)?(?:内容|正文|全文|原文)');
-  static String _excludedTitle(String clause, RegExpMatch denial) =>
-      clause.substring(denial.end).trim().replaceFirst(RegExp(r'^(?:工作区的?)?(?:那份|这份)?'), '')
+  static String _excludedTitle(String clause, RegExpMatch denial) {
+    final object = clause.substring(denial.end).trim();
+    return _filename.firstMatch(object)?[0] ?? object.replaceFirst(RegExp(r'^(?:工作区的?)?(?:那份|这份)?'), '')
         .replaceFirst(RegExp(r'[了吧啊啦]+$'), '');
+  }
   static String _scope(String raw) {
     final instruction = ReadInstruction(raw);
     if (instruction.noTools || RegExp(r'假设|举例|开玩笑|比如|能否实现|功能|误判|进入工作模式|设计成').hasMatch(instruction.text)) return '';
@@ -76,6 +78,12 @@ class WorkHistoryLookup {
     return null;
   }
 
+  static Iterable<String> _artifacts(Map<String,Object?> row) {
+    final evidence = row['evidence'];
+    if (evidence is! List) return const [];
+    return evidence.whereType<Map>().expand((e)=>[e['artifact'],e['saved']]).whereType<String>();
+  }
+
   static Map<String,Object?> summary(Map row) {
     final answer=row['answer']?.toString() ?? '';
     return {'goal':row['orderGoal'] ?? row['goal'],'at':row['at'],'state':row['state'],
@@ -94,6 +102,10 @@ class WorkHistoryLookup {
         if (ReadInstruction.decline.firstMatch(clause) case final match?)
           _excludedTitle(clause,match),
     ]..removeWhere((t)=>t.isEmpty || text.contains(t));
+    bool allowed(String value) => !exclusions.any((title)=>value.contains(title));
+    // A task summary can expose the same work as the excluded file.
+    bool allowedRow(Map<String,Object?> row) => exclusions.isEmpty ||
+        [row['goal'],row['orderGoal'],row['answer'],..._artifacts(row)].whereType<String>().every(allowed);
     Map? previous;
     String? anchor;
     if (!explicit(rawText)) {
@@ -113,8 +125,7 @@ class WorkHistoryLookup {
     final today = DateTime.now();
     final range = dateRange(text, today);
     final requested = _filename.allMatches(text).map((m)=>m[0]!).toSet();
-    final files = (await workspace.list()).where((n)=>(n.endsWith('.html') || n.endsWith('.md')) &&
-        !exclusions.any((title)=>n.contains(title))).toList();
+    final files = (await workspace.list()).where((n)=>(n.endsWith('.html') || n.endsWith('.md')) && allowed(n)).toList();
     final exact = requested.length == 1 ? requested.single : anchor;
     if (requested.length > 1 || exact != null && !files.contains(exact)) {
       final candidates = files.where((n)=>score(text,n)>0).take(8).toList();
@@ -127,19 +138,17 @@ class WorkHistoryLookup {
     if(exact==null && range == null &&
         RegExp(r'做(?:过|了)?(?:些|点)?(?:什么|啥|哪些)|有哪些(?:工作|任务|委托|交付)|(?:工作|任务|委托).{0,5}(?:进度|怎么样)').hasMatch(text) &&
         !RegExp(r'上周|昨天|上个月|前天|本周|这周|原文|那份|那篇|文件名|读.{0,4}段').hasMatch(text)) {
-      final recent = await workspace.recent();
+      final recent = (await workspace.recent()).where(allowedRow);
       return result('已查询近期工作',{'tasks':[for(final row in recent) summary(row)]});
     }
     final wantsBody = followup(text) || RegExp(r'读|原文|内容|看看.{0,50}(?:md|html)|打开').hasMatch(text);
     final rows = (exact != null || exclusions.isNotEmpty) && range == null && wantsBody ? <Map<String,Object?>>[] :
         (await workspace.conversations()).values.expand((g)=>g).toList()
       ..sort((a,b)=>(b['at'] as int? ?? 0).compareTo(a['at'] as int? ?? 0));
-    final matchedRows = rows.where((r) => range == null ||
+    final matchedRows = rows.where(allowedRow).where((r) => range == null ||
         (r['at'] as int? ?? 0) >= range.start.millisecondsSinceEpoch &&
         (r['at'] as int? ?? 0) < range.end.millisecondsSinceEpoch).toList();
-    final referenced = <String>{for(final r in matchedRows)
-      for(final e in (r['evidence'] as List? ?? []).whereType<Map>())
-        for(final key in ['artifact','saved']) if(e[key] is String) e[key] as String};
+    final referenced = matchedRows.expand(_artifacts).toSet();
     final names = files.where((n)=>range == null || referenced.contains(n)).toList();
     if (exact != null && !names.contains(exact)) return result('指定时间没有该文件',{},found:false);
     final scoped = ReadInstruction.decline.hasMatch(owner) || owner!=rawText.trim();

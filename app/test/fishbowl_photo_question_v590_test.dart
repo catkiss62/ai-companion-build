@@ -280,6 +280,32 @@ void main() {
     },
   );
 
+  test('R08 private inspection cannot be turned into an attachment by a tool call', () async {
+    DshAppTools tools(String text, IslandPhotoQuestion? decision) => DshAppTools(
+      service: service, owner: DshOwner.parse(text), nonce: 'n', messageId: 'm',
+      at: now, stopped: () async => false, recent: const [],
+      attach: (_) async => fail('unexpected attachment'), photoQuestion: decision,
+      readPhoto: (_, q, query, stopped) async => '海边有两棵树',
+    );
+    for (final ending in ['别给我发', '先别给我发', '不要发给我', '不用再给我传', '不必分享给我']) {
+      final input = '鱼缸岛相册里的那张照片，你看看就行，$ending';
+      final decision = question(input)!;
+      expect(decision.inspect, isTrue);
+      expect(decision.send, isFalse);
+      expect(tools(input, decision).contains('app_island_look'), isTrue);
+      // No vision selection, stale positive selection, or a direct tool replay.
+      for (final q in [decision, null, question('把刚才那张照片发给我')]) {
+        final local = tools(input, q);
+        expect(local.contains('app_island_attach'), isFalse);
+        final result = await local.run('app_island_attach', {'query': '最新的'}, true);
+        expect(result['status'], 'blocked');
+      }
+      expect(tools('鱼缸岛最新照片，$ending', null).contains('app_island_attach'), isFalse);
+    }
+    const allowed = '把刚才那张照片发给我';
+    expect(tools(allowed, question(allowed)).contains('app_island_attach'), isTrue);
+  });
+
   test(
     'optional lookup is turn-local and a failure is never an invented caption',
     () async {

@@ -230,6 +230,15 @@ class CommissionSession {
         });
       }
     }
+    // A pending instruction may come from an imported transcript. It can
+    // restrict playback, but only this turn's actual message can grant it.
+    final newPermissions = <String>{};
+    if (revisedFrom != null) {
+      if (latestInstruction != goal) {
+        WorkHostActions.requested(latestInstruction, withdrawnAudio: omitted);
+      }
+      newPermissions.addAll(WorkHostActions.requested(goal, withdrawnAudio: omitted));
+    }
     // The current directory can change between turns. Keep the transcript
     // and current goal as a stable prefix, then append the fresh catalog.
     final record = <String, Object?>{
@@ -334,27 +343,37 @@ class CommissionSession {
       // A workspace JSON can be imported or edited outside the app. Only the
       // original user request on this installation can authorize a resumed action.
       final authorityKey = 'work_order_authority_$order';
+      final actionsKey = '${authorityKey}_actions';
       final authority = jsonEncode([threadId ?? id, effectiveGoal, started]);
+      final previousAuthority = jsonEncode([threadId, previousGoal ?? effectiveGoal, started]);
+      final inherits = (resuming || revisedRow != null) &&
+          await db.getSetting(authorityKey) == previousAuthority;
+      final priorAllowed = inherits ? await db.getSetting(actionsKey) : null;
       if (previousGoal != null) {
-        final permitted = WorkHostActions.requested(goal);
-        if (revisedRow != null && await db.getSetting(authorityKey) ==
-            jsonEncode([threadId, previousGoal, started])) {
-          final priorAllowed = await db.getSetting('${authorityKey}_actions');
-          permitted.addAll(priorAllowed == null ? WorkHostActions.requested(previousGoal) :
+        if (inherits) {
+          newPermissions.addAll(priorAllowed == null ? WorkHostActions.requested(previousGoal) :
               (jsonDecode(priorAllowed) as List).whereType<String>());
         }
-        requestedActions.retainAll(permitted);
+        requestedActions.retainAll(newPermissions);
       }
-      if (requestedActions.isNotEmpty) {
-        if (resuming && await db.getSetting(authorityKey) != authority) {
+      final audioAuthority = <String, String>{};
+      if (requestedActions.isNotEmpty || inherits) {
+        if (resuming && !inherits) {
           throw StateError('请重新明确要执行的提醒或播放操作');
         }
-        if (!resuming) {
-          await db.setSetting('${authorityKey}_actions', jsonEncode(requestedActions.toList()));
-          await db.setSetting(authorityKey, authority);
-        } else {
-          final savedActions = await db.getSetting('${authorityKey}_actions');
-          if (savedActions != null) requestedActions.retainAll((jsonDecode(savedActions) as List).whereType<String>());
+        if (resuming && priorAllowed != null) {
+          requestedActions.retainAll((jsonDecode(priorAllowed) as List).whereType<String>());
+        }
+        // Persist even an empty grant so a later revision cannot revive it.
+        // The audio receipt is claimed against this exact pair in SQLite.
+        audioAuthority[authorityKey] = authority;
+        audioAuthority[actionsKey] = jsonEncode(requestedActions.toList());
+        final saved = await db.setSettingsAtomically(audioAuthority, expectedSettings: {
+          if (inherits) authorityKey: previousAuthority,
+          if (inherits) actionsKey: priorAllowed ?? '',
+        });
+        if (!saved) {
+          throw StateError('工作任务授权已变更，请重新确认要执行的操作');
         }
       }
       if (previousGoal != null) {
@@ -366,7 +385,8 @@ class CommissionSession {
       final deferred = <String>{
         if (requestedActions.contains('ring') && RegExp(r'(?:整理完?|完成|做完|保存|交付)(?:之后|以后|后)[，, ]*(?:请|再|就)?响').hasMatch(effectiveGoal)) 'ring',
       };
-      final host = WorkHostActions(db, order, threadId ?? id, requestedActions.difference(deferred), cancel, goal: effectiveGoal);
+      final host = WorkHostActions(db, order, threadId ?? id, requestedActions.difference(deferred), cancel,
+          goal: effectiveGoal, audioAuthority: audioAuthority);
       final catalog = <Map<String, Object?>>[
         if (previousGoal != null && revisedRow?['receipts'] is List)
           {'role':'user','content':'旧要求已经执行过的操作，按实际回执核对后继续：${_clip(jsonEncode(revisedRow?['receipts']),4000)}'},
@@ -699,7 +719,8 @@ class CommissionSession {
           .map((t) => '${t['task']}（${t['reason'] ?? '交付或资料仍待核实'}）').join('；') : '';
       if (partial) answer += '\n\n尚未完成：$pending';
       if(deferred.isNotEmpty && !partial) {
-        final after = WorkHostActions(db,order,threadId ?? id,deferred,cancel,goal:effectiveGoal);
+        final after = WorkHostActions(db,order,threadId ?? id,deferred,cancel,
+            goal:effectiveGoal, audioAuthority: audioAuthority);
         activity.beginTool(WorkHostActions.name,'整理后响铃');
         try {
           activity.finishTool(await after.execute({'action':'ring'}));

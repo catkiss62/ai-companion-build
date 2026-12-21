@@ -4,6 +4,7 @@ import '../../core/stickers/collected_sticker_storage.dart';
 import '../../core/ai/qq_vision_observation.dart';
 import '../../core/ai/model_profile.dart';
 import '../../core/qq/qq_mention_targets.dart';
+import '../../core/qq/qq_message_material.dart';
 import 'qq_archive_reader.dart';
 import 'qq_vision.dart';
 import 'qq_vision_review.dart';
@@ -26,11 +27,46 @@ abstract final class QqCollectionRequest {
       pictureTopic(text, linked:linked) && RegExp(
       r'(?:存|收藏)(?:表情包?|图|这个|这张)?(?:了|过|好|下|到|成功)(?:了)?(?:没|吗|嘛|[?？])|(?:有没有|已经|是不是)(?:保存|存|收藏)(?:图|表情|过|下|了|好|成功)').hasMatch(text);
 
-  static String? comment(Map<String,Object?> row) {
+  static String? _outer(Map<String,Object?> row) {
     final outer = row['content'] as String;
     if (QqMentionTargets.inText(outer).isNotEmpty && row['mentioned'] != 1) return null;
     final text = QqMentionTargets.withoutLeadingMentions(outer).replaceAll(RegExp(r'\s+'), '');
     if (text.isEmpty || text.length > 120) return null;
+    return text;
+  }
+
+  // These fragments only modify a pending request from this speaker. They
+  // must not create an instruction just because there is a nearby picture.
+  static final _cancel = RegExp(r'^(?:还是)?(?:算了|取消|撤销|作罢)(?:吧|啦|啊)?$');
+  static final _swap = RegExp(r'^换(?:成)?(?:这张|这个|第[一二三四五六七八1-8]张)(?:吧|啦|啊)?$');
+  static final _separator = RegExp(r'[，,。；;！!]+');
+
+  static String? change(Map<String,Object?> row) {
+    final text = _outer(row)?.replaceFirst(RegExp(r'[。！!]+$'), '');
+    if (text == null) return null;
+    return _cancel.hasMatch(text) || _swap.hasMatch(text) ? text : null;
+  }
+
+  static String? comment(Map<String,Object?> row) {
+    final text = _outer(row);
+    if (text == null) return null;
+    final command = _command(text);
+    if (command == null) return null;
+    final clauses = command.split(_separator).where((s) => s.isNotEmpty).toList();
+    if (clauses.length > 1) {
+      if (_cancel.hasMatch(clauses.last)) return '$text，取消收藏';
+      // An explicit positive ordinal after an excluded ordinal selects just
+      // that image. Do not guess for two positive, ambiguous ordinals.
+      if (clauses.length == 2 && blocked(clauses.first) &&
+          clauses.first.contains('第') && clauses.last.contains('第') &&
+          !blocked(clauses.last) && !_other.hasMatch(text)) {
+        return _command(clauses.last) ?? text;
+      }
+    }
+    return command;
+  }
+
+  static String? _command(String text) {
     if (RegExp(r'存|收藏').hasMatch(text) && blocked(text)) return text;
     if (_other.hasMatch(text) || checking(text, linked:true) ||
         RegExp(r'如果|假如|他说|她说|(?:^|[，。])我(?:已经|要|去|会|先)?(?:保存|收藏|存)|存[了过]|收藏[了过]|为什|怎么|有没有|是否|[“「『]|https?:').hasMatch(text)) {
@@ -71,6 +107,75 @@ abstract final class QqCollectionRequest {
       if (!ids.add(CollectedStickerStorage.packId)) return false;
       return next[1] == jsonEncode(ids.toList()..sort());
     } catch (_) { return false; }
+  }
+}
+
+/// One c1 per reply. Resolve outer comments in archive order, before vision
+/// starts, so an unrelated attachment cannot displace the selected original.
+class QqCollectionPlan {
+  String? requester;
+  QqCollectionTarget? target;
+  final _excluded = <(int,int)>{};
+  final _excludedRows = <int>{};
+  bool vetoed = false;
+
+  bool get requested => requester != null;
+
+  bool _blocked(QqCollectionTarget item) {
+    final seq = item.source.row['seq'] as int;
+    return _excludedRows.contains(seq) || _excluded.contains((seq,item.ordinal));
+  }
+
+  bool allows(int seq, int ordinal) => requested
+      ? target?.source.row['seq'] == seq && target?.ordinal == ordinal
+      : !_excluded.contains((seq,ordinal)) && !_excludedRows.contains(seq);
+
+  void read(List<Map<String,Object?>> rows, QqVisionReview review, int now, int reset) {
+    for (final row in rows) {
+      final sender = row['sender'] as String;
+      final change = sender == requester ? QqCollectionRequest.change(row) : null;
+      final text = change ?? QqCollectionRequest.comment(row);
+      if (text == null) continue;
+      final linked = review.hasPictureContext(row,now,reset);
+      final deny = change == null ? QqCollectionRequest.blocked(text) : !change.startsWith('换');
+      if (change == null && !QqCollectionRequest.pictureTopic(text,linked:linked) &&
+          !(deny && (linked || requester == sender))) continue;
+
+      final meta = QqMessageMaterial.fromRow(row);
+      final attached = meta.imageOrigins.isNotEmpty || meta.kind == 'quote' ||
+          meta.reference.isNotEmpty || (row['reply_to'] as String? ?? '').isNotEmpty;
+      final selection = deny && requester == sender && !attached && !text.contains('第')
+          ? target : review.collectionTarget(row,text,now,reset);
+      if (deny) {
+        // A bystander's “还是别存了” cannot revoke another member's request.
+        if (requester != null && requester != sender && !attached &&
+            selection?.source.row['sender'] != sender) continue;
+        vetoed = true;
+        if (selection != null) {
+          _excluded.add((selection.source.row['seq'] as int,selection.ordinal));
+        } else if (meta.imageOrigins.isNotEmpty) {
+          _excludedRows.add(row['seq'] as int);
+        } else {
+          // A vague veto covers the speaker's preceding pictures only.
+          _excludedRows.addAll(rows.where((prior) => prior['sender'] == sender &&
+              (prior['seq'] as int) < (row['seq'] as int)).map((prior) => prior['seq'] as int));
+        }
+        final chosen = target;
+        if ((requester == sender || chosen?.source.row['sender'] == sender) &&
+            (chosen == null || _blocked(chosen))) {
+          requester = null;
+          target = null;
+        }
+      } else {
+        final previous = target;
+        if (requester == sender && previous != null && previous != selection) {
+          // A later cancellation of the replacement cannot revive this one.
+          _excluded.add((previous.source.row['seq'] as int,previous.ordinal));
+        }
+        requester = sender;
+        target = selection != null && !_blocked(selection) ? selection : null;
+      }
+    }
   }
 }
 

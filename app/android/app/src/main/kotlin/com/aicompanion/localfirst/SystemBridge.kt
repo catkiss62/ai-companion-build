@@ -42,6 +42,7 @@ class SystemBridge(
     private val methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
     private val commissionDocuments = CommissionDocuments(activity)
     private val workQuiz = WorkQuizBrowser(activity)
+    private val replyListener: () -> Unit = { methodChannel.invokeMethod("notificationRepliesChanged", null) }
     private val reminderListener: () -> Unit = { methodChannel.invokeMethod("calendarReminderChanged", null) }
     private var permissionResult: MethodChannel.Result? = null
     private var permissionRequestCode: Int? = null
@@ -60,6 +61,7 @@ class SystemBridge(
     private var directPickerGuardDepth = 0
 
     init {
+        InlineReplyStore.listeners.add(replyListener)
         CalendarReminderAlarm.addListener(reminderListener)
         SnapshotCacheCleaner.clean(activity)
         methodChannel.setMethodCallHandler { call, result ->
@@ -151,6 +153,21 @@ class SystemBridge(
                 }
                 "isImmersiveChatPageVisible" ->
                     result.success(CompanionRuntimeState.immersiveChatPageVisible)
+                "pendingNotificationReplies" -> {
+                    InlineReplyStore.run(activity, { forMain(OverlayBubbleService.running) }) { pending ->
+                        if (pending.isSuccess) result.success(pending.getOrNull())
+                        else result.error("reply_read_failed", "暂时无法读取待处理的通知回复。", null)
+                    }
+                }
+                "finishNotificationReply" -> {
+                    val id = call.argument<String>("replyId").orEmpty()
+                    val scope = call.argument<String>("replyScope").orEmpty()
+                    val status = call.argument<String>("status").orEmpty()
+                    val text = call.argument<String>("text")
+                    InlineReplyStore.run(activity, { finishMain(id, scope, status, text) }) { saved ->
+                        result.success(saved.getOrDefault(false))
+                    }
+                }
                 "consumeOpenChatLaunch" -> {
                     val requested = activity.intent?.getBooleanExtra(
                         MainActivity.EXTRA_OPEN_CHAT,
@@ -539,6 +556,7 @@ class SystemBridge(
 
     fun dispose() {
         workQuiz.close()
+        InlineReplyStore.listeners.remove(replyListener)
         CalendarReminderAlarm.removeListener(reminderListener)
         methodChannel.setMethodCallHandler(null)
         permissionResult?.error("activity_disposed", "Activity was destroyed during permission request", null)

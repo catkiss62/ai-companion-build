@@ -106,6 +106,14 @@ class IslandPhotoQuestion {
     '给我看|让我看|我想看|我要看|发(?:给我|我|来|过来|一下|一张|张)|再发|重发|传(?:来|给我|过来)|给我发|分享给我',
   );
 
+  // Only the owner's unquoted instruction can withhold outgoing media.
+  // A negative vision decision may still leave the planner an album tool.
+  static final _noSend = RegExp(
+    r'(?:不用|不必|不要|别|无需|不需要)(?:再|给我|向我|把(?:这|那)?张(?:照片|图))*(?:发(?!言|现|车|起|布|私信|消息)|传|分享|给我看)|'
+    r'(?:只(?:要|需)?(?:你)?(?:自己)?看(?:看)?|(?:你|自己)看看?就(?:行|好))(?:[了吧哦啊]*[，,。！!？?\s]|$)',
+  );
+  static bool declinesSend(DshOwner owner) => _noSend.hasMatch(owner.header);
+
   static IslandPhotoQuestion? detect(
     DshOwner owner, {
     required String? recentPhotoId,
@@ -130,8 +138,7 @@ class IslandPhotoQuestion {
       '的',
     );
     final question = request.replaceAll(_send, '');
-    final send =
-        _send.hasMatch(request) && !RegExp('(?:不用|不必|不要|别)再?发').hasMatch(text);
+    final send = _send.hasMatch(request) && !declinesSend(owner);
     final reference = owner.albumRequest;
     final pointer = !send && _assistantPhoto.hasMatch(reference)
         ? reference.replaceAll(RegExp(r'(?:鱼缸岛|鲸鱼岛|岛)[上内里]?(?:的)?(?=那张|这张|合影|合照|照片|相片|图)'), '')

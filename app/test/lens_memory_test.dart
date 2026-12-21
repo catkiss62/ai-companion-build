@@ -146,6 +146,65 @@ void main() {
     }
   });
 
+  test('镜头取帧前按可见片段排除，保留无关静默观察并拒绝迟到引用', () async {
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final sql = await db.database;
+    const door = LensTurn('门口写着什么', '门牌 A', '看到了门牌 A', keep: true);
+    const kite = LensTurn('', '风筝飞起来了', '', keep: true);
+    // Discarding a separate session never invokes save, even if some
+    // observations would still be eligible after a partial exclusion.
+    final discarded = LensSession()..remember(door)..remember(kite);
+    discarded.memory.applyExclusion('刚才那段别记下来');
+    expect(discarded.memory.hasMaterial, isTrue);
+    for (final words in [
+      '刚才那段别记', '刚才那段别记下来', '刚才那段不要记下来', '刚才那段别存下来',
+      '刚才那段不记', '刚才那段可以不要记吗？', '刚才那段可以不要记下来吗',
+    ]) {
+      final session = LensSession()..remember(door)..remember(kite);
+      final memory = session.memory;
+      final key = 'lens:${memory.sessionId}:%';
+      Future<List<Map<String, Object?>>> rows() => sql.query(
+        'memory_items', where: 'subject_key LIKE ?', whereArgs: [key],
+      );
+      // LensPage.read applies this before asking the camera for a frame.
+      // The session can end right here without a frame or a network result.
+      expect(memory.applyExclusion(words), isTrue, reason: words);
+      expect(memory.allowsHistory(door), isFalse, reason: words);
+      expect(memory.allowsHistory(kite), isTrue, reason: words);
+      expect(session.prompt('刚才呢'), isNot(contains('门牌')), reason: words);
+      expect(await rows(), isEmpty);
+      await memory.save(db, travel: true);
+      final saved = await rows();
+      expect(saved, hasLength(1), reason: words);
+      expect(saved.single['content'], contains('风筝飞起来了'));
+      expect(saved.single['source_context_json'], isNot(contains('门牌')));
+      final delayed = LensSession.parse(
+        '{"summary":"旧答案","reply":"第一号","keep":true,"history_refs":[1]}',
+        '那个呢', context: [door, kite],
+      );
+      session.remember(delayed);
+      expect(memory.allowsHistory(delayed), isFalse);
+      await memory.save(db, travel: true);
+      expect(await rows(), hasLength(1));
+    }
+    expect(await sql.query('memory_items', where: 'subject_key LIKE ?',
+        whereArgs: ['lens:${discarded.memory.sessionId}:%']), isEmpty);
+  });
+
+  test('镜头回问不会撤销记忆，明确指帧只排除最近观察', () {
+    const door = LensTurn('', '门牌 A', '看到了', keep: true);
+    const kite = LensTurn('', '风筝飞起来了', '', keep: true);
+    final session = LensSession()..remember(door)..remember(kite);
+    final memory = session.memory;
+    expect(memory.applyExclusion('刚才那段你记不记得？'), isFalse);
+    expect(memory.applyExclusion('刚才那段我不记得了'), isFalse);
+    expect(memory.hasExclusions, isFalse);
+    expect(memory.applyExclusion('这一帧不要存下来'), isTrue);
+    expect(memory.allowsHistory(door), isTrue);
+    expect(memory.allowsHistory(kite), isFalse);
+  });
+
   test('old saved visual is a wish candidate beyond both recent windows', () async {
     final db = await AppDatabase.createForTesting(databaseFactoryFfi);
     addTearDown(db.closeForTesting);

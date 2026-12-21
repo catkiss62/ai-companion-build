@@ -55,6 +55,7 @@ import '../../core/diagnostics/attachment_pipeline_telemetry.dart';
 import '../../core/models/message_attachment.dart';
 import '../../core/mcp/cedar_toy_activity.dart';
 import '../../core/platform/android_bridge.dart';
+import '../../core/platform/notification_reply_inbox.dart';
 import '../../core/personality/playful_form_state.dart';
 import '../../core/storage/message_attachment_storage.dart';
 import '../../core/stickers/sticker_pack_storage.dart';
@@ -309,6 +310,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     inputFocus.addListener(_onComposerFocusChanged);
     controller.addListener(_onChanged);
     controller.draftProgress.addListener(_onDraftProgress);
+    _notificationChanges = AndroidBridge.instance.notificationRepliesChanged.listen(
+      (_) => unawaited(_checkNotificationReplies()),
+    );
     _initializeController();
   }
 
@@ -394,9 +398,76 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     unawaited(_onChatOpened());
   }
 
+  late final StreamSubscription<void> _notificationChanges;
+  List<NotificationDraft> _notificationDrafts = const [];
+  bool _checkingReplies = false, _checkAgain = false, _editingReply = false;
+
+  Future<void> _checkNotificationReplies() async {
+    bool active() => mounted && _chatVisible && !_initializingMessages;
+    if (!active() || _editingReply) return;
+    if (_checkingReplies) {
+      _checkAgain = true;
+      return;
+    }
+    _checkingReplies = true;
+    try {
+      do {
+        _checkAgain = false;
+        final drafts = await NotificationDraft.collect(controller, visible: active);
+        if (active() && (drafts.isNotEmpty || _notificationDrafts.isNotEmpty)) {
+          setState(() => _notificationDrafts = drafts);
+        }
+      } while (_checkAgain && active());
+    } catch (_) {
+      // A missing host or temporarily unavailable database is not a receipt.
+      // Retry reading native storage the next time the chat becomes visible.
+    } finally {
+      _checkingReplies = false;
+    }
+  }
+
+  Future<void> _reviewNotificationReply(NotificationDraft draft) async {
+    if (_editingReply || _checkingReplies || !_chatVisible) return;
+    _editingReply = true;
+    try {
+      if (!await draft.stillPending(controller.db) || !mounted || !_chatVisible) return;
+      var edited = draft.text;
+      final send = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('待发送的通知回复'),
+          scrollable: true,
+          content: TextFormField(
+            initialValue: draft.text, minLines: 2, maxLines: 6,
+            onChanged: (value) => edited = value,
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('丢弃')),
+            TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('稍后')),
+            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('发送')),
+          ],
+        ),
+      );
+      if (send == false) {
+        await draft.finish('retired');
+      } else if (send == true && mounted && edited.trim().isNotEmpty) {
+        if (!await draft.send(controller, edited) && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('本次未发送，请核对通知回复。')));
+        }
+      }
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('暂时无法处理通知回复，请稍后重试。')));
+    } finally {
+      _editingReply = false;
+      unawaited(_checkNotificationReplies());
+    }
+  }
+
   Future<void> _onChatOpened() async {
     final epoch = ++_chatOpenEpoch;
     if (_initializingMessages || !_chatVisible) return;
+    unawaited(_checkNotificationReplies());
     try {
       await controller.syncExternalMessages();
       if (!mounted || !_chatVisible || epoch != _chatOpenEpoch) return;
@@ -971,6 +1042,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
 
   @override
   void dispose() {
+    unawaited(_notificationChanges.cancel());
     _sharedVideoTask.archiveRevision.removeListener(_refreshVideoHistory);
     _sharedVideoTask.cardTime.removeListener(_videoCardChanged);
     _sharedVideoTask.receiptWriter.removeListener(_videoCardChanged);
@@ -1822,6 +1894,14 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                               ),
                             ),
                         notices: [
+                          for (final (index, draft) in _notificationDrafts.indexed)
+                            TextButton.icon(
+                              icon: const Icon(Icons.mark_chat_unread_outlined, size: 18),
+                              onPressed: () => _reviewNotificationReply(draft),
+                              label: Text(_notificationDrafts.length == 1
+                                  ? '有一条通知回复未发出，点此核对'
+                                  : '核对未发出的通知回复 ${index + 1}/${_notificationDrafts.length}'),
+                            ),
                           if (controller.error case final error?)
                             _chatNotice(context, error, onDismiss: controller.dismissError, error: true),
                           if (controller.temporaryHint case final hint?)

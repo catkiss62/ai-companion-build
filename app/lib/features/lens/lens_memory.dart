@@ -91,7 +91,15 @@ class LensMemory {
     return background;
   }
 
-  static final _omit = RegExp(r'(?:别|不要|不用|不需要|不想让你)(?:再|帮我|给我)?(?:记(?:住|下|录|入)?|存(?:下|进|入|档)?|保存)|不(?:保存|存(?:下|进|入|档)?|记录|记下)|(?:不|别)留(?:作)?记忆');
+  // Consume the complete verb. A leftover 来 must never become a topic
+  // filter and erase an unrelated observation such as “风筝飞起来了”.
+  static final _omit = RegExp(
+    r'(?:别|不要|不用|不需要|不想让你)(?:再|帮我|给我)?'
+    r'(?:记(?:住|下(?:来)?|录|入)?|存(?:下(?:来)?|进|入|档)?|保存)'
+    r'|不(?:保存|存(?:下(?:来)?|进|入|档)?|记录|记下(?:来)?)|(?:不|别)留(?:作)?记忆',
+  );
+  // A short “不记” needs a segment pointer, not a recall question (“记不记得”).
+  static final _shortOmit = RegExp(r'(?<!记)不记(?=[了吧哦哈啊吗么]?\s*(?:[，。！？、,.!?；;]|$))');
   static final _pointer = RegExp(r'刚才|刚刚|上(?:一|个)[段个幕次]?|前面那|[这那](?:一)?(?:[段幕次个帧]|画面)');
   static final _framePointer = RegExp(r'^(?:[这那上](?:一)?)?(?:帧|画面)$');
   static final _separators = RegExp(r'[，。！？、,.!?；;]');
@@ -119,7 +127,8 @@ class LensMemory {
   }
 
   bool applyExclusion(String question) {
-    final match = _omit.firstMatch(question);
+    final match = _omit.firstMatch(question) ??
+        (_pointer.hasMatch(question) ? _shortOmit.firstMatch(question) : null);
     // “不要把门牌号记下来” puts the subject between the two halves.
     final objectFirst = RegExp(r'(?:别|不要|不用|不需要)把([^，。！？,!?]{1,32}?)(?:记住|记下|记录|保存|存下)').firstMatch(question);
     if (match == null && objectFirst == null) return false;
@@ -132,8 +141,8 @@ class LensMemory {
           .replaceFirst(RegExp(r'[，,：:\s]+$'), '').split(_separators).last.trim();
       subject = after.replaceFirst(RegExp(r'^(?:下来|起来|一下|着|了)'), '');
       subject = subject.replaceFirst(RegExp(r'^(?:到|进|入|在)?(?:长期)?记忆(?:库|里|中)?(?:去|面)?[了吧哦啊]?$'), '');
-      if (subject.isEmpty || RegExp(r'^(?:了|哦|吧|哈|啊)$').hasMatch(subject)) {
-        subject = before.replaceFirst(RegExp(r'(?:就|先|也|请)$'), '');
+      if (subject.isEmpty || RegExp(r'^[了哦吧哈啊吗么]$').hasMatch(subject)) {
+        subject = before.replaceFirst(RegExp(r'(?:就|先|也|请|可以|能不能)$'), '');
       }
     }
     subject = subject.trim().replaceFirst(RegExp(r'^(?:(?:刚才|刚刚|之前|前面)(?:的)?|[这那上](?:个|段|一段|一幕|一次|一个)|把)+'), '').trim();

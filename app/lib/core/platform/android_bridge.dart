@@ -279,6 +279,9 @@ class AndroidBridge {
       if (call.method == 'backupRestoreCopying' && call.arguments is String) {
         _backupCopy.add(call.arguments as String);
       }
+      if (call.method == 'notificationRepliesChanged') {
+        _replyChanges.add(null);
+      }
       if (call.method == 'openChatLaunch') {
         _openChatLaunchController.add(null);
       }
@@ -454,6 +457,19 @@ class AndroidBridge {
       return false;
     }
   }
+
+  final _replyChanges = StreamController<void>.broadcast();
+  Stream<void> get notificationRepliesChanged => _replyChanges.stream;
+
+  Future<List<Map>> pendingNotificationReplies() async {
+    final rows = await _channel.invokeListMethod<Object?>('pendingNotificationReplies');
+    return rows?.whereType<Map>().toList() ?? const [];
+  }
+
+  Future<bool> finishNotificationReply(String id, String scope, String status, {String? text}) async =>
+      await _channel.invokeMethod<bool>('finishNotificationReply', {
+        'replyId': id, 'replyScope': scope, 'status': status, if (text != null) 'text': text,
+      }) ?? false;
 
   Future<bool> consumeOpenChatLaunch() async {
     try {

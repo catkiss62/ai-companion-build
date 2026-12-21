@@ -72,6 +72,20 @@ void main() {
     }
   });
 
+  test('withdrawal covers the same QQ label with a spoken suffix or case change',()async{
+    await put('abc1','ABC私密消息',previous,group:'abc');
+    await sql.transaction((tx)=>QqDisplayNames.write(tx,owner,group:'abc',name:'ABC'));
+    for(final (group,text) in [
+      ('pine','查松林客栈群，不要查“松林客栈”群'),
+      ('pine','查“松林客栈”群，不要查松林客栈群'),
+      ('abc','查ABC群，不要查abc群'),
+    ]){
+      expect(QqHistoryCatalog.ownerCue(text),isEmpty,reason:text);
+      expect((await QqContextEvidence.read(sql,question,ownerText:text)).lookedUp,isFalse,reason:text);
+      expect((await call(text,'qq_history.read',{'conversation_id':cid(group)})).succeeded,isFalse,reason:text);
+    }
+  });
+
   test('scoped exclusion preserves an allowed archive and its date, even on a forced read',()async{
     await put('bay1','蓝湾昨夜',previous,group:'bay');
     await put('bay2','蓝湾今天',today,group:'bay');

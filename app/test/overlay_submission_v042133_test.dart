@@ -8,6 +8,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/database/brain_work_fence.dart';
 import 'package:ai_companion_localfirst/core/platform/android_bridge.dart';
+import 'package:ai_companion_localfirst/core/platform/notification_reply_inbox.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/platform/background_chat_command_server.dart';
 import 'package:ai_companion_localfirst/features/chat/chat_controller.dart';
@@ -133,6 +134,111 @@ void main() {
       })),
       (ByteData? bytes) => response.complete(codec.decodeEnvelope(bytes!) as Map));
     return response.future;
+  }
+
+  for (final enabled in [true, false]) {
+    test('R08 inline acceptance reads shared thinking=$enabled and replay keeps it', () async {
+      final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(db.closeForTesting);
+      final target = await issue(db);
+      const id = 'notification-reply:decision';
+      await db.setSetting('deep_thinking_enabled', enabled ? '1' : '0');
+      await db.createGenerationTurn(notificationTarget: target,
+        user: ChatMessage(id: id, role: 'user', content: '通知回复', createdAt: DateTime.now()),
+        assistantMessageId: 'answer', model: 'test', reasoningEffort: 'high',
+        deepThinking: !enabled);
+      await db.setSetting('deep_thinking_enabled', enabled ? '0' : '1');
+      final chat = _Chat(db)..analyzingImage = true;
+      addTearDown(chat.dispose);
+      messenger.setMockMethodCallHandler(channel, (_) async => true);
+      addTearDown(() {
+        channel.setMethodCallHandler(null);
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      BackgroundChatCommandServer(db: db, controller: chat).start();
+      expect((await inline(target, id: id))['accepted'], isTrue);
+      final rows = await (await db.database).query('generation_jobs');
+      expect(rows.single['deep_thinking'], enabled ? 1 : 0);
+    });
+  }
+
+  for (final mode in ['fresh', 'manual', 'stale', 'race', 'busy', 'discard']) {
+    test('R08 main chat recovers notification replies without overlay: $mode', () async {
+      final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(db.closeForTesting);
+      final chat = _DurableAccept(db);
+      addTearDown(() async {
+        chat.generation.complete();
+        await Future<void>.delayed(Duration.zero);
+        chat.dispose();
+      });
+      final target = await issue(db);
+      const id = 'notification-reply:pending';
+      const system = MethodChannel('ai_companion/system');
+      final row = <String, Object>{
+        'text': '原稿', 'replyId': id, 'sourceMessageId': target.messageId,
+        'replyScope': target.scope, 'manual': ['manual', 'stale', 'discard'].contains(mode),
+      };
+      final receipts = <String>[];
+      var removed = false;
+      messenger.setMockMethodCallHandler(system, (call) async {
+        if (call.method == 'pendingNotificationReplies') return [if (!removed) row];
+        if (call.method != 'finishNotificationReply') return null;
+        expect(call.arguments['replyId'], id);
+        expect(call.arguments['replyScope'], target.scope);
+        final status = call.arguments['status'] as String;
+        receipts.add(status);
+        if (status == 'manual') {
+          row['manual'] = true;
+          row['text'] = call.arguments['text'] as String;
+        } else {
+          if (status == 'accepted') expect(await db.messageById(id), isNotNull);
+          removed = true;
+        }
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(system, null));
+      if (mode == 'stale') await db.setSetting('runtime_state_epoch_v1', 'restored');
+      if (mode == 'race') chat.beforeCommit = () => db.setSetting('runtime_state_epoch_v1', 'race');
+      if (mode == 'busy') chat.beforeCommit = () async => throw StateError('busy');
+      Future<List<NotificationDraft>> collect() => NotificationDraft.collect(chat, visible: () => true);
+      expect(await NotificationDraft.collect(chat, visible: () => false), isEmpty);
+      expect(receipts, isEmpty);
+      final drafts = await collect();
+      if (mode == 'stale' || mode == 'race') {
+        expect(drafts, isEmpty);
+        expect(receipts.last, 'retired');
+        expect(await db.messageById(id), isNull);
+        return;
+      }
+      if (mode == 'fresh') {
+        expect(drafts, isEmpty);
+        expect((await db.messageById(id))!.content, '原稿');
+      } else {
+        expect(drafts.single.text, '原稿');
+        expect(await db.messageById(id), isNull);
+        if (mode == 'discard') {
+          await drafts.single.finish('retired');
+          expect(await collect(), isEmpty);
+          expect(await db.messageById(id), isNull);
+          return;
+        }
+        if (mode == 'busy') {
+          expect(await drafts.single.send(chat, '编辑后'), isFalse);
+          expect((await collect()).single.text, '编辑后');
+          chat.beforeCommit = null;
+        }
+        expect(await drafts.single.send(chat, '编辑后'), isTrue);
+        expect((await db.messageById(id))!.content, '编辑后');
+      }
+      expect(receipts.last, 'accepted');
+      // Lost native acknowledgement, same ID, no second user turn.
+      removed = false;
+      row['manual'] = false;
+      expect(await collect(), isEmpty);
+      expect(receipts.last, 'accepted');
+      expect((await (await db.database).query('generation_jobs')).length, 1);
+    });
   }
 
   test('R04 bound notification survives freeze and restart but cannot follow a restore', () async {

@@ -370,6 +370,81 @@ void main(){
       if (scenario=='disabled' || scenario=='revoked') expect(await storage.enabled(),isFalse);
     });
   }
+  for (final scenario in [
+    'private veto','private untagged','private autonomous','private request','private duplicate',
+    'private revoked','private stale claim','inline cancel','followup cancel','explicit cancel',
+    'swap image','swap missing','other cancels','other swaps','positive ordinal','mixed ordinals',
+    'unrelated autonomous','late cancel','late bystander',
+  ]) {
+    test('R08 QQ collection binds receipt to the requested image: $scenario',() async {
+      const one='https://fixture.test/one.png',two='https://fixture.test/two.gif';
+      const tag='<qq_collect>{"candidate":"c1","caption":"小猫抱头，表示头疼"}</qq_collect>';
+      final png=base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==');
+      final gif=base64Decode('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7');
+      vision.originals.addAll({one:png,two:gif});
+      final group = !scenario.startsWith('private');
+      final storage = CollectedStickerStorage(db:db);
+      if (scenario=='private duplicate') {
+        await storage.collect(png,caption:'小猫抱头',source:'qq',sourceId:'existing');
+      }
+      Future<void> receive(String id,String text,{bool other=false,List<String> images=const []}) async {
+        final msg=event(id,text,group:group,sender:!group?'owner':other?'other':'sender',mention:group && id=='a');
+        if (images.isNotEmpty) msg['attachments']=[
+          for (final url in images) {'content_type':url==one?'image/png':'image/gif','url':url},
+        ];
+        await runtime.accept(msg,group:group);
+      }
+      final text=switch(scenario) {
+        'private veto' || 'unrelated autonomous' => '这张图不要收藏',
+        'private untagged' || 'private autonomous' || 'private stale claim' => '看看这张图',
+        'inline cancel' => '存一下这张表情包，算了',
+        'positive ordinal' => '只存第二张',
+        'mixed ordinals' => '别存第一张，存第二张',
+        _ => '存一下这张表情包',
+      };
+      final album = scenario.contains('ordinal');
+      await receive('a',text,images:[one,if (album) two]);
+      final swap = scenario=='swap image' || scenario=='other swaps';
+      if (swap || scenario=='swap missing') {
+        await receive('b','换这张吧',other:scenario=='other swaps',images:[if (swap) two]);
+      } else if (scenario=='other cancels' || scenario=='followup cancel' || scenario=='explicit cancel') {
+        await receive('b',scenario=='explicit cancel'?'还是别存了':'算了',other:scenario=='other cancels');
+      } else if (scenario=='unrelated autonomous') {
+        await receive('b','看看我这张',other:true,images:[two]);
+      }
+      var drafts=0;
+      const claim='已经加入我的表情包啦';
+      final correction=scenario=='private duplicate'?'之前就收过了':'这张没存上';
+      handler=(r,b) async {
+        if (b['stream']!=true) return _json(b['max_tokens']==60?{'safe':true}:{'participation':'direct'});
+        drafts++;
+        if (scenario=='private stale claim') return _sse(claim);
+        if (drafts>1) return _sse(correction);
+        if (scenario=='private revoked') await db.setSetting(CollectedStickerStorage.autoSetting,'false');
+        if (scenario.startsWith('late ')) await receive('late','算了',other:scenario=='late bystander');
+        return _sse(scenario=='private untagged'?claim:'$claim$tag');
+      };
+      await runtime.process(group?cid():cid('owner',false));
+      final saved=await storage.sources();
+      final storedPng=const {'private autonomous','private request','private duplicate',
+        'other cancels','other swaps','late bystander'}.contains(scenario);
+      final storedGif=album || scenario=='swap image' || scenario=='unrelated autonomous';
+      expect(saved.keys,[
+        if (storedPng) 'memes/${sha256.convert(png)}.png',
+        if (storedGif) 'memes/${sha256.convert(gif)}.gif',
+      ],reason:statuses.toString());
+      if (scenario=='private duplicate') expect(saved.values.single['source_id'],'existing');
+      final confirmed=storedPng && scenario!='private duplicate' ||
+          storedGif && scenario!='unrelated autonomous';
+      expect(drafts,confirmed?1:2,reason:'only correct conflicting claims');
+      if (scenario=='private stale claim') {
+        expect(api.sent,isEmpty);
+      } else {
+        expect(api.sent.single['text'],confirmed?claim:correction);
+      }
+      expect(vision.calls,album || swap || scenario=='unrelated autonomous'?2:1);
+    });
+  }
   test('shared displayed page belongs to the group but each delivery uses its real requester',()async{
     final flow=await songRuntime();
     await recording('春日回声（现场版）',source:'山谷里的风');

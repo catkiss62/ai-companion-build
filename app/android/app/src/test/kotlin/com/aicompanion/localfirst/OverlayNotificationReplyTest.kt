@@ -1,6 +1,12 @@
 package com.aicompanion.localfirst
 
+import android.app.RemoteInput
+import android.content.Context
 import android.content.Intent
+import android.os.Bundle
+import android.os.Looper
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -8,7 +14,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSettings
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
@@ -76,5 +84,116 @@ class OverlayNotificationReplyTest {
             mapOf("retired" to true, "accepted" to false)))
         assertEquals(PendingInlineReply.Delivery.ACCEPTED, PendingInlineReply.delivery(
             mapOf("accepted" to true, "duplicate" to true)))
+    }
+
+    @Test fun disabledOrRevokedOverlayUsesMainButTransientHidingKeepsRunningService() {
+        val app = RuntimeEnvironment.getApplication()
+        CompanionRuntimeState.setOverlayUserEnabled(app, false)
+        ShadowSettings.setCanDrawOverlays(true)
+        assertFalse(NotificationChatActivity.canOpenOverlay(app))
+        assertFalse(CompanionReplyReceiver.canDeliverToOverlay(app, true))
+        CompanionRuntimeState.setOverlayUserEnabled(app, true)
+        assertTrue(NotificationChatActivity.canOpenOverlay(app))
+        assertTrue(CompanionReplyReceiver.canDeliverToOverlay(app, false))
+        ShadowSettings.setCanDrawOverlays(false)
+        assertFalse(NotificationChatActivity.canOpenOverlay(app))
+        assertFalse(CompanionReplyReceiver.canDeliverToOverlay(app, false))
+        assertTrue(CompanionReplyReceiver.canDeliverToOverlay(app, true))
+        val main = NotificationChatActivity.mainChatIntent(app)
+        assertEquals(MainActivity::class.java.name, main.component?.className)
+        assertTrue(main.getBooleanExtra(MainActivity.EXTRA_OPEN_CHAT, false))
+        assertTrue(CompanionRuntimeState.isOverlayUserEnabled(app))
+    }
+
+    @Test fun fifthFailureSurvivesReopeningButDoesNotReenterTheAutomaticQueue() {
+        val app = RuntimeEnvironment.getApplication()
+        val store = InlineReplyStore(app)
+        val original = PendingInlineReply(reply, text, target)
+        store.enqueue(original)
+        repeat(PendingInlineReply.MAX_ATTEMPTS) { index ->
+            val active = requireNotNull(InlineReplyStore(app).nextOverlay())
+            assertEquals(index, active.attempts)
+            assertEquals(original.arguments(), active.arguments())
+            store.updateOverlay(active, active.afterFailure())
+        }
+        val reopened = InlineReplyStore(app)
+        assertNull(reopened.nextOverlay())
+        assertTrue(reopened.needsMain())
+        assertEquals(original.arguments() + ("manual" to true), reopened.forMain(true).single())
+        assertFalse(reopened.finishMain(reply, changed, "accepted", null))
+        assertTrue(reopened.finishMain(reply, scope, "manual", "编辑后的回复"))
+        val edited = InlineReplyStore(app).forMain(false).single()
+        assertEquals(reply, edited["replyId"])
+        assertEquals("编辑后的回复", edited["text"])
+        assertEquals(true, edited["manual"])
+        assertNull(reopened.nextOverlay())
+        assertTrue(reopened.finishMain(reply, scope, "accepted", null))
+        assertFalse(reopened.finishMain(reply, scope, "accepted", null))
+        assertFalse(InlineReplyStore(app).needsMain())
+    }
+
+    @Test fun stoppedServiceHandsOffOnceAndAStaleCallbackCannotRecreateTheRow() {
+        val app = RuntimeEnvironment.getApplication()
+        val store = InlineReplyStore(app)
+        val active = PendingInlineReply(reply, text, target)
+        store.enqueue(active)
+        assertTrue(store.forMain(true).isEmpty())
+        assertFalse(store.finishMain(reply, scope, "retired", null))
+        assertEquals(active.arguments() + ("manual" to false), store.forMain(false).single())
+        assertNull(InlineReplyStore(app).nextOverlay())
+        store.updateOverlay(active, active.afterFailure())
+        assertEquals(reply, store.forMain(true).single()["replyId"])
+        assertTrue(store.finishMain(reply, scope, "retired", null))
+        store.updateOverlay(active, active.afterFailure())
+        assertTrue(store.forMain(false).isEmpty())
+        assertNull(store.nextOverlay())
+    }
+
+    @Test fun completingOneReplyCannotEraseASecondDurableInputOrExposeItsTextToTheOverlay() {
+        val app = RuntimeEnvironment.getApplication()
+        val store = InlineReplyStore(app)
+        val active = PendingInlineReply(reply, text, target)
+        val later = active.copy(replyId = reply + "-new", text = "第二条", route = PendingInlineReply.Route.MAIN)
+        store.enqueue(active)
+        InlineReplyStore(app).enqueue(later)
+        store.updateOverlay(active, null)
+        assertNull(store.nextOverlay())
+        assertEquals(later.arguments() + ("manual" to false), store.forMain(true).single())
+        assertFalse(store.finishMain(later.replyId, scope, "unknown", null))
+        assertTrue(store.finishMain(later.replyId, scope, "retired", null))
+        assertTrue(store.forMain(false).isEmpty())
+    }
+
+    @Test fun disabledRemoteInputIsDurableBeforeHandoffAndCannotAcknowledgeANewerBanner() {
+        val app = RuntimeEnvironment.getApplication()
+        val diagnostic = app.getSharedPreferences("companion_notification_diagnostics", Context.MODE_PRIVATE)
+        diagnostic.edit().putString("visible_reply_scope", scope).commit()
+        CompanionRuntimeState.setOverlayUserEnabled(app, false)
+        ShadowSettings.setCanDrawOverlays(true)
+        val intent = target.inputIntent(app)
+        val key = CompanionNotification.REMOTE_INPUT_REPLY
+        RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(key).build()), intent,
+            Bundle().apply { putCharSequence(key, text) })
+        CompanionReplyReceiver().onReceive(app, intent)
+
+        // Barrier on the same worker, without relying on a timer or a real service.
+        val barrier = CountDownLatch(1)
+        InlineReplyStore.run(app, { barrier.countDown() }) {}
+        assertTrue(barrier.await(5, TimeUnit.SECONDS))
+        shadowOf(Looper.getMainLooper()).idle()
+        val store = InlineReplyStore(app)
+        val entry = store.forMain(true).single()
+        val id = entry["replyId"] as String
+        assertTrue(id.startsWith(PendingInlineReply.ID_PREFIX))
+        assertEquals(text, entry["text"])
+        assertEquals(source, entry["sourceMessageId"])
+        assertEquals(scope, entry["replyScope"])
+        assertEquals(false, entry["manual"])
+        assertNull(store.nextOverlay())
+        assertFalse(CompanionRuntimeState.isOverlayUserEnabled(app))
+        assertEquals(scope, diagnostic.getString("visible_reply_scope", null))
+        diagnostic.edit().putString("visible_reply_scope", changed).commit()
+        assertTrue(store.finishMain(id, scope, "accepted", null))
+        assertEquals(changed, diagnostic.getString("visible_reply_scope", null))
     }
 }

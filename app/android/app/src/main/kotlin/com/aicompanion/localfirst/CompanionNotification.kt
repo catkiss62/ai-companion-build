@@ -154,10 +154,10 @@ object CompanionNotification {
         replyScope: String? = null,
     ): Map<String, Any> {
         ensureChannels(context)
-        val pending = overlayPendingIntent(
-            context,
-            CONVERSATION_NOTIFICATION_ID,
-            "message_notification:$messageId",
+        val pending = PendingIntent.getActivity(
+            context, CONVERSATION_NOTIFICATION_ID,
+            Intent(context, NotificationChatActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val quiet = deliveryStyle == "quiet"
         val normalizedSound = normalizeSoundKey(soundKey)

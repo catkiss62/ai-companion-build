@@ -17,7 +17,7 @@ class ReadInstruction {
 
   static final split = RegExp(r'[，,。；;！!？?\n]+');
   static const negative = r'(?:不要|不用|不必|不需要|不准|禁止|无需|不得|(?<![分特])别)(?:再|去|帮我|主动)*';
-  static final decline = RegExp(negative + r'(?:检查|自查|查询|查|查看|看|翻|读取?|搜|打开|找|调取)');
+  static final decline = RegExp(negative + r'(?:检查|自查|查询|查看|查|看|翻|读取?|搜|打开|找|调取)');
   static final _all = RegExp('(?:$negative(?:调用|用|使用|启动)|不用)' +
       r'(?:任何|所有)?(?:工具|agent)',caseSensitive:false);
   static final _stop = RegExp(negative + r'(?:再)?(?:查|查询|检查|自查|搜|翻)(?:记录|了|啦|吧|啊|哦|哈|\s)*$');

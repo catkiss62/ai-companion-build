@@ -15,6 +15,11 @@ REQUIRED = {
     },
     'PortableBackupZipVerifierTest': {'manifestLimitMatchesDartAndStillRejectsOneByteOver'},
     'OverlayNotificationReplyTest': {
+        'disabledOrRevokedOverlayUsesMainButTransientHidingKeepsRunningService',
+        'fifthFailureSurvivesReopeningButDoesNotReenterTheAutomaticQueue',
+        'stoppedServiceHandsOffOnceAndAStaleCallbackCannotRecreateTheRow',
+        'completingOneReplyCannotEraseASecondDurableInputOrExposeItsTextToTheOverlay',
+        'disabledRemoteInputIsDurableBeforeHandoffAndCannotAcknowledgeANewerBanner',
         'anOpenRemoteInputCannotBeRetargetedByARepostedMessage',
         'serviceAndQueuePreserveOriginalIdSourceScopeAndRetryCount',
         'staleOrIncompleteEntriesCannotBeRebasedOnTheCurrentChat',
