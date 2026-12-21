@@ -54,7 +54,15 @@ for token in (
 overlay = read(
     "android/app/src/main/kotlin/com/aicompanion/localfirst/OverlayBubbleService.kt"
 )
-assert 'acknowledgeMessages(this, "overlay_chat_opened")' in overlay
+# Opening an overlay cannot acknowledge an unloaded or off-screen message.
+assert 'acknowledgeMessages(this, "overlay_chat_opened")' not in overlay
+receipt = overlay[overlay.index("private fun acknowledgeOverlayTail()"):overlay.index("private fun acknowledgeInlineReply(")]
+for token in ("!pendingReadReceipt", "!followChatTail", "readingGesture",
+              "!list.isShown", "list.lastVisiblePosition != loadedMessages.lastIndex",
+              'bound.role == "assistant"', "visible.add(bound.id)",
+              'CompanionNotification.acknowledgePresented(this, visible, null, "overlay_chat_opened")'):
+    assert token in receipt, token
+assert 'owner == null || owner == target.messageId' in overlay
 for token in (
     "OverlayDialogueFormatter.visibleText(value)",
     "OverlayDialogueFormatter.dialogueRanges(visible)",
