@@ -1626,6 +1626,10 @@ class DurableGenerationRunner {
         return generateCheckedDeepSeek(messages, tools: tools);
       }
 
+      // A correction or late manual takeover starts a new writer pass from
+      // finalRequestMessages. Only optional agent_request receipts are absent
+      // there. Keep their paired tool history local to this generation attempt.
+      final completedEntryHistory = <Map<String, Object?>>[];
       Future<({String reasoning, String content, List<DeepSeekToolCall> toolCalls, String finishReason})>
           generateFinal(List<Map<String,Object?>> messages) async {
         if (expressingIsland) {
@@ -1654,7 +1658,7 @@ class DurableGenerationRunner {
         }
         // The writer keeps its own envelope before the append-only exchanges.
         // Never send its optional entry or sticker instructions to the planner.
-        final exchanges = <Map<String,Object?>>[];
+        final exchanges = <Map<String,Object?>>[...completedEntryHistory];
         final entryKeys=<String>{};
         final limits = ReadInstruction(user.content);
         while(true) {
@@ -1746,16 +1750,28 @@ class DurableGenerationRunner {
             }
           }
           if(entryResults.isEmpty) agentProgress.record(const []);
-          exchanges.add({'role':'assistant','content':null,
-            if(result.reasoning.isNotEmpty)'reasoning_content':result.reasoning,
-            'tool_calls':result.toolCalls.map((c)=>c.toAssistantMap()).toList()});
-          for(final call in result.toolCalls) exchanges.add({'role':'tool','tool_call_id':call.id,
-            'content':jsonEncode({'request_valid':request!=null,'outcomes':[
-              for(final r in entryResults){'tool':r.toolId,'status':r.status.key,'data':r.promptData}],
-              'remaining_rounds':planningRoundLimit()-agentPlanningRounds,
-              'remaining_calls':toolCallLimit()-agentToolCalls})});
-          exchanges.add({'role':'system','content':AgentTaskLoopPolicy.verify(agentToolResults,
-            goals:turnGoals,receipts:localReceipts).renderForFinalPrompt()+'\n${agentProgress.prompt}'});
+          final entryCall = <String, Object?>{
+            'role': 'assistant', 'content': null,
+            'tool_calls': result.toolCalls.map((c) => c.toAssistantMap()).toList(),
+          };
+          final entryReplies = <Map<String, Object?>>[
+            for (final call in result.toolCalls)
+              {'role': 'tool', 'tool_call_id': call.id,
+                'content': jsonEncode({'request_valid': request != null, 'outcomes': [
+                  for (final r in entryResults) {'tool': r.toolId, 'status': r.status.key, 'data': r.promptData}],
+                  'remaining_rounds': planningRoundLimit() - agentPlanningRounds,
+                  'remaining_calls': toolCallLimit() - agentToolCalls})},
+            {'role': 'system', 'content': AgentTaskLoopPolicy.verify(agentToolResults,
+              goals: turnGoals, receipts: localReceipts).renderForFinalPrompt() + '\n${agentProgress.prompt}'},
+          ];
+          exchanges.add({...entryCall,
+            if (result.reasoning.isNotEmpty) 'reasoning_content': result.reasoning});
+          exchanges.addAll(entryReplies);
+          // Preserve protocol pairing without passing the previous writer's
+          // reasoning or inner planner conversation to the replacement writer.
+          if (entryResults.isNotEmpty) {
+            completedEntryHistory..add(entryCall)..addAll(entryReplies);
+          }
         }
       }
 
