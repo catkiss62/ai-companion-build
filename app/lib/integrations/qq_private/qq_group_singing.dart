@@ -31,12 +31,16 @@ extension QqGroupSingingRuntime on QqRuntime {
     if (intent.menu) return (state: '', fact: '当前 QQ 语音发送开关关闭，暂时没法在群里发歌。');
     final requester = row['sender'] as String;
     final scope = QqRuntime.scope(c);
+    if (!intent.status && !intent.cancel &&
+        !await QqSingingRequests.stillRequested(await store.db.database,row)) {
+      return (state:'context_invalidated',fact:'');
+    }
     var request = intent.request;
     if (intent.status || intent.changesOrder || request==null && intent.resend) {
       final prior = await singingRequests.latestFor(scope,b.target,requester);
       if (!await current()) throw const BrainWorkInvalidated();
       if (intent.status) {
-        if (prior==null && !intent.menuAnswer && !RegExp('唱|歌|发了吗|卡住').hasMatch(row['content'] as String)) {
+        if (prior==null && !intent.menuAnswer && !RegExp('唱|歌|发了吗').hasMatch(row['content'] as String)) {
           return (state:'',fact:'');
         }
         // No submit, anchor refresh, reissue, or conversion of TTS to a receipt.
@@ -56,8 +60,18 @@ extension QqGroupSingingRuntime on QqRuntime {
         return (state:'',fact:stopped?'这次点歌已撤回，不再发这首。':'没有新的歌曲投递。已提交的消息无法保证撤回。');
       }
       if (intent.replace || intent.originalPitch) {
-        if (prior!=null) await singingRequests.withdraw(prior,row['seq'] as int);
-        if (intent.originalPitch && request==null && prior!=null) request=QqSingingIntent.asOriginal(prior.request);
+        if (intent.originalPitch && request==null) {
+          final preceding=await (await store.db.database).query('qq_archive',
+              where:"conversation_id=? AND role='user' AND sender=? AND seq<? AND accepted_policy=? AND accepted_identity=?",
+              whereArgs:[b.cid,requester,row['seq'],row['accepted_policy'],row['accepted_identity']],orderBy:'seq DESC',limit:1);
+          final previous=preceding.isEmpty?null:QqSingingIntent.fromRow(preceding.single)?.request;
+          final original=previous??prior?.request;
+          if(original!=null)request=QqSingingIntent.asOriginal(original);
+        }
+        if (prior!=null && (intent.replace || request!=null &&
+            request.sourceLink==prior.request.sourceLink && SongTitleMatch.normalize(request.title)==SongTitleMatch.normalize(prior.request.title))) {
+          await singingRequests.withdraw(prior,row['seq'] as int);
+        }
       } else if (intent.resend && prior!=null && prior.jobId.isNotEmpty) {
         request=SingingRequest.fromMap({...prior.request.toMap(),'new':false,'replay':true});
       }
@@ -78,6 +92,7 @@ extension QqGroupSingingRuntime on QqRuntime {
       receivedAt: QqBatch.eventTime(row),
       request: request,
       selectedJob:intent.jobId,selectedAttempt:intent.attempt,
+      sourceSeq:row['seq'] as int,sourceVersion:row['version'] as int,
       fence: b.fence,
       guard: (sql) async => await _songAnchorCurrent(
         sql,
@@ -98,7 +113,7 @@ extension QqGroupSingingRuntime on QqRuntime {
         return (state: 'song_delivery_pending', fact: '');
       }
       return (
-        state: '',
+        state: 'song_notice',
         fact: switch (result) {
           'uncertain' => '有这首成品，已尝试发送语音，平台没有给出确定回执。',
           'too_large' => '这份录音超过群语音上传大小限制。可以另外点这首的副歌。',
@@ -145,7 +160,7 @@ extension QqGroupSingingRuntime on QqRuntime {
     final rows = await sql.query(
       'qq_archive',
       columns: [
-        'received_at',
+        'received_at','seq','sender','conversation_id','role','content','mentioned',
         'observed_at',
         'accepted_policy',
         'accepted_identity',
@@ -159,7 +174,7 @@ extension QqGroupSingingRuntime on QqRuntime {
     return row['accepted_policy'] == policy &&
         QqStore.acceptsIngress(row['accepted_identity'] as String, fence) &&
         now().millisecondsSinceEpoch - QqBatch.eventTime(row) <
-            QqSingingIntent.replyWindowMs;
+            QqSingingIntent.replyWindowMs && await QqSingingRequests.stillRequested(sql,row);
   }
 
   Future<void> _offerReadySongs(QqPrivateConfig c, QqOptions o) async {
@@ -252,7 +267,7 @@ extension QqGroupSingingRuntime on QqRuntime {
           sending = true;
         },
       );
-      if (receipt.id.isEmpty) {
+      if (receipt.id.trim().isEmpty) {
         throw QqApiException('missing_song_receipt', uncertain: true);
       }
     } catch (error) {

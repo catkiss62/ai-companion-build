@@ -28,6 +28,7 @@ class QqSongVoice {
     }
     if (!await current()) throw QqApiException('stopped');
     final bytes = await _prepareSong(recording.path);
+    if (!await current()) throw QqApiException('stopped');
     final uploaded = await api.uploadVoice(
       group: true,
       target: groupId,

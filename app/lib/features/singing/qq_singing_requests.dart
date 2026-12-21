@@ -12,6 +12,7 @@ import '../../core/database/conversation_source_store.dart';
 import '../../core/database/qq_singing_cleanup.dart';
 import '../../core/models/chat_message.dart';
 import '../../integrations/qq_private/qq_private_config.dart';
+import '../../integrations/qq_private/qq_singing_intent.dart';
 import 'qq_singing_ticket.dart';
 import 'singing_request.dart';
 import 'singing_service.dart';
@@ -219,6 +220,8 @@ class QqSingingRequests {
     String conversationId = '',
     String selectedJob = '',
     String selectedAttempt = '',
+    int? sourceSeq,
+    int? sourceVersion,
     BrainWorkFence? fence,
     Future<bool> Function(DatabaseExecutor)? guard,
   }) async {
@@ -322,6 +325,8 @@ class QqSingingRequests {
         'id': id,
         'messageId': messageId,
         'conversationId': conversationId,
+        if (sourceSeq!=null) 'sourceSeq':sourceSeq,
+        if (sourceVersion!=null) 'sourceVersion':sourceVersion,
         'request': QqSingingTicket.encodeRequest(request),
         'receivedAt': receivedAt,
         'signature': signature,
@@ -490,6 +495,39 @@ class QqSingingRequests {
         .toList();
   }
 
+  // Check the same speaker's subsequent outer messages in archive order,
+  // including those not yet claimed by the debounce queue. Another member
+  // cannot cancel (or refresh) this order. A new independent order owns
+  // its own later corrections.
+  static Future<bool> stillRequested(DatabaseExecutor sql, Map<String,Object?> source) async {
+    final later=await sql.query('qq_archive',columns:['role','content','mentioned'],
+      where:"conversation_id=? AND sender=? AND seq>? AND role='user' AND accepted_identity=? AND accepted_policy=?",
+      whereArgs:[source['conversation_id'],source['sender'],source['seq'],source['accepted_identity'],source['accepted_policy']],
+      orderBy:'seq',limit:81);
+    for(final row in later){
+      final next=QqSingingIntent.fromRow(row);
+      if(next==null || next.status || next.menu)continue;
+      if(next.changesOrder)return false;
+      if(next.request!=null){
+        final first=QqSingingIntent.fromRow(source)?.request;
+        if(first!=null && next.request!.pitchSpecified &&
+            SongTitleMatch.normalize(first.title)==SongTitleMatch.normalize(next.request!.title) &&
+            first.sourceLink==next.request!.sourceLink)return false;
+        return true;
+      }
+    }
+    return later.length<=80;
+  }
+
+  static Future<bool> _sourceCurrent(DatabaseExecutor sql,QqSingingTicket t) async {
+    final seq=t.data['sourceSeq'];
+    if(seq==null)return true; // Legacy tickets still need their runtime anchor.
+    final rows=await sql.query('qq_archive',
+      where:"seq=? AND version=? AND conversation_id=? AND sender=? AND platform_id=? AND role='user'",
+      whereArgs:[seq,t.data['sourceVersion'],t.conversationId,t.requester,t.messageId],limit:1);
+    return rows.isNotEmpty && await stillRequested(sql,rows.single);
+  }
+
   // Read-only question about this member, including terminal receipts.
   // A later request can share a timestamp, so break ties by actual ingress.
   Future<QqSingingTicket?> latestFor(String scope,String group,String requester) async {
@@ -569,6 +607,7 @@ class QqSingingRequests {
           j?.playable != true ||
           j!.attempt != song.attempt ||
           !await _authority(txn, row, device) ||
+          !await _sourceCurrent(txn,row) ||
           (guard != null && !await guard(txn))) {
         return null;
       }
@@ -599,7 +638,8 @@ class QqSingingRequests {
       return false;
     }
     final j = await _job(sql, row.jobId, root);
-    return j != null && j.attempt == row.attempt && await _valid(j);
+    return j != null && j.attempt == row.attempt && row.jobId==t.jobId && row.attempt==t.attempt &&
+        await _valid(j) && await _sourceCurrent(sql,row);
   }
 
   Future<bool> finish(
@@ -668,7 +708,7 @@ class QqSingingRequests {
         device = await db.ensureDeviceId(),
         r = await _get(sql, t.scope, t.id);
     return r != null &&
-        r.state == 'pending' &&
+        r.state == 'pending' && await _sourceCurrent(sql,r) &&
         !r.notified &&
         await _authority(sql, r, device);
   }
@@ -685,7 +725,7 @@ class QqSingingRequests {
       final r = await _get(txn, t.scope, t.id);
       if (r == null ||
           r.state != 'pending' ||
-          r.notified ||
+          r.notified || !await _sourceCurrent(txn,r) ||
           !await fence.matches(txn) ||
           !await _authority(txn, r, device) ||
           !await guard(txn)) {
@@ -726,8 +766,8 @@ class QqSingingRequests {
     final approved = await (await db.database).transaction((txn) async {
       final r = await _get(txn, t.scope, t.id);
       if (r == null ||
-          !{'pending', 'approved'}.contains(r.state) ||
-          !await _authority(txn, r, device)) {
+          !{'pending', 'approved'}.contains(r.state) || r.messageId!=t.messageId ||
+          !await _sourceCurrent(txn,r) || !await _authority(txn, r, device)) {
         throw const BrainWorkInvalidated();
       }
       if (r.state == 'pending') {
@@ -772,7 +812,8 @@ class QqSingingRequests {
       approvalGuard: (txn) async {
         final row = await _get(txn, t.scope, t.id);
         return row != null &&
-            row.state == 'approved' &&
+            row.state == 'approved' && row.messageId==approved.messageId &&
+            await _sourceCurrent(txn,row) &&
             row.renderRequest == approved.renderRequest &&
             row.renditionSignature == approved.renditionSignature &&
             await _currentScope() == row.scope &&

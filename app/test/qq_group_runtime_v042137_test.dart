@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:ai_companion_localfirst/features/singing/qq_singing_requests.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_models.dart';
+import 'package:ai_companion_localfirst/features/singing/singing_service.dart' show SingingService;
+import 'package:ai_companion_localfirst/core/database/brain_work_fence.dart';
 import 'package:ai_companion_localfirst/integrations/qq_private/qq_singing_intent.dart';
 import 'package:ai_companion_localfirst/integrations/qq_private/qq_song_voice.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -106,9 +108,14 @@ class _Api extends QqApi {
     if(uncertain) throw QqApiException('network',uncertain:true);
   }
 }
+class _ApprovalService extends SingingService {
+  _ApprovalService(AppDatabase db):super(database:db);
+  @override Future<void> initialize() async {}
+}
 class _RecordedSongVoice extends QqSongVoice {
   _RecordedSongVoice(super.api);
   final anchors=<String>[];
+  Future<void> Function()? beforeUploadFinishes;
   bool uncertain=false;
   @override
   Future<QqMessageReceipt> send({required String groupId, required String messageId,
@@ -116,6 +123,7 @@ class _RecordedSongVoice extends QqSongVoice {
     required Future<void> Function() beforeSend}) async {
     expect(await recording.length(), greaterThan(44));
     expect(await current(), isTrue);
+    await beforeUploadFinishes?.call();
     await beforeSend();
     expect(await current(), isTrue);
     anchors.add('$groupId:$messageId:$sequence');
@@ -408,6 +416,82 @@ void main(){
     }
     expect(await flow.tickets.appTickets(),isEmpty);
     expect(flow.media.anchors,isEmpty);
+  });
+  for(final outcome in ['sent','unknown']){
+    test('late AT cannot replay a failed task after a second receipt: $outcome',()async{
+      handler=(r,b)async=>throw const SocketException('explicitly offline');
+      await accept('late-at','回复我一下');await runtime.process(cid());
+      expect(statuses,contains('reply_retry_wait'));
+      clock=clock.add(const Duration(seconds:2));
+      handler=(r,b)async=>b['stream']==true?_sse('我在这里。'):_json(b['max_tokens']==60?{'safe':true}:{'participation':'direct'});
+      api.uncertain=outcome=='unknown';
+      await accept('late-at','回复我一下',mention:true);await runtime.process(cid());
+      expect(api.sent.where((r)=>r['messageId']=='late-at'),hasLength(1));
+      clock=clock.add(const Duration(seconds:30));
+      await runtime.stop();runtime=create();
+      await runtime.process(cid());await runtime.process(cid());
+      expect(api.sent.where((r)=>r['messageId']=='late-at'),hasLength(1));
+    });
+  }
+  for(final correction in ['算了，别唱了','改唱《红豆》']){
+    test('queued song is superseded by the same member before submission: $correction',()async{
+      final flow=await songRuntime();
+      await accept('first','唱《无归》',mention:true);
+      await accept('second',correction,mention:true);
+      await runtime.process(cid());await runtime.process(cid());
+      final pending=(await flow.tickets.appTickets()).where((r)=>r.state=='pending');
+      expect(pending.map((r)=>r.title),correction.startsWith('改')?['红豆']:<String>[]);
+      expect(flow.media.anchors,isEmpty);
+    });
+  }
+  test('links respect the complete request and positive control sends just once',()async{
+    final flow=await songRuntime();
+    const url='https://music.163.com/song?id=12345';
+    await recording('晴窗',url:url);
+    var id=0;
+    for(final tail in ['算了别唱了','先别唱','改成另一首','只想问问，不要唱']){
+      await accept('cancel${id++}','点歌 $url，$tail',mention:true);await runtime.process(cid());
+    }
+    expect(flow.media.anchors,isEmpty);
+    expect(await flow.tickets.appTickets(),isEmpty);
+    await accept('yes','点歌 $url',mention:true);await runtime.process(cid());
+    expect(flow.media.anchors,['group-a:yes:5']);
+  });
+  test('cancel during preparation prevents message POST, a later fresh request can send',()async{
+    final flow=await songRuntime();await recording('无归');
+    flow.media.beforeUploadFinishes=()async=>accept('stop','算了别唱了',mention:true);
+    await accept('music','唱《无归》',mention:true);await runtime.process(cid());
+    expect(flow.media.anchors,isEmpty);
+    await runtime.process(cid());
+    flow.media.beforeUploadFinishes=null;
+    await accept('again','唱《无归》',mention:true);await runtime.process(cid());
+    expect(flow.media.anchors,['group-a:again:5']);
+  });
+  test('only the requester can withdraw, and approval cannot race the queued cancellation',()async{
+    final flow=await songRuntime();await accept('one','唱《无归》',mention:true);await runtime.process(cid());
+    final t=(await flow.tickets.appTickets()).single;
+    await runtime.accept(event('other','算了别唱了',sender:'another',mention:true),group:true);
+    await runtime.process(cid());
+    expect(await flow.tickets.stateOf(t),'pending');
+    await accept('stop','算了别唱了',mention:true);
+    await expectLater(flow.tickets.approve(t,_ApprovalService(db)),throwsA(isA<BrainWorkInvalidated>()));
+    await runtime.process(cid());
+    expect(await flow.tickets.stateOf(t),'withdrawn');
+    expect(await flow.tickets.openForRequester(t.scope,t.group,t.requester),isEmpty);
+    expect(flow.media.anchors,isEmpty);
+  });
+  test('unknown shift followed by original pitch and a cancellation never replays the shift',()async{
+    final flow=await songRuntime();await recording('晴窗',pitch:'shift:4');flow.media.uncertain=true;
+    await accept('shift','唱《晴窗》',mention:true);await runtime.process(cid());
+    flow.media.uncertain=false;
+    await accept('natural','改回原调',mention:true);await runtime.process(cid());
+    final rows=await flow.tickets.appTickets();
+    expect(rows.firstWhere((r)=>r.messageId=='shift').state,'uncertain');
+    final natural=rows.firstWhere((r)=>r.messageId=='natural');
+    expect(natural.state,'pending');expect(natural.request.pitchSpecified,true);
+    await accept('stop','算了别发了',mention:true);await runtime.process(cid());
+    expect(await flow.tickets.stateOf(natural),'withdrawn');
+    expect(flow.media.anchors,['group-a:shift:5']);
   });
   test('QQ song anchors multiple requesters separately and keeps new songs pending',()async {
     final flow=await songRuntime();

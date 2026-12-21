@@ -572,6 +572,12 @@ class QqRuntime {
         if (songIntent?.alias == true &&
             const {'discussion','status','cancel'}.contains(judge.songAction)) songIntent=null;
         if (songIntent?.menuAnswer == true) decision='direct';
+        // A cancellation on the sender's own order must not depend on a
+        // participation score. Silence may still suppress the public reply.
+        if (songIntent?.changesOrder==true && decision=='watch' && !mentioned) {
+          final old=await singingRequests.latestFor(scope(c),b.target,replyRow['sender'] as String);
+          if(old!=null && await current())await singingRequests.withdraw(old,b.through);
+        }
         if(mentioned && decision=='watch')decision='direct';
         if(QqGroupParticipation.addressed(decision,mentioned:mentioned))await tasks.addressed(b);
         if(prior!=null) {
@@ -607,12 +613,12 @@ class QqRuntime {
             if (songIntent.jobId.isNotEmpty && disposition.state=='sent') {
               menu?.sent[replyRow['sender'] as String] = songIntent.jobId;
             }
-            if (disposition.state.isNotEmpty) {
+            if (disposition.state.isNotEmpty && disposition.state!='song_notice') {
               await store.mark(b,disposition.state);
               return;
             }
             songFact = disposition.fact;
-            if (songIntent.status || songIntent.cancel || songFact.contains('没有给出确定回执')) {
+            if (songIntent.status || songIntent.cancel || disposition.state=='song_notice') {
               songReceipt = songFact;
             }
           }
