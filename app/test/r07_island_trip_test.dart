@@ -38,6 +38,19 @@ void main() {
     });
   }
 
+  test('a route question alone does not submit the proposed trip', () async {
+    final f = IslandFixture()..now = DateTime.utc(2026, 12, 14, 17);
+    await f.open(resting: true);
+    for (final (i, words) in ['开车去港口要多久', '现在去港口，开车要多久？'].indexed) {
+      await f.chat(words, [
+        [call('go$i', 'fishbowl_isle_act', {
+          'world': {'do': 'walk', 'to': '港口', 'how': '开车'},
+        })],
+      ], id: 'trip$i');
+      expect(f.host.sent, hasLength(i), reason: words);
+    }
+  });
+
   test('a change concerns the old destination, not other movement', () {
     String? check(String words, {String to = '港口', String mode = '驾车'}) =>
         IslandTimeRequest.conflict(words, destination: to, mode: mode);
@@ -46,6 +59,8 @@ void main() {
     expect(check('去港口，改成步行去港口', mode: '步行'), isNull);
     expect(check('开车去港口，算了'), isNotNull);
     expect(check('开车去港口要多久'), isNotNull);
+    expect(check('开车去港口要多久？'), isNotNull);
+    expect(check('现在去港口，开车要多久？'), isNull);
     expect(check('先别开车，走路去港口'), isNotNull);
     expect(check('先别开车，走路去港口', mode: '步行'), isNull);
     expect(check('在岛上自己逛逛吧'), isNull);

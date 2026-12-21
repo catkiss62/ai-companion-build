@@ -514,7 +514,8 @@ class IslandTimeRequest {
         ).hasMatch(s) ||
         !immediateInvitation(s) &&
             (_routeQuestion.hasMatch(outing) &&
-                    RegExp(r'想知道|[?？]|问问|请问|查一下|吗').hasMatch(outing) ||
+                    // An interrogative already asks a question without “？”.
+                    RegExp(r'想知道|[?？]|问问|请问|查一下|吗|多久|多长时间|多远|多少钱|怎么走').hasMatch(outing) ||
                 RegExp(r'假如|假设|如果我说|打个比方|举个例子').hasMatch(s))) {
       return '当前只是在询问或讨论行程，没有提交出行。';
     }
