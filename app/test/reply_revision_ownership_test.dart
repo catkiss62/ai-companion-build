@@ -503,9 +503,8 @@ void main() {
       finish.complete();
       await pending;
       expect(chat.incompleteReplyDraft, isNull);
-      expect((await db.messageById(draft.id))!.content, '「上一版」');
-      expect(chat.timelineItems.where((i) => i.message?.id == draft.id).single.message!.content,
-          draft.content);
+      expect(await db.messageById(draft.id), isNull);
+      expect(chat.timelineItems.where((i) => i.message?.id == draft.id), isEmpty);
       expect(await db.getSetting('tts_language'), isNot('en'));
     },
   );

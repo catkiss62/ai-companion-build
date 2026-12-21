@@ -451,17 +451,24 @@ class PlayfulFormStore {
 
   /// Undo only the latest matching reply version, never a newer manual action.
   static Future<void> undoReplyInTransaction(DatabaseExecutor txn, String assistantTurn) async {
+    final prior = await _beforeReply(txn, assistantTurn, await readInTransaction(txn));
+    if (prior == null) return;
+    await writeInTransaction(txn, prior);
+    await txn.delete('settings', where: 'key = ?', whereArgs: const [settlementKey]);
+  }
+
+  static Future<PlayfulFormState?> _beforeReply(DatabaseExecutor txn,
+      String assistantTurn, PlayfulFormState current) async {
     final rows = await txn.query('settings', columns: const ['value'],
       where: 'key = ?', whereArgs: const [settlementKey], limit: 1);
-    if (rows.isEmpty) return; // Older app versions did not retain an undo snapshot.
+    if (rows.isEmpty) return null; // Older app versions did not retain an undo snapshot.
     Map<String, dynamic> record;
     try { record = jsonDecode(rows.first['value'] as String) as Map<String, dynamic>; }
-    catch (_) { return; }
-    if (record['assistantTurn'] != assistantTurn) return;
-    final current = await readInTransaction(txn);
+    catch (_) { return null; }
+    if (record['assistantTurn'] != assistantTurn) return null;
     final after = PlayfulFormState.decode(record['after'] as String?);
     if (current.lastAssistantTurn != assistantTurn ||
-        current.manualRevision != after.manualRevision || current.pendingTurn) return;
+        current.manualRevision != after.manualRevision || current.pendingTurn) return null;
     final before = PlayfulFormState.decode(record['before'] as String?);
     final restored = jsonDecode(before.withLock(current.locked).encode())
         as Map<String, dynamic>;
@@ -475,13 +482,30 @@ class PlayfulFormStore {
         restored['lastTransitionJson'] = '';
       }
     }
-    await writeInTransaction(txn, PlayfulFormState.decode(jsonEncode(restored)));
-    await txn.delete('settings', where: 'key = ?', whereArgs: const [settlementKey]);
+    return PlayfulFormState.decode(jsonEncode(restored));
   }
 
   Future<PlayfulFormState> onTurn({required PlayfulInteraction? interaction,
-    required String turn, required DateTime now, bool? breakthrough}) =>
-    _update((current) => current.advance(interaction, turn, now, breakthrough: breakthrough));
+      required String turn, required DateTime now, bool? breakthrough}) async {
+    final database = await db.database;
+    return database.transaction((txn) async {
+      final current = await readInTransaction(txn);
+      if (turn.isNotEmpty && current.lastTurn == turn && !current.pendingTurn &&
+          current.lastAssistantTurn.isNotEmpty) {
+        // Preview a replacement from the same pre-reply state. Never publish
+        // the preview or undo a later manual action while the model runs.
+        final running = await txn.query('generation_jobs', columns: ['id'],
+            where: "user_message_id = ? AND assistant_message_id = ? AND status = 'running' AND completed_at IS NOT NULL",
+            whereArgs: [turn, current.lastAssistantTurn], limit: 1);
+        if (running.isEmpty) return current;
+        final prior = await _beforeReply(txn, current.lastAssistantTurn, current);
+        return prior?.advance(interaction, turn, now, breakthrough: breakthrough) ?? current;
+      }
+      final next = current.advance(interaction, turn, now, breakthrough: breakthrough);
+      if (!identical(next, current)) await writeInTransaction(txn, next);
+      return next;
+    });
+  }
 
   Future<PlayfulFormState> onAssistantTurn({required PlayfulSelfActivity activity,
     required String assistantTurn, required DateTime now}) async {

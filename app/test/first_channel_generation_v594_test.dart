@@ -322,6 +322,15 @@ void main() {
         if (expected == 'Plan-Selected') expect(route['provider'], FirstChannelPlan.provider);
         if (scenario == 'plan_to_official') expect(route['provider'], 'deepseek');
         expect(calls, [if (third || scenario == 'plan_to_official') 'Plan-Selected', expected]);
+        if (manual) {
+          final reopened = (await db.restartLatestCompletedReply('a'))!;
+          expect(await db.cancelGenerationJobByUser(job.id), isTrue);
+          final late = await runner.run(reopened);
+          expect(late.status, 'cancelled_by_user');
+          expect(late.assistant, isNull);
+          expect((await db.messageById('a'))!.content, result.assistant!.content);
+          expect(calls, [expected]);
+        }
       } finally {
         client.close();
         messenger.setMockMethodCallHandler(bridge, null);

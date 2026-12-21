@@ -77,7 +77,15 @@ settings = "\n".join(
         "lib/features/chat/chat_quick_settings_pages.dart",
     )
 )
-assert "acknowledgeCompanionNotifications" in controller
+# Full chat can only acknowledge the rows it rendered, never a later banner.
+page = read("lib/features/chat/chat_page.dart")
+system = read("android/app/src/main/kotlin/com/aicompanion/localfirst/SystemBridge.kt")
+assert "acknowledgeCompanionNotifications(" not in controller + page
+assert "ChatReadWindow.visibleRows(" in page
+assert "acknowledgePresentedChat(visible, scope)" in page
+assert "acknowledgePresentedChat" in bridge and "acknowledgePresentedChat" in system
+assert "CompanionNotification.acknowledgePresented(" in system
+assert "visible in ids" in notification and "owner in ids" in notification
 assert "openCompanionNotificationSettings" in bridge
 assert "打开该频道的浮动通知设置" in settings
 

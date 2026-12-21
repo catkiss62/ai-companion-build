@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/database/derived_source_store.dart';
 import 'package:ai_companion_localfirst/core/database/turn_context_source.dart';
 import 'package:ai_companion_localfirst/core/memory/memory_grounding_policy.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
@@ -56,7 +57,7 @@ void main() {
           sourceMessageId: 'a', evidenceKey: 'same topic', text: '我选红门',
           drive: DriveKey.curiosity, incomingStrength: .5, evidenceSource: source);
 
-  test('a reroll drops joint projections but stopping also drops user-only plans', () async {
+  test('replacement retires joint projections and user withdrawal retires user-only plans', () async {
     final jobId = await complete();
     await db.upsertThought(id:'legacy', drive:DriveKey.curiosity, kind:'flit',
         text:'已绑定旧回复的想法', source:'conversation_turn:a', strength:.3);
@@ -75,12 +76,21 @@ void main() {
     expect(await thought(joint), isTrue);
     await captureCard();
     expect(await db.restartLatestCompletedReply('a'), isNotNull);
+    expect((await db.recentRelationshipEvents()).map((event) => event.summary),
+        unorderedEquals(['共同决定', '周六看花']));
+    expect((await db.activeUnfinishedThreads()).map((thread) => thread.title),
+        unorderedEquals(['共同决定', '周六看花']));
+    expect((await db.latestDailyContinuity()).single.cares, hasLength(1));
+    final run = (await db.claimGenerationJob(jobId))!;
+    expect(await db.completeGenerationJobIfCurrent(jobId: jobId, runToken: run.runToken,
+        assistant: ChatMessage(id: reply.id, role: 'assistant', content: '我选蓝门',
+            sourceRevision: 1, createdAt: DateTime.now().add(const Duration(seconds: 2)))), isTrue);
     expect((await db.recentRelationshipEvents()).single.summary, '周六看花');
     expect((await db.activeUnfinishedThreads()).single.title, '周六看花');
     expect(await db.postTurnThoughtCandidates(), isEmpty);
     expect((await db.latestDailyContinuity()).single.cares, isEmpty);
     expect(await thought(joint), isFalse);
-    expect(await db.cancelGenerationJobByUser(jobId), isTrue);
+    await sql.transaction((tx) => DerivedSourceStore.revoke(tx, user.id, 0, keepUserBasis: false));
     expect(await db.pendingRelationshipEvents(), isEmpty);
     expect(await db.activeUnfinishedThreads(), isEmpty);
     expect(await sql.query('relationship_events'), hasLength(2));
@@ -92,6 +102,7 @@ void main() {
     expect(await thought(TurnContextSource(user, reply)), isTrue);
     final first = (await db.activeThoughts()).single.id;
     expect(await db.restartLatestCompletedReply('a'), isNotNull);
+    expect((await db.activeThoughts()).single.id, first);
     final run = (await db.claimGenerationJob(id))!;
     expect(await db.completeGenerationJobIfCurrent(jobId: run.id,
         runToken: run.runToken, assistant: reply.copyWith(sourceRevision: 1)), isTrue);

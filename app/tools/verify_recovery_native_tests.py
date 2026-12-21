@@ -20,6 +20,8 @@ REQUIRED = {
     },
     'PortableBackupZipVerifierTest': {'manifestLimitMatchesDartAndStillRejectsOneByteOver'},
     'OverlayNotificationReplyTest': {
+        'visibleReceiptSeparatesTheBannerFromANewerUnreadBadge',
+        'legacyUnreadWithoutOwnerRequiresTheOriginalReplyScope',
         'disabledOrRevokedOverlayUsesMainButTransientHidingKeepsRunningService',
         'fifthFailureSurvivesReopeningButDoesNotReenterTheAutomaticQueue',
         'stoppedServiceHandsOffOnceAndAStaleCallbackCannotRecreateTheRow',

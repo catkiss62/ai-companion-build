@@ -13,6 +13,8 @@ class FormContextSnapshot {
     this.lastTransitionJson = '',
     this.afterForm = '',
     this.settledAt = 0,
+    this.interaction,
+    this.breakthrough = false,
   });
 
   final String form;
@@ -22,6 +24,10 @@ class FormContextSnapshot {
   final String lastTransitionJson;
   final String afterForm;
   final int settledAt;
+  // Provisional only. Keep the original turn classification through a
+  // truncated generation. settled() drops these fields after publication.
+  final PlayfulInteraction? interaction;
+  final bool breakthrough;
   bool get isKnown => form == 'normal' || form == 'q';
 
   factory FormContextSnapshot.capture(PlayfulFormState state, {
@@ -32,6 +38,8 @@ class FormContextSnapshot {
     return FormContextSnapshot(
       form: q ? 'q' : 'normal', capturedAt: now.millisecondsSinceEpoch,
       captureKind: kind, manualRevision: state.manualRevision,
+      interaction: generation && state.pendingTurn ? state.pendingInteraction : null,
+      breakthrough: generation && state.pendingBreakthrough,
       lastTransitionJson: entering ? jsonEncode({
         'from': 'normal', 'to': 'q',
         'at': now.millisecondsSinceEpoch,
@@ -59,6 +67,8 @@ class FormContextSnapshot {
         lastTransitionJson: data['last_transition_json'] as String? ?? '',
         afterForm: const ['normal', 'q'].contains(data['after_form'])
             ? data['after_form'] as String : '',
+        interaction: PlayfulInteraction.parse(data['interaction']),
+        breakthrough: data['breakthrough'] == true,
         settledAt: (data['settled_at'] as num?)?.toInt() ?? 0);
     } catch (_) { return const FormContextSnapshot(); }
   }
@@ -68,6 +78,8 @@ class FormContextSnapshot {
     'capture_kind': captureKind, 'manual_revision': manualRevision,
     'last_transition_json': lastTransitionJson,
     if (afterForm.isNotEmpty) 'after_form': afterForm,
+    if (interaction != null) 'interaction': interaction!.name,
+    if (interaction != null && breakthrough) 'breakthrough': true,
     if (settledAt > 0) 'settled_at': settledAt,
   }) : '';
 

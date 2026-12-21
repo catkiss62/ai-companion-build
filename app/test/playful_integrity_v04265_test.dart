@@ -12,6 +12,7 @@ import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/models/generation_job.dart';
 import 'package:ai_companion_localfirst/core/personality/playful_form_state.dart';
+import 'package:ai_companion_localfirst/core/personality/form_context_snapshot.dart';
 import 'package:ai_companion_localfirst/features/chat/chat_form_presentation.dart';
 
 void main() {
@@ -219,9 +220,10 @@ void main() {
       await PlayfulFormStore(db).onTurn(interaction: PlayfulInteraction.mutual, turn: 'u', now: now);
       return claimed;
     }
-    Future<bool> commit(GenerationJob job, {PlayfulSelfActivity self = PlayfulSelfActivity.playful}) =>
+    Future<bool> commit(GenerationJob job, {PlayfulSelfActivity self = PlayfulSelfActivity.playful,
+        String formContextJson = ''}) =>
       db.completeGenerationJobIfCurrent(jobId: job.id, runToken: job.runToken,
-        assistant: ChatMessage(id: 'a', role: 'assistant', content: '回嘴', createdAt: now.add(const Duration(seconds: 1))), playfulActivity: self);
+        assistant: ChatMessage(id: 'a', role: 'assistant', content: '回嘴', formContextJson: formContextJson, createdAt: now.add(const Duration(seconds: 1))), playfulActivity: self);
     test('reply commit writes heat exactly once', () async {
       final job = await prepare(); expect(await commit(job), isTrue);
       expect((await PlayfulFormStore(db).load()).heat, 83);
@@ -240,13 +242,33 @@ void main() {
       final job = await prepare(); expect(await db.cancelGenerationJobByUser(job.id), isTrue);
       expect(await commit(job), isFalse); expect((await PlayfulFormStore(db).load()).heat, 50);
     });
-    test('regeneration replaces old settlement', () async {
-      final job = await prepare(); await commit(job);
-      final reopened = await db.restartLatestCompletedReply('a'); expect(reopened, isNotNull);
+    test('replacement without a new settlement retires the old heat on commit', () async {
+      final job = await prepare();
+      expect(await commit(job), isTrue);
+      final reopened = (await db.restartLatestCompletedReply('a'))!;
+      final retry = (await db.claimGenerationJob(reopened.id))!;
+      expect((await PlayfulFormStore(db).load()).heat, 83);
+      expect(await db.completeGenerationJobIfCurrent(
+        jobId: retry.id, runToken: retry.runToken,
+        assistant: ChatMessage(id: 'a', role: 'assistant', content: '重答。',
+            createdAt: now.add(const Duration(seconds: 2)))), isTrue);
       expect((await PlayfulFormStore(db).load()).heat, 50);
-      final retry = (await db.claimGenerationJob(reopened!.id))!;
-      await PlayfulFormStore(db).onTurn(interaction: PlayfulInteraction.mutual, turn: 'u', now: now);
-      await commit(retry, self: PlayfulSelfActivity.settle);
+    });
+    test('replacement keeps old heat until its own settlement commits exactly once', () async {
+      final job = await prepare();
+      expect(await commit(job), isTrue);
+      final reopened = (await db.restartLatestCompletedReply('a'))!;
+      expect((await PlayfulFormStore(db).load()).heat, 83);
+      final retry = (await db.claimGenerationJob(reopened.id))!;
+      final preview = await PlayfulFormStore(db).onTurn(interaction: PlayfulInteraction.mutual, turn: 'u', now: now);
+      expect(preview.heat, 50);
+      expect(preview.pendingTurn, isTrue);
+      final snapshot = FormContextSnapshot.capture(preview, now: now, kind: 'generation', generation: true);
+      expect(await db.captureGenerationFormContext(retry.id, runToken: retry.runToken, snapshot: snapshot), isTrue);
+      expect((await PlayfulFormStore(db).load()).heat, 83);
+      expect(await commit(retry, self: PlayfulSelfActivity.settle, formContextJson: snapshot.encode()), isTrue);
+      expect((await PlayfulFormStore(db).load()).heat, 72);
+      expect(await commit(retry, self: PlayfulSelfActivity.settle, formContextJson: snapshot.encode()), isTrue);
       expect((await PlayfulFormStore(db).load()).heat, 72);
     });
     test('regeneration preserves the form locked after a transformation', () async {
@@ -256,14 +278,20 @@ void main() {
       await commit(job);
       expect((await PlayfulFormStore(db).load()).qForm, isTrue);
       await PlayfulFormStore(db).lock(true);
-      await db.restartLatestCompletedReply('a');
+      final reopened = (await db.restartLatestCompletedReply('a'))!;
+      final retry = (await db.claimGenerationJob(reopened.id))!;
+      expect(await commit(retry), isTrue);
       final restored = await PlayfulFormStore(db).load();
       expect(restored.qForm, isTrue); expect(restored.locked, isTrue);
       expect(restored.heat, 100);
     });
     test('regeneration cannot undo a newer manual form selection', () async {
       final job = await prepare(); await commit(job); await PlayfulFormStore(db).interact(false);
-      await db.restartLatestCompletedReply('a'); expect((await PlayfulFormStore(db).load()).heat, 0);
+      final reopened = (await db.restartLatestCompletedReply('a'))!;
+      expect((await PlayfulFormStore(db).load()).heat, 0);
+      final retry = (await db.claimGenerationJob(reopened.id))!;
+      expect(await commit(retry), isTrue);
+      expect((await PlayfulFormStore(db).load()).heat, 0);
     });
     test('accepted incomplete reply settles at same commit boundary', () async {
       final job = await prepare();

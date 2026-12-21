@@ -22,6 +22,9 @@ void main() {
   setUp(() async {
     db = await AppDatabase.createForTesting(databaseFactoryFfi);
     sql = await db.database;
+    // Match AppDatabase._open: variants and attachments cascade with the reply.
+    await sql.execute('PRAGMA foreign_keys = ON');
+    expect((await sql.rawQuery('PRAGMA foreign_keys')).single.values.single, 1);
     jobId = (await db.createGenerationTurn(user: user, assistantMessageId: old.id,
         model: 'deepseek-v4-flash', reasoningEffort: 'high', deepThinking: true)).id;
     final initial = (await db.claimGenerationJob(jobId))!;

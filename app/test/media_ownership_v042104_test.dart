@@ -35,10 +35,10 @@ class _CommittedDraftBarrier extends MessageAttachmentStorage {
   final release = Completer<void>();
   @override
   Future<MessageAttachment> commitDraft(PreparedImageAttachment draft, {
-    required String messageId, PendingMediaOwner? pendingOwner,
+    required String messageId, PendingMediaOwner? pendingOwner, bool keepDraft = false,
   }) async {
     final attachment = await super.commitDraft(draft,
-      messageId: messageId, pendingOwner: pendingOwner);
+      messageId: messageId, pendingOwner: pendingOwner, keepDraft: keepDraft);
     committed.complete();
     await release.future;
     // The fixture already has a vision index, avoiding unrelated network work.

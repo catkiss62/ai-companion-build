@@ -127,6 +127,10 @@ void main() {
     expect(await db.cancelGenerationJobByUser(jobId),isTrue);
     expect((await sql.query('unfinished_threads')).single['status'],'closed');
     expect(await db.activeUnfinishedThreads(),isEmpty);
+    expect(await db.getSetting(ThreadUndo.key),isNotNull);
+    await withdrawUser();
+    expect((await sql.query('unfinished_threads')).single['status'],'closed');
+    expect(await db.activeUnfinishedThreads(),isEmpty);
     expect(await db.getSetting(ThreadUndo.key),isNull);
   });
 

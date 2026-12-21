@@ -131,14 +131,30 @@ void main() {
     await db.releaseLocalLease(lease);
   });
 
-  test('regenerating the reply withdraws its suspended job', () async {
+  test('only committed regeneration withdraws the suspended job and enqueues a fresh one', () async {
     await turn(1);
     await drain(suspended: true);
-    expect((await row(1))['status'], 'retry_wait');
-    expect(await db.restartLatestCompletedReply('a1'), isNotNull);
-    expect(await db.wakeRetryablePostTurnJobs(), 0);
+    final old = await row(1);
+    expect(old['status'], 'retry_wait');
+    final reopened = (await db.restartLatestCompletedReply('a1'))!;
+    expect((await row(1))['id'], old['id']);
+    expect((await db.messageById('a1'))!.content, '很适合秋天。');
+    expect(await db.wakeRetryablePostTurnJobs(), 1);
     expect(await db.claimNextPostTurnJob(), isNull);
-    expect(await db.messageById('a1'), isNull);
+    final running = (await db.claimGenerationJob(reopened.id))!;
+    expect(await db.claimNextPostTurnJob(), isNull);
+    expect(await db.completeGenerationJobIfCurrent(
+      jobId: running.id, runToken: running.runToken,
+      assistant: ChatMessage(id: 'a1', role: 'assistant', content: '换了新回答。',
+          createdAt: DateTime.now())), isTrue);
+    expect(await db.wakeRetryablePostTurnJobs(), 0);
+    final fresh = await row(1);
+    expect(fresh['id'], isNot(old['id']));
+    expect(fresh['status'], 'pending');
+    expect(fresh['last_error'], isEmpty);
+    expect((await db.messageById('a1'))!.content, '换了新回答。');
+    expect((await db.claimNextPostTurnJob())!.id, fresh['id']);
+    expect(await db.claimNextPostTurnJob(), isNull);
   });
 
   test('an edited source cannot be resumed as the old prompt', () async {

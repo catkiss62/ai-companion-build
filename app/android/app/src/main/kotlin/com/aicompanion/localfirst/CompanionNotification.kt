@@ -11,6 +11,8 @@ import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 
 object CompanionNotification {
@@ -32,6 +34,10 @@ object CompanionNotification {
     private const val VISIBLE_MESSAGE_ID = "visible_message_id"
     internal val attentionListeners = mutableSetOf<() -> Unit>()
     internal fun attentionChanged() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { attentionChanged() }
+            return
+        }
         for (listener in attentionListeners.toList()) runCatching { listener() }
     }
     private const val DIAGNOSTIC_PREFS = "companion_notification_diagnostics"

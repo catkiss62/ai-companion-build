@@ -279,6 +279,12 @@ class DurableGenerationRunner {
     final job = await db.claimGenerationJob(requested.id);
     if (job == null) {
       final latest = await db.generationJobById(requested.id);
+      // A stop in the other engine can restore the old completed row
+      // before this worker claims the reroll. Do not deliver that answer again.
+      if (latest?.status == 'completed' &&
+          latest?.resumeReason == 'kept_previous_answer') {
+        return const GenerationRunResult(status: 'cancelled_by_user');
+      }
       if (latest?.status == 'completed') {
         final assistant = await db.messageById(latest!.assistantMessageId);
         return GenerationRunResult(status: 'completed', assistant: assistant);

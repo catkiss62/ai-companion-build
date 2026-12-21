@@ -213,7 +213,12 @@ void main() {
       source: 'conversation_turn:a-source@r0', sourceAssistantMessageId: 'a-source',
       subjectKey: 'self.desk', sourceContextJson: jsonEncode({'dependency': 'assistant_basis'})), isTrue);
     final old = (await db.listMemories()).single;
-    await db.restartLatestCompletedReply('a-source');
+    final reopened = (await db.restartLatestCompletedReply('a-source'))!;
+    expect((await db.listMemories()).single.id, old.id);
+    final replacement = (await db.claimGenerationJob(reopened.id))!;
+    expect(await db.completeGenerationJobIfCurrent(jobId: replacement.id, runToken: replacement.runToken,
+      assistant: ChatMessage(id: source.assistantMessageId, role: 'assistant', content: '再看看别的桌子',
+        sourceRevision: 1, createdAt: DateTime.now())), isTrue);
     expect(await db.listMemories(), isEmpty);
     expect(await db.insertMemory(kind: 'ai_self', content: '喜欢橡木桌', importance: .8,
       source: 'independent-new-evidence', subjectKey: 'self.desk'), isTrue);
@@ -270,13 +275,14 @@ void main() {
     expect(first.materials, hasLength(14));
     expect(await db.commitConversationSummaryIfCurrent(work: first, summary: '第一版摘要'), isTrue);
     final reopened = (await db.restartLatestCompletedReply('a-u'))!;
-    expect(await db.recentConversationSummaries(), isEmpty);
-    final pending = await (await db.database).query(ConversationSummaryStore.table, where: "state = 'pending'");
-    expect(pending.length, greaterThanOrEqualTo(13));
+    expect((await db.recentConversationSummaries()).single.summary, '第一版摘要');
     final newJob = (await db.claimGenerationJob(reopened.id))!;
     expect(await db.completeGenerationJobIfCurrent(jobId: newJob.id, runToken: newJob.runToken,
       assistant: ChatMessage(id: 'a-u', role: 'assistant', content: '第三版照料记录', sourceRevision: 2,
         createdAt: DateTime.now().subtract(const Duration(milliseconds: 50)))), isTrue);
+    expect(await db.recentConversationSummaries(), isEmpty);
+    final pending = await (await db.database).query(ConversationSummaryStore.table, where: "state = 'pending'");
+    expect(pending.length, greaterThanOrEqualTo(13));
     final second = (await prepare())!;
     expect(second.materials, hasLength(14));
     expect(second.batchHash, isNot(first.batchHash));

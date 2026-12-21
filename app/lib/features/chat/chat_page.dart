@@ -253,7 +253,8 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   });
   bool _routeVisible = true;
   int _chatOpenEpoch = 0;
-  bool get _chatVisible => widget.active && _appResumed && _routeVisible && !_showWork;
+  bool get _chatForeground => widget.active && _appResumed && _routeVisible;
+  bool get _chatVisible => _chatForeground && !_showWork;
   final _timelineViewport = GlobalKey();
   final _assistantRows = <String, GlobalKey>{};
   late final StreamSubscription<void> _attentionChanges;
@@ -288,8 +289,10 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     if (!ids.contains(latest.id)) return;
     final scope = await controller.db.notificationReplyScope(latest.id);
     if (!_readingTail || stamp.$2 != _attentionRevision ||
-        !ChatReadWindow.visibleRows(_timelineViewport, _assistantRows).contains(latest.id)) return;
-    await _android.acknowledgePresentedChat(ids, scope);
+        controller.messages.reversed.where((m) => m.isAssistant).firstOrNull?.id != latest.id) return;
+    final visible = ChatReadWindow.visibleRows(_timelineViewport, _assistantRows);
+    if (!visible.contains(latest.id)) return;
+    await _android.acknowledgePresentedChat(visible, scope);
     _lastRead = stamp;
   }
   bool _pickingImage = false;
@@ -305,11 +308,13 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   bool _showForeignReplies = false;
   ChatLanguage _selectedLanguage = ChatLanguage.chinese;
   int _languageEdit = 0;
+  int _languageRead = 0;
 
   Future<ChatLanguage?> _refreshLanguage() async {
     final edit = _languageEdit;
+    final read = ++_languageRead;
     final language = await controller.sharedSpeechLanguage();
-    if (!mounted || !_chatVisible || edit != _languageEdit) return null;
+    if (!mounted || !_chatVisible || edit != _languageEdit || read != _languageRead) return null;
     if (_selectedLanguage != language) setState(() => _selectedLanguage = language);
     return language;
   }
@@ -431,8 +436,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     await _recoverLostImage();
     if (!mounted) return;
     _externalSyncTimer = Timer.periodic(const Duration(milliseconds: 400), (_) {
-      if (_chatVisible &&
+      if (_chatForeground &&
           !controller.analyzingImage) {
+        // Work mode still needs generation state from the other engine.
         // Transfer lives on a separate route, so the chat tab can remain
         // mounted and active while a backup replaces its saved form.
         if (++_externalSyncTicks % 5 == 0) unawaited(_refreshPlayfulForm());
@@ -867,6 +873,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     final db = AppDatabase.instance;
     final revision = ++_visualSettingsRevision;
     final languageEdit = _languageEdit;
+    final languageRead = _languageRead;
     final age = await db.relationshipAge();
     final prefs = await ChatAppearanceSettings.read(db);
     if (!mounted || revision != _visualSettingsRevision) return;
@@ -893,7 +900,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     _ttsEnabled = prefs['tts_enabled'] == '1';
     _showForeignReplies =
         prefs['show_foreign_replies'] == '1';
-    if (_initializingMessages && languageEdit == _languageEdit) {
+    if (languageEdit == _languageEdit && languageRead == _languageRead) {
       _selectedLanguage = ChatLanguage.tryParse(prefs['tts_language']) ?? ChatLanguage.chinese;
     }
     _notificationSound = ProactiveNotificationSound.fromSetting(
@@ -2211,6 +2218,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
             await controller.stopSpeech();
             if (!mounted || edit != _languageEdit || !_chatVisible) return;
             _visualSettingsRevision++;
+            _languageRead++;
             setState(() => _selectedLanguage = language);
             await AppDatabase.instance.setSetting('tts_language', language.key);
           },

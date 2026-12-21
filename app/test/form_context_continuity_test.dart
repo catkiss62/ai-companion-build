@@ -184,16 +184,35 @@ void main() {
     expect(DreamStore.chatSource(old.toDb())!.formContextJson, isEmpty);
   });
 
-  test('regeneration removes the reply transition while keeping received-user provenance', () async {
+  // A replacement without a new form effect isolates retirement of the old
+  // transition. Reopening or merely claiming the job cannot retire it.
+  Future<void> replaceWithoutTransition(GenerationJob reopened) async {
+    final retry = (await db.claimGenerationJob(reopened.id))!;
+    expect(await db.completeGenerationJobIfCurrent(
+      jobId: retry.id, runToken: retry.runToken,
+      assistant: ChatMessage(id: 'reply', role: 'assistant', content: '重答。',
+          createdAt: at.add(const Duration(minutes: 1)))),
+      isTrue);
+    final current = (await db.messageById('reply'))!;
+    expect(current.content, '重答。');
+    expect(current.sourceRevision, retry.assistantSourceRevision);
+  }
+
+  test('only committed regeneration removes the reply transition, keeping user provenance', () async {
     final job = await start(const PlayfulFormState(heat: 100));
     final snapshot = await capture(job, PlayfulInteraction.strong);
     final userForm = (await db.messageById('user'))!.formContextJson;
     expect(await commit(job, snapshot), true);
-    expect((await forms.load()).lastTransitionJson, isNotEmpty);
-    final reopened = await db.restartLatestCompletedReply('reply');
-    expect(reopened, isNotNull);
-    expect(reopened!.formContextJson, isEmpty);
-    expect(await db.messageById('reply'), isNull);
+    final prior = (await db.messageById('reply'))!;
+    final transition = (await forms.load()).lastTransitionJson;
+    expect(transition, isNotEmpty);
+    final reopened = (await db.restartLatestCompletedReply('reply'))!;
+    expect(reopened.formContextJson, isEmpty);
+    expect((await db.messageById('reply'))!.formContextJson, prior.formContextJson);
+    expect((await forms.load()).qForm, true);
+    expect((await forms.load()).lastTransitionJson, transition);
+    expect((await db.messageById('user'))!.formContextJson, userForm);
+    await replaceWithoutTransition(reopened);
     expect((await db.messageById('user'))!.formContextJson, userForm);
     expect((await forms.load()).qForm, false);
     expect((await forms.load()).lastTransitionJson, isEmpty);
@@ -204,7 +223,9 @@ void main() {
     final snapshot = await capture(job, PlayfulInteraction.ordinary);
     expect(await commit(job, snapshot), true);
     final manual = await forms.interact(true);
-    expect(await db.restartLatestCompletedReply('reply'), isNotNull);
+    final reopened = (await db.restartLatestCompletedReply('reply'))!;
+    expect((await forms.load()).lastTransitionJson, manual.lastTransitionJson);
+    await replaceWithoutTransition(reopened);
     expect((await forms.load()).qForm, true);
     expect((await forms.load()).lastTransitionJson, manual.lastTransitionJson);
   });

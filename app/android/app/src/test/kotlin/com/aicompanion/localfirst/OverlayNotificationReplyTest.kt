@@ -198,4 +198,37 @@ class OverlayNotificationReplyTest {
         assertTrue(store.finishMain(id, scope, "accepted", null))
         assertEquals(changed, diagnostic.getString("visible_reply_scope", null))
     }
+
+    @Test fun visibleReceiptSeparatesTheBannerFromANewerUnreadBadge() {
+        val app = RuntimeEnvironment.getApplication()
+        val notification = app.getSharedPreferences("companion_notification_diagnostics", Context.MODE_PRIVATE)
+        val badge = app.getSharedPreferences(OverlayBubbleService.PREFS, Context.MODE_PRIVATE)
+        notification.edit().putString("visible_message_id", "banner")
+            .putString("visible_reply_scope", scope).commit()
+        badge.edit().putString(OverlayBubbleService.KEY_UNREAD_OWNER, "newer")
+            .putInt(OverlayBubbleService.KEY_UNREAD, 2).commit()
+        assertFalse(CompanionNotification.acknowledgePresented(app, setOf("older"), changed))
+        assertEquals(scope, notification.getString("visible_reply_scope", null))
+        assertFalse(CompanionNotification.acknowledgePresented(app, setOf("banner"), scope))
+        assertNull(notification.getString("visible_reply_scope", null))
+        assertEquals(2, badge.getInt(OverlayBubbleService.KEY_UNREAD, 0))
+        notification.edit().putString("visible_message_id", "later")
+            .putString("visible_reply_scope", changed).commit()
+        assertTrue(CompanionNotification.acknowledgePresented(app, setOf("newer"), scope))
+        assertEquals(changed, notification.getString("visible_reply_scope", null))
+    }
+
+    @Test fun legacyUnreadWithoutOwnerRequiresTheOriginalReplyScope() {
+        val app = RuntimeEnvironment.getApplication()
+        val notification = app.getSharedPreferences("companion_notification_diagnostics", Context.MODE_PRIVATE)
+        val badge = app.getSharedPreferences(OverlayBubbleService.PREFS, Context.MODE_PRIVATE)
+        notification.edit().remove("visible_message_id").putString("visible_reply_scope", scope).commit()
+        badge.edit().remove(OverlayBubbleService.KEY_UNREAD_OWNER)
+            .putInt(OverlayBubbleService.KEY_UNREAD, 1).commit()
+        assertFalse(CompanionNotification.acknowledgePresented(app, emptySet(), scope))
+        assertFalse(CompanionNotification.acknowledgePresented(app, setOf("older"), changed))
+        assertEquals(scope, notification.getString("visible_reply_scope", null))
+        assertTrue(CompanionNotification.acknowledgePresented(app, setOf(source), scope))
+        assertNull(notification.getString("visible_reply_scope", null))
+    }
 }

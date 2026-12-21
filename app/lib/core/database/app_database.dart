@@ -8709,9 +8709,20 @@ class AppDatabase {
         replyId: assistant.id, now: assistant.createdAt,
         roleplay: WorldBookTurnContext.decode(assistant.worldBookContextJson).hasRoleplay);
       if (playfulActivity != null) {
-        final beforeForm = await PlayfulFormStore.readInTransaction(txn);
+        var beforeForm = await PlayfulFormStore.readInTransaction(txn);
         final settlementTime = DateTime.now();
         final snapshot = assistant.formContext;
+        // Replacement prompts preview the user input without changing the
+        // published form. Replay it only after retiring the exact old reply.
+        if (job.completedAt != null && snapshot.interaction != null &&
+            snapshot.capturedAt > 0 && !beforeForm.pendingTurn &&
+            beforeForm.lastTurn != job.userMessageId &&
+            beforeForm.manualRevision == snapshot.manualRevision) {
+          beforeForm = beforeForm.advance(snapshot.interaction, job.userMessageId,
+              DateTime.fromMillisecondsSinceEpoch(snapshot.capturedAt),
+              breakthrough: snapshot.breakthrough);
+          await PlayfulFormStore.writeInTransaction(txn, beforeForm);
+        }
         await PlayfulFormStore.settleInTransaction(txn,
           userTurn: job.userMessageId, assistantTurn: assistant.id,
           activity: playfulActivity, now: settlementTime,
