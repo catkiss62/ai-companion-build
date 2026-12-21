@@ -128,6 +128,7 @@ void main() {
   testWidgets('pending trip follows local receipt once and stops polling', (tester) async {
     final trip = _Trip()..action = 'walk'..stage = '待核对'..failed = true;
     await _show(tester, trip);
+    expect(find.byTooltip('岛上相册'), findsOneWidget);
     expect(find.text('待核对　¥0.20'), findsOneWidget);
     final reads = trip.dayReads;
     trip.stage = '已到达';

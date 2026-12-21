@@ -390,6 +390,18 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
       appBar: AppBar(
         title: Text(settings ? '鱼缸岛设置' : '鱼缸岛活动窗'),
         actions: [
+          if (!settings && f?['enabled'] == true)
+            IconButton(
+              tooltip: '岛上相册',
+              icon: const Icon(Icons.photo_library_outlined),
+              onPressed: () {
+                final binding = nonce;
+                final island = service;
+                Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => IslandPhotosPage(load: () => island.browseIslandAlbum(binding)),
+                ));
+              },
+            ),
           if (!settings && f != null)
             IconButton(
               tooltip: '刷新',
@@ -591,21 +603,6 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                   key: ValueKey((nonce, f['synced'])),
                   service: service,
                   nonce: nonce,
-                ),
-              if (f['enabled'] == true)
-                Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.photo_library_outlined),
-                    title: const Text('岛上相册'),
-                    subtitle: const Text('在线查看最近的照片和绘画'),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () {
-                      final binding = nonce;
-                      final island = service;
-                      final page = IslandPhotosPage(load: () => island.browseIslandAlbum(binding));
-                      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
-                    },
-                  ),
                 ),
               _ActivityTabs(showingDecisions, _selectTab),
               if (showingDecisions) ...[
