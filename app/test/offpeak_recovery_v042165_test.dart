@@ -155,11 +155,26 @@ void main() {
     }
   }
 
+  const summaryModel = 'PlanExact';
+  test('summary preflight defers Flash at a fixed peak but permits the non-Flash fixture', () async {
+    final secure = SecureConfig.instance;
+    await db.setSetting(BackgroundCostPolicy.enabledKey, '1');
+    Future<DateTime?> check(DateTime at) => BackgroundCostPolicy.deferredUntil(
+        db, at, config: secure, endpoint: DeepSeekClient.defaultEndpoint);
+    await const FirstChannelPlan(enabled: true, apiKey: 'summary-secret').save(secure);
+    expect(await check(peak), peak.add(const Duration(hours: 2)));
+    expect(await check(peak.add(const Duration(hours: 2))), isNull);
+    await const FirstChannelPlan(enabled: true, apiKey: 'summary-secret', model: summaryModel).save(secure);
+    expect(await check(peak), isNull);
+  });
+
   test('post-turn summary respects the deferred batch but not an idle claim', () async {
     const retry = 'conversation_summary_offpeak_retry_at';
     const scope = 'conversation_summary_offpeak_scope_v1';
     final secure = SecureConfig.instance;
-    await const FirstChannelPlan(enabled: true, apiKey: 'summary-secret').save(secure);
+    // The mocked transport below controls the deferral. A real Flash peak
+    // would otherwise stop the test before it reaches that transport.
+    await const FirstChannelPlan(enabled: true, apiKey: 'summary-secret', model: summaryModel).save(secure);
     await sources(0, 14);
     final until = DateTime.now().add(const Duration(hours: 1));
     await db.setSettingsAtomically({
@@ -187,7 +202,7 @@ void main() {
     expect(receipt, isNot(contains('synthetic-test-key')));
     await run();
     expect(requests, 1);
-    await const FirstChannelPlan(enabled: true, apiKey: 'replacement-secret').save(secure);
+    await const FirstChannelPlan(enabled: true, apiKey: 'replacement-secret', model: summaryModel).save(secure);
     await run();
     expect(requests, 2);
     await run();
