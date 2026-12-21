@@ -223,10 +223,12 @@ void main(){
       _json(b['max_tokens']==60?{'safe':true}:{'participation':'direct'});
     return (tickets:tickets,media:media);
   }
-  Future<void> recording(String title) async {
+  Future<void> recording(String title,{String artist='叶里',String source='',String pitch='original',String key='',String url=''}) async {
     const attempt='779a8188-c50e-4705-9bdf-64d99c0836ff';
-    final id=SingingJob.idForRequest(title),at=clock.millisecondsSinceEpoch;
-    final job=SingingJob(id:id,requestId:title,title:title,sourceTitle:title,artist:'叶里',aCappella:false,
+    final identifier=key.isEmpty?title:key;
+    final id=SingingJob.idForRequest(identifier),at=clock.millisecondsSinceEpoch;
+    final job=SingingJob(id:id,requestId:identifier,title:title,recordingTitle:title,sourceTitle:source.isEmpty?title:source,
+      artist:artist,aCappella:false,pitchMode:pitch,pageUrl:url,
       createdAt:at,scope:'',attempt:attempt,status:'completed',durationMs:100);
     final root=await Directory('${mediaRoot.path}/singing/songs').create(recursive:true);
     final raw=Uint8List(44+8820);final view=ByteData.sublistView(raw);
@@ -360,6 +362,53 @@ void main(){
       if (scenario=='disabled' || scenario=='revoked') expect(await storage.enabled(),isFalse);
     });
   }
+  test('shared displayed page belongs to the group but each delivery uses its real requester',()async{
+    final flow=await songRuntime();
+    await recording('春日回声（现场版）',source:'山谷里的风');
+    clock=clock.add(const Duration(seconds:1));await recording('晴窗');
+    clock=clock.add(const Duration(seconds:1));await recording('红豆');
+    Future<void> say(String id,String text,String sender,{String group='group-a'})async{
+      await runtime.accept(event(id,text,sender:sender,mention:id=='list',target:group),group:true);
+      await runtime.process(cid(group));
+    }
+    await say('list','点歌','a');
+    expect(api.sent.last['text'],contains('3. 《春日回声（现场版）》'));
+    await say('short','回声','b');
+    expect(flow.media.anchors,['group-a:short:5']);
+    expect((await flow.tickets.appTickets()).single.requester,'b');
+    await say('extra','山谷里的风！','b');
+    await say('praise','回声真好听','a');
+    await say('other','第三首','b',group:'group-b');
+    expect(flow.media.anchors,hasLength(1));
+    await say('ordinal','第三首','c');
+    await say('explicit','重发一下呗，点歌春日回声（现场版）','b');
+    expect(flow.media.anchors,['group-a:short:5','group-a:ordinal:5','group-a:explicit:5']);
+    clock=clock.add(const Duration(minutes:6));
+    await say('stale','第三首','d');
+    expect(flow.media.anchors,hasLength(3));
+    expect((await flow.tickets.appTickets()).where((t)=>t.state=='pending'),isEmpty);
+  });
+  test('distinct recordings are individually selectable, with no guessed choice for a shared name',()async{
+    final flow=await songRuntime();
+    await recording('晴窗',key:'a');
+    await recording('晴窗',key:'b',artist:'乙');
+    await accept('menu','点歌',mention:true);await runtime.process(cid());
+    expect(api.sent.last['text'],contains('叶里'));expect(api.sent.last['text'],contains('乙'));
+    await accept('question','晴窗');await runtime.process(cid());
+    expect(flow.media.anchors,isEmpty);
+    await accept('index','第二首');await runtime.process(cid());
+    await accept('artist','唱叶里的晴窗',mention:true);await runtime.process(cid());
+    expect(flow.media.anchors,['group-a:index:5','group-a:artist:5']);
+    expect((await flow.tickets.appTickets()).firstWhere((t)=>t.messageId=='artist').jobId,SingingJob.idForRequest('a'));
+  });
+  test('progress, timing and delivery questions never create a song order',()async{
+    final flow=await songRuntime();
+    for(final text in ['唱到哪里了','唱一首歌要多久','唱好了就发给我','刚才发了吗','卡住了吗']){
+      await accept(text,text,mention:true);await runtime.process(cid());
+    }
+    expect(await flow.tickets.appTickets(),isEmpty);
+    expect(flow.media.anchors,isEmpty);
+  });
   test('QQ song anchors multiple requesters separately and keeps new songs pending',()async {
     final flow=await songRuntime();
     await runtime.accept(event('s1','唱《无归》',sender:'member-a',mention:true),group:true);
@@ -395,7 +444,10 @@ void main(){
     await runtime.process(cid());expect(flow.media.anchors,hasLength(1));
     flow.media.uncertain=false;
     await accept('again','唱好了吗？',mention:true);await runtime.process(cid());
-    expect(flow.media.anchors,['group-a:music:5','group-a:again:5']);
+    expect(flow.media.anchors,['group-a:music:5']);
+    expect((await flow.tickets.appTickets()).single.messageId,'music');
+    await accept('reissue','重发一下呗，点歌无归',mention:true);await runtime.process(cid());
+    expect(flow.media.anchors,['group-a:music:5','group-a:reissue:5']);
   });
   test('QQ song intent reads the outer speaker and does not turn discussions or mentions of other people into orders',(){
     QqSingingIntent? intent(String text,{bool mine=false})=>QqSingingIntent.fromRow({'role':'user','content':text,'mentioned':mine?1:0});

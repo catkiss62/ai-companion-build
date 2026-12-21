@@ -11,6 +11,8 @@ import 'dart:io';
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor, DatabaseException, ConflictAlgorithm;
 import '../../features/singing/qq_singing_requests.dart';
 import '../../features/singing/singing_request.dart';
+import '../../features/singing/singing_models.dart' show SingingJob;
+import '../../features/singing/song_title_match.dart';
 import 'qq_singing_intent.dart';
 import 'qq_song_voice.dart';
 import 'dart:convert';
@@ -335,8 +337,9 @@ class QqRuntime {
     final fence=await store.capture(conversationId:cid);final pending=await store.pending(cid);
     final menuNow = now().millisecondsSinceEpoch;
     _songMenus.removeWhere((_, menu) => menu.expires <= menuNow);
-    String menuKey(Map<String,Object?> row) => jsonEncode([scope(c), cid, row['sender'], fence.identity]);
-    QqSingingIntent? answer(Map<String,Object?> row) => _songMenus[menuKey(row)]?.answer(row);
+    final menuKey = jsonEncode([scope(c), cid, fence.identity, policy(c,o)]);
+    final menu = _songMenus[menuKey];
+    QqSingingIntent? answer(Map<String,Object?> row) => menu?.answer(row);
     final menuAt = pending.indexWhere((row) => answer(row) != null);
     final through = pending.isEmpty ? 0 : pending[menuAt < 0 ? pending.length-1 : menuAt == 0 ? 0 : menuAt-1]['seq'] as int;
     final b=pending.isEmpty
@@ -411,8 +414,9 @@ class QqRuntime {
         replyRow = direct.first;
       }
       final boundOwnerReplySeq = isBoundOwner(replyRow) ? replyRow['seq'] as int : null;
-      final songIntent = wakingGroup ? null : anchoredSong;
+      var songIntent = wakingGroup ? null : anchoredSong;
       var songFact = '';
+      var songReceipt = '';
       _QqSongMenu? offeredMenu;
       if(b.group) {
         final count=await store.groupRepliesSince(now().subtract(const Duration(hours:1)).millisecondsSinceEpoch);
@@ -554,11 +558,19 @@ class QqRuntime {
         try {decision=await judge.decide(model:model,card:'${QqArchiveReader.bound(o.core,1400)}\n只读节律：${rhythm.small}\nApp只读状态：${jsonEncode(await driveProjection())}\n她上次参与：${b.conversation['last_reply_at']}\n现在：${now().toIso8601String()}',
           messages:recent,mentioned:mentioned,newMessageSeqs:b.rows.map((r)=>r['seq'] as int).toList(),
           newMessages:await reader.participationFocus(b.rows,stamp:smallStamp,resetAt:reset),
+          songContext: songIntent==null ? const {} : {
+            'candidate':songIntent.action,
+            if(songIntent.menuAnswer && menu!=null) 'displayed':menu.text,
+            if(songIntent.request!=null) 'title':songIntent.request!.title,
+          },
           recentParticipation:participation,echoCandidate:echo?.hint??const {},pending:prior?.hint??const {},current:current,cancellationToken:cancellation,webSearchEnabled:webAllowed);
         } catch(error) {rethrow;}
         finally {cancellation.cancel();if(identical(_activeDecision,cancellation)) _activeDecision=null;}
         // Re-read evidence after the async judge; the claimed row is a snapshot.
         mentioned=await store.mentioned(b);
+        // An optional answer can disambiguate shorthand, never grant permission.
+        if (songIntent?.alias == true &&
+            const {'discussion','status','cancel'}.contains(judge.songAction)) songIntent=null;
         if (songIntent?.menuAnswer == true) decision='direct';
         if(mentioned && decision=='watch')decision='direct';
         if(QqGroupParticipation.addressed(decision,mentioned:mentioned))await tasks.addressed(b);
@@ -585,15 +597,24 @@ class QqRuntime {
         if (songIntent != null && drawingAddressed) {
           if (!await current()) throw const BrainWorkInvalidated();
           if (songIntent.menu && o.voiceEnabled) {
-            offeredMenu = await _makeSongMenu(songIntent.menuAnswer ? _songMenus[menuKey(replyRow)] : null);
+            offeredMenu = await _makeSongMenu(songIntent.menuAnswer ? menu : null,b.through);
             songFact = '按当前歌单选择。';
           } else {
+            if (songIntent.menuAnswer && (menu==null || menu.expires<=now().millisecondsSinceEpoch)) {
+              await store.mark(b,'context_invalidated');return;
+            }
             final disposition = await _groupSongRequest(b,c,o,songIntent,replyRow,current);
+            if (songIntent.jobId.isNotEmpty && disposition.state=='sent') {
+              menu?.sent[replyRow['sender'] as String] = songIntent.jobId;
+            }
             if (disposition.state.isNotEmpty) {
               await store.mark(b,disposition.state);
               return;
             }
             songFact = disposition.fact;
+            if (songIntent.status || songIntent.cancel || songFact.contains('没有给出确定回执')) {
+              songReceipt = songFact;
+            }
           }
           if (songFact.isNotEmpty) reusedDraft=null;
         }
@@ -819,7 +840,7 @@ class QqRuntime {
       final generator=QqReplyGenerator(client:client,secure:secure,current:current,diagnosticDb:store.db,onStatus:status,
         onFailure:(stage,error,attempt)=>store.recordFailure(fence,stage,error,attempt:attempt,operation:b.id,conversation:b.cid));
       final channel=c.replyChannel.isNotEmpty?c.replyChannel:(await secure.readChatProvider()).isGeminiRelay?'second':'first';
-      var raw=offeredMenu != null ? '想听哪首？' : recovered?.raw ?? (reusedDraft?['raw'] is String?reusedDraft!['raw'] as String:await generator.generate(channel:channel,firstModel:model,firstEffort:await FirstChannelModel.readEffort(store.db),
+      var raw=songReceipt.isNotEmpty ? songReceipt : offeredMenu != null ? '想听哪首？' : recovered?.raw ?? (reusedDraft?['raw'] is String?reusedDraft!['raw'] as String:await generator.generate(channel:channel,firstModel:model,firstEffort:await FirstChannelModel.readEffort(store.db),
         secondEffort:ReasoningEffort.fromApiName(await store.db.getSetting('reasoning_effort')),
         messages:[{'role':'system','content':prompt},{'role':'user','content':data}],usageLane:b.group?'qq_group_reply':'qq_private_reply'));
       final collectCaption=QqCollectCandidate.caption(raw) ??
@@ -1108,7 +1129,7 @@ class QqRuntime {
         sent:(sequence,content,image) async {
           sentAny=true;if(image)imageSent=true;await store.sentPart(b,sequence,content,image?caption:'',now().millisecondsSinceEpoch,sketchSvg:image?drawing?.svg??'':'');
         });
-      if (sentAny && offeredMenu != null && await current()) _songMenus[menuKey(replyRow)] = offeredMenu;
+      if (sentAny && offeredMenu != null && await current()) _songMenus[menuKey] = offeredMenu;
       await store.mark(b,sentAny?'sent':'media_failed',sticker:imageSent?stickerKey:'');
       if (wakingGroup) {
         _nightResult(sentAny?'night_sent':'night_failed');

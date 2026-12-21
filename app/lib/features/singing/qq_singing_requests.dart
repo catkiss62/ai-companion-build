@@ -127,9 +127,11 @@ class QqSingingRequests {
         }
       } else {
         final titles = song.catalogTitles;
-        if (!titles.any((x) => SongTitleMatch.exact(request.title, x))) {
-          continue;
-        }
+        final direct = titles.any((x) => SongTitleMatch.exact(request.title, x));
+        // Split an unquoted artist only against actual credited catalog pairs.
+        final credited = request.artist.isEmpty && [song.artist,song.requestedArtist]
+            .where((a)=>a.isNotEmpty).any((a)=>titles.any((x)=>SongTitleMatch.exact(request.title,'${a}的$x')));
+        if (!direct && !credited) continue;
       }
       if (!SongTitleMatch.artistMatches(
         request.artist,
@@ -215,6 +217,8 @@ class QqSingingRequests {
     required SingingRequest request,
     required int receivedAt,
     String conversationId = '',
+    String selectedJob = '',
+    String selectedAttempt = '',
     BrainWorkFence? fence,
     Future<bool> Function(DatabaseExecutor)? guard,
   }) async {
@@ -224,8 +228,17 @@ class QqSingingRequests {
     }
     final sql = await db.database, device = await db.ensureDeviceId();
     final path = '${(await _support()).path}/singing/songs';
-    final hits = await _catalog(request, path);
-    final signature = QqSingingTicket.signatureFor(request);
+    final hits = selectedJob.isEmpty ? await _catalog(request, path) : <SingingJob>[];
+    if (selectedJob.isNotEmpty) {
+      final selected=await _job(sql,selectedJob,path);
+      if (selected!=null && selected.attempt==selectedAttempt && request.replayOnly &&
+          selected.displayTitle==request.title && selected.pitchMode==request.pitchMode &&
+          selected.aCappella==request.aCappella && selected.playable && await _valid(selected)) {
+        hits.add(selected);
+      }
+    }
+    final signature = selectedJob.isEmpty ? QqSingingTicket.signatureFor(request)
+        : qqSongDigest([QqSingingTicket.signatureFor(request),selectedJob,selectedAttempt]);
     final owner =
         fence ??
         await db.captureBrainWorkFence(
@@ -290,6 +303,9 @@ class QqSingingRequests {
             last.attempt != previous.attempt ||
             !await _valid(last)) {
           await _put(txn, previous.withFields({'state': 'unavailable'}));
+          previous = null;
+        } else if (request.pitchSpecified && last.pitchMode!=request.pitchMode ||
+            previous.request.pitchSpecified!=request.pitchSpecified || selectedJob.isNotEmpty) {
           previous = null;
         }
       }
@@ -472,6 +488,42 @@ class QqSingingRequests {
           }.contains(r.state),
         )
         .toList();
+  }
+
+  // Read-only question about this member, including terminal receipts.
+  // A later request can share a timestamp, so break ties by actual ingress.
+  Future<QqSingingTicket?> latestFor(String scope,String group,String requester) async {
+    if(await _currentScope()!=scope)return null;
+    final candidates=(await _currentRows(scope)).where((r)=>r.group==group && r.requester==requester).toList();
+    if(candidates.length<2)return candidates.firstOrNull;
+    final byId={for(final t in candidates)t.messageId:t};
+    final sql=await db.database;
+    final rows=await sql.query('qq_archive',columns:['platform_id'],
+        where:"conversation_id=? AND sender=? AND role='user'",whereArgs:[candidates.first.conversationId,requester],
+        orderBy:'seq DESC',limit:80);
+    for(final row in rows){
+      final found=byId[row['platform_id']];
+      if(found!=null)return found;
+    }
+    return candidates.first;
+  }
+
+  Future<bool> withdraw(QqSingingTicket t,int controlSeq) async {
+    if(await _currentScope()!=t.scope)return false;
+    final device=await db.ensureDeviceId();
+    return (await db.database).transaction((txn)async{
+      final current=await _get(txn,t.scope,t.id);
+      if(current==null || current.messageId!=t.messageId || !await _authority(txn,current,device) ||
+          !{'pending','approved','ready'}.contains(current.state))return false;
+      final rows=await txn.rawQuery('''SELECT 1 FROM qq_archive a JOIN qq_archive b
+        ON b.conversation_id=a.conversation_id AND b.sender=a.sender AND b.role='user'
+        AND b.seq>a.seq AND b.accepted_policy=a.accepted_policy AND b.accepted_identity=a.accepted_identity
+        WHERE a.conversation_id=? AND a.sender=? AND a.platform_id=? AND a.role='user' AND b.seq=? LIMIT 1''',
+        [t.conversationId,t.requester,t.messageId,controlSeq]);
+      if(rows.isEmpty)return false;
+      await _put(txn,current.withFields({'state':'withdrawn'}));
+      return true;
+    });
   }
 
   Future<String?> stateOf(QqSingingTicket t) async {

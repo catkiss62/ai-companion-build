@@ -1,25 +1,23 @@
 part of 'qq_runtime.dart';
 
 extension QqGroupSingingRuntime on QqRuntime {
-  Future<_QqSongMenu> _makeSongMenu(_QqSongMenu? previous) async {
-    final songs = await singingRequests.playableMenu();
-    final entries = <String, ({String title, String pitch})>{};
-    for (final song in songs) {
-      final name = song.displayTitle.replaceAll(RegExp(r'[\r\n]+'), ' ').replaceAll('<','＜').trim();
-      if (name.isEmpty) continue;
-      final label = song.pitchMode == 'original' ? name : '《$name》${song.pitchLabel}';
-      entries.putIfAbsent(label, () => (title: song.displayTitle, pitch: song.pitchMode));
+  Future<_QqSongMenu> _makeSongMenu(_QqSongMenu? previous,int through) async {
+    final songs=await singingRequests.playableMenu();
+    final start=previous!=null && previous.next<songs.length ? previous.next : 0;
+    final shown=<SingingJob>[], labels=<String>[];
+    var end=start, length=0;
+    while(end<songs.length) {
+      final song=songs[end];
+      final label=['${shown.length+1}. 《${song.displayTitle}》',if(song.artist.isNotEmpty)song.artist,
+        if(song.aCappella)'清唱',if(song.pitchMode!='original')song.pitchLabel,
+        if(song.segmentMode!='full')song.segmentLabel].join(' · ').replaceAll(RegExp(r'[\r\n]+'),' ').replaceAll('<','＜');
+      if(length+label.length>1650 && shown.isNotEmpty)break;
+      end++;
+      if(label.length>1650)continue;
+      shown.add(song); labels.add(label); length+=label.length+1;
     }
-    final labels = entries.keys.toList();
-    final start = previous != null && previous.next < labels.length ? previous.next : 0;
-    final shown = <String, ({String title, String pitch})>{};
-    var end = start, length = 0;
-    while (end < labels.length && length + labels[end].length < 1650) {
-      final label = labels[end++];
-      shown[label] = entries[label]!;
-      length += label.length + 1;
-    }
-    return _QqSongMenu(shown, end, end < labels.length, now().millisecondsSinceEpoch + QqSingingIntent.replyWindowMs);
+    return _QqSongMenu(shown,labels,end,end<songs.length,through,
+      now().millisecondsSinceEpoch+QqSingingIntent.replyWindowMs);
   }
 
   Future<({String state, String fact})> _groupSongRequest(
@@ -31,26 +29,43 @@ extension QqGroupSingingRuntime on QqRuntime {
     Future<bool> Function() current,
   ) async {
     if (intent.menu) return (state: '', fact: '当前 QQ 语音发送开关关闭，暂时没法在群里发歌。');
-    if (intent.clarification.isNotEmpty) {
-      return (state: '', fact: '这次没有登记点歌，请向点歌人确认。' + intent.clarification);
-    }
     final requester = row['sender'] as String;
+    final scope = QqRuntime.scope(c);
     var request = intent.request;
-    if (request == null) {
-      final open = await singingRequests.openForRequester(
-        QqRuntime.scope(c),
-        b.target,
-        requester,
-      );
-      if (open.isEmpty) return (state: '', fact: '');
-      if (open.length > 1) {
-        return (state: '', fact: '这位群友在本群点过多首歌，需要对方说明问的是哪一首。');
+    if (intent.status || intent.changesOrder || request==null && intent.resend) {
+      final prior = await singingRequests.latestFor(scope,b.target,requester);
+      if (!await current()) throw const BrainWorkInvalidated();
+      if (intent.status) {
+        if (prior==null && !intent.menuAnswer && !RegExp('唱|歌|发了吗|卡住').hasMatch(row['content'] as String)) {
+          return (state:'',fact:'');
+        }
+        // No submit, anchor refresh, reissue, or conversion of TTS to a receipt.
+        return (state:'',fact:switch(prior?.state){
+          'sent' when prior!.receipt.isNotEmpty => '这首歌的语音已经收到平台发送回执了。',
+          'pending'=>'这首歌还在等本人批准，暂时没开始唱。',
+          'approved'=>'已经同意制作了，还没有能发的录音。',
+          'ready'=>'录音已准备好，还没有发送回执。',
+          'sending'||'uncertain'=>'这首歌还没有确定的送达回执，我先不重复发。',
+          'withdrawn'=>'这次点歌已经撤销了。',
+          _=>'我这里没有这次歌曲的发送回执。',
+        });
       }
-      request = open.single.request;
+      if (intent.cancel) {
+        if (prior==null) return (state:'',fact:'没有找到你在本群可撤回的点歌。');
+        final stopped=await singingRequests.withdraw(prior,row['seq'] as int);
+        return (state:'',fact:stopped?'这次点歌已撤回，不再发这首。':'没有新的歌曲投递。已提交的消息无法保证撤回。');
+      }
+      if (intent.replace || intent.originalPitch) {
+        if (prior!=null) await singingRequests.withdraw(prior,row['seq'] as int);
+        if (intent.originalPitch && request==null && prior!=null) request=QqSingingIntent.asOriginal(prior.request);
+      } else if (intent.resend && prior!=null && prior.jobId.isNotEmpty) {
+        request=SingingRequest.fromMap({...prior.request.toMap(),'new':false,'replay':true});
+      }
     }
+    if (intent.clarification.isNotEmpty) return (state:'',fact:intent.clarification);
+    if (request==null) return (state:'',fact:'请说明要听哪首歌或哪个版本。');
     if (!o.voiceEnabled) return (state: '', fact: '当前 QQ 语音发送开关关闭，暂时没法在群里发歌。');
     if (!await current()) throw const BrainWorkInvalidated();
-    final scope = QqRuntime.scope(c);
     final names = await QqDisplayNames.read(await store.db.database, scope);
     final ticket = await singingRequests.submit(
       scope: scope,
@@ -62,6 +77,7 @@ extension QqGroupSingingRuntime on QqRuntime {
       messageId: row['platform_id'] as String,
       receivedAt: QqBatch.eventTime(row),
       request: request,
+      selectedJob:intent.jobId,selectedAttempt:intent.attempt,
       fence: b.fence,
       guard: (sql) async => await _songAnchorCurrent(
         sql,
@@ -319,27 +335,47 @@ extension QqGroupSingingRuntime on QqRuntime {
 }
 
 class _QqSongMenu {
-  const _QqSongMenu(this.shown, this.next, this.hasMore, this.expires);
-  final Map<String, ({String title, String pitch})> shown;
-  final int next, expires;
+  _QqSongMenu(this.shown,this.labels,this.next,this.hasMore,this.through,this.expires);
+  final List<SingingJob> shown;
+  final List<String> labels;
+  final int next, through, expires;
   final bool hasMore;
+  final sent=<String,String>{};
   String get text => shown.isEmpty ? '我这儿还没有录好的歌。'
-      : [...shown.keys, if (hasMore) '还有一页，可以说“下一页”。', '想听哪首？'].join('\n');
+      : [...labels, if(hasMore)'还有一页，可以说“下一页”。','想听哪首？'].join('\n');
 
   QqSingingIntent? answer(Map<String,Object?> row) {
-    if (row['role'] != 'user') return null;
-    final outer = row['content'] as String? ?? '';
-    if (QqMentionTargets.inText(outer).isNotEmpty && row['mentioned'] != 1) return null;
-    final text = QqMentionTargets.withoutLeadingMentions(outer).trim();
-    if (hasMore && text == '下一页') return const QqSingingIntent(null, menu: true, menuAnswer: true);
-    final bare = text.startsWith('《') && text.endsWith('》') ? text.substring(1,text.length-1) : text;
-    // Both 《歌名》 and a displayed label such as 《歌名》+4半音 are valid replies.
-    final label = text.replaceFirstMapped(RegExp(r'([+-][1-8])\s*半音$'), (m) => '${m[1]} 半音');
-    final direct = shown[text] ?? shown[bare] ?? shown[label];
-    final match = direct ?? shown.values.where((s) => s.title == bare).firstOrNull;
-    if (match == null) return null;
-    final specified = direct != null || shown.values.where((s) => s.title == bare).length == 1;
-    return QqSingingIntent(SingingRequest(match.title, aCappella: false, replayOnly: true,
-        pitchMode: specified ? match.pitch : 'original', pitchSpecified: specified), menuAnswer: true);
+    if(row['role']!='user' || (row['seq'] as int)<=through)return null;
+    final outer=row['content'] as String? ?? '';
+    if(QqMentionTargets.inText(outer).isNotEmpty && row['mentioned']!=1)return null;
+    final text=QqMentionTargets.withoutLeadingMentions(outer).trim();
+    if(hasMore && text=='下一页')return const QqSingingIntent(null,menu:true,menuAnswer:true);
+    final key=SongTitleMatch.normalize(text);
+    if(key.isEmpty || text.contains('？') || text.contains('?'))return null;
+    final ordinal=RegExp(r'^第?([一二三四五六七八九十]|\d{1,3})(?:首|个|号)?$').firstMatch(key)?[1];
+    var matches=<SingingJob>[];
+    if(ordinal!=null){
+      final n=int.tryParse(ordinal)??'一二三四五六七八九十'.indexOf(ordinal)+1;
+      if(n<1 || n>shown.length)return null;
+      matches=[shown[n-1]];
+    }else{
+      matches=shown.where((s)=>s.catalogTitles.any((t)=>SongTitleMatch.exact(text,t)) ||
+          s.versionTitle.replaceAll(' ','')==text.replaceAll(' ','')).toList();
+      if(matches.isEmpty && key.runes.length>=2){
+        matches=shown.where((s)=>SongTitleMatch.normalize(s.displayTitle).contains(key)).toList();
+      }
+    }
+    if(matches.isEmpty)return null;
+    if(matches.length!=1)return const QqSingingIntent(null,menuAnswer:true,
+        clarification:'有多个版本，请按这页歌单的序号指定。');
+    final song=matches.single;
+    if(ordinal==null && sent[row['sender']]==song.id) {
+      return const QqSingingIntent(null,menuAnswer:true,status:true);
+    }
+    return QqSingingIntent(SingingRequest(song.displayTitle,aCappella:song.aCappella,
+        artist:song.artist,replayOnly:true,pitchMode:song.pitchMode,pitchSpecified:true,
+        styleSpecified:true,segmentMode:song.segmentMode,segmentSpecified:true,
+        segmentStartMs:song.segmentStartMs,segmentEndMs:song.segmentEndMs),
+        menuAnswer:true,alias:ordinal==null,jobId:song.id,attempt:song.attempt);
   }
 }

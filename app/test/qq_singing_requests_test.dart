@@ -438,6 +438,39 @@ void main() {
       }
     },
   );
+  for(final unknown in [true,false]){
+    test('explicit original cannot inherit a shifted take on retry, uncertain=$unknown',()async{
+      final song=await record('晴窗',id:'shifted');
+      await db.setSetting('singing_record_v1:${song.id}',jsonEncode(song.update(pitchMode:'shift:4').toMap()));
+      final shifted=await submit('old');
+      final claim=(await store.claim(shifted))!;
+      await store.finish(shifted,claim.token,delivered:false,receipt:'',uncertain:unknown);
+      final natural=await submit('original',song:const SingingRequest('晴窗',aCappella:false,pitchSpecified:true));
+      expect(natural.id,isNot(shifted.id));
+      expect(natural.state,'pending');
+      expect(natural.jobId,isEmpty);
+      expect(await store.claim(natural),isNull);
+      expect((await submit('old')).state,unknown?'uncertain':'failed');
+    });
+  }
+
+  test('group controls remain attached to the complete outer instruction',(){
+    QqSingingIntent? parse(String text)=>QqSingingIntent.fromRow({'role':'user','content':text,'mentioned':1});
+    for(final text in ['点歌 https://music.163.com/song?id=12345，算了别唱了','唱 BV16s411C7Fm P2，先别唱',
+        '点歌 BV16s411C7Fm，改成另一首','唱 BV16s411C7Fm，只想问问，不要唱','点歌 BV16s411C7Fm P2，算了']){
+      expect(parse(text)?.cancel,isTrue,reason:text);
+      expect(parse(text)?.request,isNull);
+    }
+    expect(parse('唱 BV16s411C7Fm P2，改唱《红豆》')?.request?.title,'红豆');
+    expect(parse('唱 BV16s411C7Fm P2，视频是现场版')?.request?.sourceLink,contains('BV16s411C7Fm'));
+    expect(parse('唱《算了》')?.request?.title,'算了');
+    expect(parse('重发一下呗，点歌春日回声（现场版）')?.request?.replayOnly,isTrue);
+    for(final q in ['唱到哪里了','唱一首歌要多久','唱好了就发给我','唱好了吗','还要多久']){
+      expect(parse(q)?.status,isTrue,reason:q);
+      expect(parse(q)?.request,isNull);
+    }
+  });
+
   test('群歌单和调号与歌名分开，原调优先，删掉后可以单点变调', () async {
     final original = await record('烂奇迹', id: 'base');
     final copy = await record('烂奇迹', id: 'copy');

@@ -81,6 +81,8 @@ class QqSingingTicket {
     r.segmentEndMs,
     r.pitchMode,
     r.forceNew,
+    // Unspecified pitch may use a shifted take. Explicit original may not.
+    if (!r.replayOnly && r.pitchSpecified) 'explicit_pitch',
     if (r.replayOnly)
       [r.replayOnly, r.styleSpecified, r.segmentSpecified, r.pitchSpecified],
   ]);

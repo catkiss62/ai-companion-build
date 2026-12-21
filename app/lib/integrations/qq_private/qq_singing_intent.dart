@@ -6,7 +6,16 @@ import '../../features/video/bili_source.dart' show BiliPartConflict, ShareTarge
 /// Only the current speaker's outer comment can request work. Embedded cards,
 /// quotations and other users' mentions never become singing commands.
 class QqSingingIntent {
-  const QqSingingIntent(this.request, {this.clarification = '', this.menu = false, this.menuAnswer = false});
+  const QqSingingIntent(this.request, {this.clarification = '', this.menu = false,
+    this.menuAnswer = false, this.cancel = false, this.replace = false,
+    this.originalPitch = false, this.resend = false, this.status = false,
+    this.jobId = '', this.attempt = '', this.alias = false});
+  final bool cancel, replace, originalPitch, resend, status, alias;
+  final String jobId, attempt;
+  bool get changesOrder => cancel || replace || originalPitch;
+  String get action => menu ? 'menu' : cancel ? 'cancel' : status ? 'status' :
+      replace || originalPitch ? 'change' : resend ? 'resend' :
+      request?.replayOnly == true ? 'existing' : request == null ? 'unclear' : 'request';
   final SingingRequest? request;
   final bool menu, menuAnswer;
   final String clarification;
@@ -21,6 +30,13 @@ class QqSingingIntent {
     r'^(?:(?:小鲸鱼|小豆丁|大肥鱼)[，,：:\s]*)?(?:(?:请|你|帮我|给我|能不能)\s*)*(点歌|翻唱|清唱|唱)\s*(?:(?:这(?:条|个)?(?:链接|视频|分享)(?:里|中)?的歌)[，,：:\s]*)?[：:\s]*(.+)$',
   );
 
+  static final _stop = RegExp(
+    r'(?:^|[，,。；;！!\s])(?:那就|还是|先|算了[，, ]*)?(?:(?:别|不要|不用|不必|停止|取消)(?:再|给我)?(?:唱|发歌|发了|发这首|点歌|翻唱)|取消点歌|算了|只(?:是|想)?问问|改成另一首|换一首)');
+  static final _change = RegExp(r'(?:^|[，,。；;！!\s])(?:还是|那就)?(?:改唱|换唱|改成唱|换成唱|改成(?=《)|换成(?=《))\s*(.+)$');
+  static final _original = RegExp(r'(?:^|[，,。；;！!\s])(?:还是)?(?:改回|改成|换回|换成|用)原调(?:吧|就好)?[。！!]*$');
+  static final _status = RegExp(
+    r'^(?:小鲸鱼[，, ]*)?(?:这首歌?|那首歌?|刚才(?:那首歌?)?)?(?:唱到哪(?:里|儿)?了|唱(?:一首)?歌(?:还)?(?:要|需要)多久|唱好(?:了)?(?:再|就)发给我|还要多久|卡住了吗|发了吗|发出来了吗|发出去了没|进度怎么样了)[呀啊呢吗？?。！!]*$');
+  static final _replay = RegExp(r'^(?:请|能不能|帮我|麻烦你)?(?:重发|再发)(?:一下|一次|一遍)?(?:呗|吧|嘛)?[，,。！!？?\s]*');
   static QqSingingIntent? fromRow(Map<String, Object?> row) {
     if (row['role'] != 'user') return null;
     final outer = row['content'] as String? ?? '';
@@ -28,10 +44,45 @@ class QqSingingIntent {
       return null;
     }
     final text = QqMentionTargets.withoutLeadingMentions(outer).trim();
+    // Read the complete outer instruction before extracting a canonical URL.
+    final outside = text.replaceAllMapped(RegExp(r'《[^》]*》|「[^」]*」|“[^”]*”|"[^"]*"'),(m)=>'Ｘ' * m[0]!.length);
+    final stop = _stop.allMatches(outside).lastOrNull;
+    final change = _change.firstMatch(text);
+    if (change != null && (stop == null || change.start>stop.start) && outside[change.start]!='Ｘ') {
+      final fresh = _parse('唱${change[1]}');
+      return QqSingingIntent(fresh?.request,replace:true,
+          clarification:fresh?.request == null ? '请说明新的歌名或版本。' : '');
+    }
+    if (stop != null) {
+      if (stop.start>0 && !RegExp(r'唱|点歌|重发|发歌').hasMatch(outside.substring(0,stop.start))) return null;
+      return const QqSingingIntent(null,cancel:true);
+    }
+    if (_original.hasMatch(outside)) {
+      final prefix=text.substring(0,_original.firstMatch(outside)!.start);
+      final old = prefix.isEmpty ? null : _parse(prefix)?.request;
+      return QqSingingIntent(old==null?null:asOriginal(old),originalPitch:true);
+    }
+    if (_followup.hasMatch(text) || _status.hasMatch(text)) return const QqSingingIntent(null,status:true);
+    final replay=_replay.firstMatch(text);
+    if (replay!=null) {
+      final tail=text.substring(replay.end).trim();
+      if (tail.isEmpty || RegExp(r'^(?:刚才的?|上次的?)?(?:那首歌?|这首歌?|歌曲)$').hasMatch(tail)) {
+        return const QqSingingIntent(null,resend:true);
+      }
+      final named = _parse(tail) ?? (tail.startsWith('《') ? _parse('唱$tail') : null);
+      if (named?.request==null) return null;
+      return QqSingingIntent(SingingRequest.fromMap({...named!.request!.toMap(),'replay':true,'new':false}),resend:true);
+    }
+    return _parse(text);
+  }
+
+  static SingingRequest asOriginal(SingingRequest r) => SingingRequest.fromMap({
+    ...r.toMap(),'pitch':'original','pitchSpecified':true,'replay':false,'new':false});
+
+  static QqSingingIntent? _parse(String text) {
     if (RegExp(r'^(?:(?:小鲸鱼|小豆丁|大肥鱼)[，,\s]*)?(?:(?:你|请|帮我|给我|能不能)\s*)*(?:点歌|歌单|唱(?:一)?首歌(?:给我听)?|你?会唱(?:什么|哪些)歌?)[吧呀吗呗嘛。！!？?～~]*$').hasMatch(text)) {
       return const QqSingingIntent(null, menu: true);
     }
-    if (_followup.hasMatch(text)) return const QqSingingIntent(null);
     final link = _linkCommand.firstMatch(text);
     if (link != null &&
         RegExp(
