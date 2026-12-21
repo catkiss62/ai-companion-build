@@ -20,6 +20,7 @@ class MainActivity : FlutterActivity() {
     private var roomDepthMotion: RoomDepthMotionBridge? = null
     private var caicaiLive2DBridge: CaicaiLive2DBridge? = null
     private var singingPlayback: SingingPlayback? = null
+    private var songBackup: SongBackupBridge? = null
     private var nativeFateWheelChannel: MethodChannel? = null
     private var pendingFateWheelResult: MethodChannel.Result? = null
     private var nativeMemoryGalaxyChannel: MethodChannel? = null
@@ -91,6 +92,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
         singingPlayback = SingingPlayback(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+        songBackup = SongBackupBridge(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         ChatMemoryExam.bind(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ai_companion/task_navigation")
             .setMethodCallHandler { call, result ->
@@ -250,6 +252,8 @@ class MainActivity : FlutterActivity() {
         lensHost = null
         singingPlayback?.dispose()
         singingPlayback = null
+        songBackup?.dispose()
+        songBackup = null
         wordSliceHost?.dispose()
         wordSliceHost = null
         CompanionRuntimeState.setImmersiveChatPageVisible(false)

@@ -412,7 +412,7 @@ class SingingChatCard extends StatelessWidget {
           final parts = messageId.split('.');
           if (parts.length != 3) return const SizedBox.shrink();
           job = service.byId(parts[1]);
-          if (job == null || !job.playable || job.attempt != parts[2]) {
+          if (job == null || job.status != 'completed' || job.attempt != parts[2]) {
             return const SizedBox.shrink();
           }
         } else {
@@ -438,7 +438,10 @@ class _SongTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final status = switch (job.status) {
-      'completed' => '已生成',
+      'completed' when job.playable => job.backedUp ? '已备份' : '已生成',
+      'completed' when job.backedUp => '可下载',
+      'completed' when job.hasRecordingKey => '本机缺失 · 可查找备份',
+      'completed' => '本机缺失 · 无校验值',
       'awaiting_segment' => '等待选择片段',
       'awaiting_confirmation' => '等待你确认',
       'interrupted' => '已中断',
@@ -579,6 +582,20 @@ class _SongTile extends StatelessWidget {
             Wrap(
               spacing: 5,
               children: [
+                if (!canPlay && job.hasRecordingKey)
+                  ListenableBuilder(
+                    listenable: service.cloud,
+                    builder: (_, _) => FilledButton.tonalIcon(
+                      icon: const Icon(Icons.cloud_download_outlined, size: 20),
+                      label: Text(job.backedUp ? '下载歌曲' : '查找并下载'),
+                      onPressed: service.cloud.busy ? null : () async {
+                        final result = await service.cloud.download(job);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result)));
+                        }
+                      },
+                    ),
+                  ),
                 if (canPlay)
                   FilledButton.tonalIcon(
                     icon: const Icon(Icons.play_arrow_rounded, size: 20),

@@ -22,10 +22,12 @@ import 'song_title_match.dart';
 import 'singing_wave.dart';
 import 'singing_models.dart';
 import 'song_source.dart';
+import 'song_cloud_store.dart';
 
 export 'singing_models.dart';
 
 part 'singing_catalog.dart';
+part 'song_backup.dart';
 
 class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   SingingService({
@@ -34,13 +36,17 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     Future<Directory> Function()? cacheDirectory,
     SongSource? source,
     SongChorusSource? chorus,
-  }) : _db = database ?? AppDatabase.instance,
+    SongCloudStore Function(String)? cloudStore,
+  }) : _cloudStore = cloudStore ?? ((token) => SongCloudStore(token)),
+       _db = database ?? AppDatabase.instance,
        _support = supportDirectory ?? getApplicationSupportDirectory,
        _temp = cacheDirectory ?? getTemporaryDirectory,
        _source = source ?? SongSource(),
        _chorus = chorus ?? SongChorusSource();
 
   static final instance = SingingService();
+  final SongCloudStore Function(String) _cloudStore;
+  late final cloud = SongBackup._(this);
   static const _channel = MethodChannel('com.aicompanion.localfirst/singing');
   static const _prefix = 'singing_record_v1:';
   static const _linkPrefix = 'singing_link_v1:';
@@ -172,12 +178,16 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     }
     await _serial(_recover);
     await _restoreAccepted();
-    if (identical(this, instance)) ensureSingingChatDelivery(this);
+    if (identical(this, instance)) {
+      ensureSingingChatDelivery(this);
+      cloud._attach();
+    }
   }
 
   void _restored(String scope) {
     if (_closed || _scope == scope) return;
     _epoch++;
+    cloud._cancel();
     _scope = scope;
     _jobs.clear();
     _links.clear();
@@ -214,7 +224,10 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       });
     }
     if (!_closed) await _restoreAccepted();
-    if (!_closed && identical(this, instance)) ensureSingingChatDelivery(this);
+    if (!_closed && identical(this, instance)) {
+      ensureSingingChatDelivery(this);
+      cloud._schedule();
+    }
   }
 
   @override
@@ -345,12 +358,11 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
           // and every use (including QQ delivery) check the recording digest.
           verifyDigest: epoch != 0 || _verified.containsKey(job.outputPath),
         ) == null) {
-        job = job.update(
-          status: 'failed',
-          stage: '音频不在本机',
-          error: '本机缺少这份录音或文件不匹配，可以重新生成。',
-          outputPath: '',
-        );
+        // File availability belongs to this device. Keep the completed
+        // row and its digest intact through any number of snapshot exports.
+        if (epoch != _epoch || _closed) return;
+        _jobs[job.id] = job.update(outputPath: '');
+        continue;
       }
       if (epoch != _epoch || _closed) return;
       if (identical(original, job)) {
@@ -377,7 +389,10 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       if (entry is Directory) await _discard(entry);
     }
     if (epoch == _epoch && !_closed) await _cleanCheckpoints();
-    if (epoch == _epoch && !_closed) notifyListeners();
+    if (epoch == _epoch && !_closed) {
+      notifyListeners();
+      cloud._schedule();
+    }
   }
 
   Future<void> _cleanCheckpoints({bool protectRunning = false}) async {
@@ -482,6 +497,11 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (!ok) await _checkScope();
     return false;
+  }
+
+  void _refreshRecording(SingingJob job) {
+    _jobs[job.id] = job;
+    notifyListeners();
   }
 
   Future<void> _beginModelOperation() async {
@@ -1487,6 +1507,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         ),
       );
       if (!kept) await _discard(out);
+      if (kept) cloud._schedule();
     } catch (e) {
       try {
         if (e is PlatformException &&
@@ -1569,6 +1590,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     _closed = true;
+    cloud.dispose();
     _expireCache?.cancel();
     if (_restores != null) WidgetsBinding.instance.removeObserver(this);
     _restores?.cancel();

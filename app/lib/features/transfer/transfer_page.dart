@@ -192,7 +192,7 @@ class _TransferPageState extends State<TransferPage> {
     }
     final paragraphs = <String>[
       if (songs.missing > 0)
-        '这份备份只含歌曲记录。本机有 ${songs.available} 首录音可用，另有 ${songs.missing} 首找不到匹配的 WAV，恢复后无法直接播放。',
+        '这份备份只含歌曲记录。本机有 ${songs.available} 首录音可用，另有 ${songs.missing} 首找不到匹配的 WAV，恢复后无法直接播放。已备份到云端的歌曲可在「数据与高级 → 歌曲云端备份」补下载。',
       if (resources != null) ...[
         '旧备份不会覆盖本机已安装的立绘和表情包，也不会更改收集的表情。',
         if (resources.hasModel)
