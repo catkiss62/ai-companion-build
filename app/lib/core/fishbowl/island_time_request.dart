@@ -412,6 +412,10 @@ class IslandTimeRequest {
     r'(?:别|不要|不用|不许|禁止|不必|无需|先不|暂时不|没让你|没有让你|不是让你)'
     r'(?:再|现在|真的|直接|马上|立刻|急着)*(?:出门|出发|动身|上岛|去|前往|离开|发车)',
   );
+  static final _redirect = RegExp(
+    r'[，,。；;！!](?:还是)?(?:算了[吧啊]?[，,。；;！!]?|改[成为]?|换[成为])'
+    r'(?=(?:开车|驾车|自驾|步行|走路|徒步)?(?:去|前往|到)[^，,。；;！!？?])',
+  );
 
   static String? planMode(String aim) {
     final words = aim.replaceAll(_noDrive, '').replaceAll(_noWalk, '');
@@ -479,6 +483,17 @@ class IslandTimeRequest {
               destination.isNotEmpty &&
               rest.substring(0, cut).contains(destination)) {
         return '主人明确暂缓了这次出行，仍可查询或办理其他事项。';
+      }
+    }
+    // A correction retires the earlier named stop. An ordinary itinerary
+    // ("然后去…") and unrelated destinations remain the planner's choice.
+    final change = _redirect.allMatches(s).lastOrNull;
+    if (change != null && destination != null && destination.isNotEmpty) {
+      final before = s.substring(0, change.start);
+      if (_trip.hasMatch(before) &&
+          before.contains(destination) &&
+          !s.substring(change.end).contains(destination)) {
+        return '主人已经改了目的地，不再前往原地点。';
       }
     }
     final outing = _outingWords(s);

@@ -140,6 +140,16 @@ final class IslandVehicleSession {
     r'(?:[，,\s]*(?:这辆车|这款车|这台车|的车|这辆|这款|买回来|买来|买回去|回来|回去|然后|之后|再|并|去|给你|你|自己|开着用|开吧|开车|开|用|上牌照?|吧|啦|哦|了))+$',
   );
 
+  // A masked quotation is a model name or a message body, never a
+  // separate owner instruction. A changed model needs its own clear grant.
+  static final _purchaseHold = RegExp(
+    r'^(?:那就|请|还是|暂时|先|我)?(?:'
+    r'算了|等一等|等等|等我(?:确认|同意|决定)|稍等|别急|'
+    r'(?:取消|撤销|撤回)(?:(?:刚才|之前)?的?(?:授权|购车|下单|订单))?(?:了|吧)?$|'
+    r'(?:车型|车名)?(?:改成|改为|换成|换为)|'
+    r'(?:给我看|让我看|看看|查|报)(?:看|一下)?(?:这辆车的?|车的?)?(?:报价|价格|价钱|多少钱|车价))',
+  );
+
   static IslandVehicleSession? fromOwner(
     String user, {
     required String messageId,
@@ -180,6 +190,14 @@ final class IslandVehicleSession {
     // A purchase embedded in a relayed message must never grant permission.
     final offset = buying.firstMatch(s)?.start ?? s.indexOf('买');
     if (offset < 0) return null;
+    // Inspect the continuation before the parser discards later clauses.
+    // A separate relay or trip has its own cancellation scope.
+    final rest = text.substring(text.indexOf(s) + offset);
+    for (final piece in rest.split(RegExp(r'[，,。；;！!\n]+')).skip(1)) {
+      final clause = piece.trim();
+      if (RegExp(r'私信|带话|发消息|约见|出行|前往|出发|目的地').hasMatch(clause)) break;
+      if (_purchaseHold.hasMatch(clause)) return null;
+    }
     final lead = s.substring(0, offset);
     if (RegExp(r'(?:^|[，,])\s*(?:假如|假设|比如|举例|如果|明天|下次|等我)').hasMatch(lead)) {
       return null;

@@ -13,6 +13,19 @@ String? _dshLedgerId(Object? id) =>
 
 typedef _DshId = (String, String);
 
+const _dshPendingCodes = {'timeout', 'unknown', 'unavailable', 'duplicate'};
+
+// An unsuccessful transport result does not prove that the island rejected
+// the action. Keep the reservation until all disputed items are reconciled.
+bool _dshPendingBatch(Map row) {
+  final parts = row['receipts'];
+  return parts is List &&
+      parts.whereType<Map>().any(
+        (part) => part['receipt_pending'] == true ||
+            _dshPendingCodes.contains(part['code']),
+      );
+}
+
 Future<Set<String>> _dshLinked(
   DatabaseExecutor db,
   String fish,
@@ -448,12 +461,8 @@ Future<void> _observeDshReceipt(
   final pending =
       outcome == 'pending' ||
       layers.any((m) => m['receipt_pending'] == true) ||
-      const {
-        'timeout',
-        'unknown',
-        'unavailable',
-        'duplicate',
-      }.contains(row['code']);
+      _dshPendingCodes.contains(row['code']) ||
+      _dshPendingBatch(row);
   final state = row['state'];
   // A quoted price is not a debit. Only a final refusal or an explicit
   // quote without any pending order can release a reservation. A bare ACK

@@ -580,7 +580,8 @@ extension _DshHttp on IslandService {
                 row['error'] == 'NETWORK')) {
           call.transportRetry = (fingerprint: fingerprint, decision: decision);
         }
-        final responseOutcome = match
+        final pendingBatch = _dshPendingBatch(row);
+        final responseOutcome = match && !pendingBatch
             ? _outcome(status, row, turn: pushing)
             : 'pending';
         final action = _decisionState(
@@ -599,6 +600,7 @@ extension _DshHttp on IslandService {
         final stage =
             call.transportRetry != null ||
                 !match ||
+                (pendingBatch && action != '部分完成') ||
                 status < 200 ||
                 status == 202 ||
                 status >= 300 ||

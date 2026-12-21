@@ -214,28 +214,33 @@ extension DshOwnerConsent on DshOwner {
       safe['text'] = next;
     }
     if (hold is List) {
-      final release = RegExp(
-        r'解除|取消|关闭|清空|清掉|撤销|不用再|不再|无需|恢复',
-      ).hasMatch(request);
-      final hard = RegExp(
-        r'暂停|暂缓|停住|叫停|拦住|先停|先问我|先.{0,5}确认|必须.{0,5}确认|需要.{0,5}确认',
-      ).hasMatch(request);
-      final all = RegExp(r'全部|所有|都|两项|两种').hasMatch(request);
-      final spend = RegExp(r'消费|花钱|花费|付费|开销|花鲸币').hasMatch(request);
-      final promise = RegExp(r'承诺|约定|答应|约见|许诺').hasMatch(request);
-      if (hard &&
-          (spend ||
-              promise ||
-              (all && RegExp('暂停|暂缓|停住|拦住').hasMatch(request)))) {
+      // A release applies only to the switches in its own clause. Keep
+      // the last explicit direction for each, including repeated edits.
+      final changes = <String, bool>{};
+      for (final part in request.split(RegExp(r'[，,。；;！!\n]|然后|接着'))) {
+        if (!RegExp(
+          r'暂停|暂缓|停住|叫停|拦住|先停|先问我|先.{0,5}确认|必须.{0,5}确认|需要.{0,5}确认',
+        ).hasMatch(part)) continue;
+        final pause = !RegExp(
+          r'解除|取消|关闭|清空|清掉|撤销|不用再|不再|无需|恢复',
+        ).hasMatch(part);
+        final spend = RegExp(r'消费|花钱|花费|付费|开销|花鲸币').hasMatch(part);
+        final promise = RegExp(r'承诺|约定|答应|约见|许诺').hasMatch(part);
+        final all = !spend && !promise && RegExp(r'全部|所有|都|两项|两种').hasMatch(part)
+            && RegExp('暂停|暂缓|停住|拦住').hasMatch(part);
+        if (spend || all) changes['spend'] = pause;
+        if (promise || all) changes['promise'] = pause;
+      }
+      if (changes.isNotEmpty) {
         final old = snapshot ?? await read();
         final next = {if (old.spend) 'spend', if (old.promise) 'promise'};
-        for (final key in ['spend', 'promise']) {
-          if (!(key == 'spend' ? spend : promise) &&
-              !(all && !spend && !promise)) {
-            continue;
+        for (final entry in changes.entries) {
+          if (entry.value != hold.contains(entry.key)) continue;
+          if (entry.value) {
+            next.add(entry.key);
+          } else {
+            next.remove(entry.key);
           }
-          if (release && !hold.contains(key)) next.remove(key);
-          if (!release && hold.contains(key)) next.add(key);
         }
         if (next.contains('spend') != old.spend ||
             next.contains('promise') != old.promise) {

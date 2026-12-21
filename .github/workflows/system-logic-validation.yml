@@ -40,6 +40,8 @@ jobs:
         working-directory: app
         run: >-
           flutter test --timeout 150s --reporter expanded
+          test/r07_island_authority_test.dart test/r07_island_receipt_test.dart test/r07_island_trip_test.dart
+          test/fishbowl_vehicle_owner_v580_test.dart test/fishbowl_owner_authority_v586_test.dart test/fishbowl_outing_v585_test.dart
           test/qq_recovery_v042148_test.dart test/qq_singing_requests_test.dart test/qq_song_voice_v042305_test.dart
           test/qq_group_runtime_v042137_test.dart test/qq_participation_v042149_test.dart
           test/r05_read_scope_test.dart test/work_batch_v042252_test.dart test/work_mode_v042244_test.dart

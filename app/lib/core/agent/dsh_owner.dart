@@ -287,6 +287,19 @@ class DshOwner {
     r'(?:写好|写完|发之前|发前|先)(?:给我看看|让我把把关|拿来我瞧瞧|问我)|等我确认|'
     r'(?:给我|让我)(?:确认|审稿)|我先(?:确认|审稿)|换人|(?:改|换)(?:为|成)?(?:发|送|转发)?给|撤回(?:要求|指令))',
   );
+  // Apply a correction to this addressee only, outside quoted speech.
+  // An inquiry about a previous send grants no fresh delivery.
+  static final _relayHold = RegExp(
+    r'(?:^|[，,。；;！!\n])\s*(?:请|还是|那就|先|我)?(?:'
+    r'算了|(?:取消|撤回|撤销)(?:这次|刚才的?)?(?:委托|私信|带话|发送|授权)?(?:了|吧)?(?=$|[，,。；;！!\s])|'
+    r'(?:收件人)?(?:改成|改为|换成|换为)|'
+    r'(?:让我|给我)(?:先)?看(?:一?下|看)?(?:再|吧|[，,。；;！!\s]|$))',
+  );
+  static final _deliveryQuestion = RegExp(
+    r'^(?:过|了)(?:吗|没|[?？])|'
+    r'(?:发|发送|送达|转达|带到|发出去|发出|发给[他她])(?:过|了)?(?:吗|没|[?？])|'
+    r'(?:是否|有没有)(?:已经)?(?:发送|发出|转达|送达)',
+  );
   static final _conditional = RegExp(
     r'(?:^|[，,：:。！!；;\n])\s*(?:如果|假如|假设|比如|例如|我在举例|打个比方|只是举例|'
     r'(?:[^，,。；;！!\n]{1,16}(?:说|让我转告)|[^，,。；;！!\n]*收到的原文如下)[，,：:\s]+(?:你|请|帮我|替我)*$)',
@@ -405,14 +418,14 @@ class DshOwner {
       );
       final time = _deliveryTime.firstMatch(lead)?.group(1);
       final clause = lead.split(RegExp(r'[。！？!?\n]')).last;
-      final wait =
-          _conditional.hasMatch(clause) ||
-          RegExp(r'(?:先|暂时)?(?:别|不要|不用|不必)\s*$').hasMatch(clause);
       final end = index + 1 < requests.length
           ? requests[index + 1].start
           : masked.length;
       final tail = masked.substring(request.end, end);
       final text = literal(tail, request.end) ?? '';
+      final wait = _conditional.hasMatch(clause) ||
+          RegExp(r'(?:先|暂时)?(?:别|不要|不用|不必)\s*$').hasMatch(clause) ||
+          _relayHold.hasMatch(tail) || _deliveryQuestion.hasMatch(tail);
       final control = lead.split(_clause).last + request[0]!;
       // A paused task or a draft is not a request to send, even if its
       // description starts with the verb 私信 followed by a noun.
@@ -467,7 +480,8 @@ class DshOwner {
         (externalRelay && messages.isEmpty) ||
         dispatch.held('phone') ||
         waitingFor.contains('') ||
-        (requests.isEmpty && _conditional.hasMatch(masked));
+        (requests.isEmpty && (_conditional.hasMatch(masked) ||
+            RegExp('私信|带话|回信').hasMatch(masked) && _deliveryQuestion.hasMatch(masked)));
     if (requests.isEmpty) {
       final time = _delegatedTime.firstMatch(masked)?.group(1);
       if (time != null) times[''] = IslandTimeRequest.deliveryTime(time);
