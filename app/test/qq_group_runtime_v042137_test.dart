@@ -488,6 +488,22 @@ void main(){
     await accept('yes','点歌 $url',mention:true);await runtime.process(cid());
     expect(flow.media.anchors,['group-a:yes:5']);
   });
+  test('cancelling a new link in the same sentence cannot withdraw a different pending song',()async{
+    final flow=await songRuntime();
+    await accept('older','唱《无归》',mention:true);await runtime.process(cid());
+    await accept('stop','点歌 https://music.163.com/song?id=12345，先别唱',mention:true);await runtime.process(cid());
+    final older=(await flow.tickets.appTickets()).single;
+    expect(older.messageId,'older');expect(older.state,'pending');
+    expect(flow.media.anchors,isEmpty);
+  });
+  test('ordinary chat past one archive page does not withdraw an order or hide a subsequent stop',()async{
+    final flow=await songRuntime();
+    await accept('older','唱《无归》',mention:true);await runtime.process(cid());
+    for(var i=0;i<82;i++){await accept('talk$i','讨论天气 $i');}
+    expect((await flow.tickets.appTickets()).single.state,'pending');
+    await accept('stop','别唱了',mention:true);
+    expect((await flow.tickets.appTickets()).single.state,'withdrawn');
+  });
   test('cancel during preparation prevents message POST, a later fresh request can send',()async{
     final flow=await songRuntime();await recording('无归');
     flow.media.beforeUploadFinishes=()async=>accept('stop','算了别唱了',mention:true);

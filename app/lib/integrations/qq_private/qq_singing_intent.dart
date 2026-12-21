@@ -7,12 +7,12 @@ import '../../features/video/bili_source.dart' show BiliPartConflict, ShareTarge
 /// quotations and other users' mentions never become singing commands.
 class QqSingingIntent {
   const QqSingingIntent(this.request, {this.clarification = '', this.menu = false,
-    this.menuAnswer = false, this.cancel = false, this.replace = false,
+    this.menuAnswer = false, this.cancel = false, this.localCancel = false, this.replace = false,
     this.originalPitch = false, this.resend = false, this.status = false,
     this.jobId = '', this.attempt = '', this.alias = false});
-  final bool cancel, replace, originalPitch, resend, status, alias;
+  final bool cancel, localCancel, replace, originalPitch, resend, status, alias;
   final String jobId, attempt;
-  bool get changesOrder => cancel || replace || originalPitch;
+  bool get changesOrder => (cancel && !localCancel) || replace || originalPitch;
   String get action => menu ? 'menu' : cancel ? 'cancel' : status ? 'status' :
       replace || originalPitch ? 'change' : resend ? 'resend' :
       request?.replayOnly == true ? 'existing' : request == null ? 'unclear' : 'request';
@@ -59,7 +59,8 @@ class QqSingingIntent {
     if (stop != null) {
       if (stop.start==0 && !RegExp(r'唱|点歌|发歌|发了|首').hasMatch(outside))return null;
       if (stop.start>0 && !RegExp(r'唱|点歌|重发|发歌').hasMatch(outside.substring(0,stop.start))) return null;
-      return const QqSingingIntent(null,cancel:true);
+      // A request revoked in its own sentence never owned an earlier order.
+      return QqSingingIntent(null,cancel:true,localCancel:stop.start>0);
     }
     if (_original.hasMatch(outside)) {
       final prefix=text.substring(0,_original.firstMatch(outside)!.start);

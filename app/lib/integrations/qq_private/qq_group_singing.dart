@@ -29,6 +29,7 @@ extension QqGroupSingingRuntime on QqRuntime {
     Future<bool> Function() current,
   ) async {
     if (intent.menu) return (state: '', fact: '当前 QQ 语音发送开关关闭，暂时没法在群里发歌。');
+    if (intent.localCancel) return (state:'',fact:'这条点歌没有提交。');
     final requester = row['sender'] as String;
     final scope = QqRuntime.scope(c);
     if (!intent.status && !intent.cancel &&
