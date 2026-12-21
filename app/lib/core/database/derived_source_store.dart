@@ -224,8 +224,15 @@ abstract final class DerivedSourceStore {
             AND e.id NOT IN ($_withdrawn) $_voteGroup) AS live
       FROM memory_evidence e WHERE e.memory_id=? AND $_positive
       ORDER BY e.observed_at,e.rowid""", [id,id]);
-    if (evidence.isEmpty || evidence.any((e) => e['relation']=='manual_edit') ||
-        evidence.last['observed_at'] != item.updatedAt.millisecondsSinceEpoch) return;
+    if (evidence.isEmpty || evidence.last['observed_at'] != item.updatedAt.millisecondsSinceEpoch) return;
+    final manual = evidence.lastIndexWhere((e) => e['relation'] == 'manual_edit');
+    if (manual >= 0) {
+      // A manual text edit owns its baseline. A later automatic tag is
+      // still retractable without recalculating the user's confidence.
+      final lookup = _withdrawLookup(item, evidence.sublist(manual + 1));
+      if (lookup.isNotEmpty) await db.update('memory_items', lookup, where: 'id=?', whereArgs: [id]);
+      return;
+    }
     final surviving = evidence.where((e) => e['live']==1).toList();
     if (surviving.isEmpty) return;
     Map vote(Map<String,Object?> e) {

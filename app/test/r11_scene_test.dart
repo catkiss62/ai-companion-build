@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/database/turn_context_source.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
 import 'package:ai_companion_localfirst/core/relationship/relationship_brain.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -21,9 +22,13 @@ void main() {
 
   Future<String> prompt() async => (await RelationshipBrain(db).buildContext()).formatForPrompt();
 
-  Future<({String job, TurnContextSource source})> complete(int n) async {
+  Future<({String job, TurnContextSource source})> complete(int n, {bool picture = false}) async {
     final user = ChatMessage(id: 'u$n', role: 'user', content: '看展安排$n',
-        createdAt: at.add(Duration(seconds: n * 2)));
+        createdAt: at.add(Duration(seconds: n * 2)), attachments: [
+          if (picture) MessageAttachment(id: 'pic$n', messageId: 'u$n', kind: 'image',
+              originalPath: 'test.png', thumbnailPath: 'thumb.png', mimeType: 'image/png',
+              byteSize: 10, width: 1, height: 1, source: 'gallery', createdAt: at, visionStatus: 'failed'),
+        ]);
     final reply = ChatMessage(id: 'a$n', role: 'assistant', content: '好呀$n',
         createdAt: user.createdAt.add(const Duration(seconds: 1)));
     final job = await db.createGenerationTurn(user: user, assistantMessageId: reply.id,
@@ -86,6 +91,34 @@ void main() {
       }
       for (final phrase in ['海边展厅', '周日临时改期', '新场景备注', '新约定']) {
         expect(actual, isNot(contains(phrase)));
+      }
+    });
+  }
+
+  for (final action in ['open', 'update']) {
+    test('R11 deleting an earlier image $action retains the newer title and rebases Stop', () async {
+      if (action == 'update') await firstScene();
+      final second = await complete(2, picture: true);
+      await db.applyInteractionSessionUpdate(action: action, sourceMessageId: 'u2',
+          turnSource: second.source, premise: '旧图片限定说明');
+      final third = await complete(3);
+      await db.applyInteractionSessionUpdate(action: 'update', sourceMessageId: 'u3',
+          turnSource: third.source, title: '新标题');
+      expect(await prompt(), contains('旧图片限定说明'));
+      expect(await db.deleteAttachmentMessage('u2'), hasLength(1));
+      expect(await db.messageById('u2'), isNull);
+      expect(await prompt(), contains('新标题'));
+      expect(await prompt(), isNot(contains('旧图片限定说明')));
+      if (action == 'update') expect(await prompt(), contains('周六见'));
+      expect(await db.restartLatestCompletedReply('a3'), isNotNull);
+      expect(await db.cancelGenerationJobByUser(third.job), isTrue);
+      expect(await prompt(), isNot(contains('旧图片限定说明')));
+      expect(await prompt(), isNot(contains('新标题')));
+      if (action == 'update') {
+        expect((await db.activeInteractionSession())!.sourceMessageId, 'u1');
+        expect(await prompt(), contains('周六见'));
+      } else {
+        expect(await db.activeInteractionSession(), isNull);
       }
     });
   }

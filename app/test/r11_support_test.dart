@@ -24,9 +24,9 @@ void main() {
   });
   tearDown(() => db.closeForTesting());
 
-  Future<MemoryItem> seed() async {
+  Future<MemoryItem> seed({String content = text}) async {
     await db.insertMessage(ChatMessage(id: 'u0', role: 'user', content: '周六去看展', createdAt: clock));
-    expect(await db.insertMemory(kind: 'user_profile', content: text, importance: .7,
+    expect(await db.insertMemory(kind: 'user_profile', content: content, importance: .7,
         confidence: .8, tags: [original], source: 'conversation_turn:a0@r0',
         sourceUserMessageId: 'u0', sourceObservedAt: clock,
         sourceContextJson: jsonEncode({'dependency': 'user_basis'})), isTrue);
@@ -131,6 +131,22 @@ void main() {
     await withdraw('u0');
     expect(await db.memoryById(base.id), isNull);
     expect(await search(original), isEmpty);
+  });
+
+  test('R11 retracting an automatic tag added after a manual edit preserves the manual baseline', () async {
+    final base = await seed(content: '看展计划');
+    await db.updateMemoryItem(id: base.id, content: text,
+        importance: .9, confidence: .95, tags: ['手写标签']);
+    final job = await turn(1);
+    expect(await support(1), isTrue);
+    expect(await search(alias), [base.id]);
+    expect(await db.restartLatestCompletedReply('a1'), isNotNull);
+    expect(await db.cancelGenerationJobByUser(job), isTrue);
+    final kept = (await db.memoryById(base.id))!;
+    expect(kept.tags, ['手写标签']);
+    expect(kept.content, text);
+    expect(kept.objectKey, isEmpty);
+    expect(await search(alias), isEmpty);
   });
 
   test('R11 a manual edit and a pin are not rewritten from withdrawn automatic tags', () async {

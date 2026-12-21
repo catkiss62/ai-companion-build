@@ -91,6 +91,53 @@ abstract final class InteractionSessionUndo {
     await _save(tx, log);
   }
 
+  // An image can be removed after later instructions changed other fields.
+  // Reconstruct only this scene's contiguous, verified edits in memory, then
+  // replay the later fields without the removed one, including their undo data.
+  static Future<void> _removeEarlier(DatabaseExecutor tx, _Row live, _Row removed,
+      Iterable<_Row> later) async {
+    final id = live['id'];
+    final edits = <(_Row, _Row)>[];
+    var row = live;
+    for (final entry in later.where((e) => e['id'] == id).toList().reversed) {
+      final diff = entry['diff'];
+      if (entry['prior'] != id || entry['after'] != _stamp(row) ||
+          diff is! _Row || diff.keys.any((k) => !_fields.contains(k))) return;
+      edits.add((entry, {
+        for (final key in diff.keys) key: row[key],
+        'kind': row['kind'], 'updated_at': row['updated_at'],
+        'source_message_id': row['source_message_id'],
+      }));
+      row = {...row, ...diff};
+      if (entry['before'] != _stamp(row)) return;
+    }
+    if (edits.isEmpty || _stamp(row) != removed['after']) return;
+    if (removed['prior'] == id) {
+      final diff = removed['diff'];
+      if (diff is! _Row || diff.keys.any((k) => !_fields.contains(k))) return;
+      row = {...row, ...diff};
+      if (_stamp(row) != removed['before']) return;
+    } else {
+      row = {...row, 'title': '临时互动', 'premise': '', 'boundaries_json': '[]', 'continuity_note': ''};
+    }
+    for (final (entry, patch) in edits.reversed) {
+      if (identical(entry, edits.last.$1)) {
+        // This edit now follows the removed edit's predecessor directly.
+        final base = {...removed, 'user': entry['user'], 'revision': entry['revision']};
+        entry..clear()..addAll(base);
+      }
+      final next = {...row, ...patch};
+      if (entry['prior'] == id) {
+        entry['before'] = _stamp(row);
+        entry['diff'] = {for (final key in _fields) if (row[key] != next[key]) key: row[key]};
+      }
+      entry['after'] = _stamp(next);
+      row = next;
+    }
+    await tx.update('interaction_sessions', {for (final key in _fields) key: row[key]},
+        where: 'id=?', whereArgs: [id]);
+  }
+
   static Future<void> revoke(DatabaseExecutor tx, String user, int revision) async {
     if (await _revision(tx, user) != revision) return;
     final log = await _read(tx);
@@ -102,9 +149,12 @@ abstract final class InteractionSessionUndo {
       final id = item['id'];
       if (id is! String) continue;
       final live = await _session(tx, id);
-      if (live == null || live['status'] != 'active' ||
-          live['source_message_id'] != user || live['source_reference_document_id'] != '' ||
-          _stamp(live) != item['after']) continue;
+      if (live == null || live['status'] != 'active' || live['source_reference_document_id'] != '') continue;
+      if (live['source_message_id'] != user) {
+        await _removeEarlier(tx, live, item, log.skip(i));
+        continue;
+      }
+      if (_stamp(live) != item['after']) continue;
       final prior = item['prior'];
       if (prior != id) {
         await tx.delete('interaction_sessions', where: 'id=?', whereArgs: [id]);
