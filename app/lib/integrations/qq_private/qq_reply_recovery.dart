@@ -48,9 +48,29 @@ class QqReplyRecovery {
     return true;
   }
 
+  // A late trusted mention creates another task, but does not create a
+  // second passive reply slot. Keep both journals for follow-up questions.
+  static Future<bool> _eligible(DatabaseExecutor sql,Map<String,Object?> row,String? policy) async {
+    if (policy != null && row['policy'] != policy) return false;
+    final cid = row['conversation_id'], through = row['through_seq'];
+    final later = await sql.query('qq_archive',columns:['seq'],
+      where:"conversation_id=? AND role='user' AND seq>?",whereArgs:[cid,through],limit:1);
+    if (later.isNotEmpty) return false;
+    final sibling = await sql.rawQuery("""
+      SELECT 1 FROM qq_reply_tasks t
+      WHERE t.conversation_id=? AND t.id<>? AND t.through_seq>=?
+        AND (t.stage IN ('sending','sent','sent_archive_pending','sent_archive_failed',
+                         'partially_sent','send_uncertain') OR t.id=?)
+        AND EXISTS(SELECT 1 FROM json_each(t.sources) WHERE value=?) LIMIT 1
+    """,[cid,row['id'],through,QqStore.hash([cid,through,'mention_evidence']),through]);
+    if (sibling.isNotEmpty) return false;
+    final stamps=(jsonDecode(row['source_stamp'] as String) as List).map((x)=>Map<String,Object?>.from(x as Map)).toList();
+    return QqArchiveReader(sql).matches(stamps);
+  }
+
   /// Reconcile only conversations that have no live owner in this engine.
   /// A send interrupted by backup/process death remains unknown, never queued.
-  Future<Set<String>> due(BrainWorkFence fence,int now,Set<String> active) => store.write(fence,(sql) async {
+  Future<Set<String>> due(BrainWorkFence fence,int now,Set<String> active,{String? policy}) => store.write(fence,(sql) async {
     final result=<String>{};
     final rows=await sql.query('qq_reply_tasks',where:"valid=1 AND source_at>? AND stage IN ('failed','interrupted','checking','generating','generated','sending','sent_archive_pending')",
       whereArgs:[now-windowMs],orderBy:'source_at DESC',limit:200);
@@ -71,7 +91,15 @@ class QqReplyRecovery {
         await sql.update('qq_reply_tasks',{'stage':'interrupted','draft':jsonEncode(draft),'updated_at':now},where:'id=?',whereArgs:[row['id']]);
       }
       final next = draft[key] is Map ? (draft[key] as Map)['next_at'] : null;
-      if(next is int && next<=now && (stage!='failed' || next>0))result.add(cid);
+      if (next is! int || next<0 || next>now || stage=='failed' && next==0) continue;
+      if (!await _eligible(sql,row,policy)) {
+        // Disable the timer only. The original receipt remains queryable by
+        // QqReplyTasks.pending on a fresh message from this conversation.
+        draft[key]={...draft[key] as Map,'next_at':-1};
+        await sql.update('qq_reply_tasks',{'draft':jsonEncode(draft)},where:'id=?',whereArgs:[row['id']]);
+        continue;
+      }
+      result.add(cid);
     }
     return result;
   });
@@ -84,11 +112,8 @@ class QqReplyRecovery {
       final draft=decode(row['draft']),retry=draft[key];
       if(retry is! Map)continue;
       final nextAt=retry['next_at'];
-      if(nextAt is! int || nextAt>now || row['stage']=='failed' && nextAt<=0)continue;
-      final later=await sql.query('qq_archive',columns:['seq'],where:"conversation_id=? AND role='user' AND seq>?",whereArgs:[cid,row['through_seq']],limit:1);
-      if(later.isNotEmpty)continue; // Let the new batch judge continuation/cancel.
-      final stamps=(jsonDecode(row['source_stamp'] as String) as List).map((x)=>Map<String,Object?>.from(x as Map)).toList();
-      if(!await QqArchiveReader(sql).matches(stamps))continue;
+      if(nextAt is! int || nextAt<0 || nextAt>now || row['stage']=='failed' && nextAt==0)continue;
+      if(!await _eligible(sql,row,policy))continue;
       final ids=(jsonDecode(row['sources'] as String) as List).cast<int>();
       if(ids.isEmpty || ids.length>80)continue;
       final original=await sql.query('qq_archive',where:"conversation_id=? AND role='user' AND seq IN (${List.filled(ids.length,'?').join(',')})",whereArgs:[cid,...ids],orderBy:'seq');

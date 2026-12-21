@@ -201,7 +201,7 @@ class QqRuntime {
         _inflight.add(sends);
         unawaited(sends.then((_) {_inflight.remove(sends);}));
       }
-      final due=await QqReplyRecovery(store).due(await store.capture(),now().millisecondsSinceEpoch,_enqueued);
+      final due=await QqReplyRecovery(store).due(await store.capture(),now().millisecondsSinceEpoch,_enqueued,policy:policy(c,o));
       for(final cid in due) {if(!_enqueued.contains(cid))_enqueue(cid);}
       for(final row in await store.conversations(scope(c))) {
         final cid=row['id'] as String;

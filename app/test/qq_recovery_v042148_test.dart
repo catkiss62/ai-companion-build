@@ -36,6 +36,48 @@ void main() {
     observedAt:now,receivedAt:now,mentioned:mention,replyTo:reply,contextMeta:context,policy:'policy');
   Future<QqBatch> claim(int through) async => (await store.claim(await store.capture(conversationId:cid),cid,through,now,policy:'policy'))!;
 
+  for(final stage in ['sent','send_uncertain','partially_sent','failed']) {
+    test('one platform message, one automatic retry owner after late mention: $stage',()async{
+      final recovery=QqReplyRecovery(store);
+      final seq=(await add('late'))!;
+      final old=await claim(seq);
+      expect(await recovery.markFailedAndDefer(old,now),isTrue);
+      now+=2000;
+      expect(await add('late',mention:true),seq);
+      final latest=await claim(seq);
+      if(stage=='failed'){
+        expect(await recovery.markFailedAndDefer(latest,now),isTrue);
+      }else{
+        await store.mark(latest,stage);
+      }
+      now+=18000;
+      final restarted=QqReplyRecovery(QqStore(db));
+      final due=await restarted.due(old.fence,now,{},policy:'policy');
+      expect(due.contains(cid),stage=='failed');
+      final next=await restarted.claim(old.fence,cid,now,'policy');
+      expect(next?.id,stage=='failed'?latest.id:null);
+      expect(await restarted.claim(old.fence,cid,now,'policy'),isNull);
+    });
+  }
+  for(final reason in ['later','policy','normal']) {
+    test('timer and claim agree, without losing a follow-up receipt: $reason',() async{
+      final recovery=QqReplyRecovery(store);
+      final b=await claim((await add('retry',mention:true))!);
+      expect(await recovery.markFailedAndDefer(b,now),isTrue);
+      now+=16000;
+      final policy=reason=='policy'?'changed':'policy';
+      final seq=reason=='later'?await add('new',text:'刚才的消息呢？'):null;
+      for(var i=0;i<5;i++){
+        expect((await recovery.due(b.fence,now+i*5000,{},policy:policy)).contains(cid),reason=='normal');
+      }
+      expect((await recovery.claim(b.fence,cid,now,policy))?.id,reason=='normal'?b.id:null);
+      if(seq!=null){
+        final fresh=await claim(seq);
+        expect((await QqReplyTasks(store).pending(fresh,now,policy))?.row['id'],b.id);
+      }
+    });
+  }
+
   test('reclaimed unsent illustration reads identical original; sending never replays', () async {
     final dir=await Directory.systemTemp.createTemp('qq-paid-');
     final before=PathProviderPlatform.instance;
